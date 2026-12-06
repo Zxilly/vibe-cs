@@ -3,7 +3,7 @@ import { useId, type ReactNode } from 'react';
 
 import { Empty } from '../../design/data';
 import { Alert } from '../../design/feedback';
-import { Button } from '../../design/primitives';
+import { Button, Surface, cn } from '../../design/primitives';
 import type { ActivityStateFilter } from '../../shared/desktop/dto';
 import type { ActivityItem } from '../../shared/desktop/viewModels';
 import { TaskCard } from './TaskCard';
@@ -90,41 +90,47 @@ export function TaskActivityList({ items, total, firstItem = 1, selectedId, isLo
         if (grouped.length === 0) return null;
         const headingId = `${baseId}-activity-group-${group.id}`;
         return (
-          <section key={group.id} aria-labelledby={headingId} className="flex flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg">
-            <Heading id={headingId} className="border-b border-divider bg-surface-chrome px-3.5 py-2 font-heading text-xs font-medium tabular-nums text-neutral-700">
-              {group.label} · {grouped.length}
-            </Heading>
-            <ul className="m-0 list-none p-0">
-              {grouped.map((item) => {
-                const bound = bind(item);
-                const focused = selectedId != null && selectedId === item.id;
-                return (
-                  <li
-                    key={item.id}
-                    data-activity-focused={focused ? 'true' : undefined}
-                    className={focused
-                      ? 'border-b border-divider bg-accent-100 p-3.5 shadow-[inset_2px_0_0_var(--color-accent)] transition-colors last:border-b-0'
-                      : 'border-b border-divider p-3.5 transition-colors hover:bg-neutral-100 last:border-b-0'}
-                  >
-                    <TaskCard
-                      task={bound.summary}
-                      headingLevel={headingLevel === 2 ? 3 : 4}
-                      compact
-                      inlineFailure="summary"
-                      hideFailureRecovery={hasSideDetail && focused}
-                      showId={false}
-                      links={bound.links.filter((link) => link.id !== 'detail')}
-                      {...(bound.onCancel === undefined ? {} : { onCancel: bound.onCancel })}
-                      cancelPending={bound.cancelPending}
-                      {...(bound.onDismiss === undefined ? {} : { onDismiss: bound.onDismiss })}
-                      dismissPending={bound.dismissPending}
-                      {...(hasSideDetail && focused ? {} : { onOpenDetail: () => onSelect(item.id) })}
-                    />
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
+          <Surface asChild key={group.id} className="flex flex-none flex-col overflow-hidden">
+            <section aria-labelledby={headingId}>
+              <Heading id={headingId} className="border-b border-divider bg-surface-chrome px-3.5 py-2 font-heading text-xs font-medium tabular-nums text-neutral-700">
+                {group.label} · {grouped.length}
+              </Heading>
+              <ul className="m-0 list-none p-0">
+                {grouped.map((item) => {
+                  const bound = bind(item);
+                  const focused = selectedId != null && selectedId === item.id;
+                  return (
+                    <Surface
+                      asChild
+                      key={item.id}
+                      selected={focused}
+                      className={cn(
+                        'rounded-none border-0 border-b border-divider p-3.5 transition-colors last:border-b-0',
+                        focused ? 'shadow-[inset_2px_0_0_var(--color-accent)]' : 'hover:bg-neutral-100',
+                      )}
+                    >
+                      <li data-activity-focused={focused ? 'true' : undefined}>
+                        <TaskCard
+                          task={bound.summary}
+                          headingLevel={headingLevel === 2 ? 3 : 4}
+                          compact
+                          inlineFailure="summary"
+                          hideFailureRecovery={hasSideDetail && focused}
+                          showId={false}
+                          links={bound.links.filter((link) => link.id !== 'detail')}
+                          {...(bound.onCancel === undefined ? {} : { onCancel: bound.onCancel })}
+                          cancelPending={bound.cancelPending}
+                          {...(bound.onDismiss === undefined ? {} : { onDismiss: bound.onDismiss })}
+                          dismissPending={bound.dismissPending}
+                          {...(hasSideDetail && focused ? {} : { onOpenDetail: () => onSelect(item.id) })}
+                        />
+                      </li>
+                    </Surface>
+                  );
+                })}
+              </ul>
+            </section>
+          </Surface>
         );
       })}
       {showSummary ? (

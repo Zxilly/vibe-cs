@@ -5,7 +5,7 @@ import { useCallback, useMemo, type CSSProperties } from 'react';
 
 import { dataErrorMessage } from '../../data/errors';
 import { useCameraReplay } from '../../data/match';
-import { Button, cn } from '../../design/primitives';
+import { Button, Slider, cn } from '../../design/primitives';
 import type { CameraPreview } from '../../shared/desktop/dto';
 import { Scene3DView } from './Scene3DView';
 import type { Scene3DMode } from './types';
@@ -58,8 +58,7 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
           <p>{dataErrorMessage(replay.error) ?? t`预演暂时不可用，请重试。`}</p>
           <Button
             size="sm"
-            variant="secondary"
-            className="border-media-divider bg-white/10 text-on-media hover:not-disabled:bg-white/20 active:not-disabled:bg-white/25"
+            variant="media"
             onClick={() => void replay.refetch()}
           ><Trans>重试</Trans></Button>
         </div>
@@ -81,14 +80,21 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
           initialMode={CAMERA_PREVIEW_CONFIG.initialMode} showControls={showControls} onFramePresented={reportPresented} presented={presented} active={active} frameStyle={frameStyle} className="min-h-0 flex-1" />
       )}
       {showControls && onSourceTimeChange !== undefined && (
-        <label className="flex items-center gap-3 border-t border-media-divider px-3 py-2 text-xs">
+        <div className="flex items-center gap-3 border-t border-media-divider px-3 py-2 text-xs">
           <span className="shrink-0"><Trans>预演位置</Trans></span>
-          <input type="range" className="min-w-0 flex-1 accent-accent" aria-label={t`预演位置`} min={start} max={end}
-            step={1 / preview.tickRate} value={time} onChange={(event) => onSourceTimeChange(Number(event.currentTarget.value))} />
+          <Slider
+            className="min-w-0 flex-1"
+            aria-label={t`预演位置`}
+            min={start}
+            max={end}
+            step={1 / preview.tickRate}
+            value={time}
+            onChange={onSourceTimeChange}
+          />
           <span className="tabular-nums">
             {time.toFixed(CAMERA_PREVIEW_CONFIG.timeDisplayDecimals)} / {end.toFixed(CAMERA_PREVIEW_CONFIG.timeDisplayDecimals)} s
           </span>
-        </label>
+        </div>
       )}
     </div>
   );

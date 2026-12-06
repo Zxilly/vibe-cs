@@ -34,7 +34,7 @@ import { useId, useState, type KeyboardEvent } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 
 import { useShellCollapsed } from '../../design/layout';
-import { Badge, Button, cn } from '../../design/primitives';
+import { Badge, NavItem, cn } from '../../design/primitives';
 import {
   activeNavItemId,
   SHELL_NAV_FOOTER_ITEM,
@@ -56,18 +56,6 @@ export interface SideNavProps {
   badges?: Readonly<Partial<Record<ShellNavItemId, number>>> | undefined;
   className?: string | undefined;
 }
-
-/* Frame: 40px rows — `--h-nav-item` — 12px inline padding, 14px text. */
-const ITEM_CLASS =
-  'flex h-[var(--h-nav-item)] items-center gap-3 rounded-sm px-3 text-base font-medium transition-colors focus-visible:-outline-offset-2';
-const ITEM_IDLE_CLASS = 'text-neutral-800 hover:bg-action-hover';
-const ITEM_ACTIVE_CLASS = 'bg-accent-100 text-accent-800 shadow-[inset_2px_0_0_var(--color-accent)]';
-
-/* The 1100×700 artboard: a 36px square — `--h-ctl-md` — per entry. */
-const CELL_CLASS =
-  'relative grid size-[var(--h-ctl-md)] place-items-center rounded-md transition-colors focus-visible:-outline-offset-2';
-const CELL_IDLE_CLASS = 'text-neutral-800 hover:bg-action-hover';
-const CELL_ACTIVE_CLASS = 'bg-accent-100 text-accent-800 shadow-[inset_2px_0_0_var(--color-accent)]';
 
 const GROUP_HEADING_CLASS = 'px-3 pb-2 pt-4 text-xs font-medium text-neutral-600';
 
@@ -96,29 +84,22 @@ export function SideNav({ mode, collapsed, onToggleCollapsed, badges, className 
     if (!isCollapsed) {
       return (
         <li key={item.id} className={footer ? 'w-full' : undefined}>
-          <Link
-            to={item.to}
-            data-nav-item={item.id}
-            aria-current={active ? 'page' : undefined}
-            className={cn(
-              ITEM_CLASS,
-              footer && 'w-full',
-              active ? ITEM_ACTIVE_CLASS : ITEM_IDLE_CLASS,
-            )}
-          >
-            <Icon
-              size={16}
-              strokeWidth={1.5}
-              aria-hidden="true"
-              className={cn('flex-none', active ? undefined : 'opacity-70')}
-            />
-            <span className="min-w-0 truncate">{label}</span>
-            {hasBadge ? (
-              <Badge variant="count" size="sm" className="ml-auto">
-                {badge}
-              </Badge>
-            ) : null}
-          </Link>
+          <NavItem asChild layout="rail" active={active} data-nav-item={item.id}>
+            <Link to={item.to}>
+              <Icon
+                size={16}
+                strokeWidth={1.5}
+                aria-hidden="true"
+                className={cn('flex-none', active ? undefined : 'opacity-70')}
+              />
+              <span className="min-w-0 truncate">{label}</span>
+              {hasBadge ? (
+                <Badge variant="count" size="sm" className="ml-auto">
+                  {badge}
+                </Badge>
+              ) : null}
+            </Link>
+          </NavItem>
         </li>
       );
     }
@@ -132,25 +113,22 @@ export function SideNav({ mode, collapsed, onToggleCollapsed, badges, className 
         onFocus={() => setFlyoutId(item.id)}
         onBlur={() => setFlyoutId((current) => (current === item.id ? null : current))}
       >
-        <Link
-          to={item.to}
-          data-nav-item={item.id}
-          aria-current={active ? 'page' : undefined}
-          className={cn(CELL_CLASS, active ? CELL_ACTIVE_CLASS : CELL_IDLE_CLASS)}
-        >
-          <Icon size={16} strokeWidth={1.5} aria-hidden="true" className={active ? undefined : 'opacity-70'} />
-          <span className="sr-only">{label}</span>
-          {hasBadge ? (
-            /* The 6px corner square of the artboard. `size-1.5` is 5.1px on the
-               0.85× spacing base — the nearest step, and a §3-shaped value
-               rather than a bare 6px. */
-            <span
-              aria-hidden="true"
-              data-nav-badge={item.id}
-              className="absolute top-1 right-1 size-1.5 rounded-full bg-accent"
-            />
-          ) : null}
-        </Link>
+        <NavItem asChild layout="rail-icon" active={active} data-nav-item={item.id}>
+          <Link to={item.to}>
+            <Icon size={16} strokeWidth={1.5} aria-hidden="true" className={active ? undefined : 'opacity-70'} />
+            <span className="sr-only">{label}</span>
+            {hasBadge ? (
+              /* The 6px corner square of the artboard. `size-1.5` is 5.1px on the
+                 0.85× spacing base — the nearest step, and a §3-shaped value
+                 rather than a bare 6px. */
+              <span
+                aria-hidden="true"
+                data-nav-badge={item.id}
+                className="absolute top-1 right-1 size-1.5 rounded-full bg-accent"
+              />
+            ) : null}
+          </Link>
+        </NavItem>
         {flyoutId === item.id ? (
           <span
             data-nav-flyout={item.id}
@@ -233,17 +211,10 @@ export function SideNav({ mode, collapsed, onToggleCollapsed, badges, className 
             isCollapsed ? 'justify-center' : 'w-full justify-end',
           )}
         >
-          <Button
-            icon={isCollapsed}
-            size="sm"
-            variant="ghost"
+          <NavItem
+            layout={isCollapsed ? 'rail-icon' : 'rail'}
+            tone="muted"
             data-nav-toggle
-            {...(isCollapsed
-              ? {}
-              : {
-                  className:
-                    'h-[var(--h-nav-item)] w-full justify-start gap-3 rounded-sm border-0 px-3 text-base text-neutral-600 hover:text-text',
-                })}
             disabled={viewportFolded}
             aria-label={isCollapsed ? t`展开侧栏` : t`收起侧栏`}
             {...(viewportFolded
@@ -259,7 +230,7 @@ export function SideNav({ mode, collapsed, onToggleCollapsed, badges, className 
                 <span className="min-w-0 truncate text-base">{t`收起侧栏`}</span>
               </>
             )}
-          </Button>
+          </NavItem>
         </div>
       </div>
     </nav>

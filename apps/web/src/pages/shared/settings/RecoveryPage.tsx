@@ -54,7 +54,7 @@ import { useState, type ReactNode } from 'react';
 import { Skeleton } from '../../../design/data';
 import { Dialog, Alert, StatusDot } from '../../../design/feedback';
 import { Page, Toolbar } from '../../../design/layout';
-import { Badge, Button, cn } from '../../../design/primitives';
+import { Badge, Button, Surface, cn } from '../../../design/primitives';
 import { useRecoverConfiguration, useRecoveryStatus } from '../../../data/config';
 import { dataErrorMessage } from '../../../data/errors';
 import { useCleanupMissingOutputs, useCleanupStagedOutputs, useRecoveryScan } from '../../../data/outputs';
@@ -475,32 +475,34 @@ interface RecoveryCardProps {
 
 function RecoveryCard({ title, state, effect, detail, action, result, resultTone = 'ok' }: RecoveryCardProps) {
   return (
-    <section className="flex flex-none flex-col overflow-hidden rounded-lg border border-divider bg-bg transition-colors hover:border-neutral-500">
-      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-divider bg-surface-chrome px-5 py-3.5">
-        <h2 className="text-md font-medium text-text">{title}</h2>
-        <div className="flex flex-wrap items-center gap-2">{state}</div>
-      </div>
-      <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
-        <div className="flex min-w-0 flex-1 flex-col gap-2">
-          {detail}
-          <p className="max-w-prose text-sm leading-relaxed text-text">{effect}</p>
-          {result === null || result === undefined ? null : (
-            <p
-              role="status"
-              className={cn(
-                'mt-1 text-sm font-medium leading-relaxed',
-                resultTone === 'warn' ? 'text-warn-text' : 'text-ok-text',
-              )}
-              data-recovery-result=""
-            >
-              {result}
-            </p>
-          )}
+    <Surface asChild className="flex flex-none flex-col overflow-hidden transition-colors hover:border-neutral-500">
+      <section>
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-divider bg-surface-chrome px-5 py-3.5">
+          <h2 className="text-md font-medium text-text">{title}</h2>
+          <div className="flex flex-wrap items-center gap-2">{state}</div>
         </div>
-        <div className="flex flex-none flex-col items-stretch sm:items-end">
-          {action}
+        <div className="flex flex-col gap-4 p-5 sm:flex-row sm:items-start sm:justify-between sm:gap-6">
+          <div className="flex min-w-0 flex-1 flex-col gap-2">
+            {detail}
+            <p className="max-w-prose text-sm leading-relaxed text-text">{effect}</p>
+            {result === null || result === undefined ? null : (
+              <p
+                role="status"
+                className={cn(
+                  'mt-1 text-sm font-medium leading-relaxed',
+                  resultTone === 'warn' ? 'text-warn-text' : 'text-ok-text',
+                )}
+                data-recovery-result=""
+              >
+                {result}
+              </p>
+            )}
+          </div>
+          <div className="flex flex-none flex-col items-stretch sm:items-end">
+            {action}
+          </div>
         </div>
-      </div>
-    </section>
+      </section>
+    </Surface>
   );
 }

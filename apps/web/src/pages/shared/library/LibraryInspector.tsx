@@ -394,10 +394,9 @@ export function LibraryInspector({
                   ) : null}
                   {onCreateTag !== undefined ? (
                     <Button
-                      size="sm"
+                      size="xs"
                       variant="ghost"
                       disabled={updatingTags}
-                      className="h-6 px-2 text-xs"
                       onClick={() => {
                         setCreatingTag((open) => !open);
                         setNewTagName('');
@@ -417,15 +416,17 @@ export function LibraryInspector({
                   <Badge key={tag.id} variant="accent" className="gap-1">
                     <span>{tag.name}</span>
                     {onRemoveTag === undefined ? null : (
-                      <button
-                        type="button"
+                      <Button
+                        variant="ghost"
+                        size="xs"
+                        icon
                         disabled={updatingTags}
                         aria-label={t`移除标签 ${tag.name}`}
                         onClick={() => onRemoveTag(tag.id)}
-                        className="-mr-1 inline-flex size-4 items-center justify-center rounded-sm text-current/80 transition-colors hover:bg-action-hover hover:text-current disabled:opacity-45"
+                        className="-mr-1 size-4 rounded-sm border-0 text-current/80 hover:not-disabled:text-current"
                       >
                         <X size={11} aria-hidden="true" />
-                      </button>
+                      </Button>
                     )}
                   </Badge>
                 ))}

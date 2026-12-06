@@ -40,7 +40,7 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from 're
 import { useMatchAnalysis } from '../../../../data/match';
 import { cn } from '../../../../design/cn';
 import { DataTable, Empty, type DataTableColumn } from '../../../../design/data';
-import { Button, Seg, Badge } from '../../../../design/primitives';
+import { Badge, Button, MenuItem, Seg } from '../../../../design/primitives';
 import { formatTickTimecode, formatWeaponName } from '../../../../domain/match';
 import type { PlayerMatchupInsightRecord } from '../../../../shared/desktop/dto';
 import type { AnalysisWorkspace } from '../../../../shared/desktop/viewModels';
@@ -463,16 +463,17 @@ export function MatchupList({
         const active = matchup.opponent_id === activeOpponentId;
         return (
           <li key={matchup.opponent_id}>
-            <button
-              type="button"
+            <MenuItem
+              active={active}
               data-duel-opponent={matchup.opponent_id}
               aria-current={active ? 'true' : undefined}
               onClick={() => onSelectOpponent(matchup.opponent_id)}
-              className={
+              className={cn(
+                'border-b border-divider px-2.5',
                 active
-                  ? 'flex h-[var(--h-row-compact)] w-full cursor-pointer items-center gap-3 border-b border-divider bg-accent-100 px-2.5 text-left text-sm shadow-[inset_2px_0_0_var(--color-accent)]'
-                  : 'flex h-[var(--h-row-compact)] w-full cursor-pointer items-center gap-3 border-b border-divider px-2.5 text-left text-sm hover:bg-surface'
-              }
+                  ? 'shadow-[inset_2px_0_0_var(--color-accent)]'
+                  : 'hover:bg-surface',
+              )}
             >
               <span className="min-w-0 flex-1 truncate">{name}</span>
               <span className="flex-none font-mono text-xs">
@@ -480,7 +481,7 @@ export function MatchupList({
                   {matchup.kills} 杀 / {matchup.deaths} 死
                 </Trans>
               </span>
-            </button>
+            </MenuItem>
           </li>
         );
       })}

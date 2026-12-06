@@ -101,15 +101,16 @@ export function ImportDemoDialog({ open, onClose, onImport, importing, error }: 
     >
       <div className="flex flex-col gap-3">
         {staged.length === 0 ? (
-          <button
-            type="button"
+          <Button
+            variant="secondary"
+            block
             data-import-dropzone
             disabled={importing}
             onClick={() => { void choose('replace'); }}
-            className="grid min-h-[74px] w-full cursor-pointer place-items-center rounded-md border border-dashed border-neutral-400 p-4 text-center text-sm text-neutral-600 transition-colors hover:border-accent hover:bg-neutral-100 hover:text-text disabled:cursor-not-allowed disabled:opacity-45"
+            className="h-auto min-h-[74px] whitespace-normal border-dashed p-4 text-center font-body text-sm font-normal text-neutral-600 hover:not-disabled:border-accent hover:not-disabled:bg-neutral-100 hover:not-disabled:text-text"
           >
             <Trans>把 .dem 或 .zip 拖到这里，或点击选择文件</Trans>
-          </button>
+          </Button>
         ) : (
           <div data-import-dropzone className="flex flex-col gap-2 rounded-md border border-dashed border-neutral-400 p-3">
             <ul className="flex max-h-40 flex-col gap-1 overflow-y-auto text-sm text-text">

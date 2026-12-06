@@ -51,18 +51,18 @@ it('keeps POV attached to observed player poses with no generated path', () => {
 it('routes scrubbing to its owner instead of keeping a second playback position', () => {
   const seek = vi.fn();
   renderInteractive(<CameraPreviewViewport preview={fixture.preview} sourceTimeSeconds={0.25} onSourceTimeChange={seek} />);
-  const slider = screen.getByRole<HTMLInputElement>('slider', { name: '预演位置' });
-  fireEvent.change(slider, { target: { value: '0.5' } });
-  expect(seek).toHaveBeenCalledWith(0.5);
-  expect(slider.value).toBe('0.25');
+  const slider = screen.getByRole('slider', { name: '预演位置' });
+  fireEvent.keyDown(slider, { key: 'End' });
+  expect(seek).toHaveBeenCalledWith(0.75);
+  expect(slider.getAttribute('aria-valuenow')).toBe('0.25');
 });
 
 it('limits an inspector preview to the clip source trim rather than offering unreachable capture handles', () => {
   renderInteractive(<CameraPreviewViewport preview={fixture.preview} sourceTimeSeconds={0.25}
     readSourceTime={() => 1} sourceRange={{ start: 0.125, end: 0.5 }} onSourceTimeChange={() => {}} />);
-  const slider = screen.getByRole<HTMLInputElement>('slider', { name: '预演位置' });
-  expect(slider.min).toBe('0.125');
-  expect(slider.max).toBe('0.5');
+  const slider = screen.getByRole('slider', { name: '预演位置' });
+  expect(slider.getAttribute('aria-valuemin')).toBe('0.125');
+  expect(slider.getAttribute('aria-valuemax')).toBe('0.5');
   const scene = seam.scene.mock.lastCall![0] as Parameters<typeof Scene3DView>[0];
   expect(scene.readTick!()).toBe(132);
 });

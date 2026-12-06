@@ -51,7 +51,7 @@ import {
 } from 'react';
 
 import { cn } from '../../design/layout';
-import { Kbd } from '../../design/primitives';
+import { Button, Kbd } from '../../design/primitives';
 import { isDesktopShell } from '../../shared/desktop/dialog';
 import { useShellStore } from './shellStore';
 import type { WorkspaceMode } from './navigation';
@@ -151,8 +151,8 @@ export interface WindowTitleBarProps {
    product spacing scale. 46px is the logical caption width; the title bar
    height remains responsive to the standard/tall Windows title-bar mode. */
 const CONTROL_CLASS =
-  'pointer-events-auto grid h-full w-[46px] flex-none place-items-center rounded-none text-neutral-700 ' +
-  'transition-colors focus-visible:-outline-offset-2 hover:bg-neutral-200 hover:text-text active:bg-neutral-300';
+  'pointer-events-auto h-full w-[46px] flex-none rounded-none border-0 text-neutral-700 ' +
+  'focus-visible:-outline-offset-2 hover:not-disabled:bg-neutral-200 hover:not-disabled:text-text active:not-disabled:bg-neutral-300';
 
 /** A press that started on a control is that control's, not the drag region's. */
 const NO_DRAG_SELECTOR = 'button, a, input, textarea, select, [data-window-no-drag]';
@@ -296,15 +296,16 @@ export function WindowTitleBar({
         </div>
       </div>
 
-      <button
-        type="button"
+      <Button
+        variant="secondary"
+        size="sm"
         data-window-no-drag
         data-titlebar-command
         onClick={onOpenCommandPalette}
         className={
-          'flex h-[var(--h-ctl-sm)] w-full min-w-0 items-center gap-2 self-center ' +
-          'rounded-md border border-divider bg-bg px-3 text-sm text-neutral-600 transition-colors ' +
-          'hover:border-neutral-400 hover:bg-neutral-100 hover:text-text active:bg-neutral-200'
+          'w-full min-w-0 justify-start self-center ' +
+          'border-divider bg-bg font-body font-normal text-neutral-600 ' +
+          'hover:not-disabled:border-neutral-400 hover:not-disabled:bg-neutral-100 hover:not-disabled:text-text active:not-disabled:bg-neutral-200'
         }
       >
         <Search size={14} strokeWidth={1.5} aria-hidden="true" className="flex-none" />
@@ -312,7 +313,7 @@ export function WindowTitleBar({
           <Trans>跳转、搜索比赛或作品</Trans>
         </span>
         <Kbd className="hidden tracking-wide md:inline-flex">CTRL K</Kbd>
-      </button>
+      </Button>
 
       <div className="flex min-w-0 items-stretch justify-end">
         {onOpenActivity === undefined ? null : (() => {
@@ -332,13 +333,15 @@ export function WindowTitleBar({
                   : t`后台任务`;
 
           return (
-            <button
-              type="button"
+            <Button
+              variant="secondary"
+              size="sm"
+              icon
               data-window-no-drag
               data-titlebar-activity
               aria-label={activityLabel}
               onClick={onOpenActivity}
-              className="relative mx-2 grid size-[var(--h-ctl-sm)] flex-none self-center place-items-center rounded-md border border-divider text-neutral-700 transition-colors hover:border-neutral-400 hover:bg-action-hover hover:text-text md:mx-4"
+              className="relative mx-2 self-center border-divider text-neutral-700 hover:not-disabled:border-neutral-400 hover:not-disabled:text-text md:mx-4"
             >
               <Bell size={15} strokeWidth={1.5} aria-hidden="true" />
               {badgeCount > 0 ? (
@@ -355,7 +358,7 @@ export function WindowTitleBar({
                   {badgeCount > 99 ? '99+' : badgeCount}
                 </span>
               ) : null}
-            </button>
+            </Button>
           );
         })()}
 
@@ -369,8 +372,10 @@ export function WindowTitleBar({
               <Trans>窗口操作失败</Trans>
             </span>
           ) : null}
-          <button
-            type="button"
+          <Button
+            variant="ghost"
+            size="sm"
+            icon
             data-window-control="minimize"
             aria-label={t`最小化窗口`}
             title={t`最小化窗口`}
@@ -378,9 +383,11 @@ export function WindowTitleBar({
             className={controlClass}
           >
             <SubtractRegular className="size-4" aria-hidden="true" />
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon
             data-window-control="maximize"
             data-window-state={maximized ? 'restore' : 'maximize'}
             aria-label={maximized ? t`还原窗口` : t`最大化窗口`}
@@ -391,17 +398,19 @@ export function WindowTitleBar({
             {maximized
               ? <CopyRegular className="size-3.5" aria-hidden="true" />
               : <SquareRegular className="size-3.5" aria-hidden="true" />}
-          </button>
-          <button
-            type="button"
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            icon
             data-window-control="close"
             aria-label={t`关闭窗口`}
             title={t`关闭窗口`}
             onClick={() => void controller.close()}
-            className={cn(controlClass, 'hover:bg-fail hover:text-on-accent')}
+            className={cn(controlClass, 'hover:not-disabled:bg-fail hover:not-disabled:text-on-accent')}
           >
             <DismissRegular className="size-4" aria-hidden="true" />
-          </button>
+          </Button>
         </div>
       </div>
     </header>

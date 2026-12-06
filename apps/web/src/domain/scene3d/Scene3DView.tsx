@@ -364,7 +364,16 @@ export function Scene3DView({ mapName, frames, heDetonations, bulletTraces, dyna
         ) : mapScene.data === undefined || mapScene.isError || mapUnsupported ? (
           <div className="flex items-start gap-2">
             <p className="min-w-0 flex-1"><Trans>地图暂不可用，当前仅显示选手与镜头。</Trans></p>
-            {mapName !== null && !mapUnsupported && <button type="button" className="shrink-0 underline underline-offset-2" onClick={() => void mapScene.refetch()}><Trans>重试</Trans></button>}
+            {mapName !== null && !mapUnsupported && (
+              <Button
+                size="xs"
+                variant="media"
+                className="shrink-0"
+                onClick={() => void mapScene.refetch()}
+              >
+                <Trans>重试</Trans>
+              </Button>
+            )}
           </div>
         ) : null}
         {mapScene.isError && <details><summary className="cursor-pointer"><Trans>查看原因</Trans></summary><p className="break-words">{dataErrorMessage(mapScene.error)}</p></details>}

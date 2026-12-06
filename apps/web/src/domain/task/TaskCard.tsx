@@ -56,7 +56,7 @@ import { TriangleAlert } from 'lucide-react';
 import type { ReactNode } from 'react';
 
 import { Alert, ProgressBar, StageBar, StatusDot, type Stage } from '../../design/feedback';
-import { Badge, Button, cn } from '../../design/primitives';
+import { Badge, Button, Surface, cn } from '../../design/primitives';
 import { Skeleton } from '../../design/data';
 
 import { TaskCancelButton } from './TaskCancelButton';
@@ -372,12 +372,13 @@ function Separated({ items }: { items: readonly ReactNode[] }) {
  */
 export function TaskCardSkeleton({ className }: { readonly className?: string | undefined }) {
   return (
-    <div
+    <Surface
       role="status"
       aria-busy="true"
       aria-label={t`加载后台任务`}
+      padding="md"
       className={cn(
-        'flex min-w-0 flex-col gap-2.5 rounded-lg border border-divider bg-bg p-4',
+        'flex min-w-0 flex-col gap-2.5',
         className,
       )}
     >
@@ -386,6 +387,6 @@ export function TaskCardSkeleton({ className }: { readonly className?: string | 
         <Skeleton width="46%" className="h-3.5" />
       </div>
       <Skeleton width="72%" />
-    </div>
+    </Surface>
   );
 }

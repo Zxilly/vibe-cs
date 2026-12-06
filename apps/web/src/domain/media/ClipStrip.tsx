@@ -41,7 +41,7 @@ import {
 } from 'react';
 
 import { Empty, Skeleton } from '../../design/data';
-import { cn } from '../../design/primitives';
+import { Button, cn } from '../../design/primitives';
 import { formatTimecode } from '../../design/timeline';
 
 import { dropIndex, moveItem, totalDurationSeconds, type TileSpan } from './clipOrder';
@@ -321,18 +321,18 @@ export function ClipStrip({
 
         {onAdd === undefined ? null : (
           <li className={cn(CLIP_TILE_WIDTH_CLASS, 'flex-none')}>
-            <button
-              type="button"
+            <Button
+              variant="secondary"
               onClick={onAdd}
               className={cn(
-                'flex size-full flex-col items-center justify-center gap-2 border border-dashed border-neutral-400',
-                'text-sm text-neutral-600 hover:border-accent hover:text-accent',
+                'size-full flex-col gap-2 rounded-none border-dashed font-body text-sm font-normal',
+                'text-neutral-600 hover:not-disabled:border-accent hover:not-disabled:bg-transparent hover:not-disabled:text-accent',
                 'focus-visible:outline-2 focus-visible:outline-accent focus-visible:-outline-offset-2',
               )}
             >
               <Plus className="size-4" aria-hidden="true" />
               <Trans>添加片段</Trans>
-            </button>
+            </Button>
           </li>
         )}
       </ul>

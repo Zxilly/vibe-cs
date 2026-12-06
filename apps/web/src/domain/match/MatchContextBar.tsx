@@ -85,7 +85,7 @@ import type { ReactNode } from 'react';
 import { Skeleton } from '../../design/data';
 import { Alert, Popover } from '../../design/feedback';
 import { CONTEXT_BAR_BREAKPOINT_PX, useCollapsed } from '../../design/layout';
-import { cn, Badge } from '../../design/primitives';
+import { Badge, Button, cn } from '../../design/primitives';
 import { Scoreboard } from './Scoreboard';
 import type { LoadFailure, MatchIdentity, MatchPeriod, TeamScore } from './types';
 
@@ -305,11 +305,12 @@ export function MatchContextBar({
                 data-match-details=""
                 className="flex flex-col gap-2.5"
                 trigger={
-                  <button
-                    type="button"
+                  <Button
+                    variant="secondary"
+                    size="sm"
                     data-match-details-toggle=""
                     data-hidden-focus={hiddenFocusCount}
-                    className="group flex h-[var(--h-ctl-sm)] flex-none items-center gap-1.5 rounded-md border border-divider bg-bg px-2 text-sm text-neutral-800 transition-colors hover:bg-action-hover data-[state=open]:bg-action-hover"
+                    className="group flex-none gap-1.5 border-divider bg-bg px-2 font-body font-normal text-neutral-800 data-[state=open]:bg-action-hover"
                   >
                     {i18n._(MORE_LABEL)}
                     {/* The badge counts what is *inside*, not what exists: collapsed
@@ -326,7 +327,7 @@ export function MatchContextBar({
                       aria-hidden="true"
                       className="transition-transform group-data-[state=open]:rotate-180"
                     />
-                  </button>
+                  </Button>
                 }
               >
                 {isCollapsed ? renderMetadata(true) : null}

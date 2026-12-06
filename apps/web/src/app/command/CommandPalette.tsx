@@ -81,7 +81,7 @@ import { useEffect, useId, useRef, useState, type KeyboardEvent } from 'react';
 import { Dialog as DialogPrimitive } from 'radix-ui';
 
 import { useOverlayReturnFocus } from '../../design/feedback';
-import { Button, cn, Kbd } from '../../design/primitives';
+import { Button, Input, Kbd, cn, menuItemVariants, menuSurfaceVariants } from '../../design/primitives';
 import {
   buildCommandList,
   COMMAND_GROUP_LABEL,
@@ -246,16 +246,18 @@ export function CommandPalette({
             if (event.isComposing || event.keyCode === 229) event.preventDefault();
           }}
           data-overlay="command-palette"
-          className={
-            'fixed inset-x-0 top-[calc(var(--h-titlebar)*2)] z-50 mx-auto flex h-fit ' +
-            'max-h-[calc(100%-var(--h-titlebar)*2-1rem)] w-[var(--w-overlay)] max-w-[calc(100%-2rem)] ' +
-            'flex-col overflow-hidden rounded-lg border border-divider bg-bg shadow-[var(--shadow-lg)]'
-          }
+          className={cn(
+            menuSurfaceVariants(),
+            'fixed inset-x-0 top-[calc(var(--h-titlebar)*2)] z-50 mx-auto h-fit ' +
+              'max-h-[calc(100%-var(--h-titlebar)*2-1rem)] w-[var(--w-overlay)] max-w-[calc(100%-2rem)] ' +
+              'overflow-hidden rounded-lg py-0 shadow-[var(--shadow-lg)]',
+          )}
         >
         <div className="flex h-[var(--h-topbar)] flex-none items-center gap-3 border-b border-divider px-4 transition-colors focus-within:border-b-accent">
           <Search size={16} strokeWidth={1.5} aria-hidden="true" className="flex-none text-neutral-600" />
-          <input
+          <Input
             ref={searchInput}
+            variant="plain"
             type="text"
             value={query}
             onChange={(event) => {
@@ -272,7 +274,7 @@ export function CommandPalette({
             aria-activedescendant={activeIndex === -1 ? undefined : optionId(activeIndex)}
             aria-label={t`搜索比赛、选手、作品、页面和动作`}
             placeholder={t`跳转、搜索比赛或作品`}
-            className="min-w-0 flex-1 rounded-none bg-transparent text-md placeholder:text-neutral-600 focus-visible:outline-none"
+            className="h-auto flex-1 text-md"
           />
           {/* A key name plus its verb; the artboard prints both, so both go
               through the macro rather than only the Chinese half. */}
@@ -340,9 +342,10 @@ export function CommandPalette({
                           run(command);
                         }}
                         className={cn(
-                          'flex h-[var(--h-row-compact)] cursor-default items-center gap-3 px-4 transition-colors',
+                          menuItemVariants({ active: isActive }),
+                          'cursor-default',
                           isActive
-                            ? 'bg-accent-100 text-accent-900 shadow-[inset_2px_0_0_var(--color-accent)]'
+                            ? 'text-accent-900 shadow-[inset_2px_0_0_var(--color-accent)]'
                             : 'hover:bg-neutral-100',
                         )}
                       >
@@ -368,17 +371,18 @@ export function CommandPalette({
                     );
                   })}
                   {hidden > 0 ? (
-                    <button
-                      type="button"
+                    <Button
+                      variant="ghost"
+                      size="xs"
                       data-command-expand={group.group}
-                      className="px-4 pb-1 text-left text-xs text-accent-700 transition-colors hover:underline"
+                      className="h-auto border-0 px-4 pb-1 font-body font-normal text-accent-700 hover:not-disabled:bg-transparent hover:underline"
                       onClick={() => {
                         setExpandedGroups((current) => new Set([...current, group.group]));
                         searchInput.current?.focus();
                       }}
                     >
                       <Plural value={hidden} other="还有 # 条 · 展开全部" />
-                    </button>
+                    </Button>
                   ) : null}
                 </div>
               );

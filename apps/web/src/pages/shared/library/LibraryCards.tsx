@@ -26,7 +26,7 @@ import type { ReactNode } from 'react';
 import { Pagination, Skeleton } from '../../../design/data';
 import { Alert } from '../../../design/feedback';
 import { CARD_LIST_GAP_CLASS, Blueprint, OverflowMenu, type OverflowMenuItem } from '../../../design/layout';
-import { cn } from '../../../design/primitives';
+import { Surface, cn } from '../../../design/primitives';
 import type { Paginated } from '../../../shared/desktop/dto';
 import type { DemoSummary } from '../../../shared/desktop/viewModels';
 import { DemoStatusMark } from './DemoStatusMark';
@@ -154,9 +154,10 @@ const CARD_SKELETON_WIDTHS = ['64%', '56%', '70%', '58%', '66%', '52%'] as const
 
 function DemoCardSkeleton({ titleWidth }: { titleWidth: string }) {
   return (
-    <div
+    <Surface
       data-demo-card-skeleton
-      className="flex w-full flex-col gap-2.5 rounded-lg border border-divider bg-bg p-4"
+      padding="md"
+      className="flex w-full flex-col gap-2.5"
     >
       <div className="flex items-baseline justify-between gap-3">
         <Skeleton width={titleWidth} className="h-4" />
@@ -168,7 +169,7 @@ function DemoCardSkeleton({ titleWidth }: { titleWidth: string }) {
       <div className="flex items-center gap-2 pt-0.5">
         <Skeleton width="4.5rem" className="h-5 rounded-sm" />
       </div>
-    </div>
+    </Surface>
   );
 }
 
@@ -187,69 +188,72 @@ function DemoCard({
   const mapLabel = formatMapName(demo.map_name);
 
   return (
-    <Blueprint
-      as="div"
+    <Surface
+      asChild
+      interactive
+      selected={active}
+      padding="md"
       className={cn(
-        'relative flex w-full flex-col gap-2.5 rounded-lg border p-4 text-left transition-colors',
-        active
-          ? 'border-accent bg-accent-100'
-          : 'border-divider bg-bg hover:border-neutral-500 hover:bg-neutral-100',
+        'relative flex w-full flex-col gap-2.5 text-left',
+        active ? null : 'hover:border-neutral-500',
       )}
     >
-      <button
-        type="button"
-        data-demo-card={demo.id}
-        aria-current={active ? 'true' : undefined}
-        aria-label={t`打开 ${demo.display_name} 的详情`}
-        onClick={onActivate}
-        className="flex w-full flex-col gap-2.5 text-left focus-visible:outline-none after:absolute after:inset-0 after:rounded-lg"
-      >
-        <span className={cn('flex items-baseline justify-between gap-3', menuItems !== undefined && menuItems.length > 0 && 'pr-9')}>
-          <span className="min-w-0 truncate font-heading text-base font-medium text-text" title={demo.display_name}>
-            {demo.display_name}
-          </span>
-          <span
-            className={cn(
-              'flex-none font-mono text-sm font-medium tabular-nums',
-              score === EMPTY_CELL ? 'text-neutral-600' : active ? 'text-accent-800' : 'text-text',
-            )}
-          >
-            {score}
-          </span>
-        </span>
-
-        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-neutral-600">
-          <span className="font-medium text-neutral-700" title={demo.map_name}>{mapLabel}</span>
-          <span>·</span>
-          <span>{formatMatchDate(demo.match_date)}</span>
-          {demo.total_rounds > 0 ? (
-            <>
-              <span>·</span>
-              <span><Trans>{formatRounds(demo.total_rounds)} 回合</Trans></span>
-            </>
-          ) : null}
-        </span>
-
-        <span className="flex items-center gap-2 pt-0.5">
-          <DemoStatusMark demo={demo} />
-        </span>
-      </button>
-
-      {menuItems !== undefined && menuItems.length > 0 ? (
-        <span
-          className="absolute top-2.5 right-2.5 z-10"
-          onClick={(event) => event.stopPropagation()}
-          onKeyDown={(event) => event.stopPropagation()}
+      <Blueprint as="div">
+        <button
+          type="button"
+          data-demo-card={demo.id}
+          aria-current={active ? 'true' : undefined}
+          aria-label={t`打开 ${demo.display_name} 的详情`}
+          onClick={onActivate}
+          className="flex w-full flex-col gap-2.5 text-left focus-visible:outline-none after:absolute after:inset-0 after:rounded-lg"
         >
-          <OverflowMenu
-            label={t`更多操作：${demo.display_name}`}
-            iconOnly
-            triggerLabel={<MoreHorizontal className="size-4" aria-hidden="true" />}
-            triggerClassName="rounded-md hover:bg-action-hover"
-            items={menuItems}
-          />
-        </span>
-      ) : null}
-    </Blueprint>
+          <span className={cn('flex items-baseline justify-between gap-3', menuItems !== undefined && menuItems.length > 0 && 'pr-9')}>
+            <span className="min-w-0 truncate font-heading text-base font-medium text-text" title={demo.display_name}>
+              {demo.display_name}
+            </span>
+            <span
+              className={cn(
+                'flex-none font-mono text-sm font-medium tabular-nums',
+                score === EMPTY_CELL ? 'text-neutral-600' : active ? 'text-accent-800' : 'text-text',
+              )}
+            >
+              {score}
+            </span>
+          </span>
+
+          <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-neutral-600">
+            <span className="font-medium text-neutral-700" title={demo.map_name}>{mapLabel}</span>
+            <span>·</span>
+            <span>{formatMatchDate(demo.match_date)}</span>
+            {demo.total_rounds > 0 ? (
+              <>
+                <span>·</span>
+                <span><Trans>{formatRounds(demo.total_rounds)} 回合</Trans></span>
+              </>
+            ) : null}
+          </span>
+
+          <span className="flex items-center gap-2 pt-0.5">
+            <DemoStatusMark demo={demo} />
+          </span>
+        </button>
+
+        {menuItems !== undefined && menuItems.length > 0 ? (
+          <span
+            className="absolute top-2.5 right-2.5 z-10"
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            <OverflowMenu
+              label={t`更多操作：${demo.display_name}`}
+              iconOnly
+              triggerLabel={<MoreHorizontal className="size-4" aria-hidden="true" />}
+              triggerClassName="rounded-md hover:bg-action-hover"
+              items={menuItems}
+            />
+          </span>
+        ) : null}
+      </Blueprint>
+    </Surface>
   );
 }

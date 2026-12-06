@@ -213,8 +213,38 @@ describe('成品 › 成品文件', () => {
     expect(await screen.findByRole('heading', { name: 'Existing output 0' })).toBeTruthy();
     expect(pages).toContain(2);
     expect(pages.at(-1)).toBe(1);
-    expect(screen.getByRole('button', { name: '第 1 页' }).getAttribute('aria-current')).toBe('page');
+    expect(screen.queryByRole('navigation', { name: '分页' })).toBeNull();
     expect(screen.queryByText('还没有成片')).toBeNull();
+  });
+
+  it('shows failure state and error details for failed outputs instead of claiming the file was moved', async () => {
+    const { client } = stubs();
+    const failedOutput: OutputItem = {
+      ...OUTPUT,
+      id: 'out-failed',
+      output_kind: 'export',
+      title: 'Inferno 香蕉道推进',
+      status: 'failed',
+      availability: 'missing',
+      size_bytes: null,
+      error: '编码器在第 4 段返回 0xC0000005。',
+    };
+    renderPage({
+      element: <DeliveryPage />, route: '/delivery',
+      client: {
+        ...client,
+        listOutputs: () => Promise.resolve({ ...OUTPUTS, items: [failedOutput], total: 1 }),
+      },
+    });
+    expect(await screen.findByRole('heading', { name: 'Inferno 香蕉道推进' })).toBeTruthy();
+    expect(screen.getAllByText('导出失败').length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText('编码器在第 4 段返回 0xC0000005。').length).toBeGreaterThanOrEqual(1);
+    expect(screen.queryByText('文件不在原位')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
+    const drawer = await screen.findByRole('dialog', { name: 'Inferno 香蕉道推进' });
+    expect(within(drawer).getByText('失败原因')).toBeTruthy();
+    expect(within(drawer).getByText('编码器在第 4 段返回 0xC0000005。')).toBeTruthy();
+    expect(within(drawer).queryByText('文件已不在原位，记录仍然保留。')).toBeNull();
   });
 
   it('offers a filter reset instead of creating a project when one output type is empty', async () => {

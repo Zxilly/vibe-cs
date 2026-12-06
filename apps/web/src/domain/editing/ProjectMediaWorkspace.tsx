@@ -459,49 +459,49 @@ export function ProjectMediaWorkspace({
       className="@container flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-bg"
       aria-label={t`项目素材`}
     >
-      <header data-project-media-toolbar className="min-w-0 flex-none border-b border-divider px-3 py-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+      <header data-project-media-toolbar className="min-w-0 flex-none border-b border-divider px-2.5 py-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           <Button
             size="sm"
             variant="secondary"
-            className="@max-[280px]:px-2"
+            title={t`Demo 选材`}
+            className="gap-1.5 @max-[300px]:size-[var(--h-ctl-sm)] @max-[300px]:px-0"
             disabled={readOnly}
             {...(readOnly ? { disabledReason: t`Agent 操作期间项目素材为只读` } : {})}
             onClick={onCreateFromDemo}
           >
-            <FileVideo2 className="size-3.5" aria-hidden="true" />
-            <Trans>Demo 选材</Trans>
+            <FileVideo2 className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="@max-[300px]:sr-only"><Trans>Demo 选材</Trans></span>
           </Button>
           <Button
             size="sm"
             variant="secondary"
-            className="@max-[280px]:px-2"
+            title={t`导入项目素材`}
+            className="gap-1.5 @max-[300px]:size-[var(--h-ctl-sm)] @max-[300px]:px-0"
             disabled={!importAvailable || importing}
             disabledReason={importDisabledReason}
             aria-busy={importing}
             aria-label={t`导入项目素材`}
             onClick={onImport}
           >
-            <FolderInput className="size-3.5" aria-hidden="true" />
-            {importing ? <Trans>正在导入…</Trans> : <Trans>导入</Trans>}
+            <FolderInput className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="@max-[300px]:sr-only">{importing ? <Trans>正在导入…</Trans> : <Trans>导入</Trans>}</span>
           </Button>
-        </div>
-        <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
           <Button
             size="sm"
             variant="ghost"
-            className="@max-[280px]:size-[var(--h-ctl-sm)] @max-[280px]:px-0"
+            className="gap-1.5 @max-[380px]:size-[var(--h-ctl-sm)] @max-[380px]:px-0"
             aria-label={t`检查源片段`}
             title={t`检查源片段`}
             disabled={selected === null}
-            {...(selected === null ? {disabledReason: t`选择素材后可检查源片段`} : {})}
+            {...(selected === null ? { disabledReason: t`选择素材后可检查源片段` } : {})}
             onClick={onShowSource}
           >
-            <MonitorPlay className="size-3.5" aria-hidden="true" />
-            <span className="@max-[280px]:hidden"><Trans>检查源片段</Trans></span>
+            <MonitorPlay className="size-3.5 shrink-0" aria-hidden="true" />
+            <span className="@max-[380px]:sr-only"><Trans>检查源片段</Trans></span>
           </Button>
           <Seg<ProjectMediaView>
-            className="project-media-view-toggle ml-auto flex-none gap-1.5 overflow-visible border-0 [&_[role=radio]]:w-[var(--h-ctl-sm)] [&_[role=radio]]:justify-center [&_[role=radio]]:rounded-md [&_[role=radio]]:border [&_[role=radio]]:border-neutral-400 [&_[role=radio]]:px-0 [&_[role=radio][data-state=checked]]:border-accent"
+            className="project-media-view-toggle ml-auto flex-none gap-1 overflow-visible border-0 [&_[role=radio]]:w-[var(--h-ctl-sm)] [&_[role=radio]]:justify-center [&_[role=radio]]:rounded-md [&_[role=radio]]:border [&_[role=radio]]:border-neutral-400 [&_[role=radio]]:px-0 [&_[role=radio][data-state=checked]]:border-accent"
             name="project-media-view"
             aria-label={t`项目素材视图`}
             value={view}
@@ -570,7 +570,7 @@ export function ProjectMediaWorkspace({
 
       <div
         data-project-media-filters
-        className="grid min-w-0 flex-none grid-cols-1 gap-2 border-b border-divider px-3 py-2 @min-[260px]:grid-cols-[minmax(0,1fr)_6.5rem]"
+        className="grid min-w-0 flex-none grid-cols-1 gap-1.5 border-b border-divider px-2.5 py-1.5 @min-[210px]:grid-cols-[minmax(0,1fr)_5.75rem]"
       >
         <label className="relative min-w-0">
           <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
@@ -824,7 +824,7 @@ export function ProjectMediaWorkspace({
                 className="flex-1"
                 grow
                 size="sm"
-                variant="ghost"
+                variant="secondary"
                 disabled={!canEditSource}
                 disabledReason={sourceEditDisabledReason}
                 aria-label={t`在播放头覆盖 ${selectedSourceAsset.name}`}
@@ -840,7 +840,7 @@ export function ProjectMediaWorkspace({
                   <Button
                     className="w-full"
                     size="sm"
-                    variant="ghost"
+                    variant="secondary"
                     disabled={!canReplaceSource}
                     aria-label={t`用 ${selectedSourceAsset.name} 替换所选片段`}
                     onClick={() => onReplace(selectedSourceAsset, selectedSourceRange)}
@@ -1094,7 +1094,7 @@ function MediaItemSection({
       <header
         role="presentation"
         aria-hidden="true"
-        className="sticky top-0 z-10 flex h-8 items-center gap-2 border-b border-divider bg-surface-chrome px-3 text-xs font-medium text-neutral-600"
+        className="sticky top-0 z-20 flex h-8 items-center gap-2 border-b border-divider bg-surface-chrome px-3 text-xs font-medium text-neutral-600"
       >
         <span>{label}</span>
         <span className="tabular-nums">{items.length}</span>
@@ -1228,7 +1228,7 @@ function MediaItemSection({
               </button>
               <div className={cn(
                 'flex-none',
-                view === 'icon' ? 'absolute right-2 top-2 z-10' : 'ml-0.5',
+                view === 'icon' ? 'absolute right-2 top-2 z-[1]' : 'ml-0.5',
               )}>
                 <OverflowMenu
                   label={t`${item.name} 的更多操作`}

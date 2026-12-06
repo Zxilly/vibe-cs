@@ -223,7 +223,7 @@ export const AgentPanel = memo(function AgentPanel({
           ) : null}
         </header>
       ) : null}
-      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3">
+      <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2">
         <ol className="flex list-none flex-col gap-3">
             {!agentStatusPending && !agentReady ? (
               <ConversationShell actor={t`系统`} tone="error">
@@ -239,17 +239,17 @@ export const AgentPanel = memo(function AgentPanel({
               <li className="min-w-0">
                 <Empty
                   headingLevel={showHeader ? 3 : 2}
-                  className="min-h-0 gap-1.5 border-0 bg-transparent px-1 py-2"
-                  icon={<Sparkles className="size-6 text-accent-600" strokeWidth={1.5} aria-hidden="true" />}
+                  className="min-h-0 gap-1 border-0 bg-transparent px-0 py-0.5 [&_h2]:text-sm [&_h3]:text-sm [&_p]:text-xs [&_p]:leading-snug"
+                  icon={<Sparkles className="size-4 text-accent-600" strokeWidth={1.6} aria-hidden="true" />}
                   title={<Trans>还没有对话</Trans>}
                   description={<Trans>用一句话说明要怎么调整这条作品，Agent 会直接修改时间线并等你检查。</Trans>}
                   actions={
-                    <div className="flex w-full flex-col gap-1.5">
+                    <div className="flex w-full flex-wrap justify-center gap-1.5">
                       {examplePrompts.map((example) => (
                         <button
                           key={example}
                           type="button"
-                          className="w-full rounded-md border border-divider bg-bg px-3 py-1.5 text-left text-xs font-medium text-text transition-colors hover:border-neutral-400 hover:bg-neutral-100"
+                          className="rounded-md border border-divider bg-bg px-2.5 py-1 text-left text-xs font-medium text-text transition-colors hover:border-neutral-400 hover:bg-neutral-100"
                           onClick={() => {
                             setMessage(example);
                             messageInput.current?.focus();

@@ -43,11 +43,16 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
   const reportPresented = useCallback((tick: number) => onFramePresented?.((tick - preview.startTick) / preview.tickRate), [onFramePresented, preview]);
   return (
     <div className={cn('relative flex min-h-0 flex-col text-on-media', presented ? 'bg-media' : 'bg-transparent', className)}>
-      {presented && <span className={cn('pointer-events-none absolute right-3 z-10 rounded bg-surface-chrome px-2 py-1 text-xs text-text', showControls ? 'top-14' : 'top-3')}><Trans>预演</Trans></span>}
+      {presented && !showError && <span className={cn('pointer-events-none absolute right-3 z-10 rounded bg-surface-chrome px-2 py-1 text-xs text-text', showControls ? 'top-14' : 'top-3')}><Trans>预演</Trans></span>}
       {showError ? active && (
         <div role="alert" className="flex flex-1 flex-col items-center justify-center gap-3 p-4 text-sm">
           <p>{dataErrorMessage(replay.error) ?? t`预演暂时不可用，请重试。`}</p>
-          <Button size="sm" variant="secondary" onClick={() => void replay.refetch()}><Trans>重试</Trans></Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="border-media-divider bg-white/10 text-on-media hover:not-disabled:bg-white/20 active:not-disabled:bg-white/25"
+            onClick={() => void replay.refetch()}
+          ><Trans>重试</Trans></Button>
         </div>
       ) : replay.data === undefined ? active && (
         <div className="grid flex-1 place-items-center p-4">

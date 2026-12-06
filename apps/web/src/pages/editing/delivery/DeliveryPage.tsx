@@ -28,6 +28,17 @@ export function DeliveryPage() {
   const total = outputCount.data?.total;
   const available = formatBytes(storage.data?.filesystem_available_bytes ?? null);
 
+  const cleanupBanner = cleanup.isError ? (
+    <Alert variant="danger" detail={dataErrorMessage(cleanup.error)} action={{ label: <Trans>重试</Trans>, onAction: () => cleanup.mutate(undefined) }}>
+      <Trans>清理没有完成，请重试。</Trans>
+    </Alert>
+  ) : cleanup.isSuccess ? (
+    <Alert variant="info" action={{ label: <Trans>知道了</Trans>, onAction: () => cleanup.reset() }}>
+      <Trans>已检查 {cleanup.data.inspected} 条记录，移除 {cleanup.data.deleted} 条无效记录。磁盘文件没有变化。</Trans>
+      {cleanup.data.scan_limited ? <p className="mt-1"><Trans>本次只扫描了部分目录，仍可能有未检查的记录。</Trans></p> : null}
+    </Alert>
+  ) : null;
+
   return (
     <Page
       scroll={false}
@@ -63,21 +74,7 @@ export function DeliveryPage() {
         />
       }
     >
-      {cleanup.isError ? (
-        <div className="px-6 pt-4">
-          <Alert variant="danger" detail={dataErrorMessage(cleanup.error)} action={{ label: <Trans>重试</Trans>, onAction: () => cleanup.mutate(undefined) }}>
-            <Trans>清理没有完成，请重试。</Trans>
-          </Alert>
-        </div>
-      ) : cleanup.isSuccess ? (
-        <div className="px-6 pt-4">
-          <Alert variant="info" action={{ label: <Trans>知道了</Trans>, onAction: () => cleanup.reset() }}>
-            <Trans>已检查 {cleanup.data.inspected} 条记录，移除 {cleanup.data.deleted} 条无效记录。磁盘文件没有变化。</Trans>
-            {cleanup.data.scan_limited ? <p className="mt-1"><Trans>本次只扫描了部分目录，仍可能有未检查的记录。</Trans></p> : null}
-          </Alert>
-        </div>
-      ) : null}
-      <OutputsView key={projectId ?? 'all'} />
+      <OutputsView key={projectId ?? 'all'} banner={cleanupBanner} />
     </Page>
   );
 }

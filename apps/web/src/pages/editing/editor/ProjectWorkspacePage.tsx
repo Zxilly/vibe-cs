@@ -2473,7 +2473,6 @@ export function ProjectWorkspacePage() {
           className="fixed left-1/2 top-[calc(var(--h-titlebar)+var(--h-topbar)+0.5rem)] z-30 w-[min(40rem,calc(100%-2rem))] -translate-x-1/2 shadow-[var(--shadow-lg)]"
           variant="danger"
           detail={mutationErrorDetail ?? <Trans>检查作品版本、录制环境和交付状态后重试。</Trans>}
-          action={{ label: <Trans>关闭</Trans>, onAction: resetAllMutationErrors }}
           onDismiss={resetAllMutationErrors}
         >
           <Trans>操作没有完成</Trans>

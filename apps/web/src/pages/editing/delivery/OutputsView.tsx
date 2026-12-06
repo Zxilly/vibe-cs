@@ -4,7 +4,7 @@ import { t } from '@lingui/core/macro';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Trans } from '@lingui/react/macro';
 import { X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 
 import { dataErrorMessage } from '../../../data/errors';
 import { useDeleteOutput, useOutputList, useRevealOutput } from '../../../data/outputs';
@@ -62,9 +62,10 @@ function deletionNotice(result: DeleteOutputResult): string {
 
 export interface OutputsViewProps {
   readonly now?: Date | undefined;
+  readonly banner?: ReactNode | undefined;
 }
 
-export function OutputsView({ now }: OutputsViewProps) {
+export function OutputsView({ now, banner }: OutputsViewProps) {
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const projectId = params.get('project');
@@ -153,6 +154,7 @@ export function OutputsView({ now }: OutputsViewProps) {
       </Toolbar>
 
       <div className="flex min-h-0 flex-1 flex-col gap-5 overflow-y-auto p-6">
+        {banner}
         {notice === null ? null : (
           <Alert
             variant="info"
@@ -212,7 +214,7 @@ export function OutputsView({ now }: OutputsViewProps) {
             const showMediaColumn = items.some((output) => formatOutputMedia(output.media).length > 0);
             const columnsClass = showMediaColumn ? OUTPUT_ROW_COLUMNS : OUTPUT_ROW_COLUMNS_COMPACT;
             return (
-              <div className="@container/outputs overflow-hidden rounded-lg border border-divider bg-bg">
+              <div className="@container/outputs flex-none overflow-hidden rounded-lg border border-divider bg-bg">
                 <div
                   className={cn('grid h-10 border-b border-divider bg-surface-chrome text-xs font-medium text-neutral-700', columnsClass)}
                   aria-hidden="true"
@@ -243,13 +245,15 @@ export function OutputsView({ now }: OutputsViewProps) {
         )}
       </div>
 
-      <Pagination
-        page={page}
-        pageSize={OUTPUT_PAGE_SIZE}
-        total={outputs.data?.total ?? 0}
-        loading={outputs.isPending}
-        onPageChange={setPage}
-      />
+      {(outputs.data?.total ?? 0) > OUTPUT_PAGE_SIZE ? (
+        <Pagination
+          page={page}
+          pageSize={OUTPUT_PAGE_SIZE}
+          total={outputs.data?.total ?? 0}
+          loading={outputs.isPending}
+          onPageChange={setPage}
+        />
+      ) : null}
 
       <DeleteOutputDialog
         output={pendingDelete}

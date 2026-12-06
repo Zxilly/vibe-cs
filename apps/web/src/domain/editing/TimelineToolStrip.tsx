@@ -84,7 +84,7 @@ export function TimelineToolStrip({
       label: t`选择工具 (V)`,
       description: t`选择、移动和裁切时间轴片段`,
       unavailable: '',
-      icon: <MousePointer2 className="size-4" aria-hidden="true" />,
+      icon: <MousePointer2 className="size-4 shrink-0" aria-hidden="true" />,
       enabled: true,
       pressed: editTool === 'selection',
       action: () => onChangeTool('selection'),
@@ -93,7 +93,7 @@ export function TimelineToolStrip({
       label: t`手形工具 (H)`,
       description: t`拖动时间轴画布，不改变播放头或片段`,
       unavailable: '',
-      icon: <Hand className="size-4" aria-hidden="true" />,
+      icon: <Hand className="size-4 shrink-0" aria-hidden="true" />,
       enabled: true,
       pressed: editTool === 'hand',
       action: () => onChangeTool('hand'),
@@ -102,7 +102,7 @@ export function TimelineToolStrip({
       label: t`缩放工具 (Z)`,
       description: t`点击放大，Alt 点击缩小；以点击位置为锚点`,
       unavailable: '',
-      icon: <ZoomIn className="size-4" aria-hidden="true" />,
+      icon: <ZoomIn className="size-4 shrink-0" aria-hidden="true" />,
       enabled: true,
       pressed: editTool === 'zoom',
       action: () => onChangeTool('zoom'),
@@ -111,7 +111,7 @@ export function TimelineToolStrip({
       label: t`向前选择轨道工具 (A)`,
       description: t`选择点击位置及其右侧的片段；按 Shift 跨所有轨道`,
       unavailable: '',
-      icon: <MoveRight className="size-4" aria-hidden="true" />,
+      icon: <MoveRight className="size-4 shrink-0" aria-hidden="true" />,
       enabled: true,
       pressed: editTool === 'track_forward',
       action: () => onChangeTool('track_forward'),
@@ -120,7 +120,7 @@ export function TimelineToolStrip({
       label: t`向后选择轨道工具 (Shift+A)`,
       description: t`选择点击位置及其左侧的片段；按 Shift 跨所有轨道`,
       unavailable: '',
-      icon: <MoveLeft className="size-4" aria-hidden="true" />,
+      icon: <MoveLeft className="size-4 shrink-0" aria-hidden="true" />,
       enabled: true,
       pressed: editTool === 'track_backward',
       action: () => onChangeTool('track_backward'),
@@ -129,7 +129,7 @@ export function TimelineToolStrip({
       label: t`波纹编辑工具 (B)`,
       description: t`拖动片段边缘并实时移动后续片段；保留自由轨已有间隙`,
       unavailable: t`没有可波纹裁切的未锁定片段`,
-      icon: <ArrowRightFromLine className="size-4" aria-hidden="true" />,
+      icon: <ArrowRightFromLine className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canRippleTool,
       pressed: editTool === 'ripple',
       action: () => onChangeTool('ripple'),
@@ -138,7 +138,7 @@ export function TimelineToolStrip({
       label: t`剃刀工具 (C)`,
       description: t`点击切开片段；按 Shift 切开所有轨道，按 Alt 仅切开当前声道`,
       unavailable: t`没有可分割的未锁定片段`,
-      icon: <Scissors className="size-4" aria-hidden="true" />,
+      icon: <Scissors className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canRazorTool,
       pressed: editTool === 'razor',
       action: () => onChangeTool('razor'),
@@ -147,7 +147,7 @@ export function TimelineToolStrip({
       label: t`滑移工具 (Y)`,
       description: t`更换片段的源入点和源出点，不改变时间轴位置与时长`,
       unavailable: t`没有可滑移的未锁定媒体片段`,
-      icon: <MoveHorizontal className="size-4" aria-hidden="true" />,
+      icon: <MoveHorizontal className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canSlipTool,
       pressed: editTool === 'slip',
       action: () => onChangeTool('slip'),
@@ -156,7 +156,7 @@ export function TimelineToolStrip({
       label: t`滚动编辑工具 (N)`,
       description: t`移动相邻片段的剪辑点，不改变两个片段的总时长`,
       unavailable: t`没有可滚动编辑的未锁定相邻片段`,
-      icon: <BetweenHorizontalEnd className="size-4" aria-hidden="true" />,
+      icon: <BetweenHorizontalEnd className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canRollTool,
       pressed: editTool === 'rolling',
       action: () => onChangeTool('rolling'),
@@ -165,7 +165,7 @@ export function TimelineToolStrip({
       label: t`比率伸缩工具 (R)`,
       description: t`拖动片段终点改变播放速度和时长`,
       unavailable: t`没有可比率伸缩的未锁定媒体片段`,
-      icon: <Gauge className="size-4" aria-hidden="true" />,
+      icon: <Gauge className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canRateTool,
       pressed: editTool === 'rate',
       action: () => onChangeTool('rate'),
@@ -174,7 +174,7 @@ export function TimelineToolStrip({
       label: t`滑动工具 (U)`,
       description: t`移动中间片段并同时裁切相邻片段，不改变它的时长`,
       unavailable: t`没有具备可编辑相邻片段的未锁定 Story 片段`,
-      icon: <BetweenHorizontalStart className="size-4" aria-hidden="true" />,
+      icon: <BetweenHorizontalStart className="size-4 shrink-0" aria-hidden="true" />,
       enabled: canSlideTool,
       pressed: editTool === 'slide',
       action: () => onChangeTool('slide'),
@@ -232,15 +232,13 @@ export function TimelineToolStrip({
           items={folded.map((tool) => ({
             id: tool.label,
             label: (
-              <>
+              <span className="inline-flex min-w-0 items-center gap-2" title={tool.enabled ? tool.description : tool.unavailable}>
                 {tool.icon}
-                <span title={tool.enabled ? tool.description : tool.unavailable}>
-                  {tool.label}
-                  {tool.enabled ? null : <span className="ml-2 text-xs text-neutral-600">{tool.unavailable}</span>}
-                </span>
-              </>
+                <span className="truncate">{tool.label}</span>
+              </span>
             ),
             disabled: !tool.enabled,
+            disabledReason: tool.enabled ? undefined : tool.unavailable,
             current: tool.pressed,
             onSelect: tool.action,
           }))}

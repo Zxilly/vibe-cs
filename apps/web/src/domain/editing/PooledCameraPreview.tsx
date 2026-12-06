@@ -91,7 +91,12 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
       {target && (query.isError ? (
         <div role="alert" className="absolute inset-x-3 top-1/2 flex -translate-y-1/2 flex-col items-center gap-3 rounded-md border border-media-divider bg-media/90 p-4 text-center text-sm text-on-media">
           <p>{dataErrorMessage(query.error) ?? t`预演暂时不可用，请重试。`}</p>
-          <Button size="sm" variant="secondary" onClick={() => void query.refetch()}><Trans>重试</Trans></Button>
+          <Button
+            size="sm"
+            variant="secondary"
+            className="border-media-divider bg-white/10 text-on-media hover:not-disabled:bg-white/20 active:not-disabled:bg-white/25"
+            onClick={() => void query.refetch()}
+          ><Trans>重试</Trans></Button>
         </div>
       // oxlint-disable-next-line react/refs -- the loading state is shown only while neither a live nor a frozen preview exists
       ) : preview === undefined && (

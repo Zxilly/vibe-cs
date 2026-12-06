@@ -42,7 +42,7 @@ export function AudioTrackMixer({ tracks, storyTrackId, timelineTimeSeconds, dur
   return (
     <section className="flex size-full min-h-0 flex-col bg-bg" aria-label={t`音轨混音器`}>
       {showHeader ? <header className="flex h-[var(--h-panel-head)] flex-none items-center border-b border-divider px-3 text-xs font-semibold"><Trans>音轨混音器</Trans></header> : null}
-      <div className="flex min-h-0 flex-1 overflow-x-auto overflow-y-hidden p-2">
+      <div className="flex min-h-0 flex-1 overflow-x-auto overflow-y-auto p-2">
         {audioTracks.map((track) => (
           <AudioMixerStrip
             key={track.id}
@@ -123,7 +123,7 @@ function AudioMixerStrip({ track, timelineTimeSeconds, durationSeconds, fps, pla
       ? t`「读取」模式只回放自动化；切到「关」或「写入」后才能手动调整`
       : undefined);
   return (
-    <div className="grid w-28 flex-none grid-rows-[auto_auto_1fr_auto_auto] gap-2 border-r border-divider px-2 pb-2 last:border-r-0" aria-label={t`混音轨 ${track.name}`}>
+    <div className="grid w-28 flex-none grid-rows-[auto_auto_minmax(48px,1fr)_auto_auto_auto] gap-2 border-r border-divider px-2 pb-2 last:border-r-0" aria-label={t`混音轨 ${track.name}`}>
       <strong className="truncate text-center text-xs">{track.name}</strong>
       <NativeSelect
         aria-label={t`自动化模式 ${track.name}`}

@@ -1,6 +1,6 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { Ellipsis, FileX2, Film, FolderOpen, Play } from 'lucide-react';
+import { CircleAlert, Ellipsis, FileX2, Film, FolderOpen, Play } from 'lucide-react';
 import { useState } from 'react';
 
 import { useNativeShell } from '../../../data/nativeShell';
@@ -37,6 +37,9 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
   const [previewOpen, setPreviewOpen] = useState(false);
   const [copyNotice, setCopyNotice] = useState<string | null>(null);
   const usable = outputFileIsUsable(output.availability);
+  const failed = output.status === 'failed';
+  const failureDetail = output.error?.trim() ? output.error.trim() : null;
+  const failedLabel = output.output_kind === 'export' ? t`导出失败` : t`录制失败`;
   const title = output.output_kind === 'export' ? project?.name ?? output.title : output.title;
   const size = formatBytes(output.size_bytes);
   const stamp = formatTaskClock(output.updated_at, {
@@ -101,6 +104,11 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
                   <Play className="size-4" aria-hidden="true" />
                 </span>
               </>
+            ) : failed ? (
+              <span className="flex flex-col items-center justify-center gap-1 px-2 text-xs text-fail-text">
+                <CircleAlert className="size-4 text-fail-text" strokeWidth={1.6} aria-hidden="true" />
+                <span>{failedLabel}</span>
+              </span>
             ) : (
               <span className="flex flex-col items-center justify-center gap-1 px-2 text-xs text-neutral-600">
                 <FileX2 className="size-4 text-neutral-500" strokeWidth={1.6} aria-hidden="true" />
@@ -119,17 +127,25 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
           <button type="button" className="min-w-0 max-w-full truncate text-left font-mono text-xs text-neutral-600 hover:text-text hover:underline" title={shownPath} aria-label={t`查看 ${title} 的完整路径`} onClick={openDetails}>
             <span data-output-file-name>{pathParts.fileName}</span>
           </button>
-          {!showMediaColumn && !usable ? (
+          {failed ? (
+            <p className="line-clamp-2 text-xs text-fail-text" title={failureDetail ?? undefined}>
+              {failureDetail ?? failedLabel}
+            </p>
+          ) : !showMediaColumn && !usable ? (
             <p className="text-xs text-neutral-600"><Trans>记录仍在，文件已被移动或删除</Trans></p>
           ) : null}
         </div>
         <div className="flex min-w-0 flex-col justify-center gap-1 border-l border-divider px-4 py-2.5 text-xs text-neutral-600">
           <span className="font-mono tabular-nums text-text">{size ?? '—'}</span>
-          <span className="tabular-nums">{usable ? stamp : <Trans>文件缺失</Trans>}</span>
+          <span className={cn('tabular-nums', failed && 'text-fail-text')}>
+            {usable ? stamp : failed ? failedLabel : <Trans>文件缺失</Trans>}
+          </span>
         </div>
         {showMediaColumn ? (
           <div className="hidden min-w-0 items-center border-l border-divider px-4 py-2.5 text-xs tabular-nums text-neutral-700 @min-[1050px]/outputs:flex">
-            {usable ? facts.join(' · ') || '—' : <span className="text-neutral-600"><Trans>记录仍在，文件已被移动或删除</Trans></span>}
+            {usable ? facts.join(' · ') || '—' : failed ? (
+              <span className="line-clamp-2 text-fail-text" title={failureDetail ?? undefined}>{failureDetail ?? failedLabel}</span>
+            ) : <span className="text-neutral-600"><Trans>记录仍在，文件已被移动或删除</Trans></span>}
           </div>
         ) : null}
         <div data-output-actions className="col-span-3 flex flex-wrap items-center justify-end gap-1.5 border-t border-divider px-4 py-2.5 @min-[760px]/outputs:col-span-1 @min-[760px]/outputs:border-l @min-[760px]/outputs:border-t-0">
@@ -174,8 +190,20 @@ export function OutputCard({ output, project, showMediaColumn = true, onReveal, 
               </>
             )}
             {sourceTaskId === null ? null : <><dt className="text-neutral-600"><Trans>来源任务</Trans></dt><dd><RouteLink to={`/tasks/${encodeURIComponent(sourceTaskId)}`} size="sm"><Trans>查看任务</Trans></RouteLink></dd></>}
+            {failed ? (
+              <>
+                <dt className="text-neutral-600"><Trans>状态</Trans></dt>
+                <dd className="text-fail-text">{failedLabel}</dd>
+                {failureDetail === null ? null : (
+                  <>
+                    <dt className="text-neutral-600"><Trans>失败原因</Trans></dt>
+                    <dd className="break-words text-fail-text">{failureDetail}</dd>
+                  </>
+                )}
+              </>
+            ) : null}
           </dl>
-          {usable ? null : <p className="text-base text-neutral-700"><Trans>文件已不在原位，记录仍然保留。</Trans></p>}
+          {usable || failed ? null : <p className="text-base text-neutral-700"><Trans>文件已不在原位，记录仍然保留。</Trans></p>}
           <div className="flex flex-wrap items-center gap-2">
             {usable ? <Button size="sm" variant="secondary" onClick={() => onReveal(output)}><Trans>打开所在文件夹</Trans></Button> : null}
             <Button size="sm" variant="secondary" onClick={() => void copyPath()}><Trans>复制完整路径</Trans></Button>

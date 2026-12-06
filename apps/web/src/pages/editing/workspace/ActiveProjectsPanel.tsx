@@ -29,7 +29,7 @@ export function ActiveProjectsPanel() {
           <p className="text-sm text-neutral-600"><Trans>正在加载作品…</Trans></p>
           <ul
             aria-hidden="true"
-            className="flex flex-col divide-y divide-divider overflow-hidden rounded-lg border border-divider bg-bg"
+            className="flex flex-none flex-col divide-y divide-divider overflow-hidden rounded-lg border border-divider bg-bg"
           >
             {[0, 1].map((index) => (
               <li key={index} className="flex min-h-[var(--h-row-task)] items-center gap-3.5 px-4 py-3">
@@ -44,7 +44,7 @@ export function ActiveProjectsPanel() {
           </ul>
         </div>
       ) : projects.isError && projects.data === undefined ? null : rows.length === 0 ? null /* no 作品: the workbench leaves 继续 out */ : (
-        <ul className="flex flex-col divide-y divide-divider overflow-hidden rounded-lg border border-divider bg-bg">
+        <ul className="flex flex-none flex-col divide-y divide-divider overflow-hidden rounded-lg border border-divider bg-bg">
           {rows.map((project) => {
             const clipCount = project.document.tracks.reduce(
               (total, track) => total + track.clips.length,

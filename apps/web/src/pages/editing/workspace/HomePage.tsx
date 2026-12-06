@@ -72,7 +72,7 @@ export function HomePage({ intro }: HomePageProps = {}) {
         {intro}
 
         {noProjects ? null : (
-          <section className="flex flex-col gap-3" data-home-block="continue">
+          <section className="flex flex-none flex-col gap-3" data-home-block="continue">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <h2 className="text-lg font-medium"><Trans>继续</Trans></h2>
               <Button asChild variant="ghost" size="sm"><RouteLink to="/projects" className="no-underline"><Trans>全部作品</Trans><ArrowRight size={14} aria-hidden="true" /></RouteLink></Button>
@@ -84,7 +84,7 @@ export function HomePage({ intro }: HomePageProps = {}) {
         <FirstRunStrip />
         {libraryEmpty ? null : (
           <section
-            className={noProjects ? 'flex flex-col gap-3' : 'flex flex-col gap-3 border-t border-divider pt-5'}
+            className={noProjects ? 'flex flex-none flex-col gap-3' : 'flex flex-none flex-col gap-3 border-t border-divider pt-5'}
             data-home-block="new"
           >
             <div className="flex flex-wrap items-center justify-between gap-3">

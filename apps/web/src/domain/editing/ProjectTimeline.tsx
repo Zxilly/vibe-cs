@@ -34,7 +34,8 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import type { PointerEvent as ReactPointerEvent, ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 
 import { useAssetWaveform, useRecordedClipWaveform } from '../../data/mediaAssets';
 import { useNativeShell } from '../../data/nativeShell';
@@ -3132,18 +3133,6 @@ export function ProjectTimeline({
               <ZoomIn className="size-3.5" aria-hidden="true" />
               <Trans>缩放所选</Trans>
             </button>
-            <Tooltip content={readOnly ? t`时间轴当前只读` : canDelete ? t`删除所选片段 (Delete)` : t`所选片段位于锁定轨道`} side="top" wrap wrapFocusable={!canDelete}>
-              <button
-                type="button"
-                className="flex h-[var(--h-ctl-sm)] flex-none items-center gap-1 rounded-sm px-2 text-xs text-fail-text hover:bg-fail-surface disabled:pointer-events-none disabled:text-neutral-300"
-                aria-label={t`删除所选片段`}
-                disabled={!canDelete}
-                onClick={deleteSelected}
-              >
-                <Trash2 className="size-3.5" aria-hidden="true" />
-                <Trans>删除</Trans>
-              </button>
-            </Tooltip>
           </div>
         )}
         <TimelineZoomNavigator
@@ -3288,16 +3277,7 @@ export function ProjectTimeline({
         )}
       </Drawer>
       {clipContextMenu === null ? null : (
-        <div
-          role="menu"
-          aria-label={t`片段右键菜单`}
-          className="fixed z-[55] flex min-w-44 flex-col rounded-md border border-divider bg-bg py-1 shadow-[var(--shadow-md)]"
-          style={{
-            left: Math.min(clipContextMenu.x, Math.max(8, (globalThis.innerWidth || 1024) - 200)),
-            top: Math.min(clipContextMenu.y, Math.max(8, (globalThis.innerHeight || 768) - 260)),
-          }}
-          onPointerDown={(event) => event.stopPropagation()}
-        >
+        <ClipContextMenuPortal x={clipContextMenu.x} y={clipContextMenu.y} label={t`片段右键菜单`}>
           <button
             type="button"
             role="menuitem"
@@ -3371,7 +3351,7 @@ export function ProjectTimeline({
           >
             <Trans>删除所选片段</Trans>
           </button>
-        </div>
+        </ClipContextMenuPortal>
       )}
       <Dialog
         open={pendingDestructive !== null}
@@ -6760,4 +6740,56 @@ function pressFraction(event: React.PointerEvent<HTMLElement>): number {
   const bounds = event.currentTarget.getBoundingClientRect();
   if (bounds.width <= 0) return 0;
   return Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
+}
+
+function clampContextMenuPosition(
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+): { readonly left: number; readonly top: number } {
+  const margin = 8;
+  const viewportWidth = globalThis.innerWidth || 1024;
+  const viewportHeight = globalThis.innerHeight || 768;
+  const left = Math.max(margin, Math.min(x, viewportWidth - width - margin));
+  const fitsBelow = y + height + margin <= viewportHeight;
+  const top = fitsBelow
+    ? Math.max(margin, y)
+    : Math.max(margin, Math.min(y - height, viewportHeight - height - margin));
+  return { left, top };
+}
+
+function ClipContextMenuPortal({ x, y, label, children }: {
+  readonly x: number;
+  readonly y: number;
+  readonly label: string;
+  readonly children: ReactNode;
+}) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const initial = clampContextMenuPosition(x, y, 200, 240);
+
+  useLayoutEffect(() => {
+    const element = menuRef.current;
+    if (element === null) return;
+    const rect = element.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const next = clampContextMenuPosition(x, y, rect.width, rect.height);
+    element.style.left = `${next.left}px`;
+    element.style.top = `${next.top}px`;
+  }, [x, y]);
+
+  const menu = (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={label}
+      className="fixed z-[55] flex max-h-[calc(100vh-1rem)] min-w-44 flex-col overflow-y-auto rounded-md border border-divider bg-bg py-1 shadow-[var(--shadow-md)]"
+      style={{ left: initial.left, top: initial.top }}
+      onPointerDown={(event) => event.stopPropagation()}
+    >
+      {children}
+    </div>
+  );
+
+  return typeof document === 'undefined' ? menu : createPortal(menu, document.body);
 }

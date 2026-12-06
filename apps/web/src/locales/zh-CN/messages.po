@@ -4246,8 +4246,8 @@ msgstr "就绪"
 msgid "居中"
 msgstr "居中"
 
-#: src/app/shell/SideNav.tsx:243
-#: src/app/shell/SideNav.tsx:246
+#: src/app/shell/SideNav.tsx:248
+#: src/app/shell/SideNav.tsx:251
 msgid "展开侧栏"
 msgstr "展开侧栏"
 
@@ -5872,9 +5872,9 @@ msgstr "操作确认"
 msgid "擦除"
 msgstr "擦除"
 
-#: src/app/shell/SideNav.tsx:243
-#: src/app/shell/SideNav.tsx:246
-#: src/app/shell/SideNav.tsx:254
+#: src/app/shell/SideNav.tsx:248
+#: src/app/shell/SideNav.tsx:251
+#: src/app/shell/SideNav.tsx:259
 msgid "收起侧栏"
 msgstr "收起侧栏"
 
@@ -9002,7 +9002,7 @@ msgstr "穿墙"
 msgid "穿烟"
 msgstr "穿烟"
 
-#: src/app/shell/SideNav.tsx:245
+#: src/app/shell/SideNav.tsx:250
 msgid "窗口宽度不足 1100px，侧栏保持为图标条"
 msgstr "窗口宽度不足 1100px，侧栏保持为图标条"
 

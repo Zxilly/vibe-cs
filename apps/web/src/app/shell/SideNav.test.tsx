@@ -152,6 +152,14 @@ describe('SideNav modes', () => {
     expect(toggleRowIndex).toBeGreaterThan(settingsIndex);
     expect(footer).toContain('data-nav-toggle');
     expect(footer.slice(settingsIndex, settingsIndex + 400)).toContain('w-full');
+
+    const toggleRow = footer.slice(toggleRowIndex);
+    expect(toggleRow).toContain('h-[var(--h-nav-item)]');
+    expect(toggleRow).toContain('gap-3');
+    expect(toggleRow).toContain('px-3');
+    expect(toggleRow).toContain('border-0');
+    expect(toggleRow).toContain('text-base');
+    expect(toggleRow).toContain('flex-none opacity-70');
   });
 
   it('shows analysis destinations in analysis mode', () => {

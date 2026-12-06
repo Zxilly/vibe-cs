@@ -238,7 +238,12 @@ export function SideNav({ mode, collapsed, onToggleCollapsed, badges, className 
             size="sm"
             variant="ghost"
             data-nav-toggle
-            {...(isCollapsed ? {} : { className: 'w-full justify-start text-neutral-600 hover:text-text' })}
+            {...(isCollapsed
+              ? {}
+              : {
+                  className:
+                    'h-[var(--h-nav-item)] w-full justify-start gap-3 rounded-sm border-0 px-3 text-base text-neutral-600 hover:text-text',
+                })}
             disabled={viewportFolded}
             aria-label={isCollapsed ? t`展开侧栏` : t`收起侧栏`}
             {...(viewportFolded
@@ -250,8 +255,8 @@ export function SideNav({ mode, collapsed, onToggleCollapsed, badges, className 
               <PanelLeftOpen size={16} strokeWidth={1.5} aria-hidden="true" />
             ) : (
               <>
-                <PanelLeftClose size={16} strokeWidth={1.5} aria-hidden="true" />
-                <span className="truncate text-sm">{t`收起侧栏`}</span>
+                <PanelLeftClose size={16} strokeWidth={1.5} aria-hidden="true" className="flex-none opacity-70" />
+                <span className="min-w-0 truncate text-base">{t`收起侧栏`}</span>
               </>
             )}
           </Button>

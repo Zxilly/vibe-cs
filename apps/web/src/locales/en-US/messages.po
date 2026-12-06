@@ -4247,8 +4247,8 @@ msgstr "Ready"
 msgid "居中"
 msgstr "Center"
 
-#: src/app/shell/SideNav.tsx:243
-#: src/app/shell/SideNav.tsx:246
+#: src/app/shell/SideNav.tsx:248
+#: src/app/shell/SideNav.tsx:251
 msgid "展开侧栏"
 msgstr "Expand sidebar"
 
@@ -5873,9 +5873,9 @@ msgstr "Action confirmation"
 msgid "擦除"
 msgstr "Ripple Delete"
 
-#: src/app/shell/SideNav.tsx:243
-#: src/app/shell/SideNav.tsx:246
-#: src/app/shell/SideNav.tsx:254
+#: src/app/shell/SideNav.tsx:248
+#: src/app/shell/SideNav.tsx:251
+#: src/app/shell/SideNav.tsx:259
 msgid "收起侧栏"
 msgstr "Collapse sidebar"
 
@@ -9003,7 +9003,7 @@ msgstr "Wallbang"
 msgid "穿烟"
 msgstr "Through smoke"
 
-#: src/app/shell/SideNav.tsx:245
+#: src/app/shell/SideNav.tsx:250
 msgid "窗口宽度不足 1100px，侧栏保持为图标条"
 msgstr "The window is under 1100px wide, so the sidebar stays an icon rail"
 

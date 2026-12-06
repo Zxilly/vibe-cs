@@ -1,59 +1,104 @@
 // csgo_foliage_vulkan_60_vs 8-0 (sway/flutter) and 10-0 (two noise layers).
 // COLOR drives the motion masks and pixel response. The authored volume is
 // linear, wraps in all three axes and is sampled in Source world coordinates.
-export const FOLIAGE_WIND = `
-#if (defined(MAP_FOLIAGE_WIND) || defined(MAP_FOLIAGE_VERTEX_LIGHTING)) && !defined(MAP_BLEND_HEIGHT)
-  attribute vec4 mapColor;
-#endif
-#ifdef MAP_FOLIAGE_VERTEX_LIGHTING
-  varying vec2 vFoliageHeightAlpha;
-#endif
-#ifdef MAP_FOLIAGE_WIND
-  uniform highp sampler3D foliageWindNoise;
-  uniform float mapMaterialTime;
-  uniform vec3 foliageWindDirection;
-  uniform float foliageWindStrength;
-  vec3 signedWindNoise(vec3 p) {
-    return textureLod(foliageWindNoise, p, 0.0).rgb * 2.0 - 1.0;
+import type { Vector3, Vector4 } from 'three';
+import { clamp, dot, float, length, mix, pow, vec3 } from 'three/tsl';
+import type { Node, Texture3DNode, UniformNode } from 'three/webgpu';
+
+export interface FoliageWindSharedUniforms {
+  readonly foliageWindNoise: Texture3DNode;
+  readonly mapMaterialTime: UniformNode<'float', number>;
+  readonly foliageWindDirection: UniformNode<'vec3', Vector3>;
+  readonly foliageWindStrength: UniformNode<'float', number>;
+}
+
+export type FoliageWindUniforms =
+  | (FoliageWindSharedUniforms & {
+    readonly mode: 'sway';
+    readonly foliageSway: UniformNode<'vec4', Vector4>;
+    readonly foliageFlutter: UniformNode<'vec4', Vector4>;
+  })
+  | (FoliageWindSharedUniforms & {
+    readonly mode: 'noise';
+    readonly useEnvWind: boolean;
+    readonly foliageNoiseScale0: UniformNode<'vec3', Vector3>;
+    readonly foliageNoiseScale1: UniformNode<'vec3', Vector3>;
+    readonly foliageNoiseSpeed0: UniformNode<'vec3', Vector3>;
+    readonly foliageNoiseSpeed1: UniformNode<'vec3', Vector3>;
+    readonly foliageNoiseShape: UniformNode<'vec4', Vector4>;
+  });
+
+function signedWindNoise(volume: Texture3DNode, p: Node<'vec3'>): Node<'vec3'> {
+  return volume.sample(p).level(float(0)).rgb.mul(2.0).sub(1.0);
+}
+
+/**
+ * Evaluates CS2 foliage vertex displacement in Source world coordinates (Z up).
+ * Caller converts the returned Source offset `(x, y, z)` to Three world `(x, z, -y)`.
+ */
+export function tslFoliageWindOffset(
+  sourcePosNode: Node<'vec3'>,
+  paintNode: Node<'vec4'>,
+  wind: FoliageWindUniforms,
+): Node<'vec3'> {
+  const { foliageWindNoise, mapMaterialTime, foliageWindDirection, foliageWindStrength } = wind;
+
+  if (wind.mode === 'sway') {
+    const { foliageSway, foliageFlutter } = wind;
+    const height = paintNode.y.mul(2.0).sub(1.0);
+    const swayUv = sourcePosNode.add(vec3(100.0, 0.0, 50.0).mul(height))
+      .mul(vec3(0.00075, 0.00075, 0.00005))
+      .mul(foliageSway.z)
+      .add(vec3(-0.3, 0.0, -0.03).mul(foliageSway.y).mul(mapMaterialTime));
+    const rawMask = foliageWindNoise.sample(swayUv.mul(vec3(0.4, 0.4, 0.125))).level(float(0)).z;
+    const mask = clamp(rawMask.mul(rawMask).mul(1.5), 0.0, 1.0);
+    const noise = signedWindNoise(foliageWindNoise, swayUv).xy;
+    const swayDirection = vec3(noise, noise.y.mul(0.5)).mul(0.5);
+    const sway = swayDirection.mul(mask).add(foliageWindDirection)
+      .mul(pow(paintNode.x, foliageSway.w))
+      .mul(foliageWindStrength)
+      .mul(foliageSway.x.mul(150.0))
+      .mul(mask);
+    const flutterUv = sourcePosNode.add(vec3(10.0, 5.0, 5.0).mul(height))
+      .mul(vec3(0.0025, 0.0025, 0.0005))
+      .mul(foliageFlutter.z)
+      .add(vec3(-0.35, 0.0, 0.1).mul(foliageFlutter.y).mul(mapMaterialTime));
+    const flutter = signedWindNoise(foliageWindNoise, flutterUv)
+      .mul(foliageWindDirection.add(swayDirection))
+      .mul(foliageWindStrength)
+      .mul(foliageFlutter.x.mul(25.0))
+      .mul(pow(paintNode.z, foliageFlutter.w));
+    const sag = length(sway.xy).add(length(flutter.xy)).mul(0.314);
+    return sway.add(flutter).sub(vec3(0.0, 0.0, sag));
   }
-  #ifdef MAP_FOLIAGE_SWAY
-    uniform vec4 foliageSway;
-    uniform vec4 foliageFlutter;
-    vec3 foliageOffset(vec3 source, vec4 paint) {
-      float height = 2.0 * paint.y - 1.0;
-      vec3 swayUv = (source + height * vec3(100.0, 0.0, 50.0))
-        * vec3(0.00075, 0.00075, 0.00005) * foliageSway.z
-        + vec3(-0.3, 0.0, -0.03) * foliageSway.y * mapMaterialTime;
-      float mask = textureLod(foliageWindNoise, swayUv * vec3(0.4, 0.4, 0.125), 0.0).z;
-      mask = clamp(mask * mask * 1.5, 0.0, 1.0);
-      vec2 noise = signedWindNoise(swayUv).xy;
-      vec3 swayDirection = vec3(noise, noise.y * 0.5) * 0.5;
-      vec3 sway = (swayDirection * mask + foliageWindDirection) * pow(paint.x, foliageSway.w)
-        * foliageWindStrength * (150.0 * foliageSway.x) * mask;
-      vec3 flutterUv = (source + height * vec3(10.0, 5.0, 5.0))
-        * vec3(0.0025, 0.0025, 0.0005) * foliageFlutter.z
-        + vec3(-0.35, 0.0, 0.1) * foliageFlutter.y * mapMaterialTime;
-      vec3 flutter = signedWindNoise(flutterUv) * (foliageWindDirection + swayDirection)
-        * foliageWindStrength * (25.0 * foliageFlutter.x) * pow(paint.z, foliageFlutter.w);
-      return sway + flutter - vec3(0.0, 0.0, 0.314 * (length(sway.xy) + length(flutter.xy)));
-    }
-  #else
-    uniform vec3 foliageNoiseScales[2];
-    uniform vec3 foliageNoiseSpeeds[2];
-    uniform vec4 foliageNoiseShape;
-    vec3 foliageNoiseOffset(vec3 source, vec3 scale, vec3 speed, float strength, float mask) {
-      vec3 noise = signedWindNoise(source * scale * 0.001 + speed * mapMaterialTime);
-      #ifdef MAP_FOLIAGE_ENV_WIND
-        noise *= mix(0.33, 1.0, dot(noise, foliageWindDirection)) * foliageWindStrength;
-      #endif
-      return noise * strength * mask;
-    }
-    vec3 foliageOffset(vec3 source, vec4 paint) {
-      return foliageNoiseOffset(source, foliageNoiseScales[0], foliageNoiseSpeeds[0],
-        foliageNoiseShape.x, pow(paint.x, foliageNoiseShape.y))
-        + foliageNoiseOffset(source, foliageNoiseScales[1], foliageNoiseSpeeds[1],
-        foliageNoiseShape.z, pow(paint.z, foliageNoiseShape.w));
-    }
-  #endif
-#endif
-`;
+
+  const noiseOffset = (
+    scale: Node<'vec3'>,
+    speed: Node<'vec3'>,
+    strength: Node<'float'>,
+    mask: Node<'float'>,
+  ): Node<'vec3'> => {
+    const sample = signedWindNoise(
+      foliageWindNoise,
+      sourcePosNode.mul(scale).mul(0.001).add(speed.mul(mapMaterialTime)),
+    );
+    const scaled = wind.useEnvWind
+      ? sample.mul(mix(float(0.33), float(1.0), dot(sample, foliageWindDirection))).mul(foliageWindStrength)
+      : sample;
+    return scaled.mul(strength).mul(mask);
+  };
+
+  const first = noiseOffset(
+    wind.foliageNoiseScale0,
+    wind.foliageNoiseSpeed0,
+    wind.foliageNoiseShape.x,
+    pow(paintNode.x, wind.foliageNoiseShape.y),
+  );
+  const second = noiseOffset(
+    wind.foliageNoiseScale1,
+    wind.foliageNoiseSpeed1,
+    wind.foliageNoiseShape.z,
+    pow(paintNode.z, wind.foliageNoiseShape.w),
+  );
+  return first.add(second);
+}

@@ -3,35 +3,66 @@ import {
   ClampToEdgeWrapping, CompressedArrayTexture, CompressedCubeTexture, CompressedTexture, DataTexture, LinearFilter, LinearMipmapLinearFilter,
   NoColorSpace, RED_GREEN_RGTC2_Format, RED_RGTC1_Format, RedFormat, RepeatWrapping, RGB_BPTC_UNSIGNED_Format, RGB_S3TC_DXT1_Format,
   RGBFormat, RGBA_BPTC_Format, RGBA_S3TC_DXT5_Format, RGBAFormat, RGFormat, SRGBColorSpace, UnsignedInt5999Type, type Texture,
-  type WebGLRenderer,
 } from 'three';
+import type { WebGPURenderer } from 'three/webgpu';
 
 import type { AssetTexture, TextureEncoding } from '../../data/assetContainer';
 import type { MapBackdrop, MapLocalIbl } from '../../data/mapSceneBinary';
 
-// Three clamps this request to capabilities.getMaxAnisotropy() at upload.
+// Three clamps this request to renderer.getMaxAnisotropy() at upload.
 const ANISOTROPY = 16;
 
-export function textureAnisotropy(texture: Texture, renderer: WebGLRenderer): number {
-  return Math.max(1, Math.min(texture.anisotropy, renderer.capabilities.getMaxAnisotropy()));
+export type AnisotropyRenderer = Pick<WebGPURenderer, 'getMaxAnisotropy'>;
+export type FeatureRenderer = Pick<WebGPURenderer, 'hasFeature'>;
+
+export function textureAnisotropy(texture: Texture, renderer: AnisotropyRenderer): number {
+  return Math.max(1, Math.min(texture.anisotropy, renderer.getMaxAnisotropy()));
 }
+
 // BC1 is opaque colour here; its alpha variant would punch holes into walls.
 const COMPRESSED_FORMATS = {
   bc1: RGB_S3TC_DXT1_Format, bc3: RGBA_S3TC_DXT5_Format, bc4: RED_RGTC1_Format, bc5: RED_GREEN_RGTC2_Format, bc6h: RGB_BPTC_UNSIGNED_Format, bc7: RGBA_BPTC_Format,
 } as const;
 
-/** The sky cube's blocks are BC6H. */
+/** WebGPU feature covering all BC1–BC7 block-compressed formats (including BC6H/BC7 BPTC). */
+export const CUBE_FEATURE = 'texture-compression-bc';
+
+/** The sky cube's blocks are BC6H (BPTC). */
 export const CUBE_EXTENSION = 'EXT_texture_compression_bptc';
 
 /**
- * The WebGL extension a texture needs, null where none is. Without it Three
- * skips the upload and still draws: black surfaces, or every baked shadow gone.
+ * The WebGPU feature a texture encoding needs, or null for uncompressed textures.
+ * Under Three's WebGPURenderer, `hasFeature('texture-compression-bc')` covers
+ * BC1/BC3/BC4/BC5/BC6H/BC7 on WebGPU and maps cleanly onto WebGL fallback extensions.
+ */
+export function textureFeature(encoding: TextureEncoding): string | null {
+  if (encoding === 'rgba8' || encoding === 'r8') return null;
+  return CUBE_FEATURE;
+}
+
+/**
+ * The compression capability key a texture needs, null where none is.
+ * Kept alongside `textureFeature` so callers can inspect fine-grained BC family requirements.
  */
 export function textureExtension(encoding: TextureEncoding, srgb: boolean): string | null {
   if (encoding === 'bc1' || encoding === 'bc3') return srgb ? 'WEBGL_compressed_texture_s3tc_srgb' : 'WEBGL_compressed_texture_s3tc';
   if (encoding === 'bc4' || encoding === 'bc5') return 'EXT_texture_compression_rgtc';
-  if (encoding === 'bc6h' || encoding === 'bc7') return 'EXT_texture_compression_bptc';
+  if (encoding === 'bc6h' || encoding === 'bc7') return CUBE_EXTENSION;
   return null;
+}
+
+/** Returns true when the renderer supports BC6H/BC7 (BPTC) block compression. */
+export function hasBptcSupport(renderer: FeatureRenderer): boolean {
+  return renderer.hasFeature(CUBE_FEATURE) || renderer.hasFeature(CUBE_EXTENSION);
+}
+
+/** Returns true when the renderer can upload textures with the given encoding. */
+export function hasTextureSupport(renderer: FeatureRenderer, encoding: TextureEncoding, srgb = false): boolean {
+  const feature = textureFeature(encoding);
+  if (feature === null) return true;
+  if (renderer.hasFeature(feature)) return true;
+  const legacy = textureExtension(encoding, srgb);
+  return legacy !== null && renderer.hasFeature(legacy);
 }
 
 /** Layers with identical storage layout keep their encoded mip chains and sampling. */

@@ -1,31 +1,67 @@
 import {
   Data3DTexture, DataTexture, FloatType, LinearFilter, RedFormat, RGBFormat, RGBAFormat, UnsignedInt5999Type, Vector3,
 } from 'three';
+import {
+  Break, If, Loop, all, clamp, dot, equal, float, int, ivec2, select, texture, texture3D,
+  textureLoad, uniform, vec3, vec4,
+} from 'three/tsl';
+import type { Node, Texture3DNode, TextureNode, UniformNode } from 'three/webgpu';
 
 import type { MapLightProbe } from '../../data/mapSceneBinary';
 
-/** Uniform objects shared by the actors and voxel smoke of one renderer. */
-export function mapActorProbeUniforms() {
+const PLACEHOLDER_ACTOR_PROBES = new Data3DTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, 1);
+const PLACEHOLDER_PROBE_CUBE = (() => {
+  const tex = new Data3DTexture(new Uint32Array([0]), 1, 1, 1);
+  tex.format = RGBFormat;
+  tex.type = UnsignedInt5999Type;
+  tex.minFilter = tex.magFilter = LinearFilter;
+  return tex;
+})();
+const PLACEHOLDER_PROBE_SUN = (() => {
+  const tex = new Data3DTexture(new Uint8Array([255]), 1, 1, 1);
+  tex.format = RedFormat;
+  tex.minFilter = tex.magFilter = LinearFilter;
+  return tex;
+})();
+const PLACEHOLDER_PROBE_BOXES = new DataTexture(new Float32Array(24), 6, 1, RGBAFormat, FloatType);
+
+export interface DirectionalActorProbeUniforms {
+  readonly actorProbes: Texture3DNode;
+  readonly probeOrigin: UniformNode<'vec3', Vector3>;
+  readonly probeInvSize: UniformNode<'vec3', Vector3>;
+  readonly probeHalfTexel: UniformNode<'vec3', Vector3>;
+  readonly hasActorProbes: UniformNode<'bool', boolean>;
+  readonly actorProbeCube: Texture3DNode;
+  readonly actorProbeSun: Texture3DNode;
+  readonly actorProbeBoxes: TextureNode;
+  readonly actorProbeFaceSize: UniformNode<'vec3', Vector3>;
+  readonly actorProbeBoxCount: UniformNode<'int', number>;
+}
+
+export type MapActorProbeUniforms = DirectionalActorProbeUniforms;
+
+/** Uniform TSL nodes shared by the actors, foliage, ambient cables, and voxel smoke of one renderer. */
+export function createDirectionalActorProbeUniforms(): DirectionalActorProbeUniforms {
   return {
-    actorProbes: { value: null as Data3DTexture | null },
-    probeOrigin: { value: new Vector3() },
-    probeInvSize: { value: new Vector3() },
-    probeHalfTexel: { value: new Vector3() },
-    hasActorProbes: { value: false },
-    actorProbeCube: { value: null as Data3DTexture | null },
-    actorProbeSun: { value: null as Data3DTexture | null },
-    actorProbeBoxes: { value: null as DataTexture | null },
-    actorProbeFaceSize: { value: new Vector3() },
-    actorProbeBoxCount: { value: 0 },
+    actorProbes: texture3D(PLACEHOLDER_ACTOR_PROBES),
+    probeOrigin: uniform(new Vector3()),
+    probeInvSize: uniform(new Vector3()),
+    probeHalfTexel: uniform(new Vector3()),
+    hasActorProbes: uniform(false),
+    actorProbeCube: texture3D(PLACEHOLDER_PROBE_CUBE),
+    actorProbeSun: texture3D(PLACEHOLDER_PROBE_SUN),
+    actorProbeBoxes: texture(PLACEHOLDER_PROBE_BOXES),
+    actorProbeFaceSize: uniform(new Vector3(1, 1, 1)),
+    actorProbeBoxCount: uniform(0, 'int'),
   };
 }
 
-export type MapActorProbeUniforms = ReturnType<typeof mapActorProbeUniforms>;
-
 type Placement = { x: number; y: number; z: number; index: number; probe: MapLightProbe };
 
-/** Pack whole boxes into depth layers. All six faces share a layout; clamping
- * to the outer texel centres isolates neighboring volumes without gutters. */
+/**
+ * Pack whole boxes into depth layers. All six faces share a layout; clamping
+ * to the outer texel centres isolates neighboring volumes without gutters.
+ */
 function packBoxes(probes: readonly MapLightProbe[]) {
   const sorted = probes.map((probe, index) => ({ probe, index }))
     .toSorted((a, b) => b.probe.dimensions[2] - a.probe.dimensions[2] || b.probe.dimensions[1] - a.probe.dimensions[1]);
@@ -61,16 +97,22 @@ function packBoxes(probes: readonly MapLightProbe[]) {
   return best!;
 }
 
-const loadedVolumes = new WeakMap<MapActorProbeUniforms, readonly MapLightProbe[]>();
+const loadedVolumes = new WeakMap<DirectionalActorProbeUniforms, readonly MapLightProbe[]>();
 
-/** The world figures and the in-eye pass borrow the same map-owned textures. */
-export function setActorLightProbeVolume(uniforms: MapActorProbeUniforms, probes: readonly MapLightProbe[] | null): void {
+/** The world figures, foliage, and in-eye pass borrow the same map-owned textures. */
+export function setActorLightProbeVolume(
+  uniforms: DirectionalActorProbeUniforms,
+  probes: readonly MapLightProbe[] | null,
+): void {
   if (probes?.length && loadedVolumes.get(uniforms) === probes) return;
   if (!probes?.length && uniforms.actorProbeBoxCount.value === 0) return;
-  uniforms.actorProbeCube.value?.dispose();
-  uniforms.actorProbeSun.value?.dispose();
-  uniforms.actorProbeBoxes.value?.dispose();
-  uniforms.actorProbeCube.value = uniforms.actorProbeSun.value = uniforms.actorProbeBoxes.value = null;
+  if (uniforms.actorProbeCube.value !== PLACEHOLDER_PROBE_CUBE) uniforms.actorProbeCube.value.dispose();
+  if (uniforms.actorProbeSun.value !== PLACEHOLDER_PROBE_SUN) uniforms.actorProbeSun.value.dispose();
+  if (uniforms.actorProbeBoxes.value !== PLACEHOLDER_PROBE_BOXES) uniforms.actorProbeBoxes.value.dispose();
+  uniforms.actorProbeCube.value = PLACEHOLDER_PROBE_CUBE;
+  uniforms.actorProbeSun.value = PLACEHOLDER_PROBE_SUN;
+  uniforms.actorProbeBoxes.value = PLACEHOLDER_PROBE_BOXES;
+  uniforms.actorProbeFaceSize.value.set(1, 1, 1);
   uniforms.actorProbeBoxCount.value = 0;
   loadedVolumes.delete(uniforms);
   if (!probes?.length) return;
@@ -107,9 +149,9 @@ export function setActorLightProbeVolume(uniforms: MapActorProbeUniforms, probes
   irradiance.type = UnsignedInt5999Type;
   const visibility = new Data3DTexture(sun, width, height, depth);
   visibility.format = RedFormat;
-  for (const texture of [irradiance, visibility]) {
-    texture.minFilter = texture.magFilter = LinearFilter;
-    texture.needsUpdate = true;
+  for (const tex of [irradiance, visibility]) {
+    tex.minFilter = tex.magFilter = LinearFilter;
+    tex.needsUpdate = true;
   }
   const metadata = new DataTexture(boxes, 6, probes.length, RGBAFormat, FloatType);
   metadata.needsUpdate = true;
@@ -121,76 +163,92 @@ export function setActorLightProbeVolume(uniforms: MapActorProbeUniforms, probes
   loadedVolumes.set(uniforms, probes);
 }
 
-export const MAP_ACTOR_PROBES = `
-uniform highp sampler3D actorProbes;
-uniform vec3 probeOrigin;
-uniform vec3 probeInvSize;
-uniform vec3 probeHalfTexel;
-uniform bool hasActorProbes;
-
-vec4 sampleActorProbe(vec3 world) {
-  vec3 source = vec3(world.x, -world.z, world.y);
-  return texture(actorProbes, (source - probeOrigin) * probeInvSize + probeHalfTexel);
+/** Samples the coarse legacy 3D actor probe grid in Three world coordinates. */
+export function tslSampleActorProbe(
+  worldPosNode: Node<'vec3'>,
+  uniforms: DirectionalActorProbeUniforms,
+): Node<'vec4'> {
+  const source = vec3(worldPosNode.x, worldPosNode.z.negate(), worldPosNode.y);
+  const uvw = source.sub(uniforms.probeOrigin).mul(uniforms.probeInvSize).add(uniforms.probeHalfTexel);
+  return uniforms.actorProbes.sample(uvw).level(float(0)).rgba;
 }
 
-vec3 actorProbeIrradiance(vec4 probe) {
-  return probe.rgb * probe.rgb * 4.0;
-}
-`;
-
-export const DIRECTIONAL_ACTOR_PROBES = `
-uniform highp sampler3D actorProbeCube;
-uniform highp sampler3D actorProbeSun;
-uniform highp sampler2D actorProbeBoxes;
-uniform vec3 actorProbeFaceSize;
-uniform int actorProbeBoxCount;
-
-vec4 actorProbeBox(int index, int column) {
-  return texelFetch(actorProbeBoxes, ivec2(column, index), 0);
+/** Decodes legacy actor probe RGB to linear irradiance. */
+export function tslActorProbeIrradiance(probeNode: Node<'vec4'>): Node<'vec3'> {
+  return probeNode.rgb.mul(probeNode.rgb).mul(4.0);
 }
 
-vec4 sampleDirectionalActorProbe(vec3 worldPos, vec3 worldNormal) {
-  vec4 p = vec4(worldPos.x, -worldPos.z, worldPos.y, 1.0);
-  int selected = 0;
-  vec3 uv = vec3(0.0);
-  float nearest = 1e30;
-  for (int i = 0; i < actorProbeBoxCount; i++) {
-    vec3 q = vec3(dot(p, actorProbeBox(i, 0)), dot(p, actorProbeBox(i, 1)), dot(p, actorProbeBox(i, 2)));
-    vec3 outside = q - clamp(q, 0.0, 1.0);
-    if (all(equal(outside, vec3(0.0)))) {
-      selected = i;
-      uv = q;
-      break;
-    }
-    outside *= actorProbeBox(i, 3).xyz;
-    float distanceSquared = dot(outside, outside);
-    if (distanceSquared < nearest) {
-      nearest = distanceSquared;
-      selected = i;
-      uv = q;
-    }
-  }
-  vec3 size = actorProbeBox(selected, 5).xyz;
-  vec3 texel = actorProbeBox(selected, 4).xyz + clamp(uv * size, vec3(0.5), size - 0.5);
-  vec3 n = vec3(worldNormal.x, -worldNormal.z, worldNormal.y);
-  vec3 negative = mix(vec3(0.0), vec3(actorProbeFaceSize.y), lessThan(n, vec3(0.0)));
-  vec3 invSize = 1.0 / (actorProbeFaceSize * vec3(3.0, 2.0, 1.0));
-  vec3 cx = texture(actorProbeCube, (texel + vec3(0.0, negative.x, 0.0)) * invSize).rgb;
-  vec3 cy = texture(actorProbeCube, (texel + vec3(actorProbeFaceSize.x, negative.y, 0.0)) * invSize).rgb;
-  vec3 cz = texture(actorProbeCube, (texel + vec3(2.0 * actorProbeFaceSize.x, negative.z, 0.0)) * invSize).rgb;
-  float sun = texture(actorProbeSun, texel / actorProbeFaceSize).r;
-  return vec4(cx * n.x * n.x + cy * n.y * n.y + cz * n.z * n.z, sun);
+/**
+ * Samples the packed 6-face directional ambient cube volumes (`actorProbeCube` +
+ * `actorProbeSun`) at `worldPosNode` along `worldNormalNode`.
+ */
+export function tslSampleDirectionalActorProbe(
+  worldPosNode: Node<'vec3'>,
+  worldNormalNode: Node<'vec3'>,
+  uniforms: DirectionalActorProbeUniforms,
+): Node<'vec4'> {
+  const boxTexel = (index: Node<'int'>, column: number): Node<'vec4'> =>
+    textureLoad(uniforms.actorProbeBoxes, ivec2(int(column), index), int(0));
+
+  const p = vec4(worldPosNode.x, worldPosNode.z.negate(), worldPosNode.y, 1.0);
+  const selected = int(0).toVar();
+  const boxUv = vec3(0.0).toVar();
+  const nearest = float(1e30).toVar();
+
+  Loop({ start: int(0), end: uniforms.actorProbeBoxCount, type: 'int', condition: '<' }, ({ i }) => {
+    const q = vec3(
+      dot(p, boxTexel(i, 0)),
+      dot(p, boxTexel(i, 1)),
+      dot(p, boxTexel(i, 2)),
+    );
+    const outside = q.sub(clamp(q, 0.0, 1.0)).toVar();
+    If(all(equal(outside, vec3(0.0))), () => {
+      selected.assign(i);
+      boxUv.assign(q);
+      Break();
+    });
+    outside.mulAssign(boxTexel(i, 3).xyz);
+    const distanceSquared = dot(outside, outside);
+    If(distanceSquared.lessThan(nearest), () => {
+      nearest.assign(distanceSquared);
+      selected.assign(i);
+      boxUv.assign(q);
+    });
+  });
+
+  const size = boxTexel(selected, 5).xyz;
+  const texel = boxTexel(selected, 4).xyz.add(clamp(boxUv.mul(size), vec3(0.5), size.sub(0.5)));
+  const n = vec3(worldNormalNode.x, worldNormalNode.z.negate(), worldNormalNode.y);
+  const faceSize = uniforms.actorProbeFaceSize;
+  const negative = vec3(
+    select(n.x.lessThan(0.0), faceSize.y, float(0.0)),
+    select(n.y.lessThan(0.0), faceSize.y, float(0.0)),
+    select(n.z.lessThan(0.0), faceSize.y, float(0.0)),
+  );
+  const invSize = vec3(1.0).div(faceSize.mul(vec3(3.0, 2.0, 1.0)));
+  const cx = uniforms.actorProbeCube.sample(texel.add(vec3(0.0, negative.x, 0.0)).mul(invSize)).level(float(0)).rgb;
+  const cy = uniforms.actorProbeCube.sample(texel.add(vec3(faceSize.x, negative.y, 0.0)).mul(invSize)).level(float(0)).rgb;
+  const cz = uniforms.actorProbeCube.sample(texel.add(vec3(faceSize.x.mul(2.0), negative.z, 0.0)).mul(invSize)).level(float(0)).rgb;
+  const sun = uniforms.actorProbeSun.sample(texel.div(faceSize)).level(float(0)).r;
+  const irradiance = cx.mul(n.x).mul(n.x).add(cy.mul(n.y).mul(n.y)).add(cz.mul(n.z).mul(n.z));
+  return vec4(irradiance, sun);
 }
 
-// RGB is linear irradiance; alpha is baked visibility to the map sun.
-vec4 evaluateDirectionalActorProbe(vec3 worldPos, vec3 worldNormal) {
-  vec4 lighting = vec4(0.5, 0.5, 0.5, 1.0);
-  if (actorProbeBoxCount > 0) {
-    lighting = sampleDirectionalActorProbe(worldPos, worldNormal);
-  } else if (hasActorProbes) {
-    vec4 probe = sampleActorProbe(worldPos);
-    lighting = vec4(actorProbeIrradiance(probe), probe.a);
-  }
+/**
+ * Evaluates directional actor probe lighting in Three world coordinates.
+ * RGB is linear irradiance; alpha is baked visibility to the map sun.
+ */
+export function tslEvaluateDirectionalActorProbe(
+  worldPosNode: Node<'vec3'>,
+  worldNormalNode: Node<'vec3'>,
+  uniforms: DirectionalActorProbeUniforms,
+): Node<'vec4'> {
+  const lighting = vec4(0.5, 0.5, 0.5, 1.0).toVar();
+  If(uniforms.actorProbeBoxCount.greaterThan(int(0)), () => {
+    lighting.assign(tslSampleDirectionalActorProbe(worldPosNode, worldNormalNode, uniforms));
+  }).ElseIf(uniforms.hasActorProbes, () => {
+    const probe = tslSampleActorProbe(worldPosNode, uniforms);
+    lighting.assign(vec4(tslActorProbeIrradiance(probe), probe.a));
+  });
   return lighting;
 }
-`;

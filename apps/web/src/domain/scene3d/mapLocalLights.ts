@@ -1,5 +1,12 @@
 import { DataTexture, FloatType, RGBAFormat } from 'three';
 import type { Frustum, Vector3 } from 'three';
+import {
+  Break, Continue, If, Loop, abs, all, any, bitAnd, cameraPosition, clamp, dot, equal, float,
+  fract, greaterThanEqual, int, inverseSqrt, ivec2, max, min, mix, normalize, pow, select,
+  shiftRight, smoothstep, sqrt, texture, textureLoad, uniform, uniformArray, vec2, vec3, vec4,
+} from 'three/tsl';
+import type { Node, TextureNode, UniformArrayNode, UniformNode } from 'three/webgpu';
+
 import { sourcePoint } from './sceneMath';
 import type { Point3 } from './sceneMath';
 
@@ -251,251 +258,410 @@ function packCookies(lights: readonly BakedLocalLight[]) {
   return { data, cookieLayers };
 }
 
+export interface BakedLocalLightUniforms {
+  readonly mapLocalLightData: TextureNode;
+  readonly mapLocalLightCount: UniformNode<'int', number>;
+  readonly mapLocalLightWeight: UniformArrayNode<'float'>;
+  readonly weights: Float32Array;
+}
+
+export interface BakedLocalLightBinding {
+  readonly uniforms: BakedLocalLightUniforms;
+  /** Currently active lights in exact `mapLocalLightData` row order `[0 .. count - 1]`. */
+  readonly activeLights: readonly BakedLocalLight[];
+  update(cameraPos: Pick<Vector3, 'x' | 'y' | 'z'>, frustum?: Frustum): readonly BakedLocalLight[];
+  dispose(): void;
+}
+
 /**
- * Create one set of bindings per map and share them across its materials.
- * Call update with the current camera position and world frustum. The texture
- * uploads only when the active membership or ordering changes.
+ * Create one set of TSL bindings per map and share them across its materials.
+ * Call `update` with the current camera position and world frustum. The texture
+ * uploads only when the active membership or ordering changes, and `activeLights`
+ * stays aligned with `mapLocalLightData` rows.
  */
-export function createBakedLocalLightUniforms(lights: readonly BakedLocalLight[]) {
+export function createBakedLocalLightUniforms(lights: readonly BakedLocalLight[]): BakedLocalLightBinding {
   const selection = createLightSelection(lights);
   const { data, cookieLayers } = packCookies(lights);
   const packed = new Float32Array(lights.length * FLOATS_PER_LIGHT);
   for (let i = 0; i < lights.length; i += 1) packLight(packed, i * FLOATS_PER_LIGHT, lights[i]!, cookieLayers[i]!);
   // Cookie tiles follow the active rows in the same texture, so lightmapped
   // and layered materials do not need another fragment sampler.
-  const texture = new DataTexture(data, LIGHT_TEXELS, data.length / FLOATS_PER_LIGHT, RGBAFormat, FloatType);
-  texture.needsUpdate = true;
+  const dataTexture = new DataTexture(data, LIGHT_TEXELS, data.length / FLOATS_PER_LIGHT, RGBAFormat, FloatType);
+  dataTexture.needsUpdate = true;
   const weights = new Float32Array(MAX_BAKED_LOCAL_LIGHTS);
-  const uniforms = {
-    mapLocalLightData: { value: texture }, mapLocalLightCount: { value: 0 },
-    mapLocalLightWeight: { value: weights },
+  const uniforms: BakedLocalLightUniforms = {
+    mapLocalLightData: texture(dataTexture),
+    mapLocalLightCount: uniform(0, 'int'),
+    mapLocalLightWeight: uniformArray(Array.from(weights), 'float'),
+    weights,
   };
   const uploaded = new Int32Array(MAX_BAKED_LOCAL_LIGHTS).fill(-1);
+  const active: BakedLocalLight[] = [];
 
   return {
     uniforms,
-    update(cameraPos: Pick<Vector3, 'x' | 'y' | 'z'>, frustum?: Frustum) {
+    get activeLights(): readonly BakedLocalLight[] {
+      return active;
+    },
+    update(cameraPos: Pick<Vector3, 'x' | 'y' | 'z'>, frustum?: Frustum): readonly BakedLocalLight[] {
       const ranked = rankLights(selection, cameraPos, MAX_BAKED_LOCAL_LIGHTS + 1, frustum, LIGHT_FRUSTUM_MARGIN);
       const count = Math.min(ranked, MAX_BAKED_LOCAL_LIGHTS);
       // At a tie for the last slot both candidates reach zero before swapping.
       const excluded = ranked > count ? lights[selection.indices[count]!] : undefined;
       let changed = false;
+      active.length = count;
       for (let i = 0; i < count; i += 1) {
-        const light = selection.indices[i]!;
-        const cutoff = excluded && (excluded.priority ?? 0) === (lights[light]!.priority ?? 0)
+        const lightIndex = selection.indices[i]!;
+        const light = lights[lightIndex]!;
+        active[i] = light;
+        const cutoff = excluded && (excluded.priority ?? 0) === (light.priority ?? 0)
           ? selection.priorities[count]! : 0;
-        weights[i] = selection.coverage[light]! * (cutoff === 0 ? 1
+        const weight = selection.coverage[lightIndex]! * (cutoff === 0 ? 1
           : smoothUnit((selection.priorities[i]! / cutoff - 1) / LIGHT_BUDGET_FEATHER));
-        if (uploaded[i] === light) continue;
-        uploaded[i] = light;
+        weights[i] = weight;
+        (uniforms.mapLocalLightWeight.array as number[])[i] = weight;
+        if (uploaded[i] === lightIndex) continue;
+        uploaded[i] = lightIndex;
         const target = i * FLOATS_PER_LIGHT;
-        const source = light * FLOATS_PER_LIGHT;
+        const source = lightIndex * FLOATS_PER_LIGHT;
         for (let k = 0; k < FLOATS_PER_LIGHT; k += 1) data[target + k] = packed[source + k]!;
         changed = true;
       }
-      if (changed) texture.needsUpdate = true;
+      if (changed) dataTexture.needsUpdate = true;
       uniforms.mapLocalLightCount.value = count;
+      return active;
     },
     dispose() {
-      texture.dispose();
+      dataTexture.dispose();
     },
   };
 }
 
-// Source 2 direct-light math follows VRF lighting_barn.slang and pbr.slang
-// (6cb4c32582ba9726d1c1ed9ae554b45001312064, MIT). The caller samples the
-// world lightmap or LPV shadow atlas and passes its linear occlusion RGBA.
-export const MAP_BAKED_LOCAL_LIGHTS_GLSL = /* glsl */`
-uniform highp sampler2D mapLocalLightData;
-uniform int mapLocalLightCount;
-uniform float mapLocalLightWeight[${MAX_BAKED_LOCAL_LIGHTS}];
+/** Optional dynamic shadow visibility hook for local lights (row index `0 .. count - 1`). */
+export type LocalShadowVisibilityFn = (
+  lightIndexNode: Node<'int'>,
+  worldPosNode: Node<'vec3'>,
+  normalNode: Node<'vec3'>,
+  lightDirNode: Node<'vec3'>,
+) => Node<'float'>;
 
-vec4 mapLocalLightTexel(int light, int field) {
-  return texelFetch(mapLocalLightData, ivec2(field, light), 0);
+export interface BakedLocalLightsOptions {
+  readonly viewDirectionNode?: Node<'vec3'>;
+  readonly directShadowMaskNode?: Node<'vec4'>;
+  readonly ambientNormalNode?: Node<'vec3'>;
+  readonly puddleScatteringNode?: Node<'float'>;
+  readonly puddleDiffuseFn?: (
+    ambientNormal: Node<'vec3'>,
+    wetNormal: Node<'vec3'>,
+    lightDir: Node<'vec3'>,
+    scattering: Node<'float'>,
+  ) => Node<'float'>;
+  readonly transmissiveNormalNode?: Node<'vec3'>;
 }
 
-float mapLocalLightSoftEdge(vec2 p, vec2 core, float roundness) {
-  if (roundness == 0.0) {
-    vec2 t = 1.0 - smoothstep(core, max(vec2(1.0), core + 0.00001), p);
-    return t.x * t.y;
-  }
-  float power = 2.0 / roundness;
-  vec2 outer = pow(p, vec2(power));
-  float outerDist = pow(max(outer.x + outer.y, 1e-30), -1.0 / power);
-  vec2 inner = pow(core.yx * p, vec2(power));
-  float innerDist = core.x * core.y * pow(max(inner.x + inner.y, 1e-30), -1.0 / power);
-  return innerDist < outerDist ? 1.0 - smoothstep(innerDist, outerDist, 1.0) : float(outerDist > 1.0);
+export interface BakedLocalLightsResult {
+  readonly diffuse: Node<'vec3'>;
+  readonly specular: Node<'vec3'>;
+  readonly transmitted: Node<'vec3'>;
 }
 
-vec3 mapCookieTexel(int layer, ivec2 pixel) {
-  int texel = pixel.x + pixel.y * ${COOKIE_EDGE};
-  return texelFetch(mapLocalLightData,
-    ivec2(texel % ${LIGHT_TEXELS}, ${MAX_BAKED_LOCAL_LIGHTS} + (layer - 1) * ${COOKIE_ROWS} + texel / ${LIGHT_TEXELS}), 0).rgb;
+function tslSoftEdge(p: Node<'vec2'>, core: Node<'vec2'>, roundness: Node<'float'>): Node<'float'> {
+  const result = float(0.0).toVar();
+  If(roundness.equal(0.0), () => {
+    const t = vec2(1.0).sub(smoothstep(core, max(vec2(1.0), core.add(0.00001)), p));
+    result.assign(t.x.mul(t.y));
+  }).Else(() => {
+    const power = float(2.0).div(max(roundness, float(1e-5)));
+    const safeP = max(p, vec2(1e-6));
+    const outer = pow(safeP, vec2(power));
+    const outerDist = pow(max(outer.x.add(outer.y), float(1e-30)), float(-1.0).div(power));
+    const inner = pow(max(vec2(core.y, core.x).mul(safeP), vec2(1e-6)), vec2(power));
+    const innerDist = core.x.mul(core.y).mul(pow(max(inner.x.add(inner.y), float(1e-30)), float(-1.0).div(power)));
+    const smooth = float(1.0).sub(smoothstep(innerDist, outerDist, float(1.0)));
+    const hard = select(outerDist.greaterThan(1.0), float(1.0), float(0.0));
+    result.assign(select(innerDist.lessThan(outerDist), smooth, hard));
+  });
+  return result;
 }
 
-vec3 mapProjectCookie(int layer, vec2 ndc) {
-  // The native projected cookie samples the light's slice at LOD 0. The
-  // packed tile stores that slice's RGB and the projection clips its volume.
-  // The authored Source basis stores left and up. Convert left to clip X.
-  vec2 projected = vec2(-ndc.x, ndc.y);
-  vec2 uv = projected * vec2(0.5, -0.5) + 0.5;
-  vec2 p = clamp(uv * ${COOKIE_EDGE}.0 - 0.5, 0.0, ${COOKIE_EDGE - 1}.0);
-  ivec2 a = ivec2(p), b = min(a + 1, ivec2(${COOKIE_EDGE - 1}));
-  vec2 f = fract(p);
-  return mix(mix(mapCookieTexel(layer, a), mapCookieTexel(layer, ivec2(b.x, a.y)), f.x),
-    mix(mapCookieTexel(layer, ivec2(a.x, b.y)), mapCookieTexel(layer, b), f.x), f.y);
+function tslProjectCookie(
+  dataTex: TextureNode,
+  layer: Node<'int'>,
+  ndc: Node<'vec2'>,
+): Node<'vec3'> {
+  const cookieTexel = (pixel: Node<'ivec2'>): Node<'vec3'> => {
+    const texel = pixel.x.add(pixel.y.mul(int(COOKIE_EDGE)));
+    const col = texel.mod(int(LIGHT_TEXELS));
+    const row = int(MAX_BAKED_LOCAL_LIGHTS)
+      .add(layer.sub(int(1)).mul(int(COOKIE_ROWS)))
+      .add(texel.div(int(LIGHT_TEXELS)));
+    return textureLoad(dataTex, ivec2(col, row), int(0)).rgb;
+  };
+
+  // The authored Source basis stores left and up; convert left to clip X.
+  const projected = vec2(ndc.x.negate(), ndc.y);
+  const uv = projected.mul(vec2(0.5, -0.5)).add(0.5);
+  const p = clamp(uv.mul(float(COOKIE_EDGE)).sub(0.5), 0.0, float(COOKIE_EDGE - 1));
+  const a = ivec2(p.x.toInt(), p.y.toInt());
+  const b = min(a.add(ivec2(1, 1)), ivec2(COOKIE_EDGE - 1, COOKIE_EDGE - 1));
+  const f = fract(p);
+  const row0 = mix(cookieTexel(a), cookieTexel(ivec2(b.x, a.y)), f.x);
+  const row1 = mix(cookieTexel(ivec2(a.x, b.y)), cookieTexel(b), f.x);
+  return mix(row0, row1, f.y);
 }
 
-float mapLocalBarnLight(int i, vec3 delta, vec4 axis, float range, int cookieLayer,
-  out vec3 toLight, out vec3 cookie) {
-  toLight = vec3(0.0);
-  cookie = vec3(0.0);
-  float depth = dot(delta, axis.xyz);
-  if (depth <= 0.0 || depth >= range) return 0.0;
-  vec4 right = mapLocalLightTexel(i, 3);
-  vec4 up = mapLocalLightTexel(i, 4);
-  vec3 projection = mapLocalLightTexel(i, 5).xyz;
-  float nearPlane = projection.x;
-  float invProjection = nearPlane > 0.0 ? nearPlane / (nearPlane + depth) : 1.0;
-  vec2 ndc = (vec2(dot(delta, right.xyz), dot(delta, up.xyz)) - projection.yz * depth)
-    * invProjection / vec2(right.w, up.w);
-  vec2 xy = abs(ndc);
-  if (max(xy.x, xy.y) >= 1.0) return 0.0;
-  vec4 edges = mapLocalLightTexel(i, 6);
-  float z = nearPlane > 0.0 ? depth * (nearPlane + range) / (range * (nearPlane + depth)) : depth / range;
-  float fade = (edges.z > 0.0 ? smoothstep(0.0, 1.0, (1.0 - z) * edges.z) : 1.0)
-    * (edges.w > 0.0 ? smoothstep(0.0, 1.0, z * edges.w) : 1.0);
-  cookie = cookieLayer > 0 ? mapProjectCookie(cookieLayer, ndc)
-    : vec3(mapLocalLightSoftEdge(xy, edges.xy, mapLocalLightTexel(i, 7).z));
-  vec3 beam = axis.xyz + right.xyz * projection.y + up.xyz * projection.z;
-  if (nearPlane == 0.0) {
-    toLight = normalize(-beam);
-    return fade;
-  }
-  vec3 offset = nearPlane * beam;
-  vec3 ray = -delta - offset;
-  float distSq = dot(ray, ray);
-  toLight = ray * inversesqrt(max(distSq, 1e-8));
-  return fade / max(distSq, dot(offset, offset));
-}
+/**
+ * Evaluates CS2 baked local lights (Barn, Omni, Rect, Spot) with projected
+ * cookies, lightmap/LPV shadow masks, optional wetness diffuse lobe, optional
+ * foliage back-transmission, and optional dynamic local shadow visibility.
+ *
+ * Returns separate incident `diffuse`, Fresnel-weighted `specular`, and
+ * `transmitted` radiance nodes.
+ */
+export function tslBakedLocalLightsDetailed(
+  worldPosNode: Node<'vec3'>,
+  normalNode: Node<'vec3'>,
+  roughnessNode: Node<'float'>,
+  f0Node: Node<'vec3'>,
+  localLightUniforms: BakedLocalLightUniforms,
+  localShadowVisibility?: LocalShadowVisibilityFn,
+  options: BakedLocalLightsOptions = {},
+): BakedLocalLightsResult {
+  const { mapLocalLightData, mapLocalLightCount, mapLocalLightWeight } = localLightUniforms;
+  const viewDirection = options.viewDirectionNode ?? normalize(cameraPosition.sub(worldPosNode));
+  const directShadowMask = options.directShadowMaskNode ?? vec4(0.0);
+  const { ambientNormalNode, puddleScatteringNode, puddleDiffuseFn, transmissiveNormalNode } = options;
 
-float mapLocalPointLight(
-  int i, vec3 delta, vec4 axis, float range, vec3 falloff, out vec3 toLight
-) {
-  toLight = vec3(0.0);
-  float distSq = dot(delta, delta);
-  if (distSq >= range * range || distSq < 1e-8) return 0.0;
-  float dist = sqrt(distSq);
-  toLight = -delta / dist;
-  vec2 cone = mapLocalLightTexel(i, 7).xy;
-  float angle = cone.x;
-  if (cone.y != 0.0) {
-    float halfSegment = mapLocalLightTexel(i, 5).w;
-    vec3 axisRay = delta;
-    if (halfSegment > 0.0) {
-      vec3 right = mapLocalLightTexel(i, 3).xyz;
-      axisRay -= right * clamp(dot(delta, right), -halfSegment, halfSegment);
+  const lightTexel = (lightIndex: Node<'int'>, field: number): Node<'vec4'> =>
+    textureLoad(mapLocalLightData, ivec2(int(field), lightIndex), int(0));
+
+  const diffuse = vec3(0.0).toVar();
+  const specular = vec3(0.0).toVar();
+  const transmitted = vec3(0.0).toVar();
+  const noV = clamp(dot(normalNode, viewDirection), 0.0, 1.0);
+
+  Loop({ start: int(0), end: int(MAX_BAKED_LOCAL_LIGHTS), type: 'int', condition: '<' }, ({ i }) => {
+    If(i.greaterThanEqual(mapLocalLightCount), () => {
+      Break();
+    });
+    const weight = mapLocalLightWeight.element(i);
+    If(weight.lessThanEqual(0.0), () => {
+      Continue();
+    });
+
+    const colour = lightTexel(i, 1);
+    const channel = colour.w.toInt();
+    const occluded = select(
+      channel.lessThan(int(2)),
+      select(channel.equal(int(0)), directShadowMask.x, directShadowMask.y),
+      select(channel.equal(int(2)), directShadowMask.z, directShadowMask.w),
+    );
+    const visibility = select(
+      channel.lessThan(int(0)),
+      float(1.0),
+      float(1.0).sub(clamp(occluded, 0.0, 1.0)),
+    ).toVar();
+    If(visibility.lessThanEqual(0.0), () => {
+      Continue();
+    });
+
+    const p = vec4(worldPosNode, 1.0);
+    If(
+      abs(dot(lightTexel(i, 8), p)).greaterThan(1.0)
+        .or(abs(dot(lightTexel(i, 9), p)).greaterThan(1.0))
+        .or(abs(dot(lightTexel(i, 10), p)).greaterThan(1.0)),
+      () => {
+        Continue();
+      },
+    );
+
+    const origin = lightTexel(i, 0);
+    const axis = lightTexel(i, 2);
+    const delta = worldPosNode.sub(origin.xyz);
+    const flags = lightTexel(i, 11);
+    const gates = flags.w.toInt();
+    const cookieLayer = shiftRight(gates, int(2));
+    const lightDir = vec3(0.0).toVar();
+    const cookie = vec3(1.0).toVar();
+    const attenuation = float(0.0).toVar();
+
+    If(axis.w.equal(0.0), () => {
+      // Barn light
+      const depth = dot(delta, axis.xyz);
+      const range = origin.w;
+      If(depth.greaterThan(0.0).and(depth.lessThan(range)), () => {
+        const right = lightTexel(i, 3);
+        const up = lightTexel(i, 4);
+        const projection = lightTexel(i, 5).xyz;
+        const nearPlane = projection.x;
+        const invProjection = select(nearPlane.greaterThan(0.0), nearPlane.div(nearPlane.add(depth)), float(1.0));
+        const ndc = vec2(dot(delta, right.xyz), dot(delta, up.xyz))
+          .sub(projection.yz.mul(depth))
+          .mul(invProjection)
+          .div(vec2(right.w, up.w));
+        const xy = abs(ndc);
+        If(max(xy.x, xy.y).lessThan(1.0), () => {
+          const edges = lightTexel(i, 6);
+          const z = select(
+            nearPlane.greaterThan(0.0),
+            depth.mul(nearPlane.add(range)).div(range.mul(nearPlane.add(depth))),
+            depth.div(range),
+          );
+          const farFade = select(edges.z.greaterThan(0.0), smoothstep(0.0, 1.0, float(1.0).sub(z).mul(edges.z)), float(1.0));
+          const nearFade = select(edges.w.greaterThan(0.0), smoothstep(0.0, 1.0, z.mul(edges.w)), float(1.0));
+          const fade = farFade.mul(nearFade);
+          If(cookieLayer.greaterThan(int(0)), () => {
+            cookie.assign(tslProjectCookie(mapLocalLightData, cookieLayer, ndc));
+          }).Else(() => {
+            cookie.assign(vec3(tslSoftEdge(xy, edges.xy, lightTexel(i, 7).z)));
+          });
+          const beam = axis.xyz.add(right.xyz.mul(projection.y)).add(up.xyz.mul(projection.z));
+          If(nearPlane.equal(0.0), () => {
+            lightDir.assign(normalize(beam.negate()));
+            attenuation.assign(fade);
+          }).Else(() => {
+            const offset = beam.mul(nearPlane);
+            const ray = delta.negate().sub(offset);
+            const distSq = dot(ray, ray);
+            lightDir.assign(ray.mul(inverseSqrt(max(distSq, float(1e-8)))));
+            attenuation.assign(fade.div(max(distSq, dot(offset, offset))));
+          });
+        });
+      });
+    }).Else(() => {
+      // Omni / Rect / Spot light
+      const distSq = dot(delta, delta);
+      const range = origin.w;
+      If(distSq.lessThan(range.mul(range)).and(distSq.greaterThanEqual(1e-8)), () => {
+        const dist = sqrt(distSq);
+        lightDir.assign(delta.negate().div(dist));
+        const cone = lightTexel(i, 7).xy;
+        const angle = cone.x.toVar();
+        If(cone.y.notEqual(0.0), () => {
+          const halfSegment = lightTexel(i, 5).w;
+          const axisRay = delta.toVar();
+          If(halfSegment.greaterThan(0.0), () => {
+            const rightDir = lightTexel(i, 3).xyz;
+            axisRay.subAssign(rightDir.mul(clamp(dot(delta, rightDir), halfSegment.negate(), halfSegment)));
+          });
+          angle.assign(clamp(
+            cone.x.add(cone.y.mul(dot(axis.xyz, axisRay)).mul(inverseSqrt(max(dot(axisRay, axisRay), float(1e-8))))),
+            0.0,
+            1.0,
+          ));
+        });
+        If(axis.w.equal(3.0), () => {
+          const clampedDist = max(dist, float(1.0));
+          attenuation.assign(angle.div(max(dot(flags.xyz, vec3(1.0, clampedDist, clampedDist.mul(clampedDist))), float(1.0))));
+        }).Else(() => {
+          const skirt = lightTexel(i, 6).z;
+          const fade = select(skirt.greaterThan(0.0), smoothstep(0.0, 1.0, float(1.0).sub(dist.div(range)).mul(skirt)), float(1.0));
+          attenuation.assign(angle.mul(fade).div(max(distSq, float(1.0))));
+        });
+      });
+    });
+
+    If(attenuation.lessThanEqual(0.0), () => {
+      Continue();
+    });
+
+    If(axis.w.equal(2.0).and(cookieLayer.greaterThan(int(0))), () => {
+      const right = lightTexel(i, 3);
+      const up = lightTexel(i, 4);
+      If(right.w.greaterThan(0.0).and(up.w.greaterThan(0.0)), () => {
+        const ndc = vec2(dot(delta, right.xyz), dot(delta, up.xyz)).div(vec2(right.w, up.w));
+        If(dot(delta, axis.xyz).lessThanEqual(0.0).or(any(greaterThanEqual(abs(ndc), vec2(1.0)))), () => {
+          Continue();
+        });
+        cookie.assign(tslProjectCookie(mapLocalLightData, cookieLayer, ndc));
+      });
+    });
+
+    If(all(equal(cookie, vec3(0.0))), () => {
+      Continue();
+    });
+
+    if (localShadowVisibility !== undefined) {
+      visibility.mulAssign(localShadowVisibility(i, worldPosNode, normalNode, lightDir));
+      If(visibility.lessThanEqual(0.0), () => {
+        Continue();
+      });
     }
-    angle = clamp(cone.x + cone.y * dot(axis.xyz, axisRay) * inversesqrt(max(dot(axisRay, axisRay), 1e-8)), 0.0, 1.0);
-  }
-  if (axis.w == 3.0) {
-    float clampedDist = max(dist, 1.0);
-    return angle / max(dot(falloff, vec3(1.0, clampedDist, clampedDist * clampedDist)), 1.0);
-  }
-  float skirt = mapLocalLightTexel(i, 6).z;
-  float fade = skirt > 0.0 ? smoothstep(0.0, 1.0, (1.0 - dist / range) * skirt) : 1.0;
-  return angle * fade / max(distSq, 1.0);
-}
 
-// worldPosition, normal and viewDirection use Three world coordinates.
-// Diffuse is incident irradiance for the caller to tint with its diffuse
-// material colour. Specular already includes the material Fresnel F0.
-void mapBakedLocalLights(
-  vec3 worldPosition, vec3 normal, vec3 viewDirection, float roughness, vec3 f0,
-  #ifdef MAP_WETNESS
-    vec3 ambientNormal, float puddleScattering,
-  #endif
-  vec4 directShadowMask, out vec3 diffuse, out vec3 specular
-  #ifdef MAP_TRANSMISSIVE
-    , vec3 transmissiveNormal, out vec3 transmitted
-  #endif
-) {
-  diffuse = vec3(0.0);
-  specular = vec3(0.0);
-  #ifdef MAP_TRANSMISSIVE
-    transmitted = vec3(0.0);
-  #endif
-  float noV = clamp(dot(normal, viewDirection), 0.0, 1.0);
-  for (int i = 0; i < ${MAX_BAKED_LOCAL_LIGHTS}; ++i) {
-    if (i >= mapLocalLightCount) break;
-    float weight = mapLocalLightWeight[i];
-    if (weight <= 0.0) continue;
-    vec4 colour = mapLocalLightTexel(i, 1);
-    int channel = int(colour.w);
-    float occluded = channel < 2
-      ? (channel == 0 ? directShadowMask.x : directShadowMask.y)
-      : (channel == 2 ? directShadowMask.z : directShadowMask.w);
-    float visibility = channel < 0 ? 1.0 : 1.0 - clamp(occluded, 0.0, 1.0);
-    if (visibility <= 0.0) continue;
-    vec4 p = vec4(worldPosition, 1.0);
-    if (abs(dot(mapLocalLightTexel(i, 8), p)) > 1.0 ||
-        abs(dot(mapLocalLightTexel(i, 9), p)) > 1.0 ||
-        abs(dot(mapLocalLightTexel(i, 10), p)) > 1.0) continue;
-    vec4 origin = mapLocalLightTexel(i, 0);
-    vec4 axis = mapLocalLightTexel(i, 2);
-    vec3 delta = worldPosition - origin.xyz;
-    vec3 lightDir;
-    vec4 flags = mapLocalLightTexel(i, 11);
-    int gates = int(flags.w);
-    int cookieLayer = gates >> 2;
-    vec3 cookie = vec3(1.0);
-    float attenuation = axis.w == 0.0
-      ? mapLocalBarnLight(i, delta, axis, origin.w, cookieLayer, lightDir, cookie)
-      : mapLocalPointLight(i, delta, axis, origin.w, flags.xyz, lightDir);
-    if (attenuation <= 0.0) continue;
-    if (axis.w == 2.0 && cookieLayer > 0) {
-      vec4 right = mapLocalLightTexel(i, 3);
-      vec4 up = mapLocalLightTexel(i, 4);
-      if (right.w > 0.0 && up.w > 0.0) {
-        vec2 ndc = vec2(dot(delta, right.xyz), dot(delta, up.xyz)) / vec2(right.w, up.w);
-        if (dot(delta, axis.xyz) <= 0.0 || any(greaterThanEqual(abs(ndc), vec2(1.0)))) continue;
-        cookie = mapProjectCookie(cookieLayer, ndc);
-      }
-    }
-    if (all(equal(cookie, vec3(0.0)))) continue;
-    float noL = clamp(dot(normal, lightDir), 0.0, 1.0);
-    #ifdef MAP_TRANSMISSIVE
+    const noL = clamp(dot(normalNode, lightDir), 0.0, 1.0);
+
+    if (transmissiveNormalNode !== undefined) {
       // AddTransmissiveLight runs for every light and is not under the diffuse gate.
-      transmitted += colour.rgb * cookie
-        * (attenuation * visibility * weight * clamp(-dot(transmissiveNormal, lightDir), 0.0, 1.0));
-    #endif
-    #ifdef MAP_WETNESS
-      if ((gates & 1) != 0) {
-        float diffuseNoL = mapPuddleDiffuse(ambientNormal, normal, lightDir, puddleScattering);
-        diffuse += colour.rgb * cookie * (attenuation * visibility * diffuseNoL * weight);
-      }
-      if (noL <= 0.0 || (gates & 2) == 0) continue;
-      vec3 incident = colour.rgb * cookie * (attenuation * visibility * noL * weight);
-    #else
-      if (noL <= 0.0) continue;
-      vec3 incident = colour.rgb * cookie * (attenuation * visibility * noL * weight);
-      if ((gates & 1) != 0) diffuse += incident;
-      if ((gates & 2) == 0) continue;
-    #endif
+      const backNoL = clamp(dot(transmissiveNormalNode, lightDir).negate(), 0.0, 1.0);
+      transmitted.addAssign(colour.rgb.mul(cookie).mul(attenuation.mul(visibility).mul(weight).mul(backNoL)));
+    }
 
-    vec3 halfVector = lightDir + viewDirection;
-    halfVector *= inversesqrt(max(dot(halfVector, halfVector), 1e-8));
-    float noH = clamp(dot(normal, halfVector), 0.0, 1.0);
-    float voH = clamp(dot(viewDirection, halfVector), 0.0, 1.0);
-    float perceptual = clamp(max(roughness, mapLocalLightTexel(i, 7).w), 0.04, 1.0);
-    float alpha = perceptual * perceptual;
-    float k = min(alpha / (1.0 - noH * noH + alpha * alpha * noH * noH), 453.5);
-    float g = (perceptual + 1.0) * (perceptual + 1.0) * 0.125;
-    float smith = 0.25 / max(mix(g, 1.0, noL) * mix(g, 1.0, noV), 0.0001);
-    float edge = 1.0 - voH;
-    float edge2 = edge * edge;
-    vec3 fresnel = f0 + (1.0 - f0) * (edge2 * edge2 * edge);
-    specular += incident * fresnel * (k * k * smith);
-  }
+    const diffuseGate = bitAnd(gates, int(1)).notEqual(int(0));
+    const specularGate = bitAnd(gates, int(2)).notEqual(int(0));
+
+    if (ambientNormalNode !== undefined && puddleScatteringNode !== undefined && puddleDiffuseFn !== undefined) {
+      If(diffuseGate, () => {
+        const diffuseNoL = puddleDiffuseFn(ambientNormalNode, normalNode, lightDir, puddleScatteringNode);
+        diffuse.addAssign(colour.rgb.mul(cookie).mul(attenuation.mul(visibility).mul(diffuseNoL).mul(weight)));
+      });
+      If(noL.lessThanEqual(0.0).or(specularGate.not()), () => {
+        Continue();
+      });
+    } else {
+      If(noL.lessThanEqual(0.0), () => {
+        Continue();
+      });
+      const incidentDiff = colour.rgb.mul(cookie).mul(attenuation.mul(visibility).mul(noL).mul(weight));
+      If(diffuseGate, () => {
+        diffuse.addAssign(incidentDiff);
+      });
+      If(specularGate.not(), () => {
+        Continue();
+      });
+    }
+
+    const incident = colour.rgb.mul(cookie).mul(attenuation.mul(visibility).mul(noL).mul(weight));
+    const halfVectorRaw = lightDir.add(viewDirection);
+    const halfVector = halfVectorRaw.mul(inverseSqrt(max(dot(halfVectorRaw, halfVectorRaw), float(1e-8))));
+    const noH = clamp(dot(normalNode, halfVector), 0.0, 1.0);
+    const voH = clamp(dot(viewDirection, halfVector), 0.0, 1.0);
+    const perceptual = clamp(max(roughnessNode, lightTexel(i, 7).w), 0.04, 1.0);
+    const alpha = perceptual.mul(perceptual);
+    const denom = float(1.0).sub(noH.mul(noH)).add(alpha.mul(alpha).mul(noH).mul(noH));
+    const k = min(alpha.div(max(denom, float(1e-6))), float(453.5));
+    const g = perceptual.add(1.0).mul(perceptual.add(1.0)).mul(0.125);
+    const smith = float(0.25).div(max(mix(g, float(1.0), noL).mul(mix(g, float(1.0), noV)), float(0.0001)));
+    const edge = float(1.0).sub(voH);
+    const edge2 = edge.mul(edge);
+    const fresnel = f0Node.add(vec3(1.0).sub(f0Node).mul(edge2.mul(edge2).mul(edge)));
+    specular.addAssign(incident.mul(fresnel).mul(k.mul(k).mul(smith)));
+  });
+
+  return { diffuse, specular, transmitted };
 }
-`;
+
+/**
+ * Evaluates CS2 baked local lights and returns total lit radiance
+ * (`diffuseNode * localDiffuse + localSpecular`), ready to add to direct lighting.
+ */
+export function tslBakedLocalLights(
+  worldPosNode: Node<'vec3'>,
+  normalNode: Node<'vec3'>,
+  roughnessNode: Node<'float'>,
+  f0Node: Node<'vec3'>,
+  diffuseNode: Node<'vec3'>,
+  localLightUniforms: BakedLocalLightUniforms,
+  localShadowVisibility?: LocalShadowVisibilityFn,
+  options?: BakedLocalLightsOptions,
+): Node<'vec3'> {
+  const { diffuse, specular } = tslBakedLocalLightsDetailed(
+    worldPosNode,
+    normalNode,
+    roughnessNode,
+    f0Node,
+    localLightUniforms,
+    localShadowVisibility,
+    options,
+  );
+  return diffuseNode.mul(diffuse).add(specular);
+}

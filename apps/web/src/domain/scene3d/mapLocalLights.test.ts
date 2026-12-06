@@ -1,9 +1,13 @@
-import { Frustum, Matrix4, PerspectiveCamera, Vector3 } from 'three';
+import { BoxGeometry, Frustum, Matrix4, Mesh, PerspectiveCamera, Vector3 } from 'three';
+import { Fn, float, normalWorld, positionWorld, vec3, vec4 } from 'three/tsl';
+import { MeshBasicNodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
+
 import {
   createBakedLocalLightUniforms,
   MAX_BAKED_LOCAL_LIGHTS,
   selectActiveLocalLights,
+  tslBakedLocalLights,
 } from './mapLocalLights';
 import type { BakedLocalLight } from './mapLocalLights';
 import type { Point3 } from './sceneMath';
@@ -89,15 +93,17 @@ describe('baked local light selection', () => {
   });
 });
 
-describe('baked local light bindings', () => {
-  it('packs native shadow slots, authored intensity and the Three world transform', () => {
+describe('baked local light bindings and TSL node', () => {
+  it('packs native shadow slots, authored intensity, Three world transform, and exposes activeLights in row order', () => {
     const barn = light([5, 30, 10], { kind: 'Barn', bakedShadowIndex: 3, renderSpecular: false });
     const point = light([0, 50, 0], { bakedShadowIndex: null });
     const binding = createBakedLocalLightUniforms([barn, point]);
-    binding.update(new Vector3(), cameraFrustum());
+    const returned = binding.update(new Vector3(), cameraFrustum());
+    expect(returned).toEqual([barn, point]);
+    expect(binding.activeLights).toBe(returned);
     const { mapLocalLightCount, mapLocalLightData } = binding.uniforms;
     const { width, height } = mapLocalLightData.value.image;
-    const data = mapLocalLightData.value.image.data!;
+    const data = mapLocalLightData.value.image.data as Float32Array;
     expect(mapLocalLightCount.value).toBe(2);
     expect([width, height]).toEqual([12, 16]);
     expect([...data.subarray(0, 4)]).toEqual([5, 10, -30, 5]);
@@ -109,20 +115,19 @@ describe('baked local light bindings', () => {
 
   it('uploads only for changed active rows while the texture and uniforms stay stable', () => {
     const camera = new Vector3();
-    const binding = createBakedLocalLightUniforms([
-      light([0, 20, 0], { bakedShadowIndex: 1 }),
-      light([0, 60, 0], { bakedShadowIndex: 2 }),
-    ]);
-    const texture = binding.uniforms.mapLocalLightData.value;
+    const first = light([0, 20, 0], { bakedShadowIndex: 1 });
+    const second = light([0, 60, 0], { bakedShadowIndex: 2 });
+    const binding = createBakedLocalLightUniforms([first, second]);
+    const tex = binding.uniforms.mapLocalLightData.value;
+    expect(binding.update(camera)).toEqual([first, second]);
+    const uploaded = tex.version;
     binding.update(camera);
-    const uploaded = texture.version;
-    binding.update(camera);
-    expect(texture.version).toBe(uploaded);
+    expect(tex.version).toBe(uploaded);
     camera.z = -60;
-    binding.update(camera);
-    expect(texture.version).toBe(uploaded + 1);
-    expect(binding.uniforms.mapLocalLightData.value).toBe(texture);
-    expect(texture.image.data![7]).toBe(2);
+    expect(binding.update(camera)).toEqual([second, first]);
+    expect(tex.version).toBe(uploaded + 1);
+    expect(binding.uniforms.mapLocalLightData.value).toBe(tex);
+    expect((tex.image.data as Float32Array)[7]).toBe(2);
     binding.dispose();
   });
 
@@ -131,11 +136,11 @@ describe('baked local light bindings', () => {
     const binding = createBakedLocalLightUniforms([
       ...near, light([-600, 0, 0], { bakedShadowIndex: 1 }), light([600, 0, 0], { bakedShadowIndex: 2 }),
     ]);
-    const { mapLocalLightCount, mapLocalLightData, mapLocalLightWeight } = binding.uniforms;
+    const { mapLocalLightCount, mapLocalLightData, weights } = binding.uniforms;
     const last = MAX_BAKED_LOCAL_LIGHTS - 1;
     const read = (x: number) => {
       binding.update(new Vector3(x, 0, 0));
-      return [mapLocalLightData.value.image.data![last * 48 + 7], mapLocalLightWeight.value[last]!];
+      return [(mapLocalLightData.value.image.data as Float32Array)[last * 48 + 7], weights[last]!];
     };
     expect(read(-80)).toEqual([1, expect.closeTo(0.998, 2)]);
     expect(read(-1)).toEqual([1, expect.closeTo(0, 3)]);
@@ -143,7 +148,7 @@ describe('baked local light bindings', () => {
     expect(read(1)).toEqual([2, expect.closeTo(0, 3)]);
     expect(read(80)).toEqual([2, expect.closeTo(0.998, 2)]);
     expect(mapLocalLightCount.value).toBe(MAX_BAKED_LOCAL_LIGHTS);
-    expect(mapLocalLightWeight.value[0]).toBe(1);
+    expect(weights[0]).toBe(1);
     binding.dispose();
   });
 
@@ -155,10 +160,48 @@ describe('baked local light bindings', () => {
       light([3, 0, 0], { kind: 'Barn', cookie: 'materials/missing.vtex' }),
     ]);
     binding.update(new Vector3());
-    const { data, height } = binding.uniforms.mapLocalLightData.value.image;
+    const { data, height } = binding.uniforms.mapLocalLightData.value.image as { data: Float32Array; height: number };
     expect(height).toBe(16 + Math.ceil(32 * 32 / 12));
-    expect([data![47], data![95], data![143]]).toEqual([7, 7, 3]);
-    expect([...data!.subarray(16 * 48, 16 * 48 + 3)]).toEqual([1, expect.closeTo(0.216, 3), 0]);
+    expect([data[47], data[95], data[143]]).toEqual([7, 7, 3]);
+    expect([...data.subarray(16 * 48, 16 * 48 + 3)]).toEqual([1, expect.closeTo(0.216, 3), 0]);
+    binding.dispose();
+  });
+
+  it('compiles tslBakedLocalLights with an optional dynamic local shadow visibility callback to WGSL', () => {
+    const binding = createBakedLocalLightUniforms([
+      light([5, 30, 10], { kind: 'Barn' }),
+      light([0, 50, 0], { kind: 'Spot' }),
+    ]);
+    const material = new MeshBasicNodeMaterial();
+    material.fragmentNode = Fn(() => {
+      const lit = tslBakedLocalLights(
+        positionWorld,
+        normalWorld,
+        float(0.4),
+        vec3(0.04),
+        vec3(0.8),
+        binding.uniforms,
+        (idx) => float(idx).mul(0.0).add(0.75),
+      );
+      return vec4(lit, 1.0);
+    })();
+
+    const mesh = new Mesh(new BoxGeometry(1, 1, 1), material);
+    const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+    (renderer as unknown as { hasFeature: () => boolean; backend: { renderer: unknown } }).hasFeature = () => true;
+    (renderer as unknown as { backend: { renderer: unknown } }).backend.renderer = renderer;
+    const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+      camera: PerspectiveCamera;
+      build(): void;
+      fragmentShader: string;
+    };
+    builder.camera = new PerspectiveCamera();
+    builder.build();
+
+    expect(builder.fragmentShader).toContain('textureLoad');
+    expect(builder.fragmentShader).toContain('0.75');
+    mesh.geometry.dispose();
+    material.dispose();
     binding.dispose();
   });
 });

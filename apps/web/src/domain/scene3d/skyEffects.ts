@@ -1,26 +1,55 @@
 import {
-  AdditiveBlending, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, Color, DataTexture, DoubleSide,
-  Float32BufferAttribute, FrontSide, Frustum, GLSL3, Group, Matrix4, Mesh, MirroredRepeatWrapping, NormalBlending,
-  RepeatWrapping, ShaderMaterial, SRGBColorSpace, Vector4,
-  type DepthTexture, type IUniform, type PerspectiveCamera, type Texture,
+  AdditiveBlending, BufferAttribute, BufferGeometry, ClampToEdgeWrapping, Color, DataTexture,
+  DepthTexture, DoubleSide, Float32BufferAttribute, FrontSide, Frustum, Group, Matrix4, Mesh,
+  MirroredRepeatWrapping, NormalBlending, RepeatWrapping, SRGBColorSpace, Vector2, Vector3, Vector4,
+  type PerspectiveCamera, type Texture,
 } from 'three';
+import {
+  Fn, If, abs, attribute, cameraProjectionMatrix, cameraViewMatrix, clamp, cos, distance, dot,
+  faceDirection, float, int, ivec2, length, max, mix, modelWorldMatrix, normalLocal, normalize,
+  positionLocal, pow, screenCoordinate, sin, texture, textureLoad, uniform, uv,
+  varyingProperty, vec2, vec3, vec4,
+} from 'three/tsl';
+import {
+  MeshBasicNodeMaterial, type CubeTextureNode, type Node, type TextureNode, type UniformNode,
+} from 'three/webgpu';
 
 import type { AssetTexture } from '../../data/assetContainer';
-import { MAP_FOG_GLSL } from './mapSceneShaders';
+import { tslMapFogTransfer, type MapFogUniforms } from './mapAtmosphereShader';
 import { createTexture } from './mapSceneTextures';
 import { sourcePoint, type Point3 } from './sceneMath';
 
-/** sky_vulkan_50_ps 0-0. The input has already been rotated by the sky entity. */
-export const SKY_BACKDROP_GLSL = `
-uniform vec3 skyBackdrop; // material rotation in turns, horizon offset, render-only gain
-vec3 mapBackdropRadiance(vec3 direction) {
-  vec3 ray = normalize(mapSkyDirection(direction));
-  float angle = skyBackdrop.x * 6.2831854820251465;
-  float s = sin(angle), c = cos(angle);
-  vec3 lookup = normalize(vec3(c * ray.x - s * ray.y, s * ray.x + c * ray.y, ray.z + skyBackdrop.y));
-  return max(textureCube(skyCube, lookup).rgb * skyIntensity * skyBackdrop.z, vec3(0.0));
+const PLACEHOLDER_SKY_DEPTH = new DepthTexture(1, 1);
+
+export interface SkyBackdropUniforms {
+  readonly skyCube: CubeTextureNode;
+  readonly skyIntensity: UniformNode<'vec3', Vector3>;
+  readonly skyBackdrop: UniformNode<'vec3', Vector3>; // material rotation in turns, horizon offset, render-only gain
+  readonly skyYaw: UniformNode<'vec2', Vector2>;
 }
-`;
+
+/** `sky_vulkan_50_ps 0-0`. Evaluates the 2D sky backdrop cubemap radiance in pure TSL. */
+export function tslSkyBackdropRadiance(
+  directionNode: Node<'vec3'>,
+  sky: SkyBackdropUniforms,
+): Node<'vec3'> {
+  const sourceDir = vec3(directionNode.x, directionNode.z.negate(), directionNode.y);
+  const rotated = vec3(
+    sky.skyYaw.x.mul(sourceDir.x).add(sky.skyYaw.y.mul(sourceDir.y)),
+    sky.skyYaw.y.negate().mul(sourceDir.x).add(sky.skyYaw.x.mul(sourceDir.y)),
+    sourceDir.z,
+  );
+  const ray = normalize(rotated);
+  const angle = sky.skyBackdrop.x.mul(6.2831854820251465);
+  const s = sin(angle);
+  const c = cos(angle);
+  const lookup = normalize(vec3(
+    c.mul(ray.x).sub(s.mul(ray.y)),
+    s.mul(ray.x).add(c.mul(ray.y)),
+    ray.z.add(sky.skyBackdrop.y),
+  ));
+  return max(sky.skyCube.sample(lookup).level(float(0)).rgb.mul(sky.skyIntensity).mul(sky.skyBackdrop.z), vec3(0.0));
+}
 
 type Point2 = readonly [number, number];
 type Address = 'repeat' | 'mirror' | 'clamp';
@@ -63,149 +92,60 @@ export interface SkyEffectsBundle {
 }
 
 type TextureRole = 'color' | 'mask';
-type SkyTexture = { readonly value: Texture; readonly unitMask: boolean };
+type SkyTexture = { readonly texture: Texture; readonly node: TextureNode; readonly unitMask: boolean };
 
 export interface SkyEffectsOptions {
   /** Look up placed material texture paths in the sky prefab's search order. */
   readonly texture: (path: string, role: TextureRole) => AssetTexture | null;
-  /** The sky pass's mapFogUniforms with its world scale and origin applied. */
-  readonly fog?: Readonly<Record<string, IUniform>>;
-  readonly fogOwnCube?: boolean;
+  /** The sky pass's fog uniforms with its world scale and origin applied. */
+  readonly fog?: MapFogUniforms;
+  /** Optional sky cube node used when fog shares the pass sky cube instead of its own cube. */
+  readonly fogCube?: CubeTextureNode;
 }
 
 /** Depth from an opaque-only pass with the same projection and pixel coordinates. */
 export interface SkyEffectsDepth {
   readonly texture: DepthTexture;
-  /** X, Y, width and height in bottom-left device pixels. */
+  /** X, Y, width and height in device pixels. */
   readonly viewport: Vector4;
 }
 
+export interface SkyEffectLayerMeta {
+  readonly effectSeconds: UniformNode<'float', number>;
+  readonly colorTexture: TextureNode;
+  readonly mask1: TextureNode;
+  readonly mask2: TextureNode;
+  readonly mask3: TextureNode;
+  readonly tintMask: TextureNode;
+  readonly colorScroll: UniformNode<'vec2', Vector2>;
+  readonly colorTint: UniformNode<'color', Color>;
+  readonly colorBoost: UniformNode<'float', number>;
+  readonly opacityScale: UniformNode<'float', number>;
+  readonly fresnel: UniformNode<'vec3', Vector3>;
+  readonly fresnelExponent: UniformNode<'float', number>;
+  readonly distanceFade: UniformNode<'vec3', Vector3>;
+  readonly fadeDistance: UniformNode<'float', number>;
+  readonly opaqueSkyDepth: TextureNode;
+  readonly skyViewport: UniformNode<'vec4', Vector4>;
+  readonly fog: MapFogUniforms | null;
+  readonly maskScales: readonly [UniformNode<'vec2', Vector2>, UniformNode<'vec2', Vector2>, UniformNode<'vec2', Vector2>];
+  readonly maskPans: readonly [UniformNode<'vec2', Vector2>, UniformNode<'vec2', Vector2>, UniformNode<'vec2', Vector2>];
+  readonly features: {
+    readonly additive: boolean;
+    readonly fog: boolean;
+    readonly flipBackface: boolean;
+    readonly depthFeather: boolean;
+    readonly featherFalloff: boolean;
+    readonly distanceFade: boolean;
+    readonly distanceFalloff: boolean;
+    readonly mask1: boolean;
+    readonly mask2: boolean;
+    readonly mask3: boolean;
+    readonly tintMask: boolean;
+  };
+}
+
 const WRAP = { repeat: RepeatWrapping, mirror: MirroredRepeatWrapping, clamp: ClampToEdgeWrapping };
-
-// Source 2's installed csgo_effects Vulkan variant, with the scene's shared fog.
-// Shape and noise modulate coverage. The blend unit weights the unchanged HDR RGB by it.
-const VERTEX = `
-  in vec4 effectTint;
-  uniform float effectSeconds;
-  uniform vec2 colorScroll;
-  out vec2 effectUv;
-  out vec3 skyPosition;
-  out vec3 skyNormal;
-  out vec4 placementTint;
-
-  void main() {
-    effectUv = uv + colorScroll * effectSeconds;
-    skyPosition = (modelMatrix * vec4(position, 1.0)).xyz;
-    skyNormal = mat3(modelMatrix) * normal;
-    vec3 rgb = effectTint.rgb;
-    placementTint = vec4(
-      mix(pow((rgb + 0.055) / 1.055, vec3(2.4)), rgb / 12.92, lessThanEqual(rgb, vec3(0.04045))),
-      effectTint.a
-    );
-    gl_Position = projectionMatrix * viewMatrix * vec4(skyPosition, 1.0);
-  }
-`;
-
-const fragmentShader = () => `
-  uniform sampler2D colorTexture;
-  uniform sampler2D mask1;
-  uniform sampler2D mask2;
-  uniform sampler2D mask3;
-  uniform sampler2D tintMask;
-  uniform vec2 maskScale[3];
-  uniform vec2 maskPan[3];
-  uniform float effectSeconds;
-  uniform vec3 colorTint;
-  uniform float colorBoost;
-  uniform float opacityScale;
-  uniform vec3 fresnel;
-  uniform float fresnelExponent;
-  uniform vec3 distanceFade;
-  uniform float fadeDistance;
-
-  in vec2 effectUv;
-  in vec3 skyPosition;
-  in vec3 skyNormal;
-  in vec4 placementTint;
-  layout(location = 0) out vec4 effectColor;
-
-  #ifdef EFFECT_FOG
-    ${MAP_FOG_GLSL}
-  #endif
-
-  #ifdef EFFECT_DEPTH_FEATHER
-    uniform sampler2D opaqueSkyDepth;
-    uniform mat4 inverseSkyProjection;
-    uniform vec4 skyViewport;
-    uniform vec2 depthFeather;
-
-    vec3 viewPoint(vec2 ndc, float depth) {
-      vec4 point = inverseSkyProjection * vec4(ndc, depth * 2.0 - 1.0, 1.0);
-      return point.xyz / point.w;
-    }
-
-    float feather() {
-      float depth = texelFetch(opaqueSkyDepth, ivec2(gl_FragCoord.xy), 0).r;
-      if (depth >= 1.0) return 1.0;
-      vec2 ndc = (gl_FragCoord.xy - skyViewport.xy) / skyViewport.zw * 2.0 - 1.0;
-      float separation = distance(viewPoint(ndc, depth), viewPoint(ndc, gl_FragCoord.z));
-      float factor = clamp(separation / max(depthFeather.x, 1e-6), 0.0, 1.0);
-      #ifdef EFFECT_FEATHER_FALLOFF
-        return pow(factor, depthFeather.y);
-      #else
-        return factor;
-      #endif
-    }
-  #endif
-
-  void main() {
-    vec4 color = texture(colorTexture, effectUv);
-    float coverage = 1.0;
-    #ifdef EFFECT_MASK1
-      coverage *= texture(mask1, effectUv * maskScale[0] + maskPan[0] * effectSeconds).r;
-    #endif
-    #ifdef EFFECT_MASK2
-      coverage *= texture(mask2, effectUv * maskScale[1] + maskPan[1] * effectSeconds).r;
-    #endif
-    #ifdef EFFECT_MASK3
-      coverage *= texture(mask3, effectUv * maskScale[2] + maskPan[2] * effectSeconds).r;
-    #endif
-    vec3 viewRay = cameraPosition - skyPosition;
-    vec3 facingNormal = normalize(skyNormal);
-    #ifdef EFFECT_FLIP_BACKFACE
-      facingNormal *= gl_FrontFacing ? 1.0 : -1.0;
-    #endif
-    float nDotV = clamp(dot(normalize(viewRay), facingNormal), 0.0, 1.0);
-    float angle = clamp(pow(nDotV, fresnelExponent) * fresnel.z, 0.0, 1.0);
-    #ifdef EFFECT_DISTANCE_FADE
-      float distanceFactor = clamp(length(viewRay) / abs(fadeDistance), 0.0, 1.0);
-      float fade = max(0.0, mix(distanceFade.x, distanceFade.y, distanceFactor));
-    #else
-      float fade = max(0.0, distanceFade.y);
-    #endif
-    #ifdef EFFECT_DISTANCE_FALLOFF
-      fade = pow(fade, distanceFade.z);
-    #endif
-    float alpha = color.a * placementTint.a * opacityScale * coverage * mix(fresnel.x, fresnel.y, angle) * fade;
-    #ifdef EFFECT_DEPTH_FEATHER
-      alpha *= feather();
-    #endif
-    vec3 tint = placementTint.rgb * colorTint;
-    #ifdef EFFECT_TINT_MASK
-      tint = mix(vec3(1.0), tint, texture(tintMask, effectUv).r);
-    #endif
-    vec3 radiance = color.rgb * tint * colorBoost;
-    #ifdef EFFECT_FOG
-      vec4 fog = mapFogTransfer(skyPosition, cameraPosition);
-      #ifdef EFFECT_ADDITIVE
-        alpha *= fog.a;
-      #else
-        radiance = radiance * fog.a + fog.rgb;
-      #endif
-    #endif
-    effectColor = vec4(radiance, alpha);
-  }
-`;
 
 function geometryFor(layer: SkyEffectLayer): BufferGeometry {
   return new BufferGeometry()
@@ -220,13 +160,14 @@ function geometryFor(layer: SkyEffectLayer): BufferGeometry {
 export class SkyEffectsRenderer {
   readonly root = new Group();
   readonly featheredRoot = new Group();
-  private readonly time = { value: 0 };
+  private readonly time = uniform(0);
   private readonly textures = new Map<string, SkyTexture>();
-  private readonly meshes: Mesh<BufferGeometry, ShaderMaterial>[] = [];
-  private readonly feathered: Mesh<BufferGeometry, ShaderMaterial>[] = [];
-  private readonly opaqueDepth = { value: null as DepthTexture | null };
-  private readonly viewport = { value: new Vector4() };
-  private readonly inverseProjection = { value: new Matrix4() };
+  private readonly meshes: Mesh<BufferGeometry, MeshBasicNodeMaterial>[] = [];
+  private readonly feathered: Mesh<BufferGeometry, MeshBasicNodeMaterial>[] = [];
+  private readonly opaqueDepth = texture(PLACEHOLDER_SKY_DEPTH);
+  private hasOpaqueDepth = false;
+  private readonly viewport = uniform(new Vector4());
+  private readonly inverseProjection = uniform(new Matrix4());
   private readonly viewProjection = new Matrix4();
   private readonly frustum = new Frustum();
 
@@ -254,7 +195,8 @@ export class SkyEffectsRenderer {
 
   /** Feathered layers require a separate opaque depth capture to avoid sampling the draw target. */
   setOpaqueDepth(depth: SkyEffectsDepth | null): void {
-    this.opaqueDepth.value = depth?.texture ?? null;
+    this.hasOpaqueDepth = depth !== null;
+    this.opaqueDepth.value = depth?.texture ?? PLACEHOLDER_SKY_DEPTH;
     if (depth) this.viewport.value.copy(depth.viewport);
     for (const mesh of this.feathered) mesh.visible = depth !== null;
   }
@@ -268,84 +210,82 @@ export class SkyEffectsRenderer {
       mesh.geometry.dispose();
       mesh.material.dispose();
     }
-    for (const texture of this.textures.values()) texture.value.dispose();
+    for (const entry of this.textures.values()) entry.texture.dispose();
     this.meshes.length = 0;
     this.feathered.length = 0;
     this.textures.clear();
-    this.opaqueDepth.value = null;
+    this.hasOpaqueDepth = false;
+    this.opaqueDepth.value = PLACEHOLDER_SKY_DEPTH;
   }
 
-  private texture(path: string | null, role: TextureRole, address: readonly [Address, Address],
-    load: SkyEffectsOptions['texture']): SkyTexture {
+  private texture(
+    path: string | null,
+    role: TextureRole,
+    address: readonly [Address, Address],
+    load: SkyEffectsOptions['texture'],
+  ): SkyTexture {
     const key = path === null ? '' : JSON.stringify([path, role, ...address]);
     const existing = this.textures.get(key);
     if (existing) return existing;
     const source = path === null ? null : load(path, role);
-    const texture = source === null
+    const tex = source === null
       ? new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1)
       : createTexture(source, role === 'color');
-    texture.wrapS = WRAP[address[0]];
-    texture.wrapT = WRAP[address[1]];
-    texture.needsUpdate = true;
+    tex.wrapS = WRAP[address[0]];
+    tex.wrapT = WRAP[address[1]];
+    tex.needsUpdate = true;
     // Source's default mask is a single white r8 block. Missing masks also
-    // contribute one. Drop those texture taps when building the shader.
+    // contribute one. Drop those texture taps when building the TSL graph.
     const unitMask = source === null || (source.encoding === 'r8' && source.mips.every(
       ({ data }) => data.length <= 16 && data.every((value) => value === 255),
     ));
-    const uniform = { value: texture, unitMask };
-    this.textures.set(key, uniform);
-    return uniform;
+    const entry: SkyTexture = { texture: tex, node: texture(tex), unitMask };
+    this.textures.set(key, entry);
+    return entry;
   }
 
   private addLayer(layer: SkyEffectLayer, options: SkyEffectsOptions): void {
     const p = layer.params;
-    const texture = (path: string | null, role: TextureRole) => this.texture(path, role, p.address, options.texture);
-    const colorTexture = texture(p.colorTexture, 'color');
-    const mask1 = texture(p.masks[0].texture, 'mask');
-    const mask2 = texture(p.masks[1].texture, 'mask');
-    const mask3 = texture(p.masks[2].texture, 'mask');
-    const tintMask = texture(p.tintMask, 'mask');
+    const loadTex = (path: string | null, role: TextureRole) => this.texture(path, role, p.address, options.texture);
+    const colorTexture = loadTex(p.colorTexture, 'color');
+    const mask1 = loadTex(p.masks[0].texture, 'mask');
+    const mask2 = loadTex(p.masks[1].texture, 'mask');
+    const mask3 = loadTex(p.masks[2].texture, 'mask');
+    const tintMask = loadTex(p.tintMask, 'mask');
     const additive = p.blend === 'additive';
-    const defines: Record<string, number> = {};
-    if (additive) defines.EFFECT_ADDITIVE = 1;
-    if (p.fogEnabled && options.fog) defines.EFFECT_FOG = 1;
-    if (p.fogEnabled && options.fogOwnCube) defines.MAP_FOG_OWN_CUBE = 1;
-    if (p.flipBackfaceNormals) defines.EFFECT_FLIP_BACKFACE = 1;
-    if (p.depthFeather) {
-      defines.EFFECT_DEPTH_FEATHER = 1;
-      if (p.depthFeather.falloff !== 1) defines.EFFECT_FEATHER_FALLOFF = 1;
-    }
-    if (p.fadeDistance !== 0) defines.EFFECT_DISTANCE_FADE = 1;
-    if (p.fade.falloff !== 1) defines.EFFECT_DISTANCE_FALLOFF = 1;
-    if (!mask1.unitMask) defines.EFFECT_MASK1 = 1;
-    if (!mask2.unitMask) defines.EFFECT_MASK2 = 1;
-    if (!mask3.unitMask) defines.EFFECT_MASK3 = 1;
-    if (!tintMask.unitMask) defines.EFFECT_TINT_MASK = 1;
-    const material = new ShaderMaterial({
-      glslVersion: GLSL3,
-      vertexShader: VERTEX,
-      fragmentShader: fragmentShader(),
-      defines,
-      uniforms: {
-        ...options.fog,
-        effectSeconds: this.time,
-        colorTexture,
-        mask1, mask2, mask3, tintMask,
-        maskScale: { value: new Float32Array(p.masks.flatMap((mask) => mask.scale)) },
-        maskPan: { value: new Float32Array(p.masks.flatMap((mask) => mask.panSpeed)) },
-        colorScroll: { value: p.colorScroll },
-        colorTint: { value: new Color().setRGB(...p.colorTint, SRGBColorSpace) },
-        colorBoost: { value: p.colorBoost },
-        opacityScale: { value: p.opacityScale },
-        fresnel: { value: [p.fresnel.min, p.fresnel.max, p.fresnel.falloff] },
-        fresnelExponent: { value: p.fresnelExponent },
-        distanceFade: { value: [p.fade.min, p.fade.max, p.fade.falloff] },
-        fadeDistance: { value: p.fadeDistance },
-        depthFeather: { value: p.depthFeather && [p.depthFeather.distance, p.depthFeather.falloff] },
-        opaqueSkyDepth: this.opaqueDepth,
-        skyViewport: this.viewport,
-        inverseSkyProjection: this.inverseProjection,
-      },
+    const useFog = p.fogEnabled && options.fog !== undefined;
+    const useDepthFeather = p.depthFeather !== null;
+    const useFeatherFalloff = p.depthFeather !== null && p.depthFeather.falloff !== 1;
+    const useDistanceFade = p.fadeDistance !== 0;
+    const useDistanceFalloff = p.fade.falloff !== 1;
+
+    const colorScroll = uniform(new Vector2(p.colorScroll[0], p.colorScroll[1]));
+    const colorTint = uniform(new Color().setRGB(...p.colorTint, SRGBColorSpace));
+    const colorBoost = uniform(p.colorBoost);
+    const opacityScale = uniform(p.opacityScale);
+    const fresnel = uniform(new Vector3(p.fresnel.min, p.fresnel.max, p.fresnel.falloff));
+    const fresnelExponent = uniform(p.fresnelExponent);
+    const distanceFade = uniform(new Vector3(p.fade.min, p.fade.max, p.fade.falloff));
+    const fadeDistance = uniform(p.fadeDistance);
+    const depthFeatherUniform = uniform(new Vector2(p.depthFeather?.distance ?? 1, p.depthFeather?.falloff ?? 1));
+    const maskScales = [
+      uniform(new Vector2(p.masks[0].scale[0], p.masks[0].scale[1])),
+      uniform(new Vector2(p.masks[1].scale[0], p.masks[1].scale[1])),
+      uniform(new Vector2(p.masks[2].scale[0], p.masks[2].scale[1])),
+    ] as const;
+    const maskPans = [
+      uniform(new Vector2(p.masks[0].panSpeed[0], p.masks[0].panSpeed[1])),
+      uniform(new Vector2(p.masks[1].panSpeed[0], p.masks[1].panSpeed[1])),
+      uniform(new Vector2(p.masks[2].panSpeed[0], p.masks[2].panSpeed[1])),
+    ] as const;
+
+    const vEffectUv = varyingProperty('vec2', 'vSkyEffectUv');
+    const vSkyPos = varyingProperty('vec3', 'vSkyEffectPos');
+    const vSkyNormal = varyingProperty('vec3', 'vSkyEffectNormal');
+    const vPlacementTint = varyingProperty('vec4', 'vSkyPlacementTint');
+    const vClipZW = varyingProperty('vec2', 'vSkyEffectClipZW');
+
+    const material = new MeshBasicNodeMaterial({
       side: p.twoSided ? DoubleSide : FrontSide,
       forceSinglePass: true,
       transparent: true,
@@ -355,18 +295,151 @@ export class SkyEffectsRenderer {
       depthWrite: false,
       toneMapped: false,
     });
+
+    material.vertexNode = Fn(() => {
+      vEffectUv.assign(uv().add(colorScroll.mul(this.time)));
+      const worldPos = modelWorldMatrix.mul(vec4(positionLocal, 1.0)).xyz;
+      vSkyPos.assign(worldPos);
+      vSkyNormal.assign(modelWorldMatrix.mul(vec4(normalLocal, 0.0)).xyz);
+      const rawTint = attribute('effectTint', 'vec4');
+      const rgb = rawTint.rgb;
+      const high = pow(max(rgb.add(0.055).div(1.055), vec3(0.0)), vec3(2.4));
+      const low = rgb.div(12.92);
+      const linearRgb = mix(high, low, rgb.lessThanEqual(0.04045).toVec3());
+      vPlacementTint.assign(vec4(linearRgb, rawTint.a));
+      const clip = cameraProjectionMatrix.mul(cameraViewMatrix.mul(vec4(worldPos, 1.0)));
+      vClipZW.assign(vec2(clip.z, clip.w));
+      return clip;
+    })();
+
+    material.fragmentNode = Fn(() => {
+      const baseColor = colorTexture.node.sample(vEffectUv);
+      const coverage = float(1.0).toVar();
+      if (!mask1.unitMask) {
+        coverage.mulAssign(mask1.node.sample(vEffectUv.mul(maskScales[0]).add(maskPans[0].mul(this.time))).r);
+      }
+      if (!mask2.unitMask) {
+        coverage.mulAssign(mask2.node.sample(vEffectUv.mul(maskScales[1]).add(maskPans[1].mul(this.time))).r);
+      }
+      if (!mask3.unitMask) {
+        coverage.mulAssign(mask3.node.sample(vEffectUv.mul(maskScales[2]).add(maskPans[2].mul(this.time))).r);
+      }
+
+      const eyePos = cameraViewMatrix.element(3).xyz.negate();
+      // Derive camera world position from inverse view / cameraPosition node
+      const viewRay = vec3(
+        cameraViewMatrix.element(0).x.mul(eyePos.x).add(cameraViewMatrix.element(0).y.mul(eyePos.y)).add(cameraViewMatrix.element(0).z.mul(eyePos.z)),
+        cameraViewMatrix.element(1).x.mul(eyePos.x).add(cameraViewMatrix.element(1).y.mul(eyePos.y)).add(cameraViewMatrix.element(1).z.mul(eyePos.z)),
+        cameraViewMatrix.element(2).x.mul(eyePos.x).add(cameraViewMatrix.element(2).y.mul(eyePos.y)).add(cameraViewMatrix.element(2).z.mul(eyePos.z)),
+      ).sub(vSkyPos);
+
+      const rawNormal = normalize(vSkyNormal);
+      const facingNormal = p.flipBackfaceNormals
+        ? rawNormal.mul(faceDirection)
+        : rawNormal;
+      const nDotV = clamp(dot(normalize(viewRay), facingNormal), 0.0, 1.0);
+      const angle = clamp(pow(nDotV, fresnelExponent).mul(fresnel.z), 0.0, 1.0);
+
+      const fadeBase = useDistanceFade
+        ? max(float(0.0), mix(distanceFade.x, distanceFade.y, clamp(length(viewRay).div(max(float(Math.abs(p.fadeDistance)), float(1e-6))), 0.0, 1.0)))
+        : max(float(0.0), distanceFade.y);
+      const fade = useDistanceFalloff ? pow(fadeBase, distanceFade.z) : fadeBase;
+
+      const alpha = baseColor.a
+        .mul(vPlacementTint.a)
+        .mul(opacityScale)
+        .mul(coverage)
+        .mul(mix(fresnel.x, fresnel.y, angle))
+        .mul(fade)
+        .toVar();
+
+      if (useDepthFeather) {
+        const px = ivec2(screenCoordinate.x.toInt(), screenCoordinate.y.toInt());
+        const sceneDepth = textureLoad(this.opaqueDepth, px, int(0)).r;
+        const featherFactor = float(1.0).toVar();
+        If(sceneDepth.lessThan(1.0), () => {
+          const ndc = vec2(
+            screenCoordinate.x.sub(this.viewport.x).div(max(this.viewport.z, float(1.0))).mul(2.0).sub(1.0),
+            float(1.0).sub(screenCoordinate.y.sub(this.viewport.y).div(max(this.viewport.w, float(1.0))).mul(2.0)),
+          );
+          const unproject = (d: Node<'float'>): Node<'vec3'> => {
+            const pt = this.inverseProjection.mul(vec4(ndc, d, 1.0));
+            return pt.xyz.div(max(abs(pt.w), float(1e-6)));
+          };
+          const fragZ = vClipZW.x.div(max(vClipZW.y, float(1e-6)));
+          const separation = distance(unproject(sceneDepth), unproject(fragZ));
+          const factor = clamp(separation.div(max(depthFeatherUniform.x, float(1e-6))), 0.0, 1.0);
+          featherFactor.assign(useFeatherFalloff ? pow(factor, depthFeatherUniform.y) : factor);
+        });
+        alpha.mulAssign(featherFactor);
+      }
+
+      const baseTint = vPlacementTint.rgb.mul(vec3(colorTint));
+      const tint = !tintMask.unitMask
+        ? mix(vec3(1.0), baseTint, tintMask.node.sample(vEffectUv).r)
+        : baseTint;
+      const radiance = baseColor.rgb.mul(tint).mul(colorBoost).toVar();
+
+      if (useFog && options.fog !== undefined) {
+        const cameraWorld = viewRay.add(vSkyPos);
+        const fog = tslMapFogTransfer(vSkyPos, cameraWorld, options.fog, options.fogCube);
+        if (additive) {
+          alpha.mulAssign(fog.a);
+        } else {
+          radiance.assign(radiance.mul(fog.a).add(fog.rgb));
+        }
+      }
+
+      return vec4(radiance, alpha);
+    })();
+
+    const meta: SkyEffectLayerMeta = {
+      effectSeconds: this.time,
+      colorTexture: colorTexture.node,
+      mask1: mask1.node,
+      mask2: mask2.node,
+      mask3: mask3.node,
+      tintMask: tintMask.node,
+      colorScroll,
+      colorTint,
+      colorBoost,
+      opacityScale,
+      fresnel,
+      fresnelExponent,
+      distanceFade,
+      fadeDistance,
+      opaqueSkyDepth: this.opaqueDepth,
+      skyViewport: this.viewport,
+      fog: useFog ? options.fog : null,
+      maskScales,
+      maskPans,
+      features: {
+        additive,
+        fog: useFog,
+        flipBackface: p.flipBackfaceNormals,
+        depthFeather: useDepthFeather,
+        featherFalloff: useFeatherFalloff,
+        distanceFade: useDistanceFade,
+        distanceFalloff: useDistanceFalloff,
+        mask1: !mask1.unitMask,
+        mask2: !mask2.unitMask,
+        mask3: !mask3.unitMask,
+        tintMask: !tintMask.unitMask,
+      },
+    };
+    material.userData['skyEffect'] = meta;
+
     const mesh = new Mesh(geometryFor(layer), material);
     mesh.name = layer.material;
     mesh.renderOrder = layer.renderOrder;
-    if (p.depthFeather) {
-      mesh.visible = this.opaqueDepth.value !== null;
+    if (useDepthFeather) {
+      mesh.visible = this.hasOpaqueDepth;
       mesh.onBeforeRender = (_renderer, _scene, camera) => {
         this.inverseProjection.value.copy(camera.projectionMatrixInverse);
-        material.uniformsNeedUpdate = true;
       };
       this.feathered.push(mesh);
     }
     this.meshes.push(mesh);
-    (p.depthFeather ? this.featheredRoot : this.root).add(mesh);
+    (useDepthFeather ? this.featheredRoot : this.root).add(mesh);
   }
 }

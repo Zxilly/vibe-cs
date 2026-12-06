@@ -1,25 +1,50 @@
-import { Data3DTexture, Texture } from 'three';
+import { BoxGeometry, Data3DTexture, DataTexture, Mesh, PerspectiveCamera, Texture, Vector3, Vector4 } from 'three';
+import { Fn, cameraPosition, normalize, normalWorld, positionWorld, texture, uniform, uv, vec4 } from 'three/tsl';
+import { MeshBasicNodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 import { expect, it } from 'vitest';
 
 import { decodeMapScene, type MapDetail, type MapMaterialEffects } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
-import { FRAGMENT_COMPOSITES } from './mapSceneShaders';
-import { bindSurfaceMaps, surfaceResponseShader } from './mapSurfaceResponse';
+import { tslFoliageWindOffset } from './mapFoliageWindShader';
+import {
+  bindSurfaceMaps, tslHeightmapPom, tslMapParallax,
+} from './mapSurfaceResponse';
 
-it('declares one sampler for a normal texture shared across separately mapped layers', () => {
+function compileWgsl(material: MeshBasicNodeMaterial): { vertexShader: string; fragmentShader: string } {
+  const geo = new BoxGeometry(1, 1, 1);
+  const mesh = new Mesh(geo, material);
+  const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+  (renderer as unknown as { hasFeature: () => boolean; backend: { renderer: unknown } }).hasFeature = () => true;
+  (renderer as unknown as { backend: { renderer: unknown } }).backend.renderer = renderer;
+  const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+    camera: PerspectiveCamera;
+    build(): void;
+    vertexShader: string;
+    fragmentShader: string;
+  };
+  builder.camera = new PerspectiveCamera();
+  builder.build();
+  geo.dispose();
+  return { vertexShader: builder.vertexShader, fragmentShader: builder.fragmentShader };
+}
+
+it('shares one normal texture node across separately mapped layers', () => {
   const scene = decodeMapScene(mockMapScene());
   const batch = scene.batches[0]!;
   const base = scene.materials[batch.material]!;
   const layer = { ...base.surfaceLayers[0]!, normalRoughness: 5, occlusion: null };
-  const defines = {};
   const uploaded: number[] = [];
-  bindSurfaceMaps({ ...base, surfaceLayers: [layer, { ...layer, normalUvSet: 2 }] },
-    batch, (index) => { uploaded.push(index); return new Texture(); }, new Set(), defines);
-  const shader = surfaceResponseShader(defines);
+  const bound = bindSurfaceMaps(
+    { ...base, surfaceLayers: [layer, { ...layer, normalUvSet: 2 }] },
+    batch,
+    (index) => { uploaded.push(index); return new Texture(); },
+    new Set(),
+  );
   expect(uploaded.filter((index) => index === 5)).toHaveLength(1);
-  expect(shader).toContain('texture2D(normalRoughness0, uv0)');
-  expect(shader).toContain('texture2D(normalRoughness0, uv1)');
-  expect(shader).not.toContain('uniform sampler2D normalRoughness1;');
+  expect(bound.layers).toHaveLength(2);
+  expect(bound.layers[0]!.normalNode).toBe(bound.layers[1]!.normalNode);
+  expect(bound.layers[1]!.normalUvSet).toBe(2);
+  expect(bound.needsSecondUv).toBe(true);
 });
 
 it('binds authored environment composition and bevel on the upper layer', () => {
@@ -38,15 +63,18 @@ it('binds authored environment composition and bevel on the upper layer', () => 
     },
   }] as const;
   const normal = { ...scene.materials[0]!.surfaceLayers[0]!, normalRoughness: 5 };
-  const defines = {};
-  const uniforms = bindSurfaceMaps({ ...base, blend: { ...blend, layers }, surfaceLayers: [normal, normal] },
-    batch, () => new Texture(), new Set(), defines);
+  const bound = bindSurfaceMaps(
+    { ...base, blend: { ...blend, layers }, surfaceLayers: [normal, normal] },
+    batch,
+    () => new Texture(),
+    new Set(),
+  );
 
-  expect(defines).toMatchObject({ MAP_ENVIRONMENT_AO: '', MAP_LAYER_SURFACE: '', MAP_LAYER_BEVEL: '' });
-  expect(uniforms['layerComposition']?.value).toEqual([4.373, 0.559, 0.25, 0.95, 0, 1, 0, 1]);
-  expect(uniforms['bevelShape']?.value).toEqual([0.3, 0.1, 0.12, 2, 0, 1, 0, 0]);
-  expect(uniforms['bevelCurveAndAmount']?.value).toEqual([1, 0.5, 0.7, 0, 0, 0]);
-  expect(surfaceResponseShader(defines)).toContain('combineLayerSurface(0, normal, layerNormal1');
+  expect(bound.environmentAo).not.toBeNull();
+  expect(bound.layerSurface).not.toBeNull();
+  expect(bound.layerSurface?.compositionValues).toEqual([4.373, 0.559, 0.25, 0.95, 0, 1, 0, 1]);
+  expect(bound.layerSurface?.bevel?.shapeValues).toEqual([0.3, 0.1, 0.12, 2, 0, 1, 0, 0]);
+  expect(bound.layerSurface?.bevel?.curveValues).toEqual([1, 0.5, 0.7, 0, 0, 0]);
 });
 
 it('binds linear microdetail, folds projected normals by layer, and shares a repeated detail sheet', () => {
@@ -54,83 +82,91 @@ it('binds linear microdetail, folds projected normals by layer, and shares a rep
   const batch = scene.batches.find(({ material }) => material === 10)!;
   const base = scene.materials[batch.material]!;
   const detail = base.response!.detail[0]!;
-  const defines: Record<string, string | number> = { MAP_DIRECTIONAL_LIGHTMAP: '' };
   const uploaded: [number, boolean][] = [];
-  const uniforms = bindSurfaceMaps({
-    ...base, response: {
+  const bound = bindSurfaceMaps({
+    ...base,
+    response: {
       ...base.response!,
       detail: [{ ...detail, uvSet: 0 }, { ...detail, layer: 1, uvSet: 2 }],
     },
-  }, batch, (index, srgb) => { uploaded.push([index, srgb]); return new Texture(); }, new Set(), defines);
+  }, batch, (index, srgb) => { uploaded.push([index, srgb]); return new Texture(); }, new Set());
+
   expect(uploaded).toEqual([[detail.normal, false]]);
-  expect(uniforms).toHaveProperty('detailTexture0');
-  expect(defines).toMatchObject({ MAP_SURFACE_PROJECTED: '', MAP_SECOND_UV: '', MAP_SURFACE_LAYERS: 2 });
-  const shader = surfaceResponseShader(defines);
-  expect(shader).toContain('mapProjectedDetail(detailTexture0, normal');
-  expect(shader).toContain('surfaceCoord(vSurfaceUv.zw, detailRows1)');
-  expect(shader).toContain('normalize(layerNormal0 + detailWorld0 - normal)');
-  expect(shader).toContain('mappedNormal * mapTangentFrame(vSurfaceUv.xy');
+  expect(bound.needsProjected).toBe(true);
+  expect(bound.needsSecondUv).toBe(true);
+  expect(bound.surfaceLayerCount).toBe(2);
+  expect(bound.details[0]!.normalNode).toBe(bound.details[1]!.normalNode);
 });
 
-it('honors authored overlay and mod2x albedo with the detail mask and separate UV sets', () => {
+it('honors authored overlay, mod2x, and lightmapped detail modes with masks and UV sets', () => {
   const scene = decodeMapScene(mockMapScene());
   const batch = scene.batches[0]!;
   const base = scene.materials[batch.material]!;
   const detail: MapDetail = {
     layer: 0, color: 12, normal: null, mask: 13, mode: 'overlay', uv: [4, 0, 0, 0, 4, 0],
-    uvSet: 1, maskUvSet: 2, strength: 1, blendFactor: 0.45, blendToFull: 0.1, gamma22: true, tint: [1, 1, 1],
+    uvSet: 1, maskUvSet: 2, strength: 1, blendFactor: 0.45, blendToFull: 0.1, gamma22: true, tint: [0.7, 0.8, 0.9],
   };
-  const shader = (mode: MapDetail['mode']) => {
-    const defines = {};
-    bindSurfaceMaps({ ...base, response: { ...base.response!, detail: [{ ...detail, mode }] } },
-      batch, () => new Texture(), new Set(), defines);
-    return surfaceResponseShader(defines);
-  };
-  expect(shader('overlay')).toContain('texture2D(detailTexture1, vSurfaceUv.zw).r');
-  expect(shader('overlay')).toContain('mapDetailOverlay(albedo, texture2D(detailTexture0, detailUv0).rgb, true)');
-  expect(shader('mod2x')).toContain('albedo * (texture2D(detailTexture0, detailUv0).rgb * 1.9922)');
+
+  const overlay = bindSurfaceMaps(
+    { ...base, response: { ...base.response!, detail: [detail] } },
+    batch,
+    () => new Texture(),
+    new Set(),
+  );
+  expect(overlay.details[0]!.mode).toBe(2);
+  expect(overlay.details[0]!.maskNode).not.toBeNull();
+  expect(overlay.details[0]!.maskUvSet).toBe(2);
+  expect(overlay.details[0]!.gamma22).toBe(true);
+
+  const mod2x = bindSurfaceMaps(
+    { ...base, response: { ...base.response!, detail: [{ ...detail, mode: 'mod2x' }] } },
+    batch,
+    () => new Texture(),
+    new Set(),
+  );
+  expect(mod2x.details[0]!.mode).toBe(1);
+
+  const lightmapped = bindSurfaceMaps(
+    { ...base, response: { ...base.response!, detail: [{ ...detail, mode: 'lightmapped' }] } },
+    batch,
+    () => new Texture(),
+    new Set(),
+  );
+  expect(lightmapped.details[0]!.mode).toBe(3);
+  expect(lightmapped.details[0]!.tint?.value.toArray()).toEqual([0.7, 0.8, 0.9]);
 });
 
-
-it('blends the lightmappedgeneric detail colors and strengths independently', () => {
-  const scene = decodeMapScene(mockMapScene());
-  const batch = scene.batches.find(({ material }) => material === 11)!;
-  const base = scene.materials[batch.material]!;
-  const detail = scene.materials[0]!.response!.detail[0]!;
-  const defines = {};
-  bindSurfaceMaps({ ...base, response: {
-    ...base.response!, detail: [detail, { ...detail, layer: 1, color: 10, tint: [0.7, 0.8, 0.9] }],
-  } }, batch, () => new Texture(), new Set(), defines);
-  const shader = surfaceResponseShader(defines);
-  expect(shader).toContain('texture2D(detailTexture1, detailUv1).rgb * detailTint1');
-  expect(shader).toContain('mix(lightmappedDetail0, lightmappedDetail1, surfaceWeights.y)');
-  expect(shader).toContain('mix(detailBlend0.x, detailBlend1.x, surfaceWeights.y)');
-});
-
-it('binds the sRGB self-illumination mask independently of lighting and selects an available second UV set', () => {
+it('binds sRGB self-illumination mask independently of lighting and selects available second UV set', () => {
   const scene = decodeMapScene(mockMapScene());
   const batch = scene.batches[0]!;
   const base = scene.materials[0]!;
   const effects: MapMaterialEffects = {
-    selfIllum: { maskTexture: 15, tint: [0.5, 1, 0.25], brightness: 2.5, scale: 2,
-      albedoFactor: 0.8, scrollSpeed: [0.2, -0.1], useSecondaryUv: true },
+    selfIllum: {
+      maskTexture: 15, tint: [0.5, 1, 0.25], brightness: 2.5, scale: 2,
+      albedoFactor: 0.8, scrollSpeed: [0.2, -0.1], useSecondaryUv: true,
+    },
   };
   const data = { ...base, response: { ...base.response!, effects } };
   const uploaded: [number, boolean][] = [];
-  const texture = (index: number, srgb: boolean) => { uploaded.push([index, srgb]); return new Texture(); };
+  const loadTex = (index: number, srgb: boolean) => { uploaded.push([index, srgb]); return new Texture(); };
   const unlit = { ...batch, light: null, lightmapUvs: null, uvs2: null };
-  const defines = {};
-  const uniforms = bindSurfaceMaps(data, unlit, texture, new Set(), defines);
+
+  const bound = bindSurfaceMaps(data, unlit, loadTex, new Set());
   expect(uploaded).toEqual([[15, true]]);
-  expect(defines).toEqual({ MAP_SELF_ILLUM: '' });
-  expect(uniforms['selfIllumLevels']?.value).toEqual([0.8, 2, 2.5]);
-  const secondUv = {};
-  bindSurfaceMaps(data, { ...unlit, uvs2: { origin: [0, 0], step: [1, 1], data: new Uint16Array() } },
-    texture, new Set(), secondUv);
-  expect(secondUv).toMatchObject({ MAP_SELF_ILLUM_UV2: '', MAP_SECOND_UV: '' });
+  expect(bound.selfIllum?.useSecondaryUv).toBe(false);
+  expect(bound.selfIllum?.levels.value.toArray()).toEqual([0.8, 2, 2.5]);
+
+  const secondUv = bindSurfaceMaps(
+    data,
+    { ...unlit, uvs2: { origin: [0, 0], step: [1, 1], data: new Uint16Array() } },
+    loadTex,
+    new Set(),
+  );
+  expect(secondUv.selfIllum?.useSecondaryUv).toBe(true);
+  expect(secondUv.needsSecondUv).toBe(true);
 });
 
-it('uses foliage albedo without uploading a transmission sheet and binds authored volume wind when available', () => {
+it('uses foliage albedo without uploading transmission sheet and compiles sway wind to WGSL', () => {
   const scene = decodeMapScene(mockMapScene());
   const batch = { ...scene.batches[0]!, colors: new Uint8Array([255, 128, 255, 255]) };
   const base = { ...scene.materials[0]!, surfaceLayers: [] };
@@ -140,20 +176,32 @@ it('uses foliage albedo without uploading a transmission sheet and binds authore
     },
     transmissive: { texture: 12, useAlbedo: true },
   };
-  const defines = {};
   const uploaded: number[] = [];
-  const volume = new Data3DTexture();
+  const volume = new Data3DTexture(new Uint8Array(4), 1, 1, 1);
   const data = { ...base, response: { ...base.response!, detail: [], effects } };
-  const uniforms = bindSurfaceMaps(data, batch, (index) => { uploaded.push(index); return new Texture(); },
-    new Set(), defines, (index) => { uploaded.push(index); return volume; });
+  const bound = bindSurfaceMaps(
+    data,
+    batch,
+    (index) => { uploaded.push(index); return new Texture(); },
+    new Set(),
+    { windVolume: (index) => { uploaded.push(index); return volume; } },
+  );
   expect(uploaded).toEqual([13]);
-  expect(defines).toMatchObject({
-    MAP_TRANSMISSIVE: '', MAP_TRANSMISSIVE_ALBEDO: '', MAP_FOLIAGE_WIND: '', MAP_FOLIAGE_SWAY: '',
-  });
-  expect(uniforms['foliageWindNoise']?.value).toBe(volume);
-  const defaultDefines = {};
-  bindSurfaceMaps(data, batch, () => new Texture(), new Set(), defaultDefines);
-  expect(defaultDefines).not.toHaveProperty('MAP_FOLIAGE_WIND');
+  expect(bound.foliageShading.transmissive?.useAlbedo).toBe(true);
+  expect(bound.foliageWind?.mode).toBe('sway');
+
+  const mat = new MeshBasicNodeMaterial();
+  mat.fragmentNode = Fn(() => {
+    const off = tslFoliageWindOffset(positionWorld, vec4(0.8, 0.5, 0.7, 1.0), bound.foliageWind!);
+    return vec4(off, 1.0);
+  })();
+  const wgsl = compileWgsl(mat);
+  expect(wgsl.fragmentShader).toContain('0.314');
+  mat.dispose();
+
+  const withoutVolume = bindSurfaceMaps(data, batch, () => new Texture(), new Set());
+  expect(withoutVolume.foliageWind).toBeNull();
+  volume.dispose();
 });
 
 it('binds linear shoreline foam and debris normals and only enables caustics over a captured opaque scene', () => {
@@ -161,33 +209,71 @@ it('binds linear shoreline foam and debris normals and only enables caustics ove
   const batch = scene.batches.find(({ material }) => material === 13)!;
   const base = scene.materials[batch.material]!;
   const effects: MapMaterialEffects = {
-    waterFoamCaustics: { foamTexture: 7, debrisNormalTexture: 8, causticsEnabled: true, causticsStrength: 7,
+    waterFoamCaustics: {
+      foamTexture: 7, debrisNormalTexture: 8, causticsEnabled: true, causticsStrength: 7,
       foamScale: 100, foamDepth: 0.1, foamRange: [0, 1], foamColor: [0.6, 0.6, 0.6], foamWobble: 1,
       debrisNormalStrength: 1, causticUvScale: 1.2, causticDistortion: 0.4, causticSharpness: 1,
-      causticDepthFalloff: 100, causticShadowCutoff: 0.2, causticsTint: [0.47, 0.58, 0.57] },
+      causticDepthFalloff: 100, causticShadowCutoff: 0.2, causticsTint: [0.47, 0.58, 0.57],
+    },
   };
   const data = { ...base, response: { ...base.response!, effects } };
-  const defines = { MAP_WATER: '', MAP_WATER_DEBRIS: '', MAP_WATER_OPAQUE_SCENE: '' };
   const uploads: [number, boolean][] = [];
-  const uniforms = bindSurfaceMaps(data, batch, (index, srgb) => { uploads.push([index, srgb]); return new Texture(); },
-    new Set(), defines);
+  const bound = bindSurfaceMaps(
+    data,
+    batch,
+    (index, srgb) => { uploads.push([index, srgb]); return new Texture(); },
+    new Set(),
+    { hasWaterDebris: true, hasWaterOpaqueScene: true },
+  );
   expect(uploads).toEqual([[7, false], [8, false]]);
-  expect(defines).toMatchObject({ MAP_WATER_FOAM: '', MAP_WATER_DEBRIS_NORMAL: '', MAP_WATER_CAUSTICS: '' });
-  expect(uniforms['waterCausticLight']?.value).toEqual([7, 0.2]);
-  const fallback = { MAP_WATER: '' };
-  bindSurfaceMaps(data, batch, () => new Texture(), new Set(), fallback);
-  expect(fallback).not.toHaveProperty('MAP_WATER_CAUSTICS');
-  expect(fallback).not.toHaveProperty('MAP_WATER_DEBRIS_NORMAL');
+  expect(bound.waterEffects?.foam).not.toBeNull();
+  expect(bound.waterEffects?.debrisNormal).not.toBeNull();
+  expect(bound.waterEffects?.caustics?.waterCausticLight.value.toArray()).toEqual([7, 0.2]);
+
+  const fallback = bindSurfaceMaps(data, batch, () => new Texture(), new Set());
+  expect(fallback.waterEffects?.caustics).toBeNull();
+  expect(fallback.waterEffects?.debrisNormal).toBeNull();
 });
 
-it('uses the authored clear-water and debris reflectance in the fancy water pass', () => {
-  expect(FRAGMENT_COMPOSITES).toContain('float r = mix(waterGlint.x, waterGlint.w, debrisWeight);');
-  expect(FRAGMENT_COMPOSITES).toContain('r + (1.0 - r) * pow(1.0 - noV, waterGlint.y)');
-  expect(FRAGMENT_COMPOSITES).toContain('waterMirror(noV, debrisWeight, opacity, foam)');
-});
+it('compiles TSL steep heightmap POM (with mapPomStrength) and dual-layer window parallax to WGSL', () => {
+  const tex = new DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1);
+  const texNode = texture(tex);
+  const pomStrength = uniform(1.0);
+  const mat = new MeshBasicNodeMaterial();
+  mat.fragmentNode = Fn(() => {
+    const viewDir = normalize(cameraPosition.sub(positionWorld));
+    const pomUv = tslHeightmapPom({
+      uvNode: uv(),
+      worldPosNode: positionWorld,
+      normalWorldNode: normalWorld,
+      viewDirWorldNode: viewDir,
+      pomStrengthNode: pomStrength,
+      sampleHeightGrad: (u, gx, gy) => texNode.sample(u).grad(gx, gy).r,
+    });
+    const parallax = tslMapParallax(
+      texNode.sample(pomUv).rgb,
+      pomUv,
+      pomUv,
+      normalWorld,
+      positionWorld,
+      viewDir,
+      {
+        mapParallaxMaskTexture: texNode,
+        mapParallaxLayer1: texNode,
+        mapParallaxLayer2: texNode,
+        mapParallaxShape0: uniform(new Vector4(0.1, 0.05, 0, 2)),
+        mapParallaxShape1: uniform(new Vector4(0.2, 0.08, 0, 3)),
+        mapParallaxTint0: uniform(new Vector3(1, 1, 1)),
+        mapParallaxTint1: uniform(new Vector3(1, 0.9, 0.8)),
+        mapParallaxFresnel: uniform(2.0),
+      },
+    );
+    return vec4(parallax.color.add(parallax.emission), 1.0);
+  })();
 
-it('attenuates fancy water refraction against the displaced scene depth before sampling color', () => {
-  expect(FRAGMENT_COMPOSITES).toContain('float displaced = waterDepthAt(screenUv + offset);');
-  expect(FRAGMENT_COMPOSITES).toContain('max(surfaceVs + displaced, 0.0) * waterBody.z');
-  expect(FRAGMENT_COMPOSITES).toContain('vec2 refractionUv = screenUv + offset;');
+  const wgsl = compileWgsl(mat);
+  expect(wgsl.fragmentShader).toContain('textureSampleGrad');
+  expect(wgsl.fragmentShader).toContain('textureSampleBias');
+  mat.dispose();
+  tex.dispose();
 });

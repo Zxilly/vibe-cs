@@ -1,646 +1,1309 @@
-import { RedFormat, Vector4, type Data3DTexture, type Texture } from 'three';
+import { RedFormat, Vector2, Vector3, Vector4, type Data3DTexture, type Texture } from 'three';
+import {
+  Break, If, Loop, abs, cameraPosition, clamp, cross, dFdx, dFdy, dot, exp2, faceDirection, float,
+  int, inverseSqrt, length, max, min, mix, normalize, pow, reflect, select,
+  smoothstep, sqrt, texture, texture3D, transpose, uniform, vec2, vec3, vec4,
+} from 'three/tsl';
+import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 
 import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
-import type { Uniforms } from './mapSceneMaterials';
-import { bindFoliageShading, FOLIAGE_NORMAL_GLSL, FOLIAGE_REFLECTION_GLSL } from './mapFoliageShading';
-import { SURFACE_LIGHTING } from './surfaceLighting';
+import type { DirectionalActorProbeUniforms } from './mapActorProbes';
+import {
+  bindFoliageShading, tslFoliageReflection, tslFoliageRoughness, tslFoliageSunSpecular,
+  tslFoliageTransmission, tslFoliageVertexResponse, type FoliageShadingBindings,
+} from './mapFoliageShading';
+import type { FoliageWindUniforms } from './mapFoliageWindShader';
+import {
+  tslBakedLocalLightsDetailed, type BakedLocalLightUniforms, type LocalShadowVisibilityFn,
+} from './mapLocalLights';
+import type {
+  WaterCausticsUniforms, WaterDebrisNormalUniforms, WaterFoamUniforms,
+} from './mapWaterShader';
+import {
+  tslApplyMapWetness, tslBorderRoughness, tslPuddleDiffuse, tslWetLayerHeight,
+  type BorderRoughnessBindings, type WetnessBindings,
+} from './mapWetness';
+import { tslLinearToSrgb, tslTangentFrame } from './tslCommon';
 
-type Defines = Record<string, string | number>;
-function bindMaterialEffects(
-  material: MapMaterial, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
-  defines: Defines, uniforms: Uniforms, windVolume?: (index: number) => Data3DTexture,
-): void {
-  const effects = material.response?.effects;
-  if (effects === undefined) return;
-  if (material.water !== null) {
-    const water = effects.waterFoamCaustics;
-    if (water == null) return;
-    if (water.foamTexture !== null && water.foamDepth > 0 && water.foamRange.some((amount) => amount > 0)) {
-      defines['MAP_WATER_FOAM'] = '';
-      uniforms['waterFoamMap'] = { value: texture(water.foamTexture, false) };
-      uniforms['waterFoamShape'] = { value: [water.foamScale, water.foamDepth, water.foamWobble] };
-      uniforms['waterFoamColor'] = { value: water.foamColor };
-      uniforms['waterFoamRange'] = { value: water.foamRange };
-    }
-    if (water.debrisNormalTexture !== null && 'MAP_WATER_DEBRIS' in defines) {
-      defines['MAP_WATER_DEBRIS_NORMAL'] = '';
-      uniforms['waterDebrisNormalMap'] = { value: texture(water.debrisNormalTexture, false) };
-      uniforms['waterDebrisNormalStrength'] = { value: water.debrisNormalStrength };
-    }
-    if (water.causticsEnabled && water.causticsStrength > 0 && 'MAP_WATER_OPAQUE_SCENE' in defines) {
-      defines['MAP_WATER_CAUSTICS'] = '';
-      uniforms['waterCausticShape'] = { value: [
-        water.causticUvScale, water.causticDistortion, water.causticSharpness, water.causticDepthFalloff,
-      ] };
-      uniforms['waterCausticLight'] = { value: [water.causticsStrength, water.causticShadowCutoff] };
-      uniforms['waterCausticsTint'] = { value: water.causticsTint };
-    }
-    return;
-  }
-  if (material.alpha === 'multiply' || material.alpha === 'mod2x') return;
-
-  const emission = effects.selfIllum;
-  if (emission?.maskTexture != null) {
-    defines['MAP_SELF_ILLUM'] = '';
-    if (emission.useSecondaryUv && batch.uvs2 !== null) {
-      defines['MAP_SELF_ILLUM_UV2'] = '';
-      defines['MAP_SECOND_UV'] = '';
-    }
-    const mask = texture(emission.maskTexture, true);
-    if (mask.format === RedFormat) defines['MAP_SELF_ILLUM_MASK_RED'] = '';
-    uniforms['selfIllumMask'] = { value: mask };
-    uniforms['selfIllumTint'] = { value: emission.tint };
-    uniforms['selfIllumLevels'] = { value: [emission.albedoFactor, emission.scale, emission.brightness] };
-    uniforms['selfIllumScroll'] = { value: emission.scrollSpeed };
-  }
-
-  bindFoliageShading(material, batch, texture, defines, uniforms);
-  const foliage = effects.foliage;
-  if (foliage == null) return;
-  if (foliage.wind === null || foliage.noiseMap === null || batch.colors === null || windVolume === undefined) return;
-  defines['MAP_FOLIAGE_WIND'] = '';
-  uniforms['foliageWindNoise'] = { value: windVolume(foliage.noiseMap) };
-  if (foliage.wind.mode === 'sway') {
-    defines['MAP_FOLIAGE_SWAY'] = '';
-    uniforms['foliageSway'] = { value: foliage.wind.sway };
-    uniforms['foliageFlutter'] = { value: foliage.wind.flutter };
-  } else {
-    if (foliage.wind.useEnvWind) defines['MAP_FOLIAGE_ENV_WIND'] = '';
-    const [first, second] = foliage.wind.layers;
-    uniforms['foliageNoiseScales'] = { value: new Float32Array([...first.scale, ...second.scale]) };
-    uniforms['foliageNoiseSpeeds'] = { value: new Float32Array([...first.speed, ...second.speed]) };
-    uniforms['foliageNoiseShape'] = { value: [first.strength, first.falloff, second.strength, second.falloff] };
-  }
+export interface SelfIllumBindings {
+  readonly useSecondaryUv: boolean;
+  readonly maskRedOnly: boolean;
+  readonly maskTexture: Texture;
+  readonly mask: TextureNode;
+  readonly tint: UniformNode<'vec3', Vector3>;
+  readonly levels: UniformNode<'vec3', Vector3>; // albedo factor, scale, brightness in stops
+  readonly scroll: UniformNode<'vec2', Vector2>;
 }
 
-const TANGENT_FRAME = `
-mat3 mapTangentFrame(vec2 uv, vec3 n, vec3 dx, vec3 dy) {
-  vec2 u = dFdx(uv), v = dFdy(uv);
-  float det = u.x * v.y - u.y * v.x;
-  vec3 tangent = (dx * v.y - dy * u.y) * sign(det);
-  tangent -= n * dot(tangent, n);
-  float len = dot(tangent, tangent);
-  if (len <= 1e-12) return mat3(vec3(0.0), vec3(0.0), n);
-  tangent *= inversesqrt(len);
-  return mat3(tangent, cross(n, tangent) * sign(det), n);
+export interface WaterEffectsBindings {
+  readonly foam: WaterFoamUniforms | null;
+  readonly debrisNormal: WaterDebrisNormalUniforms | null;
+  readonly caustics: WaterCausticsUniforms | null;
 }
-`;
 
-/** Source v8.2 ambient + dominant direction. Limit grazing divisors by tilting
- * the lobe upwards before normalization, so a flat normal always returns one. */
-export const DIRECTIONAL_LIGHTMAP_GLSL = `
-float mapDirectionalLightmap(vec3 packedDirection, vec3 tangentNormal) {
-  vec2 xy = packedDirection.rg * 2.0 - 1.0;
-  const float minZ = 0.0872;
-  const float maxXY = sqrt(1.0 - minZ * minZ);
-  xy *= maxXY / max(maxXY, length(xy));
-  float z = sqrt(max(1.0 - dot(xy, xy), minZ * minZ));
-  return mix(max(dot(vec3(xy, z), tangentNormal), 0.0) / z, 1.0, packedDirection.b);
+export interface EnvironmentAoBindings {
+  readonly levels: readonly [UniformNode<'vec3', Vector3>, UniformNode<'vec3', Vector3>, UniformNode<'vec3', Vector3>];
+  readonly blend: readonly [UniformNode<'vec2', Vector2>, UniformNode<'vec2', Vector2>];
 }
-`;
 
-/** The normal and AO can use different coordinate sets and affine transforms within a layer. */
+export interface LayerBevelBindings {
+  readonly shape: readonly [UniformNode<'vec4', Vector4>, UniformNode<'vec4', Vector4>];
+  readonly curveAndAmount: readonly [UniformNode<'vec3', Vector3>, UniformNode<'vec3', Vector3>];
+  readonly shapeValues: readonly number[];
+  readonly curveValues: readonly number[];
+}
+
+export interface LayerSurfaceBindings {
+  readonly composition: readonly [UniformNode<'vec4', Vector4>, UniformNode<'vec4', Vector4>];
+  readonly compositionValues: readonly number[];
+  readonly bevel: LayerBevelBindings | null;
+}
+
+export interface SurfaceLayerBinding {
+  readonly index: number;
+  readonly normalTexture: Texture | null;
+  readonly normalNode: TextureNode | null;
+  readonly normalUvSet: 0 | 1 | 2;
+  readonly normalRow0: UniformNode<'vec3', Vector3> | null;
+  readonly normalRow1: UniformNode<'vec3', Vector3> | null;
+  readonly normalUvValues: readonly number[] | null;
+  readonly sampleAo: boolean;
+  readonly occlusionTexture: Texture | null;
+  readonly occlusionNode: TextureNode | null;
+  readonly occlusionSource: 'own' | 'color' | 'height';
+  readonly occlusionCached: boolean;
+  readonly occlusionChannel: 'r' | 'g' | 'b' | 'a';
+  readonly occlusionUvSet: 0 | 1 | 2;
+  readonly aoRow0: UniformNode<'vec3', Vector3> | null;
+  readonly aoRow1: UniformNode<'vec3', Vector3> | null;
+}
+
+export interface SurfaceDetailBinding {
+  readonly layer: number;
+  readonly mode: 0 | 1 | 2 | 3; // 0 environment, 1 mod2x, 2 overlay/normal, 3 lightmapped
+  readonly colorTexture: Texture | null;
+  readonly colorNode: TextureNode | null;
+  readonly normalTexture: Texture | null;
+  readonly normalNode: TextureNode | null;
+  readonly maskTexture: Texture | null;
+  readonly maskNode: TextureNode | null;
+  readonly uvSet: 0 | 1 | 2;
+  readonly maskUvSet: 0 | 1 | 2;
+  readonly gamma22: boolean;
+  readonly tint: UniformNode<'vec3', Vector3> | null;
+  readonly row0: UniformNode<'vec3', Vector3>;
+  readonly row1: UniformNode<'vec3', Vector3>;
+  readonly blend: UniformNode<'vec3', Vector3>; // blendFactor, blendToFull, strength
+}
+
+export interface SurfaceResponseBindings {
+  readonly waterEffects: WaterEffectsBindings | null;
+  readonly selfIllum: SelfIllumBindings | null;
+  readonly foliageShading: FoliageShadingBindings;
+  readonly foliageWind: FoliageWindUniforms | null;
+  readonly environmentAo: EnvironmentAoBindings | null;
+  readonly layerSurface: LayerSurfaceBindings | null;
+  readonly layers: readonly SurfaceLayerBinding[];
+  readonly details: readonly SurfaceDetailBinding[];
+  readonly surfaceLayerCount: number;
+  readonly hasNormal: boolean;
+  readonly needsProjected: boolean;
+  readonly needsSecondUv: boolean;
+  readonly surfaceUvGrid: UniformNode<'vec4', Vector4> | null;
+  readonly textureNodes: ReadonlyMap<Texture, TextureNode>;
+}
+
+/**
+ * Binds surface normal/roughness, occlusion, microdetail, self-illumination,
+ * foliage shading/wind, and water foam/caustics into typed TSL uniform/texture nodes.
+ */
 export function bindSurfaceMaps(
-  material: MapMaterial, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
-  whiteOcclusion: ReadonlySet<number>, defines: Defines, windVolume?: (index: number) => Data3DTexture,
-): Uniforms {
-  const uniforms: Uniforms = {};
-  bindMaterialEffects(material, batch, texture, defines, uniforms, windVolume);
-  if ((batch.light === null && batch.lightmapUvs === null)
-    || material.water !== null || material.alpha === 'multiply' || material.alpha === 'mod2x') return uniforms;
+  material: MapMaterial,
+  batch: MapBatch,
+  loadTexture: (index: number, srgb: boolean) => Texture,
+  whiteOcclusion: ReadonlySet<number>,
+  options: {
+    readonly windVolume?: (index: number) => Data3DTexture;
+    readonly materialTime?: UniformNode<'float', number>;
+    readonly windDirection?: UniformNode<'vec3', Vector3>;
+    readonly windStrength?: UniformNode<'float', number>;
+    readonly hasWaterDebris?: boolean;
+    readonly hasWaterOpaqueScene?: boolean;
+  } = {},
+): SurfaceResponseBindings {
+  const textureNodes = new Map<Texture, TextureNode>();
+  const nodeFor = (tex: Texture): TextureNode => {
+    let node = textureNodes.get(tex);
+    if (node === undefined) {
+      node = texture(tex);
+      textureNodes.set(tex, node);
+    }
+    return node;
+  };
 
-  if (material.blend?.kind === 'height' && material.blend.layers.some(({ occlusion }) => occlusion !== undefined)) {
-    const layers = material.blend.layers;
-    defines['MAP_ENVIRONMENT_AO'] = '';
-    uniforms['environmentAoLevels'] = { value: Array.from({ length: 3 }, (_, i) => layers[i]?.occlusion?.levels ?? [0, 1, 1]).flat() };
-    uniforms['environmentAoBlend'] = { value: layers.slice(1).flatMap(({ occlusion }) => [occlusion?.combine ?? 0, occlusion?.replace ?? 1]) };
-    const hasNormal = material.surfaceLayers.some(({ normalRoughness }) => normalRoughness !== null)
-      || material.response?.detail.some(({ normal }) => normal !== null);
-    if (hasNormal && layers.some(({ surface }) => surface !== undefined)) {
-      defines['MAP_LAYER_SURFACE'] = '';
-      const upperLayers = [layers[1]?.surface, layers[2]?.surface];
-      uniforms['layerComposition'] = { value: upperLayers.flatMap((surface) => surface?.composition ?? [0, 1, 0, 1]) };
-      if (upperLayers.some((surface) => surface?.bevel !== undefined)) {
-        defines['MAP_LAYER_BEVEL'] = '';
-        const bevels = upperLayers.map((surface) => surface?.bevel);
-        uniforms['bevelShape'] = { value: bevels.flatMap((bevel) =>
-          bevel === undefined ? [0, 1, 0, 0] : [bevel.spread, bevel.softness, bevel.offset, bevel.strength]) };
-        uniforms['bevelCurveAndAmount'] = { value: bevels.flatMap((bevel) =>
-          bevel === undefined ? [0, 0, 0] : [bevel.curve, ...bevel.layerAmount]) };
+  let waterEffects: WaterEffectsBindings | null = null;
+  let selfIllum: SelfIllumBindings | null = null;
+  let foliageShading: FoliageShadingBindings = {
+    isFoliage: false,
+    normalRoughness: null,
+    normalRoughnessValues: null,
+    vertexLighting: null,
+    vertexLightingValues: null,
+    transmissive: null,
+  };
+  let foliageWind: FoliageWindUniforms | null = null;
+  let needsProjected = false;
+  let needsSecondUv = false;
+
+  const effects = material.response?.effects;
+  if (effects !== undefined) {
+    if (material.water !== null) {
+      const water = effects.waterFoamCaustics;
+      if (water != null) {
+        let foam: WaterFoamUniforms | null = null;
+        let debrisNormal: WaterDebrisNormalUniforms | null = null;
+        let caustics: WaterCausticsUniforms | null = null;
+        if (water.foamTexture !== null && water.foamDepth > 0 && water.foamRange.some((amount) => amount > 0)) {
+          foam = {
+            waterFoamMap: nodeFor(loadTexture(water.foamTexture, false)),
+            waterFoamShape: uniform(new Vector3(water.foamScale, water.foamDepth, water.foamWobble)),
+            waterFoamRange: uniform(new Vector2(water.foamRange[0], water.foamRange[1])),
+            waterFoamColor: uniform(new Vector3(...water.foamColor)),
+          };
+        }
+        if (water.debrisNormalTexture !== null && options.hasWaterDebris) {
+          debrisNormal = {
+            waterDebrisNormalMap: nodeFor(loadTexture(water.debrisNormalTexture, false)),
+            waterDebrisNormalStrength: uniform(water.debrisNormalStrength),
+          };
+        }
+        if (water.causticsEnabled && water.causticsStrength > 0 && options.hasWaterOpaqueScene) {
+          caustics = {
+            waterCausticShape: uniform(new Vector4(
+              water.causticUvScale, water.causticDistortion, water.causticSharpness, water.causticDepthFalloff,
+            )),
+            waterCausticLight: uniform(new Vector2(water.causticsStrength, water.causticShadowCutoff)),
+            waterCausticsTint: uniform(new Vector3(...water.causticsTint)),
+            waterTriplanarCaustics: uniform(material.water.shader.kind === 'fancy' ? material.water.shader.triplanarCaustics : false),
+          };
+        }
+        waterEffects = { foam, debrisNormal, caustics };
+      }
+    } else if (material.alpha !== 'multiply' && material.alpha !== 'mod2x') {
+      const emission = effects.selfIllum;
+      if (emission?.maskTexture != null) {
+        const useSecondaryUv = emission.useSecondaryUv && batch.uvs2 !== null;
+        if (useSecondaryUv) needsSecondUv = true;
+        const maskTex = loadTexture(emission.maskTexture, true);
+        selfIllum = {
+          useSecondaryUv,
+          maskRedOnly: maskTex.format === RedFormat,
+          maskTexture: maskTex,
+          mask: nodeFor(maskTex),
+          tint: uniform(new Vector3(...emission.tint)),
+          levels: uniform(new Vector3(emission.albedoFactor, emission.scale, emission.brightness)),
+          scroll: uniform(new Vector2(emission.scrollSpeed[0], emission.scrollSpeed[1])),
+        };
+      }
+
+      foliageShading = bindFoliageShading(material, batch, loadTexture);
+      const foliage = effects.foliage;
+      if (
+        foliage != null
+        && foliage.wind !== null
+        && foliage.noiseMap !== null
+        && batch.colors !== null
+        && options.windVolume !== undefined
+      ) {
+        const volume = texture3D(options.windVolume(foliage.noiseMap));
+        const shared = {
+          foliageWindNoise: volume,
+          mapMaterialTime: options.materialTime ?? uniform(0),
+          foliageWindDirection: options.windDirection ?? uniform(new Vector3(0, -1, 0)),
+          foliageWindStrength: options.windStrength ?? uniform(0.5),
+        };
+        if (foliage.wind.mode === 'sway') {
+          foliageWind = {
+            ...shared,
+            mode: 'sway',
+            foliageSway: uniform(new Vector4(...foliage.wind.sway)),
+            foliageFlutter: uniform(new Vector4(...foliage.wind.flutter)),
+          };
+        } else {
+          const [first, second] = foliage.wind.layers;
+          foliageWind = {
+            ...shared,
+            mode: 'noise',
+            useEnvWind: foliage.wind.useEnvWind,
+            foliageNoiseScale0: uniform(new Vector3(...first.scale)),
+            foliageNoiseScale1: uniform(new Vector3(...second.scale)),
+            foliageNoiseSpeed0: uniform(new Vector3(...first.speed)),
+            foliageNoiseSpeed1: uniform(new Vector3(...second.speed)),
+            foliageNoiseShape: uniform(new Vector4(first.strength, first.falloff, second.strength, second.falloff)),
+          };
+        }
       }
     }
   }
 
-  const normalSamplers = new Map<number, string>();
+  if (
+    (batch.light === null && batch.lightmapUvs === null)
+    || material.water !== null
+    || material.alpha === 'multiply'
+    || material.alpha === 'mod2x'
+  ) {
+    return {
+      waterEffects,
+      selfIllum,
+      foliageShading,
+      foliageWind,
+      environmentAo: null,
+      layerSurface: null,
+      layers: [],
+      details: [],
+      surfaceLayerCount: 0,
+      hasNormal: false,
+      needsProjected,
+      needsSecondUv,
+      surfaceUvGrid: null,
+      textureNodes,
+    };
+  }
+
+  let environmentAo: EnvironmentAoBindings | null = null;
+  let layerSurface: LayerSurfaceBindings | null = null;
+  if (material.blend?.kind === 'height' && material.blend.layers.some(({ occlusion }) => occlusion !== undefined)) {
+    const layers = material.blend.layers;
+    const lv = (i: number) => layers[i]?.occlusion?.levels ?? [0, 1, 1] as const;
+    const bl = (i: number) => [layers[i]?.occlusion?.combine ?? 0, layers[i]?.occlusion?.replace ?? 1] as const;
+    environmentAo = {
+      levels: [
+        uniform(new Vector3(...lv(0))),
+        uniform(new Vector3(...lv(1))),
+        uniform(new Vector3(...lv(2))),
+      ],
+      blend: [
+        uniform(new Vector2(...bl(1))),
+        uniform(new Vector2(...bl(2))),
+      ],
+    };
+    const hasLayerNormal = material.surfaceLayers.some(({ normalRoughness }) => normalRoughness !== null)
+      || (material.response?.detail.some(({ normal }) => normal !== null) ?? false);
+    if (hasLayerNormal && layers.some(({ surface }) => surface !== undefined)) {
+      const upperLayers = [layers[1]?.surface, layers[2]?.surface];
+      const c0 = upperLayers[0]?.composition ?? [0, 1, 0, 1] as const;
+      const c1 = upperLayers[1]?.composition ?? [0, 1, 0, 1] as const;
+      let bevel: LayerBevelBindings | null = null;
+      if (upperLayers.some((surface) => surface?.bevel !== undefined)) {
+        const b0 = upperLayers[0]?.bevel;
+        const b1 = upperLayers[1]?.bevel;
+        const s0 = b0 === undefined ? [0, 1, 0, 0] as const : [b0.spread, b0.softness, b0.offset, b0.strength] as const;
+        const s1 = b1 === undefined ? [0, 1, 0, 0] as const : [b1.spread, b1.softness, b1.offset, b1.strength] as const;
+        const k0 = b0 === undefined ? [0, 0, 0] as const : [b0.curve, b0.layerAmount[0], b0.layerAmount[1]] as const;
+        const k1 = b1 === undefined ? [0, 0, 0] as const : [b1.curve, b1.layerAmount[0], b1.layerAmount[1]] as const;
+        bevel = {
+          shape: [uniform(new Vector4(...s0)), uniform(new Vector4(...s1))],
+          curveAndAmount: [uniform(new Vector3(...k0)), uniform(new Vector3(...k1))],
+          shapeValues: [...s0, ...s1],
+          curveValues: [...k0, ...k1],
+        };
+      }
+      layerSurface = {
+        composition: [uniform(new Vector4(...c0)), uniform(new Vector4(...c1))],
+        compositionValues: [...c0, ...c1],
+        bevel,
+      };
+    }
+  }
+
+  let surfaceLayerCount = 0;
+  let hasNormal = false;
+  const normalTexturesByIndex = new Map<number, { tex: Texture; node: TextureNode }>();
+  const layers: SurfaceLayerBinding[] = [];
+
   for (const [index, layer] of material.surfaceLayers.entries()) {
     const sampleAo = layer.occlusion !== null && !(layer.occlusionChannel === 'r' && whiteOcclusion.has(layer.occlusion));
     if (layer.normalRoughness === null && !sampleAo) continue;
-    defines['MAP_SURFACE_LAYERS'] = material.surfaceLayers.length;
+    surfaceLayerCount = material.surfaceLayers.length;
+
+    let normalTexture: Texture | null = null;
+    let normalNode: TextureNode | null = null;
+    let normalRow0: UniformNode<'vec3', Vector3> | null = null;
+    let normalRow1: UniformNode<'vec3', Vector3> | null = null;
+    let normalUvValues: readonly number[] | null = null;
     if (layer.normalRoughness !== null) {
-      const name = `normalRoughness${index}`;
-      const existing = normalSamplers.get(layer.normalRoughness);
-      defines[`SURFACE_NORMAL_${index}`] = layer.normalUvSet;
-      if (existing === undefined) {
-        normalSamplers.set(layer.normalRoughness, name);
-        uniforms[name] = { value: texture(layer.normalRoughness, false) };
-      } else {
-        // Multiple layers may sample the same normal texture at different UVs.
-        defines[`SURFACE_NORMAL_MAP_${index}`] = existing;
-        uniforms[name] = uniforms[existing]!;
+      hasNormal = true;
+      let shared = normalTexturesByIndex.get(layer.normalRoughness);
+      if (shared === undefined) {
+        const tex = loadTexture(layer.normalRoughness, false);
+        shared = { tex, node: nodeFor(tex) };
+        normalTexturesByIndex.set(layer.normalRoughness, shared);
       }
-      uniforms[`normalRows${index}`] = { value: new Float32Array(layer.normalUv) };
+      normalTexture = shared.tex;
+      normalNode = shared.node;
+      normalUvValues = layer.normalUv;
+      normalRow0 = uniform(new Vector3(layer.normalUv[0], layer.normalUv[1], layer.normalUv[2]));
+      normalRow1 = uniform(new Vector3(layer.normalUv[3], layer.normalUv[4], layer.normalUv[5]));
     }
-    if (sampleAo) {
+
+    let occlusionTexture: Texture | null = null;
+    let occlusionNode: TextureNode | null = null;
+    let occlusionSource: 'own' | 'color' | 'height' = 'own';
+    let occlusionCached = false;
+    let aoRow0: UniformNode<'vec3', Vector3> | null = null;
+    let aoRow1: UniformNode<'vec3', Vector3> | null = null;
+
+    if (sampleAo && layer.occlusion !== null) {
       const blend = material.blend;
       const heightLayer = blend?.kind === 'height' ? blend.layers[index] : undefined;
-      const color = heightLayer?.texture ?? (index === 0 ? material.texture : blend?.kind === 'mask' ? blend.layer2 : undefined);
-      // Alpha is linear even on a colour texture. Reuse the bound sampler when
-      // Source packs AO into an existing colour or height map. At matching UVs,
-      // the albedo pass has already sampled that exact texel.
-      let sampler = `occlusionMap${index}`;
-      let texel: string | null = null;
+      const colorIndex = heightLayer?.texture ?? (index === 0 ? material.texture : blend?.kind === 'mask' ? blend.layer2 : undefined);
+      let hasTexel = false;
       if (layer.occlusion === heightLayer?.height) {
-        sampler = `layerHeight${index + 1}`;
-        texel = `height${index + 1}`;
-      } else if (layer.occlusion === color && layer.occlusionChannel === 'a') {
-        sampler = index === 0 ? 'map' : `layerColor${index + 1}`;
-        texel = heightLayer || blend?.kind === 'mask' ? `color${index + 1}` : 'sampledDiffuseColor';
+        occlusionSource = 'height';
+        hasTexel = true;
+      } else if (layer.occlusion === colorIndex && layer.occlusionChannel === 'a') {
+        occlusionSource = 'color';
+        hasTexel = true;
       } else {
-        uniforms[sampler] = { value: texture(layer.occlusion, false) };
+        occlusionSource = 'own';
+        occlusionTexture = loadTexture(layer.occlusion, false);
+        occlusionNode = nodeFor(occlusionTexture);
       }
-      const albedoUv = heightLayer?.uv ?? (blend?.kind === 'mask' ? (index === 0 ? blend.layer1Uv : blend.layer2Uv)
+      const albedoUv = heightLayer?.uv ?? (blend?.kind === 'mask'
+        ? (index === 0 ? blend.layer1Uv : blend.layer2Uv)
         : [material.uvScale[0], 0, material.uvOffset[0], 0, material.uvScale[1], material.uvOffset[1]]);
-      const cached = texel !== null && layer.occlusionUvSet === (heightLayer?.uvSet ?? 1)
+      occlusionCached = hasTexel
+        && layer.occlusionUvSet === (heightLayer?.uvSet ?? 1)
         && albedoUv.every((v, component) => v === layer.occlusionUv[component]);
-      if (cached) defines[`SURFACE_CAPTURE_AO_${index}`] = `${texel}.${layer.occlusionChannel}`;
-      else uniforms[`aoRows${index}`] = { value: new Float32Array(layer.occlusionUv) };
-      defines[`SURFACE_AO_${index}`] = layer.occlusionUvSet;
-      defines[`SURFACE_AO_MAP_${index}`] = sampler;
-      defines[`SURFACE_AO_CHANNEL_${index}`] = layer.occlusionChannel;
+      if (!occlusionCached) {
+        aoRow0 = uniform(new Vector3(layer.occlusionUv[0], layer.occlusionUv[1], layer.occlusionUv[2]));
+        aoRow1 = uniform(new Vector3(layer.occlusionUv[3], layer.occlusionUv[4], layer.occlusionUv[5]));
+      }
     }
-    const sets = new Set([layer.normalRoughness === null ? null : layer.normalUvSet, sampleAo ? layer.occlusionUvSet : null]);
-    if (sets.has(0)) defines['MAP_SURFACE_PROJECTED'] = '';
-    if (sets.has(2)) defines['MAP_SECOND_UV'] = '';
+
+    if ((layer.normalRoughness !== null && layer.normalUvSet === 0) || (sampleAo && layer.occlusionUvSet === 0)) {
+      needsProjected = true;
+    }
+    if ((layer.normalRoughness !== null && layer.normalUvSet === 2) || (sampleAo && layer.occlusionUvSet === 2)) {
+      needsSecondUv = true;
+    }
+
+    layers.push({
+      index,
+      normalTexture,
+      normalNode,
+      normalUvSet: layer.normalUvSet,
+      normalRow0,
+      normalRow1,
+      normalUvValues,
+      sampleAo,
+      occlusionTexture,
+      occlusionNode,
+      occlusionSource,
+      occlusionCached,
+      occlusionChannel: layer.occlusionChannel,
+      occlusionUvSet: layer.occlusionUvSet,
+      aoRow0,
+      aoRow1,
+    });
   }
-  const detailTextures = new Map<number, string>();
+
+  const detailTexturesByIndex = new Map<number, { tex: Texture; node: TextureNode }>();
   const detailModes = { environment: 0, mod2x: 1, overlay: 2, normal: 2, overlayNormal: 2, lightmapped: 3 } as const;
+  const details: SurfaceDetailBinding[] = [];
+
   for (const detail of material.response?.detail ?? []) {
-    const index = detail.layer;
-    const bind = (role: string, textureIndex: number | null) => {
-      if (textureIndex === null) return;
-      let sampler = detailTextures.get(textureIndex);
-      if (sampler === undefined) {
-        sampler = `detailTexture${detailTextures.size}`;
-        detailTextures.set(textureIndex, sampler);
-        uniforms[sampler] = { value: texture(textureIndex, false) };
+    const loadDetail = (textureIndex: number | null) => {
+      if (textureIndex === null) return null;
+      let shared = detailTexturesByIndex.get(textureIndex);
+      if (shared === undefined) {
+        const tex = loadTexture(textureIndex, false);
+        shared = { tex, node: nodeFor(tex) };
+        detailTexturesByIndex.set(textureIndex, shared);
       }
-      defines[`DETAIL_${role}_${index}`] = sampler;
+      return shared;
     };
-    bind('COLOR', detail.color);
-    bind('NORMAL', detail.normal);
-    if (detail.mask !== null && !whiteOcclusion.has(detail.mask)) bind('MASK', detail.mask);
-    defines['MAP_SURFACE_LAYERS'] = Math.max(Number(defines['MAP_SURFACE_LAYERS'] ?? 0), index + 1);
-    defines[`DETAIL_UV_${index}`] = detail.uvSet;
-    defines[`DETAIL_MODE_${index}`] = detailModes[detail.mode];
-    if (detail.mode === 'lightmapped') uniforms[`detailTint${index}`] = { value: detail.tint };
-    defines[`DETAIL_MASK_UV_${index}`] = detail.maskUvSet;
-    if (detail.gamma22) defines[`DETAIL_GAMMA_${index}`] = '';
-    if (detail.uvSet === 0) defines['MAP_SURFACE_PROJECTED'] = '';
-    if (detail.uvSet === 2 || detail.maskUvSet === 2) defines['MAP_SECOND_UV'] = '';
-    uniforms[`detailRows${index}`] = { value: new Float32Array(detail.uv) };
-    uniforms[`detailBlend${index}`] = { value: [detail.blendFactor, detail.blendToFull, detail.strength] };
+    const colorEntry = loadDetail(detail.color);
+    const normalEntry = loadDetail(detail.normal);
+    const maskEntry = detail.mask !== null && !whiteOcclusion.has(detail.mask) ? loadDetail(detail.mask) : null;
+    if (normalEntry !== null) hasNormal = true;
+    surfaceLayerCount = Math.max(surfaceLayerCount, detail.layer + 1);
+    const mode = detailModes[detail.mode];
+    if (detail.uvSet === 0) needsProjected = true;
+    if (detail.uvSet === 2 || detail.maskUvSet === 2) needsSecondUv = true;
+    details.push({
+      layer: detail.layer,
+      mode,
+      colorTexture: colorEntry?.tex ?? null,
+      colorNode: colorEntry?.node ?? null,
+      normalTexture: normalEntry?.tex ?? null,
+      normalNode: normalEntry?.node ?? null,
+      maskTexture: maskEntry?.tex ?? null,
+      maskNode: maskEntry?.node ?? null,
+      uvSet: detail.uvSet,
+      maskUvSet: detail.maskUvSet,
+      gamma22: detail.gamma22,
+      tint: mode === 3 ? uniform(new Vector3(...detail.tint)) : null,
+      row0: uniform(new Vector3(detail.uv[0], detail.uv[1], detail.uv[2])),
+      row1: uniform(new Vector3(detail.uv[3], detail.uv[4], detail.uv[5])),
+      blend: uniform(new Vector3(detail.blendFactor, detail.blendToFull, detail.strength)),
+    });
   }
-  if ('MAP_SURFACE_LAYERS' in defines) uniforms['surfaceUvGrid'] = { value: new Vector4(...batch.uvStep, ...batch.uvOrigin) };
-  return uniforms;
-}
 
-// Source 2's isotropic GGX, with the light's normalization carrying pi.
-const MAP_DIRECT_SPECULAR = `
-vec3 mapSunSpecular(vec3 n, vec3 view, float noL, float roughness, vec3 f0) {
-  vec3 halfVector = sunDirection + view;
-  halfVector *= inversesqrt(max(dot(halfVector, halfVector), 1e-8));
-  float noH = clamp(dot(n, halfVector), 0.0, 1.0);
-  float noV = clamp(dot(n, view), 0.0, 1.0);
-  float voH = clamp(dot(view, halfVector), 0.0, 1.0);
-  float alpha = max(roughness * roughness, 1e-4);
-  float projected = noH * alpha;
-  float distribution = min(alpha / ((1.0 - noH * noH) + projected * projected), 453.5);
-  float smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-  float visibility = 0.25 / max(mix(noL, 1.0, smith) * mix(noV, 1.0, smith), 1e-4);
-  vec3 fresnel = mix(f0, vec3(1.0), pow(1.0 - voH, 5.0));
-  return distribution * distribution * visibility * fresnel;
-}
-`;
+  const surfaceUvGrid = surfaceLayerCount > 0
+    ? uniform(new Vector4(batch.uvStep[0], batch.uvStep[1], batch.uvOrigin[0], batch.uvOrigin[1]))
+    : null;
 
-const DETAIL_NORMAL = `
-vec3 mapDecodeDetailNormal(vec2 encoded) {
-  vec2 hemi = vec2(encoded.x + encoded.y - 256.0 / 255.0, encoded.y - encoded.x);
-  return normalize(vec3(hemi, 1.0 - abs(hemi.x) - abs(hemi.y)));
-}
-`;
-
-const PROJECTED_DETAIL = `
-vec3 mapDetailPlane(sampler2D sheet, vec3 p, vec3 x, vec3 y, int axis, vec2 scale) {
-  const vec3 U[3] = vec3[](vec3(-1, 0, 0), vec3(0, 1, 0), vec3(-1, 0, 0));
-  const vec3 V[3] = vec3[](vec3(0, 0, 1), vec3(0, -1, 0), vec3(0, 0, 1));
-  vec2 uv = axis == 0 ? p.yz : axis == 1 ? p.xz : p.xy;
-  vec2 dx = axis == 0 ? x.yz : axis == 1 ? x.xz : x.xy;
-  vec2 dy = axis == 0 ? y.yz : axis == 1 ? y.xz : y.xy;
-  vec3 detail = mapDecodeDetailNormal(textureGrad(sheet, uv * scale, dx * scale, dy * scale).rg);
-  return (axis == 0 ? U[1] : U[0]) * detail.x - (axis == 2 ? V[1] : V[2]) * detail.y;
-}
-vec3 mapProjectedDetail(sampler2D sheet, vec3 n, vec2 scale) {
-  vec3 face = abs(vec3(n.x, -n.z, n.y));
-  int major = face.x >= face.y && face.x >= face.z ? 0 : face.y >= face.z ? 1 : 2;
-  int median = major == 0 ? (face.y >= face.z ? 1 : 2)
-    : major == 1 ? (face.z >= face.x ? 2 : 0) : (face.x >= face.y ? 0 : 1);
-  float first = major == 0 ? face.x : major == 1 ? face.y : face.z;
-  float second = median == 0 ? face.x : median == 1 ? face.y : face.z;
-  vec2 weights = clamp((vec2(first, second) - 0.5773) * 2.3657441, 0.0, 1.0);
-  weights = weights.x + weights.y > 1e-5 ? weights / (weights.x + weights.y) : vec2(1.0, 0.0);
-  vec3 p = vSourcePosition * vec3(-1.0, 1.0, -1.0) / 64.0;
-  vec3 x = dFdx(p), y = dFdy(p);
-  vec3 offset = mapDetailPlane(sheet, p, x, y, major, scale) * weights.x;
-  if (weights.y > 0.0) offset += mapDetailPlane(sheet, p, x, y, median, scale) * weights.y;
-  return normalize(n + vec3(offset.x, offset.z, -offset.y));
-}
-`;
-
-const DETAIL_COLOR = `
-vec3 mapDetailOverlay(vec3 albedo, vec3 detail, bool gamma22) {
-  vec3 encoded = gamma22 ? pow(max(albedo, vec3(0.0)), vec3(1.0 / 2.2)) : sRGBTransferOETF(vec4(albedo, 1.0)).rgb;
-  vec3 color = detail * 0.9961;
-  vec3 overlay = mix(2.0 * color * encoded, 1.0 - 2.0 * (1.0 - color) * (1.0 - encoded),
-    greaterThanEqual(encoded, vec3(0.5)));
-  return gamma22 ? pow(max(overlay, vec3(0.0)), vec3(2.2)) : sRGBTransferEOTF(vec4(overlay, 1.0)).rgb;
-}
-`;
-
-// Generate just the samples present on this material. The same defines key Three's program cache.
-export function surfaceResponseShader(defines: Readonly<Defines>): string {
-  const count = Number(defines['MAP_SURFACE_LAYERS'] ?? 0);
-  if (count === 0) {
-    return (defines['MAP_FOLIAGE_SURFACE'] === undefined ? '' : FOLIAGE_NORMAL_GLSL)
-      + (defines['MAP_PARALLAX'] === undefined ? '' : TANGENT_FRAME);
-  }
-  const wet = defines['MAP_WETNESS'] !== undefined;
-  const environmentAo = defines['MAP_ENVIRONMENT_AO'] !== undefined;
-  const layerSurface = defines['MAP_LAYER_SURFACE'] !== undefined;
-  const declarations: string[] = [];
-  const facingNormals: string[] = [];
-  const samples: string[] = [];
-  const coord = (set: string | number, rows: string) => {
-    const uv = ['surfaceProjection', 'vSurfaceUv.xy', 'vSurfaceUv.zw'][Number(set)];
-    return `surfaceCoord(${uv}, ${rows})`;
+  return {
+    waterEffects,
+    selfIllum,
+    foliageShading,
+    foliageWind,
+    environmentAo,
+    layerSurface,
+    layers,
+    details,
+    surfaceLayerCount,
+    hasNormal,
+    needsProjected,
+    needsSecondUv,
+    surfaceUvGrid,
+    textureNodes,
   };
-  let hasNormal = false;
-  let hasDetailNormal = false;
-  let hasDetailColor = false;
-  let hasProjectedDetail = false;
-  const normalSamplers = new Set<string>();
-  const detailSamplers = new Set<string | number>();
-  const lightmappedDetails: number[] = [];
-  for (let index = 0; index < count; index += 1) {
-    const normal = defines[`SURFACE_NORMAL_${index}`];
-    const ao = defines[`SURFACE_AO_${index}`];
-    const weight = `surfaceWeights[${index}]`;
-    const detailNormal = defines[`DETAIL_NORMAL_${index}`];
-    const detailColor = defines[`DETAIL_COLOR_${index}`];
-    const detailSet = defines[`DETAIL_UV_${index}`];
-    const mode = defines[`DETAIL_MODE_${index}`];
-    if (layerSurface && index < 2) {
-      const getNormal = normal === undefined ? 'return face;' : `
-        vec3 axis = abs(vec3(face.x, -face.z, face.y));
-        vec3 p = vSourcePosition * vec3(-1.0, 1.0, -1.0) / 64.0;
-        vec2 surfaceProjection = axis.x > axis.y && axis.x > axis.z ? p.yz : (axis.y > axis.z ? p.xz : p.xy);
-        vec2 uv = ${coord(normal, `normalRows${index}`)};
-        vec3 dx = -dFdx(vMapView) * mat3(viewMatrix);
-        vec3 dy = -dFdy(vMapView) * mat3(viewMatrix);
-        return mapTangentFrame(uv, face, dx, dy) * mapDecodeDetailNormal(
-          texture2D(${defines[`SURFACE_NORMAL_MAP_${index}`] ?? `normalRoughness${index}`}, uv).rg);`;
-      facingNormals.push(`vec3 mapFacingLayerNormal${index}(vec3 face) { ${getNormal} }`);
-    }
-    if (normal !== undefined || detailNormal !== undefined || layerSurface) {
-      hasNormal = true;
-      samples.push(`vec3 layerNormal${index} = normal;`);
-    }
-    if (normal !== undefined) {
-      const sampler = String(defines[`SURFACE_NORMAL_MAP_${index}`] ?? `normalRoughness${index}`);
-      normalSamplers.add(sampler);
-      declarations.push(`uniform vec3 normalRows${index}[2];`);
-      samples.push(`
-        vec2 uv${index} = ${coord(normal, `normalRows${index}`)};
-        vec3 nr${index} = texture2D(${sampler}, uv${index}).rgb;
-        ${layerSurface ? `
-          vec3 encodedNormal${index} = mapDecodeDetailNormal(nr${index}.rg);
-          vec2 slope${index} = encodedNormal${index}.xy / max(abs(encodedNormal${index}.z),
-            max(abs(encodedNormal${index}.x), abs(encodedNormal${index}.y)) / 128.0);
-          layerNormal${index} = normalize(mapTangentFrame(uv${index}, normal, dx, dy) * vec3(slope${index}, 1.0));
-          layerRoughness[${index}] = nr${index}.b;` :
-          `layerNormal${index} = mappedSurfaceNormal(nr${index}.rg, uv${index}, normal, dx, dy);`}
-        roughness += ${weight} * (nr${index}.b - 1.0);
-        #ifdef MAP_BORDER_ROUGHNESS
-          borderLayerRoughness[${index}] = nr${index}.b;
-        #endif
-        specularWeight += ${weight};`);
-    }
-    if (detailSet !== undefined) {
-      const mask = defines[`DETAIL_MASK_${index}`];
-      for (const sampler of [mask, detailNormal, detailColor]) {
-        if (sampler !== undefined) detailSamplers.add(sampler);
-      }
-      declarations.push(`uniform vec3 detailRows${index}[2]; uniform vec3 detailBlend${index};`);
-      const maskUv = defines[`DETAIL_MASK_UV_${index}`] === 2 ? 'vSurfaceUv.zw' : 'vMapUv';
-      if (mode !== 0 && mode !== 3) {
-        const sample = mask === undefined ? '1.0' : `texture2D(${mask}, ${maskUv}).r`;
-        samples.push(`float detailAmount${index} = detailBlend${index}.x * max(${sample}, detailBlend${index}.y);`);
-      }
-      if (detailSet !== 0 || detailColor !== undefined) {
-        samples.push(`vec2 detailUv${index} = ${coord(detailSet, `detailRows${index}`)};`);
-      }
-      if (detailColor !== undefined) {
-        const color = `texture2D(${detailColor}, detailUv${index}).rgb`;
-        if (mode === 3) {
-          lightmappedDetails.push(index);
-          declarations.push(`uniform vec3 detailTint${index};`);
-          samples.push(`vec3 lightmappedDetail${index} = ${color} * detailTint${index};`);
-        } else {
-          hasDetailColor ||= mode === 2;
-          const gamma22 = defines[`DETAIL_GAMMA_${index}`] !== undefined;
-          const target = mode === 1 ? `albedo * (${color} * 1.9922)` : `mapDetailOverlay(albedo, ${color}, ${gamma22})`;
-          samples.push(`albedo = mix(albedo, ${target}, detailAmount${index} * ${weight});`);
-        }
-      }
-      if (detailNormal !== undefined) {
-        hasDetailNormal = true;
-        const layer = `layerNormal${index}`;
-        if (mode === 0) {
-          hasProjectedDetail ||= detailSet === 0;
-          const detail = detailSet === 0
-            ? `mapProjectedDetail(${detailNormal}, normal, vec2(detailRows${index}[0].x, detailRows${index}[1].y))`
-            : `mappedSurfaceNormal(texture2D(${detailNormal}, detailUv${index}).rg, detailUv${index}, normal, dx, dy)`;
-          samples.push(`
-            vec3 detailWorld${index} = normalize(mix(normal, ${detail}, detailBlend${index}.z));
-            ${layer} = normalize(${layer} + detailWorld${index} - normal);`);
-        } else {
-          samples.push(`
-            mat3 frame${index} = mapTangentFrame(vSurfaceUv.xy, normal, dx, dy);
-            vec3 base${index} = ${layer} * frame${index};
-            vec3 bump${index} = mapDecodeDetailNormal(texture2D(${detailNormal}, detailUv${index}).rg);
-            bump${index} = mix(vec3(0.0, 0.0, 1.0), bump${index}, detailAmount${index} * detailBlend${index}.z);
-            vec3 combined${index} = base${index} + vec3(base${index}.z * bump${index}.xy, 0.0);
-            ${layer} = normalize(frame${index} * combined${index});`);
-        }
-      }
-    }
-    if (!layerSurface && (normal !== undefined || detailNormal !== undefined)) {
-      samples.push(`mappedNormal += ${weight} * (layerNormal${index} - normal);`);
-    }
-    let occlusionSample: string | undefined;
-    if (defines[`SURFACE_CAPTURE_AO_${index}`] !== undefined) {
-      occlusionSample = `surfacePackedAo[${index}]`;
-    } else if (ao !== undefined) {
-      const sampler = defines[`SURFACE_AO_MAP_${index}`];
-      if (sampler === `occlusionMap${index}`) declarations.push(`uniform sampler2D ${sampler};`);
-      declarations.push(`uniform vec3 aoRows${index}[2];`);
-      const channel = defines[`SURFACE_AO_CHANNEL_${index}`];
-      const uv = coord(ao, `aoRows${index}`);
-      const slice = sampler === `layerHeight${index + 1}` ? defines[`MAP_HEIGHT_SLICE_${index + 1}`] : undefined;
-      const read = slice === undefined ? `texture2D(${sampler}, ${uv})` : `texture(layerHeightArray, vec3(${uv}, float(${slice})))`;
-      occlusionSample = `${read}.${channel}`;
-    }
-    if (environmentAo) {
-      samples.push(`float aoLayer${index} = remapEnvironmentAo(${occlusionSample ?? '1.0'}, environmentAoLevels[${index}]);`);
-      if (index === 0) samples.push('occlusion = aoLayer0;');
-      else samples.push(`occlusion = combineEnvironmentAo(occlusion, aoLayer${index}, environmentAoWeights[${index - 1}], environmentAoBlend[${index - 1}]);`);
-    } else if (occlusionSample !== undefined) {
-      samples.push(`occlusion += ${weight} * (${occlusionSample} - 1.0);`);
-    }
-  }
-  if (layerSurface) {
-    samples.push('mappedNormal = layerNormal0; roughness = layerRoughness.x;');
-    for (let index = 1; index < count; index += 1) {
-      samples.push(`combineLayerSurface(${index - 1}, normal, layerNormal${index}, layerRoughness[${index}],
-        mappedNormal, roughness);`);
-    }
-  }
-  const [firstDetail, secondDetail] = lightmappedDetails;
-  if (firstDetail !== undefined) {
-    const color = secondDetail === undefined ? `lightmappedDetail${firstDetail}`
-      : `mix(lightmappedDetail${firstDetail}, lightmappedDetail${secondDetail}, surfaceWeights.y)`;
-    const strength = secondDetail === undefined ? `detailBlend${firstDetail}.x`
-      : `mix(detailBlend${firstDetail}.x, detailBlend${secondDetail}.x, surfaceWeights.y)`;
-    samples.push(`albedo *= mix(vec3(1.0), 2.0 * ${color}, ${strength});`);
-  }
-  return `
-${declarations.join('\n')}
-${[...normalSamplers].map((sampler) => `uniform sampler2D ${sampler};`).join('\n')}
-${[...detailSamplers].map((sampler) => `uniform sampler2D ${sampler};`).join('\n')}
-${environmentAo ? `
-uniform vec3 environmentAoLevels[3];
-uniform vec2 environmentAoBlend[2];
-
-float remapEnvironmentAo(float alpha, vec3 levels) {
-  float value = levels.y == 0.0 ? 1.0 : pow(alpha, levels.y);
-  return clamp(mix(levels.x, levels.z, value), 0.0, 1.0);
 }
 
-float combineEnvironmentAo(float below, float above, float weight, vec2 composition) {
-  if (weight <= 0.05) return below;
-  return mix(below * mix(1.0, above, weight * composition.x), above, weight * composition.y);
-}` : ''}
-varying vec4 vSurfaceUv;
-#ifdef MAP_WET_HEIGHT
-  uniform vec3 wetHeightUv[2];
-  uniform vec2 wetHeightBand;
-  #ifdef MAP_WET_HEIGHT_SHARED
-    #define wetHeightMap MAP_WET_HEIGHT_SHARED
-  #else
-    uniform sampler2D wetHeightMap;
-  #endif
-#endif
-#ifdef MAP_SURFACE_MOTION
-  uniform vec4 surfaceMotion;
-#endif
-vec2 surfaceCoord(vec2 uv, vec3 rows[2]) {
-  vec3 p = vec3(uv, 1.0);
-  vec2 result = vec2(dot(rows[0], p), dot(rows[1], p));
-  #ifdef MAP_SURFACE_MOTION
-    result = result * surfaceMotion.xy + surfaceMotion.zw;
-  #endif
-  return result;
-}
-${FOLIAGE_NORMAL_GLSL}${FOLIAGE_REFLECTION_GLSL}
-${hasNormal || wet ? SURFACE_LIGHTING + MAP_DIRECT_SPECULAR : ''}
-${hasDetailNormal || layerSurface || defines['MAP_PARALLAX'] !== undefined || defines['MAP_DIRECTIONAL_LIGHTMAP'] !== undefined ? TANGENT_FRAME : ''}
-${hasDetailNormal || layerSurface ? DETAIL_NORMAL : ''}
-${facingNormals.join('\n')}
-${hasProjectedDetail ? PROJECTED_DETAIL : ''}
-${hasDetailColor ? DETAIL_COLOR : ''}
-#ifdef MAP_DIRECTIONAL_LIGHTMAP
-uniform sampler2D directionalMap;
-${DIRECTIONAL_LIGHTMAP_GLSL}
-#endif
-vec3 shadeMappedSurface(vec3 albedo, vec3 normal, float metalness) {
-  float occlusion = 1.0;
-  vec3 mappedNormal = normal;
-  #ifdef MAP_SURFACE_PROJECTED
-    vec3 face = abs(vec3(normal.x, -normal.z, normal.y));
-    vec3 p = vSourcePosition * vec3(-1.0, 1.0, -1.0) / 64.0;
-    vec2 surfaceProjection = face.x > face.y && face.x > face.z ? p.yz : (face.y > face.z ? p.xz : p.xy);
-  #endif
-  ${hasNormal || wet ? `vec3 dx = -dFdx(vMapView) * mat3(viewMatrix);
-  vec3 dy = -dFdy(vMapView) * mat3(viewMatrix);
-  float roughness = 1.0;
-  float specularWeight = ${hasNormal ? '0.0' : '1.0'};` : ''}
-  #ifdef MAP_BORDER_ROUGHNESS
-    vec3 borderLayerRoughness = vec3(1.0);
-  #endif
-  ${layerSurface ? 'vec3 layerRoughness = vec3(1.0);' : ''}
-  ${samples.join('\n')}
-  mappedNormal = dot(mappedNormal, mappedNormal) > 1e-8 ? normalize(mappedNormal) : normal;
-  float reflectance = mapReflectance;
-  vec3 ambientNormal = mappedNormal;
-  #if defined(MAP_BORDER_ROUGHNESS) && !defined(MAP_LAYER_SURFACE) && ${hasNormal ? '1' : '0'}
-    roughness = mapBorderRoughness(borderLayerRoughness, surfaceWeights);
-  #endif
-  #ifdef MAP_WETNESS
-    #ifndef MAP_BLEND_HEIGHT
-      wetDarkeningStrength = wetDarkening.x;
-    #endif
-    #ifdef MAP_WET_HEIGHT
-      #if MAP_WET_HEIGHT == 0
-        float wetRawHeight = texture2D(wetHeightMap, surfaceCoord(surfaceProjection, wetHeightUv)).r;
-      #else
-        float wetRawHeight = texture2D(wetHeightMap, surfaceCoord(vSurfaceUv.xy, wetHeightUv)).r;
-      #endif
-      wetHeight = wetLayerHeight(wetRawHeight, wetHeightBand);
-    #endif
-    float puddleScattering;
-    specularWeight = max(specularWeight, applyMapWetness(normal, albedo, mappedNormal, ambientNormal, puddleScattering,
-      roughness, occlusion, reflectance));
-  #endif
-  float directional = 1.0;
-  #ifdef MAP_DIRECTIONAL_LIGHTMAP
-    vec3 tangentNormal = ${wet ? 'ambientNormal' : 'mappedNormal'} * mapTangentFrame(vSurfaceUv.xy, normal, dx, dy);
-    directional = mapDirectionalLightmap(texture2D(directionalMap, vLightmapUv).rgb, tangentNormal);
-  #endif
-  vec4 light = mapLighting(directional);
-  #ifdef MAP_PIXEL_PROBES
-    light = mapPixelProbeLight(light, normal);
-  #endif
-  float noL = max(dot(mappedNormal, sunDirection), 0.0);
-  float sunVisibility = mapSunVisibility(light.a, noL, normal);
-  vec3 diffuse = albedo * (1.0 - metalness);
-  #ifdef MAP_FOLIAGE_SURFACE
-    vec2 foliageLighting = mapFoliageVertexResponse();
-    occlusion *= foliageLighting.x;
-    diffuse *= foliageLighting.y;
-  #endif
-  vec3 direct = diffuse;
-  float roughnessForLocal = 0.5;
-  vec3 indirect = diffuse * light.rgb * occlusion;
-  ${hasNormal || wet ? `
-  vec3 view = normalize(vMapView) * mat3(viewMatrix);
-  #if defined(MAP_FOLIAGE_SURFACE)
-    vec2 foliageRoughness = mapFoliageRoughness(vec2(roughness), normal);
-    roughness = foliageRoughness.x;
-  #elif defined(MAP_SPECULAR_AA)
-    vec3 nx = dFdx(mappedNormal), ny = dFdy(mappedNormal);
-    float variance = min(0.25 * (dot(nx, nx) + dot(ny, ny)), 0.18);
-    roughness = sqrt(min(1.0, roughness * roughness + variance));
-  #endif
-  roughness = clamp(roughness, 0.0, 1.0);
-  roughnessForLocal = roughness;
-  vec3 f0 = mix(vec3(reflectance), albedo, metalness);
-  #ifdef MAP_FOLIAGE_SURFACE
-    direct += occlusion * specularWeight * mapFoliageSunSpecular(mappedNormal, view, roughness, f0);
-  #else
-    direct += specularWeight * mapSunSpecular(mappedNormal, view, noL, roughness, f0);
-  #endif
-  #ifdef MAP_GLASS
-    mapGlassNormal = mappedNormal;
-    mapPaneRoughness = mix(mapGlassRoughness, roughness, specularWeight);
-  #elif defined(MAP_LOCAL_REFLECTION)
-    if (specularWeight > 0.001) {
-      #ifdef MAP_FOLIAGE_SURFACE
-        indirect += occlusion * specularWeight * mapFoliageReflection(mappedNormal, view, dot(foliageRoughness, vec2(0.5)), f0,
-          sunColor * noL * sunVisibility, light.rgb);
-      #else
-      #ifdef MAP_ENVIRONMENT_BRDF
-        vec3 multi;
-        vec3 single = mapEnvironmentBrdf(f0, dot(mappedNormal, view), roughness, multi) * specularWeight;
-        multi *= specularWeight;
-        vec3 ray = mapSpecularDirection(mappedNormal, view, roughness);
-      #else
-        vec3 multi = vec3(0.0);
-        vec3 single = mapEnvironmentFresnel(f0, dot(mappedNormal, view), roughness) * specularWeight;
-        vec3 ray = reflect(-view, mappedNormal);
-      #endif
-      vec3 reflected = sampleSurfaceReflection(mapWorldPosition(), ray, mappedNormal, roughness, metalness, light.rgb);
-      #ifdef MAP_WETNESS
-        vec3 specular = (single + multi) * reflected;
-      #else
-        vec3 specular = single * reflected + multi * light.rgb;
-      #endif
-      indirect = indirect * max(1.0 - single - multi, 0.0) + specular * occlusion;
-      #endif
-    }
-  #endif` : ''}
-  vec3 result = indirect + direct * sunColor * (noL * sunVisibility) + diffuse * mapPointLighting(mappedNormal);
-  #ifdef MAP_WETNESS
-    result += diffuse * sunColor * sunVisibility * (mapPuddleDiffuse(ambientNormal, mappedNormal, sunDirection, puddleScattering) - noL);
-  #endif
-  #ifdef MAP_TRANSMISSIVE
-    vec3 localTransmitted = vec3(0.0);
-  #endif
-  #ifdef MAP_BAKED_LOCAL_LIGHTS
-    result += mapLocalContribution(mappedNormal, roughnessForLocal, mix(vec3(reflectance), albedo, metalness), diffuse
-      #ifdef MAP_WETNESS
-        , ambientNormal, puddleScattering
-      #endif
-      #ifdef MAP_TRANSMISSIVE
-        , normal, localTransmitted
-      #endif
-    );
-  #endif
-  #ifdef MAP_TRANSMISSIVE
-    result += mapFoliageTransmission(albedo, normal, light.a, localTransmitted);
-  #endif
-  return result;
-}
-`;
+/** Source v8.2 directional lightmap lobe; tilts grazing divisors up so a flat normal always returns 1. */
+export function tslMapDirectionalLightmap(
+  packedDirection: Node<'vec3'>,
+  tangentNormal: Node<'vec3'>,
+): Node<'float'> {
+  const minZ = 0.0872;
+  const maxXY = Math.sqrt(1.0 - minZ * minZ);
+  const rawXY = packedDirection.rg.mul(2.0).sub(1.0);
+  const xy = rawXY.mul(float(maxXY).div(max(float(maxXY), length(rawXY))));
+  const z = sqrt(max(float(1.0).sub(dot(xy, xy)), float(minZ * minZ)));
+  return mix(max(dot(vec3(xy, z), tangentNormal), float(0.0)).div(z), float(1.0), packedDirection.b);
 }
 
-export const PARALLAX_GLSL = `
-#ifdef MAP_PARALLAX
-uniform sampler2D mapParallaxMaskTexture;
-uniform sampler2D mapParallaxLayer1;
-uniform sampler2D mapParallaxLayer2;
-uniform vec4 mapParallaxShape[2];
-uniform vec3 mapParallaxTint[2];
-uniform float mapParallaxFresnel;
-vec3 mapParallax(vec3 outside) {
-  vec3 n = mapNormal();
-  vec3 view = normalize(vMapView) * mat3(viewMatrix);
-  vec3 dx = -dFdx(vMapView) * mat3(viewMatrix), dy = -dFdy(vMapView) * mat3(viewMatrix);
-  mat3 frame = mapTangentFrame(vMapUv, n, dx, dy);
-  float noV = clamp(dot(view, n), 0.025, 1.0);
-  vec2 shift = (view * frame).xy * pow(noV, -0.3);
-  vec2 refraction = vec2(0.0);
-  float rough = 0.0;
-  #ifdef SURFACE_NORMAL_0
-    vec3 texel = texture2D(normalRoughness0, surfaceCoord(vSurfaceUv.xy, normalRows0)).rgb;
-    vec2 hemi = vec2(texel.x + texel.y - 256.0 / 255.0, texel.x - texel.y);
-    refraction = normalize(vec3(hemi, 1.0 - abs(hemi.x) - abs(hemi.y))).xy;
+/** Source 2 isotropic GGX direct sun specular (`pi` carried by light normalization). */
+export function tslMapSunSpecular(
+  n: Node<'vec3'>,
+  view: Node<'vec3'>,
+  noL: Node<'float'>,
+  roughness: Node<'float'>,
+  f0: Node<'vec3'>,
+  sunDirection: Node<'vec3'>,
+): Node<'vec3'> {
+  const halfRaw = sunDirection.add(view);
+  const halfVector = halfRaw.mul(inverseSqrt(max(dot(halfRaw, halfRaw), float(1e-8))));
+  const noH = clamp(dot(n, halfVector), 0.0, 1.0);
+  const noV = clamp(dot(n, view), 0.0, 1.0);
+  const voH = clamp(dot(view, halfVector), 0.0, 1.0);
+  const alpha = max(roughness.mul(roughness), float(1e-4));
+  const projected = noH.mul(alpha);
+  const denom = float(1.0).sub(noH.mul(noH)).add(projected.mul(projected));
+  const distribution = min(alpha.div(max(denom, float(1e-6))), float(453.5));
+  const smith = roughness.add(1.0).mul(roughness.add(1.0)).mul(0.125);
+  const visibility = float(0.25).div(max(mix(noL, float(1.0), smith).mul(mix(noV, float(1.0), smith)), float(1e-4)));
+  const fresnel = mix(f0, vec3(1.0), pow(float(1.0).sub(voH), float(5.0)));
+  return fresnel.mul(distribution.mul(distribution).mul(visibility));
+}
+
+/** Decodes a Source 2 octahedral detail/layer normal from RG channels (y-x convention). */
+export function tslDecodeDetailNormal(encoded: Node<'vec2'>): Node<'vec3'> {
+  const hemi = vec2(encoded.x.add(encoded.y).sub(256.0 / 255.0), encoded.y.sub(encoded.x));
+  return normalize(vec3(hemi, float(1.0).sub(abs(hemi.x)).sub(abs(hemi.y))));
+}
+
+/** Screen-space derivative world-space normal mapping matching `surfaceLighting.ts`. */
+export function tslMappedSurfaceNormal(
+  encoded: Node<'vec2'>,
+  uvNode: Node<'vec2'>,
+  n: Node<'vec3'>,
+  dx: Node<'vec3'>,
+  dy: Node<'vec3'>,
+  options: {
+    readonly foliageNormalScale?: Node<'float'>;
+    readonly keepBackfaceNormal?: boolean;
+  } = {},
+): Node<'vec3'> {
+  const rawHemi = vec2(encoded.x.add(encoded.y).sub(256.0 / 255.0), encoded.y.sub(encoded.x));
+  const hemi = options.foliageNormalScale !== undefined ? rawHemi.mul(options.foliageNormalScale) : rawHemi;
+  const mapN = vec3(hemi, float(1.0).sub(abs(rawHemi.x)).sub(abs(rawHemi.y)));
+  const du = dFdx(uvNode);
+  const dv = dFdy(uvNode);
+  const det = du.x.mul(dv.y).sub(du.y.mul(dv.x));
+  const rawTangent = dx.mul(dv.y).sub(dy.mul(du.y));
+  const len2 = dot(rawTangent, rawTangent);
+  const valid = det.notEqual(0.0).and(len2.greaterThan(0.0));
+  const detSign = select(det.lessThan(0.0), float(-1.0), float(1.0));
+  const tangent = rawTangent.mul(detSign.mul(inverseSqrt(max(len2, float(1e-12)))));
+  const handedness = options.keepBackfaceNormal
+    ? detSign.mul(faceDirection)
+    : detSign;
+  const bitangent = cross(n, tangent).mul(handedness);
+  const perturbed = normalize(tangent.mul(mapN.x).add(bitangent.mul(mapN.y)).add(n.mul(mapN.z)));
+  return select(valid, perturbed, n);
+}
+
+/** Applies an affine UV row pair plus optional scrolling surface motion. */
+export function tslSurfaceCoord(
+  uvNode: Node<'vec2'>,
+  row0: Node<'vec3'>,
+  row1: Node<'vec3'>,
+  surfaceMotion: Node<'vec4'> | null,
+): Node<'vec2'> {
+  const p = vec3(uvNode, 1.0);
+  const base = vec2(dot(row0, p), dot(row1, p));
+  return surfaceMotion === null ? base : base.mul(surfaceMotion.xy).add(surfaceMotion.zw);
+}
+
+/**
+ * Steep Parallax Occlusion Mapping (POM) with binary refinement & distance fade
+ * controlled by the shared `mapPomStrength` uniform (`0` = immediate early return,
+ * `0.65` = medium, `1.0` = high).
+ *
+ * Precomputes UV derivatives before marching and samples height with explicit
+ * gradients so WGSL derivative uniformity is strictly respected.
+ */
+export interface HeightmapPomParams {
+  readonly uvNode: Node<'vec2'>;
+  readonly worldPosNode: Node<'vec3'>;
+  readonly normalWorldNode: Node<'vec3'>;
+  readonly viewDirWorldNode: Node<'vec3'>;
+  readonly pomStrengthNode: Node<'float'>;
+  readonly sampleHeightGrad: (uv: Node<'vec2'>, duvDx: Node<'vec2'>, duvDy: Node<'vec2'>) => Node<'float'>;
+  readonly heightScaleNode?: Node<'float'>;
+  readonly maxDepthScale?: number;
+  readonly fadeStart?: number;
+  readonly fadeEnd?: number;
+}
+
+export function tslHeightmapPom(params: HeightmapPomParams): Node<'vec2'> {
+  const {
+    uvNode, worldPosNode, normalWorldNode, viewDirWorldNode, pomStrengthNode,
+    sampleHeightGrad, heightScaleNode,
+    maxDepthScale = 0.035,
+    fadeStart = 280.0,
+    fadeEnd = 900.0,
+  } = params;
+
+  const resultUv = uvNode.toVar();
+  // Precompute gradients outside control flow for strict WGSL derivative uniformity.
+  const duvDx = dFdx(uvNode);
+  const duvDy = dFdy(uvNode);
+  const tbn = tslTangentFrame(uvNode, normalWorldNode, worldPosNode);
+
+  If(pomStrengthNode.greaterThan(0.001), () => {
+    const eyeDistance = length(cameraPosition.sub(worldPosNode));
+    const distFade = float(1.0).sub(smoothstep(float(fadeStart), float(fadeEnd), eyeDistance));
+    const effective = pomStrengthNode.mul(distFade);
+    If(effective.greaterThan(0.001), () => {
+      const viewTS = transpose(tbn).mul(viewDirWorldNode);
+      const noV = max(abs(viewTS.z), float(0.18));
+      const scale = float(maxDepthScale).mul(effective).mul(heightScaleNode ?? float(1.0));
+      const maxOffset = viewTS.xy.div(noV).mul(scale);
+
+      const qualityFactor = mix(float(0.65), float(1.0), clamp(pomStrengthNode, 0.0, 1.0));
+      const numStepsFloat = max(float(4.0), mix(float(12.0), float(6.0), clamp(noV, 0.0, 1.0)).mul(qualityFactor));
+      const numSteps = numStepsFloat.toInt();
+      const deltaLayer = float(1.0).div(numStepsFloat);
+      const deltaUv = maxOffset.div(numStepsFloat);
+
+      const currentUv = uvNode.toVar();
+      const currentLayer = float(0.0).toVar();
+      const prevUv = uvNode.toVar();
+      const prevLayer = float(0.0).toVar();
+      const prevHeight = float(1.0).sub(sampleHeightGrad(currentUv, duvDx, duvDy)).toVar();
+      const currHeight = prevHeight.toVar();
+
+      Loop({ start: int(0), end: int(12), type: 'int', condition: '<' }, ({ i }) => {
+        If(i.greaterThanEqual(numSteps).or(currentLayer.greaterThanEqual(currHeight)), () => {
+          Break();
+        });
+        prevUv.assign(currentUv);
+        prevLayer.assign(currentLayer);
+        prevHeight.assign(currHeight);
+        currentUv.subAssign(deltaUv);
+        currentLayer.addAssign(deltaLayer);
+        currHeight.assign(float(1.0).sub(sampleHeightGrad(currentUv, duvDx, duvDy)));
+      });
+
+      // Binary refinement (4 steps) between [prevUv, currentUv] for silhouette precision.
+      const loUv = prevUv.toVar();
+      const hiUv = currentUv.toVar();
+      const loLayer = prevLayer.toVar();
+      const hiLayer = currentLayer.toVar();
+      Loop({ start: int(0), end: int(4), type: 'int', condition: '<' }, () => {
+        const midUv = loUv.add(hiUv).mul(0.5);
+        const midLayer = loLayer.add(hiLayer).mul(0.5);
+        const midDepth = float(1.0).sub(sampleHeightGrad(midUv, duvDx, duvDy));
+        If(midLayer.lessThan(midDepth), () => {
+          loUv.assign(midUv);
+          loLayer.assign(midLayer);
+        }).Else(() => {
+          hiUv.assign(midUv);
+          hiLayer.assign(midLayer);
+        });
+      });
+
+      resultUv.assign(loUv.add(hiUv).mul(0.5));
+    });
+  });
+
+  return resultUv;
+}
+
+function tslProjectedDetail(
+  sheet: TextureNode,
+  n: Node<'vec3'>,
+  sourcePosition: Node<'vec3'>,
+  scale: Node<'vec2'>,
+): Node<'vec3'> {
+  const face = abs(vec3(n.x, n.z.negate(), n.y));
+  const major = select(
+    face.x.greaterThanEqual(face.y).and(face.x.greaterThanEqual(face.z)),
+    int(0),
+    select(face.y.greaterThanEqual(face.z), int(1), int(2)),
+  );
+  const median = select(
+    major.equal(int(0)),
+    select(face.y.greaterThanEqual(face.z), int(1), int(2)),
+    select(
+      major.equal(int(1)),
+      select(face.z.greaterThanEqual(face.x), int(2), int(0)),
+      select(face.x.greaterThanEqual(face.y), int(0), int(1)),
+    ),
+  );
+  const first = select(major.equal(int(0)), face.x, select(major.equal(int(1)), face.y, face.z));
+  const second = select(median.equal(int(0)), face.x, select(median.equal(int(1)), face.y, face.z));
+  const rawWeights = clamp(vec2(first, second).sub(0.5773).mul(2.3657441), 0.0, 1.0);
+  const weightSum = rawWeights.x.add(rawWeights.y);
+  const weights = select(weightSum.greaterThan(1e-5), rawWeights.div(max(weightSum, float(1e-5))), vec2(1.0, 0.0));
+
+  const p = sourcePosition.mul(vec3(-1.0, 1.0, -1.0)).div(64.0);
+  const px = dFdx(p);
+  const py = dFdy(p);
+
+  const samplePlane = (axis: Node<'int'>): Node<'vec3'> => {
+    const uvPlane = select(axis.equal(int(0)), p.yz, select(axis.equal(int(1)), p.xz, p.xy));
+    const dxPlane = select(axis.equal(int(0)), px.yz, select(axis.equal(int(1)), px.xz, px.xy));
+    const dyPlane = select(axis.equal(int(0)), py.yz, select(axis.equal(int(1)), py.xz, py.xy));
+    const detail = tslDecodeDetailNormal(sheet.sample(uvPlane.mul(scale)).grad(dxPlane.mul(scale), dyPlane.mul(scale)).rg);
+    const uVec = select(axis.equal(int(0)), vec3(0.0, 1.0, 0.0), vec3(-1.0, 0.0, 0.0));
+    const vVec = select(axis.equal(int(2)), vec3(0.0, -1.0, 0.0), vec3(0.0, 0.0, 1.0));
+    return uVec.mul(detail.x).sub(vVec.mul(detail.y));
+  };
+
+  const offset = samplePlane(major).mul(weights.x).toVar();
+  If(weights.y.greaterThan(0.0), () => {
+    offset.addAssign(samplePlane(median).mul(weights.y));
+  });
+  return normalize(n.add(vec3(offset.x, offset.z, offset.y.negate())));
+}
+
+function tslDetailOverlay(albedo: Node<'vec3'>, detail: Node<'vec3'>, gamma22: boolean): Node<'vec3'> {
+  const safeAlbedo = max(albedo, vec3(0.0));
+  const encoded = gamma22 ? pow(safeAlbedo, vec3(1.0 / 2.2)) : tslLinearToSrgb(safeAlbedo);
+  const color = detail.mul(0.9961);
+  const low = color.mul(encoded).mul(2.0);
+  const high = vec3(1.0).sub(vec3(1.0).sub(color).mul(vec3(1.0).sub(encoded)).mul(2.0));
+  const overlay = mix(low, high, encoded.greaterThanEqual(0.5).toVec3());
+  if (gamma22) return pow(max(overlay, vec3(0.0)), vec3(2.2));
+  const clamped = max(overlay, vec3(0.0));
+  const linHigh = pow(clamped.add(0.055).div(1.055), vec3(2.4));
+  const linLow = clamped.div(12.92);
+  return mix(linHigh, linLow, clamped.lessThanEqual(0.04045).toVec3());
+}
+
+/** Dual-layer window interior parallax (`MAP_PARALLAX`). */
+export interface MapParallaxUniforms {
+  readonly mapParallaxMaskTexture: TextureNode;
+  readonly mapParallaxLayer1: TextureNode;
+  readonly mapParallaxLayer2: TextureNode;
+  readonly mapParallaxShape0: UniformNode<'vec4', Vector4>;
+  readonly mapParallaxShape1: UniformNode<'vec4', Vector4>;
+  readonly mapParallaxTint0: UniformNode<'vec3', Vector3>;
+  readonly mapParallaxTint1: UniformNode<'vec3', Vector3>;
+  readonly mapParallaxFresnel: UniformNode<'float', number>;
+}
+
+export interface MapParallaxResult {
+  readonly color: Node<'vec3'>;
+  readonly emission: Node<'vec3'>;
+  readonly mask: Node<'float'>;
+}
+
+export function tslMapParallax(
+  outside: Node<'vec3'>,
+  mapUv: Node<'vec2'>,
+  surfaceUvXY: Node<'vec2'>,
+  normal: Node<'vec3'>,
+  worldPos: Node<'vec3'>,
+  viewDir: Node<'vec3'>,
+  parallax: MapParallaxUniforms,
+  layer0Normal?: {
+    readonly normalNode: TextureNode;
+    readonly row0: Node<'vec3'>;
+    readonly row1: Node<'vec3'>;
+    readonly surfaceMotion: Node<'vec4'> | null;
+  } | null,
+): MapParallaxResult {
+  const frame = tslTangentFrame(mapUv, normal, worldPos);
+  const noV = clamp(dot(viewDir, normal), 0.025, 1.0);
+  const viewTangent = transpose(frame).mul(viewDir);
+  const shift = viewTangent.xy.mul(pow(noV, float(-0.3)));
+
+  let refraction: Node<'vec2'> = vec2(0.0);
+  let rough: Node<'float'> = float(0.0);
+  if (layer0Normal != null) {
+    const texel = layer0Normal.normalNode.sample(
+      tslSurfaceCoord(surfaceUvXY, layer0Normal.row0, layer0Normal.row1, layer0Normal.surfaceMotion),
+    ).rgb;
+    const hemi = vec2(texel.x.add(texel.y).sub(256.0 / 255.0), texel.x.sub(texel.y));
+    refraction = normalize(vec3(hemi, float(1.0).sub(abs(hemi.x)).sub(abs(hemi.y)))).xy;
     rough = texel.b;
-  #endif
-  vec4 shape1 = mapParallaxShape[0], shape2 = mapParallaxShape[1];
-  vec4 a = texture2D(mapParallaxLayer1, vMapUv + shift * shape1.x + refraction * shape1.y, mix(shape1.z, shape1.w, rough));
-  vec3 b = texture2D(mapParallaxLayer2, vMapUv + shift * shape2.x + refraction * shape2.y, mix(shape2.z, shape2.w, rough)).rgb;
-  mapParallaxMask = texture2D(mapParallaxMaskTexture, vMapUv).r;
-  mapParallaxEmission = mix(b * mapParallaxTint[1] * pow(noV, mapParallaxFresnel), a.rgb * mapParallaxTint[0], a.a) * (1.0 - mapParallaxMask);
-  return mix(mix(b, a.rgb, a.a), outside, mapParallaxMask);
+  }
+
+  const shape1 = parallax.mapParallaxShape0;
+  const shape2 = parallax.mapParallaxShape1;
+  const a = parallax.mapParallaxLayer1
+    .sample(mapUv.add(shift.mul(shape1.x)).add(refraction.mul(shape1.y)))
+    .bias(mix(shape1.z, shape1.w, rough));
+  const b = parallax.mapParallaxLayer2
+    .sample(mapUv.add(shift.mul(shape2.x)).add(refraction.mul(shape2.y)))
+    .bias(mix(shape2.z, shape2.w, rough)).rgb;
+  const mask = parallax.mapParallaxMaskTexture.sample(mapUv).r;
+  const emission = mix(
+    b.mul(parallax.mapParallaxTint1).mul(pow(noV, parallax.mapParallaxFresnel)),
+    a.rgb.mul(parallax.mapParallaxTint0),
+    a.a,
+  ).mul(float(1.0).sub(mask));
+  const color = mix(mix(b, a.rgb, a.a), outside, mask);
+  return { color, emission, mask };
 }
-#endif
-`;
+
+/** Evaluates self-illumination mask with optional scroll and albedo modulation. */
+export function tslSelfIllumination(
+  selfIllum: SelfIllumBindings,
+  baseColor: Node<'vec3'>,
+  uvNode: Node<'vec2'>,
+  materialTime: Node<'float'>,
+): Node<'vec3'> {
+  const sample = selfIllum.mask.sample(uvNode.add(selfIllum.scroll.mul(materialTime).fract()));
+  const mask = selfIllum.maskRedOnly ? vec3(sample.r) : sample.rgb;
+  return mask
+    .mul(selfIllum.tint)
+    .mul(mix(vec3(1.0), baseColor, selfIllum.levels.x))
+    .mul(selfIllum.levels.y)
+    .mul(exp2(selfIllum.levels.z));
+}
+
+export interface ShadeMappedSurfaceParams {
+  readonly surface: SurfaceResponseBindings;
+  readonly albedo: Node<'vec3'>;
+  readonly normal: Node<'vec3'>;
+  readonly metalness: Node<'float'>;
+  readonly worldPos: Node<'vec3'>;
+  readonly viewDir: Node<'vec3'>;
+  readonly sourcePosition: Node<'vec3'> | null;
+  readonly mapUv: Node<'vec2'>;
+  readonly surfaceUv: Node<'vec4'>;
+  readonly tint: Node<'vec4'>;
+  readonly paint: Node<'vec4'> | null;
+  readonly surfaceWeights: Node<'vec3'>;
+  readonly surfacePackedAo: Node<'vec3'>;
+  readonly environmentAoWeights: Node<'vec2'>;
+  readonly mapReflectance: Node<'float'>;
+  readonly surfaceMotion: Node<'vec4'> | null;
+  readonly materialTime: Node<'float'>;
+  readonly pomStrength: Node<'float'>;
+  readonly wetness: WetnessBindings | null;
+  readonly wetNewBlending: boolean;
+  readonly wetHeightInit: Node<'float'>;
+  readonly wetDarkeningInit: Node<'float'>;
+  readonly sampleWetWaves: ((uv: Node<'vec2'>) => Node<'vec4'>) | null;
+  readonly borderRoughness: BorderRoughnessBindings | null;
+  readonly borderAmount2: Node<'vec2'>;
+  readonly borderAmount3: Node<'vec2'>;
+  readonly layerSurfaceCombine: ((
+    index: number,
+    faceNormal: Node<'vec3'>,
+    upperNormal: Node<'vec3'>,
+    upperRoughness: Node<'float'>,
+    lowerNormal: Node<'vec3'>,
+    lowerRoughness: Node<'float'>,
+  ) => { readonly normal: Node<'vec3'>; readonly roughness: Node<'float'> }) | null;
+  readonly sampleLayerOcclusion: (layerIndex: number, uv: Node<'vec2'>) => Node<'vec4'>;
+  readonly directionalMap: TextureNode | null;
+  readonly lightmapUv: Node<'vec2'> | null;
+  readonly mapLightingFn: (directional: Node<'float'>) => Node<'vec4'>;
+  readonly pixelProbeLightFn: ((baked: Node<'vec4'>, normal: Node<'vec3'>) => Node<'vec4'>) | null;
+  readonly pixelProbes: DirectionalActorProbeUniforms | null;
+  readonly sunDirection: Node<'vec3'>;
+  readonly sunColor: Node<'vec3'>;
+  readonly sunVisibilityFn: (baked: Node<'float'>, noL: Node<'float'>, normal: Node<'vec3'>) => Node<'float'>;
+  readonly pointLightingFn: (normal: Node<'vec3'>) => Node<'vec3'>;
+  readonly foliageHeightAlpha: Node<'vec2'> | null;
+  readonly keepBackfaceNormal: boolean;
+  readonly specularAA: boolean;
+  readonly isGlass: boolean;
+  readonly glassRoughness: Node<'float'> | null;
+  readonly localReflection: {
+    readonly sampleLocalReflection: (worldPos: Node<'vec3'>, ray: Node<'vec3'>, roughness: Node<'float'>) => Node<'vec3'>;
+    readonly sampleSurfaceReflection: (
+      pos: Node<'vec3'>,
+      ray: Node<'vec3'>,
+      normal: Node<'vec3'>,
+      roughness: Node<'float'>,
+      metalness: Node<'float'>,
+      irradiance: Node<'vec3'>,
+    ) => Node<'vec3'>;
+    readonly environmentBrdf: ((f0: Node<'vec3'>, noV: Node<'float'>, roughness: Node<'float'>) => { readonly single: Node<'vec3'>; readonly multi: Node<'vec3'> }) | null;
+    readonly environmentFresnel: (f0: Node<'vec3'>, noV: Node<'float'>, roughness: Node<'float'>) => Node<'vec3'>;
+    readonly specularDirection: (normal: Node<'vec3'>, view: Node<'vec3'>, roughness: Node<'float'>) => Node<'vec3'>;
+  } | null;
+  readonly localLights: BakedLocalLightUniforms | null;
+  readonly shadowMapSample: Node<'vec4'> | null;
+  readonly localShadowVisibility?: LocalShadowVisibilityFn;
+}
+
+export interface ShadeMappedSurfaceResult {
+  readonly color: Node<'vec3'>;
+  readonly glassNormal: Node<'vec3'>;
+  readonly glassPaneRoughness: Node<'float'>;
+}
+
+function remapEnvironmentAo(alpha: Node<'float'>, levels: Node<'vec3'>): Node<'float'> {
+  const val = select(levels.y.equal(0.0), float(1.0), pow(max(alpha, float(0.0)), levels.y));
+  return clamp(mix(levels.x, levels.z, val), 0.0, 1.0);
+}
+
+function combineEnvironmentAo(
+  below: Node<'float'>,
+  above: Node<'float'>,
+  weight: Node<'float'>,
+  composition: Node<'vec2'>,
+): Node<'float'> {
+  const combined = mix(below.mul(mix(float(1.0), above, weight.mul(composition.x))), above, weight.mul(composition.y));
+  return select(weight.lessThanEqual(0.05), below, combined);
+}
+
+/**
+ * Full CS2 PBR surface response shader in TSL: multi-layer normal/roughness/AO,
+ * microdetails, height-blend bevel & border roughness, wetness/puddles (with POM),
+ * directional lightmaps, foliage specular/transmission, environment BRDF & local IBL,
+ * and baked local lights.
+ */
+export function tslShadeMappedSurface(params: ShadeMappedSurfaceParams): ShadeMappedSurfaceResult {
+  const {
+    surface, normal, metalness, worldPos, viewDir, sourcePosition, mapUv, surfaceUv, tint,
+    paint, surfaceWeights, surfacePackedAo, environmentAoWeights, mapReflectance, surfaceMotion,
+    materialTime, pomStrength, wetness, wetNewBlending, wetHeightInit, wetDarkeningInit,
+    sampleWetWaves, borderRoughness, borderAmount2, borderAmount3, layerSurfaceCombine,
+    sampleLayerOcclusion, directionalMap, lightmapUv, mapLightingFn, pixelProbeLightFn,
+    pixelProbes, sunDirection, sunColor, sunVisibilityFn, pointLightingFn, foliageHeightAlpha,
+    keepBackfaceNormal, specularAA, isGlass, glassRoughness, localReflection, localLights,
+    shadowMapSample, localShadowVisibility,
+  } = params;
+
+  const albedo = params.albedo.toVar();
+  const occlusion = float(1.0).toVar();
+  const mappedNormal = normal.toVar();
+  const dx = dFdx(worldPos);
+  const dy = dFdy(worldPos);
+  const hasNormalOrWet = surface.hasNormal || wetness !== null;
+  const roughness = float(1.0).toVar();
+  const specularWeight = float(surface.hasNormal ? 0.0 : 1.0).toVar();
+
+  let surfaceProjection: Node<'vec2'> | null = null;
+  if (surface.needsProjected || wetness?.needsProjected) {
+    const srcPos = sourcePosition ?? vec3(worldPos.x, worldPos.z.negate(), worldPos.y);
+    const face = abs(vec3(normal.x, normal.z.negate(), normal.y));
+    const p = srcPos.mul(vec3(-1.0, 1.0, -1.0)).div(64.0);
+    surfaceProjection = select(
+      face.x.greaterThan(face.y).and(face.x.greaterThan(face.z)),
+      p.yz,
+      select(face.y.greaterThan(face.z), p.xz, p.xy),
+    );
+  }
+
+  const pickUvSet = (set: 0 | 1 | 2): Node<'vec2'> => {
+    if (set === 0) return surfaceProjection ?? surfaceUv.xy;
+    if (set === 2) return surfaceUv.zw;
+    return surfaceUv.xy;
+  };
+
+  const weightFor = (index: number): Node<'float'> =>
+    index === 0 ? surfaceWeights.x : index === 1 ? surfaceWeights.y : surfaceWeights.z;
+  const packedAoFor = (index: number): Node<'float'> =>
+    index === 0 ? surfacePackedAo.x : index === 1 ? surfacePackedAo.y : surfacePackedAo.z;
+
+  const borderLayerRoughness = vec3(1.0).toVar();
+  const layerRoughnessArr: Node<'float'>[] = [float(1.0), float(1.0), float(1.0)];
+  const layerNormals: Node<'vec3'>[] = [];
+  const lightmappedDetails: { readonly index: number; readonly color: Node<'vec3'>; readonly strength: Node<'float'> }[] = [];
+
+  const layerByIndex = new Map<number, SurfaceLayerBinding>();
+  for (const layer of surface.layers) layerByIndex.set(layer.index, layer);
+  const detailByLayer = new Map<number, SurfaceDetailBinding>();
+  for (const detail of surface.details) detailByLayer.set(detail.layer, detail);
+
+  const layerSurface = surface.layerSurface !== null;
+  const environmentAo = surface.environmentAo !== null;
+
+  for (let index = 0; index < surface.surfaceLayerCount; index += 1) {
+    const layer = layerByIndex.get(index);
+    const detail = detailByLayer.get(index);
+    const weight = weightFor(index);
+    const layerNormal = normal.toVar();
+
+    if (layer?.normalNode != null && layer.normalRow0 !== null && layer.normalRow1 !== null) {
+      const uvCoord = tslSurfaceCoord(pickUvSet(layer.normalUvSet), layer.normalRow0, layer.normalRow1, surfaceMotion);
+      const nr = layer.normalNode.sample(uvCoord).rgb;
+      if (layerSurface) {
+        const encodedNormal = tslDecodeDetailNormal(nr.rg);
+        const maxAxis = max(abs(encodedNormal.x), abs(encodedNormal.y)).div(128.0);
+        const slope = encodedNormal.xy.div(max(abs(encodedNormal.z), max(maxAxis, float(1e-6))));
+        const frame = tslTangentFrame(uvCoord, normal, worldPos);
+        layerNormal.assign(normalize(frame.mul(vec3(slope, 1.0))));
+        layerRoughnessArr[index] = nr.b;
+      } else {
+        layerNormal.assign(tslMappedSurfaceNormal(nr.rg, uvCoord, normal, dx, dy, {
+          foliageNormalScale: surface.foliageShading.normalRoughness?.x,
+          keepBackfaceNormal,
+        }));
+      }
+      roughness.addAssign(weight.mul(nr.b.sub(1.0)));
+      if (index === 0) borderLayerRoughness.x.assign(nr.b);
+      else if (index === 1) borderLayerRoughness.y.assign(nr.b);
+      else if (index === 2) borderLayerRoughness.z.assign(nr.b);
+      specularWeight.addAssign(weight);
+    }
+
+    if (detail !== undefined) {
+      const maskUv = detail.maskUvSet === 2 ? surfaceUv.zw : mapUv;
+      const detailAmount = detail.mode !== 0 && detail.mode !== 3
+        ? detail.blend.x.mul(max(detail.maskNode !== null ? detail.maskNode.sample(maskUv).r : float(1.0), detail.blend.y))
+        : float(1.0);
+      const detailUv = detail.uvSet !== 0 || detail.colorNode !== null
+        ? tslSurfaceCoord(pickUvSet(detail.uvSet), detail.row0, detail.row1, surfaceMotion)
+        : vec2(0.0);
+
+      if (detail.colorNode !== null) {
+        const colorSample = detail.colorNode.sample(detailUv).rgb;
+        if (detail.mode === 3) {
+          lightmappedDetails.push({
+            index,
+            color: colorSample.mul(detail.tint ?? vec3(1.0)),
+            strength: detail.blend.x,
+          });
+        } else {
+          const target = detail.mode === 1
+            ? albedo.mul(colorSample.mul(1.9922))
+            : tslDetailOverlay(albedo, colorSample, detail.gamma22);
+          albedo.assign(mix(albedo, target, detailAmount.mul(weight)));
+        }
+      }
+
+      if (detail.normalNode !== null) {
+        if (detail.mode === 0) {
+          const detailDir = detail.uvSet === 0
+            ? tslProjectedDetail(
+              detail.normalNode,
+              normal,
+              sourcePosition ?? vec3(worldPos.x, worldPos.z.negate(), worldPos.y),
+              vec2(detail.row0.x, detail.row1.y),
+            )
+            : tslMappedSurfaceNormal(detail.normalNode.sample(detailUv).rg, detailUv, normal, dx, dy, {
+              foliageNormalScale: surface.foliageShading.normalRoughness?.x,
+              keepBackfaceNormal,
+            });
+          const detailWorld = normalize(mix(normal, detailDir, detail.blend.z));
+          layerNormal.assign(normalize(layerNormal.add(detailWorld).sub(normal)));
+        } else {
+          const frame = tslTangentFrame(surfaceUv.xy, normal, worldPos);
+          const baseTS = transpose(frame).mul(layerNormal);
+          const rawBump = tslDecodeDetailNormal(detail.normalNode.sample(detailUv).rg);
+          const bump = mix(vec3(0.0, 0.0, 1.0), rawBump, detailAmount.mul(detail.blend.z));
+          const combined = baseTS.add(vec3(bump.xy.mul(baseTS.z), 0.0));
+          layerNormal.assign(normalize(frame.mul(combined)));
+        }
+      }
+    }
+
+    layerNormals.push(layerNormal);
+    if (!layerSurface && (layer?.normalNode != null || detail?.normalNode != null)) {
+      mappedNormal.addAssign(weight.mul(layerNormal.sub(normal)));
+    }
+
+    let occlusionSample: Node<'float'> | null = null;
+    if (layer?.sampleAo) {
+      if (layer.occlusionCached) {
+        occlusionSample = packedAoFor(index);
+      } else if (layer.aoRow0 !== null && layer.aoRow1 !== null) {
+        const aoUv = tslSurfaceCoord(pickUvSet(layer.occlusionUvSet), layer.aoRow0, layer.aoRow1, surfaceMotion);
+        const sampled = layer.occlusionNode !== null
+          ? layer.occlusionNode.sample(aoUv)
+          : sampleLayerOcclusion(index, aoUv);
+        occlusionSample = layer.occlusionChannel === 'r' ? sampled.r
+          : layer.occlusionChannel === 'g' ? sampled.g
+            : layer.occlusionChannel === 'b' ? sampled.b
+              : sampled.a;
+      }
+    }
+
+    if (environmentAo && surface.environmentAo !== null) {
+      const aoLayer = remapEnvironmentAo(occlusionSample ?? float(1.0), surface.environmentAo.levels[index]!);
+      if (index === 0) {
+        occlusion.assign(aoLayer);
+      } else {
+        const aoW = index === 1 ? environmentAoWeights.x : environmentAoWeights.y;
+        occlusion.assign(combineEnvironmentAo(occlusion, aoLayer, aoW, surface.environmentAo.blend[index - 1]!));
+      }
+    } else if (occlusionSample !== null) {
+      occlusion.addAssign(weight.mul(occlusionSample.sub(1.0)));
+    }
+  }
+
+  if (layerSurface && layerSurfaceCombine !== null && layerNormals.length > 0) {
+    mappedNormal.assign(layerNormals[0]!);
+    roughness.assign(layerRoughnessArr[0]!);
+    for (let index = 1; index < layerNormals.length; index += 1) {
+      const combined = layerSurfaceCombine(
+        index - 1,
+        normal,
+        layerNormals[index]!,
+        layerRoughnessArr[index]!,
+        mappedNormal,
+        roughness,
+      );
+      mappedNormal.assign(combined.normal);
+      roughness.assign(combined.roughness);
+    }
+  }
+
+  if (lightmappedDetails.length > 0) {
+    const first = lightmappedDetails[0]!;
+    const second = lightmappedDetails[1];
+    const detailColor = second === undefined
+      ? first.color
+      : mix(first.color, second.color, surfaceWeights.y);
+    const detailStrength = second === undefined
+      ? first.strength
+      : mix(first.strength, second.strength, surfaceWeights.y);
+    albedo.mulAssign(mix(vec3(1.0), detailColor.mul(2.0), detailStrength));
+  }
+
+  mappedNormal.assign(select(dot(mappedNormal, mappedNormal).greaterThan(1e-8), normalize(mappedNormal), normal));
+  const reflectance = mapReflectance.toVar();
+  const ambientNormal = mappedNormal.toVar();
+
+  if (borderRoughness !== null && !layerSurface && surface.hasNormal) {
+    roughness.assign(tslBorderRoughness(
+      borderLayerRoughness,
+      surfaceWeights,
+      borderRoughness.borderShape0,
+      borderRoughness.borderShape1,
+      borderAmount2,
+      borderAmount3,
+    ));
+  }
+
+  const puddleScattering = float(0.0).toVar();
+  if (wetness !== null && sampleWetWaves !== null) {
+    const wetHeight = wetHeightInit.toVar();
+    if (wetness.height !== null) {
+      const baseWetUv = tslSurfaceCoord(
+        pickUvSet(wetness.height.uvSet),
+        wetness.height.uvRow0,
+        wetness.height.uvRow1,
+        surfaceMotion,
+      );
+      const heightTexNode = wetness.height.textureNode;
+      const pomWetUv = tslHeightmapPom({
+        uvNode: baseWetUv,
+        worldPosNode: worldPos,
+        normalWorldNode: normal,
+        viewDirWorldNode: viewDir,
+        pomStrengthNode: pomStrength,
+        sampleHeightGrad: (uvCoord, gDx, gDy) => heightTexNode.sample(uvCoord).grad(gDx, gDy).r,
+        heightScaleNode: wetness.height.band.x,
+      });
+      const wetRawHeight = heightTexNode.sample(pomWetUv).r;
+      wetHeight.assign(tslWetLayerHeight(wetRawHeight, wetness.height.band, wetness.wetHeightShape, wetNewBlending));
+    }
+    const wetResult = tslApplyMapWetness({
+      wetness,
+      newBlending: wetNewBlending,
+      faceNormal: normal,
+      sourcePosition: sourcePosition ?? vec3(worldPos.x, worldPos.z.negate(), worldPos.y),
+      paint: paint ?? vec4(0.0, 0.0, 0.0, 1.0),
+      wetHeight,
+      wetDarkeningStrength: wetDarkeningInit,
+      materialTime,
+      albedo,
+      normal: mappedNormal,
+      roughness,
+      ao: occlusion,
+      reflectance,
+      sampleWaves: sampleWetWaves,
+    });
+    albedo.assign(wetResult.albedo);
+    mappedNormal.assign(wetResult.normal);
+    ambientNormal.assign(wetResult.ambientNormal);
+    puddleScattering.assign(wetResult.scattering);
+    roughness.assign(wetResult.roughness);
+    occlusion.assign(wetResult.ao);
+    reflectance.assign(wetResult.reflectance);
+    specularWeight.assign(max(specularWeight, wetResult.amount));
+  }
+
+  let directional: Node<'float'> = float(1.0);
+  if (directionalMap !== null && lightmapUv !== null) {
+    const dirFrame = tslTangentFrame(surfaceUv.xy, normal, worldPos);
+    const dirNormal = wetness !== null ? ambientNormal : mappedNormal;
+    const tangentNormal = transpose(dirFrame).mul(dirNormal);
+    directional = tslMapDirectionalLightmap(directionalMap.sample(lightmapUv).rgb, tangentNormal);
+  }
+
+  const rawLight = mapLightingFn(directional);
+  const light = pixelProbeLightFn !== null ? pixelProbeLightFn(rawLight, normal) : rawLight;
+  const noL = max(dot(mappedNormal, sunDirection), float(0.0));
+  const sunVisibility = sunVisibilityFn(light.a, noL, normal);
+
+  const diffuse = albedo.mul(float(1.0).sub(metalness)).toVar();
+  if (surface.foliageShading.isFoliage) {
+    const foliageLighting = tslFoliageVertexResponse(foliageHeightAlpha, surface.foliageShading.vertexLighting);
+    occlusion.mulAssign(foliageLighting.x);
+    diffuse.mulAssign(foliageLighting.y);
+  }
+
+  const direct = diffuse.toVar();
+  const roughnessForLocal = float(0.5).toVar();
+  const indirect = diffuse.mul(light.rgb).mul(occlusion).toVar();
+  const glassNormal = mappedNormal.toVar();
+  const glassPaneRoughness = (glassRoughness ?? float(0.0)).toVar();
+
+  if (hasNormalOrWet) {
+    const foliageRoughness = surface.foliageShading.isFoliage && surface.foliageShading.normalRoughness !== null
+      ? tslFoliageRoughness(vec2(roughness), normal, surface.foliageShading.normalRoughness)
+      : null;
+
+    if (foliageRoughness !== null) {
+      roughness.assign(foliageRoughness.x);
+    } else if (specularAA) {
+      const nx = dFdx(mappedNormal);
+      const ny = dFdy(mappedNormal);
+      const variance = min(dot(nx, nx).add(dot(ny, ny)).mul(0.25), float(0.18));
+      roughness.assign(sqrt(min(float(1.0), roughness.mul(roughness).add(variance))));
+    }
+    roughness.assign(clamp(roughness, 0.0, 1.0));
+    roughnessForLocal.assign(roughness);
+    const f0 = mix(vec3(reflectance), albedo, metalness);
+
+    if (surface.foliageShading.isFoliage) {
+      direct.addAssign(tslFoliageSunSpecular(mappedNormal, viewDir, roughness, f0, sunDirection).mul(occlusion.mul(specularWeight)));
+    } else {
+      direct.addAssign(tslMapSunSpecular(mappedNormal, viewDir, noL, roughness, f0, sunDirection).mul(specularWeight));
+    }
+
+    if (isGlass) {
+      glassNormal.assign(mappedNormal);
+      glassPaneRoughness.assign(mix(glassRoughness ?? float(0.0), roughness, specularWeight));
+    } else if (localReflection !== null) {
+      If(specularWeight.greaterThan(0.001), () => {
+        if (surface.foliageShading.isFoliage && foliageRoughness !== null) {
+          const meanRoughness = dot(foliageRoughness, vec2(0.5));
+          indirect.addAssign(
+            tslFoliageReflection(
+              mappedNormal,
+              viewDir,
+              worldPos,
+              meanRoughness,
+              f0,
+              sunColor.mul(noL.mul(sunVisibility)),
+              light.rgb,
+              localReflection.sampleLocalReflection,
+              localReflection.specularDirection,
+            ).mul(occlusion.mul(specularWeight)),
+          );
+        } else {
+          const noV = dot(mappedNormal, viewDir);
+          const single = vec3(0.0).toVar();
+          const multi = vec3(0.0).toVar();
+          const ray = vec3(0.0).toVar();
+          if (localReflection.environmentBrdf !== null) {
+            const brdf = localReflection.environmentBrdf(f0, noV, roughness);
+            single.assign(brdf.single.mul(specularWeight));
+            multi.assign(brdf.multi.mul(specularWeight));
+            ray.assign(localReflection.specularDirection(mappedNormal, viewDir, roughness));
+          } else {
+            single.assign(localReflection.environmentFresnel(f0, noV, roughness).mul(specularWeight));
+            ray.assign(reflect(viewDir.negate(), mappedNormal));
+          }
+          const reflected = localReflection.sampleSurfaceReflection(worldPos, ray, mappedNormal, roughness, metalness, light.rgb);
+          const specularIbl = wetness !== null
+            ? single.add(multi).mul(reflected)
+            : single.mul(reflected).add(multi.mul(light.rgb));
+          indirect.assign(indirect.mul(max(vec3(1.0).sub(single).sub(multi), vec3(0.0))).add(specularIbl.mul(occlusion)));
+        }
+      });
+    }
+  }
+
+  const result = indirect.add(direct.mul(sunColor).mul(noL.mul(sunVisibility))).add(diffuse.mul(pointLightingFn(mappedNormal))).toVar();
+  if (wetness !== null) {
+    result.addAssign(
+      diffuse.mul(sunColor).mul(sunVisibility).mul(tslPuddleDiffuse(ambientNormal, mappedNormal, sunDirection, puddleScattering).sub(noL)),
+    );
+  }
+
+  const localTransmitted = vec3(0.0).toVar();
+  if (localLights !== null) {
+    If(localLights.mapLocalLightCount.greaterThan(int(0)), () => {
+      const f0 = mix(vec3(reflectance), albedo, metalness);
+      const local = tslBakedLocalLightsDetailed(
+        worldPos,
+        mappedNormal,
+        roughnessForLocal,
+        f0,
+        localLights,
+        localShadowVisibility,
+        {
+          viewDirectionNode: viewDir,
+          directShadowMaskNode: shadowMapSample ?? vec4(0.0),
+          ...(wetness !== null ? {
+            ambientNormalNode: ambientNormal,
+            puddleScatteringNode: puddleScattering,
+            puddleDiffuseFn: tslPuddleDiffuse,
+          } : {}),
+          ...(surface.foliageShading.transmissive !== null ? { transmissiveNormalNode: normal } : {}),
+        },
+      );
+      result.addAssign(diffuse.mul(local.diffuse).add(local.specular));
+      if (surface.foliageShading.transmissive !== null) {
+        localTransmitted.assign(local.transmitted);
+      }
+    });
+  }
+
+  if (surface.foliageShading.transmissive !== null) {
+    result.addAssign(tslFoliageTransmission({
+      transmissive: surface.foliageShading.transmissive,
+      albedo,
+      mapUv,
+      tint,
+      normal,
+      worldPos,
+      bakedSun: light.a,
+      localLight: localTransmitted,
+      sunDirection,
+      sunColor,
+      sunVisibilityFn,
+      pixelProbes,
+    }));
+  }
+
+  return { color: result, glassNormal, glassPaneRoughness };
+}

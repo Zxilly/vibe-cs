@@ -1,8 +1,13 @@
-import { ClampToEdgeWrapping, LinearMipmapLinearFilter, NoColorSpace, RED_GREEN_RGTC2_Format, RGBFormat,
-  RGFormat, UnsignedInt5999Type } from 'three';
+import {
+  ClampToEdgeWrapping, LinearMipmapLinearFilter, NoColorSpace, RED_GREEN_RGTC2_Format, RGBFormat,
+  RGFormat, UnsignedInt5999Type,
+} from 'three';
 import { expect, it } from 'vitest';
 
-import { createBc5Fallback, createReflectionTexture, createTexture, textureExtension } from './mapSceneTextures';
+import {
+  CUBE_EXTENSION, CUBE_FEATURE, createBc5Fallback, createReflectionTexture, createTexture,
+  hasBptcSupport, hasTextureSupport, textureAnisotropy, textureExtension, textureFeature,
+} from './mapSceneTextures';
 
 it('uploads the prefiltered reflection levels as a linear HDR atlas', () => {
   const mips = [64, 32, 16, 8].map((edge) => ({ edge, data: new Uint32Array(edge ** 2) }));
@@ -26,6 +31,8 @@ it('uploads native BC5 or decodes its two palettes, cropped blocks and each stor
   ] };
   const native = createTexture(source, false);
   expect(textureExtension('bc5', false)).toBe('EXT_texture_compression_rgtc');
+  expect(textureFeature('bc5')).toBe(CUBE_FEATURE);
+  expect(textureFeature('rgba8')).toBeNull();
   expect(native.format).toBe(RED_GREEN_RGTC2_Format);
   expect(native.mipmaps[0]).toBe(source.mips[0]);
   const fallback = createBc5Fallback(source);
@@ -36,13 +43,23 @@ it('uploads native BC5 or decodes its two palettes, cropped blocks and each stor
     210, 10, 0, 110, 180, 30, 150, 50, 255, 127,
   ]));
   expect(fallback.mipmaps[1]).toMatchObject({ data: Uint8Array.from([255, 127, 0, 127]) });
+  native.dispose();
+  fallback.dispose();
 });
 
-it('requests sixteen-fold anisotropy for repeating maps and leaves atlases isotropic', () => {
+it('requests sixteen-fold anisotropy for repeating maps and clamps via WebGPURenderer capabilities', () => {
   const data = { encoding: 'rgba8' as const, mips: [{ width: 1, height: 1, data: new Uint8Array(4) }] };
   const repeated = createTexture(data, false);
   const atlas = createTexture(data, false, 'clamp');
   expect([repeated.anisotropy, atlas.anisotropy]).toEqual([16, 1]);
+  expect(textureAnisotropy(repeated, { getMaxAnisotropy: () => 8 })).toBe(8);
+  expect(textureAnisotropy(atlas, { getMaxAnisotropy: () => 8 })).toBe(1);
+  expect(hasBptcSupport({ hasFeature: (name) => name === CUBE_FEATURE })).toBe(true);
+  expect(hasBptcSupport({ hasFeature: (name) => name === CUBE_EXTENSION })).toBe(true);
+  expect(hasBptcSupport({ hasFeature: () => false })).toBe(false);
+  expect(hasTextureSupport({ hasFeature: (name) => name === CUBE_FEATURE }, 'bc7', true)).toBe(true);
+  expect(hasTextureSupport({ hasFeature: () => false }, 'rgba8', true)).toBe(true);
+  expect(hasTextureSupport({ hasFeature: () => false }, 'bc6h', false)).toBe(false);
   repeated.dispose();
   atlas.dispose();
 });

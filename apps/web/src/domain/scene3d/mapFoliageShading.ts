@@ -1,132 +1,205 @@
-import type { Texture } from 'three';
+import { Vector3, Vector4, type Texture } from 'three';
+import {
+  If, clamp, dFdx, dFdy, dot, exp2, float, int, inverseSqrt, length, max, min, mix, normalize,
+  pow, texture, uniform, vec2, vec3, vec4,
+} from 'three/tsl';
+import type { Node, TextureNode, UniformNode } from 'three/webgpu';
 
 import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
-import type { MapActorProbeUniforms } from './mapActorProbes';
-import type { Uniforms } from './mapSceneMaterials';
+import {
+  tslSampleDirectionalActorProbe, type DirectionalActorProbeUniforms,
+} from './mapActorProbes';
 
 type Foliage = NonNullable<NonNullable<NonNullable<MapMaterial['response']>['effects']>['foliage']>;
 type FoliageSurface = NonNullable<Foliage['surface']> & { readonly vertexLighting?: readonly number[] };
 
+export interface FoliageTransmissiveBindings {
+  readonly useAlbedo: boolean;
+  readonly mapTexture: Texture | null;
+  readonly map: TextureNode | null;
+  readonly disableShadows: boolean;
+}
+
+export interface FoliageShadingBindings {
+  readonly isFoliage: boolean;
+  readonly normalRoughness: UniformNode<'vec3', Vector3> | null;
+  readonly normalRoughnessValues: readonly [number, number, number] | null;
+  readonly vertexLighting: UniformNode<'vec4', Vector4> | null;
+  readonly vertexLightingValues: readonly number[] | null;
+  readonly transmissive: FoliageTransmissiveBindings | null;
+}
+
 export function bindFoliageShading(
-  material: MapMaterial, batch: MapBatch, texture: (index: number, srgb: boolean) => Texture,
-  defines: Record<string, string | number>, uniforms: Uniforms,
-): void {
+  material: MapMaterial,
+  batch: MapBatch,
+  loadTexture: (index: number, srgb: boolean) => Texture,
+): FoliageShadingBindings {
   const effects = material.response?.effects;
   const foliage = effects?.foliage;
+  let isFoliage = false;
+  let normalRoughness: UniformNode<'vec3', Vector3> | null = null;
+  let normalRoughnessValues: readonly [number, number, number] | null = null;
+  let vertexLighting: UniformNode<'vec4', Vector4> | null = null;
+  let vertexLightingValues: readonly number[] | null = null;
+
   if (foliage != null) {
-    defines['MAP_FOLIAGE_SURFACE'] = '';
-    uniforms['foliageNormalRoughness'] = { value: foliage.surface?.normalRoughness ?? [1, 1, 1] };
+    isFoliage = true;
+    const nr = foliage.surface?.normalRoughness ?? [1, 1, 1] as const;
+    normalRoughnessValues = [nr[0], nr[1], nr[2]];
+    normalRoughness = uniform(new Vector3(nr[0], nr[1], nr[2]));
     const surface: FoliageSurface | undefined = foliage.surface ?? undefined;
     const authored = surface?.vertexLighting;
     if (authored !== undefined && (authored[0] !== 0 || authored[2] !== 0)) {
-      defines['MAP_FOLIAGE_VERTEX_LIGHTING'] = '';
-      uniforms['foliageVertexLighting'] = { value: authored };
+      vertexLightingValues = authored;
+      vertexLighting = uniform(new Vector4(authored[0] ?? 0, authored[1] ?? 1, authored[2] ?? 0, authored[3] ?? 1));
     }
   }
-  const transmissive = effects?.transmissive;
-  if (transmissive == null || batch.light === null && batch.lightmapUvs === null) return;
-  if (transmissive.useAlbedo) {
-    defines['MAP_TRANSMISSIVE_ALBEDO'] = '';
-  } else if (transmissive.texture !== null) {
-    uniforms['transmissiveMap'] = { value: texture(transmissive.texture, true) };
-  } else return;
-  defines['MAP_TRANSMISSIVE'] = '';
-  if (transmissive.disableShadows) defines['MAP_BAKED_TRANSMISSIVE_SHADOWS'] = '';
+
+  let transmissive: FoliageTransmissiveBindings | null = null;
+  const rawTransmissive = effects?.transmissive;
+  if (rawTransmissive != null && (batch.light !== null || batch.lightmapUvs !== null)) {
+    if (rawTransmissive.useAlbedo) {
+      transmissive = {
+        useAlbedo: true,
+        mapTexture: null,
+        map: null,
+        disableShadows: rawTransmissive.disableShadows === true,
+      };
+    } else if (rawTransmissive.texture !== null) {
+      const tex = loadTexture(rawTransmissive.texture, true);
+      transmissive = {
+        useAlbedo: false,
+        mapTexture: tex,
+        map: texture(tex),
+        disableShadows: rawTransmissive.disableShadows === true,
+      };
+    }
+  }
+
+  return {
+    isFoliage,
+    normalRoughness,
+    normalRoughnessValues,
+    vertexLighting,
+    vertexLightingValues,
+    transmissive,
+  };
 }
 
-/** Lightmapped foliage reads isotropic irradiance. Probe-lit foliage can sample both sides. */
-export function bindFoliageProbes(probes: MapActorProbeUniforms): Uniforms {
-  const { actorProbeCube, actorProbeSun, actorProbeBoxes, actorProbeFaceSize, actorProbeBoxCount } = probes;
-  return { actorProbeCube, actorProbeSun, actorProbeBoxes, actorProbeFaceSize, actorProbeBoxCount };
+/** Lightmapped foliage reads isotropic irradiance. Probe-lit foliage shares directional probes. */
+export function bindFoliageProbes(probes: DirectionalActorProbeUniforms): DirectionalActorProbeUniforms {
+  return probes;
 }
 
-// The foliage VCS flips N and B on backfaces and also inverts the decoded Y on
-// frontfaces. The derivative UV frame gives the resulting invariant tangent
-// axes and already orients its geometric normal towards the viewer.
-export const FOLIAGE_NORMAL_GLSL = `
-#ifdef MAP_FOLIAGE_SURFACE
-uniform vec3 foliageNormalRoughness;
-vec2 mapFoliageRoughness(vec2 roughness, vec3 geometricNormal) {
-  vec3 x = dFdx(geometricNormal), y = dFdy(geometricNormal);
-  float geometricRoughness = pow(clamp(max(dot(x, x), dot(y, y)), 0.0, 1.0), 0.333);
-  vec2 authored = ((roughness - vec2(0.5)) * foliageNormalRoughness.y + vec2(0.5)) * foliageNormalRoughness.z;
+/**
+ * Computes CS2 foliage dual-lane roughness with geometric specular anti-aliasing
+ * (`csgo_foliage 28-40`). The direct lobe reads `.x` and the environment fit reads `mean(.xy)`.
+ */
+export function tslFoliageRoughness(
+  roughnessVec2: Node<'vec2'>,
+  geometricNormal: Node<'vec3'>,
+  foliageNormalRoughness: Node<'vec3'>,
+): Node<'vec2'> {
+  const x = dFdx(geometricNormal);
+  const y = dFdy(geometricNormal);
+  const geometricRoughness = pow(clamp(max(dot(x, x), dot(y, y)), 0.0, 1.0), float(0.333));
+  const authored = roughnessVec2.sub(vec2(0.5)).mul(foliageNormalRoughness.y).add(vec2(0.5)).mul(foliageNormalRoughness.z);
   return max(vec2(geometricRoughness), clamp(authored, 0.0, 1.0));
 }
-// The selected permutation seeds both lanes from normal.b. The direct lobe
-// reads x and the environment fit reads their mean (28-40, lines 251–260, 531, 678, 981).
-float mapFoliageRoughness(float roughness, vec3 geometricNormal) {
-  return mapFoliageRoughness(vec2(roughness), geometricNormal).x;
+
+/** Evaluates authored foliage vertex AO (`.x`) and height-boost multiplier (`.y`). */
+export function tslFoliageVertexResponse(
+  heightAlphaNode: Node<'vec2'> | null,
+  foliageVertexLighting: Node<'vec4'> | null,
+): Node<'vec2'> {
+  if (heightAlphaNode === null || foliageVertexLighting === null) {
+    return vec2(1.0, 1.0);
+  }
+  const paint = clamp(heightAlphaNode, vec2(0.001), vec2(1.0));
+  const ao = mix(float(1.0), pow(paint.y, foliageVertexLighting.y), foliageVertexLighting.x);
+  const height = float(1.0).add(foliageVertexLighting.z.mul(pow(paint.x, foliageVertexLighting.w)));
+  return vec2(ao, height);
 }
 
-#ifdef MAP_FOLIAGE_VERTEX_LIGHTING
-uniform vec4 foliageVertexLighting;
-varying vec2 vFoliageHeightAlpha;
-#endif
-vec2 mapFoliageVertexResponse() {
-  #ifdef MAP_FOLIAGE_VERTEX_LIGHTING
-    vec2 paint = clamp(vFoliageHeightAlpha, vec2(0.001), vec2(1.0));
-    float ao = mix(1.0, pow(paint.y, foliageVertexLighting.y), foliageVertexLighting.x);
-    float height = 1.0 + foliageVertexLighting.z * pow(paint.x, foliageVertexLighting.w);
-    return vec2(ao, height);
-  #else
-    return vec2(1.0);
-  #endif
+export interface FoliageTransmissionParams {
+  readonly transmissive: FoliageTransmissiveBindings;
+  readonly albedo: Node<'vec3'>;
+  readonly mapUv: Node<'vec2'>;
+  readonly tint: Node<'vec4'>;
+  readonly normal: Node<'vec3'>;
+  readonly worldPos: Node<'vec3'>;
+  readonly bakedSun: Node<'float'>;
+  readonly localLight: Node<'vec3'>;
+  readonly sunDirection: Node<'vec3'>;
+  readonly sunColor: Node<'vec3'>;
+  readonly sunVisibilityFn: (baked: Node<'float'>, noL: Node<'float'>, normal: Node<'vec3'>) => Node<'float'>;
+  readonly pixelProbes: DirectionalActorProbeUniforms | null;
 }
-#endif
-`;
 
-export const FOLIAGE_TRANSMISSION_GLSL = `
-#ifdef MAP_TRANSMISSIVE
-  #ifndef MAP_TRANSMISSIVE_ALBEDO
-    uniform sampler2D transmissiveMap;
-  #endif
-// localLight is the run-time lights' transmitted irradiance from mapLocalContribution.
-vec3 mapFoliageTransmission(vec3 albedo, vec3 normal, float bakedSun, vec3 localLight) {
-  #ifdef MAP_TRANSMISSIVE_ALBEDO
-    vec3 transmissiveColor = albedo;
-  #else
-    vec3 transmissiveColor = texture2D(transmissiveMap, vMapUv).rgb * vTint.rgb;
-  #endif
-  float backlit = max(0.0, dot(-normal, sunDirection));
-  #ifndef MAP_BAKED_TRANSMISSIVE_SHADOWS
-    bakedSun = mapSunVisibility(bakedSun, backlit, normal);
-  #endif
-  vec3 light = backlit * sunColor * bakedSun + localLight;
-  #ifdef MAP_PIXEL_PROBES
-    if (actorProbeBoxCount > 0) light += sampleDirectionalActorProbe(mapWorldPosition(), -normal).rgb;
-  #endif
-  return light * transmissiveColor;
+/** Evaluates backlit sun, local light, and probe transmission through foliage leaves. */
+export function tslFoliageTransmission(params: FoliageTransmissionParams): Node<'vec3'> {
+  const {
+    transmissive, albedo, mapUv, tint, normal, worldPos, bakedSun, localLight,
+    sunDirection, sunColor, sunVisibilityFn, pixelProbes,
+  } = params;
+  const transmissiveColor = transmissive.useAlbedo
+    ? albedo
+    : transmissive.map!.sample(mapUv).rgb.mul(tint.rgb);
+  const backlit = max(float(0.0), dot(normal.negate(), sunDirection));
+  const sunVis = transmissive.disableShadows ? bakedSun : sunVisibilityFn(bakedSun, backlit, normal);
+  const light = sunColor.mul(backlit.mul(sunVis)).add(localLight).toVar();
+  if (pixelProbes !== null) {
+    If(pixelProbes.actorProbeBoxCount.greaterThan(int(0)), () => {
+      light.addAssign(tslSampleDirectionalActorProbe(worldPos, normal.negate(), pixelProbes).rgb);
+    });
+  }
+  return light.mul(transmissiveColor);
 }
-#endif
-`;
 
-// csgo_foliage uses the analytic split-sum fit and modulates the cubemap by
-// visible direct and baked irradiance. AO attenuates specular and indirect
-// diffuse. The cubemap adds specular without subtracting from baked diffuse.
-export const FOLIAGE_REFLECTION_GLSL = `
-#ifdef MAP_FOLIAGE_SURFACE
-vec3 mapFoliageSunSpecular(vec3 normal, vec3 view, float roughness, vec3 f0) {
-  vec3 halfVector = sunDirection + view;
-  halfVector *= inversesqrt(max(dot(halfVector, halfVector), 1e-8));
-  float noH = clamp(dot(normal, halfVector), -1.0, 1.0);
-  float loH = max(dot(sunDirection, halfVector), 0.0);
-  float alpha = roughness * roughness;
-  float alpha2 = alpha * alpha;
-  float distribution = 1.0 + noH * noH * (alpha2 - 1.0);
-  return f0 * (alpha2 / max(distribution * distribution * loH * loH * (4.0 * roughness + 2.0), 1e-8));
+/** Direct GGX specular highlight for `csgo_foliage`. */
+export function tslFoliageSunSpecular(
+  normal: Node<'vec3'>,
+  view: Node<'vec3'>,
+  roughness: Node<'float'>,
+  f0: Node<'vec3'>,
+  sunDirection: Node<'vec3'>,
+): Node<'vec3'> {
+  const halfRaw = sunDirection.add(view);
+  const halfVector = halfRaw.mul(inverseSqrt(max(dot(halfRaw, halfRaw), float(1e-8))));
+  const noH = clamp(dot(normal, halfVector), -1.0, 1.0);
+  const loH = max(dot(sunDirection, halfVector), float(0.0));
+  const alpha = roughness.mul(roughness);
+  const alpha2 = alpha.mul(alpha);
+  const distribution = float(1.0).add(noH.mul(noH).mul(alpha2.sub(1.0)));
+  const denom = max(
+    distribution.mul(distribution).mul(loH).mul(loH).mul(roughness.mul(4.0).add(2.0)),
+    float(1e-8),
+  );
+  return f0.mul(alpha2.div(denom));
 }
-#endif
-#if defined(MAP_FOLIAGE_SURFACE) && defined(MAP_LOCAL_REFLECTION)
-vec3 mapFoliageReflection(vec3 normal, vec3 view, float roughness, vec3 f0, vec3 direct, vec3 baked) {
-  vec4 fit = roughness * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
-  float a004 = min(fit.x * fit.x, exp2(-9.28 * max(0.0, dot(normal, view)))) * fit.x + fit.y;
-  vec2 ab = vec2(-1.04, 1.04) * a004 + fit.zw;
-  vec3 reflectance = ab.x * f0 + ab.y;
-  vec3 total = direct + baked;
-  vec3 visibility = normalize(total + 0.001) * min(length(total), 1.75);
-  vec3 bounceTint = 1.0 + 0.5 * normalize(baked + 0.001);
-  vec3 ray = mapSpecularDirection(normal, view, roughness);
-  return reflectance * sampleLocalReflection(mapWorldPosition(), ray, roughness) * visibility * bounceTint;
+
+/**
+ * Analytic split-sum environment reflection for `csgo_foliage`, modulated by
+ * visible direct and baked irradiance with bounce tint.
+ */
+export function tslFoliageReflection(
+  normal: Node<'vec3'>,
+  view: Node<'vec3'>,
+  worldPos: Node<'vec3'>,
+  roughness: Node<'float'>,
+  f0: Node<'vec3'>,
+  direct: Node<'vec3'>,
+  baked: Node<'vec3'>,
+  sampleLocalReflection: (worldPos: Node<'vec3'>, ray: Node<'vec3'>, roughness: Node<'float'>) => Node<'vec3'>,
+  specularDirection: (normal: Node<'vec3'>, view: Node<'vec3'>, roughness: Node<'float'>) => Node<'vec3'>,
+): Node<'vec3'> {
+  const fit = vec4(-1.0, -0.0275, -0.572, 0.022).mul(roughness).add(vec4(1.0, 0.0425, 1.04, -0.04));
+  const a004 = min(fit.x.mul(fit.x), exp2(max(float(0.0), dot(normal, view)).mul(-9.28))).mul(fit.x).add(fit.y);
+  const ab = vec2(-1.04, 1.04).mul(a004).add(fit.zw);
+  const reflectance = f0.mul(ab.x).add(ab.y);
+  const total = direct.add(baked);
+  const visibility = normalize(total.add(0.001)).mul(min(length(total), float(1.75)));
+  const bounceTint = vec3(1.0).add(normalize(baked.add(0.001)).mul(0.5));
+  const ray = specularDirection(normal, view, roughness);
+  return reflectance.mul(sampleLocalReflection(worldPos, ray, roughness)).mul(visibility).mul(bounceTint);
 }
-#endif
-`;

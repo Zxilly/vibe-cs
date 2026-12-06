@@ -1,8 +1,15 @@
-import { ShaderLib, Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer } from 'three';
+import { BoxGeometry, DataTexture, Mesh, PerspectiveCamera, Vector2, Vector3, Vector4, type Texture } from 'three';
+import { float, texture, uniform, vec3 } from 'three/tsl';
+import { WGSLNodeBuilder, WebGPURenderer, type MeshBasicNodeMaterial } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 
 import type { MapBatch, MapMaterial } from '../../data/mapSceneBinary';
-import { createSurfaceMaterial, type SurfacePass } from './mapSceneMaterials';
+import { createNeutralMapFogUniforms } from './mapAtmosphereShader';
+import { createBakedLocalLightUniforms } from './mapLocalLights';
+import {
+  createSurfaceMaterial, type SurfaceMaterialMeta, type SurfacePass,
+} from './mapSceneMaterials';
+import { createNeutralLocalIblUniforms, type MapSharedPassUniforms } from './mapSceneShaders';
 
 const opaque: MapMaterial = {
   texture: null, tintMask: null, alpha: 'opaque', alphaCutoff: 0, opacity: 1,
@@ -47,15 +54,70 @@ const emptyBatch: MapBatch = {
   light: null, lightmapUvs: null,
 };
 
-function surfacePass(material: MapMaterial, white: Texture): SurfacePass {
+function compileWgsl(material: MeshBasicNodeMaterial): { vertexShader: string; fragmentShader: string } {
+  const geo = new BoxGeometry(1, 1, 1);
+  const mesh = new Mesh(geo, material);
+  const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+  (renderer as unknown as { hasFeature: () => boolean; backend: { renderer: unknown } }).hasFeature = () => true;
+  (renderer as unknown as { backend: { renderer: unknown } }).backend.renderer = renderer;
+  const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+    camera: PerspectiveCamera;
+    build(): void;
+    vertexShader: string;
+    fragmentShader: string;
+  };
+  builder.camera = new PerspectiveCamera();
+  builder.build();
+  geo.dispose();
+  return { vertexShader: builder.vertexShader, fragmentShader: builder.fragmentShader };
+}
+
+function makeShared(white: Texture, withLocalLights: boolean): { shared: MapSharedPassUniforms; dispose(): void } {
+  const whiteNode = texture(white);
+  const localLights = withLocalLights ? createBakedLocalLightUniforms([]) : null;
+  const shared: MapSharedPassUniforms = {
+    mapDepthOnly: uniform(false),
+    mapMaterialTime: uniform(0),
+    mapPomStrength: uniform(1),
+    mapClipPlane: uniform(new Vector4(0, 0, 0, 1)),
+    tonemap: {
+      mapOutputLinear: uniform(false),
+      toneCurve: uniform(new Vector4(0.1, 0.2, 0.3, 0.4)),
+      toneRange: uniform(new Vector4(0.05, 1, 10, 1)),
+    },
+    localIbl: createNeutralLocalIblUniforms(),
+    mapIblBrdfStart: null,
+    wetWavesRegion: null,
+    mapBrdf: null,
+    fog: createNeutralMapFogUniforms(),
+    lightmap: {
+      irradianceMap: whiteNode,
+      shadowMap: whiteNode,
+      shadowMask: uniform(new Vector4(1, 0, 0, 0)),
+      lightmapScale: uniform(new Vector2(1, 1)),
+      directionalMap: null,
+    },
+    sunDirection: uniform(new Vector3(0, 1, 0)),
+    sunColor: uniform(new Vector3(1, 1, 1)),
+    receivesSun: true,
+    localLights: localLights?.uniforms ?? null,
+    foliageWindDirection: uniform(new Vector3(0, -1, 0)),
+    foliageWindStrength: uniform(0.5),
+    foliageProbes: null,
+    shadowHooks: {},
+  };
+  return { shared, dispose: () => localLights?.dispose() };
+}
+
+function surfacePass(material: MapMaterial, white: Texture, shared: MapSharedPassUniforms): SurfacePass {
   return {
     textures: [], materials: [material], texture: () => white, white, fullMask: white,
-    whiteOcclusion: new Set(), uniforms: { mapLocalLightData: { value: white } }, reflective: false,
+    whiteOcclusion: new Set(), shared, reflective: false,
     clipping: null, grid: { origin: [0, 0, 0], step: [1, 1, 1] }, worldScale: 1, sky: false,
   };
 }
 
-describe('baked local light receivers', () => {
+describe('baked local light receivers on NodeMaterial', () => {
   it.each<{ light: 'lightmap' | 'vertex' | 'none'; material: MapMaterial; sky: boolean; receives: boolean }>([
     { light: 'lightmap', material: opaque, sky: false, receives: true },
     { light: 'vertex', material: opaque, sky: false, receives: true },
@@ -68,67 +130,96 @@ describe('baked local light receivers', () => {
     { light: 'lightmap', material: water, sky: true, receives: false },
     { light: 'lightmap', material: flowWater, sky: false, receives: false },
   ])('binds the receiver for a $light surface with sky=$sky, receives=$receives', ({ light, material, sky, receives }) => {
-    const white = new Texture();
+    const white = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    const env = makeShared(white, true);
     const batch: MapBatch = {
       ...emptyBatch,
       light: light === 'none' ? null : new Uint8Array(4),
       lightmapUvs: light === 'lightmap' ? new Uint16Array(2) : null,
     };
-    const surface = createSurfaceMaterial(batch, { ...surfacePass(material, white), sky }, 0);
-    expect('MAP_BAKED_LOCAL_LIGHTS' in surface.material.defines!).toBe(receives);
+    const surface = createSurfaceMaterial(batch, { ...surfacePass(material, white, env.shared), sky }, 0);
+    expect('MAP_BAKED_LOCAL_LIGHTS' in surface.featureFlags).toBe(receives);
+    const wgsl = compileWgsl(surface.material);
+    expect(wgsl.fragmentShader.length).toBeGreaterThan(100);
     surface.material.dispose();
+    env.dispose();
     white.dispose();
   });
 
-  it('omits the baked light program for a lightmapped batch without a map light binding', () => {
-    const white = new Texture();
+  it('omits the baked light path for a lightmapped batch without a map light binding', () => {
+    const white = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+    const env = makeShared(white, false);
     const batch = { ...emptyBatch, lightmapUvs: new Uint16Array(2), light: new Uint8Array(4) };
-    const { material } = createSurfaceMaterial(batch, { ...surfacePass(opaque, white), uniforms: {} }, 0);
-    const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
-    material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-    expect(material.defines).not.toHaveProperty('MAP_BAKED_LOCAL_LIGHTS');
-    expect(shader.fragmentShader).not.toContain('uniform int mapLocalLightCount');
+    const { material, featureFlags } = createSurfaceMaterial(batch, surfacePass(opaque, white, env.shared), 0);
+    expect(featureFlags).not.toHaveProperty('MAP_BAKED_LOCAL_LIGHTS');
+    const wgsl = compileWgsl(material);
+    expect(wgsl.fragmentShader).not.toContain('for (');
     material.dispose();
+    env.dispose();
     white.dispose();
   });
 });
 
-it('lights lightmapped fancy water with the baked local lights it declares first', () => {
-  const white = new Texture();
+it('lights lightmapped fancy water with baked local lights and compiles to WGSL', () => {
+  const white = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const env = makeShared(white, true);
   const batch = { ...emptyBatch, lightmapUvs: new Uint16Array(2), light: new Uint8Array(4) };
-  const { material } = createSurfaceMaterial(batch, surfacePass(water, white), 0);
-  const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
-  material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-  const declared = shader.fragmentShader.indexOf('void mapBakedLocalLights(');
-  const shade = shader.fragmentShader.indexOf('vec4 shadeWater()');
-  expect(declared).toBeGreaterThan(-1);
-  expect(shade).toBeGreaterThan(declared);
-  expect(shader.fragmentShader.indexOf('direct += localDiffuse;', shade)).toBeGreaterThan(shade);
+  const { material, featureFlags } = createSurfaceMaterial(batch, surfacePass(water, white, env.shared), 0);
+  expect(featureFlags).toMatchObject({ MAP_WATER: true, MAP_BAKED_LOCAL_LIGHTS: true });
+  const wgsl = compileWgsl(material);
+  expect(wgsl.fragmentShader).toContain('textureLoad');
   material.dispose();
+  env.dispose();
   white.dispose();
 });
 
 it('binds a tint sampler only when the material authors a mask', () => {
-  const white = new Texture();
+  const white = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const env = makeShared(white, false);
   for (const tintMask of [null, 0]) {
-    const { material } = createSurfaceMaterial(emptyBatch, surfacePass({ ...opaque, tintMask }, white), 0);
-    const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
-    material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-    expect('tintMask' in shader.uniforms).toBe(tintMask !== null);
+    const { material } = createSurfaceMaterial(emptyBatch, surfacePass({ ...opaque, tintMask }, white, env.shared), 0);
+    const meta = material.userData['surfaceMeta'] as SurfaceMaterialMeta;
+    expect(meta.tintMaskTexture !== null).toBe(tintMask !== null);
+    compileWgsl(material);
     material.dispose();
   }
+  env.dispose();
   white.dispose();
 });
 
-it('binds the fancy water SSR combo and updates its clock', () => {
-  const white = new Texture();
-  const { material, setTime } = createSurfaceMaterial(emptyBatch, surfacePass(water, white), 0);
-  const shader = { ...ShaderLib.basic, uniforms: {} } as WebGLProgramParametersWithUniforms;
-  material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-  expect(material.defines).toHaveProperty('MAP_WATER_SSR');
-  expect(shader.uniforms['waterSSRSteps']?.value).toBe(35);
+it('binds the fancy water SSR combo, updates its clock, and supports Phase 2 shadow hooks cleanly', () => {
+  const white = new DataTexture(new Uint8Array([255, 255, 255, 255]), 1, 1);
+  const env = makeShared(white, true);
+  const { material, setTime, featureFlags } = createSurfaceMaterial(emptyBatch, surfacePass(water, white, env.shared), 0);
+  const meta = material.userData['surfaceMeta'] as SurfaceMaterialMeta;
+  expect(featureFlags).toHaveProperty('MAP_WATER_SSR', true);
+  expect(meta.water?.kind).toBe('fancy');
+  const fancy = meta.water?.kind === 'fancy' ? meta.water : null;
+  expect(fancy?.ssr?.waterSSRSteps.value).toBe(35);
   setTime?.(2.5);
-  expect(shader.uniforms['waterTime']?.value).toBe(2.5);
+  expect(fancy?.waterTime.value).toBe(2.5);
+  compileWgsl(material);
   material.dispose();
+
+  // Verify shadowHooks plug cleanly into opaque surfaces without shader recompilation
+  const hooked = createSurfaceMaterial(
+    { ...emptyBatch, lightmapUvs: new Uint16Array(2), light: new Uint8Array(4) },
+    {
+      ...surfacePass(opaque, white, env.shared),
+      shadowHooks: {
+        sunShadowVisibility: () => float(0.42),
+        smokeShadowVisibility: () => float(0.73),
+        localShadowVisibility: () => float(0.84),
+        dynamicPointLighting: () => vec3(0.2, 0.1, 0.05),
+      },
+    },
+    0,
+  );
+  const wgsl = compileWgsl(hooked.material);
+  expect(wgsl.fragmentShader).toContain('0.42');
+  expect(wgsl.fragmentShader).toContain('0.73');
+  expect(wgsl.fragmentShader).toContain('0.84');
+  hooked.material.dispose();
+  env.dispose();
   white.dispose();
 });

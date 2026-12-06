@@ -1,12 +1,35 @@
 import {
-  AdditiveBlending, ClampToEdgeWrapping, DepthTexture, DoubleSide, FrontSide, GLSL3, Group, MirroredRepeatWrapping,
-  NoColorSpace, NormalBlending, SRGBColorSpace, Vector3, Vector4, type BufferGeometry, type Mesh, type ShaderMaterial,
+  AdditiveBlending, BoxGeometry, ClampToEdgeWrapping, DepthTexture, DoubleSide, FrontSide, Group,
+  Mesh, MirroredRepeatWrapping, NoColorSpace, NormalBlending, PerspectiveCamera, SRGBColorSpace,
+  Vector2, Vector3, Vector4, type BufferGeometry,
 } from 'three';
+import { Fn, positionLocal, uniform, vec4 } from 'three/tsl';
+import { MeshBasicNodeMaterial, WGSLNodeBuilder, WebGPURenderer } from 'three/webgpu';
 import { describe, expect, it, vi } from 'vitest';
 
 import type { AssetTexture } from '../../data/assetContainer';
-import { mapFogWorldToCube } from './mapAtmosphereShader';
-import { SkyEffectsRenderer, type SkyEffectLayer } from './skyEffects';
+import {
+  bindCubeTextureNode, createNeutralMapFogUniforms, mapFogWorldToCube,
+} from './mapAtmosphereShader';
+import {
+  SkyEffectsRenderer, tslSkyBackdropRadiance, type SkyEffectLayer, type SkyEffectLayerMeta,
+} from './skyEffects';
+import { isNodeMaterial } from './tslCommon';
+
+function compileWgsl(mesh: Mesh<BufferGeometry, MeshBasicNodeMaterial>): { vertexShader: string; fragmentShader: string } {
+  const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+  (renderer as unknown as { hasFeature: () => boolean; backend: { renderer: unknown } }).hasFeature = () => true;
+  (renderer as unknown as { backend: { renderer: unknown } }).backend.renderer = renderer;
+  const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+    camera: PerspectiveCamera;
+    build(): void;
+    vertexShader: string;
+    fragmentShader: string;
+  };
+  builder.camera = new PerspectiveCamera();
+  builder.build();
+  return { vertexShader: builder.vertexShader, fragmentShader: builder.fragmentShader };
+}
 
 it('maps Three Y to the cubemap vertical axis and combines entity yaw with material turns', () => {
   const rotation = mapFogWorldToCube(180, 0.25);
@@ -15,6 +38,24 @@ it('maps Three Y to the cubemap vertical axis and combines entity yaw with mater
   expect(forward.x).toBeCloseTo(0);
   expect(forward.y).toBeCloseTo(-1);
   expect(forward.z).toBe(0);
+});
+
+it('compiles tslSkyBackdropRadiance cleanly to WGSL', () => {
+  const material = new MeshBasicNodeMaterial();
+  material.fragmentNode = Fn(() => {
+    const rad = tslSkyBackdropRadiance(positionLocal, {
+      skyCube: bindCubeTextureNode(null),
+      skyIntensity: uniform(new Vector3(1, 1, 1)),
+      skyBackdrop: uniform(new Vector3(0.25, 0.05, 1.2)),
+      skyYaw: uniform(new Vector2(1, 0)),
+    });
+    return vec4(rad, 1.0);
+  })();
+  const m = new Mesh(new BoxGeometry(1, 1, 1), material);
+  const wgsl = compileWgsl(m);
+  expect(wgsl.fragmentShader).toContain('6.283185');
+  m.geometry.dispose();
+  material.dispose();
 });
 
 function layer(params: Partial<SkyEffectLayer['params']> = {}): SkyEffectLayer {
@@ -54,18 +95,23 @@ function layer(params: Partial<SkyEffectLayer['params']> = {}): SkyEffectLayer {
   };
 }
 
-function texture(): AssetTexture {
+function textureAsset(): AssetTexture {
   return { encoding: 'rgba8', mips: [{ width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) }] };
 }
 
-function mesh(renderer: SkyEffectsRenderer, index = 0): Mesh<BufferGeometry, ShaderMaterial> {
-  return renderer.root.children[index] as Mesh<BufferGeometry, ShaderMaterial>;
+function meshOf(renderer: SkyEffectsRenderer, index = 0): Mesh<BufferGeometry, MeshBasicNodeMaterial> {
+  return renderer.root.children[index] as Mesh<BufferGeometry, MeshBasicNodeMaterial>;
 }
 
-describe('SkyEffectsRenderer', () => {
-  it('places the prefab geometry in the sky camera basis and keeps Source UVs and winding', () => {
-    const renderer = new SkyEffectsRenderer({ layers: [layer()] }, { texture });
-    const { geometry, material, name, renderOrder } = mesh(renderer);
+function metaOf(material: MeshBasicNodeMaterial): SkyEffectLayerMeta {
+  return material.userData['skyEffect'] as SkyEffectLayerMeta;
+}
+
+describe('SkyEffectsRenderer (WebGPU NodeMaterial + TSL)', () => {
+  it('places the prefab geometry in the sky camera basis, keeps Source UVs/winding, and compiles to WGSL', () => {
+    const renderer = new SkyEffectsRenderer({ layers: [layer()] }, { texture: textureAsset });
+    const m = meshOf(renderer);
+    const { geometry, material, name, renderOrder } = m;
     expect(name).toBe('clouds.vmat');
     expect(renderOrder).toBe(4);
     expect(Array.from(geometry.attributes.position!.array)).toEqual([1, 3, -2, 4, 6, -5, 7, 10, -8]);
@@ -74,51 +120,58 @@ describe('SkyEffectsRenderer', () => {
     expect(Array.from(geometry.index!.array)).toEqual([0, 1, 2]);
     expect(geometry.attributes.effectTint!.normalized).toBe(true);
     expect(Array.from(geometry.attributes.effectTint!.array).slice(0, 4)).toEqual([255, 127, 63, 31]);
-    expect(material.glslVersion).toBe(GLSL3);
+    expect(isNodeMaterial(material)).toBe(true);
     expect(material.side).toBe(FrontSide);
+    const wgsl = compileWgsl(m);
+    expect(wgsl.vertexShader).toContain('effectTint');
+    expect(wgsl.fragmentShader.length).toBeGreaterThan(200);
     renderer.dispose();
   });
 
-  it('uses one absolute clock, three independent UV transforms and linear masks', () => {
-    const load = vi.fn(texture);
+  it('uses one absolute clock, three independent UV transforms, and linear masks', () => {
+    const load = vi.fn(textureAsset);
     const renderer = new SkyEffectsRenderer({ layers: [layer(), layer()] }, { texture: load });
-    const u = mesh(renderer).material.uniforms;
+    const u0 = metaOf(meshOf(renderer, 0).material);
+    const u1 = metaOf(meshOf(renderer, 1).material);
     expect(load.mock.calls).toEqual([['glow.vtex', 'color'], ['shape.vtex', 'mask'], ['noise.vtex', 'mask']]);
-    expect(u.colorTexture!.value).toMatchObject({ colorSpace: SRGBColorSpace, wrapS: ClampToEdgeWrapping, wrapT: MirroredRepeatWrapping });
-    expect(u.mask1!.value.colorSpace).toBe(NoColorSpace);
-    expect(u.mask2!.value).toBe(u.mask3!.value);
-    expect(u.mask2!.value).toBe(mesh(renderer, 1).material.uniforms.mask2!.value);
-    expect(u.effectSeconds).toBe(mesh(renderer, 1).material.uniforms.effectSeconds);
-    expect(u.maskScale!.value).toEqual(new Float32Array([5, 6, 1, 1.5, 5, 5]));
-    expect(u.maskPan!.value).toEqual(new Float32Array([-0.002, 0.004, 0, 0.001, -0.01, 0.01]));
-    expect(u.colorScroll!.value).toEqual([0.02, -0.01]);
-    expect(u.colorTint!.value.r).toBeCloseTo(0.214, 3);
-    expect(u.tintMask!.value.image.data).toEqual(new Uint8Array([255, 255, 255, 255]));
+    expect(u0.colorTexture.value).toMatchObject({ colorSpace: SRGBColorSpace, wrapS: ClampToEdgeWrapping, wrapT: MirroredRepeatWrapping });
+    expect(u0.mask1.value.colorSpace).toBe(NoColorSpace);
+    expect(u0.mask2.value).toBe(u0.mask3.value);
+    expect(u0.mask2.value).toBe(u1.mask2.value);
+    expect(u0.effectSeconds).toBe(u1.effectSeconds);
+    expect(u0.maskScales.flatMap((s) => s.value.toArray())).toEqual([5, 6, 1, 1.5, 5, 5]);
+    expect(u0.maskPans.flatMap((s) => s.value.toArray())).toEqual([-0.002, 0.004, 0, 0.001, -0.01, 0.01]);
+    expect(u0.colorScroll.value.toArray()).toEqual([0.02, -0.01]);
+    expect(u0.colorTint.value.r).toBeCloseTo(0.214, 3);
+    expect((u0.tintMask.value.image as { data: Uint8Array }).data).toEqual(new Uint8Array([255, 255, 255, 255]));
     for (const time of [24.125, 24.125, -1, 7, 24.125]) {
       renderer.update(time);
-      expect(u.effectSeconds!.value).toBe(time);
+      expect(u0.effectSeconds.value).toBe(time);
     }
     renderer.dispose();
   });
 
-  it('selects alpha or additive HDR blending, and uses the authored fades and fog inputs', () => {
-    const fog = { mapFogWorldScale: { value: 16 } };
+  it('selects alpha or additive HDR blending, uses authored fades and fog inputs, and compiles to WGSL', () => {
+    const fog = createNeutralMapFogUniforms();
+    fog.mapFogWorldScale.value = 16;
     const renderer = new SkyEffectsRenderer({
       layers: [layer(), layer({ blend: 'additive', colorBoost: 156.652, fogEnabled: true, twoSided: true, flipBackfaceNormals: true })],
-    }, { texture, fog });
-    const normal = mesh(renderer).material;
-    const additive = mesh(renderer, 1).material;
-    expect(normal).toMatchObject({ blending: NormalBlending, transparent: true, depthTest: true, depthWrite: false, toneMapped: false });
-    expect(additive).toMatchObject({ blending: AdditiveBlending, premultipliedAlpha: false, side: DoubleSide, forceSinglePass: true });
-    expect(normal.defines.EFFECT_FOG).toBeUndefined();
-    expect(additive.defines).toMatchObject({ EFFECT_ADDITIVE: 1, EFFECT_FOG: 1, EFFECT_FLIP_BACKFACE: 1 });
-    expect(additive.uniforms.mapFogWorldScale).toBe(fog.mapFogWorldScale);
-    expect(additive.uniforms.colorBoost!.value).toBe(156.652);
-    expect(additive.uniforms.opacityScale!.value).toBe(0.7);
-    expect(additive.uniforms.fresnel!.value).toEqual([0.1, 0.9, 1.1]);
-    expect(additive.uniforms.fresnelExponent!.value).toBe(2.5);
-    expect(additive.uniforms.distanceFade!.value).toEqual([0.7, 0.3, 2]);
-    expect(additive.uniforms.fadeDistance!.value).toBe(210);
+    }, { texture: textureAsset, fog });
+    const normal = meshOf(renderer, 0);
+    const additive = meshOf(renderer, 1);
+    expect(normal.material).toMatchObject({ blending: NormalBlending, transparent: true, depthTest: true, depthWrite: false, toneMapped: false });
+    expect(additive.material).toMatchObject({ blending: AdditiveBlending, premultipliedAlpha: false, side: DoubleSide, forceSinglePass: true });
+    expect(metaOf(normal.material).features.fog).toBe(false);
+    expect(metaOf(additive.material).features).toMatchObject({ additive: true, fog: true, flipBackface: true });
+    expect(metaOf(additive.material).fog).toBe(fog);
+    expect(metaOf(additive.material).colorBoost.value).toBe(156.652);
+    expect(metaOf(additive.material).opacityScale.value).toBe(0.7);
+    expect(metaOf(additive.material).fresnel.value.toArray()).toEqual([0.1, 0.9, 1.1]);
+    expect(metaOf(additive.material).fresnelExponent.value).toBe(2.5);
+    expect(metaOf(additive.material).distanceFade.value.toArray()).toEqual([0.7, 0.3, 2]);
+    expect(metaOf(additive.material).fadeDistance.value).toBe(210);
+    compileWgsl(normal);
+    compileWgsl(additive);
     renderer.dispose();
   });
 
@@ -130,27 +183,39 @@ describe('SkyEffectsRenderer', () => {
       fadeDistance: 0,
       fade: { min: 0, max: 1, falloff: 1 },
       depthFeather: { distance: 1, falloff: 1 },
-    })] }, { texture: (path) => path === 'white' ? white : texture() });
-    const shader = (renderer.featheredRoot.children[0] as Mesh<BufferGeometry, ShaderMaterial>).material;
-    expect(shader.defines).toEqual({ EFFECT_DEPTH_FEATHER: 1, EFFECT_MASK2: 1 });
+    })] }, { texture: (path) => path === 'white' ? white : textureAsset() });
+    const featheredMesh = renderer.featheredRoot.children[0] as Mesh<BufferGeometry, MeshBasicNodeMaterial>;
+    expect(metaOf(featheredMesh.material).features).toMatchObject({
+      depthFeather: true,
+      featherFalloff: false,
+      distanceFade: false,
+      distanceFalloff: false,
+      mask1: false,
+      mask2: true,
+      mask3: false,
+      tintMask: false,
+    });
+    compileWgsl(featheredMesh);
     renderer.dispose();
   });
 
   it('only displays feathered geometry with an opaque depth capture and borrows that texture', () => {
     const renderer = new SkyEffectsRenderer({
       layers: [layer(), layer({ depthFeather: { distance: 20, falloff: 1.5 } })],
-    }, { texture });
-    const feathered = renderer.featheredRoot.children[0] as Mesh<BufferGeometry, ShaderMaterial>;
+    }, { texture: textureAsset });
+    const feathered = renderer.featheredRoot.children[0] as Mesh<BufferGeometry, MeshBasicNodeMaterial>;
     const depth = new DepthTexture(640, 480);
     const dispose = vi.spyOn(depth, 'dispose');
     expect(feathered.visible).toBe(false);
-    expect(mesh(renderer).visible).toBe(true);
+    expect(meshOf(renderer).visible).toBe(true);
     const viewport = new Vector4(0, 60, 640, 360);
     renderer.setOpaqueDepth({ texture: depth, viewport });
     expect(feathered.visible).toBe(true);
-    expect(feathered.material.defines.EFFECT_DEPTH_FEATHER).toBe(1);
-    expect(feathered.material.uniforms.opaqueSkyDepth!.value).toBe(depth);
-    expect(feathered.material.uniforms.skyViewport!.value.toArray()).toEqual(viewport.toArray());
+    expect(metaOf(feathered.material).features.depthFeather).toBe(true);
+    expect(metaOf(feathered.material).opaqueSkyDepth.value).toBe(depth);
+    expect(metaOf(feathered.material).skyViewport.value.toArray()).toEqual(viewport.toArray());
+    const wgsl = compileWgsl(feathered);
+    expect(wgsl.fragmentShader).toContain('textureLoad');
     renderer.setOpaqueDepth(null);
     expect(feathered.visible).toBe(false);
     renderer.dispose();
@@ -158,13 +223,14 @@ describe('SkyEffectsRenderer', () => {
   });
 
   it('disposes each owned texture once, destroys the draws and detaches the root', () => {
-    const renderer = new SkyEffectsRenderer({ layers: [layer(), layer()] }, { texture });
+    const renderer = new SkyEffectsRenderer({ layers: [layer(), layer()] }, { texture: textureAsset });
     const scene = new Group().add(renderer.root);
-    const first = mesh(renderer);
-    const second = mesh(renderer, 1);
+    const first = meshOf(renderer, 0);
+    const second = meshOf(renderer, 1);
+    const m0 = metaOf(first.material);
     const resources = [
       first.geometry, second.geometry, first.material, second.material,
-      ...['colorTexture', 'mask1', 'mask2', 'tintMask'].map((key) => first.material.uniforms[key]!.value),
+      m0.colorTexture.value, m0.mask1.value, m0.mask2.value, m0.tintMask.value,
     ];
     const spies = resources.map((resource) => vi.spyOn(resource, 'dispose'));
     renderer.dispose();

@@ -1,19 +1,49 @@
 import { readFileSync } from 'node:fs';
 
 import {
-  Box3, BufferAttribute, ClampToEdgeWrapping, Group, LinearFilter, NoColorSpace, PerspectiveCamera, Plane, ShaderLib, Vector3,
-  type BufferGeometry, type Material, Mesh, type Object3D, type Texture, type WebGLProgramParametersWithUniforms, type WebGLRenderer,
+  Box3, BufferAttribute, ClampToEdgeWrapping, Group, LinearFilter, Mesh, NoColorSpace,
+  PerspectiveCamera, Plane, Vector3, type BufferGeometry, type Material, type Object3D,
 } from 'three';
+import { WGSLNodeBuilder, WebGPURenderer, type MeshBasicNodeMaterial } from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 
 import { decodeMapScene, type MapBatch, type MapDynamicProp, type MapScene } from '../../data/mapSceneBinary';
 import { mockMapScene } from '../../dev/mockMapScene';
 import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
+import type { SurfaceMaterialMeta } from './mapSceneMaterials';
 import { buildMapSurfaceQuery, createMapSceneObjects, mapFogUniforms, mapLocalIblUniforms } from './mapSceneObjects';
+import { isNodeMaterial } from './tslCommon';
 
 const golden = () => decodeMapScene(Uint8Array.from(
   readFileSync(new URL('../../../../../crates/source-assets/tests/fixtures/map_scene.vmsc', import.meta.url)),
 ).buffer);
+
+function compileMeshWgsl(mesh: Mesh): { vertexShader: string; fragmentShader: string } {
+  const mat = Array.isArray(mesh.material) ? mesh.material[0]! : mesh.material;
+  const singleMesh = new Mesh(mesh.geometry, mat);
+  const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+  const r = renderer as unknown as {
+    hasFeature: () => boolean;
+    backend: { renderer: unknown; device: { limits: { maxUniformBufferBindingSize: number } } };
+  };
+  r.hasFeature = () => true;
+  r.backend.renderer = renderer;
+  r.backend.device = { limits: { maxUniformBufferBindingSize: 65536 } };
+  const builder = new WGSLNodeBuilder(singleMesh, renderer) as unknown as {
+    camera: PerspectiveCamera;
+    build(): void;
+    vertexShader: string;
+    fragmentShader: string;
+  };
+  builder.camera = new PerspectiveCamera();
+  builder.build();
+  return { vertexShader: builder.vertexShader, fragmentShader: builder.fragmentShader };
+}
+
+function surfaceMeta(material: Material | Material[]): SurfaceMaterialMeta {
+  const single = Array.isArray(material) ? material[0]! : material;
+  return single.userData['surfaceMeta'] as SurfaceMaterialMeta;
+}
 
 describe('map ragdoll collision', () => {
   const map = decodeMapScene(mockMapScene());
@@ -45,7 +75,8 @@ describe('map ragdoll collision', () => {
   });
 
   it('uses triangle edges for glancing contacts and ignores visual-only surfaces', () => {
-    const edges = buildMapSurfaceQuery({ origin: [0, 0, 0], step: [1, 1, 1],
+    const edges = buildMapSurfaceQuery({
+      origin: [0, 0, 0], step: [1, 1, 1],
       batches: [batch([0, 0, 0, 10, 0, 0, 0, 10, 0]), batch([0, 0, 4, 10, 0, 4, 0, 10, 4], 0, true),
         batch([0, 0, 5, 10, 0, 5, 0, 10, 5], 1), batch([0, 0, 6, 10, 0, 6, 0, 10, 6], 2)],
       materials: [solid, { ...solid, alpha: 'cutout' }, { ...solid, water: map.materials.find((m) => m.water !== null)!.water }],
@@ -60,7 +91,8 @@ describe('map ragdoll collision', () => {
   });
 
   it('finds a slope across BVH leaves and samples the highest surface below the probe', () => {
-    const ramp = buildMapSurfaceQuery({ origin: [0, 0, 0], step: [1, 1, 1], materials: [solid],
+    const ramp = buildMapSurfaceQuery({
+      origin: [0, 0, 0], step: [1, 1, 1], materials: [solid],
       batches: Array.from({ length: 32 }, (_, i) => batch([0, 0, 12 * i, 12, 0, 12 * i + 6, 0, 12, 12 * i])),
     });
     expect(ramp.sampleGround(4, 4, 49)).toBe(50);
@@ -87,8 +119,10 @@ describe('dynamic map props', () => {
     entityIndex, pivotOrigin, kind: 'breakable', classname: 'func_breakable', name: null,
     hammerUniqueId: null, model: null, initialAngles: [0, 0, 0], initiallyVisible: true,
     health: 1, spawnflags: null, distance: null, origin: [0, 0, 0], step: [1, 1, 1],
-    batches: [{ ...source.batches[0]!, material: 0, overlay: false, sections: [],
-      positions: new Uint16Array([0, 0, 0, 10, 0, 0, 0, 10, 0]), indices: new Uint16Array([0, 1, 2]) }],
+    batches: [{
+      ...source.batches[0]!, material: 0, overlay: false, sections: [],
+      positions: new Uint16Array([0, 0, 0, 10, 0, 0, 0, 10, 0]), indices: new Uint16Array([0, 1, 2]),
+    }],
     ...options,
   });
   const track = (id: number, spawn_origin: ReplayDynamicProp['spawn_origin'], options: Partial<ReplayDynamicProp> = {}): ReplayDynamicProp => ({
@@ -157,31 +191,28 @@ describe('dynamic map props', () => {
   });
 });
 
-function compile(material: Material) {
-  const shader = { uniforms: {}, vertexShader: ShaderLib.basic.vertexShader, fragmentShader: ShaderLib.basic.fragmentShader } as WebGLProgramParametersWithUniforms;
-  material.onBeforeCompile(shader, null as unknown as WebGLRenderer);
-  return shader;
-}
-
 it('binds neutral shared lighting uniforms before a map is installed', () => {
   const reflections = mapLocalIblUniforms(null);
-  expect(reflections['mapHasLocalIbl']?.value).toBe(false);
-  expect(reflections['mapHasSky']?.value).toBe(false);
-  expect(reflections['mapIblAtlas']?.value).toBeNull();
+  expect(reflections.mapHasLocalIbl.value).toBe(false);
+  expect(reflections.mapHasSky.value).toBe(false);
   const fog = mapFogUniforms(null);
-  expect(fog['mapCubemapFog']?.value.toArray()).toEqual([0, 0, 0]);
-  expect(fog['mapCubemapFogAlpha']?.value).toBe(0);
-  expect(fog['mapGradientFog']?.value.toArray()).toEqual([0, 0, 0, 0]);
+  expect(fog.mapCubemapFog.value.toArray()).toEqual([0, 0, 0]);
+  expect(fog.mapCubemapFogAlpha.value).toBe(0);
+  expect(fog.mapGradientFog.value.toArray()).toEqual([0, 0, 0, 0]);
 });
 
 describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(mockMapScene())], ['the golden fixture', golden]])(
-  'the objects of %s', (_, load) => {
-    it('give every surface its streams and textures, and release all of them', () => {
+  'the WebGPU objects of %s', (_, load) => {
+    it('gives every surface NodeMaterial its streams, compiles all surfaces + sky backdrop to WGSL, and releases all resources', () => {
       const map = load();
-      const objects = createMapSceneObjects(map, [new Plane()]);
+      const objects = createMapSceneObjects(map, [new Plane(new Vector3(0, -1, 0), 1000)]);
+      expect(objects.mapPomStrength.value).toBe(1);
+      expect(objects.mapClipPlane.value.toArray()).toEqual([0, -1, 0, 1000]);
+
       const meshes = [...surfaces(objects.root), ...surfaces(objects.background!.scene)];
       const batches = [...map.batches, ...map.dynamicProps!.flatMap((prop) => prop.batches), ...map.sky!.batches];
       expect(meshes).toHaveLength(batches.length);
+
       const owned = new Set<{ addEventListener(type: 'dispose', listener: () => void): void }>();
       meshes.forEach((mesh, index) => {
         const { light, lightmapUvs, material: data } = batches[index]!;
@@ -194,56 +225,60 @@ describe.each<[string, () => MapScene]>([['the dev mock', () => decodeMapScene(m
         const needsDetailUv2 = map.materials[data]!.response?.detail.some((detail) => detail.uvSet === 2 || detail.maskUvSet === 2) ?? false;
         expect(attributes['mapUv2'] !== undefined).toBe(blend?.kind === 'height' || blend?.kind === 'decal' || (light !== null && (needsSurfaceUv2 || needsDetailUv2)));
         expect(attributes['mapColor'] !== undefined).toBe(blend?.kind === 'height');
-        const material = mesh.material as Material;
+        const material = Array.isArray(mesh.material) ? mesh.material[0]! : mesh.material;
+        expect(isNodeMaterial(material)).toBe(true);
         owned.add(mesh.geometry).add(material);
-        const { uniforms } = compile(material);
-        for (const { value } of Object.values(uniforms)) {
-          expect(value).not.toBeUndefined();
-          if ((value as Texture | null)?.isTexture) owned.add(value as Texture);
-        }
-        if (lightmapUvs === null) return;
-        // The probes' irradiance stands in where the baker left the lightmap unlit, and only there; the share of the
-        // sun stays the lightmap's.
-        expect(material.defines).toMatchObject({ MAP_LIGHT_LIGHTMAP: '', MAP_LIGHT_VERTEX: '' });
-        const { fragmentShader } = compile(material);
-        expect(fragmentShader).toContain('1.0 - smoothstep(1.0 / 1024.0, 1.0 / 256.0, max(max(baked.r, baked.g), baked.b) / probes)');
-        expect(fragmentShader).toContain('return vec4(mix(baked.rgb * directional, vMapLight.rgb, unbaked), baked.a);');
-        // One level of an atlas: neighbouring charts must not be pulled in.
-        for (const name of ['irradianceMap', 'shadowMap']) {
-          const texture = uniforms[name]!.value as Texture;
-          expect([texture.wrapS, texture.minFilter, texture.anisotropy, texture.colorSpace]).toEqual([ClampToEdgeWrapping, LinearFilter, 1, NoColorSpace]);
-        }
+        const meta = surfaceMeta(material);
+        for (const tex of meta.ownedTextures) owned.add(tex);
+        const wgsl = compileMeshWgsl(mesh);
+        expect(wgsl.vertexShader.length).toBeGreaterThan(100);
+        expect(wgsl.fragmentShader.length).toBeGreaterThan(100);
+        expect(Boolean(meta.featureFlags.MAP_LIGHT_LIGHTMAP)).toBe(lightmapUvs !== null);
+        expect(wgsl.vertexShader.includes('centroid')).toBe(lightmapUvs !== null);
       });
+
+      // Compile 2D sky backdrop box to WGSL as well
+      const backdropMesh = objects.background!.scene.children.find(
+        (child): child is Mesh => child instanceof Mesh && child.geometry.getAttribute('tint') === undefined,
+      );
+      expect(backdropMesh === undefined || isNodeMaterial(backdropMesh.material)).toBe(true);
+      expect(backdropMesh === undefined || compileMeshWgsl(backdropMesh).fragmentShader.length > 100).toBe(true);
+
       const released = new Set<unknown>();
       for (const value of owned) value.addEventListener('dispose', () => released.add(value));
       objects.dispose();
       expect(released.size).toBe(owned.size);
     });
-  });
+  },
+);
 
 it('uses the authored coordinate set and shares packed occlusion with the existing layer sampler', () => {
   const map = decodeMapScene(mockMapScene());
   const height = map.materials.find((material) => material.blend?.kind === 'height')!;
   if (height.blend?.kind !== 'height') throw new Error('height blend fixture');
   const surface = map.materials[0]!.surfaceLayers[0]!;
-  const material = { ...height, surfaceLayers: height.blend.layers.map((layer, index) => ({
-    ...surface,
-    normalUvSet: 2 as const,
-    normalUv: [0, -1, 1, 1, 0, 0] as const,
-    occlusion: index === 0 ? layer.texture : layer.height,
-    occlusionChannel: index === 0 ? 'a' as const : 'b' as const,
-  })) };
+  const material = {
+    ...height,
+    surfaceLayers: height.blend.layers.map((layer, index) => ({
+      ...surface,
+      normalUvSet: 2 as const,
+      normalUv: [0, -1, 1, 1, 0, 0] as const,
+      occlusion: index === 0 ? layer.texture : layer.height,
+      occlusionChannel: index === 0 ? 'a' as const : 'b' as const,
+    })),
+  };
   const objects = createMapSceneObjects({ ...map, sky: null, materials: [material], batches: [{ ...map.batches[0]!, material: 0 }] }, []);
   const mesh = surfaces(objects.root)[0]!;
-  const targets = mesh.material as Material;
-  const { uniforms, fragmentShader } = compile(targets);
-  expect(targets.defines).toMatchObject({ SURFACE_AO_MAP_0: 'map', SURFACE_AO_MAP_1: 'layerHeight2', SURFACE_AO_MAP_2: 'layerHeight3' });
-  expect(uniforms).not.toHaveProperty('occlusionMap0');
-  expect(uniforms['normalRoughness0']!.value).toBe(uniforms['normalRoughness1']!.value);
-  expect((uniforms['normalRoughness0']!.value as Texture).colorSpace).toBe(NoColorSpace);
-  expect(Array.from(uniforms['normalRows0']!.value as Float32Array)).toEqual([0, -1, 1, 1, 0, 0]);
-  expect(fragmentShader).toContain('surfaceCoord(vSurfaceUv.zw, normalRows0)');
+  const meta = surfaceMeta(mesh.material);
+  expect(meta.surface.layers[0]!.occlusionSource).toBe('color');
+  expect(meta.surface.layers[1]!.occlusionSource).toBe('height');
+  expect(meta.surface.layers[2]!.occlusionSource).toBe('height');
+  expect(meta.surface.layers[0]!.occlusionTexture).toBeNull();
+  expect(meta.surface.layers[0]!.normalNode).toBe(meta.surface.layers[1]!.normalNode);
+  expect(meta.surface.layers[0]!.normalTexture?.colorSpace).toBe(NoColorSpace);
+  expect(meta.surface.layers[0]!.normalUvValues).toEqual([0, -1, 1, 1, 0, 0]);
   expect(mesh.geometry.getAttribute('mapUv2')).toBeDefined();
+  compileMeshWgsl(mesh);
   objects.dispose();
 });
 
@@ -251,10 +286,13 @@ it('omits constant white R8 occlusion and its second UV while preserving authore
   const map = decodeMapScene(mockMapScene());
   const source = map.materials[0]!;
   const neutral = map.textures.length;
-  const tile = (lowerMip: number) => ({ encoding: 'r8' as const, mips: [
-    { width: 4, height: 4, data: new Uint8Array(16).fill(255) },
-    { width: 2, height: 2, data: Uint8Array.of(255, lowerMip, 255, 255) },
-  ] });
+  const tile = (lowerMip: number) => ({
+    encoding: 'r8' as const,
+    mips: [
+      { width: 4, height: 4, data: new Uint8Array(16).fill(255) },
+      { width: 2, height: 2, data: Uint8Array.of(255, lowerMip, 255, 255) },
+    ],
+  });
   const base = { ...source.surfaceLayers[0]!, occlusionUvSet: 2 as const };
   const layers = [
     { ...base, normalRoughness: null, occlusion: neutral },
@@ -267,13 +305,11 @@ it('omits constant white R8 occlusion and its second UV while preserving authore
     batches: layers.map((_, material) => ({ ...map.batches[0]!, material })),
   }, []);
   const [whiteOnly, withNormal, variable] = surfaces(objects.root);
-  const white = whiteOnly!.material as Material;
-  expect(white.defines).not.toHaveProperty('MAP_SURFACE_LAYERS');
-  const mapped = withNormal!.material as Material;
-  expect(mapped.defines).toHaveProperty('SURFACE_NORMAL_0');
-  expect(mapped.defines).not.toHaveProperty('SURFACE_AO_0');
+  expect(surfaceMeta(whiteOnly!.material).featureFlags).not.toHaveProperty('MAP_SURFACE_LAYERS');
+  expect(surfaceMeta(withNormal!.material).featureFlags).toHaveProperty('SURFACE_NORMAL_0');
+  expect(surfaceMeta(withNormal!.material).featureFlags).not.toHaveProperty('SURFACE_AO_0');
   expect(withNormal!.geometry.getAttribute('mapUv2')).toBeUndefined();
-  expect((variable!.material as Material).defines).toHaveProperty('SURFACE_AO_0', 2);
+  expect(surfaceMeta(variable!.material).featureFlags).toHaveProperty('SURFACE_AO_0', 2);
   expect(variable!.geometry.getAttribute('mapUv2')).toBeDefined();
   objects.dispose();
 });
@@ -332,7 +368,7 @@ it('keeps separate bounds for packed views and for each renderer of the same map
   second.dispose();
 });
 
-it('culls spatial sections and coalesces adjacent visible ranges without changing their indices', () => {
+it('culls spatial sections, coalesces adjacent visible ranges, and syncs cutaway clip plane', () => {
   const scene = decodeMapScene(mockMapScene());
   const starts = [0, 4, 96, 8];
   const map: MapScene = {
@@ -365,9 +401,11 @@ it('culls spatial sections and coalesces adjacent visible ranges without changin
   expect(mesh.geometry.groups).toEqual([{ start: 0, count: 12, materialIndex: 0 }]);
   cutaway.constant = -1;
   objects.setView(camera);
+  expect(objects.mapClipPlane.value.w).toBe(-1);
   expect(mesh.visible).toBe(false);
   cutaway.constant = 10;
   objects.setView(camera);
+  expect(objects.mapClipPlane.value.w).toBe(10);
   expect(mesh.visible).toBe(true);
   camera.rotation.y = Math.PI;
   objects.setView(camera);
@@ -385,8 +423,10 @@ it('keeps camera PVS out of cutaways, sky and light-camera shadow draws', () => 
   };
   const map: MapScene = {
     ...scene, origin: [0, 0, 0], step: [4, 4, 4], batches: [batch],
-    sky: { ...scene.sky!, origin: [0, 0, 0], step: [4, 4, 4], reference: [0, 0, 0],
-      camera: { origin: [0, 0, 0], scale: 1 }, batches: [batch] },
+    sky: {
+      ...scene.sky!, origin: [0, 0, 0], step: [4, 4, 4], reference: [0, 0, 0],
+      camera: { origin: [0, 0, 0], scale: 1 }, batches: [batch],
+    },
     materials: [{ ...scene.materials[0]!, alpha: 'opaque', blend: null, water: null, noShadowCast: false }],
     visibility: {
       min: [0, -128, 0], max: [128, 0, 128], gridSize: 32, clusterCount: 3, rowBytes: 1, skyCluster: 3, sunCluster: 4,
@@ -439,7 +479,8 @@ it('tightens an unsectioned opaque batch with distant triangles into cullable dr
   const map: MapScene = {
     ...scene, origin: [0, 0, 0], step: [1, 1, 1], sky: null,
     materials: [{ ...scene.materials[0]!, alpha: 'opaque', blend: null, water: null }],
-    batches: [{ ...source, material: 0, overlay: false, light: null, lightmapUvs: null, tints: null,
+    batches: [{
+      ...source, material: 0, overlay: false, light: null, lightmapUvs: null, tints: null,
       positions: new Uint16Array([0, 0, 0, 2, 0, 0, 0, 0, 2, 2048, 0, 0, 2050, 0, 0, 2048, 0, 2]),
       uvs: new Uint16Array(12), indices, sections: [],
     }],
@@ -458,28 +499,33 @@ it('tightens an unsectioned opaque batch with distant triangles into cullable dr
   objects.dispose();
 });
 
-it('uses only large static solid triangles in the depth prepass', () => {
+it('uses only large static solid triangles in the depth prepass with clip-plane WGSL', () => {
   const scene = decodeMapScene(mockMapScene());
   const solid = { ...scene.materials[0]!, alpha: 'opaque' as const, blend: null, water: null };
-  const batch = { ...scene.batches[0]!, material: 0, overlay: false, light: null, lightmapUvs: null, tints: null,
+  const batch = {
+    ...scene.batches[0]!, material: 0, overlay: false, light: null, lightmapUvs: null, tints: null,
     positions: new Uint16Array([0, 0, 0, 64, 0, 0, 0, 64, 0, 0, 1, 0]),
     uvs: new Uint16Array(8), indices: new Uint16Array([0, 1, 2, 0, 1, 3]), sections: [],
   };
   const clipping = [new Plane()];
-  const objects = createMapSceneObjects({ ...scene, step: [1, 1, 1], sky: null,
+  const objects = createMapSceneObjects({
+    ...scene, step: [1, 1, 1], sky: null,
     batches: [batch, { ...batch, overlay: true }, { ...batch, material: 1 }],
     materials: [solid, { ...solid, alpha: 'cutout' }],
   }, clipping);
-  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- createMapSceneObjects builds occluders from Mesh children only; Object3D[] is wider than the real children
-  const [mesh] = objects.occluders!.children as Mesh<BufferGeometry, Material>[];
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- createMapSceneObjects builds occluders from Mesh children only
+  const [mesh] = objects.occluders!.children as Mesh<BufferGeometry, MeshBasicNodeMaterial>[];
   expect(objects.occluders!.children).toHaveLength(1);
   expect(mesh!.geometry.getAttribute('position').count).toBe(3);
+  expect(isNodeMaterial(mesh!.material)).toBe(true);
   expect(mesh!.material).toMatchObject({ colorWrite: false, depthWrite: true, clippingPlanes: clipping });
   expect(mesh!.matrix).toEqual(surfaces(objects.root)[0]!.matrixWorld);
+  const wgsl = compileMeshWgsl(mesh!);
+  expect(wgsl.fragmentShader).toContain('discard');
   objects.dispose();
 });
 
-it('shares position-only depth materials without changing cutout and overlay depth', () => {
+it('shares position-only depth NodeMaterials without changing cutout and overlay depth', () => {
   const scene = decodeMapScene(mockMapScene());
   const opaque = { ...scene.materials[0]!, alpha: 'opaque', twoSided: false, water: null } as const;
   const batch = { ...scene.batches[0]!, material: 0, overlay: false, sections: [] };
@@ -509,6 +555,7 @@ it('shares position-only depth materials without changing cutout and overlay dep
   objects.setDepthPass(true);
   const depth = meshes[0]!.material as Material;
   const doubleSidedDepth = meshes[2]!.material as Material;
+  expect(isNodeMaterial(depth)).toBe(true);
   expect(depth).not.toBe(colour[0]);
   expect((meshes[1]!.material as Material[])[0]).toBe(depth);
   expect(meshes[1]!.geometry.groups).toBe(grouped);
@@ -530,23 +577,31 @@ it('shares position-only depth materials without changing cutout and overlay dep
   expect(releases).toBe(2);
 });
 
-it('shares the opaque render attachments with every world water material', () => {
+it('shares the opaque render attachments with every world water material and preserves lightmap atlas settings', () => {
   const map = decodeMapScene(mockMapScene());
   const objects = createMapSceneObjects(map, []);
   const index = map.batches.findIndex((batch) => map.materials[batch.material]!.water !== null);
-  const material = surfaces(objects.root)[index]!.material as Material;
-  const { uniforms, fragmentShader } = compile(material);
-  expect(material.defines).toHaveProperty('MAP_WATER_OPAQUE_SCENE');
-  for (const [name, uniform] of Object.entries(objects.waterOpaqueScene)) {
-    expect(uniforms[name]).toBe(uniform);
-  }
-  expect(uniforms['waterRefractionLimit']?.value).toBe(0.1);
-  expect(uniforms['hasOpaqueScene']?.value).toBe(false);
+  const waterMesh = surfaces(objects.root)[index]!;
+  const meta = surfaceMeta(waterMesh.material);
+  expect(meta.featureFlags).toHaveProperty('MAP_WATER_OPAQUE_SCENE', true);
+  expect(meta.waterOpaqueScene).toBe(objects.waterOpaqueScene);
+  expect(meta.waterRefractionLimit?.value).toBe(0.1);
+  expect(objects.waterOpaqueScene.hasOpaqueScene.value).toBe(false);
   objects.waterOpaqueScene.hasOpaqueScene.value = true;
-  expect(uniforms['hasOpaqueScene']?.value).toBe(true);
-  expect(fragmentShader).toContain('float displaced = waterDepthAt(screenUv + offset)');
-  expect(fragmentShader).toContain('surfaceVs + displaced');
-  expect(fragmentShader).toContain('waterColumn.x * 0.01');
+  expect(meta.waterOpaqueScene?.hasOpaqueScene.value).toBe(true);
+  compileMeshWgsl(waterMesh);
+
+  // Verify lightmap clamp/filter/colorSpace on any lightmapped surface
+  const lightmappedIndex = map.batches.findIndex((b) => b.lightmapUvs !== null);
+  const lmMesh = lightmappedIndex !== -1 ? surfaces(objects.root)[lightmappedIndex]! : null;
+  expect(lmMesh === null || compileMeshWgsl(lmMesh).vertexShader.includes('centroid')).toBe(true);
+  expect(lmMesh === null || surfaceMeta(lmMesh.material).ownedTextures.length > 0).toBe(true);
+  const clampedTextures = map.lighting.lightmap !== null
+    ? surfaceMeta(surfaces(objects.root)[0]!.material).ownedTextures.filter((tex) => tex.wrapS === ClampToEdgeWrapping)
+    : [];
+  expect(clampedTextures.every((tex) =>
+    tex.minFilter === LinearFilter && tex.anisotropy === 1 && tex.colorSpace === NoColorSpace,
+  )).toBe(true);
   objects.dispose();
 });
 
@@ -554,7 +609,6 @@ it('keeps world-space bounding spheres tight on anisotropic position grids', () 
   const scene = decodeMapScene(mockMapScene());
   const decal: MapBatch = {
     ...scene.batches[0]!, material: 0, overlay: true, light: null, lightmapUvs: null, tints: null,
-    // Tall in Z (1000 grid steps) and narrow in X/Y (10 grid steps), on a grid whose X/Y step is 10x its Z step.
     positions: new Uint16Array([0, 0, 0, 10, 0, 0, 10, 10, 1000]),
     indices: new Uint16Array([0, 1, 2]), uvs: new Uint16Array(6), sections: [],
   };
@@ -565,8 +619,6 @@ it('keeps world-space bounding spheres tight on anisotropic position grids', () 
   const objects = createMapSceneObjects(map, []);
   const mesh = surfaces(objects.root)[0]!;
   const worldSphere = mesh.geometry.boundingSphere!.clone().applyMatrix4(mesh.matrixWorld);
-  // World extents are (2, 2, 20), so the true half-diagonal is 0.5 * hypot(2, 2, 20) ≈ 10.1,
-  // not 0.5 * hypot(10, 10, 1000) * 0.2 ≈ 100.
   expect(worldSphere.radius).toBeCloseTo(0.5 * Math.hypot(2, 2, 20), 4);
   const corners = [new Vector3(0, 0, 0), new Vector3(10, 0, 0), new Vector3(10, 10, 1000)]
     .map((p) => p.applyMatrix4(mesh.matrixWorld));

@@ -1,10 +1,17 @@
-import { Camera, Color, Group, InstancedMesh, type Mesh, Scene, Vector4, type BufferGeometry, type RawShaderMaterial, type WebGLRenderer } from 'three';
+import {
+  Camera, Color, Group, InstancedMesh, PerspectiveCamera, Scene, Vector4,
+  type BufferGeometry, type Mesh, type Vector2, type Vector3,
+} from 'three';
+import {
+  WGSLNodeBuilder, WebGPURenderer, type MeshBasicNodeMaterial, type TextureNode, type UniformNode,
+} from 'three/webgpu';
 import { expect, it, vi } from 'vitest';
 
 import {
   MapAmbientEffectsRenderer, ropeCatenary, sampleMapWind,
   type MapAmbientBundle, type MapParticleEmitter, type MapRopeSegment, type MapWind,
 } from './mapAmbientEffects';
+import { isNodeMaterial } from './tslCommon';
 
 const rope: MapRopeSegment = {
   start: [1, 2, 3], end: [121, 2, 19], width: 1.2, slack: 0.75, subdivisions: 12,
@@ -22,8 +29,21 @@ const rain: MapParticleEmitter = {
   texture: 'materials/particle/glow_square_01_edgeblur.vtex', snapshot: null,
 };
 
-type RopeMesh = Mesh<BufferGeometry, RawShaderMaterial>;
-type ParticleMesh = InstancedMesh<BufferGeometry, RawShaderMaterial>;
+type RopeMesh = Mesh<BufferGeometry, MeshBasicNodeMaterial>;
+type ParticleMesh = InstancedMesh<BufferGeometry, MeshBasicNodeMaterial>;
+interface RopeMeta {
+  readonly seconds: UniformNode<'float', number>;
+  readonly windSpeed: UniformNode<'float', number>;
+  readonly windDirection: UniformNode<'vec3', Vector3>;
+  readonly viewportSize: UniformNode<'vec2', Vector2>;
+}
+interface ParticleMeta {
+  readonly seconds: UniformNode<'float', number>;
+  readonly windSpeed: UniformNode<'float', number>;
+  readonly windDirection: UniformNode<'vec3', Vector3>;
+  readonly spriteMasks: TextureNode;
+}
+
 const arrays = (mesh: Mesh) =>
   Object.fromEntries(Object.entries(mesh.geometry.attributes).map(([key, attribute]) => [key, Array.from(attribute.array)]));
 const modes = (mesh: ParticleMesh) => new Set(arrays(mesh)['sourceMode']!.filter((_, index) => index % 4 === 3));
@@ -32,6 +52,26 @@ const styled = (style: string, fields: Record<string, unknown> = {}): MapParticl
     layers: [{ style, ...fields }],
   }),
 });
+
+function compileWgsl(mesh: Mesh<BufferGeometry, MeshBasicNodeMaterial>): { vertexShader: string; fragmentShader: string } {
+  const renderer = new WebGPURenderer({ canvas: { width: 1, height: 1, style: {} } as unknown as HTMLCanvasElement });
+  const r = renderer as unknown as {
+    hasFeature: () => boolean;
+    backend: { renderer: unknown; device: { limits: { maxUniformBufferBindingSize: number } } };
+  };
+  r.hasFeature = () => true;
+  r.backend.renderer = renderer;
+  r.backend.device = { limits: { maxUniformBufferBindingSize: 65536 } };
+  const builder = new WGSLNodeBuilder(mesh, renderer) as unknown as {
+    camera: PerspectiveCamera;
+    build(): void;
+    vertexShader: string;
+    fragmentShader: string;
+  };
+  builder.camera = new PerspectiveCamera();
+  builder.build();
+  return { vertexShader: builder.vertexShader, fragmentShader: builder.fragmentShader };
+}
 
 it('fits a hanging catenary with unequal endpoint heights, preserving both anchors', () => {
   const horizontal = 120, rise = 16, slack = 0.75;
@@ -46,7 +86,7 @@ it('fits a hanging catenary with unequal endpoint heights, preserving both ancho
   expect(ropeCatenary(0, 15, slack).q).toBe(0);
 });
 
-it('batches spans with Source-space endpoints, radius scales and bounded indices', () => {
+it('batches spans with Source-space endpoints, radius scales, bounded indices, and compiles rope WGSL', () => {
   const renderer = new MapAmbientEffectsRenderer({ emitters: [], wind, ropes: [
     rope, { ...rope, start: [20, 2, 8], end: [20, 2, 80], subdivisions: 1 },
     { ...rope, end: rope.start },
@@ -54,6 +94,7 @@ it('batches spans with Source-space endpoints, radius scales and bounded indices
   // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- renderer.root only holds the rope mesh MapAmbientEffectsRenderer builds; downcast from Object3D to inspect it
   const [mesh] = renderer.root.children as RopeMesh[];
   expect(renderer.root.children).toHaveLength(1);
+  expect(isNodeMaterial(mesh!.material)).toBe(true);
   const position = mesh!.geometry.getAttribute('position');
   const index = mesh!.geometry.getIndex()!;
   expect(position.count).toBe((13 + 2) * 2);
@@ -68,7 +109,11 @@ it('batches spans with Source-space endpoints, radius scales and bounded indices
   expect(color.getX(12 * 2)).toBeLessThan(color.getX(0));
   expect(color.getY(12 * 2)).toBe(color.getY(0));
   expect(mesh!.geometry.boundingSphere!.radius).toBeGreaterThan(60);
-  expect(mesh!.material.uniforms['windDirection']!.value.toArray()).toEqual([0, 0, -1]);
+  const meta = mesh!.material.userData['ambientRope'] as RopeMeta;
+  expect(meta.windDirection.value.toArray()).toEqual([0, 0, -1]);
+  const wgsl = compileWgsl(mesh!);
+  expect(wgsl.vertexShader).toContain('0.65');
+  expect(wgsl.fragmentShader).toContain('discard');
   renderer.dispose();
 });
 
@@ -93,22 +138,20 @@ it('calibrates Mirage wires separately from authored heavy cables and uses the c
   expect(mesh.geometry.getAttribute('cableParameters').getY(0)).toBe(1);
   expect(mesh.material.transparent).toBe(true);
   expect(mesh.material.depthWrite).toBe(false);
-  expect(mesh.material.vertexShader).toContain('min(radiusPx, 0.65)');
-  expect(mesh.material.fragmentShader).toContain('diffuse + specular, coverage');
   const viewport = new Vector4(6, 8, 1728, 972);
-  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- test double implements getCurrentViewport, the only WebGLRenderer member the rope onBeforeRender hook reads
-  const webgl = { getCurrentViewport: (out: Vector4) => out.copy(viewport) } as WebGLRenderer;
+  const gpuStub = { getViewport: (out: Vector4) => out.copy(viewport) } as unknown as WebGPURenderer;
   const scene = new Scene(), camera = new Camera();
   const group = new Group();
-  mesh.onBeforeRender(webgl, scene, camera, mesh.geometry, mesh.material, group);
-  expect(mesh.material.uniforms['viewportSize']!.value.toArray()).toEqual([1728, 972]);
+  mesh.onBeforeRender(gpuStub as never, scene, camera, mesh.geometry, mesh.material, group);
+  const meta = mesh.material.userData['ambientRope'] as RopeMeta;
+  expect(meta.viewportSize.value.toArray()).toEqual([1728, 972]);
   viewport.set(0, 0, 640, 360);
-  mesh.onBeforeRender(webgl, scene, camera, mesh.geometry, mesh.material, group);
-  expect(mesh.material.uniforms['viewportSize']!.value.toArray()).toEqual([640, 360]);
+  mesh.onBeforeRender(gpuStub as never, scene, camera, mesh.geometry, mesh.material, group);
+  expect(meta.viewportSize.value.toArray()).toEqual([640, 360]);
   renderer.dispose();
 });
 
-it('pools active weather, foam, steam and dust into one instanced mesh', () => {
+it('pools active weather, foam, steam and dust into one instanced mesh and compiles particle WGSL', () => {
   const emitters: MapParticleEmitter[] = [
     rain,
     ...(['waterfall', 'steam', 'dust_motes', 'dust_fog', 'paper_devil', 'other'] as const)
@@ -119,6 +162,7 @@ it('pools active weather, foam, steam and dust into one instanced mesh', () => {
   expect(renderer.root.children).toHaveLength(1);
   const particles = renderer.root.children[0] as ParticleMesh;
   expect(particles).toBeInstanceOf(InstancedMesh);
+  expect(isNodeMaterial(particles.material)).toBe(true);
   expect(particles.material.depthWrite).toBe(false);
   expect(particles.material.forceSinglePass).toBe(true);
   expect(particles.material.premultipliedAlpha).toBe(true);
@@ -127,6 +171,9 @@ it('pools active weather, foam, steam and dust into one instanced mesh', () => {
   expect(sourceMode![0]).toBeGreaterThanOrEqual(5);
   expect(sourceMode![0]).toBeLessThanOrEqual(45);
   expect(speedLife!.slice(0, 3)).toEqual([15, -300, -20]);
+  const wgsl = compileWgsl(particles);
+  expect(wgsl.vertexShader).toContain('sourceMode');
+  expect(wgsl.fragmentShader).toContain('flat');
   renderer.dispose();
 });
 
@@ -159,7 +206,8 @@ it('uses authored bounds, density, radius, gravity, color and coverage through t
   expect(tint![2]).toBeCloseTo(authored.b);
   expect(tint![3]).toBeCloseTo(0.4);
   expect(timingMask![1]).toBe(1);
-  expect(mesh.material.uniforms['spriteMasks']!.value.image.data[256]).toBe(221);
+  const pMeta = mesh.material.userData['ambientParticles'] as ParticleMeta;
+  expect((pMeta.spriteMasks.value.image as { data: Uint8Array }).data[256]).toBe(221);
   renderer.dispose();
 });
 
@@ -222,9 +270,11 @@ it('restores identical GPU inputs for every particle style on pause, reverse and
   const renderer = new MapAmbientEffectsRenderer(bundle);
   const other = new MapAmbientEffectsRenderer(bundle);
   const [mesh, particles] = renderer.root.children as [RopeMesh, ParticleMesh];
+  const ropeMeta = mesh.material.userData['ambientRope'] as RopeMeta;
+  const particleMeta = particles.material.userData['ambientParticles'] as ParticleMeta;
   const input = () => ({
-    time: mesh.material.uniforms['seconds']!.value,
-    speed: mesh.material.uniforms['windSpeed']!.value,
+    time: ropeMeta.seconds.value,
+    speed: ropeMeta.windSpeed.value,
     curve: arrays(mesh), particles: arrays(particles),
   });
   renderer.update(4);
@@ -238,7 +288,7 @@ it('restores identical GPU inputs for every particle style on pause, reverse and
   renderer.update(4);
   expect(input()).toEqual(fixed);
   expect(arrays(other.root.children[1] as ParticleMesh)).toEqual(fixed.particles);
-  expect(particles.material.uniforms['seconds']).toBe(mesh.material.uniforms['seconds']);
+  expect(particleMeta.seconds).toBe(ropeMeta.seconds);
   expect(sampleMapWind(wind, 10)).toBe(12);
   expect(sampleMapWind(wind, 11)).toBe(28);
   expect(sampleMapWind(null, 4)).toBe(0);
@@ -251,13 +301,13 @@ it('detaches and disposes the two draw resources and gracefully handles an empty
   const ambient = new MapAmbientEffectsRenderer({ wind, ropes: [rope], emitters: [rain] });
   parent.add(ambient.root);
   const disposed = vi.fn();
-  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- ambient.root only holds the rope meshes MapAmbientEffectsRenderer builds; downcast from Object3D to observe their disposal
+  // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- ambient.root only holds the rope/particle meshes MapAmbientEffectsRenderer builds; downcast from Object3D to observe their disposal
   for (const mesh of ambient.root.children as RopeMesh[]) {
     mesh.geometry.addEventListener('dispose', disposed);
     mesh.material.addEventListener('dispose', disposed);
   }
   const particles = ambient.root.children[1] as ParticleMesh;
-  particles.material.uniforms['spriteMasks']!.value.addEventListener('dispose', disposed);
+  (particles.material.userData['ambientParticles'] as ParticleMeta).spriteMasks.value.addEventListener('dispose', disposed);
   ambient.dispose();
   expect(parent.children).toHaveLength(0);
   expect(disposed).toHaveBeenCalledTimes(5);

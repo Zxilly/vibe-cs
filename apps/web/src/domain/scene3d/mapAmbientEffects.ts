@@ -1,11 +1,25 @@
 import {
-  Box3, BufferGeometry, Color, DataArrayTexture, DoubleSide, Euler, Float32BufferAttribute, GLSL3, Group,
-  InstancedBufferAttribute, InstancedMesh, LinearFilter, Mesh, RawShaderMaterial, RedFormat, Sphere, Vector2, Vector3, Vector4, type DepthTexture,
+  Box3, BufferGeometry, Color, DataArrayTexture, DoubleSide, Euler, Float32BufferAttribute, Group,
+  InstancedBufferAttribute, InstancedMesh, LinearFilter, Mesh, RedFormat, Sphere, Vector2, Vector3, Vector4,
+  type DepthTexture,
 } from 'three';
+import {
+  Discard, Fn, If, abs, any, attribute, cameraPosition, cameraProjectionMatrix, clamp, cos, cross,
+  dFdx, dFdy, dot, float, floor, fract, fwidth, greaterThan, int, inverseSqrt, length, max, min,
+  mix, modelViewMatrix, modelWorldMatrix, normalize, positionLocal, pow, select, sin, sinh,
+  smoothstep, sqrt, texture, uniform, varying, varyingProperty, vec2, vec3, vec4,
+} from 'three/tsl';
+import {
+  MeshBasicNodeMaterial, type Node, type TextureNode, type UniformNode, type WebGPURenderer,
+} from 'three/webgpu';
 
 import type { MapScene } from '../../data/mapSceneBinary';
-import { DIRECTIONAL_ACTOR_PROBES, MAP_ACTOR_PROBES, mapActorProbeUniforms, type MapActorProbeUniforms } from './mapActorProbes';
+import {
+  createDirectionalActorProbeUniforms, tslEvaluateDirectionalActorProbe,
+  type MapActorProbeUniforms,
+} from './mapActorProbes';
 import { sourcePoint, type Point3 } from './sceneMath';
+import { tslOctahedralNormal } from './tslCommon';
 import { generator, seedOf, TAU } from './utilityParticles';
 
 export type MapParticleKind = 'rain' | 'waterfall' | 'steam' | 'dust_motes' | 'dust_fog' | 'paper_devil' | 'other';
@@ -62,15 +76,6 @@ export interface EffectLighting {
 // different scene branches. Their bindings are scoped to that map/scene.
 export const effectLighting = new WeakMap<object, EffectLighting>();
 
-export const EFFECT_PROBE_GLSL = `
-${MAP_ACTOR_PROBES}
-${DIRECTIONAL_ACTOR_PROBES}
-vec3 sourceOctahedralNormal(vec2 rg) {
-  vec2 xy = vec2(rg.x + rg.y - 1.00392163, rg.x - rg.y);
-  return normalize(vec3(xy, 1.0 - abs(xy.x) - abs(xy.y)));
-}
-`;
-
 const toRadians = Math.PI / 180;
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const WIRE_RADIUS = [0.35, 0.65] as const;
@@ -126,122 +131,155 @@ export function sampleMapWind(wind: MapWind | null, seconds: number): number {
   return lerp(base, peak, Math.sin(Math.PI * gustTime / duration) ** 2);
 }
 
-const ropeVertex = `
-precision highp float;
-uniform mat4 modelMatrix;
-uniform mat4 modelViewMatrix;
-uniform mat4 projectionMatrix;
-uniform float seconds;
-uniform float windSpeed;
-uniform vec3 windDirection;
-uniform vec2 viewportSize;
-in vec3 position;
-in vec3 span;
-in vec4 curve;
-in vec4 cable;
-in vec4 cableColor;
-in vec4 cableNormal;
-in vec2 cableParameters;
-out vec4 litColor;
-out vec2 ribbon;
-out vec3 worldCenter;
-out vec3 worldTangent;
-out vec4 materialNormal;
-out float materialAO;
-void main() {
-  float t = curve.x;
-  float q = curve.y;
-  float offset = curve.z;
-  vec3 p = position;
-  vec3 tangent = span;
-  float horizontal = length(span.xz);
-  if (q > 0.0) {
-    p.y += 2.0 * curve.w * (sinh(q * t) * sinh(offset + q * (t - 1.0)) - t * sinh(q) * sinh(offset));
-    tangent.y = horizontal * sinh(offset + q * (2.0 * t - 1.0));
-  }
-  vec3 across = horizontal > 0.001 ? vec3(-span.z, 0.0, span.x) / horizontal : vec3(1.0, 0.0, 0.0);
-  float gust = dot(across, windDirection) * cable.z * clamp(windSpeed * 0.025, 0.0, 2.0);
-  float sway = gust * (0.60 + 0.40 * sin(seconds * 1.52 + cable.w));
-  p += across * (sway * 4.0 * t * (1.0 - t));
-  tangent += across * (sway * 4.0 * (1.0 - 2.0 * t));
-  vec3 along = normalize(tangent);
-  vec3 up = normalize(cross(along, across));
-  vec3 side = cross(up, along);
-  vec4 view = modelViewMatrix * vec4(p, 1.0);
-  vec4 centre = projectionMatrix * view;
-  vec4 axis = projectionMatrix * vec4(mat3(modelViewMatrix) * along, 0.0);
-  vec2 direction = (axis.xy * centre.w - centre.xy * axis.w) * viewportSize;
-  vec2 perpendicular = vec2(-direction.y, direction.x) * inversesqrt(max(dot(direction, direction), 1e-10));
-  vec3 crossView = normalize(cross(mat3(modelViewMatrix) * along, normalize(view.xyz)));
-  float halfWidth = length(vec2(
-    dot(crossView, mat3(modelViewMatrix) * side) * cable.x,
-    dot(crossView, mat3(modelViewMatrix) * up) * cable.y
-  ));
-  float radiusPx = halfWidth * projectionMatrix[1][1] * 0.5 * viewportSize.y / max(centre.w, 0.01);
-  if (cableParameters.y > 0.5) radiusPx = min(radiusPx, ${WIRE_HALF_PIXELS});
-  float outer = radiusPx + 0.65;
-  ribbon = vec2(sign(cable.x) * outer, radiusPx);
-  litColor = cableColor;
-  worldCenter = (modelMatrix * vec4(p, 1.0)).xyz;
-  worldTangent = mat3(modelMatrix) * along;
-  materialNormal = cableNormal;
-  materialAO = cableParameters.x;
-  centre.xy += perpendicular * (2.0 * ribbon.x * centre.w) / viewportSize;
-  gl_Position = centre;
+function createRopeMaterial(
+  sharedUniforms: {
+    readonly seconds: UniformNode<'float', number>;
+    readonly windSpeed: UniformNode<'float', number>;
+    readonly windDirection: UniformNode<'vec3', Vector3>;
+  },
+  viewportSize: UniformNode<'vec2', Vector2>,
+  sunDirection: UniformNode<'vec3', Vector3>,
+  sunColor: UniformNode<'vec3', Vector3>,
+  probes: MapActorProbeUniforms,
+): MeshBasicNodeMaterial {
+  const vLitColor = varyingProperty('vec4', 'vRopeLitColor');
+  const vRibbon = varyingProperty('vec2', 'vRopeRibbon');
+  const vWorldCenter = varyingProperty('vec3', 'vRopeWorldCenter');
+  const vWorldTangent = varyingProperty('vec3', 'vRopeWorldTangent');
+  const vMaterialNormal = varyingProperty('vec4', 'vRopeMaterialNormal');
+  const vMaterialAO = varyingProperty('float', 'vRopeMaterialAO');
+
+  const material = new MeshBasicNodeMaterial({
+    toneMapped: false,
+    transparent: true,
+    depthWrite: false,
+    side: DoubleSide,
+    forceSinglePass: true,
+  });
+
+  material.vertexNode = Fn(() => {
+    const span = attribute('span', 'vec3');
+    const curve = attribute('curve', 'vec4');
+    const cable = attribute('cable', 'vec4');
+    const cableColor = attribute('cableColor', 'vec4');
+    const cableNormal = attribute('cableNormal', 'vec4');
+    const cableParameters = attribute('cableParameters', 'vec2');
+
+    const t = curve.x;
+    const q = curve.y;
+    const offset = curve.z;
+    const p = positionLocal.toVar();
+    const tangent = span.toVar();
+    const horizontal = length(span.xz);
+
+    If(q.greaterThan(0.0), () => {
+      const sag = sinh(q.mul(t)).mul(sinh(offset.add(q.mul(t.sub(1.0))))).sub(t.mul(sinh(q)).mul(sinh(offset))).mul(curve.w.mul(2.0));
+      p.y.addAssign(sag);
+      tangent.y.assign(horizontal.mul(sinh(offset.add(q.mul(t.mul(2.0).sub(1.0))))));
+    });
+
+    const across = select(
+      horizontal.greaterThan(0.001),
+      vec3(span.z.negate(), 0.0, span.x).div(max(horizontal, float(0.001))),
+      vec3(1.0, 0.0, 0.0),
+    );
+    const gust = dot(across, sharedUniforms.windDirection).mul(cable.z).mul(clamp(sharedUniforms.windSpeed.mul(0.025), 0.0, 2.0));
+    const sway = gust.mul(float(0.60).add(sin(sharedUniforms.seconds.mul(1.52).add(cable.w)).mul(0.40)));
+    p.addAssign(across.mul(sway.mul(4.0).mul(t).mul(float(1.0).sub(t))));
+    tangent.addAssign(across.mul(sway.mul(4.0).mul(float(1.0).sub(t.mul(2.0)))));
+
+    const along = normalize(tangent);
+    const up = normalize(cross(along, across));
+    const side = cross(up, along);
+
+    const view = modelViewMatrix.mul(vec4(p, 1.0));
+    const centre = cameraProjectionMatrix.mul(view).toVar();
+    const mvAlong = modelViewMatrix.mul(vec4(along, 0.0)).xyz;
+    const mvSide = modelViewMatrix.mul(vec4(side, 0.0)).xyz;
+    const mvUp = modelViewMatrix.mul(vec4(up, 0.0)).xyz;
+    const axis = cameraProjectionMatrix.mul(vec4(mvAlong, 0.0));
+    const direction = axis.xy.mul(centre.w).sub(centre.xy.mul(axis.w)).mul(viewportSize);
+    const perpendicular = vec2(direction.y.negate(), direction.x).mul(inverseSqrt(max(dot(direction, direction), float(1e-10))));
+    const crossView = normalize(cross(mvAlong, normalize(view.xyz)));
+    const halfWidth = length(vec2(dot(crossView, mvSide).mul(cable.x), dot(crossView, mvUp).mul(cable.y)));
+    const rawRadiusPx = halfWidth.mul(cameraProjectionMatrix.element(1).y).mul(0.5).mul(viewportSize.y).div(max(centre.w, float(0.01)));
+    const radiusPx = select(cableParameters.y.greaterThan(0.5), min(rawRadiusPx, float(WIRE_HALF_PIXELS)), rawRadiusPx);
+    const outer = radiusPx.add(0.65);
+    const edgeSign = select(cable.x.lessThan(0.0), float(-1.0), float(1.0));
+    const ribbon = vec2(edgeSign.mul(outer), radiusPx);
+
+    vRibbon.assign(ribbon);
+    vLitColor.assign(cableColor);
+    vWorldCenter.assign(modelWorldMatrix.mul(vec4(p, 1.0)).xyz);
+    vWorldTangent.assign(modelWorldMatrix.mul(vec4(along, 0.0)).xyz);
+    vMaterialNormal.assign(cableNormal);
+    vMaterialAO.assign(cableParameters.x);
+
+    const offsetXy = perpendicular.mul(ribbon.x.mul(2.0).mul(centre.w)).div(max(viewportSize, vec2(1.0)));
+    centre.x.addAssign(offsetXy.x);
+    centre.y.addAssign(offsetXy.y);
+    return centre;
+  })();
+
+  material.fragmentNode = Fn(() => {
+    // Integrate the stripe across one pixel, including subpixel wires.
+    const x = vRibbon.x;
+    const radius = vRibbon.y;
+    const coverage = clamp(radius.sub(x).add(0.5), 0.0, 1.0).sub(clamp(radius.negate().sub(x).add(0.5), 0.0, 1.0));
+    If(coverage.lessThan(0.002), () => {
+      Discard();
+    });
+
+    const v = normalize(cameraPosition.sub(vWorldCenter));
+    const tangent = normalize(vWorldTangent);
+    const side = normalize(cross(v, tangent));
+    const front = cross(tangent, side);
+    const u = clamp(x.div(max(radius, float(1e-6))), -1.0, 1.0);
+    const geometric = side.mul(u).add(front.mul(sqrt(max(float(0.0), float(1.0).sub(u.mul(u))))));
+    const normalTS = tslOctahedralNormal(vMaterialNormal.xy);
+    const n = normalize(
+      tangent.mul(normalTS.x)
+        .sub(cross(geometric, tangent).mul(normalTS.y))
+        .add(geometric.mul(normalTS.z)),
+    );
+
+    // cables 0-0: color alpha is metalness, normal blue is roughness.
+    const f0 = mix(vec3(vMaterialNormal.w), vLitColor.rgb, vLitColor.a);
+    const dx = dFdx(front);
+    const dy = dFdy(front);
+    const roughness = max(vMaterialNormal.z, pow(clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0), float(0.333)));
+    const probe = tslEvaluateDirectionalActorProbe(vWorldCenter, n, probes);
+    const nl = max(dot(n, sunDirection), float(0.0));
+    const direct = sunColor.mul(nl.mul(probe.a));
+    const specular = vec3(0.0).toVar();
+
+    If(nl.greaterThan(0.0), () => {
+      const h = normalize(sunDirection.add(v));
+      const nh = dot(n, h);
+      const r2 = roughness.mul(roughness);
+      const d = r2.div(max(float(1e-6), nh.mul(nh).mul(r2.mul(r2).sub(1.0)).add(1.0)));
+      const k = roughness.add(1.0).mul(roughness.add(1.0)).mul(0.125);
+      const lh = max(float(0.0), dot(sunDirection, h));
+      const fresnel = f0.add(vec3(1.0).sub(f0).mul(pow(max(float(1e-6), float(1.0).sub(lh)), float(5.0))));
+      const denom = mix(nl, float(1.0), k).mul(mix(max(dot(n, v), float(0.0)), float(1.0), k)).mul(4.0);
+      specular.assign(direct.mul(fresnel).mul(d.mul(d)).div(max(denom, float(1e-6))));
+    });
+
+    const diffuse = probe.rgb.mul(vMaterialAO).add(direct).mul(vLitColor.rgb.mul(float(1.0).sub(vLitColor.a)));
+    return vec4(diffuse.add(specular), coverage);
+  })();
+
+  material.userData['ambientRope'] = {
+    seconds: sharedUniforms.seconds,
+    windSpeed: sharedUniforms.windSpeed,
+    windDirection: sharedUniforms.windDirection,
+    viewportSize,
+    sunDirection,
+    sunColor,
+    probes,
+  };
+  return material;
 }
-`;
-
-const ropeFragment = `
-precision highp float;
-uniform vec3 cameraPosition;
-uniform vec3 sunDirection;
-uniform vec3 sunColor;
-${EFFECT_PROBE_GLSL}
-in vec4 litColor;
-in vec2 ribbon;
-in vec3 worldCenter;
-in vec3 worldTangent;
-in vec4 materialNormal;
-in float materialAO;
-out vec4 color;
-void main() {
-  // Integrate the stripe across one pixel, including subpixel wires.
-  float x = ribbon.x;
-  float radius = ribbon.y;
-  float coverage = clamp(radius - x + 0.5, 0.0, 1.0) - clamp(-radius - x + 0.5, 0.0, 1.0);
-  if (coverage < 0.002) discard;
-
-  vec3 v = normalize(cameraPosition - worldCenter);
-  vec3 tangent = normalize(worldTangent);
-  vec3 side = normalize(cross(v, tangent));
-  vec3 front = cross(tangent, side);
-  float u = clamp(x / max(radius, 1e-6), -1.0, 1.0);
-  vec3 geometric = side * u + front * sqrt(max(0.0, 1.0 - u * u));
-  vec3 normalTS = sourceOctahedralNormal(materialNormal.xy);
-  vec3 n = normalize(tangent * normalTS.x - cross(geometric, tangent) * normalTS.y + geometric * normalTS.z);
-
-  // cables 0-0: color alpha is metalness, normal blue is roughness.
-  vec3 f0 = mix(vec3(materialNormal.w), litColor.rgb, litColor.a);
-  vec3 dx = dFdx(front), dy = dFdy(front);
-  float roughness = max(materialNormal.z, pow(clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0), 0.333));
-  vec4 probe = evaluateDirectionalActorProbe(worldCenter, n);
-  float nl = max(dot(n, sunDirection), 0.0);
-  vec3 direct = sunColor * (nl * probe.a);
-  vec3 specular = vec3(0.0);
-  if (nl > 0.0) {
-    vec3 h = normalize(sunDirection + v);
-    float nh = dot(n, h);
-    float r2 = roughness * roughness;
-    float d = r2 / max(1e-6, nh * nh * (r2 * r2 - 1.0) + 1.0);
-    float k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-    float lh = max(0.0, dot(sunDirection, h));
-    vec3 fresnel = f0 + (1.0 - f0) * pow(max(1e-6, 1.0 - lh), 5.0);
-    specular = direct * fresnel * (d * d) / (4.0 * mix(nl, 1.0, k) * mix(max(dot(n, v), 0.0), 1.0, k));
-  }
-  vec3 diffuse = (probe.rgb * materialAO + direct) * (litColor.rgb * (1.0 - litColor.a));
-  color = vec4(diffuse + specular, coverage);
-}
-`;
 
 function ropeGeometry(ropes: readonly MapRopeSegment[]): BufferGeometry {
   const position: number[] = [];
@@ -320,215 +358,250 @@ type ParticleStyle = keyof typeof particleModes;
 const { rain: RAIN, ripple: RIPPLE, foam: FOAM, spray: SPRAY, steam: STEAM, smoke: SMOKE,
   dust: DUST, sand: SAND, leaf: LEAF, spark: SPARK, insect: INSECT } = particleModes;
 
-const particleVertex = `
-precision highp float;
-uniform mat4 modelViewMatrix;
-uniform mat4 projectionMatrix;
-uniform float seconds;
-uniform float windSpeed;
-uniform vec3 windDirection;
-in vec3 position;
-in vec4 sourceMode;
-in vec4 speedLife;
-in vec4 gravityBounds;
-in vec4 shapeSeed;
-in vec4 appearance;
-in vec4 tint;
-in vec4 timingMask;
-in vec3 controlPoint;
-in vec4 visibility;
-in vec4 emissionNoise;
-in float additive;
-out vec2 corner;
-out vec4 rgba;
-flat out int mode;
-flat out float phase;
-flat out float variation;
-flat out float maskLayer;
-flat out float blendAlpha;
+function createParticleMaterial(
+  sharedUniforms: {
+    readonly seconds: UniformNode<'float', number>;
+    readonly windSpeed: UniformNode<'float', number>;
+    readonly windDirection: UniformNode<'vec3', Vector3>;
+  },
+  spriteMasks: DataArrayTexture,
+): MeshBasicNodeMaterial {
+  const spriteMasksNode: TextureNode = texture(spriteMasks);
+  const vCorner = varyingProperty('vec2', 'vParticleCorner');
+  const vRgba = varyingProperty('vec4', 'vParticleRgba');
+  const vPhase = varyingProperty('float', 'vParticlePhase');
+  const vVariation = varyingProperty('float', 'vParticleVariation');
+  const vMaskLayer = varyingProperty('float', 'vParticleMaskLayer');
+  const vBlendAlpha = varyingProperty('float', 'vParticleBlendAlpha');
+  const vMode = varying(attribute('sourceMode', 'vec4').w, 'vParticleMode').setInterpolation('flat');
 
-float hash(float n) {
-  return fract(sin(n * 127.1) * 43758.5453);
+  const hash = (n: Node<'float'>): Node<'float'> => fract(sin(n.mul(127.1)).mul(43758.5453));
+  const emissionSample = (time: Node<'float'>): Node<'float'> => {
+    const x = floor(time);
+    const t = fract(time);
+    const smoothT = t.mul(t).mul(t).mul(t.mul(t.mul(6.0).sub(15.0)).add(10.0));
+    return mix(hash(x), hash(x.add(1.0)), smoothT);
+  };
+  const triangleWave = (x: Node<'float'>): Node<'float'> => float(1.0).sub(abs(fract(x).mul(2.0).sub(1.0)));
+
+  const material = new MeshBasicNodeMaterial({
+    toneMapped: false,
+    transparent: true,
+    premultipliedAlpha: true,
+    depthWrite: false,
+    side: DoubleSide,
+    forceSinglePass: true,
+  });
+
+  material.vertexNode = Fn(() => {
+    const sourceMode = attribute('sourceMode', 'vec4');
+    const speedLife = attribute('speedLife', 'vec4');
+    const gravityBounds = attribute('gravityBounds', 'vec4');
+    const shapeSeed = attribute('shapeSeed', 'vec4');
+    const appearance = attribute('appearance', 'vec4');
+    const tint = attribute('tint', 'vec4');
+    const timingMask = attribute('timingMask', 'vec4');
+    const controlPoint = attribute('controlPoint', 'vec3');
+    const visibility = attribute('visibility', 'vec4');
+    const emissionNoise = attribute('emissionNoise', 'vec4');
+    const additiveAttr = attribute('additive', 'float');
+
+    const outPos = vec4(2.0, 2.0, 2.0, 1.0).toVar();
+    vCorner.assign(positionLocal.xy);
+    vRgba.assign(vec4(0.0));
+    vPhase.assign(0.0);
+    vVariation.assign(shapeSeed.w);
+    vMaskLayer.assign(timingMask.y);
+    vBlendAlpha.assign(additiveAttr);
+
+    const view = modelViewMatrix.mul(vec4(sourceMode.xyz, 1.0)).toVar();
+    const distanceLimit = appearance.w;
+    const envelope = gravityBounds.w;
+    const anchor = cameraProjectionMatrix.mul(view);
+    const projDiag = abs(vec2(cameraProjectionMatrix.element(0).x, cameraProjectionMatrix.element(1).y));
+    const projShift = abs(cameraProjectionMatrix.element(2).xy);
+    const clipPadding = vec2(1.0).add(projDiag).add(projShift).mul(envelope);
+
+    const culledFrustum = view.z.lessThan(distanceLimit.negate().sub(envelope))
+      .or(view.z.greaterThan(envelope))
+      .or(any(greaterThan(abs(anchor.xy), clipPadding.add(anchor.w))));
+
+    If(culledFrustum.not(), () => {
+      const mode = sourceMode.w.toInt();
+      const variation = shapeSeed.w;
+      const activeFraction = timingMask.x;
+      const life = speedLife.w;
+      const clock = sharedUniforms.seconds.mul(activeFraction).div(life).add(variation);
+      const phase = fract(clock).div(activeFraction);
+      vPhase.assign(phase);
+
+      const alive = phase.lessThan(1.0).toVar();
+      If(alive.and(emissionNoise.y.greaterThan(0.0)), () => {
+        const birth = floor(clock).sub(variation).mul(life).div(activeFraction);
+        const noise = emissionSample(birth.add(emissionNoise.w).mul(emissionNoise.z));
+        const rate = clamp(mix(emissionNoise.x, emissionNoise.y, noise), 0.0, 1.0);
+        If(hash(floor(clock).add(variation.mul(993.0))).greaterThanEqual(rate), () => {
+          alive.assign(false);
+        });
+      });
+
+      If(alive, () => {
+        const age = phase.mul(life);
+        const angle = variation.mul(6.2831853).toVar();
+        const swing = age.mul(variation.mul(3.0).add(2.0)).add(angle);
+        const inertia = float(1.0).div(float(1.0).add(appearance.z.mul(age)));
+        const velocity = speedLife.xyz.add(gravityBounds.xyz.mul(age)).mul(inertia);
+        const travel = speedLife.xyz.add(gravityBounds.xyz.mul(age.mul(0.5))).mul(age.mul(inertia)).toVar();
+        const radius = shapeSeed.x.mul(mix(appearance.x, appearance.y, phase)).toVar();
+        const distanceFade = float(1.0).toVar();
+
+        If(visibility.y.greaterThan(visibility.x), () => {
+          const cpDistance = length(modelViewMatrix.mul(vec4(controlPoint, 1.0)).xyz);
+          const factor = clamp(cpDistance.sub(visibility.x).div(max(visibility.y.sub(visibility.x), float(1e-5))), 0.0, 1.0);
+          distanceFade.assign(mix(visibility.z, visibility.w, factor));
+          radius.mulAssign(mix(timingMask.z, timingMask.w, factor));
+        });
+
+        const size = vec2(radius).toVar();
+        const brightness = float(1.0).toVar();
+        const streak = mode.equal(int(RAIN)).or(mode.equal(int(SPARK)).and(shapeSeed.y.greaterThan(0.0)));
+        const cloud = mode.equal(int(STEAM)).or(mode.equal(int(SMOKE))).or(mode.equal(int(SAND)));
+        const wind = sharedUniforms.windDirection.mul(sharedUniforms.windSpeed);
+
+        If(cloud.or(mode.equal(int(DUST))).or(mode.equal(int(LEAF))).or(mode.equal(int(INSECT))), () => {
+          const amplitude = select(cloud, float(6.0), select(mode.equal(int(LEAF)), float(9.0), float(2.5)));
+          const drift = vec2(sin(swing), cos(swing.mul(0.83))).sub(vec2(sin(angle), cos(angle.mul(0.83)))).mul(amplitude.mul(phase));
+          travel.x.addAssign(drift.x);
+          travel.z.addAssign(drift.y);
+          travel.addAssign(wind.mul(age.mul(select(mode.equal(int(SAND)), float(0.40), float(0.10)))));
+          angle.addAssign(phase.mul(0.65));
+        });
+        If(mode.equal(int(SAND)), () => {
+          size.mulAssign(vec2(1.25, 0.50));
+        });
+        If(mode.equal(int(LEAF)), () => {
+          const flip = cos(swing.mul(2.4));
+          angle.addAssign(sin(swing).mul(1.25));
+          size.mulAssign(vec2(float(0.18).add(abs(flip).mul(0.82)), 1.5));
+          brightness.assign(float(0.60).add(max(float(0.0), flip).mul(0.40)));
+        }).ElseIf(mode.equal(int(INSECT)), () => {
+          travel.y.addAssign(sin(swing.mul(1.5)).mul(4.0));
+          size.x.mulAssign(float(0.40).add(abs(sin(age.mul(52.0).add(angle))).mul(0.60)));
+        }).ElseIf(mode.equal(int(SPRAY)), () => {
+          size.mulAssign(vec2(0.72, 1.0));
+        });
+
+        const mvTravel = modelViewMatrix.mul(vec4(travel, 0.0)).xyz;
+        view.x.addAssign(mvTravel.x);
+        view.y.addAssign(mvTravel.y);
+        view.z.addAssign(mvTravel.z);
+
+        const fadeIn = smoothstep(float(0.0), select(streak, float(0.04), float(0.17)), phase);
+        const fadeOut = float(1.0).sub(smoothstep(select(cloud, float(0.32), float(0.64)), float(1.0), phase));
+        const distOut = float(1.0).sub(smoothstep(distanceLimit.mul(0.72), distanceLimit, view.z.negate()));
+        const opacity = tint.a.mul(distanceFade).mul(fadeIn).mul(fadeOut).mul(distOut);
+
+        If(opacity.greaterThanEqual(0.0002).and(view.z.lessThanEqual(-0.02)), () => {
+          If(cloud.or(mode.greaterThanEqual(int(RIPPLE)).and(mode.lessThanEqual(int(SPRAY)))), () => {
+            const screenRadius = select(
+              mode.equal(int(SPRAY)),
+              float(0.16),
+              select(mode.equal(int(FOAM)).or(mode.equal(int(SAND))), float(0.18), float(0.24)),
+            );
+            const projectedLimit = screenRadius.mul(view.z.negate()).div(max(cameraProjectionMatrix.element(1).y, float(1e-5)));
+            size.mulAssign(min(float(1.0), projectedLimit.div(max(float(0.001), max(size.x, size.y)))));
+          });
+
+          If(streak, () => {
+            const alongRaw = modelViewMatrix.mul(vec4(velocity, 0.0)).xy;
+            const speed = length(alongRaw);
+            const along = select(speed.greaterThan(0.001), alongRaw.div(max(speed, float(0.001))), vec2(0.0, -1.0));
+            const trail = min(speed.mul(shapeSeed.y), shapeSeed.z).mul(0.5);
+            const offset = along.mul(positionLocal.y.mul(max(radius, trail)))
+              .add(vec2(along.y, along.x.negate()).mul(positionLocal.x.mul(radius)));
+            view.x.addAssign(offset.x);
+            view.y.addAssign(offset.y);
+          }).ElseIf(mode.equal(int(RIPPLE)).or(mode.equal(int(FOAM))), () => {
+            const flatOff = modelViewMatrix.mul(vec4(positionLocal.x.mul(size.x), 0.0, positionLocal.y.mul(size.y), 0.0)).xyz;
+            view.x.addAssign(flatOff.x);
+            view.y.addAssign(flatOff.y);
+            view.z.addAssign(flatOff.z);
+          }).Else(() => {
+            const c = cos(angle);
+            const s = sin(angle);
+            const scaled = positionLocal.xy.mul(size);
+            // GLSL mat2(c, s, -s, c) * v = (c*vx - s*vy, s*vx + c*vy)
+            view.x.addAssign(c.mul(scaled.x).sub(s.mul(scaled.y)));
+            view.y.addAssign(s.mul(scaled.x).add(c.mul(scaled.y)));
+          });
+
+          vRgba.assign(vec4(tint.rgb.mul(brightness), opacity));
+          outPos.assign(cameraProjectionMatrix.mul(view));
+        });
+      });
+    });
+
+    return outPos;
+  })();
+
+  material.fragmentNode = Fn(() => {
+    const mode = vMode.toInt();
+    const r2 = dot(vCorner, vCorner);
+    const oval = max(float(0.0), float(1.0).sub(r2));
+    const falloff = oval.mul(oval).toVar();
+    const light = float(1.0).toVar();
+
+    If(mode.equal(int(RAIN)), () => {
+      const x = abs(vCorner.x);
+      const taper = float(1.0).sub(abs(vCorner.y));
+      falloff.assign(float(1.0).sub(smoothstep(0.29, 1.0, x)).mul(taper));
+      light.addAssign(taper.mul(float(1.0).sub(smoothstep(0.0, 0.37, x))).mul(0.46));
+    }).ElseIf(mode.equal(int(LEAF)), () => {
+      const y = abs(vCorner.y);
+      const leaf = abs(vCorner.x.sub(vCorner.y.mul(vCorner.y).mul(0.27)))
+        .add(y.mul(float(0.66).add(y.mul(0.32))))
+        .add(triangleWave(vCorner.y.mul(5.0)).mul(0.09));
+      const edge = clamp(fwidth(leaf), 0.02, 0.24);
+      falloff.assign(float(1.0).sub(smoothstep(float(0.76).sub(edge), float(0.76).add(edge), leaf)));
+      light.addAssign(float(1.0).sub(smoothstep(0.0, 0.13, abs(vCorner.x))).mul(0.23));
+    }).ElseIf(mode.equal(int(RIPPLE)), () => {
+      const wave = abs(r2.sub(0.48).sub(vPhase.mul(0.15)));
+      falloff.assign(float(1.0).sub(smoothstep(0.03, 0.23, wave)).mul(0.55));
+    }).ElseIf(mode.equal(int(STEAM)).or(mode.equal(int(SMOKE))).or(mode.equal(int(SAND))).or(mode.equal(int(FOAM))), () => {
+      const pUv = vCorner.add(vec2(vVariation, vPhase.mul(-0.46)));
+      const low = triangleWave(pUv.x.mul(1.7).add(pUv.y.mul(1.2)).add(triangleWave(pUv.y.mul(2.2)).mul(0.42)));
+      const high = triangleWave(pUv.y.mul(3.6).sub(pUv.x.mul(3.0)).add(low.mul(0.48)));
+      const density = float(0.28).add(low.mul(0.49)).add(high.mul(0.23));
+      falloff.mulAssign(density.mul(density));
+      light.addAssign(low.mul(0.14));
+    }).ElseIf(mode.equal(int(SPARK)), () => {
+      const core = max(float(0.0), float(1.0).sub(r2.mul(4.0)));
+      falloff.assign(falloff.mul(0.30).add(core.mul(core).mul(0.70)));
+      light.assign(float(1.25).add(core.mul(1.45)));
+    }).ElseIf(mode.equal(int(INSECT)), () => {
+      const wing = vec2(abs(vCorner.x).sub(0.44).mul(1.75), vCorner.y.mul(1.55).add(abs(vCorner.x).mul(0.3)));
+      falloff.assign(max(falloff.mul(0.62), max(float(0.0), float(1.0).sub(dot(wing, wing))).mul(0.69)));
+    }).ElseIf(mode.equal(int(DUST)), () => {
+      light.addAssign(triangleWave(vPhase.mul(2.0).add(vVariation)).mul(0.34));
+    });
+
+    If(vMaskLayer.greaterThan(0.0), () => {
+      const maskUv = vec2(vCorner.x, vCorner.y.negate()).mul(0.5).add(0.5);
+      falloff.mulAssign(spriteMasksNode.sample(maskUv).depth(vMaskLayer.toInt()).level(float(0)).r);
+    });
+
+    const alpha = vRgba.a.mul(falloff);
+    return vec4(vRgba.rgb.mul(light.mul(alpha)), alpha.mul(vBlendAlpha));
+  })();
+
+  material.userData['ambientParticles'] = {
+    seconds: sharedUniforms.seconds,
+    windSpeed: sharedUniforms.windSpeed,
+    windDirection: sharedUniforms.windDirection,
+    spriteMasks: spriteMasksNode,
+  };
+  return material;
 }
-
-float emissionSample(float time) {
-  float x = floor(time);
-  float t = fract(time);
-  float smoothT = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
-  return mix(hash(x), hash(x + 1.0), smoothT);
-}
-
-void main() {
-  vec4 view = modelViewMatrix * vec4(sourceMode.xyz, 1.0);
-  float distanceLimit = appearance.w;
-  // Conservative travel envelope before particle motion and billboard math.
-  float envelope = gravityBounds.w;
-  vec4 anchor = projectionMatrix * view;
-  vec2 clipPadding = envelope * (vec2(1.0) + abs(vec2(projectionMatrix[0].x, projectionMatrix[1].y))
-    + abs(projectionMatrix[2].xy));
-  if (view.z < -distanceLimit - envelope || view.z > envelope
-    || any(greaterThan(abs(anchor.xy), anchor.w + clipPadding))) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    return;
-  }
-
-  mode = int(sourceMode.w);
-  variation = shapeSeed.w;
-  maskLayer = timingMask.y;
-  blendAlpha = additive;
-  float activeFraction = timingMask.x;
-  float life = speedLife.w;
-  float clock = seconds * activeFraction / life + variation;
-  phase = fract(clock) / activeFraction;
-  if (phase >= 1.0) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    return;
-  }
-  if (emissionNoise.y > 0.0) {
-    // Evaluate the shared emission rate at birth, so a drop stays visible
-    // for its entire life and sampling after a seek gives the same result.
-    float birth = (floor(clock) - variation) * life / activeFraction;
-    float noise = emissionSample((birth + emissionNoise.w) * emissionNoise.z);
-    float rate = clamp(mix(emissionNoise.x, emissionNoise.y, noise), 0.0, 1.0);
-    if (hash(floor(clock) + variation * 993.0) >= rate) {
-      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-      return;
-    }
-  }
-  float age = phase * life;
-  float angle = variation * 6.2831853;
-  float swing = age * (2.0 + 3.0 * variation) + angle;
-  // A bounded closed-form drag approximation to Source's per-step damping.
-  float inertia = 1.0 / (1.0 + appearance.z * age);
-  vec3 velocity = (speedLife.xyz + age * gravityBounds.xyz) * inertia;
-  vec3 travel = age * (speedLife.xyz + 0.5 * age * gravityBounds.xyz) * inertia;
-  float radius = shapeSeed.x * mix(appearance.x, appearance.y, phase);
-  float distanceFade = 1.0;
-  if (visibility.y > visibility.x) {
-    float cpDistance = length((modelViewMatrix * vec4(controlPoint, 1.0)).xyz);
-    float factor = clamp((cpDistance - visibility.x) / (visibility.y - visibility.x), 0.0, 1.0);
-    distanceFade = mix(visibility.z, visibility.w, factor);
-    radius *= mix(timingMask.z, timingMask.w, factor);
-  }
-  vec2 size = vec2(radius);
-  float brightness = 1.0;
-  bool streak = mode == ${RAIN} || (mode == ${SPARK} && shapeSeed.y > 0.0);
-  bool cloud = mode == ${STEAM} || mode == ${SMOKE} || mode == ${SAND};
-  vec3 wind = windDirection * windSpeed;
-  if (cloud || mode == ${DUST} || mode == ${LEAF} || mode == ${INSECT}) {
-    float amplitude = cloud ? 6.0 : mode == ${LEAF} ? 9.0 : 2.5;
-    travel.xz += (vec2(sin(swing), cos(swing * 0.83)) - vec2(sin(angle), cos(angle * 0.83))) * amplitude * phase;
-    travel += wind * (age * (mode == ${SAND} ? 0.40 : 0.10));
-    angle += 0.65 * phase;
-  }
-  if (mode == ${SAND}) size *= vec2(1.25, 0.50);
-  if (mode == ${LEAF}) {
-    float flip = cos(swing * 2.4);
-    angle += 1.25 * sin(swing);
-    size *= vec2(0.18 + 0.82 * abs(flip), 1.5);
-    brightness = 0.60 + 0.40 * max(0.0, flip);
-  } else if (mode == ${INSECT}) {
-    travel.y += 4.0 * sin(swing * 1.5);
-    size.x *= 0.40 + 0.60 * abs(sin(age * 52.0 + angle));
-  } else if (mode == ${SPRAY}) {
-    size *= vec2(0.72, 1.0);
-  }
-  view.xyz += mat3(modelViewMatrix) * travel;
-  float opacity = tint.a * distanceFade * smoothstep(0.0, streak ? 0.04 : 0.17, phase)
-    * (1.0 - smoothstep(cloud ? 0.32 : 0.64, 1.0, phase));
-  opacity *= 1.0 - smoothstep(0.72 * distanceLimit, distanceLimit, -view.z);
-  if (opacity < 0.0002 || view.z > -0.02) {
-    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-    return;
-  }
-  if (cloud || (mode >= ${RIPPLE} && mode <= ${SPRAY})) {
-    // Large translucent cards overlap at close range. Cap their projected
-    // radius to bound fill cost while keeping smaller authored sizes.
-    float screenRadius = mode == ${SPRAY} ? 0.16 : mode == ${FOAM} || mode == ${SAND} ? 0.18 : 0.24;
-    float projectedLimit = screenRadius * -view.z / projectionMatrix[1].y;
-    size *= min(1.0, projectedLimit / max(0.001, max(size.x, size.y)));
-  }
-  if (streak) {
-    vec2 along = (mat3(modelViewMatrix) * velocity).xy;
-    float speed = length(along);
-    along = speed > 0.001 ? along / speed : vec2(0.0, -1.0);
-    float trail = min(speed * shapeSeed.y, shapeSeed.z) * 0.5;
-    view.xy += along * (position.y * max(radius, trail)) + vec2(along.y, -along.x) * (position.x * radius);
-  } else if (mode == ${RIPPLE} || mode == ${FOAM}) {
-    view.xyz += mat3(modelViewMatrix) * vec3(position.x * size.x, 0.0, position.y * size.y);
-  } else {
-    float c = cos(angle), s = sin(angle);
-    view.xy += mat2(c, s, -s, c) * (position.xy * size);
-  }
-  corner = position.xy;
-  rgba = vec4(tint.rgb * brightness, opacity);
-  gl_Position = projectionMatrix * view;
-}
-`;
-
-const particleFragment = `
-precision mediump float;
-uniform highp sampler2DArray spriteMasks;
-in vec2 corner;
-in vec4 rgba;
-flat in int mode;
-flat in float phase;
-flat in float variation;
-flat in float maskLayer;
-flat in float blendAlpha;
-out vec4 color;
-
-float triangleWave(float x) {
-  return 1.0 - abs(2.0 * fract(x) - 1.0);
-}
-
-void main() {
-  float r2 = dot(corner, corner);
-  float oval = max(0.0, 1.0 - r2);
-  float falloff = oval * oval;
-  float light = 1.0;
-  if (mode == ${RAIN}) {
-    float x = abs(corner.x);
-    float taper = 1.0 - abs(corner.y);
-    falloff = (1.0 - smoothstep(0.29, 1.0, x)) * taper;
-    light += 0.46 * taper * (1.0 - smoothstep(0.0, 0.37, x));
-  } else if (mode == ${LEAF}) {
-    float y = abs(corner.y);
-    float leaf = abs(corner.x - 0.27 * corner.y * corner.y)
-      + y * (0.66 + 0.32 * y) + 0.09 * triangleWave(corner.y * 5.0);
-    float edge = clamp(fwidth(leaf), 0.02, 0.24);
-    falloff = 1.0 - smoothstep(0.76 - edge, 0.76 + edge, leaf);
-    light += 0.23 * (1.0 - smoothstep(0.0, 0.13, abs(corner.x)));
-  } else if (mode == ${RIPPLE}) {
-    float wave = abs(r2 - 0.48 - 0.15 * phase);
-    falloff = 0.55 * (1.0 - smoothstep(0.03, 0.23, wave));
-  } else if (mode == ${STEAM} || mode == ${SMOKE} || mode == ${SAND} || mode == ${FOAM}) {
-    // Advect two nested density scales across the soft optical-depth envelope.
-    vec2 uv = corner + vec2(variation, -phase * 0.46);
-    float low = triangleWave(1.7 * uv.x + 1.2 * uv.y + 0.42 * triangleWave(uv.y * 2.2));
-    float high = triangleWave(3.6 * uv.y - 3.0 * uv.x + low * 0.48);
-    float density = 0.28 + 0.49 * low + 0.23 * high;
-    falloff *= density * density;
-    light += 0.14 * low;
-  } else if (mode == ${SPARK}) {
-    float core = max(0.0, 1.0 - 4.0 * r2);
-    falloff = 0.30 * falloff + 0.70 * core * core;
-    light = 1.25 + 1.45 * core;
-  } else if (mode == ${INSECT}) {
-    vec2 wing = vec2((abs(corner.x) - 0.44) * 1.75, corner.y * 1.55 + 0.3 * abs(corner.x));
-    falloff = max(falloff * 0.62, max(0.0, 1.0 - dot(wing, wing)) * 0.69);
-  } else if (mode == ${DUST}) {
-    light += 0.34 * triangleWave(phase * 2.0 + variation);
-  }
-  if (maskLayer > 0.0) {
-    vec2 uv = 0.5 + 0.5 * vec2(corner.x, -corner.y);
-    falloff *= textureLod(spriteMasks, vec3(uv, maskLayer), 0.0).r;
-  }
-  float alpha = rgba.a * falloff;
-  // Premultiplied blending also supports incandescent emission in this draw.
-  color = vec4(rgba.rgb * (light * alpha), alpha * blendAlpha);
-}
-`;
 
 type Range = readonly [number, number];
 type VectorRange = readonly [Point3, Point3];
@@ -704,7 +777,6 @@ function validParticleLayer(layer: ParticleLayer): boolean {
 }
 
 function playback(emitter: MapParticleEmitter): ParticlePlayback {
-  // The compiled map manifest carries the VPCF playback after the texture path.
   const marker = '#vpcf1=';
   const start = emitter.texture?.indexOf(marker) ?? -1;
   if (start !== -1) {
@@ -744,8 +816,8 @@ function spawnPoint(spawn: Spawn | null | undefined, extent: Point3, random: () 
     }
     const z = 2 * random() - 1;
     const r = Math.sqrt(1 - z * z);
-    const [min, max] = spawn.radius;
-    const radius = Math.cbrt(lerp(min ** 3, max ** 3, random()));
+    const [minR, maxR] = spawn.radius;
+    const radius = Math.cbrt(lerp(minR ** 3, maxR ** 3, random()));
     const point = [r * Math.cos(angle), r * Math.sin(angle), z] as const;
     const axis = (index: 0 | 1 | 2) => (spawn.hemisphere[index] === 0 ? point[index] : Math.abs(point[index]))
       * radius * spawn.bias[index];
@@ -782,8 +854,8 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
     const controlValue = (input: ControlScalar) => {
       const value = cp(input.point).value[input.component];
       if (input.remap === undefined) return value;
-      const [[from, to], [min, max]] = input.remap;
-      return lerp(min, max, from === to ? Number(value >= to) : Math.min(1, Math.max(0, (value - from) / (to - from))));
+      const [[from, to], [minV, maxV]] = input.remap;
+      return lerp(minV, maxV, from === to ? Number(value >= to) : Math.min(1, Math.max(0, (value - from) / (to - from))));
     };
     let samples: number[] = [];
     let profile = profiles[layers[0]!.style];
@@ -819,8 +891,6 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
       if (noise !== undefined && rate === 0 && !layer.initial) continue;
       const expected = rate == null ? layer.initial ?? profile.count
         : Math.max(layer.initial ?? 0, rate * (lives[0] + lives[1]) * 0.5);
-      // Thin heavy emitters within the same draw budget while keeping one slot
-      // for any live layer. Snapshot rows are all represented when possible.
       const limit = Math.max(1, Math.min(profile.limit, layer.maxParticles ?? profile.limit));
       const count = Math.min(limit, Math.max(1, points?.length ?? 0, Math.round(expected)));
       const gravity = sourcePoint(layer.gravity ?? profile.gravity);
@@ -853,8 +923,8 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
         const color = new Color(...profile.color);
         if (layer.color != null) {
           const [a, b] = layer.color;
-          const mix = random();
-          color.setRGB(lerp(a[0], b[0], mix), lerp(a[1], b[1], mix), lerp(a[2], b[2], mix));
+          const m = random();
+          color.setRGB(lerp(a[0], b[0], m), lerp(a[1], b[1], m), lerp(a[2], b[2], m));
         }
         if (point !== undefined) color.multiply(new Color(...point.color));
         color.multiply(placementTint).convertSRGBToLinear();
@@ -898,53 +968,79 @@ function particleGeometry(emitters: readonly MapParticleEmitter[], wind: MapWind
   return { geometry, count, spriteMasks };
 }
 
+function syncProbeUniforms(target: MapActorProbeUniforms, source: MapActorProbeUniforms): void {
+  target.actorProbes.value = source.actorProbes.value;
+  target.probeOrigin.value.copy(source.probeOrigin.value);
+  target.probeInvSize.value.copy(source.probeInvSize.value);
+  target.probeHalfTexel.value.copy(source.probeHalfTexel.value);
+  target.hasActorProbes.value = source.hasActorProbes.value;
+  target.actorProbeCube.value = source.actorProbeCube.value;
+  target.actorProbeSun.value = source.actorProbeSun.value;
+  target.actorProbeBoxes.value = source.actorProbeBoxes.value;
+  target.actorProbeFaceSize.value.copy(source.actorProbeFaceSize.value);
+  target.actorProbeBoxCount.value = source.actorProbeBoxCount.value;
+}
+
 /** Attach root to the replay scene and sample it with the same clock as transport. */
 export class MapAmbientEffectsRenderer {
   readonly root = new Group();
   private readonly uniforms = {
-    seconds: { value: 0 },
-    windSpeed: { value: 0 },
-    windDirection: { value: new Vector3() },
+    seconds: uniform(0),
+    windSpeed: uniform(0),
+    windDirection: uniform(new Vector3()),
   };
-  private readonly ropes: Mesh<BufferGeometry, RawShaderMaterial> | null;
-  private readonly particles: InstancedMesh<BufferGeometry, RawShaderMaterial> | null;
+  private readonly ropes: Mesh<BufferGeometry, MeshBasicNodeMaterial> | null;
+  private readonly particles: InstancedMesh<BufferGeometry, MeshBasicNodeMaterial> | null;
   private readonly spriteMasks: DataArrayTexture | null;
 
   constructor(private readonly bundle: MapAmbientBundle) {
     this.root.name = 'Map ambient effects';
     if (bundle.wind !== null) this.uniforms.windDirection.value.set(...sourcePoint(bundle.wind.direction));
-    const viewportSize = new Vector2(1, 1);
-    const sunDirection = new Vector3(0, 1, 0), sunColor = new Vector3();
-    this.ropes = bundle.ropes.length === 0 ? null : new Mesh(ropeGeometry(bundle.ropes), new RawShaderMaterial({
-      uniforms: { ...this.uniforms, ...mapActorProbeUniforms(), viewportSize: { value: viewportSize },
-        sunDirection: { value: sunDirection }, sunColor: { value: sunColor } },
-      glslVersion: GLSL3, vertexShader: ropeVertex, fragmentShader: ropeFragment,
-      toneMapped: false, transparent: true, depthWrite: false, side: DoubleSide, forceSinglePass: true,
-    }));
+    const viewportSize = uniform(new Vector2(1, 1));
+    const sunDirection = uniform(new Vector3(0, 1, 0));
+    const sunColor = uniform(new Vector3());
+    const ropeProbes = createDirectionalActorProbeUniforms();
+
+    this.ropes = bundle.ropes.length === 0
+      ? null
+      : new Mesh(
+        ropeGeometry(bundle.ropes),
+        createRopeMaterial(this.uniforms, viewportSize, sunDirection, sunColor, ropeProbes),
+      );
     if (this.ropes !== null) {
       const viewport = new Vector4();
-      this.ropes.onBeforeRender = (renderer, scene, _camera, _geometry, material) => {
-        renderer.getCurrentViewport(viewport);
-        viewportSize.set(viewport.z, viewport.w);
+      this.ropes.onBeforeRender = (renderer, scene) => {
+        const gpuRenderer = renderer as unknown as Partial<Pick<WebGPURenderer, 'getViewport'>> & {
+          getCurrentViewport?(target: Vector4): void;
+        };
+        if (typeof gpuRenderer.getViewport === 'function') {
+          gpuRenderer.getViewport(viewport);
+          viewportSize.value.set(viewport.z, viewport.w);
+        } else if (typeof gpuRenderer.getCurrentViewport === 'function') {
+          gpuRenderer.getCurrentViewport(viewport);
+          viewportSize.value.set(viewport.z, viewport.w);
+        }
         const lighting = effectLighting.get(bundle) ?? effectLighting.get(scene);
         if (lighting === undefined) return;
         const sun = bundle === lighting.map.sky?.ambient ? lighting.map.sky : lighting.map.lighting;
-        sunDirection.set(...sourcePoint(sun.sunDirection));
-        sunColor.set(...sun.sunColor);
-        // oxlint-disable-next-line typescript/no-unsafe-class-instance-assignment -- onBeforeRender receives this rope mesh's own RawShaderMaterial
-        Object.assign((material as RawShaderMaterial).uniforms, lighting.uniforms);
+        sunDirection.value.set(...sourcePoint(sun.sunDirection));
+        sunColor.value.set(...sun.sunColor);
+        syncProbeUniforms(ropeProbes, lighting.uniforms);
       };
       this.root.add(this.ropes);
     }
+
     const particles = particleGeometry(bundle.emitters, bundle.wind);
     this.spriteMasks = particles?.spriteMasks ?? null;
-    this.particles = particles === null ? null : new InstancedMesh(particles.geometry, new RawShaderMaterial({
-      uniforms: { ...this.uniforms, spriteMasks: { value: particles.spriteMasks } },
-      glslVersion: GLSL3, vertexShader: particleVertex, fragmentShader: particleFragment,
-      toneMapped: false, transparent: true, premultipliedAlpha: true, depthWrite: false, side: DoubleSide, forceSinglePass: true,
-    }), particles.count);
+    this.particles = particles === null
+      ? null
+      : new InstancedMesh(
+        particles.geometry,
+        createParticleMaterial(this.uniforms, particles.spriteMasks),
+        particles.count,
+      );
     if (this.particles !== null) {
-      this.particles.frustumCulled = false; // The shader places the instances.
+      this.particles.frustumCulled = false; // The TSL vertex node places the instances.
       this.particles.renderOrder = 27;
       this.root.add(this.particles);
     }

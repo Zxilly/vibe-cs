@@ -4,33 +4,51 @@
  * a BufferGeometry or Texture, because disposing one frees it everywhere.
  */
 import {
-  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, DataUtils, DoubleSide, FloatType, FrontSide, Frustum,
-  Euler, Group, HalfFloatType, LinearFilter, Matrix4, Mesh, Quaternion, RepeatWrapping, RGFormat,
-  MeshBasicMaterial, type PerspectiveCamera, Ray, RGBAFormat, Scene, ShaderMaterial, Sphere, Triangle, Vector2, Vector3, Vector4,
-  type Camera, type Material, type Plane, type Texture,
+  BackSide, Box3, BoxGeometry, BufferAttribute, BufferGeometry, Data3DTexture, DataTexture, DataUtils, DoubleSide,
+  Euler, FloatType, FrontSide, Frustum, Group, HalfFloatType, LinearFilter, Matrix4, Mesh, Quaternion, Ray,
+  RepeatWrapping, RGBAFormat, RGFormat, Scene, Sphere, Triangle, Vector2, Vector3, Vector4,
+  type Camera, type Material, type PerspectiveCamera, type Plane, type Texture,
 } from 'three';
+import { Fn, positionWorld, texture, uniform, vec4 } from 'three/tsl';
+import {
+  MeshBasicNodeMaterial, type TextureNode, type UniformNode,
+} from 'three/webgpu';
 
-import type { MapAtmosphere, MapBatch, MapBatchSection, MapDynamicProp, MapFogLayer, MapLocalIbl, MapMaterial, MapReflectionProbe, MapScene } from '../../data/mapSceneBinary';
+import type { AssetTexture } from '../../data/assetContainer';
+import type {
+  MapAtmosphere, MapBatch, MapBatchSection, MapDynamicProp, MapFogLayer, MapLocalIbl,
+  MapMaterial, MapReflectionProbe, MapScene,
+} from '../../data/mapSceneBinary';
 import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
 import { interpolateDynamicPropState } from '../map/replayModel';
-import { mapBatchBounds } from './mapBatchBounds';
-import { tonemapCurve } from './mapSceneMath';
-import { createSurfaceMaterial, isBlended, type SurfacePass, type Uniforms, type WaterOpaqueSceneUniforms } from './mapSceneMaterials';
-import { BACKDROP_FRAGMENT, BACKDROP_VERTEX } from './mapSceneShaders';
-import { mapFogWorldToCube } from './mapAtmosphereShader';
-import { createBc7TextureArray, createCubeTexture, createReflectionTexture, createTexture, CUBE_EXTENSION, textureExtension } from './mapSceneTextures';
-import type { AssetTexture } from '../../data/assetContainer';
-import { mapVisibility, type VisibilitySurface } from './mapSceneVisibility';
-import { sourcePoint } from './sceneMath';
-import { createBakedLocalLightUniforms } from './mapLocalLights';
-import { bindFoliageProbes } from './mapFoliageShading';
 import type { MapActorProbeUniforms } from './mapActorProbes';
 import { MapAmbientEffectsRenderer, sampleMapWind, type MapAmbientBundle } from './mapAmbientEffects';
-import { SkyEffectsRenderer } from './skyEffects';
-import type { SmokeSunShadowUniforms } from './smokeSunShadows';
-import type { DynamicPointLightUniforms } from './combatEffects';
-import type { PlayerSunShadowPass } from './playerSunShadows';
+import {
+  bindCubeTextureNode, createNeutralMapFogUniforms, mapFogWorldToCube, type MapFogUniforms,
+} from './mapAtmosphereShader';
+import { mapBatchBounds } from './mapBatchBounds';
+import { bindFoliageProbes } from './mapFoliageShading';
+import {
+  createBakedLocalLightUniforms, type BakedLocalLightBinding, type BakedLocalLightUniforms,
+} from './mapLocalLights';
+import {
+  createSurfaceMaterial, isBlended, type SurfacePass,
+} from './mapSceneMaterials';
+import { tonemapCurve } from './mapSceneMath';
+import {
+  createNeutralLocalIblUniforms, tslBuildBackdropMaterialNodes,
+  type MapLocalIblUniforms, type MapShadowHooks, type MapSharedPassUniforms, type MapSkyUniforms,
+} from './mapSceneShaders';
+import {
+  createBc7TextureArray, createCubeTexture, createReflectionTexture, createTexture,
+  CUBE_EXTENSION, textureExtension,
+} from './mapSceneTextures';
+import { mapVisibility, type VisibilitySurface } from './mapSceneVisibility';
+import { createWaterOpaqueSceneUniforms, type WaterOpaqueSceneUniforms } from './mapWaterShader';
 import type { RagdollSurfaceQuery } from './playerRagdoll';
+import { sourcePoint } from './sceneMath';
+import { SkyEffectsRenderer } from './skyEffects';
+import { tslClipPlaneDiscard } from './tslCommon';
 
 type CollisionNode = { readonly bounds: Box3 } & (
   { readonly left: CollisionNode; readonly right: CollisionNode }
@@ -43,6 +61,16 @@ const collisionSurfaces = new WeakMap<CollisionGrid, SurfaceIndex>();
 const renderBatches = new WeakMap<MapScene, readonly MapBatch[]>();
 const occluderPositions = new WeakMap<MapScene, readonly Float32Array[]>();
 const noReplayProps: readonly ReplayDynamicProp[] = [];
+const NO_CLIP_PLANE = new Vector4(0, 0, 0, 1);
+
+function syncClipPlane(target: UniformNode<'vec4', Vector4>, clipping: readonly Plane[] | null): void {
+  const plane = clipping?.[0];
+  if (plane === undefined) {
+    target.value.copy(NO_CLIP_PLANE);
+  } else {
+    target.value.set(plane.normal.x, plane.normal.y, plane.normal.z, plane.constant);
+  }
+}
 
 function isStaticSolid(batch: MapBatch, { alpha, water, blend, response }: MapMaterial): boolean {
   return !batch.overlay && alpha === 'opaque' && water === null && blend?.kind !== 'decal'
@@ -269,7 +297,6 @@ function surfaceIndex(grid: CollisionGrid, solidBatch: (batch: MapBatch) => bool
   const query: SurfaceIndex = {
     sampleGround(x, y, z) {
       floor = -Infinity;
-      // Recover a node that has just crossed the floor during integration.
       down.origin.set(x, y, z + 3);
       if (root !== null) ground(root);
       return floor === -Infinity ? null : floor;
@@ -389,6 +416,14 @@ function dynamicSurfaceQuery(map: MapScene, props: readonly MapDynamicProp[], ma
 /** The shader program a map surface's material shares with the others, numbered per map; 0 for anything else. */
 export const surfaceProgram = (material: Material): number => (material.userData['program'] as number | undefined) ?? 0;
 
+export interface CreateMapSceneObjectsOptions {
+  readonly mapOutputLinear?: UniformNode<'bool', boolean>;
+  readonly mapPomStrength?: UniformNode<'float', number>;
+  readonly waterBlueNoise?: TextureNode;
+  readonly lightProbes?: MapActorProbeUniforms;
+  readonly shadowHooks?: MapShadowHooks;
+}
+
 export interface MapSceneObjects {
   readonly root: Group;
   /** World space (Y up). The 3D skybox is not part of it. */
@@ -401,13 +436,18 @@ export interface MapSceneObjects {
     /** Turns `sky` the way `camera` looks, from where the camera is in the skybox. */
     aim(camera: PerspectiveCamera, sky: PerspectiveCamera): void;
   } | null;
-  /** The WebGL extensions the textures in use need. */
+  /** The compression capabilities the textures in use need. */
   readonly extensions: ReadonlySet<string>;
-  /** Shared GPU resources, valid for the lifetime of these map objects. */
-  readonly localIbl: Uniforms;
-  readonly bakedLocalLights: ReturnType<typeof createBakedLocalLightUniforms>['uniforms'] | null;
-  readonly fog: Uniforms;
+  /** Shared GPU TSL uniform sets, valid for the lifetime of these map objects. */
+  readonly localIbl: MapLocalIblUniforms;
+  readonly bakedLocalLights: BakedLocalLightUniforms | null;
+  readonly bakedLocalLightBinding: BakedLocalLightBinding | null;
+  readonly fog: MapFogUniforms;
   readonly environmentBrdf: Texture | null;
+  /** Shared POM strength uniform (`0` = off, `0.65` = medium, `1.0` = high). */
+  readonly mapPomStrength: UniformNode<'float', number>;
+  /** Shared cutaway clip plane uniform synced from `clipping[0]`. */
+  readonly mapClipPlane: UniformNode<'vec4', Vector4>;
   /** Resolved opaque HDR color and standard perspective depth, in framebuffer pixels. */
   readonly waterOpaqueScene: WaterOpaqueSceneUniforms;
   readonly visibleWater: boolean;
@@ -426,25 +466,25 @@ export interface MapSceneObjects {
   dispose(): void;
 }
 
-/** Bind with MAP_LOCAL_IBL_GLSL. The function takes Three world space. */
-export function mapLocalIblUniforms(map?: MapSceneObjects | null): Uniforms {
-  return map?.localIbl ?? { ...skyUniforms(null, null), ...reflectionUniforms() };
+/** Shared TSL local-IBL uniforms for actors and map surfaces. */
+export function mapLocalIblUniforms(map?: MapSceneObjects | null): MapLocalIblUniforms {
+  return map?.localIbl ?? createNeutralLocalIblUniforms();
 }
 
-/** Bind with MAP_FOG_GLSL. The function takes Three world space. */
-export function mapFogUniforms(map?: MapSceneObjects | null): Uniforms {
-  return map?.fog ?? fogUniforms();
+/** Shared TSL atmospheric fog uniforms for actors and map surfaces. */
+export function mapFogUniforms(map?: MapSceneObjects | null): MapFogUniforms {
+  return map?.fog ?? createNeutralMapFogUniforms();
 }
 
-function skyUniforms(backdrop: MapScene['backdrop'], cube: Texture | null): Uniforms {
+function buildSkyUniforms(backdrop: MapScene['backdrop'], cube: Texture | null): MapSkyUniforms {
   const yaw = (backdrop?.yaw ?? 0) * Math.PI / 180;
   return {
-    skyCube: { value: cube },
-    skyIntensity: { value: backdrop?.intensity ?? [0, 0, 0] },
-    skyBackdrop: { value: backdrop?.shader ?? [0, 0, 1] },
-    skyYaw: { value: [Math.cos(yaw), Math.sin(yaw)] },
-    mapSkyMaxLod: { value: (backdrop?.mips.length ?? 1) - 1 },
-    mapHasSky: { value: cube !== null },
+    skyCube: bindCubeTextureNode(cube),
+    skyIntensity: uniform(new Vector3(...(backdrop?.intensity ?? [0, 0, 0]))),
+    skyBackdrop: uniform(new Vector3(...(backdrop?.shader ?? [0, 0, 1]))),
+    skyYaw: uniform(new Vector2(Math.cos(yaw), Math.sin(yaw))),
+    mapSkyMaxLod: uniform((backdrop?.mips.length ?? 1) - 1),
+    mapHasSky: uniform(cube !== null),
   };
 }
 
@@ -509,52 +549,61 @@ function reflectionLookup(ibl: MapLocalIbl, brdf: Uint16Array | null | undefined
     }
   }
   if (waveMip) {
-    for (const [index, byte] of waveMip.data.entries()) data[wavesStart * 4 + index] = byte / 255;
+    for (const [idx, byte] of waveMip.data.entries()) data[wavesStart * 4 + idx] = byte / 255;
   }
   ibl.probes.forEach((probe, i) => {
-    const { rows, origin, slice, mins, maxs, projectionMins, projectionMaxs, edgeFade } = probe;
+    const { rows, origin: probeOrigin, slice, mins, maxs, projectionMins, projectionMaxs, edgeFade } = probe;
     const inverseFade = edgeFade.map((distance) => 1 / Math.max(distance, 0.01));
     const at = (firstProbe + 8 * i) * 4;
     if (probe.normalization !== undefined) data.set(probe.normalization, at + 28);
     const axes = [0, 1, 2].map((axis) => rows.findIndex((row) => Math.abs(row[axis]!) > 0.999_999
-      && row.every((value, i) => i === axis || Math.abs(value) < 1e-5)));
+      && row.every((value, idx) => idx === axis || Math.abs(value) < 1e-5)));
     if (axes.every((axis) => axis >= 0)) {
-      // A signed permutation needs neither rotation nor three plane-offset reads in the shader.
       const box = boxes[i]!;
       const sameProjection = mins.every((min, axis) => min === projectionMins[axis] && maxs[axis] === projectionMaxs[axis]);
       const projected = sameProjection ? box : boundsOf(probe, projectionMins, projectionMaxs);
-      data.set([...origin, Number(sameProjection), ...axes.map((axis) => inverseFade[axis]!), 0], at);
+      data.set([...probeOrigin, Number(sameProjection), ...axes.map((axis) => inverseFade[axis]!), 0], at);
       data.set([...box.min.toArray(), -slice - 1, ...box.max.toArray(), 0,
         ...projected.min.toArray(), 0, ...projected.max.toArray(), 0], at + 12);
     } else {
-      const angle = rows.flatMap((row) => [...row, -row.reduce((sum, value, axis) => sum + value * origin[axis]!, 0)]);
+      const angle = rows.flatMap((row) => [...row, -row.reduce((sum, value, axis) => sum + value * probeOrigin[axis]!, 0)]);
       data.set([...angle, ...mins, slice, ...maxs, inverseFade[0]!, ...projectionMins, inverseFade[1]!, ...projectionMaxs, inverseFade[2]!], at);
     }
   });
-  const texture = new DataTexture(data, width, height, RGBAFormat, FloatType);
-  texture.needsUpdate = true;
-  const wetWavesRegion = waveMip === undefined ? null : [wavesStart, waveMip.width, waveMip.height];
-  return { texture, origin, dimensions, cellSize, firstProbe, brdfStart, wetWavesRegion };
+  const tex = new DataTexture(data, width, height, RGBAFormat, FloatType);
+  tex.needsUpdate = true;
+  const wetWavesRegion = waveMip === undefined ? null : new Vector3(wavesStart, waveMip.width, waveMip.height);
+  return { texture: tex, origin, dimensions, cellSize, firstProbe, brdfStart, wetWavesRegion };
 }
 
-function reflectionUniforms(ibl: MapLocalIbl | null = null, own?: (texture: Texture) => Texture, brdf?: Uint16Array | null,
-  waves?: MapScene['textures'][number]): Uniforms {
+function buildReflectionUniforms(
+  sky: MapSkyUniforms,
+  ibl: MapLocalIbl | null,
+  own: <T extends { dispose(): void }>(value: T) => T,
+  brdf?: Uint16Array | null,
+  waves?: MapScene['textures'][number],
+) {
+  const neutral = createNeutralLocalIblUniforms();
   const grid = ibl === null || ibl.probes.length === 0 ? null : reflectionLookup(ibl, brdf, waves);
+  const localIbl: MapLocalIblUniforms = {
+    ...sky,
+    mapHasLocalIbl: uniform(grid !== null),
+    mapIblAtlas: ibl === null ? neutral.mapIblAtlas : texture(own(createReflectionTexture(ibl))),
+    mapIblLookup: grid === null ? neutral.mapIblLookup : texture(own(grid.texture)),
+    mapIblGrid: uniform(grid?.dimensions ?? new Vector3()),
+    mapIblOrigin: uniform(grid?.origin ?? new Vector3()),
+    mapIblCell: uniform(grid?.cellSize ?? 1),
+    mapIblFirstProbe: uniform(grid?.firstProbe ?? 0, 'int'),
+    mapIblColumns: uniform(ibl?.columns ?? 1),
+  };
   return {
-    mapHasLocalIbl: { value: grid !== null },
-    mapIblAtlas: { value: ibl === null ? null : own!(createReflectionTexture(ibl)) },
-    mapIblLookup: { value: grid === null ? null : own!(grid.texture) },
-    mapIblGrid: { value: grid?.dimensions ?? new Vector3() },
-    mapIblOrigin: { value: grid?.origin ?? new Vector3() },
-    mapIblCell: { value: grid?.cellSize ?? 1 },
-    mapIblFirstProbe: { value: grid?.firstProbe ?? 0 },
-    mapIblColumns: { value: ibl?.columns ?? 1 },
-    ...(grid && brdf ? { mapIblBrdfStart: { value: grid.brdfStart } } : {}),
-    ...(grid?.wetWavesRegion ? { wetWavesRegion: { value: grid.wetWavesRegion } } : {}),
+    localIbl,
+    mapIblBrdfStart: grid && brdf ? uniform(grid.brdfStart, 'int') : null,
+    wetWavesRegion: grid?.wetWavesRegion ? uniform(grid.wetWavesRegion) : null,
   };
 }
 
-function fogUniforms(fog?: MapAtmosphere, backdrop?: MapScene['backdrop'], texture: Texture | null = null): Uniforms {
+function buildFogUniforms(fog?: MapAtmosphere, backdrop?: MapScene['backdrop'], cubeTex: Texture | null = null): MapFogUniforms {
   const gradient = fog?.gradient, cube = fog?.cubemap;
   const range = (layer: MapFogLayer | null | undefined) => {
     if (!layer?.enabled) return new Vector4(0, 0, 0, 0);
@@ -562,43 +611,65 @@ function fogUniforms(fog?: MapAtmosphere, backdrop?: MapScene['backdrop'], textu
     return new Vector4(-layer.start * scale, scale, layer.maxOpacity, layer.exponent);
   };
   const height = (layer: MapFogLayer | null | undefined) => {
-    if (!layer?.height) return [0, 0, 0];
+    if (!layer?.height) return new Vector3(0, 0, 0);
     const [start, end, exponent] = layer.height;
     const scale = 1 / (end - start);
-    return [end * scale, -scale, exponent];
+    return new Vector3(end * scale, -scale, exponent);
   };
-  const cubeRange = range(texture === null ? null : cube);
+  const cubeRange = range(cubeTex === null ? null : cube);
   return {
-    mapGradientFog: { value: range(gradient) },
-    mapGradientFogHeight: { value: height(gradient) },
-    mapGradientFogColor: { value: gradient?.color ?? [0, 0, 0] },
-    mapCubemapFog: { value: new Vector3(cubeRange.x, cubeRange.y, cubeRange.w) },
-    mapCubemapFogAlpha: { value: cubeRange.z },
-    mapCubemapFogHeight: { value: height(cube) },
-    mapCubemapFogLod: { value: cube?.lod ?? 0 },
-    mapFogCube: { value: texture },
-    mapFogWorldToCube: { value: mapFogWorldToCube(backdrop?.yaw ?? 0, backdrop?.shader?.[0] ?? 0) },
-    mapFogCubeIntensity: { value: backdrop?.intensity ?? [0, 0, 0] },
-    mapFogCubeMaxLod: { value: (backdrop?.mips.length ?? 1) - 1 },
-    mapHorizonFogDistance: { value: Math.max(gradient?.enabled ? gradient.end : 0, cube?.enabled ? cube.end : 0) },
-    mapFogWorldOrigin: { value: new Vector3() },
-    mapFogWorldScale: { value: 1 },
-    mapSkyAtmosphereEye: { value: new Vector3() },
+    mapGradientFog: uniform(range(gradient)),
+    mapGradientFogHeight: uniform(height(gradient)),
+    mapGradientFogColor: uniform(new Vector3(...(gradient?.color ?? [0, 0, 0]))),
+    mapCubemapFog: uniform(new Vector3(cubeRange.x, cubeRange.y, cubeRange.w)),
+    mapCubemapFogAlpha: uniform(cubeRange.z),
+    mapCubemapFogHeight: uniform(height(cube)),
+    mapCubemapFogLod: uniform(cube?.lod ?? 0),
+    mapFogCube: bindCubeTextureNode(cubeTex),
+    mapFogWorldToCube: uniform(mapFogWorldToCube(backdrop?.yaw ?? 0, backdrop?.shader?.[0] ?? 0)),
+    mapFogCubeIntensity: uniform(new Vector3(...(backdrop?.intensity ?? [0, 0, 0]))),
+    mapFogCubeMaxLod: uniform((backdrop?.mips.length ?? 1) - 1),
+    mapHorizonFogDistance: uniform(Math.max(gradient?.enabled ? gradient.end : 0, cube?.enabled ? cube.end : 0)),
+    mapFogWorldOrigin: uniform(new Vector3()),
+    mapFogWorldScale: uniform(1),
+    mapSkyAtmosphereEye: uniform(new Vector3()),
   };
 }
 
+function createDepthOnlyNodeMaterial(
+  side: Material['side'],
+  clipping: Plane[] | null,
+  mapClipPlane: UniformNode<'vec4', Vector4>,
+  polygonOffset = false,
+): MeshBasicNodeMaterial {
+  const mat = new MeshBasicNodeMaterial({
+    side,
+    colorWrite: false,
+    depthWrite: true,
+    toneMapped: false,
+    ...(polygonOffset ? { polygonOffset: true, polygonOffsetUnits: 2 } : {}),
+  });
+  if (clipping !== null) {
+    mat.clippingPlanes = clipping;
+    mat.fragmentNode = Fn(() => {
+      tslClipPlaneDiscard(positionWorld, mapClipPlane);
+      return vec4(0.0, 0.0, 0.0, 1.0);
+    })();
+  }
+  return mat;
+}
+
 export function createMapSceneObjects(
-  map: MapScene, clipping: Plane[], smokeShadows?: SmokeSunShadowUniforms, mapOutputLinear = { value: false },
-  playerShadows?: PlayerSunShadowPass['uniforms'], pointLights?: DynamicPointLightUniforms,
-  waterBlueNoise = { value: null as Texture | null },
-  lightProbes?: MapActorProbeUniforms,
+  map: MapScene,
+  clipping: Plane[],
+  options: CreateMapSceneObjectsOptions = {},
 ): MapSceneObjects {
   const disposables: { dispose(): void }[] = [];
   const own = <T extends { dispose(): void }>(value: T): T => { disposables.push(value); return value; };
 
   const textures = new Map<string, Texture>();
   const extensions = new Set<string>();
-  const texture = (index: number, srgb: boolean, wrap: 'repeat' | 'clamp' = 'repeat'): Texture => {
+  const loadTexture = (index: number, srgb: boolean, wrap: 'repeat' | 'clamp' = 'repeat'): Texture => {
     srgb = srgb && map.textures[index]!.encoding !== 'r8';
     const key = `${index}:${srgb}:${wrap}`;
     let existing = textures.get(key);
@@ -610,11 +681,8 @@ export function createMapSceneObjects(
     }
     return existing;
   };
-  // Stand-ins keep plain materials on one shader: white colour, full mask.
   const white = own(createTexture({ encoding: 'rgba8', mips: [{ width: 1, height: 1, data: new Uint8Array([255, 255, 255, 255]) }] }, true));
   const fullMask = own(createTexture({ encoding: 'r8', mips: [{ width: 1, height: 1, data: new Uint8Array([255]) }] }, false));
-  // A missing attribute reads as black. These serve every batch without the
-  // stream: white tint and vertex colour, no paint, a second set at zero.
   const whiteVertices = new BufferAttribute(new Uint8Array(65_535 * 4).fill(255), 4, true);
   const unpainted = new BufferAttribute(Uint8Array.from({ length: 65_535 * 4 }, (_, index) => index % 4 === 3 ? 255 : 0), 4, true);
   const zeroUvs = new BufferAttribute(new Uint16Array(65_535 * 2), 2);
@@ -623,7 +691,12 @@ export function createMapSceneObjects(
   const localLights = map.bakedLocalLights?.length ? own(createBakedLocalLightUniforms(map.bakedLocalLights)) : null;
   const lightFrustum = new Frustum();
   const viewProjection = new Matrix4();
-  const mapTime = { value: 0 };
+  const mapTime = uniform(0);
+  const mapPomStrength = options.mapPomStrength ?? uniform(1);
+  const mapClipPlane = uniform(NO_CLIP_PLANE.clone());
+  syncClipPlane(mapClipPlane, clipping);
+  const mapOutputLinear = options.mapOutputLinear ?? uniform(false);
+
   const foliageVolumes = map.foliageVolumes?.map(({ dimensions, data }) => {
     const volume = own(new Data3DTexture(data as Uint8Array<ArrayBuffer>, ...dimensions));
     volume.format = RGBAFormat;
@@ -632,122 +705,127 @@ export function createMapSceneObjects(
     volume.needsUpdate = true;
     return volume;
   }) ?? [];
+
+  const timed: ((seconds: number) => void)[] = [];
   const environment = (bundle: MapAmbientBundle | undefined, parent: Group | Scene) => {
     if (bundle === undefined) return;
     const effects = own(new MapAmbientEffectsRenderer(bundle));
     parent.add(effects.root);
     timed.push((seconds) => effects.update(seconds));
   };
-  const wind = (ambient: MapAmbientBundle | undefined) => {
+  const buildWind = (ambient: MapAmbientBundle | undefined) => {
     const authored = ambient?.wind ?? null;
-    const strength = { value: 0.5 };
+    const strength = uniform(0.5);
     if (authored !== null) timed.push((seconds) => { strength.value = sampleMapWind(authored, seconds) / 100; });
-    return { foliageWindDirection: { value: authored?.direction ?? [0, -1, 0] }, foliageWindStrength: strength };
+    return {
+      foliageWindDirection: uniform(new Vector3(...(authored?.direction ?? [0, -1, 0]))),
+      foliageWindStrength: strength,
+    };
   };
-  // Source materials commonly share a 4×4 white AO asset. Check every shipped
-  // mip once so these placeholders never need a sampler or secondary UV stream.
+
   const whiteOcclusion = new Set<number>();
   map.textures.forEach(({ encoding, mips }, index) => {
     if (encoding === 'r8' && mips[0]!.width <= 4 && mips[0]!.height <= 4
       && mips.every((mip) => mip.data.every((texel) => texel === 255))) whiteOcclusion.add(index);
   });
+
   const curve = tonemapCurve(lighting.tonemap);
   const cubes = new WeakMap<ArrayBufferLike, Map<number, Texture>>();
   const acquireCube = (source: MapScene['backdrop']): Texture | null => {
     if (source === null) return null;
     const { buffer, byteOffset } = source.mips[0]!;
-    let textures = cubes.get(buffer);
-    if (textures === undefined) {
-      textures = new Map();
-      cubes.set(buffer, textures);
+    let mapByOffset = cubes.get(buffer);
+    if (mapByOffset === undefined) {
+      mapByOffset = new Map();
+      cubes.set(buffer, mapByOffset);
     }
-    let texture = textures.get(byteOffset);
-    if (texture === undefined) {
-      texture = own(createCubeTexture(source));
-      textures.set(byteOffset, texture);
+    let tex = mapByOffset.get(byteOffset);
+    if (tex === undefined) {
+      tex = own(createCubeTexture(source));
+      mapByOffset.set(byteOffset, tex);
       extensions.add(CUBE_EXTENSION);
     }
-    return texture;
+    return tex;
   };
+
   const cube = acquireCube(backdrop);
-  const skyLight = skyUniforms(backdrop, cube);
+  const skyLight = buildSkyUniforms(backdrop, cube);
   const brdf = map.environmentBrdf == null ? null : own(new DataTexture(map.environmentBrdf, 64, 64, RGFormat, HalfFloatType));
   if (brdf !== null) {
     brdf.magFilter = brdf.minFilter = LinearFilter;
     brdf.needsUpdate = true;
   }
+  const brdfNode = brdf === null ? null : texture(brdf);
+
   const wetWavesIndex = map.materials.find((material) => material.wetness)?.wetness?.waves;
-  const { mapIblBrdfStart, wetWavesRegion, ...probeUniforms } = reflectionUniforms(lighting.localIbl ?? null, own, map.environmentBrdf,
-    wetWavesIndex === undefined ? undefined : map.textures[wetWavesIndex]);
-  const localIbl = { ...skyLight, ...probeUniforms };
+  const { localIbl, mapIblBrdfStart, wetWavesRegion } = buildReflectionUniforms(
+    skyLight,
+    lighting.localIbl ?? null,
+    own,
+    map.environmentBrdf,
+    wetWavesIndex === undefined ? undefined : map.textures[wetWavesIndex],
+  );
+
   const fogBackdrop = map.fogBackdrop ?? backdrop;
   const fogCube = acquireCube(fogBackdrop);
-  const fog = fogUniforms(lighting.fog, fogBackdrop, fogCube);
-  const hasFog = (atmosphere: MapAtmosphere | undefined, texture: Texture | null) => Boolean(
-    atmosphere?.gradient?.enabled && atmosphere.gradient.maxOpacity > 0
-    || texture !== null && atmosphere?.cubemap?.enabled && atmosphere.cubemap.maxOpacity > 0);
+  const fog = buildFogUniforms(lighting.fog, fogBackdrop, fogCube);
+  const hasFog = (atmosphere: MapAtmosphere | undefined, tex: Texture | null) => Boolean(
+    (atmosphere?.gradient?.enabled && atmosphere.gradient.maxOpacity > 0)
+    || (tex !== null && atmosphere?.cubemap?.enabled && atmosphere.cubemap.maxOpacity > 0),
+  );
   const worldHasFog = hasFog(lighting.fog, fogCube);
   const worldFogOwnCube = fogCube !== cube;
-  // Tonemap, lightmaps and sky cube: one set of uniform objects for everything drawn.
-  const depthPass = { value: false };
-  const waterOpaqueScene: WaterOpaqueSceneUniforms = {
-    tOpaqueColor: { value: null }, tOpaqueDepth: { value: null },
-    uScreenSize: { value: new Vector2(1, 1) }, uCameraNearFar: { value: new Vector2(1, 2) },
-    hasOpaqueScene: { value: false },
-  };
-  const common: Uniforms = {
-    mapDepthOnly: depthPass,
-    mapMaterialTime: mapTime,
+
+  const depthPass = uniform(false);
+  const waterOpaqueScene = createWaterOpaqueSceneUniforms();
+
+  const tonemap = {
     mapOutputLinear,
-    toneCurve: { value: new Vector4(curve.p, curve.q, curve.r, curve.s) },
-    toneRange: { value: new Vector4(curve.u, curve.scale, curve.white, curve.gain) },
-    ...localIbl,
-    ...(mapIblBrdfStart === undefined ? {} : { mapIblBrdfStart }),
-    ...(wetWavesRegion === undefined ? {} : { wetWavesRegion }),
-    ...fog,
-    ...(brdf === null ? {} : { mapBrdf: { value: brdf } }),
-    ...(lighting.lightmap === null ? {} : {
-      irradianceMap: { value: texture(lighting.lightmap.irradiance, false, 'clamp') },
-      shadowMap: { value: texture(lighting.lightmap.shadow, false, 'clamp') },
-      shadowMask: { value: new Vector4(...lighting.lightmap.shadowMask) },
-      lightmapScale: { value: lighting.lightmap.uvScale },
-      ...(lighting.lightmap.directional == null ? {} : {
-        directionalMap: { value: texture(lighting.lightmap.directional, false, 'clamp') },
-      }),
-    }),
+    toneCurve: uniform(new Vector4(curve.p, curve.q, curve.r, curve.s)),
+    toneRange: uniform(new Vector4(curve.u, curve.scale, curve.white, curve.gain)),
   };
-  const sun = (direction: readonly [number, number, number], color: readonly [number, number, number]): Uniforms => ({
-    sunDirection: { value: new Vector3(...sourcePoint(direction)) },
-    sunColor: { value: color },
+
+  const lightmap = lighting.lightmap === null ? null : {
+    irradianceMap: texture(loadTexture(lighting.lightmap.irradiance, false, 'clamp')),
+    shadowMap: texture(loadTexture(lighting.lightmap.shadow, false, 'clamp')),
+    shadowMask: uniform(new Vector4(...lighting.lightmap.shadowMask)),
+    lightmapScale: uniform(new Vector2(lighting.lightmap.uvScale[0], lighting.lightmap.uvScale[1])),
+    directionalMap: lighting.lightmap.directional == null
+      ? null
+      : texture(loadTexture(lighting.lightmap.directional, false, 'clamp')),
+  };
+
+  const buildSun = (direction: readonly [number, number, number], color: readonly [number, number, number]) => ({
+    sunDirection: uniform(new Vector3(...sourcePoint(direction))),
+    sunColor: uniform(new Vector3(color[0], color[1], color[2])),
+    receivesSun: color.some((channel) => channel !== 0),
   });
 
-  /** Meshes of one batch list under its own position grid, Source Z up -> Three Y up. */
-  const timed: ((seconds: number) => void)[] = [];
   const colourOnly: Material[] = [];
   const shadowRoot = new Group();
   const dynamicShadowRoot = new Group();
   const shadowSurfaces: { mesh: Mesh; sections: readonly MapBatchSection[] }[] = [];
-  const depthMaterials = new Map<Material['side'], { surface: MeshBasicMaterial; group: MeshBasicMaterial[] }>();
+  const depthMaterials = new Map<Material['side'], { surface: MeshBasicNodeMaterial; group: MeshBasicNodeMaterial[] }>();
   const opaqueDepth: { mesh: Mesh; colour: Material | Material[]; depth: Material | Material[] }[] = [];
   const waterMeshes: Mesh[] = [];
-  // Every surface is one shader source; Three keys its programs by these. A key that differs from Three's
-  // costs program switches, never a wrong draw.
   const programs = new Map<string, number>();
-  const numberProgram = (material: MeshBasicMaterial) => {
-    const key = `${JSON.stringify(material.defines)}|${material.side}|${material.alphaTest > 0}|${material.clippingPlanes?.length ?? 0}`;
+
+  const numberProgram = (material: MeshBasicNodeMaterial, key: string) => {
     let program = programs.get(key);
     if (program === undefined) programs.set(key, program = programs.size + 1);
     material.userData['program'] = program;
   };
-  const depthMaterial = ({ side, clippingPlanes }: MeshBasicMaterial) => {
+
+  const getDepthMaterial = (side: Material['side']) => {
     let depth = depthMaterials.get(side);
     if (depth === undefined) {
-      const surface = own(new MeshBasicMaterial({ side, clippingPlanes, colorWrite: false }));
+      const surface = own(createDepthOnlyNodeMaterial(side, clipping, mapClipPlane));
       depth = { surface, group: [surface] };
       depthMaterials.set(side, depth);
     }
     return depth;
   };
+
   const surfaces = (batches: readonly MapBatch[], pass: SurfacePass, dynamicShadow?: Group, visibility?: MapScene['visibility']) => {
     const root = new Group();
     root.matrixAutoUpdate = false;
@@ -755,18 +833,22 @@ export function createMapSceneObjects(
     grid.rotation.x = -Math.PI / 2;
     grid.position.set(...sourcePoint(pass.grid.origin));
     grid.scale.set(...pass.grid.step);
-    // The position grid and batch meshes have fixed local transforms.
     grid.updateMatrix();
     grid.matrixAutoUpdate = false;
     root.add(grid);
+
     const [sx, sy, sz] = pass.grid.step;
     const maxStep = Math.max(sx, sy, sz);
     const gridDiagonal = Math.hypot(sx, sy, sz);
     const cullable: VisibilitySurface[] = [];
     let depthIsStatic = true;
-    const shadowUniforms: Uniforms = { ...pass.uniforms, mapDepthOnly: { value: true } };
-    delete shadowUniforms['playerSunShadowEnabled'];
-    delete shadowUniforms['playerSunShadowDepth'];
+
+    const shadowShared: MapSharedPassUniforms = {
+      ...pass.shared,
+      mapDepthOnly: uniform(true),
+      shadowHooks: {},
+    };
+
     const meshes = batches.map((batch) => {
       const data = map.materials[batch.material]!;
       const geometry = own(new BufferGeometry());
@@ -776,30 +858,29 @@ export function createMapSceneObjects(
       geometry.setAttribute('tint', batch.tints === null ? whiteVertices : new BufferAttribute(batch.tints, 4, true));
       if (batch.lightmapUvs !== null) geometry.setAttribute('mapLightmapUv', new BufferAttribute(batch.lightmapUvs, 2, true));
       if (batch.light !== null) geometry.setAttribute('mapLight', new BufferAttribute(batch.light, 4, true));
+
       const kind = data.water !== null ? 'water' : data.blend?.kind;
       const visibilityRuns = visibility === undefined ? undefined : batch.visibilityRuns;
-      const fade = batch.distanceFade === undefined ? undefined : { range: batch.distanceFade, opacity: { value: 1 } };
+      const fade = batch.distanceFade === undefined ? undefined : { range: batch.distanceFade, opacity: uniform(1) };
       const batchPass = fade === undefined ? pass : { ...pass, placementOpacity: fade.opacity };
       const surface = createSurfaceMaterial(batch, batchPass, gridDiagonal);
+
       if (fade !== undefined && surface.material.depthWrite) depthIsStatic = false;
-      if ('MAP_PAINT' in surface.material.defines!) {
+      if (surface.needsPaint) {
         geometry.setAttribute('mapPaint', batch.paint === null ? unpainted : new BufferAttribute(batch.paint, 4, true));
       }
-      if ('MAP_SECOND_UV' in surface.material.defines!) {
+      if (surface.needsSecondUv) {
         geometry.setAttribute('mapUv2', batch.uvs2 === null ? zeroUvs : new BufferAttribute(batch.uvs2.data, 2));
       }
-      const animatedFoliage = 'MAP_FOLIAGE_WIND' in surface.material.defines!;
-      const foliageLighting = 'MAP_FOLIAGE_VERTEX_LIGHTING' in surface.material.defines!;
-      if (kind === 'height' || animatedFoliage || foliageLighting) {
-        geometry.setAttribute('mapColor', batch.colors === null ? (kind === 'height' || foliageLighting ? whiteVertices : unpainted)
+      if (surface.needsColor) {
+        geometry.setAttribute('mapColor', batch.colors === null
+          ? (kind === 'height' || surface.foliageVertexLighting ? whiteVertices : unpainted)
           : new BufferAttribute(batch.colors, 4, true));
       }
-      if (animatedFoliage && surface.material.depthWrite) depthIsStatic = false;
+      if (surface.animatedFoliage && surface.material.depthWrite) depthIsStatic = false;
       geometry.setIndex(new BufferAttribute(batch.indices, 1));
       geometry.boundingBox = mapBatchBounds(batch.positions).clone();
-      // Three scales a mesh's bounding sphere by the largest grid step. Convert the
-      // true world-space half-diagonal back into that scale so tall/narrow batches
-      // (decals, translucent panels, dynamic props) keep a tight frustum sphere.
+
       const sphere = new Sphere();
       if (geometry.boundingBox.isEmpty()) {
         sphere.makeEmpty();
@@ -812,7 +893,7 @@ export function createMapSceneObjects(
       }
       geometry.boundingSphere = sphere;
       own(surface.material);
-      numberProgram(surface.material);
+      numberProgram(surface.material, surface.programKey);
       if (!pass.sky && !surface.material.depthWrite) colourOnly.push(surface.material);
       if (surface.setTime !== null) {
         timed.push(surface.setTime);
@@ -821,29 +902,27 @@ export function createMapSceneObjects(
       const grouped = batch.sections.length > 0 || visibilityRuns !== undefined;
       if (grouped) geometry.addGroup(0, batch.indices.length, 0);
       const mesh = new Mesh(geometry, grouped ? [surface.material] : surface.material);
-      if (!pass.sky && !batch.overlay && data.alpha === 'opaque' && data.water === null && !animatedFoliage && fade === undefined) {
-        // These surfaces write depth using only their positions and the cutaway plane.
-        const depth = depthMaterial(surface.material);
+
+      if (!pass.sky && !batch.overlay && data.alpha === 'opaque' && data.water === null && !surface.animatedFoliage && fade === undefined) {
+        const depth = getDepthMaterial(surface.material.side);
         const colour = mesh.material;
         opaqueDepth.push({ mesh, colour, depth: Array.isArray(colour) ? depth.group : depth.surface });
       }
       if (!pass.sky && !batch.overlay && !data.noShadowCast && surface.material.depthWrite && data.water === null) {
-        // Share the buffers but keep draw groups independent of the color frustum.
         const shadowGeometry = own(new BufferGeometry());
-        for (const [name, attribute] of Object.entries(geometry.attributes)) shadowGeometry.setAttribute(name, attribute);
+        for (const [name, attr] of Object.entries(geometry.attributes)) shadowGeometry.setAttribute(name, attr);
         shadowGeometry.setIndex(geometry.index);
         shadowGeometry.boundingBox = geometry.boundingBox;
         shadowGeometry.boundingSphere = geometry.boundingSphere;
-        let material = depthMaterial(surface.material).surface;
+        let casterMaterial: MeshBasicNodeMaterial = getDepthMaterial(surface.material.side).surface;
         if (data.alpha === 'cutout' || fade !== undefined) {
-          // Retain authored alpha coverage without sampling the atlas being written.
-          const caster = createSurfaceMaterial(batch, { ...batchPass, uniforms: shadowUniforms }, gridDiagonal);
-          material = own(caster.material);
-          numberProgram(material);
-          material.colorWrite = false;
+          const caster = createSurfaceMaterial(batch, { ...batchPass, shared: shadowShared }, gridDiagonal);
+          casterMaterial = own(caster.material);
+          numberProgram(casterMaterial, caster.programKey);
+          casterMaterial.colorWrite = false;
           if (caster.setTime !== null) timed.push(caster.setTime);
         }
-        const shadow = new Mesh(shadowGeometry, batch.sections.length > 0 ? [material] : material);
+        const shadow = new Mesh(shadowGeometry, batch.sections.length > 0 ? [casterMaterial] : casterMaterial);
         shadow.matrixAutoUpdate = false;
         shadow.matrix.copy(grid.matrix);
         if (dynamicShadow === undefined && fade === undefined) {
@@ -856,25 +935,22 @@ export function createMapSceneObjects(
         }
       }
       if (data.water !== null && !pass.sky) waterMeshes.push(mesh);
-      const frustumByBounds = fade !== undefined || !batch.overlay && (!isBlended(data) || data.water !== null);
+      const frustumByBounds = fade !== undefined || (!batch.overlay && (!isBlended(data) || data.water !== null));
       if (dynamicShadow === undefined && (frustumByBounds || visibilityRuns !== undefined)) {
-        // Three's transformed sphere grows by the largest scale axis, even
-        // when the geometry is narrow on that axis. Test the actual box.
         mesh.frustumCulled = !frustumByBounds;
-        cullable.push({ mesh, sections: batch.sections, ...(fade === undefined ? {} : { fade }),
-          ...(visibilityRuns === undefined ? {} : { visibilityRuns, pvsOnly: !frustumByBounds }) });
+        cullable.push({
+          mesh,
+          sections: batch.sections,
+          ...(fade === undefined ? {} : { fade }),
+          ...(visibilityRuns === undefined ? {} : { visibilityRuns, pvsOnly: !frustumByBounds }),
+        });
       }
-      // Over the overlays (a pool floor's caustics), under smoke and fire,
-      // whatever the distance sort of map-sized sheets would say.
       if (kind === 'water' || data.response?.glass != null) mesh.renderOrder = -0.5;
       mesh.matrixAutoUpdate = false;
       grid.add(mesh);
       return mesh;
     });
 
-    // Overlays layer beneath other blended surfaces and effects: a higher order on
-    // top, within one order the blended ones on the depth-writing ones, and
-    // otherwise as listed (the sort is stable).
     const overlays = batches
       .map(({ overlay, order, material }, index) => ({ overlay, order, index, blended: isBlended(map.materials[material]!) }))
       .filter((batch) => batch.overlay)
@@ -895,17 +971,55 @@ export function createMapSceneObjects(
     }
     return array;
   };
-  const shared = { textures: map.textures, materials: map.materials, texture, heightArray, white, fullMask, whiteOcclusion, foliageVolumes,
-    reflective: cube !== null || lighting.localIbl != null, fog: worldHasFog, fogOwnCube: worldFogOwnCube, wetWeather: lighting.wetWeather,
-    ...(wetWavesRegion === undefined ? {} : { packedWetWaves: wetWavesIndex! }),
+
+  const worldShared: MapSharedPassUniforms = {
+    mapDepthOnly: depthPass,
+    mapMaterialTime: mapTime,
+    mapPomStrength,
+    mapClipPlane,
+    tonemap,
+    localIbl,
+    mapIblBrdfStart,
+    wetWavesRegion,
+    mapBrdf: brdfNode,
+    fog,
+    lightmap,
+    ...buildSun(lighting.sunDirection, lighting.sunColor),
+    localLights: localLights?.uniforms ?? null,
+    ...buildWind(map.ambient),
+    foliageProbes: map.hasLightProbes && options.lightProbes !== undefined
+      ? bindFoliageProbes(options.lightProbes)
+      : null,
+    shadowHooks: options.shadowHooks ?? {},
   };
+
+  const basePassProps = {
+    textures: map.textures,
+    materials: map.materials,
+    texture: loadTexture,
+    heightArray,
+    white,
+    fullMask,
+    whiteOcclusion,
+    foliageVolumes,
+    wetWeather: lighting.wetWeather,
+    ...(wetWavesRegion === undefined || wetWavesRegion === null ? {} : { packedWetWaves: wetWavesIndex! }),
+  };
+
   const worldPass: SurfacePass = {
-    ...shared, uniforms: { ...common, ...sun(lighting.sunDirection, lighting.sunColor), ...smokeShadows, ...playerShadows, ...pointLights,
-      ...localLights?.uniforms, ...wind(map.ambient),
-      ...(map.hasLightProbes && lightProbes !== undefined ? bindFoliageProbes(lightProbes) : {}) }, clipping,
-    grid: { origin: map.origin, step: map.step }, worldScale: 1, sky: false, waterOpaqueScene,
-    waterBlueNoise,
+    ...basePassProps,
+    shared: worldShared,
+    reflective: cube !== null || lighting.localIbl != null,
+    fog: worldHasFog,
+    fogOwnCube: worldFogOwnCube,
+    clipping,
+    grid: { origin: map.origin, step: map.step },
+    worldScale: 1,
+    sky: false,
+    waterOpaqueScene,
+    waterBlueNoise: options.waterBlueNoise,
   };
+
   const main = surfaces(spatialBatches(map), worldPass, undefined, map.visibility);
   shadowRoot.updateMatrixWorld(true);
   const bounds = new Box3();
@@ -925,6 +1039,7 @@ export function createMapSceneObjects(
     if (shadow.children.length > 0) dynamicShadowRoot.add(shadow);
     return { prop, group, shadow, meshes };
   });
+
   let replayProps = noReplayProps;
   let matches = new Map<MapDynamicProp, ReplayDynamicProp>();
   let propTick = -Infinity;
@@ -953,9 +1068,7 @@ export function createMapSceneObjects(
   for (const [side, positions] of mapOccluders(map).entries()) {
     if (positions.length === 0) continue;
     const geometry = own(new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3)));
-    // Keep the occluder slightly behind the real surface to leave shared edges and equal depth intact.
-    const material = own(new MeshBasicMaterial({ colorWrite: false, clippingPlanes: clipping, side: side === 0 ? FrontSide : DoubleSide,
-      polygonOffset: true, polygonOffsetUnits: 2 }));
+    const material = own(createDepthOnlyNodeMaterial(side === 0 ? FrontSide : DoubleSide, clipping, mapClipPlane, true));
     const mesh = new Mesh(geometry, material);
     mesh.matrixAutoUpdate = false;
     mesh.matrix.copy(main.grid.matrixWorld);
@@ -969,18 +1082,25 @@ export function createMapSceneObjects(
     const scene = new Scene();
     if (backdrop !== null) {
       const geometry = own(new BoxGeometry(2, 2, 2));
-      const material = own(new ShaderMaterial({
-        uniforms: common, vertexShader: BACKDROP_VERTEX, fragmentShader: BACKDROP_FRAGMENT,
-        defines: worldHasFog ? { MAP_FOG: '', ...(worldFogOwnCube ? { MAP_FOG_OWN_CUBE: '' } : {}) } : {},
-        side: BackSide, depthTest: false, depthWrite: false,
+      const backdropNodes = tslBuildBackdropMaterialNodes(
+        tonemap,
+        skyLight,
+        worldHasFog ? { uniforms: fog, ownCube: worldFogOwnCube } : null,
+      );
+      const material = own(new MeshBasicNodeMaterial({
+        side: BackSide,
+        depthTest: false,
+        depthWrite: false,
+        toneMapped: false,
       }));
+      material.vertexNode = backdropNodes.vertexNode;
+      material.fragmentNode = backdropNodes.fragmentNode;
       const mesh = new Mesh(geometry, material);
-      // Around whatever position the camera has, and behind the 3D skybox.
       mesh.frustumCulled = false;
       mesh.renderOrder = -Number.MAX_SAFE_INTEGER;
       scene.add(mesh);
     }
-    // A backdrop: the cutaway does not cut it.
+
     const reference = sky === null ? null : new Vector3(...sourcePoint(sky.reference));
     const origin = sky === null ? null : new Vector3(...sourcePoint(sky.camera.origin));
     const skyFogBackdrop = sky?.fog === undefined ? fogBackdrop : sky.fogBackdrop ?? backdrop;
@@ -988,28 +1108,54 @@ export function createMapSceneObjects(
     const skyAtmosphere = sky?.fog ?? lighting.fog;
     const skyHasFog = hasFog(skyAtmosphere, skyFogCube);
     const skyFogOwnCube = skyFogCube !== cube;
-    const skyFog = sky === null ? fog : { ...fogUniforms(skyAtmosphere, skyFogBackdrop, skyFogCube), mapFogWorldScale: { value: sky.camera.scale },
-      mapFogWorldOrigin: { value: reference!.clone().addScaledVector(origin!, -sky.camera.scale) } };
+    const skyFog = sky === null
+      ? fog
+      : (() => {
+        const built = buildFogUniforms(skyAtmosphere, skyFogBackdrop, skyFogCube);
+        built.mapFogWorldScale.value = sky.camera.scale;
+        built.mapFogWorldOrigin.value.copy(reference!).addScaledVector(origin!, -sky.camera.scale);
+        return built;
+      })();
+
+    const skyIbl: MapLocalIblUniforms = {
+      ...localIbl,
+      mapHasLocalIbl: uniform(false),
+    };
     const skyObjects = sky === null ? null : surfaces(sky.batches, {
-      ...shared, reflective: cube !== null, fog: skyHasFog, fogOwnCube: skyFogOwnCube, uniforms: { ...common, ...sun(sky.sunDirection, sky.sunColor),
-        ...skyFog, ...wind(sky.ambient), mapHasLocalIbl: { value: false },
-      }, clipping: null,
-      grid: { origin: sky.origin, step: sky.step }, worldScale: sky.camera.scale, sky: true,
+      ...basePassProps,
+      reflective: cube !== null,
+      fog: skyHasFog,
+      fogOwnCube: skyFogOwnCube,
+      shared: {
+        ...worldShared,
+        localIbl: skyIbl,
+        fog: skyFog,
+        ...buildSun(sky.sunDirection, sky.sunColor),
+        ...buildWind(sky.ambient),
+        localLights: null,
+        foliageProbes: null,
+        shadowHooks: {},
+      },
+      clipping: null,
+      grid: { origin: sky.origin, step: sky.step },
+      worldScale: sky.camera.scale,
+      sky: true,
     });
     if (skyObjects !== null) scene.add(skyObjects.root);
     environment(sky?.ambient, scene);
+
     const skyTextures = sky?.effectTextures;
     const layers = sky?.effects?.layers.filter((layer) => skyTextures?.has(layer.params.colorTexture)) ?? [];
     const effects = layers.length === 0 ? null : own(new SkyEffectsRenderer({ layers }, {
       texture: (path, role) => {
-        const index = skyTextures!.get(path);
-        if (index === undefined) return null;
-        const source = map.textures[index]!;
+        const idx = skyTextures!.get(path);
+        if (idx === undefined) return null;
+        const source = map.textures[idx]!;
         const needed = textureExtension(source.encoding, role === 'color');
         if (needed !== null) extensions.add(needed);
         return source;
       },
-      ...(skyHasFog ? { fog: { ...skyLight, ...skyFog }, fogOwnCube: skyFogOwnCube } : {}),
+      ...(skyHasFog ? { fog: skyFog, fogCube: skyFogOwnCube ? skyFog.mapFogCube : skyLight.skyCube } : {}),
     }));
     let feathered: Scene | null = null;
     if (effects !== null) {
@@ -1020,14 +1166,16 @@ export function createMapSceneObjects(
         feathered.add(effects.featheredRoot);
       }
     }
+
     background = {
-      scene, effects, feathered,
+      scene,
+      effects,
+      feathered,
       aim: (camera, target) => {
-        (fog['mapSkyAtmosphereEye']!.value as Vector3).copy(camera.position);
+        fog.mapSkyAtmosphereEye.value.copy(camera.position);
         target.quaternion.copy(camera.quaternion);
         target.fov = camera.fov;
         target.aspect = camera.aspect;
-        // The skybox is never scaled; its camera moves less than the map's.
         if (sky === null) target.position.set(0, 0, 0);
         else target.position.copy(camera.position).sub(reference!).divideScalar(sky.camera.scale).add(origin!);
         target.updateProjectionMatrix();
@@ -1043,8 +1191,11 @@ export function createMapSceneObjects(
     extensions,
     localIbl,
     bakedLocalLights: localLights?.uniforms ?? null,
+    bakedLocalLightBinding: localLights,
     fog,
     environmentBrdf: brdf,
+    mapPomStrength,
+    mapClipPlane,
     waterOpaqueScene,
     get visibleWater() { return waterMeshes.some((mesh) => mesh.visible); },
     occluders,
@@ -1057,9 +1208,8 @@ export function createMapSceneObjects(
       for (const move of timed) move(seconds);
     },
     setView: (camera) => {
+      syncClipPlane(mapClipPlane, clipping);
       const usesPvs = main.setView(camera);
-      // The fused early-depth mesh has no source draw ranges. In a PVS view
-      // depth must come from the same surviving surfaces as color.
       if (occluders !== null) occluders.visible = !usesPvs;
       if (localLights !== null) {
         viewProjection.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);

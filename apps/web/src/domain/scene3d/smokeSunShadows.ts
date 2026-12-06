@@ -10,19 +10,45 @@ import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
 import type { Point3 } from './sceneMath';
 import type { SmokeVolume } from './smokeVolume';
 
-const TILE_EDGE = 48;
-const TILE_BYTES = TILE_EDGE ** 2 * 2;
-const RECENT_PROJECTIONS = 64;
-const MAX_CASTERS = 16;
-const CAP_FADE_MARGIN = 0.25;
-const VISIBILITY_FADE = 4 * SMOKE_CELL;
-const DISTANCE_SCALE = (8 * SMOKE_CELL) ** 2;
-const CORNER_EDGE = SMOKE_EDGE + 1;
-const CORNER_PLANE = CORNER_EDGE ** 2;
-const CORE_HIT_DENSITY = 0.025;
-const BLOCKER_SAMPLE_STEP = 1.5;
-const BLOCKER_DEPTH_BIAS = 5 / SMOKE_CELL;
-const SHADOW_COVERAGE_LIMIT = 0.95;
+const SMOKE_SUN_SHADOW_CONFIG = {
+  atlas: {
+    tileEdge: 48,
+    channels: 2,
+    tileBytes: 48 ** 2 * 2,
+    maxCasters: 16,
+    recentProjections: 64,
+  },
+  projection: {
+    cornerEdge: SMOKE_EDGE + 1,
+    cornerPlane: (SMOKE_EDGE + 1) ** 2,
+    coreHitDensity: 0.025,
+    blockerTapCount: 4,
+    blockerSampleStep: 1.5,
+    blockerDepthBias: 5 / SMOKE_CELL,
+    densityGain: 6,
+    maxByteValue: 255,
+    verticalSunDotThreshold: 0.99,
+  },
+  ranking: {
+    capFadeMargin: 0.25,
+    visibilityFade: 4 * SMOKE_CELL,
+    distanceScaleSq: (8 * SMOKE_CELL) ** 2,
+    offscreenBaseWeight: 0.25,
+    inViewBonusWeight: 0.75,
+  },
+  shader: {
+    /** Expected coverage of the depth pass's uniform stochastic discard at full fade weight. */
+    discardThreshold: 0.425,
+    blockedSlope: 20.0,
+    blockedOffset: 8.5,
+    aheadSoftness: 8.0,
+    coverageLimit: 0.95,
+  },
+} as const;
+
+const { tileEdge: TILE_EDGE, tileBytes: TILE_BYTES, recentProjections: RECENT_PROJECTIONS, maxCasters: MAX_CASTERS } =
+  SMOKE_SUN_SHADOW_CONFIG.atlas;
+const { cornerEdge: CORNER_EDGE, cornerPlane: CORNER_PLANE } = SMOKE_SUN_SHADOW_CONFIG.projection;
 
 interface ShadowProjection {
   readonly minimum: Point3;
@@ -45,7 +71,7 @@ interface CachedProjection extends ShadowProjection {
   readonly pixels: Uint8Array;
 }
 
-const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * 255);
+const toByte = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * SMOKE_SUN_SHADOW_CONFIG.projection.maxByteValue);
 const mix = (a: number, b: number, weight: number) => a + (b - a) * weight;
 
 /** Pack the four XY corners at each Z plane and replicate boundary texels for edge clamping. */
@@ -91,7 +117,7 @@ function sampleDensity(grid: Readonly<Uint32Array>, x: number, y: number, z: num
   if ((lower | upper) === 0) return 0;
   const front = mix(mix(lower & 255, (lower >>> 8) & 255, fx), mix((lower >>> 16) & 255, lower >>> 24, fx), fy);
   const back = mix(mix(upper & 255, (upper >>> 8) & 255, fx), mix((upper >>> 16) & 255, upper >>> 24, fx), fy);
-  return mix(front, back, fz) / 255;
+  return mix(front, back, fz) / SMOKE_SUN_SHADOW_CONFIG.projection.maxByteValue;
 }
 
 /** Fractional journal voxels need scalar storage until the final atlas encode. */
@@ -111,14 +137,14 @@ function sampleBlendedDensity(grid: Float64Array, x: number, y: number, z: numbe
     mix(grid[z0 + y1 + x0]!, grid[z0 + y1 + x1]!, fx), fy);
   const back = mix(mix(grid[z1 + y0 + x0]!, grid[z1 + y0 + x1]!, fx),
     mix(grid[z1 + y1 + x0]!, grid[z1 + y1 + x1]!, fx), fy);
-  return mix(front, back, sz - iz) / 255;
+  return mix(front, back, sz - iz) / SMOKE_SUN_SHADOW_CONFIG.projection.maxByteValue;
 }
 
 function fitShadowBounds(runs: SmokeVoxelRuns, basis: readonly [Vector3, Vector3, Vector3]) {
   const minimum: [number, number, number] = [Infinity, Infinity, Infinity];
   const maximum = [-Infinity, -Infinity, -Infinity];
   const midpoint = (SMOKE_EDGE - 1) / 2;
-  let minX = SMOKE_EDGE, minY = SMOKE_EDGE, minZ = SMOKE_EDGE;
+  let minX: number = SMOKE_EDGE, minY: number = SMOKE_EDGE, minZ: number = SMOKE_EDGE;
   let maxX = 0, maxY = 0, maxZ = 0;
   for (const [start, count] of runs) {
     const end = start + count;
@@ -229,10 +255,11 @@ function projectVoxels(
       let nextY = distanceToCellFace(originY + sunY * exit, sunY, inverseY);
       let nextZ = distanceToCellFace(originZ + sunZ * exit, sunZ, inverseZ);
       let depth = exit;
+      const { coreHitDensity, blockerTapCount, blockerSampleStep, blockerDepthBias, densityGain } = SMOKE_SUN_SHADOW_CONFIG.projection;
       // The native depth pass traverses from the sun to the first core hit.
       while (depth > entry) {
         if (sampleCore(originX + sunX * depth, originY + sunY * depth, originZ + sunZ * depth)
-          > CORE_HIT_DENSITY) break;
+          > coreHitDensity) break;
         if (nextX <= nextY && nextX <= nextZ) {
           depth = exit - nextX;
           nextX += cellX;
@@ -248,16 +275,16 @@ function projectVoxels(
       // The four expanded-field taps determine stochastic coverage around that hit.
       // Use the dominant density term of the native noise-modulated transfer.
       let density = 0;
-      for (let tap = 0; tap < 4; tap++) {
-        const at = depth - tap * BLOCKER_SAMPLE_STEP;
+      for (let tap = 0; tap < blockerTapCount; tap++) {
+        const at = depth - tap * blockerSampleStep;
         if (at < entry) break;
         density += sampleExpanded(originX + sunX * at, originY + sunY * at, originZ + sunZ * at);
       }
-      const pixel = planeStart + 2 * (x + TILE_EDGE * y);
-      const weight = Math.min(1, 6 * density);
+      const pixel = planeStart + SMOKE_SUN_SHADOW_CONFIG.atlas.channels * (x + TILE_EDGE * y);
+      const weight = Math.min(1, densityGain * density);
       pixels[pixel] = toByte(weight);
       // Premultiply depth so empty texels do not pull the filtered blocker forward.
-      pixels[pixel + 1] = toByte(weight * Math.min(1, (depth + BLOCKER_DEPTH_BIAS - startDepth) / depthSpan));
+      pixels[pixel + 1] = toByte(weight * Math.min(1, (depth + blockerDepthBias - startDepth) / depthSpan));
     }
   }
   return {
@@ -328,7 +355,7 @@ export class SmokeSunShadows {
       return;
     }
     this.sun.fromArray(direction).normalize();
-    const vertical = Math.abs(this.sun.z) > 0.99;
+    const vertical = Math.abs(this.sun.z) > SMOKE_SUN_SHADOW_CONFIG.projection.verticalSunDotThreshold;
     this.u.set(vertical ? 1 : 0, 0, vertical ? 0 : 1).cross(this.sun).normalize();
     this.v.crossVectors(this.sun, this.u).normalize();
   }
@@ -384,11 +411,12 @@ export class SmokeSunShadows {
       const support = this.point.set(x < 0 ? min.x : max.x, y < 0 ? min.y : max.y, z < 0 ? min.z : max.z);
       visibility = Math.min(visibility, plane.distanceToPoint(support));
     }
+    const { visibilityFade, distanceScaleSq, offscreenBaseWeight, inViewBonusWeight } = SMOKE_SUN_SHADOW_CONFIG.ranking;
     // Offscreen smoke can still cast into the view. Weight its edge smoothly
     // as the camera moves and favor nearby optical mass.
-    const inView = MathUtils.smoothstep(visibility, -VISIBILITY_FADE, VISIBILITY_FADE);
+    const inView = MathUtils.smoothstep(visibility, -visibilityFade, visibilityFade);
     const distance = this.point.setFromMatrixPosition(volume.object.matrixWorld).distanceToSquared(this.eye);
-    return density * (0.25 + 0.75 * inView) / (1 + distance / DISTANCE_SCALE);
+    return density * (offscreenBaseWeight + inViewBonusWeight * inView) / (1 + distance / distanceScaleSq);
   }
 
   private projectCasters(camera?: Camera): void {
@@ -406,7 +434,7 @@ export class SmokeSunShadows {
       // Every cloud tied at the boundary must reach zero before it can be
       // evicted. This also covers multi-way ties and reverse seeks.
       const capWeights = new Map(top.map(({ id, score }) => [id,
-        cutoff > 0 ? MathUtils.smoothstep(score, cutoff, cutoff * (1 + CAP_FADE_MARGIN)) : 1]));
+        cutoff > 0 ? MathUtils.smoothstep(score, cutoff, cutoff * (1 + SMOKE_SUN_SHADOW_CONFIG.ranking.capFadeMargin)) : 1]));
       weights = capWeights;
       selected = camera === undefined ? selected.filter(({ id }) => capWeights.has(id)) : top;
     }
@@ -526,6 +554,7 @@ export function tslSmokeSunShadowVisibility(
   smokeShadowUniforms: SmokeSunShadowUniforms,
 ): Node<'float'> {
   return Fn(() => {
+    const { discardThreshold, blockedSlope, blockedOffset, aheadSoftness, coverageLimit } = SMOKE_SUN_SHADOW_CONFIG.shader;
     const source = vec3(worldPosNode.x, worldPosNode.z.negate(), worldPosNode.y);
     const projected = vec2(dot(source, smokeShadowUniforms.smokeShadowU), dot(source, smokeShadowUniforms.smokeShadowV));
     const depth = dot(source, smokeShadowUniforms.smokeShadowSun);
@@ -552,18 +581,18 @@ export function tslSmokeSunShadowVisibility(
       });
       const column = smokeShadowUniforms.tslAtlas.sample(uv).depth(interval.w.toInt()).level(float(0)).rg;
       // Expected coverage of the depth pass's uniform stochastic discard at full fade weight.
-      If(column.x.lessThanEqual(0.425), () => {
+      If(column.x.lessThanEqual(discardThreshold), () => {
         Continue();
       });
-      const blocked = min(float(1.0), column.x.mul(20.0).sub(8.5));
+      const blocked = min(float(1.0), column.x.mul(blockedSlope).sub(blockedOffset));
       const ahead = clamp(
-        column.y.sub(receiver.mul(column.x)).div(interval.y.mul(8.0).mul(column.x)),
+        column.y.sub(receiver.mul(column.x)).div(interval.y.mul(aheadSoftness).mul(column.x)),
         0.0,
         1.0,
       );
       coverage.addAssign(blocked.mul(interval.z).mul(ahead));
     });
     // Calibrate the maximum blocked share to the archived ground receiver.
-    return float(1.0).sub(min(float(SHADOW_COVERAGE_LIMIT), coverage));
+    return float(1.0).sub(min(float(coverageLimit), coverage));
   })();
 }

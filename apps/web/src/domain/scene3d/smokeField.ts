@@ -18,11 +18,25 @@ export interface SmokeFieldSample {
   readonly serverSeconds: number;
 }
 
+const SMOKE_FIELD_CONFIG = {
+  cache: {
+    maxFrames: 64,
+    maxRuns: 96_000,
+  },
+  wire: {
+    cellIndexMask: 0x7fff,
+    headerBytes: 4,
+    byteShift: 8,
+  },
+  journalHz: 10,
+  /** The recorded byte covers 50 solver density units; light-path extinction saturates at 8. */
+  solverDensityUnits: 50,
+  fullExtinctionDensity: 8,
+} as const;
+
 const EMPTY: SmokeFieldFrame = { core: [], expanded: [] };
 const EMPTY_SAMPLE: SmokeFieldSample = { previous: EMPTY, current: EMPTY, blend: 0, serverSeconds: 0 };
 const decoded = new Map<Keyframe, SmokeFieldFrame>();
-const MAX_CACHED_FRAMES = 64;
-const MAX_CACHED_RUNS = 96_000;
 let cachedRuns = 0;
 
 function append(runs: Run[], index: number, value: number): void {
@@ -42,11 +56,12 @@ function decode(frame: Keyframe): SmokeFieldFrame {
   const core: Run[] = [], expanded: Run[] = [];
   const bytes = frame.cells;
   let hasEdge = false;
+  const { cellIndexMask, headerBytes, byteShift } = SMOKE_FIELD_CONFIG.wire;
   for (let i = 0; i < bytes.length;) {
-    const taggedStart = bytes[i]! | bytes[i + 1]! << 8;
-    const count = bytes[i + 2]! | bytes[i + 3]! << 8;
-    const start = taggedStart & 0x7fff, edge = taggedStart !== start;
-    i += 4;
+    const taggedStart = bytes[i]! | bytes[i + 1]! << byteShift;
+    const count = bytes[i + 2]! | bytes[i + 3]! << byteShift;
+    const start = taggedStart & cellIndexMask, edge = taggedStart !== start;
+    i += headerBytes;
     hasEdge ||= edge;
     for (let offset = 0; offset < count; offset++) {
       const index = start + offset, value = bytes[i++]!;
@@ -56,7 +71,7 @@ function decode(frame: Keyframe): SmokeFieldFrame {
   }
   const result = { core, expanded: hasEdge ? expanded : core };
   const cost = runCount(result);
-  while (decoded.size >= MAX_CACHED_FRAMES || cachedRuns + cost > MAX_CACHED_RUNS) {
+  while (decoded.size >= SMOKE_FIELD_CONFIG.cache.maxFrames || cachedRuns + cost > SMOKE_FIELD_CONFIG.cache.maxRuns) {
     const [key, oldest] = decoded.entries().next().value!;
     decoded.delete(key);
     cachedRuns -= runCount(oldest);
@@ -72,14 +87,12 @@ export function sampleSmokeField(track: Track, tick: number, tickRate: number): 
   if (index < 0) return EMPTY_SAMPLE;
   const key = track[index]!;
   const current = decode(key);
-  const blend = Math.min(1, (tick - key.tick) * 10 / tickRate);
+  const blend = Math.min(1, (tick - key.tick) * SMOKE_FIELD_CONFIG.journalHz / tickRate);
   const previous = index === 0 ? EMPTY : decode(track[index - 1]!);
   return { previous, current, blend, serverSeconds: (key.server_tick + (tick - key.tick)) / tickRate };
 }
 
-// The recorded byte covers 50 solver density units. Our light-path extinction
-// reaches full density at 8 units, independently of the visible smoke transfer.
-export const SMOKE_OPTICAL_GAIN = 50 / 8;
+export const SMOKE_OPTICAL_GAIN = SMOKE_FIELD_CONFIG.solverDensityUnits / SMOKE_FIELD_CONFIG.fullExtinctionDensity;
 
 export function opticalSmokeDensity(core: number): number {
   return Math.min(1, core * SMOKE_OPTICAL_GAIN);

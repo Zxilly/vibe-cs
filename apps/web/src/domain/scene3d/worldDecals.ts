@@ -59,12 +59,29 @@ import type { Point3 } from './sceneMath';
 import { tslClipPlaneDiscard, tslLinearToSrgb, tslOctahedralNormal } from './tslCommon';
 import { clamp01, seedOf, smoothstep as cpuSmoothstep, TAU } from './utilityParticles';
 
+const DECAL_SURFACE_MATERIAL = {
+  concrete: 'concrete',
+  wood: 'wood',
+  metal: 'metal',
+} as const;
+type DecalSurfaceMaterial = (typeof DECAL_SURFACE_MATERIAL)[keyof typeof DECAL_SURFACE_MATERIAL];
+
 export interface WorldSurfaceContact {
   readonly position: Point3;
   /** Source-space normal facing the exposed side of the receiver. */
   readonly normal: Point3;
-  readonly material?: 'concrete' | 'wood' | 'metal';
+  readonly material?: DecalSurfaceMaterial;
 }
+
+const DECAL_SURFACE_CONFIG = {
+  groundProbeLift: 3,
+  surfaceEpsilon: 0.005,
+  bvhLeafLimit: 6,
+  floorNormalZMin: 0.65,
+  bulletTraceBefore: 4,
+  bulletTraceAfter: 2,
+  opaqueAlphaMode: 'opaque',
+} as const;
 
 export interface WorldSurfaceQuery {
   /** Walkable face at the supplied XY, allowing a small probe above the position for quantization. */
@@ -86,7 +103,8 @@ export function bulletSurfaceContact(trace: ReplayBulletTrace, surface: WorldSur
   const dx = x - trace.start[0], dy = y - trace.start[1], dz = z - trace.start[2];
   const length = Math.hypot(dx, dy, dz);
   if (length === 0) return null;
-  const before = Math.min(4, length) / length, after = 2 / length;
+  const before = Math.min(DECAL_SURFACE_CONFIG.bulletTraceBefore, length) / length;
+  const after = DECAL_SURFACE_CONFIG.bulletTraceAfter / length;
   return surface.trace([x - before * dx, y - before * dy, z - before * dz],
     [x + after * dx, y + after * dy, z + after * dz]);
 }
@@ -111,13 +129,12 @@ interface ReceiverNode {
   readonly children?: readonly ReceiverNode[];
 }
 
-const GROUND_PROBE_LIFT = 3;
-const SURFACE_EPSILON = 0.005;
+const { groundProbeLift: GROUND_PROBE_LIFT, surfaceEpsilon: SURFACE_EPSILON } = DECAL_SURFACE_CONFIG;
 
 function receiverNode(sections: ReceiverSection[]): ReceiverNode {
   const bounds = new Box3();
   for (const section of sections) bounds.union(section.bounds);
-  if (sections.length <= 6) return { bounds, sections };
+  if (sections.length <= DECAL_SURFACE_CONFIG.bvhLeafLimit) return { bounds, sections };
   const centres = new Box3().setFromPoints(sections.map((section) => section.centre));
   const size = centres.getSize(new Vector3());
   const axis = size.x >= size.y && size.x >= size.z ? 'x' : size.y >= size.z ? 'y' : 'z';
@@ -153,7 +170,7 @@ export class MapDecalSurface implements DecalSurface {
     };
     for (const batch of map.batches) {
       const material = map.materials[batch.material]!;
-      if (batch.overlay || material.alpha !== 'opaque' || material.water !== null || batch.indices.length === 0) continue;
+      if (batch.overlay || material.alpha !== DECAL_SURFACE_CONFIG.opaqueAlphaMode || material.water !== null || batch.indices.length === 0) continue;
       if (batch.sections.length === 0) {
         const { min, max } = mapBatchBounds(batch.positions);
         add(batch, 0, batch.indices.length, [min.x, min.y, min.z], [max.x, max.y, max.z]);
@@ -237,7 +254,7 @@ export class MapDecalSurface implements DecalSurface {
         const distance = this.hit.distanceTo(this.ray.origin);
         if (distance >= this.nearest) continue;
         this.normal.subVectors(this.b, this.a).cross(this.edge.subVectors(this.c, this.a)).normalize();
-        if (ground && this.normal.z < 0.65) continue;
+        if (ground && this.normal.z < DECAL_SURFACE_CONFIG.floorNormalZMin) continue;
         if (this.normal.dot(this.ray.direction) > 0) this.normal.negate();
         this.nearest = distance;
         this.nearestPoint.copy(this.hit);
@@ -253,21 +270,127 @@ export class MapDecalSurface implements DecalSurface {
   }
 }
 
-const HE_MAX_FLOOR_DROP = 36;
-const INFERNO_MAX_FLOOR_DROP = 20;
-const INFERNO_FADE_SECONDS = 34;
-const INFERNO_CELL = 15;
-const BULLET_CAPACITY = 256;
-const SCORCH_CAPACITY = 64;
-const BURN_CAPACITY = 384;
-const SCORCH = 0, BURN = 1, CONCRETE = 2, WOOD = 3, METAL = 4;
+const DECAL_TILE = {
+  scorch: 0,
+  burn: 1,
+  concrete: 2,
+  wood: 3,
+  metal: 4,
+} as const;
+
 const DECAL_TEXTURES = ['heScorch', 'molotovScorch', 'concreteDecal', 'woodDecal', 'metalDecal', 'bloodDecal'] as const;
 type DecalTextureKey = typeof DECAL_TEXTURES[number];
-const BULLET_MATERIALS = { concrete: CONCRETE, wood: WOOD, metal: METAL } as const;
-const NORMAL_OFFSET = 0.14;
-const BULLET_POM_STEPS = 6;
-const BULLET_POM_HALF_TEXEL = 0.5 / 256.0;
-const BLOOD_TILE_HALF_TEXEL = 0.5 / 512.0;
+
+const BULLET_MATERIALS = {
+  [DECAL_SURFACE_MATERIAL.concrete]: DECAL_TILE.concrete,
+  [DECAL_SURFACE_MATERIAL.wood]: DECAL_TILE.wood,
+  [DECAL_SURFACE_MATERIAL.metal]: DECAL_TILE.metal,
+} as const satisfies Record<DecalSurfaceMaterial, number>;
+
+const DECAL_CONFIG = {
+  heMaxFloorDrop: 36,
+  infernoMaxFloorDrop: 20,
+  infernoFadeSeconds: 34,
+  infernoCellSize: 15,
+  capacity: {
+    bullet: 256,
+    scorch: 64,
+    burn: 384,
+  },
+  normalOffset: 0.14,
+  burnProjectionDepth: 32,
+  polygonOffsetFactor: -1,
+  polygonOffsetUnits: -1,
+  renderOrder: {
+    scorch: -0.9,
+    burn: -0.8,
+    modulatedBullets: -0.71,
+    bullet: -0.7,
+    blood: -0.6,
+  },
+  modulateNeutralGrayScale: 255.0 / 128.0,
+  alphaDiscardThreshold: 1.0 / 255.0,
+  projectedScorch: {
+    outerCutoffDeg: 60.0,
+    innerCutoffDeg: 55.0,
+  },
+  infernoKinds: new Set<string>(['inferno', 'molotov', 'incendiary']),
+  effectPhase: 'effect',
+  bulletSize: {
+    woodBaseWidth: 5.6,
+    defaultBaseWidth: 3.5,
+    widthJitter: 1.8,
+    baseHeight: 3.1,
+    heightJitter: 1.6,
+    opacity: 0.88,
+  },
+  scorchSize: {
+    baseWidth: 58,
+    widthJitter: 18,
+    baseHeight: 55,
+    heightJitter: 15,
+    opacity: 0.65,
+  },
+  burnSize: {
+    baseWidth: 37,
+    widthJitter: 14,
+    baseHeight: 38,
+    heightJitter: 12,
+    opacity: 0.36,
+  },
+} as const;
+
+const DECAL_POM_CONFIG = {
+  steps: 6,
+  tileSizePx: 256.0,
+  halfTexel: 0.5 / 256.0,
+  minStrength: 0.001,
+  fadeNearDistance: 160.0,
+  fadeFarDistance: 420.0,
+  viewDistEpsilon: 1e-4,
+  minViewZ: 0.25,
+  depthScale: 0.085,
+  craterInnerRadius: 0.08,
+  craterOuterRadius: 0.72,
+  denomEpsilon: 1e-5,
+  selfShadowMin: 0.72,
+} as const;
+
+const BLOOD_DECAL_CONFIG = {
+  tileSizePx: 512.0,
+  halfTexel: 0.5 / 512.0,
+  atlasNormalWidth: 1024,
+  atlasNormalHeight: 512,
+  traceDistance: 168,
+  receiverDepth: 1,
+  burstSeconds: 0.45,
+  burstRadiusSq: 64 ** 2,
+  maxPlayerHistorySeconds: 0.3,
+  eyeMatchRadiusSq: 24 ** 2,
+  impactMatchRadiusSq: 22 ** 2,
+  traceOvershoot: 12,
+  wallNormalZThreshold: 0.55,
+  triangleNormalDotMin: 0.94,
+  highDamageThreshold: 35,
+  dryingAgeSeconds: 10.0,
+  facingDivisor: 10.0,
+  fallbackNormal: [128.0 / 255.0, 128.0 / 255.0, 0.15] as const,
+  driedRoughness: 0.6,
+  ambientFloor: 0.1,
+  specularScale: 0.04 * 0.2,
+  hitgroup: {
+    headId: 1,
+    stomachId: 3,
+    leftLegId: 6,
+    rightLegId: 7,
+    neckId: 8,
+  },
+} as const;
+
+const { scorch: SCORCH, burn: BURN, concrete: CONCRETE, wood: WOOD, metal: METAL } = DECAL_TILE;
+const { normalOffset: NORMAL_OFFSET } = DECAL_CONFIG;
+const { steps: BULLET_POM_STEPS, halfTexel: BULLET_POM_HALF_TEXEL } = DECAL_POM_CONFIG;
+const BLOOD_TILE_HALF_TEXEL = BLOOD_DECAL_CONFIG.halfTexel;
 
 export const projectedScorchByScene = new WeakMap<object, InstancedMesh>();
 
@@ -426,23 +549,24 @@ export function tslBulletCraterPom(
   projectorZ: Node<'vec3'>,
   pomStrength: UniformNode<'float', number>,
 ): { readonly uv: Node<'vec2'>; readonly selfShadow: Node<'float'> } {
+  const pom = DECAL_POM_CONFIG;
   const outUv = baseUv.toVar();
   const selfShadow = float(1.0).toVar();
 
-  If(pomStrength.greaterThan(0.001), () => {
+  If(pomStrength.greaterThan(pom.minStrength), () => {
     const viewVec = cameraPosition.sub(worldPos);
     const viewDist = length(viewVec);
-    const distanceFade = float(1.0).sub(smoothstep(160.0, 420.0, viewDist));
+    const distanceFade = float(1.0).sub(smoothstep(pom.fadeNearDistance, pom.fadeFarDistance, viewDist));
     const strength = clamp(pomStrength, 0.0, 1.0).mul(distanceFade);
 
-    If(strength.greaterThan(0.001), () => {
-      const viewDir = viewVec.div(max(viewDist, float(1e-4)));
+    If(strength.greaterThan(pom.minStrength), () => {
+      const viewDir = viewVec.div(max(viewDist, float(pom.viewDistEpsilon)));
       const axisT = normalize(projectorX);
       const axisB = normalize(projectorY).negate();
       const axisN = normalize(projectorZ);
-      const viewZ = max(abs(dot(viewDir, axisN)), float(0.25));
+      const viewZ = max(abs(dot(viewDir, axisN)), float(pom.minViewZ));
       const viewTangent = vec2(dot(viewDir, axisT), dot(viewDir, axisB));
-      const maxOffset = viewTangent.div(viewZ).mul(strength.mul(0.085));
+      const maxOffset = viewTangent.div(viewZ).mul(strength.mul(pom.depthScale));
       const stepUv = maxOffset.div(float(BULLET_POM_STEPS));
       const stepDepth = float(1.0 / BULLET_POM_STEPS);
 
@@ -454,10 +578,10 @@ export function tslBulletCraterPom(
 
       Loop({ start: int(0), end: int(BULLET_POM_STEPS), type: 'int', condition: '<' }, () => {
         const radial = length(curUv.sub(0.5).mul(2.0));
-        const craterDepth = float(1.0).sub(smoothstep(0.08, 0.72, radial));
+        const craterDepth = float(1.0).sub(smoothstep(pom.craterInnerRadius, pom.craterOuterRadius, radial));
         const diff = curLayer.sub(craterDepth);
         If(diff.greaterThanEqual(0.0), () => {
-          const denom = max(diff.sub(prevDiff), float(1e-5));
+          const denom = max(diff.sub(prevDiff), float(pom.denomEpsilon));
           const weight = clamp(diff.div(denom), 0.0, 1.0);
           outUv.assign(mix(curUv, prevUv, weight));
           hitDepth.assign(clamp(craterDepth, 0.0, 1.0));
@@ -471,7 +595,7 @@ export function tslBulletCraterPom(
       });
 
       outUv.assign(clamp(outUv, vec2(BULLET_POM_HALF_TEXEL), vec2(1.0 - BULLET_POM_HALF_TEXEL)));
-      selfShadow.assign(mix(float(1.0), float(0.72), hitDepth.mul(strength)));
+      selfShadow.assign(mix(float(1.0), float(pom.selfShadowMin), hitDepth.mul(strength)));
     });
   });
 
@@ -493,8 +617,8 @@ function createSurfaceDecalMaterial(
   material.depthWrite = false;
   material.toneMapped = false;
   material.polygonOffset = true;
-  material.polygonOffsetFactor = -1;
-  material.polygonOffsetUnits = -1;
+  material.polygonOffsetFactor = DECAL_CONFIG.polygonOffsetFactor;
+  material.polygonOffsetUnits = DECAL_CONFIG.polygonOffsetUnits;
   if (options.modulated) {
     material.blending = CustomBlending;
     material.blendSrc = DstColorFactor;
@@ -548,7 +672,7 @@ function createSurfaceDecalMaterial(
 
     if (options.modulated) {
       // Concrete and wood csgo_decalmodulate materials author neutral gray at byte 128.
-      const modulatedRgb = mix(vec3(1.0), ink.rgb.mul(255.0 / 128.0).mul(pomShadow), vStyle.x);
+      const modulatedRgb = mix(vec3(1.0), ink.rgb.mul(DECAL_CONFIG.modulateNeutralGrayScale).mul(pomShadow), vStyle.x);
       return vec4(modulatedRgb, 1.0);
     }
     const litRgb = ink.rgb.mul(pomShadow);
@@ -612,12 +736,12 @@ function createProjectedScorchMaterial(shared: DecalSharedUniforms, proj: Projec
     const up = reconstructReceiver(screen.add(vec2(0.0, stepUv.y))).sub(receiver);
     const dx = select(abs(left.y).lessThan(abs(right.y)), left, right);
     const dy = select(abs(down.y).lessThan(abs(up.y)), down, up);
-    const cutoffBias = Math.cos((60.0 * Math.PI) / 180.0);
-    const cutoffScale = 1.0 / (Math.cos((55.0 * Math.PI) / 180.0) - cutoffBias);
+    const cutoffBias = Math.cos((DECAL_CONFIG.projectedScorch.outerCutoffDeg * Math.PI) / 180.0);
+    const cutoffScale = 1.0 / (Math.cos((DECAL_CONFIG.projectedScorch.innerCutoffDeg * Math.PI) / 180.0) - cutoffBias);
     const gain = dot(normalize(cross(dx, dy)), normalize(vProjZ)).sub(cutoffBias).mul(cutoffScale);
     const texel = shared.textures.molotovScorch.sample(local.xy);
     const alpha = vStyle.x.mul(texel.a).mul(min(gain, float(1.0)));
-    If(alpha.lessThan(1.0 / 255.0), () => {
+    If(alpha.lessThan(DECAL_CONFIG.alphaDiscardThreshold), () => {
       Discard();
     });
     return vec4(mix(vec3(0.5), texel.rgb, alpha), 1.0);
@@ -636,8 +760,8 @@ function createBloodDecalMaterial(
   material.depthWrite = false;
   material.toneMapped = false;
   material.polygonOffset = true;
-  material.polygonOffsetFactor = -1;
-  material.polygonOffsetUnits = -1;
+  material.polygonOffsetFactor = DECAL_CONFIG.polygonOffsetFactor;
+  material.polygonOffsetUnits = DECAL_CONFIG.polygonOffsetUnits;
 
   const vStyle = varying(attribute('decalStyle', 'vec2'), 'vBloodStyle');
   const vBirth = varying(attribute('bloodBirth', 'float'), 'vBloodBirth');
@@ -662,12 +786,13 @@ function createBloodDecalMaterial(
     const local = vec3(localX, baseUv.y, vProjection.z);
     const colorUv = select(blood.hasBloodNormal.greaterThan(0.5), bloodTileUv(baseUv, 0.0), baseUv);
     const ink = shared.textures.bloodDecal.sample(colorUv);
-    const facing = dot(normalize(vNormal), cameraPosition.sub(positionWorld)).div(10.0);
+    const bc = BLOOD_DECAL_CONFIG;
+    const facing = dot(normalize(vNormal), cameraPosition.sub(positionWorld)).div(bc.facingDivisor);
     If(facing.lessThan(0.0), () => { Discard(); });
     const alpha = ink.a.mul(min(facing, float(1.0)));
-    If(alpha.lessThan(1.0 / 255.0), () => { Discard(); });
+    If(alpha.lessThan(DECAL_CONFIG.alphaDiscardThreshold), () => { Discard(); });
 
-    const aging = age.lessThan(10.0).or(vStyle.x.lessThan(0.98));
+    const aging = age.lessThan(bc.dryingAgeSeconds).or(vStyle.x.lessThan(0.98));
     const weight = clamp(ink.r.mul(alpha), 0.0, 1.0).mul(float(1.0).sub(length(local.sub(0.5))));
     const ageTerm = select(aging, clamp(sqrt(age.mul(0.1)), 0.0, 1.0).sub(0.5), float(1.0));
     const shift = weight.mul(ageTerm).mul(-60.0);
@@ -679,7 +804,7 @@ function createBloodDecalMaterial(
     const authoredNormal = select(
       blood.hasBloodNormal.greaterThan(0.5),
       sampledNormal,
-      vec3(128.0 / 255.0, 128.0 / 255.0, 0.15),
+      vec3(...bc.fallbackNormal),
     );
 
     const coverage = pow(clamp(alpha.sub(0.86).mul(6.25), 0.0, 1.0), float(2.0)).toVar();
@@ -706,7 +831,7 @@ function createBloodDecalMaterial(
     const projectorY = normalize(cross(projectorZ, projectorX));
     const mappedNormal = mat3(projectorX, projectorY, projectorZ).mul(normalTS);
     const n = mix(projectorZ, mappedNormal, clamp(coverage.sub(0.75).mul(4.0), 0.0, 1.0));
-    const roughness = mix(authoredNormal.b, float(0.6), dried);
+    const roughness = mix(authoredNormal.b, float(bc.driedRoughness), dried);
     const probe = evaluateBloodDirectionalProbe(positionWorld, n, blood);
     const nl = max(dot(n, blood.sunDirection), float(0.0));
     const direct = blood.sunColor.mul(nl.mul(probe.a));
@@ -719,9 +844,9 @@ function createBloodDecalMaterial(
       const r4 = r2.mul(r2);
       const d = nh.mul(nh).mul(r4.sub(1.0)).add(1.0);
       const denom = max(float(1e-6), d.mul(d).mul(lh).mul(lh).mul(roughness.mul(4.0).add(2.0)));
-      specular.assign(direct.mul(r4.mul(0.04 * 0.2).div(denom)));
+      specular.assign(direct.mul(r4.mul(bc.specularScale).div(denom)));
     });
-    const lit = ink.rgb.mul(probe.rgb.add(direct).add(vec3(0.1))).add(specular);
+    const lit = ink.rgb.mul(probe.rgb.add(direct).add(vec3(bc.ambientFloor))).add(specular);
     return vec4(tslLinearToSrgb(lit), coverage);
   })();
 
@@ -758,7 +883,7 @@ function decal(
   const bitangent = new Vector3().crossVectors(normal, tangent);
   const [x, y, z] = contact.position;
   const matrix = new Matrix4().makeBasis(tangent.multiplyScalar(width), bitangent.multiplyScalar(height),
-    normal.clone().multiplyScalar(tile === BURN ? 32 : 1))
+    normal.clone().multiplyScalar(tile === BURN ? DECAL_CONFIG.burnProjectionDepth : 1))
     .setPosition(x + NORMAL_OFFSET * normal.x, z + NORMAL_OFFSET * normal.y, -y + NORMAL_OFFSET * normal.z);
   return { tick, matrix, opacity, tile };
 }
@@ -963,12 +1088,13 @@ export class WorldDecalRenderer {
     };
 
     // Draw over existing authored overlays and beneath water and the smoke composite.
+    const { capacity, renderOrder } = DECAL_CONFIG;
     this.scorchMaterial = createSurfaceDecalMaterial(this.shared, { modulated: false, bulletPom: false, clipping });
-    this.scorch = new DecalBatch(this.scorchMaterial, SCORCH_CAPACITY, -0.9);
+    this.scorch = new DecalBatch(this.scorchMaterial, capacity.scorch, renderOrder.scorch);
     if (clipping) this.scorch.mesh.onBeforeRender = syncClipPlane;
 
     this.burnMaterial = createProjectedScorchMaterial(this.shared, this.projectedUniforms);
-    this.burn = new DecalBatch(this.burnMaterial, BURN_CAPACITY, -0.8, true);
+    this.burn = new DecalBatch(this.burnMaterial, capacity.burn, renderOrder.burn, true);
     this.burn.mesh.onBeforeRender = (renderer, scene, camera) => {
       const depth = effectLighting.get(scene)?.depth.value ?? null;
       const readable = depth !== null && renderer.getRenderTarget()?.depthTexture !== depth;
@@ -978,7 +1104,7 @@ export class WorldDecalRenderer {
     };
 
     this.bulletMaterial = createSurfaceDecalMaterial(this.shared, { modulated: false, bulletPom: true, clipping });
-    this.bullet = new DecalBatch(this.bulletMaterial, BULLET_CAPACITY, -0.7);
+    this.bullet = new DecalBatch(this.bulletMaterial, capacity.bullet, renderOrder.bullet);
     if (clipping) this.bullet.mesh.onBeforeRender = syncClipPlane;
 
     const bloodMaterial = createBloodDecalMaterial(this.shared, this.bloodUniforms, clipping);
@@ -993,15 +1119,15 @@ export class WorldDecalRenderer {
       syncBloodProbeUniforms(this.bloodUniforms, lighting.uniforms, this.placeholders);
     };
     this.blood.frustumCulled = false;
-    this.blood.renderOrder = -0.6;
+    this.blood.renderOrder = renderOrder.blood;
     this.blood.visible = false;
 
     this.modulatedMaterial = createSurfaceDecalMaterial(this.shared, { modulated: true, bulletPom: true, clipping });
-    this.modulatedBullets = new InstancedMesh(this.bullet.mesh.geometry, this.modulatedMaterial, BULLET_CAPACITY);
+    this.modulatedBullets = new InstancedMesh(this.bullet.mesh.geometry, this.modulatedMaterial, capacity.bullet);
     this.modulatedBullets.instanceMatrix = this.bullet.mesh.instanceMatrix;
     this.modulatedBullets.count = 0;
     this.modulatedBullets.frustumCulled = false;
-    this.modulatedBullets.renderOrder = -0.71;
+    this.modulatedBullets.renderOrder = renderOrder.modulatedBullets;
     if (clipping) this.modulatedBullets.onBeforeRender = syncClipPlane;
     this.bullet.mesh.add(this.modulatedBullets);
     this.root.add(this.scorch.mesh, this.burn.mesh, this.bullet.mesh, this.blood);
@@ -1028,7 +1154,8 @@ export class WorldDecalRenderer {
     this.bloodNormalTexture?.dispose();
     const blood = sprites?.native.textures.bloodDecal;
     const level = blood?.mips[0];
-    const hasBloodNormal = level?.width === 1024 && level.height === 512;
+    const hasBloodNormal = level?.width === BLOOD_DECAL_CONFIG.atlasNormalWidth
+      && level.height === BLOOD_DECAL_CONFIG.atlasNormalHeight;
     this.bloodUniforms.hasBloodNormal.value = hasBloodNormal ? 1 : 0;
     this.bloodNormalTexture = blood !== undefined && hasBloodNormal ? createTexture(blood, false, 'clamp') : null;
     this.bloodUniforms.bloodNormalAtlas.value = this.bloodNormalTexture ?? this.placeholders.sprite;
@@ -1046,22 +1173,31 @@ export class WorldDecalRenderer {
   setRound(replay: DecalReplay, roundStartTick: number, roundEndTick: number, surface: DecalSurface): void {
     const scorches: Decal[] = [];
     const seen = new Set<string>();
+    const { heMaxFloorDrop, scorchSize, infernoFadeSeconds } = DECAL_CONFIG;
     for (const blast of replay.heDetonations) {
       if (blast.tick < roundStartTick || blast.tick > roundEndTick) continue;
       const key = `${blast.entity_id}:${blast.tick}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      const floor = surface.ground(blast.position, HE_MAX_FLOOR_DROP);
-      if (floor === null || blast.position[2] - floor.position[2] > HE_MAX_FLOOR_DROP) continue;
+      const floor = surface.ground(blast.position, heMaxFloorDrop);
+      if (floor === null || blast.position[2] - floor.position[2] > heMaxFloorDrop) continue;
       const seed = seedOf(key);
-      scorches.push(decal(blast.tick, floor, 58 + seed * 18, 55 + seed * 15, 0.65, SCORCH, seed * TAU));
+      scorches.push(decal(
+        blast.tick,
+        floor,
+        scorchSize.baseWidth + seed * scorchSize.widthJitter,
+        scorchSize.baseHeight + seed * scorchSize.heightJitter,
+        scorchSize.opacity,
+        SCORCH,
+        seed * TAU,
+      ));
     }
     const { geometry, ranges } = bloodMarks(replay, roundStartTick, roundEndTick, surface);
     this.blood.geometry.dispose();
     this.blood.geometry = geometry;
     this.blood.visible = false;
     this.round = {
-      start: roundStartTick, end: roundEndTick, tickRate: replay.tickRate, fadeTicks: INFERNO_FADE_SECONDS * replay.tickRate,
+      start: roundStartTick, end: roundEndTick, tickRate: replay.tickRate, fadeTicks: infernoFadeSeconds * replay.tickRate,
       scorches, burns: infernoFootprints(replay, roundStartTick, roundEndTick, surface),
       bullets: bulletMarks(replay, roundStartTick, roundEndTick, surface),
       blood: ranges,
@@ -1123,13 +1259,14 @@ function receiverKey(position: Point3, cell: number): string {
 }
 
 function infernoFootprints(replay: DecalReplay, start: number, end: number, surface: WorldSurfaceQuery): BurnDecal[] {
+  const { effectPhase, infernoKinds, infernoCellSize, infernoMaxFloorDrop, burnSize } = DECAL_CONFIG;
   const sites = new Map<string, InfernoSite>();
   for (let i = frameIndexAtTick(replay.frames, start - 1) + 1; i < replay.frames.length; i += 1) {
     const frame = replay.frames[i]!;
     if (frame.tick > end) break;
     for (const effect of frame.projectiles) {
-      if (effect.phase !== 'effect' || !effect.active || effect.start_tick < start || frame.tick > effect.end_tick
-        || (effect.kind !== 'inferno' && effect.kind !== 'molotov' && effect.kind !== 'incendiary')) continue;
+      if (effect.phase !== effectPhase || !effect.active || effect.start_tick < start || frame.tick > effect.end_tick
+        || !infernoKinds.has(effect.kind)) continue;
       let site = sites.get(effect.id);
       if (site === undefined) {
         site = { end: effect.end_tick, cells: new Set(), patches: [] };
@@ -1137,13 +1274,21 @@ function infernoFootprints(replay: DecalReplay, start: number, end: number, surf
       }
       site.end = Math.max(site.end, effect.end_tick);
       for (const flame of effect.flames) {
-        const key = receiverKey(flame, INFERNO_CELL);
+        const key = receiverKey(flame, infernoCellSize);
         if (site.cells.has(key)) continue;
         site.cells.add(key);
-        const floor = surface.ground(flame, INFERNO_MAX_FLOOR_DROP);
+        const floor = surface.ground(flame, infernoMaxFloorDrop);
         if (floor === null) continue;
         const seed = seedOf(effect.id + key);
-        site.patches.push(decal(frame.tick, floor, 37 + seed * 14, 38 + seed * 12, 0.36, BURN, seed * TAU));
+        site.patches.push(decal(
+          frame.tick,
+          floor,
+          burnSize.baseWidth + seed * burnSize.widthJitter,
+          burnSize.baseHeight + seed * burnSize.heightJitter,
+          burnSize.opacity,
+          BURN,
+          seed * TAU,
+        ));
       }
     }
   }
@@ -1153,6 +1298,7 @@ function infernoFootprints(replay: DecalReplay, start: number, end: number, surf
 }
 
 function bulletMarks(replay: DecalReplay, start: number, end: number, surface: WorldSurfaceQuery): BulletDecal[] {
+  const bs = DECAL_CONFIG.bulletSize;
   const marks: BulletDecal[] = [];
   const latest = new Map<string, BulletDecal>();
   for (let i = frameIndexAtTick(replay.bulletTraces, start - 1) + 1; i < replay.bulletTraces.length; i += 1) {
@@ -1168,9 +1314,16 @@ function bulletMarks(replay: DecalReplay, start: number, end: number, surface: W
     let shape: Decal;
     if (previous === undefined) {
       const seed = seedOf(key);
-      const tile = BULLET_MATERIALS[contact.material ?? 'concrete'];
-      shape = decal(shot.tick, contact, (tile === WOOD ? 5.6 : 3.5) + seed * 1.8, 3.1 + seed * 1.6,
-        0.88, tile, seed * TAU);
+      const tile = BULLET_MATERIALS[contact.material ?? DECAL_SURFACE_MATERIAL.concrete];
+      shape = decal(
+        shot.tick,
+        contact,
+        (tile === WOOD ? bs.woodBaseWidth : bs.defaultBaseWidth) + seed * bs.widthJitter,
+        bs.baseHeight + seed * bs.heightJitter,
+        bs.opacity,
+        tile,
+        seed * TAU,
+      );
     } else {
       previous.supersededTick = shot.tick;
       shape = previous;
@@ -1189,9 +1342,11 @@ interface BloodDrawRange {
   readonly vertexCount: number;
 }
 
-const BLOOD_TRACE_DISTANCE = 168;
-const BLOOD_RECEIVER_DEPTH = 1;
-const BLOOD_BURST_SECONDS = 0.45;
+const {
+  traceDistance: BLOOD_TRACE_DISTANCE,
+  receiverDepth: BLOOD_RECEIVER_DEPTH,
+  burstSeconds: BLOOD_BURST_SECONDS,
+} = BLOOD_DECAL_CONFIG;
 
 function playerAt(frames: readonly ReplayFrameRecord[], tick: number, id: string, maxAge: number): ReplayPlayerRecord | undefined {
   for (let i = frameIndexAtTick(frames, tick); i >= 0; i -= 1) {
@@ -1204,15 +1359,17 @@ function playerAt(frames: readonly ReplayFrameRecord[], tick: number, id: string
 }
 
 function hitgroupHeight(event: BloodEvent, duck: number): number {
-  if (event.headshot || event.hitgroup === 1) return 64 - 18 * duck;
-  if (event.hitgroup === 3) return 41 - 13 * duck;
-  if (event.hitgroup === 6 || event.hitgroup === 7) return 22 - 5 * duck;
-  if (event.hitgroup === 8) return 58 - 16 * duck;
+  const hg = BLOOD_DECAL_CONFIG.hitgroup;
+  if (event.headshot || event.hitgroup === hg.headId) return 64 - 18 * duck;
+  if (event.hitgroup === hg.stomachId) return 41 - 13 * duck;
+  if (event.hitgroup === hg.leftLegId || event.hitgroup === hg.rightLegId) return 22 - 5 * duck;
+  if (event.hitgroup === hg.neckId) return 58 - 16 * duck;
   return 50 - 15 * duck;
 }
 
 /** ARPL traces have no actor ID. Associate by tick, shooter eye and distance to the finite victim segment. */
 function matchedBloodTrace(traces: readonly ReplayBulletTrace[], tick: number, eye: Vector3, impact: Vector3) {
+  const { eyeMatchRadiusSq, traceOvershoot, impactMatchRadiusSq } = BLOOD_DECAL_CONFIG;
   let best: { direction: Vector3; position: Vector3 } | undefined;
   let score = Infinity;
   const origin = new Vector3(), direction = new Vector3(), position = new Vector3();
@@ -1220,16 +1377,16 @@ function matchedBloodTrace(traces: readonly ReplayBulletTrace[], tick: number, e
     const shot = traces[i]!;
     origin.fromArray(shot.start);
     const eyeDistance = origin.distanceToSquared(eye);
-    if (eyeDistance > 24 ** 2) continue;
+    if (eyeDistance > eyeMatchRadiusSq) continue;
     direction.fromArray(shot.end).sub(origin);
     const length = direction.length();
     if (length === 0) continue;
     direction.divideScalar(length);
     const along = position.copy(impact).sub(origin).dot(direction);
-    if (along < 0 || along > length + 12) continue;
+    if (along < 0 || along > length + traceOvershoot) continue;
     position.copy(origin).addScaledVector(direction, Math.min(along, length));
     const miss = position.distanceToSquared(impact);
-    if (miss > 22 ** 2 || eyeDistance + miss >= score) continue;
+    if (miss > impactMatchRadiusSq || eyeDistance + miss >= score) continue;
     score = eyeDistance + miss;
     best = { direction: direction.clone(), position: position.clone() };
   }
@@ -1238,7 +1395,7 @@ function matchedBloodTrace(traces: readonly ReplayBulletTrace[], tick: number, e
 
 function bloodImpact(replay: DecalReplay, start: number, event: BloodEvent) {
   const ragdoll = 'weapon_item' in event ? event.ragdoll : null;
-  const maxAge = Math.min(event.tick - start, replay.tickRate * 0.3);
+  const maxAge = Math.min(event.tick - start, replay.tickRate * BLOOD_DECAL_CONFIG.maxPlayerHistorySeconds);
   const victim = playerAt(replay.frames, event.tick, event.victim_player_id, maxAge);
   const feet = ragdoll?.victim_position ?? victim?.position;
   if (feet === undefined) return null;
@@ -1323,7 +1480,7 @@ function appendBloodDecal(
   };
   surface.visitTriangles(bounds, (a, b, c, twoSided) => {
     const alignment = faceNormal.subVectors(b, a).cross(edge.subVectors(c, a)).normalize().dot(normal);
-    if (alignment < 0.94 && (!twoSided || alignment > -0.94)) return;
+    if (alignment < BLOOD_DECAL_CONFIG.triangleNormalDotMin && (!twoSided || alignment > -BLOOD_DECAL_CONFIG.triangleNormalDotMin)) return;
     let polygon = alignment > 0 ? [local(a), local(b), local(c)] : [local(a), local(c), local(b)];
     polygon = clipBloodPolygon(polygon, 'z', -BLOOD_RECEIVER_DEPTH, 1);
     polygon = clipBloodPolygon(polygon, 'z', BLOOD_RECEIVER_DEPTH, -1);
@@ -1361,8 +1518,9 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
     const { position, direction, feet } = impact;
     const birth = (event.tick - start) / replay.tickRate;
     const lethal = 'weapon_item' in event;
+    const bc = BLOOD_DECAL_CONFIG;
     const count = lethal ? (event.headshot ? 3 : 2) + (seedOf(key) >= 0.5 ? 1 : 0)
-      : event.headshot || event.damage >= 35 ? 2 : 1;
+      : event.headshot || event.damage >= bc.highDamageThreshold ? 2 : 1;
     const coneRight = new Vector3().crossVectors(direction, new Vector3(0, 0, 1));
     if (coneRight.lengthSq() < 0.001) coneRight.set(1, 0, 0);
     coneRight.normalize();
@@ -1376,9 +1534,9 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
         .addScaledVector(coneRight, Math.cos(angle) * spread).addScaledVector(coneUp, Math.sin(angle) * spread).normalize();
     });
     const hits = direction.lengthSq() === 0 ? [] : rays.map(shoot);
-    const wall = hits.find((hit): hit is WorldSurfaceContact => hit !== null && Math.abs(hit.normal[2]) < 0.55);
+    const wall = hits.find((hit): hit is WorldSurfaceContact => hit !== null && Math.abs(hit.normal[2]) < bc.wallNormalZThreshold);
     const floor = wall === undefined
-      ? hits.find((hit) => hit !== null && hit.normal[2] >= 0.55)
+      ? hits.find((hit) => hit !== null && hit.normal[2] >= bc.wallNormalZThreshold)
         ?? surface.ground(feet, Math.max(0, BLOOD_TRACE_DISTANCE - Math.abs(position.z - feet[2])))
       : null;
     const firstVertex = vertices.position.length;
@@ -1386,14 +1544,14 @@ function bloodMarks(replay: DecalReplay, start: number, end: number, surface: De
     const previous = previousWallHits.get(event.victim_player_id);
     const repeated = wallCentre !== null && previous !== undefined &&
       event.tick - previous.tick <= BLOOD_BURST_SECONDS * replay.tickRate &&
-      wallCentre.distanceToSquared(previous.position) <= 64 ** 2;
+      wallCentre.distanceToSquared(previous.position) <= bc.burstRadiusSq;
     if (wallCentre !== null) previousWallHits.set(event.victim_player_id, { tick: event.tick, position: wallCentre });
-    const arterial = wall !== undefined && (lethal || event.headshot || event.damage >= 35 || repeated);
+    const arterial = wall !== undefined && (lethal || event.headshot || event.damage >= bc.highDamageThreshold || repeated);
     for (let index = 0; index < count; index += 1) {
       const variation = `${key}:${index}`;
       const seed = seedOf(variation);
       const hit = hits[index];
-      const receive = hit != null && Math.abs(hit.normal[2]) < 0.55 ? hit : wall ?? floor;
+      const receive = hit != null && Math.abs(hit.normal[2]) < bc.wallNormalZThreshold ? hit : wall ?? floor;
       if (receive == null) continue;
       const centre = new Vector3(...receive.position);
       const travel = cpuSmoothstep(24, 100, centre.distanceTo(position));

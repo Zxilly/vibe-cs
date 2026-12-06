@@ -3,30 +3,125 @@ import { roofClearance } from './mapRoof';
 import { SMOKE_CELL, SMOKE_EDGE, type SmokeVoxelRuns } from './smokeGrid';
 import type { Point3 } from './sceneMath';
 
-export const SMOKE_BLAST_SECONDS = 3.85;
-export const SMOKE_BLAST_LIGHT_SECONDS = 5.6;
-const MIN_SMOKE_AGE = 0.4;
-const DIRECT_LIGHT_END = 4.45;
-const OPENING_START = 0.082;
-const OPENING_END = 0.145;
-const OPEN_AIR_REFILL_START = 2.65;
-const APERTURE_RIM_END = 3.55;
-const COVERED_REFILL_START = 1.05;
-const COVERED_REFILL_END = 1.94;
-const OPEN_AIR_RADIUS = 179;
-const COVERED_RADIUS = 265;
-const ROOF_REACH = 280;
-const RADIAL_FEATHER = 60;
-const HEIGHT_FEATHER = 23;
-const HEIGHT_RISE = 22;
-const SIDE_REACH = 250;
-const COVERED_APERTURE_REACH = 285;
-const MIN_BYTE_REMOVAL = 0.5 / 255;
-const OCCUPIED_REACH = Math.sqrt(3) * SMOKE_CELL * SMOKE_EDGE / 2;
-const MAX_CACHED_CLOUDS = 16;
-const MAX_CACHED_RUNS = SMOKE_EDGE ** 3;
-const MAX_RECENT_SHAPES = 64;
-const MAX_RECENT_RUNS = 16_384;
+const SMOKE_BLAST_TIMING = {
+  durationSeconds: 3.85,
+  lightDurationSeconds: 5.6,
+  minSmokeAgeSeconds: 0.4,
+  directLightEndSeconds: 4.45,
+  openingStartSeconds: 0.082,
+  openingEndSeconds: 0.145,
+  openAirRefillStartSeconds: 2.65,
+  apertureRimEndSeconds: 3.55,
+  coveredRefillStartSeconds: 1.05,
+  coveredRefillEndSeconds: 1.94,
+  light: {
+    minAgeSeconds: 0.02,
+    directRampEndSeconds: 0.09,
+    directTailStartSeconds: 3.15,
+    interiorRampStartSeconds: 0.075,
+    interiorRampEndSeconds: 0.15,
+    interiorTailStartSeconds: 2.8,
+    interiorTailEndSeconds: 3.95,
+    ambientTailStartSeconds: 5.0,
+    exteriorRampStartSeconds: 0.065,
+    exteriorRampEndSeconds: 0.145,
+    exteriorDipStartSeconds: 1.95,
+    exteriorDipEndSeconds: 2.85,
+    exteriorBumpStartSeconds: 3.15,
+    exteriorBumpEndSeconds: 3.9,
+    upperBandStartSeconds: 0.075,
+    upperBandDurationSeconds: 0.175,
+  },
+  aperture: {
+    earlyDropStartSeconds: 0.35,
+    earlyDropEndSeconds: 0.75,
+    heightRiseStartSeconds: 0.16,
+    heightRiseEndSeconds: 0.85,
+    heightFallStartSeconds: 0.12,
+    heightFallEndSeconds: 0.96,
+    exteriorRimStartSeconds: 0.62,
+    exteriorRimPeakSeconds: 1.95,
+    exteriorRimTailStartSeconds: 3,
+    coveredLiftStartSeconds: 0.22,
+    coveredLiftPeakSeconds: 0.50,
+    coveredLiftTailStartSeconds: 1,
+    coveredLiftEndSeconds: 1.3,
+    coveredRimStartSeconds: 1.05,
+    coveredRimPeakSeconds: 2.3,
+    coveredRimTailStartSeconds: 2.7,
+  },
+} as const;
+
+const SMOKE_BLAST_GEOMETRY = {
+  openAirRadius: 179,
+  coveredRadius: 265,
+  roofClearanceMin: 150,
+  roofReach: 280,
+  radialFeather: 60,
+  heightFeather: 23,
+  heightRise: 22,
+  sideReach: 250,
+  coveredApertureReach: 285,
+  minByteRemoval: 0.5 / 255,
+  occupiedReach: Math.sqrt(3) * SMOKE_CELL * SMOKE_EDGE / 2,
+  baseHeight: 24,
+  baseHeightCoverDrop: 3,
+  mainFloorMargin: 10,
+  portalLowestZ: -174,
+  rimLowestZ: 6,
+  corridorZMin: -50,
+  corridorZMax: 100,
+  corridorAnisotropyThreshold: 0.10,
+  edgeLiftBand: [50, 95] as const,
+  lowPortalBand: [79, 110] as const,
+  exteriorRimBand: [66, 104] as const,
+  coveredSideBand: [49, 66] as const,
+  edgePerturbAmplitude: 10,
+  edgeFreqSinX: 0.043,
+  edgeFreqSinY: 0.022,
+  edgeFreqCosY: 0.037,
+  edgeFreqCosX: 0.024,
+  edgeFreqCosZ: 0.028,
+  portalMiddleZ: [-16, 7] as const,
+  portalAxialSlope: 0.55,
+  portalAcrossBand: [47, 85] as const,
+  portalReachStart: 215,
+  exteriorRimHorizontal: [105, 155] as const,
+  exteriorRimDistanceStart: 195,
+  exteriorRimSideZ: [18, 42] as const,
+  coveredSideUpstreamDot: [0.76, 0.95] as const,
+  coveredSideHorizontal: [64, 95] as const,
+  coveredSideDistance: [155, 205] as const,
+  coveredSideZ: [16, 32] as const,
+} as const;
+
+const SMOKE_BLAST_STRENGTH = {
+  directPeak: 0.95,
+  interiorAmbientPeak: 0.57,
+  exteriorBase: 0.38,
+  exteriorDip: 0.29,
+  exteriorBump: 0.07,
+  coveredCoreReduction: 0.02,
+  earlyDropHeight: 50,
+  exteriorLiftCeiling: 18,
+  exteriorLiftDrop: 15,
+  exteriorLiftQuantizeStep: 3,
+  exteriorRimPeak: 0.96,
+  coveredLiftPeak: 0.98,
+  coveredRimPeak: 0.60,
+} as const;
+
+const SMOKE_BLAST_CACHE = {
+  maxCachedClouds: 16,
+  maxCachedRuns: SMOKE_EDGE ** 3,
+  maxRecentShapes: 64,
+  maxRecentRuns: 16_384,
+  fnv1aOffsetBasis: 0x811c9dc5,
+  fnv1aPrime: 0x01000193,
+} as const;
+
+export const SMOKE_BLAST_SECONDS = SMOKE_BLAST_TIMING.durationSeconds;
+export const SMOKE_BLAST_LIGHT_SECONDS = SMOKE_BLAST_TIMING.lightDurationSeconds;
 
 export interface SmokeBlast {
   readonly tick: number;
@@ -95,10 +190,10 @@ function apertureAxis(runs: SmokeVoxelRuns, origin: Point3, blast: Point3): Hori
     for (let index = start; index < start + length; index += 1) {
       const row = Math.floor(index / SMOKE_EDGE);
       const z = offsetZ + SMOKE_CELL * Math.floor(row / SMOKE_EDGE);
-      if (z < -50 || z > 100) continue;
+      if (z < SMOKE_BLAST_GEOMETRY.corridorZMin || z > SMOKE_BLAST_GEOMETRY.corridorZMax) continue;
       const x = offsetX + SMOKE_CELL * (index % SMOKE_EDGE);
       const y = offsetY + SMOKE_CELL * (row % SMOKE_EDGE);
-      if (x * x + y * y > SIDE_REACH * SIDE_REACH) continue;
+      if (x * x + y * y > SMOKE_BLAST_GEOMETRY.sideReach * SMOKE_BLAST_GEOMETRY.sideReach) continue;
       weight += density;
       sumX += density * x;
       sumY += density * y;
@@ -112,7 +207,7 @@ function apertureAxis(runs: SmokeVoxelRuns, origin: Point3, blast: Point3): Hori
   const yy = sumYY - sumY * sumY / weight;
   const xy = sumXY - sumX * sumY / weight;
   // An isotropic or point-like cloud doesn't establish a corridor.
-  if (Math.hypot(xx - yy, 2 * xy) <= 0.10 * (xx + yy)) return null;
+  if (Math.hypot(xx - yy, 2 * xy) <= SMOKE_BLAST_GEOMETRY.corridorAnisotropyThreshold * (xx + yy)) return null;
   const angle = Math.atan2(2 * xy, xx - yy) * 0.5;
   const x = Math.cos(angle), y = Math.sin(angle);
   return x * sumX + y * sumY < 0 ? [-x, -y] : [x, y];
@@ -121,19 +216,20 @@ function apertureAxis(runs: SmokeVoxelRuns, origin: Point3, blast: Point3): Hori
 function attenuate(
   runs: SmokeVoxelRuns, origin: Point3, shape: ActiveBlast, positions: Float64Array, portal: HorizontalAxis | null,
 ): SmokeVoxelRuns {
+  const g = SMOKE_BLAST_GEOMETRY;
   const { blast: { position: blast }, strength, cover, exteriorLift, exteriorRim, coveredLift, coveredRim } = shape;
-  const reach = OPEN_AIR_RADIUS + (COVERED_RADIUS - OPEN_AIR_RADIUS) * cover;
-  const baseHeight = 24 - 3 * cover;
+  const reach = g.openAirRadius + (g.coveredRadius - g.openAirRadius) * cover;
+  const baseHeight = g.baseHeight - g.baseHeightCoverDrop * cover;
   const reachSquared = reach * reach;
-  const rimActive = exteriorRim + coveredRim > MIN_BYTE_REMOVAL;
-  const maxReach = portal !== null ? COVERED_APERTURE_REACH : rimActive ? Math.max(reach, SIDE_REACH) : reach;
+  const rimActive = exteriorRim + coveredRim > g.minByteRemoval;
+  const maxReach = portal !== null ? g.coveredApertureReach : rimActive ? Math.max(reach, g.sideReach) : reach;
   const maxReachSquared = maxReach * maxReach;
-  const mainFloor = baseHeight + Math.min(0, exteriorLift) - 10;
-  const lowest = portal !== null ? -174 : rimActive ? Math.min(mainFloor, 6) : mainFloor;
+  const mainFloor = baseHeight + Math.min(0, exteriorLift) - g.mainFloorMargin;
+  const lowest = portal !== null ? g.portalLowestZ : rimActive ? Math.min(mainFloor, g.rimLowestZ) : mainFloor;
   const ux = origin[0] - blast[0];
   const uy = origin[1] - blast[1];
   const axisLength = Math.hypot(ux, uy);
-  const coveredSide = axisLength > 0 && coveredRim > MIN_BYTE_REMOVAL;
+  const coveredSide = axisLength > 0 && coveredRim > g.minByteRemoval;
   for (let axis = 0; axis < 3; axis += 1) {
     for (let index = 0; index < SMOKE_EDGE; index += 1) {
       positions[axis * SMOKE_EDGE + index] = origin[axis]!
@@ -146,7 +242,7 @@ function attenuate(
   if (firstX > lastX || firstY > lastY || firstZ > lastZ) return runs;
 
   const weighted: Runs = [];
-  const featherStart = reach - RADIAL_FEATHER;
+  const featherStart = reach - g.radialFeather;
   let changed = false;
   for (const [start, length, density] of runs) {
     const end = start + length;
@@ -165,10 +261,10 @@ function attenuate(
         const dy = positions[SMOKE_EDGE + y]!;
         const dySquared = dy * dy;
         const rowSquared = dySquared + dz * dz;
-        const edgeLift = exteriorLift * (1 - smoothstep(50, 95, dz));
-        const lowBand = portal !== null ? 1 - smoothstep(79, 110, dz) : 0;
-        const rimBand = exteriorRim > MIN_BYTE_REMOVAL ? 1 - smoothstep(66, 104, dz) : 0;
-        const sideBand = coveredSide ? 1 - smoothstep(49, 66, dz) : 0;
+        const edgeLift = exteriorLift * (1 - smoothstep(g.edgeLiftBand[0], g.edgeLiftBand[1], dz));
+        const lowBand = portal !== null ? 1 - smoothstep(g.lowPortalBand[0], g.lowPortalBand[1], dz) : 0;
+        const rimBand = exteriorRim > g.minByteRemoval ? 1 - smoothstep(g.exteriorRimBand[0], g.exteriorRimBand[1], dz) : 0;
+        const sideBand = coveredSide ? 1 - smoothstep(g.coveredSideBand[0], g.coveredSideBand[1], dz) : 0;
         append(weighted, index, from - index, density);
         for (let point = from; point < to; point += 1) {
           const dx = positions[point - base]!;
@@ -177,28 +273,37 @@ function attenuate(
           if (distanceSquared < maxReachSquared) {
             const horizontalSquared = dx * dx + dySquared;
             const horizontal = rimBand > 0 || sideBand > 0 ? Math.sqrt(horizontalSquared) : 0;
-            const height = baseHeight + HEIGHT_RISE * horizontalSquared / reachSquared + edgeLift;
-            const edge = 10 * Math.sin(dx * 0.043 + dy * 0.022) * Math.cos(dy * 0.037 - dx * 0.024 + dz * 0.028);
+            const height = baseHeight + g.heightRise * horizontalSquared / reachSquared + edgeLift;
+            const edge = g.edgePerturbAmplitude
+              * Math.sin(dx * g.edgeFreqSinX + dy * g.edgeFreqSinY)
+              * Math.cos(dy * g.edgeFreqCosY - dx * g.edgeFreqCosX + dz * g.edgeFreqCosZ);
             const distance = Math.sqrt(distanceSquared);
-            const above = smoothstep(height, height + HEIGHT_FEATHER, dz + edge);
+            const above = smoothstep(height, height + g.heightFeather, dz + edge);
             const inside = 1 - smoothstep(featherStart, reach, distance);
             let removal = strength * inside * above;
             if (portal !== null && lowBand > 0) {
               const axial = dx * portal[0] + dy * portal[1];
               const across = Math.abs(dx * portal[1] - dy * portal[0]);
-              const middle = smoothstep(-16, 7, dz + 0.55 * axial) * (1 - smoothstep(47, 85, across));
-              const reach = 1 - smoothstep(215, COVERED_APERTURE_REACH, distance);
-              removal = Math.max(removal, coveredLift * reach * middle * lowBand);
+              const middle = smoothstep(g.portalMiddleZ[0], g.portalMiddleZ[1], dz + g.portalAxialSlope * axial)
+                * (1 - smoothstep(g.portalAcrossBand[0], g.portalAcrossBand[1], across));
+              const reachFactor = 1 - smoothstep(g.portalReachStart, g.coveredApertureReach, distance);
+              removal = Math.max(removal, coveredLift * reachFactor * middle * lowBand);
             }
             if (rimBand > 0) {
-              const rim = smoothstep(105, 155, horizontal) * (1 - smoothstep(195, SIDE_REACH, distance));
-              const side = smoothstep(18, 42, dz + edge) * rimBand;
+              const rim = smoothstep(g.exteriorRimHorizontal[0], g.exteriorRimHorizontal[1], horizontal)
+                * (1 - smoothstep(g.exteriorRimDistanceStart, g.sideReach, distance));
+              const side = smoothstep(g.exteriorRimSideZ[0], g.exteriorRimSideZ[1], dz + edge) * rimBand;
               removal = Math.max(removal, rim * side * exteriorRim);
             }
             if (sideBand > 0 && horizontal > 0) {
-              const upstream = smoothstep(0.76, 0.95, -(dx * ux + dy * uy) / (axisLength * horizontal));
-              const rim = smoothstep(64, 95, horizontal) * (1 - smoothstep(155, 205, distance));
-              const side = smoothstep(16, 32, dz + edge) * sideBand;
+              const upstream = smoothstep(
+                g.coveredSideUpstreamDot[0],
+                g.coveredSideUpstreamDot[1],
+                -(dx * ux + dy * uy) / (axisLength * horizontal),
+              );
+              const rim = smoothstep(g.coveredSideHorizontal[0], g.coveredSideHorizontal[1], horizontal)
+                * (1 - smoothstep(g.coveredSideDistance[0], g.coveredSideDistance[1], distance));
+              const side = smoothstep(g.coveredSideZ[0], g.coveredSideZ[1], dz + edge) * sideBand;
               removal = Math.max(removal, coveredRim * rim * side * upstream);
             }
             value = Math.round(density * (1 - removal));
@@ -257,27 +362,33 @@ export class SmokeBlastField {
 
   /** Lower smoke can remain optically disturbed after its aperture refills. */
   light(origin: Point3, smokeStartTick: number, blasts: readonly SmokeBlast[], tick: number, tickRate: number): SmokeBlastLight | null {
+    const t = SMOKE_BLAST_TIMING;
+    const lt = t.light;
+    const s = SMOKE_BLAST_STRENGTH;
     let result: SmokeBlastLight | null = null;
     let strongest = 0;
     for (const blast of blasts) {
       const age = (tick - blast.tick) / tickRate;
-      if (age <= 0.02 || age >= SMOKE_BLAST_LIGHT_SECONDS || blast.tick - smokeStartTick < MIN_SMOKE_AGE * tickRate) continue;
+      if (age <= lt.minAgeSeconds || age >= SMOKE_BLAST_LIGHT_SECONDS || blast.tick - smokeStartTick < t.minSmokeAgeSeconds * tickRate) continue;
       const [x, y, z] = blast.position;
-      if (Math.hypot(origin[0] - x, origin[1] - y, origin[2] - z) > SIDE_REACH + OCCUPIED_REACH) continue;
+      if (Math.hypot(origin[0] - x, origin[1] - y, origin[2] - z) > SMOKE_BLAST_GEOMETRY.sideReach + SMOKE_BLAST_GEOMETRY.occupiedReach) continue;
       const cover = this.roofCover(blast);
       const exposed = 1 - cover;
-      const directTail = 1 - smoothstep(3.15, DIRECT_LIGHT_END, age);
-      const direct = 0.95 * exposed * smoothstep(0.02, 0.09, age) * directTail;
+      const directTail = 1 - smoothstep(lt.directTailStartSeconds, t.directLightEndSeconds, age);
+      const direct = s.directPeak * exposed * smoothstep(lt.minAgeSeconds, lt.directRampEndSeconds, age) * directTail;
       // The covered cavity returns to its unperturbed probe light before the exterior tail.
-      const interior = 0.57 * smoothstep(0.075, 0.15, age) * (1 - smoothstep(2.8, 3.95, age));
-      const ambientTail = 1 - smoothstep(5.0, SMOKE_BLAST_LIGHT_SECONDS, age);
-      const exterior = smoothstep(0.065, 0.145, age) * ambientTail
-        * (0.38 - 0.29 * smoothstep(1.95, 2.85, age) + 0.07 * smoothstep(3.15, 3.9, age));
+      const interior = s.interiorAmbientPeak
+        * smoothstep(lt.interiorRampStartSeconds, lt.interiorRampEndSeconds, age)
+        * (1 - smoothstep(lt.interiorTailStartSeconds, lt.interiorTailEndSeconds, age));
+      const ambientTail = 1 - smoothstep(lt.ambientTailStartSeconds, SMOKE_BLAST_LIGHT_SECONDS, age);
+      const exterior = smoothstep(lt.exteriorRampStartSeconds, lt.exteriorRampEndSeconds, age) * ambientTail
+        * (s.exteriorBase - s.exteriorDip * smoothstep(lt.exteriorDipStartSeconds, lt.exteriorDipEndSeconds, age)
+          + s.exteriorBump * smoothstep(lt.exteriorBumpStartSeconds, lt.exteriorBumpEndSeconds, age));
       const ambient = cover * interior + exposed * exterior;
       const strength = Math.max(direct, ambient);
       if (strength > strongest) {
         // The initial disturbance reaches higher into the exposed plume.
-        const upperBand = exposed * (1 - Math.min(1, Math.max(0, (age - 0.075) / 0.175)));
+        const upperBand = exposed * (1 - Math.min(1, Math.max(0, (age - lt.upperBandStartSeconds) / lt.upperBandDurationSeconds)));
         result = { position: blast.position, direct, ambient, cover, upperBand };
         strongest = strength;
       }
@@ -288,8 +399,9 @@ export class SmokeBlastField {
   private roofCover(blast: SmokeBlast): number {
     let cover = this.cover.get(blast);
     if (cover === undefined) {
-      const clearance = this.map === null ? ROOF_REACH : roofClearance(this.map, blast.position, ROOF_REACH);
-      cover = 1 - smoothstep(150, ROOF_REACH, clearance);
+      const { roofClearanceMin, roofReach } = SMOKE_BLAST_GEOMETRY;
+      const clearance = this.map === null ? roofReach : roofClearance(this.map, blast.position, roofReach);
+      cover = 1 - smoothstep(roofClearanceMin, roofReach, clearance);
       this.cover.set(blast, cover);
     }
     return cover;
@@ -323,32 +435,47 @@ export class SmokeBlastField {
       })) return previous.result;
 
     const active: ActiveBlast[] = [];
+    const t = SMOKE_BLAST_TIMING;
+    const at = t.aperture;
+    const g = SMOKE_BLAST_GEOMETRY;
+    const s = SMOKE_BLAST_STRENGTH;
     // Byte-valued aperture geometry follows the replay's server tick. The journal's
     // endpoint blend and the optical envelope still follow the fractional playhead.
     const phaseTick = Math.floor(tick);
     for (const blast of blasts) {
       const age = (phaseTick - blast.tick) / tickRate;
-      if (age <= OPENING_START || age >= SMOKE_BLAST_SECONDS || blast.tick - smokeStartTick < MIN_SMOKE_AGE * tickRate) continue;
+      if (age <= t.openingStartSeconds || age >= SMOKE_BLAST_SECONDS || blast.tick - smokeStartTick < t.minSmokeAgeSeconds * tickRate) continue;
       const [x, y, z] = blast.position;
       const [ox, oy, oz] = origin;
-      if (Math.hypot(ox - x, oy - y, oz - z) > COVERED_APERTURE_REACH + OCCUPIED_REACH) continue;
+      if (Math.hypot(ox - x, oy - y, oz - z) > g.coveredApertureReach + g.occupiedReach) continue;
       const cover = this.roofCover(blast);
-      const refillStart = OPEN_AIR_REFILL_START + (COVERED_REFILL_START - OPEN_AIR_REFILL_START) * cover;
-      const refillEnd = SMOKE_BLAST_SECONDS + (COVERED_REFILL_END - SMOKE_BLAST_SECONDS) * cover;
+      const refillStart = t.openAirRefillStartSeconds + (t.coveredRefillStartSeconds - t.openAirRefillStartSeconds) * cover;
+      const refillEnd = SMOKE_BLAST_SECONDS + (t.coveredRefillEndSeconds - SMOKE_BLAST_SECONDS) * cover;
       // A fully open exterior core has no residual cells to shade along the ray.
-      const strength = (1 - 0.02 * cover) * smoothstep(OPENING_START, OPENING_END, age) * (1 - smoothstep(refillStart, refillEnd, age));
+      const strength = (1 - s.coveredCoreReduction * cover)
+        * smoothstep(t.openingStartSeconds, t.openingEndSeconds, age)
+        * (1 - smoothstep(refillStart, refillEnd, age));
       const openAir = 1 - cover;
       // The exterior aperture first drops into the lower layer, then rejoins the
       // sustained opening while the outer rim catches up.
-      const earlyDrop = 50 * (1 - smoothstep(0.35, 0.75, age));
-      const height = 18 * (1 - smoothstep(0.16, 0.85, age)) - 15 * smoothstep(0.12, 0.96, age) - earlyDrop;
+      const earlyDrop = s.earlyDropHeight * (1 - smoothstep(at.earlyDropStartSeconds, at.earlyDropEndSeconds, age));
+      const height = s.exteriorLiftCeiling * (1 - smoothstep(at.heightRiseStartSeconds, at.heightRiseEndSeconds, age))
+        - s.exteriorLiftDrop * smoothstep(at.heightFallStartSeconds, at.heightFallEndSeconds, age)
+        - earlyDrop;
       // Three-unit bands preserve both authored endpoints and keep adjacent
       // server ticks from uploading slightly different byte grids and shadows.
-      const exteriorLift = openAir * (18 - 3 * Math.round((18 - height) / 3));
-      const exteriorRim = 0.96 * openAir * smoothstep(0.62, 1.95, age) * (1 - smoothstep(3, APERTURE_RIM_END, age));
-      const coveredLift = 0.98 * cover * smoothstep(0.22, 0.50, age) * (1 - smoothstep(1, 1.3, age));
-      const coveredRim = 0.60 * cover * smoothstep(1.05, 2.3, age) * (1 - smoothstep(2.7, APERTURE_RIM_END, age));
-      if (Math.max(strength, exteriorRim, coveredRim) <= MIN_BYTE_REMOVAL) continue;
+      const exteriorLift = openAir
+        * (s.exteriorLiftCeiling - s.exteriorLiftQuantizeStep * Math.round((s.exteriorLiftCeiling - height) / s.exteriorLiftQuantizeStep));
+      const exteriorRim = s.exteriorRimPeak * openAir
+        * smoothstep(at.exteriorRimStartSeconds, at.exteriorRimPeakSeconds, age)
+        * (1 - smoothstep(at.exteriorRimTailStartSeconds, t.apertureRimEndSeconds, age));
+      const coveredLift = s.coveredLiftPeak * cover
+        * smoothstep(at.coveredLiftStartSeconds, at.coveredLiftPeakSeconds, age)
+        * (1 - smoothstep(at.coveredLiftTailStartSeconds, at.coveredLiftEndSeconds, age));
+      const coveredRim = s.coveredRimPeak * cover
+        * smoothstep(at.coveredRimStartSeconds, at.coveredRimPeakSeconds, age)
+        * (1 - smoothstep(at.coveredRimTailStartSeconds, t.apertureRimEndSeconds, age));
+      if (Math.max(strength, exteriorRim, coveredRim) <= g.minByteRemoval) continue;
       active.push({ blast, strength, cover, exteriorLift, exteriorRim, coveredLift, coveredRim });
     }
 
@@ -364,7 +491,7 @@ export class SmokeBlastField {
 
     let result = source;
     for (const item of active) {
-      const portal = item.coveredLift > MIN_BYTE_REMOVAL ? this.portal(source, origin, item.blast) : null;
+      const portal = item.coveredLift > g.minByteRemoval ? this.portal(source, origin, item.blast) : null;
       const attenuated = attenuate(source, origin, item, this.positions, portal);
       if (attenuated !== source) result = result === source ? attenuated : minimumRuns(result, attenuated);
     }
@@ -376,12 +503,13 @@ export class SmokeBlastField {
 
   /** Retain equal output identities so rewinding can reuse their shadow projections. */
   private intern(runs: SmokeVoxelRuns): SmokeVoxelRuns {
-    if (runs.length > MAX_RECENT_RUNS) return runs;
-    let key = 0x811c9dc5;
+    const { maxRecentRuns, maxRecentShapes, fnv1aOffsetBasis, fnv1aPrime } = SMOKE_BLAST_CACHE;
+    if (runs.length > maxRecentRuns) return runs;
+    let key: number = fnv1aOffsetBasis;
     for (const [start, length, density] of runs) {
-      key = Math.imul(key ^ start, 0x01000193);
-      key = Math.imul(key ^ length, 0x01000193);
-      key = Math.imul(key ^ density, 0x01000193);
+      key = Math.imul(key ^ start, fnv1aPrime);
+      key = Math.imul(key ^ length, fnv1aPrime);
+      key = Math.imul(key ^ density, fnv1aPrime);
     }
     const previous = this.recent.get(key);
     if (previous !== undefined) {
@@ -389,7 +517,7 @@ export class SmokeBlastField {
       this.recentRunCount -= previous.length;
       this.recent.delete(key);
     }
-    while (this.recent.size >= MAX_RECENT_SHAPES || this.recentRunCount + runs.length > MAX_RECENT_RUNS) {
+    while (this.recent.size >= maxRecentShapes || this.recentRunCount + runs.length > maxRecentRuns) {
       const [oldestKey, oldest] = this.recent.entries().next().value!;
       this.recentRunCount -= oldest.length;
       this.recent.delete(oldestKey);
@@ -405,7 +533,7 @@ export class SmokeBlastField {
       this.runCount -= old.result.length;
       this.latest.delete(id);
     }
-    while (this.latest.size >= MAX_CACHED_CLOUDS || this.runCount + entry.result.length > MAX_CACHED_RUNS) {
+    while (this.latest.size >= SMOKE_BLAST_CACHE.maxCachedClouds || this.runCount + entry.result.length > SMOKE_BLAST_CACHE.maxCachedRuns) {
       const [key, oldest] = this.latest.entries().next().value!;
       this.runCount -= oldest.result.length;
       this.latest.delete(key);

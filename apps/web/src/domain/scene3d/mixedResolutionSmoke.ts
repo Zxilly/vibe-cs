@@ -48,12 +48,30 @@ import {
 } from './smokeResolveShader';
 import type { SmokeSceneLight, SmokeVolume } from './smokeVolume';
 
-const RECORD_WIDTH = 16 + 2 * SMOKE_BULLET_LIMIT;
-const RESOLVE_PADDING = 8;
+const SMOKE_PIPELINE_CONFIG = {
+  recordHeaderTexels: 16,
+  recordWidth: 16 + 2 * SMOKE_BULLET_LIMIT,
+  recordChannels: 4,
+  resolvePaddingPx: 8,
+  compositeRenderOrder: 31,
+  maxTileTextureWidth: 1024,
+  defaultDepthRange: [1, 1000] as const,
+  defaultSunDirection: [0, 1, 0] as const,
+  defaultSunColor: [1, 1, 1] as const,
+  defaultToneCurve: [0, 1, 0, 0] as const,
+  defaultToneRange: [1, 1, 16, 1] as const,
+  aabbCorners: 8,
+  tileIndexPairStride: 2,
+  webgpuFeatures: {
+    float32Blendable: 'float32-blendable',
+  },
+} as const;
+
 const HALF = HalfFloatType;
 const FULL = FloatType;
 
-type Plane = readonly [PixelFormat, typeof HALF | typeof FULL | typeof UnsignedByteType];
+type SmokeTargetDataType = typeof HALF | typeof FULL | typeof UnsignedByteType;
+type Plane = readonly [PixelFormat, SmokeTargetDataType];
 
 function createTarget(planes: readonly Plane[], stencil = false): RenderTarget {
   const buffer = new RenderTarget(1, 1, {
@@ -131,10 +149,11 @@ export type SmokeMomentFeatureSource =
 
 /** Mixed-resolution Hamburger moment accumulation requires FP32 render-target blending. */
 export function supportsSmokeMoments(renderer: SmokeMomentFeatureSource): boolean {
+  const feature = SMOKE_PIPELINE_CONFIG.webgpuFeatures.float32Blendable;
   const deviceFeatures = (renderer.backend as SmokeMomentBackend | undefined)?.device?.features;
-  if (deviceFeatures) return deviceFeatures.has('float32-blendable');
+  if (deviceFeatures) return deviceFeatures.has(feature);
   try {
-    return typeof renderer.hasFeature === 'function' && renderer.hasFeature('float32-blendable');
+    return typeof renderer.hasFeature === 'function' && renderer.hasFeature(feature);
   } catch {
     return false;
   }
@@ -204,7 +223,7 @@ export class MixedResolutionSmoke {
   private readonly noiseVolumeNode;
   private readonly noiseDitherNode;
   private readonly inverseProjection = uniform(new Matrix4());
-  private readonly depthRange = uniform(new Vector2(1, 1000));
+  private readonly depthRange = uniform(new Vector2(...SMOKE_PIPELINE_CONFIG.defaultDepthRange));
   private readonly rayDepthNode;
   private readonly raySize = uniform(new Vector2(1, 1));
   private readonly halfDepthNode;
@@ -273,10 +292,10 @@ export class MixedResolutionSmoke {
     this.halfDepthNode = texture(this.placeholderDepth);
     this.fullDepthNode = texture(this.placeholderDepth);
 
-    this.sunDirection = uniform(light.sunDirection?.value ?? new Vector3(0, 1, 0));
-    this.sunColor = uniform(light.sunColor?.value ?? new Vector3(1, 1, 1));
-    this.toneCurve = uniform(light.toneCurve?.value ?? new Vector4(0, 1, 0, 0));
-    this.toneRange = uniform(light.toneRange?.value ?? new Vector4(1, 1, 16, 1));
+    this.sunDirection = uniform(light.sunDirection?.value ?? new Vector3(...SMOKE_PIPELINE_CONFIG.defaultSunDirection));
+    this.sunColor = uniform(light.sunColor?.value ?? new Vector3(...SMOKE_PIPELINE_CONFIG.defaultSunColor));
+    this.toneCurve = uniform(light.toneCurve?.value ?? new Vector4(...SMOKE_PIPELINE_CONFIG.defaultToneCurve));
+    this.toneRange = uniform(light.toneRange?.value ?? new Vector4(...SMOKE_PIPELINE_CONFIG.defaultToneRange));
     this.actorProbesNode = texture3D(probes.actorProbes?.value ?? this.placeholderByte3D);
     this.probeOrigin = uniform(probes.probeOrigin?.value ?? new Vector3());
     this.probeInvSize = uniform(probes.probeInvSize?.value ?? new Vector3());
@@ -339,7 +358,7 @@ export class MixedResolutionSmoke {
     this.composite = new Mesh(this.quad, this.depthMaterial);
     this.composite.visible = false;
     this.composite.frustumCulled = false;
-    this.composite.renderOrder = 31;
+    this.composite.renderOrder = SMOKE_PIPELINE_CONFIG.compositeRenderOrder;
     this.passMesh = new Mesh(this.quad, this.depthMaterial);
     this.passMesh.frustumCulled = false;
     this.passScene.add(this.passMesh);
@@ -535,7 +554,7 @@ export class MixedResolutionSmoke {
       if (!this.frustum.intersectsBox(bounds)) continue;
       const depth = bounds.getCenter(this.point).applyMatrix4(camera.matrixWorldInverse).z;
       let left = width, bottom = height, right = 0, top = 0;
-      for (let i = 0; i < 8; ++i) {
+      for (let i = 0; i < SMOKE_PIPELINE_CONFIG.aabbCorners; ++i) {
         const point = this.point.set(
           i & 1 ? bounds.max.x : bounds.min.x,
           i & 2 ? bounds.max.y : bounds.min.y,
@@ -554,10 +573,11 @@ export class MixedResolutionSmoke {
         right = Math.max(right, x);
         top = Math.max(top, y);
       }
-      left = Math.max(0, Math.floor(left) - RESOLVE_PADDING);
-      bottom = Math.max(0, Math.floor(bottom) - RESOLVE_PADDING);
-      right = Math.min(width, Math.ceil(right) + RESOLVE_PADDING);
-      top = Math.min(height, Math.ceil(top) + RESOLVE_PADDING);
+      const pad = SMOKE_PIPELINE_CONFIG.resolvePaddingPx;
+      left = Math.max(0, Math.floor(left) - pad);
+      bottom = Math.max(0, Math.floor(bottom) - pad);
+      right = Math.min(width, Math.ceil(right) + pad);
+      top = Math.min(height, Math.ceil(top) + pad);
       const rect = this.fullRect;
       rect.set(Math.min(rect.x, left), Math.min(rect.y, bottom), Math.max(rect.z, right), Math.max(rect.w, top));
       binned.push({ volume, depth, left, bottom, right, top });
@@ -577,28 +597,29 @@ export class MixedResolutionSmoke {
   }
 
   private updateClouds(volumes: readonly SmokeVolume[], lists: readonly number[][]): void {
+    const { recordWidth, recordChannels, maxTileTextureWidth, tileIndexPairStride } = SMOKE_PIPELINE_CONFIG;
     const { history, light, locations } = this.atlas.update(volumes, this.invAtlasSize.value);
     if (history) this.historyAtlasNode.value = history;
     if (light) this.lightAtlasNode.value = light;
     if (!this.records || this.records.image.height < volumes.length) {
       this.records?.dispose();
       const rows = 2 ** Math.ceil(Math.log2(volumes.length));
-      this.records = new DataTexture(new Float32Array(4 * RECORD_WIDTH * rows), RECORD_WIDTH, rows, RGBAFormat, FloatType);
+      this.records = new DataTexture(new Float32Array(recordChannels * recordWidth * rows), recordWidth, rows, RGBAFormat, FloatType);
       this.records.minFilter = this.records.magFilter = NearestFilter;
       this.cloudRecordsNode.value = this.records;
     }
     const records = this.records.image.data as Float32Array;
-    volumes.forEach((volume, id) => volume.writeRecord(records, 4 * RECORD_WIDTH * id, locations[id]!));
+    volumes.forEach((volume, id) => volume.writeRecord(records, recordChannels * recordWidth * id, locations[id]!));
     this.records.needsUpdate = true;
 
-    let entries = 2 * lists.length;
+    let entries = tileIndexPairStride * lists.length;
     let capacity = 1;
     for (const list of lists) {
       entries += list.length;
       capacity = Math.max(capacity, list.length);
     }
     if (capacity > this.tileCapacity) this.setCapacity(2 ** Math.ceil(Math.log2(capacity)));
-    const width = Math.min(1024, entries), height = Math.ceil(entries / width);
+    const width = Math.min(maxTileTextureWidth, entries), height = Math.ceil(entries / width);
     if (!this.tiles || this.tiles.image.width * this.tiles.image.height < entries) {
       this.tiles?.dispose();
       this.tiles = new DataTexture(new Int32Array(width * height), width, height, RedIntegerFormat, IntType);
@@ -606,12 +627,12 @@ export class MixedResolutionSmoke {
       this.cloudTilesNode.value = this.tiles;
     }
     const data = this.tiles.image.data as Int32Array;
-    let pointer = 2 * lists.length;
+    let pointer = tileIndexPairStride * lists.length;
     lists.forEach((list, tile) => {
-      data[tile * 2] = pointer;
+      data[tile * tileIndexPairStride] = pointer;
       data.set(list, pointer);
       pointer += list.length;
-      data[tile * 2 + 1] = pointer;
+      data[tile * tileIndexPairStride + 1] = pointer;
     });
     this.tiles.needsUpdate = true;
   }

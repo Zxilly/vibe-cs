@@ -4,17 +4,26 @@ import type { ReplayBulletTrace } from '../../shared/desktop/dto';
 
 // The installed smoke-volume shader reserves 16 finite segments, with a
 // radial factor of 0.05 and a 100-unit taper as a segment reaches its impact.
-export const SMOKE_BULLET_LIMIT = 16;
-const LIMIT = SMOKE_BULLET_LIMIT;
-const RADIUS = 20;
+export const SMOKE_BULLET_CONFIG = {
+  limit: 16,
+  radius: 20,
+  lifetimeSeconds: 1,
+  recordStartColumn: 16,
+  impactTaperScale: 0.01,
+  shiftDistance: 20,
+  rayEpsilon: 1e-8,
+  rayMaskRadiusBiasSq: 1,
+} as const;
+
+export const SMOKE_BULLET_LIMIT = SMOKE_BULLET_CONFIG.limit;
+export const SMOKE_BULLET_SECONDS = SMOKE_BULLET_CONFIG.lifetimeSeconds;
 const AXES = ['x', 'y', 'z'] as const;
-export const SMOKE_BULLET_SECONDS = 1;
 
 /** Slab clip in volume-local Three coordinates, including the channel's width. */
 function intersectsSmoke(start: Vector3, delta: Vector3, low: Vector3, high: Vector3): boolean {
   let enter = 0, leave = 1;
   for (const axis of AXES) {
-    const min = low[axis] - RADIUS, max = high[axis] + RADIUS;
+    const min = low[axis] - SMOKE_BULLET_CONFIG.radius, max = high[axis] + SMOKE_BULLET_CONFIG.radius;
     if (delta[axis] === 0) {
       if (start[axis] < min || start[axis] > max) return false;
     } else {
@@ -30,8 +39,8 @@ function intersectsSmoke(start: Vector3, delta: Vector3, low: Vector3, high: Vec
 export class SmokeBulletChannels {
   readonly uniforms = {
     smokeBulletCount: { value: 0 },
-    smokeBulletStarts: { value: Array.from({ length: LIMIT }, () => new Vector4()) },
-    smokeBulletDeltas: { value: Array.from({ length: LIMIT }, () => new Vector4()) },
+    smokeBulletStarts: { value: Array.from({ length: SMOKE_BULLET_CONFIG.limit }, () => new Vector4()) },
+    smokeBulletDeltas: { value: Array.from({ length: SMOKE_BULLET_CONFIG.limit }, () => new Vector4()) },
   };
   private readonly start = new Vector3();
   private readonly delta = new Vector3();
@@ -41,7 +50,7 @@ export class SmokeBulletChannels {
     let count = 0;
     // The journal is chronological. Keep the newest intersecting shots when the
     // shader's list fills, so older healing channels yield to fresh impacts.
-    for (let i = traces.length - 1; i >= 0 && count < LIMIT; --i) {
+    for (let i = traces.length - 1; i >= 0 && count < SMOKE_BULLET_CONFIG.limit; --i) {
       const { tick: shot, start, end } = traces[i]!;
       const age = (tick - shot) / tickRate;
       if (shot < born || age >= SMOKE_BULLET_SECONDS) break;
@@ -65,11 +74,11 @@ export const SMOKE_BULLET_SHADER = `
 uint smokeBulletRayMask(vec3 origin, vec3 ray, int id, int count) {
   uint mask = 0u;
   for (int i = 0; i < count; i++) {
-    vec3 a = smokeRecord(id, 16 + i).xyz - origin, b = smokeRecord(id, 16 + ${LIMIT} + i).xyz;
+    vec3 a = smokeRecord(id, ${SMOKE_BULLET_CONFIG.recordStartColumn} + i).xyz - origin, b = smokeRecord(id, ${SMOKE_BULLET_CONFIG.recordStartColumn} + ${SMOKE_BULLET_CONFIG.limit} + i).xyz;
     vec3 start = a - ray * dot(a, ray), delta = b - ray * dot(b, ray);
-    float t = clamp(-dot(start, delta) / max(dot(delta, delta), 1e-8), 0., 1.);
+    float t = clamp(-dot(start, delta) / max(dot(delta, delta), ${SMOKE_BULLET_CONFIG.rayEpsilon}), 0., 1.);
     vec3 offset = start + t * delta;
-    if (dot(offset, offset) <= ${(RADIUS ** 2 + 1).toFixed(1)}) mask |= 1u << uint(i);
+    if (dot(offset, offset) <= ${(SMOKE_BULLET_CONFIG.radius ** 2 + SMOKE_BULLET_CONFIG.rayMaskRadiusBiasSq).toFixed(1)}) mask |= 1u << uint(i);
   }
   return mask;
 }
@@ -79,18 +88,18 @@ vec4 smokeBulletInfluence(vec3 p, uint mask, int id, int count) {
   vec3 axis = vec3(0.);
   for (int i = 0; i < count; i++) {
     if ((mask & (1u << uint(i))) == 0u) continue;
-    vec4 start = smokeRecord(id, 16 + i), dir = smokeRecord(id, 16 + ${LIMIT} + i);
+    vec4 start = smokeRecord(id, ${SMOKE_BULLET_CONFIG.recordStartColumn} + i), dir = smokeRecord(id, ${SMOKE_BULLET_CONFIG.recordStartColumn} + ${SMOKE_BULLET_CONFIG.limit} + i);
     vec3 fromStart = p - start.xyz;
     vec3 radial = fromStart - dir.xyz * clamp(dot(fromStart, dir.xyz) * dir.w, 0., 1.);
     float r2 = dot(radial, radial);
-    if (r2 < ${(RADIUS ** 2).toFixed(1)}) {
-      float atImpact = 1. - clamp(length(fromStart - dir.xyz) * 0.01, 0., 1.);
-      float fill = start.w + sqrt(r2) / ${RADIUS.toFixed(1)} + atImpact;
+    if (r2 < ${(SMOKE_BULLET_CONFIG.radius ** 2).toFixed(1)}) {
+      float atImpact = 1. - clamp(length(fromStart - dir.xyz) * ${SMOKE_BULLET_CONFIG.impactTaperScale}, 0., 1.);
+      float fill = start.w + sqrt(r2) / ${SMOKE_BULLET_CONFIG.radius.toFixed(1)} + atImpact;
       hole = max(hole, 1. - smoothstep(0., 1., fill));
       axis = mix(axis, -dir.xyz * sqrt(dir.w), hole);
     }
   }
-  vec3 shift = dot(axis, axis) > 0. ? normalize(axis) * (20. * hole * hole * hole) : vec3(0.);
+  vec3 shift = dot(axis, axis) > 0. ? normalize(axis) * (${SMOKE_BULLET_CONFIG.shiftDistance.toFixed(1)} * hole * hole * hole) : vec3(0.);
   return vec4(shift, hole);
 }
 `;

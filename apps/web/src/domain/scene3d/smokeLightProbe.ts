@@ -4,6 +4,27 @@ import type { MapLightProbe } from '../../data/mapSceneBinary';
 import type { Point3 } from './sceneMath';
 import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
 
+const SMOKE_LIGHT_PROBE_CONFIG = {
+  rgbaChannels: 4,
+  irradianceFaces: 6,
+  negativeFaceOffset: 3,
+  trilinearCorners: 8,
+  tileEdge: 8,
+  /** Keep at most 32 CPU fields (8 MiB) per map for replay seeks. */
+  maxCachedFields: 32,
+  /** IEEE 754 half-float encoding for 1.0 (unshadowed daylight fallback). */
+  halfFloatOne: 0x3c00,
+  sunByteScale: 255,
+  rgb9e5: {
+    exponentValues: 32,
+    exponentBias: 24,
+    exponentShift: 27,
+    mantissaMask: 0x1ff,
+    greenShift: 9,
+    blueShift: 18,
+  },
+} as const;
+
 type Axis = { origin: number; dx: number; dy: number; dz: number; extent: number };
 
 function boxDistance(a: number, b: number, c: number, axes: readonly Axis[]): number {
@@ -31,12 +52,15 @@ for (let cell = 0; cell < SMOKE_EDGE ** 3; cell++) {
   directions[offset] = x * x / lengthSquared;
   directions[offset + 1] = y * y / lengthSquared;
   directions[offset + 2] = z * z / lengthSquared;
-  faces[offset] = x < 0 ? 3 : 0;
-  faces[offset + 1] = y < 0 ? 4 : 1;
-  faces[offset + 2] = z < 0 ? 5 : 2;
+  faces[offset] = x < 0 ? SMOKE_LIGHT_PROBE_CONFIG.negativeFaceOffset : 0;
+  faces[offset + 1] = y < 0 ? SMOKE_LIGHT_PROBE_CONFIG.negativeFaceOffset + 1 : 1;
+  faces[offset + 2] = z < 0 ? SMOKE_LIGHT_PROBE_CONFIG.negativeFaceOffset + 2 : 2;
 }
 
-const sharedExponent = Float64Array.from({ length: 32 }, (_, i) => 2 ** (i - 24));
+const sharedExponent = Float64Array.from(
+  { length: SMOKE_LIGHT_PROBE_CONFIG.rgb9e5.exponentValues },
+  (_, i) => 2 ** (i - SMOKE_LIGHT_PROBE_CONFIG.rgb9e5.exponentBias),
+);
 
 function sampleLight(box: ProjectedBox, u: number, v: number, w: number, cell: number, target: Uint16Array): void {
   const { irradiance, sun, dimensions: [nx, ny, nz] } = box.probe;
@@ -64,26 +88,33 @@ function sampleLight(box: ProjectedBox, u: number, v: number, w: number, cell: n
   const weightX = directions[direction]!;
   const weightY = directions[direction + 1]!;
   const weightZ = directions[direction + 2]!;
-  for (let corner = 0; corner < 8; corner++) {
+  const {
+    rgbaChannels,
+    irradianceFaces,
+    trilinearCorners,
+    sunByteScale,
+    rgb9e5: { exponentShift, mantissaMask, greenShift, blueShift },
+  } = SMOKE_LIGHT_PROBE_CONFIG;
+  for (let corner = 0; corner < trilinearCorners; corner++) {
     const weight = (corner & 1 ? fx : 1 - fx) * (corner & 2 ? fy : 1 - fy) * (corner & 4 ? fz : 1 - fz);
     if (weight === 0) continue;
     const index = base + (corner & 1 ? dx : 0) + (corner & 2 ? dy : 0) + (corner & 4 ? dz : 0);
     if (sun.length > 1) visibility += weight * sun[index]!;
-    const baseWord = index * 6;
+    const baseWord = index * irradianceFaces;
     const wx = irradiance[baseWord + faceX]!;
     const wy = irradiance[baseWord + faceY]!;
     const wz = irradiance[baseWord + faceZ]!;
-    const kx = sharedExponent[wx >>> 27]! * weightX * weight;
-    const ky = sharedExponent[wy >>> 27]! * weightY * weight;
-    const kz = sharedExponent[wz >>> 27]! * weightZ * weight;
-    r += (wx & 511) * kx + (wy & 511) * ky + (wz & 511) * kz;
-    g += ((wx >>> 9) & 511) * kx + ((wy >>> 9) & 511) * ky + ((wz >>> 9) & 511) * kz;
-    b += ((wx >>> 18) & 511) * kx + ((wy >>> 18) & 511) * ky + ((wz >>> 18) & 511) * kz;
+    const kx = sharedExponent[wx >>> exponentShift]! * weightX * weight;
+    const ky = sharedExponent[wy >>> exponentShift]! * weightY * weight;
+    const kz = sharedExponent[wz >>> exponentShift]! * weightZ * weight;
+    r += (wx & mantissaMask) * kx + (wy & mantissaMask) * ky + (wz & mantissaMask) * kz;
+    g += ((wx >>> greenShift) & mantissaMask) * kx + ((wy >>> greenShift) & mantissaMask) * ky + ((wz >>> greenShift) & mantissaMask) * kz;
+    b += ((wx >>> blueShift) & mantissaMask) * kx + ((wy >>> blueShift) & mantissaMask) * ky + ((wz >>> blueShift) & mantissaMask) * kz;
   }
-  target[4 * cell] = DataUtils.toHalfFloat(r);
-  target[4 * cell + 1] = DataUtils.toHalfFloat(g);
-  target[4 * cell + 2] = DataUtils.toHalfFloat(b);
-  target[4 * cell + 3] = DataUtils.toHalfFloat((sun.length === 1 ? sun[0]! : visibility) / 255);
+  target[rgbaChannels * cell] = DataUtils.toHalfFloat(r);
+  target[rgbaChannels * cell + 1] = DataUtils.toHalfFloat(g);
+  target[rgbaChannels * cell + 2] = DataUtils.toHalfFloat(b);
+  target[rgbaChannels * cell + 3] = DataUtils.toHalfFloat((sun.length === 1 ? sun[0]! : visibility) / sunByteScale);
 }
 
 /** The installed smoke lighting compute samples each 20-unit cell at its center. */
@@ -102,10 +133,10 @@ export function bakeSmokeLight(probes: readonly MapLightProbe[], center: Point3,
     }),
   }));
   if (!boxes.length) {
-    target.fill(0x3c00);
+    target.fill(SMOKE_LIGHT_PROBE_CONFIG.halfFloatOne);
     return;
   }
-  const tile = 8;
+  const tile = SMOKE_LIGHT_PROBE_CONFIG.tileEdge;
   const radius = (tile - 1) * 0.5;
   const diameter = 2 * Math.sqrt(3) * radius * SMOKE_CELL;
   const distances = new Float64Array(boxes.length);
@@ -188,9 +219,9 @@ export function smokeLightField(probes: readonly MapLightProbe[], center: Point3
   let data = fields.get(key);
   if (data) fields.delete(key);
   else {
-    data = new Uint16Array(SMOKE_EDGE ** 3 * 4);
+    data = new Uint16Array(SMOKE_EDGE ** 3 * SMOKE_LIGHT_PROBE_CONFIG.rgbaChannels);
     bakeSmokeLight(probes, center, data);
-    if (fields.size === 32) fields.delete(fields.keys().next().value!);
+    if (fields.size === SMOKE_LIGHT_PROBE_CONFIG.maxCachedFields) fields.delete(fields.keys().next().value!);
   }
   fields.set(key, data);
   return data;

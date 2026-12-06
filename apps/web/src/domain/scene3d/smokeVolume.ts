@@ -12,14 +12,52 @@ import type { Point3 } from './sceneMath';
 import type { SmokeBlastLight } from './smokeBlast';
 
 const HALF = EDGE * CELL / 2;
-const SMOKE_DYE_MIX = 0.4;
 
-const DEFAULT_VOLUME_TINT: Point3 = [0.79, 0.75, 0.68];
-const NO_TINT: Point3 = [1, 1, 1];
+const SMOKE_VOLUME_CONFIG = {
+  dyeMix: 0.4,
+  defaultTint: [0.79, 0.75, 0.68] as Point3,
+  neutralTint: [1, 1, 1] as Point3,
+  lumaWeights: [0.2125, 0.7154, 0.0721] as Point3,
+  rgbByteScale: 255,
+  rgbaChannels: 4,
+  inactiveBlastTint: -1,
+  blast: {
+    maxRadiusSq: 260 ** 2,
+    ceilingBase: 104,
+    ceilingCoverDrop: 4,
+    ceilingUpperBandBoost: 45,
+    midHeightBase: 66,
+    midHeightCoverDrop: 11,
+    midHeightUpperBandBoost: 30,
+    tintSmoothstepMin: 0.73,
+    tintSmoothstepMax: 1,
+  },
+  depthBoundsSlack: {
+    base: 0.01,
+    distanceScale: 1e-6,
+  },
+  /** Float offsets into each packed RGBA32F cloud record row. */
+  recordFloatOffset: {
+    positionAndSlotX: 0,
+    occupiedMinAndSlotY: 4,
+    occupiedMaxAndSlotZ: 8,
+    state: 12,
+    tintAndLightFlag: 16,
+    dyeAndBulletCount: 20,
+    blastLight: 24,
+    occupiedBricks: 28,
+    blastOptics: 60,
+    bulletStarts: 64,
+  },
+  brickHalfWordMask: 0xffff,
+  brickHighWordShift: 16,
+} as const;
 
-const LUMA: Point3 = [0.2125, 0.7154, 0.0721];
-const luminance = ([red, green, blue]: Point3) => red * LUMA[0] + green * LUMA[1] + blue * LUMA[2];
-const VOLUME_BRIGHTNESS = luminance(DEFAULT_VOLUME_TINT);
+const luminance = ([red, green, blue]: Point3) =>
+  red * SMOKE_VOLUME_CONFIG.lumaWeights[0]
+  + green * SMOKE_VOLUME_CONFIG.lumaWeights[1]
+  + blue * SMOKE_VOLUME_CONFIG.lumaWeights[2];
+const VOLUME_BRIGHTNESS = luminance(SMOKE_VOLUME_CONFIG.defaultTint);
 const coreMass = new WeakMap<SmokeVoxelRuns, number>();
 
 function densityMass(runs: SmokeVoxelRuns): number {
@@ -68,13 +106,14 @@ function blendRuns(from: SmokeVoxelRuns, to: SmokeVoxelRuns, blend: number): Smo
  * uses a slightly weaker tint to fit the reconstructed light.
  */
 export function smokeTint(color: Point3 | undefined): Point3 {
-  if (color === undefined) return NO_TINT;
+  if (color === undefined) return SMOKE_VOLUME_CONFIG.neutralTint;
   const light = luminance(color);
-  if (light === 0) return NO_TINT;
+  if (light === 0) return SMOKE_VOLUME_CONFIG.neutralTint;
+  const mixWeight = SMOKE_VOLUME_CONFIG.dyeMix;
   return [
-    1 - SMOKE_DYE_MIX + SMOKE_DYE_MIX * color[0] / light,
-    1 - SMOKE_DYE_MIX + SMOKE_DYE_MIX * color[1] / light,
-    1 - SMOKE_DYE_MIX + SMOKE_DYE_MIX * color[2] / light,
+    1 - mixWeight + mixWeight * color[0] / light,
+    1 - mixWeight + mixWeight * color[1] / light,
+    1 - mixWeight + mixWeight * color[2] / light,
   ];
 }
 
@@ -92,7 +131,7 @@ export class SmokeVolume {
   private lightProbes: readonly MapLightProbe[] | null = null;
   private readonly lightCenter = new Vector3(NaN, NaN, NaN);
   private readonly bullets = new SmokeBulletChannels();
-  private readonly history = new Uint8Array(4 * EDGE ** 3);
+  private readonly history = new Uint8Array(SMOKE_VOLUME_CONFIG.rgbaChannels * EDGE ** 3);
   private readonly texture = new Data3DTexture(this.history, EDGE, EDGE, EDGE);
   private readonly uniform = {
     hasSmokeLightGrid: { value: false },
@@ -101,10 +140,10 @@ export class SmokeVolume {
     opacity: { value: 1 },
     smokeAge: { value: 0 },
     smokeClock: { value: 0 },
-    smokeTint: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
-    blastLight: { value: new Vector4(0, 0, 0, -1) },
+    smokeTint: { value: new Vector3(...SMOKE_VOLUME_CONFIG.defaultTint) },
+    blastLight: { value: new Vector4(0, 0, 0, SMOKE_VOLUME_CONFIG.inactiveBlastTint) },
     blastOptics: { value: new Vector4() },
-    smokeDye: { value: new Vector3(...DEFAULT_VOLUME_TINT) },
+    smokeDye: { value: new Vector3(...SMOKE_VOLUME_CONFIG.defaultTint) },
     occupiedMin: { value: new Vector3() },
     occupiedMax: { value: new Vector3() },
   };
@@ -182,8 +221,9 @@ export class SmokeVolume {
 
   setBlastLight(blast: SmokeBlastLight | null): void {
     const light = this.uniform.blastLight.value;
-    light.w = -1;
+    light.w = SMOKE_VOLUME_CONFIG.inactiveBlastTint;
     if (blast !== null && this.uniform.hasSmokeLightGrid.value) {
+      const cfg = SMOKE_VOLUME_CONFIG.blast;
       const centre = this.object.position;
       const x = blast.position[0] - centre.x;
       const y = blast.position[2] - centre.y;
@@ -192,12 +232,17 @@ export class SmokeVolume {
       const high = this.uniform.occupiedMax.value;
       const dx = Math.max(low.x - x, x - high.x, 0);
       const dz = Math.max(low.z - z, z - high.z, 0);
-      const ceiling = 104 - 4 * blast.cover + 45 * blast.upperBand;
-      if (dx * dx + dz * dz < 260 ** 2 && low.y < y + ceiling) {
-        const tint = blast.ambient * MathUtils.smoothstep(1 - blast.cover, 0.73, 1);
+      const ceiling = cfg.ceilingBase - cfg.ceilingCoverDrop * blast.cover + cfg.ceilingUpperBandBoost * blast.upperBand;
+      if (dx * dx + dz * dz < cfg.maxRadiusSq && low.y < y + ceiling) {
+        const tint = blast.ambient * MathUtils.smoothstep(1 - blast.cover, cfg.tintSmoothstepMin, cfg.tintSmoothstepMax);
         // A negative value marks an inactive blast, and zero keeps neutral attenuation.
         light.set(x, y, z, tint);
-        this.uniform.blastOptics.value.set(blast.direct, blast.ambient, 66 - 11 * blast.cover + 30 * blast.upperBand, ceiling);
+        this.uniform.blastOptics.value.set(
+          blast.direct,
+          blast.ambient,
+          cfg.midHeightBase - cfg.midHeightCoverDrop * blast.cover + cfg.midHeightUpperBandBoost * blast.upperBand,
+          ceiling,
+        );
       }
     }
   }
@@ -213,12 +258,12 @@ export class SmokeVolume {
     this.uniform.smokeClock.value = sample.serverSeconds;
     if (color !== this.previousColor) {
       this.previousColor = color;
-      this.uniform.smokeTint.value.fromArray(color === undefined ? DEFAULT_VOLUME_TINT : smokeTint(color));
+      this.uniform.smokeTint.value.fromArray(color === undefined ? SMOKE_VOLUME_CONFIG.defaultTint : smokeTint(color));
       if (color !== undefined) this.uniform.smokeTint.value.multiplyScalar(VOLUME_BRIGHTNESS);
       const dye = this.uniform.smokeDye.value;
-      if (color === undefined) dye.fromArray(DEFAULT_VOLUME_TINT);
-      else if (luminance(color) === 0) dye.fromArray(NO_TINT);
-      else dye.fromArray(color).multiplyScalar(1 / 255);
+      if (color === undefined) dye.fromArray(SMOKE_VOLUME_CONFIG.defaultTint);
+      else if (luminance(color) === 0) dye.fromArray(SMOKE_VOLUME_CONFIG.neutralTint);
+      else dye.fromArray(color).multiplyScalar(1 / SMOKE_VOLUME_CONFIG.rgbByteScale);
     }
     this.uniform.fieldMix.value = sample.blend;
     const previous = sample.previous, current = sample.current;
@@ -233,14 +278,14 @@ export class SmokeVolume {
     const channels = [previous.expanded, current.expanded, previous.core, current.core];
     for (const [channel, spans] of channels.entries()) {
       for (const [start, length, value] of spans) {
-        for (let i = start; i < start + length; i++) this.history[4 * i + channel] = value;
+        for (let i = start; i < start + length; i++) this.history[SMOKE_VOLUME_CONFIG.rgbaChannels * i + channel] = value;
       }
     }
     this.texture.needsUpdate = true;
     const runs = [...previous.expanded, ...current.expanded];
     if (!runs.length) return;
     writeSmokeBrickMask(this.uniform.occupiedBricks.value, runs);
-    let minX = EDGE, minY = EDGE, minZ = EDGE;
+    let minX: number = EDGE, minY: number = EDGE, minZ: number = EDGE;
     let maxX = 0, maxY = 0, maxZ = 0;
     for (const [start, length] of runs) {
       const end = start + length - 1;
@@ -264,7 +309,8 @@ export class SmokeVolume {
   depthBounds(target: Box3): Box3 {
     target.set(this.uniform.occupiedMin.value, this.uniform.occupiedMax.value).applyMatrix4(this.object.matrixWorld);
     // Match the slack used for static map bounds around float32 vertex transforms.
-    return target.expandByScalar(0.01 + Math.max(target.min.length(), target.max.length()) * 1e-6);
+    const { base, distanceScale } = SMOKE_VOLUME_CONFIG.depthBoundsSlack;
+    return target.expandByScalar(base + Math.max(target.min.length(), target.max.length()) * distanceScale);
   }
 
   get lightTexture(): Data3DTexture | null {
@@ -274,22 +320,24 @@ export class SmokeVolume {
   writeRecord(data: Float32Array, offset: number, slot: Vector3): void {
     const u = this.uniform, bullets = this.bullets.uniforms;
     const position = this.object.position;
-    data.set([position.x, position.y, position.z, slot.x], offset);
-    data.set([u.occupiedMin.value.x, u.occupiedMin.value.y, u.occupiedMin.value.z, slot.y], offset + 4);
-    data.set([u.occupiedMax.value.x, u.occupiedMax.value.y, u.occupiedMax.value.z, slot.z], offset + 8);
-    data.set([u.fieldMix.value, u.smokeAge.value, u.opacity.value, u.smokeClock.value], offset + 12);
-    data.set([u.smokeTint.value.x, u.smokeTint.value.y, u.smokeTint.value.z, Number(u.hasSmokeLightGrid.value)], offset + 16);
-    data.set([u.smokeDye.value.x, u.smokeDye.value.y, u.smokeDye.value.z, bullets.smokeBulletCount.value], offset + 20);
-    u.blastLight.value.toArray(data, offset + 24);
+    const off = SMOKE_VOLUME_CONFIG.recordFloatOffset;
+    const stride = SMOKE_VOLUME_CONFIG.rgbaChannels;
+    data.set([position.x, position.y, position.z, slot.x], offset + off.positionAndSlotX);
+    data.set([u.occupiedMin.value.x, u.occupiedMin.value.y, u.occupiedMin.value.z, slot.y], offset + off.occupiedMinAndSlotY);
+    data.set([u.occupiedMax.value.x, u.occupiedMax.value.y, u.occupiedMax.value.z, slot.z], offset + off.occupiedMaxAndSlotZ);
+    data.set([u.fieldMix.value, u.smokeAge.value, u.opacity.value, u.smokeClock.value], offset + off.state);
+    data.set([u.smokeTint.value.x, u.smokeTint.value.y, u.smokeTint.value.z, Number(u.hasSmokeLightGrid.value)], offset + off.tintAndLightFlag);
+    data.set([u.smokeDye.value.x, u.smokeDye.value.y, u.smokeDye.value.z, bullets.smokeBulletCount.value], offset + off.dyeAndBulletCount);
+    u.blastLight.value.toArray(data, offset + off.blastLight);
     // A float texel preserves all 16 bits in each half of an occupancy word.
     for (const [index, word] of u.occupiedBricks.value.entries()) {
-      data[offset + 28 + 2 * index] = word & 0xffff;
-      data[offset + 29 + 2 * index] = word >>> 16;
+      data[offset + off.occupiedBricks + 2 * index] = word & SMOKE_VOLUME_CONFIG.brickHalfWordMask;
+      data[offset + off.occupiedBricks + 2 * index + 1] = word >>> SMOKE_VOLUME_CONFIG.brickHighWordShift;
     }
-    u.blastOptics.value.toArray(data, offset + 60);
+    u.blastOptics.value.toArray(data, offset + off.blastOptics);
     for (let i = 0; i < bullets.smokeBulletCount.value; ++i) {
-      bullets.smokeBulletStarts.value[i]!.toArray(data, offset + 64 + 4 * i);
-      bullets.smokeBulletDeltas.value[i]!.toArray(data, offset + 64 + 4 * (SMOKE_BULLET_LIMIT + i));
+      bullets.smokeBulletStarts.value[i]!.toArray(data, offset + off.bulletStarts + stride * i);
+      bullets.smokeBulletDeltas.value[i]!.toArray(data, offset + off.bulletStarts + stride * (SMOKE_BULLET_LIMIT + i));
     }
   }
   dispose(): void {

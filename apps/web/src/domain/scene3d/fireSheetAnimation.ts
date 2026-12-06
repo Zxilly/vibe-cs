@@ -31,7 +31,16 @@ export function fireFrameAt(sequence: FireSequence, progress: number): FireSeque
 }
 // BasicMovement uses the previous displacement, damping at a 30 Hz
 // reference rate, then adds acceleration * dt² on each simulation step.
-export const FIRE_MOTION_STEP = 1 / 64;
+export const FIRE_ANIMATION_CONFIG = {
+  motionStepSeconds: 1 / 64,
+  dampingReferenceHz: 30,
+} as const;
+
+export const FIRE_MOTION_STEP = FIRE_ANIMATION_CONFIG.motionStepSeconds;
+
+export function fireStepDamping(perReferenceStep: number): number {
+  return perReferenceStep ** (FIRE_ANIMATION_CONFIG.dampingReferenceHz * FIRE_MOTION_STEP);
+}
 
 export function fireMovement(elapsed: number, velocity: number, acceleration: number, damping: number): number {
   const steps = Math.floor(elapsed / FIRE_MOTION_STEP);

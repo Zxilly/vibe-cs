@@ -1,8 +1,12 @@
+import { SMOKE_MOMENT_CONFIG } from './smokeRayShader';
+
+const M = SMOKE_MOMENT_CONFIG;
+
 /** Normalized power moments of optical absorbance on [-1, 1]. */
 export const SMOKE_MOMENTS = `
-const float SMOKE_NEAR = 6.5;
-const float SMOKE_FAR = 25735.92773438;
-const float LOG_RANGE = 8.2838410841;
+const float SMOKE_NEAR = ${M.near};
+const float SMOKE_FAR = ${M.far};
+const float LOG_RANGE = ${M.logRange};
 struct SmokePacket { vec3 colour; float coverage; vec2 bounds; float rayCoverage; };
 struct SmokeMoments { float tau; vec2 lower; vec4 upper; };
 
@@ -11,15 +15,15 @@ float smokeLogDepth(float z) {
 }
 
 float fourTapTau(float a) {
-  return -log(max(1. - a, 0.0001) * (1. - 0.75 * a) * (1. - 0.5 * a) * (1. - 0.25 * a));
+  return -log(max(1. - a, ${M.minTransmittance}) * (1. - 0.75 * a) * (1. - 0.5 * a) * (1. - 0.25 * a));
 }
 
 // Carry the calibrated replay transmission through the native four-tap
 // packet transfer. The replay density field has its own coverage calibration.
 float packetCoverage(float alpha) {
-  if (alpha >= 0.9999) return 1.;
-  float lo = 0., hi = min(alpha, 0.9999);
-  for (int i = 0; i < 13; ++i) {
+  if (alpha >= ${M.maxCoverage}) return 1.;
+  float lo = 0., hi = min(alpha, ${M.maxCoverage});
+  for (int i = 0; i < ${M.bisectionIterations}; ++i) {
     float mid = (lo + hi) * 0.5;
     if ((1. - mid) * (1. - 0.75 * mid) * (1. - 0.5 * mid) * (1. - 0.25 * mid) < 1. - alpha) hi = mid;
     else lo = mid;
@@ -29,11 +33,11 @@ float packetCoverage(float alpha) {
 
 SmokeMoments smokeMoments(SmokePacket packet) {
   SmokeMoments m = SmokeMoments(0., vec2(0.), vec4(0.));
-  if (packet.coverage < 1e-5) return m;
-  for (int i = 1; i <= 4; ++i) {
-    float s = float(i) * 0.25;
+  if (packet.coverage < ${M.minCoverage}) return m;
+  for (int i = 1; i <= ${M.tapCount}; ++i) {
+    float s = float(i) * ${M.tapStep};
     float z = mix(packet.bounds.x, packet.bounds.y, s), z2 = z * z;
-    float w = -log(1. - clamp(packet.coverage * s, 1e-5, 0.9999));
+    float w = -log(1. - clamp(packet.coverage * s, ${M.minCoverage}, ${M.maxCoverage}));
     m.tau += w;
     m.lower += w * vec2(z, z2);
     m.upper += w * z2 * vec4(z, z2, z2 * z, z2 * z2);
@@ -47,8 +51,8 @@ struct SmokeDistribution {
 };
 
 SmokeFactor factorMoments(vec2 lower, vec4 upper, float bias) {
-  vec2 a = mix(lower, vec2(0., 0.48), bias);
-  vec4 b = mix(upper, vec4(0., 0.451, 0., 0.45), bias);
+  vec2 a = mix(lower, vec2(${M.biasLower[0]}., ${M.biasLower[1]}), bias);
+  vec4 b = mix(upper, vec4(${M.biasUpper[0]}., ${M.biasUpper[1]}, ${M.biasUpper[2]}., ${M.biasUpper[3]}), bias);
   vec3 l0 = vec3(a, b.x);
   float d1 = a.y - a.x * a.x;
   vec2 l1 = (b.xy - l0.x * l0.yz) / d1;
@@ -72,7 +76,7 @@ vec4 solveMoments(SmokeFactor f, float q) {
 // Normalize the cubic, depress it and use the three-real-root solution. The
 // polynomial may become quadratic when q is at the degree-three quadrature node.
 bool momentRoots(vec4 c, out vec3 roots) {
-  if (abs(c.w) <= 1e-7 * max(abs(c.z), 1.)) return false;
+  if (abs(c.w) <= ${M.cubicLeadingTolerance} * max(abs(c.z), 1.)) return false;
   vec3 a = c.xyz / c.w;
   float shift = a.z / 3.;
   float p = a.y / 3. - shift * shift;
@@ -80,7 +84,7 @@ bool momentRoots(vec4 c, out vec3 roots) {
   if (!(p < 0.)) return false;
   float radius = sqrt(-p);
   float theta = acos(clamp(-q / (radius * radius * radius), -1., 1.)) / 3.;
-  float cs = cos(theta), sn = sin(theta) * 1.7320508075688772;
+  float cs = cos(theta), sn = sin(theta) * ${M.sqrt3};
   roots = radius * vec3(2. * cs, sn - cs, -sn - cs) - shift;
   return !any(isnan(roots)) && !any(isinf(roots));
 }
@@ -91,18 +95,18 @@ bool queryFraction(SmokeFactor factor, vec3 mean, float q, out float fraction) {
   if (!momentRoots(solveMoments(factor, q), z)) return false;
   vec3 dq = z - q;
   vec3 dz = vec3(z.y - z.x, z.z - z.y, z.z - z.x);
-  if (any(lessThan(abs(dq), vec3(1e-6))) || any(lessThan(abs(dz), vec3(1e-6)))) return false;
+  if (any(lessThan(abs(dq), vec3(${M.rootSeparationEpsilon}))) || any(lessThan(abs(dz), vec3(${M.rootSeparationEpsilon})))) return false;
   // Newton divided differences over (q, z0, z1, z2), evaluated
   // analytically against the first three normalized power moments.
   vec3 values = 1. - step(vec3(q), z);
-  float d01 = (values.x - 0.01) / dq.x;
+  float d01 = (values.x - ${M.newtonInitialValue}) / dq.x;
   float d12 = (values.y - values.x) / dz.x;
   float d23 = (values.z - values.y) / dz.y;
   float d012 = (d12 - d01) / dq.y;
   float d123 = (d23 - d12) / dz.z;
   float d0123 = (d123 - d012) / dq.z;
   float sum = q + z.x + z.y;
-  fraction = 0.01 + d01 * (mean.x - q)
+  fraction = ${M.newtonInitialValue} + d01 * (mean.x - q)
     + d012 * (mean.y - (q + z.x) * mean.x + q * z.x)
     + d0123 * (mean.z - sum * mean.y + (q * z.x + (q + z.x) * z.y) * mean.x - q * z.x * z.y);
   return !isnan(fraction) && !isinf(fraction);
@@ -110,30 +114,30 @@ bool queryFraction(SmokeFactor factor, vec3 mean, float q, out float fraction) {
 
 float smokeQuery(float tau, vec3 mean, SmokeFactor factor, SmokeFactor rescue, float depth) {
   float f;
-  vec3 bias = vec3(0., 0.48, 0.);
-  if (!queryFraction(factor, mix(mean, bias, 5e-6), depth, f)
-    && !queryFraction(rescue, mix(mean, bias, 5e-5), depth, f)) f = step(mean.x, depth);
+  vec3 bias = vec3(${M.biasMean[0]}., ${M.biasMean[1]}, ${M.biasMean[2]}.);
+  if (!queryFraction(factor, mix(mean, bias, ${M.primaryBias}), depth, f)
+    && !queryFraction(rescue, mix(mean, bias, ${M.rescueBias}), depth, f)) f = step(mean.x, depth);
   return exp(-tau * clamp(f, 0., 1.));
 }
 
 vec4 weightedSmoke(SmokePacket packet, SmokeMoments m) {
-  float weight = 4.;
-  if (m.tau >= 0.001001) {
+  float weight = ${M.tapCount}.;
+  if (m.tau >= ${M.minTau}) {
     vec2 lower = m.lower / m.tau;
     vec4 upper = m.upper / m.tau;
-    SmokeFactor factor = factorMoments(lower, upper, 5e-6);
-    SmokeFactor rescue = factorMoments(lower, upper, 5e-5);
+    SmokeFactor factor = factorMoments(lower, upper, ${M.primaryBias});
+    SmokeFactor rescue = factorMoments(lower, upper, ${M.rescueBias});
     weight = 0.;
-    for (int i = 1; i <= 4; ++i) {
-      float z = mix(packet.bounds.x, packet.bounds.y, float(i) * 0.25);
+    for (int i = 1; i <= ${M.tapCount}; ++i) {
+      float z = mix(packet.bounds.x, packet.bounds.y, float(i) * ${M.tapStep});
       weight += smokeQuery(m.tau, vec3(lower, upper.x), factor, rescue, z);
     }
   }
-  return vec4(packet.colour, 1.) * clamp(packet.coverage, 1e-5, 0.9999) * weight;
+  return vec4(packet.colour, 1.) * clamp(packet.coverage, ${M.minCoverage}, ${M.maxCoverage}) * weight;
 }
 
 vec4 compositeSmoke(float tau, vec4 weighted) {
   float a = 1. - exp(-tau);
-  return vec4(weighted.rgb * a / (weighted.a + 1e-5), a >= 0.9999 ? 1. : a);
+  return vec4(weighted.rgb * a / (weighted.a + ${M.compositeAlphaEpsilon}), a >= ${M.maxCoverage} ? 1. : a);
 }
 `;

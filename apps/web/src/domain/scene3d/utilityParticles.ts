@@ -34,11 +34,29 @@ export interface Glow {
   readonly color: Point3;
 }
 
+const PARTICLE_MATH_CONFIG = {
+  fnv1aOffsetBasis: 2_166_136_261,
+  fnv1aPrime: 16_777_619,
+  mulberryIncrement: 0x6d2b79f5,
+  uint32Range: 2 ** 32,
+  srgb: {
+    linearThresholdByte: 10.31475,
+    byteScale: 255,
+    linearSlope: 12.92,
+    offset: 0.055,
+    scale: 1.055,
+    gamma: 2.4,
+  },
+  goldenAngleRad: 2.399963,
+} as const;
+
 /** A number in [0, 1) that differs between two ids and never changes for one. */
 export function seedOf(text: string): number {
-  let hash = 2_166_136_261;
-  for (let index = 0; index < text.length; index += 1) hash = Math.imul(hash ^ text.charCodeAt(index), 16_777_619);
-  return (hash >>> 0) / 2 ** 32;
+  let hash: number = PARTICLE_MATH_CONFIG.fnv1aOffsetBasis;
+  for (let index = 0; index < text.length; index += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(index), PARTICLE_MATH_CONFIG.fnv1aPrime);
+  }
+  return (hash >>> 0) / PARTICLE_MATH_CONFIG.uint32Range;
 }
 
 /** A flame keeps its look while others appear and die: it is seeded by where it stands. */
@@ -46,13 +64,13 @@ export const flameSeed = (flame: Point3) => seedOf(flame.map((value) => Math.rou
 
 /** Mulberry32 over a seed: the same sequence for the same seed. */
 export function generator(seed: number): () => number {
-  let state = Math.floor(seed * 2 ** 32) >>> 0;
+  let state = Math.floor(seed * PARTICLE_MATH_CONFIG.uint32Range) >>> 0;
   return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
+    state = (state + PARTICLE_MATH_CONFIG.mulberryIncrement) >>> 0;
     let value = state;
     value = Math.imul(value ^ (value >>> 15), value | 1);
     value ^= value + Math.imul(value ^ (value >>> 7), value | 61);
-    return ((value ^ (value >>> 14)) >>> 0) / 2 ** 32;
+    return ((value ^ (value >>> 14)) >>> 0) / PARTICLE_MATH_CONFIG.uint32Range;
   };
 }
 
@@ -83,7 +101,11 @@ export function particleGrowth([start, end, bias]: readonly [number, number, num
 }
 
 export function particleLinearColor([r, g, b]: Point3): Point3 {
-  const channel = (value: number) => value <= 10.31475 ? value / (255 * 12.92) : ((value / 255 + 0.055) / 1.055) ** 2.4;
+  const { linearThresholdByte, byteScale, linearSlope, offset, scale, gamma } = PARTICLE_MATH_CONFIG.srgb;
+  const channel = (value: number) =>
+    value <= linearThresholdByte
+      ? value / (byteScale * linearSlope)
+      : ((value / byteScale + offset) / scale) ** gamma;
   return [channel(r), channel(g), channel(b)];
 }
 
@@ -95,7 +117,7 @@ export function smoothstep(from: number, to: number, value: number): number {
 export const easeOut = (value: number) => 1 - (1 - clamp01(value)) ** 3;
 
 /** The angle that spreads points over a disc without lining them up. */
-export const GOLDEN_ANGLE = 2.399963;
+export const GOLDEN_ANGLE = PARTICLE_MATH_CONFIG.goldenAngleRad;
 export const TAU = Math.PI * 2;
 
 /** Seconds since the record began, and its whole length. */

@@ -22,7 +22,7 @@ import type { MapLightProbe, MapLighting, MapScene } from '../../data/mapSceneBi
 import type { ParticleProfile, ParticleProfiles, UtilitySpriteAtlas } from '../../data/utilitySpriteBinary';
 import type { ReplayBulletTrace, ReplayFrameRecord, ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { FireBloomSmoke } from './fireBloomSmoke';
-import { FIRE_MOTION_STEP, fireFrameAt, fireMovement } from './fireSheetAnimation';
+import { fireFrameAt, fireMovement, fireStepDamping } from './fireSheetAnimation';
 import { GroundFireField } from './groundFireField';
 import { molotovSiteBirths } from './groundFireLayout';
 import { GroundFireSurface } from './groundFireSurface';
@@ -32,7 +32,7 @@ import { createDirectionalActorProbeUniforms, setActorLightProbeVolume } from '.
 import { effectLighting } from './mapAmbientEffects';
 import { tonemapCurve } from './mapSceneMath';
 import { createTexture } from './mapSceneTextures';
-import { createGlowMaterial, createPuffMaterial, SPRITE_PULL, type UtilityLightingUniforms } from './utilityEffectShaders';
+import { createGlowMaterial, createPuffMaterial, SPRITE_PULL, UTILITY_GLOW_CODE, type UtilityLightingUniforms } from './utilityEffectShaders';
 import { type Point3, sourcePoint } from './sceneMath';
 import { SmokeBlastField, type SmokeBlast } from './smokeBlast';
 import { opticalSmokeDensity, sampleSmokeField, type SmokeFieldFrame, type SmokeFieldSample } from './smokeField';
@@ -40,9 +40,9 @@ import { SMOKE_CELL, SMOKE_EDGE, SmokeRiseCache, smokeVoxelDensity, type SmokeVo
 import { SmokeSunShadows } from './smokeSunShadows';
 import { SmokeVolume, smokeTint } from './smokeVolume';
 import { SmokeNoiseTextures } from './smokeNoiseTexture';
-import { utilityLook } from './utilityLook';
+import { UTILITY_LOOK, utilityLook } from './utilityLook';
 import { projectedScorchByScene } from './worldDecals';
-import { ageOf, clamp01, easeOut, generator, type Glow, type GlowKind, GOLDEN_ANGLE,
+import { ageOf, clamp01, easeOut, generator, type Glow, GOLDEN_ANGLE,
   particleCurve, particleGrowth, particleLinearColor, particleRange, seedOf, smoothstep, TAU } from './utilityParticles';
 
 const { lerp } = MathUtils;
@@ -68,11 +68,25 @@ export interface Puff {
   readonly disc: boolean;
 }
 
-export const SMOKE_GROW_SECONDS = 1;
-// The recorded occupied grid appears before the visible smoke begins expanding.
-const SMOKE_VOLUME_ONSET_SECONDS = 0.5;
-const SMOKE_RISE_PHASES = 32;
-const SMOKE_RISE_OPACITY_GAIN = 1.8;
+const UTILITY_SMOKE_CONFIG = {
+  growSeconds: 1,
+  /** The recorded occupied grid appears before the visible smoke begins expanding. */
+  volumeOnsetSeconds: 0.5,
+  risePhases: 32,
+  riseOpacityGain: 1.8,
+  /** The Mirage network journals enter their terminal phase about three seconds before expiry. */
+  fadeSeconds: 3,
+  puffCount: 30,
+  /** Light grey; the map's light and tonemap make the final colour. */
+  albedo: 0.6,
+  defaultRadius: 144,
+  goldenStep: 0.618_034,
+} as const;
+
+export const SMOKE_GROW_SECONDS = UTILITY_SMOKE_CONFIG.growSeconds;
+const SMOKE_VOLUME_ONSET_SECONDS = UTILITY_SMOKE_CONFIG.volumeOnsetSeconds;
+const SMOKE_RISE_PHASES = UTILITY_SMOKE_CONFIG.risePhases;
+const SMOKE_RISE_OPACITY_GAIN = UTILITY_SMOKE_CONFIG.riseOpacityGain;
 const smokeRiseWeights = Array.from({ length: SMOKE_RISE_PHASES }, (_, phase) => {
   const progress = phase / SMOKE_RISE_PHASES;
   // Measure from the detonation so the front keeps rising as new shapes arrive.
@@ -84,11 +98,9 @@ const smokeRiseWeights = Array.from({ length: SMOKE_RISE_PHASES }, (_, phase) =>
     return 1 - (1 - unlock) * smoothstep(front - feather, front + feather, height);
   });
 });
-// The Mirage network journals enter their terminal phase about three seconds before expiry.
-export const SMOKE_FADE_SECONDS = 3;
-const SMOKE_PUFFS = 30;
-/** Light grey; the map's light and tonemap make the final colour. */
-const SMOKE_ALBEDO = 0.6;
+export const SMOKE_FADE_SECONDS = UTILITY_SMOKE_CONFIG.fadeSeconds;
+const SMOKE_PUFFS = UTILITY_SMOKE_CONFIG.puffCount;
+const SMOKE_ALBEDO = UTILITY_SMOKE_CONFIG.albedo;
 
 /** Growth 0 → 1 over the first second (fast, then settling); density 1 → 0 over the last three. */
 export function smokeEnvelope(age: number, life: number): { readonly growth: number; readonly density: number } {
@@ -119,7 +131,7 @@ export function smokeLayout(seed: number): readonly PuffSlot[] {
 
 /** A smoke cloud ~radius wide, sitting on the floor under its detonation point. */
 export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Puff[] {
-  const radius = record.radius ?? 144;
+  const radius = record.radius ?? UTILITY_SMOKE_CONFIG.defaultRadius;
   const { age, life } = ageOf(record, tick, tickRate);
   const { growth, density } = smokeEnvelope(age, life);
   if (density <= 0) return [];
@@ -143,7 +155,7 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
       alpha: (slot.core ? 0.95 : 0.88) * density ** 0.6,
       shade: SMOKE_ALBEDO * (0.84 + 0.16 * clamp01(slot.z + 0.5)),
       tint,
-      seed: (seed + index * 0.618_034) % 1,
+      seed: (seed + index * UTILITY_SMOKE_CONFIG.goldenStep) % 1,
       spin: slot.phase[0] + age * 0.06 * (index % 2 === 0 ? 1 : -1),
       thin: 1 - density,
       ground,
@@ -154,24 +166,65 @@ export function smokePuffs(record: ReplayProjectileRecord, tick: number, tickRat
 
 /* ── glows ────────────────────────────────────────────────────────────── */
 
-/** The shader's number for each kind. */
-const GLOW_KIND: Readonly<Record<GlowKind, number>> = {
-  proceduralOutline: -3, outline: -2, incendiaryClimb: -1.75, center: -1, incendiaryFill: -0.75, incendiaryFlame: -0.5,
-  molotovWarm: -0.25, tongue: 0, incendiaryGas: 0.25, molotovGas: 0.25, ctIgnitionBurst: 0.375, ctIgnitionSpray: 0.4375,
-  sprite: 1, ground: 2, groundContact: 2.25, heFlare: 3, heLens: 4, heFireball: 5,
-};
+const UTILITY_GLOW_CONFIG = {
+  flash: {
+    color: [0.78, 0.88, 1] as Point3,
+    defaultDurationSeconds: 0.25,
+    defaultRenderTint: [226, 244, 255] as const,
+    defaultRadius: 256,
+  },
+  decoy: {
+    sparkColor: [1, 0.82, 0.5] as Point3,
+    slotSeconds: 0.45,
+    popSeconds: 0.16,
+    seedStep: 0.754_877,
+    popProbability: 0.6,
+    sparkCount: 5,
+    liftZ: 6,
+  },
+  he: {
+    /** [254,158,94] sRGB */
+    flareTint: [0.991102, 0.341914, 0.111932] as Point3,
+    /** [255,188,154] sRGB */
+    lensTint: [1, 0.502886, 0.323143] as Point3,
+    defaultLensLifeSeconds: 0.1,
+    defaultLensFadeStart: 0.75,
+    defaultLensRadius: 1000,
+    defaultLensAlpha: 0.75,
+    lensLiftZ: 10,
+    defaultFlareDurationSeconds: 0.25,
+    defaultBriefFlareDurationSeconds: 0.1875,
+    defaultFlareScale: 6,
+    smokeCoverRange: [0.1, 0.7] as const,
+    fadeMaxStartSeconds: 0.27,
+    fadeLifeFraction: 0.8,
+    coreBirths: [0, 0.05, 0.1] as const,
+    groundCardCount: 3,
+  },
+} as const;
 
-const FLASH: Point3 = [0.78, 0.88, 1];
-const SPARK: Point3 = [1, 0.82, 0.5];
+const UTILITY_EFFECTS_CONFIG = {
+  noiseEdge: 256,
+  minInstanceCapacity: 8,
+  noGroundSentinel: -1e6,
+  /** Ambient light of the puffs, linear; tuned against the maps' sun and tonemap. */
+  ambientColor: [0.6, 0.61, 0.64] as Point3,
+  defaultDepthRange: [1, 1000] as const,
+  defaultMolotovRadiance: [6, 4, 3, 4] as const,
+  grenadeSpinRateHz: 1.6,
+  overviewScaleDistance: 250,
+  overviewMaxScale: 5,
+  flyingPhase: 'flying',
+  incendiaryKind: 'incendiary',
+  heKinds: new Set<string>(['he', 'he_event']),
+} as const;
+
 const WHITE_TINT = smokeTint(undefined);
 
-// Ordinary and smoke-brief HE roots each emit one particle_flare_001 at the detonation.
-const HE_FLARE_TINT: Point3 = [0.991102, 0.341914, 0.111932]; // [254,158,94] sRGB
-const HE_LENS_TINT: Point3 = [1, 0.502886, 0.323143]; // [255,188,154] sRGB
-
 function heLens(record: ReplayProjectileRecord, age: number, exposed: number, profile?: ParticleProfile): Glow | null {
-  const life = profile?.life?.[0] ?? 0.1;
-  const brief = (1 - exposed) * 1.15 * (1 - smoothstep(life * (profile?.fadeOut?.[0] ?? 0.75), life, age));
+  const he = UTILITY_GLOW_CONFIG.he;
+  const life = profile?.life?.[0] ?? he.defaultLensLifeSeconds;
+  const brief = (1 - exposed) * 1.15 * (1 - smoothstep(life * (profile?.fadeOut?.[0] ?? he.defaultLensFadeStart), life, age));
   const flash = exposed * 2 * (1 - smoothstep(0.032, 0.067, age));
   const ignition = smoothstep(0.038, 0.076, age);
   const glow = exposed * 0.25 * ignition * (1 - smoothstep(0.16, 0.22, age));
@@ -181,21 +234,22 @@ function heLens(record: ReplayProjectileRecord, age: number, exposed: number, pr
   const scatter = 0.04 * smoothstep(0.085, 0.145, age);
   const earlyGlow = 1 - smoothstep(0.083, 0.122, age);
   const spread = 0.25 * ignition * (1 - smoothstep(0.085, 0.13, age));
-  const radius = profile?.radius?.[0] ?? 1000;
+  const radius = profile?.radius?.[0] ?? he.defaultLensRadius;
   const width = 0.8 * radius * lerp(1, 2.45, exposed);
   const height = 0.48 * radius * lerp(2.3, 1.68 + spread, exposed);
-  const tint = profile?.color ? particleLinearColor(profile.color[0]) : HE_LENS_TINT;
+  const tint = profile?.color ? particleLinearColor(profile.color[0]) : he.lensTint;
   return {
-    position: [x, y, z + 10], width, height, kind: 'heLens',
-    intensity: profile?.alpha?.[0] ?? 0.75, seed: exposed, time: age, cover: 0,
+    position: [x, y, z + he.lensLiftZ], width, height, kind: 'heLens',
+    intensity: profile?.alpha?.[0] ?? he.defaultLensAlpha, seed: exposed, time: age, cover: 0,
     color: [tint[0] * white + glow, tint[1] * white + (0.18 + scatter - 0.025 * earlyGlow) * glow,
       tint[2] * white + (0.014 + scatter - 0.005 * earlyGlow) * glow],
   };
 }
 
 function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number, exposed: number, profiles?: ParticleProfiles): Glow | null {
+  const he = UTILITY_GLOW_CONFIG.he;
   const clear = profiles?.heFlare, brief = profiles?.heBriefFlare;
-  const duration = lerp(clear?.life?.[0] ?? 0.25, brief?.life?.[0] ?? 0.1875, smokeCover);
+  const duration = lerp(clear?.life?.[0] ?? he.defaultFlareDurationSeconds, brief?.life?.[0] ?? he.defaultBriefFlareDurationSeconds, smokeCover);
   if (age >= duration) return null;
   const t = age / duration;
   const random = generator(seedOf(record.id));
@@ -206,8 +260,8 @@ function heFlare(record: ReplayProjectileRecord, age: number, smokeCover: number
   const flash = 1 - 0.95 * exposed * smoothstep(0.034, 0.085, age);
   const afterglow = 0.24 * exposed * smoothstep(0.09, 0.14, age);
   const flashGain = 1 + 0.15 * exposed * (1 - smoothstep(0.035, 0.08, age));
-  const tint = clear?.color ? particleLinearColor(clear.color[0]) : HE_FLARE_TINT;
-  const scale = clear?.radiusScale ?? 6;
+  const tint = clear?.color ? particleLinearColor(clear.color[0]) : he.flareTint;
+  const scale = clear?.radiusScale ?? he.defaultFlareScale;
   return {
     position: record.position, width: radius * growth * scale * (1 - 0.5 * smoothstep(0.02, 0.15, age)), height: 0,
     kind: 'heFlare', intensity: (flash + afterglow) * (1 - clamp01((t - fadeStart) / (1 - fadeStart))), seed: angle, time: age,
@@ -220,9 +274,10 @@ export function explosionGlows(
   record: ReplayProjectileRecord, tick: number, tickRate: number, smokeCover = 0, atlas?: UtilitySpriteAtlas,
 ): readonly Glow[] {
   if (atlas === undefined || tick < record.start_tick || tick >= record.end_tick) return [];
+  const he = UTILITY_GLOW_CONFIG.he;
   const { age, life } = ageOf(record, tick, tickRate);
-  const fade = 1 - smoothstep(Math.min(0.27, life * 0.8), life, age);
-  const exposed = 1 - smoothstep(0.1, 0.7, smokeCover);
+  const fade = 1 - smoothstep(Math.min(he.fadeMaxStartSeconds, life * he.fadeLifeFraction), life, age);
+  const exposed = 1 - smoothstep(he.smokeCoverRange[0], he.smokeCoverRange[1], smokeCover);
   const glows = heFireball(record, age, smokeCover, exposed, fade, atlas);
   const flash = heFlare(record, age, smokeCover, exposed, atlas.particles);
   if (flash !== null) glows.push(flash);
@@ -231,17 +286,16 @@ export function explosionGlows(
   return glows;
 }
 
-const CORE_BIRTHS = [0, 0.05, 0.1] as const;
-
 function heFireball(record: ReplayProjectileRecord, age: number, cover: number, exposed: number, fade: number, atlas: UtilitySpriteAtlas): Glow[] {
+  const he = UTILITY_GLOW_CONFIG.he;
   const glows: Glow[] = [];
   const random = generator(seedOf(record.id + ':fireball'));
   const [x, y, z] = record.position;
   const ringStart = random() * TAU;
   const rise = exposed * smoothstep(0.16, 0.245, age);
   const sheetRate = 1 + 0.8 * exposed + 1.15 * rise;
-  const coreBirths = atlas.particles?.heCore.birthTimes ?? CORE_BIRTHS;
-  for (let index = 0; index < coreBirths.length + 3; index += 1) {
+  const coreBirths = atlas.particles?.heCore.birthTimes ?? he.coreBirths;
+  for (let index = 0; index < coreBirths.length + he.groundCardCount; index += 1) {
     const ground = index >= coreBirths.length;
     const profile = ground ? atlas.particles?.heGround : atlas.particles?.heCore;
     const delay = ground ? 0 : coreBirths[index]! * (1 - 0.12 * exposed);
@@ -249,7 +303,7 @@ function heFireball(record: ReplayProjectileRecord, age: number, cover: number, 
     const life = lerp(1, 0.5, cover) * particleRange(profile?.life ?? (ground ? [1.5, 6] : [1, 2]), random());
     const radius = particleRange(profile?.radius ?? (ground ? [75, 125] : [90, 180]), random()) * (ground ? lerp(1, 0.8, cover) : 1);
     const spin = TAU * random();
-    const direction = ground ? ringStart + (index - coreBirths.length) * TAU / 3 : TAU * random();
+    const direction = ground ? ringStart + (index - coreBirths.length) * TAU / he.groundCardCount : TAU * random();
     const speed = ground ? particleRange(profile?.speed ?? [25, 200], random()) : 20;
     const sequence = random();
     if (elapsed < 0 || elapsed >= life || (delay > 0 && cover >= 0.5)) continue;
@@ -258,7 +312,7 @@ function heFireball(record: ReplayProjectileRecord, age: number, cover: number, 
     const [initial, final, bias] = profile?.growth ?? [0.333, 1, 1 / 1.23];
     const size = particleGrowth([initial + 0.10 * exposed, final, bias], u);
     const drag = profile?.drag ?? 0;
-    const damping = (1 - drag) ** (FIRE_MOTION_STEP * 30);
+    const damping = fireStepDamping(1 - drag);
     const acceleration = profile?.gravity?.[2] ?? 0;
     const advect = drag > 0 ? fireMovement(elapsed, speed, 0, damping) : speed * elapsed;
     const lift = drag > 0 && acceleration !== 0 ? fireMovement(elapsed, 0, acceleration, damping) : 0;
@@ -284,42 +338,45 @@ export function flashGlows(
   record: ReplayProjectileRecord, tick: number, tickRate: number,
   profile?: Pick<ParticleProfile, 'life' | 'radius' | 'alpha' | 'renderTint' | 'fadeOut'>,
 ): readonly Glow[] {
+  const fl = UTILITY_GLOW_CONFIG.flash;
   const { age } = ageOf(record, tick, tickRate);
-  const duration = profile?.life?.[0] ?? 0.25;
+  const duration = profile?.life?.[0] ?? fl.defaultDurationSeconds;
   if (age >= duration) return [];
-  const [r, g, b] = profile?.renderTint ?? [226, 244, 255];
-  const tint: Point3 = [FLASH[0] * (r / 226), FLASH[1] * (g / 244), FLASH[2] * (b / 255)];
+  const [r, g, b] = profile?.renderTint ?? fl.defaultRenderTint;
+  const [refR, refG, refB] = fl.defaultRenderTint;
+  const tint: Point3 = [fl.color[0] * (r / refR), fl.color[1] * (g / refG), fl.color[2] * (b / refB)];
   const fade = profile?.fadeOut?.[0] ?? 1;
   const strength = (profile?.alpha?.[0] ?? 1) * (fade > 0 ? clamp01((1 - age / duration) / fade) : 1);
-  return [{ position: record.position, width: profile?.radius?.[0] ?? 256, height: 0,
+  return [{ position: record.position, width: profile?.radius?.[0] ?? fl.defaultRadius, height: 0,
     kind: 'sprite', intensity: strength, seed: seedOf(record.id), time: age, cover: 0, color: tint }];
 }
 
-const DECOY_SLOT_SECONDS = 0.45;
-const DECOY_POP_SECONDS = 0.16;
-
 /** Decoy: a pop of sparks at irregular, seeded moments, like the gunfire it fakes. */
 export function decoyGlows(record: ReplayProjectileRecord, tick: number, tickRate: number): readonly Glow[] {
+  const dc = UTILITY_GLOW_CONFIG.decoy;
   const { age } = ageOf(record, tick, tickRate);
   const seed = seedOf(record.id);
-  const slot = Math.floor(age / DECOY_SLOT_SECONDS);
+  const slot = Math.floor(age / dc.slotSeconds);
   const glows: Glow[] = [];
   for (const index of [slot - 1, slot]) {
     if (index < 0) continue;
-    const random = generator((seed + index * 0.754_877) % 1);
-    if (random() > 0.6) continue;
-    const since = age - (index * DECOY_SLOT_SECONDS + random() * (DECOY_SLOT_SECONDS - DECOY_POP_SECONDS));
-    if (since < 0 || since > DECOY_POP_SECONDS) continue;
-    const t = since / DECOY_POP_SECONDS;
+    const random = generator((seed + index * dc.seedStep) % 1);
+    if (random() > dc.popProbability) continue;
+    const since = age - (index * dc.slotSeconds + random() * (dc.slotSeconds - dc.popSeconds));
+    if (since < 0 || since > dc.popSeconds) continue;
+    const t = since / dc.popSeconds;
     const [x, y, z] = record.position;
-    glows.push({ position: [x, y, z + 6], width: 22 * (1 - t * 0.5), height: 0, kind: 'sprite', intensity: 1.4 * (1 - t), seed, time: age, cover: 0.2, color: SPARK });
-    for (let spark = 0; spark < 5; spark += 1) {
+    glows.push({
+      position: [x, y, z + dc.liftZ], width: 22 * (1 - t * 0.5), height: 0, kind: 'sprite',
+      intensity: 1.4 * (1 - t), seed, time: age, cover: 0.2, color: dc.sparkColor,
+    });
+    for (let spark = 0; spark < dc.sparkCount; spark += 1) {
       const angle = random() * TAU;
       const rise = random();
       const travel = 18 + 26 * random();
       glows.push({
-        position: [x + Math.cos(angle) * travel * t, y + Math.sin(angle) * travel * t, z + 6 + (rise * 30 - 40 * t) * t],
-        width: 5 + 4 * (1 - t), height: 0, kind: 'sprite', intensity: 1.2 * (1 - t), seed, time: age, cover: 0.3, color: SPARK,
+        position: [x + Math.cos(angle) * travel * t, y + Math.sin(angle) * travel * t, z + dc.liftZ + (rise * 30 - 40 * t) * t],
+        width: 5 + 4 * (1 - t), height: 0, kind: 'sprite', intensity: 1.2 * (1 - t), seed, time: age, cover: 0.3, color: dc.sparkColor,
       });
     }
   }
@@ -332,11 +389,11 @@ export function effectParts(
   siteBirths?: ReadonlyMap<string, number>, ignitionHeading?: number,
 ): { readonly puffs: readonly Puff[]; readonly glows: readonly Glow[] } {
   switch (utilityLook(record.kind)) {
-    case 'smoke': return { puffs: record.smoke_field === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
-    case 'fire': return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets, siteBirths, ignitionHeading) };
-    case 'he': return { puffs: [], glows: explosionGlows(record, tick, tickRate, smokeCover, heAtlas) };
-    case 'flash': return { puffs: [], glows: flashGlows(record, tick, tickRate, heAtlas?.particles?.flash) };
-    case 'decoy': return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
+    case UTILITY_LOOK.smoke: return { puffs: record.smoke_field === undefined ? smokePuffs(record, tick, tickRate) : [], glows: [] };
+    case UTILITY_LOOK.fire: return { puffs: [], glows: fireGlows(record, tick, tickRate, fireSheets, siteBirths, ignitionHeading) };
+    case UTILITY_LOOK.he: return { puffs: [], glows: explosionGlows(record, tick, tickRate, smokeCover, heAtlas) };
+    case UTILITY_LOOK.flash: return { puffs: [], glows: flashGlows(record, tick, tickRate, heAtlas?.particles?.flash) };
+    case UTILITY_LOOK.decoy: return { puffs: [], glows: decoyGlows(record, tick, tickRate) };
     case null: return { puffs: [], glows: [] };
   }
 }
@@ -378,7 +435,10 @@ export function grenadeSpin(record: ReplayProjectileRecord, tick: number, tickRa
   const theta = random() * TAU;
   const lean = random() * 0.6 - 0.3;
   const flat = Math.sqrt(1 - lean * lean);
-  return { axis: [Math.cos(theta) * flat, Math.sin(theta) * flat, lean], angle: ((tick - record.start_tick) / tickRate) * TAU * 1.6 };
+  return {
+    axis: [Math.cos(theta) * flat, Math.sin(theta) * flat, lean],
+    angle: ((tick - record.start_tick) / tickRate) * TAU * UTILITY_EFFECTS_CONFIG.grenadeSpinRateHz,
+  };
 }
 
 /* ── GPU objects ──────────────────────────────────────────────────────── */
@@ -389,7 +449,7 @@ export function grenadeSpin(record: ReplayProjectileRecord, tick: number, tickRa
  */
 export type GrenadeFactory = (projectile: ReplayProjectileRecord) => Object3D;
 
-const EFFECT_NOISE_EDGE = 256;
+const EFFECT_NOISE_EDGE = UTILITY_EFFECTS_CONFIG.noiseEdge;
 let effectNoiseTable: Uint8Array<ArrayBuffer> | undefined;
 
 /** Two bands of tileable value noise in red and green. */
@@ -465,7 +525,7 @@ class InstanceLayer<T> {
     this.mesh.visible = items.length > 0;
     if (items.length === 0) return;
     if (items.length > this.capacity) {
-      this.capacity = Math.max(8, 2 ** Math.ceil(Math.log2(items.length)));
+      this.capacity = Math.max(UTILITY_EFFECTS_CONFIG.minInstanceCapacity, 2 ** Math.ceil(Math.log2(items.length)));
       const geometry = new InstancedBufferGeometry();
       geometry.setIndex(QUAD.index!.clone());
       geometry.setAttribute('position', QUAD.getAttribute('position').clone());
@@ -552,8 +612,6 @@ function relative(point: Point3, centre: Point3, out: Float32Array, at: number):
   return Math.hypot(x, y, z);
 }
 
-/** Ambient light of the puffs, linear; tuned against the maps' sun and tonemap. */
-const AMBIENT: Point3 = [0.6, 0.61, 0.64];
 /** Without a map: a neutral sun and an identity tonemap, x (0 x + 1) / (x (0 x + 0) + 1). */
 const NO_MAP_TONE = { curve: new Vector4(0, 1, 0, 0), range: new Vector4(1, 1, 16, 1) };
 
@@ -592,11 +650,11 @@ export class UtilityEffects {
     toneRange: uniform(NO_MAP_TONE.range.clone()),
     sunDirection: uniform(new Vector3(0, 1, 0)),
     sunColor: uniform(new Vector3(1, 1, 1)),
-    ambientColor: uniform(new Vector3(...AMBIENT)),
+    ambientColor: uniform(new Vector3(...UTILITY_EFFECTS_CONFIG.ambientColor)),
     noiseMap: texture(this.noise),
     sceneDepth: texture(this.placeholderDepth),
     hasSceneDepth: uniform(0),
-    depthRange: uniform(new Vector2(1, 1000)),
+    depthRange: uniform(new Vector2(...UTILITY_EFFECTS_CONFIG.defaultDepthRange)),
   };
 
   private readonly linearOutputFlag = {
@@ -652,7 +710,7 @@ export class UtilityEffects {
   private readonly heHeatSlot = this.makeSlot();
   private readonly heFlameSlot = this.makeSlot();
   private readonly heSmokeSlot = this.makeSlot();
-  private readonly molotovRadiance = uniform(new Vector4(6, 4, 3, 4));
+  private readonly molotovRadiance = uniform(new Vector4(...UTILITY_EFFECTS_CONFIG.defaultMolotovRadiance));
 
   private readonly nativeFireMaterial = createGlowMaterial({
     lighting: this.lighting,
@@ -755,11 +813,12 @@ export class UtilityEffects {
     this.spriteAtlas = atlas;
     this.setSlot(this.flashSlot, atlas?.flashSprite == null ? null : createTexture(atlas.flashSprite, true, 'clamp'));
     const warm = atlas?.particles?.molotovWarm, gas = atlas?.particles?.molotovGas;
+    const [defaultWarm, defaultWarmBloom, defaultGas, defaultGasBloom] = UTILITY_EFFECTS_CONFIG.defaultMolotovRadiance;
     this.molotovRadiance.value.set(
-      warm?.overbright ?? 6,
-      warm?.bloomOverbright ?? 4,
-      gas?.overbright ?? 3,
-      gas?.bloomOverbright ?? 4,
+      warm?.overbright ?? defaultWarm,
+      warm?.bloomOverbright ?? defaultWarmBloom,
+      gas?.overbright ?? defaultGas,
+      gas?.bloomOverbright ?? defaultGasBloom,
     );
     // The installed main emitter selects sequence IDs zero through two.
     const sheets = groundFireSheets(atlas, supportsHdr);
@@ -934,7 +993,7 @@ export class UtilityEffects {
     const liveVolumes = new Set<string>();
     for (const projectile of projectiles) {
       if (!projectile.active) continue;
-      if (projectile.phase === 'flying') {
+      if (projectile.phase === UTILITY_EFFECTS_CONFIG.flyingPhase) {
         liveFlying.add(projectile.id);
         this.updateFlying(projectile, tick, tickRate);
       } else if (projectile.smoke_field !== undefined) {
@@ -968,7 +1027,7 @@ export class UtilityEffects {
         volume.setBulletTraces(bulletTraces, tick, tickRate, projectile.start_tick);
       } else {
         liveEffects.add(projectile.id);
-        const cover = projectile.kind === 'he' || projectile.kind === 'he_event'
+        const cover = UTILITY_EFFECTS_CONFIG.heKinds.has(projectile.kind)
           ? blastSmokeCover(projectile, projectiles, tickRate) : 0;
         this.updateEffect(projectile, tick, tickRate, cover);
       }
@@ -1012,12 +1071,12 @@ export class UtilityEffects {
         shape!.set([puff.size, puff.alpha, puff.shade, puff.disc ? 1 : 0], index * 4);
         tint!.set(puff.tint ?? WHITE_TINT, index * 3);
         // The shader compares world heights: Source Z is world Y.
-        motion!.set([puff.seed, puff.spin, puff.thin, puff.ground === -Infinity ? -1e6 : puff.ground], index * 4);
+        motion!.set([puff.seed, puff.spin, puff.thin, puff.ground === -Infinity ? UTILITY_EFFECTS_CONFIG.noGroundSentinel : puff.ground], index * 4);
         return reach + puff.size;
       });
       const fields: [string, number][] = [['glowCentre', 3], ['glowShape', 4], ['glowMotion', 3], ['glowColor', 3]];
-      if (utilityLook(projectile.kind) === 'fire') fields.push(['fireCropped', 4], ['fireUncropped', 4]);
-      if (utilityLook(projectile.kind) === 'he') fields.push(['heHeatRect', 4], ['heFlameRect', 4], ['heSmokeRect', 4], ['heSmokeCrop', 4]);
+      if (utilityLook(projectile.kind) === UTILITY_LOOK.fire) fields.push(['fireCropped', 4], ['fireUncropped', 4]);
+      if (utilityLook(projectile.kind) === UTILITY_LOOK.he) fields.push(['heHeatRect', 4], ['heFlameRect', 4], ['heSmokeRect', 4], ['heSmokeCrop', 4]);
       const glows = new InstanceLayer<Glow>(this.glowMaterial, fields, (glow, [at, shape, motion, color, cropped, uncropped, smokeRect, smokeCrop], index, centre) => {
         if (glow.fireFrame !== undefined) {
           cropped!.set(glow.fireFrame.cropped, index * 4);
@@ -1031,7 +1090,7 @@ export class UtilityEffects {
         }
         const reach = relative(glow.position, centre, at!, index * 3);
         const weights = glow.receiverWeights;
-        shape!.set([glow.width, weights?.[3] ?? glow.heFrames?.exposed ?? glow.height, GLOW_KIND[glow.kind], glow.intensity], index * 4);
+        shape!.set([glow.width, weights?.[3] ?? glow.heFrames?.exposed ?? glow.height, UTILITY_GLOW_CODE[glow.kind], glow.intensity], index * 4);
         motion!.set(weights
           ? [weights[0], weights[1], weights[2]]
           : [glow.seed, glow.trailLift ?? glow.time,
@@ -1041,16 +1100,16 @@ export class UtilityEffects {
       });
       const group = new Group();
       group.add(puffs.mesh, glows.mesh);
-      visual = { group, puffs, glows, smoke: utilityLook(projectile.kind) === 'smoke', shown: { puffs: [], centre: projectile.position } };
+      visual = { group, puffs, glows, smoke: utilityLook(projectile.kind) === UTILITY_LOOK.smoke, shown: { puffs: [], centre: projectile.position } };
       this.effects.set(projectile.id, visual);
       this.root.add(group);
     }
     visual.group.position.fromArray(sourcePoint(projectile.position));
     const look = utilityLook(projectile.kind);
-    const nativeFire = this.fireSheets !== undefined && look === 'fire';
-    const nativeHe = this.spriteAtlas !== null && look === 'he';
+    const nativeFire = this.fireSheets !== undefined && look === UTILITY_LOOK.fire;
+    const nativeHe = this.spriteAtlas !== null && look === UTILITY_LOOK.he;
     let birthTicks: ReadonlyMap<string, number> | undefined;
-    if (look === 'fire') {
+    if (look === UTILITY_LOOK.fire) {
       birthTicks = this.molotovBirths.get(projectile.id);
       if (!birthTicks) {
         birthTicks = molotovSiteBirths(this.replayFrames, projectile);
@@ -1063,8 +1122,9 @@ export class UtilityEffects {
       this.smokeNoise ??= new SmokeNoiseTextures(this.spriteAtlas);
       visual.field.update(projectile, tick, tickRate, birthTicks, this.smokeNoise.volume);
     }
+    const isIncendiary = projectile.kind === UTILITY_EFFECTS_CONFIG.incendiaryKind;
     let heading: number | undefined;
-    if (nativeFire && projectile.kind === 'incendiary') {
+    if (nativeFire && isIncendiary) {
       heading = this.incendiaryHeadings.get(projectile.id);
       if (heading === undefined) {
         heading = incendiaryHeading(this.replayFrames, projectile, tickRate);
@@ -1073,13 +1133,13 @@ export class UtilityEffects {
     }
     const { puffs, glows } = effectParts(projectile, tick, tickRate, smokeCover, this.fireSheets, this.spriteAtlas ?? undefined, birthTicks, heading);
     const showFlare = nativeHe && glows.some(({ kind }) => kind === 'heFlare' || kind === 'heLens');
-    const nativeFlash = this.flashSlot.current !== null && utilityLook(projectile.kind) === 'flash';
+    const nativeFlash = this.flashSlot.current !== null && look === UTILITY_LOOK.flash;
     visual.glows.mesh.material = nativeFire
-      ? (projectile.kind === 'incendiary' ? this.nativeIncendiaryMaterial : this.nativeFireMaterial)
+      ? (isIncendiary ? this.nativeIncendiaryMaterial : this.nativeFireMaterial)
       : nativeHe ? this.nativeHeMaterial : nativeFlash ? this.flashMaterial : this.glowMaterial;
     visual.shown = { puffs, centre: projectile.position };
     visual.puffs.set(farToNear(puffs, this.eye), projectile.position);
-    if (nativeFire && projectile.kind === 'incendiary') {
+    if (nativeFire && isIncendiary) {
       visual.incendiary = sortIncendiary([...glows], this.fireForward);
       visual.glows.set(visual.incendiary, projectile.position);
     } else if (nativeHe) {
@@ -1091,7 +1151,7 @@ export class UtilityEffects {
       visual.glows.set(glows, projectile.position);
     }
     const bloomMaterial = showFlare ? this.heBloomMaterial : nativeFire
-      ? (projectile.kind === 'incendiary' ? this.incendiaryBloomMaterial : this.fireBloomMaterial)
+      ? (isIncendiary ? this.incendiaryBloomMaterial : this.fireBloomMaterial)
       : null;
     if (bloomMaterial && !visual.bloom) {
       visual.bloom = new Mesh(visual.glows.mesh.geometry, bloomMaterial);
@@ -1108,7 +1168,9 @@ export class UtilityEffects {
   /** Reorder blended particles when their camera changes during a pause. */
   prepare(camera: Camera, overview = false): void {
     for (const { object, scale } of this.flying.values()) {
-      const size = overview ? Math.max(1, Math.min(5, object.position.distanceTo(camera.position) / 250)) : 1;
+      const size = overview
+        ? Math.max(1, Math.min(UTILITY_EFFECTS_CONFIG.overviewMaxScale, object.position.distanceTo(camera.position) / UTILITY_EFFECTS_CONFIG.overviewScaleDistance))
+        : 1;
       object.scale.copy(scale).multiplyScalar(size);
     }
     camera.getWorldDirection(this.nextFireForward);

@@ -4,13 +4,28 @@ import type { MapBatch, MapScene } from '../../data/mapSceneBinary';
 import { mapBatchBounds } from './mapBatchBounds';
 import type { Point3 } from './sceneMath';
 
-const CELL = 128;
-const STEP = 18;
-// Neighboring fire anchors share one geometry scan. Each cached tile retains its own faces.
-const GROUP = 4;
-const HEIGHT = 128;
+const GROUND_FIRE_SURFACE_CONFIG = {
+  cellSize: 128,
+  stepHeight: 18,
+  /** Neighboring fire anchors share one geometry scan; each cached tile retains its own faces. */
+  groupEdge: 4,
+  levelHeight: 128,
+  /** PlaceOnGround plus its radius contribution. */
+  climbOffset: 5 + 0.35 * 10,
+  climbProbeLiftZ: 3,
+  climbMaxFloorDelta: 8,
+  floorNormalZThreshold: 0.65,
+  maxCachedTiles: 128,
+  opaqueMaterialAlpha: 'opaque',
+} as const;
+
+const SURFACE_BUCKET = {
+  floors: 'floors',
+  walls: 'walls',
+} as const;
+
+const { cellSize: CELL, stepHeight: STEP, groupEdge: GROUP, levelHeight: HEIGHT } = GROUND_FIRE_SURFACE_CONFIG;
 const DOWN = new Vector3(0, 0, -1);
-const CLIMB_OFFSET = 5 + 0.35 * 10; // PlaceOnGround plus its radius contribution.
 
 interface SurfaceTile {
   floors: Triangle[];
@@ -66,7 +81,8 @@ export class GroundFireSurface {
 
   /** Find the exposed face at the foot of a wall or stair riser. */
   climbContact(from: Point3, x: number, y: number): FireClimbContact | null {
-    const probeZ = from[2] + 3;
+    const { climbProbeLiftZ, climbOffset, climbMaxFloorDelta } = GROUND_FIRE_SURFACE_CONFIG;
+    const probeZ = from[2] + climbProbeLiftZ;
     const hit = this.segment([from[0], from[1], probeZ], [x, y, probeZ], true);
     if (!hit) return null;
     const wallX = from[0] + (x - from[0]) * hit.fraction;
@@ -75,10 +91,10 @@ export class GroundFireSurface {
     const sign = nx * (x - from[0]) + ny * (y - from[1]) > 0 ? -1 : 1;
     const length = Math.hypot(nx, ny);
     const normal: Point3 = [sign * nx / length, sign * ny / length, 0];
-    const px = wallX + CLIMB_OFFSET * normal[0], py = wallY + CLIMB_OFFSET * normal[1];
+    const px = wallX + climbOffset * normal[0], py = wallY + climbOffset * normal[1];
     const floor = this.land(from, px, py);
-    if (floor === null || Math.abs(floor - from[2]) > 8) return null;
-    return { position: [px, py, floor + 3], normal };
+    if (floor === null || Math.abs(floor - from[2]) > climbMaxFloorDelta) return null;
+    return { position: [px, py, floor + climbProbeLiftZ], normal };
   }
 
   private segment(from: Point3, to: Point3, wallsOnly: boolean): { fraction: number; face: Triangle } | null {
@@ -139,7 +155,9 @@ export class GroundFireSurface {
         const minX = Math.min(x0, x1, x2), maxX = Math.max(x0, x1, x2);
         const minY = Math.min(y0, y1, y2), maxY = Math.max(y0, y1, y2);
         const tri = new Triangle(vertex(positions, a), vertex(positions, b), vertex(positions, c));
-        const kind = Math.abs(tri.getNormal(normal).z) > 0.65 ? 'floors' : 'walls';
+        const kind = Math.abs(tri.getNormal(normal).z) > GROUND_FIRE_SURFACE_CONFIG.floorNormalZThreshold
+          ? SURFACE_BUCKET.floors
+          : SURFACE_BUCKET.walls;
         for (let j = 0; j < GROUP; j++) {
           if (minY > yCuts[j + 1]! || maxY < yCuts[j]!) continue;
           for (let k = 0; k < GROUP; k++) {
@@ -150,7 +168,7 @@ export class GroundFireSurface {
     };
     for (const batch of this.map.batches) {
       const material = this.map.materials[batch.material]!;
-      if (batch.overlay || material.alpha !== 'opaque' || material.water !== null) continue;
+      if (batch.overlay || material.alpha !== GROUND_FIRE_SURFACE_CONFIG.opaqueMaterialAlpha || material.water !== null) continue;
       if (batch.sections.length === 0) {
         const { min, max } = mapBatchBounds(batch.positions);
         if (max.z >= lz && min.z <= hz && max.x >= lx && min.x <= hx && max.y >= ly && min.y <= hy) collect(batch, 0, batch.indices.length);
@@ -166,7 +184,7 @@ export class GroundFireSurface {
       for (let k = 0; k < GROUP; k++) {
         const tileKey = `${gx + k},${gy + j},${level}`;
         if (this.tiles.has(tileKey)) continue;
-        if (this.tiles.size >= 128) this.tiles.delete(this.tiles.keys().next().value!);
+        if (this.tiles.size >= GROUND_FIRE_SURFACE_CONFIG.maxCachedTiles) this.tiles.delete(this.tiles.keys().next().value!);
         this.tiles.set(tileKey, cells[j * GROUP + k]!);
       }
     }

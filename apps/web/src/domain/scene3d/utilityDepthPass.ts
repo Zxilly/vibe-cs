@@ -7,6 +7,11 @@ import { RenderTarget, type WebGPURenderer } from 'three/webgpu';
 import type { MapSceneObjects } from './mapSceneObjects';
 import type { UtilityEffects } from './utilityEffects';
 
+const UTILITY_DEPTH_CONFIG = {
+  /** Wait for two full passes at the same view before paying to populate a cache. */
+  stationaryFramesThreshold: 3,
+} as const;
+
 function depthTarget(width: number, height: number): RenderTarget {
   // Smoke only samples the depth attachment. One color channel is enough.
   return new RenderTarget(width, height, {
@@ -71,9 +76,8 @@ export class UtilityDepthPass {
       this.mapDepthValid = false;
     }
 
-    // Wait for two full passes at the same view before paying to populate a cache.
-    if (this.stationaryFrames < 3) this.stationaryFrames += 1;
-    return this.stationaryFrames >= 3;
+    if (this.stationaryFrames < UTILITY_DEPTH_CONFIG.stationaryFramesThreshold) this.stationaryFrames += 1;
+    return this.stationaryFrames >= UTILITY_DEPTH_CONFIG.stationaryFramesThreshold;
   }
 
   private renderDepth(camera: PerspectiveCamera, target: RenderTarget, map: MapSceneObjects | null): void {

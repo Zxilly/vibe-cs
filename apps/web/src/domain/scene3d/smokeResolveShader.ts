@@ -40,6 +40,7 @@ import {
 import { NodeMaterial, type Node, type TextureNode, type UniformNode } from 'three/webgpu';
 
 import {
+  SMOKE_MOMENT_CONFIG,
   buildSmokeMoments,
   buildWeightedSmoke,
   createSmokeRayHelpers,
@@ -50,10 +51,43 @@ import {
 } from './smokeRayShader';
 import { tslLinearToSrgb } from './tslCommon';
 
-const SMOKE_NEAR = 6.5;
-const SMOKE_FAR = 25735.92773438;
-const INV_SMOKE_NEAR = 1 / SMOKE_NEAR;
-const INV_SMOKE_SPAN = 1 / (1 / SMOKE_NEAR - 1 / SMOKE_FAR);
+const INV_SMOKE_NEAR = 1 / SMOKE_MOMENT_CONFIG.near;
+const INV_SMOKE_SPAN = 1 / (1 / SMOKE_MOMENT_CONFIG.near - 1 / SMOKE_MOMENT_CONFIG.far);
+
+const SMOKE_RESOLVE_CONFIG = {
+  depthEpsilon: 1e-6,
+  behindBoundMargin: 0.0005,
+  toleranceBase: 0.0012,
+  toleranceNearStart: 0.97,
+  toleranceNearSpan: 0.03,
+  toleranceNearDrop: 0.00116,
+  sigmaBase: 0.0009,
+  sigmaNearStart: 0.9,
+  sigmaNearSpan: 0.1,
+  sigmaNearDrop: 0.00084,
+  minWeightTotal: 1e-5,
+  maxCompatibleDepthDelta: 32.0,
+  edgeDepthDelta: 32.0,
+  denseCoverageThreshold: 0.9,
+  opaqueDepthBias: 2.0,
+  minOutputThreshold: 1e-5,
+  edgeStencilRef: 1,
+} as const;
+
+const SMOKE_PASS_OUTPUT = {
+  rayPacket: 'rayPacket',
+  rayBounds: 'rayBounds',
+  rayCoverage: 'rayCoverage',
+  momentTau: 'momentTau',
+  momentLower: 'momentLower',
+  momentUpper: 'momentUpper',
+  halfTau: 'halfTau',
+  halfWeighted: 'halfWeighted',
+  halfBounds: 'halfBounds',
+  halfCoverage: 'halfCoverage',
+  fineTauOut: 'fineTauOut',
+  fineWeightedOut: 'fineWeightedOut',
+} as const;
 
 const textureSize2D = (tex: TextureNode): Node<'ivec2'> => textureSize(tex, int(0)) as unknown as Node<'ivec2'>;
 const minIVec2 = (a: Node<'ivec2'>, b: Node<'ivec2'>): Node<'ivec2'> =>
@@ -117,7 +151,7 @@ function readSmokeTap(
     .and(tap.x.lessThan(rectMax.x))
     .and(tap.y.lessThan(rectMax.y));
   const z = viewDepthFromRaw(textureLoad(inputs.coarseDepth, tap, int(0)).x, depthRange);
-  const relative = abs(d.sub(bilateralDepth(z))).div(max(d, float(1e-6)));
+  const relative = abs(d.sub(bilateralDepth(z))).div(max(d, float(SMOKE_RESOLVE_CONFIG.depthEpsilon)));
   const tau = select(inRect, textureLoad(inputs.coarseTau, tap, int(0)).x, float(0.0));
   const colour = vec4(0.0).toVar();
   If(tau.greaterThan(0.0), () => {
@@ -180,10 +214,13 @@ function resolveSmoke(
     .and(taus.w.greaterThan(0.0));
 
   If(anyTau, () => {
-    If(allTau.and(tslSmokeLogDepth(dstZ).greaterThan(bound.y.add(0.0005))), () => {
+    const cfg = SMOKE_RESOLVE_CONFIG;
+    If(allTau.and(tslSmokeLogDepth(dstZ).greaterThan(bound.y.add(cfg.behindBoundMargin))), () => {
       relative.assign(vec4(0.0));
     });
-    const tolerance = float(0.0012).sub(max(d.sub(0.97).div(0.03), float(0.0)).mul(0.00116));
+    const tolerance = float(cfg.toleranceBase).sub(
+      max(d.sub(cfg.toleranceNearStart).div(cfg.toleranceNearSpan), float(0.0)).mul(cfg.toleranceNearDrop),
+    );
     const exceedsTolerance = relative.x.greaterThanEqual(tolerance)
       .or(relative.y.greaterThanEqual(tolerance))
       .or(relative.z.greaterThanEqual(tolerance))
@@ -191,11 +228,13 @@ function resolveSmoke(
 
     const fallbackUsed = float(0.0).equal(1.0).toVar();
     If(exceedsTolerance, () => {
-      const sigma = float(0.0009).sub(max(d.sub(0.9).div(0.1), float(0.0)).mul(0.00084));
+      const sigma = float(cfg.sigmaBase).sub(
+        max(d.sub(cfg.sigmaNearStart).div(cfg.sigmaNearSpan), float(0.0)).mul(cfg.sigmaNearDrop),
+      );
       const scaled = relative.div(sigma);
       weights.mulAssign(exp(scaled.mul(scaled).mul(-0.5)));
       const total = dot(weights, vec4(1.0));
-      If(total.lessThan(1e-5), () => {
+      If(total.lessThan(cfg.minWeightTotal), () => {
         fallbackUsed.assign(true);
         const nearZ = t00.z.toVar();
         const nearTau = t00.tau.toVar();
@@ -219,7 +258,7 @@ function resolveSmoke(
           nearCol.assign(t10.colour);
           nearCov.assign(t10.coverage);
         });
-        compatible.assign(abs(dstZ.sub(nearZ)).lessThan(32.0).or(dstZ.greaterThanEqual(nearZ)));
+        compatible.assign(abs(dstZ.sub(nearZ)).lessThan(cfg.maxCompatibleDepthDelta).or(dstZ.greaterThanEqual(nearZ)));
         If(compatible.and(nearTau.greaterThan(0.0)), () => {
           outTau.assign(nearTau);
           outWeighted.assign(nearCol);
@@ -277,9 +316,9 @@ export function createSmokePacketMaterial(
 ): NodeMaterial {
   const mat = baseSmokeMaterial(clipRect);
   const helpers = createSmokeRayHelpers(ctx);
-  const outPacket = property('vec4', 'rayPacket');
-  const outBounds = property('vec4', 'rayBounds');
-  const outCoverage = property('vec4', 'rayCoverage');
+  const outPacket = property('vec4', SMOKE_PASS_OUTPUT.rayPacket);
+  const outBounds = property('vec4', SMOKE_PASS_OUTPUT.rayBounds);
+  const outCoverage = property('vec4', SMOKE_PASS_OUTPUT.rayCoverage);
 
   const compute = Fn(() => {
     const pixel = screenCoordinate.xy.toIVec2();
@@ -311,14 +350,14 @@ export function createSmokeMomentMaterial(
   mat.blendSrc = OneFactor;
   mat.blendDst = OneFactor;
 
-  const outTau = property('vec4', 'momentTau');
-  const outLower = property('vec4', 'momentLower');
-  const outUpper = property('vec4', 'momentUpper');
+  const outTau = property('vec4', SMOKE_PASS_OUTPUT.momentTau);
+  const outLower = property('vec4', SMOKE_PASS_OUTPUT.momentLower);
+  const outUpper = property('vec4', SMOKE_PASS_OUTPUT.momentUpper);
 
   const compute = Fn(() => {
     const pixel = screenCoordinate.xy.toIVec2();
     const rgba = textureLoad(rayPacket, pixel, int(0));
-    If(rgba.w.lessThan(1e-5), () => {
+    If(rgba.w.lessThan(SMOKE_MOMENT_CONFIG.minCoverage), () => {
       Discard();
     });
     const bounds = textureLoad(rayBounds, pixel, int(0)).xy;
@@ -350,7 +389,7 @@ export function createSmokeColourMaterial(
     const result = vec4(0.0).toVar();
     If(tau.greaterThan(0.0), () => {
       const rgba = textureLoad(rayPacket, pixel, int(0));
-      const colour = rgba.rgb.div(max(rgba.w, float(1e-5)));
+      const colour = rgba.rgb.div(max(rgba.w, float(SMOKE_MOMENT_CONFIG.minCoverage)));
       const bounds = textureLoad(rayBounds, pixel, int(0)).xy;
       const lower = textureLoad(lowerMoments, pixel, int(0)).xy;
       const upper = textureLoad(upperMoments, pixel, int(0));
@@ -370,10 +409,10 @@ export function createSmokeHalfMaterial(
   reproject: SmokeReprojectInputs,
 ): NodeMaterial {
   const mat = baseSmokeMaterial(clipRect);
-  const outTau = property('vec4', 'halfTau');
-  const outWeighted = property('vec4', 'halfWeighted');
-  const outBounds = property('vec4', 'halfBounds');
-  const outCoverage = property('vec4', 'halfCoverage');
+  const outTau = property('vec4', SMOKE_PASS_OUTPUT.halfTau);
+  const outWeighted = property('vec4', SMOKE_PASS_OUTPUT.halfWeighted);
+  const outBounds = property('vec4', SMOKE_PASS_OUTPUT.halfBounds);
+  const outCoverage = property('vec4', SMOKE_PASS_OUTPUT.halfCoverage);
 
   const compute = Fn(() => {
     const pixel = screenCoordinate.xy.toIVec2();
@@ -403,11 +442,12 @@ export function createSmokeEdgeMaskMaterial(
   quarterCoverage: TextureNode,
   quarterRect: UniformNode<'vec4', Vector4>,
 ): NodeMaterial {
+  const cfg = SMOKE_RESOLVE_CONFIG;
   const mat = baseSmokeMaterial(clipRect);
   mat.colorWrite = false;
   mat.stencilWrite = true;
   mat.stencilFunc = AlwaysStencilFunc;
-  mat.stencilRef = 1;
+  mat.stencilRef = cfg.edgeStencilRef;
   mat.stencilZPass = ReplaceStencilOp;
 
   const helpers = createSmokeRayHelpers(ctx);
@@ -428,14 +468,14 @@ export function createSmokeEdgeMaskMaterial(
     const { viewRay, alongZ } = helpers.viewRayForMask(uv);
 
     const needsFine = float(0.0).equal(1.0).toVar();
-    If(delta.greaterThanEqual(alongZ.mul(32.0)), () => {
+    If(delta.greaterThanEqual(alongZ.mul(cfg.edgeDepthDelta)), () => {
       const cMin = reproject.coarseRect.xy.toIVec2();
       const cMax = reproject.coarseRect.zw.toIVec2();
       const inside = nearest.x.greaterThanEqual(cMin.x)
         .and(nearest.y.greaterThanEqual(cMin.y))
         .and(nearest.x.lessThan(cMax.x))
         .and(nearest.y.lessThan(cMax.y));
-      const dense = inside.and(textureLoad(reproject.coarseCoverage, nearest, int(0)).x.greaterThan(0.9)).toVar();
+      const dense = inside.and(textureLoad(reproject.coarseCoverage, nearest, int(0)).x.greaterThan(cfg.denseCoverageThreshold)).toVar();
       const qMin = quarterRect.xy.toIVec2();
       const qMax = quarterRect.zw.toIVec2();
       const insideQ = q.x.greaterThanEqual(qMin.x)
@@ -443,11 +483,11 @@ export function createSmokeEdgeMaskMaterial(
         .and(q.x.lessThan(qMax.x))
         .and(q.y.lessThan(qMax.y));
       If(insideQ, () => {
-        dense.assign(dense.or(textureLoad(quarterCoverage, q, int(0)).x.greaterThan(0.9)));
+        dense.assign(dense.or(textureLoad(quarterCoverage, q, int(0)).x.greaterThan(cfg.denseCoverageThreshold)));
       });
       const skip = float(0.0).equal(1.0).toVar();
       If(dense, () => {
-        If(nearestZ.sub(dstZ).lessThan(32.0), () => {
+        If(nearestZ.sub(dstZ).lessThan(cfg.edgeDepthDelta), () => {
           skip.assign(true);
         }).Else(() => {
           const resolved = resolveSmoke(reproject, depthRange, uv, dstZ);
@@ -462,9 +502,9 @@ export function createSmokeEdgeMaskMaterial(
           helpers.smokeCandidate(
             uv,
             ray,
-            dstZ.div(alongZ).sub(2.0),
-            minimumZ.div(alongZ).sub(2.0),
-            maximumZ.div(alongZ).sub(2.0),
+            dstZ.div(alongZ).sub(cfg.opaqueDepthBias),
+            minimumZ.div(alongZ).sub(cfg.opaqueDepthBias),
+            maximumZ.div(alongZ).sub(cfg.opaqueDepthBias),
             depthRange.x.div(alongZ),
           ),
         );
@@ -490,12 +530,12 @@ export function createSmokeEdgeRayMaterial(
   const mat = baseSmokeMaterial(clipRect);
   mat.stencilWrite = true;
   mat.stencilFunc = EqualStencilFunc;
-  mat.stencilRef = 1;
+  mat.stencilRef = SMOKE_RESOLVE_CONFIG.edgeStencilRef;
   mat.stencilWriteMask = 0;
 
   const helpers = createSmokeRayHelpers(ctx);
-  const outTau = property('vec4', 'fineTauOut');
-  const outWeighted = property('vec4', 'fineWeightedOut');
+  const outTau = property('vec4', SMOKE_PASS_OUTPUT.fineTauOut);
+  const outWeighted = property('vec4', SMOKE_PASS_OUTPUT.fineWeightedOut);
 
   const compute = Fn(() => {
     const pixel = screenCoordinate.xy.toIVec2();
@@ -545,7 +585,7 @@ export function createSmokeCompositeMaterial(
       const ray = helpers.smokeRay(uv);
       const packet = helpers.marchSmoke(uv, pixel, ray, helpers.rayAlongZ(ray), dstZ, depthRange.x);
       const a = float(1.0).sub(exp(tslFourTapTau(packet.coverage).negate()));
-      If(a.lessThan(1e-5), () => {
+      If(a.lessThan(SMOKE_RESOLVE_CONFIG.minOutputThreshold), () => {
         Discard();
       });
       rgba.assign(vec4(packet.colour.mul(a), a));
@@ -560,13 +600,13 @@ export function createSmokeCompositeMaterial(
         tau.assign(result.tau);
         weighted.assign(result.weighted);
       });
-      If(tau.lessThan(1e-5), () => {
+      If(tau.lessThan(SMOKE_RESOLVE_CONFIG.minOutputThreshold), () => {
         Discard();
       });
       rgba.assign(tslCompositeSmoke(tau, weighted));
     }
 
-    const unpremultiplied = rgba.rgb.div(max(rgba.w, float(1e-5)));
+    const unpremultiplied = rgba.rgb.div(max(rgba.w, float(SMOKE_RESOLVE_CONFIG.minOutputThreshold)));
     const encoded = select(ctx.mapOutputLinear.greaterThan(0.5), unpremultiplied, tslLinearToSrgb(unpremultiplied));
     return vec4(encoded.mul(rgba.w), rgba.w);
   })();

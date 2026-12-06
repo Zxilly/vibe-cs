@@ -1,12 +1,24 @@
 import type { Point3 } from './sceneMath';
 
-export const SMOKE_EDGE = 32;
-export const SMOKE_CELL = 20;
-const BRICK_EDGE = 4;
-const MAX_RISE_SHAPES = 64;
-const MAX_RISE_RUNS = SMOKE_EDGE ** 3;
+export const SMOKE_GRID_CONFIG = {
+  edge: 32,
+  cellSize: 20,
+  brickEdge: 4,
+  maxByteDensity: 255,
+  maskWordBits: 32,
+  maskWordShift: 5,
+  maskBitMask: 31,
+  riseCache: {
+    maxShapes: 64,
+    maxRuns: 32 ** 3,
+  },
+} as const;
+
+export const SMOKE_EDGE = SMOKE_GRID_CONFIG.edge;
+export const SMOKE_CELL = SMOKE_GRID_CONFIG.cellSize;
+const BRICK_EDGE = SMOKE_GRID_CONFIG.brickEdge;
 export const SMOKE_BRICKS_PER_AXIS = SMOKE_EDGE / BRICK_EDGE;
-export const SMOKE_BRICK_MASK_WORDS = SMOKE_BRICKS_PER_AXIS ** 3 / 32;
+export const SMOKE_BRICK_MASK_WORDS = SMOKE_BRICKS_PER_AXIS ** 3 / SMOKE_GRID_CONFIG.maskWordBits;
 
 export type SmokeVoxelRuns = readonly (readonly [start: number, length: number, density: number])[];
 
@@ -24,7 +36,7 @@ export function smokeVoxelDensity(runs: SmokeVoxelRuns, origin: Point3, position
     const [start, count, density] = runs[middle]!;
     if (index < start) high = middle;
     else if (index >= start + count) low = middle + 1;
-    else return density / 255;
+    else return density / SMOKE_GRID_CONFIG.maxByteDensity;
   }
   return 0;
 }
@@ -64,7 +76,8 @@ export class SmokeRiseCache {
 
     const runs = weightSmokePlanes(source, weights);
     const runCount = runs === source ? 0 : runs.length;
-    while (this.entries.length >= MAX_RISE_SHAPES || this.runCount + runCount > MAX_RISE_RUNS) {
+    while (this.entries.length >= SMOKE_GRID_CONFIG.riseCache.maxShapes
+      || this.runCount + runCount > SMOKE_GRID_CONFIG.riseCache.maxRuns) {
       const oldest = this.entries.shift()!;
       const owner = oldest.source.deref();
       if (owner !== undefined) {
@@ -110,8 +123,8 @@ export function writeSmokeBrickMask(mask: Uint32Array, runs: SmokeVoxelRuns): vo
       for (let bz = firstBrick[z]!; bz <= lastBrick[z]!; bz += 1) {
         for (let by = firstBrick[y]!; by <= lastBrick[y]!; by += 1) {
           const bit = SMOKE_BRICKS_PER_AXIS * (by + SMOKE_BRICKS_PER_AXIS * bz);
-          const word = bit >>> 5;
-          mask[word] = mask[word]! | (bits << (bit & 31));
+          const word = bit >>> SMOKE_GRID_CONFIG.maskWordShift;
+          mask[word] = mask[word]! | (bits << (bit & SMOKE_GRID_CONFIG.maskBitMask));
         }
       }
       from = to;

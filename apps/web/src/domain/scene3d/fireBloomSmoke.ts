@@ -27,13 +27,25 @@ import { SMOKE_OPTICAL_GAIN } from './smokeField';
 import { SMOKE_CELL, SMOKE_EDGE } from './smokeGrid';
 import type { SmokeVolume } from './smokeVolume';
 
-const MAX_SMOKE = 8;
-const SPAN = SMOKE_CELL * SMOKE_EDGE;
-const STEP_SIZE = SMOKE_CELL / 2;
-const MAX_STEPS = Math.ceil(Math.sqrt(3) * SPAN / STEP_SIZE) + 2;
+const FIRE_BLOOM_SMOKE_CONFIG = {
+  maxSmokeSlots: 8,
+  span: SMOKE_CELL * SMOKE_EDGE,
+  stepSize: SMOKE_CELL / 2,
+  maxSteps: Math.ceil(Math.sqrt(3) * (SMOKE_CELL * SMOKE_EDGE) / (SMOKE_CELL / 2)) + 2,
+  emptyVolumeChannels: 4,
+  matrixTranslationOffset: 12,
+  opaqueBoxSentinel: -1,
+  reachEpsilon: 1e-6,
+  rayEpsilon: 1e-8,
+  contactRange: [10.0, 40.0] as const,
+  extinctionPerUnit: 0.22,
+  opaqueOpticalDepth: 8.0,
+} as const;
+
+const { maxSmokeSlots: MAX_SMOKE, span: SPAN, stepSize: STEP_SIZE, maxSteps: MAX_STEPS } = FIRE_BLOOM_SMOKE_CONFIG;
 
 function createEmptyVolume(): Data3DTexture {
-  const tex = new Data3DTexture(new Uint8Array(4), 1, 1, 1);
+  const tex = new Data3DTexture(new Uint8Array(FIRE_BLOOM_SMOKE_CONFIG.emptyVolumeChannels), 1, 1, 1);
   tex.format = RGBAFormat;
   tex.type = UnsignedByteType;
   tex.minFilter = tex.magFilter = LinearFilter;
@@ -72,7 +84,7 @@ export class FireBloomSmoke {
       if (count === MAX_SMOKE) return false;
       bloomSmokeGrid[count]!.value = volume.densityTexture;
       this.fieldMixArray[count] = volume.fieldMix;
-      this.originArray[count]!.fromArray(volume.object.matrixWorld.elements, 12);
+      this.originArray[count]!.fromArray(volume.object.matrixWorld.elements, FIRE_BLOOM_SMOKE_CONFIG.matrixTranslationOffset);
       this.originArray[count]!.w = volume.opacity;
       this.minArray[count]!.copy(this.bounds.min);
       this.maxArray[count]!.copy(this.bounds.max);
@@ -81,7 +93,7 @@ export class FireBloomSmoke {
     for (const bounds of puffBounds) {
       if (!view.intersectsBox(bounds)) continue;
       if (count === MAX_SMOKE) return false;
-      this.originArray[count]!.w = -1;
+      this.originArray[count]!.w = FIRE_BLOOM_SMOKE_CONFIG.opaqueBoxSentinel;
       this.minArray[count]!.copy(bounds.min);
       this.maxArray[count]!.copy(bounds.max);
       count++;
@@ -109,10 +121,11 @@ export function tslFireBloomTransmission(
   return Fn(() => {
     const pass = float(1.0).toVar();
     If(uniforms.bloomSmokeCount.greaterThan(int(0)), () => {
+      const cfg = FIRE_BLOOM_SMOKE_CONFIG;
       const offset = worldPosNode.sub(cameraPosition);
       const reach = length(offset);
-      const ray = offset.div(max(reach, float(1e-6)));
-      const inverse = mix(vec3(-1.0), vec3(1.0), step(vec3(0.0), ray)).div(max(abs(ray), vec3(1e-8)));
+      const ray = offset.div(max(reach, float(cfg.reachEpsilon)));
+      const inverse = mix(vec3(-1.0), vec3(1.0), step(vec3(0.0), ray)).div(max(abs(ray), vec3(cfg.rayEpsilon)));
 
       for (let slot = 0; slot < MAX_SMOKE; slot++) {
         If(uniforms.bloomSmokeCount.greaterThan(int(slot)).and(pass.greaterThan(0.0)), () => {
@@ -143,10 +156,10 @@ export function tslFireBloomTransmission(
                 const history = uniforms.bloomSmokeGrid[slot]!.sample(uvw).level(float(0));
                 const core = mix(history.z, history.w, phase);
                 const expanded = mix(history.x, history.y, phase);
-                const contact = smoothstep(10.0, 40.0, last.sub(first).sub(fi.add(0.5).mul(stepLength)));
+                const contact = smoothstep(cfg.contactRange[0], cfg.contactRange[1], last.sub(first).sub(fi.add(0.5).mul(stepLength)));
                 const density = min(float(1.0), mix(core, max(core, expanded), contact).mul(SMOKE_OPTICAL_GAIN));
-                opticalDepth.addAssign(density.mul(stepLength).mul(0.22).mul(origin.w).mul(origin.w));
-                If(opticalDepth.greaterThanEqual(8.0), () => {
+                opticalDepth.addAssign(density.mul(stepLength).mul(cfg.extinctionPerUnit).mul(origin.w).mul(origin.w));
+                If(opticalDepth.greaterThanEqual(cfg.opaqueOpticalDepth), () => {
                   blocked.assign(true);
                   Break();
                 });

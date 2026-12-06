@@ -23,6 +23,19 @@ import type { ReplayProjectileRecord } from '../../shared/desktop/dto';
 import { createInfernoFieldMaterial, INFERNO_MAX_SITES, type InfernoFieldUniforms } from './groundFireShader';
 import { sourcePoint } from './sceneMath';
 
+const GROUND_FIRE_FIELD_CONFIG = {
+  renderOrder: -0.5,
+  maxAgeSeconds: 20,
+  baseRadius: 100,
+  verticalRadiusScale: 0.5,
+  placeholderNoiseRg: [19, 38] as const,
+  /** Game-side tint is external to the permutation; use the replay's two fire palettes. */
+  tint: {
+    incendiary: [0.08, 0.012, 0.004] as const,
+    molotov: [0.08, 0.026, 0.004] as const,
+  },
+} as const;
+
 function createPlaceholderDepth(): DataTexture {
   const tex = new DataTexture(new Float32Array([1]), 1, 1, RedFormat, FloatType);
   tex.minFilter = tex.magFilter = NearestFilter;
@@ -31,7 +44,7 @@ function createPlaceholderDepth(): DataTexture {
 }
 
 function createPlaceholderNoise(): Data3DTexture {
-  const tex = new Data3DTexture(new Uint8Array([19, 38]), 1, 1, 1);
+  const tex = new Data3DTexture(new Uint8Array(GROUND_FIRE_FIELD_CONFIG.placeholderNoiseRg), 1, 1, 1);
   tex.format = RGFormat;
   tex.type = UnsignedByteType;
   tex.minFilter = tex.magFilter = LinearFilter;
@@ -52,7 +65,7 @@ export class GroundFireField {
     sceneDepth: texture(this.placeholderDepth),
     noiseVolume: texture3D(this.placeholderNoise),
     inverseViewProjection: uniform(new Matrix4()),
-    sites: uniformArray(this.sites),
+    sites: uniformArray(this.sites, 'vec4'),
     siteCount: uniform(0),
     fireAge: uniform(0),
     tint: uniform(new Vector3()),
@@ -65,7 +78,7 @@ export class GroundFireField {
   );
 
   constructor() {
-    this.mesh.renderOrder = -0.5;
+    this.mesh.renderOrder = GROUND_FIRE_FIELD_CONFIG.renderOrder;
     this.mesh.onBeforeRender = (_renderer, _scene, camera) => {
       this.uniforms.inverseViewProjection.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
     };
@@ -93,16 +106,16 @@ export class GroundFireField {
       if (count === INFERNO_MAX_SITES) break;
     }
     this.uniforms.siteCount.value = count;
-    if (count === 0 || age >= 20) {
+    if (count === 0 || age >= GROUND_FIRE_FIELD_CONFIG.maxAgeSeconds) {
       this.mesh.visible = false;
       return;
     }
     this.uniforms.noiseVolume.value = noise;
-    // Game-side tint is external to the permutation. Use the replay's two fire palettes.
-    this.uniforms.tint.value.set(0.08, record.kind === 'incendiary' ? 0.012 : 0.026, 0.004);
+    const tint = record.kind === 'incendiary' ? GROUND_FIRE_FIELD_CONFIG.tint.incendiary : GROUND_FIRE_FIELD_CONFIG.tint.molotov;
+    this.uniforms.tint.value.set(tint[0], tint[1], tint[2]);
     this.uniforms.strength.value = 1;
-    const radius = 100 + spread;
-    this.point.set(radius, radius * 0.5, radius);
+    const radius = GROUND_FIRE_FIELD_CONFIG.baseRadius + spread;
+    this.point.set(radius, radius * GROUND_FIRE_FIELD_CONFIG.verticalRadiusScale, radius);
     this.bounds.min.sub(this.point);
     this.bounds.max.add(this.point);
     this.bounds.getCenter(this.mesh.position);
@@ -111,7 +124,7 @@ export class GroundFireField {
   }
 
   get needsDepth(): boolean {
-    return this.uniforms.siteCount.value > 0 && this.uniforms.fireAge.value < 20;
+    return this.uniforms.siteCount.value > 0 && this.uniforms.fireAge.value < GROUND_FIRE_FIELD_CONFIG.maxAgeSeconds;
   }
 
   setDepth(depth: DepthTexture | null): void {

@@ -2,7 +2,7 @@
 //! `hasNormalOrWet` / `specularWeight` gate in `map_full.wgsl`.
 
 const MAP_FULL: &str = include_str!("../src/shaders/map_full.wgsl");
-const MAP_LIGHTING: &str = include_str!("../src/map_lighting_gpu.rs");
+const MAP_LIGHTING: &str = include_str!("../src/map_lighting_gpu/material_features.rs");
 
 /// CPU mirror of `map_full.wgsl::map_specular_weight`.
 fn map_specular_weight(n: [bool; 3], wet: bool, w1: f32, w2: f32) -> f32 {
@@ -19,8 +19,9 @@ fn map_specular_weight(n: [bool; 3], wet: bool, w1: f32, w2: f32) -> f32 {
 #[test]
 fn parallax_mask_is_not_bound_as_base_albedo() {
     // Binding the mask into tex_base shaded windows with raw mask channels (neon red).
+    assert!(!MAP_LIGHTING.contains("get_tex(px.mask, false) { state.tex_base = v; }"));
     assert!(!MAP_LIGHTING.contains("get_tex(px.mask, false) { tex_base = v; }"));
-    assert!(MAP_LIGHTING.contains("get_tex(px.mask, false) { tex_height2 = v; }"));
+    assert!(MAP_LIGHTING.contains("get_tex(px.mask, false) { state.tex_height2 = v; }"));
     assert!(MAP_FULL.contains("let mask = textureSample(tex_height2, samp_repeat, uv).r;"));
     // Baseline: color = mix(mix(b, a.rgb, a.a), outside, mask); uv = mapUv + shift * shape.x.
     assert!(MAP_FULL.contains("r.color = mix(mix(b, a.rgb, a.a), outside, mask);"));

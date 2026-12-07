@@ -1,0 +1,68 @@
+//! Full native Source 2 map lighting, extended materials, 3D skybox effects, ambient ropes,
+//! and VXVS PVS + frustum visibility culling for wgpu (Vulkan / DX12).
+//!
+//! Designed for zero-conflict Wave 3 integration into [crate::engine::NativeSceneEngine]:
+//! - [MapFullPipelines]: precompiled map_full.wgsl + sky.wgsl (effects & ropes) pipelines.
+//! - [GpuMapLighting]: uploads NativeLocalIbl (octahedral Rgb9e5Ufloat mip atlas, 3D
+//!   Rg32Uint lookup grid, OBB + SH probe storage buffer), Rg16Float environment_brdf LUT,
+//!   aked_local_lights (Barn/Omni/Rect/Spot + 2D array cookies + illumination clip boxes),
+//!   gradient + cubemap fog (NativeAtmosphere), and NativeWetWeather.
+//! - [GpuMapMaterialExtended]: uploads all Source 2 material features (3-layer height/mask
+//!   blend, ColorMatrix, water, glass, parallax, detail, self-illum, wetness, foliage wind &
+//!   transmission, two-texture, scroll/animation, mip lpha_cutoffs).
+//! - [GpuSkyEffects] & [GpuAmbientRopes]: 3D skybox cloud/beam layers & catenary cables.
+//! - [MapVisibilityCuller]: exact VXVS octree PVS bitset + frustum + clip-plane + distance-fade
+//!   culling producing merged index draw ranges per batch.
+
+mod ambient_particle_builder;
+mod ambient_particle_styles;
+mod ambient_particle_vpcf;
+mod ambient_particles;
+mod ambient_ropes;
+mod ibl;
+mod lighting;
+mod local_lights;
+mod material_features;
+mod material_upload;
+mod pipeline_variants;
+mod pipelines;
+mod sky_effects;
+#[cfg(test)]
+mod tests;
+#[cfg(test)]
+mod tests_ambient_water;
+#[cfg(test)]
+mod tests_pipelines;
+mod uniforms;
+mod visibility;
+
+pub const MAX_ACTIVE_LOCAL_LIGHTS: usize = 16;
+
+pub use ambient_particle_builder::{AmbientParticleCpuData, build_ambient_particle_data};
+pub use ambient_particle_styles::AmbientParticleStyle;
+pub use ambient_particles::GpuAmbientParticles;
+pub use ambient_ropes::{GpuAmbientRopes, rope_catenary, sample_map_wind};
+pub use lighting::GpuMapLighting;
+pub use material_upload::{ExtendedDrawBucket, GpuMapMaterialExtended};
+pub use pipelines::{MapFullPipelines, MapFullSampledPipelines};
+pub use sky_effects::{GpuSkyEffectLayer, GpuSkyEffects};
+pub use uniforms::{
+    AmbientParticleInstance, AmbientParticleUniforms, FullFrameUniforms, GpuLocalLight,
+    GpuReflectionProbe, LightingUniforms, MapMaterialUniforms, RopeUniforms, RopeVertex,
+    SkyEffectUniforms, SkyEffectVertex,
+};
+pub use visibility::{BatchVisibilityResult, MapVisibilityCuller, extract_frustum_planes};
+
+pub(super) fn smooth_unit(v: f32) -> f32 {
+    let t = v.clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+pub(super) fn color_matrix_rows(cm: &[f32; 12]) -> [[f32; 4]; 3] {
+    [
+        [cm[0], cm[1], cm[2], cm[3]],
+        [cm[4], cm[5], cm[6], cm[7]],
+        [cm[8], cm[9], cm[10], cm[11]],
+    ]
+}
+

@@ -1,0 +1,435 @@
+use std::{collections::HashMap, time::Instant};
+
+use bytemuck::Zeroable;
+use glam::{Mat4, Vec3};
+use rayon::prelude::*;
+use vibe_cs_source_assets::{NativeActorProbes, NativeMapScene};
+use wgpu::util::DeviceExt;
+
+use crate::{
+    actor_probes_gpu::ActorProbesGpu,
+    camera::{source_dir_to_world, source_to_world},
+    decals_gpu::WorldCollisionBvh,
+    gpu::GpuContext,
+    map_lighting_gpu::{
+        ExtendedDrawBucket, FullFrameUniforms, GpuAmbientParticles, GpuAmbientRopes,
+        GpuMapLighting, GpuMapMaterialExtended, GpuSkyEffects, MapVisibilityCuller,
+    },
+    pipelines::{MapVertex, PipelineSet, SkyUniforms},
+};
+
+use super::{
+    GpuBatch, GpuMapScene,
+    dynamic_props::upload_dynamic_props,
+    textures::{FallbackViews, upload_backdrop_cube, upload_texture_2d},
+    vertices::{extended_bucket_sort_key, pack_batch_vertices},
+};
+
+impl GpuMapScene {
+    /// Uploads an in-memory [`NativeMapScene`] directly onto the native `wgpu` device using the
+    /// full Source 2 lighting, material, visibility, probe, rope, skybox, and collision stack.
+    pub fn upload(
+        gpu: &GpuContext,
+        pipelines: &PipelineSet,
+        scene: &NativeMapScene,
+        generation: u64,
+    ) -> Self {
+        let start = Instant::now();
+        let device = &gpu.device;
+        let queue = &gpu.queue;
+
+        let fallbacks = FallbackViews::new(device, queue);
+        let samp_repeat = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("map-sampler-repeat"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let samp_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("map-sampler-clamp"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
+        let mut tex_cache: HashMap<(usize, bool), wgpu::TextureView> = HashMap::new();
+        let mut vol_cache: HashMap<usize, wgpu::TextureView> = HashMap::new();
+
+        let upload_lm = |idx: usize, cache: &mut HashMap<(usize, bool), wgpu::TextureView>| -> Option<wgpu::TextureView> {
+            if let Some(view) = cache.get(&(idx, false)) {
+                return Some(view.clone());
+            }
+            let desc = scene.textures.get(idx)?;
+            let view = upload_texture_2d(device, queue, desc, false, gpu.has_bc_compression)?;
+            cache.insert((idx, false), view.clone());
+            Some(view)
+        };
+
+        // Lightmap textures.
+        let (lm_irr_view, lm_dir_view, lm_sh_view, has_lm, has_dir_lm, has_sh_lm, shadow_mask) =
+            if let Some(lm) = &scene.lighting.lightmap {
+                let irr = upload_lm(lm.irradiance, &mut tex_cache);
+                let dir = lm.directional.and_then(|i| upload_lm(i, &mut tex_cache));
+                let sh = upload_lm(lm.shadow, &mut tex_cache);
+                let has_i = irr.is_some();
+                let has_d = dir.is_some();
+                let has_s = sh.is_some();
+                (
+                    irr.unwrap_or_else(|| fallbacks.black_view.clone()),
+                    dir.unwrap_or_else(|| fallbacks.flat_normal_view.clone()),
+                    sh.unwrap_or_else(|| fallbacks.black_view.clone()),
+                    has_i,
+                    has_d,
+                    has_s,
+                    lm.shadow_mask,
+                )
+            } else {
+                (
+                    fallbacks.black_view.clone(),
+                    fallbacks.flat_normal_view.clone(),
+                    fallbacks.black_view.clone(),
+                    false,
+                    false,
+                    false,
+                    [1.0, 0.0, 0.0, 0.0],
+                )
+            };
+
+        // 2D BC6H sky cubemap backdrop.
+        let (
+            sky_cube_view,
+            has_sky_cube,
+            sky_max_lod,
+            backdrop_intensity,
+            backdrop_yaw_rad,
+            backdrop_shader_rot_rad,
+            backdrop_horizon,
+            backdrop_gain,
+        ) = if let Some(bd) = &scene.backdrop {
+            if let Some(cube) = upload_backdrop_cube(device, queue, bd, gpu.has_bc_compression) {
+                let shader = bd.shader.unwrap_or([0.0, 0.0, 1.0]);
+                (
+                    cube,
+                    true,
+                    bd.levels.len().saturating_sub(1) as f32,
+                    bd.intensity,
+                    bd.yaw.to_radians(),
+                    shader[0] * std::f32::consts::TAU,
+                    shader[1],
+                    shader[2].max(0.05),
+                )
+            } else {
+                (fallbacks.cube_view.clone(), false, 0.0, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
+            }
+        } else {
+            (fallbacks.cube_view.clone(), false, 0.0, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
+        };
+
+        let zero_frame = FullFrameUniforms::zeroed();
+        let frame_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("map-full-frame-uniforms"),
+            contents: bytemuck::bytes_of(&zero_frame),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let water_frame_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("map-water-frame-uniforms"),
+            contents: bytemuck::bytes_of(&zero_frame),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let sky_frame_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky-full-frame-uniforms"),
+            contents: bytemuck::bytes_of(&zero_frame),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let sky_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("sky-backdrop-uniforms"),
+            contents: bytemuck::bytes_of(&SkyUniforms {
+                inv_view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+                eye_pos: [0.0; 4],
+                intensity: [1.0; 4],
+                sky_fallback: [0.45, 0.65, 0.95, 1.0],
+                ground_fallback: [0.18, 0.16, 0.14, 1.0],
+                params: [0.0, 0.0, 1.0, 0.0],
+            }),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let make_frame_bg = |buf: &wgpu::Buffer, label: &str| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &pipelines.map_full.frame_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&lm_irr_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&lm_dir_view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lm_sh_view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&fallbacks.black_view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&samp_repeat) },
+                    wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+                ],
+            })
+        };
+        let frame_bg = make_frame_bg(&frame_uniform_buf, "map-full-frame-bg");
+        let sky_frame_bg = make_frame_bg(&sky_frame_uniform_buf, "sky-full-frame-bg");
+        let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky-bg"),
+            layout: &pipelines.sky_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: sky_uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+            ],
+        });
+
+        // Full Source 2 lighting (Local IBL + BRDF LUT + baked local lights + cookies + fog + wetness).
+        let lighting = GpuMapLighting::upload(gpu, &pipelines.map_full, scene);
+
+        // 6-direction Source 2 actor light probes + coarse fallback grid.
+        let raw_actor_probes = scene.lighting.actor_probes.clone();
+        let actor_probes = match &scene.lighting.actor_probes {
+            Some(probes) => ActorProbesGpu::upload(gpu, &pipelines.actor_pbr.probes_bgl, probes),
+            None => ActorProbesGpu::upload(
+                gpu,
+                &pipelines.actor_pbr.probes_bgl,
+                &NativeActorProbes::default(),
+            ),
+        };
+
+        // 3D Skybox effects (clouds/beams), Ambient ropes (catenary cables) & Ambient map particles.
+        let sky_effects = scene
+            .sky
+            .as_ref()
+            .map(|sky| {
+                GpuSkyEffects::upload(
+                    gpu,
+                    &pipelines.map_full,
+                    scene,
+                    &sky.effects,
+                    Some(&sky.fog),
+                    sky.camera.scale.max(1.0),
+                )
+            })
+            .unwrap_or_default();
+        let ambient_ropes = GpuAmbientRopes::upload(gpu, &pipelines.map_full, &scene.ambient);
+        let ambient_particles =
+            GpuAmbientParticles::upload(gpu, &pipelines.map_full, &scene.ambient);
+
+        // VXVS octree PVS + frustum + clip-plane + distance-fade visibility culler & collision BVH.
+        let visibility = MapVisibilityCuller::new(scene.visibility.clone(), &scene.batches);
+        let collision_bvh = WorldCollisionBvh::from_map_scene(scene);
+
+        // Pack all main world batch vertices in parallel via rayon.
+        let packed_world: Vec<(Vec<MapVertex>, Vec3, Vec3)> = scene
+            .batches
+            .par_iter()
+            .map(pack_batch_vertices)
+            .collect();
+
+        let mut world_min = Vec3::splat(f32::INFINITY);
+        let mut world_max = Vec3::splat(f32::NEG_INFINITY);
+        let mut world_batches = Vec::with_capacity(scene.batches.len());
+        let mut has_water = false;
+
+        for (batch_index, (batch, (verts, bmin, bmax))) in
+            scene.batches.iter().zip(packed_world).enumerate()
+        {
+            if verts.is_empty() || batch.indices.is_empty() {
+                continue;
+            }
+            world_min = world_min.min(bmin);
+            world_max = world_max.max(bmax);
+            if let Some(mat) = scene.materials.get(batch.material) {
+                let material = GpuMapMaterialExtended::upload(
+                    gpu,
+                    &pipelines.map_full,
+                    scene,
+                    batch,
+                    mat,
+                    Mat4::IDENTITY,
+                    false,
+                    false,
+                    &mut tex_cache,
+                    &mut vol_cache,
+                );
+                if material.bucket == ExtendedDrawBucket::Water {
+                    has_water = true;
+                }
+                let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("map-batch-vb"),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("map-batch-ib"),
+                    contents: bytemuck::cast_slice(&batch.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                world_batches.push(GpuBatch {
+                    batch_index,
+                    order: batch.order,
+                    overlay: batch.overlay,
+                    vertex_buffer,
+                    index_buffer,
+                    index_count: batch.indices.len() as u32,
+                    material,
+                });
+            }
+        }
+        if !world_min.is_finite() {
+            world_min = Vec3::splat(-512.0);
+            world_max = Vec3::splat(512.0);
+        }
+
+        world_batches.sort_by_key(|b| (extended_bucket_sort_key(b.material.bucket), b.overlay, b.order));
+
+        // 3D Skybox batches.
+        let mut sky_batches = Vec::new();
+        let mut sky_ref_world = None;
+        if let Some(sky) = &scene.sky {
+            sky_ref_world = Some((source_to_world(sky.reference), sky.camera));
+            let packed_sky: Vec<(Vec<MapVertex>, Vec3, Vec3)> = sky
+                .batches
+                .par_iter()
+                .map(pack_batch_vertices)
+                .collect();
+            for (batch_index, (batch, (verts, _, _))) in
+                sky.batches.iter().zip(packed_sky).enumerate()
+            {
+                if verts.is_empty() || batch.indices.is_empty() {
+                    continue;
+                }
+                if let Some(mat) = scene.materials.get(batch.material) {
+                    let material = GpuMapMaterialExtended::upload(
+                        gpu,
+                        &pipelines.map_full,
+                        scene,
+                        batch,
+                        mat,
+                        Mat4::IDENTITY,
+                        true,
+                        false,
+                        &mut tex_cache,
+                        &mut vol_cache,
+                    );
+                    let vertex_buffer =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("sky-batch-vb"),
+                            contents: bytemuck::cast_slice(&verts),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                    let index_buffer =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("sky-batch-ib"),
+                            contents: bytemuck::cast_slice(&batch.indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                    sky_batches.push(GpuBatch {
+                        batch_index,
+                        order: batch.order,
+                        overlay: batch.overlay,
+                        vertex_buffer,
+                        index_buffer,
+                        index_count: batch.indices.len() as u32,
+                        material,
+                    });
+                }
+            }
+            sky_batches
+                .sort_by_key(|b| (extended_bucket_sort_key(b.material.bucket), b.overlay, b.order));
+        }
+
+
+        // Dynamic props (doors / breakables).
+        let dynamic_props =
+            upload_dynamic_props(gpu, pipelines, scene, &mut tex_cache, &mut vol_cache);
+
+        let sun_dir = source_dir_to_world(scene.lighting.sun_direction);
+        let sun_color = Vec3::from_array(scene.lighting.sun_color);
+        let sky_color = Vec3::from_array(scene.lighting.sky_color);
+        let ground_color = Vec3::from_array(scene.lighting.ground_color);
+        let wind = scene.ambient.wind;
+        let wind_dir_world = wind.map_or(Vec3::X, |w| source_dir_to_world(w.direction));
+
+        let upload_ms = start.elapsed().as_secs_f64() * 1000.0;
+        tracing::info!(
+            world_batches = world_batches.len(),
+            sky_batches = sky_batches.len(),
+            dynamic_props = dynamic_props.len(),
+            textures = tex_cache.len(),
+            ibl_probes = lighting.probe_count,
+            local_lights = lighting.total_local_lights,
+            actor_probe_boxes = actor_probes.box_count,
+            bvh_tris = collision_bvh.triangle_count(),
+            upload_ms = format!("{upload_ms:.1}"),
+            "uploaded full native Source 2 map scene to GPU"
+        );
+
+        Self {
+            generation,
+            world_min,
+            world_max,
+            sun_dir,
+            sun_color,
+            sun_shadow: scene.lighting.sun_shadow,
+            sky_color,
+            ground_color,
+            has_lightmap: has_lm,
+            has_dir_lightmap: has_dir_lm,
+            has_lm_shadows: has_sh_lm,
+            shadow_mask,
+            has_sky_cube,
+            sky_max_lod,
+            exposure: scene.lighting.exposure,
+            exposure_params: scene.lighting.exposure_params,
+            tonemap: scene.lighting.tonemap,
+            bloom: scene.lighting.bloom,
+            color_correction: scene.lighting.color_correction.clone(),
+            baked_local_lights: scene.lighting.baked_local_lights.clone(),
+            wind,
+            wind_dir_world,
+            backdrop_intensity,
+            backdrop_yaw_rad,
+            backdrop_shader_rot_rad,
+            backdrop_horizon,
+            backdrop_gain,
+            sky_ref_world,
+            sky_cube_view,
+            lm_irr_view,
+            lm_dir_view,
+            lm_sh_view,
+            samp_repeat,
+            samp_clamp,
+            frame_uniform_buf,
+            water_frame_uniform_buf,
+            sky_frame_uniform_buf,
+            sky_uniform_buf,
+            frame_bg,
+            sky_frame_bg,
+            sky_bg,
+            lighting,
+            actor_probes,
+            raw_actor_probes,
+            sky_effects,
+            ambient_ropes,
+            ambient_particles,
+            visibility,
+            collision_bvh,
+            world_batches,
+            sky_batches,
+            dynamic_props,
+            has_water,
+            upload_ms,
+        }
+    }
+}

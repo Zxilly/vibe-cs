@@ -1,0 +1,215 @@
+use glam::Vec3;
+use vibe_cs_source_assets::{NativeLocalLight, NativeLocalLightKind, NativeLocalLightShape};
+
+use super::{
+    SUN_CASCADE_0_SIZE, ShadowCasterBounds, ShadowPassUniforms, ShadowSystemUniforms,
+    frustum::{build_light_basis, fit_texel_snapped_cascade},
+    local_shadows::select_local_shadow_lights,
+};
+use crate::gpu::GpuContext;
+
+pub(super) fn make_local_light(
+    kind: NativeLocalLightKind,
+    position: [f32; 3],
+    direction: [f32; 3],
+    range: f32,
+    baked_shadow_index: Option<u8>,
+) -> NativeLocalLight {
+    NativeLocalLight {
+        kind,
+        position,
+        direction,
+        right: [1.0, 0.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+        color: [1.0, 0.9, 0.8],
+        lumens: Some(400.0),
+        range,
+        falloff: [1.0, 0.0, 1.0],
+        shape_size: NativeLocalLightShape {
+            width: 32.0,
+            height: 32.0,
+            inverse_near: 0.01,
+            shear: [0.0, 0.0],
+            soft_x: 0.1,
+            soft_y: 0.1,
+            skirt: 0.1,
+            skirt_near: 0.1,
+            roundness: 0.0,
+            inner_angle: 30.0,
+            outer_angle: 45.0,
+            angle_segment_half_length: 0.0,
+        },
+        baked_shadow_index,
+        min_roughness: 0.05,
+        distance_fade: None,
+        priority: Some(0),
+        render_diffuse: true,
+        render_specular: true,
+        illumination: None,
+        cookie: None,
+        cookie_texture: None,
+    }
+}
+
+pub(super) fn readback_depth_slice(
+    gpu: &GpuContext,
+    tex: &wgpu::Texture,
+    width: u32,
+    height: u32,
+    layer: u32,
+) -> Vec<f32> {
+    let bytes_per_pixel = 4u32;
+    let unpadded_bpr = width * bytes_per_pixel;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+
+    let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("shadow-test-depth-readback"),
+        size: u64::from(padded_bpr) * u64::from(height),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("shadow-test-readback-enc"),
+        });
+    encoder.copy_texture_to_buffer(
+        wgpu::TexelCopyTextureInfo {
+            texture: tex,
+            mip_level: 0,
+            origin: wgpu::Origin3d {
+                x: 0,
+                y: 0,
+                z: layer,
+            },
+            aspect: wgpu::TextureAspect::DepthOnly,
+        },
+        wgpu::TexelCopyBufferInfo {
+            buffer: &staging,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(padded_bpr),
+                rows_per_image: Some(height),
+            },
+        },
+        wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        },
+    );
+    gpu.queue.submit(Some(encoder.finish()));
+
+    let slice = staging.slice(..);
+    let (tx, rx) = std::sync::mpsc::channel();
+    slice.map_async(wgpu::MapMode::Read, move |res| {
+        let _ = tx.send(res);
+    });
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    rx.recv().expect("map channel").expect("map depth buffer");
+
+    let mapped = slice.get_mapped_range().expect("mapped depth range");
+    let mut out = Vec::with_capacity((width * height) as usize);
+    for row in 0..height as usize {
+        let start = row * padded_bpr as usize;
+        let row_bytes = &mapped[start..start + unpadded_bpr as usize];
+        out.extend_from_slice(bytemuck::cast_slice::<u8, f32>(row_bytes));
+    }
+    drop(mapped);
+    staging.unmap();
+    out
+}
+
+#[test]
+fn uniform_struct_sizes_match_wgsl_std140_layout() {
+    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 1600);
+    assert_eq!(std::mem::size_of::<ShadowPassUniforms>(), 96);
+    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>() % 16, 0);
+    assert_eq!(std::mem::size_of::<ShadowPassUniforms>() % 16, 0);
+}
+
+#[test]
+fn texel_snapping_is_invariant_under_sub_texel_camera_jitter() {
+    let sun_dir = Vec3::new(0.45, 0.78, 0.42).normalize();
+    let (right, up) = build_light_basis(sun_dir);
+
+    let recv_min = Vec3::new(-120.0, -80.0, -50.0);
+    let recv_max = Vec3::new(120.0, 80.0, 50.0);
+    let a = fit_texel_snapped_cascade(SUN_CASCADE_0_SIZE, recv_min, recv_max, right, up, sun_dir);
+
+    // Shift receiver bounds by 25% of one shadow texel in light-space XY: snapped center must match!
+    let jitter = Vec3::new(a.texel_world * 0.25, -a.texel_world * 0.2, 0.0);
+    let b = fit_texel_snapped_cascade(
+        SUN_CASCADE_0_SIZE,
+        recv_min + jitter,
+        recv_max + jitter,
+        right,
+        up,
+        sun_dir,
+    );
+
+    assert!((a.texel_world - b.texel_world).abs() < 1e-6);
+    for col in 0..4 {
+        for row in 0..4 {
+            assert!(
+                (a.shadow_matrix.col(col)[row] - b.shadow_matrix.col(col)[row]).abs() < 1e-6,
+                "cascade matrix drifted on sub-texel shift at [{col}][{row}]"
+            );
+        }
+    }
+
+    // Verify a static world point shifts by an exact integer number of texels when camera moves by >= 1 texel.
+    let big_shift = Vec3::new(a.texel_world * 3.0, a.texel_world * -2.0, 0.0);
+    let c = fit_texel_snapped_cascade(
+        SUN_CASCADE_0_SIZE,
+        recv_min + big_shift,
+        recv_max + big_shift,
+        right,
+        up,
+        sun_dir,
+    );
+    let world_pt = Vec3::new(17.3, 42.1, -9.8);
+    let uv_a = a.shadow_matrix.project_point3(world_pt);
+    let uv_c = c.shadow_matrix.project_point3(world_pt);
+    let du_texels = (uv_a.x - uv_c.x) * SUN_CASCADE_0_SIZE as f32;
+    let dv_texels = (uv_a.y - uv_c.y) * SUN_CASCADE_0_SIZE as f32;
+    assert!(
+        (du_texels - du_texels.round()).abs() < 1e-3,
+        "non-integer texel shift du={du_texels}"
+    );
+    assert!(
+        (dv_texels - dv_texels.round()).abs() < 1e-3,
+        "non-integer texel shift dv={dv_texels}"
+    );
+}
+
+#[test]
+fn local_atlas_selects_top_4_by_baked_shadow_directionality_and_distance() {
+    let casters = [ShadowCasterBounds {
+        center: Vec3::new(0.0, 36.0, 0.0),
+        radius: 40.0,
+    }];
+    let lights = vec![
+        // 0: Omni far, no baked shadow
+        make_local_light(NativeLocalLightKind::Omni, [300.0, 0.0, 80.0], [0.0, 0.0, -1.0], 500.0, None),
+        // 1: Spot close, baked shadow -> should be #1
+        make_local_light(NativeLocalLightKind::Spot, [0.0, 0.0, 120.0], [0.0, 0.0, -1.0], 400.0, Some(0)),
+        // 2: Barn medium, baked shadow -> should be #2
+        make_local_light(NativeLocalLightKind::Barn, [40.0, 0.0, 140.0], [0.0, 0.0, -1.0], 450.0, Some(1)),
+        // 3: Omni close, baked shadow -> should be #3 (baked shadow beats non-baked spot)
+        make_local_light(NativeLocalLightKind::Omni, [20.0, 0.0, 60.0], [0.0, 0.0, -1.0], 400.0, Some(2)),
+        // 4: Rect close, no baked shadow -> should be #4 (directional beats non-baked omni)
+        make_local_light(NativeLocalLightKind::Rect, [0.0, 0.0, 130.0], [0.0, 0.0, -1.0], 400.0, None),
+        // 5: Spot pointing away from caster -> culled
+        make_local_light(NativeLocalLightKind::Spot, [0.0, 0.0, 120.0], [0.0, 0.0, 1.0], 400.0, Some(3)),
+        // 6: Out of range -> culled
+        make_local_light(NativeLocalLightKind::Spot, [2000.0, 0.0, 120.0], [0.0, 0.0, -1.0], 200.0, Some(4)),
+    ];
+
+    let selected = select_local_shadow_lights(&lights, Vec3::new(0.0, 64.0, 150.0), &casters);
+    assert_eq!(selected.len(), 4);
+    let indices: Vec<i32> = selected.iter().map(|s| s.light_index).collect();
+    assert_eq!(indices, vec![1, 2, 3, 4]);
+}

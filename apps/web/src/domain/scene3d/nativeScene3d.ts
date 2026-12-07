@@ -321,8 +321,11 @@ export function getNativeScene3DApi(): NativeScene3DApi {
   // Round decal event lists can be large; only ship them over IPC when the revision changes.
   // The native host caches the list at `scene3d_set_frame` ingestion (not at render time), and
   // the list is only elided once the host has acknowledged (resolved) a frame carrying that
-  // revision, so coalesced / reordered setFrame calls can never drop decals.
-  const sentDecalRevision = new Map<string, number>();
+  // revision, so coalesced / reordered setFrame calls can never drop decals. Only the latest
+  // full-sent list is tracked (same revision *and* same array identity), so switching to a
+  // different list before its ack — or a revision counter reset — always ships the full list.
+  type DecalSendState = { readonly revision: number; readonly events: unknown; acked: boolean };
+  const sentDecalRevision = new Map<string, DecalSendState>();
   let decalAckGeneration = 0;
   const api: NativeScene3DApi = {
     available: true,
@@ -351,8 +354,11 @@ export function getNativeScene3DApi(): NativeScene3DApi {
     },
     setFrame: (viewportId, snapshot) => {
       const revision = snapshot.roundDecalRevision;
-      const hasEvents = (snapshot.roundDecalEvents?.length ?? 0) > 0;
-      if (revision !== undefined && hasEvents && sentDecalRevision.get(viewportId) === revision) {
+      const events = snapshot.roundDecalEvents;
+      const hasEvents = (events?.length ?? 0) > 0;
+      const prev = sentDecalRevision.get(viewportId);
+      const sameList = prev !== undefined && prev.revision === revision && prev.events === events;
+      if (revision !== undefined && hasEvents && sameList && prev.acked) {
         return internals.invoke<void>('scene3d_set_frame', {
           viewportId,
           snapshot: { ...snapshot, roundDecalEvents: [] },
@@ -360,13 +366,21 @@ export function getNativeScene3DApi(): NativeScene3DApi {
       }
       const sent = internals.invoke<void>('scene3d_set_frame', { viewportId, snapshot });
       if (revision !== undefined && hasEvents) {
-        const generation = decalAckGeneration;
-        void sent.then(
-          () => {
-            if (generation === decalAckGeneration) sentDecalRevision.set(viewportId, revision);
-          },
-          () => undefined,
-        );
+        if (!sameList) {
+          const entry: DecalSendState = { revision, events, acked: false };
+          sentDecalRevision.set(viewportId, entry);
+          const generation = decalAckGeneration;
+          void sent.then(
+            () => {
+              if (generation === decalAckGeneration && sentDecalRevision.get(viewportId) === entry) {
+                entry.acked = true;
+              }
+            },
+            () => undefined,
+          );
+        }
+      } else if (hasEvents) {
+        sentDecalRevision.delete(viewportId);
       }
       return sent;
     },

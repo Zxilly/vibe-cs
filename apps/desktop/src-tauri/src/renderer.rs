@@ -124,20 +124,70 @@ pub(crate) async fn scene3d_load_map(
     tracing::info!(map = %map_name, "loading native 3D map directly from CS2 VPK");
     let source_assets = state.source_assets()?;
     let need_actors = !host.has_actors();
-    let (scene_res, actors_res) = if need_actors {
-        let (s, a) = tokio::join!(
-            source_assets.load_native_map_scene(&map_name),
-            source_assets.load_native_actor_pack()
-        );
-        (s, Some(a))
-    } else {
-        (source_assets.load_native_map_scene(&map_name).await, None)
-    };
+    let need_sprites = !host.has_sprites();
+    let need_store = !host.has_asset_store();
+    let (scene_res, actors_res, sprites_res, store_res) = tokio::join!(
+        source_assets.load_native_map_scene(&map_name),
+        async {
+            if need_actors {
+                Some(source_assets.load_native_actor_pack().await)
+            } else {
+                None
+            }
+        },
+        async {
+            if need_sprites {
+                Some(source_assets.load_native_utility_sprites().await)
+            } else {
+                None
+            }
+        },
+        async {
+            if need_store {
+                Some(source_assets.native_asset_store().await)
+            } else {
+                None
+            }
+        },
+    );
     let scene = scene_res.map_err(|e| {
         tracing::error!(map = %map_name, error = %e, "failed to load native 3D map from VPK");
         e.to_string()
     })?;
     let parse_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(store_res) = store_res {
+        match store_res {
+            Ok(store) => host.set_asset_store(store),
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to attach CS2 asset store for on-demand cosmetics");
+            }
+        }
+    }
+    if let Some(sprites_res) = sprites_res {
+        match sprites_res {
+            Ok(sprites) => {
+                let host_for_sprites = Arc::clone(&host);
+                match tokio::task::spawn_blocking(move || {
+                    host_for_sprites.load_utility_sprites(sprites)
+                })
+                .await
+                {
+                    Ok(Ok(())) => {
+                        tracing::info!("native CS2 utility & combat FX sprites ready on GPU");
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!(error = %e, "failed to upload CS2 utility sprites to GPU");
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "utility sprites GPU upload task panicked");
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to load CS2 utility sprites from VPK; using procedural fallback");
+            }
+        }
+    }
     if let Some(actors_res) = actors_res {
         match actors_res {
             Ok(pack) => {

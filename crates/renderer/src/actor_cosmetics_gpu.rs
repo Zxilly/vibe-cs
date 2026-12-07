@@ -230,7 +230,6 @@ pub struct ActorPbrVariant {
 /// Complete bind-group layouts and precompiled pipelines for `shaders/actor_pbr.wgsl`.
 pub struct ActorPbrPipelines {
     pub frame_bgl: wgpu::BindGroupLayout,
-    pub skin_bgl: wgpu::BindGroupLayout,
     pub probes_bgl: wgpu::BindGroupLayout,
     pub material_bgl: wgpu::BindGroupLayout,
     pub shadow_depth_double: wgpu::RenderPipeline,
@@ -248,12 +247,18 @@ impl std::fmt::Debug for ActorPbrPipelines {
 }
 
 impl ActorPbrPipelines {
-    /// Compiles `shaders/actor_pbr.wgsl` and builds all actor & viewmodel self-shadow pipelines.
-    pub fn new(gpu: &GpuContext) -> Self {
+    /// Compiles `shaders/actor_pbr.wgsl` + `SHADOW_SAMPLE_WGSL` and builds all actor & viewmodel
+    /// self-shadow pipelines.
+    pub fn new(gpu: &GpuContext, shadow_bgl: &wgpu::BindGroupLayout) -> Self {
         let device = &gpu.device;
+        let shader_src = format!(
+            "{}\n{}",
+            include_str!("shaders/actor_pbr.wgsl"),
+            crate::shadows_gpu::SHADOW_SAMPLE_WGSL
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("actor-pbr-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/actor_pbr.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(shader_src.into()),
         });
 
         let tex2d = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -328,21 +333,17 @@ impl ActorPbrPipelines {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
-            ],
-        });
-
-        let skin_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("actor-pbr-skin-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::VERTEX,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+            ],
         });
 
         let probes_bgl = create_actor_probes_bgl(device);
@@ -378,16 +379,16 @@ impl ActorPbrPipelines {
             label: Some("actor-pbr-pl"),
             bind_group_layouts: &[
                 Some(&frame_bgl),
-                Some(&skin_bgl),
                 Some(&probes_bgl),
                 Some(&material_bgl),
+                Some(shadow_bgl),
             ],
             immediate_size: 0,
         });
 
         let depth_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("actor-pbr-shadow-pl"),
-            bind_group_layouts: &[Some(&frame_bgl), Some(&skin_bgl)],
+            bind_group_layouts: &[Some(&frame_bgl)],
             immediate_size: 0,
         });
 
@@ -428,7 +429,6 @@ impl ActorPbrPipelines {
 
         let mut set = Self {
             frame_bgl,
-            skin_bgl,
             probes_bgl,
             material_bgl,
             shadow_depth_double,
@@ -1427,6 +1427,16 @@ impl ActorCosmeticsCache {
     }
 
     #[must_use]
+    pub fn peek_agent(&self, key: AgentCacheKey) -> Option<&GpuCosmeticModel> {
+        self.entries.get(&CosmeticKey::Agent(key))
+    }
+
+    #[must_use]
+    pub fn peek_weapon(&self, key: WeaponCacheKey) -> Option<&GpuCosmeticModel> {
+        self.entries.get(&CosmeticKey::Weapon(key))
+    }
+
+    #[must_use]
     pub fn get_agent(&mut self, key: AgentCacheKey) -> Option<&GpuCosmeticModel> {
         let ck = CosmeticKey::Agent(key);
         if self.entries.contains_key(&ck) {
@@ -1996,10 +2006,16 @@ mod tests {
     #[test]
     fn compiles_actor_pbr_and_viewmodel_shadow_pipelines_on_vulkan() {
         let gpu = GpuContext::new(None).expect("headless GPU context");
+        let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
         let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let src = format!(
+            "{}\n{}",
+            include_str!("shaders/actor_pbr.wgsl"),
+            crate::shadows_gpu::SHADOW_SAMPLE_WGSL
+        );
         let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("actor-pbr-check"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/actor_pbr.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
         });
         let info = crate::gpu::pollster_block_on(module.get_compilation_info());
         for msg in &info.messages {
@@ -2007,7 +2023,7 @@ mod tests {
         }
         let err = crate::gpu::pollster_block_on(scope.pop());
         assert!(err.is_none(), "actor_pbr.wgsl validation error: {err:?}");
-        let pipelines = ActorPbrPipelines::new(&gpu);
+        let pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
         // Verify all 9 color variants + depth-only shadow pipeline compiled cleanly.
         let v = pipelines.variant(gpu.sample_count);
         let _ = (
@@ -2027,7 +2043,8 @@ mod tests {
     #[test]
     fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
         let gpu = GpuContext::new(None).expect("headless GPU context");
-        let pipelines = ActorPbrPipelines::new(&gpu);
+        let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
+        let pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
         let identity_3x4 = [
             [1.0, 0.0, 0.0, 0.0],
             [0.0, 1.0, 0.0, 0.0],

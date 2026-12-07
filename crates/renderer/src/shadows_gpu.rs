@@ -24,12 +24,13 @@ use vibe_cs_source_assets::{NativeLocalLight, NativeLocalLightKind, NativeSunSha
 use wgpu::util::DeviceExt;
 
 use crate::{
-    actors_gpu::{GpuActorPack, QueuedActorDraw},
+    actor_cosmetics_gpu::{ActorVertexFull, GpuCosmeticModel},
     camera::{CameraMatrices, look_at_rh, perspective_rh, source_dir_to_world, source_to_world},
     engine::ShadowMode,
     gpu::GpuContext,
     map_gpu::{DrawBucket, GpuBatch, GpuDynamicProp, GpuMapScene},
-    pipelines::{ActorVertex, DEPTH_FORMAT, MapVertex},
+    map_lighting_gpu::ExtendedDrawBucket,
+    pipelines::{DEPTH_FORMAT, MapVertex},
 };
 
 /// Shared WGSL shadow uniform definitions and sampling functions (`@group(3)`) for direct
@@ -317,12 +318,64 @@ pub struct ShadowFrameReport {
     pub smoke_sphere_count: usize,
 }
 
+/// One GPU-skinned cosmetic actor or weapon draw scheduled for shadow depth passes.
+#[derive(Debug, Clone, Copy)]
+pub struct ShadowCosmeticDraw<'a> {
+    pub model: &'a GpuCosmeticModel,
+    pub base_slot: u32,
+}
+
 /// Borrowed GPU skinned actor draw state for shadow depth passes.
 #[derive(Debug, Clone, Copy)]
 pub struct ShadowActorRenderList<'a> {
-    pub actors: &'a GpuActorPack,
-    pub draws: &'a [QueuedActorDraw],
+    pub draws: &'a [ShadowCosmeticDraw<'a>],
     pub skin_bg: &'a wgpu::BindGroup,
+}
+
+/// Creates the shared `@group(3)` bind group layout for [`SHADOW_SAMPLE_WGSL`] consumed by
+/// `map_full.wgsl` and `actor_pbr.wgsl`.
+pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+    device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("shadow-sample-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                count: None,
+            },
+        ],
+    })
 }
 
 /// Exact 16-byte-aligned uniform block matching `ShadowSystemUniforms` in `shadow_sample.wgsl`
@@ -519,6 +572,7 @@ pub struct ShadowSystem {
     sample_bg: wgpu::BindGroup,
     sample_uniform_buf: wgpu::Buffer,
     uniforms: ShadowSystemUniforms,
+    actor_skin_bgl: wgpu::BindGroupLayout,
 
     // Sun dual-cascade depth array (active + cached static depth).
     sun_depth_tex: wgpu::Texture,
@@ -572,7 +626,11 @@ impl std::fmt::Debug for ShadowSystem {
 impl ShadowSystem {
     /// Initializes all GPU shadow textures, comparison samplers, depth-only pipelines,
     /// smoke sphere geometry, and the `@group(3)` shadow sampling bind group.
-    pub fn new(gpu: &GpuContext) -> Self {
+    pub fn new(
+        gpu: &GpuContext,
+        map_batch_bgl: &wgpu::BindGroupLayout,
+        actor_mat_bgl: &wgpu::BindGroupLayout,
+    ) -> Self {
         let device = &gpu.device;
         let cache = gpu.pipeline_cache.as_ref();
 
@@ -701,47 +759,7 @@ impl ShadowSystem {
             contents: bytemuck::bytes_of(&uniforms),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-        let sample_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow-sample-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
-                    count: None,
-                },
-            ],
-        });
+        let sample_bgl = create_shadow_sample_bgl(device);
         let sample_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow-sample-bg"),
             layout: &sample_bgl,
@@ -788,44 +806,6 @@ impl ShadowSystem {
             ],
         });
 
-        let tex2d = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-
-        // Structurally identical to `PipelineSet::map_batch_bgl` so `GpuBatch::bind_group` binds directly.
-        let map_batch_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow-map-batch-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                tex2d(1),
-                tex2d(2),
-                tex2d(3),
-                tex2d(4),
-                tex2d(5),
-                tex2d(6),
-                tex2d(7),
-                tex2d(8),
-                tex2d(9),
-            ],
-        });
-
-        // Structurally identical to `PipelineSet::actor_skin_bgl` & `actor_mat_bgl`.
         let actor_skin_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("shadow-actor-skin-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
@@ -838,24 +818,6 @@ impl ShadowSystem {
                 },
                 count: None,
             }],
-        });
-        let actor_mat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("shadow-actor-mat-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                tex2d(1),
-                tex2d(2),
-                tex2d(3),
-            ],
         });
 
         let zero_pass = ShadowPassUniforms {
@@ -900,7 +862,7 @@ impl ShadowSystem {
 
         let map_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow-map-pl"),
-            bind_group_layouts: &[Some(&pass_bgl), Some(&map_batch_bgl)],
+            bind_group_layouts: &[Some(&pass_bgl), Some(map_batch_bgl)],
             immediate_size: 0,
         });
         let actor_opaque_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -913,7 +875,7 @@ impl ShadowSystem {
             bind_group_layouts: &[
                 Some(&pass_bgl),
                 Some(&actor_skin_bgl),
-                Some(&actor_mat_bgl),
+                Some(actor_mat_bgl),
             ],
             immediate_size: 0,
         });
@@ -1003,7 +965,7 @@ impl ShadowSystem {
                     module: &shadow_shader,
                     entry_point: Some("vs_actor_shadow"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(ActorVertex::LAYOUT)],
+                    buffers: &[Some(ActorVertexFull::LAYOUT)],
                 },
                 fragment: None,
                 primitive: double_sided_primitive,
@@ -1021,7 +983,7 @@ impl ShadowSystem {
                     module: &shadow_shader,
                     entry_point: Some("vs_actor_shadow"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(ActorVertex::LAYOUT)],
+                    buffers: &[Some(ActorVertexFull::LAYOUT)],
                 },
                 fragment: Some(wgpu::FragmentState {
                     module: &shadow_shader,
@@ -1082,6 +1044,7 @@ impl ShadowSystem {
             sample_bg,
             sample_uniform_buf,
             uniforms,
+            actor_skin_bgl,
             sun_depth_tex,
             sun_depth_layer_views,
             static_sun_depth_tex,
@@ -1113,14 +1076,19 @@ impl ShadowSystem {
         }
     }
 
-    /// Bind group layout for `@group(3)` in consumer shaders (`map.wgsl`, `actor.wgsl`).
+    /// Bind group layout for `@group(3)` in consumer shaders (`map_full.wgsl`, `actor_pbr.wgsl`).
     pub fn bind_group_layout(&self) -> &wgpu::BindGroupLayout {
         &self.sample_bgl
     }
 
-    /// Bind group for `@group(3)` in consumer shaders (`map.wgsl`, `actor.wgsl`).
+    /// Bind group for `@group(3)` in consumer shaders (`map_full.wgsl`, `actor_pbr.wgsl`).
     pub fn bind_group(&self) -> &wgpu::BindGroup {
         &self.sample_bg
+    }
+
+    /// Bind group layout for `@group(1)` actor bone storage buffer during shadow depth passes.
+    pub fn actor_skin_bgl(&self) -> &wgpu::BindGroupLayout {
+        &self.actor_skin_bgl
     }
 
     /// Forces both sun cascades to redraw static world geometry on the next frame.
@@ -1648,12 +1616,18 @@ fn draw_map_shadow_batches<'a>(
         if batch.overlay || batch.index_count == 0 {
             continue;
         }
-        let is_cutout = match batch.bucket {
-            DrawBucket::OpaqueFront | DrawBucket::OpaqueDouble => false,
-            DrawBucket::CutoutFront | DrawBucket::CutoutDouble => true,
-            DrawBucket::Blend | DrawBucket::Additive | DrawBucket::Multiply | DrawBucket::Mod2x => {
-                continue;
+        let is_cutout = match batch.material.bucket {
+            ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront | DrawBucket::OpaqueDouble) => {
+                false
             }
+            ExtendedDrawBucket::Standard(DrawBucket::CutoutFront | DrawBucket::CutoutDouble)
+            | ExtendedDrawBucket::CutoutA2CFront
+            | ExtendedDrawBucket::CutoutA2CDouble => true,
+            ExtendedDrawBucket::Standard(
+                DrawBucket::Blend | DrawBucket::Additive | DrawBucket::Multiply | DrawBucket::Mod2x,
+            )
+            | ExtendedDrawBucket::Water
+            | ExtendedDrawBucket::Glass => continue,
         };
         if current_cutout != Some(is_cutout) {
             pass.set_pipeline(if is_cutout {
@@ -1664,7 +1638,7 @@ fn draw_map_shadow_batches<'a>(
             pass.set_bind_group(0, pass_bg, &[]);
             current_cutout = Some(is_cutout);
         }
-        pass.set_bind_group(1, &batch.bind_group, &[]);
+        pass.set_bind_group(1, &batch.material.bind_group, &[]);
         pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
         pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..batch.index_count, 0, 0..1);
@@ -1684,12 +1658,13 @@ fn draw_actor_shadow_list<'a>(
     pass.set_bind_group(0, pass_bg, &[]);
     pass.set_bind_group(1, actor_list.skin_bg, &[]);
     for queued in actor_list.draws {
-        let Some(model) = actor_list.actors.model_for(&queued.kind) else {
-            continue;
-        };
+        let model = queued.model;
         pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
         pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
         for draw in &model.draws {
+            if draw.additive || draw.alpha_mode == vibe_cs_source_assets::NativeAlphaMode::Blend {
+                continue;
+            }
             pass.set_bind_group(2, &draw.material_bg, &[]);
             pass.draw_indexed(
                 draw.first_index..draw.first_index + draw.index_count,
@@ -2117,8 +2092,10 @@ mod tests {
 
     use super::*;
     use crate::{
+        actor_cosmetics_gpu::ActorPbrPipelines,
         camera::CameraRig,
-        pipelines::{BatchUniforms, HDR_FORMAT, PipelineSet},
+        map_lighting_gpu::{GpuMapMaterialExtended, MapFullPipelines, MapMaterialUniforms},
+        pipelines::HDR_FORMAT,
     };
 
     fn make_local_light(
@@ -2330,8 +2307,14 @@ mod tests {
     #[test]
     fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
-        let pipelines = PipelineSet::new(&gpu, wgpu::TextureFormat::Rgba8UnormSrgb);
-        let mut shadows = ShadowSystem::new(&gpu);
+        let shadow_bgl = create_shadow_sample_bgl(&gpu.device);
+        let map_pipelines = MapFullPipelines::new(&gpu, &shadow_bgl);
+        let actor_pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
+        let mut shadows = ShadowSystem::new(
+            &gpu,
+            &map_pipelines.material_bgl,
+            &actor_pipelines.material_bgl,
+        );
 
         // 1. Verify a real consumer shader combining `SHADOW_SAMPLE_WGSL` compiles cleanly on Vulkan!
         let consumer_src = format!(
@@ -2471,92 +2454,70 @@ mod tests {
                 contents: bytemuck::cast_slice(&quad_indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
-        let base_uniforms = BatchUniforms {
-            model: Mat4::IDENTITY.to_cols_array_2d(),
-            params0: [0.0, 0.0, 0.5, 1.0],
-            params1: [0.0, 0.04, 0.0, 0.0],
-            uv_xform: [1.0, 1.0, 0.0, 0.0],
-            l0_u: [1.0, 0.0, 0.0, 1.0],
-            l0_v: [0.0, 1.0, 0.0, 0.0],
-            l1_u: [1.0, 0.0, 0.0, 1.0],
-            l1_v: [0.0, 1.0, 0.0, 0.0],
-            l2_u: [1.0, 0.0, 0.0, 1.0],
-            l2_v: [0.0, 1.0, 0.0, 0.0],
-            hband0: [1.0, 0.0, 0.5, 0.0],
-            hband1: [1.0, 0.0, 0.5, 0.0],
-            hband2: [1.0, 0.0, 0.5, 0.0],
-            n0_u: [1.0, 0.0, 0.0, 1.0],
-            n0_v: [0.0, 1.0, 0.0, 0.0],
-            ao0_u: [1.0, 0.0, 0.0, 1.0],
-            ao0_v: [0.0, 1.0, 0.0, 0.0],
-            color_tint: [1.0, 1.0, 1.0, 0.0],
-            tint1: [1.0; 4],
-            tint2: [1.0; 4],
-        };
+        let mut mat_uniforms = MapMaterialUniforms::zeroed();
+        mat_uniforms.model = Mat4::IDENTITY.to_cols_array_2d();
+        mat_uniforms.alpha_params = [0.5, 1.0, 1.0, 0.0];
+        mat_uniforms.uv_xform = [1.0, 1.0, 0.0, 0.0];
         let u_buf = gpu
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("shadow-test-batch-u"),
-                contents: bytemuck::bytes_of(&base_uniforms),
-                usage: wgpu::BufferUsages::UNIFORM,
+                contents: bytemuck::bytes_of(&mat_uniforms),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
         let fallbacks = crate::map_gpu::upload_fallback_textures(&gpu.device, &gpu.queue);
+        let fallback_vol = gpu
+            .device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("shadow-test-vol3d"),
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D3,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let batch_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("shadow-test-batch-bg"),
-            layout: &pipelines.map_batch_bgl,
+            layout: &map_pipelines.material_bgl,
             entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: u_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 9,
-                    resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
-                },
+                wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&fallback_vol) },
             ],
         });
         let static_batch = GpuBatch {
-            bucket: DrawBucket::OpaqueDouble,
+            batch_index: 0,
             order: 0,
             overlay: false,
             vertex_buffer: vb,
             index_buffer: ib,
             index_count: 6,
-            uniform_buffer: u_buf,
-            bind_group: batch_bg,
-            base_uniforms,
+            material: GpuMapMaterialExtended {
+                bucket: ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble),
+                uniform_buf: u_buf,
+                bind_group: batch_bg,
+                uniforms: mat_uniforms,
+            },
         };
 
         let mut rig = CameraRig::default();

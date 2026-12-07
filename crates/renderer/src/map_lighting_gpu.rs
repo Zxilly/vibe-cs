@@ -339,12 +339,17 @@ impl std::fmt::Debug for MapFullPipelines {
 }
 
 impl MapFullPipelines {
-    pub fn new(gpu: &GpuContext) -> Self {
+    pub fn new(gpu: &GpuContext, shadow_bgl: &wgpu::BindGroupLayout) -> Self {
         let device = &gpu.device;
 
+        let map_full_src = format!(
+            "{}\n{}",
+            include_str!("shaders/map_full.wgsl"),
+            crate::shadows_gpu::SHADOW_SAMPLE_WGSL
+        );
         let map_full_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("map-full-uber-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/map_full.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(map_full_src.into()),
         });
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky-effects-ropes-shader"),
@@ -481,7 +486,12 @@ impl MapFullPipelines {
 
         let map_full_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("map-full-pl"),
-            bind_group_layouts: &[Some(&frame_bgl), Some(&material_bgl), Some(&lighting_bgl)],
+            bind_group_layouts: &[
+                Some(&frame_bgl),
+                Some(&material_bgl),
+                Some(&lighting_bgl),
+                Some(shadow_bgl),
+            ],
             immediate_size: 0,
         });
 
@@ -817,8 +827,13 @@ impl GpuMapLighting {
         let (all_lights, cookies_view) = upload_local_lights_and_cookies(device, queue, &lighting.baked_local_lights);
         let mut active_scratch = [GpuLocalLight::zeroed(); MAX_ACTIVE_LOCAL_LIGHTS];
         let initial_count = all_lights.len().min(MAX_ACTIVE_LOCAL_LIGHTS);
-        for (slot, src) in active_scratch.iter_mut().zip(all_lights.iter().take(initial_count)) {
-            *slot = src.packed;
+        for (slot, (idx, src)) in active_scratch
+            .iter_mut()
+            .zip(all_lights.iter().enumerate().take(initial_count))
+        {
+            let mut packed = src.packed;
+            packed.weight_pad[2] = idx as f32;
+            *slot = packed;
         }
         let local_lights_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("map-local-lights-ssbo"),
@@ -986,6 +1001,7 @@ impl GpuMapLighting {
                 vis * smooth_unit((score / cutoff - 1.0) / BUDGET_FEATHER)
             };
             packed.weight_pad[0] = weight;
+            packed.weight_pad[2] = idx as f32;
             self.active_scratch[slot] = packed;
         }
 
@@ -3504,7 +3520,8 @@ mod tests {
     #[test]
     fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on_vulkan() {
         let gpu = GpuContext::new(None).expect("gpu context");
-        let mut pipelines = MapFullPipelines::new(&gpu);
+        let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
+        let mut pipelines = MapFullPipelines::new(&gpu, &shadow_bgl);
         pipelines.ensure_variant(&gpu, 1);
         let variant = pipelines.variant(1);
 
@@ -3777,6 +3794,11 @@ mod tests {
             usage: wgpu::BufferUsages::INDEX,
         });
 
+        let shadows = crate::shadows_gpu::ShadowSystem::new(
+            &gpu,
+            &pipelines.material_bgl,
+            &pipelines.material_bgl,
+        );
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -3806,6 +3828,7 @@ mod tests {
             pass.set_bind_group(0, &frame_bg, &[]);
             pass.set_bind_group(1, &gpu_mat.bind_group, &[]);
             pass.set_bind_group(2, &gpu_lighting.lighting_bg, &[]);
+            pass.set_bind_group(3, shadows.bind_group(), &[]);
             pass.set_vertex_buffer(0, map_vb.slice(..));
             pass.set_index_buffer(map_ib.slice(..), wgpu::IndexFormat::Uint32);
             pass.draw_indexed(0..3, 0, 0..1);

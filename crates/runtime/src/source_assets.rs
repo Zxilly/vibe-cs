@@ -13,8 +13,8 @@ use vibe_cs_application::{
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::discover_paths;
 use vibe_cs_source_assets::{
-    Cs2AssetStore, NativeActorPack, NativeMapScene, RadarOverview, RadarResourceKind,
-    SourceAssetError, decode_vtex_to_browser_image, load_native_map_scene,
+    Cs2AssetStore, NativeActorPack, NativeMapScene, NativeUtilitySprites, RadarOverview,
+    RadarResourceKind, SourceAssetError, decode_vtex_to_browser_image, load_native_map_scene,
 };
 
 const MAXIMUM_CACHED_RADARS: usize = 16;
@@ -40,6 +40,7 @@ struct AssetStoreCache {
     native_maps: HashMap<String, Arc<NativeMapScene>>,
     native_map_order: VecDeque<String>,
     native_actor_pack: Option<Arc<NativeActorPack>>,
+    native_utility_sprites: Option<Arc<NativeUtilitySprites>>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,7 @@ pub struct RuntimeSourceAssetPort {
     radar_generation: Arc<Mutex<()>>,
     native_map_generation: Arc<Mutex<()>>,
     native_actor_generation: Arc<Mutex<()>>,
+    native_sprites_generation: Arc<Mutex<()>>,
     /// Holds `.vmap` collision geometry cache for camera planning.
     map_cache_root: PathBuf,
     geometry_generation: Arc<Mutex<()>>,
@@ -64,6 +66,7 @@ impl RuntimeSourceAssetPort {
             radar_generation: Arc::new(Mutex::new(())),
             native_map_generation: Arc::new(Mutex::new(())),
             native_actor_generation: Arc::new(Mutex::new(())),
+            native_sprites_generation: Arc::new(Mutex::new(())),
             map_cache_root,
             geometry_generation: Arc::new(Mutex::new(())),
             camera_geometry: Arc::new(Mutex::new(None)),
@@ -132,6 +135,47 @@ impl RuntimeSourceAssetPort {
         let pack = Arc::new(pack);
         self.cache_native_actor_pack(&store, Arc::clone(&pack)).await;
         Ok(pack)
+    }
+
+    /// Loads real CS2 smoke, fire, explosion, spark, and decal sprite sheets directly from
+    /// `pak01_dir.vpk` into a cached in-memory [`NativeUtilitySprites`] for the native Vulkan
+    /// renderer. Invalidated automatically if the CS2 installation root changes.
+    ///
+    /// # Errors
+    /// Fails when the CS2 installation or `pak01_dir.vpk` cannot be opened or decoded.
+    pub async fn load_native_utility_sprites(&self) -> Result<Arc<NativeUtilitySprites>, DomainError> {
+        let store = self.asset_store().await?;
+        if let Some(cached) = self.cached_native_utility_sprites().await {
+            return Ok(cached);
+        }
+        let _generation = self.native_sprites_generation.lock().await;
+        if let Some(cached) = self.cached_native_utility_sprites().await {
+            return Ok(cached);
+        }
+        let load_store = Arc::clone(&store);
+        let sprites = tokio::task::spawn_blocking(move || {
+            load_store
+                .load_native_utility_sprites()
+                .map_err(map_source_asset_error)
+        })
+        .await
+        .map_err(|error| {
+            DomainError::Internal(format!("native utility sprites task failed: {error}"))
+        })??;
+        let sprites = Arc::new(sprites);
+        self.cache_native_utility_sprites(&store, Arc::clone(&sprites))
+            .await;
+        Ok(sprites)
+    }
+
+    /// Returns a shared handle to the open [`Cs2AssetStore`] so the native Vulkan renderer
+    /// can load custom agents, gloves, weapon finishes, stickers, charms, and first-person
+    /// viewmodels directly from VPK on cache miss.
+    ///
+    /// # Errors
+    /// Fails when the CS2 installation cannot be resolved or opened.
+    pub async fn native_asset_store(&self) -> Result<Arc<Cs2AssetStore>, DomainError> {
+        self.asset_store().await
     }
 
     /// Returns one resident map BVH, invalidated by the VMAP source fingerprint.
@@ -222,6 +266,7 @@ impl RuntimeSourceAssetPort {
         cache.native_maps.clear();
         cache.native_map_order.clear();
         cache.native_actor_pack = None;
+        cache.native_utility_sprites = None;
         Ok(store)
     }
 
@@ -276,6 +321,26 @@ impl RuntimeSourceAssetPort {
             return;
         }
         cache.native_actor_pack = Some(pack);
+    }
+
+    async fn cached_native_utility_sprites(&self) -> Option<Arc<NativeUtilitySprites>> {
+        self.cache.read().await.native_utility_sprites.clone()
+    }
+
+    async fn cache_native_utility_sprites(
+        &self,
+        store: &Arc<Cs2AssetStore>,
+        sprites: Arc<NativeUtilitySprites>,
+    ) {
+        let mut cache = self.cache.write().await;
+        if cache
+            .store
+            .as_ref()
+            .is_none_or(|active| !Arc::ptr_eq(active, store))
+        {
+            return;
+        }
+        cache.native_utility_sprites = Some(sprites);
     }
 
     async fn cached_radar(&self, map_name: &str) -> Option<RadarOverviewData> {

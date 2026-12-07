@@ -1,19 +1,30 @@
-//! Direct GPU uploader and renderer for in-memory [`NativeMapScene`] objects.
+//! Direct GPU uploader and runtime holder for in-memory [`NativeMapScene`] objects over the
+//! full Source 2 `map_full.wgsl` pipeline (`GpuMapLighting`, `GpuMapMaterialExtended`,
+//! `GpuSkyEffects`, `GpuAmbientRopes`, `MapVisibilityCuller`, `ActorProbesGpu`, and
+//! `WorldCollisionBvh`).
 
 use std::{collections::HashMap, time::Instant};
 
+use bytemuck::Zeroable;
 use glam::{EulerRot, Mat4, Vec3};
 use rayon::prelude::*;
 use vibe_cs_source_assets::{
-    DynamicPropKind, Encoding, NativeAlphaMode, NativeBackdrop, NativeBatch, NativeBlend,
-    NativeMapScene, NativeMaterial, NativeTexture, NativeTonemap, SkyCamera,
+    DynamicPropKind, Encoding, NativeActorProbes, NativeBackdrop, NativeBatch, NativeBloom,
+    NativeColorLut, NativeExposure, NativeLocalLight, NativeMapScene, NativeSunShadow,
+    NativeTexture, NativeTonemap, NativeWind, SkyCamera,
 };
 use wgpu::util::DeviceExt;
 
 use crate::{
+    actor_probes_gpu::ActorProbesGpu,
     camera::{source_dir_to_world, source_to_world},
+    decals_gpu::WorldCollisionBvh,
     gpu::GpuContext,
-    pipelines::{BatchUniforms, FrameUniforms, MapVertex, PipelineSet, SkyUniforms},
+    map_lighting_gpu::{
+        ExtendedDrawBucket, FullFrameUniforms, GpuAmbientRopes, GpuMapLighting,
+        GpuMapMaterialExtended, GpuSkyEffects, MapVisibilityCuller,
+    },
+    pipelines::{MapVertex, PipelineSet, SkyUniforms},
     scene::RenderPropState,
 };
 
@@ -31,15 +42,14 @@ pub enum DrawBucket {
 
 #[derive(Debug)]
 pub struct GpuBatch {
-    pub bucket: DrawBucket,
+    /// Original index inside `NativeMapScene::batches` (used to look up `MapVisibilityCuller` results).
+    pub batch_index: usize,
     pub order: i32,
     pub overlay: bool,
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
-    pub uniform_buffer: wgpu::Buffer,
-    pub bind_group: wgpu::BindGroup,
-    pub base_uniforms: BatchUniforms,
+    pub material: GpuMapMaterialExtended,
 }
 
 #[derive(Debug)]
@@ -57,10 +67,12 @@ pub struct GpuDynamicProp {
 }
 
 pub struct GpuMapScene {
+    pub generation: u64,
     pub world_min: Vec3,
     pub world_max: Vec3,
     pub sun_dir: Vec3,
     pub sun_color: Vec3,
+    pub sun_shadow: Option<NativeSunShadow>,
     pub sky_color: Vec3,
     pub ground_color: Vec3,
     pub has_lightmap: bool,
@@ -68,8 +80,15 @@ pub struct GpuMapScene {
     pub has_lm_shadows: bool,
     pub shadow_mask: [f32; 4],
     pub has_sky_cube: bool,
+    pub sky_max_lod: f32,
     pub exposure: f32,
+    pub exposure_params: NativeExposure,
     pub tonemap: NativeTonemap,
+    pub bloom: Option<NativeBloom>,
+    pub color_correction: Option<NativeColorLut>,
+    pub baked_local_lights: Vec<NativeLocalLight>,
+    pub wind: Option<NativeWind>,
+    pub wind_dir_world: Vec3,
     pub backdrop_intensity: [f32; 3],
     pub backdrop_yaw_rad: f32,
     pub backdrop_shader_rot_rad: f32,
@@ -77,26 +96,43 @@ pub struct GpuMapScene {
     pub backdrop_gain: f32,
     pub sky_ref_world: Option<(Vec3, SkyCamera)>,
 
+    pub sky_cube_view: wgpu::TextureView,
+    lm_irr_view: wgpu::TextureView,
+    lm_dir_view: wgpu::TextureView,
+    lm_sh_view: wgpu::TextureView,
+    samp_repeat: wgpu::Sampler,
+    samp_clamp: wgpu::Sampler,
+
     pub frame_uniform_buf: wgpu::Buffer,
+    pub water_frame_uniform_buf: wgpu::Buffer,
     pub sky_frame_uniform_buf: wgpu::Buffer,
     pub sky_uniform_buf: wgpu::Buffer,
     pub frame_bg: wgpu::BindGroup,
-    pub actor_frame_bg: wgpu::BindGroup,
     pub sky_frame_bg: wgpu::BindGroup,
     pub sky_bg: wgpu::BindGroup,
+
+    pub lighting: GpuMapLighting,
+    pub actor_probes: ActorProbesGpu,
+    pub sky_effects: GpuSkyEffects,
+    pub ambient_ropes: Option<GpuAmbientRopes>,
+    pub visibility: MapVisibilityCuller,
+    pub collision_bvh: WorldCollisionBvh,
 
     pub world_batches: Vec<GpuBatch>,
     pub sky_batches: Vec<GpuBatch>,
     pub dynamic_props: Vec<GpuDynamicProp>,
+    pub has_water: bool,
     pub upload_ms: f64,
 }
 
 impl std::fmt::Debug for GpuMapScene {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuMapScene")
+            .field("generation", &self.generation)
             .field("world_batches", &self.world_batches.len())
             .field("sky_batches", &self.sky_batches.len())
             .field("dynamic_props", &self.dynamic_props.len())
+            .field("has_water", &self.has_water)
             .field("upload_ms", &self.upload_ms)
             .finish_non_exhaustive()
     }
@@ -196,11 +232,13 @@ impl FallbackViews {
 }
 
 impl GpuMapScene {
-    /// Uploads an in-memory [`NativeMapScene`] directly onto the native `wgpu` device.
+    /// Uploads an in-memory [`NativeMapScene`] directly onto the native `wgpu` device using the
+    /// full Source 2 lighting, material, visibility, probe, rope, skybox, and collision stack.
     pub fn upload(
         gpu: &GpuContext,
         pipelines: &PipelineSet,
         scene: &NativeMapScene,
+        generation: u64,
     ) -> Self {
         let start = Instant::now();
         let device = &gpu.device;
@@ -230,22 +268,24 @@ impl GpuMapScene {
         });
 
         let mut tex_cache: HashMap<(usize, bool), wgpu::TextureView> = HashMap::new();
-        let mut get_tex = |idx: usize, srgb: bool| -> Option<wgpu::TextureView> {
-            if let Some(view) = tex_cache.get(&(idx, srgb)) {
+        let mut vol_cache: HashMap<usize, wgpu::TextureView> = HashMap::new();
+
+        let upload_lm = |idx: usize, cache: &mut HashMap<(usize, bool), wgpu::TextureView>| -> Option<wgpu::TextureView> {
+            if let Some(view) = cache.get(&(idx, false)) {
                 return Some(view.clone());
             }
             let desc = scene.textures.get(idx)?;
-            let view = upload_texture_2d(device, queue, desc, srgb, gpu.has_bc_compression)?;
-            tex_cache.insert((idx, srgb), view.clone());
+            let view = upload_texture_2d(device, queue, desc, false, gpu.has_bc_compression)?;
+            cache.insert((idx, false), view.clone());
             Some(view)
         };
 
         // Lightmap textures.
         let (lm_irr_view, lm_dir_view, lm_sh_view, has_lm, has_dir_lm, has_sh_lm, shadow_mask) =
             if let Some(lm) = &scene.lighting.lightmap {
-                let irr = get_tex(lm.irradiance, false);
-                let dir = lm.directional.and_then(|i| get_tex(i, false));
-                let sh = get_tex(lm.shadow, false);
+                let irr = upload_lm(lm.irradiance, &mut tex_cache);
+                let dir = lm.directional.and_then(|i| upload_lm(i, &mut tex_cache));
+                let sh = upload_lm(lm.shadow, &mut tex_cache);
                 let has_i = irr.is_some();
                 let has_d = dir.is_some();
                 let has_s = sh.is_some();
@@ -274,6 +314,7 @@ impl GpuMapScene {
         let (
             sky_cube_view,
             has_sky_cube,
+            sky_max_lod,
             backdrop_intensity,
             backdrop_yaw_rad,
             backdrop_shader_rot_rad,
@@ -285,6 +326,7 @@ impl GpuMapScene {
                 (
                     cube,
                     true,
+                    bd.levels.len().saturating_sub(1) as f32,
                     bd.intensity,
                     bd.yaw.to_radians(),
                     shader[0] * std::f32::consts::TAU,
@@ -292,36 +334,25 @@ impl GpuMapScene {
                     shader[2].max(0.05),
                 )
             } else {
-                (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
+                (fallbacks.cube_view.clone(), false, 0.0, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
             }
         } else {
-            (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
+            (fallbacks.cube_view.clone(), false, 0.0, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
         };
 
-        let zero_frame = FrameUniforms {
-            view_proj: Mat4::IDENTITY.to_cols_array_2d(),
-            eye_pos: [0.0; 4],
-            sun_dir: [0.0, 1.0, 0.0, 0.0],
-            sun_color: [1.0; 4],
-            sky_color: [0.5, 0.65, 0.9, 0.0],
-            ground_color: [0.25, 0.22, 0.2, 0.0],
-            clip_plane: [0.0, -1.0, 0.0, 1e9],
-            exposure: [1.0, 1.0, 1.0, 0.0],
-            shadow_mask,
-            backdrop_intensity: [
-                backdrop_intensity[0],
-                backdrop_intensity[1],
-                backdrop_intensity[2],
-                backdrop_yaw_rad,
-            ],
-        };
+        let zero_frame = FullFrameUniforms::zeroed();
         let frame_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("map-frame-uniforms"),
+            label: Some("map-full-frame-uniforms"),
+            contents: bytemuck::bytes_of(&zero_frame),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let water_frame_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("map-water-frame-uniforms"),
             contents: bytemuck::bytes_of(&zero_frame),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let sky_frame_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("sky-frame-uniforms"),
+            label: Some("sky-full-frame-uniforms"),
             contents: bytemuck::bytes_of(&zero_frame),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -341,30 +372,22 @@ impl GpuMapScene {
         let make_frame_bg = |buf: &wgpu::Buffer, label: &str| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
-                layout: &pipelines.map_frame_bgl,
+                layout: &pipelines.map_full.frame_bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&lm_irr_view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&lm_dir_view) },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lm_sh_view) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&samp_repeat) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&fallbacks.black_view) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&samp_repeat) },
+                    wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
                 ],
             })
         };
-        let frame_bg = make_frame_bg(&frame_uniform_buf, "map-frame-bg");
-        let actor_frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("actor-frame-bg"),
-            layout: &pipelines.actor_frame_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: frame_uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp_repeat) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
-            ],
-        });
-        let sky_frame_bg = make_frame_bg(&sky_frame_uniform_buf, "sky-frame-bg");
+        let frame_bg = make_frame_bg(&frame_uniform_buf, "map-full-frame-bg");
+        let sky_frame_bg = make_frame_bg(&sky_frame_uniform_buf, "sky-full-frame-bg");
         let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky-bg"),
             layout: &pipelines.sky_bgl,
@@ -375,7 +398,41 @@ impl GpuMapScene {
             ],
         });
 
-        // Pack all main world batch vertices in parallel via rayon (direct f32, no dequantization).
+        // Full Source 2 lighting (Local IBL + BRDF LUT + baked local lights + cookies + fog + wetness).
+        let lighting = GpuMapLighting::upload(gpu, &pipelines.map_full, scene);
+
+        // 6-direction Source 2 actor light probes + coarse fallback grid.
+        let actor_probes = match &scene.lighting.actor_probes {
+            Some(probes) => ActorProbesGpu::upload(gpu, &pipelines.actor_pbr.probes_bgl, probes),
+            None => ActorProbesGpu::upload(
+                gpu,
+                &pipelines.actor_pbr.probes_bgl,
+                &NativeActorProbes::default(),
+            ),
+        };
+
+        // 3D Skybox effects (clouds/beams) & Ambient ropes (catenary cables).
+        let sky_effects = scene
+            .sky
+            .as_ref()
+            .map(|sky| {
+                GpuSkyEffects::upload(
+                    gpu,
+                    &pipelines.map_full,
+                    scene,
+                    &sky.effects,
+                    Some(&sky.fog),
+                    sky.camera.scale.max(1.0),
+                )
+            })
+            .unwrap_or_default();
+        let ambient_ropes = GpuAmbientRopes::upload(gpu, &pipelines.map_full, &scene.ambient);
+
+        // VXVS octree PVS + frustum + clip-plane + distance-fade visibility culler & collision BVH.
+        let visibility = MapVisibilityCuller::new(scene.visibility.clone(), &scene.batches);
+        let collision_bvh = WorldCollisionBvh::from_map_scene(scene);
+
+        // Pack all main world batch vertices in parallel via rayon.
         let packed_world: Vec<(Vec<MapVertex>, Vec3, Vec3)> = scene
             .batches
             .par_iter()
@@ -385,26 +442,51 @@ impl GpuMapScene {
         let mut world_min = Vec3::splat(f32::INFINITY);
         let mut world_max = Vec3::splat(f32::NEG_INFINITY);
         let mut world_batches = Vec::with_capacity(scene.batches.len());
-        for (batch, (verts, bmin, bmax)) in scene.batches.iter().zip(packed_world) {
+        let mut has_water = false;
+
+        for (batch_index, (batch, (verts, bmin, bmax))) in
+            scene.batches.iter().zip(packed_world).enumerate()
+        {
             if verts.is_empty() || batch.indices.is_empty() {
                 continue;
             }
             world_min = world_min.min(bmin);
             world_max = world_max.max(bmax);
             if let Some(mat) = scene.materials.get(batch.material) {
-                world_batches.push(build_gpu_batch(
-                    device,
-                    pipelines,
+                let material = GpuMapMaterialExtended::upload(
+                    gpu,
+                    &pipelines.map_full,
+                    scene,
                     batch,
                     mat,
-                    &verts,
-                    &batch.indices,
                     Mat4::IDENTITY,
                     false,
                     false,
-                    &fallbacks,
-                    &mut get_tex,
-                ));
+                    &mut tex_cache,
+                    &mut vol_cache,
+                );
+                if material.bucket == ExtendedDrawBucket::Water {
+                    has_water = true;
+                }
+                let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("map-batch-vb"),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("map-batch-ib"),
+                    contents: bytemuck::cast_slice(&batch.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                world_batches.push(GpuBatch {
+                    batch_index,
+                    order: batch.order,
+                    overlay: batch.overlay,
+                    vertex_buffer,
+                    index_buffer,
+                    index_count: batch.indices.len() as u32,
+                    material,
+                });
             }
         }
         if !world_min.is_finite() {
@@ -412,7 +494,7 @@ impl GpuMapScene {
             world_max = Vec3::splat(512.0);
         }
 
-        world_batches.sort_by_key(|b| (bucket_sort_key(b.bucket), b.overlay, b.order));
+        world_batches.sort_by_key(|b| (extended_bucket_sort_key(b.material.bucket), b.overlay, b.order));
 
         // 3D Skybox batches.
         let mut sky_batches = Vec::new();
@@ -424,27 +506,50 @@ impl GpuMapScene {
                 .par_iter()
                 .map(pack_batch_vertices)
                 .collect();
-            for (batch, (verts, _, _)) in sky.batches.iter().zip(packed_sky) {
+            for (batch_index, (batch, (verts, _, _))) in
+                sky.batches.iter().zip(packed_sky).enumerate()
+            {
                 if verts.is_empty() || batch.indices.is_empty() {
                     continue;
                 }
                 if let Some(mat) = scene.materials.get(batch.material) {
-                    sky_batches.push(build_gpu_batch(
-                        device,
-                        pipelines,
+                    let material = GpuMapMaterialExtended::upload(
+                        gpu,
+                        &pipelines.map_full,
+                        scene,
                         batch,
                         mat,
-                        &verts,
-                        &batch.indices,
                         Mat4::IDENTITY,
                         true,
                         false,
-                        &fallbacks,
-                        &mut get_tex,
-                    ));
+                        &mut tex_cache,
+                        &mut vol_cache,
+                    );
+                    let vertex_buffer =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("sky-batch-vb"),
+                            contents: bytemuck::cast_slice(&verts),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                    let index_buffer =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("sky-batch-ib"),
+                            contents: bytemuck::cast_slice(&batch.indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                    sky_batches.push(GpuBatch {
+                        batch_index,
+                        order: batch.order,
+                        overlay: batch.overlay,
+                        vertex_buffer,
+                        index_buffer,
+                        index_count: batch.indices.len() as u32,
+                        material,
+                    });
                 }
             }
-            sky_batches.sort_by_key(|b| (bucket_sort_key(b.bucket), b.overlay, b.order));
+            sky_batches
+                .sort_by_key(|b| (extended_bucket_sort_key(b.material.bucket), b.overlay, b.order));
         }
 
         // Dynamic props (doors / breakables).
@@ -453,25 +558,45 @@ impl GpuMapScene {
             let pivot_world = source_to_world(prop.pivot_origin);
             let model_mat = prop_model_matrix(pivot_world, prop.initial_angles);
             let mut prop_batches = Vec::with_capacity(prop.batches.len());
-            for batch in &prop.batches {
+            for (batch_index, batch) in prop.batches.iter().enumerate() {
                 let (verts, _, _) = pack_batch_vertices(batch);
                 if verts.is_empty() || batch.indices.is_empty() {
                     continue;
                 }
                 if let Some(mat) = scene.materials.get(batch.material) {
-                    prop_batches.push(build_gpu_batch(
-                        device,
-                        pipelines,
+                    let material = GpuMapMaterialExtended::upload(
+                        gpu,
+                        &pipelines.map_full,
+                        scene,
                         batch,
                         mat,
-                        &verts,
-                        &batch.indices,
                         model_mat,
                         false,
                         true,
-                        &fallbacks,
-                        &mut get_tex,
-                    ));
+                        &mut tex_cache,
+                        &mut vol_cache,
+                    );
+                    let vertex_buffer =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("prop-batch-vb"),
+                            contents: bytemuck::cast_slice(&verts),
+                            usage: wgpu::BufferUsages::VERTEX,
+                        });
+                    let index_buffer =
+                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("prop-batch-ib"),
+                            contents: bytemuck::cast_slice(&batch.indices),
+                            usage: wgpu::BufferUsages::INDEX,
+                        });
+                    prop_batches.push(GpuBatch {
+                        batch_index,
+                        order: batch.order,
+                        overlay: batch.overlay,
+                        vertex_buffer,
+                        index_buffer,
+                        index_count: batch.indices.len() as u32,
+                        material,
+                    });
                 }
             }
             dynamic_props.push(GpuDynamicProp {
@@ -492,8 +617,8 @@ impl GpuMapScene {
         let sun_color = Vec3::from_array(scene.lighting.sun_color);
         let sky_color = Vec3::from_array(scene.lighting.sky_color);
         let ground_color = Vec3::from_array(scene.lighting.ground_color);
-        let exposure = scene.lighting.exposure;
-        let tonemap = scene.lighting.tonemap;
+        let wind = scene.ambient.wind;
+        let wind_dir_world = wind.map_or(Vec3::X, |w| source_dir_to_world(w.direction));
 
         let upload_ms = start.elapsed().as_secs_f64() * 1000.0;
         tracing::info!(
@@ -501,15 +626,21 @@ impl GpuMapScene {
             sky_batches = sky_batches.len(),
             dynamic_props = dynamic_props.len(),
             textures = tex_cache.len(),
+            ibl_probes = lighting.probe_count,
+            local_lights = lighting.total_local_lights,
+            actor_probe_boxes = actor_probes.box_count,
+            bvh_tris = collision_bvh.triangle_count(),
             upload_ms = format!("{upload_ms:.1}"),
-            "uploaded native wgpu map scene directly from memory"
+            "uploaded full native Source 2 map scene to GPU"
         );
 
         Self {
+            generation,
             world_min,
             world_max,
             sun_dir,
             sun_color,
+            sun_shadow: scene.lighting.sun_shadow,
             sky_color,
             ground_color,
             has_lightmap: has_lm,
@@ -517,31 +648,102 @@ impl GpuMapScene {
             has_lm_shadows: has_sh_lm,
             shadow_mask,
             has_sky_cube,
-            exposure,
-            tonemap,
+            sky_max_lod,
+            exposure: scene.lighting.exposure,
+            exposure_params: scene.lighting.exposure_params,
+            tonemap: scene.lighting.tonemap,
+            bloom: scene.lighting.bloom,
+            color_correction: scene.lighting.color_correction.clone(),
+            baked_local_lights: scene.lighting.baked_local_lights.clone(),
+            wind,
+            wind_dir_world,
             backdrop_intensity,
             backdrop_yaw_rad,
             backdrop_shader_rot_rad,
             backdrop_horizon,
             backdrop_gain,
             sky_ref_world,
+            sky_cube_view,
+            lm_irr_view,
+            lm_dir_view,
+            lm_sh_view,
+            samp_repeat,
+            samp_clamp,
             frame_uniform_buf,
+            water_frame_uniform_buf,
             sky_frame_uniform_buf,
             sky_uniform_buf,
             frame_bg,
-            actor_frame_bg,
             sky_frame_bg,
             sky_bg,
+            lighting,
+            actor_probes,
+            sky_effects,
+            ambient_ropes,
+            visibility,
+            collision_bvh,
             world_batches,
             sky_batches,
             dynamic_props,
+            has_water,
             upload_ms,
         }
     }
 
-    /// Matches replay dynamic prop tracks to map dynamic props (using kind + pivot proximity <= 8
-    /// units + targetname priority, matching `968dc392:mapSceneObjects.ts:matchDynamicProps`) and
-    /// applies visibility and rotation transforms for the active viewport frame.
+    /// Creates a `@group(0)` frame bind group referencing a viewport's resolved opaque scene color
+    /// and copied opaque depth texture for water refraction, caustics, shore foam, and SSR.
+    pub fn create_water_frame_bg(
+        &self,
+        device: &wgpu::Device,
+        frame_bgl: &wgpu::BindGroupLayout,
+        opaque_color_view: &wgpu::TextureView,
+        opaque_depth_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("map-water-frame-bg"),
+            layout: frame_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.water_frame_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.lm_irr_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.lm_dir_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&self.lm_sh_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.sky_cube_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(opaque_color_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(opaque_depth_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::Sampler(&self.samp_repeat),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::Sampler(&self.samp_clamp),
+                },
+            ],
+        })
+    }
+
+    /// Matches replay dynamic prop tracks to map dynamic props and applies visibility & transforms.
     pub fn apply_dynamic_props(&mut self, queue: &wgpu::Queue, tracks: &[RenderPropState]) {
         const MATCH_TOLERANCE: f32 = 8.0;
         if self.dynamic_props.is_empty() {
@@ -561,7 +763,6 @@ impl GpuMapScene {
             }
         };
 
-        // Candidate tuple: (priority, distance, prop_entity_index, track_entity_index, prop_idx, track_idx)
         let mut candidates: Vec<(u8, f32, usize, usize, usize, usize)> = Vec::new();
         for (prop_idx, prop) in self.dynamic_props.iter().enumerate() {
             for (track_idx, track) in tracks.iter().enumerate() {
@@ -576,7 +777,14 @@ impl GpuMapScene {
                     let named = prop.name.is_some() && prop.name == track.name;
                     if dist <= MATCH_TOLERANCE {
                         let prio = u8::from(!named);
-                        candidates.push((prio, dist, prop.entity_index, track.entity_index, prop_idx, track_idx));
+                        candidates.push((
+                            prio,
+                            dist,
+                            prop.entity_index,
+                            track.entity_index,
+                            prop_idx,
+                            track_idx,
+                        ));
                     } else if named {
                         let unique_prop = self
                             .dynamic_props
@@ -590,11 +798,25 @@ impl GpuMapScene {
                             .count()
                             == 1;
                         if unique_prop && unique_track {
-                            candidates.push((2, dist, prop.entity_index, track.entity_index, prop_idx, track_idx));
+                            candidates.push((
+                                2,
+                                dist,
+                                prop.entity_index,
+                                track.entity_index,
+                                prop_idx,
+                                track_idx,
+                            ));
                         }
                     }
                 } else if prop.entity_index == track.entity_index {
-                    candidates.push((3, 0.0, prop.entity_index, track.entity_index, prop_idx, track_idx));
+                    candidates.push((
+                        3,
+                        0.0,
+                        prop.entity_index,
+                        track.entity_index,
+                        prop_idx,
+                        track_idx,
+                    ));
                 }
             }
         }
@@ -637,8 +859,12 @@ impl GpuMapScene {
                 prop.current_angles = next_angles;
                 let mat = prop_model_matrix(prop.pivot_world, next_angles).to_cols_array_2d();
                 for batch in &mut prop.batches {
-                    batch.base_uniforms.model = mat;
-                    queue.write_buffer(&batch.uniform_buffer, 0, bytemuck::bytes_of(&batch.base_uniforms));
+                    batch.material.uniforms.model = mat;
+                    queue.write_buffer(
+                        &batch.material.uniform_buf,
+                        0,
+                        bytemuck::bytes_of(&batch.material.uniforms),
+                    );
                 }
             }
         }
@@ -654,322 +880,35 @@ pub(crate) fn prop_model_matrix(pivot_world: Vec3, source_angles_deg: [f32; 3]) 
     Mat4::from_translation(pivot_world) * rot
 }
 
-const fn bucket_sort_key(bucket: DrawBucket) -> u8 {
-    match bucket {
-        DrawBucket::OpaqueFront => 0,
-        DrawBucket::OpaqueDouble => 1,
-        DrawBucket::CutoutFront => 2,
-        DrawBucket::CutoutDouble => 3,
-        DrawBucket::Multiply => 4,
-        DrawBucket::Mod2x => 5,
-        DrawBucket::Blend => 6,
-        DrawBucket::Additive => 7,
-    }
+/// Returns `true` when `bucket` renders during the opaque/cutout pre-water stage.
+#[must_use]
+pub const fn is_opaque_or_cutout_bucket(bucket: ExtendedDrawBucket) -> bool {
+    matches!(
+        bucket,
+        ExtendedDrawBucket::Standard(
+            DrawBucket::OpaqueFront
+                | DrawBucket::OpaqueDouble
+                | DrawBucket::CutoutFront
+                | DrawBucket::CutoutDouble
+        ) | ExtendedDrawBucket::CutoutA2CFront
+            | ExtendedDrawBucket::CutoutA2CDouble
+    )
 }
 
-#[allow(clippy::too_many_arguments)]
-fn build_gpu_batch(
-    device: &wgpu::Device,
-    pipelines: &PipelineSet,
-    batch: &NativeBatch,
-    mat: &NativeMaterial,
-    verts: &[MapVertex],
-    indices: &[u32],
-    model: Mat4,
-    is_sky: bool,
-    is_dynamic_prop: bool,
-    fallbacks: &FallbackViews,
-    get_tex: &mut impl FnMut(usize, bool) -> Option<wgpu::TextureView>,
-) -> GpuBatch {
-    let is_mod2x = matches!(mat.alpha, NativeAlphaMode::Mod2x | NativeAlphaMode::Multiply);
-    let base_view = mat
-        .texture
-        .and_then(|i| get_tex(i, !is_mod2x))
-        .unwrap_or_else(|| fallbacks.white_view.clone());
-    let tint_mask_view = mat
-        .tint_mask
-        .and_then(|i| get_tex(i, false))
-        .unwrap_or_else(|| fallbacks.white_view.clone());
-
-    let mut layer1_view = fallbacks.white_view.clone();
-    let mut layer2_view = fallbacks.white_view.clone();
-    let mut height0_view = fallbacks.white_view.clone();
-    let mut height1_view = fallbacks.white_view.clone();
-
-    let mut blend_kind: u32 = 0;
-    let mut l0_u = [1.0, 0.0, 0.0, 1.0];
-    let mut l0_v = [0.0, 1.0, 0.0, 0.0];
-    let mut l1_u = [1.0, 0.0, 0.0, 1.0];
-    let mut l1_v = [0.0, 1.0, 0.0, 0.0];
-    let mut l2_u = [1.0, 0.0, 0.0, 1.0];
-    let mut l2_v = [0.0, 1.0, 0.0, 0.0];
-    let mut hband0 = [1.0, 0.0, 0.5, 0.0];
-    let mut hband1 = [1.0, 0.0, 0.5, 0.0];
-    let mut hband2 = [1.0, 0.0, 0.5, 0.0];
-    let mut color_tint = [1.0, 1.0, 1.0, if batch.overlay { 1.0 } else { 0.0 }];
-    let mut tint1 = [1.0; 4];
-    let mut tint2 = [1.0; 4];
-    let mut model_tint_amount = 0.0_f32;
-    let mut mask_channel = 0.0_f32;
-    let mut flags: u32 = 0;
-
-    if mat.unlit {
-        flags |= 1;
-    }
-    if batch.has_lightmap && !is_sky {
-        flags |= 2;
-    }
-    if mat.tint_mask.is_some() {
-        flags |= 16;
-    }
-    if batch.has_vertex_light {
-        flags |= 32;
-    }
-    if mat.is_water {
-        flags |= 64;
-    }
-    if mat.alpha == NativeAlphaMode::Cutout {
-        flags |= 512;
-    }
-    if is_mod2x {
-        flags |= 1024;
-    }
-    if is_sky {
-        flags |= 2048;
-    }
-    if is_dynamic_prop {
-        flags |= 8192;
-    }
-
-    if let Some(blend) = &mat.blend {
-        match blend {
-            NativeBlend::Height {
-                new_blending,
-                color_tint: ct,
-                model_tint_amount: mta,
-                layers,
-            } => {
-                if *new_blending {
-                    flags |= 256;
-                }
-                color_tint[0] = ct[0];
-                color_tint[1] = ct[1];
-                color_tint[2] = ct[2];
-                model_tint_amount = *mta;
-                blend_kind = layers.len().clamp(1, 3) as u32;
-                if let Some(l0) = layers.first() {
-                    l0_u = [l0.uv[0], l0.uv[1], l0.uv[2], f32::from(l0.uv_set)];
-                    l0_v = [l0.uv[3], l0.uv[4], l0.uv[5], 0.0];
-                    hband0 = [l0.height_scale, l0.height_zero, l0.softness, l0.mask_with_height];
-                    if let Some(v) = get_tex(l0.height, false) {
-                        height0_view = v;
-                    }
-                }
-                if let Some(l1) = layers.get(1) {
-                    l1_u = [l1.uv[0], l1.uv[1], l1.uv[2], f32::from(l1.uv_set)];
-                    l1_v = [l1.uv[3], l1.uv[4], l1.uv[5], 0.0];
-                    hband1 = [l1.height_scale, l1.height_zero, l1.softness, l1.mask_with_height];
-                    if let Some(v) = get_tex(l1.texture, true) {
-                        layer1_view = v;
-                    }
-                    if let Some(v) = get_tex(l1.height, false) {
-                        height1_view = v;
-                    }
-                }
-                if let Some(l2) = layers.get(2) {
-                    l2_u = [l2.uv[0], l2.uv[1], l2.uv[2], f32::from(l2.uv_set)];
-                    l2_v = [l2.uv[3], l2.uv[4], l2.uv[5], 0.0];
-                    hband2 = [l2.height_scale, l2.height_zero, l2.softness, l2.mask_with_height];
-                    if let Some(v) = get_tex(l2.texture, true) {
-                        layer2_view = v;
-                    }
-                }
-            }
-            NativeBlend::Mask {
-                layer2,
-                layer1_uv,
-                layer2_uv,
-                tint1: t1,
-                tint2: t2,
-                mask_texture,
-                mask_channel: ch,
-            } => {
-                blend_kind = 4;
-                l0_u = [layer1_uv[0], layer1_uv[1], layer1_uv[2], 1.0];
-                l0_v = [layer1_uv[3], layer1_uv[4], layer1_uv[5], 0.0];
-                l1_u = [layer2_uv[0], layer2_uv[1], layer2_uv[2], 1.0];
-                l1_v = [layer2_uv[3], layer2_uv[4], layer2_uv[5], 0.0];
-                tint1 = [t1[0], t1[1], t1[2], 1.0];
-                tint2 = [t2[0], t2[1], t2[2], 1.0];
-                if let Some(v) = get_tex(*layer2, true) {
-                    layer1_view = v;
-                }
-                if let Some(tex) = mask_texture {
-                    mask_channel = f32::from(*ch);
-                    if let Some(v) = get_tex(*tex, false) {
-                        height0_view = v;
-                    }
-                }
-            }
-            NativeBlend::Decal { texture, multiply } => {
-                blend_kind = 5;
-                if *multiply {
-                    flags |= 128;
-                }
-                if let Some(v) = get_tex(*texture, true) {
-                    layer1_view = v;
-                }
-            }
-        }
-    }
-
-    let mut normal0_view = fallbacks.flat_normal_view.clone();
-    let mut normal1_view = fallbacks.flat_normal_view.clone();
-    let mut n0_u = [1.0, 0.0, 0.0, 1.0];
-    let mut n0_v = [0.0, 1.0, 0.0, 0.0];
-    if let Some((ni, uv, uv_set)) = mat.normal0
-        && let Some(v) = get_tex(ni, false)
-    {
-        normal0_view = v;
-        n0_u = [uv[0], uv[1], uv[2], f32::from(uv_set)];
-        n0_v = [uv[3], uv[4], uv[5], 0.0];
-        flags |= 4;
-    }
-    if let Some(ni) = mat.normal1
-        && let Some(v) = get_tex(ni, false)
-    {
-        normal1_view = v;
-        flags |= 8;
-    }
-
-    let mut ao0_view = fallbacks.white_view.clone();
-    let mut ao0_u = [1.0, 0.0, 0.0, 1.0];
-    let mut ao0_v = [0.0, 1.0, 0.0, 0.0];
-    if let Some((ai, uv, uv_set, ch)) = mat.ao0 {
-        let maybe_view = if Some(ai) == mat.texture && ch == 3 {
-            // Alpha channel of an sRGB base texture is always linear in Vulkan/DX12; reuse it directly.
-            Some(base_view.clone())
-        } else {
-            get_tex(ai, false)
-        };
-        if let Some(v) = maybe_view {
-            ao0_view = v;
-            ao0_u = [uv[0], uv[1], uv[2], f32::from(uv_set)];
-            ao0_v = [uv[3], uv[4], uv[5], f32::from(ch)];
-            flags |= 4096;
-        }
-    }
-
-    let (uv_scale, uv_offset) = if matches!(mat.blend, Some(NativeBlend::Height { .. } | NativeBlend::Mask { .. })) {
-        ([1.0, 1.0], [0.0, 0.0])
-    } else {
-        (
-            [
-                if mat.uv_scale[0] == 0.0 { 1.0 } else { mat.uv_scale[0] },
-                if mat.uv_scale[1] == 0.0 { 1.0 } else { mat.uv_scale[1] },
-            ],
-            mat.uv_offset,
-        )
-    };
-
-    let base_uniforms = BatchUniforms {
-        model: model.to_cols_array_2d(),
-        params0: [
-            flags as f32,
-            blend_kind as f32,
-            mat.alpha_cutoff,
-            if matches!(mat.alpha, NativeAlphaMode::Blend | NativeAlphaMode::Additive) {
-                mat.opacity
-            } else {
-                1.0
-            },
-        ],
-        params1: [mat.metalness, mat.reflectance, model_tint_amount, mask_channel],
-        uv_xform: [uv_scale[0], uv_scale[1], uv_offset[0], uv_offset[1]],
-        l0_u,
-        l0_v,
-        l1_u,
-        l1_v,
-        l2_u,
-        l2_v,
-        hband0,
-        hband1,
-        hband2,
-        n0_u,
-        n0_v,
-        ao0_u,
-        ao0_v,
-        color_tint,
-        tint1,
-        tint2,
-    };
-
-    let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("map-batch-uniform"),
-        contents: bytemuck::bytes_of(&base_uniforms),
-        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("map-batch-bg"),
-        layout: &pipelines.map_batch_bgl,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&base_view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&layer1_view) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&layer2_view) },
-            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&height0_view) },
-            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&height1_view) },
-            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&normal0_view) },
-            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&normal1_view) },
-            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&tint_mask_view) },
-            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&ao0_view) },
-        ],
-    });
-
-    let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("map-batch-vb"),
-        contents: bytemuck::cast_slice(verts),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("map-batch-ib"),
-        contents: bytemuck::cast_slice(indices),
-        usage: wgpu::BufferUsages::INDEX,
-    });
-
-    let bucket = match mat.alpha {
-        NativeAlphaMode::Opaque => {
-            if mat.is_water {
-                DrawBucket::Blend
-            } else if mat.two_sided {
-                DrawBucket::OpaqueDouble
-            } else {
-                DrawBucket::OpaqueFront
-            }
-        }
-        NativeAlphaMode::Cutout => {
-            if mat.two_sided {
-                DrawBucket::CutoutDouble
-            } else {
-                DrawBucket::CutoutFront
-            }
-        }
-        NativeAlphaMode::Blend => DrawBucket::Blend,
-        NativeAlphaMode::Additive => DrawBucket::Additive,
-        NativeAlphaMode::Multiply => DrawBucket::Multiply,
-        NativeAlphaMode::Mod2x => DrawBucket::Mod2x,
-    };
-
-    GpuBatch {
-        bucket,
-        order: batch.order,
-        overlay: batch.overlay,
-        vertex_buffer,
-        index_buffer,
-        index_count: indices.len() as u32,
-        uniform_buffer,
-        bind_group,
-        base_uniforms,
+const fn extended_bucket_sort_key(bucket: ExtendedDrawBucket) -> u8 {
+    match bucket {
+        ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront) => 0,
+        ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => 1,
+        ExtendedDrawBucket::Standard(DrawBucket::CutoutFront) => 2,
+        ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble) => 3,
+        ExtendedDrawBucket::CutoutA2CFront => 4,
+        ExtendedDrawBucket::CutoutA2CDouble => 5,
+        ExtendedDrawBucket::Water => 6,
+        ExtendedDrawBucket::Standard(DrawBucket::Multiply) => 7,
+        ExtendedDrawBucket::Standard(DrawBucket::Mod2x) => 8,
+        ExtendedDrawBucket::Glass => 9,
+        ExtendedDrawBucket::Standard(DrawBucket::Blend) => 10,
+        ExtendedDrawBucket::Standard(DrawBucket::Additive) => 11,
     }
 }
 
@@ -1012,7 +951,11 @@ fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3, Vec3) {
     (verts, bmin, bmax)
 }
 
-fn wgpu_format(encoding: Encoding, srgb: bool, has_bc: bool) -> Option<(wgpu::TextureFormat, u32, u32)> {
+fn wgpu_format(
+    encoding: Encoding,
+    srgb: bool,
+    has_bc: bool,
+) -> Option<(wgpu::TextureFormat, u32, u32)> {
     match encoding {
         Encoding::Rgba8 => Some((
             if srgb {

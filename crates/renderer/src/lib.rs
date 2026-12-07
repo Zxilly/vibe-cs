@@ -11,7 +11,6 @@
 
 pub mod actor_cosmetics_gpu;
 pub mod actor_probes_gpu;
-pub mod actors_gpu;
 pub mod animation_rig;
 pub mod camera;
 pub mod decals_gpu;
@@ -41,8 +40,9 @@ pub use engine::{
 pub use gpu::{GpuContext, GpuError};
 pub use host::{CameraInput, NativeViewportHost, RendererInfo};
 pub use scene::{
-    RenderBombState, RenderCameraSample, RenderPlayerState, RenderPropState, RenderTracerState,
-    RenderUtilityState, SceneFrameSnapshot,
+    RenderBombState, RenderCameraSample, RenderCharmState, RenderCombatEvent, RenderDroppedWeapon,
+    RenderGloveState, RenderInventoryWeapon, RenderPaintState, RenderPlayerState, RenderPropState,
+    RenderStickerState, RenderTracerState, RenderUtilityState, SceneFrameSnapshot,
 };
 
 #[cfg(test)]
@@ -104,12 +104,18 @@ mod tests {
             eprintln!("[INFERNO VPK BENCH] skipped (no local CS2 install found)");
             return;
         };
-        let store = Cs2AssetStore::open(&cs2_root).expect("open CS2 store");
+        let store = std::sync::Arc::new(Cs2AssetStore::open(&cs2_root).expect("open CS2 store"));
         let sources = store.map_scene_sources("de_inferno").expect("inferno sources");
 
         let cache_dir = std::env::temp_dir().join("vibe-cs-renderer-inferno-cache");
+        let out_dir = std::env::var_os("VIBE_RENDERER_VERIFY_DIR")
+            .map_or_else(std::env::temp_dir, PathBuf::from);
+        let _ = std::fs::create_dir_all(&out_dir);
+
         let t0 = Instant::now();
         let mut engine = NativeSceneEngine::new_headless(Some(&cache_dir)).expect("headless engine");
+        engine.set_asset_store(std::sync::Arc::clone(&store));
+
         let t_vpk = Instant::now();
         let scene = load_native_map_scene(&sources).expect("load_native_map_scene de_inferno");
         let vpk_ms = t_vpk.elapsed().as_secs_f64() * 1000.0;
@@ -119,113 +125,273 @@ mod tests {
         let actor_pack = store.load_native_actor_pack().expect("load CS2 actor pack");
         let actor_vpk_ms = t_actors.elapsed().as_secs_f64() * 1000.0;
         let actor_upload_ms = engine.load_actor_pack(&actor_pack);
+        if let Ok(sprites) = store.load_native_utility_sprites() {
+            engine.load_utility_sprites(std::sync::Arc::new(sprites));
+        }
 
-        // Place 5 posed CS2 operators (3 CT SAS + 2 T Phoenix) holding real 3D weapons on Inferno A-site!
-        engine.set_snapshot(SceneFrameSnapshot {
+        // Build a synthetic 32x32x32 volumetric smoke dome on Inferno A-site encoded in Source 2 RLE span wire format.
+        let mut raw_smoke = vec![0u8; 32 * 32 * 32];
+        for z in 0..32usize {
+            for y in 0..32usize {
+                for x in 0..32usize {
+                    let dx = (x as f32 - 15.5) / 11.0;
+                    let dy = (y as f32 - 15.5) / 11.0;
+                    let dz = (z as f32 - 11.0) / 9.5;
+                    let d2 = dx * dx + dy * dy + dz * dz;
+                    if d2 < 1.0 {
+                        let v = ((1.0 - d2).sqrt() * 255.0).clamp(1.0, 255.0) as u8;
+                        raw_smoke[z * 1024 + y * 32 + x] = v;
+                    }
+                }
+            }
+        }
+        let mut smoke_field = Vec::new();
+        let mut idx = 0usize;
+        while idx < raw_smoke.len() {
+            if raw_smoke[idx] == 0 {
+                idx += 1;
+                continue;
+            }
+            let start = idx;
+            while idx < raw_smoke.len() && raw_smoke[idx] != 0 && (idx - start) < 32 {
+                idx += 1;
+            }
+            let count = (idx - start) as u16;
+            smoke_field.extend_from_slice(&(start as u16).to_le_bytes());
+            smoke_field.extend_from_slice(&count.to_le_bytes());
+            smoke_field.extend_from_slice(&raw_smoke[start..idx]);
+        }
+
+        // Place 5 posed CS2 operators (3 CT + 2 T) holding real 3D weapons + active smoke, fire, C4 & decals on Inferno A-site!
+        let overview_snap = SceneFrameSnapshot {
             tick: 1200.0,
             tick_rate: 64.0,
+            round_number: Some(4),
             mode: Some(CameraMode::Free),
             selected_player_id: Some("ct1".to_owned()),
             show_players: true,
             show_utilities: true,
             show_bomb: true,
             cutaway: false,
-            camera_aspect_ratio: None,
-            camera_pose: None,
-            camera_path: Vec::new(),
             players: vec![
                 RenderPlayerState {
                     id: "ct1".to_owned(),
                     team: "CT".to_owned(),
                     alive: true,
                     position: [2040.0, 260.0, 160.0],
-                    yaw: 155.0,
-                    pitch: -4.0,
-                    duck: 0.0,
-                    health: 100,
+                    yaw: -120.0,
+                    pitch: -2.0,
                     weapon: Some("weapon_m4a1_silencer".to_owned()),
-                    has_c4: false,
+                    weapon_item_def: Some(60),
+                    weapon_paint: Some(RenderPaintState {
+                        kit: 430,
+                        seed: 123,
+                        wear: 0.08,
+                    }),
+                    firing: true,
+                    ..Default::default()
                 },
                 RenderPlayerState {
                     id: "ct2".to_owned(),
                     team: "CT".to_owned(),
                     alive: true,
-                    position: [2095.0, 190.0, 160.0],
-                    yaw: 170.0,
+                    position: [2160.0, 290.0, 160.0],
+                    yaw: -145.0,
                     pitch: 2.0,
                     duck: 0.9,
-                    health: 100,
                     weapon: Some("weapon_awp".to_owned()),
-                    has_c4: false,
+                    weapon_item_def: Some(9),
+                    ..Default::default()
                 },
                 RenderPlayerState {
                     id: "ct3".to_owned(),
                     team: "CT".to_owned(),
                     alive: true,
-                    position: [1960.0, 310.0, 160.0],
-                    yaw: 140.0,
+                    position: [1995.0, 315.0, 160.0],
+                    yaw: -95.0,
                     pitch: 0.0,
-                    duck: 0.0,
-                    health: 100,
                     weapon: Some("weapon_usp_silencer".to_owned()),
-                    has_c4: false,
+                    weapon_item_def: Some(61),
+                    ..Default::default()
                 },
                 RenderPlayerState {
                     id: "t1".to_owned(),
                     team: "T".to_owned(),
                     alive: true,
-                    position: [1920.0, 175.0, 160.0],
-                    yaw: 30.0,
-                    pitch: -5.0,
-                    duck: 0.0,
-                    health: 100,
+                    position: [1985.0, 95.0, 148.0],
+                    yaw: 62.0,
+                    pitch: -3.0,
                     weapon: Some("weapon_ak47".to_owned()),
-                    has_c4: false,
+                    weapon_item_def: Some(7),
+                    weapon_paint: Some(RenderPaintState {
+                        kit: 180,
+                        seed: 42,
+                        wear: 0.12,
+                    }),
+                    firing: true,
+                    ..Default::default()
                 },
                 RenderPlayerState {
                     id: "t2".to_owned(),
                     team: "T".to_owned(),
                     alive: true,
-                    position: [1885.0, 255.0, 160.0],
-                    yaw: -15.0,
+                    position: [2060.0, 115.0, 148.0],
+                    yaw: 95.0,
                     pitch: 0.0,
-                    duck: 0.0,
-                    health: 100,
                     weapon: Some("weapon_deagle".to_owned()),
+                    weapon_item_def: Some(1),
                     has_c4: true,
+                    ..Default::default()
                 },
             ],
-            utilities: Vec::new(),
-            tracers: Vec::new(),
+            utilities: vec![
+                RenderUtilityState {
+                    id: Some("smoke-a".to_owned()),
+                    kind: "smoke".to_owned(),
+                    team: Some("CT".to_owned()),
+                    position: [2130.0, 445.0, 162.0],
+                    radius: 132.0,
+                    alpha: 1.0,
+                    flying: false,
+                    age_sec: 4.0,
+                    duration_sec: Some(18.0),
+                    smoke_field: Some(smoke_field),
+                    smoke_color: Some([0.65, 0.72, 0.85]),
+                    ..Default::default()
+                },
+                RenderUtilityState {
+                    id: Some("molly-a".to_owned()),
+                    kind: "molotov".to_owned(),
+                    team: Some("T".to_owned()),
+                    position: [1945.0, 215.0, 160.0],
+                    radius: 105.0,
+                    alpha: 1.0,
+                    flying: false,
+                    age_sec: 2.0,
+                    duration_sec: Some(7.0),
+                    fire_cells: vec![
+                        [1945.0, 215.0, 160.0],
+                        [1970.0, 200.0, 160.0],
+                        [1925.0, 230.0, 160.0],
+                        [1955.0, 238.0, 160.0],
+                        [1918.0, 202.0, 160.0],
+                    ],
+                    ..Default::default()
+                },
+            ],
             bomb: Some(RenderBombState {
-                position: [1995.0, 235.0, 160.0],
+                position: [2005.0, 230.0, 160.0],
                 phase: "planted".to_owned(),
+                planted_at_tick: Some(1000.0),
+                explode_at_tick: Some(3560.0),
+                holder_id: None,
             }),
-            dynamic_props: Vec::new(),
-        });
+            events: vec![
+                RenderCombatEvent::Fire {
+                    tick: 1200.0,
+                    player_id: "ct1".to_owned(),
+                    weapon: Some("weapon_m4a1_silencer".to_owned()),
+                    weapon_item_def: Some(60),
+                    silenced: true,
+                },
+                RenderCombatEvent::Fire {
+                    tick: 1200.0,
+                    player_id: "t1".to_owned(),
+                    weapon: Some("weapon_ak47".to_owned()),
+                    weapon_item_def: Some(7),
+                    silenced: false,
+                },
+                RenderCombatEvent::Impact {
+                    tick: 1200.0,
+                    start: [1985.0, 95.0, 202.0],
+                    end: [2040.0, 260.0, 195.0],
+                },
+            ],
+            ..Default::default()
+        };
+        engine.set_snapshot(overview_snap.clone());
 
-        // 1) Verify the default initial `frame_bounds` camera.
-        let default_png = std::env::temp_dir().join("vibe-cs-inferno-default-camera.png");
-        engine
-            .render_headless_png(1280, 720, &default_png)
-            .expect("render default camera png");
-        assert!(std::fs::metadata(&default_png).expect("default png meta").len() > 20_000);
-
-        // 2) Render Inferno A-site overview with real CS2 agents & weapons (matching user's view!).
-        let a_eye = camera::source_to_world([2230.0, 60.0, 385.0]);
-        let a_target = camera::source_to_world([1975.0, 260.0, 195.0]);
+        // 1) Inferno A-site overview with Local IBL + CSM shadows + SAO + Bloom + LUT + smoke + fire + C4 + operators.
+        let a_eye = camera::source_to_world([2230.0, 35.0, 385.0]);
+        let a_target = camera::source_to_world([2015.0, 240.0, 185.0]);
         engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
             eye: a_eye,
             target: a_target,
             up: Vec3::Y,
             fov_y_deg: 68.0,
         });
-        let out_png = std::env::temp_dir().join("vibe-cs-inferno-vpk-direct.png");
+        let overview_png = out_dir.join("verify_inferno_overview.png");
+        // Warm 2 frames so auto-exposure & temporal animations settle cleanly.
+        let _ = engine.render_frame_packet(1280, 720, 0.016);
         engine
-            .render_headless_png(1280, 720, &out_png)
-            .expect("render A-site agents png");
+            .render_headless_png(1280, 720, &overview_png)
+            .expect("render verify_inferno_overview.png");
 
-        // 3) Benchmark 10 steady-state persistent offscreen frames with 5 skinned CS2 operators + weapons + SSAO.
+        // 2) Close-up on CT/T operators in combat (muzzle flash, settled ragdoll corpse, skinned weapons, probe lighting, shadows).
+        let mut closeup_snap = overview_snap.clone();
+        closeup_snap.tick = 1244.0;
+        if let Some(t2) = closeup_snap.players.iter_mut().find(|p| p.id == "t2") {
+            t2.alive = false;
+            t2.health = 0;
+        }
+        closeup_snap.events = vec![
+            RenderCombatEvent::Fire {
+                tick: 1244.0,
+                player_id: "t1".to_owned(),
+                weapon: Some("weapon_ak47".to_owned()),
+                weapon_item_def: Some(7),
+                silenced: false,
+            },
+            RenderCombatEvent::Kill {
+                tick: 1204.0,
+                victim_id: "t2".to_owned(),
+                attacker_id: Some("ct1".to_owned()),
+                headshot: true,
+                hitgroup: Some(1),
+                victim_position: Some([2060.0, 115.0, 148.0]),
+                attacker_position: Some([2040.0, 260.0, 160.0]),
+                ragdoll_velocity: None,
+                ragdoll_force: Some([30.0, -140.0, 40.0]),
+                force_is_direction: false,
+                death_yaw: Some(95.0),
+            },
+        ];
+        engine.set_snapshot(closeup_snap);
+        let c_eye = camera::source_to_world([2145.0, 15.0, 212.0]);
+        let c_target = camera::source_to_world([2025.0, 185.0, 178.0]);
+        engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
+            eye: c_eye,
+            target: c_target,
+            up: Vec3::Y,
+            fov_y_deg: 58.0,
+        });
+        let _ = engine.render_frame_packet(1280, 720, 0.016);
+        let closeup_png = out_dir.join("verify_inferno_closeup.png");
+        engine
+            .render_headless_png(1280, 720, &closeup_png)
+            .expect("render verify_inferno_closeup.png");
+
+        // 3) First-person POV mode with 1024px FP arms/gloves + 2048px FP AK-47 Fire Serpent viewmodel + self-shadow.
+        let mut pov_snap = overview_snap;
+        pov_snap.tick = 1245.0;
+        pov_snap.mode = Some(CameraMode::Pov);
+        pov_snap.selected_player_id = Some("t1".to_owned());
+        pov_snap.events.clear();
+        engine.set_snapshot(pov_snap);
+        let _ = engine.render_frame_packet(1280, 720, 0.016);
+        let pov_png = out_dir.join("verify_inferno_pov.png");
+        engine
+            .render_headless_png(1280, 720, &pov_png)
+            .expect("render verify_inferno_pov.png");
+
+        // 4) Benchmark 10 steady-state persistent offscreen frames (back to overview).
+        engine.session_mut(DEFAULT_VIEWPORT_ID).camera.mode = CameraMode::Free;
+        engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
+            eye: a_eye,
+            target: a_target,
+            up: Vec3::Y,
+            fov_y_deg: 68.0,
+        });
         let t_steady = Instant::now();
         let mut last_packet_len = 0usize;
         for _ in 0..10 {
@@ -237,19 +403,21 @@ mod tests {
 
         let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
-            "[INFERNO VPK->GPU] pipelines={:.1}ms vpk_parse={vpk_ms:.1}ms gpu_upload={upload_ms:.1}ms actors_vpk={actor_vpk_ms:.1}ms actors_gpu={actor_upload_ms:.1}ms weapons={} steady_1280x720_avg={steady_avg_ms:.2}ms total={total_ms:.1}ms tris={} batches={} tex={} default_png={} asite_png={}",
+            "[INFERNO VPK->GPU] pipelines={:.1}ms vpk_parse={vpk_ms:.1}ms gpu_upload={upload_ms:.1}ms actors_vpk={actor_vpk_ms:.1}ms actors_gpu={actor_upload_ms:.1}ms weapons={} steady_1280x720_avg={steady_avg_ms:.2}ms total={total_ms:.1}ms tris={} batches={} tex={} overview_png={} closeup_png={} pov_png={}",
             engine.pipelines.compile_ms,
             actor_pack.weapons.len(),
             scene.report.triangles,
             scene.batches.len(),
             scene.textures.len(),
-            default_png.display(),
-            out_png.display()
+            overview_png.display(),
+            closeup_png.display(),
+            pov_png.display()
         );
-        assert!(out_png.exists());
-        let meta = std::fs::metadata(&out_png).expect("png metadata");
-        assert!(meta.len() > 20_000, "rendered PNG looks blank/too small");
-        let _ = Vec3::ZERO;
+        for png in [&overview_png, &closeup_png, &pov_png] {
+            assert!(png.exists(), "missing {}", png.display());
+            let meta = std::fs::metadata(png).expect("png metadata");
+            assert!(meta.len() > 20_000, "{} looks blank/too small ({} bytes)", png.display(), meta.len());
+        }
     }
 
     #[test]
@@ -272,12 +440,7 @@ mod tests {
                 team: "CT".to_owned(),
                 alive: true,
                 position: [0.0, 0.0, 100.0],
-                yaw: 0.0,
-                pitch: 0.0,
-                duck: 0.0,
-                health: 100,
-                weapon: None,
-                has_c4: false,
+                ..Default::default()
             }],
             selected_player_id: Some("p1".to_owned()),
             ..Default::default()

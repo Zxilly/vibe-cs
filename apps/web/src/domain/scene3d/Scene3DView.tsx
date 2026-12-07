@@ -22,15 +22,25 @@ import type {
   ReplayFrameRecord,
   ReplayHeDetonation,
 } from '../../shared/desktop/dto';
+import type { ReplayDeathEvent } from '../../shared/desktop/generated/ReplayDeathEvent';
+import type { ReplayHurtEvent } from '../../shared/desktop/generated/ReplayHurtEvent';
+import type { ReplayInventoryItem } from '../../shared/desktop/generated/ReplayInventoryItem';
+import type { ReplaySmokeKeyframe } from '../../shared/desktop/generated/ReplaySmokeKeyframe';
 import { frameIndexAtTick, interpolateDynamicPropState, type TickRange } from '../map/replayModel';
 import {
   getNativeScene3DApi,
   type NativeBombState,
   type NativeCameraSample,
+  type NativeCharmState,
+  type NativeCombatEvent,
+  type NativeGloveState,
+  type NativeInventoryWeapon,
+  type NativePaintState,
   type NativePlayerState,
   type NativePropState,
   type NativeRendererInfo,
   type NativeSceneFrameSnapshot,
+  type NativeStickerState,
   type NativeTracerState,
   type NativeUtilityState,
 } from './nativeScene3d';
@@ -216,11 +226,180 @@ function sampleCameraAtTick(
   };
 }
 
+const attrU32Scratch = new Uint32Array(1);
+const attrF32Scratch = new Float32Array(attrU32Scratch.buffer);
+
+function rawU32ToF32(raw: number): number {
+  attrU32Scratch[0] = raw >>> 0;
+  return attrF32Scratch[0] ?? 0;
+}
+
+interface DecodedItemCosmetics {
+  readonly paint: NativePaintState | null;
+  readonly stickers: readonly NativeStickerState[];
+  readonly stattrak: number | null;
+  readonly charm: NativeCharmState | null;
+}
+
+function decodeInventoryItemCosmetics(item: ReplayInventoryItem): DecodedItemCosmetics {
+  let paintKit: number | null = null;
+  let paintSeed = 0;
+  let paintWear = 0;
+  let stattrak: number | null = null;
+  const stickerMap = new Map<number, {
+    stickerId: number;
+    wear: number;
+    scale: number;
+    rotation: number;
+    offsetX: number;
+    offsetY: number;
+  }>();
+  let charmId: number | null = null;
+  let charmSeed = 0;
+  let charmOx: number | null = null;
+  let charmOy: number | null = null;
+  let charmOz: number | null = null;
+
+  const ensureSticker = (slot: number) => {
+    let entry = stickerMap.get(slot);
+    if (entry === undefined) {
+      entry = { stickerId: 0, wear: 0, scale: 1, rotation: 0, offsetX: 0, offsetY: 0 };
+      stickerMap.set(slot, entry);
+    }
+    return entry;
+  };
+
+  for (const [defIdx, raw] of item.attributes) {
+    if (defIdx === 6) {
+      const f = rawU32ToF32(raw);
+      paintKit = Number.isFinite(f) && f > 0 && f < 100_000 ? Math.round(f) : raw;
+    } else if (defIdx === 7) {
+      const f = rawU32ToF32(raw);
+      paintSeed = Number.isFinite(f) && f >= 0 && f <= 10_000 ? Math.round(f) : raw;
+    } else if (defIdx === 8) {
+      const f = rawU32ToF32(raw);
+      paintWear = Number.isFinite(f) ? Math.max(0, Math.min(1, f)) : 0;
+    } else if (defIdx === 80) {
+      stattrak = raw >>> 0;
+    } else if (defIdx >= 113 && defIdx <= 132) {
+      const slot = Math.floor((defIdx - 113) / 4);
+      const sub = (defIdx - 113) % 4;
+      const st = ensureSticker(slot);
+      if (sub === 0) st.stickerId = raw >>> 0;
+      else if (sub === 1) st.wear = rawU32ToF32(raw);
+      else if (sub === 2) st.scale = rawU32ToF32(raw);
+      else st.rotation = rawU32ToF32(raw);
+    } else if (defIdx >= 278 && defIdx <= 287) {
+      const slot = Math.floor((defIdx - 278) / 2);
+      const st = ensureSticker(slot);
+      if ((defIdx - 278) % 2 === 0) st.offsetX = rawU32ToF32(raw);
+      else st.offsetY = rawU32ToF32(raw);
+    } else if (defIdx === 299) {
+      charmId = raw >>> 0;
+    } else if (defIdx === 300) {
+      charmOx = rawU32ToF32(raw);
+    } else if (defIdx === 301) {
+      charmOy = rawU32ToF32(raw);
+    } else if (defIdx === 302) {
+      charmOz = rawU32ToF32(raw);
+    } else if (defIdx === 306) {
+      charmSeed = raw >>> 0;
+    }
+  }
+
+  const stickers: NativeStickerState[] = [];
+  for (const [slot, st] of stickerMap) {
+    if (st.stickerId > 0) {
+      stickers.push({
+        slot,
+        stickerId: st.stickerId,
+        wear: st.wear,
+        scale: st.scale > 0 ? st.scale : 1,
+        rotation: st.rotation,
+        offsetX: st.offsetX,
+        offsetY: st.offsetY,
+      });
+    }
+  }
+  stickers.sort((a, b) => a.slot - b.slot);
+
+  const paint: NativePaintState | null =
+    paintKit !== null && paintKit > 0 ? { kit: paintKit, seed: paintSeed, wear: paintWear } : null;
+  const charm: NativeCharmState | null =
+    charmId !== null && charmId > 0
+      ? {
+        charmId,
+        seed: charmSeed,
+        offset:
+          charmOx !== null && charmOy !== null && charmOz !== null
+            ? [charmOx, charmOy, charmOz]
+            : null,
+      }
+      : null;
+
+  return { paint, stickers, stattrak, charm };
+}
+
+function toByteArray(cells: Uint8Array | number[]): readonly number[] {
+  return Array.isArray(cells) ? cells : Array.from(cells);
+}
+
+function sampleSmokeKeyframes(
+  keyframes: readonly ReplaySmokeKeyframe[] | undefined,
+  tick: number,
+): {
+  readonly smokeField: readonly number[] | null;
+  readonly prevSmokeField: readonly number[] | null;
+  readonly smokeFieldMix: number;
+} {
+  if (keyframes === undefined || keyframes.length === 0) {
+    return { smokeField: null, prevSmokeField: null, smokeFieldMix: 1 };
+  }
+  let currIdx = 0;
+  for (let i = 0; i < keyframes.length; i += 1) {
+    if (keyframes[i]!.tick <= tick) currIdx = i;
+    else break;
+  }
+  const curr = keyframes[currIdx]!;
+  if (currIdx === 0) {
+    return { smokeField: toByteArray(curr.cells), prevSmokeField: null, smokeFieldMix: 1 };
+  }
+  const prev = keyframes[currIdx - 1]!;
+  const span = Math.max(1e-4, curr.tick - prev.tick);
+  const mix = Math.max(0, Math.min(1, (tick - prev.tick) / span));
+  return {
+    smokeField: toByteArray(curr.cells),
+    prevSmokeField: toByteArray(prev.cells),
+    smokeFieldMix: mix,
+  };
+}
+
+function isHurtEvent(v: unknown): v is ReplayHurtEvent {
+  return typeof v === 'object' && v !== null && 'victim_player_id' in v && 'damage' in v && 'tick' in v;
+}
+
+function isDeathEvent(v: unknown): v is ReplayDeathEvent {
+  return typeof v === 'object' && v !== null && 'victim_player_id' in v && 'headshot' in v && 'tick' in v && !('damage' in v);
+}
+
+function resolveRoundNumber(rounds: readonly TickRange[] | undefined, tick: number): number | null {
+  if (rounds === undefined || rounds.length === 0) return null;
+  for (let i = 0; i < rounds.length; i += 1) {
+    const r = rounds[i]!;
+    if (tick >= r.startTick && tick <= r.endTick) {
+      return i + 1;
+    }
+  }
+  return null;
+}
+
 function buildFrameSnapshot(
   frames: readonly ReplayFrameRecord[],
   bulletTraces: readonly ReplayBulletTrace[],
   heDetonations: readonly ReplayHeDetonation[],
   dynamicProps: Scene3DState['dynamicProps'],
+  replayEvents: PlayerReplayEvents | undefined,
+  rounds: readonly TickRange[] | undefined,
   cameraSamples: readonly CameraSample[] | null,
   cameraDiagnostics: readonly CameraPoseDiagnostic[] | null,
   cameraPath: readonly NativeCameraSample[],
@@ -237,7 +416,10 @@ function buildFrameSnapshot(
   const players: NativePlayerState[] = [];
   const utilities: NativeUtilityState[] = [];
   const tracers: NativeTracerState[] = [];
+  const events: NativeCombatEvent[] = [];
   let bomb: NativeBombState | null = null;
+  const safeTickRate = Math.max(1, tickRate);
+  const eventWindowTicks = safeTickRate * 0.25;
 
   if (frames.length > 0) {
     const idx = Math.max(0, frameIndexAtTick(frames, tick));
@@ -245,12 +427,81 @@ function buildFrameSnapshot(
     const frameB = frames[Math.min(frames.length - 1, idx + 1)]!;
     const span = frameB.tick - frameA.tick;
     const alpha = span > 0 ? Math.max(0, Math.min(1, (tick - frameA.tick) / span)) : 0;
+    const dtSec = span > 0 ? span / safeTickRate : 0;
     const nextPlayersById = new Map(frameB.players.map((p) => [p.id, p]));
+    const firingPlayers = new Set<string>();
+    const playerTeams = new Map<string, string>();
+
+    if (frameA.weapon_fires !== undefined) {
+      for (const wf of frameA.weapon_fires) {
+        if (tick - wf.tick >= 0 && tick - wf.tick <= eventWindowTicks) {
+          firingPlayers.add(wf.player_id);
+          events.push({
+            kind: 'fire',
+            tick: wf.tick,
+            playerId: wf.player_id,
+            weaponItemDef: wf.weapon_item,
+            silenced: wf.silenced,
+          });
+        }
+      }
+    }
 
     for (const p of frameA.players) {
       const next = nextPlayersById.get(p.id);
       const interp = next !== undefined && next.alive === p.alive && alpha > 0;
       const team = p.side === 'CT' || p.side === 'T' ? p.side : p.team;
+      playerTeams.set(p.id, team);
+
+      const velocity: readonly [number, number, number] =
+        next !== undefined && next.alive === p.alive && dtSec > 1e-4
+          ? [
+            (next.position[0] - p.position[0]) / dtSec,
+            (next.position[1] - p.position[1]) / dtSec,
+            (next.position[2] - p.position[2]) / dtSec,
+          ]
+          : [0, 0, 0];
+
+      const motion = p.motion;
+      const inv = p.inventory;
+      let glove: NativeGloveState | null = null;
+      if (inv?.glove !== null && inv?.glove !== undefined) {
+        const dec = decodeInventoryItemCosmetics(inv.glove);
+        glove = { itemDef: inv.glove.item, paint: dec.paint };
+      }
+
+      const inventoryWeapons: NativeInventoryWeapon[] = [];
+      let activeStickers: readonly NativeStickerState[] = [];
+      let activeStattrak: number | null = null;
+      let activeNametag: string | null = null;
+      let activeCharm: NativeCharmState | null = null;
+      let activePaint: NativePaintState | null =
+        p.weapon_paint !== null
+          ? { kit: p.weapon_paint.kit, seed: p.weapon_paint.seed, wear: p.weapon_paint.wear }
+          : null;
+
+      if (inv !== undefined) {
+        for (const item of inv.weapons) {
+          const dec = decodeInventoryItemCosmetics(item);
+          inventoryWeapons.push({
+            itemDef: item.item,
+            active: item.active,
+            paint: dec.paint,
+            stickers: dec.stickers,
+            stattrak: dec.stattrak,
+            nametag: item.name,
+            charm: dec.charm,
+          });
+          if (item.active || (p.weapon_item !== null && item.item === p.weapon_item)) {
+            if (activePaint === null && dec.paint !== null) activePaint = dec.paint;
+            if (activeStickers.length === 0 && dec.stickers.length > 0) activeStickers = dec.stickers;
+            if (activeStattrak === null && dec.stattrak !== null) activeStattrak = dec.stattrak;
+            if (activeNametag === null && item.name !== null) activeNametag = item.name;
+            if (activeCharm === null && dec.charm !== null) activeCharm = dec.charm;
+          }
+        }
+      }
+
       players.push({
         id: p.id,
         team,
@@ -268,31 +519,93 @@ function buildFrameSnapshot(
         health: p.health,
         weapon: p.weapon || null,
         hasC4: frameA.bomb?.carrier_id === p.id,
+        velocity,
+        onGround: motion?.airborne !== true,
+        onLadder: motion?.on_ladder ?? false,
+        eyeOffsetZ: motion?.eye_offset_z ?? null,
+        aimPunch: motion !== undefined ? [motion.aim_punch_pitch, motion.aim_punch_yaw] : [0, 0],
+        viewPunch: motion?.view_punch ?? [0, 0, 0],
+        zoomLevel: motion?.zoom_level ?? (motion?.scoped === true ? 1 : 0),
+        flashAlpha: motion?.flash_max_alpha ?? 0,
+        flashRemaining: motion?.flash_remaining ?? 0,
+        flashOnsetTick: motion?.flash_onset_tick ?? null,
+        leftHanded: motion?.left_handed ?? false,
+        viewmodelFov: motion?.viewmodel_fov ?? null,
+        reloading: motion?.reloading ?? false,
+        firing: firingPlayers.has(p.id),
+        planting: motion?.planting ?? false,
+        defusing: motion?.defusing ?? false,
+        characterDef: p.character,
+        meshGroupMask: inv?.mesh_group_mask ?? null,
+        glove,
+        weaponItemDef: p.weapon_item,
+        weaponPaint: activePaint,
+        weaponStickers: activeStickers,
+        weaponStattrak: activeStattrak,
+        weaponNametag: activeNametag,
+        weaponCharm: activeCharm,
+        inventory: inventoryWeapons,
       });
     }
 
+    const nextProjById = new Map(frameB.projectiles.map((pr) => [pr.id, pr]));
     for (const proj of frameA.projectiles) {
       if (!proj.active) continue;
       const flying = proj.phase === 'flying';
-      const remaining = Math.max(0, proj.end_tick - tick) / Math.max(1, tickRate);
+      const remaining = Math.max(0, proj.end_tick - tick) / safeTickRate;
+      const ageSec = Math.max(0, tick - proj.start_tick) / safeTickRate;
+      const durationSec = proj.end_tick > proj.start_tick ? (proj.end_tick - proj.start_tick) / safeTickRate : null;
       const fadeAlpha = flying ? 1 : Math.min(1, Math.max(0.15, remaining / 1.2));
+      const kindLower = proj.kind.toLowerCase();
+      const ownerTeam = proj.owner_id !== null ? (playerTeams.get(proj.owner_id) ?? null) : null;
+      const nextProj = nextProjById.get(proj.id);
+      const projVelocity: readonly [number, number, number] | null =
+        flying && nextProj !== undefined && dtSec > 1e-4
+          ? [
+            (nextProj.position[0] - proj.position[0]) / dtSec,
+            (nextProj.position[1] - proj.position[1]) / dtSec,
+            (nextProj.position[2] - proj.position[2]) / dtSec,
+          ]
+          : null;
+
       if (proj.flames.length > 0) {
-        for (const flame of proj.flames) {
-          utilities.push({
-            kind: 'molotov',
-            position: [flame[0], flame[1], flame[2]],
-            radius: 56,
-            alpha: fadeAlpha,
-            flying: false,
-          });
-        }
-      } else {
         utilities.push({
-          kind: proj.kind.toLowerCase(),
+          id: proj.id,
+          team: ownerTeam,
+          kind: kindLower.includes('incendiary') ? 'incendiary' : 'molotov',
           position: [proj.position[0], proj.position[1], proj.position[2]],
-          radius: proj.radius ?? (proj.kind.toLowerCase() === 'smoke' ? 144 : 72),
+          radius: proj.radius ?? 120,
+          alpha: fadeAlpha,
+          flying: false,
+          ageSec,
+          durationSec,
+          fireCells: proj.flames,
+        });
+      } else {
+        const smoke = sampleSmokeKeyframes(proj.smoke_field, tick);
+        const smokeColor: readonly [number, number, number] | null =
+          proj.smoke_color !== undefined
+            ? [
+              Math.pow(Math.max(0, Math.min(255, proj.smoke_color[0])) / 255, 2.2),
+              Math.pow(Math.max(0, Math.min(255, proj.smoke_color[1])) / 255, 2.2),
+              Math.pow(Math.max(0, Math.min(255, proj.smoke_color[2])) / 255, 2.2),
+            ]
+            : null;
+        utilities.push({
+          id: proj.id,
+          team: ownerTeam,
+          kind: kindLower,
+          position: [proj.position[0], proj.position[1], proj.position[2]],
+          radius: proj.radius ?? (kindLower === 'smoke' ? 144 : 72),
           alpha: fadeAlpha,
           flying,
+          ageSec,
+          durationSec,
+          smokeField: smoke.smokeField,
+          prevSmokeField: smoke.prevSmokeField,
+          smokeFieldMix: smoke.smokeFieldMix,
+          smokeColor,
+          velocity: projVelocity,
         });
       }
     }
@@ -301,11 +614,12 @@ function buildFrameSnapshot(
       bomb = {
         position: [frameA.bomb.position[0], frameA.bomb.position[1], frameA.bomb.position[2]],
         phase: frameA.bomb.state,
+        holderId: frameA.bomb.carrier_id,
       };
     }
   }
 
-  const heWindow = tickRate * 0.45;
+  const heWindow = safeTickRate * 0.45;
   for (const he of heDetonations) {
     const dt = tick - he.tick;
     if (dt >= 0 && dt <= heWindow) {
@@ -316,11 +630,20 @@ function buildFrameSnapshot(
         radius: 35 + progress * 140,
         alpha: 1 - progress,
         flying: false,
+        ageSec: dt / safeTickRate,
+      });
+    }
+    if (dt >= 0 && dt <= eventWindowTicks) {
+      events.push({
+        kind: 'grenadeDetonate',
+        tick: he.tick,
+        grenade: 'hegrenade',
+        position: [he.position[0], he.position[1], he.position[2]],
       });
     }
   }
 
-  const tracerWindow = tickRate * 0.18;
+  const tracerWindow = safeTickRate * 0.18;
   for (const tr of bulletTraces) {
     const dt = tick - tr.tick;
     if (dt >= 0 && dt <= tracerWindow) {
@@ -329,6 +652,57 @@ function buildFrameSnapshot(
         end: [tr.end[0], tr.end[1], tr.end[2]],
         alpha: 1 - dt / tracerWindow,
       });
+    }
+    if (dt >= 0 && dt <= eventWindowTicks) {
+      events.push({
+        kind: 'impact',
+        tick: tr.tick,
+        start: [tr.start[0], tr.start[1], tr.start[2]],
+        end: [tr.end[0], tr.end[1], tr.end[2]],
+      });
+    }
+  }
+
+  if (replayEvents?.hurtEvents !== undefined) {
+    for (const raw of replayEvents.hurtEvents) {
+      if (!isHurtEvent(raw)) continue;
+      const dt = tick - raw.tick;
+      if (dt >= 0 && dt <= eventWindowTicks) {
+        events.push({
+          kind: 'hurt',
+          tick: raw.tick,
+          victimId: raw.victim_player_id,
+          attackerId: raw.attacker_player_id,
+          damage: raw.damage,
+          hitgroup: raw.hitgroup,
+          headshot: raw.headshot,
+          armorDamage: raw.armor_damage,
+        });
+      }
+    }
+  }
+
+  if (replayEvents?.deathEvents !== undefined) {
+    for (const raw of replayEvents.deathEvents) {
+      if (!isDeathEvent(raw)) continue;
+      const dt = tick - raw.tick;
+      if (dt >= 0 && dt <= eventWindowTicks) {
+        const rag = raw.ragdoll ?? null;
+        events.push({
+          kind: 'kill',
+          tick: raw.tick,
+          victimId: raw.victim_player_id,
+          attackerId: raw.attacker_player_id,
+          headshot: raw.headshot,
+          hitgroup: raw.hitgroup,
+          victimPosition: rag?.victim_position ?? null,
+          attackerPosition: rag?.attacker_position ?? null,
+          ragdollVelocity: rag?.ragdoll_velocity ?? null,
+          ragdollForce: rag?.ragdoll_force ?? null,
+          forceIsDirection: rag?.force_is_direction ?? false,
+          deathYaw: rag?.death_yaw ?? null,
+        });
+      }
     }
   }
 
@@ -350,6 +724,7 @@ function buildFrameSnapshot(
   return {
     tick,
     tickRate,
+    roundNumber: resolveRoundNumber(rounds, tick),
     mode,
     selectedPlayerId,
     showPlayers,
@@ -364,6 +739,7 @@ function buildFrameSnapshot(
     tracers,
     bomb,
     dynamicProps: propStates,
+    events,
   };
 }
 
@@ -425,6 +801,8 @@ export function Scene3DView({
   heDetonations,
   bulletTraces,
   dynamicProps,
+  replayEvents,
+  rounds,
   tick,
   tickRate,
   selectedPlayerId,
@@ -527,6 +905,8 @@ export function Scene3DView({
     bulletTraces,
     heDetonations,
     dynamicProps,
+    replayEvents,
+    rounds,
     cameraSamples,
     cameraDiagnostics,
     cameraPath,
@@ -548,6 +928,8 @@ export function Scene3DView({
       bulletTraces,
       heDetonations,
       dynamicProps,
+      replayEvents,
+      rounds,
       cameraSamples,
       cameraDiagnostics,
       cameraPath,
@@ -712,6 +1094,8 @@ export function Scene3DView({
         s.bulletTraces,
         s.heDetonations,
         s.dynamicProps,
+        s.replayEvents,
+        s.rounds,
         s.cameraSamples,
         s.cameraDiagnostics,
         s.cameraPath,
@@ -746,6 +1130,8 @@ export function Scene3DView({
     bulletTraces,
     heDetonations,
     dynamicProps,
+    replayEvents,
+    rounds,
     cameraSamples,
     cameraDiagnostics,
     cameraPath,

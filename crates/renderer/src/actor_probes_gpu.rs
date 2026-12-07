@@ -45,7 +45,7 @@ pub struct ActorProbeUniforms {
     pub grid_half_texel: [f32; 4],
 }
 
-/// WGSL helper snippet matching [`create_actor_probes_bgl`] at `@group(2)`.
+/// WGSL helper snippet matching [`create_actor_probes_bgl`] at `@group(1)`.
 pub const WGSL_ACTOR_PROBE_BINDINGS: &str = r"
 struct ProbeBoxGpu {
     axis_row0: vec4<f32>,
@@ -63,12 +63,12 @@ struct ActorProbeUniforms {
     grid_half_texel: vec4<f32>,
 };
 
-@group(2) @binding(0) var<uniform> probe_params: ActorProbeUniforms;
-@group(2) @binding(1) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
-@group(2) @binding(2) var probe_cube: texture_3d<f32>;
-@group(2) @binding(3) var probe_sun: texture_3d<f32>;
-@group(2) @binding(4) var probe_grid: texture_3d<f32>;
-@group(2) @binding(5) var probe_sampler: sampler;
+@group(1) @binding(0) var<uniform> probe_params: ActorProbeUniforms;
+@group(1) @binding(1) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
+@group(1) @binding(2) var probe_cube: texture_3d<f32>;
+@group(1) @binding(3) var probe_sun: texture_3d<f32>;
+@group(1) @binding(4) var probe_grid: texture_3d<f32>;
+@group(1) @binding(5) var probe_sampler: sampler;
 ";
 
 /// Creates the shared `@group(2)` bind-group layout for 6-direction actor light probes.

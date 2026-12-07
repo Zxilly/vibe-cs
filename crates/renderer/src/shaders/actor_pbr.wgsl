@@ -92,28 +92,27 @@ struct ActorPbrMaterialUniforms {
 @group(0) @binding(3) var samp_repeat: sampler;
 @group(0) @binding(4) var samp_clamp: sampler;
 @group(0) @binding(5) var samp_shadow: sampler_comparison;
+@group(0) @binding(6) var<storage, read> skin_bones: array<mat4x4<f32>>;
 
-@group(1) @binding(0) var<storage, read> skin_bones: array<mat4x4<f32>>;
+@group(1) @binding(0) var<uniform> probe_params: ActorProbeUniforms;
+@group(1) @binding(1) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
+@group(1) @binding(2) var probe_cube: texture_3d<f32>;
+@group(1) @binding(3) var probe_sun: texture_3d<f32>;
+@group(1) @binding(4) var probe_grid: texture_3d<f32>;
+@group(1) @binding(5) var probe_sampler: sampler;
 
-@group(2) @binding(0) var<uniform> probe_params: ActorProbeUniforms;
-@group(2) @binding(1) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
-@group(2) @binding(2) var probe_cube: texture_3d<f32>;
-@group(2) @binding(3) var probe_sun: texture_3d<f32>;
-@group(2) @binding(4) var probe_grid: texture_3d<f32>;
-@group(2) @binding(5) var probe_sampler: sampler;
-
-@group(3) @binding(0) var<uniform> mat: ActorPbrMaterialUniforms;
-@group(3) @binding(1) var tex_albedo: texture_2d<f32>;
-@group(3) @binding(2) var tex_normal: texture_2d<f32>;
-@group(3) @binding(3) var tex_ao: texture_2d<f32>;
-@group(3) @binding(4) var tex_rm: texture_2d<f32>;
-@group(3) @binding(5) var tex_aniso: texture_2d<f32>;
-@group(3) @binding(6) var tex_skin_mask: texture_2d<f32>;
-@group(3) @binding(7) var tex_skin_falloff: texture_2d<f32>;
-@group(3) @binding(8) var tex_eye_albedo: texture_2d<f32>;
-@group(3) @binding(9) var tex_eye_mask: texture_2d<f32>;
-@group(3) @binding(10) var tex_sticker_data: texture_2d_array<f32>;
-@group(3) @binding(11) var tex_sticker_color: texture_2d_array<f32>;
+@group(2) @binding(0) var<uniform> mat: ActorPbrMaterialUniforms;
+@group(2) @binding(1) var tex_albedo: texture_2d<f32>;
+@group(2) @binding(2) var tex_normal: texture_2d<f32>;
+@group(2) @binding(3) var tex_ao: texture_2d<f32>;
+@group(2) @binding(4) var tex_rm: texture_2d<f32>;
+@group(2) @binding(5) var tex_aniso: texture_2d<f32>;
+@group(2) @binding(6) var tex_skin_mask: texture_2d<f32>;
+@group(2) @binding(7) var tex_skin_falloff: texture_2d<f32>;
+@group(2) @binding(8) var tex_eye_albedo: texture_2d<f32>;
+@group(2) @binding(9) var tex_eye_mask: texture_2d<f32>;
+@group(2) @binding(10) var tex_sticker_data: texture_2d_array<f32>;
+@group(2) @binding(11) var tex_sticker_color: texture_2d_array<f32>;
 
 // Feature flag bit constants.
 const FLAG_HAS_NORMAL: u32 = 1u;
@@ -720,11 +719,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let spec_ao = select(compute_specular_ao(ndotv, ao, roughness), ao, is_weapon);
     indirect = indirect + indirect_fresnel * env_spec * ibl_scale * spec_ao * (1.0 - roughness * 0.65);
 
-    // Direct sun lighting + anisotropic GGX + skin SSS + viewmodel self-shadow.
+    // Direct sun lighting + anisotropic GGX + skin SSS + CSM / smoke / viewmodel self-shadow.
     var visibility = probe.a;
     if (is_viewmodel) {
         let geom_ndotl = clamp(dot(geom_n, sun_dir), 0.0, 1.0);
         visibility = visibility * sample_viewmodel_sun_shadow(in.vm_sun_clip, geom_ndotl, in.clip_pos.xy, d_vm_dx, d_vm_dy);
+    } else {
+        visibility = visibility * sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy)
+                                * evaluate_smoke_sun_occlusion(in.world_pos);
     }
 
     let half_vec = normalize(sun_dir + view_dir);
@@ -790,7 +792,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
     }
 
-    var outgoing = indirect + direct + sticker_self_illum;
+    let dyn_light_pos = select(in.world_pos, frame.viewmodel_anchor.xyz, is_viewmodel);
+    let dyn_pt_light = evaluate_dynamic_point_lights(dyn_light_pos, shade_n);
+    var outgoing = indirect + direct + base_diffuse * dyn_pt_light + sticker_self_illum;
 
     // Character distance contrast boost (400..1400 Source units, third-person world actors only).
     if (!is_viewmodel && (flags & FLAG_HAS_DISTANCE_CONTRAST) != 0u) {

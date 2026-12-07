@@ -632,7 +632,7 @@ msgstr "2D map"
 msgid "32 位十六进制密钥"
 msgstr "32-character hexadecimal key"
 
-#: src/domain/scene3d/Scene3DView.tsx:994
+#: src/domain/scene3d/Scene3DView.tsx:1380
 msgid "3D 原生地图视图"
 msgstr "Native 3D map view"
 
@@ -648,7 +648,7 @@ msgstr "3D view"
 msgid "3D 视图加载完成后可复位视角"
 msgstr "Reset camera is available once the 3D view finishes loading"
 
-#: src/domain/scene3d/Scene3DView.tsx:940
+#: src/domain/scene3d/Scene3DView.tsx:1326
 #: src/pages/analysis/match/views/ReplayView.tsx:585
 msgid "3D 视角"
 msgstr "3D camera"
@@ -2950,7 +2950,7 @@ msgstr "Original Out point"
 msgid "原序列"
 msgstr "Previous sequence"
 
-#: src/domain/scene3d/Scene3DView.tsx:1021
+#: src/domain/scene3d/Scene3DView.tsx:1407
 msgid "原生 3D 视图需要在 Vibe CS 桌面端（Vulkan / DX12）中运行。"
 msgstr "The native 3D viewport requires the Vibe CS desktop app (Vulkan / DX12)."
 
@@ -3699,7 +3699,7 @@ msgstr "Note"
 msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "The note was not saved. Retrying will save it to the original match."
 
-#: src/domain/scene3d/Scene3DView.tsx:974
+#: src/domain/scene3d/Scene3DView.tsx:1360
 #: src/pages/analysis/match/views/ReplayView.tsx:612
 msgid "复位视角"
 msgstr "Reset view"
@@ -4840,7 +4840,7 @@ msgstr "Selected player not found in this frame; cannot hide roofs"
 msgid "当前帧已定格；取消定格后可重新编辑入出点与速度。"
 msgstr "Current frame is frozen; remove freeze frame to edit In/Out points and speed again."
 
-#: src/domain/scene3d/Scene3DView.tsx:1060
+#: src/domain/scene3d/Scene3DView.tsx:1446
 msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
 msgstr "Player position is missing at this moment; first-person preview is unavailable."
 
@@ -6747,8 +6747,8 @@ msgstr "{0} not downloaded on this page"
 msgid "本页没有可选项目"
 msgstr "No selectable items on this page"
 
-#: src/domain/scene3d/Scene3DView.tsx:955
-#: src/domain/scene3d/Scene3DView.tsx:994
+#: src/domain/scene3d/Scene3DView.tsx:1341
+#: src/domain/scene3d/Scene3DView.tsx:1380
 msgid "机位视角"
 msgstr "Camera view"
 
@@ -7170,7 +7170,7 @@ msgstr "Loading…"
 msgid "正在加载作品…"
 msgstr "Loading projects…"
 
-#: src/domain/scene3d/Scene3DView.tsx:1034
+#: src/domain/scene3d/Scene3DView.tsx:1420
 msgid "正在加载原生 3D 地图…"
 msgstr "Loading native 3D map…"
 
@@ -9090,8 +9090,8 @@ msgstr "Version {version}"
 msgid "第一人称"
 msgstr "First person"
 
-#: src/domain/scene3d/Scene3DView.tsx:955
-#: src/domain/scene3d/Scene3DView.tsx:994
+#: src/domain/scene3d/Scene3DView.tsx:1341
+#: src/domain/scene3d/Scene3DView.tsx:1380
 #: src/pages/analysis/match/views/ReplayView.tsx:591
 msgid "第一人称视角"
 msgstr "First-person view"
@@ -9138,7 +9138,7 @@ msgstr "Paste transition at selected edit points"
 msgid "系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:1067
+#: src/domain/scene3d/Scene3DView.tsx:1453
 msgid "红色路径标出了需要检查的镜头位置。"
 msgstr "Red segments mark camera poses that need inspection."
 
@@ -9390,7 +9390,7 @@ msgstr "Custom"
 msgid "自定义指令"
 msgstr "Custom instructions"
 
-#: src/domain/scene3d/Scene3DView.tsx:952
+#: src/domain/scene3d/Scene3DView.tsx:1338
 #: src/pages/analysis/match/views/ReplayView.tsx:589
 msgid "自由视角"
 msgstr "Free view"
@@ -10061,7 +10061,7 @@ msgstr "Follow selected player"
 msgid "跟随系统"
 msgstr "System"
 
-#: src/domain/scene3d/Scene3DView.tsx:953
+#: src/domain/scene3d/Scene3DView.tsx:1339
 #: src/pages/analysis/match/views/ReplayView.tsx:590
 msgid "跟随选手"
 msgstr "Follow player"
@@ -11169,7 +11169,7 @@ msgstr "Reset filters"
 #: src/domain/match/RoundTimeline.tsx:203
 #: src/domain/project/AddToProjectDialog.tsx:149
 #: src/domain/scene3d/CameraPreviewViewport.tsx:63
-#: src/domain/scene3d/Scene3DView.tsx:1050
+#: src/domain/scene3d/Scene3DView.tsx:1436
 #: src/domain/task/TaskCancelButton.tsx:144
 #: src/domain/task/TaskDetail.tsx:211
 #: src/domain/task/useTaskActions.tsx:231
@@ -11371,7 +11371,7 @@ msgstr "Hide other panels"
 msgid "隐藏右侧面板"
 msgstr "Hide panels to the right"
 
-#: src/domain/scene3d/Scene3DView.tsx:960
+#: src/domain/scene3d/Scene3DView.tsx:1346
 #: src/pages/analysis/match/views/ReplayView.tsx:601
 msgid "隐藏屋顶"
 msgstr "Hide roofs"

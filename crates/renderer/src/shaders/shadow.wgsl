@@ -3,7 +3,7 @@
 // - Static world map geometry (opaque & cutaway-aware)
 // - Dynamic props (doors / breakables, exempt from cutaway)
 // - Alpha-cutout foliage / grates / fences (sampling base albedo alpha)
-// - GPU-skinned CS2 operators & weapons (opaque & alpha-cutout)
+// - GPU-skinned CS2 operators & weapons (`ActorVertexFull` + `ActorPbrMaterialUniforms`)
 // - Volumetric smoke shadow casters (IGN stochastic depth dither for soft PCF cloud shadows)
 
 struct ShadowPassUniforms {
@@ -14,47 +14,37 @@ struct ShadowPassUniforms {
     light_dir_flags: vec4<f32>,
 };
 
-struct BatchUniforms {
+// Prefix of `MapMaterialUniforms` from `map_full.wgsl` (exact byte-offset match).
+struct MapMaterialShadowUniforms {
     model: mat4x4<f32>,
-    // x: flags bitmask (bit 9 = is_cutout, bit 11 = is_sky, bit 13 = is_dynamic_prop)
-    // y: blend_kind, z: alpha_cutoff, w: opacity
-    params0: vec4<f32>,
-    params1: vec4<f32>,
+    // x = flags0 (bit 13 = is_dynamic_prop), y = flags1, z = blend_kind, w = detail_mode
+    flags: vec4<u32>,
+    // x = alpha_cutoff, y = opacity, z = fade_opacity, w = overlay_depth_bias
+    alpha_params: vec4<f32>,
+    // x = metalness, y = reflectance, z = model_tint_amount, w = mask_channel
+    pbr_params: vec4<f32>,
+    // Base UV transform (scale_x, scale_y, offset_x, offset_y)
     uv_xform: vec4<f32>,
-    l0_u: vec4<f32>,
-    l0_v: vec4<f32>,
-    l1_u: vec4<f32>,
-    l1_v: vec4<f32>,
-    l2_u: vec4<f32>,
-    l2_v: vec4<f32>,
-    hband0: vec4<f32>,
-    hband1: vec4<f32>,
-    hband2: vec4<f32>,
-    n0_u: vec4<f32>,
-    n0_v: vec4<f32>,
-    ao0_u: vec4<f32>,
-    ao0_v: vec4<f32>,
-    color_tint: vec4<f32>,
-    tint1: vec4<f32>,
-    tint2: vec4<f32>,
 };
 
-struct ActorMaterialUniforms {
-    // x: flags (bit 2 = is_cutout), y: alpha_cutoff, z: metalness, w: reflectance
-    params: vec4<f32>,
-    tint: vec4<f32>,
+// Prefix of `ActorPbrMaterialUniforms` from `actor_pbr.wgsl` (exact byte-offset match).
+struct ActorPbrMaterialShadowUniforms {
+    // x = feature flags (bit 12 = FLAG_IS_CUTOUT = 4096u)
+    flags: vec4<u32>,
+    // x = alpha_cutoff
+    surface_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> pass_u: ShadowPassUniforms;
 @group(0) @binding(1) var shadow_alpha_sampler: sampler;
 
-// Map / dynamic prop batch bindings (matches PipelineSet::map_batch_bgl)
-@group(1) @binding(0) var<uniform> batch: BatchUniforms;
+// Map / dynamic prop batch bindings (matches `MapFullPipelines::material_bgl`)
+@group(1) @binding(0) var<uniform> batch: MapMaterialShadowUniforms;
 @group(1) @binding(1) var tex_base: texture_2d<f32>;
 
-// Skinned actor bindings (matches PipelineSet::actor_skin_bgl and actor_mat_bgl)
+// Skinned actor bindings (matches `ShadowSystem::actor_skin_bgl` and `ActorPbrPipelines::material_bgl`)
 @group(1) @binding(0) var<storage, read> skin_bones: array<mat4x4<f32>>;
-@group(2) @binding(0) var<uniform> actor_mat: ActorMaterialUniforms;
+@group(2) @binding(0) var<uniform> actor_mat: ActorPbrMaterialShadowUniforms;
 @group(2) @binding(1) var actor_albedo: texture_2d<f32>;
 
 fn shadow_pass_ign(pix: vec2<f32>) -> f32 {
@@ -90,8 +80,7 @@ fn vs_map_shadow(in: MapShadowVertexInput) -> MapShadowVertexOutput {
 @fragment
 fn fs_map_opaque(in: MapShadowVertexOutput) {
     let pass_flags = u32(pass_u.light_dir_flags.w + 0.5);
-    let batch_flags = u32(batch.params0.x + 0.5);
-    let is_dynamic_prop = (batch_flags & 8192u) != 0u;
+    let is_dynamic_prop = (batch.flags.x & 8192u) != 0u;
     if ((pass_flags & 1u) != 0u && !is_dynamic_prop) {
         if (dot(pass_u.clip_plane.xyz, in.world_pos) + pass_u.clip_plane.w < 0.0) {
             discard;
@@ -102,26 +91,25 @@ fn fs_map_opaque(in: MapShadowVertexOutput) {
 @fragment
 fn fs_map_cutout(in: MapShadowVertexOutput) {
     let pass_flags = u32(pass_u.light_dir_flags.w + 0.5);
-    let batch_flags = u32(batch.params0.x + 0.5);
-    let is_dynamic_prop = (batch_flags & 8192u) != 0u;
+    let is_dynamic_prop = (batch.flags.x & 8192u) != 0u;
     if ((pass_flags & 1u) != 0u && !is_dynamic_prop) {
         if (dot(pass_u.clip_plane.xyz, in.world_pos) + pass_u.clip_plane.w < 0.0) {
             discard;
         }
     }
-    let alpha = textureSample(tex_base, shadow_alpha_sampler, in.uv).a * in.tint_alpha * batch.params0.w;
-    if (alpha < batch.params0.z) {
+    let alpha = textureSample(tex_base, shadow_alpha_sampler, in.uv).a * in.tint_alpha * batch.alpha_params.y;
+    if (alpha < batch.alpha_params.x) {
         discard;
     }
 }
 
-// ── GPU-Skinned Actor & Weapon Casters ──────────────────────────────────────────────────
+// ── GPU-Skinned Actor & Weapon Casters (`ActorVertexFull`) ──────────────────────────────
 
 struct ActorShadowVertexInput {
     @location(0) pos: vec3<f32>,
-    @location(2) uv: vec2<f32>,
-    @location(3) joints: vec4<u32>,
-    @location(4) weights: vec4<f32>,
+    @location(4) uv: vec2<f32>,
+    @location(6) joints: vec4<u32>,
+    @location(7) weights: vec4<f32>,
 };
 
 struct ActorShadowVertexOutput {
@@ -150,10 +138,9 @@ fn vs_actor_shadow(
 
 @fragment
 fn fs_actor_cutout(in: ActorShadowVertexOutput) {
-    let flags = u32(actor_mat.params.x + 0.5);
-    let is_cutout = (flags & 4u) != 0u;
+    let is_cutout = (actor_mat.flags.x & 4096u) != 0u;
     let sample_alpha = textureSample(actor_albedo, shadow_alpha_sampler, in.uv).a;
-    if (is_cutout && sample_alpha < actor_mat.params.y) {
+    if (is_cutout && sample_alpha < actor_mat.surface_params.x) {
         discard;
     }
 }

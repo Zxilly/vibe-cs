@@ -379,16 +379,18 @@ pub struct ViewmodelRenderer {
 
     shadow_tex: wgpu::Texture,
     shadow_view: wgpu::TextureView,
+    _dummy_shadow_tex: wgpu::Texture,
+    dummy_shadow_view: wgpu::TextureView,
     shadow_sampler: wgpu::Sampler,
     samp_repeat: wgpu::Sampler,
     samp_clamp: wgpu::Sampler,
     fallback_cube: wgpu::TextureView,
+    active_sky_cube: wgpu::TextureView,
 
     frame_buf: wgpu::Buffer,
     shadow_frame_buf: wgpu::Buffer,
     skin_buf: wgpu::Buffer,
     skin_capacity: usize,
-    skin_bg: wgpu::BindGroup,
     shadow_frame_bg: wgpu::BindGroup,
     frame_bg: wgpu::BindGroup,
     bone_scratch: Vec<[[f32; 4]; 4]>,
@@ -482,51 +484,76 @@ impl ViewmodelRenderer {
             contents: bytemuck::cast_slice(&init_bones),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
-        let skin_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viewmodel-skin-bg"),
-            layout: &pipelines.skin_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: skin_buf.as_entire_binding(),
-            }],
+
+        let dummy_shadow_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("viewmodel-dummy-shadow-1x1"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
         });
+        let dummy_shadow_view =
+            dummy_shadow_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let make_frame_bg = |label: &str, buf: &wgpu::Buffer, cube: &wgpu::TextureView| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: &pipelines.frame_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(cube),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&shadow_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::Sampler(&samp_repeat),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::Sampler(&samp_clamp),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::Sampler(&shadow_sampler),
-                    },
-                ],
-            })
-        };
+        let make_frame_bg =
+            |label: &str, buf: &wgpu::Buffer, cube: &wgpu::TextureView, depth: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &pipelines.frame_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(cube),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&samp_repeat),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&samp_clamp),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::Sampler(&shadow_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: skin_buf.as_entire_binding(),
+                        },
+                    ],
+                })
+            };
 
-        let frame_bg = make_frame_bg("viewmodel-frame-bg", &frame_buf, &fallbacks.cube_view);
-        let shadow_frame_bg =
-            make_frame_bg("viewmodel-shadow-frame-bg", &shadow_frame_buf, &fallbacks.cube_view);
+        let frame_bg = make_frame_bg(
+            "viewmodel-frame-bg",
+            &frame_buf,
+            &fallbacks.cube_view,
+            &shadow_view,
+        );
+        let shadow_frame_bg = make_frame_bg(
+            "viewmodel-shadow-frame-bg",
+            &shadow_frame_buf,
+            &fallbacks.cube_view,
+            &dummy_shadow_view,
+        );
+        let active_sky_cube = fallbacks.cube_view.clone();
 
         Self {
             visible: false,
@@ -537,15 +564,17 @@ impl ViewmodelRenderer {
             shell_eject_attachment_eye: None,
             shadow_tex,
             shadow_view,
+            _dummy_shadow_tex: dummy_shadow_tex,
+            dummy_shadow_view,
             shadow_sampler,
             samp_repeat,
             samp_clamp,
             fallback_cube: fallbacks.cube_view,
+            active_sky_cube,
             frame_buf,
             shadow_frame_buf,
             skin_buf,
             skin_capacity,
-            skin_bg,
             shadow_frame_bg,
             frame_bg,
             bone_scratch: Vec::with_capacity(256),
@@ -567,37 +596,60 @@ impl ViewmodelRenderer {
         pipelines: &ActorPbrPipelines,
         sky_cube: Option<&wgpu::TextureView>,
     ) {
-        let cube = sky_cube.unwrap_or(&self.fallback_cube);
-        self.frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("viewmodel-frame-bg"),
-            layout: &pipelines.frame_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.frame_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(cube),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.shadow_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&self.samp_repeat),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::Sampler(&self.samp_clamp),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
-                },
-            ],
-        });
+        self.active_sky_cube = sky_cube.cloned().unwrap_or_else(|| self.fallback_cube.clone());
+        self.rebuild_frame_bind_groups(device, pipelines);
+    }
+
+    fn rebuild_frame_bind_groups(&mut self, device: &wgpu::Device, pipelines: &ActorPbrPipelines) {
+        let make =
+            |label: &str, buf: &wgpu::Buffer, cube: &wgpu::TextureView, depth: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout: &pipelines.frame_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(cube),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(depth),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::Sampler(&self.samp_repeat),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&self.samp_clamp),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 5,
+                            resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 6,
+                            resource: self.skin_buf.as_entire_binding(),
+                        },
+                    ],
+                })
+            };
+        self.frame_bg = make(
+            "viewmodel-frame-bg",
+            &self.frame_buf,
+            &self.active_sky_cube,
+            &self.shadow_view,
+        );
+        self.shadow_frame_bg = make(
+            "viewmodel-shadow-frame-bg",
+            &self.shadow_frame_buf,
+            &self.fallback_cube,
+            &self.dummy_shadow_view,
+        );
     }
 
     /// Evaluates viewmodel `vnmgraph` animation, left-hand mirror, view-punch, bob/sway,
@@ -771,14 +823,7 @@ impl ViewmodelRenderer {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.skin_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("viewmodel-skin-bg"),
-                layout: &pipelines.skin_bgl,
-                entries: &[wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.skin_buf.as_entire_binding(),
-                }],
-            });
+            self.rebuild_frame_bind_groups(&gpu.device, pipelines);
         }
         gpu.queue
             .write_buffer(&self.skin_buf, 0, bytemuck::cast_slice(&self.bone_scratch));
@@ -885,7 +930,6 @@ impl ViewmodelRenderer {
         });
         pass.set_pipeline(&pipelines.shadow_depth_double);
         pass.set_bind_group(0, &self.shadow_frame_bg, &[]);
-        pass.set_bind_group(1, &self.skin_bg, &[]);
 
         draw_model_depth(&mut pass, arms, self.arms_base_slot);
         if let Some(wpn) = weapon {
@@ -904,9 +948,11 @@ impl ViewmodelRenderer {
         depth_view: &wgpu::TextureView,
         pipelines: &ActorPbrPipelines,
         probes: &ActorProbesGpu,
+        shadow_bg: &wgpu::BindGroup,
         arms: &GpuCosmeticModel,
         weapon: Option<&GpuCosmeticModel>,
         samples: u32,
+        viewport: Option<(u32, u32, u32, u32)>,
     ) {
         if !self.visible {
             return;
@@ -934,9 +980,13 @@ impl ViewmodelRenderer {
             occlusion_query_set: None,
             multiview_mask: None,
         });
+        if let Some((vx, vy, vw, vh)) = viewport {
+            pass.set_viewport(vx as f32, vy as f32, vw as f32, vh as f32, 0.0, 1.0);
+            pass.set_scissor_rect(vx, vy, vw, vh);
+        }
         pass.set_bind_group(0, &self.frame_bg, &[]);
-        pass.set_bind_group(1, &self.skin_bg, &[]);
-        pass.set_bind_group(2, &probes.bind_group, &[]);
+        pass.set_bind_group(1, &probes.bind_group, &[]);
+        pass.set_bind_group(3, shadow_bg, &[]);
 
         // Draw opaque passes first, then blended/additive glass scopes & lenses.
         for transparent_pass in [false, true] {
@@ -1581,7 +1631,7 @@ fn draw_model_color<'a>(
             continue;
         }
         pass.set_pipeline(pipelines.select_pipeline(samples, draw, left_handed));
-        pass.set_bind_group(3, &draw.material_bg, &[]);
+        pass.set_bind_group(2, &draw.material_bg, &[]);
         pass.draw_indexed(
             draw.first_index..draw.first_index + draw.index_count,
             0,
@@ -1849,7 +1899,8 @@ mod tests {
     #[test]
     fn compiles_pov_overlay_and_viewmodel_self_shadow_on_vulkan() {
         let gpu = GpuContext::new(None).expect("headless GPU context");
-        let actor_pipes = ActorPbrPipelines::new(&gpu);
+        let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
+        let actor_pipes = ActorPbrPipelines::new(&gpu, &shadow_bgl);
         let vm = ViewmodelRenderer::new(&gpu, &actor_pipes);
         assert_eq!(
             vm.shadow_map_dimensions(),

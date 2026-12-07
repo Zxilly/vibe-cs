@@ -26,6 +26,43 @@ export interface NativeRenderQuality {
   readonly fsrSharpness: number;
 }
 
+export interface NativePaintState {
+  readonly kit: number;
+  readonly seed: number;
+  readonly wear: number;
+}
+
+export interface NativeGloveState {
+  readonly itemDef: number;
+  readonly paint?: NativePaintState | null;
+}
+
+export interface NativeStickerState {
+  readonly slot: number;
+  readonly stickerId: number;
+  readonly wear?: number;
+  readonly scale?: number;
+  readonly rotation?: number;
+  readonly offsetX?: number;
+  readonly offsetY?: number;
+}
+
+export interface NativeCharmState {
+  readonly charmId: number;
+  readonly seed?: number;
+  readonly offset?: readonly [number, number, number] | null;
+}
+
+export interface NativeInventoryWeapon {
+  readonly itemDef: number;
+  readonly active?: boolean;
+  readonly paint?: NativePaintState | null;
+  readonly stickers?: readonly NativeStickerState[];
+  readonly stattrak?: number | null;
+  readonly nametag?: string | null;
+  readonly charm?: NativeCharmState | null;
+}
+
 export interface NativePlayerState {
   readonly id: string;
   readonly team: string;
@@ -37,6 +74,33 @@ export interface NativePlayerState {
   readonly health: number;
   readonly weapon: string | null;
   readonly hasC4: boolean;
+  readonly velocity?: readonly [number, number, number];
+  readonly onGround?: boolean;
+  readonly onLadder?: boolean;
+  readonly eyeOffsetZ?: number | null;
+  readonly aimPunch?: readonly [number, number];
+  readonly viewPunch?: readonly [number, number, number];
+  readonly zoomLevel?: number;
+  readonly flashAlpha?: number;
+  readonly flashDuration?: number;
+  readonly flashRemaining?: number;
+  readonly flashOnsetTick?: number | null;
+  readonly leftHanded?: boolean;
+  readonly viewmodelFov?: number | null;
+  readonly reloading?: boolean;
+  readonly firing?: boolean;
+  readonly planting?: boolean;
+  readonly defusing?: boolean;
+  readonly characterDef?: number | null;
+  readonly meshGroupMask?: string | number | null;
+  readonly glove?: NativeGloveState | null;
+  readonly weaponItemDef?: number | null;
+  readonly weaponPaint?: NativePaintState | null;
+  readonly weaponStickers?: readonly NativeStickerState[];
+  readonly weaponStattrak?: number | null;
+  readonly weaponNametag?: string | null;
+  readonly weaponCharm?: NativeCharmState | null;
+  readonly inventory?: readonly NativeInventoryWeapon[];
 }
 
 export interface NativeUtilityState {
@@ -45,6 +109,16 @@ export interface NativeUtilityState {
   readonly radius: number;
   readonly alpha: number;
   readonly flying: boolean;
+  readonly id?: string | null;
+  readonly team?: string | null;
+  readonly ageSec?: number;
+  readonly durationSec?: number | null;
+  readonly smokeField?: readonly number[] | null;
+  readonly prevSmokeField?: readonly number[] | null;
+  readonly smokeFieldMix?: number;
+  readonly smokeColor?: readonly [number, number, number] | null;
+  readonly fireCells?: readonly (readonly [number, number, number])[];
+  readonly velocity?: readonly [number, number, number] | null;
 }
 
 export interface NativeTracerState {
@@ -56,7 +130,57 @@ export interface NativeTracerState {
 export interface NativeBombState {
   readonly position: readonly [number, number, number];
   readonly phase: string;
+  readonly plantedAtTick?: number | null;
+  readonly explodeAtTick?: number | null;
+  readonly holderId?: string | null;
 }
+
+export type NativeCombatEvent =
+  | {
+    readonly kind: 'fire';
+    readonly tick: number;
+    readonly playerId: string;
+    readonly weapon?: string | null;
+    readonly weaponItemDef?: number | null;
+    readonly silenced?: boolean;
+  }
+  | {
+    readonly kind: 'impact';
+    readonly tick: number;
+    readonly start: readonly [number, number, number];
+    readonly end: readonly [number, number, number];
+  }
+  | {
+    readonly kind: 'hurt';
+    readonly tick: number;
+    readonly victimId: string;
+    readonly attackerId?: string | null;
+    readonly damage?: number;
+    readonly hitgroup?: number;
+    readonly headshot?: boolean;
+    readonly armorDamage?: number;
+  }
+  | {
+    readonly kind: 'kill';
+    readonly tick: number;
+    readonly victimId: string;
+    readonly attackerId?: string | null;
+    readonly headshot?: boolean;
+    readonly hitgroup?: number | null;
+    readonly victimPosition?: readonly [number, number, number] | null;
+    readonly attackerPosition?: readonly [number, number, number] | null;
+    readonly ragdollVelocity?: readonly [number, number, number] | null;
+    readonly ragdollForce?: readonly [number, number, number] | null;
+    readonly forceIsDirection?: boolean;
+    readonly deathYaw?: number | null;
+  }
+  | {
+    readonly kind: 'grenadeDetonate';
+    readonly tick: number;
+    readonly grenade: string;
+    readonly position: readonly [number, number, number];
+    readonly team?: string | null;
+  };
 
 export interface NativeCameraSample {
   readonly tick: number;
@@ -80,6 +204,7 @@ export interface NativePropState {
 export interface NativeSceneFrameSnapshot {
   readonly tick: number;
   readonly tickRate: number;
+  readonly roundNumber?: number | null;
   readonly mode: Scene3DMode | null;
   readonly selectedPlayerId: string | null;
   readonly showPlayers: boolean;
@@ -94,6 +219,7 @@ export interface NativeSceneFrameSnapshot {
   readonly tracers: readonly NativeTracerState[];
   readonly bomb: NativeBombState | null;
   readonly dynamicProps: readonly NativePropState[];
+  readonly events?: readonly NativeCombatEvent[];
 }
 
 export type NativeCameraInput =

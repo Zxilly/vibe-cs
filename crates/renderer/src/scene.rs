@@ -1,5 +1,6 @@
-//! Dynamic replay scene state (players, weapons, grenades, smoke, fire, tracers, C4, camera)
-//! and procedural mesh generation for the native `wgpu` renderer.
+//! Dynamic replay scene state (players, cosmetics, weapons, grenades, volumetric smoke, ground
+//! fire, combat events, C4, camera) and lightweight overlay primitive generation for the native
+//! `wgpu` renderer.
 
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -10,7 +11,121 @@ use crate::{
         source_horizontal_to_vertical_fov_deg, source_quat_to_forward_up, source_to_world,
     },
     pipelines::PrimVertex,
+    viewmodel_gpu::{
+        POV_UNZOOMED_FOV, pov_zoom_fov, solve_pov_camera_angles, solve_pov_eye_height,
+    },
 };
+
+const fn default_true() -> bool {
+    true
+}
+
+fn deserialize_opt_u64_or_hex<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum MaskValue {
+        Int(u64),
+        Str(String),
+    }
+
+    match Option::<MaskValue>::deserialize(deserializer)? {
+        None => Ok(None),
+        Some(MaskValue::Int(v)) => Ok(Some(v)),
+        Some(MaskValue::Str(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if let Some(hex) = trimmed
+                .strip_prefix("0x")
+                .or_else(|| trimmed.strip_prefix("0X"))
+            {
+                u64::from_str_radix(hex, 16)
+                    .map(Some)
+                    .map_err(serde::de::Error::custom)
+            } else {
+                u64::from_str_radix(trimmed, 16)
+                    .or_else(|_| trimmed.parse::<u64>())
+                    .map(Some)
+                    .map_err(serde::de::Error::custom)
+            }
+        }
+    }
+}
+
+const fn default_one() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderGloveState {
+    pub item_def: u32,
+    #[serde(default)]
+    pub paint_kit: u32,
+    #[serde(default)]
+    pub seed: u32,
+    #[serde(default)]
+    pub wear: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderPaintState {
+    pub kit: u32,
+    #[serde(default)]
+    pub seed: u32,
+    #[serde(default)]
+    pub wear: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderStickerState {
+    pub slot: u8,
+    pub sticker_id: u32,
+    #[serde(default)]
+    pub wear: f32,
+    #[serde(default = "default_one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub rotation: f32,
+    #[serde(default)]
+    pub offset_x: f32,
+    #[serde(default)]
+    pub offset_y: f32,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderCharmState {
+    pub id: u32,
+    #[serde(default)]
+    pub anchor: Option<[f32; 3]>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderInventoryWeapon {
+    pub item_def: u32,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default)]
+    pub paint: Option<RenderPaintState>,
+    #[serde(default)]
+    pub stickers: Vec<RenderStickerState>,
+    #[serde(default)]
+    pub stattrak: Option<u32>,
+    #[serde(default)]
+    pub nametag: Option<String>,
+    #[serde(default)]
+    pub charm: Option<RenderCharmState>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,9 +140,109 @@ pub struct RenderPlayerState {
     pub health: i32,
     pub weapon: Option<String>,
     pub has_c4: bool,
+
+    // Extended CS2 replay / cosmetics / POV fields (all optional for full compatibility)
+    #[serde(default)]
+    pub velocity: [f32; 3],
+    #[serde(default = "default_true")]
+    pub on_ground: bool,
+    #[serde(default)]
+    pub on_ladder: bool,
+    #[serde(default)]
+    pub eye_offset_z: Option<f32>,
+    #[serde(default)]
+    pub aim_punch: [f32; 2],
+    #[serde(default)]
+    pub view_punch: [f32; 3],
+    #[serde(default)]
+    pub zoom_level: u8,
+    #[serde(default)]
+    pub flash_alpha: f32,
+    #[serde(default)]
+    pub flash_duration: f32,
+    #[serde(default)]
+    pub flash_remaining: f32,
+    #[serde(default)]
+    pub flash_onset_tick: Option<f64>,
+    #[serde(default)]
+    pub left_handed: bool,
+    #[serde(default)]
+    pub viewmodel_fov: Option<f32>,
+    #[serde(default)]
+    pub reloading: bool,
+    #[serde(default)]
+    pub firing: bool,
+    #[serde(default)]
+    pub planting: bool,
+    #[serde(default)]
+    pub defusing: bool,
+    #[serde(default)]
+    pub character_def: Option<u32>,
+    #[serde(default, deserialize_with = "deserialize_opt_u64_or_hex")]
+    pub mesh_group_mask: Option<u64>,
+    #[serde(default)]
+    pub glove: Option<RenderGloveState>,
+    #[serde(default)]
+    pub weapon_item_def: Option<u32>,
+    #[serde(default)]
+    pub weapon_paint: Option<RenderPaintState>,
+    #[serde(default)]
+    pub weapon_stickers: Vec<RenderStickerState>,
+    #[serde(default)]
+    pub weapon_stattrak: Option<u32>,
+    #[serde(default)]
+    pub weapon_nametag: Option<String>,
+    #[serde(default)]
+    pub weapon_charm: Option<RenderCharmState>,
+    #[serde(default)]
+    pub inventory: Vec<RenderInventoryWeapon>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl Default for RenderPlayerState {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            team: "CT".to_owned(),
+            alive: true,
+            position: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            duck: 0.0,
+            health: 100,
+            weapon: None,
+            has_c4: false,
+            velocity: [0.0; 3],
+            on_ground: true,
+            on_ladder: false,
+            eye_offset_z: None,
+            aim_punch: [0.0; 2],
+            view_punch: [0.0; 3],
+            zoom_level: 0,
+            flash_alpha: 0.0,
+            flash_duration: 0.0,
+            flash_remaining: 0.0,
+            flash_onset_tick: None,
+            left_handed: false,
+            viewmodel_fov: None,
+            reloading: false,
+            firing: false,
+            planting: false,
+            defusing: false,
+            character_def: None,
+            mesh_group_mask: None,
+            glove: None,
+            weapon_item_def: None,
+            weapon_paint: None,
+            weapon_stickers: Vec::new(),
+            weapon_stattrak: None,
+            weapon_nametag: None,
+            weapon_charm: None,
+            inventory: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderUtilityState {
     pub kind: String, // "smoke" | "molotov" | "incendiary" | "hegrenade" | "flashbang" | "decoy"
@@ -35,9 +250,30 @@ pub struct RenderUtilityState {
     pub radius: f32,
     pub alpha: f32,
     pub flying: bool,
+
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub team: Option<String>,
+    #[serde(default)]
+    pub age_sec: f32,
+    #[serde(default)]
+    pub duration_sec: Option<f32>,
+    #[serde(default)]
+    pub smoke_field: Option<Vec<u8>>,
+    #[serde(default)]
+    pub prev_smoke_field: Option<Vec<u8>>,
+    #[serde(default = "default_one")]
+    pub smoke_field_mix: f32,
+    #[serde(default)]
+    pub smoke_color: Option<[f32; 3]>,
+    #[serde(default)]
+    pub fire_cells: Vec<[f32; 3]>,
+    #[serde(default)]
+    pub velocity: Option<[f32; 3]>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderTracerState {
     pub start: [f32; 3],
@@ -45,11 +281,115 @@ pub struct RenderTracerState {
     pub alpha: f32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderBombState {
     pub position: [f32; 3],
     pub phase: String, // "carried" | "dropped" | "planted" | "defused" | "exploded"
+    #[serde(default)]
+    pub planted_at_tick: Option<f64>,
+    #[serde(default)]
+    pub explode_at_tick: Option<f64>,
+    #[serde(default)]
+    pub holder_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderDroppedWeapon {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub item_def: Option<u32>,
+    #[serde(default)]
+    pub weapon: Option<String>,
+    pub position: [f32; 3],
+    #[serde(default)]
+    pub angles: [f32; 3],
+    #[serde(default)]
+    pub paint: Option<RenderPaintState>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RenderCombatEvent {
+    #[serde(rename_all = "camelCase")]
+    Fire {
+        tick: f64,
+        player_id: String,
+        #[serde(default)]
+        weapon: Option<String>,
+        #[serde(default)]
+        weapon_item_def: Option<u32>,
+        #[serde(default)]
+        silenced: bool,
+    },
+    #[serde(rename_all = "camelCase")]
+    Impact {
+        tick: f64,
+        start: [f32; 3],
+        end: [f32; 3],
+    },
+    #[serde(rename_all = "camelCase")]
+    Hurt {
+        tick: f64,
+        victim_id: String,
+        #[serde(default)]
+        attacker_id: Option<String>,
+        #[serde(default)]
+        damage: f32,
+        #[serde(default)]
+        hitgroup: u32,
+        #[serde(default)]
+        headshot: bool,
+        #[serde(default)]
+        armor_damage: f32,
+    },
+    #[serde(rename_all = "camelCase")]
+    Kill {
+        tick: f64,
+        victim_id: String,
+        #[serde(default)]
+        attacker_id: Option<String>,
+        #[serde(default)]
+        headshot: bool,
+        #[serde(default)]
+        hitgroup: Option<u32>,
+        #[serde(default)]
+        victim_position: Option<[f32; 3]>,
+        #[serde(default)]
+        attacker_position: Option<[f32; 3]>,
+        #[serde(default)]
+        ragdoll_velocity: Option<[f32; 3]>,
+        #[serde(default)]
+        ragdoll_force: Option<[f32; 3]>,
+        #[serde(default)]
+        force_is_direction: bool,
+        #[serde(default)]
+        death_yaw: Option<f32>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GrenadeDetonate {
+        tick: f64,
+        grenade: String,
+        position: [f32; 3],
+        #[serde(default)]
+        team: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Breakable {
+        tick: f64,
+        entity_index: usize,
+        position: [f32; 3],
+        #[serde(default)]
+        half_extents: Option<[f32; 3]>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Bomb {
+        tick: f64,
+        event: String, // "planted" | "exploded" | "defused"
+        position: [f32; 3],
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -104,6 +444,29 @@ pub struct SceneFrameSnapshot {
     pub bomb: Option<RenderBombState>,
     #[serde(default)]
     pub dynamic_props: Vec<RenderPropState>,
+
+    #[serde(default)]
+    pub round_number: Option<u32>,
+    #[serde(default)]
+    pub dropped_weapons: Vec<RenderDroppedWeapon>,
+    #[serde(default)]
+    pub events: Vec<RenderCombatEvent>,
+}
+
+/// Returns `true` when the active viewport is in first-person player POV mode
+/// (`CameraMode::Pov`, or `CameraMode::Camera` with no authored camera pose).
+#[must_use]
+pub fn is_pov_mode(mode: CameraMode, snap: &SceneFrameSnapshot) -> bool {
+    mode == CameraMode::Pov || (mode == CameraMode::Camera && snap.camera_pose.is_none())
+}
+
+/// Resolves the active POV player when in POV mode.
+#[must_use]
+pub fn active_pov_player(mode: CameraMode, snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
+    if !is_pov_mode(mode, snap) {
+        return None;
+    }
+    selected_or_first_alive(snap)
 }
 
 /// Resolves a [`RenderCameraSample`] into `(eye, forward, up, fov_y_deg)` preserving roll & exact
@@ -115,9 +478,35 @@ pub fn resolve_camera_sample(pose: &RenderCameraSample) -> (Vec3, Vec3, Vec3, f3
     } else {
         (source_angles_to_forward(pose.yaw, pose.pitch), Vec3::Y)
     };
-    let source_fov = if pose.fov > 5.0 { pose.fov } else { 90.0 };
+    let source_fov = if pose.fov > 5.0 { pose.fov } else { POV_UNZOOMED_FOV };
     let fov_y_deg = source_horizontal_to_vertical_fov_deg(source_fov);
     (eye, fwd, up, fov_y_deg)
+}
+
+fn build_pov_eye_override(player: &RenderPlayerState) -> EyeOverride {
+    let foot = source_to_world(player.position);
+    let eye_h = solve_pov_eye_height(player.duck, player.eye_offset_z);
+    let eye = foot + Vec3::Y * eye_h;
+    let (yaw, pitch) = solve_pov_camera_angles(
+        player.yaw,
+        player.pitch,
+        player.aim_punch[0],
+        player.aim_punch[1],
+    );
+    let fwd = source_angles_to_forward(yaw, pitch);
+    let item_def = player
+        .weapon_item_def
+        .and_then(|v| u16::try_from(v).ok())
+        .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def))
+        .unwrap_or(0);
+    let source_fov = pov_zoom_fov(item_def, player.zoom_level, None);
+    let fov_y_deg = source_horizontal_to_vertical_fov_deg(source_fov);
+    EyeOverride {
+        eye,
+        target: eye + fwd * 256.0,
+        up: Vec3::Y,
+        fov_y_deg,
+    }
 }
 
 /// Resolves the camera rig's effective pose from the active mode, selected player, or authored camera pose.
@@ -130,7 +519,9 @@ pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot)
         rig.followed_player_id = None;
         rig.last_follow_pos = None;
     }
-    if prev_mode == CameraMode::Camera && rig.mode != CameraMode::Camera {
+    if matches!(prev_mode, CameraMode::Camera | CameraMode::Pov)
+        && !matches!(rig.mode, CameraMode::Camera | CameraMode::Pov)
+    {
         rig.eye_override = None;
     }
     rig.eye_override = None;
@@ -172,19 +563,68 @@ pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot)
                     fov_y_deg,
                 });
             } else if let Some(player) = selected_or_first_alive(snap) {
-                let foot = source_to_world(player.position);
-                let eye_h = 64.0 - 16.0 * player.duck;
-                let eye = foot + Vec3::Y * eye_h;
-                let fwd = source_angles_to_forward(player.yaw, player.pitch);
-                let fov_y_deg = source_horizontal_to_vertical_fov_deg(90.0);
-                rig.eye_override = Some(EyeOverride {
-                    eye,
-                    target: eye + fwd * 256.0,
-                    up: Vec3::Y,
-                    fov_y_deg,
-                });
+                rig.eye_override = Some(build_pov_eye_override(player));
             }
         }
+        CameraMode::Pov => {
+            if let Some(player) = selected_or_first_alive(snap) {
+                rig.eye_override = Some(build_pov_eye_override(player));
+            }
+        }
+    }
+}
+
+/// Maps common CS2 weapon names to their canonical econ item definition IDs.
+#[must_use]
+pub fn weapon_name_to_item_def(name: &str) -> Option<u16> {
+    let lower = name.to_ascii_lowercase();
+    let trimmed = lower.strip_prefix("weapon_").unwrap_or(&lower);
+    match trimmed {
+        "deagle" => Some(1),
+        "elite" => Some(2),
+        "fiveseven" => Some(3),
+        "glock" => Some(4),
+        "ak47" => Some(7),
+        "aug" => Some(8),
+        "awp" => Some(9),
+        "famas" => Some(10),
+        "g3sg1" => Some(11),
+        "galilar" => Some(13),
+        "m249" => Some(14),
+        "m4a1" => Some(16),
+        "mac10" => Some(17),
+        "p90" => Some(19),
+        "mp5sd" => Some(23),
+        "ump45" => Some(24),
+        "xm1014" => Some(25),
+        "bizon" => Some(26),
+        "mag7" => Some(27),
+        "negev" => Some(28),
+        "sawedoff" => Some(29),
+        "tec9" => Some(30),
+        "taser" | "zeus" => Some(31),
+        "hkp2000" => Some(32),
+        "mp7" => Some(33),
+        "mp9" => Some(34),
+        "nova" => Some(35),
+        "p250" => Some(36),
+        "scar20" => Some(38),
+        "sg556" | "sg553" => Some(39),
+        "ssg08" => Some(40),
+        "knife" | "knife_ct" => Some(42),
+        "flashbang" => Some(43),
+        "hegrenade" => Some(44),
+        "smokegrenade" => Some(45),
+        "molotov" => Some(46),
+        "decoy" => Some(47),
+        "incgrenade" | "incendiary" => Some(48),
+        "c4" => Some(49),
+        "knife_t" => Some(59),
+        "m4a1_silencer" => Some(60),
+        "usp_silencer" => Some(61),
+        "cz75a" => Some(63),
+        "revolver" => Some(64),
+        _ => None,
     }
 }
 
@@ -208,9 +648,9 @@ pub fn reset_camera_for_snapshot(
 }
 
 /// Computes the cutaway clip plane `[nx, ny, nz, d]` in renderer Y-up space.
-/// NEVER enables cutaway in [`CameraMode::Camera`].
+/// NEVER enables cutaway in [`CameraMode::Camera`] or [`CameraMode::Pov`].
 pub fn cutaway_clip_plane(snap: &SceneFrameSnapshot, mode: CameraMode) -> [f32; 4] {
-    if !snap.cutaway || mode == CameraMode::Camera {
+    if !snap.cutaway || matches!(mode, CameraMode::Camera | CameraMode::Pov) {
         return [0.0, -1.0, 0.0, 1e9];
     }
     if let Some(player) = selected_or_first_alive(snap) {
@@ -263,25 +703,24 @@ pub fn pick_player(snap: &SceneFrameSnapshot, ray_origin: Vec3, ray_dir: Vec3) -
     best.map(|(_, id)| id.to_owned())
 }
 
-/// Generates opaque and alpha-blended dynamic primitive geometry for the current replay snapshot.
-/// Includes camera diagnostic path segments and 3D frustum wireframe outside [`CameraMode::Camera`].
+/// Generates opaque and alpha-blended dynamic overlay primitives (player ground selection rings,
+/// camera diagnostic path/frustum wireframe, and fallback player silhouettes when CS2 models are
+/// not yet loaded). Volumetric smoke, ground fire, combat FX, and 3D grenades are rendered by
+/// their dedicated native GPU subsystems.
 pub fn build_dynamic_primitives(
     snap: &SceneFrameSnapshot,
     camera_mode: CameraMode,
     has_actor_models: bool,
 ) -> (Vec<PrimVertex>, Vec<PrimVertex>) {
-    let mut opaque = Vec::with_capacity(4096);
+    let mut opaque = Vec::with_capacity(2048);
     let mut alpha = Vec::with_capacity(2048);
 
-    let is_pov_player = |id: &str| {
-        camera_mode == CameraMode::Camera
-            && snap.camera_pose.is_none()
-            && snap.selected_player_id.as_deref() == Some(id)
-    };
+    let in_cinematic_or_pov = matches!(camera_mode, CameraMode::Camera | CameraMode::Pov);
+    let pov_player_id = active_pov_player(camera_mode, snap).map(|p| p.id.as_str());
 
     if snap.show_players {
         for player in &snap.players {
-            if !player.alive || is_pov_player(&player.id) {
+            if !player.alive || pov_player_id == Some(player.id.as_str()) {
                 continue;
             }
             let foot = source_to_world(player.position);
@@ -305,11 +744,11 @@ pub fn build_dynamic_primitives(
                 // Soft contact shadow disc directly beneath the operator's boots for grounding.
                 push_ring(
                     &mut alpha,
-                    foot + Vec3::Y * 0.7,
+                    foot + Vec3::Y * 0.6,
                     0.0,
                     14.5,
                     20,
-                    [0.02, 0.02, 0.03, 0.34],
+                    [0.02, 0.02, 0.03, 0.28],
                 );
             } else {
                 // Fallback placeholder silhouette only when CS2 agent models are unavailable.
@@ -362,8 +801,8 @@ pub fn build_dynamic_primitives(
                 );
             }
 
-            // Ground selection ring & heading arrow (outside camera mode).
-            if camera_mode != CameraMode::Camera {
+            // Ground selection ring & heading arrow (outside camera/POV mode).
+            if !in_cinematic_or_pov {
                 let ring_col = if selected {
                     [1.0, 0.92, 0.42, 0.88]
                 } else {
@@ -380,8 +819,8 @@ pub fn build_dynamic_primitives(
         }
     }
 
-    // Camera diagnostic path & 3D frustum wireframe (only outside CameraMode::Camera).
-    if camera_mode != CameraMode::Camera {
+    // Camera diagnostic path & 3D frustum wireframe (only outside Camera/POV mode).
+    if !in_cinematic_or_pov {
         const PATH_OK_COLOR: [f32; 4] = [0.35, 0.86, 1.0, 0.92];
         const PATH_ISSUE_COLOR: [f32; 4] = [1.0, 0.26, 0.24, 0.96];
 
@@ -410,83 +849,8 @@ pub fn build_dynamic_primitives(
         }
     }
 
+    // Bullet tracer beams (lightweight emissive ribbons complementing CombatFxSystem impacts).
     if snap.show_utilities {
-        for util in &snap.utilities {
-            let pos = source_to_world(util.position);
-            if util.flying {
-                let col = match util.kind.as_str() {
-                    "smoke" => [0.75, 0.80, 0.85, 1.0],
-                    "molotov" | "incendiary" => [1.0, 0.45, 0.12, 1.0],
-                    "hegrenade" => [0.35, 0.42, 0.30, 1.0],
-                    "flashbang" => [0.95, 0.95, 1.0, 1.0],
-                    _ => [0.7, 0.7, 0.7, 1.0],
-                };
-                push_sphere(&mut opaque, pos, 5.5, 8, 6, col, [0.0, 0.0]);
-                continue;
-            }
-            match util.kind.as_str() {
-                "smoke" => {
-                    let r = util.radius.max(120.0);
-                    let a = util.alpha.clamp(0.0, 1.0) * 0.72;
-                    let offsets = [
-                        Vec3::new(0.0, r * 0.42, 0.0),
-                        Vec3::new(r * 0.36, r * 0.30, r * 0.22),
-                        Vec3::new(-r * 0.34, r * 0.34, r * 0.26),
-                        Vec3::new(r * 0.18, r * 0.32, -r * 0.38),
-                        Vec3::new(-r * 0.24, r * 0.28, -r * 0.30),
-                        Vec3::new(0.0, r * 0.68, 0.0),
-                    ];
-                    let scales = [0.68, 0.56, 0.54, 0.55, 0.52, 0.50];
-                    for (off, sc) in offsets.into_iter().zip(scales) {
-                        push_sphere(
-                            &mut alpha,
-                            pos + off,
-                            r * sc,
-                            14,
-                            10,
-                            [0.72, 0.75, 0.78, a],
-                            [2.0, 1.4],
-                        );
-                    }
-                }
-                "molotov" | "incendiary" => {
-                    let r = util.radius.max(70.0);
-                    let a = util.alpha.clamp(0.0, 1.0);
-                    push_ring(
-                        &mut alpha,
-                        pos + Vec3::Y * 3.0,
-                        0.0,
-                        r,
-                        24,
-                        [1.0, 0.32, 0.05, a * 0.55],
-                    );
-                    push_sphere(
-                        &mut alpha,
-                        pos + Vec3::Y * 18.0,
-                        r * 0.45,
-                        10,
-                        8,
-                        [1.8, 0.75, 0.15, a * 0.45],
-                        [2.0, 1.8],
-                    );
-                }
-                "hegrenade" => {
-                    let r = util.radius.max(60.0);
-                    let a = util.alpha.clamp(0.0, 1.0);
-                    push_sphere(
-                        &mut alpha,
-                        pos + Vec3::Y * 12.0,
-                        r,
-                        12,
-                        8,
-                        [2.4, 1.25, 0.45, a * 0.65],
-                        [2.0, 1.6],
-                    );
-                }
-                _ => {}
-            }
-        }
-
         for tracer in &snap.tracers {
             let a = source_to_world(tracer.start);
             let b = source_to_world(tracer.end);
@@ -494,7 +858,7 @@ pub fn build_dynamic_primitives(
                 &mut alpha,
                 a,
                 b,
-                1.35,
+                1.1,
                 [2.2, 1.8, 0.85, tracer.alpha.clamp(0.0, 1.0)],
             );
         }
@@ -522,7 +886,7 @@ pub fn build_dynamic_primitives(
                 0.0,
             );
         }
-        if camera_mode != CameraMode::Camera {
+        if !in_cinematic_or_pov {
             push_ring(
                 &mut alpha,
                 pos + Vec3::Y * 2.0,
@@ -575,21 +939,17 @@ fn push_camera_frustum(
     let f_bl = fc - u * fh - r * fw;
 
     let w = 1.15;
-    // Rays from apex to far corners
     for corner in [f_tl, f_tr, f_br, f_bl] {
         push_beam(out, eye, corner, w, color);
     }
-    // Near plane rectangle
     push_beam(out, n_tl, n_tr, w, color);
     push_beam(out, n_tr, n_br, w, color);
     push_beam(out, n_br, n_bl, w, color);
     push_beam(out, n_bl, n_tl, w, color);
-    // Far plane rectangle
     push_beam(out, f_tl, f_tr, w, color);
     push_beam(out, f_tr, f_br, w, color);
     push_beam(out, f_br, f_bl, w, color);
     push_beam(out, f_bl, f_tl, w, color);
-    // Up-direction chevron above top far edge
     let up_tip = fc + u * (fh * 1.38);
     let up_l = fc + u * (fh * 1.05) - r * (fw * 0.35);
     let up_r = fc + u * (fh * 1.05) + r * (fw * 0.35);

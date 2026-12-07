@@ -728,6 +728,10 @@ fn eval_baked_local_lights(
             else if (ch >= 3) { occ = shadow_sample.w; }
             vis = 1.0 - clamp(occ, 0.0, 1.0);
         }
+        let orig_light_idx = i32(round(lt.weight_pad.z));
+        if (orig_light_idx >= 0) {
+            vis = vis * sample_local_shadow_atlas(orig_light_idx, world_pos, normal);
+        }
         if (vis <= 0.0) { continue; }
 
         if (lt.weight_pad.y > 0.5) {
@@ -1635,6 +1639,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         sun_vis = select(0.85, 0.45, is_sky);
     }
 
+    if (!is_sky) {
+        sun_vis = sun_vis * sample_sun_shadow_csm(in.world_pos, base_n, in.clip_pos.xy)
+                          * evaluate_smoke_sun_occlusion(in.world_pos);
+    }
+
     // Foliage vertex AO & height boost
     if (is_foliage && (mat.foliage_vlight.x != 0.0 || mat.foliage_vlight.z != 0.0)) {
         let fp = clamp(in.vcolor.ga, vec2<f32>(0.001), vec2<f32>(1.0));
@@ -1697,6 +1706,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         base_n,
     );
     color = color + diffuse_albedo * local_out.diffuse + local_out.specular;
+    if (!is_sky) {
+        color = color + diffuse_albedo * evaluate_dynamic_point_lights(in.world_pos, shade_n);
+    }
 
     // Back-lit foliage/material transmission (`csgo_foliage` / `csgo_complex`)
     if (has_transmissive) {

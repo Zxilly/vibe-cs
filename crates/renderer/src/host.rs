@@ -13,7 +13,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use vibe_cs_source_assets::{NativeActorPack, NativeMapScene};
+use vibe_cs_source_assets::{Cs2AssetStore, NativeActorPack, NativeMapScene, NativeUtilitySprites};
 
 use crate::{
     camera::CameraMode,
@@ -60,6 +60,13 @@ enum RenderCmd {
         pack: Arc<NativeActorPack>,
         reply: Sender<f64>,
     },
+    LoadUtilitySprites {
+        sprites: Arc<NativeUtilitySprites>,
+        reply: Sender<()>,
+    },
+    SetAssetStore {
+        store: Arc<Cs2AssetStore>,
+    },
     UnloadMap,
     SetSnapshot {
         viewport_id: String,
@@ -95,6 +102,8 @@ pub struct NativeViewportHost {
     thread: Mutex<Option<JoinHandle<()>>>,
     info: Arc<Mutex<RendererInfo>>,
     actors_loaded: Arc<std::sync::atomic::AtomicBool>,
+    sprites_loaded: Arc<std::sync::atomic::AtomicBool>,
+    asset_store_set: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for NativeViewportHost {
@@ -185,11 +194,40 @@ impl NativeViewportHost {
             thread: Mutex::new(Some(handle)),
             info: Arc::new(Mutex::new(init_info)),
             actors_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            sprites_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            asset_store_set: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
     pub fn has_actors(&self) -> bool {
         self.actors_loaded.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn has_sprites(&self) -> bool {
+        self.sprites_loaded.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn has_asset_store(&self) -> bool {
+        self.asset_store_set.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn set_asset_store(&self, store: Arc<Cs2AssetStore>) {
+        if self.tx.send(RenderCmd::SetAssetStore { store }).is_ok() {
+            self.asset_store_set
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+
+    pub fn load_utility_sprites(&self, sprites: Arc<NativeUtilitySprites>) -> Result<(), String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(RenderCmd::LoadUtilitySprites { sprites, reply })
+            .map_err(|_| "render thread stopped".to_owned())?;
+        rx.recv()
+            .map_err(|_| "render thread dropped utility sprites reply".to_owned())?;
+        self.sprites_loaded
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(())
     }
 
     pub fn create_viewport(&self, viewport_id: String) {
@@ -356,6 +394,13 @@ fn apply_cmd(
             let ms = engine.load_actor_pack(&pack);
             let _ = reply.send(ms);
         }
+        RenderCmd::LoadUtilitySprites { sprites, reply } => {
+            engine.load_utility_sprites(sprites);
+            let _ = reply.send(());
+        }
+        RenderCmd::SetAssetStore { store } => {
+            engine.set_asset_store(store);
+        }
         RenderCmd::UnloadMap => {
             engine.unload_map();
             *last_upload_ms = None;
@@ -388,7 +433,7 @@ fn apply_cmd(
                     session.camera.followed_player_id = None;
                     session.camera.last_follow_pos = None;
                 }
-                if mode != CameraMode::Camera {
+                if !matches!(mode, CameraMode::Camera | CameraMode::Pov) {
                     session.camera.eye_override = None;
                 }
             }

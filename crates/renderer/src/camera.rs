@@ -67,6 +67,7 @@ pub enum CameraMode {
     Free,
     Follow,
     Camera,
+    Pov,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -246,7 +247,7 @@ impl CameraRig {
     /// Advances exponential damping toward desired orbit/target parameters.
     /// Returns `true` when the camera moved noticeably during this step.
     pub fn step_damping(&mut self, dt_sec: f32) -> bool {
-        if self.mode == CameraMode::Camera {
+        if matches!(self.mode, CameraMode::Camera | CameraMode::Pov) {
             return false;
         }
         let alpha = 1.0 - (-dt_sec.clamp(0.001, 0.1) / 0.075).exp();

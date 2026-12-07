@@ -141,21 +141,21 @@ mod gpu {
     }
 
     /// Uploads a constant or 4px-checker (`invert` flips phase) HDR pattern.
-    fn upload_hdr(gpu: &GpuContext, t: &wgpu::Texture, w: u32, h: u32, f: impl Fn(u32, u32) -> f32) {
-        let mut data = Vec::with_capacity((w * h * 8) as usize);
-        for y in 0..h {
-            for x in 0..w {
-                let v = f16_bits(f(x, y));
-                for c in [v, v, v, f16_bits(1.0)] {
+    fn upload_hdr(gpu: &GpuContext, target: &wgpu::Texture, width: u32, height: u32, pattern: impl Fn(u32, u32) -> f32) {
+        let mut data = Vec::with_capacity((width * height * 8) as usize);
+        for y in 0..height {
+            for x in 0..width {
+                let val = f16_bits(pattern(x, y));
+                for c in [val, val, val, f16_bits(1.0)] {
                     data.extend_from_slice(&c.to_le_bytes());
                 }
             }
         }
         gpu.queue.write_texture(
-            t.as_image_copy(),
+            target.as_image_copy(),
             &data,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 8), rows_per_image: Some(height) },
+            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
         );
     }
 
@@ -262,7 +262,7 @@ mod gpu {
             buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
             let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
             let bytes = buf.slice(..).get_mapped_range().expect("map readback").to_vec();
-            bytes.chunks_exact(8).map(|p| f16_to_f32(u16::from_le_bytes([p[2], p[3]]))).collect()
+            bytes.as_chunks::<8>().0.iter().map(|p| f16_to_f32(u16::from_le_bytes([p[2], p[3]]))).collect()
         }
     }
 

@@ -12,9 +12,7 @@ use tokio::sync::OnceCell;
 use tower::ServiceExt;
 
 const MAXIMUM_COMMAND_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
-/// A map scene is the largest binary resource: this is its own limit
-/// (`MAP_SCENE_MAX_BYTES`).
-const MAXIMUM_BINARY_RESPONSE_BYTES: usize = 384 * 1024 * 1024;
+const MAXIMUM_BINARY_RESPONSE_BYTES: usize = 128 * 1024 * 1024;
 const MAXIMUM_MEDIA_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
 const COMMAND_NAMESPACE: &str = "/api/";
 const UPLOAD_BOUNDARY: &str = "vibe-cs-tauri-upload";
@@ -103,7 +101,7 @@ impl DesktopBridge {
                     .header(header::ORIGIN, "tauri://localhost")
                     .header(
                         header::ACCEPT,
-                        "application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene, application/vnd.vibe-cs.map-light-probes, application/vnd.vibe-cs.player-asset, application/octet-stream",
+                        "application/vnd.vibe-cs.replay, application/octet-stream",
                     )
                     .body(Body::empty())
                     .map_err(|error| DesktopCommandError::internal(error.to_string()))?,
@@ -648,7 +646,7 @@ mod tests {
         let accept = bridge.dispatch_binary("/accept").await.unwrap();
         assert_eq!(
             accept,
-            b"application/vnd.vibe-cs.replay, application/vnd.vibe-cs.map-scene, application/vnd.vibe-cs.map-light-probes, application/vnd.vibe-cs.player-asset, application/octet-stream"
+            b"application/vnd.vibe-cs.replay, application/octet-stream"
         );
         assert_eq!(
             bridge.dispatch_binary("/largest").await.unwrap().len(),

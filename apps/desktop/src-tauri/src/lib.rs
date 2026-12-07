@@ -1,6 +1,7 @@
 mod agent;
 mod agent_context;
 mod bridge;
+mod renderer;
 
 use std::{
     ffi::OsStr,
@@ -56,13 +57,22 @@ pub fn run() {
     let media_bridge = bridge.clone();
     tauri::Builder::default()
         .manage(bridge)
+        .manage(renderer::NativeRendererState::new())
         .invoke_handler(tauri::generate_handler![
             bridge::desktop_call,
             bridge::desktop_binary,
             bridge::desktop_upload,
             agent::agent_status,
             agent::agent_chat,
-            agent::agent_cancel
+            agent::agent_cancel,
+            renderer::scene3d_info,
+            renderer::scene3d_set_viewport,
+            renderer::scene3d_load_map,
+            renderer::scene3d_unload_map,
+            renderer::scene3d_set_frame,
+            renderer::scene3d_camera_input,
+            renderer::scene3d_set_quality,
+            renderer::scene3d_pick_player
         ])
         .register_asynchronous_uri_scheme_protocol(
             "vibe-cs-media",
@@ -115,11 +125,14 @@ pub fn run() {
             let hlae_root =
                 resolve_bundled_hlae_root(app.path().resource_dir().ok(), cfg!(debug_assertions));
             tracing::info!(hlae_root = %hlae_root.display(), "resolved bundled HLAE root");
+            let shader_cache_dir = data_dir.join("shader-cache");
             let application = tauri::async_runtime::block_on(build_application(
                 data_dir,
                 hlae_root,
                 agent_dispatcher,
             ))?;
+            app.state::<renderer::NativeRendererState>()
+                .set_source_assets(application.source_assets);
             app.manage(application.agent_bridge.clone());
             setup_router
                 .set(application.dispatcher)
@@ -131,14 +144,14 @@ pub fn run() {
                     tracing::error!(%error, "CS2 GSI receiver stopped");
                 }
             });
-            create_main_window(app)?;
+            create_main_window(app, shader_cache_dir)?;
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("failed to run desktop application");
 }
 
-fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
+fn create_main_window(app: &mut tauri::App, shader_cache_dir: PathBuf) -> tauri::Result<()> {
     let config = app
         .config()
         .app
@@ -153,7 +166,13 @@ fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
         cfg!(debug_assertions),
         std::env::var_os("VIBE_CS_CDP_PORT").as_deref(),
     ));
-    builder.build()?;
+    let window = builder.build()?;
+    if let Err(error) = app
+        .state::<renderer::NativeRendererState>()
+        .attach_to_window(&window, shader_cache_dir)
+    {
+        tracing::error!(%error, "native wgpu renderer failed to attach to main window");
+    }
     Ok(())
 }
 
@@ -162,6 +181,7 @@ struct DesktopApplication {
     gsi_receiver: axum::Router,
     gsi_listener: tokio::net::TcpListener,
     agent_bridge: agent::AgentBridge,
+    source_assets: Arc<vibe_cs_runtime::RuntimeSourceAssetPort>,
 }
 
 async fn build_application(
@@ -172,6 +192,10 @@ async fn build_application(
     tokio::fs::create_dir_all(&data_dir).await?;
     let storage = vibe_cs_storage::Storage::open(data_dir.join("vibe-cs.db")).await?;
     let agent_bridge = agent::AgentBridge::new(storage.clone(), agent_dispatcher);
+    let source_assets = Arc::new(vibe_cs_runtime::RuntimeSourceAssetPort::new(
+        storage.clone(),
+        data_dir.join("map-geometry"),
+    ));
     let demo_worker = bundled_demo_worker()?;
     let state = vibe_cs_runtime::build_app_state_with_bundled_runtime(
         storage,
@@ -187,6 +211,7 @@ async fn build_application(
         gsi_receiver: vibe_cs_application::build_gsi_receiver(state),
         gsi_listener,
         agent_bridge,
+        source_assets,
     })
 }
 

@@ -1,0 +1,222 @@
+//! Per-viewport isolated rendering session holding transient GPU, VFX, animation, and post state.
+
+use std::collections::HashMap;
+
+use vibe_cs_source_assets::{NativeActorProbes, NativeUtilitySprites};
+
+use crate::{
+    actor_cosmetics_gpu::CharmInertiaTracker,
+    animation_rig::{FlinchZone, PlayerAnimManager, WeaponActionKind},
+    camera::CameraRig,
+    decals_gpu::WorldDecalSystem,
+    fire_gpu::GroundFireSystem,
+    fx_gpu::CombatFxSystem,
+    gpu::GpuContext,
+    pipelines::PipelineSet,
+    post_gpu::PostProcessStack,
+    ragdoll::RagdollManager,
+    scene::{RenderCombatEvent, SceneFrameSnapshot},
+    smoke_gpu::VolumetricSmokeSystem,
+    viewmodel_gpu::{PovOverlayRenderer, ViewmodelRenderer},
+};
+
+use super::{
+    targets::OffscreenTargets,
+    types::RenderQuality,
+    viewmodel_state::{ViewmodelActionState, ViewmodelClock},
+};
+
+/// Independent per-viewport rendering session with isolated transient GPU/VFX/post/animation state.
+pub struct ViewportSession {
+    pub camera: CameraRig,
+    pub snapshot: SceneFrameSnapshot,
+    pub quality: RenderQuality,
+    pub(super) targets: Option<OffscreenTargets>,
+    pub last_aspect: f32,
+    pub last_aperture: [f32; 4],
+    pub elapsed_sec: f32,
+    pub(super) framed_map: Option<String>,
+
+    // Per-viewport isolated Wave 2 subsystems
+    pub(super) post: PostProcessStack,
+    pub(super) lut_generation: u64,
+    pub(super) anim_manager: PlayerAnimManager,
+    pub(super) ragdoll_manager: RagdollManager,
+    pub(super) charm_inertia: CharmInertiaTracker,
+    pub(super) smoke_system: VolumetricSmokeSystem,
+    pub(super) fire_system: GroundFireSystem,
+    pub(super) combat_fx: CombatFxSystem,
+    pub(super) decals: WorldDecalSystem,
+    pub(super) viewmodel: ViewmodelRenderer,
+    pub(super) pov_overlay: PovOverlayRenderer,
+    pub(super) vfx_sample_count: u32,
+    pub(super) vfx_sprites_gen: u64,
+    pub(super) viewmodel_map_gen: u64,
+    pub(super) probes_map_gen: u64,
+
+    // Per-viewport timeline & action tracking for deterministic scrubbing
+    pub(super) last_round: Option<u32>,
+    pub(super) last_processed_tick: Option<f64>,
+    pub(super) last_pov_angles: Option<(f32, f32)>,
+    pub(super) vm_action: ViewmodelActionState,
+    pub(super) vm_clock: ViewmodelClock,
+    /// Last seen `(active item, alive)` per third-person player, used to emit `Deploy`.
+    pub(super) third_person_loadout: HashMap<String, (Option<u16>, bool)>,
+    pub(super) action_timers: HashMap<String, (f64, WeaponActionKind)>,
+    pub(super) flinch_timers: HashMap<String, (f64, FlinchZone)>,
+    pub(super) death_ticks: HashMap<String, f64>,
+    /// Tracks which event ticks have already been fed into decals/holes/combat_fx so static frames don't re-emit.
+    pub(super) last_emitted_event_tick: f64,
+    /// Tracks the last replayed `round_decal_revision` for deterministic round decal rebuilds on seek.
+    pub(super) last_round_decal_revision: Option<u64>,
+    /// Last full round-decal event list received from the frontend, keyed by revision.
+    /// The frontend only re-sends the (potentially large) list when the revision changes.
+    pub(super) cached_round_decal_events: Vec<RenderCombatEvent>,
+    pub(super) cached_round_decal_revision: Option<u64>,
+}
+
+impl std::fmt::Debug for ViewportSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ViewportSession")
+            .field("mode", &self.camera.mode)
+            .field("quality", &self.quality)
+            .field("last_aspect", &self.last_aspect)
+            .field("framed_map", &self.framed_map)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ViewportSession {
+    pub(super) fn new(
+        gpu: &GpuContext,
+        pipelines: &PipelineSet,
+        output_format: wgpu::TextureFormat,
+        sprites: Option<&NativeUtilitySprites>,
+        sprites_gen: u64,
+        raw_actor_probes: Option<&NativeActorProbes>,
+        probes_map_gen: u64,
+    ) -> Self {
+        let samples = gpu.resolve_sample_count(RenderQuality::default().msaa_samples);
+        let post = PostProcessStack::new_with_format(gpu, output_format);
+        let mut smoke_system = match sprites {
+            Some(s) => VolumetricSmokeSystem::new(gpu, s),
+            None => VolumetricSmokeSystem::new_procedural(gpu),
+        };
+        smoke_system.set_actor_probes(raw_actor_probes);
+        let fire_system = match sprites {
+            Some(s) => GroundFireSystem::new(gpu, s, samples),
+            None => GroundFireSystem::new_procedural(gpu, samples),
+        };
+        let combat_fx = match sprites {
+            Some(s) => CombatFxSystem::new(gpu, s, samples),
+            None => CombatFxSystem::new_procedural(gpu, samples),
+        };
+        let mut decals = match sprites {
+            Some(s) => WorldDecalSystem::new(gpu, s, samples),
+            None => WorldDecalSystem::new_procedural(gpu, samples),
+        };
+        decals.set_actor_probes(raw_actor_probes);
+        let viewmodel = ViewmodelRenderer::new(gpu, &pipelines.actor_pbr);
+        let mut pov_overlay = PovOverlayRenderer::new(gpu, output_format);
+        if let Some(s) = sprites {
+            pov_overlay.set_scope_sprites(gpu, s);
+        }
+
+        Self {
+            camera: CameraRig::default(),
+            snapshot: SceneFrameSnapshot::default(),
+            quality: RenderQuality::default(),
+            targets: None,
+            last_aspect: 16.0 / 9.0,
+            last_aperture: [0.0, 0.0, 1.0, 1.0],
+            elapsed_sec: 0.0,
+            framed_map: None,
+            post,
+            lut_generation: 0,
+            anim_manager: PlayerAnimManager::new(),
+            ragdoll_manager: RagdollManager::new(),
+            charm_inertia: CharmInertiaTracker::new(),
+            smoke_system,
+            fire_system,
+            combat_fx,
+            decals,
+            viewmodel,
+            pov_overlay,
+            vfx_sample_count: samples,
+            vfx_sprites_gen: sprites_gen,
+            viewmodel_map_gen: 0,
+            probes_map_gen,
+            last_round: None,
+            last_processed_tick: None,
+            last_pov_angles: None,
+            vm_action: ViewmodelActionState::default(),
+            vm_clock: ViewmodelClock::default(),
+            third_person_loadout: HashMap::new(),
+            action_timers: HashMap::new(),
+            flinch_timers: HashMap::new(),
+            death_ticks: HashMap::new(),
+            last_emitted_event_tick: f64::NEG_INFINITY,
+            last_round_decal_revision: None,
+            cached_round_decal_events: Vec::new(),
+            cached_round_decal_revision: None,
+        }
+    }
+
+    pub(super) fn ensure_vfx_resources(
+        &mut self,
+        gpu: &GpuContext,
+        samples: u32,
+        sprites: Option<&NativeUtilitySprites>,
+        sprites_gen: u64,
+        raw_actor_probes: Option<&NativeActorProbes>,
+        map_gen: u64,
+    ) {
+        let sprites_changed = self.vfx_sprites_gen != sprites_gen;
+        let samples_changed = self.vfx_sample_count != samples;
+        let probes_changed = self.probes_map_gen != map_gen;
+        if sprites_changed {
+            self.smoke_system = match sprites {
+                Some(s) => VolumetricSmokeSystem::new(gpu, s),
+                None => VolumetricSmokeSystem::new_procedural(gpu),
+            };
+            if let Some(s) = sprites {
+                self.pov_overlay.set_scope_sprites(gpu, s);
+            }
+            self.vfx_sprites_gen = sprites_gen;
+        }
+        if sprites_changed || samples_changed {
+            self.fire_system = match sprites {
+                Some(s) => GroundFireSystem::new(gpu, s, samples),
+                None => GroundFireSystem::new_procedural(gpu, samples),
+            };
+            self.combat_fx = match sprites {
+                Some(s) => CombatFxSystem::new(gpu, s, samples),
+                None => CombatFxSystem::new_procedural(gpu, samples),
+            };
+            self.decals = match sprites {
+                Some(s) => WorldDecalSystem::new(gpu, s, samples),
+                None => WorldDecalSystem::new_procedural(gpu, samples),
+            };
+            self.last_round_decal_revision = None;
+            self.vfx_sample_count = samples;
+        }
+        if sprites_changed || samples_changed || probes_changed {
+            self.smoke_system.set_actor_probes(raw_actor_probes);
+            self.decals.set_actor_probes(raw_actor_probes);
+            self.probes_map_gen = map_gen;
+        }
+    }
+
+    pub(super) fn reset_transient_combat_state(&mut self) {
+        self.decals.reset_round();
+        self.smoke_system.clear_holes();
+        self.combat_fx.reset();
+        self.charm_inertia.clear();
+        self.action_timers.clear();
+        self.third_person_loadout.clear();
+        self.flinch_timers.clear();
+        self.death_ticks.clear();
+        self.last_emitted_event_tick = f64::NEG_INFINITY;
+        self.last_round_decal_revision = None;
+    }
+}

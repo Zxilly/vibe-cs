@@ -1,0 +1,413 @@
+//! Stage 7: uploading frame uniforms, overlay primitive buffers, VFX GPU prep, and water bind group.
+
+use glam::Mat4;
+use wgpu::util::DeviceExt;
+
+use crate::{
+    actor_cosmetics_gpu::ActorPbrFrameUniforms,
+    camera::{CameraMatrices, CameraMode, look_at_rh, source_to_world},
+    decals_gpu::DecalRenderParams,
+    fx_gpu::FxRenderParams,
+    map_lighting_gpu::{FullFrameUniforms, sample_map_wind},
+    pipelines::{PrimitiveFrameUniforms, SkyUniforms},
+    scene::{SceneFrameSnapshot, build_dynamic_primitives},
+};
+
+use super::{
+    NativeSceneEngine,
+    shadows_viewmodel_stage::MapLightingSummary,
+    types::{
+        ApertureRect, DEFAULT_FOLIAGE_WIND_DIRECTION, DEFAULT_FOLIAGE_WIND_STRENGTH,
+        FOLIAGE_WIND_SPEED_DIVISOR, RenderQuality, ShadowMode,
+    },
+};
+
+pub(super) struct FrameDrawPrep {
+    pub(super) opaque_vb: Option<wgpu::Buffer>,
+    pub(super) opaque_vert_count: u32,
+    pub(super) alpha_vb: Option<wgpu::Buffer>,
+    pub(super) alpha_vert_count: u32,
+    pub(super) water_frame_bg: Option<wgpu::BindGroup>,
+}
+
+impl NativeSceneEngine {
+    /// Runs Stage 7: uploads map, sky, actor, and primitive uniforms, builds overlay VBs,
+    /// prepares decal/fire/FX GPU buffers, and constructs the water frame bind group.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_frame_uniforms_and_vfx(
+        &mut self,
+        viewport_id: &str,
+        snapshot: &SceneFrameSnapshot,
+        camera_mode: CameraMode,
+        cam: &CameraMatrices,
+        aperture: ApertureRect,
+        lighting: &MapLightingSummary,
+        quality: RenderQuality,
+        clip_plane: [f32; 4],
+        render_w: u32,
+        render_h: u32,
+        samples: u32,
+        elapsed_sec: f32,
+    ) -> FrameDrawPrep {
+        let shadow_mode_all = if quality.shadow_mode == ShadowMode::All {
+            1.0
+        } else {
+            0.0
+        };
+        let pom_level = quality.pom_level.pom_shader_level();
+        let a2c_flag = if samples > 1 { 1.0 } else { 0.0 };
+
+        if let Some(map) = &mut self.map {
+            // Foliage wind parity with the pre-rewrite web renderer (`mapSceneObjects.ts`):
+            // authored env_wind speed is divided by `foliageWindSpeedDivisor = 100`
+            // (default strength 0.5 when no env_wind), and the direction is fed in
+            // Source Z-up space because `eval_foliage_wind_offset` works on Source positions.
+            let wind_speed = map.wind.as_ref().map_or(DEFAULT_FOLIAGE_WIND_STRENGTH, |w| {
+                sample_map_wind(Some(w), elapsed_sec) / FOLIAGE_WIND_SPEED_DIVISOR
+            });
+            let wind_dir_src: [f32; 3] = map
+                .wind
+                .as_ref()
+                .map_or(DEFAULT_FOLIAGE_WIND_DIRECTION, |w| w.direction);
+            let make_full_frame = |has_opaque: f32| FullFrameUniforms {
+                view_proj: cam.view_proj.to_cols_array_2d(),
+                view: cam.view.to_cols_array_2d(),
+                proj: cam.proj.to_cols_array_2d(),
+                eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, elapsed_sec],
+                sun_dir: [
+                    map.sun_dir.x,
+                    map.sun_dir.y,
+                    map.sun_dir.z,
+                    if map.has_lightmap { 1.0 } else { 0.0 },
+                ],
+                sun_color: [
+                    map.sun_color.x,
+                    map.sun_color.y,
+                    map.sun_color.z,
+                    if map.has_dir_lightmap { 1.0 } else { 0.0 },
+                ],
+                sky_color: [
+                    map.sky_color.x,
+                    map.sky_color.y,
+                    map.sky_color.z,
+                    if map.has_lm_shadows { 1.0 } else { 0.0 },
+                ],
+                ground_color: [
+                    map.ground_color.x,
+                    map.ground_color.y,
+                    map.ground_color.z,
+                    if map.has_sky_cube { 1.0 } else { 0.0 },
+                ],
+                clip_plane,
+                render_params: [pom_level, shadow_mode_all, 0.0, map.sky_max_lod],
+                shadow_mask: map.shadow_mask,
+                backdrop_intensity: [
+                    map.backdrop_intensity[0],
+                    map.backdrop_intensity[1],
+                    map.backdrop_intensity[2],
+                    map.backdrop_yaw_rad,
+                ],
+                opaque_info: [render_w as f32, render_h as f32, 4.0, 24_000.0],
+                opaque_flags: [
+                    has_opaque,
+                    wind_speed,
+                    wind_dir_src[0],
+                    wind_dir_src[1],
+                ],
+                wind_dir_extra: [wind_dir_src[2], a2c_flag, 0.0, 0.0],
+            };
+            let main_u = make_full_frame(0.0);
+            self.gpu
+                .queue
+                .write_buffer(&map.frame_uniform_buf, 0, bytemuck::bytes_of(&main_u));
+            if map.has_water {
+                let water_u = make_full_frame(1.0);
+                self.gpu.queue.write_buffer(
+                    &map.water_frame_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&water_u),
+                );
+            }
+
+            let sky_u = SkyUniforms {
+                inv_view_proj: cam.view_proj.inverse().to_cols_array_2d(),
+                eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
+                intensity: [
+                    map.backdrop_intensity[0],
+                    map.backdrop_intensity[1],
+                    map.backdrop_intensity[2],
+                    map.backdrop_yaw_rad,
+                ],
+                sky_fallback: [map.sky_color.x, map.sky_color.y, map.sky_color.z, 1.0],
+                ground_fallback: [
+                    map.ground_color.x,
+                    map.ground_color.y,
+                    map.ground_color.z,
+                    1.0,
+                ],
+                params: [
+                    if map.has_sky_cube { 1.0 } else { 0.0 },
+                    map.backdrop_horizon,
+                    map.backdrop_gain,
+                    map.backdrop_shader_rot_rad,
+                ],
+            };
+            self.gpu
+                .queue
+                .write_buffer(&map.sky_uniform_buf, 0, bytemuck::bytes_of(&sky_u));
+
+            if let Some((sky_ref, sky_cam)) = map.sky_ref_world {
+                let scale = sky_cam.scale.max(1.0);
+                let sky_origin = source_to_world(sky_cam.origin);
+                let sky_eye = (cam.eye - sky_ref) / scale + sky_origin;
+                let sky_view = look_at_rh(sky_eye, sky_eye + cam.forward * 100.0, cam.up);
+                let sky_vp = cam.proj * sky_view;
+                let sky_frame_u = FullFrameUniforms {
+                    view_proj: sky_vp.to_cols_array_2d(),
+                    view: sky_view.to_cols_array_2d(),
+                    proj: cam.proj.to_cols_array_2d(),
+                    eye_pos: [sky_eye.x, sky_eye.y, sky_eye.z, elapsed_sec],
+                    sun_dir: [map.sun_dir.x, map.sun_dir.y, map.sun_dir.z, 0.0],
+                    sun_color: [map.sun_color.x, map.sun_color.y, map.sun_color.z, 0.0],
+                    sky_color: [map.sky_color.x, map.sky_color.y, map.sky_color.z, 0.0],
+                    ground_color: [
+                        map.ground_color.x,
+                        map.ground_color.y,
+                        map.ground_color.z,
+                        if map.has_sky_cube { 1.0 } else { 0.0 },
+                    ],
+                    clip_plane: [0.0, -1.0, 0.0, 1e9],
+                    render_params: [0.0, shadow_mode_all, 1.0, map.sky_max_lod],
+                    shadow_mask: [1.0, 0.0, 0.0, 0.0],
+                    backdrop_intensity: [
+                        map.backdrop_intensity[0],
+                        map.backdrop_intensity[1],
+                        map.backdrop_intensity[2],
+                        map.backdrop_yaw_rad,
+                    ],
+                    opaque_info: [render_w as f32, render_h as f32, 4.0, 24_000.0],
+                    opaque_flags: [0.0, wind_speed, wind_dir_src[0], wind_dir_src[1]],
+                    wind_dir_extra: [wind_dir_src[2], a2c_flag, 0.0, 0.0],
+                };
+                self.gpu.queue.write_buffer(
+                    &map.sky_frame_uniform_buf,
+                    0,
+                    bytemuck::bytes_of(&sky_frame_u),
+                );
+                if !map.sky_effects.layers.is_empty() {
+                    map.sky_effects.update_camera(
+                        &self.gpu.queue,
+                        sky_vp,
+                        cam.proj.inverse(),
+                        sky_eye,
+                        elapsed_sec,
+                        aperture.vp_w as f32,
+                        aperture.vp_h as f32,
+                    );
+                }
+            }
+
+            if let Some(ropes) = &map.ambient_ropes {
+                ropes.update(
+                    &self.gpu.queue,
+                    cam.view_proj,
+                    cam.view,
+                    cam.proj,
+                    cam.eye,
+                    elapsed_sec,
+                    aperture.vp_w as f32,
+                    aperture.vp_h as f32,
+                    map.sun_dir,
+                    map.sun_color,
+                    (map.sky_color + map.ground_color) * 0.5,
+                );
+            }
+            if let Some(particles) = &map.ambient_particles {
+                particles.update_camera_and_time(&self.gpu.queue, cam.view, cam.proj, elapsed_sec);
+            }
+        }
+
+        let actor_frame_u = ActorPbrFrameUniforms {
+            view_proj: cam.view_proj.to_cols_array_2d(),
+            viewmodel_sun_matrix: Mat4::IDENTITY.to_cols_array_2d(),
+            viewmodel_to_world: Mat4::IDENTITY.to_cols_array_2d(),
+            eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
+            sun_dir: [lighting.sun_dir.x, lighting.sun_dir.y, lighting.sun_dir.z, 0.0],
+            sun_color: [
+                lighting.sun_color.x,
+                lighting.sun_color.y,
+                lighting.sun_color.z,
+                0.001,
+            ],
+            sky_color: [
+                lighting.sky_color.x,
+                lighting.sky_color.y,
+                lighting.sky_color.z,
+                if lighting.has_sky_cube { 1.0 } else { 0.0 },
+            ],
+            ground_color: [
+                lighting.ground_color.x,
+                lighting.ground_color.y,
+                lighting.ground_color.z,
+                0.0,
+            ],
+            backdrop_intensity: [
+                lighting.backdrop_intensity[0],
+                lighting.backdrop_intensity[1],
+                lighting.backdrop_intensity[2],
+                lighting.backdrop_yaw_rad,
+            ],
+            viewmodel_anchor: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
+            clip_plane,
+        };
+        self.gpu.queue.write_buffer(
+            &self.actor_frame_uniform_buf,
+            0,
+            bytemuck::bytes_of(&actor_frame_u),
+        );
+
+        let prim_u = PrimitiveFrameUniforms {
+            view_proj: cam.view_proj.to_cols_array_2d(),
+            eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
+            sun_dir: [lighting.sun_dir.x, lighting.sun_dir.y, lighting.sun_dir.z, 0.0],
+            sun_color: [
+                lighting.sun_color.x,
+                lighting.sun_color.y,
+                lighting.sun_color.z,
+                0.0,
+            ],
+            sky_color: [
+                lighting.sky_color.x,
+                lighting.sky_color.y,
+                lighting.sky_color.z,
+                0.0,
+            ],
+            ground_color: [
+                lighting.ground_color.x,
+                lighting.ground_color.y,
+                lighting.ground_color.z,
+                0.0,
+            ],
+            clip_plane,
+        };
+        self.gpu
+            .queue
+            .write_buffer(&self.prim_uniform_buf, 0, bytemuck::bytes_of(&prim_u));
+
+        // Build overlay primitives (selection rings, camera diagnostic path/frustum, tracers).
+        let has_actor_models = self.has_actor_models() && self.map.is_some();
+        let (opaque_prims, alpha_prims) =
+            build_dynamic_primitives(snapshot, camera_mode, has_actor_models);
+        let opaque_vert_count = opaque_prims.len() as u32;
+        let alpha_vert_count = alpha_prims.len() as u32;
+        let opaque_vb = (!opaque_prims.is_empty()).then(|| {
+            self.gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("prim-opaque-vb"),
+                    contents: bytemuck::cast_slice(&opaque_prims),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
+        let alpha_vb = (!alpha_prims.is_empty()).then(|| {
+            self.gpu
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("prim-alpha-vb"),
+                    contents: bytemuck::cast_slice(&alpha_prims),
+                    usage: wgpu::BufferUsages::VERTEX,
+                })
+        });
+
+        // Prepare decals, ground fire, and combat FX GPU buffers.
+        let cam_right = cam.forward.cross(cam.up).normalize_or_zero();
+        let cam_up = cam_right.cross(cam.forward).normalize_or_zero();
+        let fx_params = FxRenderParams {
+            view_proj: cam.view_proj,
+            eye_pos: cam.eye,
+            camera_right: cam_right,
+            camera_up: cam_up,
+            sun_dir: lighting.sun_dir,
+            sun_color: lighting.sun_color,
+            sky_color: lighting.sky_color,
+            ground_color: lighting.ground_color,
+            clip_plane,
+            z_near: 4.0,
+            z_far: 24_000.0,
+            viewport_width: render_w,
+            viewport_height: render_h,
+            time_sec: elapsed_sec,
+            soft_depth_enabled: true,
+        };
+        let decal_params = DecalRenderParams {
+            view_proj: cam.view_proj,
+            eye_pos: cam.eye,
+            sun_dir: lighting.sun_dir,
+            sun_color: lighting.sun_color,
+            sky_color: lighting.sky_color,
+            ground_color: lighting.ground_color,
+            clip_plane,
+            pom_strength: quality.pom_level.pom_strength(),
+            time_sec: elapsed_sec,
+        };
+        {
+            let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            let resolved_depth_view = &session
+                .targets
+                .as_ref()
+                .expect("targets initialized")
+                .resolved_depth_view;
+            let smoke_noise_3d_view = session.smoke_system.noise_3d_view();
+            let smoke_atlas_3d_view = session.smoke_system.atlas_view();
+            let inv_view_proj = cam.view_proj.inverse();
+            let viewport_rect = [
+                aperture.vp_x as f32,
+                aperture.vp_y as f32,
+                aperture.vp_w as f32,
+                aperture.vp_h as f32,
+            ];
+            session.decals.prepare(&self.gpu.queue, &decal_params);
+            session.fire_system.prepare_with_smoke(
+                &self.gpu.device,
+                &self.gpu.queue,
+                &fx_params,
+                inv_view_proj,
+                viewport_rect,
+                Some(resolved_depth_view),
+                Some(smoke_noise_3d_view),
+                Some(smoke_atlas_3d_view),
+            );
+            session.combat_fx.prepare(
+                &self.gpu.device,
+                &self.gpu.queue,
+                &fx_params,
+                Some(resolved_depth_view),
+            );
+        }
+
+        // Create water frame bind group if this map has water.
+        let water_frame_bg = self.map.as_ref().and_then(|map| {
+            if !map.has_water {
+                return None;
+            }
+            let targets = self
+                .sessions
+                .get(viewport_id)
+                .and_then(|s| s.targets.as_ref())?;
+            Some(map.create_water_frame_bg(
+                &self.gpu.device,
+                &self.pipelines.map_full.frame_bgl,
+                &targets.opaque_color_view,
+                &targets.opaque_depth_view,
+            ))
+        });
+
+        FrameDrawPrep {
+            opaque_vb,
+            opaque_vert_count,
+            alpha_vb,
+            alpha_vert_count,
+            water_frame_bg,
+        }
+    }
+}

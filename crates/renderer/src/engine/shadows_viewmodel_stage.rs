@@ -1,0 +1,357 @@
+//! Stage 5 (dynamic shadows) and Stage 6 (POV first-person viewmodel & optics/flash overlay).
+
+use glam::Vec3;
+use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativeTonemap};
+
+use crate::{
+    camera::{CameraMatrices, CameraMode},
+    scene::{
+        RenderFlashMode, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def,
+    },
+    shadows_gpu::{
+        ShadowCasterBounds, ShadowFrameInput, ShadowQuality, ShadowSmokeVoxelCaster,
+    },
+    viewmodel_gpu::{
+        CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, PovFlashMode, PovOverlayState,
+        ViewmodelFrameInput, ViewmodelProfile, should_hide_viewmodel_for_zoom,
+        solve_viewmodel_bob_and_sway,
+    },
+};
+
+use super::{
+    NativeSceneEngine,
+    cosmetics::resolve_model_ref_parts,
+    types::{ApertureRect, ModelRef, RenderQuality, ShadowMode},
+    vfx_stage::VfxStageOutput,
+    viewmodel_state::ViewmodelActionInput,
+};
+
+#[derive(Clone, Copy)]
+pub(super) struct MapLightingSummary {
+    pub(super) sun_dir: Vec3,
+    pub(super) sun_color: Vec3,
+    pub(super) sky_color: Vec3,
+    pub(super) ground_color: Vec3,
+    pub(super) tonemap: NativeTonemap,
+    pub(super) exposure_params: NativeExposure,
+    pub(super) bloom: Option<NativeBloom>,
+    pub(super) has_sky_cube: bool,
+    pub(super) backdrop_intensity: [f32; 3],
+    pub(super) backdrop_yaw_rad: f32,
+}
+
+pub(super) struct ViewmodelStageOutput {
+    pub(super) pov_arms_ref: Option<ModelRef>,
+    pub(super) pov_wpn_ref: Option<ModelRef>,
+    pub(super) pov_overlay_state: PovOverlayState,
+}
+
+impl NativeSceneEngine {
+    pub(super) fn extract_map_lighting(&self) -> MapLightingSummary {
+        if let Some(map) = &self.map {
+            MapLightingSummary {
+                sun_dir: map.sun_dir,
+                sun_color: map.sun_color,
+                sky_color: map.sky_color,
+                ground_color: map.ground_color,
+                tonemap: map.tonemap,
+                exposure_params: map.exposure_params,
+                bloom: map.bloom,
+                has_sky_cube: map.has_sky_cube,
+                backdrop_intensity: map.backdrop_intensity,
+                backdrop_yaw_rad: map.backdrop_yaw_rad,
+            }
+        } else {
+            MapLightingSummary {
+                sun_dir: Vec3::new(0.4, 0.8, 0.4).normalize(),
+                sun_color: Vec3::new(1.0, 0.96, 0.88),
+                sky_color: Vec3::new(0.35, 0.45, 0.65),
+                ground_color: Vec3::new(0.14, 0.14, 0.16),
+                tonemap: NativeTonemap {
+                    p: 1.0,
+                    q: 0.22,
+                    r: 1.0,
+                    s: 0.30,
+                    u: 0.06,
+                    scale: 2.8,
+                    white: 11.2,
+                    gain: 1.08,
+                },
+                exposure_params: NativeExposure {
+                    enabled: false,
+                    min: 0.25,
+                    max: 4.0,
+                    speed_up: 3.0,
+                    speed_down: 1.5,
+                    bias_scale: 1.0,
+                    compensation: 1.0,
+                    metering: None,
+                },
+                bloom: None,
+                has_sky_cube: false,
+                backdrop_intensity: [1.0; 3],
+                backdrop_yaw_rad: 0.0,
+            }
+        }
+    }
+
+    /// Runs Stage 5: dual-cascade CSM, 2x2 local atlas, smoke voxel shadows, and 4 combat point lights.
+    pub(super) fn prepare_shadows_stage(
+        &mut self,
+        cam: &CameraMatrices,
+        lighting: &MapLightingSummary,
+        quality: RenderQuality,
+        clip_plane: [f32; 4],
+        dynamic_casters: &[ShadowCasterBounds],
+        vfx: &VfxStageOutput,
+    ) {
+        let voxel_casters: Vec<ShadowSmokeVoxelCaster<'_>> = vfx
+            .owned_voxel_casters
+            .iter()
+            .map(|c| ShadowSmokeVoxelCaster {
+                id: c.id,
+                origin_source: c.origin_source,
+                opacity: c.opacity,
+                core_runs: &c.core_runs,
+                expanded_runs: &c.expanded_runs,
+                revision: c.revision,
+            })
+            .collect();
+        let active_voxel_shadows = self.shadows.update_smoke_voxel_casters(
+            &self.gpu.queue,
+            lighting.sun_dir,
+            Some(cam),
+            &voxel_casters,
+            &vfx.blast_holes,
+            &vfx.bullet_tunnels,
+        );
+
+        let (sun_shadow, local_lights, map_gen) = self.map.as_ref().map_or(
+            (None, &[][..], 0u64),
+            |m| (m.sun_shadow, m.baked_local_lights.as_slice(), m.generation),
+        );
+        let mut shadow_in = ShadowFrameInput::from_engine_mode(
+            quality.shadow_mode,
+            cam,
+            lighting.sun_dir,
+            sun_shadow,
+        );
+        shadow_in.quality = ShadowQuality::from(quality.shadow_mode);
+        shadow_in.enable_local_shadows = quality.shadow_mode == ShadowMode::All;
+        shadow_in.clip_plane = clip_plane;
+        shadow_in.map_generation = map_gen;
+        shadow_in.local_lights = local_lights;
+        shadow_in.dynamic_casters = dynamic_casters;
+        shadow_in.point_lights = &vfx.combined_point_lights;
+        // Zero double occlusion: only pass analytic sphere fallback if voxel smoke shadow atlas is inactive.
+        shadow_in.smoke_spheres = if active_voxel_shadows > 0 {
+            &[]
+        } else {
+            &vfx.smoke_shadow_spheres
+        };
+        let _ = self.shadows.prepare_frame(&self.gpu.queue, &shadow_in);
+    }
+
+    /// Runs Stage 6: POV first-person viewmodel (1024px FP arms + 2048px FP weapon) & overlay state.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn prepare_viewmodel_stage(
+        &mut self,
+        viewport_id: &str,
+        snapshot: &SceneFrameSnapshot,
+        camera_mode: CameraMode,
+        is_pov: bool,
+        cam: &CameraMatrices,
+        aperture: ApertureRect,
+        lighting: &MapLightingSummary,
+        elapsed_sec: f32,
+        dt_sec: f32,
+    ) -> ViewmodelStageOutput {
+        let mut pov_arms_ref: Option<ModelRef> = None;
+        let mut pov_wpn_ref: Option<ModelRef> = None;
+        let mut pov_overlay_state = PovOverlayState::default();
+
+        let tick = snapshot.tick;
+        let tick_rate = snapshot.tick_rate.max(1.0);
+        let round_num = snapshot.round_number;
+
+        if is_pov && let Some(pov_p) = active_pov_player(camera_mode, snapshot) {
+            let item_def = pov_p
+                .weapon_item_def
+                .and_then(|v| u16::try_from(v).ok())
+                .or_else(|| pov_p.weapon.as_deref().and_then(weapon_name_to_item_def));
+            let hide_vm = should_hide_viewmodel_for_zoom(item_def, pov_p.zoom_level);
+            let is_rifle_sight = matches!(item_def, Some(ITEM_AUG | ITEM_SG553));
+            let ironsight = if is_rifle_sight && pov_p.zoom_level > 0 {
+                1.0
+            } else {
+                0.0
+            };
+
+            let horiz_speed = pov_p.velocity[0].hypot(pov_p.velocity[1]);
+            let move_norm = (horiz_speed / 250.0).clamp(0.0, 1.0);
+            let flash_mode = match snapshot.flash_mode.unwrap_or_default() {
+                RenderFlashMode::Observer => PovFlashMode::Observer,
+                RenderFlashMode::InEye => PovFlashMode::InEye,
+            };
+            let flash_remaining = if pov_p.flash_remaining > 0.0 {
+                pov_p.flash_remaining
+            } else if pov_p.flash_alpha > 0.01 && pov_p.flash_duration > 0.0 {
+                let norm = if pov_p.flash_alpha > 1.0 {
+                    pov_p.flash_alpha / 255.0
+                } else {
+                    pov_p.flash_alpha
+                };
+                pov_p.flash_duration * norm
+            } else {
+                0.0
+            };
+            let flash_max_alpha = if pov_p.flash_max_alpha > 0.0 {
+                pov_p.flash_max_alpha
+            } else if pov_p.flash_alpha > 1.0 {
+                pov_p.flash_alpha
+            } else {
+                pov_p.flash_alpha * 255.0
+            };
+            pov_overlay_state = PovOverlayState {
+                weapon_item: item_def,
+                zoom_level: pov_p.zoom_level,
+                scope_alpha: if pov_p.zoom_level > 0 { 1.0 } else { 0.0 },
+                movement: move_norm,
+                flash_remaining,
+                flash_max_alpha,
+                flash_duration: (pov_p.flash_duration > 0.0).then_some(pov_p.flash_duration),
+                flash_onset_tick: pov_p.flash_onset_tick,
+                flash_capture_onset_tick: pov_p.flash_capture_onset_tick,
+                flash_view_id: Some(pov_p.id.clone()),
+                flash_mode,
+                ..PovOverlayState::default()
+            };
+
+            if !hide_vm && self.anim_rig.is_some() {
+                pov_arms_ref = self.resolve_player_agent(pov_p, true);
+                pov_wpn_ref = self.resolve_weapon_model(
+                    pov_p.weapon.as_deref(),
+                    pov_p.weapon_item_def,
+                    pov_p.weapon_paint.as_ref(),
+                    &pov_p.weapon_stickers,
+                    pov_p.weapon_stattrak,
+                    pov_p.weapon_nametag.as_deref(),
+                    pov_p.weapon_charm.as_ref(),
+                    true,
+                );
+
+                if let Some(a_ref) = &pov_arms_ref {
+                    let arms_model = resolve_model_ref_parts(
+                        self.default_ct_agent.as_ref(),
+                        self.default_t_agent.as_ref(),
+                        &self.default_weapons,
+                        &self.cosmetics_cache,
+                        a_ref,
+                    );
+                    let wpn_model = pov_wpn_ref.as_ref().and_then(|r| {
+                        resolve_model_ref_parts(
+                            self.default_ct_agent.as_ref(),
+                            self.default_t_agent.as_ref(),
+                            &self.default_weapons,
+                            &self.cosmetics_cache,
+                            r,
+                        )
+                    });
+                    if let (Some(arms_m), Some(rig)) = (arms_model, self.anim_rig.as_ref()) {
+                        let session = self.sessions.get_mut(viewport_id).expect("session exists");
+                        let (yaw_vel, pitch_vel) = if let Some((py, pp)) = session.last_pov_angles {
+                            let safe_dt = dt_sec.max(0.004);
+                            let mut dy = (pov_p.yaw - py + 540.0).rem_euclid(360.0) - 180.0;
+                            if dy < -180.0 {
+                                dy += 360.0;
+                            }
+                            (dy / safe_dt, (pov_p.pitch - pp) / safe_dt)
+                        } else {
+                            (0.0, 0.0)
+                        };
+                        session.last_pov_angles = Some((pov_p.yaw, pov_p.pitch));
+
+                        let bob_sway = solve_viewmodel_bob_and_sway(
+                            horiz_speed,
+                            pov_p.velocity[2],
+                            !pov_p.on_ground,
+                            pov_p.duck,
+                            yaw_vel,
+                            pitch_vel,
+                            elapsed_sec,
+                        );
+                        let profile = ViewmodelProfile {
+                            fov: pov_p
+                                .viewmodel_fov
+                                .unwrap_or(CLASSIC_VIEWMODEL_PROFILE.fov),
+                            ..CLASSIC_VIEWMODEL_PROFILE
+                        };
+                        let clip_duration = |branch: &str| -> Option<f32> {
+                            item_def
+                                .and_then(|id| rig.kit.weapon_by_item(id))
+                                .and_then(|w| w.viewmodel_actions.get(branch))
+                                .and_then(|name| rig.kit.action_clip(name))
+                                .map(|t| t.duration)
+                        };
+                        // Demo-tick clock: (tick - start_tick) / tick_rate, frozen while paused and
+                        // rewound on backward seeks; wall clock only while the tick is static/unavailable.
+                        let vm_now_sec = session.vm_clock.now_sec(tick, tick_rate, elapsed_sec);
+                        let (action_branch, action_age_sec) = session.vm_action.advance(
+                            &ViewmodelActionInput {
+                                item: item_def,
+                                alive: pov_p.alive,
+                                firing: pov_p.firing,
+                                reloading: pov_p.reloading,
+                                pin_pulled: pov_p.pin_pulled,
+                                ammo: pov_p.active_weapon_ammo,
+                                round: round_num,
+                                position: pov_p.position,
+                                now_sec: vm_now_sec,
+                            },
+                            clip_duration,
+                        );
+                        let camera_to_world = cam.view.inverse();
+                        let charm_impulses = session.charm_inertia.impulses_for_player(&pov_p.id);
+                        let vm_in = ViewmodelFrameInput {
+                            weapon_item: item_def,
+                            action_branch,
+                            action_age_sec,
+                            idle_age_sec: vm_now_sec as f32,
+                            camera_to_world,
+                            player_source_pos: pov_p.position,
+                            view_punch_deg: pov_p.view_punch,
+                            bob_sway,
+                            profile,
+                            left_handed: pov_p.left_handed,
+                            ironsight,
+                            hide_viewmodel: false,
+                            sun_dir_world: lighting.sun_dir,
+                            sun_color: lighting.sun_color,
+                            sky_color: lighting.sky_color,
+                            ground_color: lighting.ground_color,
+                            has_sky_cube: lighting.has_sky_cube,
+                            backdrop_intensity: lighting.backdrop_intensity,
+                            backdrop_yaw_rad: lighting.backdrop_yaw_rad,
+                            charm_impulses,
+                        };
+                        let _ = session.viewmodel.prepare(
+                            &self.gpu,
+                            &self.pipelines.actor_pbr,
+                            &rig.kit,
+                            arms_m,
+                            wpn_model,
+                            aperture.scene_aspect,
+                            &vm_in,
+                        );
+                    }
+                }
+            }
+        }
+
+        ViewmodelStageOutput {
+            pov_arms_ref,
+            pov_wpn_ref,
+            pov_overlay_state,
+        }
+    }
+}

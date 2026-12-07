@@ -1,0 +1,291 @@
+//! Offscreen HDR/depth/water/bloom/readback target allocation and actor frame bind-group helper.
+
+use crate::{
+    pipelines::{DEPTH_FORMAT, HDR_FORMAT, OPAQUE_DEPTH_COPY_FORMAT, PipelineSet},
+    post_gpu::PostProcessStack,
+};
+
+pub(super) struct OffscreenTargets {
+    pub(super) render_width: u32,
+    pub(super) render_height: u32,
+    pub(super) output_width: u32,
+    pub(super) output_height: u32,
+    pub(super) sample_count: u32,
+    pub(super) padded_bpr: u32,
+    pub(super) msaa_hdr_view: Option<wgpu::TextureView>,
+    pub(super) resolve_hdr_tex: wgpu::Texture,
+    pub(super) resolve_hdr_view: wgpu::TextureView,
+    pub(super) opaque_color_tex: wgpu::Texture,
+    pub(super) opaque_color_view: wgpu::TextureView,
+    pub(super) opaque_depth_view: wgpu::TextureView,
+    pub(super) depth_tex: wgpu::Texture,
+    pub(super) depth_view: wgpu::TextureView,
+    pub(super) resolved_depth_tex: wgpu::Texture,
+    pub(super) resolved_depth_view: wgpu::TextureView,
+    pub(super) vm_depth_view: wgpu::TextureView,
+    pub(super) fire_bloom_width: u32,
+    pub(super) fire_bloom_height: u32,
+    pub(super) fire_bloom_view: wgpu::TextureView,
+    pub(super) depth_copy_bg: wgpu::BindGroup,
+    pub(super) output_tex: wgpu::Texture,
+    pub(super) output_view: wgpu::TextureView,
+    pub(super) staging_buf: wgpu::Buffer,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_actor_frame_bg(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    frame_buf: &wgpu::Buffer,
+    sky_cube: &wgpu::TextureView,
+    dummy_depth: &wgpu::TextureView,
+    samp_repeat: &wgpu::Sampler,
+    samp_clamp: &wgpu::Sampler,
+    samp_shadow: &wgpu::Sampler,
+    bones_buf: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("actor-pbr-frame-bg"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(sky_cube),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(dummy_depth),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(samp_repeat),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::Sampler(samp_clamp),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::Sampler(samp_shadow),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: bones_buf.as_entire_binding(),
+            },
+        ],
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn create_offscreen_targets(
+    device: &wgpu::Device,
+    pipelines: &PipelineSet,
+    output_format: wgpu::TextureFormat,
+    render_width: u32,
+    render_height: u32,
+    output_width: u32,
+    output_height: u32,
+    sample_count: u32,
+) -> OffscreenTargets {
+    let rw = render_width.max(2);
+    let rh = render_height.max(2);
+    let ow = output_width.max(2);
+    let oh = output_height.max(2);
+    let render_size = wgpu::Extent3d {
+        width: rw,
+        height: rh,
+        depth_or_array_layers: 1,
+    };
+    let output_size = wgpu::Extent3d {
+        width: ow,
+        height: oh,
+        depth_or_array_layers: 1,
+    };
+
+    let msaa_hdr_view = (sample_count > 1).then(|| {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("hdr-msaa"),
+            size: render_size,
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        tex.create_view(&wgpu::TextureViewDescriptor::default())
+    });
+
+    let resolve_hdr_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("hdr-resolve"),
+        size: render_size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let resolve_hdr_view = resolve_hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let opaque_color_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("water-opaque-color"),
+        size: render_size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let opaque_color_view = opaque_color_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let opaque_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("water-opaque-depth"),
+        size: render_size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: OPAQUE_DEPTH_COPY_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let opaque_depth_view = opaque_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scene-depth"),
+        size: render_size,
+        mip_level_count: 1,
+        sample_count,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let resolved_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("scene-depth-resolved"),
+        size: render_size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let resolved_depth_view =
+        resolved_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let vm_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("viewmodel-depth"),
+        size: render_size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let vm_depth_view = vm_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let (fire_bloom_width, fire_bloom_height) = PostProcessStack::fire_bloom_target_size(rw, rh);
+    let fire_bloom_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("fire-bloom-isolated-hdr"),
+        size: wgpu::Extent3d {
+            width: fire_bloom_width,
+            height: fire_bloom_height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let fire_bloom_view = fire_bloom_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let depth_copy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("depth-copy-bg"),
+        layout: if sample_count > 1 {
+            &pipelines.depth_copy_msaa_bgl
+        } else {
+            &pipelines.depth_copy_single_bgl
+        },
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: wgpu::BindingResource::TextureView(&depth_view),
+        }],
+    });
+
+    let output_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("offscreen-output"),
+        size: output_size,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: output_format,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let output_view = output_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let unpadded_bpr = ow * 4;
+    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+    let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+    let staging_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("offscreen-readback"),
+        size: u64::from(padded_bpr) * u64::from(oh),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+
+    OffscreenTargets {
+        render_width: rw,
+        render_height: rh,
+        output_width: ow,
+        output_height: oh,
+        sample_count,
+        padded_bpr,
+        msaa_hdr_view,
+        resolve_hdr_tex,
+        resolve_hdr_view,
+        opaque_color_tex,
+        opaque_color_view,
+        opaque_depth_view,
+        depth_tex,
+        depth_view,
+        resolved_depth_tex,
+        resolved_depth_view,
+        vm_depth_view,
+        fire_bloom_width,
+        fire_bloom_height,
+        fire_bloom_view,
+        depth_copy_bg,
+        output_tex,
+        output_view,
+        staging_buf,
+    }
+}

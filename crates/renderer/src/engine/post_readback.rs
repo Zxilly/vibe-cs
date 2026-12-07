@@ -1,0 +1,428 @@
+//! Stage 8b: transparent/VFX passes, volumetric smoke, POV viewmodel, post stack, readback, and PNG export.
+
+use std::{path::Path, time::Instant};
+
+use crate::{
+    camera::CameraMatrices,
+    map_lighting_gpu::BatchVisibilityResult,
+    post_gpu::{DEFAULT_FULL_SCREEN_GAMMA, PostProcessInputs, PostProcessOptions},
+    shadows_gpu::ShadowCosmeticDraw,
+    smoke_gpu::SmokeRenderParams,
+    viewmodel_gpu::PovOverlayState,
+};
+
+use super::{
+    NativeSceneEngine,
+    render_pass::{BatchFilter, draw_cosmetic_actors, draw_extended_batch_list},
+    shadows_viewmodel_stage::MapLightingSummary,
+    types::{ApertureRect, FrameTiming, ModelRef, RenderQuality},
+    uniforms_stage::FrameDrawPrep,
+};
+
+impl NativeSceneEngine {
+    /// Encodes Pass 3 (water, transparent world, transparent actor lenses, ground fire, combat FX, alpha prims)
+    /// and Pass 3b (isolated quarter-res smoke-occluded fire bloom target).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_transparent_and_fire_bloom<'a>(
+        &'a self,
+        encoder: &mut wgpu::CommandEncoder,
+        viewport_id: &str,
+        aperture: ApertureRect,
+        render_w: u32,
+        render_h: u32,
+        samples: u32,
+        quality: RenderQuality,
+        world_vis_ranges: &'a [BatchVisibilityResult],
+        shadow_cosmetic_draws: &'a [ShadowCosmeticDraw<'a>],
+        draw_prep: &'a FrameDrawPrep,
+    ) {
+        let map_variant = self.pipelines.map_full.variant(samples);
+        let prim_variant = self.pipelines.variant(samples);
+        let probes = self
+            .map
+            .as_ref()
+            .map_or(&self.fallback_actor_probes, |m| &m.actor_probes);
+        let shadow_bg = self.shadows.bind_group();
+
+        let session = self.sessions.get(viewport_id).expect("session exists");
+        let targets = session
+            .targets
+            .as_ref()
+            .expect("offscreen targets initialized");
+        let hdr_view = targets
+            .msaa_hdr_view
+            .as_ref()
+            .unwrap_or(&targets.resolve_hdr_view);
+        let resolve_target = targets
+            .msaa_hdr_view
+            .as_ref()
+            .map(|_| &targets.resolve_hdr_view);
+
+        // Pass 3: Water + Transparent/Glass World + Transparent Actor Lenses + Ground Fire + Combat FX + Primitives.
+        {
+            let world_store = if resolve_target.is_some() {
+                wgpu::StoreOp::Discard
+            } else {
+                wgpu::StoreOp::Store
+            };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hdr-transparent-vfx-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: hdr_view,
+                    depth_slice: None,
+                    resolve_target,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: world_store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_viewport(
+                aperture.vp_x as f32,
+                aperture.vp_y as f32,
+                aperture.vp_w as f32,
+                aperture.vp_h as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
+
+            if let Some(map) = &self.map {
+                if let Some(wbg) = &draw_prep.water_frame_bg {
+                    draw_extended_batch_list(
+                        &mut pass,
+                        map_variant,
+                        wbg,
+                        &map.lighting.lighting_bg,
+                        shadow_bg,
+                        &map.world_batches,
+                        Some(world_vis_ranges),
+                        BatchFilter::WaterOnly,
+                    );
+                }
+                draw_extended_batch_list(
+                    &mut pass,
+                    map_variant,
+                    &map.frame_bg,
+                    &map.lighting.lighting_bg,
+                    shadow_bg,
+                    &map.world_batches,
+                    Some(world_vis_ranges),
+                    BatchFilter::TransparentNonWater,
+                );
+                for prop in &map.dynamic_props {
+                    if prop.visible {
+                        draw_extended_batch_list(
+                            &mut pass,
+                            map_variant,
+                            &map.frame_bg,
+                            &map.lighting.lighting_bg,
+                            shadow_bg,
+                            &prop.batches,
+                            None,
+                            BatchFilter::TransparentNonWater,
+                        );
+                    }
+                }
+                if let Some(particles) = &map.ambient_particles {
+                    particles.render(&mut pass, &self.pipelines.map_full, samples);
+                }
+            }
+
+            // Blended / additive actor sub-meshes (glass scopes & lenses).
+            if !shadow_cosmetic_draws.is_empty() {
+                draw_cosmetic_actors(
+                    &mut pass,
+                    &self.pipelines.actor_pbr,
+                    &self.actor_frame_bg,
+                    &probes.bind_group,
+                    shadow_bg,
+                    shadow_cosmetic_draws,
+                    samples,
+                    true,
+                );
+            }
+
+            // Ground Fire (CT Incendiary + T Molotov) & Combat FX (muzzle flash, casings, blood, grenades, C4 LED).
+            session.fire_system.render(&mut pass);
+            session.combat_fx.render(&mut pass);
+
+            if let Some(vb) = &draw_prep.alpha_vb {
+                pass.set_pipeline(&prim_variant.prim_alpha);
+                pass.set_bind_group(0, &self.prim_bg, &[]);
+                pass.set_vertex_buffer(0, vb.slice(..));
+                pass.draw(0..draw_prep.alpha_vert_count, 0..1);
+            }
+        }
+
+        // Pass 3b: Isolated smoke-occluded fire bloom pass (`P1-13`) into quarter-res HDR target.
+        let has_fire_bloom = quality.bloom_enabled && !session.fire_system.particles().is_empty();
+        if has_fire_bloom {
+            let fb_w = targets.fire_bloom_width;
+            let fb_h = targets.fire_bloom_height;
+            let scale_x = fb_w as f32 / render_w as f32;
+            let scale_y = fb_h as f32 / render_h as f32;
+            let bvp_x = (aperture.vp_x as f32 * scale_x).floor() as u32;
+            let bvp_y = (aperture.vp_y as f32 * scale_y).floor() as u32;
+            let bvp_w = ((aperture.vp_w as f32 * scale_x).round() as u32)
+                .clamp(1, fb_w.saturating_sub(bvp_x).max(1));
+            let bvp_h = ((aperture.vp_h as f32 * scale_y).round() as u32)
+                .clamp(1, fb_h.saturating_sub(bvp_y).max(1));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hdr-fire-bloom-isolated-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.fire_bloom_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            pass.set_viewport(
+                bvp_x as f32,
+                bvp_y as f32,
+                bvp_w as f32,
+                bvp_h as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(bvp_x, bvp_y, bvp_w, bvp_h);
+            session.fire_system.render_bloom_isolated(&mut pass);
+        }
+    }
+
+    /// Encodes Pass 4 (volumetric smoke), Pass 4b (POV viewmodel color), Pass 5 (post stack),
+    /// Pass 6 (POV optics/flash overlay), submits, and reads back the RGBA8 frame packet.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_smoke_post_and_readback(
+        &mut self,
+        mut encoder: wgpu::CommandEncoder,
+        viewport_id: &str,
+        cam: &CameraMatrices,
+        aperture: ApertureRect,
+        lighting: &MapLightingSummary,
+        quality: RenderQuality,
+        render_w: u32,
+        render_h: u32,
+        output_w: u32,
+        output_h: u32,
+        samples: u32,
+        elapsed_sec: f32,
+        dt_sec: f32,
+        is_pov: bool,
+        pov_arms_ref: Option<&ModelRef>,
+        pov_wpn_ref: Option<&ModelRef>,
+        pov_overlay_state: &PovOverlayState,
+        t_frame_start: Instant,
+        t_encode_start: Instant,
+        stage_marks: &[Instant; 8],
+    ) -> Vec<u8> {
+        // Pass 4: Volumetric 32^3 Smoke Raymarch & Bilateral Depth-Aware Resolve onto `resolve_hdr_view`.
+        {
+            let smoke_params = SmokeRenderParams {
+                inv_view_proj: cam.view_proj.inverse(),
+                eye_pos: cam.eye,
+                sun_dir: lighting.sun_dir,
+                sun_color: lighting.sun_color,
+                sky_color: lighting.sky_color,
+                ground_color: lighting.ground_color,
+                z_near: 4.0,
+                z_far: 24_000.0,
+                time_sec: elapsed_sec,
+                full_width: render_w,
+                full_height: render_h,
+            };
+            let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            let targets = session.targets.as_ref().expect("targets initialized");
+            session.smoke_system.render(
+                &self.gpu.device,
+                &self.gpu.queue,
+                &mut encoder,
+                &smoke_params,
+                &targets.resolved_depth_view,
+                &targets.resolve_hdr_view,
+            );
+        }
+
+        // Pass 4b: POV First-Person Viewmodel Color Pass (independent depth clear on 1x `resolve_hdr_view`
+        // so world depth stays intact for SAO and the gun renders cleanly over world smoke & walls!).
+        if is_pov
+            && let Some(a_ref) = pov_arms_ref
+            && let Some(arms_m) = self.resolve_model_ref(a_ref)
+        {
+            let probes = self
+                .map
+                .as_ref()
+                .map_or(&self.fallback_actor_probes, |m| &m.actor_probes);
+            let shadow_bg = self.shadows.bind_group();
+            let wpn_m = pov_wpn_ref.and_then(|r| self.resolve_model_ref(r));
+            let session = self.sessions.get(viewport_id).expect("session exists");
+            let targets = session.targets.as_ref().expect("targets initialized");
+            session.viewmodel.render_color(
+                &mut encoder,
+                &targets.resolve_hdr_view,
+                None,
+                &targets.vm_depth_view,
+                &self.pipelines.actor_pbr,
+                probes,
+                shadow_bg,
+                arms_m,
+                wpn_m,
+                1,
+                Some((aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h)),
+            );
+        }
+
+        // Pass 5: Full Multi-Pass Post-Processing Stack (SAO + Auto-Exposure + Jimenez Bloom + FSR1 + 3D LUT + Tonemap + Letterbox).
+        {
+            let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            let has_fire_bloom =
+                quality.bloom_enabled && !session.fire_system.particles().is_empty();
+            let targets = session.targets.as_ref().expect("targets initialized");
+            let post_inputs = PostProcessInputs {
+                hdr_view: &targets.resolve_hdr_view,
+                depth_view: &targets.depth_view,
+                depth_multisampled: samples > 1,
+                render_width: render_w,
+                render_height: render_h,
+                output_width: output_w,
+                output_height: output_h,
+                z_near: 4.0,
+                z_far: 24_000.0,
+                proj_matrix: cam.proj,
+                tonemap: lighting.tonemap,
+                exposure: lighting.exposure_params,
+                bloom: lighting.bloom,
+                quality,
+                aperture: aperture.uv,
+                letterbox_enabled: aperture.letterboxed,
+                dt_seconds: dt_sec,
+                reset_history: false,
+                fade_color: [0.0; 4],
+                fade_mode: 0.0,
+                color_correction_default_weight: 0.0,
+            };
+            let post_options = PostProcessOptions {
+                full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
+                fire_bloom_view: has_fire_bloom.then_some(&targets.fire_bloom_view),
+            };
+            session.post.execute_with_options(
+                &mut encoder,
+                &self.gpu.queue,
+                &post_inputs,
+                &post_options,
+                &targets.output_view,
+            );
+
+            // Pass 6: POV Optics (Sniper Scope, AUG/SG553 Red-Dot) & CS2 Flashbang + Afterimage Overlay.
+            if is_pov {
+                session.pov_overlay.render(
+                    &mut encoder,
+                    &self.gpu.device,
+                    &self.gpu.queue,
+                    &targets.output_tex,
+                    &targets.output_view,
+                    output_w,
+                    output_h,
+                    self.output_format,
+                    pov_overlay_state,
+                );
+            }
+        }
+
+        // Copy final RGBA8 frame into CPU readback staging buffer.
+        let session = self.sessions.get(viewport_id).expect("session exists");
+        let targets = session.targets.as_ref().expect("targets initialized");
+        encoder.copy_texture_to_buffer(
+            targets.output_tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &targets.staging_buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(targets.padded_bpr),
+                    rows_per_image: Some(output_h),
+                },
+            },
+            wgpu::Extent3d {
+                width: output_w,
+                height: output_h,
+                depth_or_array_layers: 1,
+            },
+        );
+        self.gpu.queue.submit(Some(encoder.finish()));
+        let t_submitted = Instant::now();
+
+        let slice = targets.staging_buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = rx.recv();
+        let t_gpu_done = Instant::now();
+
+        let unpadded_bpr = (output_w * 4) as usize;
+        let padded_bpr = targets.padded_bpr as usize;
+        let mut packet = Vec::with_capacity(8 + unpadded_bpr * output_h as usize);
+        packet.extend_from_slice(&output_w.to_le_bytes());
+        packet.extend_from_slice(&output_h.to_le_bytes());
+
+        let mapped = slice.get_mapped_range().expect("mapped staging buffer");
+        if padded_bpr == unpadded_bpr {
+            packet.extend_from_slice(&mapped[..unpadded_bpr * output_h as usize]);
+        } else {
+            for row in 0..output_h as usize {
+                let start = row * padded_bpr;
+                packet.extend_from_slice(&mapped[start..start + unpadded_bpr]);
+            }
+        }
+        drop(mapped);
+        targets.staging_buf.unmap();
+        let t_end = Instant::now();
+        let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+        self.last_frame_timing = FrameTiming {
+            cpu_prep_ms: ms(t_frame_start, t_encode_start),
+            cpu_encode_ms: ms(t_encode_start, t_submitted),
+            gpu_wait_ms: ms(t_submitted, t_gpu_done),
+            readback_copy_ms: ms(t_gpu_done, t_end),
+            prep_stage_ms: std::array::from_fn(|i| ms(stage_marks[i], stage_marks[i + 1])),
+        };
+        packet
+    }
+
+    /// Renders a headless frame for the default viewport and writes it to a PNG file on disk.
+    pub fn render_headless_png(
+        &mut self,
+        width: u32,
+        height: u32,
+        path: &Path,
+    ) -> std::io::Result<()> {
+        let packet = self.render_frame_packet(width, height, 0.016);
+        let actual_w = u32::from_le_bytes([packet[0], packet[1], packet[2], packet[3]]);
+        let actual_h = u32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::File::create(path)?;
+        let mut encoder = png::Encoder::new(file, actual_w, actual_h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
+        writer
+            .write_image_data(&packet[8..])
+            .map_err(std::io::Error::other)
+    }
+}

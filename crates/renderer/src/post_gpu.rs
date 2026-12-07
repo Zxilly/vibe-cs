@@ -31,6 +31,9 @@ const BLOOM_BASE_DIVISOR: u32 = 4;
 const BLOOM_MIN_EXTENT: u32 = 16;
 const EXPOSURE_TILE_SIZE: u32 = 16;
 const ENGINE_EXPOSURE_FACTOR: f32 = 2.8;
+/// Default display gamma matching `968dc392:scenePostProcess.ts::POST_PROCESS_CONFIG.defaultFullScreenGamma`.
+pub const DEFAULT_FULL_SCREEN_GAMMA: f32 = 2.2;
+const REFERENCE_GAMMA: f32 = 2.2;
 const SAO_RADIUS: f32 = 24.0;
 const SAO_BIAS: f32 = 0.55;
 const SAO_SKY_DEPTH: f32 = 0.9999;
@@ -115,6 +118,37 @@ pub struct PostProcessInputs<'a> {
     pub fade_mode: f32,
     /// Blend weight toward default (ungraded) color: `0.0` = full 3D LUT, `1.0` = bypass LUT.
     pub color_correction_default_weight: f32,
+}
+
+/// Optional per-frame view overrides & isolated effects bloom input for [`PostProcessStack::execute_with_options`].
+///
+/// Kept alongside [`PostProcessInputs`] so existing callers remain source-compatible while Wave 5
+/// wires `full_screen_gamma` (P2-1) and smoke-occluded `fire_bloom_view` (P1-13).
+#[derive(Clone, Copy)]
+pub struct PostProcessOptions<'a> {
+    /// Display gamma applied at composite (`pow(display, full_screen_gamma / 2.2)`). Defaults to `2.2`.
+    pub full_screen_gamma: f32,
+    /// Optional isolated HDR 1x texture containing smoke-occluded fire/HE bloom radiance
+    /// composited into bloom mip 0 before Gaussian blur & tent upsample (`968dc392:sourceBloom.ts`).
+    pub fire_bloom_view: Option<&'a wgpu::TextureView>,
+}
+
+impl Default for PostProcessOptions<'_> {
+    fn default() -> Self {
+        Self {
+            full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
+            fire_bloom_view: None,
+        }
+    }
+}
+
+impl std::fmt::Debug for PostProcessOptions<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PostProcessOptions")
+            .field("full_screen_gamma", &self.full_screen_gamma)
+            .field("has_fire_bloom_view", &self.fire_bloom_view.is_some())
+            .finish()
+    }
 }
 
 impl std::fmt::Debug for PostProcessInputs<'_> {
@@ -219,6 +253,7 @@ pub struct PostProcessStack {
     bloom_single_bgl: wgpu::BindGroupLayout,
     bloom_msaa_bgl: wgpu::BindGroupLayout,
     bloom_filter_bgl: wgpu::BindGroupLayout,
+    fire_bloom_bgl: wgpu::BindGroupLayout,
     expo_meter_bgl: wgpu::BindGroupLayout,
     expo_reduce_bgl: wgpu::BindGroupLayout,
     expo_adapt_bgl: wgpu::BindGroupLayout,
@@ -237,6 +272,7 @@ pub struct PostProcessStack {
     bloom_blur_pipe: wgpu::RenderPipeline,
     bloom_tent_pipe: wgpu::RenderPipeline,
     bloom_final_pipe: wgpu::RenderPipeline,
+    fire_bloom_add_pipe: wgpu::RenderPipeline,
     expo_meter_pipe: wgpu::RenderPipeline,
     expo_reduce_pipe: wgpu::RenderPipeline,
     expo_adapt_pipe: wgpu::RenderPipeline,
@@ -244,6 +280,9 @@ pub struct PostProcessStack {
     fsr1_rcas_pipe: wgpu::RenderPipeline,
     comp_single_pipe: wgpu::RenderPipeline,
     comp_msaa_pipe: wgpu::RenderPipeline,
+
+    // Persistent view setting (`968dc392:scenePostProcess.ts::setView`)
+    full_screen_gamma: f32,
 
     // Per-pass uniform buffers (isolated so single CommandEncoder has zero write_buffer races)
     sao_est_buf: wgpu::Buffer,
@@ -428,6 +467,10 @@ impl PostProcessStack {
             label: Some("bloom-filter-bgl"),
             entries: &[ubo(0), tex2d(1, true), tex2d(2, true), sampler_entry(4)],
         });
+        let fire_bloom_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("fire-bloom-add-bgl"),
+            entries: &[tex2d(1, true), sampler_entry(2)],
+        });
 
         let expo_meter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("expo-meter-bgl"),
@@ -559,6 +602,49 @@ impl PostProcessStack {
             "fs_upsample_final",
             HDR_FORMAT,
         );
+        let fire_bloom_add_pipe = {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("fire-bloom-add-pl"),
+                bind_group_layouts: &[Some(&fire_bloom_bgl)],
+                immediate_size: 0,
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("fire-bloom-add-pipe"),
+                layout: Some(&layout),
+                vertex: wgpu::VertexState {
+                    module: &post_single_mod,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &post_single_mod,
+                    entry_point: Some("fs_add_fire_bloom"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(wgpu::BlendState {
+                            color: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::One,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                            alpha: wgpu::BlendComponent {
+                                src_factor: wgpu::BlendFactor::Zero,
+                                dst_factor: wgpu::BlendFactor::One,
+                                operation: wgpu::BlendOperation::Add,
+                            },
+                        }),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache,
+            })
+        };
 
         let expo_meter_pipe = create_fs_pipeline(
             device,
@@ -680,6 +766,7 @@ impl PostProcessStack {
             bloom_single_bgl,
             bloom_msaa_bgl,
             bloom_filter_bgl,
+            fire_bloom_bgl,
             expo_meter_bgl,
             expo_reduce_bgl,
             expo_adapt_bgl,
@@ -696,6 +783,7 @@ impl PostProcessStack {
             bloom_blur_pipe,
             bloom_tent_pipe,
             bloom_final_pipe,
+            fire_bloom_add_pipe,
             expo_meter_pipe,
             expo_reduce_pipe,
             expo_adapt_pipe,
@@ -703,6 +791,7 @@ impl PostProcessStack {
             fsr1_rcas_pipe,
             comp_single_pipe,
             comp_msaa_pipe,
+            full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
             sao_est_buf,
             sao_blur_h_buf,
             sao_blur_v_buf,
@@ -777,6 +866,30 @@ impl PostProcessStack {
         self.expo_initialized = false;
     }
 
+    /// Sets the display gamma applied at final composite (`pow(display, gamma / 2.2)`).
+    /// Matches `968dc392:scenePostProcess.ts::setView({ fullScreenGamma })`.
+    pub fn set_full_screen_gamma(&mut self, gamma: f32) {
+        self.full_screen_gamma = if gamma.is_finite() && gamma > 0.05 {
+            gamma
+        } else {
+            DEFAULT_FULL_SCREEN_GAMMA
+        };
+    }
+
+    /// Returns the configured display gamma (defaults to `2.2`).
+    pub const fn full_screen_gamma(&self) -> f32 {
+        self.full_screen_gamma
+    }
+
+    /// Returns the quarter-resolution target dimensions `(w, h)` matching CS2's isolated
+    /// fire/HE bloom render target (`968dc392:scenePostProcess.ts::bloomQuarterRes`).
+    pub fn fire_bloom_target_size(render_width: u32, render_height: u32) -> (u32, u32) {
+        (
+            (render_width / BLOOM_BASE_DIVISOR).max(1),
+            (render_height / BLOOM_BASE_DIVISOR).max(1),
+        )
+    }
+
     /// Allocates or resizes intermediate SAO, Bloom, Exposure, and FSR 1 offscreen targets.
     pub fn ensure_targets(
         &mut self,
@@ -849,6 +962,40 @@ impl PostProcessStack {
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         inputs: &PostProcessInputs<'_>,
+        output_view: &wgpu::TextureView,
+    ) {
+        let options = PostProcessOptions {
+            full_screen_gamma: self.full_screen_gamma,
+            fire_bloom_view: None,
+        };
+        self.execute_with_options(encoder, queue, inputs, &options, output_view);
+    }
+
+    /// Executes the full multi-pass post-processing pipeline with an optional isolated HDR
+    /// smoke-occluded fire/HE bloom texture (`fire_bloom_view`, P1-13).
+    pub fn execute_with_fire_bloom(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        inputs: &PostProcessInputs<'_>,
+        fire_bloom_view: Option<&wgpu::TextureView>,
+        output_view: &wgpu::TextureView,
+    ) {
+        let options = PostProcessOptions {
+            full_screen_gamma: self.full_screen_gamma,
+            fire_bloom_view,
+        };
+        self.execute_with_options(encoder, queue, inputs, &options, output_view);
+    }
+
+    /// Executes the full multi-pass post-processing pipeline with explicit [`PostProcessOptions`]
+    /// (`full_screen_gamma` and optional isolated `fire_bloom_view`).
+    pub fn execute_with_options(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        inputs: &PostProcessInputs<'_>,
+        options: &PostProcessOptions<'_>,
         output_view: &wgpu::TextureView,
     ) {
         self.ensure_targets_internal(
@@ -929,8 +1076,11 @@ impl PostProcessStack {
 
         // ── 2. Auto-Exposure Histogram & Temporal Adaptation ──
         let use_auto_exposure = inputs.exposure.enabled && inputs.exposure.max > inputs.exposure.min;
-        let bias_scale = inputs.exposure.bias_scale.max(1e-4);
-        let fixed_exposure = inputs.tonemap.scale / (ENGINE_EXPOSURE_FACTOR * bias_scale);
+        let user_bias = inputs.quality.exposure_bias.clamp(0.1, 8.0);
+        let map_bias_scale = inputs.exposure.bias_scale.max(1e-4);
+        // Apply user exposure_bias once through bias_scale while keeping tone_range.y fixed at 2.8 (P2-2).
+        let bias_scale = map_bias_scale * user_bias;
+        let fixed_exposure = inputs.tonemap.scale / (ENGINE_EXPOSURE_FACTOR * map_bias_scale);
         let active_expo_idx = if use_auto_exposure {
             let reset = !self.expo_initialized || inputs.reset_history || inputs.dt_seconds < 0.0;
             let src_idx = self.expo_history_index;
@@ -1018,9 +1168,11 @@ impl PostProcessStack {
             self.expo_history_index
         };
 
-        // ── 3. 4-Mip SourceBloom Pyramid ──
+        // ── 3. 4-Mip SourceBloom Pyramid (+ optional isolated smoke-occluded fire bloom) ──
+        let has_fire_bloom = options.fire_bloom_view.is_some();
+        let has_map_bloom = inputs.bloom.is_some();
         let bloom_settings = inputs.bloom.unwrap_or(NativeBloom {
-            add_strength: 0.25,
+            add_strength: if has_fire_bloom { 1.0 } else { 0.25 },
             screen_strength: 0.0,
             blur_strength: 0.0,
             threshold: 1.05,
@@ -1033,11 +1185,16 @@ impl PostProcessStack {
         });
         let (add_s, screen_s, blur_s) = bloom_strengths(&bloom_settings);
         let strongest_bloom = add_s.max(screen_s).max(blur_s);
+        let scene_bloom_strength = if inputs.quality.bloom_enabled && (has_map_bloom || !has_fire_bloom) {
+            strongest_bloom
+        } else {
+            0.0
+        };
         let first_mip = &targets.bloom_mips[0];
-        let run_bloom = inputs.quality.bloom_enabled
-            && strongest_bloom > 1e-5
-            && first_mip.image.width >= BLOOM_MIN_EXTENT
+        let mip_big_enough = first_mip.image.width >= BLOOM_MIN_EXTENT
             && first_mip.image.height >= BLOOM_MIN_EXTENT;
+        let run_bloom = mip_big_enough
+            && ((inputs.quality.bloom_enabled && strongest_bloom > 1e-5) || has_fire_bloom);
 
         if run_bloom {
             let sky_s = bloom_settings.skybox_strength.unwrap_or(1.0).max(0.0);
@@ -1045,7 +1202,7 @@ impl PostProcessStack {
                 thresh_params: [
                     bloom_settings.threshold,
                     bloom_settings.threshold_width.max(0.0001),
-                    strongest_bloom,
+                    scene_bloom_strength,
                     sky_s,
                 ],
                 exposure_params: [
@@ -1077,6 +1234,26 @@ impl PostProcessStack {
                 ],
             });
             run_fs_pass(encoder, "bloom-threshold", &first_mip.image.view, b_pipe, &[&thresh_bg]);
+
+            // Composite isolated smoke-occluded fire/HE bloom radiance additively into mip 0
+            // before the 4-mip Gaussian blur & tent upsample chain (`968dc392:sourceBloom.ts`).
+            if let Some(fire_view) = options.fire_bloom_view {
+                let fire_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("fire-bloom-add-bg"),
+                    layout: &self.fire_bloom_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(fire_view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    ],
+                });
+                run_additive_fs_pass(
+                    encoder,
+                    "bloom-add-fire",
+                    &first_mip.image.view,
+                    &self.fire_bloom_add_pipe,
+                    &[&fire_bg],
+                );
+            }
 
             // Downsample + separable Gaussian blur per mip
             for level in 0..BLOOM_MIP_COUNT {
@@ -1243,7 +1420,6 @@ impl PostProcessStack {
         };
 
         // ── 5. Final Composite (SAO + Exposure + Bloom + Filmic Tonemap + 3D LUT + Letterbox) ──
-        let user_bias = inputs.quality.exposure_bias.clamp(0.1, 8.0);
         let post_g0 = PostUniforms {
             tone_curve: [
                 inputs.tonemap.p,
@@ -1253,7 +1429,7 @@ impl PostProcessStack {
             ],
             tone_range: [
                 inputs.tonemap.u,
-                ENGINE_EXPOSURE_FACTOR * user_bias,
+                ENGINE_EXPOSURE_FACTOR,
                 inputs.tonemap.white,
                 inputs.tonemap.gain,
             ],
@@ -1300,6 +1476,13 @@ impl PostProcessStack {
             0.5
         };
 
+        let gamma = if options.full_screen_gamma.is_finite() && options.full_screen_gamma > 0.05 {
+            options.full_screen_gamma
+        } else {
+            DEFAULT_FULL_SCREEN_GAMMA
+        };
+        let gamma_ratio = gamma / REFERENCE_GAMMA;
+
         let comp_g1 = CompositeUniforms {
             bloom_uv,
             bloom_weights: [norm_add, norm_screen, norm_blur, if run_bloom { blur_s } else { 0.0 }],
@@ -1321,7 +1504,7 @@ impl PostProcessStack {
                 if run_sao { ao_strength } else { 0.0 },
                 SAO_DEPTH_KEY_SCALE,
             ],
-            misc: [rw_f, rh_f, 1.0, inputs.fade_mode],
+            misc: [rw_f, rh_f, gamma_ratio, inputs.fade_mode],
             fade_color: inputs.fade_color,
         };
         queue.write_buffer(&self.comp_g1_buf, 0, bytemuck::bytes_of(&comp_g1));
@@ -1465,6 +1648,36 @@ fn run_fs_pass(
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    for (i, bg) in bind_groups.iter().enumerate() {
+        pass.set_bind_group(i as u32, *bg, &[]);
+    }
+    pass.draw(0..3, 0..1);
+}
+
+fn run_additive_fs_pass(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    target_view: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    bind_groups: &[&wgpu::BindGroup],
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: target_view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
                 store: wgpu::StoreOp::Store,
             },
         })],
@@ -1827,7 +2040,6 @@ mod tests {
             quality: RenderQuality {
                 ao_level: QualityLevel::High,
                 bloom_enabled: true,
-                fsr_sharpness: 0.35,
                 ..RenderQuality::default()
             },
             aperture: [0.0, 0.1, 1.0, 0.9],
@@ -1905,6 +2117,208 @@ mod tests {
                 timeout: None,
             });
         }
+    }
+
+    #[test]
+    fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
+        // P2-7: Confirm RenderQuality::default() matches baseline SPATIAL_FSR1_CONFIG.defaultSharpness (0.2).
+        assert!((RenderQuality::default().fsr_sharpness - 0.2).abs() < 1e-6);
+        // P2-3: Confirm legacy dead fs_main / compute_ssao were removed from post.wgsl.
+        let post_wgsl = include_str!("shaders/post.wgsl");
+        assert!(!post_wgsl.contains("fn fs_main("));
+        assert!(!post_wgsl.contains("fn compute_ssao("));
+
+        let gpu = GpuContext::new(None).expect("gpu context");
+        let mut stack = PostProcessStack::new(&gpu);
+        assert!((stack.full_screen_gamma() - DEFAULT_FULL_SCREEN_GAMMA).abs() < 1e-6);
+
+        let (rw, rh) = (128u32, 128u32);
+        let make_hdr = |label: &str, w: u32, h: u32| {
+            gpu.device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: HDR_FORMAT,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+        };
+        let hdr_tex = make_hdr("test-gamma-hdr", rw, rh);
+        let (fw, fh) = PostProcessStack::fire_bloom_target_size(rw, rh);
+        let fire_bloom_tex = make_hdr("test-fire-bloom-hdr", fw, fh);
+        let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test-gamma-depth"),
+            size: wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let out_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test-gamma-out"),
+            size: wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+
+        let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let fire_view = fire_bloom_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let clear_color_depth = |color: wgpu::Color, fire: wgpu::Color| {
+            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            {
+                let _p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear-hdr"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &hdr_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &depth_view,
+                        depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store }),
+                        stencil_ops: None,
+                    }),
+                    ..Default::default()
+                });
+            }
+            {
+                let _p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear-fire-bloom"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &fire_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(fire), store: wgpu::StoreOp::Store },
+                    })],
+                    depth_stencil_attachment: None,
+                    ..Default::default()
+                });
+            }
+            gpu.queue.submit(Some(enc.finish()));
+        };
+
+        let proj = crate::camera::perspective_rh(68.0_f32.to_radians(), 1.0, 2.0, 20_000.0);
+        let base_inputs = PostProcessInputs {
+            hdr_view: &hdr_view,
+            depth_view: &depth_view,
+            depth_multisampled: false,
+            render_width: rw,
+            render_height: rh,
+            output_width: rw,
+            output_height: rh,
+            z_near: 2.0,
+            z_far: 20_000.0,
+            proj_matrix: proj,
+            tonemap: sample_tonemap(),
+            exposure: sample_exposure(false),
+            bloom: None,
+            quality: RenderQuality {
+                ao_level: QualityLevel::Off,
+                bloom_enabled: false,
+                fsr_sharpness: 0.0,
+                exposure_bias: 1.0,
+                ..RenderQuality::default()
+            },
+            aperture: [0.0, 0.0, 1.0, 1.0],
+            letterbox_enabled: false,
+            dt_seconds: 0.016,
+            reset_history: true,
+            fade_color: [0.0; 4],
+            fade_mode: 0.0,
+            color_correction_default_weight: 0.0,
+        };
+
+        let run_center_rgb = |stack: &mut PostProcessStack,
+                              inputs: &PostProcessInputs<'_>,
+                              opts: &PostProcessOptions<'_>|
+         -> [u8; 3] {
+            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            stack.execute_with_options(&mut enc, &gpu.queue, inputs, opts, &out_view);
+            gpu.queue.submit(Some(enc.finish()));
+            let px = readback_rgba8(&gpu, &out_tex, rw, rh);
+            let idx = ((rh / 2) * rw + (rw / 2)) as usize * 4;
+            [px[idx], px[idx + 1], px[idx + 2]]
+        };
+
+        // 1. P2-1: `full_screen_gamma` scales display output via `pow(display, gamma / 2.2)`.
+        clear_color_depth(
+            wgpu::Color { r: 0.04, g: 0.04, b: 0.04, a: 1.0 },
+            wgpu::Color::BLACK,
+        );
+        let mid_default = run_center_rgb(&mut stack, &base_inputs, &PostProcessOptions::default());
+        let mid_bright = run_center_rgb(
+            &mut stack,
+            &base_inputs,
+            &PostProcessOptions { full_screen_gamma: 1.2, fire_bloom_view: None },
+        );
+        let mid_dark = run_center_rgb(
+            &mut stack,
+            &base_inputs,
+            &PostProcessOptions { full_screen_gamma: 3.4, fire_bloom_view: None },
+        );
+        assert!(
+            mid_bright[0] > mid_default[0] + 15 && mid_default[0] > mid_dark[0] + 15,
+            "full_screen_gamma must shift mid-tone luminance (bright={mid_bright:?}, default={mid_default:?}, dark={mid_dark:?})"
+        );
+
+        // 2. P1-13: Isolated smoke-occluded `fire_bloom_view` injects warm fire glow into a dark scene!
+        clear_color_depth(
+            wgpu::Color::BLACK,
+            wgpu::Color { r: 0.40, g: 0.14, b: 0.02, a: 1.0 },
+        );
+        let no_fire = run_center_rgb(&mut stack, &base_inputs, &PostProcessOptions::default());
+        let with_fire = run_center_rgb(
+            &mut stack,
+            &base_inputs,
+            &PostProcessOptions {
+                full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
+                fire_bloom_view: Some(&fire_view),
+            },
+        );
+        assert_eq!(no_fire, [0, 0, 0], "dark scene without fire bloom must be black");
+        assert!(
+            with_fire[0] > 80 && with_fire[0] > with_fire[1] && with_fire[1] > with_fire[2],
+            "isolated fire_bloom_view must composite warm orange bloom glow, got {with_fire:?}"
+        );
+
+        // 3. P2-2: Verify `exposure_bias = 2.0` matches doubling scene HDR once (never squared by tone_range).
+        clear_color_depth(
+            wgpu::Color { r: 0.12, g: 0.12, b: 0.12, a: 1.0 },
+            wgpu::Color::BLACK,
+        );
+        let biased_inputs = PostProcessInputs {
+            quality: RenderQuality {
+                exposure_bias: 2.0,
+                ..base_inputs.quality
+            },
+            ..base_inputs
+        };
+        let biased_rgb = run_center_rgb(&mut stack, &biased_inputs, &PostProcessOptions::default());
+
+        clear_color_depth(
+            wgpu::Color { r: 0.24, g: 0.24, b: 0.24, a: 1.0 },
+            wgpu::Color::BLACK,
+        );
+        let doubled_hdr_rgb = run_center_rgb(&mut stack, &base_inputs, &PostProcessOptions::default());
+        assert!(
+            (i32::from(biased_rgb[0]) - i32::from(doubled_hdr_rgb[0])).abs() <= 2,
+            "exposure_bias=2.0 must equal 2x HDR (single application, not 4x): biased={biased_rgb:?} vs 2x={doubled_hdr_rgb:?}"
+        );
     }
 }
 

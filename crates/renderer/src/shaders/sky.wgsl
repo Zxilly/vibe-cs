@@ -296,3 +296,284 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
     if (edge_aa < 0.002) { discard; }
     return vec4<f32>(max(lit, vec3<f32>(0.0)), edge_aa);
 }
+
+// ── Ambient Map Particle Emitters (`GpuAmbientParticles`) ────────────────────────────────
+// Exact 1:1 port of `968dc392:mapAmbientEffects.ts` (rain streaks, waterfall foam/spray,
+// rising steam/smoke, blowing dust/sand, leaves, sparks, insects, ripples).
+
+const AP_RAIN: i32 = 0;
+const AP_RIPPLE: i32 = 1;
+const AP_FOAM: i32 = 2;
+const AP_SPRAY: i32 = 3;
+const AP_STEAM: i32 = 4;
+const AP_SMOKE: i32 = 5;
+const AP_DUST: i32 = 6;
+const AP_SAND: i32 = 7;
+const AP_LEAF: i32 = 8;
+const AP_SPARK: i32 = 9;
+const AP_INSECT: i32 = 10;
+
+struct AmbientParticleUniforms {
+    view: mat4x4<f32>,
+    proj: mat4x4<f32>,
+    wind_dir_spd: vec4<f32>, // xyz = wind dir (Y-up world), w = wind_speed
+    time_pad: vec4<f32>,     // x = seconds
+};
+
+struct AmbientParticleInstance {
+    source_mode: vec4<f32>,    // xyz = world spawn position (Y-up), w = particle mode (0..10)
+    speed_life: vec4<f32>,     // xyz = world initial velocity (Y-up), w = lifetime
+    gravity_bounds: vec4<f32>, // xyz = world gravity (Y-up), w = frustum cull envelope
+    shape_seed: vec4<f32>,     // x = radius, y = trail_scale, z = trail_max, w = variation
+    appearance: vec4<f32>,     // x = growth_start, y = growth_end, z = drag, w = distance_limit
+    tint: vec4<f32>,           // rgb = linear color, a = base opacity
+    timing_mask: vec4<f32>,    // x = active_fraction, y = mask_layer, z = vis_rad_start, w = vis_rad_end
+    control_point: vec4<f32>,  // xyz = visibility control point (Y-up), w = blend_alpha (0=add, 1=alpha)
+    visibility: vec4<f32>,     // x = dist_start, y = dist_end, z = alpha_start, w = alpha_end
+    emission_noise: vec4<f32>, // x = rate_min, y = rate_max, z = scale, w = offset
+};
+
+@group(3) @binding(0) var<uniform> ap_u: AmbientParticleUniforms;
+@group(3) @binding(1) var<storage, read> ap_instances: array<AmbientParticleInstance>;
+@group(3) @binding(2) var ap_masks: texture_2d_array<f32>;
+@group(3) @binding(3) var ap_sampler: sampler;
+
+struct AmbientParticleVertOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) corner: vec2<f32>,
+    @location(1) rgba: vec4<f32>,
+    @location(2) phase: f32,
+    @location(3) variation: f32,
+    @location(4) mask_layer: f32,
+    @location(5) blend_alpha: f32,
+    @location(6) @interpolate(flat) mode: i32,
+};
+
+fn ap_hash(n: f32) -> f32 {
+    return fract(sin(n * 127.1) * 43758.5453);
+}
+
+fn ap_emission_sample(time: f32) -> f32 {
+    let x = floor(time);
+    let t = fract(time);
+    let smooth_t = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    return mix(ap_hash(x), ap_hash(x + 1.0), smooth_t);
+}
+
+fn ap_triangle_wave(x: f32) -> f32 {
+    return 1.0 - abs(fract(x) * 2.0 - 1.0);
+}
+
+@vertex
+fn vs_ambient_particle(
+    @builtin(vertex_index) vert_idx: u32,
+    @builtin(instance_index) inst_idx: u32,
+) -> AmbientParticleVertOut {
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 1.0, -1.0),
+        vec2<f32>( 1.0,  1.0),
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>( 1.0,  1.0),
+        vec2<f32>(-1.0,  1.0),
+    );
+    let corner = quad[vert_idx % 6u];
+    let inst = ap_instances[inst_idx];
+    let mode = i32(round(inst.source_mode.w));
+
+    var out: AmbientParticleVertOut;
+    out.clip_pos = vec4<f32>(2.0, 2.0, 2.0, 1.0);
+    out.corner = corner;
+    out.rgba = vec4<f32>(0.0);
+    out.phase = 0.0;
+    out.variation = inst.shape_seed.w;
+    out.mask_layer = inst.timing_mask.y;
+    out.blend_alpha = inst.control_point.w;
+    out.mode = mode;
+
+    var view = ap_u.view * vec4<f32>(inst.source_mode.xyz, 1.0);
+    let distance_limit = inst.appearance.w;
+    let envelope = inst.gravity_bounds.w;
+    let anchor = ap_u.proj * view;
+    let proj_diag = abs(vec2<f32>(ap_u.proj[0][0], ap_u.proj[1][1]));
+    let proj_shift = abs(ap_u.proj[2].xy);
+    let clip_padding = (vec2<f32>(1.0) + proj_diag + proj_shift) * envelope;
+
+    let culled_frustum = (view.z < -distance_limit - envelope)
+        || (view.z > envelope)
+        || any(abs(anchor.xy) > clip_padding + vec2<f32>(anchor.w));
+
+    if (!culled_frustum) {
+        let variation = inst.shape_seed.w;
+        let active_fraction = inst.timing_mask.x;
+        let life = inst.speed_life.w;
+        let clock = ap_u.time_pad.x * active_fraction / life + variation;
+        let phase = fract(clock) / active_fraction;
+        out.phase = phase;
+
+        var alive = phase < 1.0;
+        if (alive && inst.emission_noise.y > 0.0) {
+            let birth = (floor(clock) - variation) * life / active_fraction;
+            let noise = ap_emission_sample((birth + inst.emission_noise.w) * inst.emission_noise.z);
+            let rate = clamp(mix(inst.emission_noise.x, inst.emission_noise.y, noise), 0.0, 1.0);
+            if (ap_hash(floor(clock) + variation * 993.0) >= rate) {
+                alive = false;
+            }
+        }
+
+        if (alive) {
+            let age = phase * life;
+            var angle = variation * 6.2831853;
+            let swing = age * (variation * 3.0 + 2.0) + angle;
+            let inertia = 1.0 / (1.0 + inst.appearance.z * age);
+            let velocity = (inst.speed_life.xyz + inst.gravity_bounds.xyz * age) * inertia;
+            var travel = (inst.speed_life.xyz + inst.gravity_bounds.xyz * (age * 0.5)) * (age * inertia);
+            var radius = inst.shape_seed.x * mix(inst.appearance.x, inst.appearance.y, phase);
+            var distance_fade: f32 = 1.0;
+
+            if (inst.visibility.y > inst.visibility.x) {
+                let cp_dist = length((ap_u.view * vec4<f32>(inst.control_point.xyz, 1.0)).xyz);
+                let factor = clamp(
+                    (cp_dist - inst.visibility.x) / max(inst.visibility.y - inst.visibility.x, 1e-5),
+                    0.0,
+                    1.0,
+                );
+                distance_fade = mix(inst.visibility.z, inst.visibility.w, factor);
+                radius = radius * mix(inst.timing_mask.z, inst.timing_mask.w, factor);
+            }
+
+            var size = vec2<f32>(radius);
+            var brightness: f32 = 1.0;
+            let streak = (mode == AP_RAIN) || (mode == AP_SPARK && inst.shape_seed.y > 0.0);
+            let cloud = (mode == AP_STEAM) || (mode == AP_SMOKE) || (mode == AP_SAND);
+            let wind = ap_u.wind_dir_spd.xyz * ap_u.wind_dir_spd.w;
+
+            if (cloud || mode == AP_DUST || mode == AP_LEAF || mode == AP_INSECT) {
+                let amplitude = select(select(2.5, 9.0, mode == AP_LEAF), 6.0, cloud);
+                let drift = (vec2<f32>(sin(swing), cos(swing * 0.83)) - vec2<f32>(sin(angle), cos(angle * 0.83)))
+                    * (amplitude * phase);
+                travel.x = travel.x + drift.x;
+                travel.z = travel.z + drift.y;
+                travel = travel + wind * (age * select(0.10, 0.40, mode == AP_SAND));
+                angle = angle + phase * 0.65;
+            }
+            if (mode == AP_SAND) {
+                size = size * vec2<f32>(1.25, 0.50);
+            }
+            if (mode == AP_LEAF) {
+                let flip = cos(swing * 2.4);
+                angle = angle + sin(swing) * 1.25;
+                size = size * vec2<f32>(0.18 + abs(flip) * 0.82, 1.5);
+                brightness = 0.60 + max(0.0, flip) * 0.40;
+            } else if (mode == AP_INSECT) {
+                travel.y = travel.y + sin(swing * 1.5) * 4.0;
+                size.x = size.x * (0.40 + abs(sin(age * 52.0 + angle)) * 0.60);
+            } else if (mode == AP_SPRAY) {
+                size = size * vec2<f32>(0.72, 1.0);
+            }
+
+            let mv_travel = (ap_u.view * vec4<f32>(travel, 0.0)).xyz;
+            view.x = view.x + mv_travel.x;
+            view.y = view.y + mv_travel.y;
+            view.z = view.z + mv_travel.z;
+
+            let fade_in = smoothstep(0.0, select(0.17, 0.04, streak), phase);
+            let fade_out = 1.0 - smoothstep(select(0.64, 0.32, cloud), 1.0, phase);
+            let dist_out = 1.0 - smoothstep(distance_limit * 0.72, distance_limit, -view.z);
+            let opacity = inst.tint.a * distance_fade * fade_in * fade_out * dist_out;
+
+            if (opacity >= 0.0002 && view.z <= -0.02) {
+                if (cloud || (mode >= AP_RIPPLE && mode <= AP_SPRAY)) {
+                    let screen_radius = select(
+                        select(0.24, 0.18, mode == AP_FOAM || mode == AP_SAND),
+                        0.16,
+                        mode == AP_SPRAY,
+                    );
+                    let projected_limit = screen_radius * (-view.z) / max(ap_u.proj[1][1], 1e-5);
+                    size = size * min(1.0, projected_limit / max(0.001, max(size.x, size.y)));
+                }
+
+                if (streak) {
+                    let along_raw = (ap_u.view * vec4<f32>(velocity, 0.0)).xy;
+                    let speed = length(along_raw);
+                    let along = select(vec2<f32>(0.0, -1.0), along_raw / max(speed, 0.001), speed > 0.001);
+                    let trail = min(speed * inst.shape_seed.y, inst.shape_seed.z) * 0.5;
+                    let offset = along * (corner.y * max(radius, trail))
+                        + vec2<f32>(along.y, -along.x) * (corner.x * radius);
+                    view.x = view.x + offset.x;
+                    view.y = view.y + offset.y;
+                } else if (mode == AP_RIPPLE || mode == AP_FOAM) {
+                    let flat_off = (ap_u.view * vec4<f32>(corner.x * size.x, 0.0, corner.y * size.y, 0.0)).xyz;
+                    view.x = view.x + flat_off.x;
+                    view.y = view.y + flat_off.y;
+                    view.z = view.z + flat_off.z;
+                } else {
+                    let c = cos(angle);
+                    let s = sin(angle);
+                    let scaled = corner * size;
+                    view.x = view.x + (c * scaled.x - s * scaled.y);
+                    view.y = view.y + (s * scaled.x + c * scaled.y);
+                }
+
+                out.rgba = vec4<f32>(inst.tint.rgb * brightness, opacity);
+                out.clip_pos = ap_u.proj * view;
+            }
+        }
+    }
+
+    return out;
+}
+
+@fragment
+fn fs_ambient_particle(in: AmbientParticleVertOut) -> @location(0) vec4<f32> {
+    let mode = in.mode;
+    let r2 = dot(in.corner, in.corner);
+    let oval = max(0.0, 1.0 - r2);
+    var falloff = oval * oval;
+    var light: f32 = 1.0;
+
+    // Evaluate derivative unconditionally in uniform control flow for WGSL validation.
+    let y_abs = abs(in.corner.y);
+    let leaf_sdf = abs(in.corner.x - in.corner.y * in.corner.y * 0.27)
+        + y_abs * (0.66 + y_abs * 0.32)
+        + ap_triangle_wave(in.corner.y * 5.0) * 0.09;
+    let leaf_edge = clamp(fwidth(leaf_sdf), 0.02, 0.24);
+
+    if (mode == AP_RAIN) {
+        let x = abs(in.corner.x);
+        let taper = 1.0 - y_abs;
+        falloff = (1.0 - smoothstep(0.29, 1.0, x)) * taper;
+        light = light + taper * (1.0 - smoothstep(0.0, 0.37, x)) * 0.46;
+    } else if (mode == AP_LEAF) {
+        falloff = 1.0 - smoothstep(0.76 - leaf_edge, 0.76 + leaf_edge, leaf_sdf);
+        light = light + (1.0 - smoothstep(0.0, 0.13, abs(in.corner.x))) * 0.23;
+    } else if (mode == AP_RIPPLE) {
+        let wave = abs(r2 - 0.48 - in.phase * 0.15);
+        falloff = (1.0 - smoothstep(0.03, 0.23, wave)) * 0.55;
+    } else if (mode == AP_STEAM || mode == AP_SMOKE || mode == AP_SAND || mode == AP_FOAM) {
+        let p_uv = in.corner + vec2<f32>(in.variation, in.phase * -0.46);
+        let low = ap_triangle_wave(p_uv.x * 1.7 + p_uv.y * 1.2 + ap_triangle_wave(p_uv.y * 2.2) * 0.42);
+        let high = ap_triangle_wave(p_uv.y * 3.6 - p_uv.x * 3.0 + low * 0.48);
+        let density = 0.28 + low * 0.49 + high * 0.23;
+        falloff = falloff * (density * density);
+        light = light + low * 0.14;
+    } else if (mode == AP_SPARK) {
+        let core = max(0.0, 1.0 - r2 * 4.0);
+        falloff = falloff * 0.30 + core * core * 0.70;
+        light = 1.25 + core * 1.45;
+    } else if (mode == AP_INSECT) {
+        let wing = vec2<f32>((abs(in.corner.x) - 0.44) * 1.75, in.corner.y * 1.55 + abs(in.corner.x) * 0.3);
+        falloff = max(falloff * 0.62, max(0.0, 1.0 - dot(wing, wing)) * 0.69);
+    } else if (mode == AP_DUST) {
+        light = light + ap_triangle_wave(in.phase * 2.0 + in.variation) * 0.34;
+    }
+
+    if (in.mask_layer > 0.0) {
+        let mask_uv = vec2<f32>(in.corner.x, -in.corner.y) * 0.5 + vec2<f32>(0.5);
+        let layer = i32(round(in.mask_layer));
+        falloff = falloff * textureSampleLevel(ap_masks, ap_sampler, mask_uv, layer, 0.0).r;
+    }
+
+    let alpha = in.rgba.a * falloff;
+    return vec4<f32>(in.rgba.rgb * (light * alpha), alpha * in.blend_alpha);
+}

@@ -8,8 +8,11 @@
 //! - **2×2 512px Local Dynamic Shadow Atlas**: 1024×1024 `Depth32Float` atlas split into four
 //!   512×512 quadrants for the up to 4 nearest / highest-priority shadow-casting Source 2 local
 //!   lights (`Barn`, `Omni`, `Rect`, `Spot`).
-//! - **Volumetric Smoke Sun Shadow Casters**: Instanced stochastic-depth smoke sphere casters
-//!   ([`ShadowSmokeSphere`]) rendered into the sun cascades plus optional analytical occlusion.
+//! - **Volumetric Smoke Sun Shadows (48×48×2ch Voxel Atlas)**: Exact 1:1 port of CS2
+//!   `968dc392:smokeSunShadows.ts` projecting up to 16 active 32³ smoke voxel fields along the
+//!   sun direction into a `48 × 48 × 16` `Rg8Unorm` tile array (preserving HE blast cavities and
+//!   bullet tunnels), with a clean 16-sphere analytic chord fallback and zero double-occlusion
+//!   with the sun CSM cascades.
 //! - **4-Slot Dynamic Combat Point Lights**: GPU uniforms for transient muzzle flashes, planted C4
 //!   LED pulses, molotov/incendiary fire glow, and HE detonation flashes with smooth quadratic
 //!   falloff.
@@ -31,6 +34,9 @@ use crate::{
     map_gpu::{DrawBucket, GpuBatch, GpuDynamicProp, GpuMapScene},
     map_lighting_gpu::ExtendedDrawBucket,
     pipelines::{DEPTH_FORMAT, MapVertex},
+    smoke_gpu::{
+        SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SmokeBlastHole, SmokeBulletTunnel, SmokeVoxelRun,
+    },
 };
 
 /// Shared WGSL shadow uniform definitions and sampling functions (`@group(3)`) for direct
@@ -52,8 +58,30 @@ pub const LOCAL_SHADOW_ATLAS_SIZE: u32 = LOCAL_SHADOW_TILE_SIZE * 2;
 pub const MAX_LOCAL_SHADOW_SLOTS: usize = 4;
 /// Maximum number of transient dynamic combat point lights.
 pub const MAX_DYNAMIC_POINT_LIGHTS: usize = 4;
-/// Maximum number of volumetric smoke shadow spheres uploaded per frame.
-pub const MAX_SMOKE_SHADOW_SPHERES: usize = 8;
+/// Per-caster tile edge resolution (`48 × 48`) of the voxel-projected smoke sun shadow atlas.
+pub const SMOKE_SHADOW_TILE_EDGE: u32 = 48;
+/// Number of channels per smoke shadow atlas texel (`R = weight`, `G = premultiplied blocker depth`).
+pub const SMOKE_SHADOW_CHANNELS: usize = 2;
+/// Byte size of one `48 × 48 × 2ch` `Rg8Unorm` smoke shadow atlas layer.
+pub const SMOKE_SHADOW_TILE_BYTES: usize =
+    (SMOKE_SHADOW_TILE_EDGE as usize) * (SMOKE_SHADOW_TILE_EDGE as usize) * SMOKE_SHADOW_CHANNELS;
+/// Maximum number of simultaneous volumetric smoke sun shadow casters (`968dc392:smokeSunShadows.ts`).
+pub const MAX_SMOKE_SHADOW_CASTERS: usize = 16;
+/// Maximum number of volumetric smoke shadow spheres uploaded per frame (analytic fallback).
+pub const MAX_SMOKE_SHADOW_SPHERES: usize = MAX_SMOKE_SHADOW_CASTERS;
+
+// Exact `SMOKE_SUN_SHADOW_CONFIG` projection & ranking constants (`968dc392:smokeSunShadows.ts`).
+const SMOKE_PROJ_CORE_HIT_DENSITY: f32 = 0.025;
+const SMOKE_PROJ_BLOCKER_TAP_COUNT: usize = 4;
+const SMOKE_PROJ_BLOCKER_SAMPLE_STEP: f32 = 1.5;
+const SMOKE_PROJ_BLOCKER_DEPTH_BIAS: f32 = 5.0 / SMOKE_CELL_SIZE;
+const SMOKE_PROJ_DENSITY_GAIN: f32 = 6.0;
+const SMOKE_PROJ_VERTICAL_SUN_DOT_THRESHOLD: f32 = 0.99;
+const SMOKE_RANK_CAP_FADE_MARGIN: f32 = 0.25;
+const SMOKE_RANK_VISIBILITY_FADE: f32 = 4.0 * SMOKE_CELL_SIZE;
+const SMOKE_RANK_DISTANCE_SCALE_SQ: f32 = (8.0 * SMOKE_CELL_SIZE) * (8.0 * SMOKE_CELL_SIZE);
+const SMOKE_RANK_OFFSCREEN_BASE_WEIGHT: f32 = 0.25;
+const SMOKE_RANK_IN_VIEW_BONUS_WEIGHT: f32 = 0.75;
 
 const SUN_DEFAULT_NEAR_RECEIVER_DISTANCE: f32 = 144.0;
 const SUN_DEFAULT_FAR_RECEIVER_DISTANCE: f32 = 700.0;
@@ -140,7 +168,7 @@ impl From<ShadowMode> for ShadowQuality {
     }
 }
 
-/// Volumetric smoke cloud shadow caster rendered into sun cascades and exposed for soft occlusion.
+/// Volumetric smoke cloud shadow caster exposed for analytical fallback sun occlusion.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ShadowSmokeSphere {
     /// World-space center (renderer Y-up coordinates).
@@ -149,6 +177,35 @@ pub struct ShadowSmokeSphere {
     pub radius: f32,
     /// Cloud optical opacity in `[0.0, 1.0]`.
     pub opacity: f32,
+}
+
+/// Active 32³ volumetric smoke voxel cloud submitted to [`ShadowSystem::update_smoke_voxel_casters`]
+/// for exact `48 × 48 × 2ch` light-space projection (`968dc392:smokeSunShadows.ts`).
+#[derive(Debug, Clone)]
+pub struct ShadowSmokeVoxelCaster<'a> {
+    /// Stable smoke cloud ID used for atlas layer caching and deterministic tie-breaking.
+    pub id: u64,
+    /// Smoke volume center in Source Z-up coordinates.
+    pub origin_source: [f32; 3],
+    /// Cloud optical opacity in `[0.0, 1.0]`.
+    pub opacity: f32,
+    /// Core 32³ voxel runs (unexpanded interior cells).
+    pub core_runs: &'a [SmokeVoxelRun],
+    /// Expanded 32³ voxel runs (pass the same slice as `core_runs` when identical).
+    pub expanded_runs: &'a [SmokeVoxelRun],
+    /// Monotonic shape revision for cache reuse when static voxel runs have not changed.
+    pub revision: u64,
+}
+
+/// Projected light-space bounds returned by [`project_smoke_voxels_to_tile`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmokeVoxelShadowProjection {
+    /// Minimum light-space `(u, v, depth)` coordinates in Source world units relative to cloud origin.
+    pub minimum: [f32; 3],
+    /// Inverse `(u, v, depth)` spans in `1 / Source world units`.
+    pub inverse_span: [f32; 3],
+    /// Approximate voxel optical mass used for >16 caster priority ranking.
+    pub shadow_density: f32,
 }
 
 /// Transient combat dynamic point light (muzzle flash, C4 LED, molotov glow, HE detonation).
@@ -374,12 +431,28 @@ pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout 
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 4,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 5,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                count: None,
+            },
         ],
     })
 }
 
 /// Exact 16-byte-aligned uniform block matching `ShadowSystemUniforms` in `shadow_sample.wgsl`
-/// (864 bytes total, zero implicit padding).
+/// (1600 bytes total, zero implicit padding).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ShadowSystemUniforms {
@@ -399,18 +472,30 @@ pub struct ShadowSystemUniforms {
     pub sun_crossfade_counts: [f32; 4],
     /// Up to 4 local dynamic shadow world-to-texture matrices.
     pub local_matrices: [[[f32; 4]; 4]; MAX_LOCAL_SHADOW_SLOTS],
-    /// 4 atlas tile rects `[u_min, v_min, u_size, v_size]` inside the 1024×1024 atlas.
+    /// 4 atlas tile rects `[u_min, v_min, u_size, v_size]` inside the local shadow atlas.
     pub local_tiles: [[f32; 4]; MAX_LOCAL_SHADOW_SLOTS],
     /// Baked local light index assigned to each quadrant (`-1` when unused).
     pub local_slots: [i32; MAX_LOCAL_SHADOW_SLOTS],
+    /// `[1.0 / LOCAL_SHADOW_ATLAS_SIZE, LOCAL_SHADOW_ATLAS_SIZE, 0.0, 0.0]`.
+    pub local_atlas_params: [f32; 4],
     /// 4 dynamic combat point lights: `xyz` = world pos, `w` = radius.
     pub point_pos_radius: [[f32; 4]; MAX_DYNAMIC_POINT_LIGHTS],
     /// 4 dynamic combat point lights: `rgb` = linear color, `w` = intensity.
     pub point_color_intensity: [[f32; 4]; MAX_DYNAMIC_POINT_LIGHTS],
-    /// Up to 8 volumetric smoke spheres: `xyz` = world center, `w` = radius.
-    pub smoke_pos_radius: [[f32; 4]; MAX_SMOKE_SHADOW_SPHERES],
-    /// Packed opacities for the 8 smoke spheres: `[op0..3]` and `[op4..7]`.
-    pub smoke_opacities: [[f32; 4]; 2],
+    /// Up to 16 volumetric smoke spheres (analytic fallback): `xyz` = world center, `w` = radius.
+    pub smoke_pos_radius: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
+    /// Packed opacities for up to 16 smoke spheres: `[op0..3]`, `[op4..7]`, `[op8..11]`, `[op12..15]`.
+    pub smoke_opacities: [[f32; 4]; 4],
+    /// Voxel-projected smoke shadow U basis in Source Z-up space (`w` = active voxel caster count).
+    pub smoke_shadow_u: [f32; 4],
+    /// Voxel-projected smoke shadow V basis in Source Z-up space.
+    pub smoke_shadow_v: [f32; 4],
+    /// Voxel-projected smoke shadow unit sun direction in Source Z-up space.
+    pub smoke_shadow_sun: [f32; 4],
+    /// Up to 16 voxel-projected smoke shadow tile rects `[u_min, v_min, inv_u_span, inv_v_span]`.
+    pub smoke_shadow_rects: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
+    /// Up to 16 voxel-projected smoke shadow depth intervals `[depth_start, inv_depth_span, weight, layer]`.
+    pub smoke_shadow_depths: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
 }
 
 impl Default for ShadowSystemUniforms {
@@ -434,10 +519,21 @@ impl Default for ShadowSystemUniforms {
             local_matrices: [Mat4::IDENTITY.to_cols_array_2d(); MAX_LOCAL_SHADOW_SLOTS],
             local_tiles: LOCAL_ATLAS_TILES,
             local_slots: [-1; MAX_LOCAL_SHADOW_SLOTS],
+            local_atlas_params: [
+                1.0 / LOCAL_SHADOW_ATLAS_SIZE as f32,
+                LOCAL_SHADOW_ATLAS_SIZE as f32,
+                0.0,
+                0.0,
+            ],
             point_pos_radius: [[0.0; 4]; MAX_DYNAMIC_POINT_LIGHTS],
             point_color_intensity: [[0.0; 4]; MAX_DYNAMIC_POINT_LIGHTS],
-            smoke_pos_radius: [[0.0; 4]; MAX_SMOKE_SHADOW_SPHERES],
-            smoke_opacities: [[0.0; 4]; 2],
+            smoke_pos_radius: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
+            smoke_opacities: [[0.0; 4]; 4],
+            smoke_shadow_u: [1.0, 0.0, 0.0, 0.0],
+            smoke_shadow_v: [0.0, 1.0, 0.0, 0.0],
+            smoke_shadow_sun: [0.0, 0.0, 1.0, 0.0],
+            smoke_shadow_rects: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
+            smoke_shadow_depths: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
         }
     }
 }
@@ -451,56 +547,12 @@ pub struct ShadowPassUniforms {
     pub light_dir_flags: [f32; 4],
 }
 
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct SmokeMeshVertex {
-    pos: [f32; 3],
-    normal: [f32; 3],
-}
-
-impl SmokeMeshVertex {
-    const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Vertex,
-        attributes: &[
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 0,
-                shader_location: 0,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x3,
-                offset: 12,
-                shader_location: 1,
-            },
-        ],
-    };
-}
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-struct SmokeInstanceData {
-    center_radius: [f32; 4],
-    opacity_pad: [f32; 4],
-}
-
-impl SmokeInstanceData {
-    const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
-        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-        step_mode: wgpu::VertexStepMode::Instance,
-        attributes: &[
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 0,
-                shader_location: 2,
-            },
-            wgpu::VertexAttribute {
-                format: wgpu::VertexFormat::Float32x4,
-                offset: 16,
-                shader_location: 3,
-            },
-        ],
-    };
+#[derive(Debug, Clone, Copy)]
+struct SmokeShadowTileSlot {
+    id: u64,
+    revision: u64,
+    carved: bool,
+    projection: SmokeVoxelShadowProjection,
 }
 
 #[derive(Debug, Clone)]
@@ -595,14 +647,17 @@ pub struct ShadowSystem {
     map_cutout_pipeline: wgpu::RenderPipeline,
     actor_opaque_pipeline: wgpu::RenderPipeline,
     actor_cutout_pipeline: wgpu::RenderPipeline,
-    smoke_pipeline: wgpu::RenderPipeline,
 
-    // Procedural unit sphere mesh + instanced smoke buffer.
-    smoke_vb: wgpu::Buffer,
-    smoke_ib: wgpu::Buffer,
-    smoke_index_count: u32,
-    smoke_instance_buf: wgpu::Buffer,
-    active_smoke_count: u32,
+    // 48x48x16 Rg8Unorm voxel-projected smoke sun shadow atlas (`968dc392:smokeSunShadows.ts`).
+    smoke_atlas_tex: wgpu::Texture,
+    smoke_tiles: [Option<SmokeShadowTileSlot>; MAX_SMOKE_SHADOW_CASTERS],
+    smoke_voxel_sun_src: Vec3,
+    smoke_voxel_u: Vec3,
+    smoke_voxel_v: Vec3,
+    active_smoke_voxel_count: usize,
+    smoke_core_grid: Vec<f32>,
+    smoke_expanded_grid: Vec<f32>,
+    smoke_tile_scratch: Vec<u8>,
 
     // Frame & cache state.
     cascades: [CascadeState; 2],
@@ -618,7 +673,7 @@ impl std::fmt::Debug for ShadowSystem {
             .field("sun_enabled", &self.sun_enabled)
             .field("active_sun_cascades", &self.active_sun_cascades)
             .field("active_local_count", &self.active_local_count)
-            .field("active_smoke_count", &self.active_smoke_count)
+            .field("active_smoke_voxel_count", &self.active_smoke_voxel_count)
             .finish_non_exhaustive()
     }
 }
@@ -752,6 +807,42 @@ impl ShadowSystem {
             ..Default::default()
         });
 
+        // 3b. 48x48x16 Rg8Unorm Voxel-Projected Smoke Sun Shadow Atlas + linear clamp sampler.
+        let smoke_atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("shadow-smoke-voxel-atlas"),
+            size: wgpu::Extent3d {
+                width: SMOKE_SHADOW_TILE_EDGE,
+                height: SMOKE_SHADOW_TILE_EDGE,
+                depth_or_array_layers: MAX_SMOKE_SHADOW_CASTERS as u32,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rg8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        let smoke_atlas_view = smoke_atlas_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("shadow-smoke-voxel-atlas-view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            base_array_layer: 0,
+            array_layer_count: Some(MAX_SMOKE_SHADOW_CASTERS as u32),
+            ..Default::default()
+        });
+        let smoke_atlas_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("shadow-smoke-voxel-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            ..Default::default()
+        });
+
         // 4. `@group(3)` Shadow sampling uniforms & bind group.
         let uniforms = ShadowSystemUniforms::default();
         let sample_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -779,6 +870,14 @@ impl ShadowSystem {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: wgpu::BindingResource::Sampler(&cmp_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&smoke_atlas_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&smoke_atlas_sampler),
                 },
             ],
         });
@@ -877,11 +976,6 @@ impl ShadowSystem {
                 Some(&actor_skin_bgl),
                 Some(actor_mat_bgl),
             ],
-            immediate_size: 0,
-        });
-        let smoke_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("shadow-smoke-pl"),
-            bind_group_layouts: &[Some(&pass_bgl)],
             immediate_size: 0,
         });
 
@@ -988,53 +1082,13 @@ impl ShadowSystem {
                     targets: &[],
                 }),
                 primitive: double_sided_primitive,
-                depth_stencil: Some(depth_state.clone()),
+                depth_stencil: Some(depth_state),
                 multisample: single_sample,
                 multiview_mask: None,
                 cache,
             });
 
-        let smoke_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("shadow-smoke-sphere-pipeline"),
-            layout: Some(&smoke_pl),
-            vertex: wgpu::VertexState {
-                module: &shadow_shader,
-                entry_point: Some("vs_smoke_shadow"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(SmokeMeshVertex::LAYOUT), Some(SmokeInstanceData::LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shadow_shader,
-                entry_point: Some("fs_smoke_shadow"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[],
-            }),
-            primitive: double_sided_primitive,
-            depth_stencil: Some(depth_state),
-            multisample: single_sample,
-            multiview_mask: None,
-            cache,
-        });
-
-        // 7. Procedural low-poly unit sphere mesh + smoke instance buffer.
-        let (smoke_verts, smoke_indices) = build_unit_sphere(12, 8);
-        let smoke_vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("shadow-smoke-sphere-vb"),
-            contents: bytemuck::cast_slice(&smoke_verts),
-            usage: wgpu::BufferUsages::VERTEX,
-        });
-        let smoke_ib = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("shadow-smoke-sphere-ib"),
-            contents: bytemuck::cast_slice(&smoke_indices),
-            usage: wgpu::BufferUsages::INDEX,
-        });
-        let smoke_instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("shadow-smoke-instances"),
-            size: (MAX_SMOKE_SHADOW_SPHERES * std::mem::size_of::<SmokeInstanceData>()) as u64,
-            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
+        let smoke_voxels = SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
         Self {
             sample_bgl,
             sample_bg,
@@ -1055,12 +1109,15 @@ impl ShadowSystem {
             map_cutout_pipeline,
             actor_opaque_pipeline,
             actor_cutout_pipeline,
-            smoke_pipeline,
-            smoke_vb,
-            smoke_ib,
-            smoke_index_count: smoke_indices.len() as u32,
-            smoke_instance_buf,
-            active_smoke_count: 0,
+            smoke_atlas_tex,
+            smoke_tiles: [None; MAX_SMOKE_SHADOW_CASTERS],
+            smoke_voxel_sun_src: Vec3::ZERO,
+            smoke_voxel_u: Vec3::X,
+            smoke_voxel_v: Vec3::Y,
+            active_smoke_voxel_count: 0,
+            smoke_core_grid: vec![0.0; smoke_voxels],
+            smoke_expanded_grid: vec![0.0; smoke_voxels],
+            smoke_tile_scratch: vec![0u8; SMOKE_SHADOW_TILE_BYTES],
             cascades: [
                 CascadeState::new(SUN_CASCADE_0_SIZE),
                 CascadeState::new(SUN_CASCADE_1_SIZE),
@@ -1109,10 +1166,242 @@ impl ShadowSystem {
         &self.local_depth_tex
     }
 
+    /// Returns the `48 × 48 × 16` `Rg8Unorm` voxel-projected smoke sun shadow atlas texture.
+    pub fn smoke_atlas_texture(&self) -> &wgpu::Texture {
+        &self.smoke_atlas_tex
+    }
+
+    /// Returns the number of currently active voxel-projected smoke shadow casters (`0..=16`).
+    pub const fn active_smoke_voxel_count(&self) -> usize {
+        self.active_smoke_voxel_count
+    }
+
     /// Returns the vertex-only skinned actor depth pipeline (exposed for callers with purely
     /// opaque actor meshes and pipeline compilation verification).
     pub fn actor_opaque_pipeline(&self) -> &wgpu::RenderPipeline {
         &self.actor_opaque_pipeline
+    }
+
+    /// Projects up to [`MAX_SMOKE_SHADOW_CASTERS`] (`16`) active 32³ volumetric smoke voxel fields
+    /// along `sun_dir_world` into the `48 × 48 × 16` `Rg8Unorm` shadow atlas and updates `@group(3)`
+    /// uniforms (`968dc392:smokeSunShadows.ts`).
+    ///
+    /// Active HE [`SmokeBlastHole`]s and [`SmokeBulletTunnel`]s are carved directly into the
+    /// projected 32³ density grids so grenade blast holes and bullet tunnels punch light straight
+    /// through the smoke shadow.
+    pub fn update_smoke_voxel_casters(
+        &mut self,
+        queue: &wgpu::Queue,
+        sun_dir_world: Vec3,
+        camera: Option<&CameraMatrices>,
+        casters: &[ShadowSmokeVoxelCaster<'_>],
+        blast_holes: &[SmokeBlastHole],
+        bullet_tunnels: &[SmokeBulletTunnel],
+    ) -> usize {
+        let sun_len_sq = sun_dir_world.length_squared();
+        if !sun_len_sq.is_finite() || sun_len_sq < SUN_DIR_LEN_SQ_EPS || casters.is_empty() {
+            self.active_smoke_voxel_count = 0;
+            self.uniforms.smoke_shadow_u[3] = 0.0;
+            queue.write_buffer(&self.sample_uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+            return 0;
+        }
+
+        let sun_w = sun_dir_world / sun_len_sq.sqrt();
+        // Convert renderer Y-up sun direction to Source Z-up: `(x, -z, y)`.
+        let sun_src = Vec3::new(sun_w.x, -sun_w.z, sun_w.y).normalize();
+        if self.smoke_voxel_sun_src.distance_squared(sun_src) > 1e-8 {
+            self.smoke_tiles = [None; MAX_SMOKE_SHADOW_CASTERS];
+            let (u, v) = build_smoke_shadow_basis(sun_src);
+            self.smoke_voxel_sun_src = sun_src;
+            self.smoke_voxel_u = u;
+            self.smoke_voxel_v = v;
+        }
+        let basis = [self.smoke_voxel_u, self.smoke_voxel_v, self.smoke_voxel_sun_src];
+
+        // Collect valid casters with non-empty voxel runs and positive opacity.
+        let mut eligible: Vec<usize> = casters
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, c)| {
+                if c.opacity.is_finite() && c.opacity > 0.01 && !c.core_runs.is_empty() {
+                    Some(idx)
+                } else {
+                    None
+                }
+            })
+            .collect();
+
+        if eligible.is_empty() {
+            self.active_smoke_voxel_count = 0;
+            self.uniforms.smoke_shadow_u[3] = 0.0;
+            queue.write_buffer(&self.sample_uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+            return 0;
+        }
+
+        // Rank casters when over budget (> 16) matching `SMOKE_SUN_SHADOW_CONFIG.ranking`.
+        let mut selected: Vec<(usize, f32)> = if eligible.len() > MAX_SMOKE_SHADOW_CASTERS {
+            let frustum = camera.map(|cam| extract_shadow_frustum_planes(cam.view_proj));
+            let eye = camera.map(|cam| cam.eye);
+            let mut ranked: Vec<(usize, f32)> = eligible
+                .drain(..)
+                .map(|idx| {
+                    let c = &casters[idx];
+                    let score = smoke_caster_rank_score(c, frustum.as_ref(), eye);
+                    (idx, score)
+                })
+                .collect();
+            ranked.sort_by(|a, b| {
+                b.1.total_cmp(&a.1)
+                    .then_with(|| casters[b.0].id.cmp(&casters[a.0].id))
+            });
+            let cutoff = ranked[MAX_SMOKE_SHADOW_CASTERS].1;
+            ranked
+                .into_iter()
+                .take(MAX_SMOKE_SHADOW_CASTERS)
+                .map(|(idx, score)| {
+                    let w = if cutoff > 0.0 {
+                        smoothstep_f32(
+                            cutoff,
+                            cutoff * (1.0 + SMOKE_RANK_CAP_FADE_MARGIN),
+                            score,
+                        )
+                    } else {
+                        1.0
+                    };
+                    (idx, w)
+                })
+                .collect()
+        } else {
+            eligible.into_iter().map(|idx| (idx, 1.0)).collect()
+        };
+
+        // Evict dead tile slots so stable smoke IDs retain their atlas layer across frames.
+        for slot in &mut self.smoke_tiles {
+            if let Some(tile) = slot
+                && !selected.iter().any(|&(idx, _)| casters[idx].id == tile.id)
+            {
+                *slot = None;
+            }
+        }
+
+        let mut rects = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_CASTERS];
+        let mut depths = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_CASTERS];
+        let mut count = 0usize;
+
+        for (idx, rank_weight) in selected.drain(..) {
+            let caster = &casters[idx];
+            let has_cavities = smoke_volume_intersects_cavities(
+                caster.origin_source,
+                blast_holes,
+                bullet_tunnels,
+            );
+
+            let layer = if let Some(pos) = self
+                .smoke_tiles
+                .iter()
+                .position(|t| t.is_some_and(|slot| slot.id == caster.id))
+            {
+                pos
+            } else if let Some(free) = self.smoke_tiles.iter().position(Option::is_none) {
+                free
+            } else {
+                continue;
+            };
+
+            let cache_hit = !has_cavities
+                && self.smoke_tiles[layer].is_some_and(|slot| {
+                    slot.id == caster.id && slot.revision == caster.revision && !slot.carved
+                });
+
+            let projection = if cache_hit {
+                self.smoke_tiles[layer].expect("cache hit").projection
+            } else {
+                let Some(proj) = project_smoke_voxels_into_scratch(
+                    caster.origin_source,
+                    caster.core_runs,
+                    caster.expanded_runs,
+                    basis,
+                    if has_cavities { blast_holes } else { &[] },
+                    if has_cavities { bullet_tunnels } else { &[] },
+                    &mut self.smoke_core_grid,
+                    &mut self.smoke_expanded_grid,
+                    &mut self.smoke_tile_scratch,
+                ) else {
+                    self.smoke_tiles[layer] = None;
+                    continue;
+                };
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.smoke_atlas_tex,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: 0,
+                            z: layer as u32,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    &self.smoke_tile_scratch,
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(SMOKE_SHADOW_TILE_EDGE * SMOKE_SHADOW_CHANNELS as u32),
+                        rows_per_image: Some(SMOKE_SHADOW_TILE_EDGE),
+                    },
+                    wgpu::Extent3d {
+                        width: SMOKE_SHADOW_TILE_EDGE,
+                        height: SMOKE_SHADOW_TILE_EDGE,
+                        depth_or_array_layers: 1,
+                    },
+                );
+                self.smoke_tiles[layer] = Some(SmokeShadowTileSlot {
+                    id: caster.id,
+                    revision: caster.revision,
+                    carved: has_cavities,
+                    projection: proj,
+                });
+                proj
+            };
+
+            let src = Vec3::from_array(caster.origin_source);
+            let op = caster.opacity.clamp(0.0, 1.0);
+            rects[count] = [
+                self.smoke_voxel_u.dot(src) + projection.minimum[0],
+                self.smoke_voxel_v.dot(src) + projection.minimum[1],
+                projection.inverse_span[0],
+                projection.inverse_span[1],
+            ];
+            depths[count] = [
+                self.smoke_voxel_sun_src.dot(src) + projection.minimum[2],
+                projection.inverse_span[2],
+                op * op * rank_weight,
+                layer as f32,
+            ];
+            count += 1;
+        }
+
+        self.active_smoke_voxel_count = count;
+        self.uniforms.smoke_shadow_u = [
+            self.smoke_voxel_u.x,
+            self.smoke_voxel_u.y,
+            self.smoke_voxel_u.z,
+            count as f32,
+        ];
+        self.uniforms.smoke_shadow_v = [
+            self.smoke_voxel_v.x,
+            self.smoke_voxel_v.y,
+            self.smoke_voxel_v.z,
+            0.0,
+        ];
+        self.uniforms.smoke_shadow_sun = [
+            self.smoke_voxel_sun_src.x,
+            self.smoke_voxel_sun_src.y,
+            self.smoke_voxel_sun_src.z,
+            0.0,
+        ];
+        self.uniforms.smoke_shadow_rects = rects;
+        self.uniforms.smoke_shadow_depths = depths;
+        queue.write_buffer(&self.sample_uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+        count
     }
 
     /// Computes texel-snapped sun cascade frustums, checks static-world depth cache validity,
@@ -1252,13 +1541,12 @@ impl ShadowSystem {
         // Select up to 4 closest active combat dynamic point lights.
         let selected_points = select_dynamic_point_lights(input.point_lights, input.camera.eye);
 
-        // Pack up to 8 volumetric smoke shadow casters & upload GPU instance buffer.
-        let mut smoke_instances = [SmokeInstanceData::zeroed(); MAX_SMOKE_SHADOW_SPHERES];
-        let mut smoke_pos_radius = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_SPHERES];
-        let mut smoke_opacities = [[0.0_f32; 4]; 2];
+        // Pack up to 16 volumetric smoke shadow spheres for analytic fallback (when voxel atlas is inactive).
+        let mut smoke_pos_radius = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_CASTERS];
+        let mut smoke_opacities = [[0.0_f32; 4]; 4];
         let mut smoke_count = 0usize;
         for sphere in input.smoke_spheres {
-            if smoke_count >= MAX_SMOKE_SHADOW_SPHERES {
+            if smoke_count >= MAX_SMOKE_SHADOW_CASTERS {
                 break;
             }
             if !sphere.radius.is_finite()
@@ -1276,20 +1564,29 @@ impl ShadowSystem {
                 sphere.radius,
             ];
             smoke_opacities[smoke_count / 4][smoke_count % 4] = opacity;
-            smoke_instances[smoke_count] = SmokeInstanceData {
-                center_radius: smoke_pos_radius[smoke_count],
-                opacity_pad: [opacity, 0.0, 0.0, 0.0],
-            };
             smoke_count += 1;
         }
-        self.active_smoke_count = smoke_count as u32;
-        if smoke_count > 0 {
-            queue.write_buffer(
-                &self.smoke_instance_buf,
-                0,
-                bytemuck::cast_slice(&smoke_instances[..smoke_count]),
-            );
-        }
+
+        // Preserve any active voxel-projected smoke shadow uniforms unless sun shadows are disabled.
+        let (smoke_shadow_u, smoke_shadow_v, smoke_shadow_sun, smoke_shadow_rects, smoke_shadow_depths) =
+            if sun_valid {
+                (
+                    self.uniforms.smoke_shadow_u,
+                    self.uniforms.smoke_shadow_v,
+                    self.uniforms.smoke_shadow_sun,
+                    self.uniforms.smoke_shadow_rects,
+                    self.uniforms.smoke_shadow_depths,
+                )
+            } else {
+                self.active_smoke_voxel_count = 0;
+                (
+                    [1.0, 0.0, 0.0, 0.0],
+                    [0.0, 1.0, 0.0, 0.0],
+                    [0.0, 0.0, 1.0, 0.0],
+                    [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
+                    [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
+                )
+            };
 
         // Assemble final `ShadowSystemUniforms`.
         let view_r2 = input.camera.view.row(2);
@@ -1352,10 +1649,21 @@ impl ShadowSystem {
             local_matrices,
             local_tiles: LOCAL_ATLAS_TILES,
             local_slots,
+            local_atlas_params: [
+                1.0 / LOCAL_SHADOW_ATLAS_SIZE as f32,
+                LOCAL_SHADOW_ATLAS_SIZE as f32,
+                0.0,
+                0.0,
+            ],
             point_pos_radius,
             point_color_intensity,
             smoke_pos_radius,
             smoke_opacities,
+            smoke_shadow_u,
+            smoke_shadow_v,
+            smoke_shadow_sun,
+            smoke_shadow_rects,
+            smoke_shadow_depths,
         };
         queue.write_buffer(&self.sample_uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
 
@@ -1384,8 +1692,7 @@ impl ShadowSystem {
         }
         let has_dynamic_props = dynamic_props.iter().any(|p| p.visible && !p.batches.is_empty());
         let has_actors = actors.is_some_and(|a| !a.draws.is_empty());
-        let has_smoke = self.active_smoke_count > 0;
-        let has_dynamic = has_dynamic_props || has_actors || has_smoke;
+        let has_dynamic = has_dynamic_props || has_actors;
 
         for c in 0..self.active_sun_cascades {
             let size = self.cascades[c].size;
@@ -1501,14 +1808,6 @@ impl ShadowSystem {
                         &self.sun_pass_bgs[c],
                         actor_list,
                     );
-                }
-                if has_smoke {
-                    pass.set_pipeline(&self.smoke_pipeline);
-                    pass.set_bind_group(0, &self.sun_pass_bgs[c], &[]);
-                    pass.set_vertex_buffer(0, self.smoke_vb.slice(..));
-                    pass.set_vertex_buffer(1, self.smoke_instance_buf.slice(..));
-                    pass.set_index_buffer(self.smoke_ib.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..self.smoke_index_count, 0, 0..self.active_smoke_count);
                 }
                 self.cascades[c].combined_is_static = false;
             } else {
@@ -2052,34 +2351,547 @@ fn select_dynamic_point_lights(
         .collect()
 }
 
-/// Builds a compact indexed unit UV-sphere mesh for instanced smoke shadow casters.
-fn build_unit_sphere(segments: u32, rings: u32) -> (Vec<SmokeMeshVertex>, Vec<u32>) {
-    let mut verts = Vec::with_capacity(((rings + 1) * (segments + 1)) as usize);
-    let mut indices = Vec::with_capacity((rings * segments * 6) as usize);
+/// Builds the orthonormal `(u, v)` Source-space basis perpendicular to unit `sun_src`
+/// matching `968dc392:smokeSunShadows.ts::SmokeSunShadows::setSun`.
+pub fn build_smoke_shadow_basis(sun_src: Vec3) -> (Vec3, Vec3) {
+    let sun = sun_src.normalize_or_zero();
+    let vertical = sun.z.abs() > SMOKE_PROJ_VERTICAL_SUN_DOT_THRESHOLD;
+    let ref_axis = if vertical { Vec3::X } else { Vec3::Z };
+    let u = ref_axis.cross(sun).normalize();
+    let v = sun.cross(u).normalize();
+    (u, v)
+}
 
-    for r in 0..=rings {
-        let phi = std::f32::consts::PI * (r as f32 / rings as f32);
-        let sin_p = phi.sin();
-        let cos_p = phi.cos();
-        for s in 0..=segments {
-            let theta = std::f32::consts::TAU * (s as f32 / segments as f32);
-            let n = [sin_p * theta.cos(), cos_p, sin_p * theta.sin()];
-            verts.push(SmokeMeshVertex { pos: n, normal: n });
+/// Projects a 32³ volumetric smoke voxel field along `sun_dir_world` into a `48 × 48 × 2ch`
+/// (`Rg8Unorm`) shadow tile matching `968dc392:smokeSunShadows.ts::projectVoxels` 1:1.
+///
+/// Returns `None` if `core_runs` has no occupied voxels or `sun_dir_world` is degenerate.
+pub fn project_smoke_voxels_to_tile(
+    origin_source: [f32; 3],
+    core_runs: &[SmokeVoxelRun],
+    expanded_runs: &[SmokeVoxelRun],
+    sun_dir_world: Vec3,
+    blast_holes: &[SmokeBlastHole],
+    bullet_tunnels: &[SmokeBulletTunnel],
+) -> Option<(SmokeVoxelShadowProjection, Vec<u8>)> {
+    let sun_len_sq = sun_dir_world.length_squared();
+    if !sun_len_sq.is_finite() || sun_len_sq < SUN_DIR_LEN_SQ_EPS || core_runs.is_empty() {
+        return None;
+    }
+    let sun_w = sun_dir_world / sun_len_sq.sqrt();
+    let sun_src = Vec3::new(sun_w.x, -sun_w.z, sun_w.y).normalize();
+    let (u, v) = build_smoke_shadow_basis(sun_src);
+    let voxels = SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
+    let mut core_grid = vec![0.0_f32; voxels];
+    let mut expanded_grid = vec![0.0_f32; voxels];
+    let mut pixels = vec![0u8; SMOKE_SHADOW_TILE_BYTES];
+    let proj = project_smoke_voxels_into_scratch(
+        origin_source,
+        core_runs,
+        expanded_runs,
+        [u, v, sun_src],
+        blast_holes,
+        bullet_tunnels,
+        &mut core_grid,
+        &mut expanded_grid,
+        &mut pixels,
+    )?;
+    Some((proj, pixels))
+}
+
+#[derive(Debug, Clone, Copy)]
+struct SmokeVoxelBounds {
+    minimum: [f32; 3],
+    maximum: [f32; 3],
+    min_x: f32,
+    min_y: f32,
+    min_z: f32,
+    max_x: f32,
+    max_y: f32,
+    max_z: f32,
+    shadow_density: f32,
+}
+
+fn fit_smoke_shadow_bounds(
+    runs: &[SmokeVoxelRun],
+    basis: [Vec3; 3],
+) -> Option<SmokeVoxelBounds> {
+    let edge = SMOKE_GRID_EDGE;
+    let midpoint = (edge as f32 - 1.0) * 0.5;
+    let mut minimum = [f32::INFINITY; 3];
+    let mut maximum = [f32::NEG_INFINITY; 3];
+    let mut min_x = edge;
+    let mut min_y = edge;
+    let mut min_z = edge;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    let mut max_z = 0usize;
+    let mut mass = 0.0_f32;
+    let mut any = false;
+
+    for run in runs {
+        if run.length == 0 || run.density == 0 {
+            continue;
+        }
+        any = true;
+        mass += f32::from(run.length) * (f32::from(run.density) / 255.0);
+        let start = usize::from(run.start);
+        let end = (start + usize::from(run.length)).min(edge * edge * edge);
+        let mut from = start;
+        while from < end {
+            let row = from / edge;
+            let after_row = (row + 1) * edge;
+            let to = end.min(after_row);
+            let first_x = from % edge;
+            let last_x = (to - 1) % edge;
+            let y = row % edge;
+            let z = row / edge;
+            min_x = min_x.min(first_x);
+            max_x = max_x.max(last_x + 1);
+            min_y = min_y.min(y);
+            max_y = max_y.max(y + 1);
+            min_z = min_z.min(z);
+            max_z = max_z.max(z + 1);
+            let fy = y as f32 - midpoint;
+            let fz = z as f32 - midpoint;
+            let fx0 = first_x as f32 - midpoint;
+            let fx1 = last_x as f32 - midpoint;
+            for i in 0..3 {
+                let axis = basis[i];
+                let first = fx0 * axis.x + fy * axis.y + fz * axis.z;
+                let last = fx1 * axis.x + fy * axis.y + fz * axis.z;
+                minimum[i] = minimum[i].min(first).min(last);
+                maximum[i] = maximum[i].max(first).max(last);
+            }
+            from = to;
         }
     }
 
-    let stride = segments + 1;
-    for r in 0..rings {
-        for s in 0..segments {
-            let i00 = r * stride + s;
-            let i10 = (r + 1) * stride + s;
-            let i11 = (r + 1) * stride + s + 1;
-            let i01 = r * stride + s + 1;
-            indices.extend_from_slice(&[i00, i10, i11, i00, i11, i01]);
+    if !any {
+        return None;
+    }
+
+    for i in 0..3 {
+        let axis = basis[i];
+        let reach = axis.x.abs() + axis.y.abs() + axis.z.abs();
+        minimum[i] -= reach;
+        maximum[i] += reach;
+    }
+
+    Some(SmokeVoxelBounds {
+        minimum,
+        maximum,
+        min_x: (min_x as f32 - 0.5).max(0.0),
+        min_y: (min_y as f32 - 0.5).max(0.0),
+        min_z: (min_z as f32 - 0.5).max(0.0),
+        max_x: (max_x as f32 + 0.5).min(edge as f32),
+        max_y: (max_y as f32 + 0.5).min(edge as f32),
+        max_z: (max_z as f32 + 0.5).min(edge as f32),
+        shadow_density: mass,
+    })
+}
+
+fn fill_smoke_voxel_grid(grid: &mut [f32], runs: &[SmokeVoxelRun]) {
+    grid.fill(0.0);
+    let max_len = grid.len();
+    for run in runs {
+        if run.length == 0 || run.density == 0 {
+            continue;
+        }
+        let start = usize::from(run.start).min(max_len);
+        let end = (start + usize::from(run.length)).min(max_len);
+        let val = f32::from(run.density);
+        grid[start..end].fill(val);
+    }
+}
+
+fn smoothstep_f32(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let denom = edge1 - edge0;
+    if denom.abs() <= 1e-6 {
+        return if x >= edge1 { 1.0 } else { 0.0 };
+    }
+    let t = ((x - edge0) / denom).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+fn smoke_volume_intersects_cavities(
+    origin_source: [f32; 3],
+    blast_holes: &[SmokeBlastHole],
+    bullet_tunnels: &[SmokeBulletTunnel],
+) -> bool {
+    if blast_holes.is_empty() && bullet_tunnels.is_empty() {
+        return false;
+    }
+    let half_span = (SMOKE_GRID_EDGE as f32 * SMOKE_CELL_SIZE) * 0.5;
+    let center_w = source_to_world(origin_source);
+    let min_w = center_w - Vec3::splat(half_span);
+    let max_w = center_w + Vec3::splat(half_span);
+
+    for hole in blast_holes {
+        if hole.carve_strength() <= 0.001 || hole.radius <= 0.5 {
+            continue;
+        }
+        let clamped = hole.position_world.clamp(min_w, max_w);
+        if clamped.distance_squared(hole.position_world) <= hole.radius * hole.radius {
+            return true;
+        }
+    }
+    for tunnel in bullet_tunnels {
+        if tunnel.carve_strength() <= 0.001 || tunnel.radius <= 0.5 {
+            continue;
+        }
+        let t_min = tunnel.start_world.min(tunnel.end_world) - Vec3::splat(tunnel.radius);
+        let t_max = tunnel.start_world.max(tunnel.end_world) + Vec3::splat(tunnel.radius);
+        if t_max.x >= min_w.x
+            && t_min.x <= max_w.x
+            && t_max.y >= min_w.y
+            && t_min.y <= max_w.y
+            && t_max.z >= min_w.z
+            && t_min.z <= max_w.z
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn carve_cavities_in_smoke_grid(
+    grid: &mut [f32],
+    origin_source: [f32; 3],
+    bounds: &SmokeVoxelBounds,
+    blast_holes: &[SmokeBlastHole],
+    bullet_tunnels: &[SmokeBulletTunnel],
+) {
+    if blast_holes.is_empty() && bullet_tunnels.is_empty() {
+        return;
+    }
+    let edge = SMOKE_GRID_EDGE;
+    let half = edge as f32 * 0.5;
+    let z0 = (bounds.min_z.floor() as usize).min(edge);
+    let z1 = (bounds.max_z.ceil() as usize).min(edge);
+    let y0 = (bounds.min_y.floor() as usize).min(edge);
+    let y1 = (bounds.max_y.ceil() as usize).min(edge);
+    let x0 = (bounds.min_x.floor() as usize).min(edge);
+    let x1 = (bounds.max_x.ceil() as usize).min(edge);
+
+    for z in z0..z1 {
+        let src_z = origin_source[2] + (z as f32 + 0.5 - half) * SMOKE_CELL_SIZE;
+        let z_off = z * edge * edge;
+        for y in y0..y1 {
+            let src_y = origin_source[1] + (y as f32 + 0.5 - half) * SMOKE_CELL_SIZE;
+            let zy_off = z_off + y * edge;
+            for x in x0..x1 {
+                let val = &mut grid[zy_off + x];
+                if *val <= 0.0 {
+                    continue;
+                }
+                let src_x = origin_source[0] + (x as f32 + 0.5 - half) * SMOKE_CELL_SIZE;
+                let wp = source_to_world([src_x, src_y, src_z]);
+
+                let mut keep = 1.0_f32;
+                for hole in blast_holes {
+                    let s = hole.carve_strength();
+                    if s <= 0.001 || hole.radius <= 0.5 {
+                        continue;
+                    }
+                    let dist = wp.distance(hole.position_world);
+                    if dist < hole.radius {
+                        let carve = smoothstep_f32(hole.radius, hole.radius * 0.35, dist) * s;
+                        keep *= (1.0 - carve).max(0.0);
+                    }
+                }
+                for tunnel in bullet_tunnels {
+                    let s = tunnel.carve_strength();
+                    if s <= 0.001 || tunnel.radius <= 0.5 {
+                        continue;
+                    }
+                    let ab = tunnel.end_world - tunnel.start_world;
+                    let ab_len2 = ab.length_squared().max(1e-6);
+                    let t = ((wp - tunnel.start_world).dot(ab) / ab_len2).clamp(0.0, 1.0);
+                    let closest = tunnel.start_world + ab * t;
+                    let dist = wp.distance(closest);
+                    if dist < tunnel.radius {
+                        let carve = smoothstep_f32(tunnel.radius, tunnel.radius * 0.25, dist) * s;
+                        keep *= (1.0 - carve).max(0.0);
+                    }
+                }
+                *val *= keep;
+            }
+        }
+    }
+}
+
+#[inline]
+fn sample_smoke_trilinear(grid: &[f32], x: f32, y: f32, z: f32) -> f32 {
+    let edge = SMOKE_GRID_EDGE as i32;
+    let sx = x - 0.5;
+    let sy = y - 0.5;
+    let sz = z - 0.5;
+    let ix = sx.floor() as i32;
+    let iy = sy.floor() as i32;
+    let iz = sz.floor() as i32;
+    let x0 = ix.clamp(0, edge - 1) as usize;
+    let x1 = (ix + 1).clamp(0, edge - 1) as usize;
+    let y0 = iy.clamp(0, edge - 1) as usize * SMOKE_GRID_EDGE;
+    let y1 = (iy + 1).clamp(0, edge - 1) as usize * SMOKE_GRID_EDGE;
+    let z0 = iz.clamp(0, edge - 1) as usize * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
+    let z1 = (iz + 1).clamp(0, edge - 1) as usize * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
+    let fx = sx - ix as f32;
+    let fy = sy - iy as f32;
+    let fz = sz - iz as f32;
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let front = lerp(
+        lerp(grid[z0 + y0 + x0], grid[z0 + y0 + x1], fx),
+        lerp(grid[z0 + y1 + x0], grid[z0 + y1 + x1], fx),
+        fy,
+    );
+    let back = lerp(
+        lerp(grid[z1 + y0 + x0], grid[z1 + y0 + x1], fx),
+        lerp(grid[z1 + y1 + x0], grid[z1 + y1 + x1], fx),
+        fy,
+    );
+    lerp(front, back, fz) / 255.0
+}
+
+#[inline]
+fn distance_to_smoke_cell_face(at: f32, direction: f32, inverse: f32) -> f32 {
+    if direction == 0.0 {
+        return f32::INFINITY;
+    }
+    let next = if direction > 0.0 {
+        at.ceil() - 1.0
+    } else {
+        at.floor() + 1.0
+    };
+    (at - next) * inverse
+}
+
+#[inline]
+fn to_smoke_byte(value: f32) -> u8 {
+    (value.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_smoke_voxels_into_scratch(
+    origin_source: [f32; 3],
+    core_runs: &[SmokeVoxelRun],
+    expanded_runs: &[SmokeVoxelRun],
+    basis: [Vec3; 3],
+    blast_holes: &[SmokeBlastHole],
+    bullet_tunnels: &[SmokeBulletTunnel],
+    core_grid: &mut [f32],
+    expanded_grid: &mut [f32],
+    pixels: &mut [u8],
+) -> Option<SmokeVoxelShadowProjection> {
+    let mut bounds = fit_smoke_shadow_bounds(core_runs, basis)?;
+    let same_channels = std::ptr::eq(core_runs.as_ptr(), expanded_runs.as_ptr())
+        && core_runs.len() == expanded_runs.len();
+
+    fill_smoke_voxel_grid(core_grid, core_runs);
+    carve_cavities_in_smoke_grid(core_grid, origin_source, &bounds, blast_holes, bullet_tunnels);
+    if !same_channels {
+        fill_smoke_voxel_grid(expanded_grid, expanded_runs);
+        carve_cavities_in_smoke_grid(
+            expanded_grid,
+            origin_source,
+            &bounds,
+            blast_holes,
+            bullet_tunnels,
+        );
+    }
+    let exp_slice: &[f32] = if same_channels {
+        core_grid
+    } else {
+        expanded_grid
+    };
+
+    let [u, v, sun] = basis;
+    let tile_edge = SMOKE_SHADOW_TILE_EDGE as usize;
+    // Keep a transparent 1px border around each 48x48 tile for bilinear filtering.
+    let du = (bounds.maximum[0] - bounds.minimum[0]) / (tile_edge - 2) as f32;
+    let dv = (bounds.maximum[1] - bounds.minimum[1]) / (tile_edge - 2) as f32;
+    let start_depth = bounds.minimum[2];
+    let depth_span = (bounds.maximum[2] - start_depth).max(1e-4);
+    if du <= 1e-6 || dv <= 1e-6 {
+        return None;
+    }
+    bounds.minimum[0] -= du;
+    bounds.minimum[1] -= dv;
+
+    let half = SMOKE_GRID_EDGE as f32 * 0.5;
+    let depth_end = start_depth + depth_span;
+    let step_x = if sun.x == 0.0 { 0.0 } else { sun.x.signum() };
+    let step_y = if sun.y == 0.0 { 0.0 } else { sun.y.signum() };
+    let step_z = if sun.z == 0.0 { 0.0 } else { sun.z.signum() };
+    let inv_x = if step_x == 0.0 { 0.0 } else { 1.0 / sun.x };
+    let inv_y = if step_y == 0.0 { 0.0 } else { 1.0 / sun.y };
+    let inv_z = if step_z == 0.0 { 0.0 } else { 1.0 / sun.z };
+    let cell_x = inv_x.abs();
+    let cell_y = inv_y.abs();
+    let cell_z = inv_z.abs();
+
+    pixels.fill(0);
+    for y in 1..(tile_edge - 1) {
+        let t = bounds.minimum[1] + (y as f32 + 0.5) * dv;
+        for x in 1..(tile_edge - 1) {
+            let s = bounds.minimum[0] + (x as f32 + 0.5) * du;
+            let origin_x = u.x * s + v.x * t + half;
+            let origin_y = u.y * s + v.y * t + half;
+            let origin_z = u.z * s + v.z * t + half;
+            if (step_x == 0.0 && (origin_x < bounds.min_x || origin_x > bounds.max_x))
+                || (step_y == 0.0 && (origin_y < bounds.min_y || origin_y > bounds.max_y))
+                || (step_z == 0.0 && (origin_z < bounds.min_z || origin_z > bounds.max_z))
+            {
+                continue;
+            }
+            let ex0 = if step_x == 0.0 {
+                f32::NEG_INFINITY
+            } else {
+                ((if step_x > 0.0 { bounds.min_x } else { bounds.max_x }) - origin_x) * inv_x
+            };
+            let ey0 = if step_y == 0.0 {
+                f32::NEG_INFINITY
+            } else {
+                ((if step_y > 0.0 { bounds.min_y } else { bounds.max_y }) - origin_y) * inv_y
+            };
+            let ez0 = if step_z == 0.0 {
+                f32::NEG_INFINITY
+            } else {
+                ((if step_z > 0.0 { bounds.min_z } else { bounds.max_z }) - origin_z) * inv_z
+            };
+            let entry = start_depth.max(ex0).max(ey0).max(ez0);
+
+            let ex1 = if step_x == 0.0 {
+                f32::INFINITY
+            } else {
+                ((if step_x > 0.0 { bounds.max_x } else { bounds.min_x }) - origin_x) * inv_x
+            };
+            let ey1 = if step_y == 0.0 {
+                f32::INFINITY
+            } else {
+                ((if step_y > 0.0 { bounds.max_y } else { bounds.min_y }) - origin_y) * inv_y
+            };
+            let ez1 = if step_z == 0.0 {
+                f32::INFINITY
+            } else {
+                ((if step_z > 0.0 { bounds.max_z } else { bounds.min_z }) - origin_z) * inv_z
+            };
+            let exit = depth_end.min(ex1).min(ey1).min(ez1);
+            if exit <= entry {
+                continue;
+            }
+
+            let mut next_x = distance_to_smoke_cell_face(origin_x + sun.x * exit, sun.x, inv_x);
+            let mut next_y = distance_to_smoke_cell_face(origin_y + sun.y * exit, sun.y, inv_y);
+            let mut next_z = distance_to_smoke_cell_face(origin_z + sun.z * exit, sun.z, inv_z);
+            let mut depth = exit;
+            // Traverse from the sun toward the first core voxel hit (`coreHitDensity = 0.025`).
+            while depth > entry {
+                if sample_smoke_trilinear(
+                    core_grid,
+                    origin_x + sun.x * depth,
+                    origin_y + sun.y * depth,
+                    origin_z + sun.z * depth,
+                ) > SMOKE_PROJ_CORE_HIT_DENSITY
+                {
+                    break;
+                }
+                if next_x <= next_y && next_x <= next_z {
+                    depth = exit - next_x;
+                    next_x += cell_x;
+                } else if next_y <= next_z {
+                    depth = exit - next_y;
+                    next_y += cell_y;
+                } else {
+                    depth = exit - next_z;
+                    next_z += cell_z;
+                }
+            }
+            if depth <= entry {
+                continue;
+            }
+
+            // 4 expanded-field taps (`blockerTapCount = 4`, `blockerSampleStep = 1.5`).
+            let mut density = 0.0_f32;
+            for tap in 0..SMOKE_PROJ_BLOCKER_TAP_COUNT {
+                let at = depth - tap as f32 * SMOKE_PROJ_BLOCKER_SAMPLE_STEP;
+                if at < entry {
+                    break;
+                }
+                density += sample_smoke_trilinear(
+                    exp_slice,
+                    origin_x + sun.x * at,
+                    origin_y + sun.y * at,
+                    origin_z + sun.z * at,
+                );
+            }
+            let pixel = SMOKE_SHADOW_CHANNELS * (x + tile_edge * y);
+            let weight = (SMOKE_PROJ_DENSITY_GAIN * density).min(1.0);
+            pixels[pixel] = to_smoke_byte(weight);
+            // Premultiply normalized blocker depth so empty texels do not pull the blocker forward.
+            let norm_depth =
+                ((depth + SMOKE_PROJ_BLOCKER_DEPTH_BIAS - start_depth) / depth_span).min(1.0);
+            pixels[pixel + 1] = to_smoke_byte(weight * norm_depth);
         }
     }
 
-    (verts, indices)
+    Some(SmokeVoxelShadowProjection {
+        minimum: [
+            bounds.minimum[0] * SMOKE_CELL_SIZE,
+            bounds.minimum[1] * SMOKE_CELL_SIZE,
+            bounds.minimum[2] * SMOKE_CELL_SIZE,
+        ],
+        inverse_span: [
+            1.0 / (du * tile_edge as f32 * SMOKE_CELL_SIZE),
+            1.0 / (dv * tile_edge as f32 * SMOKE_CELL_SIZE),
+            1.0 / (depth_span * SMOKE_CELL_SIZE),
+        ],
+        shadow_density: bounds.shadow_density,
+    })
+}
+
+fn extract_shadow_frustum_planes(vp: Mat4) -> [Vec4; 6] {
+    let r0 = vp.row(0);
+    let r1 = vp.row(1);
+    let r2 = vp.row(2);
+    let r3 = vp.row(3);
+    let raw = [r3 + r0, r3 - r0, r3 + r1, r3 - r1, r2, r3 - r2];
+    raw.map(|p| {
+        let len = p.truncate().length().max(1e-6);
+        p / len
+    })
+}
+
+fn smoke_caster_rank_score(
+    caster: &ShadowSmokeVoxelCaster<'_>,
+    frustum: Option<&[Vec4; 6]>,
+    eye: Option<Vec3>,
+) -> f32 {
+    let mass: f32 = caster
+        .core_runs
+        .iter()
+        .map(|r| f32::from(r.length) * (f32::from(r.density) / 255.0))
+        .sum();
+    let op = caster.opacity.clamp(0.0, 1.0);
+    let density = op * op * mass;
+    let (Some(planes), Some(cam_eye)) = (frustum, eye) else {
+        return density;
+    };
+    let center = source_to_world(caster.origin_source);
+    let half = (SMOKE_GRID_EDGE as f32 * SMOKE_CELL_SIZE) * 0.5;
+    let min_w = center - Vec3::splat(half);
+    let max_w = center + Vec3::splat(half);
+    let mut visibility = f32::INFINITY;
+    for plane in planes {
+        let sx = if plane.x < 0.0 { min_w.x } else { max_w.x };
+        let sy = if plane.y < 0.0 { min_w.y } else { max_w.y };
+        let sz = if plane.z < 0.0 { min_w.z } else { max_w.z };
+        visibility = visibility.min(plane.x * sx + plane.y * sy + plane.z * sz + plane.w);
+    }
+    let in_view = smoothstep_f32(-SMOKE_RANK_VISIBILITY_FADE, SMOKE_RANK_VISIBILITY_FADE, visibility);
+    let dist_sq = center.distance_squared(cam_eye);
+    density * (SMOKE_RANK_OFFSCREEN_BASE_WEIGHT + SMOKE_RANK_IN_VIEW_BONUS_WEIGHT * in_view)
+        / (1.0 + dist_sq / SMOKE_RANK_DISTANCE_SCALE_SQ)
 }
 
 #[cfg(test)]
@@ -2210,7 +3022,7 @@ mod tests {
 
     #[test]
     fn uniform_struct_sizes_match_wgsl_std140_layout() {
-        assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 864);
+        assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 1600);
         assert_eq!(std::mem::size_of::<ShadowPassUniforms>(), 96);
         assert_eq!(std::mem::size_of::<ShadowSystemUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<ShadowPassUniforms>() % 16, 0);
@@ -2695,5 +3507,367 @@ mod tests {
         assert_eq!(report_off.active_cascades, 0);
         assert_eq!(report_off.local_shadow_count, 0);
         assert!((shadows.uniforms().sun_right_mode[3] - 0.0).abs() < 1e-6);
+    }
+
+    fn build_dense_smoke_sphere_runs(radius_cells: f32) -> Vec<SmokeVoxelRun> {
+        let mut runs = Vec::new();
+        let edge = SMOKE_GRID_EDGE;
+        let center = (edge as f32 - 1.0) * 0.5;
+        let r2 = radius_cells * radius_cells;
+        for z in 0..edge {
+            for y in 0..edge {
+                let mut x = 0;
+                while x < edge {
+                    let dx = x as f32 - center;
+                    let dy = y as f32 - center;
+                    let dz = z as f32 - center;
+                    if dx * dx + dy * dy + dz * dz <= r2 {
+                        let start = (x + edge * (y + edge * z)) as u16;
+                        let mut len = 1u16;
+                        x += 1;
+                        while x < edge {
+                            let dx2 = x as f32 - center;
+                            if dx2 * dx2 + dy * dy + dz * dz <= r2 {
+                                len += 1;
+                                x += 1;
+                            } else {
+                                break;
+                            }
+                        }
+                        runs.push(SmokeVoxelRun {
+                            start,
+                            length: len,
+                            density: 220,
+                        });
+                    } else {
+                        x += 1;
+                    }
+                }
+            }
+        }
+        runs
+    }
+
+    #[test]
+    fn voxel_smoke_sun_shadow_16_casters_cavity_carve_and_single_occlusion_verify() {
+        let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+        let shadow_bgl = create_shadow_sample_bgl(&gpu.device);
+        let map_pipelines = MapFullPipelines::new(&gpu, &shadow_bgl);
+        let actor_pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
+        let mut shadows = ShadowSystem::new(
+            &gpu,
+            &map_pipelines.material_bgl,
+            &actor_pipelines.material_bgl,
+        );
+
+        let sun_dir = Vec3::new(0.0, 1.0, 0.0); // Straight overhead sun in Y-up => Source +Z
+        let sphere_runs = build_dense_smoke_sphere_runs(7.0);
+        let origin_src = [0.0, 0.0, 160.0];
+
+        // 1. Verify CPU 48x48x2ch voxel projection produces dense center weight & valid depth,
+        //    and that an HE SmokeBlastHole punches a transparent cavity through the center!
+        let (proj_solid, tile_solid) = project_smoke_voxels_to_tile(
+            origin_src,
+            &sphere_runs,
+            &sphere_runs,
+            sun_dir,
+            &[],
+            &[],
+        )
+        .expect("solid voxel tile");
+        assert_eq!(tile_solid.len(), SMOKE_SHADOW_TILE_BYTES);
+        let center_px = 2 * (24 + 48 * 24);
+        assert!(
+            tile_solid[center_px] > 200,
+            "expected dense smoke shadow core weight, got {}",
+            tile_solid[center_px]
+        );
+        assert!(
+            tile_solid[center_px + 1] > 10,
+            "expected non-zero premultiplied blocker depth, got {}",
+            tile_solid[center_px + 1]
+        );
+        assert!(proj_solid.inverse_span[0] > 0.0 && proj_solid.inverse_span[2] > 0.0);
+
+        // A bullet tunnel piercing along the sun ray & an HE blast cavity spanning the cloud core
+        // must both carve light cleanly through the center of the projected 48x48x2ch shadow tile!
+        let center_w = source_to_world(origin_src);
+        let tunnel = SmokeBulletTunnel {
+            start_world: center_w - Vec3::Y * 220.0,
+            end_world: center_w + Vec3::Y * 220.0,
+            radius: 75.0,
+            age_sec: 0.05,
+            duration_sec: 0.42,
+        };
+        let (_proj_tunnel, tile_tunnel) = project_smoke_voxels_to_tile(
+            origin_src,
+            &sphere_runs,
+            &sphere_runs,
+            sun_dir,
+            &[],
+            &[tunnel],
+        )
+        .expect("tunnel-carved voxel tile");
+        assert!(
+            tile_tunnel[center_px] < tile_solid[center_px] / 4,
+            "bullet tunnel must carve center of projected smoke shadow tile (solid={}, tunnel={})",
+            tile_solid[center_px],
+            tile_tunnel[center_px]
+        );
+
+        let blast = SmokeBlastHole {
+            position_world: center_w,
+            radius: 360.0,
+            age_sec: 0.12,
+            duration_sec: 0.85,
+        };
+        let (_proj_carved, tile_carved) = project_smoke_voxels_to_tile(
+            origin_src,
+            &sphere_runs,
+            &sphere_runs,
+            sun_dir,
+            &[blast],
+            &[],
+        )
+        .expect("carved voxel tile");
+        assert!(
+            tile_carved[center_px] < tile_solid[center_px] / 4,
+            "HE blast cavity must carve center of projected smoke shadow tile (solid={}, carved={})",
+            tile_solid[center_px],
+            tile_carved[center_px]
+        );
+
+        // 2. Upload 18 voxel smoke casters and verify ranking caps at MAX_SMOKE_SHADOW_CASTERS (16).
+        let mut casters = Vec::new();
+        for i in 0..18u64 {
+            casters.push(ShadowSmokeVoxelCaster {
+                id: i + 1,
+                origin_source: [i as f32 * 400.0, 0.0, 160.0],
+                opacity: 1.0,
+                core_runs: &sphere_runs,
+                expanded_runs: &sphere_runs,
+                revision: 1,
+            });
+        }
+        let mut rig = CameraRig::default();
+        rig.set_orbit_target(Vec3::new(0.0, 20.0, 0.0), 0.0, 0.4, 120.0, false);
+        let cam = rig.matrices(16.0 / 9.0);
+
+        let uploaded = shadows.update_smoke_voxel_casters(
+            &gpu.queue,
+            sun_dir,
+            Some(&cam),
+            &casters,
+            &[],
+            &[],
+        );
+        assert_eq!(uploaded, MAX_SMOKE_SHADOW_CASTERS);
+        assert_eq!(shadows.active_smoke_voxel_count(), 16);
+        assert_eq!(shadows.uniforms().smoke_shadow_u[3], 16.0);
+        assert!(
+            (shadows.uniforms().local_atlas_params[0] - 1.0 / LOCAL_SHADOW_ATLAS_SIZE as f32).abs()
+                < 1e-7
+        );
+
+        // 3. Verify single-occlusion (P1-1): sun cascades with smoke_spheres and NO static geometry
+        //    must stay completely clear (depth == 1.0 everywhere) because smoke is NOT rasterized
+        //    into the sun cascade depth map!
+        let mut frame_in = ShadowFrameInput::from_engine_mode(
+            ShadowMode::Sun,
+            &cam,
+            sun_dir,
+            Some(NativeSunShadow {
+                cast_shadows: true,
+                angular_diameter: 0.53,
+            }),
+        );
+        let spheres = [ShadowSmokeSphere {
+            center: source_to_world(origin_src),
+            radius: 140.0,
+            opacity: 1.0,
+        }];
+        frame_in.smoke_spheres = &spheres;
+        let _rep = shadows.prepare_frame(&gpu.queue, &frame_in);
+        assert_eq!(
+            shadows.uniforms().smoke_shadow_u[3],
+            16.0,
+            "prepare_frame must preserve active voxel smoke shadow state"
+        );
+
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        shadows.render_sun_cascades(&mut enc, &[], &[], None);
+        gpu.queue.submit(Some(enc.finish()));
+
+        let sun_depths = readback_depth_slice(
+            &gpu,
+            shadows.sun_depth_texture(),
+            SUN_CASCADE_0_SIZE,
+            SUN_CASCADE_0_SIZE,
+            0,
+        );
+        let min_depth = sun_depths.iter().copied().fold(1.0_f32, f32::min);
+        assert!(
+            min_depth >= 0.9999,
+            "sun cascade depth must not contain rasterized smoke spheres (got min_depth={min_depth})"
+        );
+
+        // 4. Sample `evaluate_smoke_sun_occlusion` directly on Vulkan:
+        //    pixel 0 = directly under smoke cloud #0 -> heavily shadowed (< 0.25)
+        //    pixel 1 = far outside all clouds -> unshadowed (~1.0)
+        let eval_src = format!(
+            "{SHADOW_SAMPLE_WGSL}\n\
+             @vertex fn vs_eval(@builtin(vertex_index) vid: u32) -> @builtin(position) vec4<f32> {{\n\
+                 let x = f32((vid << 1u) & 2u) * 2.0 - 1.0;\n\
+                 let y = f32(vid & 2u) * 2.0 - 1.0;\n\
+                 return vec4<f32>(x, y, 0.0, 1.0);\n\
+             }}\n\
+             @fragment fn fs_eval(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {{\n\
+                 let under = evaluate_smoke_sun_occlusion(vec3<f32>(0.0, 0.0, 0.0));\n\
+                 let clear = evaluate_smoke_sun_occlusion(vec3<f32>(0.0, 0.0, 2000.0));\n\
+                 return vec4<f32>(under, clear, 0.0, 1.0);\n\
+             }}"
+        );
+        let eval_mod = gpu
+            .device
+            .create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("smoke-voxel-eval-shader"),
+                source: wgpu::ShaderSource::Wgsl(eval_src.into()),
+            });
+        let empty_bgl = gpu
+            .device
+            .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("smoke-eval-empty-bgl"),
+                entries: &[],
+            });
+        let eval_pl = gpu
+            .device
+            .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("smoke-voxel-eval-pl"),
+                bind_group_layouts: &[
+                    Some(&empty_bgl),
+                    Some(&empty_bgl),
+                    Some(&empty_bgl),
+                    Some(shadows.bind_group_layout()),
+                ],
+                immediate_size: 0,
+            });
+        let eval_pipe = gpu
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("smoke-voxel-eval-pipe"),
+                layout: Some(&eval_pl),
+                vertex: wgpu::VertexState {
+                    module: &eval_mod,
+                    entry_point: Some("vs_eval"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &eval_mod,
+                    entry_point: Some("fs_eval"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            });
+        let empty_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("smoke-eval-empty-bg"),
+            layout: &empty_bgl,
+            entries: &[],
+        });
+        let rt = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("smoke-voxel-eval-rt"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let rt_view = rt.create_view(&wgpu::TextureViewDescriptor::default());
+        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("smoke-voxel-eval-staging"),
+            size: 256 * 4,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc_ev = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = enc_ev.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("smoke-voxel-eval-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &rt_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                ..Default::default()
+            });
+            pass.set_pipeline(&eval_pipe);
+            pass.set_bind_group(0, &empty_bg, &[]);
+            pass.set_bind_group(1, &empty_bg, &[]);
+            pass.set_bind_group(2, &empty_bg, &[]);
+            pass.set_bind_group(3, shadows.bind_group(), &[]);
+            pass.draw(0..3, 0..1);
+        }
+        enc_ev.copy_texture_to_buffer(
+            rt.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(4),
+                },
+            },
+            wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit(Some(enc_ev.finish()));
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().expect("map recv").expect("map ok");
+        let mapped = slice.get_mapped_range().expect("mapped range");
+        let under_vis = f32::from(mapped[0]) / 255.0;
+        let clear_vis = f32::from(mapped[1]) / 255.0;
+        drop(mapped);
+        staging.unmap();
+        assert!(
+            under_vis < 0.25,
+            "ground under dense voxel smoke must be strongly shadowed (got {under_vis})"
+        );
+        assert!(
+            clear_vis > 0.98,
+            "ground outside voxel smoke must be fully lit (got {clear_vis})"
+        );
     }
 }

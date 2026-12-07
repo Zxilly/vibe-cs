@@ -11,12 +11,13 @@
 //!   - 32 HE explosion & molotov scorch marks
 //! - Clean round reset (`reset_round`) and polygon-offset depth bias to prevent z-fighting.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 use vibe_cs_source_assets::{
-    Encoding, NativeAlphaMode, NativeMapScene, NativeMaterial, NativeTexture, NativeUtilitySprites,
+    Encoding, NativeActorProbes, NativeAlphaMode, NativeMapScene, NativeMaterial, NativeTexture,
+    NativeUtilitySprites,
 };
 
 use crate::{
@@ -29,11 +30,22 @@ use crate::{
 pub const MAX_BULLET_DECALS: usize = 256;
 /// Maximum persistent normal-mapped blood decals kept per round.
 pub const MAX_BLOOD_DECALS: usize = 128;
-/// Maximum persistent HE & molotov scorch decals kept per round.
-pub const MAX_SCORCH_DECALS: usize = 32;
+/// Maximum persistent HE scorch decals kept per round.
+pub const MAX_SCORCH_DECALS: usize = 64;
+/// Maximum persistent Molotov/Incendiary per-cell burn decals kept per round.
+pub const MAX_BURN_DECALS: usize = 384;
 
-const MAX_TOTAL_DECALS: usize = MAX_BULLET_DECALS + MAX_BLOOD_DECALS + MAX_SCORCH_DECALS;
+const MAX_DECAL_VERTICES: usize = 49_152;
+const MAX_DECAL_INDICES: usize = 98_304;
 const BVH_LEAF_TRIS: usize = 8;
+
+const DECAL_NORMAL_OFFSET: f32 = 0.14;
+const DECAL_RECEIVER_DEPTH: f32 = 1.0;
+const TRIANGLE_NORMAL_DOT_MIN: f32 = 0.94;
+const BLOOD_TRACE_DISTANCE: f32 = 168.0;
+const WALL_NORMAL_Y_THRESHOLD: f32 = 0.55;
+const INFERNO_CELL_SIZE: f32 = 15.0;
+const INFERNO_FADE_SECONDS: f32 = 34.0;
 
 /// Surface material category used by decals, bullet impacts, and collision queries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -307,6 +319,59 @@ impl WorldCollisionBvh {
         let hit = self.raycast(origin, Vec3::NEG_Y, lift + max_drop)?;
         (hit.normal.y >= 0.45).then_some(hit)
     }
+
+    /// Visits every indexed collision triangle whose AABB overlaps `[min, max]`.
+    ///
+    /// Matches `968dc392:worldDecals.ts::MapDecalSurface::visitTriangles` so decals can clip
+    /// accurately to coplanar receiver geometry without overhanging stair risers or ledges.
+    pub fn visit_triangles<F>(&self, min: Vec3, max: Vec3, mut f: F)
+    where
+        F: FnMut(&CollisionTriangle),
+    {
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = [0usize; 64];
+        let mut sp = 0usize;
+        stack[sp] = 0;
+        sp += 1;
+
+        while sp > 0 {
+            sp -= 1;
+            let node = &self.nodes[stack[sp]];
+            if !aabb_intersects(node.bmin, node.bmax, min, max) {
+                continue;
+            }
+            if node.count > 0 {
+                let start = node.start as usize;
+                let end = start + node.count as usize;
+                for tri in &self.triangles[start..end] {
+                    let (tmin, tmax) = tri.bounds();
+                    if aabb_intersects(tmin, tmax, min, max) {
+                        f(tri);
+                    }
+                }
+            } else {
+                let left = node.start as usize;
+                let right = left + 1;
+                if sp + 2 <= stack.len() {
+                    stack[sp] = right;
+                    stack[sp + 1] = left;
+                    sp += 2;
+                }
+            }
+        }
+    }
+}
+
+#[inline]
+fn aabb_intersects(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3) -> bool {
+    a_min.x <= b_max.x
+        && a_max.x >= b_min.x
+        && a_min.y <= b_max.y
+        && a_max.y >= b_min.y
+        && a_min.z <= b_max.z
+        && a_max.z >= b_min.z
 }
 
 fn build_bvh_node(
@@ -543,6 +608,8 @@ struct DecalVertex {
     tangent: [f32; 3],
     uv: [f32; 2],
     params: [f32; 4],
+    proj_aux: [f32; 4],
+    probe_light: [f32; 4],
 }
 
 impl DecalVertex {
@@ -575,6 +642,16 @@ impl DecalVertex {
                 offset: 44,
                 shader_location: 4,
             },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 60,
+                shader_location: 5,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x4,
+                offset: 76,
+                shader_location: 6,
+            },
         ],
     };
 }
@@ -593,6 +670,19 @@ pub struct ProjectedDecal {
     pub variant: f32,
 }
 
+#[derive(Debug, Clone)]
+struct ClippedDecalEntry {
+    decal: ProjectedDecal,
+    vertices: Vec<DecalVertex>,
+    indices: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct DrawRange {
+    start: u32,
+    count: u32,
+}
+
 /// Camera & lighting frame inputs for [`WorldDecalSystem::render`].
 #[derive(Debug, Clone, Copy)]
 pub struct DecalRenderParams {
@@ -607,19 +697,33 @@ pub struct DecalRenderParams {
     pub time_sec: f32,
 }
 
-/// Persistent round-scoped GPU World Decal System.
+/// Persistent round-scoped GPU World Decal System matching `968dc392:worldDecals.ts`.
 pub struct WorldDecalSystem {
-    pipeline: wgpu::RenderPipeline,
+    pipeline_alpha: wgpu::RenderPipeline,
+    pipeline_bullet_multiply: wgpu::RenderPipeline,
+    pipeline_scorch_modulate2x: wgpu::RenderPipeline,
     frame_buf: wgpu::Buffer,
     bind_group: wgpu::BindGroup,
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
+    has_blood_normal: bool,
 
-    bullet_ring: VecDeque<ProjectedDecal>,
-    blood_ring: VecDeque<ProjectedDecal>,
-    scorch_ring: VecDeque<ProjectedDecal>,
+    bullet_ring: VecDeque<ClippedDecalEntry>,
+    blood_ring: VecDeque<ClippedDecalEntry>,
+    scorch_ring: VecDeque<ClippedDecalEntry>,
+    burn_ring: VecDeque<ClippedDecalEntry>,
+    burn_cells: HashSet<(i32, i32, i32)>,
+
+    actor_probes: Option<NativeActorProbes>,
+    decal_time_sec: Option<f32>,
+    rebuilding: bool,
     dirty: bool,
-    uploaded_indices: u32,
+
+    scorch_range: DrawRange,
+    burn_range: DrawRange,
+    mod_bullet_range: DrawRange,
+    alpha_bullet_range: DrawRange,
+    blood_range: DrawRange,
     cpu_vertices: Vec<DecalVertex>,
     cpu_indices: Vec<u32>,
 }
@@ -630,6 +734,8 @@ impl std::fmt::Debug for WorldDecalSystem {
             .field("bullets", &self.bullet_ring.len())
             .field("blood", &self.blood_ring.len())
             .field("scorches", &self.scorch_ring.len())
+            .field("burns", &self.burn_ring.len())
+            .field("has_blood_normal", &self.has_blood_normal)
             .finish_non_exhaustive()
     }
 }
@@ -639,13 +745,75 @@ impl WorldDecalSystem {
     pub fn new(gpu: &GpuContext, sprites: &NativeUtilitySprites, sample_count: u32) -> Self {
         let device = &gpu.device;
         let queue = &gpu.queue;
-        let concrete = upload_decal_tex(device, queue, &sprites.concrete_decal, true, gpu.has_bc_compression);
-        let wood = upload_decal_tex(device, queue, &sprites.wood_decal, true, gpu.has_bc_compression);
-        let metal = upload_decal_tex(device, queue, &sprites.metal_decal, true, gpu.has_bc_compression);
-        let he_scorch = upload_decal_tex(device, queue, &sprites.he_scorch, true, gpu.has_bc_compression);
-        let molo_scorch = upload_decal_tex(device, queue, &sprites.molotov_scorch, true, gpu.has_bc_compression);
-        let blood_albedo = upload_decal_tex(device, queue, &sprites.blood_decal_albedo, true, gpu.has_bc_compression);
-        let blood_normal = upload_decal_tex(device, queue, &sprites.blood_decal_normal, false, gpu.has_bc_compression);
+        // Concrete and wood `csgo_decalmodulate` textures author neutral gray at linear byte 128.
+        let concrete = upload_decal_tex(
+            device,
+            queue,
+            &sprites.concrete_decal,
+            false,
+            gpu.has_bc_compression,
+            FallbackDecalTex::ModulateBullet,
+        );
+        let wood = upload_decal_tex(
+            device,
+            queue,
+            &sprites.wood_decal,
+            false,
+            gpu.has_bc_compression,
+            FallbackDecalTex::ModulateBullet,
+        );
+        let metal = upload_decal_tex(
+            device,
+            queue,
+            &sprites.metal_decal,
+            true,
+            gpu.has_bc_compression,
+            FallbackDecalTex::AlphaBullet,
+        );
+        let he_scorch = upload_decal_tex(
+            device,
+            queue,
+            &sprites.he_scorch,
+            true,
+            gpu.has_bc_compression,
+            FallbackDecalTex::ModulateScorch,
+        );
+        let molo_scorch = upload_decal_tex(
+            device,
+            queue,
+            &sprites.molotov_scorch,
+            true,
+            gpu.has_bc_compression,
+            FallbackDecalTex::ModulateScorch,
+        );
+        let blood_albedo = upload_decal_tex(
+            device,
+            queue,
+            &sprites.blood_decal_albedo,
+            true,
+            gpu.has_bc_compression,
+            FallbackDecalTex::BloodAlbedo,
+        );
+        let (blood_normal, has_blood_normal) = match upload_native_texture_2d(
+            device,
+            queue,
+            &sprites.blood_decal_normal,
+            false,
+            gpu.has_bc_compression,
+        ) {
+            Some(view) => (view, true),
+            None => (
+                upload_rgba_2d(
+                    device,
+                    queue,
+                    16,
+                    16,
+                    &[128u8, 128, 38, 255].repeat(16 * 16),
+                    false,
+                ),
+                false,
+            ),
+        };
 
         Self::from_views(
             gpu,
@@ -659,6 +827,7 @@ impl WorldDecalSystem {
                 blood_albedo,
                 blood_normal,
             ],
+            has_blood_normal,
         )
     }
 
@@ -666,18 +835,19 @@ impl WorldDecalSystem {
     pub fn new_procedural(gpu: &GpuContext, sample_count: u32) -> Self {
         let device = &gpu.device;
         let queue = &gpu.queue;
-        let bullet_rgba = make_radial_rgba(32, [45, 42, 40], 255);
-        let scorch_rgba = make_radial_rgba(32, [28, 25, 23], 220);
-        let blood_rgba = make_radial_rgba(32, [190, 22, 18], 240);
-        let flat_norm = [128u8, 128, 255, 255].repeat(32 * 32);
+        let mod_bullet_rgba = make_modulate_bullet_rgba(32);
+        let alpha_bullet_rgba = make_radial_rgba(32, [58, 60, 64], 225);
+        let scorch_rgba = make_modulate_scorch_rgba(32);
+        let blood_rgba = make_blood_fallback_rgba(32, [110, 12, 10]);
+        let flat_oct_norm = [128u8, 128, 38, 255].repeat(32 * 32);
 
-        let concrete = upload_rgba_2d(device, queue, 32, 32, &bullet_rgba, true);
-        let wood = upload_rgba_2d(device, queue, 32, 32, &bullet_rgba, true);
-        let metal = upload_rgba_2d(device, queue, 32, 32, &bullet_rgba, true);
+        let concrete = upload_rgba_2d(device, queue, 32, 32, &mod_bullet_rgba, false);
+        let wood = upload_rgba_2d(device, queue, 32, 32, &mod_bullet_rgba, false);
+        let metal = upload_rgba_2d(device, queue, 32, 32, &alpha_bullet_rgba, true);
         let he_scorch = upload_rgba_2d(device, queue, 32, 32, &scorch_rgba, true);
         let molo_scorch = upload_rgba_2d(device, queue, 32, 32, &scorch_rgba, true);
         let blood_albedo = upload_rgba_2d(device, queue, 32, 32, &blood_rgba, true);
-        let blood_normal = upload_rgba_2d(device, queue, 32, 32, &flat_norm, false);
+        let blood_normal = upload_rgba_2d(device, queue, 32, 32, &flat_oct_norm, false);
 
         Self::from_views(
             gpu,
@@ -691,6 +861,7 @@ impl WorldDecalSystem {
                 blood_albedo,
                 blood_normal,
             ],
+            false,
         )
     }
 
@@ -698,6 +869,7 @@ impl WorldDecalSystem {
         gpu: &GpuContext,
         sample_count: u32,
         views: &[wgpu::TextureView; 7],
+        has_blood_normal: bool,
     ) -> Self {
         let device = &gpu.device;
         let cache = gpu.pipeline_cache.as_ref();
@@ -743,50 +915,88 @@ impl WorldDecalSystem {
             immediate_size: 0,
         });
 
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("decals-pipeline"),
-            layout: Some(&pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(DecalVertex::LAYOUT)],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                // Hardware polygon offset prevents z-fighting on coplanar map surfaces.
-                bias: wgpu::DepthBiasState {
-                    constant: -2,
-                    slope_scale: -1.5,
-                    clamp: 0.0,
+        let make_pipeline = |label: &str, blend: wgpu::BlendState| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pl),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(DecalVertex::LAYOUT)],
                 },
-            }),
-            multisample: wgpu::MultisampleState {
-                count: resolved_samples,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: -1,
+                        slope_scale: -1.0,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: resolved_samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache,
+            })
+        };
+
+        // 1) Alpha-blended pipeline (blood coverage + metal/glass bullets).
+        let pipeline_alpha = make_pipeline("decals-alpha-pipeline", wgpu::BlendState::ALPHA_BLENDING);
+
+        // 2) Multiply pipeline (`src = Dst, dst = Zero`) for concrete/wood/dirt `csgo_decalmodulate` bullets.
+        let pipeline_bullet_multiply = make_pipeline(
+            "decals-bullet-multiply-pipeline",
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Dst,
+                    dst_factor: wgpu::BlendFactor::Zero,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
             },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache,
-        });
+        );
+
+        // 3) 2x Modulate pipeline (`src = Dst, dst = Src`) for HE scorches & Molotov burns (neutral gray 0.5).
+        let pipeline_scorch_modulate2x = make_pipeline(
+            "decals-scorch-modulate2x-pipeline",
+            wgpu::BlendState {
+                color: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Dst,
+                    dst_factor: wgpu::BlendFactor::Src,
+                    operation: wgpu::BlendOperation::Add,
+                },
+                alpha: wgpu::BlendComponent {
+                    src_factor: wgpu::BlendFactor::Zero,
+                    dst_factor: wgpu::BlendFactor::One,
+                    operation: wgpu::BlendOperation::Add,
+                },
+            },
+        );
 
         let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("decals-frame-uniforms"),
@@ -851,31 +1061,65 @@ impl WorldDecalSystem {
 
         let vertex_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("decals-vb"),
-            size: (MAX_TOTAL_DECALS * 4 * std::mem::size_of::<DecalVertex>()) as u64,
+            size: (MAX_DECAL_VERTICES * std::mem::size_of::<DecalVertex>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
         let index_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("decals-ib"),
-            size: (MAX_TOTAL_DECALS * 6 * std::mem::size_of::<u32>()) as u64,
+            size: (MAX_DECAL_INDICES * std::mem::size_of::<u32>()) as u64,
             usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
 
         Self {
-            pipeline,
+            pipeline_alpha,
+            pipeline_bullet_multiply,
+            pipeline_scorch_modulate2x,
             frame_buf,
             bind_group,
             vertex_buf,
             index_buf,
+            has_blood_normal,
             bullet_ring: VecDeque::with_capacity(MAX_BULLET_DECALS),
             blood_ring: VecDeque::with_capacity(MAX_BLOOD_DECALS),
             scorch_ring: VecDeque::with_capacity(MAX_SCORCH_DECALS),
+            burn_ring: VecDeque::with_capacity(MAX_BURN_DECALS),
+            burn_cells: HashSet::new(),
+            actor_probes: None,
+            decal_time_sec: None,
+            rebuilding: false,
             dirty: false,
-            uploaded_indices: 0,
-            cpu_vertices: Vec::with_capacity(MAX_TOTAL_DECALS * 4),
-            cpu_indices: Vec::with_capacity(MAX_TOTAL_DECALS * 6),
+            scorch_range: DrawRange::default(),
+            burn_range: DrawRange::default(),
+            mod_bullet_range: DrawRange::default(),
+            alpha_bullet_range: DrawRange::default(),
+            blood_range: DrawRange::default(),
+            cpu_vertices: Vec::with_capacity(4096),
+            cpu_indices: Vec::with_capacity(8192),
         }
+    }
+
+    /// Sets the map's 6-face actor light probes for shadowed blood lighting (P1-4).
+    pub fn set_actor_probes(&mut self, probes: Option<&NativeActorProbes>) {
+        self.actor_probes = probes.cloned();
+    }
+
+    /// Sets the round-relative decal clock (in seconds) driving blood drying/spread and burn fade.
+    pub fn set_decal_time(&mut self, time_sec: f32) {
+        self.decal_time_sec = Some(time_sec.max(0.0));
+    }
+
+    /// Begins a deterministic tick-ordered round decal rebuild (e.g. after replay seek).
+    pub fn begin_round_rebuild(&mut self) {
+        self.reset_round();
+        self.rebuilding = true;
+    }
+
+    /// Completes a round decal rebuild and marks GPU buffers for upload on the next `prepare`.
+    pub fn end_round_rebuild(&mut self) {
+        self.rebuilding = false;
+        self.dirty = true;
     }
 
     /// Clears all persistent decals cleanly on round change or backward replay seek.
@@ -883,22 +1127,39 @@ impl WorldDecalSystem {
         self.bullet_ring.clear();
         self.blood_ring.clear();
         self.scorch_ring.clear();
-        self.uploaded_indices = 0;
+        self.burn_ring.clear();
+        self.burn_cells.clear();
+        self.scorch_range = DrawRange::default();
+        self.burn_range = DrawRange::default();
+        self.mod_bullet_range = DrawRange::default();
+        self.alpha_bullet_range = DrawRange::default();
+        self.blood_range = DrawRange::default();
         self.dirty = true;
     }
 
-    /// Current counts `(bullets, blood, scorches)`.
+    /// Current counts `(bullets, blood, scorches + burns)`.
     #[must_use]
     pub fn counts(&self) -> (usize, usize, usize) {
         (
             self.bullet_ring.len(),
             self.blood_ring.len(),
-            self.scorch_ring.len(),
+            self.scorch_ring.len() + self.burn_ring.len(),
         )
     }
 
-    /// Projects a POM bullet-hole decal onto map geometry along `start_world -> end_world`.
-    /// Returns the projected decal if a non-water solid surface was struck.
+    /// Current per-category counts `(bullets, blood, he_scorches, molotov_burns)`.
+    #[must_use]
+    pub fn detailed_counts(&self) -> (usize, usize, usize, usize) {
+        (
+            self.bullet_ring.len(),
+            self.blood_ring.len(),
+            self.scorch_ring.len(),
+            self.burn_ring.len(),
+        )
+    }
+
+    /// Projects a triangle-clipped POM bullet-hole decal onto map geometry along
+    /// `start_world -> end_world` matching `968dc392:worldDecals.ts::bulletMarks`.
     pub fn add_bullet_impact(
         &mut self,
         bvh: &WorldCollisionBvh,
@@ -913,7 +1174,6 @@ impl WorldDecalSystem {
             return None;
         }
         let dir = delta / len;
-        // Trace slightly before and past the recorded impact point to handle demo quantization.
         let probe_start = end_world - dir * len.min(10.0);
         let probe_end = end_world + dir * 6.0;
         let hit = bvh.segment_cast(probe_start, probe_end)?;
@@ -922,37 +1182,62 @@ impl WorldDecalSystem {
             return None;
         }
 
+        let j = hash_f32(seed ^ 0x55);
         let angle = hash_f32(seed) * std::f32::consts::TAU;
         let tangent = rotated_surface_tangent(hit.normal, angle);
-        let half = match mat {
-            SurfaceMaterialKind::Metal => 3.2 + hash_f32(seed ^ 0x55) * 1.4,
-            SurfaceMaterialKind::Wood => 3.8 + hash_f32(seed ^ 0x55) * 1.6,
-            SurfaceMaterialKind::Glass => 6.0 + hash_f32(seed ^ 0x55) * 2.5,
-            _ => 4.2 + hash_f32(seed ^ 0x55) * 1.8,
+        // Exact `968dc392:worldDecals.ts::DECAL_CONFIG.bulletSize`:
+        // full width = (wood ? 5.6 : 3.5) + j * 1.8, full height = 3.1 + j * 1.6, opacity = 0.88.
+        let base_w = if mat == SurfaceMaterialKind::Wood {
+            5.6
+        } else {
+            3.5
         };
+        let half_width = f32::midpoint(base_w, j * 1.8);
+        let half_height = f32::midpoint(3.1, j * 1.6);
         let decal = ProjectedDecal {
-            center: hit.point + hit.normal * 0.35,
+            center: hit.point + hit.normal * DECAL_NORMAL_OFFSET,
             normal: hit.normal,
             tangent,
-            half_width: half,
-            half_height: half,
+            half_width,
+            half_height,
             slot: mat.decal_slot(),
-            opacity: 0.94,
-            pom_or_wet: match mat {
-                SurfaceMaterialKind::Concrete | SurfaceMaterialKind::Dirt => 0.085,
-                SurfaceMaterialKind::Wood => 0.065,
-                SurfaceMaterialKind::Metal => 0.045,
-                _ => 0.02,
-            },
+            opacity: 0.88,
+            pom_or_wet: 1.0,
             variant: hash_f32(seed ^ 0xA5A5),
         };
-        push_ring(&mut self.bullet_ring, MAX_BULLET_DECALS, decal);
-        self.dirty = true;
+        let (vertices, indices) = clip_decal_to_bvh(
+            bvh,
+            hit.point,
+            hit.normal,
+            tangent,
+            half_width,
+            half_height,
+            false,
+            [decal.slot, decal.opacity, decal.pom_or_wet, decal.variant],
+            [0.0; 4],
+            None,
+        );
+        if indices.is_empty() {
+            return None;
+        }
+        push_ring(
+            &mut self.bullet_ring,
+            MAX_BULLET_DECALS,
+            ClippedDecalEntry {
+                decal,
+                vertices,
+                indices,
+            },
+        );
+        if !self.rebuilding {
+            self.dirty = true;
+        }
         Some(decal)
     }
 
-    /// Projects directional normal-mapped blood splatters onto walls behind the hit target
-    /// (and/or floor pools underneath) matching CS2 blood spray geometry.
+    /// Projects directional triangle-clipped normal-mapped blood splatters onto walls behind
+    /// the hit target (or floor pools underneath when no wall is struck), matching
+    /// `968dc392:worldDecals.ts::bloodMarks`.
     #[allow(clippy::too_many_arguments)]
     pub fn add_blood_splatter(
         &mut self,
@@ -964,94 +1249,290 @@ impl WorldDecalSystem {
         lethal: bool,
         seed: u32,
     ) -> usize {
+        let birth = self.decal_time_sec.unwrap_or(0.0);
+        self.add_blood_splatter_at_time(
+            bvh,
+            hit_pos_world,
+            shot_dir_world,
+            damage,
+            headshot,
+            lethal,
+            birth,
+            seed,
+        )
+    }
+
+    /// Projects directional triangle-clipped blood splatters stamped with an explicit `birth_sec`
+    /// for exact CS2 spread/drying animation and deterministic round rebuilds on replay seek.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_blood_splatter_at_time(
+        &mut self,
+        bvh: &WorldCollisionBvh,
+        hit_pos_world: Vec3,
+        shot_dir_world: Vec3,
+        damage: f32,
+        headshot: bool,
+        lethal: bool,
+        birth_sec: f32,
+        seed: u32,
+    ) -> usize {
         let dir = shot_dir_world.normalize_or_zero();
-        let mut added = 0usize;
-        let spray_count = if lethal || headshot { 3 } else { 2 };
-        let max_trace = 160.0;
-
-        let (cone_right, cone_up) = orthonormal_basis(if dir.length_squared() > 0.5 {
-            dir
+        let count = if lethal {
+            (if headshot { 3 } else { 2 }) + usize::from(hash_f32(seed) >= 0.5)
+        } else if headshot || damage >= 35.0 {
+            2
         } else {
-            Vec3::X
-        });
+            1
+        };
 
-        let mut wall_hit = None;
-        for i in 0..spray_count {
-            let s = seed.wrapping_add((i as u32) * 0x9E37_79B9);
-            let angle = hash_f32(s) * std::f32::consts::TAU;
-            let spread = (0.06 + 0.12 * hash_f32(s ^ 0x1337)) * if i == 0 { 0.3 } else { 1.0 };
-            let ray_dir = if dir.length_squared() > 0.5 {
+        let (cone_right, cone_up) = if dir.length_squared() > 0.5 {
+            let mut r = dir.cross(Vec3::Y);
+            if r.length_squared() < 1e-3 {
+                r = Vec3::X;
+            }
+            let r = r.normalize();
+            let u = r.cross(dir).normalize();
+            (r, u)
+        } else {
+            (Vec3::X, Vec3::Z)
+        };
+
+        let azimuth_base = hash_f32(seed ^ 0x1A2B_3C4D);
+        let mut rays = Vec::with_capacity(count);
+        let mut hits: Vec<Option<SurfaceHit>> = Vec::with_capacity(count);
+        for index in 0..count {
+            let angle = (azimuth_base + index as f32 / count as f32) * std::f32::consts::TAU;
+            let spread_deg = 4.0 + 6.0 * hash_f32(seed.wrapping_add((index as u32 + 1) * 0x9E37_79B9));
+            let spread = spread_deg.to_radians().tan();
+            let ray = if dir.length_squared() <= 0.5 {
+                Vec3::NEG_Y
+            } else if index == 0 {
+                dir
+            } else {
                 (dir + cone_right * (angle.cos() * spread) + cone_up * (angle.sin() * spread))
                     .normalize()
+            };
+            rays.push(ray);
+            let hit = if dir.length_squared() > 0.5 {
+                bvh.raycast(hit_pos_world, ray, BLOOD_TRACE_DISTANCE)
+                    .filter(|h| h.material != SurfaceMaterialKind::Water)
             } else {
-                Vec3::NEG_Y
+                None
+            };
+            hits.push(hit);
+        }
+
+        let wall = hits
+            .iter()
+            .flatten()
+            .copied()
+            .find(|h| h.normal.y.abs() < WALL_NORMAL_Y_THRESHOLD);
+        let floor = if wall.is_none() {
+            hits.iter()
+                .flatten()
+                .copied()
+                .find(|h| h.normal.y >= WALL_NORMAL_Y_THRESHOLD)
+                .or_else(|| {
+                    bvh.ground_below(hit_pos_world, 8.0, BLOOD_TRACE_DISTANCE)
+                        .filter(|h| h.material != SurfaceMaterialKind::Water)
+                })
+        } else {
+            None
+        };
+
+        let arterial = wall.is_some() && (lethal || headshot || damage >= 35.0);
+        let mut added = 0usize;
+
+        for (index, &ray) in rays.iter().enumerate() {
+            let var_seed = seed.wrapping_add((index as u32).wrapping_mul(0x85EB_CA6B) ^ 0x4F1B_BCDC);
+            let s = hash_f32(var_seed);
+            let hit = hits[index];
+            let receive = match hit {
+                Some(h) if h.normal.y.abs() < WALL_NORMAL_Y_THRESHOLD => Some(h),
+                _ => wall.or(floor),
+            };
+            let Some(receive) = receive else {
+                continue;
             };
 
-            if let Some(hit) = bvh.raycast(hit_pos_world, ray_dir, max_trace) {
-                if hit.material == SurfaceMaterialKind::Water {
-                    continue;
+            let mut centre = receive.point;
+            let dist = centre.distance(hit_pos_world);
+            let travel = smoothstep(24.0, 100.0, dist);
+            // Exact `worldDecals.ts::bloodMarks` sizing (drops `|| headshot` from lethal branch).
+            let size = if lethal {
+                36.0 + 28.0 * (0.25 * s + 0.75 * travel)
+            } else {
+                20.0 + 16.0 * (damage / 65.0).clamp(0.0, 1.0) * s
+                    + if arterial { 14.0 } else { 0.0 }
+            };
+
+            let same_as_hit = hit.is_some_and(|h| (h.point - receive.point).length_squared() < 1e-4);
+            if index > 0 && !same_as_hit {
+                let mut offset = ray - dir;
+                offset -= receive.normal * offset.dot(receive.normal);
+                if offset.length_squared() < 1e-6 {
+                    let a = s * std::f32::consts::TAU;
+                    let fallback = Vec3::new(a.cos(), 0.0, a.sin());
+                    offset = fallback - receive.normal * fallback.dot(receive.normal);
                 }
-                if hit.normal.y.abs() < 0.65 && wall_hit.is_none() {
-                    wall_hit = Some(hit);
+                if offset.length_squared() > 1e-6 {
+                    centre += offset.normalize() * (size * 0.22);
                 }
-                let travel = ((hit.t - 18.0) / 90.0).clamp(0.0, 1.0);
-                let base_size = if lethal || headshot {
-                    20.0 + 16.0 * (0.35 * hash_f32(s ^ 0x22) + 0.65 * travel)
+            }
+
+            let on_floor = floor.is_some();
+            let angle = (s - 0.5) * if index == 0 { 0.8 } else { 2.0 } - std::f32::consts::FRAC_PI_2;
+            let opacity = if lethal {
+                if index == 0 {
+                    0.96
                 } else {
-                    13.0 + 11.0 * (damage / 70.0).clamp(0.25, 1.2)
-                };
-                // Align longest blood streak axis with the projected shot direction on the wall.
-                let proj = (ray_dir - hit.normal * ray_dir.dot(hit.normal)).normalize_or_zero();
-                let tangent = if proj.length_squared() > 0.25 {
-                    proj
-                } else {
-                    rotated_surface_tangent(hit.normal, angle)
-                };
-                let decal = ProjectedDecal {
-                    center: hit.point + hit.normal * (0.40 + 0.05 * i as f32),
-                    normal: hit.normal,
-                    tangent,
-                    half_width: base_size * 0.78,
-                    half_height: base_size,
-                    slot: 5.0,
-                    opacity: if lethal { 0.92 } else { 0.78 },
-                    pom_or_wet: 0.85,
-                    variant: hash_f32(s ^ 0x77),
-                };
-                push_ring(&mut self.blood_ring, MAX_BLOOD_DECALS, decal);
+                    0.42 + 0.52 * travel
+                }
+            } else {
+                0.76
+            };
+            let spray_size = if arterial {
+                size * (1.0 + if index == 0 { 0.12 } else { 0.06 } * travel)
+            } else {
+                size
+            };
+            let full_w = spray_size * if on_floor { 0.62 } else { 0.82 };
+            let full_h = spray_size * if on_floor { 0.76 } else { 1.0 };
+            let mirror = hash_f32(var_seed ^ 0x5A5A) >= 0.5;
+
+            if self.push_clipped_blood(
+                bvh,
+                centre,
+                receive.normal,
+                dir,
+                angle,
+                0.5 * full_w,
+                0.5 * full_h,
+                mirror,
+                opacity,
+                if arterial { 0.55 } else { 0.0 },
+                birth_sec,
+            ) {
                 added += 1;
+            }
+
+            if !arterial {
+                continue;
+            }
+            let turn = (s - 0.5) * 1.3;
+            if (index == 0 || travel > 0.35)
+                && self.push_clipped_blood(
+                    bvh,
+                    centre,
+                    receive.normal,
+                    dir,
+                    angle + std::f32::consts::PI + turn,
+                    0.5 * size * 0.92,
+                    0.5 * size * 0.95,
+                    true,
+                    0.48 + 0.48 * travel,
+                    1.0,
+                    birth_sec,
+                )
+            {
+                added += 1;
+            }
+            if index == 0 && lethal {
+                let mut imprint_centre = centre;
+                if headshot && travel < 0.35 {
+                    let mut on_wall = hit_pos_world - centre;
+                    on_wall -= receive.normal * on_wall.dot(receive.normal);
+                    imprint_centre += on_wall * 0.72;
+                }
+                if self.push_clipped_blood(
+                    bvh,
+                    imprint_centre,
+                    receive.normal,
+                    dir,
+                    angle - std::f32::consts::FRAC_PI_2 + turn,
+                    0.5 * size * 0.89,
+                    0.5 * size * 0.90,
+                    false,
+                    0.56 + 0.31 * travel,
+                    1.0,
+                    birth_sec,
+                ) {
+                    added += 1;
+                }
             }
         }
 
-        // Always try to deposit a floor blood pool beneath the victim if lethal or no wall was hit.
-        if (lethal || wall_hit.is_none())
-            && let Some(floor) = bvh.ground_below(hit_pos_world, 8.0, 140.0)
-            && floor.material != SurfaceMaterialKind::Water
-        {
-            let size = if lethal { 22.0 } else { 14.0 } + 8.0 * hash_f32(seed ^ 0xF00D);
-            let tangent = rotated_surface_tangent(floor.normal, hash_f32(seed ^ 0xBEEF) * std::f32::consts::TAU);
-            let decal = ProjectedDecal {
-                center: floor.point + floor.normal * 0.42,
-                normal: floor.normal,
-                tangent,
-                half_width: size * 0.85,
-                half_height: size,
-                slot: 5.0,
-                opacity: if lethal { 0.94 } else { 0.72 },
-                pom_or_wet: 0.95,
-                variant: hash_f32(seed ^ 0xC0DE),
-            };
-            push_ring(&mut self.blood_ring, MAX_BLOOD_DECALS, decal);
-            added += 1;
-        }
-
-        if added > 0 {
+        if added > 0 && !self.rebuilding {
             self.dirty = true;
         }
         added
     }
 
-    /// Projects an HE grenade explosion scorch mark onto nearby floor or wall geometry.
+    #[allow(clippy::too_many_arguments)]
+    fn push_clipped_blood(
+        &mut self,
+        bvh: &WorldCollisionBvh,
+        centre: Vec3,
+        normal: Vec3,
+        direction: Vec3,
+        angle: f32,
+        half_width: f32,
+        half_height: f32,
+        mirror: bool,
+        opacity: f32,
+        density: f32,
+        birth_sec: f32,
+    ) -> bool {
+        let tangent = blood_surface_tangent(normal, direction, angle);
+        let bitangent = normal.cross(tangent).normalize_or_zero();
+        if tangent.length_squared() < 0.25 || bitangent.length_squared() < 0.25 {
+            return false;
+        }
+        let width = (half_width * 2.0).max(1e-3);
+        let height = (half_height * 2.0).max(1e-3);
+        let mirror_sign = if mirror { -1.0 } else { 1.0 };
+        let proj_base = [-tangent.y / width, bitangent.y / height, 0.5, mirror_sign];
+
+        let (vertices, indices) = clip_decal_to_bvh(
+            bvh,
+            centre,
+            normal,
+            tangent,
+            half_width,
+            half_height,
+            mirror,
+            [5.0, opacity, birth_sec, density],
+            proj_base,
+            self.actor_probes.as_ref(),
+        );
+        if indices.is_empty() {
+            return false;
+        }
+        let decal = ProjectedDecal {
+            center: centre + normal * DECAL_NORMAL_OFFSET,
+            normal,
+            tangent,
+            half_width,
+            half_height,
+            slot: 5.0,
+            opacity,
+            pom_or_wet: birth_sec,
+            variant: density,
+        };
+        push_ring(
+            &mut self.blood_ring,
+            MAX_BLOOD_DECALS,
+            ClippedDecalEntry {
+                decal,
+                vertices,
+                indices,
+            },
+        );
+        true
+    }
+
+    /// Projects a triangle-clipped HE grenade explosion scorch mark onto nearby floor or wall
+    /// geometry matching `968dc392:worldDecals.ts::DECAL_CONFIG.scorchSize`.
     pub fn add_he_scorch(
         &mut self,
         bvh: &WorldCollisionBvh,
@@ -1065,56 +1546,143 @@ impl WorldDecalSystem {
         if hit.material == SurfaceMaterialKind::Water {
             return None;
         }
-        let half = radius.clamp(28.0, 96.0);
+        let j = hash_f32(seed ^ 0x33);
+        // Exact `DECAL_CONFIG.scorchSize`: full `(58 + 18j) x (55 + 15j)`, opacity `0.65`.
+        // Scale gently if caller passes a larger C4 blast radius (> 80).
+        let blast_scale = if radius > 80.0 {
+            (radius / 64.0).clamp(1.0, 1.5)
+        } else {
+            1.0
+        };
+        let half_width = f32::midpoint(58.0, 18.0 * j) * blast_scale;
+        let half_height = f32::midpoint(55.0, 15.0 * j) * blast_scale;
         let tangent = rotated_surface_tangent(hit.normal, hash_f32(seed) * std::f32::consts::TAU);
         let decal = ProjectedDecal {
-            center: hit.point + hit.normal * 0.50,
+            center: hit.point + hit.normal * DECAL_NORMAL_OFFSET,
             normal: hit.normal,
             tangent,
-            half_width: half,
-            half_height: half,
+            half_width,
+            half_height,
             slot: 3.0,
-            opacity: 0.88,
+            opacity: 0.65,
             pom_or_wet: 0.0,
-            variant: hash_f32(seed ^ 0x33),
+            variant: j,
         };
-        push_ring(&mut self.scorch_ring, MAX_SCORCH_DECALS, decal);
-        self.dirty = true;
+        let (vertices, indices) = clip_decal_to_bvh(
+            bvh,
+            hit.point,
+            hit.normal,
+            tangent,
+            half_width,
+            half_height,
+            false,
+            [decal.slot, decal.opacity, 0.0, decal.variant],
+            [-1.0, 0.0, 0.0, 0.0],
+            None,
+        );
+        if indices.is_empty() {
+            return None;
+        }
+        push_ring(
+            &mut self.scorch_ring,
+            MAX_SCORCH_DECALS,
+            ClippedDecalEntry {
+                decal,
+                vertices,
+                indices,
+            },
+        );
+        if !self.rebuilding {
+            self.dirty = true;
+        }
         Some(decal)
     }
 
-    /// Projects a molotov / incendiary char scorch decal onto the floor surface.
-    pub fn add_molotov_scorch(
+    /// Projects a triangle-clipped per-cell Molotov/Incendiary burn mark snapped to CS2's 15u
+    /// grid (`half = 0.5*(37+14j) x 0.5*(38+12j)`, opacity `0.36`, 34s fade after extinguish).
+    pub fn add_molotov_burn_cell(
         &mut self,
         bvh: &WorldCollisionBvh,
         pos_world: Vec3,
-        radius: f32,
+        _birth_sec: f32,
+        extinguished_sec: Option<f32>,
         seed: u32,
     ) -> Option<ProjectedDecal> {
+        let cell_key = (
+            (pos_world.x / INFERNO_CELL_SIZE).round() as i32,
+            (pos_world.y / INFERNO_CELL_SIZE).round() as i32,
+            (pos_world.z / INFERNO_CELL_SIZE).round() as i32,
+        );
+        if !self.burn_cells.insert(cell_key) {
+            return None;
+        }
+
         let hit = bvh.ground_below(pos_world, 16.0, 72.0)?;
         if hit.material == SurfaceMaterialKind::Water {
             return None;
         }
-        let half = radius.clamp(22.0, 72.0);
+        let j = hash_f32(seed ^ 0x44);
+        let half_width = f32::midpoint(37.0, 14.0 * j);
+        let half_height = f32::midpoint(38.0, 12.0 * j);
         let tangent = rotated_surface_tangent(hit.normal, hash_f32(seed) * std::f32::consts::TAU);
+        let ext_sec = extinguished_sec.unwrap_or(-1.0);
         let decal = ProjectedDecal {
-            center: hit.point + hit.normal * 0.46,
+            center: hit.point + hit.normal * DECAL_NORMAL_OFFSET,
             normal: hit.normal,
             tangent,
-            half_width: half,
-            half_height: half,
+            half_width,
+            half_height,
             slot: 4.0,
-            opacity: 0.72,
+            opacity: 0.36,
             pom_or_wet: 0.0,
-            variant: hash_f32(seed ^ 0x44),
+            variant: j,
         };
-        push_ring(&mut self.scorch_ring, MAX_SCORCH_DECALS, decal);
-        self.dirty = true;
+        let (vertices, indices) = clip_decal_to_bvh(
+            bvh,
+            hit.point,
+            hit.normal,
+            tangent,
+            half_width,
+            half_height,
+            false,
+            [decal.slot, decal.opacity, 0.0, decal.variant],
+            [ext_sec, INFERNO_FADE_SECONDS, 0.0, 0.0],
+            None,
+        );
+        if indices.is_empty() {
+            return None;
+        }
+        push_ring(
+            &mut self.burn_ring,
+            MAX_BURN_DECALS,
+            ClippedDecalEntry {
+                decal,
+                vertices,
+                indices,
+            },
+        );
+        if !self.rebuilding {
+            self.dirty = true;
+        }
         Some(decal)
     }
 
-    /// Uploads modified decal quads and updates per-frame uniforms.
+    /// Projects a molotov / incendiary char burn decal onto the floor surface.
+    pub fn add_molotov_scorch(
+        &mut self,
+        bvh: &WorldCollisionBvh,
+        pos_world: Vec3,
+        _radius: f32,
+        seed: u32,
+    ) -> Option<ProjectedDecal> {
+        let now = self.decal_time_sec.unwrap_or(0.0);
+        self.add_molotov_burn_cell(bvh, pos_world, now, Some(now + 7.0), seed)
+    }
+
+    /// Uploads modified triangle-clipped decal meshes grouped in CS2 blend order and updates
+    /// per-frame uniforms.
     pub fn prepare(&mut self, queue: &wgpu::Queue, params: &DecalRenderParams) {
+        let decal_time = self.decal_time_sec.unwrap_or(params.time_sec);
         let u = DecalFrameUniforms {
             view_proj: params.view_proj.to_cols_array_2d(),
             eye_pos: [
@@ -1127,9 +1695,14 @@ impl WorldDecalSystem {
                 params.sun_dir.x,
                 params.sun_dir.y,
                 params.sun_dir.z,
-                params.time_sec,
+                decal_time,
             ],
-            sun_color: [params.sun_color.x, params.sun_color.y, params.sun_color.z, 0.0],
+            sun_color: [
+                params.sun_color.x,
+                params.sun_color.y,
+                params.sun_color.z,
+                if self.has_blood_normal { 1.0 } else { 0.0 },
+            ],
             sky_color: [params.sky_color.x, params.sky_color.y, params.sky_color.z, 0.0],
             ground_color: [
                 params.ground_color.x,
@@ -1148,34 +1721,141 @@ impl WorldDecalSystem {
         self.cpu_vertices.clear();
         self.cpu_indices.clear();
 
-        // Draw scorches first, then bullet holes, then wet blood on top.
-        for decal in self
-            .scorch_ring
-            .iter()
-            .chain(self.bullet_ring.iter())
-            .chain(self.blood_ring.iter())
-        {
-            append_decal_quad(&mut self.cpu_vertices, &mut self.cpu_indices, decal);
-        }
+        // Pack in exact CS2 render order:
+        // 1) HE scorches (2x modulate)
+        // 2) Molotov per-cell burns (2x modulate)
+        // 3) Modulated concrete/wood/dirt bullets (multiply)
+        // 4) Alpha-blended metal/glass bullets (alpha)
+        // 5) Blood splatters (alpha)
+        self.scorch_range = append_ring_entries(
+            &mut self.cpu_vertices,
+            &mut self.cpu_indices,
+            self.scorch_ring.iter(),
+        );
+        self.burn_range = append_ring_entries(
+            &mut self.cpu_vertices,
+            &mut self.cpu_indices,
+            self.burn_ring.iter(),
+        );
+        self.mod_bullet_range = append_ring_entries(
+            &mut self.cpu_vertices,
+            &mut self.cpu_indices,
+            self.bullet_ring
+                .iter()
+                .filter(|e| is_modulated_bullet_slot(e.decal.slot)),
+        );
+        self.alpha_bullet_range = append_ring_entries(
+            &mut self.cpu_vertices,
+            &mut self.cpu_indices,
+            self.bullet_ring
+                .iter()
+                .filter(|e| !is_modulated_bullet_slot(e.decal.slot)),
+        );
+        self.blood_range = append_ring_entries(
+            &mut self.cpu_vertices,
+            &mut self.cpu_indices,
+            self.blood_ring.iter(),
+        );
 
-        self.uploaded_indices = self.cpu_indices.len() as u32;
-        if !self.cpu_vertices.is_empty() {
-            queue.write_buffer(&self.vertex_buf, 0, bytemuck::cast_slice(&self.cpu_vertices));
+        if !self.cpu_vertices.is_empty() && !self.cpu_indices.is_empty() {
+            queue.write_buffer(
+                &self.vertex_buf,
+                0,
+                bytemuck::cast_slice(&self.cpu_vertices),
+            );
             queue.write_buffer(&self.index_buf, 0, bytemuck::cast_slice(&self.cpu_indices));
         }
     }
 
-    /// Draws all active persistent world decals into an active HDR scene render pass (with scene depth bound).
+    /// Draws all active persistent world decals in authentic CS2 blend order:
+    /// `scorch -> burn -> modulated bullets -> bullets -> blood`.
     pub fn render<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        if self.uploaded_indices == 0 {
+        let total = self.scorch_range.count
+            + self.burn_range.count
+            + self.mod_bullet_range.count
+            + self.alpha_bullet_range.count
+            + self.blood_range.count;
+        if total == 0 {
             return;
         }
-        pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..self.uploaded_indices, 0, 0..1);
+
+        if self.scorch_range.count > 0 || self.burn_range.count > 0 {
+            pass.set_pipeline(&self.pipeline_scorch_modulate2x);
+            if self.scorch_range.count > 0 {
+                pass.draw_indexed(
+                    self.scorch_range.start..(self.scorch_range.start + self.scorch_range.count),
+                    0,
+                    0..1,
+                );
+            }
+            if self.burn_range.count > 0 {
+                pass.draw_indexed(
+                    self.burn_range.start..(self.burn_range.start + self.burn_range.count),
+                    0,
+                    0..1,
+                );
+            }
+        }
+
+        if self.mod_bullet_range.count > 0 {
+            pass.set_pipeline(&self.pipeline_bullet_multiply);
+            pass.draw_indexed(
+                self.mod_bullet_range.start
+                    ..(self.mod_bullet_range.start + self.mod_bullet_range.count),
+                0,
+                0..1,
+            );
+        }
+
+        if self.alpha_bullet_range.count > 0 || self.blood_range.count > 0 {
+            pass.set_pipeline(&self.pipeline_alpha);
+            if self.alpha_bullet_range.count > 0 {
+                pass.draw_indexed(
+                    self.alpha_bullet_range.start
+                        ..(self.alpha_bullet_range.start + self.alpha_bullet_range.count),
+                    0,
+                    0..1,
+                );
+            }
+            if self.blood_range.count > 0 {
+                pass.draw_indexed(
+                    self.blood_range.start..(self.blood_range.start + self.blood_range.count),
+                    0,
+                    0..1,
+                );
+            }
+        }
     }
+}
+
+fn is_modulated_bullet_slot(slot: f32) -> bool {
+    let s = (slot + 0.5) as u32;
+    s == 0 || s == 1 || s == 7
+}
+
+fn append_ring_entries<'a>(
+    verts: &mut Vec<DecalVertex>,
+    indices: &mut Vec<u32>,
+    entries: impl Iterator<Item = &'a ClippedDecalEntry>,
+) -> DrawRange {
+    let start = indices.len() as u32;
+    for entry in entries {
+        if verts.len() + entry.vertices.len() > MAX_DECAL_VERTICES
+            || indices.len() + entry.indices.len() > MAX_DECAL_INDICES
+        {
+            break;
+        }
+        let base = verts.len() as u32;
+        verts.extend_from_slice(&entry.vertices);
+        for &idx in &entry.indices {
+            indices.push(base + idx);
+        }
+    }
+    let count = indices.len() as u32 - start;
+    DrawRange { start, count }
 }
 
 fn push_ring<T>(ring: &mut VecDeque<T>, capacity: usize, item: T) {
@@ -1185,33 +1865,324 @@ fn push_ring<T>(ring: &mut VecDeque<T>, capacity: usize, item: T) {
     ring.push_back(item);
 }
 
-fn append_decal_quad(verts: &mut Vec<DecalVertex>, indices: &mut Vec<u32>, decal: &ProjectedDecal) {
-    let normal = decal.normal.normalize_or_zero();
-    let tangent = (decal.tangent - normal * decal.tangent.dot(normal)).normalize_or_zero();
-    let bitangent = normal.cross(tangent).normalize_or_zero();
-    if tangent.length_squared() < 0.25 || bitangent.length_squared() < 0.25 {
-        return;
+/// Evaluates the exact CS2 blood coverage threshold & aging/spread/drying curve matching
+/// `968dc392:worldDecals.ts::createBloodDecalMaterial` and `shaders/decals.wgsl`.
+#[must_use]
+pub fn eval_blood_coverage(alpha: f32, age_sec: f32, opacity: f32, radial_uv_dist: f32) -> f32 {
+    let a = alpha.clamp(0.0, 1.0);
+    if a < 1.0 / 255.0 {
+        return 0.0;
+    }
+    let age = age_sec.max(0.0);
+    let aging = age < 10.0 || opacity < 0.98;
+    if !aging {
+        let steady = ((a - 0.86) * 6.25).clamp(0.0, 1.0);
+        return steady * steady;
+    }
+    let spread = (age * (25.0 / 3.0) + (a.powf(0.2) - 1.0) * 24.0 - radial_uv_dist * 2.0)
+        .clamp(0.0, 1.0);
+    let dry_t = ((age - 2.0) * 0.125 - a + 1.0).clamp(0.0, 1.0);
+    let dry_val = smoothstep(0.0, 1.0, dry_t) * (1.0 + (1.0 - opacity.clamp(0.0, 1.0)) * 0.2);
+    let wet_lo = ((a - 1.0 + spread) / (spread + 0.01)).clamp(0.0, 1.0);
+    let wet = wet_lo + (a - wet_lo) * spread;
+    let cov_base = ((wet - (dry_val * 0.86).clamp(0.0, 1.0))
+        / (1.01 - (dry_val * 0.85).clamp(0.0, 1.0)))
+    .clamp(0.0, 1.0);
+    cov_base * cov_base
+}
+
+/// Clips a convex polygon in decal-local `(x, y, z)` space against one axis-aligned half-space
+/// `sign * (p[axis] - limit) >= 0`, matching `968dc392:worldDecals.ts::clipBloodPolygon`.
+fn clip_decal_polygon(polygon: &[Vec3], axis: usize, limit: f32, sign: f32) -> Vec<Vec3> {
+    if polygon.is_empty() {
+        return Vec::new();
+    }
+    let mut clipped = Vec::with_capacity(polygon.len() + 2);
+    let mut previous = *polygon.last().expect("non-empty polygon");
+    for &point in polygon {
+        let before = sign * (previous[axis] - limit);
+        let after = sign * (point[axis] - limit);
+        if (before < 0.0) != (after < 0.0) {
+            let t = before / (before - after);
+            clipped.push(previous.lerp(point, t));
+        }
+        if after >= 0.0 {
+            clipped.push(point);
+        }
+        previous = point;
+    }
+    clipped
+}
+
+/// Clips a decal box `(centre, normal, tangent, half_width, half_height, ±1.0 depth)` against
+/// coplanar receiver triangles (`dot(face_n, normal) >= 0.94`) in `bvh`, emitting clipped world
+/// vertices offset by `normal * 0.14`.
+#[allow(clippy::too_many_arguments)]
+fn clip_decal_to_bvh(
+    bvh: &WorldCollisionBvh,
+    centre: Vec3,
+    normal: Vec3,
+    tangent: Vec3,
+    half_width: f32,
+    half_height: f32,
+    mirror: bool,
+    params: [f32; 4],
+    proj_base: [f32; 4],
+    actor_probes: Option<&NativeActorProbes>,
+) -> (Vec<DecalVertex>, Vec<u32>) {
+    let unit_n = normal.normalize_or_zero();
+    let unit_t = (tangent - unit_n * tangent.dot(unit_n)).normalize_or_zero();
+    let unit_b = unit_n.cross(unit_t).normalize_or_zero();
+    if unit_t.length_squared() < 0.25 || unit_b.length_squared() < 0.25 {
+        return (Vec::new(), Vec::new());
     }
 
-    let base = verts.len() as u32;
-    let corners = [
-        (-decal.half_width, -decal.half_height, [0.0, 1.0]),
-        (decal.half_width, -decal.half_height, [1.0, 1.0]),
-        (decal.half_width, decal.half_height, [1.0, 0.0]),
-        (-decal.half_width, decal.half_height, [0.0, 0.0]),
-    ];
-    let params = [decal.slot, decal.opacity, decal.pom_or_wet, decal.variant];
-    for (u_off, v_off, uv) in corners {
-        let pos = decal.center + tangent * u_off + bitangent * v_off;
+    let width = (half_width * 2.0).max(1e-3);
+    let height = (half_height * 2.0).max(1e-3);
+    let extent = Vec3::new(
+        unit_t.x.abs() * half_width + unit_b.x.abs() * half_height + DECAL_RECEIVER_DEPTH,
+        unit_t.y.abs() * half_width + unit_b.y.abs() * half_height + DECAL_RECEIVER_DEPTH,
+        unit_t.z.abs() * half_width + unit_b.z.abs() * half_height + DECAL_RECEIVER_DEPTH,
+    );
+    let bmin = centre - extent;
+    let bmax = centre + extent;
+
+    let mut verts = Vec::new();
+    let mut indices = Vec::new();
+
+    let to_local = |p: Vec3| -> Vec3 {
+        let rel = p - centre;
+        Vec3::new(rel.dot(unit_t), rel.dot(unit_b), rel.dot(unit_n))
+    };
+
+    let mut push_vert = |local: Vec3| -> u32 {
+        let world_pos = centre
+            + unit_t * local.x
+            + unit_b * local.y
+            + unit_n * (local.z + DECAL_NORMAL_OFFSET);
+        let uv_u = 0.5 + (if mirror { -local.x } else { local.x }) / width;
+        // Top of texture is v = 0 (+bitangent), bottom is v = 1 (-bitangent).
+        let uv_v = 0.5 - local.y / height;
+        let mut proj_aux = proj_base;
+        if (params[0] + 0.5) as u32 == 5 {
+            proj_aux[2] = 0.5 + local.z / 10.0;
+        }
+        let probe_light = if (params[0] + 0.5) as u32 == 5 {
+            actor_probes.map_or([-1.0; 4], |probes| {
+                sample_actor_probes_directional(probes, world_pos, unit_n)
+            })
+        } else {
+            [-1.0; 4]
+        };
+        let idx = verts.len() as u32;
         verts.push(DecalVertex {
-            pos: pos.to_array(),
-            normal: normal.to_array(),
-            tangent: tangent.to_array(),
-            uv,
+            pos: world_pos.to_array(),
+            normal: unit_n.to_array(),
+            tangent: unit_t.to_array(),
+            uv: [uv_u, uv_v],
             params,
+            proj_aux,
+            probe_light,
         });
+        idx
+    };
+
+    bvh.visit_triangles(bmin, bmax, |tri| {
+        let alignment = tri.normal.dot(unit_n);
+        if alignment < TRIANGLE_NORMAL_DOT_MIN
+            && (!tri.two_sided || alignment > -TRIANGLE_NORMAL_DOT_MIN)
+        {
+            return;
+        }
+        let mut poly = if alignment > 0.0 {
+            vec![to_local(tri.a), to_local(tri.b), to_local(tri.c)]
+        } else {
+            vec![to_local(tri.a), to_local(tri.c), to_local(tri.b)]
+        };
+        poly = clip_decal_polygon(&poly, 2, -DECAL_RECEIVER_DEPTH, 1.0);
+        poly = clip_decal_polygon(&poly, 2, DECAL_RECEIVER_DEPTH, -1.0);
+        poly = clip_decal_polygon(&poly, 0, -half_width, 1.0);
+        poly = clip_decal_polygon(&poly, 0, half_width, -1.0);
+        poly = clip_decal_polygon(&poly, 1, -half_height, 1.0);
+        poly = clip_decal_polygon(&poly, 1, half_height, -1.0);
+        if poly.len() < 3 {
+            return;
+        }
+        let v0 = push_vert(poly[0]);
+        let mut prev = push_vert(poly[1]);
+        for &p in &poly[2..] {
+            let cur = push_vert(p);
+            indices.extend_from_slice(&[v0, prev, cur]);
+            prev = cur;
+        }
+    });
+
+    (verts, indices)
+}
+
+/// Evaluates 6-face HDR irradiance and sun visibility from [`NativeActorProbes`] at a world-space
+/// point & normal, matching `968dc392:worldDecals.ts::evaluateBloodDirectionalProbe`.
+#[must_use]
+pub fn sample_actor_probes_directional(
+    probes: &NativeActorProbes,
+    world_pos: Vec3,
+    world_normal: Vec3,
+) -> [f32; 4] {
+    // Convert renderer Y-up `(x, y, z)` back to Source Z-up `(x, -z, y)`.
+    let src = [world_pos.x, -world_pos.z, world_pos.y];
+    let unit_n = world_normal.normalize_or_zero();
+    let src_n = [unit_n.x, -unit_n.z, unit_n.y];
+
+    if !probes.volumes.is_empty() {
+        let mut selected = 0usize;
+        let mut best_uv = [0.0f32; 3];
+        let mut nearest_sq = f32::INFINITY;
+
+        for (i, vol) in probes.volumes.iter().enumerate() {
+            let mut q = [0.0f32; 3];
+            let mut dist_sq = 0.0f32;
+            let dx = src[0] - vol.origin[0];
+            let dy = src[1] - vol.origin[1];
+            let dz = src[2] - vol.origin[2];
+            for (axis, q_axis) in q.iter_mut().enumerate() {
+                let extent = ((vol.maxs[axis] - vol.mins[axis]) * vol.scales[axis]).max(1e-4);
+                let row = vol.rows[axis];
+                let local = (row[0] * dx + row[1] * dy + row[2] * dz
+                    - vol.mins[axis] * vol.scales[axis])
+                    / extent;
+                *q_axis = local;
+                let out = (-local).max(local - 1.0).max(0.0) * extent;
+                dist_sq += out * out;
+            }
+            if dist_sq == 0.0 {
+                selected = i;
+                best_uv = q;
+                break;
+            }
+            if dist_sq < nearest_sq {
+                nearest_sq = dist_sq;
+                selected = i;
+                best_uv = q;
+            }
+        }
+
+        let vol = &probes.volumes[selected];
+        let [nx, ny, nz] = vol.dimensions;
+        if nx > 0 && ny > 0 && nz > 0 {
+            let nx_u = nx as usize;
+            let ny_u = ny as usize;
+            let nz_u = nz as usize;
+            let tx = (best_uv[0] * nx as f32 - 0.5).clamp(0.0, (nx - 1) as f32);
+            let ty = (best_uv[1] * ny as f32 - 0.5).clamp(0.0, (ny - 1) as f32);
+            let tz = (best_uv[2] * nz as f32 - 0.5).clamp(0.0, (nz - 1) as f32);
+            let x0 = tx.floor() as usize;
+            let y0 = ty.floor() as usize;
+            let z0 = tz.floor() as usize;
+            let x1 = (x0 + 1).min(nx_u - 1);
+            let y1 = (y0 + 1).min(ny_u - 1);
+            let z1 = (z0 + 1).min(nz_u - 1);
+            let fx = tx - x0 as f32;
+            let fy = ty - y0 as f32;
+            let fz = tz - z0 as f32;
+
+            let face_x = if src_n[0] < 0.0 { 3usize } else { 0 };
+            let face_y = if src_n[1] < 0.0 { 4usize } else { 1 };
+            let face_z = if src_n[2] < 0.0 { 5usize } else { 2 };
+            let wx_n = src_n[0] * src_n[0];
+            let wy_n = src_n[1] * src_n[1];
+            let wz_n = src_n[2] * src_n[2];
+
+            let mut irr_r = 0.0f32;
+            let mut irr_g = 0.0f32;
+            let mut irr_b = 0.0f32;
+            let mut vis = 0.0f32;
+
+            for corner in 0..8usize {
+                let weight = (if corner & 1 != 0 { fx } else { 1.0 - fx })
+                    * (if corner & 2 != 0 { fy } else { 1.0 - fy })
+                    * (if corner & 4 != 0 { fz } else { 1.0 - fz });
+                if weight <= 0.0 {
+                    continue;
+                }
+                let cx = if corner & 1 != 0 { x1 } else { x0 };
+                let cy = if corner & 2 != 0 { y1 } else { y0 };
+                let cz = if corner & 4 != 0 { z1 } else { z0 };
+                let idx = cx + nx_u * (cy + ny_u * cz);
+                let base_word = idx * 6;
+                if base_word + 5 < vol.irradiance_rgb9e5.len() {
+                    let c0 = unpack_rgb9e5(vol.irradiance_rgb9e5[base_word + face_x]);
+                    let c1 = unpack_rgb9e5(vol.irradiance_rgb9e5[base_word + face_y]);
+                    let c2 = unpack_rgb9e5(vol.irradiance_rgb9e5[base_word + face_z]);
+                    irr_r += (c0[0] * wx_n + c1[0] * wy_n + c2[0] * wz_n) * weight;
+                    irr_g += (c0[1] * wx_n + c1[1] * wy_n + c2[1] * wz_n) * weight;
+                    irr_b += (c0[2] * wx_n + c1[2] * wy_n + c2[2] * wz_n) * weight;
+                }
+                if vol.sun.len() > 1 && idx < vol.sun.len() {
+                    vis += weight * f32::from(vol.sun[idx]) / 255.0;
+                }
+            }
+            let sun_vis = if vol.sun.len() == 1 {
+                f32::from(vol.sun[0]) / 255.0
+            } else if vol.sun.is_empty() {
+                1.0
+            } else {
+                vis
+            };
+            return [irr_r, irr_g, irr_b, sun_vis.clamp(0.0, 1.0)];
+        }
     }
-    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+
+    if let Some(grid) = &probes.grid {
+        let [nx, ny, nz] = grid.dimensions;
+        if nx > 0 && ny > 0 && nz > 0 && grid.step > 1e-4 {
+            let gx = ((src[0] - grid.origin[0]) / grid.step).clamp(0.0, (nx - 1) as f32);
+            let gy = ((src[1] - grid.origin[1]) / grid.step).clamp(0.0, (ny - 1) as f32);
+            let gz = ((src[2] - grid.origin[2]) / grid.step).clamp(0.0, (nz - 1) as f32);
+            let ix = gx.round() as usize;
+            let iy = gy.round() as usize;
+            let iz = gz.round() as usize;
+            let idx = ix + nx as usize * (iy + ny as usize * iz);
+            if let Some(&px) = grid.data.get(idx) {
+                let pr = f32::from(px[0]) / 255.0;
+                let pg = f32::from(px[1]) / 255.0;
+                let pb = f32::from(px[2]) / 255.0;
+                let pa = f32::from(px[3]) / 255.0;
+                return [pr * pr * 4.0, pg * pg * 4.0, pb * pb * 4.0, pa];
+            }
+        }
+    }
+
+    [0.5, 0.5, 0.5, 1.0]
+}
+
+#[inline]
+fn unpack_rgb9e5(word: u32) -> [f32; 3] {
+    let exp = ((word >> 27) as i32) - 24;
+    let scale = 2.0f32.powi(exp);
+    [
+        (word & 0x1ff) as f32 * scale,
+        ((word >> 9) & 0x1ff) as f32 * scale,
+        ((word >> 18) & 0x1ff) as f32 * scale,
+    ]
+}
+
+fn blood_surface_tangent(normal: Vec3, direction: Vec3, angle: f32) -> Vec3 {
+    let n = normal.normalize_or_zero();
+    let mut t = direction - n * direction.dot(n);
+    if t.length_squared() < 0.01 {
+        t = Vec3::NEG_Y - n * Vec3::NEG_Y.dot(n);
+    }
+    if t.length_squared() < 0.01 {
+        t = Vec3::X - n * Vec3::X.dot(n);
+    }
+    let t = t.normalize_or_zero();
+    let b = n.cross(t).normalize_or_zero();
+    (t * angle.cos() + b * angle.sin()).normalize_or_zero()
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-6)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn nearest_cardinal_hit(bvh: &WorldCollisionBvh, origin: Vec3, radius: f32) -> Option<SurfaceHit> {
@@ -1254,6 +2225,14 @@ fn hash_f32(seed: u32) -> f32 {
     (x & 0x00FF_FFFF) as f32 / 16_777_215.0
 }
 
+#[derive(Clone, Copy)]
+enum FallbackDecalTex {
+    ModulateBullet,
+    AlphaBullet,
+    ModulateScorch,
+    BloodAlbedo,
+}
+
 fn make_radial_rgba(edge: u32, rgb: [u8; 3], max_a: u8) -> Vec<u8> {
     let mut data = Vec::with_capacity((edge * edge * 4) as usize);
     let half = edge as f32 * 0.5;
@@ -1264,6 +2243,56 @@ fn make_radial_rgba(edge: u32, rgb: [u8; 3], max_a: u8) -> Vec<u8> {
             let r = (dx * dx + dy * dy).sqrt();
             let a = ((1.0 - r).clamp(0.0, 1.0) * f32::from(max_a)).round() as u8;
             data.extend_from_slice(&[rgb[0], rgb[1], rgb[2], a]);
+        }
+    }
+    data
+}
+
+/// Procedural blood fallback using `1.0 - r.sqrt()` alpha profile (P1-5) so CS2's 0.86 coverage
+/// threshold never paints a solid red blob.
+fn make_blood_fallback_rgba(edge: u32, rgb: [u8; 3]) -> Vec<u8> {
+    let mut data = Vec::with_capacity((edge * edge * 4) as usize);
+    let half = edge as f32 * 0.5;
+    for y in 0..edge {
+        for x in 0..edge {
+            let dx = (x as f32 + 0.5 - half) / half;
+            let dy = (y as f32 + 0.5 - half) / half;
+            let r = (dx * dx + dy * dy).sqrt();
+            let a = ((1.0 - r.sqrt()).clamp(0.0, 1.0) * 255.0).round() as u8;
+            data.extend_from_slice(&[rgb[0], rgb[1], rgb[2], a]);
+        }
+    }
+    data
+}
+
+/// Linear neutral-gray (128) bullet crater fallback for multiply (`Dst * Src`) decals.
+fn make_modulate_bullet_rgba(edge: u32) -> Vec<u8> {
+    let mut data = Vec::with_capacity((edge * edge * 4) as usize);
+    let half = edge as f32 * 0.5;
+    for y in 0..edge {
+        for x in 0..edge {
+            let dx = (x as f32 + 0.5 - half) / half;
+            let dy = (y as f32 + 0.5 - half) / half;
+            let r = (dx * dx + dy * dy).sqrt();
+            let hole = (1.0 - smoothstep(0.10, 0.72, r)).clamp(0.0, 1.0);
+            let v = (128.0 * (1.0 - hole * 0.82)).round().clamp(0.0, 128.0) as u8;
+            data.extend_from_slice(&[v, v, v, 255]);
+        }
+    }
+    data
+}
+
+/// Neutral-gray (128) radial scorch fallback for 2x modulate (`Dst * Src + Src * Dst`) decals.
+fn make_modulate_scorch_rgba(edge: u32) -> Vec<u8> {
+    let mut data = Vec::with_capacity((edge * edge * 4) as usize);
+    let half = edge as f32 * 0.5;
+    for y in 0..edge {
+        for x in 0..edge {
+            let dx = (x as f32 + 0.5 - half) / half;
+            let dy = (y as f32 + 0.5 - half) / half;
+            let r = (dx * dx + dy * dy).sqrt();
+            let a = ((1.0 - smoothstep(0.15, 0.95, r)) * 230.0).round() as u8;
+            data.extend_from_slice(&[38, 34, 30, a]);
         }
     }
     data
@@ -1427,14 +2456,16 @@ fn upload_decal_tex(
     tex_desc: &NativeTexture,
     srgb: bool,
     has_bc: bool,
+    fallback_kind: FallbackDecalTex,
 ) -> wgpu::TextureView {
     upload_native_texture_2d(device, queue, tex_desc, srgb, has_bc).unwrap_or_else(|| {
-        let fallback = if srgb {
-            make_radial_rgba(16, [80, 80, 80], 220)
-        } else {
-            [128u8, 128, 255, 255].repeat(16 * 16)
+        let (fallback, fb_srgb) = match fallback_kind {
+            FallbackDecalTex::ModulateBullet => (make_modulate_bullet_rgba(16), false),
+            FallbackDecalTex::AlphaBullet => (make_radial_rgba(16, [58, 60, 64], 225), true),
+            FallbackDecalTex::ModulateScorch => (make_modulate_scorch_rgba(16), true),
+            FallbackDecalTex::BloodAlbedo => (make_blood_fallback_rgba(16, [110, 12, 10]), true),
         };
-        upload_rgba_2d(device, queue, 16, 16, &fallback, srgb)
+        upload_rgba_2d(device, queue, 16, 16, &fallback, fb_srgb)
     })
 }
 
@@ -1627,5 +2658,176 @@ mod tests {
         // Round reset clears all categories cleanly.
         decals.reset_round();
         assert_eq!(decals.counts(), (0, 0, 0));
+    }
+
+    #[test]
+    fn bvh_triangle_decal_clipping_never_overhangs_stair_risers() {
+        // Construct a 2-step Inferno-like staircase:
+        // - Upper tread: y = 16, x in [-20, 20], z in [-20, 0] (normal +Y)
+        // - Vertical riser: z = 0, x in [-20, 20], y in [0, 16] (normal +Z)
+        // - Lower tread: y = 0, x in [-20, 20], z in [0, 20] (normal +Y)
+        let tris = vec![
+            // Upper tread (+Y)
+            CollisionTriangle::new(
+                Vec3::new(-20.0, 16.0, -20.0),
+                Vec3::new(-20.0, 16.0, 0.0),
+                Vec3::new(20.0, 16.0, 0.0),
+                false,
+                SurfaceMaterialKind::Concrete,
+            ),
+            CollisionTriangle::new(
+                Vec3::new(-20.0, 16.0, -20.0),
+                Vec3::new(20.0, 16.0, 0.0),
+                Vec3::new(20.0, 16.0, -20.0),
+                false,
+                SurfaceMaterialKind::Concrete,
+            ),
+            // Vertical riser (+Z)
+            CollisionTriangle::new(
+                Vec3::new(-20.0, 0.0, 0.0),
+                Vec3::new(20.0, 0.0, 0.0),
+                Vec3::new(20.0, 16.0, 0.0),
+                false,
+                SurfaceMaterialKind::Concrete,
+            ),
+            CollisionTriangle::new(
+                Vec3::new(-20.0, 0.0, 0.0),
+                Vec3::new(20.0, 16.0, 0.0),
+                Vec3::new(-20.0, 16.0, 0.0),
+                false,
+                SurfaceMaterialKind::Concrete,
+            ),
+            // Lower tread (+Y)
+            CollisionTriangle::new(
+                Vec3::new(-20.0, 0.0, 0.0),
+                Vec3::new(-20.0, 0.0, 20.0),
+                Vec3::new(20.0, 0.0, 20.0),
+                false,
+                SurfaceMaterialKind::Concrete,
+            ),
+            CollisionTriangle::new(
+                Vec3::new(-20.0, 0.0, 0.0),
+                Vec3::new(20.0, 0.0, 20.0),
+                Vec3::new(20.0, 0.0, 0.0),
+                false,
+                SurfaceMaterialKind::Concrete,
+            ),
+        ];
+        let bvh = WorldCollisionBvh::from_triangles(tris);
+
+        // Verify visit_triangles finds triangles overlapping the query AABB.
+        let mut visited = 0usize;
+        bvh.visit_triangles(
+            Vec3::new(-10.0, 15.0, -15.0),
+            Vec3::new(10.0, 17.0, 1.0),
+            |_| visited += 1,
+        );
+        assert!(visited >= 2, "expected upper tread triangles to be visited, got {visited}");
+
+        // Project a large 60x60 blood decal right near the edge of the upper stair tread (z = -5).
+        // Without triangle clipping it would overhang z = 0..+25 over the drop; with clipping every
+        // vertex MUST stay within x in [-20, 20], z in [-20, 0], and y == 16.14 (NORMAL_OFFSET).
+        let (verts, indices) = clip_decal_to_bvh(
+            &bvh,
+            Vec3::new(0.0, 16.0, -5.0),
+            Vec3::Y,
+            Vec3::X,
+            30.0,
+            30.0,
+            false,
+            [5.0, 0.96, 1.0, 0.55],
+            [0.0, 0.0, 0.5, 1.0],
+            None,
+        );
+        assert!(!indices.is_empty(), "clipped upper tread should emit triangles");
+        for v in &verts {
+            assert!(
+                (v.pos[1] - (16.0 + DECAL_NORMAL_OFFSET)).abs() < 1e-3,
+                "vertex dropped off upper step: {:?}",
+                v.pos
+            );
+            assert!(
+                v.pos[2] <= 1e-3 && v.pos[2] >= -20.0 - 1e-3,
+                "blood vertex overhung stair riser past z=0: {:?}",
+                v.pos
+            );
+            assert!(
+                v.pos[0] >= -20.0 - 1e-3 && v.pos[0] <= 20.0 + 1e-3,
+                "blood vertex exceeded step width: {:?}",
+                v.pos
+            );
+        }
+    }
+
+    #[test]
+    fn blood_coverage_threshold_aging_and_decal_sizing_match_baseline() {
+        // Steady-state (> 10s, opacity >= 0.98): alpha <= 0.86 must produce 0 coverage; 1.0 -> 1.0.
+        assert_eq!(eval_blood_coverage(0.50, 15.0, 0.99, 0.0), 0.0);
+        assert_eq!(eval_blood_coverage(0.86, 15.0, 0.99, 0.0), 0.0);
+        let mid = eval_blood_coverage(0.94, 15.0, 0.99, 0.0);
+        assert!((mid - 0.25).abs() < 1e-4, "expected (0.08*6.25)^2 = 0.25, got {mid}");
+        // At alpha = 1.0: ((1.0 - 0.86) * 6.25)^2 = 0.875^2 = 0.765625.
+        let peak = eval_blood_coverage(1.0, 15.0, 0.99, 0.0);
+        assert!(
+            (peak - 0.875_f32.powi(2)).abs() < 1e-4,
+            "expected 0.875^2 = 0.765625, got {peak}"
+        );
+
+        // Fresh aging blood (< 0.15s) grows from the center (radial_dist = 0) before the outer rim.
+        let center_early = eval_blood_coverage(0.92, 0.08, 0.96, 0.0);
+        let rim_early = eval_blood_coverage(0.92, 0.08, 0.96, 0.45);
+        assert!(
+            center_early > rim_early,
+            "fresh blood should spread outward from center: center={center_early} rim={rim_early}"
+        );
+
+        // Procedural blood fallback uses `1 - sqrt(r)` so outer pixels stay well below 0.86.
+        let fb = make_blood_fallback_rgba(32, [110, 12, 10]);
+        let corner_alpha = f32::from(fb[3]) / 255.0;
+        assert!(corner_alpha < 0.1, "corner fallback alpha should be ~0, got {corner_alpha}");
+        let mid_alpha = f32::from(fb[(16 * 32 + 24) * 4 + 3]) / 255.0;
+        assert!(
+            mid_alpha < 0.45,
+            "mid-radius fallback alpha should stay below 0.86 threshold, got {mid_alpha}"
+        );
+
+        // Bullet hole sizes and molotov 15u grid cell deduplication.
+        let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+        let bvh = sample_room_bvh();
+        let mut decals = WorldDecalSystem::new_procedural(&gpu, 1);
+        decals.set_decal_time(5.0);
+
+        let wood_hit = decals
+            .add_bullet_impact(
+                &bvh,
+                Vec3::new(0.0, 50.0, 20.0),
+                Vec3::new(0.0, 50.0, -100.0),
+                Some(SurfaceMaterialKind::Wood),
+                1,
+            )
+            .expect("wood bullet");
+        assert!(wood_hit.half_width >= 2.8 && wood_hit.half_width <= 3.7);
+        assert!(wood_hit.half_height >= 1.55 && wood_hit.half_height <= 2.35);
+        assert!((wood_hit.opacity - 0.88).abs() < 1e-4);
+
+        let concrete_hit = decals
+            .add_bullet_impact(
+                &bvh,
+                Vec3::new(10.0, 50.0, 20.0),
+                Vec3::new(10.0, 50.0, -100.0),
+                Some(SurfaceMaterialKind::Concrete),
+                1,
+            )
+            .expect("concrete bullet");
+        assert!(concrete_hit.half_width >= 1.75 && concrete_hit.half_width <= 2.65);
+
+        // Per-cell Molotov burns deduplicate within the same 15u grid cell.
+        let b1 = decals.add_molotov_burn_cell(&bvh, Vec3::new(3.0, 4.0, 2.0), 5.0, Some(12.0), 1);
+        let b2 = decals.add_molotov_burn_cell(&bvh, Vec3::new(5.0, 4.0, 3.0), 5.0, Some(12.0), 2);
+        let b3 = decals.add_molotov_burn_cell(&bvh, Vec3::new(30.0, 4.0, 2.0), 5.0, Some(12.0), 3);
+        assert!(b1.is_some());
+        assert!(b2.is_none(), "duplicate 15u grid cell should be skipped");
+        assert!(b3.is_some());
+        assert_eq!(decals.detailed_counts().3, 2);
     }
 }

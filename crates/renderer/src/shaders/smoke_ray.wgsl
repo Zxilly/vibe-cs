@@ -2,18 +2,20 @@
 //
 // Features:
 // - Up to 8 concurrent 32^3 voxel smoke clouds packed in a padded 3D atlas (34x34x(34*8)).
+// - Per-cloud 6-face light probe irradiance + sun visibility field (`smoke_light_atlas_3d`,
+//   RGBA16F 34x34x(34*8)) matching `968dc392:smokeLightProbe.ts` & `smokeRayShader.ts`.
 // - Tileable 128^3 Worley-Perlin 3D turbulence + 256^2 blue-noise ray jitter.
-// - HE blast cavities (temporary large holes that re-close over ~0.8s with warm blast rim)
-//   and bullet ray tunnels (cylindrical holes that re-close over ~0.4s).
+// - HE blast cavities (roof-clearance-aware open-air vs covered cavities) and bullet ray tunnels.
 // - Beer-Lambert transmittance, Henyey-Greenstein sun forward scattering, self-shadow march,
-//   sky/ground hemisphere ambient, CT cool-slate vs T warm-beige dye transfer, and soft depth fade.
+//   LPV 6-face probe ambient + sun visibility, luminance-preserving CT/T dye transfer, and soft depth fade.
 
 const MAX_CLOUDS: u32 = 8u;
 const MAX_BLAST_HOLES: u32 = 8u;
 const MAX_BULLET_TUNNELS: u32 = 32u;
 const SMOKE_SPAN: f32 = 640.0; // 32 cells * 20 units
-const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 zero-border on each side
+const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 border on each side
 const MAX_STEPS: u32 = 72u;
+const LUMA: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
 
 struct SmokeFrameUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -32,11 +34,12 @@ struct SmokeCloudGpu {
     aabb_max: vec4<f32>,       // xyz = world occupied max, w = opacity (0..1)
     state: vec4<f32>,          // x = age_sec, y = radius, z = extinction_scale, w = clock_sec
     dye_color: vec4<f32>,      // rgb = CT/T team dye tint, w = dye_strength
+    light_flags: vec4<f32>,    // x = has_light_probe (0 or 1), yzw = pad
 };
 
 struct SmokeBlastHoleGpu {
     pos_radius: vec4<f32>,     // xyz = world pos, w = radius
-    params: vec4<f32>,         // x = carve_strength (0..1), y = glow_strength (0..1), z = vertical_scale, w = pad
+    params: vec4<f32>,         // x = carve_strength (0..1), y = glow_strength (0..1), z = vertical_scale, w = roof_cover (0..1)
 };
 
 struct SmokeBulletTunnelGpu {
@@ -58,6 +61,7 @@ struct SmokeSceneBuffer {
 @group(0) @binding(5) var scene_depth: texture_depth_2d;
 @group(0) @binding(6) var linear_clamp: sampler;
 @group(0) @binding(7) var linear_repeat: sampler;
+@group(0) @binding(8) var smoke_light_atlas_3d: texture_3d<f32>;
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,
@@ -113,6 +117,13 @@ fn dist_sq_point_segment(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> f32 {
     return dot(diff, diff);
 }
 
+fn cloud_atlas_uvw(slot: f32, uvw: vec3<f32>) -> vec3<f32> {
+    let inner_xy = (uvw.xy * 32.0 + 1.0) / SLOT_EDGE;
+    let total_z = SLOT_EDGE * f32(MAX_CLOUDS);
+    let inner_z = (slot * SLOT_EDGE + uvw.z * 32.0 + 1.0) / total_z;
+    return vec3<f32>(inner_xy, inner_z);
+}
+
 fn sample_cloud_voxel(cloud: SmokeCloudGpu, world_pos: vec3<f32>) -> vec2<f32> {
     // Convert world Y-up offset (dx, dy, dz) back to Source Z-up (dx, -dz, dy)
     let rel = world_pos - cloud.origin_slot.xyz;
@@ -121,16 +132,26 @@ fn sample_cloud_voxel(cloud: SmokeCloudGpu, world_pos: vec3<f32>) -> vec2<f32> {
     if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) {
         return vec2<f32>(0.0);
     }
-    // Map [0, 1] into inner [1..33] of the 34-texel padded slot along all axes.
-    let inner_xy = (uvw.xy * 32.0 + 1.0) / SLOT_EDGE;
-    let slot = cloud.origin_slot.w;
-    let total_z = SLOT_EDGE * f32(MAX_CLOUDS);
-    let inner_z = (slot * SLOT_EDGE + uvw.z * 32.0 + 1.0) / total_z;
-    let texel = textureSampleLevel(smoke_atlas_3d, linear_clamp, vec3<f32>(inner_xy, inner_z), 0.0);
+    let texel = textureSampleLevel(
+        smoke_atlas_3d,
+        linear_clamp,
+        cloud_atlas_uvw(cloud.origin_slot.w, uvw),
+        0.0,
+    );
     let mix_t = clamp(cloud.aabb_min.w, 0.0, 1.0);
     let expanded = mix(texel.r, texel.g, mix_t);
     let core = mix(texel.b, texel.a, mix_t);
     return vec2<f32>(expanded, core);
+}
+
+fn sample_cloud_light(cloud: SmokeCloudGpu, uvw: vec3<f32>) -> vec4<f32> {
+    let clamped = clamp(uvw, vec3<f32>(0.03), vec3<f32>(0.97));
+    return textureSampleLevel(
+        smoke_light_atlas_3d,
+        linear_clamp,
+        cloud_atlas_uvw(cloud.origin_slot.w, clamped),
+        0.0,
+    );
 }
 
 fn eval_holes(world_pos: vec3<f32>, turb: f32) -> vec2<f32> {
@@ -178,12 +199,12 @@ fn eval_holes(world_pos: vec3<f32>, turb: f32) -> vec2<f32> {
     return vec2<f32>(clamp(keep, 0.0, 1.0), blast_glow);
 }
 
-fn eval_smoke_density(cloud: SmokeCloudGpu, world_pos: vec3<f32>, clock: f32) -> vec2<f32> {
+fn eval_smoke_density(cloud: SmokeCloudGpu, world_pos: vec3<f32>, clock: f32) -> vec3<f32> {
     let vox = sample_cloud_voxel(cloud, world_pos);
     let expanded = vox.x;
     let core = vox.y;
     if (expanded <= 0.004 && core <= 0.004) {
-        return vec2<f32>(0.0);
+        return vec3<f32>(0.0);
     }
 
     // Dual-octave 3D Worley-Perlin advection matching Source 2 smoke billows.
@@ -204,7 +225,7 @@ fn eval_smoke_density(cloud: SmokeCloudGpu, world_pos: vec3<f32>, clock: f32) ->
     let base_density = max(eroded_fringe * 0.72, core_mask) * cloud.aabb_max.w;
     let final_density = base_density * hole.x * cloud.state.z;
 
-    return vec2<f32>(max(final_density, 0.0), hole.y);
+    return vec3<f32>(max(final_density, 0.0), hole.y, turb);
 }
 
 @fragment
@@ -212,7 +233,7 @@ fn fs_main(in: VsOut) -> RayOut {
     let half_dims = vec2<i32>(i32(max(frame.sky_color.w, 1.0)), i32(max(frame.ground_color.w, 1.0)));
     let half_pix = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), half_dims - vec2<i32>(1));
 
-    // Read matching 2x2 max/center depth from full-resolution scene depth buffer.
+    // Read matching 2x2 center depth from full-resolution scene depth buffer.
     let full_dims_i = vec2<i32>(i32(max(frame.full_dims.x, 1.0)), i32(max(frame.full_dims.y, 1.0)));
     let full_pix = clamp(half_pix * 2, vec2<i32>(0), full_dims_i - vec2<i32>(1));
     let raw_d = textureLoad(scene_depth, full_pix, 0);
@@ -277,6 +298,7 @@ fn fs_main(in: VsOut) -> RayOut {
     var t: f32 = t_start + jitter * step_len;
 
     let sun_dir = normalize(frame.sun_dir.xyz);
+    let src_sun = vec3<f32>(sun_dir.x, -sun_dir.z, sun_dir.y);
     let cos_theta = dot(rd, sun_dir);
     let phase = mix(hg_phase(cos_theta, 0.42), hg_phase(cos_theta, -0.18), 0.30) * 4.0 * 3.14159265;
 
@@ -305,32 +327,69 @@ fn fs_main(in: VsOut) -> RayOut {
             if (any(pos < c.aabb_min.xyz) || any(pos > c.aabb_max.xyz)) {
                 continue;
             }
-            let d_glow = eval_smoke_density(c, pos, c.state.w);
-            let dens = d_glow.x * depth_fade;
+            let d_glow_turb = eval_smoke_density(c, pos, c.state.w);
+            let dens = d_glow_turb.x * depth_fade;
             if (dens <= 0.001) {
                 continue;
             }
+            let turb = d_glow_turb.z;
 
             // Two-tap self-shadow march toward the sun inside the voxel volume.
             let sh1 = sample_cloud_voxel(c, pos + sun_dir * 26.0);
             let sh2 = sample_cloud_voxel(c, pos + sun_dir * 68.0);
             let sun_occ = (max(sh1.x, sh1.y) * 0.6 + max(sh2.x, sh2.y) * 0.9) * c.aabb_max.w;
             let sun_trans = exp(-sun_occ * 1.45);
-            // Multi-scattering approximation keeps smoke bright and volumetric in shadow.
             let multi_scatter = exp(-sun_occ * 0.38) * 0.55;
-
-            // Vertical height gradient inside cloud for natural top-lit / bottom-grounded look.
             let rel_y = clamp((pos.y - c.aabb_min.y) / max(c.aabb_max.y - c.aabb_min.y, 1.0), 0.0, 1.0);
-            let hemi = mix(frame.ground_color.rgb * 0.72, frame.sky_color.rgb * 1.08, rel_y);
 
-            let direct = frame.sun_color.rgb * (sun_trans * phase * 0.55 + multi_scatter * 0.35);
-            let ambient = hemi * (0.68 + 0.32 * rel_y);
-            let blast_emit = vec3<f32>(1.45, 0.52, 0.14) * d_glow.y * 1.8;
+            var base_light: vec3<f32>;
+            if (c.light_flags.x > 0.5) {
+                // Authentic 6-face light probe field (`968dc392:smokeLightProbe.ts` & `smokeRayShader.ts`).
+                let rel = pos - c.origin_slot.xyz;
+                let src = vec3<f32>(rel.x, -rel.z, rel.y);
+                let uvw = src / SMOKE_SPAN + vec3<f32>(0.5);
+                let lpv = sample_cloud_light(c, uvw);
+                let radial = normalize(uvw - vec3<f32>(0.5) + vec3<f32>(1e-8));
+                let incidence = dot(radial, src_sun);
+                let broad = pow(clamp(incidence * 0.8 + 0.2, 0.0, 1.0), 1.5);
+                let narrow = clamp(incidence * 1.4 - 0.5, 0.0, 1.0);
+                let facing = lpv.w * (broad + narrow * narrow * narrow);
 
-            // Team dye transfer (CT cool-slate vs T warm-beige) preserving luminance.
-            let base_light = direct + ambient;
-            let dye = mix(vec3<f32>(1.0), c.dye_color.rgb, clamp(c.dye_color.w, 0.0, 1.0));
-            let lit = base_light * dye + blast_emit;
+                let peak = max(max(lpv.x, lpv.y), lpv.z);
+                let saturated = max(
+                    vec3<f32>(0.0),
+                    vec3<f32>(peak) + (lpv.xyz - vec3<f32>(peak)) * 1.1,
+                );
+                let amb_base = normalize(saturated + vec3<f32>(0.001)) * min(length(saturated), 4.0);
+                let step_density = max(dens * 2.0 + turb - 1.0, 0.0);
+                let amb_atten = (1.0 - min(step_density, 0.25))
+                    * clamp(1.0 - (dens * 2.4 - step_density) * 0.5, 0.0, 1.0);
+                let ambient = amb_base
+                    * amb_atten
+                    * (0.55 + 0.45 * turb)
+                    * (0.75 + facing * 0.25)
+                    * (0.75 + 0.5 * rel_y)
+                    * 0.6;
+                let direct = frame.sun_color.rgb
+                    * (facing * (0.175 + sun_trans * phase * 0.28) + lpv.w * multi_scatter * 0.22);
+                base_light = ambient + direct;
+            } else {
+                // Fallback hemisphere + sun scattering when no map probe volumes are loaded.
+                let hemi = mix(frame.ground_color.rgb * 0.72, frame.sky_color.rgb * 1.08, rel_y);
+                let direct = frame.sun_color.rgb * (sun_trans * phase * 0.55 + multi_scatter * 0.35);
+                let ambient = hemi * (0.68 + 0.32 * rel_y);
+                base_light = direct + ambient;
+            }
+
+            let blast_emit = vec3<f32>(1.45, 0.52, 0.14) * d_glow_turb.y * 1.8;
+
+            // Luminance-preserving CT/T dye transfer (`smokeRayShader.ts:962-966`).
+            let dye_mix = clamp(c.dye_color.w, 0.0, 1.0)
+                * (1.0 - smoothstep(4.0, 18.0, c.state.x));
+            let dyed = base_light * c.dye_color.rgb;
+            let luma_scale = dot(base_light, LUMA) / max(dot(dyed, LUMA), 0.001);
+            let dye_transfer = mix(vec3<f32>(1.0), c.dye_color.rgb * luma_scale, dye_mix);
+            let lit = base_light * dye_transfer + blast_emit;
 
             let sigma = dens * 0.052;
             step_sigma = step_sigma + sigma;

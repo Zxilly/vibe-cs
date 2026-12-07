@@ -8,10 +8,14 @@ import {
   DEFAULT_SCENE3D_QUALITY,
   SCENE3D_QUALITY_PRESETS,
   detectScene3DQualityPreset,
+  fsrRenderScale,
+  isFsr3TemporalActive,
+  isScene3DFsrMode,
   isScene3DMsaaSamples,
   isScene3DQualityLevel,
   isScene3DQualityPreset,
   isScene3DShadowMode,
+  isScene3DUpscalerMethod,
   resetScene3DQuality,
   setScene3DQuality,
   useScene3DQuality,
@@ -31,6 +35,10 @@ export function Scene3DQualityPopover({
   const quality = useScene3DQuality();
   const preset = detectScene3DQualityPreset(quality);
   const isDefault = quality === DEFAULT_SCENE3D_QUALITY;
+  const fsrActive = quality.fsr !== 'off';
+  const temporalActive = isFsr3TemporalActive(quality);
+  const effectiveResolutionScale = fsrActive ? fsrRenderScale(quality.fsr) : quality.resolutionScale;
+  const effectiveResolutionPercent = Math.round(effectiveResolutionScale * 100);
 
   return (
     <Popover
@@ -74,23 +82,76 @@ export function Scene3DQualityPopover({
                 }
               }}
             >
-              <option value="ultra"><Trans>超高 (125%)</Trans></option>
-              <option value="high"><Trans>高 (100%)</Trans></option>
-              <option value="balanced"><Trans>平衡 (85%)</Trans></option>
-              <option value="performance"><Trans>性能 (67%)</Trans></option>
+              <option value="ultra"><Trans>超高</Trans></option>
+              <option value="high"><Trans>高</Trans></option>
+              <option value="balanced"><Trans>平衡</Trans></option>
+              <option value="performance"><Trans>性能</Trans></option>
               <option value="custom" disabled><Trans>自定义</Trans></option>
             </NativeSelect>
           )}
         </Field>
 
-        <Field label={<Trans>渲染分辨率 ({Math.round(quality.resolutionScale * 100)}%)</Trans>}>
+        <Field label={<Trans>超级分辨率</Trans>}>
+          {(control) => (
+            <NativeSelect
+              {...control}
+              size="sm"
+              value={quality.fsr}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (isScene3DFsrMode(value)) {
+                  setScene3DQuality({ fsr: value });
+                }
+              }}
+            >
+              <option value="off"><Trans>关闭</Trans></option>
+              <option value="ultra-quality"><Trans>超高品质 (77%)</Trans></option>
+              <option value="quality"><Trans>品质 (67%)</Trans></option>
+              <option value="balanced"><Trans>平衡 (59%)</Trans></option>
+              <option value="performance"><Trans>性能 (50%)</Trans></option>
+            </NativeSelect>
+          )}
+        </Field>
+
+        {fsrActive && (
+          <Field label={<Trans>超分算法</Trans>}>
+            {(control) => (
+              <NativeSelect
+                {...control}
+                size="sm"
+                value={quality.upscalerMethod}
+                onChange={(event) => {
+                  const value = event.currentTarget.value;
+                  if (isScene3DUpscalerMethod(value)) {
+                    setScene3DQuality({ upscalerMethod: value });
+                  }
+                }}
+              >
+                <option value="temporal"><Trans>FSR 3 时域</Trans></option>
+                <option value="spatial"><Trans>FSR 1 空间</Trans></option>
+              </NativeSelect>
+            )}
+          </Field>
+        )}
+
+        <Field
+          label={
+            fsrActive ? (
+              <Trans>渲染分辨率 ({effectiveResolutionPercent}% · FSR)</Trans>
+            ) : (
+              <Trans>渲染分辨率 ({effectiveResolutionPercent}%)</Trans>
+            )
+          }
+          hint={fsrActive ? <Trans>当前由 FSR 超级分辨率档位控制渲染分辨率。</Trans> : undefined}
+        >
           {() => (
             <Slider
               aria-label={t`渲染分辨率`}
               min={0.5}
               max={1.5}
               step={0.05}
-              value={quality.resolutionScale}
+              value={effectiveResolutionScale}
+              disabled={fsrActive}
               onChange={(resolutionScale) => setScene3DQuality({ resolutionScale })}
             />
           )}
@@ -109,12 +170,16 @@ export function Scene3DQualityPopover({
           )}
         </Field>
 
-        <Field label={<Trans>多重采样抗锯齿</Trans>}>
+        <Field
+          label={<Trans>多重采样抗锯齿</Trans>}
+          hint={temporalActive ? <Trans>启用 FSR 3 时域超分时自动关闭 MSAA。</Trans> : undefined}
+        >
           {(control) => (
             <NativeSelect
               {...control}
               size="sm"
-              value={String(quality.msaaSamples)}
+              disabled={temporalActive}
+              value={String(temporalActive ? 1 : quality.msaaSamples)}
               onChange={(event) => {
                 const parsed = Number(event.currentTarget.value);
                 if (isScene3DMsaaSamples(parsed)) {

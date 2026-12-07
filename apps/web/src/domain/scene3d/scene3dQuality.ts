@@ -1,19 +1,25 @@
 import { useSyncExternalStore } from 'react';
 
 import type {
+  NativeFsrMode,
   NativeMsaaSamples,
   NativeQualityLevel,
   NativeRenderQuality,
   NativeShadowMode,
+  NativeUpscalerMethod,
 } from './nativeScene3d';
 
 export const SCENE3D_QUALITY_PRESET_NAMES = ['ultra', 'high', 'balanced', 'performance'] as const;
+export const SCENE3D_FSR_MODES = ['off', 'ultra-quality', 'quality', 'balanced', 'performance'] as const;
+export const SCENE3D_UPSCALER_METHODS = ['temporal', 'spatial'] as const;
 export const SCENE3D_MSAA_SAMPLES = [1, 2, 4] as const;
 export const SCENE3D_QUALITY_LEVELS = ['off', 'medium', 'high'] as const;
 export const SCENE3D_SHADOW_MODES = ['sun', 'all'] as const;
 
 export type Scene3DQualityPreset = (typeof SCENE3D_QUALITY_PRESET_NAMES)[number];
 export type Scene3DQualityPresetSelection = Scene3DQualityPreset | 'custom';
+export type Scene3DFsrMode = NativeFsrMode;
+export type Scene3DUpscalerMethod = NativeUpscalerMethod;
 export type Scene3DMsaaSamples = NativeMsaaSamples;
 export type Scene3DQualityLevel = NativeQualityLevel;
 export type Scene3DShadowMode = NativeShadowMode;
@@ -21,6 +27,8 @@ export type Scene3DShadowMode = NativeShadowMode;
 export interface Scene3DQualitySettings {
   readonly resolutionScale: number;
   readonly exposureBias: number;
+  readonly fsr: Scene3DFsrMode;
+  readonly upscalerMethod: Scene3DUpscalerMethod;
   readonly msaaSamples: Scene3DMsaaSamples;
   readonly aoLevel: Scene3DQualityLevel;
   readonly shadowMode: Scene3DShadowMode;
@@ -31,12 +39,30 @@ export interface Scene3DQualitySettings {
 
 export const SCENE3D_QUALITY_STORAGE_KEY = 'vibe-cs:scene3d-quality';
 
+const FSR_UPSCALE_RATIOS: Readonly<Record<Scene3DFsrMode, number>> = {
+  off: 1.0,
+  'ultra-quality': 1.3,
+  quality: 1.5,
+  balanced: 1.7,
+  performance: 2.0,
+};
+
 const PRESET_SET: ReadonlySet<string> = new Set(SCENE3D_QUALITY_PRESET_NAMES);
+const FSR_MODE_SET: ReadonlySet<string> = new Set(SCENE3D_FSR_MODES);
+const UPSCALER_METHOD_SET: ReadonlySet<string> = new Set(SCENE3D_UPSCALER_METHODS);
 const QUALITY_LEVEL_SET: ReadonlySet<string> = new Set(SCENE3D_QUALITY_LEVELS);
 const SHADOW_MODE_SET: ReadonlySet<string> = new Set(SCENE3D_SHADOW_MODES);
 
 export function isScene3DQualityPreset(value: unknown): value is Scene3DQualityPreset {
   return typeof value === 'string' && PRESET_SET.has(value);
+}
+
+export function isScene3DFsrMode(value: unknown): value is Scene3DFsrMode {
+  return typeof value === 'string' && FSR_MODE_SET.has(value);
+}
+
+export function isScene3DUpscalerMethod(value: unknown): value is Scene3DUpscalerMethod {
+  return typeof value === 'string' && UPSCALER_METHOD_SET.has(value);
 }
 
 export function isScene3DQualityLevel(value: unknown): value is Scene3DQualityLevel {
@@ -51,11 +77,27 @@ export function isScene3DMsaaSamples(value: unknown): value is Scene3DMsaaSample
   return value === 1 || value === 2 || value === 4;
 }
 
+export function fsrUpscaleRatio(mode: Scene3DFsrMode): number {
+  return FSR_UPSCALE_RATIOS[mode];
+}
+
+export function fsrRenderScale(mode: Scene3DFsrMode): number {
+  return 1 / FSR_UPSCALE_RATIOS[mode];
+}
+
+export function isFsr3TemporalActive(
+  settings: Pick<Scene3DQualitySettings, 'fsr' | 'upscalerMethod'>,
+): boolean {
+  return settings.fsr !== 'off' && settings.upscalerMethod === 'temporal';
+}
+
 export const SCENE3D_QUALITY_PRESETS: Readonly<Record<Scene3DQualityPreset, Scene3DQualitySettings>> =
   Object.freeze({
     ultra: Object.freeze({
       resolutionScale: 1.25,
       exposureBias: 1.0,
+      fsr: 'off',
+      upscalerMethod: 'temporal',
       msaaSamples: 4,
       aoLevel: 'high',
       shadowMode: 'all',
@@ -66,6 +108,8 @@ export const SCENE3D_QUALITY_PRESETS: Readonly<Record<Scene3DQualityPreset, Scen
     high: Object.freeze({
       resolutionScale: 1.0,
       exposureBias: 1.0,
+      fsr: 'off',
+      upscalerMethod: 'temporal',
       msaaSamples: 4,
       aoLevel: 'medium',
       shadowMode: 'all',
@@ -74,8 +118,10 @@ export const SCENE3D_QUALITY_PRESETS: Readonly<Record<Scene3DQualityPreset, Scen
       fsrSharpness: 0.2,
     }),
     balanced: Object.freeze({
-      resolutionScale: 0.85,
+      resolutionScale: 1.0,
       exposureBias: 1.0,
+      fsr: 'quality',
+      upscalerMethod: 'temporal',
       msaaSamples: 2,
       aoLevel: 'medium',
       shadowMode: 'sun',
@@ -84,8 +130,10 @@ export const SCENE3D_QUALITY_PRESETS: Readonly<Record<Scene3DQualityPreset, Scen
       fsrSharpness: 0.25,
     }),
     performance: Object.freeze({
-      resolutionScale: 0.67,
+      resolutionScale: 1.0,
       exposureBias: 1.0,
+      fsr: 'performance',
+      upscalerMethod: 'temporal',
       msaaSamples: 1,
       aoLevel: 'off',
       shadowMode: 'sun',
@@ -108,6 +156,8 @@ function sameSettings(a: Scene3DQualitySettings, b: Scene3DQualitySettings): boo
   return (
     Math.abs(a.resolutionScale - b.resolutionScale) < 1e-4
     && Math.abs(a.exposureBias - b.exposureBias) < 1e-4
+    && a.fsr === b.fsr
+    && a.upscalerMethod === b.upscalerMethod
     && a.msaaSamples === b.msaaSamples
     && a.aoLevel === b.aoLevel
     && a.shadowMode === b.shadowMode
@@ -131,6 +181,10 @@ function sanitizeSettings(
     typeof candidate.exposureBias === 'number' && Number.isFinite(candidate.exposureBias)
       ? clampRounded(candidate.exposureBias, 0.5, 2.0)
       : fallback.exposureBias;
+  const fsr: Scene3DFsrMode = isScene3DFsrMode(candidate.fsr) ? candidate.fsr : fallback.fsr;
+  const upscalerMethod: Scene3DUpscalerMethod = isScene3DUpscalerMethod(candidate.upscalerMethod)
+    ? candidate.upscalerMethod
+    : fallback.upscalerMethod;
   const msaaSamples: Scene3DMsaaSamples = isScene3DMsaaSamples(candidate.msaaSamples)
     ? candidate.msaaSamples
     : fallback.msaaSamples;
@@ -153,6 +207,8 @@ function sanitizeSettings(
   const normalized: Scene3DQualitySettings = Object.freeze({
     resolutionScale,
     exposureBias,
+    fsr,
+    upscalerMethod,
     msaaSamples,
     aoLevel,
     shadowMode,
@@ -273,12 +329,14 @@ export function toNativeRenderQuality(settings: Scene3DQualitySettings): NativeR
   return {
     resolutionScale: settings.resolutionScale,
     exposureBias: settings.exposureBias,
-    msaaSamples: settings.msaaSamples,
+    msaaSamples: isFsr3TemporalActive(settings) ? 1 : settings.msaaSamples,
     aoLevel: settings.aoLevel,
     shadowMode: settings.shadowMode,
     pomLevel: settings.pomLevel,
     bloomEnabled: settings.bloomEnabled,
     fsrSharpness: settings.fsrSharpness,
+    fsrMode: settings.fsr,
+    upscalerMethod: settings.upscalerMethod,
   };
 }
 

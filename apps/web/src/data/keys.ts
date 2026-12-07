@@ -114,7 +114,6 @@ export const QUERY_NAMESPACE = {
   outputs: 'outputs',
   projects: 'projects',
   config: 'config',
-  maps: 'maps',
   sessions: 'sessions',
   recording: 'recording',
   media: 'media',
@@ -309,24 +308,6 @@ export const qk = {
     hudIcons: () => [QUERY_NAMESPACE.config, 'hud-icons'] as const,
     recovery: () => [QUERY_NAMESPACE.config, 'recovery'] as const,
     runtime: () => [QUERY_NAMESPACE.config, 'runtime'] as const,
-  },
-
-  /**
-   * The textured map scenes and the player assets of the 3D preview. Not under
-   * `config`: a scene is up to 384 MiB, and saving the configuration must not
-   * move it again. Clearing the map cache invalidates `scenes()` and
-   * `playerAssets()`.
-   */
-  maps: {
-    scenes: () => [QUERY_NAMESPACE.maps, 'scene-v8'] as const,
-    scene: (map: string) => [QUERY_NAMESPACE.maps, 'scene-v8', map] as const,
-    lightProbes: (map: string) => [QUERY_NAMESPACE.maps, 'scene-v8', map, 'light-probes'] as const,
-    playerAssets: () => [QUERY_NAMESPACE.maps, 'player-asset'] as const,
-    playerKit: () => [QUERY_NAMESPACE.maps, 'player-asset', 'kit'] as const,
-    utilitySprites: () => [QUERY_NAMESPACE.maps, 'utility-sprites'] as const,
-    agent: (character: number | string) => [QUERY_NAMESPACE.maps, 'player-asset', 'agent', character] as const,
-    /** `weapon` is `weaponAssetKey` of `data/playerAssets`. */
-    weapon: (weapon: string) => [QUERY_NAMESPACE.maps, 'player-asset', 'weapon', weapon] as const,
   },
 
   /** Reserved for phase 3e (§4.5). No hooks yet — the model is not settled. */

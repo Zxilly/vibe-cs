@@ -22,12 +22,8 @@ export function useClearMapGeometryCache() {
     mutationFn: () => client.clearMapGeometryCache(),
     // Existing views keep their presented frame. Reload only when needed again;
     // immediately refetching active maps would undo the user's cleanup.
-    onSuccess: () => Promise.all([
-      queryClient.invalidateQueries({ queryKey: qk.maps.scenes(), refetchType: 'none' }),
-      queryClient.invalidateQueries({ queryKey: qk.maps.playerAssets(), refetchType: 'none' }),
-      queryClient.invalidateQueries({ queryKey: qk.maps.utilitySprites(), refetchType: 'none' }),
+    onSuccess: () =>
       queryClient.invalidateQueries({ queryKey: qk.projects.cameraPreviews(), refetchType: 'none' }),
-    ]).then(() => undefined),
     onSettled: () => queryClient.invalidateQueries({ queryKey: qk.config.mapGeometryCache() }),
   });
 }

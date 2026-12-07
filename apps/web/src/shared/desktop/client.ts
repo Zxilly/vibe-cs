@@ -211,8 +211,6 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   }
 }
 
-const PLAYER_ASSET_LIMITS = { timeoutMs: 5 * 60_000, maximumMebibytes: 64 };
-
 async function requestBinary(
   path: string,
   signal?: AbortSignal,
@@ -299,7 +297,7 @@ async function uploadNativeFile<T>(path: string, file: File, projectId?: string)
   }
 }
 
-function queryString(values: Record<string, string | number | undefined>): string {
+function queryString(values: Record<string, string | number | boolean | undefined>): string {
   const params = new URLSearchParams();
   Object.entries(values).forEach(([key, value]) => {
     if (value !== undefined && value !== '') params.set(key, String(value));
@@ -961,24 +959,7 @@ export const commands = {
   getReplayBinary: (id: string, signal?: AbortSignal) =>
     requestBinary(`/demos/${encodeURIComponent(id)}/replay.bin`, signal),
   mapGeometryCache: (signal?: AbortSignal) => request<MapGeometryCacheSummary>('/source-assets/map-geometry', { signal, timeoutMs: null }),
-  // The first request extracts the map from the game install, which can take
-  // several seconds; textured maps are also larger than other binaries.
-  getMapSceneBinary: (mapName: string, signal?: AbortSignal) => requestBinary(`/source-assets/map-scene/${encodeURIComponent(mapName)}`, signal,
-    { timeoutMs: 5 * 60_000, maximumMebibytes: 384 }),
-  getMapLightProbesBinary: (mapName: string, signal?: AbortSignal) => requestBinary(`/source-assets/map-light-probes/${encodeURIComponent(mapName)}`, signal,
-    { timeoutMs: 5 * 60_000, maximumMebibytes: 128 }),
   clearMapGeometryCache: () => request<void>('/source-assets/map-geometry', { method: 'DELETE', timeoutMs: null }),
-  // Player assets are built from the game install on their first request, one
-  // at a time and behind any map scene build, so they get the scene's timeout.
-  // The limit is `PLAYER_ASSET_MAX_BYTES`.
-  getPlayerKitBinary: (signal?: AbortSignal) => requestBinary('/source-assets/player-kit', signal, PLAYER_ASSET_LIMITS),
-  getUtilitySpritesBinary: (signal?: AbortSignal) => requestBinary('/source-assets/utility-sprites', signal,
-    { timeoutMs: 5 * 60_000, maximumMebibytes: 16 }),
-  getAgentModelBinary: (character: number, signal?: AbortSignal, appearance?: { mesh_group_mask?: string; glove?: number; kit?: number; seed?: number; wear?: number }) =>
-    requestBinary(`/source-assets/agents/${character}${appearance === undefined ? '' : queryString(appearance)}`, signal, PLAYER_ASSET_LIMITS),
-  /** `paint` null asks for the weapon unskinned. */
-  getWeaponModelBinary: (item: number, paint: { kit: number; seed: number; wear: number } | null, signal?: AbortSignal, decorations?: string) =>
-    requestBinary(`/source-assets/weapons/${item}${queryString({ ...paint, decorations })}`, signal, PLAYER_ASSET_LIMITS),
   getAnalysisRunReplayBinary: (runId: string, signal?: AbortSignal) =>
     requestBinary(
       `/analysis-runs/${encodeURIComponent(runId)}/replay.bin`,

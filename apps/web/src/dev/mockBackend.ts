@@ -37,8 +37,6 @@
 import { applyMockPatch, mockProject, revertMockChangeGroup } from './mockProjectEdits';
 import { mockReplayBinary } from './mockReplay';
 import { mockHudIcons } from './mockHudIcons';
-import { mockMapScene } from './mockMapScene';
-import { mockAgentModel, mockPlayerKit, mockUtilitySprites, mockWeaponModel } from './mockPlayerAssets';
 import { PREVIEW_DELIVERY_GATE } from './projectFixtures';
 import cameraFixture from './fixtures/camera-preview';
 import type {
@@ -1407,6 +1405,10 @@ const ROUTES: Array<[string, string, Handler]> = [
   ['POST', '/demos/:id/review', ({ params, body }) => matchReviewOf(params.id ?? NAVI_DEMO, body)],
   ['GET', '/demos/:id/heatmap', () => []],
   ['GET', '/maps/:map/radar/metadata', ({ params }) => radarMetadataOf(params.map ?? 'de_mirage')],
+  ['GET', '/analysis-runs/:id/result', ({ params }) => {
+    const detail = params.id ? ANALYSIS_RUN_DETAILS[params.id] : undefined;
+    return analysisOf(detail?.run.demo_id ?? NAVI_DEMO);
+  }],
   ['GET', '/analysis-runs/:id', ({ params }) => {
     const detail = params.id ? ANALYSIS_RUN_DETAILS[params.id] : undefined;
     if (!detail) {
@@ -1686,17 +1688,6 @@ export async function handleRoute(method: string, target: string, body: unknown)
   throw { status: missing.status, code: missing.code, message: missing.message };
 }
 
-/** The same box man for every agent and one box gun for every weapon, whatever the skin. */
-function mockPlayerAsset(path: string): ArrayBuffer | undefined {
-  if (path === '/source-assets/player-kit') return mockPlayerKit();
-  if (path === '/source-assets/utility-sprites') return mockUtilitySprites();
-  const match = /^\/source-assets\/(agents|weapons)\/(\d+)(?:\?(.*))?$/u.exec(path);
-  if (match === null) return undefined;
-  const [, kind, item, query] = match;
-  const role = new URLSearchParams(query).get('role') === 'firstperson' ? 'firstperson' : 'thirdperson';
-  return kind === 'agents' ? mockAgentModel(Number(item), role) : mockWeaponModel(Number(item), role);
-}
-
 /** The handful of Tauri commands that are not `desktop_call`. */
 export async function handleCommand(command: string, args: unknown): Promise<unknown> {
   switch (command) {
@@ -1706,17 +1697,6 @@ export async function handleCommand(command: string, args: unknown): Promise<unk
       return true;
     case 'desktop_binary': {
       const path = (args as { path?: unknown } | undefined)?.path;
-      const map = typeof path === 'string' ? /^\/source-assets\/map-scene\/([^/]+)$/u.exec(path)?.[1] : undefined;
-      if (map !== undefined) {
-        const bytes = mockMapScene();
-        GEOMETRY_CACHE.set(decodeURIComponent(map), bytes.byteLength);
-        return bytes;
-      }
-      const player = typeof path === 'string' ? mockPlayerAsset(path) : undefined;
-      if (player !== undefined) {
-        GEOMETRY_CACHE.set(String(path), player.byteLength);
-        return player;
-      }
       if (typeof path === 'string' && path === `/analysis-runs/${cameraFixture.preview.replay.producerRunId}/replay.bin`) {
         const preview = cameraFixture.preview;
         return mockReplayBinary({ tick_rate: preview.tickRate,
@@ -1724,6 +1704,11 @@ export async function handleCommand(command: string, args: unknown): Promise<unk
           highlights: [{ start_tick: preview.startTick, end_tick: preview.endTick }],
           players: [{ steam_id: preview.playerId, name: 'Target', team: 'A', position: [0, 0, 0] }],
         });
+      }
+      const runReplayId = typeof path === 'string' ? /^\/analysis-runs\/([^/]+)\/replay\.bin$/u.exec(path)?.[1] : undefined;
+      if (runReplayId !== undefined) {
+        const detail = ANALYSIS_RUN_DETAILS[decodeURIComponent(runReplayId)];
+        return mockReplayBinary(analysisOf(detail?.run.demo_id ?? NAVI_DEMO));
       }
       const demoId = typeof path === 'string' ? /^\/demos\/([^/]+)\/replay\.bin$/u.exec(path)?.[1] : undefined;
       return demoId === undefined ? new ArrayBuffer(0) : mockReplayBinary(analysisOf(decodeURIComponent(demoId)));

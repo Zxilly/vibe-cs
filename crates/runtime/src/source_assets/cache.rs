@@ -1,7 +1,5 @@
-//! The generated files of the 3D preview, `<cache root>/<subject>/<sha256
-//! key>.<extension>`, where the subject is a map or the
-//! [player assets](super::installed). Every kind is read, published and retired the
-//! same way; each one only touches its own extension.
+//! Generated collision geometry cache (`<cache root>/<map>/<sha256 key>.vmap`)
+//! used by camera planning.
 
 use std::{
     ffi::OsStr,
@@ -38,48 +36,7 @@ pub(super) const GEOMETRY: ArtifactKind = ArtifactKind {
     one_per_subject: true,
 };
 
-/// The textured scene the 3D preview draws.
-pub(super) const SCENE: ArtifactKind = ArtifactKind {
-    extension: "vmsc",
-    max_bytes: vibe_cs_source_assets::MAP_SCENE_MAX_BYTES as u64,
-    one_per_subject: true,
-};
-
-/// Per-map lighting requested by a replay with volumetric smoke.
-pub(super) const LIGHT_PROBES: ArtifactKind = ArtifactKind {
-    extension: "vlpv",
-    max_bytes: vibe_cs_source_assets::MAP_LIGHT_PROBES_MAX_BYTES as u64,
-    one_per_subject: true,
-};
-
-/// Skeleton, clips and weapon table, one per installation.
-pub(super) const PLAYER_KIT: ArtifactKind = ArtifactKind {
-    extension: "vpkt",
-    max_bytes: vibe_cs_source_assets::PLAYER_ASSET_MAX_BYTES as u64,
-    one_per_subject: true,
-};
-
-/// Agents and weapons, one per request.
-pub(super) const PLAYER_MODEL: ArtifactKind = ArtifactKind {
-    extension: "vskm",
-    max_bytes: vibe_cs_source_assets::PLAYER_ASSET_MAX_BYTES as u64,
-    one_per_subject: false,
-};
-
-pub(super) const UTILITY_SPRITES: ArtifactKind = ArtifactKind {
-    extension: "vspr",
-    max_bytes: vibe_cs_source_assets::UTILITY_SPRITES_MAX_BYTES as u64,
-    one_per_subject: true,
-};
-
-const KINDS: [&ArtifactKind; 6] = [
-    &GEOMETRY,
-    &SCENE,
-    &LIGHT_PROBES,
-    &PLAYER_KIT,
-    &PLAYER_MODEL,
-    &UTILITY_SPRITES,
-];
+const KINDS: [&ArtifactKind; 1] = [&GEOMETRY];
 
 fn io_error(context: &str, error: impl std::fmt::Display) -> DomainError {
     DomainError::DependencyUnavailable(format!("{context}: {error}"))
@@ -169,7 +126,6 @@ impl CacheEntry {
         if metadata.len() > max_bytes {
             return Ok(None);
         }
-        // Sized up front: growing a buffer of a few hundred MiB would hold two.
         let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
         Read::by_ref(&mut file)
             .take(max_bytes + 1)
@@ -182,8 +138,7 @@ impl CacheEntry {
     }
 
     /// Publish atomically, then retire the subject's older artifacts of the
-    /// same kind when it has [one](ArtifactKind::one_per_subject). The last good
-    /// one survives until its replacement is in place.
+    /// same kind when it has [one](ArtifactKind::one_per_subject).
     pub(super) fn publish(&self, bytes: &[u8]) -> Result<(), DomainError> {
         ensure_cache_directory_mapping(&self.directory, &self.dir)?;
         write_atomic(
@@ -228,10 +183,7 @@ fn managed_name(name: &OsStr, kind: &ArtifactKind) -> bool {
     })
 }
 
-/// Inspect or remove only generated files, without requiring a game installation.
-///
-/// Inspecting may run beside a publication or a removal: what cannot be opened at
-/// that moment is not counted. Removing must exclude every publisher.
+/// Inspect or remove only generated `.vmap` files, without requiring a game installation.
 pub(super) fn cache_contents(
     root: &Path,
     clear: bool,
@@ -267,8 +219,6 @@ pub(super) fn cache_contents(
             }
             let (file, metadata) = match open_verified_plain_file(&dir, &name) {
                 Ok(opened) => opened,
-                // A file being retired or replaced is not only "not found": Windows
-                // also denies access to it, or it is seen changing under the open.
                 Err(error) if !clear || error.kind() == ErrorKind::NotFound => continue,
                 Err(error) => return Err(io_error("inspect generated map cache", error)),
             };

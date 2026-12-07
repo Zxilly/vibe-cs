@@ -8,10 +8,6 @@
 //! `Scene.cs` and `lighting_lpv.slang`, revision
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
-mod artifact;
-pub(crate) use artifact::artifact_bytes;
-pub(super) use artifact::rgb9e5;
-
 use std::collections::BTreeMap;
 
 use super::{
@@ -827,6 +823,25 @@ pub(crate) fn normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f3
         };
     }
     normals
+}
+
+/// `GL_RGB9_E5`, one shared exponent and three unsigned nine-bit mantissas.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "nonnegative mantissas are rounded to at most nine bits"
+)]
+pub(super) fn rgb9e5(rgb: [f32; 3]) -> u32 {
+    let rgb = rgb.map(|v| v.clamp(0.0, 65_408.0));
+    let maximum = rgb.into_iter().fold(0.0, f32::max);
+    let mut exponent = (maximum.to_bits() >> 23).saturating_sub(111);
+    let mut scale = f32::from_bits((151 - exponent) << 23);
+    if (maximum * scale + 0.5) >= 512.0 {
+        exponent += 1;
+        scale *= 0.5;
+    }
+    let [r, g, b] = rgb.map(|v| (v * scale + 0.5) as u32);
+    r | (g << 9) | (b << 18) | (exponent << 27)
 }
 
 #[cfg(test)]

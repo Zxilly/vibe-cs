@@ -810,7 +810,7 @@ fn color_correction(data: &Kv3Value) -> Result<Option<ColorCorrection<Vec<u8>>>>
     let size = usize::try_from(data.field("m_nColorCorrectionVolumeDim")?.integer()?)
         .map_err(|_| unusable("invalid VPOST color correction dimension"))?;
     let expected = crate::map_scene::lut_bytes(size)
-        .filter(|&len| len <= crate::map_scene::MAP_SCENE_MAX_BYTES)
+        .filter(|&len| len <= 16 * 1024 * 1024)
         .ok_or_else(|| unusable("oversized VPOST color correction volume"))?;
     let values = data.field("m_colorCorrectionVolumeData")?;
     let bytes = match values {

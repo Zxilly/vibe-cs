@@ -65,6 +65,7 @@ impl ModelBlocks for Resource<'_> {
 }
 
 #[derive(Debug, Default)]
+#[allow(dead_code, reason = "full Source 2 VMDL metadata")]
 pub(crate) struct Model {
     /// Meshes of the most detailed level the model populates.
     pub(crate) meshes: Vec<Mesh>,
@@ -79,6 +80,7 @@ pub(crate) struct Model {
 }
 
 #[derive(Debug)]
+#[allow(dead_code, reason = "full Source 2 VMESH metadata")]
 pub(crate) struct Mesh {
     /// Index that LOD masks and material overrides refer to.
     pub(crate) index: usize,

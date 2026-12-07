@@ -74,10 +74,7 @@ mod tests {
 
     use vibe_cs_application::MapGeometryCacheSummary;
 
-    use super::{
-        super::{cache::cache_contents, scene::SceneSource},
-        *,
-    };
+    use super::{super::cache::cache_contents, *};
 
     fn fixture() -> (tempfile::TempDir, Cs2AssetStore, PathBuf) {
         let root = tempfile::tempdir().unwrap();
@@ -233,11 +230,8 @@ mod tests {
         fs::create_dir(&cache).unwrap();
         let map_cache = cache.join("de_fixture");
         let external = tempfile::tempdir().unwrap();
-        let sentinels =
-            ["vmap", "vmsc"].map(|kind| external.path().join(format!("{}.{kind}", "a".repeat(64))));
-        for sentinel in &sentinels {
-            fs::write(sentinel, b"external user file").unwrap();
-        }
+        let sentinel = external.path().join(format!("{}.vmap", "a".repeat(64)));
+        fs::write(&sentinel, b"external user file").unwrap();
         let result = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&map_cache)
@@ -250,20 +244,9 @@ mod tests {
             String::from_utf8_lossy(&result.stderr)
         );
         assert!(GeometrySource::open(&store, &cache, "de_fixture").is_err());
-        assert!(
-            SceneSource::open(
-                &store,
-                &cache,
-                "de_fixture",
-                vibe_cs_application::MapAssetRequest::Scene
-            )
-            .is_err()
-        );
         assert_eq!(cache_contents(&cache, true).unwrap().files, 0);
-        for sentinel in &sentinels {
-            assert_eq!(fs::read(sentinel).unwrap(), b"external user file");
-        }
-        assert_eq!(fs::read_dir(external.path()).unwrap().count(), 2);
+        assert_eq!(fs::read(&sentinel).unwrap(), b"external user file");
+        assert_eq!(fs::read_dir(external.path()).unwrap().count(), 1);
         fs::remove_dir(&map_cache).unwrap();
     }
 }

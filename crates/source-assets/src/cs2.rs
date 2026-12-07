@@ -2,7 +2,6 @@ use std::{
     fs::{self, File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
-    sync::{Arc, OnceLock},
 };
 
 use same_file::Handle;
@@ -205,8 +204,6 @@ pub struct Cs2AssetStore {
     /// [`Self::package`].
     package: Option<VpkArchive>,
     limits: VpkLimits,
-    /// Read once: every player asset build looks items up in it.
-    pub(crate) item_schema: OnceLock<Arc<crate::cosmetics::ItemSchema>>,
 }
 
 impl Cs2AssetStore {
@@ -245,7 +242,6 @@ impl Cs2AssetStore {
             content_root,
             package,
             limits,
-            item_schema: OnceLock::new(),
         })
     }
 
@@ -284,12 +280,6 @@ impl Cs2AssetStore {
             return Ok(None);
         };
         self.existing_package(&game.join("core").join("pak01_dir.vpk"))
-    }
-
-    pub(crate) fn engine_package(&self) -> Result<Option<VpkArchive>> {
-        self.engine_package_path()?
-            .map(|path| VpkArchive::open_with_limits(path, self.limits))
-            .transpose()
     }
 
     /// Opening just csgo puts its sibling content outside the selected root.

@@ -55,31 +55,6 @@ pub(crate) struct WetHeight<T> {
     pub(crate) zero: f32,
 }
 
-impl<T> Wetness<T> {
-    pub(crate) fn try_map<U>(
-        &self,
-        mut texture: impl FnMut(&T) -> Result<U>,
-    ) -> Result<Wetness<U>> {
-        Ok(Wetness {
-            waves: texture(&self.waves)?,
-            height: self
-                .height
-                .as_ref()
-                .map(|height| -> Result<_> {
-                    Ok(WetHeight {
-                        texture: texture(&height.texture)?,
-                        uv: height.uv,
-                        uv_set: height.uv_set,
-                        scale: height.scale,
-                        zero: height.zero,
-                    })
-                })
-                .transpose()?,
-            params: self.params,
-        })
-    }
-}
-
 pub(super) fn decode(
     shader: &str,
     params: &Params<'_>,

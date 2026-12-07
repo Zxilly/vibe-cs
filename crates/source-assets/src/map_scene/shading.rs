@@ -207,74 +207,6 @@ pub(crate) struct Border {
     pub(crate) tint: [f32; 3],
 }
 
-impl<T> Blend<T> {
-    /// The same blend with every texture replaced by what `f` makes of it.
-    pub(crate) fn try_map<'a, U, E>(
-        &'a self,
-        mut f: impl FnMut(&'a T, Slot) -> Result<U, E>,
-    ) -> Result<Blend<U>, E> {
-        Ok(match self {
-            Self::Height {
-                new_blending,
-                color_tint,
-                model_tint_amount,
-                layers,
-                overlay,
-            } => Blend::Height {
-                new_blending: *new_blending,
-                color_tint: *color_tint,
-                model_tint_amount: *model_tint_amount,
-                layers: layers
-                    .iter()
-                    .map(|layer| {
-                        Ok(HeightLayer {
-                            texture: f(&layer.texture, Slot::Colour)?,
-                            height: f(&layer.height, Slot::Colour)?,
-                            params: layer.params.clone(),
-                        })
-                    })
-                    .collect::<Result<_, E>>()?,
-                overlay: overlay
-                    .as_ref()
-                    .map(|overlay| {
-                        Ok(ColorOverlay {
-                            texture: f(&overlay.texture, Slot::Colour)?,
-                            params: overlay.params,
-                        })
-                    })
-                    .transpose()?,
-            },
-            Self::Mask {
-                layer2,
-                layer1_uv,
-                layer2_uv,
-                tint1,
-                tint2,
-                mask,
-            } => Blend::Mask {
-                layer2: f(layer2, Slot::Colour)?,
-                layer1_uv: *layer1_uv,
-                layer2_uv: *layer2_uv,
-                tint1: *tint1,
-                tint2: *tint2,
-                mask: mask
-                    .as_ref()
-                    .map(|mask| {
-                        Ok(BlendMask {
-                            texture: f(&mask.texture, Slot::ColourOrMask)?,
-                            params: mask.params,
-                        })
-                    })
-                    .transpose()?,
-            },
-            Self::Decal { texture, multiply } => Blend::Decal {
-                texture: f(texture, Slot::Colour)?,
-                multiply: *multiply,
-            },
-        })
-    }
-}
-
 /// A water surface. Its colour comes from these, not from a base texture.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub(crate) struct Water<T> {
@@ -335,35 +267,6 @@ pub(crate) struct WaterSkyboxFade {
     pub(crate) min: [f32; 2],
     pub(crate) max: [f32; 2],
     pub(crate) range: f32,
-}
-
-impl<T> Water<T> {
-    pub(crate) fn try_map<'a, U, E>(
-        &'a self,
-        mut f: impl FnMut(&'a T, Slot) -> Result<U, E>,
-    ) -> Result<Water<U>, E> {
-        Ok(Water {
-            waves: f(&self.waves, Slot::Colour)?,
-            shader: match &self.shader {
-                crate::material::WaterShader::Fancy(params) => {
-                    crate::material::WaterShader::Fancy(*params)
-                }
-                crate::material::WaterShader::Flow(flow) => {
-                    crate::material::WaterShader::Flow(crate::material::FlowWater {
-                        flow_map: f(&flow.flow_map, Slot::Colour)?,
-                        noise_map: f(&flow.noise_map, Slot::Colour)?,
-                        params: flow.params,
-                    })
-                }
-            },
-            debris: self
-                .debris
-                .as_ref()
-                .map(|debris| f(debris, Slot::Colour))
-                .transpose()?,
-            params: self.params,
-        })
-    }
 }
 
 /// A sprite atlas stepped through in time.
@@ -488,16 +391,6 @@ pub(crate) enum DetailMode {
     OverlayNormal,
     Environment,
     Lightmapped,
-}
-
-impl<T> Detail<T> {
-    pub(crate) fn textures(&self) -> impl Iterator<Item = (&T, Slot)> {
-        self.color
-            .iter()
-            .chain(&self.normal)
-            .map(|name| (name, Slot::Colour))
-            .chain(self.mask.iter().map(|name| (name, Slot::ColourOrMask)))
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -657,26 +550,6 @@ impl Exposure {
         } else {
             self.min
         }
-    }
-
-    pub(crate) fn valid(self) -> bool {
-        self.min > 0.0
-            && self.max >= self.min
-            && self.speed_up >= 0.0
-            && self.speed_down >= 0.0
-            && self.bias_scale > 0.0
-            && self.compensation > 0.0
-            && self.metering.is_none_or(ExposureMetering::valid)
-            && [
-                self.min,
-                self.max,
-                self.speed_up,
-                self.speed_down,
-                self.bias_scale,
-                self.compensation,
-            ]
-            .into_iter()
-            .all(f32::is_finite)
     }
 }
 

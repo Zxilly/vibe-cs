@@ -5,6 +5,7 @@ use crate::{Kv3Value, Resource, Result, decode_kv3};
 use super::{invalid, word};
 
 #[derive(Debug)]
+#[allow(dead_code, reason = "full Source 2 VXVS metadata")]
 pub(crate) struct Visibility {
     pub(crate) min: [f32; 3],
     pub(crate) max: [f32; 3],

@@ -368,6 +368,7 @@ fn rotate(rotation: [f32; 4], [x, y, z]: [f32; 3]) -> [f32; 3] {
 }
 
 impl Motion {
+    #[allow(dead_code, reason = "identity bone transform")]
     pub(crate) const IDENTITY: Self = Self {
         rotation: [0.0, 0.0, 0.0, 1.0],
         translation: [0.0; 3],

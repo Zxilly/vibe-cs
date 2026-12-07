@@ -31,9 +31,7 @@ mod water;
 mod wetness;
 
 pub(crate) use blend::{ColorAdjust, LayerBorder, LayerOcclusion};
-#[cfg(test)]
-pub(crate) use water::fancy_params;
-pub(crate) use water::{FlowWater, WaterShader};
+pub(crate) use water::WaterShader;
 pub(crate) use water::{WaterFoamCausticsParams, foam_caustics as water_foam_caustics};
 pub(crate) use wetness::{WetWeather, Wetness};
 
@@ -598,20 +596,6 @@ fn tint(shader: &str, params: &Params<'_>, layered: bool) -> Result<[f32; 3]> {
     Ok(tint)
 }
 
-/// The linear multiplier of a model material's colour on an instance that is
-/// not tinted itself: `g_vColorTint`, unless `F_NOTINT` turns tinting off
-/// altogether. With an untinted (white) instance `g_flModelTintAmount` changes
-/// nothing (`mix(1, instance, amount) = 1`). Follows VRF `GetTintColorLinear`
-/// of `surface_base_vs.slang`.
-pub(crate) fn model_tint(data: &Kv3Value) -> Result<[f32; 3]> {
-    let params = Params(data);
-    if params.flag("F_NOTINT")? {
-        return Ok([1.0; 3]);
-    }
-    let name = data.field("m_shaderName")?.string()?;
-    tint(name.strip_suffix(".vfx").unwrap_or(name), &params, false)
-}
-
 pub(crate) fn srgb_to_linear(encoded: f32) -> f32 {
     if encoded <= 0.040_45 {
         encoded / 12.92
@@ -650,22 +634,6 @@ fn uv_transform(shader: &str, params: &Params<'_>) -> Result<([f32; 2], [f32; 2]
 
 /// The `{ m_name, value }` lists of a material.
 pub(crate) struct Params<'a>(pub(crate) &'a Kv3Value);
-
-/// `csgo_weapon.frag.slang` samples its roughness from the red channel of the
-/// metalness texture, and remaps its green channel to the authored range.
-pub(crate) fn weapon_roughness_metalness(data: &Kv3Value) -> Result<(Option<&str>, [f32; 2], f32)> {
-    let params = Params(data);
-    Ok((
-        params.texture("g_tMetalness")?,
-        params.pair("g_vMetalnessRemapRange", 0.0)?,
-        params.float("g_flMetalnessTransitionBias")?.unwrap_or(2.0),
-    ))
-}
-
-/// The glass shader reads the normal from RG and its surface roughness from B.
-pub(crate) fn glass_normal_roughness(data: &Kv3Value) -> Result<Option<&str>> {
-    Params(data).texture("g_tNormalA")
-}
 
 impl<'a> Params<'a> {
     pub(crate) fn self_illum(&self, shader: &str) -> Result<Option<SelfIllumParams<String>>> {

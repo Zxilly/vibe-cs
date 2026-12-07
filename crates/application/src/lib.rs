@@ -20,21 +20,21 @@ pub use camera::*;
 pub use error::{ApiError, ApiResult, sanitize_verbatim_paths};
 pub use player::*;
 pub use ports::{
-    AgentAppearance, AnalysisCancellation, AnalysisCancellationSource, AnalysisPort,
-    AnalysisProgressReporter, CosmeticCatalogDto, CosmeticCatalogItemDto, CosmeticImageOutput,
-    CosmeticPaintKitDto, CosmeticRewriteOutput, CosmeticsPort, DemoWatchPort, DemoWatchRootStatus,
-    DemoWatchStatus, DisabledAnalysisPort, DisabledCosmeticsPort, DisabledDemoWatchPort,
-    DisabledExportPort, DisabledIntegrationPort, DisabledMediaPort, DisabledRecordingPort,
-    DisabledReviewPort, DisabledSourceAssetPort, ExportPort, GloveAppearance,
-    InstalledAssetRequest, IntegrationPort, LlmReviewRequest, LlmReviewResult, MapAssetRequest,
-    MapGeometryCacheSummary, MediaPort, MediaProxyRequest, PlayerAssetRole, ProbedMediaMetadata,
-    RadarImageData, RadarOverviewData, RadarTransformData, RecordingPort, ReplayCacheCleanup,
-    ReplayCacheMetadata, ReplayCacheState, ReplayCacheStatus, ReplayPayload, ReviewPort,
-    ReviewScope, ReviewTone, SourceAssetPort, WeaponDecorations, WeaponPaint,
+    AnalysisCancellation, AnalysisCancellationSource, AnalysisPort, AnalysisProgressReporter,
+    CosmeticCatalogDto, CosmeticCatalogItemDto, CosmeticImageOutput, CosmeticPaintKitDto,
+    CosmeticRewriteOutput, CosmeticsPort, DemoWatchPort, DemoWatchRootStatus, DemoWatchStatus,
+    DisabledAnalysisPort, DisabledCosmeticsPort, DisabledDemoWatchPort, DisabledExportPort,
+    DisabledIntegrationPort, DisabledMediaPort, DisabledRecordingPort, DisabledReviewPort,
+    DisabledSourceAssetPort, ExportPort, IntegrationPort, LlmReviewRequest, LlmReviewResult,
+    MapGeometryCacheSummary, MediaPort, MediaProxyRequest, ProbedMediaMetadata, RadarImageData,
+    RadarOverviewData, RadarTransformData, RecordingPort, ReplayCacheCleanup, ReplayCacheMetadata,
+    ReplayCacheState, ReplayCacheStatus, ReplayPayload, ReviewPort, ReviewScope, ReviewTone,
+    SourceAssetPort,
 };
 pub use project_delivery::{
     PreparedProjectRender, ProjectDelivery, ProjectRenderOptions, ProjectRenderSource,
 };
+pub use replay_binary::{REPLAY_WIRE_HEADER, encode_replay_binary};
 pub use state::{AppState, ChangedEvent, EventHub};
 pub use vibe_cs_domain::{ReplayFidelityMetadata, ReplayFidelityMode};
 

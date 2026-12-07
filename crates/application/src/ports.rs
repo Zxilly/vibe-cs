@@ -83,10 +83,22 @@ pub trait AnalysisPort: Send + Sync + std::fmt::Debug {
         cancellation: AnalysisCancellation,
     ) -> Result<MatchAnalysis, DomainError>;
     async fn replay(&self, demo: DemoRecord) -> Result<ReplayPayload, DomainError>;
+    async fn replay_binary(&self, demo: DemoRecord) -> Result<Vec<u8>, DomainError> {
+        let payload = self.replay(demo).await?;
+        tokio::task::spawn_blocking(move || crate::encode_replay_binary(&payload))
+            .await
+            .map_err(|error| DomainError::Internal(format!("replay encoder task failed: {error}")))?
+    }
     async fn replay_from_run(&self, _run_id: uuid::Uuid) -> Result<ReplayPayload, DomainError> {
         Err(DomainError::DependencyUnavailable(
             "producer-bound replay adapter".to_owned(),
         ))
+    }
+    async fn replay_binary_from_run(&self, run_id: uuid::Uuid) -> Result<Vec<u8>, DomainError> {
+        let payload = self.replay_from_run(run_id).await?;
+        tokio::task::spawn_blocking(move || crate::encode_replay_binary(&payload))
+            .await
+            .map_err(|error| DomainError::Internal(format!("replay encoder task failed: {error}")))?
     }
     /// Returns the selected round's full Agent evidence, including replay-timed map props.
     async fn replay_round(
@@ -605,125 +617,12 @@ pub struct MapGeometryCacheSummary {
     pub bytes: u64,
 }
 
-/// Artifacts built from a single installed map and its content packages.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum MapAssetRequest {
-    Scene,
-    LightProbes,
-}
-
-/// One map-independent preview artifact built from the installed game.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum InstalledAssetRequest {
-    /// The `VSPR` atlas of native utility-effect sprites, one per installation.
-    UtilitySprites,
-    /// The `VPKT` skeleton, clips and weapon table, one per installation.
-    Kit,
-    /// The `VSKM` agent of a character item definition.
-    Agent {
-        character: u16,
-        appearance: AgentAppearance,
-    },
-    /// The `VSKM` weapon of an item definition, unskinned without a paint.
-    Weapon {
-        item: u16,
-        paint: Option<WeaponPaint>,
-        decorations: WeaponDecorations,
-    },
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
-pub struct AgentAppearance {
-    pub mesh_group_mask: Option<u64>,
-    pub glove: Option<GloveAppearance>,
-    pub role: PlayerAssetRole,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum PlayerAssetRole {
-    #[default]
-    ThirdPerson,
-    FirstPerson,
-}
-
-impl PlayerAssetRole {
-    pub const fn key(self) -> &'static [u8] {
-        match self {
-            Self::ThirdPerson => b"thirdperson\0",
-            Self::FirstPerson => b"firstperson\0",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GloveAppearance {
-    pub item: u16,
-    pub paint: Option<WeaponPaint>,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WeaponDecorations {
-    pub stickers: [Option<[u32; 7]>; 5],
-    pub charm: Option<[u32; 4]>,
-    pub stattrak: bool,
-    pub name_tag: bool,
-    /// Selected by the route's role query, outside the economy JSON.
-    #[serde(skip)]
-    pub role: PlayerAssetRole,
-}
-
-/// A weapon skin: paint kit, pattern seed and wear in hundredths, the precision
-/// the skin is drawn at.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct WeaponPaint {
-    pub kit: std::num::NonZeroU32,
-    pub seed: u32,
-    wear_hundredths: u8,
-}
-
-impl WeaponPaint {
-    /// `None` unless `wear` lies in `0..=1`.
-    #[must_use]
-    pub fn new(kit: std::num::NonZeroU32, seed: u32, wear: f32) -> Option<Self> {
-        (0.0..=1.0).contains(&wear).then(|| Self {
-            kit,
-            seed,
-            // In range: at most 100.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            wear_hundredths: (wear * 100.0).round() as u8,
-        })
-    }
-
-    /// `0..=100`.
-    #[must_use]
-    pub const fn wear_hundredths(self) -> u8 {
-        self.wear_hundredths
-    }
-
-    #[must_use]
-    pub fn wear(self) -> f32 {
-        f32::from(self.wear_hundredths) / 100.0
-    }
-}
-
 #[async_trait]
 pub trait SourceAssetPort: Send + Sync + std::fmt::Debug {
     async fn radar_overview(&self, map_name: String) -> Result<RadarOverviewData, DomainError>;
-    /// A checked binary map resource. First-use extraction runs on the blocking pool.
-    async fn map_asset(
-        &self,
-        map_name: String,
-        request: MapAssetRequest,
-    ) -> Result<Vec<u8>, DomainError>;
-    /// One validated installation artifact. A first call may take seconds, and waits
-    /// out a map scene build in progress.
-    async fn installed_asset(&self, request: InstalledAssetRequest)
-    -> Result<Vec<u8>, DomainError>;
     /// The game's own HUD icons as SVG text, keyed `group/name`.
     async fn hud_icons(&self) -> Result<BTreeMap<String, String>, DomainError>;
-    /// Every generated file: scenes, collision geometry and player assets.
+    /// Cached collision geometry files (`.vmap`) used by camera planning.
     async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError>;
     async fn clear_map_geometry_cache(&self) -> Result<(), DomainError>;
 }
@@ -736,25 +635,6 @@ impl SourceAssetPort for DisabledSourceAssetPort {
     async fn radar_overview(&self, _map_name: String) -> Result<RadarOverviewData, DomainError> {
         Err(DomainError::DependencyUnavailable(
             "local game asset store".to_owned(),
-        ))
-    }
-
-    async fn map_asset(
-        &self,
-        _map_name: String,
-        _request: MapAssetRequest,
-    ) -> Result<Vec<u8>, DomainError> {
-        Err(DomainError::DependencyUnavailable(
-            "local map assets".to_owned(),
-        ))
-    }
-
-    async fn installed_asset(
-        &self,
-        _request: InstalledAssetRequest,
-    ) -> Result<Vec<u8>, DomainError> {
-        Err(DomainError::DependencyUnavailable(
-            "local installation assets".to_owned(),
         ))
     }
 

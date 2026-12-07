@@ -436,13 +436,16 @@ fn write_combat_events(
     Ok(())
 }
 
-pub(crate) async fn encode_replay_response(payload: ReplayPayload) -> ApiResult<Vec<u8>> {
-    tokio::task::spawn_blocking(move || encode_binary_replay(&payload))
-        .await
-        .map_err(|error| {
-            tracing::error!(%error, "replay encoder task failed");
-            invalid("replay encoder task failed")
-        })?
+/// Magic, wire version (14) and codec (1 = zlib) prefix of every encoded ARPL stream.
+pub const REPLAY_WIRE_HEADER: &[u8; 8] = b"ARPL\x0e\0\x01\0";
+
+/// Encodes one replay payload into the ARPL v14 binary wire format.
+///
+/// # Errors
+/// Returns [`vibe_cs_domain::DomainError::Internal`] when the payload violates wire bounds
+/// or compression fails.
+pub fn encode_replay_binary(payload: &ReplayPayload) -> Result<Vec<u8>, vibe_cs_domain::DomainError> {
+    encode_binary_replay(payload).map_err(|error| vibe_cs_domain::DomainError::Internal(error.to_string()))
 }
 
 fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
@@ -742,7 +745,7 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
     }
     write_combat_events(&mut writer, payload, &identities)?;
     write_dynamic_props(&mut writer, dynamic_props, &strings)?;
-    let mut header = b"ARPL\x0e\0\x01\0".to_vec();
+    let mut header = REPLAY_WIRE_HEADER.to_vec();
     header.extend_from_slice(
         &u32::try_from(writer.bytes.len())
             .map_err(|_| invalid("replay payload overflow"))?

@@ -5,15 +5,16 @@ use std::{
 };
 
 use async_trait::async_trait;
-use tokio::sync::{Mutex, RwLock, Semaphore};
+use tokio::sync::{Mutex, RwLock};
 use vibe_cs_application::{
-    InstalledAssetRequest, MapAssetRequest, MapGeometryCacheSummary, RadarImageData,
-    RadarOverviewData, RadarTransformData, SourceAssetPort,
+    MapGeometryCacheSummary, RadarImageData, RadarOverviewData, RadarTransformData,
+    SourceAssetPort,
 };
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::discover_paths;
 use vibe_cs_source_assets::{
-    Cs2AssetStore, RadarOverview, RadarResourceKind, SourceAssetError, decode_vtex_to_browser_image,
+    Cs2AssetStore, NativeMapScene, RadarOverview, RadarResourceKind, SourceAssetError,
+    decode_vtex_to_browser_image, load_native_map_scene,
 };
 
 const MAXIMUM_CACHED_RADARS: usize = 16;
@@ -27,8 +28,6 @@ struct CachedCameraGeometry {
 
 mod cache;
 mod geometry;
-mod installed;
-mod scene;
 
 #[derive(Debug, Default)]
 struct AssetStoreCache {
@@ -39,26 +38,14 @@ struct AssetStoreCache {
     radar_bytes: usize,
 }
 
-/// Installation-wide asset builds that run at once.
-const INSTALLATION_BUILDS: usize = 4;
-
 #[derive(Debug, Clone)]
 pub struct RuntimeSourceAssetPort {
     storage: vibe_cs_storage::Storage,
     cache: Arc<RwLock<AssetStoreCache>>,
     radar_generation: Arc<Mutex<()>>,
-    /// Holds map geometry, scenes, player assets and the shared utility atlas.
+    /// Holds `.vmap` collision geometry cache for camera planning.
     map_cache_root: PathBuf,
     geometry_generation: Arc<Mutex<()>>,
-    /// Held shared by every scene and installation asset build, and exclusively by a
-    /// cache clear. Apart from the geometry lock: a first scene build takes
-    /// tens of seconds, which camera queries must not wait out.
-    build_generation: Arc<RwLock<()>>,
-    /// Scene builds run one at a time: one can use several hundred MiB.
-    scene_builds: Arc<Mutex<()>>,
-    /// Installation asset builds are small and many (a replay names dozens of
-    /// weapons), so a few run side by side.
-    installation_builds: Arc<Semaphore>,
     camera_geometry: Arc<Mutex<Option<CachedCameraGeometry>>>,
 }
 
@@ -71,11 +58,29 @@ impl RuntimeSourceAssetPort {
             radar_generation: Arc::new(Mutex::new(())),
             map_cache_root,
             geometry_generation: Arc::new(Mutex::new(())),
-            build_generation: Arc::new(RwLock::new(())),
-            scene_builds: Arc::new(Mutex::new(())),
-            installation_builds: Arc::new(Semaphore::new(INSTALLATION_BUILDS)),
             camera_geometry: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Assembles a map directly from its locally installed CS2 VPK archives into an
+    /// in-memory [`NativeMapScene`] for the native `wgpu` renderer (zero serialization).
+    ///
+    /// # Errors
+    /// Fails when the CS2 installation or map VPK packages cannot be opened or decoded.
+    pub async fn load_native_map_scene(
+        &self,
+        map_name: &str,
+    ) -> Result<NativeMapScene, DomainError> {
+        let store = self.asset_store().await?;
+        let name = map_name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let sources = store
+                .map_scene_sources(&name)
+                .map_err(map_source_asset_error)?;
+            load_native_map_scene(&sources).map_err(map_source_asset_error)
+        })
+        .await
+        .map_err(|error| DomainError::Internal(format!("native map scene task failed: {error}")))?
     }
 
     /// Returns one resident map BVH, invalidated by the VMAP source fingerprint.
@@ -104,8 +109,6 @@ impl RuntimeSourceAssetPort {
         {
             return Ok(Arc::clone(&entry.geometry));
         }
-        // Drop the old map before allocating another large BVH. Active users
-        // retain their Arc until their current shot finishes.
         *cached = None;
         let key = source.entry.key.clone();
         let (geometry, _generation) = tokio::task::spawn_blocking(move || {
@@ -216,68 +219,7 @@ impl RuntimeSourceAssetPort {
 
 #[async_trait]
 impl SourceAssetPort for RuntimeSourceAssetPort {
-    async fn map_asset(
-        &self,
-        map_name: String,
-        request: MapAssetRequest,
-    ) -> Result<Vec<u8>, DomainError> {
-        let store = self.asset_store().await?;
-        let root = self.map_cache_root.clone();
-        // A published artifact does not wait out another map's build, only a cache clear.
-        let generation = Arc::clone(&self.build_generation).read_owned().await;
-        let cached = tokio::task::spawn_blocking({
-            let (store, root, map_name) = (Arc::clone(&store), root.clone(), map_name.clone());
-            move || {
-                let _generation = generation;
-                // A read fault is left to the queued path, which reports it.
-                scene::SceneSource::open(&store, &root, &map_name, request)
-                    .and_then(|source| source.cached())
-                    .ok()
-                    .flatten()
-            }
-        })
-        .await
-        .map_err(|error| DomainError::Internal(format!("map asset task failed: {error}")))?;
-        if let Some(bytes) = cached {
-            return Ok(bytes);
-        }
-        // The generation is released above: a clear takes it exclusively, and
-        // holding it while queueing behind a build could deadlock with that clear.
-        let queue = Arc::clone(&self.scene_builds).lock_owned().await;
-        let generation = Arc::clone(&self.build_generation).read_owned().await;
-        tokio::task::spawn_blocking(move || {
-            // A closing view must not release the locks while extraction still writes.
-            let _locks = (queue, generation);
-            scene::SceneSource::open(&store, &root, &map_name, request)?.load()
-        })
-        .await
-        .map_err(|error| DomainError::Internal(format!("map asset task failed: {error}")))?
-    }
-
-    async fn installed_asset(
-        &self,
-        request: InstalledAssetRequest,
-    ) -> Result<Vec<u8>, DomainError> {
-        let permit = Arc::clone(&self.installation_builds)
-            .acquire_owned()
-            .await
-            .map_err(|error| {
-                DomainError::Internal(format!("installed asset queue closed: {error}"))
-            })?;
-        let generation = Arc::clone(&self.build_generation).read_owned().await;
-        let store = self.asset_store().await?;
-        let root = self.map_cache_root.clone();
-        tokio::task::spawn_blocking(move || {
-            let _locks = (permit, generation);
-            installed::InstalledSource::open(&store, &root, request)?.load()
-        })
-        .await
-        .map_err(|error| DomainError::Internal(format!("installed asset task failed: {error}")))?
-    }
-
     async fn map_geometry_cache(&self) -> Result<MapGeometryCacheSummary, DomainError> {
-        // No lock: a listing must not wait out a scene build, and it tolerates
-        // files that are published or retired while it runs.
         let root = self.map_cache_root.clone();
         tokio::task::spawn_blocking(move || cache::cache_contents(&root, false))
             .await
@@ -285,14 +227,11 @@ impl SourceAssetPort for RuntimeSourceAssetPort {
     }
 
     async fn clear_map_geometry_cache(&self) -> Result<(), DomainError> {
-        // Builds first: waiting out a scene build while holding the geometry lock
-        // would stall camera queries just as long.
-        let scene = Arc::clone(&self.build_generation).write_owned().await;
         let geometry = Arc::clone(&self.geometry_generation).lock_owned().await;
         *self.camera_geometry.lock().await = None;
         let root = self.map_cache_root.clone();
         tokio::task::spawn_blocking(move || {
-            let _generations = (scene, geometry);
+            let _generation = geometry;
             cache::cache_contents(&root, true).map(|_| ())
         })
         .await
@@ -453,8 +392,6 @@ mod tests {
 
     use super::*;
 
-    const SCENE: &[u8] = include_bytes!("../../source-assets/tests/fixtures/map_scene.vmsc");
-
     /// A port over an installation whose one map holds collision only.
     async fn map_port() -> (tempfile::TempDir, PathBuf, Arc<RuntimeSourceAssetPort>) {
         let root = tempdir().unwrap();
@@ -484,21 +421,6 @@ mod tests {
         (root, executable, port)
     }
 
-    /// Put a scene where the port expects the one of the installed packages: the
-    /// fixture has no world to build it from.
-    fn publish_scene(installation: &Path) -> PathBuf {
-        let store = Cs2AssetStore::open(installation).unwrap();
-        let source = scene::SceneSource::open(
-            &store,
-            &installation.join("cache"),
-            "de_fixture",
-            MapAssetRequest::Scene,
-        )
-        .unwrap();
-        source.entry.publish(SCENE).unwrap();
-        source.entry.path.clone()
-    }
-
     fn cached_files(installation: &Path, extension: &str) -> Vec<PathBuf> {
         fs::read_dir(installation.join("cache/de_fixture"))
             .unwrap()
@@ -523,19 +445,11 @@ mod tests {
         let geometry = cached_files(root.path(), "vmap");
         assert_eq!(geometry.len(), 1);
         let geometry_bytes = fs::metadata(&geometry[0]).unwrap().len();
-
-        publish_scene(root.path());
-        assert_eq!(
-            port.map_asset("de_fixture".to_owned(), MapAssetRequest::Scene)
-                .await
-                .unwrap(),
-            SCENE
-        );
         assert_eq!(
             port.map_geometry_cache().await.unwrap(),
             MapGeometryCacheSummary {
-                files: 2,
-                bytes: geometry_bytes + SCENE.len() as u64
+                files: 1,
+                bytes: geometry_bytes,
             }
         );
         // Cleanup must not depend on CS2 still being installed.
@@ -549,172 +463,6 @@ mod tests {
         fs::write(&executable, b"stub").unwrap();
         let regenerated = port.camera_geometry("de_fixture").await.unwrap();
         assert!(!Arc::ptr_eq(&bvh, &regenerated));
-    }
-
-    #[tokio::test]
-    async fn a_damaged_scene_is_not_served_and_a_worldless_map_is_unavailable() {
-        let (root, _, port) = map_port().await;
-        let path = publish_scene(root.path());
-        fs::write(&path, &SCENE[..SCENE.len() - 4]).unwrap();
-        assert!(matches!(
-            port.map_asset("de_fixture".to_owned(), MapAssetRequest::Scene)
-                .await,
-            Err(DomainError::DependencyUnavailable(_))
-        ));
-    }
-
-    #[tokio::test]
-    async fn a_published_scene_is_served_beside_a_build_but_not_beside_a_clear() {
-        use std::time::Duration;
-        use tokio::time::timeout;
-
-        const PROBES: &[u8] =
-            include_bytes!("../../source-assets/tests/fixtures/map_light_probes.vlpv");
-        let (root, _, port) = map_port().await;
-        publish_scene(root.path());
-        let store = Cs2AssetStore::open(root.path()).unwrap();
-        scene::SceneSource::open(
-            &store,
-            &root.path().join("cache"),
-            "de_fixture",
-            MapAssetRequest::LightProbes,
-        )
-        .unwrap()
-        .entry
-        .publish(PROBES)
-        .unwrap();
-        // Stands for another map's build in progress.
-        let building = Arc::clone(&port.scene_builds).lock_owned().await;
-        let generation = Arc::clone(&port.build_generation).read_owned().await;
-        for (request, published) in [
-            (MapAssetRequest::Scene, SCENE),
-            (MapAssetRequest::LightProbes, PROBES),
-        ] {
-            assert_eq!(
-                timeout(
-                    Duration::from_secs(30),
-                    port.map_asset("de_fixture".to_owned(), request)
-                )
-                .await
-                .expect("a published artifact waited out another build")
-                .unwrap(),
-                published
-            );
-        }
-        drop((building, generation));
-        // Stands for a cache clear in progress.
-        let clearing = Arc::clone(&port.build_generation).write_owned().await;
-        assert!(
-            timeout(
-                Duration::from_millis(200),
-                port.map_asset("de_fixture".to_owned(), MapAssetRequest::Scene)
-            )
-            .await
-            .is_err(),
-            "a scene was served while the cache was cleared"
-        );
-        drop(clearing);
-    }
-
-    #[tokio::test]
-    async fn a_scene_build_stalls_neither_camera_queries_nor_the_summary() {
-        use std::time::Duration;
-        use tokio::time::timeout;
-
-        let (_root, _, port) = map_port().await;
-        // Stands for a build in progress.
-        let building = Arc::clone(&port.build_generation).read_owned().await;
-        let clearing = tokio::spawn({
-            let port = Arc::clone(&port);
-            async move { port.clear_map_geometry_cache().await }
-        });
-        // Let the cleanup reach the lock it has to wait for.
-        tokio::task::yield_now().await;
-
-        timeout(Duration::from_secs(30), port.camera_geometry("de_fixture"))
-            .await
-            .expect("camera geometry waited for the scene build or the waiting cleanup")
-            .unwrap();
-        let summary = timeout(Duration::from_secs(30), port.map_geometry_cache())
-            .await
-            .expect("the summary waited for the scene build")
-            .unwrap();
-        assert_eq!(summary.files, 1);
-        assert!(!clearing.is_finished(), "cleanup ran beside a scene build");
-
-        drop(building);
-        clearing.await.unwrap().unwrap();
-        assert_eq!(
-            port.map_geometry_cache().await.unwrap(),
-            MapGeometryCacheSummary::default()
-        );
-    }
-
-    #[tokio::test]
-    async fn player_assets_wait_out_a_cache_clear_and_are_counted_and_cleared() {
-        use std::time::Duration;
-        use tokio::time::timeout;
-
-        const KIT: &[u8] =
-            include_bytes!("../../source-assets/src/player_assets/fixtures/player_kit.vpkt");
-        let (root, _, port) = map_port().await;
-        // The fixture installation has no game package.
-        assert!(matches!(
-            port.installed_asset(InstalledAssetRequest::Kit).await,
-            Err(DomainError::DependencyUnavailable(_))
-        ));
-        fs::write(root.path().join("game/csgo/pak01_dir.vpk"), b"package").unwrap();
-        let store = port.asset_store().await.unwrap();
-        let cache = root.path().join("cache");
-        installed::InstalledSource::open(&store, &cache, InstalledAssetRequest::Kit)
-            .unwrap()
-            .entry
-            .publish(KIT)
-            .unwrap();
-
-        // Another build does not hold a player asset back.
-        let building = Arc::clone(&port.build_generation).read_owned().await;
-        assert_eq!(
-            timeout(
-                Duration::from_secs(30),
-                port.installed_asset(InstalledAssetRequest::Kit)
-            )
-            .await
-            .expect("a player asset waited out another build")
-            .unwrap(),
-            KIT
-        );
-        drop(building);
-        // Stands for a cache clear in progress.
-        let clearing = Arc::clone(&port.build_generation).write_owned().await;
-        assert!(
-            timeout(
-                Duration::from_millis(200),
-                port.installed_asset(InstalledAssetRequest::Kit)
-            )
-            .await
-            .is_err(),
-            "a player asset was served while the cache was cleared"
-        );
-        drop(clearing);
-        assert_eq!(
-            port.installed_asset(InstalledAssetRequest::Kit)
-                .await
-                .unwrap(),
-            KIT
-        );
-        assert_eq!(
-            port.map_geometry_cache().await.unwrap(),
-            MapGeometryCacheSummary {
-                files: 1,
-                bytes: KIT.len() as u64
-            }
-        );
-        port.clear_map_geometry_cache().await.unwrap();
-        assert_eq!(
-            port.map_geometry_cache().await.unwrap(),
-            MapGeometryCacheSummary::default()
-        );
     }
 
     #[tokio::test]
@@ -799,212 +547,5 @@ mod tests {
         assert!(image.browser_displayable);
         assert_eq!(image.content_type, "image/png");
         assert!(image.bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
-    }
-
-    #[tokio::test]
-    #[ignore = "requires VIBE_CS2_INSTALL naming the cs2.exe of a real installation"]
-    async fn real_map_scene_passes_through_dispatcher_cache_clear_and_regeneration() {
-        use axum::{
-            body::{Body, to_bytes},
-            http::{Request, header},
-        };
-        use std::time::Instant;
-        use tower::ServiceExt;
-        use vibe_cs_source_assets::{
-            MAP_LIGHT_PROBES_MAX_BYTES, MAP_SCENE_MAX_BYTES, validate_map_light_probes,
-            validate_map_scene,
-        };
-
-        let executable = std::env::var("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
-        let map_name = std::env::var("VIBE_CS2_MAP").unwrap_or_else(|_| "de_mirage".to_owned());
-        let root = tempdir().unwrap();
-        let storage = vibe_cs_storage::Storage::open_in_memory().await.unwrap();
-        storage
-            .put_config(AppConfig {
-                cs2_path: executable,
-                ..AppConfig::default()
-            })
-            .await
-            .unwrap();
-        let port = Arc::new(RuntimeSourceAssetPort::new(
-            storage.clone(),
-            root.path().join("map-geometry"),
-        ));
-        let state = vibe_cs_application::AppState::new(storage, root.path().to_path_buf())
-            .with_source_assets(port.clone());
-        let app = vibe_cs_application::build_dispatcher(state);
-        let request = |method: &str, path: &str| {
-            Request::builder()
-                .method(method)
-                .uri(path)
-                .header("host", "tauri.localhost")
-                .header("origin", "tauri://localhost")
-                .body(Body::empty())
-                .unwrap()
-        };
-        let route = format!("/api/source-assets/map-scene/{map_name}");
-
-        let started = Instant::now();
-        let building = tokio::spawn(app.clone().oneshot(request("GET", &route)));
-        // Let the request take its lock, then ask for collision while it builds.
-        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
-        let (bvh, same_bvh) = tokio::join!(
-            port.camera_geometry(&map_name),
-            port.camera_geometry(&map_name)
-        );
-        let bvh = bvh.unwrap();
-        assert!(Arc::ptr_eq(&bvh, &same_bvh.unwrap()));
-        let camera_ready = started.elapsed();
-        let scene_still_building = !building.is_finished();
-        let response = building.await.unwrap().unwrap();
-        let first_request = started.elapsed();
-        assert!(response.status().is_success(), "{}", response.status());
-        assert_eq!(
-            response.headers()[header::CONTENT_TYPE],
-            "application/vnd.vibe-cs.map-scene"
-        );
-        let bytes = to_bytes(response.into_body(), MAP_SCENE_MAX_BYTES)
-            .await
-            .unwrap();
-        validate_map_scene(&bytes).unwrap();
-
-        let started = Instant::now();
-        let cached = port
-            .map_asset(map_name.clone(), MapAssetRequest::Scene)
-            .await
-            .unwrap();
-        let cache_hit = started.elapsed();
-        assert!(cached == bytes, "the cache hit differs");
-        drop(cached);
-        let summary = port.map_geometry_cache().await.unwrap();
-        assert_eq!(summary.files, 2);
-        assert!(summary.bytes > bytes.len() as u64);
-
-        let route = format!("/api/source-assets/map-light-probes/{map_name}");
-        let response = app.clone().oneshot(request("GET", &route)).await.unwrap();
-        assert!(response.status().is_success());
-        assert_eq!(
-            response.headers()[header::CONTENT_TYPE],
-            "application/vnd.vibe-cs.map-light-probes"
-        );
-        let probes = to_bytes(response.into_body(), MAP_LIGHT_PROBES_MAX_BYTES)
-            .await
-            .unwrap();
-        validate_map_light_probes(&probes).unwrap();
-        let cached = port
-            .map_asset(map_name.clone(), MapAssetRequest::LightProbes)
-            .await
-            .unwrap();
-        assert_eq!(cached.as_slice(), probes.as_ref());
-        assert_eq!(port.map_geometry_cache().await.unwrap().files, 3);
-        drop((cached, probes));
-
-        let response = app
-            .clone()
-            .oneshot(request("DELETE", "/api/source-assets/map-geometry"))
-            .await
-            .unwrap();
-        assert!(response.status().is_success());
-        assert_eq!(
-            port.map_geometry_cache().await.unwrap(),
-            MapGeometryCacheSummary::default()
-        );
-        let rebuilt = port
-            .map_asset(map_name.clone(), MapAssetRequest::Scene)
-            .await
-            .unwrap();
-        assert!(rebuilt == bytes, "a rebuild from the same packages differs");
-        assert!(!Arc::ptr_eq(
-            &bvh,
-            &port.camera_geometry(&map_name).await.unwrap()
-        ));
-        if let Some(output) = std::env::var_os("VIBE_SCENE_API_OUTPUT") {
-            fs::write(output, &bytes).unwrap();
-        }
-        eprintln!(
-            "real {map_name} API: {} bytes; first request {first_request:?}, camera geometry after \
-             {camera_ready:?} (scene still building: {scene_still_building}), cache hit {cache_hit:?}",
-            bytes.len()
-        );
-    }
-
-    /// Set `VIBE_CS2_INSTALL` to a real `cs2.exe`.
-    #[tokio::test]
-    #[ignore = "requires VIBE_CS2_INSTALL naming the cs2.exe of a real installation"]
-    async fn real_player_assets_build_once_and_then_come_from_the_cache() {
-        use std::time::Instant;
-
-        use vibe_cs_application::{AgentAppearance, WeaponDecorations};
-        use vibe_cs_source_assets::{validate_agent, validate_player_kit, validate_weapon};
-
-        let executable = std::env::var("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
-        let root = tempdir().unwrap();
-        let storage = vibe_cs_storage::Storage::open_in_memory().await.unwrap();
-        storage
-            .put_config(AppConfig {
-                cs2_path: executable,
-                ..AppConfig::default()
-            })
-            .await
-            .unwrap();
-        let port = RuntimeSourceAssetPort::new(storage, root.path().join("map-geometry"));
-        port.asset_store().await.unwrap();
-        let requests = [
-            ("kit", InstalledAssetRequest::Kit),
-            ("utility sprites", InstalledAssetRequest::UtilitySprites),
-            (
-                "SAS 5037",
-                InstalledAssetRequest::Agent {
-                    character: 5037,
-                    appearance: AgentAppearance::default(),
-                },
-            ),
-            (
-                "Phoenix 5036",
-                InstalledAssetRequest::Agent {
-                    character: 5036,
-                    appearance: AgentAppearance::default(),
-                },
-            ),
-            (
-                "AK-47 7",
-                InstalledAssetRequest::Weapon {
-                    item: 7,
-                    paint: None,
-                    decorations: WeaponDecorations::default(),
-                },
-            ),
-        ];
-        for (name, request) in requests {
-            let started = Instant::now();
-            let cold = port.installed_asset(request).await.unwrap();
-            let cold_time = started.elapsed();
-            let started = Instant::now();
-            let cached = port.installed_asset(request).await.unwrap();
-            let cached_time = started.elapsed();
-            assert!(cold == cached, "{name}: the cache hit differs");
-            match request {
-                InstalledAssetRequest::UtilitySprites => {
-                    vibe_cs_source_assets::validate_utility_sprites(&cold)
-                }
-                InstalledAssetRequest::Kit => validate_player_kit(&cold),
-                InstalledAssetRequest::Agent { .. } => validate_agent(&cold),
-                InstalledAssetRequest::Weapon { .. } => validate_weapon(&cold),
-            }
-            .unwrap();
-            eprintln!(
-                "real {name}: {} bytes, cold {cold_time:?}, cached {cached_time:?}",
-                cold.len()
-            );
-        }
-        let summary = port.map_geometry_cache().await.unwrap();
-        eprintln!("cache: {} files, {} bytes", summary.files, summary.bytes);
-        assert_eq!(summary.files as usize, requests.len());
-        let sprites = InstalledAssetRequest::UtilitySprites;
-        let expected = port.installed_asset(sprites).await.unwrap();
-        port.clear_map_geometry_cache().await.unwrap();
-        assert_eq!(port.map_geometry_cache().await.unwrap().files, 0);
-        assert_eq!(port.installed_asset(sprites).await.unwrap(), expected);
-        assert_eq!(port.map_geometry_cache().await.unwrap().files, 1);
     }
 }

@@ -65,7 +65,6 @@ mod water_depth;
 use entities::Entity;
 use model::{Draw, Model, Skinning, in_lowest_level};
 use probes::Blocks;
-pub(crate) use probes::{artifact_bytes, normals};
 pub(crate) use sky::SkyRender;
 use streams::{Override, Painted, Tally};
 
@@ -80,6 +79,7 @@ const OVERLAY_NAME: &str = "OBJECT_TYPE_OVERLAY";
 const UNPAINTED: [u8; 4] = [0, 0, 0, 255];
 
 #[derive(Debug, Default)]
+#[allow(dead_code, reason = "full Source 2 render metadata inspected by map_render tests")]
 pub(crate) struct MapRender {
     /// Sorted by `overlay_order`, then material path, then `overlay`, so that
     /// drawing in sequence layers decals the way the map orders them.
@@ -680,6 +680,7 @@ struct Placement<'a> {
 type BatchKey = (i32, String, bool, bool, bool, Option<[u32; 5]>);
 
 #[derive(Debug)]
+#[allow(dead_code, reason = "visibility cluster membership inspected by map_render tests")]
 pub(crate) struct DrawMembership {
     pub(crate) first_vertex: u32,
     pub(crate) end_vertex: u32,
@@ -705,6 +706,7 @@ impl MapRenderBatch {
     }
 }
 
+#[allow(dead_code, reason = "visibility membership helper")]
 impl WorldVisibility {
     /// Texture gathering can omit a batch. Its stable material and render key
     /// associates each surviving stream with the original source draw ranges.

@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 use super::{
     Blend, Channel, MapSceneReport, TextureSource,
-    encode::Textures,
+    native::Textures,
     shading::{Affine, DetailMode, Slot, SurfaceLayer},
 };
 use crate::{
@@ -193,58 +193,6 @@ fn edges<'a>(batches: impl Iterator<Item = &'a MapRenderBatch>) -> BTreeMap<Stri
         }
     }
     edges
-}
-
-/// Accumulate projected-area opportunity over real draws. Distant scenery
-/// and small repeated props yield large mips before walkable architecture.
-pub(super) fn texture_priority<'a>(
-    batches: impl Iterator<Item = (&'a MapRenderBatch, f64)>,
-) -> BTreeMap<&'a str, f64> {
-    let mut priority = BTreeMap::new();
-    for (batch, visibility) in batches {
-        let area: f64 = batch
-            .triangles
-            .iter()
-            .map(|indices| {
-                let [first, second, third] =
-                    indices.map(|index| batch.positions[index as usize].map(f64::from));
-                let base = std::array::from_fn::<_, 3, _>(|axis| second[axis] - first[axis]);
-                let side = std::array::from_fn::<_, 3, _>(|axis| third[axis] - first[axis]);
-                let cross = std::array::from_fn::<_, 3, _>(|axis| {
-                    let next = (axis + 1) % 3;
-                    let last = (axis + 2) % 3;
-                    base[next] * side[last] - base[last] * side[next]
-                });
-                cross.iter().map(|x| x * x).sum::<f64>().sqrt() * 0.5
-            })
-            .sum();
-        let color = base_texture(&batch.surface)
-            .into_iter()
-            .map(|(name, _)| (name, 1.0));
-        let further = further_textures(batch).map(|(name, _, _)| (name, 1.0));
-        let maps = batch.surface.surface_layers.iter().flat_map(|layer| {
-            layer
-                .normal_roughness
-                .iter()
-                .map(|name| (name.as_str(), 0.85))
-                .chain(layer.occlusion.iter().map(|name| (name.as_str(), 0.65)))
-        });
-        let tint = batch
-            .surface
-            .tint_mask
-            .iter()
-            .map(|name| (name.as_str(), 0.35));
-        let detail = batch
-            .response
-            .detail
-            .iter()
-            .filter_map(|detail| detail.normal.as_deref())
-            .map(|name| (name, 0.85));
-        for (name, weight) in color.chain(further).chain(maps).chain(tint).chain(detail) {
-            *priority.entry(name).or_default() += area * visibility * weight;
-        }
-    }
-    priority
 }
 
 /// What `read` gives for each of `names`, in their order. They are read at

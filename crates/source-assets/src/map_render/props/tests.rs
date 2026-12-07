@@ -43,8 +43,8 @@ const W06_BRUSHES: [BrushFixture; 2] = [
 
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
-fn audits_active_duty_entity_meshes_and_v13_scenes() {
-    use crate::{Cs2AssetStore, MAP_SCENE_MAX_BYTES, build_map_scene, validate_map_scene};
+fn audits_active_duty_entity_meshes_and_native_scenes() {
+    use crate::{Cs2AssetStore, load_native_map_scene};
 
     let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
     for map in [
@@ -75,7 +75,7 @@ fn audits_active_duty_entity_meshes_and_v13_scenes() {
             );
         }
         let models = audit_entity_mesh_references(&mut source, &packages[0]);
-        let scene = build_map_scene(&sources).unwrap_or_else(|error| panic!("{map}: {error}"));
+        let scene = load_native_map_scene(&sources).unwrap_or_else(|error| panic!("{map}: {error}"));
         if let Some(brush) = W06_BRUSHES.iter().find(|brush| brush.map == map) {
             check_installed_brush(&mut source, brush);
             assert_eq!(
@@ -108,14 +108,12 @@ fn audits_active_duty_entity_meshes_and_v13_scenes() {
             "{map}: {:?}",
             scene.report.unread_tint_masks
         );
-        assert!(scene.bytes.len() < MAP_SCENE_MAX_BYTES, "{map}");
-        assert_eq!(&scene.bytes[..8], b"VMSC\r\0\0\0", "{map}");
-        validate_map_scene(&scene.bytes).unwrap_or_else(|error| panic!("{map}: {error}"));
-        let crc = u32::from_le_bytes(scene.bytes[12..16].try_into().unwrap());
+        assert!(!scene.batches.is_empty(), "{map}");
         println!(
-            "{map}: {models} entity models inspected, {} triangles, {} bytes, VMSC v13 CRC {crc:08x}",
+            "{map}: {models} entity models inspected, {} triangles, {} batches, {} textures",
             scene.report.triangles,
-            scene.bytes.len()
+            scene.batches.len(),
+            scene.textures.len(),
         );
     }
 }

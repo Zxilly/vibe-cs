@@ -558,8 +558,7 @@ async fn get_analysis_run_replay(
     AxumPath(id): AxumPath<String>,
 ) -> ApiResult<Response> {
     let run_id = parse_id(&id, "analysis run id")?;
-    let payload = state.analysis.replay_from_run(run_id).await?;
-    let body = crate::replay_binary::encode_replay_response(payload).await?;
+    let body = state.analysis.replay_binary_from_run(run_id).await?;
     let mut response = Response::new(Body::from(body));
     response.headers_mut().insert(
         header::CONTENT_TYPE,

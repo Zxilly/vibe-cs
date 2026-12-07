@@ -303,58 +303,14 @@ fn shadows_the_sun_by_its_channel_of_the_shadow_atlas() {
 
 #[test]
 fn packs_native_hdr_at_black_the_shared_exponent_carry_and_saturation() {
-    assert_eq!(artifact::rgb9e5([0.0; 3]), 0);
-    assert_eq!(artifact::rgb9e5([2.0_f32.powi(-24), 0.0, 0.0]), 1);
+    assert_eq!(rgb9e5([0.0; 3]), 0);
+    assert_eq!(rgb9e5([2.0_f32.powi(-24), 0.0, 0.0]), 1);
     assert_eq!(
-        artifact::rgb9e5([1.0, 0.5, 0.25]),
+        rgb9e5([1.0, 0.5, 0.25]),
         (16 << 27) | (64 << 18) | (128 << 9) | 256
     );
-    assert_eq!(artifact::rgb9e5([0.9999, 0.0, 0.0]), (16 << 27) | 256);
-    assert_eq!(artifact::rgb9e5([65504.0; 3]), u32::MAX);
-}
-
-#[test]
-fn crops_the_selected_native_sun_channel_and_collapses_uniform_volumes() {
-    use crate::map_light_probes::{FORMAT, Manifest};
-
-    let mut source = source(atlas(3, |_, face| FACES[face]));
-    let blocks: Vec<_> = [51, 205, 13]
-        .into_iter()
-        .flat_map(|v| bc7_block(2, v))
-        .collect();
-    source.files.insert(
-        SHADOWS.to_owned(),
-        light_texture(20, [12, 4, 1], VOLUME, &blocks),
-    );
-    let mixed = volume([0.0; 3], [3, 2, 0], [3, 2, 1]);
-    let uniform = volume([32.0, 0.0, 0.0], [8, 0, 0], [4, 4, 1]);
-    let unshadowed = with(
-        volume([64.0, 0.0, 0.0], [0; 3], [4, 4, 1]),
-        "lightprobetexture_dlshd",
-        text(""),
-    );
-    let volumes = [mixed, uniform, unshadowed];
-    let bytes = load(&mut source, &volumes, None).encode().unwrap();
-    let (manifest, bin) = FORMAT.open::<Manifest>(&bytes).unwrap();
-    assert!(
-        manifest
-            .volumes
-            .iter()
-            .all(|v| v.sun_dimensions == [1; 3] && bin[v.sun] == 255)
-    );
-    let bytes = load(&mut source, &volumes, Some(2)).encode().unwrap();
-    crate::validate_map_light_probes(&bytes).unwrap();
-    let (manifest, bin) = FORMAT.open::<Manifest>(&bytes).unwrap();
-    let probes = &manifest.volumes;
-    assert_eq!(probes[0].dimensions, [3, 2, 1]);
-    assert_eq!(&bin[probes[0].sun..][..6], &[204, 50, 50, 204, 50, 50]);
-    assert_eq!(probes[1].sun_dimensions, [1; 3]);
-    assert_eq!(bin[probes[1].sun], 242);
-    assert_eq!(bin[probes[2].sun], 255);
-    let cube = &bin[probes[0].irradiance..][..24];
-    for (face, bytes) in FACES.iter().zip(cube.as_chunks::<4>().0) {
-        assert_eq!(u32::from_le_bytes(*bytes), artifact::rgb9e5(colour(*face)));
-    }
+    assert_eq!(rgb9e5([0.9999, 0.0, 0.0]), (16 << 27) | 256);
+    assert_eq!(rgb9e5([65504.0; 3]), u32::MAX);
 }
 
 #[test]

@@ -1,0 +1,164 @@
+use super::{bake::sticker_projection, *};
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL"]
+fn real_fire_serpent_projects_five_recorded_stickers() {
+    let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
+    let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
+    let slots = [
+        [7294, 0, 3_188_486_988, 1_037_723_512, 0, 3_242_196_992, 0],
+        [8261, 3, 1_047_686_024, 1_015_807_328, 0, 3_225_419_776, 0],
+        [9654, 2, 1_042_716_654, 1_014_425_120, 0, 0, 1_060_991_140],
+        [9658, 3, 1_043_149_394, 1_010_747_424, 0, 0, 0],
+        [
+            7595,
+            3,
+            1_039_489_928,
+            1_021_232_256,
+            0,
+            1_106_247_680,
+            1_054_615_798,
+        ],
+    ]
+    .map(Some);
+    super::super::with_source(&store, |source| {
+        let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
+        let model = super::super::read_model(source, path)?;
+        let meshes = super::super::weapon_body(&model, Some(true));
+        let stickers = Sticker::read(source, &source.read(path)?, &meshes, slots, 256)?;
+        assert_eq!(stickers.len(), slots.len());
+        let material = "materials/models/weapons/v_models/rif_ak47/ak47.vmat";
+        for (slot, sticker) in stickers.iter().enumerate() {
+            assert!(
+                sticker.spectrum.is_none() && sticker.glitter_normal.is_none(),
+                "paper sticker slot {slot}"
+            );
+            let raster = sticker_projection(std::slice::from_ref(sticker), material, 256);
+            let texels = raster
+                .into_iter()
+                .flatten()
+                .filter_map(|point| sticker.uv_at(point))
+                .filter(|&uv| sticker.sample(uv).alpha > 0.0)
+                .count();
+            assert!(texels > 0, "sticker slot {slot} has no visible texels");
+        }
+        Ok(())
+    })
+    .expect("real Fire Serpent sticker projection");
+
+    let anchor = [1_092_993_635, 1_054_731_433, 1_081_021_402].map(f32::from_bits);
+    let model = store
+        .load_native_weapon(
+            7,
+            Some((180, 572, 0.117_184_475)),
+            slots,
+            false,
+            true,
+            Some((10, Some(anchor))),
+            true,
+        )
+        .expect("FalleN's Fire Serpent");
+    assert!(
+        model
+            .materials
+            .iter()
+            .all(|m| m.sticker_finish_mask.is_none())
+    );
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL"]
+fn real_ak47_emits_holo_glitter_and_foil_mask() {
+    let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
+    let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
+    let schema = store.item_schema().unwrap();
+    let mut slots = [None; 5];
+    for (slot, name) in [
+        "alyx/big_hugs_holo",
+        "antwerp2022/astr_glitter",
+        "alyx/health_foil",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = schema
+            .stickers
+            .iter()
+            .find_map(|(&id, path)| (path == name).then_some(id))
+            .unwrap_or_else(|| panic!("missing installed sticker {name}"));
+        slots[slot] = Some([id, 0, 0, 0, 0, 0, 0]);
+    }
+    let model = store
+        .load_native_weapon(
+            7,
+            Some((180, 572, 0.1172)),
+            slots,
+            false,
+            false,
+            None,
+            true,
+        )
+        .unwrap();
+    let masked: Vec<(usize, usize)> = model
+        .materials
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| Some((idx, m.sticker_finish_mask?)))
+        .collect();
+    let &[(mat_idx, tex_idx)] = masked.as_slice() else {
+        panic!("expected one decorated material with a finish mask");
+    };
+    assert!(model.draws.iter().any(|draw| draw.material == mat_idx));
+    let texture = &model.textures[tex_idx];
+    assert_eq!(texture.encoding, crate::Encoding::Rgba8);
+    assert_eq!((texture.mips[0].width, texture.mips[0].height), (8, 2));
+    let descriptions = &texture.mips[0].data;
+    assert_eq!(&descriptions[..4], &0.0_f32.to_le_bytes());
+    assert_eq!(&descriptions[32..36], &1.0_f32.to_le_bytes());
+    for layer in [tex_idx + 1, tex_idx + 3] {
+        let level = &model.textures[layer].mips[0].data;
+        let pixels = level.as_chunks::<4>().0;
+        let covered = pixels.iter().filter(|pixel| pixel[0] != 0).count();
+        assert!(covered > 0 && covered < pixels.len());
+        assert!(pixels.iter().any(|pixel| pixel[1] != 0 && pixel[2] != 0));
+    }
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL"]
+fn real_ak47_projects_native_sticker_finishes_and_scratches() {
+    let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
+    let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
+    let args = (180, 572, 0.1172);
+    let plain = store
+        .load_native_weapon(7, Some(args), [None; 5], false, false, None, true)
+        .unwrap();
+    let mut slots = [None; 5];
+    slots[0] = Some([5342, 0, 0, 0, 0, 0, 0]);
+    let marked = store
+        .load_native_weapon(7, Some(args), slots, false, false, None, true)
+        .unwrap();
+    let plain_body = &plain.materials[0];
+    let marked_body = &marked.materials[marked.draws[0].material];
+    let base_textures = [
+        plain_body.albedo,
+        plain_body.normal,
+        plain_body.roughness_metalness,
+    ];
+    let sticker_textures = [
+        marked_body.albedo,
+        marked_body.normal,
+        marked_body.roughness_metalness,
+    ];
+    for (base, marked_texture) in base_textures.into_iter().zip(sticker_textures) {
+        let base = base.unwrap();
+        let marked_texture = marked_texture.unwrap();
+        let mip = &marked.textures[marked_texture].mips[0];
+        assert_eq!(mip.width, super::super::WEAPON_FINISH_EDGE);
+        assert_eq!(plain.textures[base].mips[0].width, mip.width);
+        assert_ne!(
+            plain.textures[base].mips[0].data,
+            marked.textures[marked_texture].mips[0].data,
+        );
+    }
+}

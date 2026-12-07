@@ -15,6 +15,7 @@
 mod composite;
 mod gloves;
 mod recipe;
+mod surface;
 pub(super) mod texture;
 
 #[cfg(test)]
@@ -26,6 +27,8 @@ use composite::{Inputs, Recipe};
 pub(super) use gloves::bake_glove_paint;
 use rayon::prelude::*;
 use recipe::{Composite, attribute_names, material_params, string_attribute};
+pub(super) use surface::{character_surface, surface_mips, weapon_surface};
+use surface::surface_edge;
 use texture::Image;
 
 use crate::{
@@ -98,141 +101,6 @@ impl PaintBake {
             normal: None,
         }
     }
-}
-
-/// Pack the authored weapon channels as linear R roughness, G metalness
-/// and B occlusion. Paint supplies generated R/G and may supply B.
-pub(super) fn weapon_surface(
-    package: &VpkArchive,
-    metalness: Option<&str>,
-    occlusion: Option<&str>,
-    paint: Option<Vec<u8>>,
-    edge: u32,
-) -> Result<Option<PaintBake>> {
-    if metalness.is_none() && occlusion.is_none() && paint.is_none() {
-        return Ok(None);
-    }
-    let source = Package(package);
-    if let Some(paint) = paint {
-        return Ok(Some(surface_mips(edge, paint)));
-    }
-    let metalness = metalness
-        .map(|name| source.texture(name, edge))
-        .transpose()?;
-    let occlusion = occlusion
-        .map(|name| source.texture(name, edge))
-        .transpose()?;
-    let edge = surface_edge([&metalness, &occlusion], edge);
-    let mut surface = vec![0; edge as usize * edge as usize * 4];
-    visit_texels(&mut surface, edge, |texel, u, v| {
-        let [roughness, metal, ..] = metalness
-            .as_ref()
-            .map_or([0.5, 0.0, 0.0, 1.0], |image| image.sample(u, v));
-        let ao = occlusion
-            .as_ref()
-            .map_or(1.0, |image| image.sample(u, v)[0]);
-        *texel = [roughness, metal, ao, 0.0].map(composite::byte);
-    });
-    Ok(Some(surface_mips(edge, surface)))
-}
-
-fn surface_edge<'a>(images: impl IntoIterator<Item = &'a Option<Image>>, max: u32) -> u32 {
-    images
-        .into_iter()
-        .filter_map(|image| image.as_ref().map(Image::edge))
-        .max()
-        .unwrap_or(1)
-        .next_power_of_two()
-        .min(max)
-}
-
-pub(super) fn surface_mips(edge: u32, surface: Vec<u8>) -> PaintBake {
-    PaintBake {
-        edge,
-        mips: composite::mip_chain(surface, edge, false),
-        surface: None,
-        normal: None,
-    }
-}
-
-/// CS2 character material channels: normal B carries isotropic roughness,
-/// metalness G is metal coverage, and metalness B is the cloth lobe mask.
-/// The VSKM packed surface uses R/G/B/A for roughness/metalness/AO/cloth.
-pub(super) fn character_surface(
-    package: &VpkArchive,
-    material: &Kv3Value,
-    normal: Option<&str>,
-    occlusion: Option<&str>,
-    baked_colour: Option<&[u8]>,
-    max_edge: u32,
-) -> Result<PaintBake> {
-    let source = Package(package);
-    let params = SurfaceParams::read(material)?;
-    let read = |name: Option<&str>| -> Result<Option<Image>> {
-        name.map(|name| source.texture(name, max_edge)).transpose()
-    };
-    let aniso = params.enabled("F_ANISOTROPIC_GLOSS");
-    let roughness = read(if aniso {
-        params.texture("g_tAnisoGloss")
-    } else {
-        normal
-    })?;
-    let metallic = read(params.texture("g_tMetalness"))?;
-    let occlusion = read(occlusion)?;
-    let cloth = params.enabled("F_CLOTH_SHADING");
-    let edge = if baked_colour.is_some() {
-        max_edge
-    } else {
-        surface_edge([&roughness, &metallic, &occlusion], max_edge)
-    };
-    let mut pixels = vec![0; edge as usize * edge as usize * 4];
-    let rows = pixels.par_chunks_mut(edge as usize * 4).enumerate();
-    let sample = |image: &Option<Image>, uv: [f32; 2], default| {
-        image
-            .as_ref()
-            .map_or(default, |image| image.sample(uv[0], uv[1]))
-    };
-    rows.for_each(|(y, row)| {
-        for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            #[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
-            let uv = [
-                (x as f32 + 0.5) / edge as f32,
-                (y as f32 + 0.5) / edge as f32,
-            ];
-            let [rx, ry, isotropic, _] = sample(&roughness, uv, [0.75; 4]);
-            let roughness = if aniso {
-                f32::midpoint(rx, ry)
-            } else {
-                isotropic
-            };
-            let [_, base_metal, cloth_mask, _] = sample(&metallic, uv, [0.0; 4]);
-            let metal = baked_colour.map_or(base_metal, |bake| {
-                f32::from(bake[4 * (y * edge as usize + x) + 3]) / 255.0
-            });
-            let ao = sample(&occlusion, uv, [1.0; 4])[0];
-            let cloth = if cloth {
-                cloth_mask * (1.0 - metal)
-            } else {
-                0.0
-            };
-            *texel = [roughness, metal, ao, cloth].map(composite::byte);
-        }
-    });
-    Ok(surface_mips(edge, pixels))
-}
-
-#[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
-fn visit_texels(pixels: &mut [u8], edge: u32, visit: impl Fn(&mut [u8; 4], f32, f32) + Sync) {
-    let size = edge as f32;
-    pixels
-        .par_chunks_mut(edge as usize * 4)
-        .enumerate()
-        .for_each(|(y, row)| {
-            let v = (y as f32 + 0.5) / size;
-            for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                visit(pixel, (x as f32 + 0.5) / size, v);
-            }
-        });
 }
 
 /// Bakes `kit` with `seed` and `wear` over the texture space of the weapon

@@ -44,16 +44,22 @@
 import { t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
-import { FolderOpen, MapPin, Play, Plus, Sparkles, Tag, Trash2, X } from 'lucide-react';
+import { FolderOpen, MapPin, Play, Sparkles, Trash2 } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Skeleton } from '../../../design/data';
-import { Inspector, OverflowMenu } from '../../../design/layout';
+import { Inspector } from '../../../design/layout';
 import { Alert } from '../../../design/feedback';
-import { Badge, Button, Input, Surface } from '../../../design/primitives';
+import { Badge, Button, Surface } from '../../../design/primitives';
 import type { DemoMetadata, ReviewTag } from '../../../shared/desktop/dto';
 import type { DemoSummary } from '../../../shared/desktop/viewModels';
 import { DemoStatusMark } from './DemoStatusMark';
+import {
+  CompactMetric,
+  DetailRow,
+  InspectorRemarkSection,
+  InspectorTagsSection,
+} from './LibraryInspectorSections';
 import type { ActionAvailability } from './libraryColumns';
 import {
   demoSourceLabel,
@@ -141,8 +147,6 @@ export function LibraryInspector({
 }: LibraryInspectorProps) {
   const { i18n } = useLingui();
   const [remark, setRemark] = useState(demo?.remark ?? '');
-  const [creatingTag, setCreatingTag] = useState(false);
-  const [newTagName, setNewTagName] = useState('');
 
   // Following the selection is the point: the panel is a view of whichever row
   // is active, and a stale draft belonging to a different match would be worse
@@ -150,8 +154,6 @@ export function LibraryInspector({
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- follows the active demo's saved remark
     setRemark(demo?.remark ?? '');
-    setCreatingTag(false);
-    setNewTagName('');
   }, [demo?.id, demo?.remark]);
 
   if (demo === undefined) {
@@ -375,221 +377,26 @@ export function LibraryInspector({
         </dl>
       </Surface>
 
-      {(() => {
-        const appliedTags = metadata?.tags ?? [];
-        const appliedIds = new Set(appliedTags.map((tag) => tag.id));
-        const unappliedTags = (availableTags ?? []).filter((tag) => !appliedIds.has(tag.id));
-        const canManageTags = onAddTag !== undefined || onRemoveTag !== undefined || onCreateTag !== undefined;
-        if (!canManageTags && appliedTags.length === 0) return null;
+      <InspectorTagsSection
+        demoId={demo.id}
+        demoRemark={demo.remark}
+        appliedTags={metadata?.tags ?? []}
+        availableTags={availableTags}
+        onAddTag={onAddTag}
+        onRemoveTag={onRemoveTag}
+        onCreateTag={onCreateTag}
+        updatingTags={updatingTags}
+      />
 
-        const trimmedTag = newTagName.trim();
-        const duplicateTag = trimmedTag !== '' && (availableTags ?? []).some(
-          (tag) => tag.name.trim().toLowerCase() === trimmedTag.toLowerCase(),
-        );
-        const submitNewTag = () => {
-          if (trimmedTag === '' || duplicateTag || updatingTags || onCreateTag === undefined) return;
-          void onCreateTag(trimmedTag).then(() => {
-            setNewTagName('');
-            setCreatingTag(false);
-          }).catch(() => undefined);
-        };
-
-        return (
-          <section className="border-t border-divider pt-3.5" data-inspector-tags="">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <h4 className="inline-flex items-center gap-1.5 font-heading text-xs font-medium tracking-caps text-neutral-600">
-                <Tag className="size-3.5 text-neutral-500" aria-hidden="true" />
-                <Trans>标签</Trans>
-              </h4>
-              {canManageTags ? (
-                <div className="flex items-center gap-1">
-                  {onAddTag !== undefined && unappliedTags.length > 0 ? (
-                    <OverflowMenu
-                      label={t`为这场比赛添加标签`}
-                      triggerLabel={<Trans>添加标签</Trans>}
-                      triggerClassName="h-6 rounded-sm px-2 text-xs text-accent-700"
-                      items={unappliedTags.map((tag) => ({
-                        id: tag.id,
-                        label: tag.name,
-                        disabled: updatingTags,
-                        onSelect: () => onAddTag(tag.id),
-                      }))}
-                    />
-                  ) : null}
-                  {onCreateTag !== undefined ? (
-                    <Button
-                      size="xs"
-                      variant="ghost"
-                      disabled={updatingTags}
-                      onClick={() => {
-                        setCreatingTag((open) => !open);
-                        setNewTagName('');
-                      }}
-                    >
-                      <Plus size={12} aria-hidden="true" />
-                      <Trans>新建标签</Trans>
-                    </Button>
-                  ) : null}
-                </div>
-              ) : null}
-            </div>
-
-            {appliedTags.length > 0 ? (
-              <div className="flex flex-wrap gap-1.5">
-                {appliedTags.map((tag) => (
-                  <Badge key={tag.id} variant="accent" className="gap-1">
-                    <span>{tag.name}</span>
-                    {onRemoveTag === undefined ? null : (
-                      <Button
-                        variant="ghost"
-                        size="xs"
-                        icon
-                        disabled={updatingTags}
-                        aria-label={t`移除标签 ${tag.name}`}
-                        onClick={() => onRemoveTag(tag.id)}
-                        className="-mr-1 size-4 rounded-sm border-0 text-current/80 hover:not-disabled:text-current"
-                      >
-                        <X size={11} aria-hidden="true" />
-                      </Button>
-                    )}
-                  </Badge>
-                ))}
-              </div>
-            ) : (
-              <p className="text-xs text-neutral-600">
-                <Trans>还没有标签</Trans>
-              </p>
-            )}
-
-            {creatingTag ? (
-              <div className="mt-2.5 flex flex-col gap-1.5">
-                <div className="flex items-center gap-1.5">
-                  <Input
-                    size="sm"
-                    aria-label={t`新标签名称`}
-                    placeholder={t`输入标签名，按 Enter 创建`}
-                    value={newTagName}
-                    disabled={updatingTags}
-                    invalid={duplicateTag}
-                    onChange={(event) => setNewTagName(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter') {
-                        event.preventDefault();
-                        submitNewTag();
-                      } else if (event.key === 'Escape') {
-                        setCreatingTag(false);
-                        setNewTagName('');
-                      }
-                    }}
-                  />
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    disabled={updatingTags || trimmedTag === '' || duplicateTag}
-                    onClick={submitNewTag}
-                  >
-                    <Trans>添加</Trans>
-                  </Button>
-                </div>
-                {duplicateTag ? (
-                  <p className="text-xs text-fail-text">
-                    <Trans>已有同名标签，可直接从「添加标签」选择。</Trans>
-                  </p>
-                ) : null}
-              </div>
-            ) : null}
-          </section>
-        );
-      })()}
-
-      <section className="border-t border-divider pt-3.5">
-        <h4 className="mb-2 font-heading text-xs font-medium tracking-caps text-neutral-600">
-          <Trans>备注</Trans>
-        </h4>
-        <Input
-          size="sm"
-          aria-label={t`备注`}
-          value={remark}
-          disabled={savingRemark}
-          placeholder={t`写下这场值得回头看的地方`}
-          onChange={(event) => {
-            setRemark(event.target.value);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && remarkDirty && !savingRemark) {
-              onSaveRemark(remark);
-            }
-          }}
-        />
-        {remarkDirty || savingRemark ? (
-          <div className="mt-2 flex justify-end">
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={savingRemark}
-              onClick={() => {
-                onSaveRemark(remark);
-              }}
-            >
-              <Trans>保存备注</Trans>
-            </Button>
-          </div>
-        ) : null}
-      </section>
+      <InspectorRemarkSection
+        remark={remark}
+        remarkDirty={remarkDirty}
+        savingRemark={savingRemark}
+        onChange={setRemark}
+        onSave={onSaveRemark}
+      />
     </Inspector>
   );
 }
 
 const INSPECTOR_SKELETON_ROWS = ['78%', '88%', '46%', '62%', '68%'] as const;
-
-function DetailRow({
-  term,
-  value,
-  mono = false,
-}: {
-  term: ReactNode;
-  value: string;
-  mono?: boolean;
-}) {
-  return (
-    <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-baseline gap-2.5">
-      <dt className="flex-none text-xs text-neutral-600">{term}</dt>
-      <dd
-        className={
-          mono
-            ? 'min-w-0 truncate font-mono text-xs tabular-nums text-text'
-            : 'min-w-0 truncate text-xs font-medium text-text'
-        }
-        title={value}
-      >
-        {value}
-      </dd>
-    </div>
-  );
-}
-
-function CompactMetric({
-  term,
-  value,
-  mono = false,
-}: {
-  term: ReactNode;
-  value: string;
-  mono?: boolean;
-}) {
-  return (
-    <div className="flex min-w-0 flex-col gap-0.5">
-      <dt className="text-xs text-neutral-600">{term}</dt>
-      <dd
-        className={
-          mono
-            ? 'min-w-0 truncate font-mono text-xs tabular-nums text-text'
-            : 'min-w-0 truncate text-xs font-medium text-text'
-        }
-        title={value}
-      >
-        {value}
-      </dd>
-    </div>
-  );
-}

@@ -31,12 +31,13 @@ use crate::{
     },
     gpu::GpuContext,
     pipelines::{DEPTH_FORMAT, HDR_FORMAT},
-    smoke_gpu::VolumetricSmokeSystem,
+    smoke_gpu::{MAX_SMOKE_CLOUDS, SmokeBloomSlot, VolumetricSmokeSystem},
 };
 
 const MAX_FIRE_QUADS: usize = 4096;
 const MAX_ACTIVE_FIRE_FIELDS: usize = 8;
 const INFERNO_MAX_SITES: usize = 64;
+const MAX_BLOOM_SMOKE_SLOTS: usize = MAX_SMOKE_CLOUDS;
 const FALLBACK_FLAME_COUNT: usize = 11;
 const OUTLINE_SECTORS: usize = 6;
 const OUTLINE_RADIUS: f32 = 30.0;
@@ -262,6 +263,21 @@ struct FireFrameUniforms {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct BloomSmokeSlotGpu {
+    origin_opacity: [f32; 4],
+    aabb_min_slot: [f32; 4],
+    aabb_max_mix: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct FireBloomSmokeUniforms {
+    counts: [u32; 4],
+    slots: [BloomSmokeSlotGpu; MAX_BLOOM_SMOKE_SLOTS],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct InfernoFieldUniforms {
     sites: [[f32; 4]; INFERNO_MAX_SITES],
     params: [f32; 4],
@@ -312,6 +328,10 @@ struct FirePipelines {
     field_pipeline: wgpu::RenderPipeline,
     sprite_core_additive: wgpu::RenderPipeline,
     sprite_outline_alpha: wgpu::RenderPipeline,
+    sprite_bloom_additive: wgpu::RenderPipeline,
+    sprite_bloom_outline_alpha: wgpu::RenderPipeline,
+    sprite_bloom_isolated_additive: wgpu::RenderPipeline,
+    sprite_bloom_isolated_outline_alpha: wgpu::RenderPipeline,
     frame_bgl: wgpu::BindGroupLayout,
     field_bgl: wgpu::BindGroupLayout,
     sheet_bgl: wgpu::BindGroupLayout,
@@ -319,6 +339,7 @@ struct FirePipelines {
     linear_repeat: wgpu::Sampler,
     fallback_depth_view: wgpu::TextureView,
     fallback_noise_3d_view: wgpu::TextureView,
+    fallback_smoke_atlas_3d_view: wgpu::TextureView,
 }
 
 impl FirePipelines {
@@ -376,6 +397,26 @@ impl FirePipelines {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -461,47 +502,48 @@ impl FirePipelines {
             cache,
         });
 
-        let make_sprite_pipeline = |label: &str, blend: wgpu::BlendState| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&sprite_pl),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_fire"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(FireSpriteVertex::LAYOUT)],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: resolved_samples,
-                    mask: !0,
-                    alpha_to_coverage_enabled: false,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_fire"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend: Some(blend),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache,
-            })
-        };
+        let make_sprite_pipeline =
+            |label: &str, entry_point: &str, blend: wgpu::BlendState, with_depth: bool, samples: u32| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&sprite_pl),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_fire"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[Some(FireSpriteVertex::LAYOUT)],
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: with_depth.then_some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: samples,
+                        mask: !0,
+                        alpha_to_coverage_enabled: false,
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry_point),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend: Some(blend),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache,
+                })
+            };
 
         // Pass 2: Additive core (`One`, `One`) since `fs_fire` outputs premultiplied `out_col * weighted`.
         let core_additive_blend = wgpu::BlendState {
@@ -531,9 +573,48 @@ impl FirePipelines {
             },
         };
 
-        let sprite_core_additive = make_sprite_pipeline("fire-core-additive", core_additive_blend);
-        let sprite_outline_alpha =
-            make_sprite_pipeline("fire-outline-alpha", outline_premul_alpha_blend);
+        let sprite_core_additive = make_sprite_pipeline(
+            "fire-core-additive",
+            "fs_fire",
+            core_additive_blend,
+            true,
+            resolved_samples,
+        );
+        let sprite_outline_alpha = make_sprite_pipeline(
+            "fire-outline-alpha",
+            "fs_fire",
+            outline_premul_alpha_blend,
+            true,
+            resolved_samples,
+        );
+        let sprite_bloom_additive = make_sprite_pipeline(
+            "fire-bloom-additive",
+            "fs_fire_bloom",
+            core_additive_blend,
+            true,
+            resolved_samples,
+        );
+        let sprite_bloom_outline_alpha = make_sprite_pipeline(
+            "fire-bloom-outline-alpha",
+            "fs_fire_bloom",
+            outline_premul_alpha_blend,
+            true,
+            resolved_samples,
+        );
+        let sprite_bloom_isolated_additive = make_sprite_pipeline(
+            "fire-bloom-isolated-additive",
+            "fs_fire_bloom",
+            core_additive_blend,
+            false,
+            1,
+        );
+        let sprite_bloom_isolated_outline_alpha = make_sprite_pipeline(
+            "fire-bloom-isolated-outline-alpha",
+            "fs_fire_bloom",
+            outline_premul_alpha_blend,
+            false,
+            1,
+        );
 
         let linear_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("fire-linear-clamp"),
@@ -606,10 +687,51 @@ impl FirePipelines {
         let fallback_noise_3d_view =
             fallback_noise_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+        // 1x1x1 RGBA8 zero smoke volume fallback matching `968dc392:fireBloomSmoke.ts::createEmptyVolume`.
+        let fallback_smoke_atlas_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fire-fallback-smoke-atlas-3d"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D3),
+        });
+        queue.write_texture(
+            fallback_smoke_atlas_tex.as_image_copy(),
+            &[0u8, 0, 0, 0],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let fallback_smoke_atlas_3d_view = fallback_smoke_atlas_tex.create_view(
+            &wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D3),
+                ..Default::default()
+            },
+        );
+
         Self {
             field_pipeline,
             sprite_core_additive,
             sprite_outline_alpha,
+            sprite_bloom_additive,
+            sprite_bloom_outline_alpha,
+            sprite_bloom_isolated_additive,
+            sprite_bloom_isolated_outline_alpha,
             frame_bgl,
             field_bgl,
             sheet_bgl,
@@ -617,6 +739,7 @@ impl FirePipelines {
             linear_repeat,
             fallback_depth_view,
             fallback_noise_3d_view,
+            fallback_smoke_atlas_3d_view,
         }
     }
 
@@ -624,8 +747,10 @@ impl FirePipelines {
         &self,
         device: &wgpu::Device,
         frame_buf: &wgpu::Buffer,
+        bloom_smoke_buf: &wgpu::Buffer,
         scene_depth_view: Option<&wgpu::TextureView>,
         noise_3d_view: Option<&wgpu::TextureView>,
+        smoke_atlas_3d_view: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("fire-frame-bg"),
@@ -654,6 +779,16 @@ impl FirePipelines {
                 wgpu::BindGroupEntry {
                     binding: 4,
                     resource: wgpu::BindingResource::Sampler(&self.linear_repeat),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: bloom_smoke_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(
+                        smoke_atlas_3d_view.unwrap_or(&self.fallback_smoke_atlas_3d_view),
+                    ),
                 },
             ],
         })
@@ -694,6 +829,7 @@ pub struct GroundFireSystem {
     has_native_sheets: bool,
 
     frame_buf: wgpu::Buffer,
+    bloom_smoke_buf: wgpu::Buffer,
     field_bufs: Vec<wgpu::Buffer>,
     field_bgs: Vec<wgpu::BindGroup>,
     active_field_count: usize,
@@ -701,6 +837,7 @@ pub struct GroundFireSystem {
     sprite_ib: wgpu::Buffer,
 
     active_fields: Vec<ActiveFireField>,
+    bloom_smoke_slots: Vec<SmokeBloomSlot>,
     particles: Vec<FireParticle>,
     point_lights: Vec<DynamicPointLight>,
     cpu_verts: Vec<FireSpriteVertex>,
@@ -880,6 +1017,12 @@ impl GroundFireSystem {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let bloom_smoke_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fire-bloom-smoke-uniforms"),
+            size: std::mem::size_of::<FireBloomSmokeUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
 
         let mut field_bufs = Vec::with_capacity(MAX_ACTIVE_FIRE_FIELDS);
         let mut field_bgs = Vec::with_capacity(MAX_ACTIVE_FIRE_FIELDS);
@@ -924,12 +1067,14 @@ impl GroundFireSystem {
             molotov_radiance,
             has_native_sheets,
             frame_buf,
+            bloom_smoke_buf,
             field_bufs,
             field_bgs,
             active_field_count: 0,
             sprite_vb,
             sprite_ib,
             active_fields: Vec::with_capacity(MAX_ACTIVE_FIRE_FIELDS),
+            bloom_smoke_slots: Vec::with_capacity(MAX_BLOOM_SMOKE_SLOTS),
             particles: Vec::with_capacity(768),
             point_lights: Vec::with_capacity(16),
             cpu_verts: Vec::with_capacity(3072),
@@ -957,6 +1102,15 @@ impl GroundFireSystem {
         self.has_native_sheets
     }
 
+    /// Sets active volumetric smoke slots used to attenuate fire bloom transmission
+    /// (`968dc392:fireBloomSmoke.ts`). Automatically populated by [`Self::update`] when a
+    /// [`VolumetricSmokeSystem`] is provided.
+    pub fn set_bloom_smoke_slots(&mut self, slots: &[SmokeBloomSlot]) {
+        self.bloom_smoke_slots.clear();
+        self.bloom_smoke_slots
+            .extend(slots.iter().take(MAX_BLOOM_SMOKE_SLOTS).copied());
+    }
+
     /// Rebuilds all active molotov/incendiary fire particles, projected ground inferno fields,
     /// rising perimeter blue-purple / cyan outline trails, wall-climbing flames, smoke attenuation,
     /// and dynamic flickering fire point lights.
@@ -970,6 +1124,8 @@ impl GroundFireSystem {
         self.particles.clear();
         self.point_lights.clear();
         self.active_fields.clear();
+        self.bloom_smoke_slots =
+            smoke.map_or_else(Vec::new, VolumetricSmokeSystem::smoke_slots_for_fire_bloom);
 
         for fire in fires {
             let fade =
@@ -1935,6 +2091,32 @@ impl GroundFireSystem {
         scene_depth_view: Option<&wgpu::TextureView>,
         smoke_noise_3d_view: Option<&wgpu::TextureView>,
     ) {
+        self.prepare_with_smoke(
+            device,
+            queue,
+            params,
+            inv_view_proj,
+            viewport_rect,
+            scene_depth_view,
+            smoke_noise_3d_view,
+            None,
+        );
+    }
+
+    /// Uploads uniform buffers, smoke-occluded bloom slots (`968dc392:fireBloomSmoke.ts`),
+    /// projected inferno fields, and fire sprite geometry for `shaders/fire.wgsl`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_with_smoke(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        params: &FxRenderParams,
+        inv_view_proj: Mat4,
+        viewport_rect: [f32; 4],
+        scene_depth_view: Option<&wgpu::TextureView>,
+        smoke_noise_3d_view: Option<&wgpu::TextureView>,
+        smoke_atlas_3d_view: Option<&wgpu::TextureView>,
+    ) {
         let frame_u = FireFrameUniforms {
             view_proj: params.view_proj.to_cols_array_2d(),
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
@@ -1959,11 +2141,49 @@ impl GroundFireSystem {
             molotov_radiance: self.molotov_radiance,
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
+
+        let mut bloom_slots = [BloomSmokeSlotGpu::zeroed(); MAX_BLOOM_SMOKE_SLOTS];
+        let active_smoke_slots = if smoke_atlas_3d_view.is_some() {
+            let count = self.bloom_smoke_slots.len().min(MAX_BLOOM_SMOKE_SLOTS);
+            for (i, slot) in self.bloom_smoke_slots.iter().take(count).enumerate() {
+                bloom_slots[i] = BloomSmokeSlotGpu {
+                    origin_opacity: [
+                        slot.origin_world.x,
+                        slot.origin_world.y,
+                        slot.origin_world.z,
+                        slot.opacity,
+                    ],
+                    aabb_min_slot: [
+                        slot.aabb_min.x,
+                        slot.aabb_min.y,
+                        slot.aabb_min.z,
+                        slot.slot as f32,
+                    ],
+                    aabb_max_mix: [
+                        slot.aabb_max.x,
+                        slot.aabb_max.y,
+                        slot.aabb_max.z,
+                        slot.field_mix,
+                    ],
+                };
+            }
+            count as u32
+        } else {
+            0
+        };
+        let bloom_smoke_u = FireBloomSmokeUniforms {
+            counts: [active_smoke_slots, 0, 0, 0],
+            slots: bloom_slots,
+        };
+        queue.write_buffer(&self.bloom_smoke_buf, 0, bytemuck::bytes_of(&bloom_smoke_u));
+
         self.prepared_frame_bg = Some(self.pipelines.create_frame_bg(
             device,
             &self.frame_buf,
+            &self.bloom_smoke_buf,
             scene_depth_view,
             smoke_noise_3d_view,
+            smoke_atlas_3d_view,
         ));
 
         // 1) Upload active projected ground inferno fields (`inferno_pc_50_ps`).
@@ -2111,6 +2331,64 @@ impl GroundFireSystem {
                     pass.set_pipeline(&self.pipelines.sprite_outline_alpha);
                 } else {
                     pass.set_pipeline(&self.pipelines.sprite_core_additive);
+                }
+                pass.set_bind_group(0, frame_bg, &[]);
+                bound_outline_pass = Some(batch.outline_pass);
+            }
+            pass.set_bind_group(1, &self.sheet_bgs[batch.sheet_idx], &[]);
+            pass.draw_indexed(
+                batch.index_start..(batch.index_start + batch.index_count),
+                0,
+                0..1,
+            );
+        }
+    }
+
+    /// Renders the dedicated CS2 smoke-occluded fire bloom pass (`fs_fire_bloom`) into a
+    /// depth-tested HDR render pass (`DEPTH_FORMAT`, `sample_count`). Uses `molotov_radiance.y`
+    /// (warm bloom), `.w` (gas bloom), and `fireBloomSmoke.ts` raymarched smoke transmission so
+    /// fire blooms vibrantly in open air without leaking through smoke clouds.
+    pub fn render_bloom<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        self.draw_bloom_batches(
+            pass,
+            &self.pipelines.sprite_bloom_additive,
+            &self.pipelines.sprite_bloom_outline_alpha,
+        );
+    }
+
+    /// Renders the dedicated CS2 smoke-occluded fire bloom pass (`fs_fire_bloom`) into an
+    /// isolated single-sample HDR bloom buffer without a depth attachment (soft depth occlusion
+    /// is evaluated from `scene_depth`).
+    pub fn render_bloom_isolated<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        self.draw_bloom_batches(
+            pass,
+            &self.pipelines.sprite_bloom_isolated_additive,
+            &self.pipelines.sprite_bloom_isolated_outline_alpha,
+        );
+    }
+
+    fn draw_bloom_batches<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        additive_pipe: &'a wgpu::RenderPipeline,
+        outline_pipe: &'a wgpu::RenderPipeline,
+    ) {
+        let Some(frame_bg) = &self.prepared_frame_bg else {
+            return;
+        };
+        if self.batches.is_empty() {
+            return;
+        }
+        pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
+        pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
+
+        let mut bound_outline_pass: Option<bool> = None;
+        for batch in &self.batches {
+            if bound_outline_pass != Some(batch.outline_pass) {
+                if batch.outline_pass {
+                    pass.set_pipeline(outline_pipe);
+                } else {
+                    pass.set_pipeline(additive_pipe);
                 }
                 pass.set_bind_group(0, frame_bg, &[]);
                 bound_outline_pass = Some(batch.outline_pass);
@@ -2623,6 +2901,70 @@ mod tests {
                 multiview_mask: None,
             });
             fire_sys.render(&mut pass);
+            fire_sys.render_bloom(&mut pass);
+        }
+        // Also execute the isolated single-sample bloom pass with smoke occlusion bound.
+        let bloom_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("test-fire-bloom-isolated"),
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let bloom_view = bloom_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        fire_sys.set_bloom_smoke_slots(&smoke_sys.smoke_slots_for_fire_bloom());
+        fire_sys.prepare_with_smoke(
+            &gpu.device,
+            &gpu.queue,
+            &FxRenderParams {
+                view_proj: vp,
+                eye_pos: eye,
+                camera_right: Vec3::X,
+                camera_up: Vec3::Y,
+                sun_dir: Vec3::new(0.3, 0.8, 0.4).normalize(),
+                sun_color: Vec3::splat(1.8),
+                sky_color: Vec3::new(0.4, 0.55, 0.8),
+                ground_color: Vec3::new(0.2, 0.18, 0.16),
+                clip_plane: [0.0, -1.0, 0.0, 1e9],
+                z_near: 2.0,
+                z_far: 2000.0,
+                viewport_width: w,
+                viewport_height: h,
+                time_sec: 2.0,
+                soft_depth_enabled: false,
+            },
+            vp.inverse(),
+            [0.0, 0.0, w as f32, h as f32],
+            None,
+            Some(smoke_sys.noise_3d_view()),
+            Some(smoke_sys.atlas_view()),
+        );
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("test-fire-bloom-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &bloom_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            fire_sys.render_bloom_isolated(&mut pass);
         }
         gpu.queue.submit(Some(enc.finish()));
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());

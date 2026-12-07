@@ -37,9 +37,20 @@ import type { MessageDescriptor } from '@lingui/core';
 import { msg, t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
-import { Search, X } from 'lucide-react';
+import {
+  Bookmark,
+  BookmarkPlus,
+  Columns3,
+  Download,
+  PanelRightClose,
+  PanelRightOpen,
+  RotateCcw,
+  Search,
+  X,
+} from 'lucide-react';
 import { useRef } from 'react';
 
+import { Tooltip } from '../../../design/feedback';
 import { OverflowMenu, type OverflowMenuItem } from '../../../design/layout';
 import { Button, cn, InputGroup, InputGroupAddon, InputGroupInput } from '../../../design/primitives';
 import type { DemoLifecycleStatus, DemoMatchSource, ReviewTag } from '../../../shared/desktop/dto';
@@ -96,6 +107,9 @@ export interface LibraryFiltersProps {
   /** 「导出元数据」 — writes the current query's rows to a file the user picks. */
   readonly onExport: () => void;
   readonly exportButtonProps: ActionAvailability;
+  /** Toggle for the docked right-hand Inspector on wide screens. */
+  readonly inspectorOpen?: boolean | undefined;
+  readonly onToggleInspector?: (() => void) | undefined;
 }
 
 export function LibraryFilters({
@@ -111,6 +125,8 @@ export function LibraryFilters({
   onConfigureColumns,
   onExport,
   exportButtonProps,
+  inspectorOpen,
+  onToggleInspector,
 }: LibraryFiltersProps) {
   const { i18n } = useLingui();
   const searchInput = useRef<HTMLInputElement>(null);
@@ -175,7 +191,10 @@ export function LibraryFilters({
       <InputGroup
         size="sm"
         ground="bg"
-        className="min-w-[var(--w-subnav)] max-w-[var(--w-panel)] flex-1 basis-[var(--w-subnav)]"
+        className={cn(
+          'min-w-[var(--w-subnav)] max-w-[var(--w-panel)] flex-1 basis-[var(--w-subnav)]',
+          address.search !== '' && 'border-accent-300',
+        )}
       >
         <InputGroupAddon>
           <Search strokeWidth={1.5} />
@@ -214,70 +233,147 @@ export function LibraryFilters({
         <FilterMenu name={t`标签`} current={currentTag} items={tagItems} active={address.tagId !== ''} />
 
         {hasActiveFilter(address) ? (
-          <Button size="sm" variant="ghost" onClick={() => {
-            onChange(clearLibraryFilters(address));
-            searchInput.current?.focus();
-          }}>
+          <Button
+            size="sm"
+            variant="ghost"
+            className="gap-1.5 px-2.5 text-xs text-neutral-600 hover:not-disabled:text-text"
+            onClick={() => {
+              onChange(clearLibraryFilters(address));
+              searchInput.current?.focus();
+            }}
+          >
+            <RotateCcw className="size-3.5" aria-hidden="true" />
             <Trans>重置筛选</Trans>
           </Button>
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center gap-1 lg:ml-auto">
-        <OverflowMenu
-          label={t`保存的视图`}
-          triggerLabel={<span className="max-w-[var(--w-subnav)] truncate">{currentView?.name ?? <Trans>保存的视图</Trans>}</span>}
-          triggerClassName={cn('h-[var(--h-ctl-sm)]', currentView !== undefined && 'text-accent-800')}
-          items={[
-            ...savedViews.map((view) => ({
-              id: view.name,
-              label: view.name,
-              current: view === currentView,
-              onSelect: () => onApplySavedView(view),
-            })),
-            ...(currentView !== undefined && onDeleteSavedView !== undefined
-              ? [{
-                  id: `__delete__:${currentView.name}`,
-                  label: t`删除当前视图「${currentView.name}」`,
-                  tone: 'destructive' as const,
-                  separatorBefore: true,
-                  onSelect: () => onDeleteSavedView(currentView.name),
-                }]
-              : []),
-          ]}
-        />
-        {currentView !== undefined && onDeleteSavedView !== undefined ? (
-          <Button
-            size="sm"
-            variant="ghost"
-            icon
-            aria-label={t`删除视图 ${currentView.name}`}
-            title={t`删除当前视图`}
-            onClick={() => onDeleteSavedView(currentView.name)}
-          >
-            <X className="size-3.5" aria-hidden="true" />
-          </Button>
-        ) : null}
+      <div className="flex flex-wrap items-center gap-1.5 lg:ml-auto">
+        <span aria-hidden="true" className="mr-0.5 hidden h-4 w-px bg-divider lg:inline-block" />
+
         {savedViews.length > 0 ? (
-          <span aria-hidden="true" className="mx-0.5 hidden h-4 w-px bg-divider sm:inline-block" />
+          <div
+            className={cn(
+              'inline-flex h-[var(--h-ctl-sm)] items-center rounded-md border p-0.5',
+              currentView !== undefined ? 'border-accent-300 bg-accent-100' : 'border-divider bg-bg',
+            )}
+          >
+            <OverflowMenu
+              label={t`保存的视图`}
+              triggerLabel={
+                <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                  <Bookmark
+                    className={cn(
+                      'size-3.5 shrink-0',
+                      currentView !== undefined ? 'text-accent-700' : 'text-neutral-500',
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span className="max-w-[var(--w-subnav)] truncate">
+                    {currentView?.name ?? <Trans>保存的视图</Trans>}
+                  </span>
+                </span>
+              }
+              triggerClassName={cn(
+                'h-6 rounded-sm px-2 text-xs',
+                currentView !== undefined
+                  ? 'font-medium text-accent-800 hover:bg-accent-200/60 hover:text-accent-800'
+                  : 'text-neutral-700',
+              )}
+              items={[
+                ...savedViews.map((view) => ({
+                  id: view.name,
+                  label: view.name,
+                  current: view === currentView,
+                  onSelect: () => onApplySavedView(view),
+                })),
+                ...(currentView !== undefined && onDeleteSavedView !== undefined
+                  ? [{
+                      id: `__delete__:${currentView.name}`,
+                      label: t`删除当前视图「${currentView.name}」`,
+                      tone: 'destructive' as const,
+                      separatorBefore: true,
+                      onSelect: () => onDeleteSavedView(currentView.name),
+                    }]
+                  : []),
+              ]}
+            />
+            {currentView !== undefined && onDeleteSavedView !== undefined ? (
+              <Button
+                size="xs"
+                variant="ghost"
+                icon
+                aria-label={t`删除视图 ${currentView.name}`}
+                title={t`删除当前视图`}
+                className="rounded-sm text-accent-700 hover:not-disabled:bg-accent-200/60"
+                onClick={() => onDeleteSavedView(currentView.name)}
+              >
+                <X className="size-3.5" aria-hidden="true" />
+              </Button>
+            ) : null}
+          </div>
         ) : null}
-        <div className="flex flex-wrap items-center gap-1">
-          <Button size="sm" variant="ghost" onClick={onSaveView}>
+
+        <div
+          data-library-utilities
+          className="inline-flex h-[var(--h-ctl-sm)] items-center gap-0.5 rounded-md border border-divider bg-bg p-0.5"
+        >
+          <Button
+            size="xs"
+            variant="ghost"
+            className="rounded-sm text-neutral-700 hover:not-disabled:text-text"
+            onClick={onSaveView}
+          >
+            <BookmarkPlus className="size-3.5 text-neutral-500" aria-hidden="true" />
             <Trans>保存为视图</Trans>
           </Button>
+          <span aria-hidden="true" className="h-3.5 w-px bg-divider/70" />
           <Button
-            size="sm"
+            size="xs"
             variant="ghost"
+            className="rounded-sm text-neutral-700 hover:not-disabled:text-text"
             disabled={address.view === 'card'}
             disabledReason={address.view === 'card' ? t`仅表格视图支持列配置` : undefined}
             onClick={onConfigureColumns}
           >
+            <Columns3 className="size-3.5 text-neutral-500" aria-hidden="true" />
             <Trans>列配置</Trans>
           </Button>
-          <Button size="sm" variant="ghost" {...exportButtonProps} onClick={onExport}>
+          <span aria-hidden="true" className="h-3.5 w-px bg-divider/70" />
+          <Button
+            size="xs"
+            variant="ghost"
+            className="rounded-sm text-neutral-700 hover:not-disabled:text-text"
+            {...exportButtonProps}
+            onClick={onExport}
+          >
+            <Download className="size-3.5 text-neutral-500" aria-hidden="true" />
             <Trans>导出元数据</Trans>
           </Button>
         </div>
+
+        {onToggleInspector !== undefined && inspectorOpen !== undefined ? (
+          <Tooltip content={inspectorOpen ? t`收起比赛详情` : t`展开比赛详情`} side="bottom">
+            <Button
+              size="sm"
+              variant="secondary"
+              icon
+              aria-label={inspectorOpen ? t`收起比赛详情` : t`展开比赛详情`}
+              aria-pressed={inspectorOpen}
+              onClick={onToggleInspector}
+              className={cn(
+                'border-divider bg-bg text-neutral-700 hover:not-disabled:border-neutral-400 hover:not-disabled:text-text',
+                inspectorOpen && 'border-accent-300 bg-accent-100 text-accent-800 hover:not-disabled:bg-accent-200/70',
+              )}
+            >
+              {inspectorOpen ? (
+                <PanelRightClose className="size-4" aria-hidden="true" />
+              ) : (
+                <PanelRightOpen className="size-4" aria-hidden="true" />
+              )}
+            </Button>
+          </Tooltip>
+        ) : null}
       </div>
     </div>
   );
@@ -341,14 +437,19 @@ function FilterMenu({
       label={name}
       align="start"
       triggerLabel={
-        <span className="truncate">
-          {name}
-          {active ? <>：{current}</> : null}
+        <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+          {active ? <span aria-hidden="true" className="size-1.5 shrink-0 rounded-full bg-accent" /> : null}
+          <span className="truncate">
+            {name}
+            {active ? <>：{current}</> : null}
+          </span>
         </span>
       }
       triggerClassName={cn(
-        'h-[var(--h-ctl-sm)] max-w-[var(--w-subnav)] border',
-        active ? 'border-accent bg-accent-100 text-accent-800' : 'border-divider text-text',
+        'h-[var(--h-ctl-sm)] max-w-[var(--w-subnav)] rounded-md border px-2.5 text-xs',
+        active
+          ? 'border-accent-300 bg-accent-100 font-medium text-accent-800 hover:bg-accent-200/70 hover:text-accent-800'
+          : 'border-divider bg-bg text-neutral-700 hover:border-neutral-400 hover:bg-bg hover:text-text',
       )}
       items={items}
     />

@@ -145,6 +145,7 @@ function DemoLibraryPage() {
 
   const [selectedIds, setSelected] = useState<ReadonlySet<string>>(new Set<string>());
   const [activeDemoId, setActiveDemoId] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   const { hiddenColumns, setHiddenColumns, savedViews, saveView, deleteView, applyView } = useLibrarySession();
   const [overlay, setOverlay] = useState<LibraryOverlay>(null);
   const [deleteTargets, setDeleteTargets] = useState<readonly DemoSummary[] | null>(null);
@@ -206,6 +207,11 @@ function DemoLibraryPage() {
     const next = new URLSearchParams({ view: 'steam' });
     if (preferredProjectId !== null) next.set('project', preferredProjectId);
     setParams(next);
+  };
+  const openDemoWorkspace = (demo: DemoSummary) => {
+    const target = new URLSearchParams({ view: 'replay' });
+    if (preferredProjectId !== null) target.set('project', preferredProjectId);
+    void navigate(`/match/${encodeURIComponent(demo.id)}?${target.toString()}`);
   };
 
   /*
@@ -462,10 +468,7 @@ function DemoLibraryPage() {
         preferredProjectId === null ? <Trans>打开比赛工作区</Trans> : <Trans>从 Demo 创建剪辑</Trans>
       }
       onOpenWorkspace={() => {
-        if (activeDemo === undefined) return;
-        const target = new URLSearchParams({ view: 'replay' });
-        if (preferredProjectId !== null) target.set('project', preferredProjectId);
-        void navigate(`/match/${encodeURIComponent(activeDemo.id)}?${target.toString()}`);
+        if (activeDemo !== undefined) openDemoWorkspace(activeDemo);
       }}
       onAnalyse={() => {
         if (activeDemo !== undefined) analyse([activeDemo.id]);
@@ -619,6 +622,14 @@ function DemoLibraryPage() {
           exportButtonProps={
             exportMetadata.isPending ? { disabled: true } : shellAction.buttonProps
           }
+          inspectorOpen={collapsed ? undefined : inspectorOpen}
+          onToggleInspector={
+            collapsed
+              ? undefined
+              : () => {
+                  setInspectorOpen((open) => !open);
+                }
+          }
         />
         </>
       }
@@ -714,6 +725,7 @@ function DemoLibraryPage() {
               onRowActivate={(demo) => {
                 setActiveDemoId(demo.id);
               }}
+              onRowOpenWorkspace={openDemoWorkspace}
               currentPage={address.page}
               onPageChange={(page) => {
                 setAddress({ page });
@@ -737,6 +749,7 @@ function DemoLibraryPage() {
               onActivate={(demo) => {
                 setActiveDemoId(demo.id);
               }}
+              onOpenWorkspace={openDemoWorkspace}
               currentPage={address.page}
               onPageChange={(page) => {
                 setAddress({ page });
@@ -751,7 +764,7 @@ function DemoLibraryPage() {
           )}
         </div>
 
-        {collapsed ? null : inspector}
+        {collapsed || !inspectorOpen ? null : inspector}
       </div>
 
       {/* ── the overlays ───────────────────────────────────────────────── */}

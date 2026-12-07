@@ -36,6 +36,7 @@ import {
   formatMatchDate,
   formatRounds,
   formatScore,
+  isDemoAnalysable,
   EMPTY_CELL,
 } from './libraryFormat';
 import { LIBRARY_PAGE_SIZE } from './libraryQuery';
@@ -47,6 +48,7 @@ export interface LibraryCardsProps {
   readonly onRetry: () => void;
   readonly activeDemoId: string | null;
   readonly onActivate: (demo: DemoSummary) => void;
+  readonly onOpenWorkspace?: ((demo: DemoSummary) => void) | undefined;
   readonly currentPage: number;
   readonly onPageChange: (nextPage: number) => void;
   readonly filtered: boolean;
@@ -62,6 +64,7 @@ export function LibraryCards({
   onRetry,
   activeDemoId,
   onActivate,
+  onOpenWorkspace,
   currentPage,
   onPageChange,
   filtered,
@@ -131,6 +134,11 @@ export function LibraryCards({
                   onActivate={() => {
                     onActivate(demo);
                   }}
+                  onOpenWorkspace={
+                    onOpenWorkspace !== undefined && isDemoAnalysable(demo)
+                      ? () => onOpenWorkspace(demo)
+                      : undefined
+                  }
                   menuItems={cardMenuItems?.(demo)}
                 />
               </li>
@@ -177,11 +185,13 @@ function DemoCard({
   demo,
   active,
   onActivate,
+  onOpenWorkspace,
   menuItems,
 }: {
   demo: DemoSummary;
   active: boolean;
   onActivate: () => void;
+  onOpenWorkspace?: (() => void) | undefined;
   menuItems?: readonly OverflowMenuItem[] | undefined;
 }) {
   const score = formatScore(demo);
@@ -195,7 +205,7 @@ function DemoCard({
       padding="md"
       className={cn(
         'relative flex w-full flex-col gap-2.5 text-left',
-        active ? null : 'hover:border-neutral-500',
+        active ? 'ring-1 ring-accent/25' : 'hover:border-neutral-500',
       )}
     >
       <Blueprint as="div">
@@ -205,20 +215,29 @@ function DemoCard({
           aria-current={active ? 'true' : undefined}
           aria-label={t`打开 ${demo.display_name} 的详情`}
           onClick={onActivate}
+          onDoubleClick={onOpenWorkspace}
           className="flex w-full flex-col gap-2.5 text-left focus-visible:outline-none after:absolute after:inset-0 after:rounded-lg"
         >
-          <span className={cn('flex items-baseline justify-between gap-3', menuItems !== undefined && menuItems.length > 0 && 'pr-9')}>
+          <span className={cn('flex items-baseline justify-between gap-2.5', menuItems !== undefined && menuItems.length > 0 && 'pr-9')}>
             <span className="min-w-0 truncate font-heading text-base font-medium text-text" title={demo.display_name}>
               {demo.display_name}
             </span>
-            <span
-              className={cn(
-                'flex-none font-mono text-sm font-medium tabular-nums',
-                score === EMPTY_CELL ? 'text-neutral-600' : active ? 'text-accent-800' : 'text-text',
-              )}
-            >
-              {score}
-            </span>
+            {score === EMPTY_CELL ? (
+              <span className="flex-none font-mono text-xs tabular-nums text-neutral-500">
+                {score}
+              </span>
+            ) : (
+              <span
+                className={cn(
+                  'flex-none rounded-sm border px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums',
+                  active
+                    ? 'border-accent-300 bg-bg/80 text-accent-800'
+                    : 'border-divider/80 bg-surface-chrome text-text',
+                )}
+              >
+                {score}
+              </span>
+            )}
           </span>
 
           <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs tabular-nums text-neutral-600">
@@ -233,7 +252,7 @@ function DemoCard({
             ) : null}
           </span>
 
-          <span className="flex items-center gap-2 pt-0.5">
+          <span className="flex items-center gap-2 border-t border-divider/50 pt-2">
             <DemoStatusMark demo={demo} />
           </span>
         </button>

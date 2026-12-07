@@ -26,7 +26,7 @@
 
 import { t } from '@lingui/core/macro';
 import { Plural, Trans } from '@lingui/react/macro';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 
 import {
   DataTable,
@@ -39,6 +39,7 @@ import { Alert } from '../../../design/feedback';
 import type { Paginated } from '../../../shared/desktop/dto';
 import type { DemoSummary } from '../../../shared/desktop/viewModels';
 import { LibraryEmpty } from './LibraryEmpty';
+import { isDemoAnalysable } from './libraryFormat';
 import { DEMO_SELECTION_LIMIT, LIBRARY_PAGE_SIZE } from './libraryQuery';
 
 export interface LibraryTableProps {
@@ -57,6 +58,8 @@ export interface LibraryTableProps {
 
   readonly activeDemoId: string | null;
   readonly onRowActivate: (demo: DemoSummary) => void;
+  /** Double-clicking a ready row opens its match workspace directly. */
+  readonly onRowOpenWorkspace?: ((demo: DemoSummary) => void) | undefined;
 
   readonly currentPage: number;
   readonly onPageChange: (page: number) => void;
@@ -90,6 +93,7 @@ export function LibraryTable({
   onSelectedChange,
   activeDemoId,
   onRowActivate,
+  onRowOpenWorkspace,
   currentPage,
   onPageChange,
   filtered,
@@ -134,8 +138,29 @@ export function LibraryTable({
   const rows = page?.items ?? [];
   const total = page?.total ?? 0;
 
+  const handleTableDoubleClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (onRowOpenWorkspace === undefined) return;
+    if (
+      !(event.target instanceof Element) ||
+      event.target.closest('a,button,input,label,select,textarea,[data-selection-cell]') !== null
+    ) {
+      return;
+    }
+    const rowId = event.target.closest<HTMLTableRowElement>('tr[data-row-id]')?.getAttribute('data-row-id');
+    if (rowId === null || rowId === undefined) return;
+    const demo = rows.find((item) => item.id === rowId);
+    if (demo !== undefined && isDemoAnalysable(demo)) {
+      onRowOpenWorkspace(demo);
+    }
+  };
+
   return (
-    <div ref={containerRef} data-library-table className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div
+      ref={containerRef}
+      data-library-table
+      onDoubleClick={handleTableDoubleClick}
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+    >
       {error === null ? null : (
         <Alert
           className="m-4"
@@ -147,7 +172,7 @@ export function LibraryTable({
       )}
 
       <DataTable<DemoSummary>
-        className="min-h-0 flex-1"
+        className="min-h-0 flex-1 [&_tbody_tr[data-active='true']]:bg-accent-100/80 [&_tbody_tr[data-active='true']]:shadow-[inset_3px_0_0_var(--color-accent)] [&_tbody_tr[data-active='true']]:hover:bg-accent-100"
         caption={<Trans>Demo 资料库 · 表格视图</Trans>}
         columns={columns}
         rows={rows}

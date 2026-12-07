@@ -44,13 +44,13 @@
 import { t } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
-import { Plus, X } from 'lucide-react';
+import { FolderOpen, MapPin, Play, Plus, Sparkles, Tag, Trash2, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 
 import { Skeleton } from '../../../design/data';
 import { Inspector, OverflowMenu } from '../../../design/layout';
 import { Alert } from '../../../design/feedback';
-import { Button, Badge, Input } from '../../../design/primitives';
+import { Badge, Button, Input, Surface } from '../../../design/primitives';
 import type { DemoMetadata, ReviewTag } from '../../../shared/desktop/dto';
 import type { DemoSummary } from '../../../shared/desktop/viewModels';
 import { DemoStatusMark } from './DemoStatusMark';
@@ -252,44 +252,57 @@ export function LibraryInspector({
       footer={
         <>
           {primaryAction('lg')}
-          <div className="flex gap-2">
-            <Button size="sm" grow onClick={onPlay}
+          <div className="flex flex-wrap gap-1.5">
+            <Button
+              size="sm"
+              grow
+              className="gap-1.5 px-2.5 text-xs"
+              onClick={onPlay}
               disabled={missingFile || startingPlayback}
               disabledReason={missingFile ? t`Demo 文件缺失，无法回放` : startingPlayback ? t`正在启动回放` : undefined}
             >
+              <Play className="size-3.5 shrink-0" aria-hidden="true" />
               <Trans>游戏内回放</Trans>
             </Button>
-            <Button size="sm" grow {...revealButtonProps} onClick={onReveal}>
+            <Button
+              size="sm"
+              grow
+              className="gap-1.5 px-2.5 text-xs"
+              {...revealButtonProps}
+              onClick={onReveal}
+            >
+              <FolderOpen className="size-3.5 shrink-0" aria-hidden="true" />
               <Trans>定位文件</Trans>
             </Button>
+            {onCreateProject === undefined ? null : (
+              <Button
+                size="sm"
+                grow
+                className="gap-1.5 px-2.5 text-xs"
+                disabled={creatingProject}
+                disabledReason={creatingProject ? t`正在创建作品` : undefined}
+                onClick={onCreateProject}
+              >
+                <Sparkles className="size-3.5 shrink-0" aria-hidden="true" />
+                <Trans>用 Agent 创作</Trans>
+              </Button>
+            )}
           </div>
-          {onCreateProject !== undefined || onDelete !== undefined ? (
-            <div className="flex gap-2">
-              {onCreateProject === undefined ? null : (
-                <Button
-                  size="sm"
-                  grow
-                  disabled={creatingProject}
-                  disabledReason={creatingProject ? t`正在创建作品` : undefined}
-                  onClick={onCreateProject}
-                >
-                  <Trans>用 Agent 创作</Trans>
-                </Button>
-              )}
-              {onDelete === undefined ? null : (
-                <Button
-                  size="sm"
-                  variant="danger"
-                  grow
-                  disabled={deleting}
-                  disabledReason={deleting ? t`正在删除` : undefined}
-                  onClick={onDelete}
-                >
-                  <Trans>删除记录</Trans>
-                </Button>
-              )}
+          {onDelete === undefined ? null : (
+            <div className="flex items-center justify-end border-t border-divider/60 pt-1.5">
+              <Button
+                size="xs"
+                variant="ghost"
+                disabled={deleting}
+                disabledReason={deleting ? t`正在删除` : undefined}
+                onClick={onDelete}
+                className="gap-1.5 text-fail-text hover:not-disabled:bg-fail-surface hover:not-disabled:text-fail-text"
+              >
+                <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+                <Trans>删除记录</Trans>
+              </Button>
             </div>
-          ) : null}
+          )}
         </>
       }
     >
@@ -305,52 +318,62 @@ export function LibraryInspector({
         </Alert>
       ) : null}
 
-      <div>
-        <h3 className="font-heading text-xl">{demo.display_name}</h3>
-        {/* Each number says what it is: 「FURIA 8 : 13 Falcons」 and 「时长 56:19」
+      <header className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-1.5">
+          {mapLabel !== EMPTY_CELL ? (
+            <Badge variant="neutral" className="gap-1 border-divider/80 font-medium text-text">
+              <MapPin className="size-3 shrink-0 text-neutral-500" aria-hidden="true" />
+              <span title={demo.map_name}>{mapLabel}</span>
+            </Badge>
+          ) : null}
+          {/* 「分析中」 with its live spinner is the whole of what is known: no
+              percentage, because `AnalysisRun` reports a stage and no denominator. */}
+          <DemoStatusMark demo={demo} />
+        </div>
+
+        <h3 className="font-heading text-lg font-semibold leading-snug text-text break-words">
+          {demo.display_name}
+        </h3>
+
+        {/* Each number says what it is: 「Aurora 13 : 11 Meridian」 and 「时长 41:02」
             are both colon-separated digits, and side by side without a label
             the score read as a second clock. */}
-        <p className="mt-1 text-sm tabular-nums text-neutral-700">
-          <span title={demo.map_name}>{mapLabel}</span>
-          {matchup !== null ? (
-            <>
-              {' · '}
-              {matchup}
-            </>
-          ) : score !== EMPTY_CELL ? (
-            <>
-              {' · '}
-              <Trans>比分 {score}</Trans>
-            </>
-          ) : null}
-          {demo.total_rounds > 0 ? (
-            <>
-              {' · '}
-              <Trans>{formatRounds(demo.total_rounds)} 回合</Trans>
-            </>
-          ) : null}
-          {duration !== EMPTY_CELL ? (
-            <>
-              {' · '}
-              <Trans>时长 {duration}</Trans>
-            </>
-          ) : null}
-        </p>
-      </div>
+        {matchup !== null || score !== EMPTY_CELL || demo.total_rounds > 0 || duration !== EMPTY_CELL ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {matchup !== null ? (
+              <span className="inline-flex items-center rounded-md border border-accent-200 bg-accent-100/80 px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-accent-800">
+                {matchup}
+              </span>
+            ) : score !== EMPTY_CELL ? (
+              <span className="inline-flex items-center rounded-md border border-accent-200 bg-accent-100/80 px-2 py-0.5 font-mono text-xs font-medium tabular-nums text-accent-800">
+                <Trans>比分 {score}</Trans>
+              </span>
+            ) : null}
+            {demo.total_rounds > 0 ? (
+              <span className="inline-flex items-center rounded-md border border-divider/80 bg-surface-chrome px-2 py-0.5 text-xs tabular-nums text-neutral-700">
+                <Trans>{formatRounds(demo.total_rounds)} 回合</Trans>
+              </span>
+            ) : null}
+            {duration !== EMPTY_CELL ? (
+              <span className="inline-flex items-center rounded-md border border-divider/80 bg-surface-chrome px-2 py-0.5 font-mono text-xs tabular-nums text-neutral-700">
+                <Trans>时长 {duration}</Trans>
+              </span>
+            ) : null}
+          </div>
+        ) : null}
+      </header>
 
-      {/* 「分析中」 with its running dot is the whole of what is known: no
-          percentage, because `AnalysisRun` reports a stage and no denominator. */}
-      <div className="flex items-center gap-2">
-        <DemoStatusMark demo={demo} />
-      </div>
-
-      <dl className="flex flex-col gap-2 text-sm">
-        <DetailRow term={<Trans>文件</Trans>} value={demo.filename} mono />
-        <DetailRow term={<Trans>位置</Trans>} value={formatFileLocation(demo.path)} mono />
-        <DetailRow term={<Trans>来源</Trans>} value={i18n._(demoSourceLabel(demo.source))} />
-        <DetailRow term={<Trans>比赛时间</Trans>} value={formatMatchDate(demo.match_date)} mono />
-        <DetailRow term={<Trans>入库时间</Trans>} value={formatDateTime(demo.cataloged_at)} mono />
-      </dl>
+      <Surface tone="subtle" padding="sm" className="flex flex-col gap-2.5">
+        <dl className="flex flex-col gap-1.5 text-sm">
+          <DetailRow term={<Trans>文件</Trans>} value={demo.filename} mono />
+          <DetailRow term={<Trans>位置</Trans>} value={formatFileLocation(demo.path)} mono />
+          <DetailRow term={<Trans>来源</Trans>} value={i18n._(demoSourceLabel(demo.source))} />
+        </dl>
+        <dl className="grid grid-cols-2 gap-x-3 gap-y-1.5 border-t border-divider/70 pt-2.5 text-xs">
+          <CompactMetric term={<Trans>比赛时间</Trans>} value={formatMatchDate(demo.match_date)} mono />
+          <CompactMetric term={<Trans>入库时间</Trans>} value={formatDateTime(demo.cataloged_at)} mono />
+        </dl>
+      </Surface>
 
       {(() => {
         const appliedTags = metadata?.tags ?? [];
@@ -372,9 +395,10 @@ export function LibraryInspector({
         };
 
         return (
-          <section className="border-t border-divider pt-4" data-inspector-tags="">
+          <section className="border-t border-divider pt-3.5" data-inspector-tags="">
             <div className="mb-2 flex items-center justify-between gap-2">
-              <h4 className="font-heading text-xs tracking-caps text-neutral-600">
+              <h4 className="inline-flex items-center gap-1.5 font-heading text-xs font-medium tracking-caps text-neutral-600">
+                <Tag className="size-3.5 text-neutral-500" aria-hidden="true" />
                 <Trans>标签</Trans>
               </h4>
               {canManageTags ? (
@@ -478,8 +502,8 @@ export function LibraryInspector({
         );
       })()}
 
-      <section className="border-t border-divider pt-4">
-        <h4 className="mb-2 font-heading text-xs tracking-caps text-neutral-600">
+      <section className="border-t border-divider pt-3.5">
+        <h4 className="mb-2 font-heading text-xs font-medium tracking-caps text-neutral-600">
           <Trans>备注</Trans>
         </h4>
         <Input
@@ -528,9 +552,42 @@ function DetailRow({
   mono?: boolean;
 }) {
   return (
-    <div className="grid grid-cols-[5rem_minmax(0,1fr)] items-baseline gap-3">
-      <dt className="flex-none text-neutral-600">{term}</dt>
-      <dd className={mono ? 'min-w-0 truncate font-mono text-xs tabular-nums' : 'min-w-0 truncate'} title={value}>
+    <div className="grid grid-cols-[3.5rem_minmax(0,1fr)] items-baseline gap-2.5">
+      <dt className="flex-none text-xs text-neutral-600">{term}</dt>
+      <dd
+        className={
+          mono
+            ? 'min-w-0 truncate font-mono text-xs tabular-nums text-text'
+            : 'min-w-0 truncate text-xs font-medium text-text'
+        }
+        title={value}
+      >
+        {value}
+      </dd>
+    </div>
+  );
+}
+
+function CompactMetric({
+  term,
+  value,
+  mono = false,
+}: {
+  term: ReactNode;
+  value: string;
+  mono?: boolean;
+}) {
+  return (
+    <div className="flex min-w-0 flex-col gap-0.5">
+      <dt className="text-xs text-neutral-600">{term}</dt>
+      <dd
+        className={
+          mono
+            ? 'min-w-0 truncate font-mono text-xs tabular-nums text-text'
+            : 'min-w-0 truncate text-xs font-medium text-text'
+        }
+        title={value}
+      >
         {value}
       </dd>
     </div>

@@ -162,8 +162,37 @@ describe('the table', () => {
     const table = html.slice(html.indexOf('<table'), html.indexOf('</table>'));
     const cell = table.slice(table.lastIndexOf('<span data-status', table.indexOf('已就绪')), table.indexOf('已就绪'));
     expect(cell).toContain('data-status="ok"');
+    expect(cell).toContain('rounded-full');
+    expect(cell).toContain('bg-ok-surface');
     expect(cell).toContain('bg-ok');
     expect(cell).not.toContain('bg-accent-100');
+  });
+
+  it('renders tinted status pills with a spinner for analyzing demos', () => {
+    const mixed = renderLibraryMarkup({
+      seed: {
+        ...ONLINE,
+        demos: demoPage([
+          makeDemo(0, { lifecycle_status: 'analyzing' }),
+          makeDemo(1, { lifecycle_status: 'failed' }),
+        ]),
+      },
+    });
+    const table = mixed.slice(mixed.indexOf('<table'), mixed.indexOf('</table>'));
+    const runningPill = table.slice(
+      table.lastIndexOf('<span data-status', table.indexOf('分析中')),
+      table.indexOf('分析中'),
+    );
+    expect(runningPill).toContain('data-status="running"');
+    expect(runningPill).toContain('animate-spin');
+    expect(runningPill).toContain('bg-accent-100');
+
+    const failPill = table.slice(
+      table.lastIndexOf('<span data-status', table.indexOf('索引失败')),
+      table.indexOf('索引失败'),
+    );
+    expect(failPill).toContain('data-status="fail"');
+    expect(failPill).toContain('bg-fail-surface');
   });
 });
 

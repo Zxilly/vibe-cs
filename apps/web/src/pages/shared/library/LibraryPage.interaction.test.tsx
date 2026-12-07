@@ -340,6 +340,61 @@ describe('the Inspector', () => {
       expect(document.querySelector('[data-inspector="drawer"]')).not.toBeNull();
     });
   });
+
+  it('lets users collapse and re-expand the docked inspector for full-width table scanning', () => {
+    renderLibrary({ seed: { ...ONLINE, detail: DEMO_FIXTURE } });
+
+    expect(document.querySelector('[data-inspector="docked"]')).not.toBeNull();
+    const collapse = screen.getByRole('button', { name: '收起比赛详情' });
+    expect(collapse.getAttribute('aria-pressed')).toBe('true');
+
+    fireEvent.click(collapse);
+    expect(document.querySelector('[data-inspector="docked"]')).toBeNull();
+
+    const expand = screen.getByRole('button', { name: '展开比赛详情' });
+    expect(expand.getAttribute('aria-pressed')).toBe('false');
+
+    fireEvent.click(expand);
+    expect(document.querySelector('[data-inspector="docked"]')).not.toBeNull();
+  });
+
+  it('keeps 删除记录 accessible as a calm ghost action in the inspector footer and opens confirmation', async () => {
+    renderLibrary({ seed: { ...ONLINE, detail: DEMO_FIXTURE } });
+
+    const inspector = document.querySelector('[data-inspector="docked"]') as HTMLElement;
+    const delButton = within(inspector).getByRole('button', { name: '删除记录' });
+    expect(delButton.className).not.toContain('bg-fail ');
+    expect(delButton.className).toContain('text-fail-text');
+
+    fireEvent.click(delButton);
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByText('删除 1 条记录？')).toBeTruthy();
+  });
+
+  it('opens the match workspace when double-clicking a ready row, but ignores non-ready rows and checkboxes', async () => {
+    const unanalysed = makeDemo(1, { lifecycle_status: 'discovered' });
+    renderLibrary({
+      at: '/library?project=project-dbl',
+      seed: { ...ONLINE, demos: demoPage([DEMO_FIXTURE, unanalysed]), detail: DEMO_FIXTURE },
+    });
+
+    // Double-clicking a non-ready row must not navigate.
+    fireEvent.doubleClick(document.querySelector(`[data-row-id="${unanalysed.id}"]`) as HTMLElement);
+    expect(document.querySelector('[data-workspace]')).toBeNull();
+
+    // Double-clicking the selection checkbox must not navigate either.
+    fireEvent.doubleClick(screen.getByRole('checkbox', { name: `选择 ${DEMO_FIXTURE.display_name}` }));
+    expect(document.querySelector('[data-workspace]')).toBeNull();
+
+    // Double-clicking the ready row opens its workspace and carries `?project=`.
+    fireEvent.doubleClick(document.querySelector(`[data-row-id="${DEMO_FIXTURE.id}"]`) as HTMLElement);
+    await waitFor(() => {
+      expect(document.querySelector('[data-workspace]')).not.toBeNull();
+    });
+    expect(document.querySelector('[data-library-location]')?.textContent).toBe(
+      `/match/${DEMO_FIXTURE.id}?view=replay&project=project-dbl`,
+    );
+  });
 });
 
 describe('sorting and paging', () => {

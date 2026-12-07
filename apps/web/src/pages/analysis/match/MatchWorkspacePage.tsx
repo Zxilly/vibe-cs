@@ -37,7 +37,7 @@ import {
   type MatchViewProps,
 } from './viewContract';
 import { AddToProjectDialog } from '../../../domain/project/AddToProjectDialog';
-import { CollectTargetBar, useQuickAddToProject } from '../../../domain/project/quickAdd';
+import { CollectTargetBar, CollectTargetTrigger, useQuickAddToProject } from '../../../domain/project/quickAdd';
 import {
   patchWorkspaceContext,
   readWorkspaceContext,
@@ -162,6 +162,8 @@ export function MatchWorkspacePage() {
   const createDisabledReason = demo.data === undefined
     ? t`比赛信息还没读出来`
     : demoProject.pending ? t`正在新建作品` : undefined;
+  const showCollectBar = quickAdd.pinned || quickAdd.addedCount > 0;
+  const showCollectTrigger = !showCollectBar && CLIP_COLLECTING_VIEWS.has(context.view) && quickAdd.target !== null;
 
   return (
     <Provider>
@@ -220,7 +222,9 @@ export function MatchWorkspacePage() {
       }
       /* The same view navigation stays above the data in both layouts. */
       bar={
+        <div className="flex items-center border-b border-divider bg-surface-chrome">
           <SubNav
+            className="min-w-0 flex-1 border-b-0"
             items={items}
             activeId={context.view}
             onSelect={selectView}
@@ -228,6 +232,12 @@ export function MatchWorkspacePage() {
             orientation="tabs"
             visibleTabs={collapsed ? 5 : items.length}
           />
+          {showCollectTrigger ? (
+            <div className="flex flex-none items-center border-l border-divider px-2.5">
+              <CollectTargetTrigger quickAdd={quickAdd} />
+            </div>
+          ) : null}
+        </div>
       }
       /* §8 rule 2: folded, the Inspector is a 46px summary strip at the bottom
          plus a drawer it pulls out. */
@@ -244,7 +254,7 @@ export function MatchWorkspacePage() {
           <Trans>作品没能新建：{dataErrorMessage(demoProject.error)}</Trans>
         </Alert>
       )}
-      {quickAdd.pinned || quickAdd.addedCount > 0 || CLIP_COLLECTING_VIEWS.has(context.view) ? (
+      {showCollectBar ? (
         <CollectTargetBar quickAdd={quickAdd} />
       ) : null}
       <div className="flex min-h-0 min-w-0 flex-1">

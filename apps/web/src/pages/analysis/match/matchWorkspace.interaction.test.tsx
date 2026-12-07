@@ -368,4 +368,48 @@ describe('加入作品', () => {
     expect(patches).toMatchObject([{ project_id: existing.id, base_revision: 1 }]);
   });
 
+  it('keeps the target project folded into the SubNav strip until pinned or a clip is added', async () => {
+    media = stubMatchMedia(1400);
+    const existing = {
+      id: '00000000-0000-4000-8000-000000000001',
+      name: '默认作品', revision: 1,
+      document: {
+        width: 1920, height: 1080, fps: 60, duration_seconds: 0,
+        story_track_id: '00000000-0000-4000-8000-000000000002',
+        tracks: [{
+          id: '00000000-0000-4000-8000-000000000002', name: 'Story', kind: 'video' as const,
+          order: 0, muted: false, solo: false, volume: 1, pan: 0, keyframes: [], locked: false, hidden: false, clips: [],
+        }],
+        markers: [], settings: { source_demo_ids: [], ripple_sequence_markers: false, use_media_proxies: false },
+      },
+      created_at: '2026-08-20T00:00:00Z', updated_at: '2026-08-20T00:00:00Z',
+    };
+    renderWorkspace({
+      url: `/match/${DEMO_ID}?view=rounds&round=2`,
+      client: {
+        ...loaded(),
+        listProjects: () => Promise.resolve([existing]),
+        applyProjectPatch: () => Promise.resolve({
+          project: { ...existing, revision: 2 },
+          change_group: {
+            id: 'change-1', project_id: existing.id, from_revision: 1, to_revision: 2,
+            author: { kind: 'human' }, status: 'completed', summary: '加入', reverts_change_group_id: null,
+            operations: [], inverse_operations: [], created_at: '2026-08-20T00:00:00Z', completed_at: '2026-08-20T00:00:00Z',
+          },
+        }),
+        listActivities: () => Promise.resolve({ items: [], total: 0, page: 1, page_size: 50, summary: { total: 0, active: 0, failed: 0, completed: 0, cancelled: 0 } }),
+        listOutputs: () => Promise.resolve({ items: [], total: 0, page: 1, page_size: 100, scan_limited: false }),
+      },
+    });
+
+    const trigger = await screen.findByRole('button', { name: /默认作品/u });
+    expect(document.querySelector('[data-collect-target]')).toBeNull();
+    fireEvent.click(trigger);
+    expect(screen.getByLabelText<HTMLSelectElement>('选材目标作品').value).toBe(existing.id);
+
+    fireEvent.click(await screen.findByRole('button', { name: '把这个回合加入作品' }));
+    expect(await screen.findByText('本次已加入 1 个')).toBeTruthy();
+    expect(document.querySelector(`[data-collect-target="${existing.id}"]`)).not.toBeNull();
+  });
+
 });

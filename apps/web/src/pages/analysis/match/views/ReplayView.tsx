@@ -48,13 +48,13 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { ChevronDown, Layers } from 'lucide-react';
+import { ChevronDown, Layers, LoaderCircle, PanelRightClose, PanelRightOpen } from 'lucide-react';
 import { createContext, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 
 import { useMatchAnalysis, useMatchHeatPoints, useMatchReplay, useMapRadarOverview, analysisIsMissing } from '../../../../data/match';
 import { dataErrorMessage } from '../../../../data/errors';
 import { useNativeShell } from '../../../../data/nativeShell';
-import { Empty, Skeleton } from '../../../../design/data';
+import { Skeleton } from '../../../../design/data';
 import { Alert, Popover, StatusDot } from '../../../../design/feedback';
 import { Button, Checkbox, NativeSelect, Seg, Slider } from '../../../../design/primitives';
 import {
@@ -140,6 +140,8 @@ interface ReplayRangeState {
   readonly clipOutTick: number | null;
   readonly setClipInTick: (tick: number | null) => void;
   readonly setClipOutTick: (tick: number | null) => void;
+  readonly inspectorOpen: boolean;
+  readonly setInspectorOpen: (open: boolean | ((current: boolean) => boolean)) => void;
 }
 
 const NO_REPLAY_RANGE: ReplayRangeState = {
@@ -148,6 +150,8 @@ const NO_REPLAY_RANGE: ReplayRangeState = {
   clipOutTick: null,
   setClipInTick: () => undefined,
   setClipOutTick: () => undefined,
+  inspectorOpen: true,
+  setInspectorOpen: () => undefined,
 };
 
 const ReplayRangeContext = createContext<ReplayRangeState>(NO_REPLAY_RANGE);
@@ -155,9 +159,18 @@ const ReplayRangeContext = createContext<ReplayRangeState>(NO_REPLAY_RANGE);
 function ReplayRangeProvider({ children }: { readonly children: ReactNode }) {
   const [clipInTick, setClipInTick] = useState<number | null>(null);
   const [clipOutTick, setClipOutTick] = useState<number | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   const value = useMemo<ReplayRangeState>(
-    () => ({ provided: true, clipInTick, clipOutTick, setClipInTick, setClipOutTick }),
-    [clipInTick, clipOutTick],
+    () => ({
+      provided: true,
+      clipInTick,
+      clipOutTick,
+      setClipInTick,
+      setClipOutTick,
+      inspectorOpen,
+      setInspectorOpen,
+    }),
+    [clipInTick, clipOutTick, inspectorOpen],
   );
   return <ReplayRangeContext.Provider value={value}>{children}</ReplayRangeContext.Provider>;
 }
@@ -166,6 +179,7 @@ function useReplayClipRange() {
   const shared = useContext(ReplayRangeContext);
   const [localIn, setLocalIn] = useState<number | null>(null);
   const [localOut, setLocalOut] = useState<number | null>(null);
+  const [localInspectorOpen, setLocalInspectorOpen] = useState(true);
   return shared.provided
     ? shared
     : {
@@ -174,6 +188,8 @@ function useReplayClipRange() {
         clipOutTick: localOut,
         setClipInTick: setLocalIn,
         setClipOutTick: setLocalOut,
+        inspectorOpen: localInspectorOpen,
+        setInspectorOpen: setLocalInspectorOpen,
       };
 }
 
@@ -213,7 +229,7 @@ function buildMarkedClipSelection({
 
 /* ── the body ────────────────────────────────────────────────────────────── */
 
-function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewProps) {
+function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: MatchViewProps) {
   const id = demoId === '' ? null : demoId;
   const analysis = useMatchAnalysis(id);
   const replay = useMatchReplay(id, { enabled: true });
@@ -238,7 +254,14 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
   const [sceneRendererReady, setSceneRendererReady] = useState(false);
   const [clearedPlayer, setClearedPlayer] = useState(false);
   const [playhead, setPlayhead] = useState<number | null>(null);
-  const { clipInTick, clipOutTick, setClipInTick, setClipOutTick } = useReplayClipRange();
+  const {
+    clipInTick,
+    clipOutTick,
+    setClipInTick,
+    setClipOutTick,
+    inspectorOpen,
+    setInspectorOpen,
+  } = useReplayClipRange();
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- explicit URL player selection restores focus
@@ -425,10 +448,11 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
 
   return (
     <ViewFrame state={status === 'loading' ? 'loading' : status === 'empty' ? 'empty' : 'ready'}>
-      <div className="flex flex-wrap items-center gap-2 border-b border-divider bg-surface-chrome px-3 py-1.5 lg:gap-3 lg:px-4">
+      <div className="flex flex-wrap items-center gap-2 border-b border-divider bg-surface-chrome px-3 py-1.5 lg:px-4">
         <Seg name="replay-view" aria-label={t`回放视图`} value={show3D ? '3d' : '2d'}
           options={[{ value: '2d', label: t`2D 地图` }, { value: '3d', label: t`3D 视图` }]}
           onChange={(value) => setShow3D(value === '3d')} />
+        <span aria-hidden="true" className="hidden h-4 w-px flex-none bg-divider sm:inline-block" />
         <NativeSelect
           size="sm"
           className="w-auto max-w-32"
@@ -551,45 +575,71 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
             <Trans>跟随所选选手</Trans>
           </Checkbox>
         )}
-        {show3D && (
-          <div className="ml-auto flex flex-wrap items-center gap-2" data-replay-3d-controls="">
-            <span className="hidden text-xs text-neutral-600 lg:inline" title={t`烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。`}><Trans>近似画面</Trans></span>
-            <NativeSelect
-              size="sm"
-              className="w-auto min-w-0"
-              aria-label={t`3D 视角`}
-              value={sceneMode}
-              onChange={(event) => setSceneMode(event.currentTarget.value as Scene3DMode)}
-            >
-              <option value="free"><Trans>自由视角</Trans></option>
-              <option value="follow" disabled={!has3DTarget}><Trans>跟随选手</Trans></option>
-              <option value="camera" disabled={!has3DTarget}><Trans>第一人称视角</Trans></option>
-            </NativeSelect>
-            {sceneMode !== 'camera' && (
-              <Checkbox
+        <div className="ml-auto flex flex-wrap items-center gap-2">
+          {show3D && (
+            <div className="flex flex-wrap items-center gap-2" data-replay-3d-controls="">
+              <span className="hidden text-xs text-neutral-600 lg:inline" title={t`烟雾与火焰根据回放和地图光照重建。雾、光束、部分悬挂电线和植被动画仍与游戏画面有差异。`}><Trans>近似画面</Trans></span>
+              <NativeSelect
                 size="sm"
-                checked={sceneCutaway}
-                disabled={!has3DTarget}
-                disabledReason={t`当前帧中未找到所选选手，无法开启屋顶剖切`}
-                onChange={setSceneCutaway}
+                className="w-auto min-w-0"
+                aria-label={t`3D 视角`}
+                value={sceneMode}
+                onChange={(event) => setSceneMode(event.currentTarget.value as Scene3DMode)}
               >
-                <Trans>隐藏屋顶</Trans>
-              </Checkbox>
-            )}
-            {sceneMode !== 'camera' && (
+                <option value="free"><Trans>自由视角</Trans></option>
+                <option value="follow" disabled={!has3DTarget}><Trans>跟随选手</Trans></option>
+                <option value="camera" disabled={!has3DTarget}><Trans>第一人称视角</Trans></option>
+              </NativeSelect>
+              {sceneMode !== 'camera' && (
+                <Checkbox
+                  size="sm"
+                  checked={sceneCutaway}
+                  disabled={!has3DTarget}
+                  disabledReason={t`当前帧中未找到所选选手，无法开启屋顶剖切`}
+                  onChange={setSceneCutaway}
+                >
+                  <Trans>隐藏屋顶</Trans>
+                </Checkbox>
+              )}
+              {sceneMode !== 'camera' && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  disabled={!sceneRendererReady}
+                  {...(!sceneRendererReady ? { disabledReason: t`3D 视图加载完成后可复位视角` } : {})}
+                  onClick={() => setSceneResetToken((value) => value + 1)}
+                >
+                  <Trans>复位视角</Trans>
+                </Button>
+              )}
+              <Scene3DQualityPopover />
+            </div>
+          )}
+          {!collapsed && (
+            <>
+              {show3D ? <span aria-hidden="true" className="hidden h-4 w-px flex-none bg-divider sm:inline-block" /> : null}
               <Button
                 size="sm"
                 variant="ghost"
-                disabled={!sceneRendererReady}
-                {...(!sceneRendererReady ? { disabledReason: t`3D 视图加载完成后可复位视角` } : {})}
-                onClick={() => setSceneResetToken((value) => value + 1)}
+                data-replay-inspector-toggle=""
+                aria-pressed={inspectorOpen}
+                onClick={() => setInspectorOpen((open) => !open)}
               >
-                <Trans>复位视角</Trans>
+                {inspectorOpen ? (
+                  <>
+                    <PanelRightClose className="size-3.5" aria-hidden="true" />
+                    <Trans>隐藏详情</Trans>
+                  </>
+                ) : (
+                  <>
+                    <PanelRightOpen className="size-3.5" aria-hidden="true" />
+                    <Trans>显示详情</Trans>
+                  </>
+                )}
               </Button>
-            )}
-            <Scene3DQualityPopover />
-          </div>
-        )}
+            </>
+          )}
+        </div>
       </div>
       {/* ── canvas + transport ─────────────────────────────────────────── */}
       <div className="@container flex min-h-0 min-w-0 flex-1 flex-col">
@@ -687,6 +737,13 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
                     <Trans>读不到这场比赛的回放：{replayError}</Trans>
                   </Alert>
                 </div>
+              ) : status === 'loading' ? (
+                <div data-replay-3d-loading="" className="grid min-h-0 flex-1 place-items-center bg-media p-6 text-on-media">
+                  <p role="status" aria-busy="true" className="inline-flex items-center gap-2 rounded-full border border-media-divider bg-media/90 px-3.5 py-2 text-xs text-on-media">
+                    <LoaderCircle className="size-3.5 animate-spin text-accent" aria-hidden="true" />
+                    <Trans>正在加载回放数据</Trans>
+                  </p>
+                </div>
               ) : (
                 <Scene3DView
                   className="min-h-0 flex-1"
@@ -750,7 +807,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
 
         <div
           data-replay-transport=""
-          className="flex flex-none flex-col gap-2 border-t border-divider px-3 py-2 lg:px-4"
+          className="flex flex-none flex-col gap-1.5 border-t border-divider bg-surface-chrome px-3 py-1.5 lg:px-4"
         >
           <div data-replay-scrubber="" className="relative flex items-center py-0.5">
             {clipInPercent !== null && clipOutPercent !== null ? (
@@ -802,105 +859,111 @@ function ReplayBody({ demoId, context, updateContext, addToVideo }: MatchViewPro
               }}
             />
           </div>
-          <div className="flex flex-col gap-1.5 @[860px]:flex-row @[860px]:flex-wrap @[860px]:items-center @[860px]:justify-between @[860px]:gap-x-4 @[860px]:gap-y-1.5">
-          <Transport
-            className="flex-wrap gap-2"
-            currentTime={currentSeconds}
-            durationSeconds={durationSeconds}
-            playing={playing}
-            disabled={status !== 'ready'}
-            {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
-            {...(clipInSeconds === undefined ? {} : { inPoint: clipInSeconds })}
-            {...(clipOutSeconds === undefined ? {} : { outPoint: clipOutSeconds })}
-            timecode="clock"
-            fps={slice?.tickRate ?? 64}
-            rate={rate}
-            rates={DEFAULT_PLAYBACK_RATES}
-            onTogglePlay={() => {
-              if (playing && liveTick.current !== null) {
-                setPlayhead(liveTick.current);
-                publishTick(liveTick.current, true);
-              } else if (!playing && slice !== null && (liveTick.current ?? effectiveTick ?? slice.startTick) >= slice.endTick) {
-                liveTick.current = slice.startTick;
-                setSeekRevision((revision) => revision + 1);
-                setPlayhead(slice.startTick);
-                publishTick(slice.startTick, true);
-              }
-              setPlaying((current) => !current);
-            }}
-            onSeek={(seconds) => {
-              setPlaying(false);
-              if (slice !== null) seekTo(slice.startTick + Math.round(seconds * slice.tickRate));
-            }}
-            onRateChange={setRate}
-          />
-          <div className="flex min-w-0 flex-wrap items-center gap-2 border-t border-divider pt-1.5 @[860px]:border-t-0 @[860px]:pt-0" data-replay-clip-range="">
-            <p className="min-w-0 flex-1 whitespace-nowrap font-mono text-xs tabular-nums text-neutral-600 @[860px]:flex-none" data-replay-tick={effectiveTick ?? ''}>
-              <Trans>选段</Trans>{' '}
-              {clipInTick === null ? '—' : formatMillisecondTimecode(clipInTick / (slice?.tickRate ?? 64))}
-              {' – '}
-              {clipOutTick === null ? '—' : formatMillisecondTimecode(clipOutTick / (slice?.tickRate ?? 64))}
-            </p>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={status !== 'ready' || effectiveTick === null}
-              {...(markDisabledReason === undefined ? {} : { disabledReason: markDisabledReason })}
-              onClick={() => setClipInTick(effectiveTick === null ? null : Math.round(effectiveTick))}
-            >
-              <Trans>设入点</Trans>
-            </Button>
-            <Button
-              size="sm"
-              variant="secondary"
-              disabled={status !== 'ready' || effectiveTick === null}
-              {...(markDisabledReason === undefined ? {} : { disabledReason: markDisabledReason })}
-              onClick={() => setClipOutTick(effectiveTick === null ? null : Math.round(effectiveTick))}
-            >
-              <Trans>设出点</Trans>
-            </Button>
-            {clipInTick === null && clipOutTick === null ? null : (
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() => {
-                  setClipInTick(null);
-                  setClipOutTick(null);
-                }}
-              >
-                <Trans>清除选段</Trans>
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="primary"
-              disabled={createClipDisabledReason !== undefined}
-              {...(createClipDisabledReason === undefined ? {} : { disabledReason: createClipDisabledReason })}
-              onClick={() => {
-                if (clipRange === null || effectivePlayerId === null || slice === null) return;
-                addToVideo.onAdd?.(buildMarkedClipSelection({
-                  round: context.round,
-                  playerId: effectivePlayerId,
-                  playerName: effectivePlayer?.name ?? null,
-                  range: clipRange,
-                  tickRate: slice.tickRate,
-                }));
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
+            <Transport
+              className="flex-wrap gap-2"
+              currentTime={currentSeconds}
+              durationSeconds={durationSeconds}
+              playing={playing}
+              disabled={status !== 'ready'}
+              {...(loadingReason === undefined ? {} : { disabledReason: loadingReason })}
+              {...(clipInSeconds === undefined ? {} : { inPoint: clipInSeconds })}
+              {...(clipOutSeconds === undefined ? {} : { outPoint: clipOutSeconds })}
+              timecode="clock"
+              fps={slice?.tickRate ?? 64}
+              rate={rate}
+              rates={DEFAULT_PLAYBACK_RATES}
+              onTogglePlay={() => {
+                if (playing && liveTick.current !== null) {
+                  setPlayhead(liveTick.current);
+                  publishTick(liveTick.current, true);
+                } else if (!playing && slice !== null && (liveTick.current ?? effectiveTick ?? slice.startTick) >= slice.endTick) {
+                  liveTick.current = slice.startTick;
+                  setSeekRevision((revision) => revision + 1);
+                  setPlayhead(slice.startTick);
+                  publishTick(slice.startTick, true);
+                }
+                setPlaying((current) => !current);
               }}
+              onSeek={(seconds) => {
+                setPlaying(false);
+                if (slice !== null) seekTo(slice.startTick + Math.round(seconds * slice.tickRate));
+              }}
+              onRateChange={setRate}
+            />
+            <div
+              className="flex min-w-0 flex-wrap items-center gap-1.5"
+              data-replay-clip-range=""
+              data-replay-tick={effectiveTick ?? ''}
             >
-              <Trans>把选段加入作品</Trans>
-            </Button>
-            {highlight === null ? null : (
+              {clipInTick === null && clipOutTick === null ? null : (
+                <span className="whitespace-nowrap font-mono text-xs tabular-nums text-neutral-600">
+                  <Trans>选段</Trans>{' '}
+                  {clipInTick === null ? '—' : formatMillisecondTimecode(clipInTick / (slice?.tickRate ?? 64))}
+                  {' – '}
+                  {clipOutTick === null ? '—' : formatMillisecondTimecode(clipOutTick / (slice?.tickRate ?? 64))}
+                </span>
+              )}
               <Button
                 size="sm"
                 variant="secondary"
-                disabled={addToVideo.disabled}
-                {...(addToVideo.disabledReason === undefined ? {} : { disabledReason: addToVideo.disabledReason })}
-                onClick={() => addToVideo.onAdd?.(highlightSelection(highlight))}
+                disabled={status !== 'ready' || effectiveTick === null}
+                {...(markDisabledReason === undefined ? {} : { disabledReason: markDisabledReason })}
+                onClick={() => setClipInTick(effectiveTick === null ? null : Math.round(effectiveTick))}
               >
-                <Trans>加入当前高光</Trans>
+                <Trans>设入点</Trans>
               </Button>
-            )}
-          </div>
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={status !== 'ready' || effectiveTick === null}
+                {...(markDisabledReason === undefined ? {} : { disabledReason: markDisabledReason })}
+                onClick={() => setClipOutTick(effectiveTick === null ? null : Math.round(effectiveTick))}
+              >
+                <Trans>设出点</Trans>
+              </Button>
+              {clipInTick === null && clipOutTick === null ? null : (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setClipInTick(null);
+                    setClipOutTick(null);
+                  }}
+                >
+                  <Trans>清除选段</Trans>
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant={createClipDisabledReason === undefined ? 'primary' : 'secondary'}
+                disabled={createClipDisabledReason !== undefined}
+                {...(createClipDisabledReason === undefined ? {} : { disabledReason: createClipDisabledReason })}
+                onClick={() => {
+                  if (clipRange === null || effectivePlayerId === null || slice === null) return;
+                  addToVideo.onAdd?.(buildMarkedClipSelection({
+                    round: context.round,
+                    playerId: effectivePlayerId,
+                    playerName: effectivePlayer?.name ?? null,
+                    range: clipRange,
+                    tickRate: slice.tickRate,
+                  }));
+                }}
+              >
+                <Trans>把选段加入作品</Trans>
+              </Button>
+              {highlight === null ? null : (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={addToVideo.disabled}
+                  {...(addToVideo.disabledReason === undefined ? {} : { disabledReason: addToVideo.disabledReason })}
+                  onClick={() => addToVideo.onAdd?.(highlightSelection(highlight))}
+                >
+                  <Trans>加入当前高光</Trans>
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       </div>
@@ -926,12 +989,15 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
   const tickRate = slice?.tickRate ?? analysis.data?.tick_rate;
   const names = playerNameIndex(analysis.data);
   const highlight = matchHighlights(analysis.data).find((entry) => entry.id === context.highlight) ?? null;
-  const { clipInTick, clipOutTick } = useReplayClipRange();
+  const { clipInTick, clipOutTick, inspectorOpen } = useReplayClipRange();
   const clipRange = resolveMarkedClipRange(clipInTick, clipOutTick);
+
+  if (!collapsed && !inspectorOpen) return null;
 
   /* Unified range eligibility with the bottom 「把选段加入作品」 bar: never allow
      submitting a clip without an explicit In/Out range, highlight, or round
-     bounds. */
+     bounds. When nothing is selectable in the Inspector, hide the redundant
+     disabled footer button so it does not compete with the transport bar. */
   let inspectorSelection: MatchVideoSelection | undefined;
   let inspectorAddLabel: ReactNode = <Trans>加入作品</Trans>;
   let inspectorDisabledReason: string | undefined = addToVideo.disabled ? addToVideo.disabledReason : undefined;
@@ -975,11 +1041,26 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
       summary={<Trans>事件 {rows.length} 条</Trans>}
       addToVideo={inspectorAddToVideo}
       addLabel={inspectorAddLabel}
+      addVariant={clipRange !== null ? 'secondary' : 'primary'}
+      hideAddAction={inspectorSelection === undefined}
       {...(inspectorSelection === undefined ? {} : { selection: inspectorSelection })}
       hideSummaryAddAction
       collapsed={collapsed}
     >
-      <div className="flex min-h-0 flex-col">
+      <div className="flex min-h-0 flex-1 flex-col gap-3">
+        {clipRange !== null && slice !== null ? (
+          <div
+            data-replay-inspector-range=""
+            className="flex items-center justify-between gap-2 rounded-md border border-accent-200 bg-accent-100 px-2.5 py-1.5 text-xs text-accent-800"
+          >
+            <span className="font-medium"><Trans>选段</Trans></span>
+            <span className="font-mono tabular-nums">
+              {formatMillisecondTimecode(clipRange.startTick / slice.tickRate)}
+              {' – '}
+              {formatMillisecondTimecode(clipRange.endTick / slice.tickRate)}
+            </span>
+          </div>
+        ) : null}
         {analysis.isPending ? (
           <div className="flex flex-col gap-2 p-1">
             <Skeleton width="90%" />
@@ -987,37 +1068,45 @@ function ReplayInspector({ demoId, context, updateContext, addToVideo, collapsed
             <Skeleton width="84%" />
           </div>
         ) : rows.length === 0 ? (
-          <Empty
-            title={<Trans>这一段没有可列出的事件</Trans>}
-            actions={
-              context.round === null ? undefined : (
-                <Button variant="secondary" onClick={() => updateContext({ round: null })}>
+          <div
+            data-replay-events-empty=""
+            className="flex flex-col gap-2.5 rounded-md border border-divider bg-surface-chrome px-3 py-3 text-left"
+          >
+            <div className="flex flex-col gap-1">
+              <p className="text-sm font-medium text-text">
+                <Trans>这一段没有可列出的事件</Trans>
+              </p>
+              <p className="text-xs leading-relaxed text-neutral-600">
+                <Trans>点击回合、击杀事件或设置入/出点以加入作品</Trans>
+              </p>
+            </div>
+            {context.round === null ? null : (
+              <div>
+                <Button size="sm" variant="secondary" onClick={() => updateContext({ round: null })}>
                   <Trans>看整场</Trans>
                 </Button>
-              )
-            }
-          />
+              </div>
+            )}
+          </div>
         ) : (
-          <>
-            <ul
-              data-replay-events=""
-              className="max-h-72 min-h-0 list-none overflow-y-auto overscroll-y-contain"
-            >
-              {rows.map((row) => (
-                <li key={row.id}>
-                  <EvidenceRow
-                    evidence={toEvidenceItem(row, names)}
-                    density="default"
-                    {...(tickRate === undefined ? {} : { tickRate })}
-                    selected={row.id === current}
-                    onLocate={() =>
-                      updateContext({ round: row.round, evidence: row.id, tick: row.tick }, { replace: true })
-                    }
-                  />
-                </li>
-              ))}
-            </ul>
-          </>
+          <ul
+            data-replay-events=""
+            className="min-h-0 flex-1 list-none overflow-y-auto overscroll-y-contain"
+          >
+            {rows.map((row) => (
+              <li key={row.id}>
+                <EvidenceRow
+                  evidence={toEvidenceItem(row, names)}
+                  density="default"
+                  {...(tickRate === undefined ? {} : { tickRate })}
+                  selected={row.id === current}
+                  onLocate={() =>
+                    updateContext({ round: row.round, evidence: row.id, tick: row.tick }, { replace: true })
+                  }
+                />
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </MatchInspectorPanel>

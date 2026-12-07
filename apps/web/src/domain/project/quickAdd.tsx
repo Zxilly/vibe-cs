@@ -12,12 +12,13 @@
 
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { ChevronDown, Clapperboard } from 'lucide-react';
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 
 import { dataErrorMessage } from '../../data/errors';
 import { useApplyProjectPatch, useProjects, useRevertProjectChangeGroup } from '../../data/projects';
-import { toast } from '../../design/feedback';
+import { Popover, toast } from '../../design/feedback';
 import { Button, NativeSelect } from '../../design/primitives';
 import type { Project } from '../../shared/desktop/dto';
 import type { AddedProjectTarget } from './AddToProjectDialog';
@@ -128,7 +129,7 @@ export function CollectTargetBar({ quickAdd }: { readonly quickAdd: QuickAddToPr
   return (
     <div
       data-collect-target={target.id}
-      className="flex min-h-[var(--h-bar)] flex-none items-center gap-3 border-b border-divider bg-accent-100 px-4 text-sm"
+      className="flex min-h-[var(--h-nav-item)] flex-none items-center gap-2.5 border-b border-accent-200 bg-accent-100 px-4 py-1 text-sm"
     >
       <span className="flex-none text-accent-700">
         {pinned ? <Trans>正在为作品选材</Trans> : <Trans>加入作品会放进</Trans>}
@@ -151,5 +152,60 @@ export function CollectTargetBar({ quickAdd }: { readonly quickAdd: QuickAddToPr
         {pinned ? <Trans>返回「{name}」</Trans> : <Trans>打开作品</Trans>}
       </Button>
     </div>
+  );
+}
+
+/**
+ * Compact inline target-project switcher for workspace bars when no clip has
+ * been collected yet and no project is pinned from the route, avoiding an
+ * always-on full-width banner above the canvas.
+ */
+export function CollectTargetTrigger({ quickAdd }: { readonly quickAdd: QuickAddToProject }) {
+  const navigate = useNavigate();
+  const { target, projects } = quickAdd;
+  if (target === null) return null;
+  return (
+    <Popover
+      label={t`目标作品`}
+      align="end"
+      width="panel"
+      data-collect-target-popover={target.id}
+      className="flex flex-col gap-3"
+      trigger={
+        <Button
+          size="xs"
+          variant="ghost"
+          data-collect-target-trigger={target.id}
+          className="max-w-52 text-neutral-700"
+        >
+          <Clapperboard className="size-3.5 flex-none text-accent-700" aria-hidden="true" />
+          <span className="hidden flex-none text-neutral-600 lg:inline"><Trans>目标作品</Trans></span>
+          <span className="min-w-0 truncate font-normal text-text">{target.name}</span>
+          <ChevronDown className="size-3 flex-none text-neutral-600" aria-hidden="true" />
+        </Button>
+      }
+    >
+      <div className="flex flex-col gap-1.5">
+        <span className="text-xs font-medium text-neutral-600">
+          <Trans>加入作品会放进</Trans>
+        </span>
+        <NativeSelect
+          size="sm"
+          aria-label={t`选材目标作品`}
+          value={target.id}
+          onChange={(event) => quickAdd.choose(event.currentTarget.value)}
+        >
+          {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+        </NativeSelect>
+      </div>
+      <Button
+        size="sm"
+        variant="secondary"
+        block
+        onClick={() => void navigate(`/projects/${encodeURIComponent(target.id)}`)}
+      >
+        <Trans>打开作品</Trans>
+      </Button>
+    </Popover>
   );
 }

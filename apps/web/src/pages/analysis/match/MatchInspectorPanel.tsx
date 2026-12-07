@@ -44,6 +44,8 @@ export interface MatchInspectorPanelProps {
   readonly secondaryActions?: ReactNode | undefined;
   /** Label for the folded strip's drawer button. Defaults to 「详情」. */
   readonly openLabel?: ReactNode | undefined;
+  /** Visual emphasis for the footer add button; defaults to primary. */
+  readonly addVariant?: 'primary' | 'secondary' | undefined;
   /** Omit the primary 「加入作品」 button when the view has no clip-add capability. */
   readonly hideAddAction?: boolean | undefined;
   /** Omit 「加入作品」 from the folded strip when the view body already renders one. */
@@ -62,6 +64,7 @@ export function MatchInspectorPanel({
   batch,
   secondaryActions,
   openLabel,
+  addVariant = 'primary',
   hideAddAction = false,
   hideSummaryAddAction = false,
   collapsed,
@@ -75,8 +78,8 @@ export function MatchInspectorPanel({
   const showSummaryAdd = showAdd && !hideSummaryAddAction;
   const add = (
     <Button
-      variant="primary"
-      size={collapsed ? 'sm' : 'lg'}
+      variant={addVariant}
+      size={collapsed ? 'sm' : addVariant === 'secondary' ? 'sm' : 'lg'}
       block={!collapsed}
       data-match-add-to-video=""
       disabled={addDisabled}

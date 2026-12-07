@@ -315,7 +315,7 @@ describe('selection', () => {
     }));
   });
 
-  it('keeps Inspector 加入作品 disabled without a valid tick or round range and enables it once In/Out points are marked', () => {
+  it('omits the redundant Inspector 加入作品 CTA without a valid tick or round range and enables it once In/Out points are marked', () => {
     const onAdd = vi.fn();
     const props = viewProps({ onAdd, addDisabled: false });
     const Provider = ReplayView.Provider!;
@@ -323,12 +323,12 @@ describe('selection', () => {
     renderView(<Provider><ReplayView.Body {...props} /><Inspector {...props} /></Provider>);
 
     // No `?player=`: the view follows Kael by default, yet without a round,
-    // highlight, or In/Out range neither CTA may submit a zero-length clip.
+    // highlight, or In/Out range the transport CTA stays disabled and the
+    // Inspector omits the redundant duplicate button.
     expect(screen.getByRole<HTMLSelectElement>('combobox', { name: '选手' }).value).toBe('kael');
     const createClip = screen.getByRole<HTMLButtonElement>('button', { name: '把选段加入作品' });
-    const add = document.querySelector('[data-match-add-to-video]') as HTMLButtonElement;
     expect(createClip.disabled).toBe(true);
-    expect(add.disabled).toBe(true);
+    expect(document.querySelector('[data-match-add-to-video]')).toBeNull();
 
     // Once distinct In/Out points are marked, both CTAs become eligible and
     // submit the same recordable tick range for the followed player.
@@ -346,6 +346,20 @@ describe('selection', () => {
       endTick: 149_001,
       tickRate: 64,
     }));
+  });
+
+  it('toggles the docked Inspector panel from the replay toolbar for full-width viewing', () => {
+    const props = viewProps();
+    const Provider = ReplayView.Provider!;
+    const Inspector = ReplayView.Inspector!;
+    renderView(<Provider><ReplayView.Body {...props} /><Inspector {...props} /></Provider>);
+
+    expect(document.querySelector('[data-inspector="docked"]')).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '隐藏详情' }));
+    expect(document.querySelector('[data-inspector="docked"]')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '显示详情' }));
+    expect(document.querySelector('[data-inspector="docked"]')).not.toBeNull();
   });
 
   it('lets the Inspector add a selected round with its tick bounds and followed player', () => {
@@ -408,4 +422,13 @@ it('switches the primary view without resetting playback or the selected range',
   expect(document.querySelector('[data-layer="players"]')).not.toBeNull();
   expect(document.querySelector('[data-replay-clip-range]')?.textContent).toContain('38:48.125');
   expect(screen.getByRole('button', { name: '暂停' })).toBeTruthy();
+});
+
+it('shows a loading state in 3D view while replay frames are still pending', () => {
+  vi.mocked(useMatchReplay).mockReturnValue(queryResult(undefined, { isPending: true }) as never);
+  renderView(<ReplayView.Body {...viewProps()} />);
+  fireEvent.click(screen.getByRole('radio', { name: '3D 视图' }));
+  expect(document.querySelector('[data-replay-3d-loading]')).not.toBeNull();
+  expect(screen.getByText('正在加载回放数据')).toBeTruthy();
+  expect(screen.queryByTestId('scene-preview')).toBeNull();
 });

@@ -198,10 +198,17 @@ describe('the Inspector', () => {
     expect(html).toContain('录制队列尚未接通');
   });
 
-  it('says what an empty list means instead of showing nothing', () => {
+  it('says what an empty list means and guides how to collect a clip', () => {
     loaded();
     const html = markupView(<Inspector {...viewProps({ context: { round: 18 } })} />);
     expect(html).toContain('这一段没有可列出的事件');
+    expect(html).toContain('点击回合、击杀事件或设置入/出点以加入作品');
     expect(html).toContain('看整场');
+  });
+
+  it('omits the redundant footer CTA on an unselected whole-match Inspector', () => {
+    loaded();
+    const html = markupView(<Inspector {...viewProps()} />);
+    expect(html).not.toContain('data-match-add-to-video=');
   });
 });

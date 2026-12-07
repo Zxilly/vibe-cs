@@ -397,7 +397,69 @@ mod tests {
             .render_headless_png(1280, 720, &pov_png)
             .expect("render verify_inferno_pov.png");
 
-        // 4) Benchmark 10 steady-state persistent offscreen frames (back to overview).
+        // 4) Inferno T-spawn POV: shaded courtyard facing the B archway with T operators ahead,
+        //    first-person M9 Bayonet | Crimson Web (508 / kit 12) + Specialist Gloves | Crimson
+        //    Kimono (5034 / kit 10033), right-handed. Ticks advance so the tick-clocked `draw`
+        //    finishes and the knife settles into `idle`.
+        let p_tpov = engine.ground_below_source([-1650.0, 400.0, 120.0]);
+        let p_tmate1 = engine.ground_below_source([-1600.0, 620.0, 120.0]);
+        let p_tmate2 = engine.ground_below_source([-1700.0, 660.0, 120.0]);
+        let t_op = |id: &str, pos: [f32; 3]| RenderPlayerState {
+            id: id.to_owned(),
+            team: "T".to_owned(),
+            alive: true,
+            position: pos,
+            yaw: 90.0,
+            weapon: Some("weapon_ak47".to_owned()),
+            weapon_item_def: Some(7),
+            health: 100,
+            ..Default::default()
+        };
+        let mut tspawn_snap = SceneFrameSnapshot {
+            tick: 3200.0,
+            tick_rate: 64.0,
+            round_number: Some(5),
+            mode: Some(CameraMode::Pov),
+            selected_player_id: Some("tpov".to_owned()),
+            show_players: true,
+            players: vec![
+                RenderPlayerState {
+                    id: "tpov".to_owned(),
+                    team: "T".to_owned(),
+                    alive: true,
+                    position: p_tpov,
+                    yaw: 90.0,
+                    pitch: 2.0,
+                    health: 100,
+                    weapon: Some("weapon_knife_m9_bayonet".to_owned()),
+                    weapon_item_def: Some(508),
+                    weapon_paint: Some(RenderPaintState { kit: 12, seed: 7, wear: 0.08 }),
+                    glove: Some(RenderGloveState {
+                        item_def: 5034,
+                        paint_kit: 10033,
+                        seed: 3,
+                        wear: 0.1,
+                        paint: Some(RenderPaintState { kit: 10033, seed: 3, wear: 0.1 }),
+                    }),
+                    left_handed: false,
+                    ..Default::default()
+                },
+                t_op("tmate1", p_tmate1),
+                t_op("tmate2", p_tmate2),
+            ],
+            ..Default::default()
+        };
+        for step in 0..10 {
+            tspawn_snap.tick = 3200.0 + f64::from(step) * 16.0;
+            engine.set_snapshot(tspawn_snap.clone());
+            let _ = engine.render_frame_packet(1280, 720, 0.016);
+        }
+        let tspawn_png = out_dir.join("verify_inferno_tspawn_pov.png");
+        engine
+            .render_headless_png(1280, 720, &tspawn_png)
+            .expect("render verify_inferno_tspawn_pov.png");
+
+        // 5) Benchmark 10 steady-state persistent offscreen frames (back to overview).
         engine.session_mut(DEFAULT_VIEWPORT_ID).camera.mode = CameraMode::Free;
         engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
             eye: a_eye,
@@ -426,7 +488,7 @@ mod tests {
             closeup_png.display(),
             pov_png.display()
         );
-        for png in [&overview_png, &closeup_png, &pov_png] {
+        for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png] {
             assert!(png.exists(), "missing {}", png.display());
             let meta = std::fs::metadata(png).expect("png metadata");
             assert!(meta.len() > 20_000, "{} looks blank/too small ({} bytes)", png.display(), meta.len());

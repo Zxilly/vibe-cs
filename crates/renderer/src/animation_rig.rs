@@ -64,6 +64,51 @@ pub const fn is_bolt_action_weapon(item: Option<u16>) -> bool {
     matches!(item, Some(9 | 40))
 }
 
+/// Returns `true` for melee items: default/golden knives (41, 42, 59), Danger Zone melee
+/// (74..=80) and every cosmetic knife definition (500..=599).
+#[must_use]
+pub const fn is_knife_weapon(item: Option<u16>) -> bool {
+    matches!(item, Some(41 | 42 | 59 | 74..=80 | 500..=599))
+}
+
+/// Returns `true` for throwable grenades (flashbang..incendiary 43..=48, tactical awareness 68,
+/// Danger Zone throwables 81..=84).
+#[must_use]
+pub const fn is_grenade_weapon(item: Option<u16>) -> bool {
+    matches!(item, Some(43..=48 | 68 | 81..=84))
+}
+
+/// Third-person upper-body action triggered by a `weapon_fire` event for `item`: knives swing,
+/// grenades throw, everything else plays the gun fire layer.
+#[must_use]
+pub const fn third_person_fire_action(item: Option<u16>) -> WeaponActionKind {
+    if is_knife_weapon(item) {
+        WeaponActionKind::KnifeSlash {
+            heavy: false,
+            hit: false,
+            backstab: false,
+        }
+    } else if is_grenade_weapon(item) {
+        WeaponActionKind::GrenadeThrow { underhand: false }
+    } else {
+        WeaponActionKind::Fire
+    }
+}
+
+/// How long a timed third-person action stays eligible after its trigger tick. One-shot branch
+/// clips (deploy, throw, slash) are additionally cut by their own clip duration.
+#[must_use]
+pub const fn third_person_action_window_sec(kind: &WeaponActionKind) -> f32 {
+    match kind {
+        WeaponActionKind::Fire => 0.45,
+        WeaponActionKind::Reload => f32::INFINITY,
+        WeaponActionKind::Deploy
+        | WeaponActionKind::GrenadeThrow { .. }
+        | WeaponActionKind::KnifeSlash { .. }
+        | WeaponActionKind::Named(_) => 1.5,
+    }
+}
+
 /// Returns `true` if a clip event represents a shell-ejection / bolt-cycle marker.
 #[must_use]
 pub fn is_shell_event(event: &NativeClipEvent) -> bool {

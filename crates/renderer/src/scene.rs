@@ -234,6 +234,12 @@ pub struct RenderPlayerState {
     pub reloading: bool,
     #[serde(default)]
     pub firing: bool,
+    /// Rounds left in the active weapon's clip (`m_iClip1`), used to pick `reload_empty`.
+    #[serde(default)]
+    pub active_weapon_ammo: Option<u32>,
+    /// Grenade pin pulled (`m_bPinPulled`): drives the viewmodel `pullpin` -> `throw` sequence.
+    #[serde(default)]
+    pub pin_pulled: bool,
     #[serde(default)]
     pub planting: bool,
     #[serde(default)]
@@ -289,6 +295,8 @@ impl Default for RenderPlayerState {
             left_handed: false,
             viewmodel_fov: None,
             reloading: false,
+            active_weapon_ammo: None,
+            pin_pulled: false,
             firing: false,
             planting: false,
             defusing: false,

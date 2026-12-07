@@ -902,6 +902,12 @@ impl NativeSceneEngine {
         self.sessions.get(viewport_id)
     }
 
+    /// Diagnostics: GPU-adapted auto-exposure of an existing viewport (`None` if absent).
+    #[must_use]
+    pub fn read_adapted_exposure(&self, viewport_id: &str) -> Option<f32> {
+        self.sessions.get(viewport_id).map(|s| s.post.read_adapted_exposure(&self.gpu))
+    }
+
     pub fn session_mut(&mut self, viewport_id: &str) -> &mut ViewportSession {
         self.ensure_viewport(viewport_id)
     }

@@ -165,7 +165,7 @@ impl std::fmt::Debug for PostProcessInputs<'_> {
 struct TexturePair {
     width: u32,
     height: u32,
-    _tex: wgpu::Texture,
+    tex: wgpu::Texture,
     view: wgpu::TextureView,
 }
 
@@ -198,7 +198,7 @@ impl TexturePair {
         Self {
             width: w,
             height: h,
-            _tex: tex,
+            tex,
             view,
         }
     }
@@ -809,6 +809,53 @@ impl PostProcessStack {
     }
 
     /// Uploads a map's 3D color-grading LUT (or resets to an identity LUT when `None`).
+    /// Reads back the current GPU-adapted auto-exposure scalar (`expo_history`, R32Float 1x1).
+    /// Diagnostics only: blocks on a device poll.
+    pub fn read_adapted_exposure(&self, gpu: &GpuContext) -> f32 {
+        let tex = &self.expo_history[self.expo_history_index].tex;
+        let staging = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("post-expo-readback"),
+            size: 256,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        enc.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &staging,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(256),
+                    rows_per_image: Some(1),
+                },
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        gpu.queue.submit(Some(enc.finish()));
+        let slice = staging.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |res| {
+            let _ = tx.send(res);
+        });
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        let value = match rx.recv() {
+            Ok(Ok(())) => slice
+                .get_mapped_range()
+                .map_or(f32::NAN, |m| f32::from_le_bytes([m[0], m[1], m[2], m[3]])),
+            _ => f32::NAN,
+        };
+        staging.unmap();
+        value
+    }
+
     pub fn upload_lut(&mut self, gpu: &GpuContext, lut: Option<&NativeColorLut>) {
         let Some(lut) = lut else {
             self.lut = create_identity_lut(&gpu.device, &gpu.queue);
@@ -1707,7 +1754,8 @@ fn create_init_r32f(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, val
         format: wgpu::TextureFormat::R32Float,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST,
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
@@ -1729,7 +1777,7 @@ fn create_init_r32f(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, val
     TexturePair {
         width: 1,
         height: 1,
-        _tex: tex,
+        tex,
         view,
     }
 }
@@ -1775,7 +1823,7 @@ fn create_init_rg32f(
     TexturePair {
         width: 1,
         height: 1,
-        _tex: tex,
+        tex,
         view,
     }
 }

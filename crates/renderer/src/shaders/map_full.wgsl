@@ -386,6 +386,44 @@ fn build_tbn(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>) -> mat3x3<f
     return mat3x3<f32>(t, b, base_n);
 }
 
+fn map_specular_weight(n0: bool, n1: bool, n2: bool, wet: bool, w1: f32, w2: f32) -> f32 {
+    if (!(n0 || n1 || n2 || wet)) {
+        return 0.0;
+    }
+    if (!(n0 || n1 || n2)) {
+        return 1.0;
+    }
+    let l0 = (1.0 - w1) * (1.0 - w2);
+    let l1 = w1 * (1.0 - w2);
+    return clamp(select(0.0, l0, n0) + select(0.0, l1, n1) + select(0.0, w2, n2), 0.0, 1.0);
+}
+
+struct ParallaxResult {
+    color: vec3<f32>,
+    emission: vec3<f32>,
+}
+
+fn parallax_shift(view_ts: vec2<f32>, no_v: f32) -> vec2<f32> {
+    return view_ts * pow(clamp(no_v, 0.025, 1.0), -0.3);
+}
+
+fn parallax_interior(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>, view_dir: vec3<f32>, outside: vec3<f32>) -> ParallaxResult {
+    let tbn_p = build_tbn(world_pos, base_n, uv);
+    let no_v = clamp(dot(view_dir, base_n), 0.025, 1.0);
+    let shift = parallax_shift((transpose(tbn_p) * view_dir).xy, no_v);
+    let a = textureSampleBias(tex_layer1, samp_repeat, uv + shift * mat.parallax_l0.x, mat.parallax_l0.z);
+    let b = textureSampleBias(tex_layer2, samp_repeat, uv + shift * mat.parallax_l1.x, mat.parallax_l1.z).rgb;
+    let mask = textureSample(tex_height2, samp_repeat, uv).r;
+    var r: ParallaxResult;
+    r.emission = mix(
+        b * mat.parallax_l1_em.rgb * pow(no_v, mat.glass_params.w),
+        a.rgb * mat.parallax_l0_em.rgb,
+        a.a,
+    ) * (1.0 - mask);
+    r.color = mix(mix(b, a.rgb, a.a), outside, mask);
+    return r;
+}
+
 fn eval_directional_lightmap(packed: vec3<f32>, tangent_n: vec3<f32>) -> f32 {
     let min_z = 0.0872;
     let max_xy = sqrt(1.0 - min_z * min_z);
@@ -1606,6 +1644,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     // 6. Environment Wetness / Puddles / Rain Ripples
     var puddle_scatter: f32 = 0.0;
+    var wet_amount: f32 = 0.0;
     let ambient_n = shade_n;
     if (has_wetness && lighting.wet_weather.x > 0.001) {
         let up_align = select(clamp((base_n.y - (1.0 - mat.wet_rain.z)) * 20.0, 0.0, 1.0), 1.0, (flags1 & 65536u) != 0u);
@@ -1640,23 +1679,19 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
         shade_n = wet_n;
         puddle_scatter = puddle * 0.25;
+        wet_amount = wet_edge;
     }
 
     // 7. Interior Parallax Windows (`csgo_simple_3layer_parallax`)
+    // Port of 968dc392 mapSurfaceResponse.ts::tslMapParallax: shift = viewTangent.xy *
+    // noV^-0.3, layer uv = mapUv + shift * shape.x, mask = maskTexture.r (bound to
+    // tex_height2), albedo = mix(mix(b, a.rgb, a.a), outside, mask) and
+    // emission = mix(b * tint1 * noV^fresnel, a.rgb * tint0, a.a) * (1 - mask).
     var parallax_emissive = vec3<f32>(0.0);
     if (has_parallax) {
-        let tbn_p = build_tbn(in.world_pos, base_n, in.uv);
-        let view_ts = normalize(transpose(tbn_p) * view_dir);
-        let nz = max(abs(view_ts.z), 0.025);
-        let p_mask = textureSample(tex_base, samp_repeat, in.uv).a;
-
-        let uv_p0 = in.uv - (view_ts.xy / nz) * (mat.parallax_l0.x * 0.1);
-        let uv_p1 = in.uv - (view_ts.xy / nz) * (mat.parallax_l1.x * 0.1);
-        let c_p0 = textureSample(tex_layer1, samp_repeat, uv_p0);
-        let c_p1 = textureSample(tex_layer2, samp_repeat, uv_p1);
-        let interior = mix(c_p1.rgb * mat.parallax_l1_em.rgb, c_p0.rgb * mat.parallax_l0_em.rgb, c_p0.a);
-        let p_fres = pow(1.0 - max(dot(shade_n, view_dir), 0.0), max(mat.glass_params.w, 1.0));
-        parallax_emissive = interior * (1.0 - p_mask) * (1.0 - p_fres * 0.4);
+        let p = parallax_interior(in.world_pos, base_n, in.uv, view_dir, albedo);
+        albedo = p.color;
+        parallax_emissive = p.emission;
     }
 
     // 8. Specular AA / Foliage dual-lane roughness
@@ -1738,10 +1773,24 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
     let vis_g = 0.25 / max(mix(ndotl, 1.0, smith) * mix(ndotv, 1.0, smith), 1e-4);
     let fres_sun = mix(f0, vec3<f32>(1.0), pow(1.0 - vdoth, 5.0));
-    let sun_spec = dist_g * dist_g * vis_g * fres_sun;
+    // 968dc392 mapSurfaceResponse.ts:1016-1018/1083/1287: specular (sun, local IBL and the
+    // 1 - single - multi diffuse energy split) only exists when the surface has a normal map or
+    // wetness; specularWeight starts at 0 with normals (summing normal-mapped layer weights)
+    // and at 1 without. Unweighted, every normal-less surface lost ~4-10% diffuse to IBL.
+    // Wetness raises it to max(specularWeight, wetResult.amount) (mapSurfaceResponse.ts:1258).
+    let spec_w = select(
+        map_specular_weight(has_normal0, has_normal1, has_normal2, has_wetness, w1, w2),
+        max(map_specular_weight(has_normal0, has_normal1, has_normal2, has_wetness, w1, w2), wet_amount),
+        has_wetness,
+    );
+    // Glass panes keep their own unweighted highlight (native glass path below).
+    let sun_spec_raw = dist_g * dist_g * vis_g * fres_sun;
+    let sun_spec = sun_spec_raw * spec_w;
 
     // Local IBL reflection with split-sum BRDF LUT
-    let brdf = eval_env_brdf(f0, ndotv, roughness);
+    var brdf = eval_env_brdf(f0, ndotv, roughness);
+    brdf.single = brdf.single * spec_w;
+    brdf.multi = brdf.multi * spec_w;
     let spec_ray = specular_dominant_dir(shade_n, view_dir, roughness);
     let env_refl = sample_surface_reflection(
         in.world_pos,
@@ -1818,7 +1867,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
         let g_refl = sample_surface_reflection(in.world_pos, reflect(-view_dir, shade_n), shade_n, glass_r, 0.0, indirect_light, use_lm, false);
         let dust_add = trans_rgb * facing_op * color * pow(max(g_tint, vec3<f32>(0.0)), vec3<f32>(1.6));
-        var g_col = color * facing_op + sun_spec * frame.sun_color.rgb * (ndotl * sun_vis) + dust_add + g_refl * g_fres;
+        var g_col = color * facing_op + sun_spec_raw * frame.sun_color.rgb * (ndotl * sun_vis) + dust_add + g_refl * g_fres;
 
         let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
         let g_alpha = clamp(1.0 - trans_luma, 0.02, 1.0);

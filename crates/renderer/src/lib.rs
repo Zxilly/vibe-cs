@@ -339,6 +339,10 @@ mod tests {
         engine
             .render_headless_png(1280, 720, &overview_png)
             .expect("render verify_inferno_overview.png");
+        eprintln!(
+            "[INFERNO EXPOSURE] overview gpu_adapted={:?}",
+            engine.read_adapted_exposure(DEFAULT_VIEWPORT_ID)
+        );
 
         // 2) Close-up on CT/T operators in combat (muzzle flash, settled ragdoll corpse, skinned weapons, probe lighting, shadows).
         let mut closeup_snap = overview_snap.clone();
@@ -383,6 +387,10 @@ mod tests {
         engine
             .render_headless_png(1280, 720, &closeup_png)
             .expect("render verify_inferno_closeup.png");
+        eprintln!(
+            "[INFERNO EXPOSURE] closeup gpu_adapted={:?}",
+            engine.read_adapted_exposure(DEFAULT_VIEWPORT_ID)
+        );
 
         // 3) First-person POV mode with 1024px FP arms/gloves + 2048px FP AK-47 Fire Serpent viewmodel + self-shadow.
         let mut pov_snap = overview_snap;
@@ -396,6 +404,10 @@ mod tests {
         engine
             .render_headless_png(1280, 720, &pov_png)
             .expect("render verify_inferno_pov.png");
+        eprintln!(
+            "[INFERNO EXPOSURE] pov gpu_adapted={:?}",
+            engine.read_adapted_exposure(DEFAULT_VIEWPORT_ID)
+        );
 
         // 4) Inferno T-spawn POV: shaded courtyard facing the B archway with T operators ahead,
         //    first-person M9 Bayonet | Crimson Web (508 / kit 12) + Specialist Gloves | Crimson
@@ -460,6 +472,10 @@ mod tests {
         engine
             .render_headless_png(1280, 720, &tspawn_png)
             .expect("render verify_inferno_tspawn_pov.png");
+        eprintln!(
+            "[INFERNO EXPOSURE] tspawn_pov gpu_adapted={:?}",
+            engine.read_adapted_exposure(DEFAULT_VIEWPORT_ID)
+        );
 
         // Diagnostics: CPU-side lighting / LUT / foliage inputs, T-spawn floor probes, AO A/B.
         {

@@ -2311,7 +2311,10 @@ impl GpuMapMaterialExtended {
         // Interior Parallax Windows
         if let Some(px) = mat.parallax {
             flags0 |= 2_097_152;
-            if let Some(v) = get_tex(px.mask, false) { tex_base = v; }
+            // 968dc392 tslMapParallax samples the mask from its own texture; `tex_base` stays the
+            // outside (frame/wall) albedo. Binding the mask there shaded windows with the raw
+            // mask channels as albedo (neon red for R-only masks). `tex_height2` is free here.
+            if let Some(v) = get_tex(px.mask, false) { tex_height2 = v; }
             if let Some(v) = get_tex(px.layers[0].color, true) { tex_layer1 = v; }
             if let Some(v) = get_tex(px.layers[1].color, true) { tex_layer2 = v; }
             u.glass_params[3] = px.emissive_fresnel;

@@ -292,16 +292,21 @@ it('uses the clip speed and the same visual transform, effects and transition wh
   expect(props().frameStyle?.opacity).toBe(0.125);
 });
 
-it('distinguishes planned 3D preview from recorded playback in the transport bar', () => {
+it('distinguishes planned 3D preview from recorded playback in the 3-zone transport bar', () => {
   const plannedView = renderInteractive(tree(planned(), 1));
-  const plannedPill = plannedView.container.querySelector('[data-program-source-status]')!;
-  expect(plannedPill.getAttribute('data-program-source-status')).toBe('planned-preview');
-  expect(plannedPill.textContent).toBe('待录制 · 3D 预演');
+  const transport = plannedView.container.querySelector('[data-program-transport]')!;
+  const zones = [...transport.children];
+  expect(zones).toHaveLength(3);
+  expect(zones[0]?.querySelector('[data-program-timecode]')?.textContent).toBe('00:00:01:00');
+  expect(zones[1]?.matches('[data-program-transport-controls]')).toBe(true);
+  const plannedPill = zones[2]?.querySelector('[data-program-source-status]');
+  expect(plannedPill?.getAttribute('data-program-source-status')).toBe('planned-preview');
+  expect(plannedPill?.textContent).toBe('待录制 · 3D 预演');
 
   plannedView.rerender(tree(project(), 1));
-  const recordedPill = plannedView.container.querySelector('[data-program-source-status]')!;
-  expect(recordedPill.getAttribute('data-program-source-status')).toBe('recorded');
-  expect(recordedPill.textContent).toBe('已录制');
+  const recordedPill = zones[2]?.querySelector('[data-program-source-status]');
+  expect(recordedPill?.getAttribute('data-program-source-status')).toBe('recorded');
+  expect(recordedPill?.textContent).toBe('已录制');
 });
 
 it('suppresses the competing frame-seeking pill while a planned 3D preview is booting', () => {

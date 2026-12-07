@@ -856,17 +856,20 @@ describe('unified project workspace', () => {
     expect(screen.getByRole('tab', { name: '项目素材' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '成片预览' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '战术示意' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '片段属性' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '时间轴' })).toBeTruthy();
     expect(screen.queryByText('修改注释')).toBeNull();
     expect(screen.getByRole('tab', { name: '源预览' })).toBeTruthy();
     expect(screen.queryByRole('tab', { name: 'Agent' })).toBeNull();
     expect(screen.queryByRole('tab', { name: '音轨混音器' })).toBeNull();
     expect(document.querySelector('[data-dock-panel="project"]')).toBeTruthy();
+    expect(document.querySelector('[data-dock-panel="inspector"]')).toBeTruthy();
     runWorkspaceLayoutCommand('显示与隐藏面板…');
     const panels = screen.getByRole('dialog', {name: '工作区面板'});
     expect(within(panels).getByRole('button', {name: '显示 Agent'})).toBeTruthy();
     expect(within(panels).getByRole('button', {name: '显示 音轨混音器'})).toBeTruthy();
     expect(within(panels).getByRole('button', {name: '隐藏 项目素材'})).toBeTruthy();
+    expect(within(panels).getByRole('button', {name: '隐藏 片段属性'})).toBeTruthy();
   });
 
   it('exports the canonical timeline as an OTIO document through the native save seam', async () => {
@@ -2143,12 +2146,13 @@ describe('unified project workspace', () => {
 
     const markerButton = await screen.findByRole('button', { name: '标记 ACE 00:08.000' });
     fireEvent.doubleClick(markerButton);
-    fireEvent.change(screen.getByRole('textbox', { name: '名称' }), { target: { value: 'ACE revised' } });
-    fireEvent.change(screen.getByRole('spinbutton', { name: '时间' }), { target: { value: '7' } });
-    fireEvent.change(screen.getByRole('combobox', { name: '类型' }), { target: { value: 'segmentation' } });
-    fireEvent.change(screen.getByRole('spinbutton', { name: '持续时间' }), { target: { value: '2' } });
-    fireEvent.change(screen.getByRole('textbox', { name: '注释' }), { target: { value: 'Round-deciding retake' } });
-    fireEvent.click(screen.getByRole('button', { name: '保存标记' }));
+    const markerDrawer = screen.getByRole('dialog', { name: '编辑标记' });
+    fireEvent.change(within(markerDrawer).getByRole('textbox', { name: '名称' }), { target: { value: 'ACE revised' } });
+    fireEvent.change(within(markerDrawer).getByRole('spinbutton', { name: '时间' }), { target: { value: '7' } });
+    fireEvent.change(within(markerDrawer).getByRole('combobox', { name: '类型' }), { target: { value: 'segmentation' } });
+    fireEvent.change(within(markerDrawer).getByRole('spinbutton', { name: '持续时间' }), { target: { value: '2' } });
+    fireEvent.change(within(markerDrawer).getByRole('textbox', { name: '注释' }), { target: { value: 'Round-deciding retake' } });
+    fireEvent.click(within(markerDrawer).getByRole('button', { name: '保存标记' }));
 
     await waitFor(() => expect(editPatch).toHaveBeenCalledWith(expect.objectContaining({
       operations: [{

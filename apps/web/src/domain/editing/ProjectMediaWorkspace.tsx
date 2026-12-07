@@ -459,7 +459,7 @@ export function ProjectMediaWorkspace({
       className="@container flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-bg"
       aria-label={t`项目素材`}
     >
-      <header data-project-media-toolbar className="min-w-0 flex-none border-b border-divider px-2.5 py-1.5">
+      <header data-project-media-toolbar className="min-w-0 flex-none border-b border-divider bg-surface-chrome/40 px-3 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <Button
             size="sm"
@@ -501,7 +501,7 @@ export function ProjectMediaWorkspace({
             <span className="@max-[480px]:sr-only"><Trans>检查源片段</Trans></span>
           </Button>
           <Seg<ProjectMediaView>
-            className="project-media-view-toggle ml-auto flex-none gap-1 overflow-visible border-0 [&_[role=radio]]:w-[var(--h-ctl-sm)] [&_[role=radio]]:justify-center [&_[role=radio]]:rounded-md [&_[role=radio]]:border [&_[role=radio]]:border-neutral-400 [&_[role=radio]]:px-0 [&_[role=radio][data-state=checked]]:border-accent"
+            className="project-media-view-toggle ml-auto flex-none gap-1 overflow-visible border-0 [&_[role=radio]]:w-[var(--h-ctl-sm)] [&_[role=radio]]:justify-center [&_[role=radio]]:rounded-md [&_[role=radio]]:border [&_[role=radio]]:border-divider [&_[role=radio]]:px-0 [&_[role=radio][data-state=checked]]:border-accent"
             name="project-media-view"
             aria-label={t`项目素材视图`}
             value={view}
@@ -570,12 +570,12 @@ export function ProjectMediaWorkspace({
 
       <div
         data-project-media-filters
-        className="grid min-w-0 flex-none grid-cols-1 gap-1.5 border-b border-divider px-2.5 py-1.5 @min-[210px]:grid-cols-[minmax(0,1fr)_5.75rem]"
+        className="grid min-w-0 flex-none grid-cols-1 gap-2 border-b border-divider bg-bg px-3 py-2 @min-[240px]:grid-cols-[minmax(0,1fr)_6.75rem]"
       >
         <label className="relative min-w-0">
-          <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-neutral-500" aria-hidden="true" />
           <Input
-            className="pl-7"
+            className="pl-8"
             size="sm"
             type="search"
             ground="bg"
@@ -603,6 +603,7 @@ export function ProjectMediaWorkspace({
           <div role="listbox" aria-label={t`项目素材列表`}>
             <MediaItemSection
               label={t`未录制`}
+              tone="warn"
               items={plannedItems}
               view={view}
               selectedKey={selectedKey}
@@ -617,6 +618,7 @@ export function ProjectMediaWorkspace({
             />
             <MediaItemSection
               label={t`已录制`}
+              tone="ok"
               items={recordedItems}
               view={view}
               selectedKey={selectedKey}
@@ -631,6 +633,7 @@ export function ProjectMediaWorkspace({
             />
             <MediaItemSection
               label={t`导入素材`}
+              tone="accent"
               items={importedItems}
               view={view}
               selectedKey={selectedKey}
@@ -1076,8 +1079,16 @@ function ProjectMediaSkeleton({ view }: { readonly view: ProjectMediaView }) {
   );
 }
 
+function mediaStateDotClass(state: ProjectMediaItem['state']): string {
+  if (state === 'stale') return 'bg-fail';
+  if (state === 'planned') return 'bg-warn';
+  if (state === 'recorded') return 'bg-ok';
+  return 'bg-accent-500';
+}
+
 function MediaItemSection({
   label,
+  tone,
   items,
   view,
   selectedKey,
@@ -1086,6 +1097,7 @@ function MediaItemSection({
   onSelect,
 }: {
   readonly label: string;
+  readonly tone: 'warn' | 'ok' | 'accent';
   readonly items: readonly ProjectMediaItem[];
   readonly view: ProjectMediaView;
   readonly selectedKey: string | null;
@@ -1095,6 +1107,7 @@ function MediaItemSection({
 }) {
   const shell = useNativeShell();
   if (items.length === 0) return null;
+  const headerDotClass = tone === 'ok' ? 'bg-ok' : tone === 'accent' ? 'bg-accent-500' : 'bg-warn';
   return (
     <div role="group" aria-label={label}>
       <header
@@ -1102,12 +1115,15 @@ function MediaItemSection({
         aria-hidden="true"
         className="sticky top-0 z-20 flex h-8 items-center gap-2 border-b border-divider bg-surface-chrome px-3 text-xs font-medium text-neutral-600"
       >
+        <span className={cn('size-1.5 flex-none rounded-full', headerDotClass)} aria-hidden="true" />
         <span>{label}</span>
-        <span className="tabular-nums">{items.length}</span>
+        <span className="ml-auto rounded-sm bg-neutral-200/80 px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-neutral-600">
+          {items.length}
+        </span>
       </header>
       <div
         role="presentation"
-        className={view === 'icon' ? 'grid grid-cols-1 gap-2 p-2 @min-[220px]:grid-cols-2' : 'divide-y divide-divider'}
+        className={view === 'icon' ? 'grid grid-cols-1 gap-2 p-2.5 @min-[240px]:grid-cols-2' : 'divide-y divide-divider/60'}
         data-project-media-view={view}
       >
         {items.map((item) => {
@@ -1140,8 +1156,8 @@ function MediaItemSection({
                 className={cn(
                   'h-auto min-w-0 justify-start border-0 text-left font-normal text-inherit hover:not-disabled:bg-transparent active:not-disabled:bg-transparent outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent-500',
                   view === 'icon'
-                    ? 'block w-full rounded-none p-1.5'
-                    : 'grid h-full min-w-0 flex-1 grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-2 rounded-none pl-3 pr-1 py-0',
+                    ? 'block w-full rounded-none p-2'
+                    : 'grid h-full min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 rounded-none pl-2.5 pr-1.5 py-1',
                   draggableAsset !== null && item.durationSeconds !== null && item.durationSeconds > 0
                     ? 'cursor-grab active:cursor-grabbing'
                     : 'cursor-default',
@@ -1177,17 +1193,33 @@ function MediaItemSection({
                         />
                       </>
                     )}
-                    <span className="absolute bottom-1 right-1 rounded-sm bg-media/80 px-1 font-mono text-xs tabular-nums text-on-media">
+                    <span className={cn('absolute left-1.5 top-1.5 size-2 rounded-full ring-2 ring-media/80', mediaStateDotClass(item.state))} aria-hidden="true" />
+                    <span className="absolute bottom-1 right-1 rounded-sm bg-media/85 px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-on-media">
                       {formatDuration(item.durationSeconds)}
                     </span>
                   </span>
                 ) : (
-                  <span className="grid size-4 place-items-center text-neutral-500">
-                    <Icon className="size-3.5" aria-hidden="true" />
+                  <span className="flex flex-none items-center gap-1.5">
+                    <span
+                      data-media-state-dot={item.state}
+                      className={cn('size-1.5 flex-none rounded-full', mediaStateDotClass(item.state))}
+                      aria-hidden="true"
+                    />
+                    <span className={cn('grid size-4 place-items-center', selected ? 'text-accent-700' : 'text-neutral-500')}>
+                      <Icon className="size-3.5" aria-hidden="true" />
+                    </span>
                   </span>
                 )}
                 <span className={cn('min-w-0', view === 'list' && 'flex items-baseline gap-1.5')}>
-                  <span className="block truncate text-sm font-medium text-text" title={item.name}>{item.name}</span>
+                  <span
+                    className={cn(
+                      'block truncate text-sm leading-5',
+                      selected ? 'font-semibold text-accent-900' : 'font-medium text-text',
+                    )}
+                    title={item.name}
+                  >
+                    {item.name}
+                  </span>
                   {disambiguator === null ? null : (
                     <span
                       data-media-disambiguator
@@ -1201,22 +1233,22 @@ function MediaItemSection({
                   )}
                 </span>
                 <span className={cn(
-                  'flex min-w-0 items-center gap-1.5 text-xs text-neutral-500',
+                  'flex min-w-0 items-center gap-1.5 text-xs',
+                  selected ? 'text-accent-800' : 'text-neutral-500',
                   view === 'icon' ? 'mt-0.5 flex-wrap' : 'justify-end whitespace-nowrap',
                 )}>
-                  {view === 'icon' ? null : <span className="font-mono tabular-nums" title={formatDuration(item.durationSeconds)}>
-                    {item.durationSeconds === null ? '—' : `${Number(item.durationSeconds.toFixed(1))}s`}
-                  </span>}
-                  {item.state !== 'stale' ? null : <span className="inline-flex items-center gap-1">
-                    <span className="size-1.5 flex-none rounded-full bg-fail-text" aria-hidden="true" />
-                    <span>{stateLabel(item.state)}</span>
-                  </span>}
+                  {item.state !== 'stale' ? null : <span className="font-medium text-fail-text">{stateLabel(item.state)}</span>}
                   {item.sourceAsset?.metadata_status.status === 'unavailable' ? (
                     <span className="text-fail-text"><Trans>不可用</Trans></span>
                   ) : null}
                   {item.sourceAsset?.proxy_status.status === 'ready' ? <span className="text-ok-text"><Trans>代理就绪</Trans></span> : null}
                   {item.sourceAsset?.proxy_status.status === 'generating' ? <span className="text-warn-text"><Trans>代理生成中</Trans></span> : null}
                   {item.sourceAsset?.proxy_status.status === 'failed' ? <span className="text-fail-text"><Trans>代理失败</Trans></span> : null}
+                  {view === 'icon' ? null : (
+                    <span className="min-w-[2.75rem] text-right font-mono tabular-nums" title={formatDuration(item.durationSeconds)}>
+                      {item.durationSeconds === null ? '—' : `${Number(item.durationSeconds.toFixed(1))}s`}
+                    </span>
+                  )}
                 </span>
               </Button>
               <div className={cn(
@@ -1229,10 +1261,13 @@ function MediaItemSection({
                   iconOnly
                   align="end"
                   triggerClassName={cn(
-                    'size-6 rounded-sm p-0',
+                    'size-6 rounded-sm p-0 transition-opacity',
                     view === 'icon'
                       ? 'bg-media/75 text-on-media hover:bg-media hover:text-on-media'
-                      : 'text-neutral-500 hover:bg-neutral-200/70 hover:text-text',
+                      : cn(
+                          'text-neutral-500 hover:bg-neutral-200/80 hover:text-text',
+                          selected ? 'opacity-100' : 'opacity-60 group-hover/media-row:opacity-100 group-focus-within/media-row:opacity-100',
+                        ),
                   )}
                   items={actions}
                 />
@@ -1258,8 +1293,8 @@ function MediaItemSection({
             <div
               key={item.key}
               className={cn(
-                'group/media-row relative flex h-[var(--h-row-compact)] min-w-0 items-center border-l-2 pr-1 transition-colors',
-                selected ? 'border-l-accent bg-accent-100 hover:bg-accent-100' : 'border-l-transparent hover:bg-neutral-100',
+                'group/media-row relative flex min-h-[var(--h-row-compact)] min-w-0 items-center border-l-2 pr-1.5 transition-colors',
+                selected ? 'border-l-accent bg-accent-100/90 hover:bg-accent-100' : 'border-l-transparent hover:bg-neutral-100',
               )}
             >
               {mediaRow}

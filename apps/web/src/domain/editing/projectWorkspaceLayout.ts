@@ -41,19 +41,38 @@ function panelTab(panel: ProjectWorkspacePanel): IJsonTabNode {
 
 export function createProjectWorkspaceLayout(preset: ProjectWorkspacePreset = 'editing'): IJsonModel {
   const monitors: IJsonRowNode['children'] = [
-    { type: 'tabset', id: 'project-group', weight: 304, children: [panelTab('project')] },
+    {
+      type: 'tabset',
+      id: 'project-group',
+      weight: preset === 'editing' ? 24 : 22,
+      children: [panelTab('project')],
+    },
     ...(preset === 'compare'
-      ? [{ type: 'tabset' as const, id: 'source-group', weight: 440, children: [panelTab('source')] }]
+      ? [{ type: 'tabset' as const, id: 'source-group', weight: 34, children: [panelTab('source')] }]
       : []),
     {
-      type: 'tabset', id: 'program-group', weight: preset === 'compare' ? 600 : 1024,
+      type: 'tabset',
+      id: 'program-group',
+      weight: preset === 'compare' ? 44 : preset === 'agent' ? 50 : 52,
       children: preset === 'compare'
         ? [panelTab('program'), panelTab('tactical')]
         : [panelTab('program'), panelTab('source'), panelTab('tactical')],
     },
-    ...(preset === 'agent'
-      ? [{ type: 'tabset' as const, id: 'support-group', weight: 360, children: [panelTab('agent')] }]
-      : []),
+    ...(preset === 'compare'
+      ? []
+      : [{
+          type: 'tabset' as const,
+          id: 'support-group',
+          weight: preset === 'agent' ? 28 : 24,
+          children: preset === 'agent'
+            ? [panelTab('agent'), panelTab('inspector')]
+            : [panelTab('inspector')],
+        }]),
+  ];
+  const parked: IJsonTabNode[] = [
+    ...(preset === 'compare' ? [panelTab('inspector')] : []),
+    panelTab('mixer'),
+    ...(preset === 'agent' ? [] : [panelTab('agent')]),
   ];
   return {
     global: {
@@ -64,13 +83,13 @@ export function createProjectWorkspaceLayout(preset: ProjectWorkspacePreset = 'e
       tabSetEnableClose: false, tabSetEnableCloseButton: false,
       tabSetEnableDeleteWhenEmpty: true, tabSetEnableDivide: true,
       tabSetEnableDrag: true, tabSetEnableDrop: true, tabSetEnableMaximize: true,
-      tabSetEnableTabStrip: true, tabSetMinHeight: 140, tabSetMinWidth: 220,
+      tabSetEnableTabStrip: true, tabSetMinHeight: 140, tabSetMinWidth: 200,
     },
-    borders: [parkingBorder('bottom', [panelTab('inspector'), panelTab('mixer'), ...(preset === 'agent' ? [] : [panelTab('agent')])])],
+    borders: [parkingBorder('bottom', parked)],
     layout: {
       type: 'row', id: 'workspace-root', children: [
-        { type: 'row', id: 'workspace-upper', weight: 50, children: monitors },
-        { type: 'tabset', id: 'timeline-group', weight: 50, children: [panelTab('timeline')] },
+        { type: 'row', id: 'workspace-upper', weight: 60, children: monitors },
+        { type: 'tabset', id: 'timeline-group', weight: 40, children: [panelTab('timeline')] },
       ],
     },
   };

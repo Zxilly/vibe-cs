@@ -170,7 +170,7 @@ describe('Workspace layout editing through the real Dock', () => {
       act(() => dock.current!.hidePanel(panel));
     }
     await menuAction('恢复已保存布局');
-    expect(workspace.openPanels).toEqual(new Set(['project', 'program', 'source', 'tactical', 'timeline']));
+    expect(workspace.openPanels).toEqual(new Set(['project', 'program', 'source', 'tactical', 'inspector', 'timeline']));
   });
 
   it('parks every panel from the native Close All context action without unmounting source content', async () => {
@@ -194,6 +194,8 @@ describe('Workspace layout editing through the real Dock', () => {
     mountWorkspace(storage);
     const programInput = await screen.findByRole('textbox', { name: 'program local state' });
     await menuAction('显示与隐藏面板…');
+    // Close the default Inspector first so opening Agent exercises creating a brand-new support group.
+    fireEvent.click(screen.getByRole('button', { name: '隐藏 片段属性' }));
     storage.setItem.mockClear();
     fireEvent.click(screen.getByRole('button', { name: '显示 Agent' }));
     await screen.findByRole('textbox', { name: 'agent local state' });

@@ -1,0 +1,428 @@
+import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
+
+import { dataErrorMessage } from '../../../../data/errors';
+import { Alert, Dialog, Drawer } from '../../../../design/feedback';
+import { Button, Input, NativeSelect, Surface, cn } from '../../../../design/primitives';
+import { formatMillisecondTimecode } from '../../../../design/timeline/timeScale';
+import { mediaAssetEditDuration } from '../../../../domain/editing/mediaDrag';
+import { ProjectExecutionCard } from '../../../../domain/editing/ProjectExecutionCard';
+import { resolveSourceMediaFit, type SourceMediaFitMode } from '../../../../domain/editing/sourceMediaEditing';
+import type { Project, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
+import type { ActivityItem } from '../../../../shared/desktop/viewModels';
+import { RouteLink } from '../../../shared/navigation/RouteLink';
+import { RecordingConfirmDialog } from '../RecordingConfirmDialog';
+import type { ExternalConfirmation, PendingFitEdit, ProjectExportDraft } from './workspaceHelpers';
+
+export interface ProjectWorkspaceDialogsProps {
+  readonly current: Project;
+  readonly clipById: ReadonlyMap<string, TimelineClip>;
+  readonly selectedClipIds: readonly string[];
+  readonly pendingFitEdit: PendingFitEdit | null;
+  readonly sourceFitMode: SourceMediaFitMode;
+  readonly exportRangeStart: number | null;
+  readonly exportRangeEnd: number | null;
+  readonly hasExportRange: boolean;
+  readonly externalConfirm: ExternalConfirmation | null;
+  readonly deliveryGatePending: boolean;
+  readonly currentDeliveryGate: ProjectDeliveryGate | null;
+  readonly recordableClipIds: readonly string[];
+  readonly recordDisabledReason: string | undefined;
+  readonly exportDisabledReason: string | undefined;
+  readonly startRecordingPending: boolean;
+  readonly startRecordingError: unknown;
+  readonly exportProjectPending: boolean;
+  readonly exportProjectError: unknown;
+  readonly renameDialogOpen: boolean;
+  readonly renameDraft: string;
+  readonly renameDisabledReason: string | undefined;
+  readonly applyPending: boolean;
+  readonly applyError: unknown;
+  readonly deleteDialogOpen: boolean;
+  readonly deletePending: boolean;
+  readonly deleteError: unknown;
+  readonly taskDetailsOpen: boolean;
+  readonly externalExecutions: readonly ActivityItem[];
+  readonly projectTasksPending: boolean;
+  readonly projectTasksError: boolean;
+  readonly cancelTaskPending: boolean;
+  readonly visibleMutationError: unknown;
+  readonly visibleQueryError: unknown;
+  readonly onChangeSourceFitMode: (mode: SourceMediaFitMode) => void;
+  readonly onConfirmFitEdit: () => void;
+  readonly onCloseFitEdit: () => void;
+  readonly onConfirmRecording: (clipIds: readonly string[]) => void;
+  readonly onCloseRecording: () => void;
+  readonly onChangeExportDraft: (draft: ProjectExportDraft) => void;
+  readonly onConfirmExport: () => void;
+  readonly onCloseExport: () => void;
+  readonly onDismissExportError: () => void;
+  readonly onChangeRenameDraft: (value: string) => void;
+  readonly onConfirmRename: () => void;
+  readonly onCloseRename: () => void;
+  readonly onConfirmDelete: () => void;
+  readonly onCloseDelete: () => void;
+  readonly onCloseTasks: () => void;
+  readonly onCancelExecution: (execution: ActivityItem) => Promise<void> | undefined;
+  readonly onOpenOutputs: () => void;
+  readonly isRetryExecutionDisabled: (execution: ActivityItem) => boolean;
+  readonly onRetryExecution: (execution: ActivityItem) => void;
+  readonly onRefetchProjectTasks: () => void;
+  readonly onResetMutationErrors: () => void;
+  readonly onRetryFailedQueries: () => void;
+  readonly onDismissQueryError: () => void;
+}
+
+export function ProjectWorkspaceDialogs({
+  current,
+  clipById,
+  selectedClipIds,
+  pendingFitEdit,
+  sourceFitMode,
+  exportRangeStart,
+  exportRangeEnd,
+  hasExportRange,
+  externalConfirm,
+  deliveryGatePending,
+  currentDeliveryGate,
+  recordableClipIds,
+  recordDisabledReason,
+  exportDisabledReason,
+  startRecordingPending,
+  startRecordingError,
+  exportProjectPending,
+  exportProjectError,
+  renameDialogOpen,
+  renameDraft,
+  renameDisabledReason,
+  applyPending,
+  applyError,
+  deleteDialogOpen,
+  deletePending,
+  deleteError,
+  taskDetailsOpen,
+  externalExecutions,
+  projectTasksPending,
+  projectTasksError,
+  cancelTaskPending,
+  visibleMutationError,
+  visibleQueryError,
+  onChangeSourceFitMode,
+  onConfirmFitEdit,
+  onCloseFitEdit,
+  onConfirmRecording,
+  onCloseRecording,
+  onChangeExportDraft,
+  onConfirmExport,
+  onCloseExport,
+  onDismissExportError,
+  onChangeRenameDraft,
+  onConfirmRename,
+  onCloseRename,
+  onConfirmDelete,
+  onCloseDelete,
+  onCloseTasks,
+  onCancelExecution,
+  onOpenOutputs,
+  isRetryExecutionDisabled,
+  onRetryExecution,
+  onRefetchProjectTasks,
+  onResetMutationErrors,
+  onRetryFailedQueries,
+  onDismissQueryError,
+}: ProjectWorkspaceDialogsProps) {
+  const pendingFitResolution = pendingFitEdit === null || exportRangeStart === null || exportRangeEnd === null
+    ? null
+    : resolveSourceMediaFit({
+        sourceRange: pendingFitEdit.sourceRange,
+        sequenceRange: { start: exportRangeStart, end: exportRangeEnd },
+        mediaDuration: mediaAssetEditDuration(pendingFitEdit.asset) ?? 0,
+        mode: sourceFitMode,
+      });
+  const mutationErrorDetail = dataErrorMessage(visibleMutationError);
+  const queryErrorDetail = dataErrorMessage(visibleQueryError);
+
+  return (
+    <>
+      <Dialog
+        open={pendingFitEdit !== null}
+        title={<Trans>两个选段时长不同</Trans>}
+        confirmLabel={<Trans>应用四点编辑</Trans>}
+        confirmDisabled={pendingFitResolution === null}
+        onConfirm={onConfirmFitEdit}
+        onClose={onCloseFitEdit}
+      >
+        <p className="mb-3"><Trans>素材选段与时间线选段长度不同，请选择处理方式。</Trans></p>
+        <div className="space-y-2">
+          {([
+            ['fit_to_fill', t`更改片段速度（Fit to Fill）`],
+            ['trim_head', t`裁切片段头部（左侧）`],
+            ['trim_tail', t`裁切片段尾部（右侧）`],
+            ['ignore_sequence_in', t`忽略时间线入点`],
+            ['ignore_sequence_out', t`忽略时间线出点`],
+          ] as const).map(([mode, label]) => {
+            const available = pendingFitEdit !== null && exportRangeStart !== null && exportRangeEnd !== null
+              && resolveSourceMediaFit({
+                sourceRange: pendingFitEdit.sourceRange,
+                sequenceRange: { start: exportRangeStart, end: exportRangeEnd },
+                mediaDuration: mediaAssetEditDuration(pendingFitEdit.asset) ?? 0,
+                mode,
+              }) !== null;
+            const selected = sourceFitMode === mode;
+            return (
+              <Surface key={mode} asChild interactive={available} selected={selected}>
+                <label
+                  className={cn(
+                    'flex items-center gap-2 rounded-sm px-3 py-2 text-xs focus-within:outline focus-within:outline-2 focus-within:outline-accent',
+                    !available && 'cursor-not-allowed opacity-45',
+                  )}
+                >
+                  <input
+                    type="radio"
+                    name="source-fit-mode"
+                    value={mode}
+                    checked={selected}
+                    disabled={!available}
+                    className="sr-only"
+                    onChange={() => onChangeSourceFitMode(mode)}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'grid size-3.5 flex-none place-items-center rounded-full border',
+                      selected ? 'border-accent' : 'border-neutral-400',
+                    )}
+                  >
+                    {selected ? <span className="size-2 rounded-full bg-accent" /> : null}
+                  </span>
+                  <span>{label}</span>
+                </label>
+              </Surface>
+            );
+          })}
+        </div>
+      </Dialog>
+      <RecordingConfirmDialog
+        projectId={current.id}
+        revision={current.revision}
+        open={externalConfirm?.kind === 'recording'}
+        clips={externalConfirm?.kind === 'recording'
+          ? externalConfirm.clipIds.flatMap((clipId) => clipById.get(clipId) ?? [])
+          : []}
+        selectedClipIds={selectedClipIds}
+        busy={startRecordingPending}
+        error={startRecordingError === null ? null : dataErrorMessage(startRecordingError) ?? t`启动录制失败，请检查录制环境后重试。`}
+        confirmDisabled={deliveryGatePending
+          || externalConfirm?.kind !== 'recording'
+          || externalConfirm.clipIds.some((clipId) => !recordableClipIds.includes(clipId))
+          || startRecordingPending}
+        confirmDisabledReason={deliveryGatePending ? t`正在检查交付状态` : undefined}
+        onConfirm={onConfirmRecording}
+        onClose={onCloseRecording}
+      />
+      <Dialog
+        open={externalConfirm?.kind === 'export'}
+        title={<Trans>导出设置</Trans>}
+        confirmLabel={<Trans>开始导出</Trans>}
+        busy={exportProjectPending}
+        confirmDisabled={deliveryGatePending
+          || currentDeliveryGate?.ready !== true
+          || externalConfirm?.kind !== 'export'
+          || (externalConfirm.draft.sourceRange === 'in_out' && !hasExportRange)
+          || exportProjectPending}
+        confirmDisabledReason={deliveryGatePending
+          ? t`正在检查交付状态`
+          : currentDeliveryGate?.ready !== true
+            ? t`时间线仍有未就绪素材`
+            : externalConfirm?.kind === 'export' && externalConfirm.draft.sourceRange === 'in_out' && !hasExportRange
+              ? t`请先在时间轴上设置有效的入点和出点`
+              : undefined}
+        onConfirm={onConfirmExport}
+        onClose={onCloseExport}
+      >
+        {externalConfirm?.kind !== 'export' ? <span /> : (
+          <div className="space-y-4 text-sm">
+            <section className="grid grid-cols-[112px_minmax(0,1fr)] gap-x-3 gap-y-2 border-b border-divider pb-4">
+              <span className="text-neutral-500"><Trans>格式</Trans></span>
+              <strong className="font-medium">H.264 · MP4</strong>
+              <span className="text-neutral-500"><Trans>序列</Trans></span>
+              <span className="font-mono">{current.document.width}×{current.document.height} · {current.document.fps} fps</span>
+            </section>
+            <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3">
+              <Trans>编码性能</Trans>
+              <NativeSelect
+                aria-label={t`编码性能`}
+                disabled={exportProjectPending}
+                value={externalConfirm.draft.encoder}
+                onChange={(event) => onChangeExportDraft({
+                  ...externalConfirm.draft,
+                  encoder: event.currentTarget.value as ProjectExportDraft['encoder'],
+                })}
+              >
+                <option value="auto"><Trans>自动（硬件优先，软件回退）</Trans></option>
+                <option value="libopenh264"><Trans>软件编码</Trans></option>
+              </NativeSelect>
+            </label>
+            <label className="grid grid-cols-[112px_minmax(0,1fr)_44px] items-center gap-3">
+              <Trans>质量</Trans>
+              <input
+                type="range"
+                min={1}
+                max={100}
+                step={1}
+                disabled={exportProjectPending}
+                className="min-w-0 accent-accent"
+                aria-label={t`导出质量`}
+                aria-describedby="export-quality-help"
+                value={externalConfirm.draft.quality}
+                onChange={(event) => onChangeExportDraft({
+                  ...externalConfirm.draft,
+                  quality: event.currentTarget.valueAsNumber,
+                })}
+              />
+              <span className="text-right font-mono">{externalConfirm.draft.quality}</span>
+            </label>
+            <label className="grid grid-cols-[112px_minmax(0,1fr)] items-center gap-3">
+              <Trans>源范围</Trans>
+              <NativeSelect
+                aria-label={t`导出源范围`}
+                aria-describedby={!hasExportRange ? 'export-range-help' : undefined}
+                disabled={exportProjectPending}
+                value={externalConfirm.draft.sourceRange}
+                onChange={(event) => onChangeExportDraft({
+                  ...externalConfirm.draft,
+                  sourceRange: event.currentTarget.value as ProjectExportDraft['sourceRange'],
+                })}
+              >
+                <option value="sequence"><Trans>完整序列</Trans> · {formatMillisecondTimecode(current.document.duration_seconds)}</option>
+                <option value="in_out" disabled={!hasExportRange}>
+                  <Trans>序列入点到出点</Trans>{!hasExportRange || exportRangeStart === null || exportRangeEnd === null
+                    ? ''
+                    : ` · ${formatMillisecondTimecode(exportRangeStart)}–${formatMillisecondTimecode(exportRangeEnd)}`}
+                </option>
+              </NativeSelect>
+            </label>
+            {!hasExportRange ? <p id="export-range-help" className="text-base text-neutral-600"><Trans>要导出部分序列，请先在时间轴上用 I 和 O 设置入点、出点。</Trans></p> : null}
+            <p id="export-quality-help" className="text-base text-neutral-600"><Trans>质量越高，画质越好，文件通常越大。</Trans></p>
+            {exportProjectError === null ? null : (
+              <Alert variant="danger" onDismiss={onDismissExportError}>
+                {dataErrorMessage(exportProjectError) ?? t`启动导出失败，请检查编码环境和交付状态后重试。`}
+              </Alert>
+            )}
+          </div>
+        )}
+      </Dialog>
+      <Dialog
+        open={renameDialogOpen}
+        title={<Trans>重命名作品</Trans>}
+        confirmLabel={<Trans>保存名称</Trans>}
+        busy={applyPending}
+        confirmDisabled={renameDisabledReason !== undefined}
+        confirmDisabledReason={renameDisabledReason}
+        onConfirm={onConfirmRename}
+        onClose={onCloseRename}
+      >
+        <div className="flex flex-col gap-3">
+          <label className="flex flex-col gap-1.5 text-sm">
+            <span className="text-xs text-neutral-600"><Trans>作品名称</Trans></span>
+            <Input
+              autoFocus
+              size="md"
+              ground="bg"
+              maxLength={120}
+              disabled={applyPending}
+              aria-label={t`作品名称`}
+              value={renameDraft}
+              onChange={(event) => onChangeRenameDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  onConfirmRename();
+                }
+              }}
+            />
+          </label>
+          {applyError === null ? null : (
+            <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: onConfirmRename, disabled: applyPending }}>
+              {dataErrorMessage(applyError) ?? t`没能重命名作品，请重试。`}
+            </Alert>
+          )}
+        </div>
+      </Dialog>
+      <Dialog
+        open={deleteDialogOpen}
+        tone="destructive"
+        title={<Trans>删除这个作品？</Trans>}
+        confirmLabel={<Trans>删除作品</Trans>}
+        busy={deletePending}
+        onConfirm={onConfirmDelete}
+        onClose={onCloseDelete}
+      >
+        <div className="flex flex-col gap-3">
+          <p className="break-words leading-normal">
+            <Trans>「{current.name}」及其时间轴编辑记录会被永久删除，无法恢复。</Trans>
+          </p>
+          {deleteError === null ? null : (
+            <Alert variant="danger" action={{ label: <Trans>重试</Trans>, onAction: onConfirmDelete, disabled: deletePending }}>
+              {dataErrorMessage(deleteError) ?? t`没能删除作品，请重试。`}
+            </Alert>
+          )}
+        </div>
+      </Dialog>
+      <Drawer
+        open={taskDetailsOpen}
+        title={<Trans>作品任务</Trans>}
+        description={current.name}
+        width="standard"
+        onClose={onCloseTasks}
+        footer={
+          <Button asChild variant="secondary" size="sm" block>
+            <RouteLink to="/tasks" className="no-underline" onClick={onCloseTasks}>
+              <Trans>查看全部任务</Trans>
+            </RouteLink>
+          </Button>
+        }
+      >
+        <div className="space-y-4">
+          {externalExecutions.map((execution) => (
+            <ProjectExecutionCard
+              key={execution.id}
+              execution={execution}
+              pending={cancelTaskPending}
+              onCancel={onCancelExecution}
+              onOpenOutputs={onOpenOutputs}
+              retryDisabled={isRetryExecutionDisabled(execution)}
+              retryDisabledReason={execution.kind === 'recording' ? recordDisabledReason : exportDisabledReason}
+              onRetry={onRetryExecution}
+            />
+          ))}
+          {projectTasksError ? <Alert variant="danger" action={{ label: <Trans>重新加载</Trans>, onAction: onRefetchProjectTasks }}><Trans>无法读取作品任务。</Trans></Alert>
+            : externalExecutions.length === 0 ? <p className="text-sm text-neutral-600">{projectTasksPending ? <Trans>正在读取任务…</Trans> : <Trans>此作品尚无录制或导出任务。</Trans>}</p> : null}
+        </div>
+      </Drawer>
+      {visibleMutationError === null ? null : (
+        <Alert
+          /* Floats over the dock so a failed edit never reflows the timeline
+             the user is working in. */
+          className="fixed left-1/2 top-[calc(var(--h-titlebar)+var(--h-topbar)+0.5rem)] z-30 w-[min(40rem,calc(100%-2rem))] -translate-x-1/2 shadow-[var(--shadow-lg)]"
+          variant="danger"
+          detail={mutationErrorDetail ?? <Trans>检查作品版本、录制环境和交付状态后重试。</Trans>}
+          onDismiss={onResetMutationErrors}
+        >
+          <Trans>操作没有完成</Trans>
+        </Alert>
+      )}
+      {visibleMutationError !== null || visibleQueryError === null ? null : (
+        <Alert
+          className="fixed left-1/2 top-[calc(var(--h-titlebar)+var(--h-topbar)+0.5rem)] z-30 w-[min(40rem,calc(100%-2rem))] -translate-x-1/2 shadow-[var(--shadow-lg)]"
+          variant="warning"
+          detail={queryErrorDetail ?? <Trans>部分作品状态暂时无法读取，可以重试加载。</Trans>}
+          action={{ label: <Trans>重新加载</Trans>, onAction: onRetryFailedQueries }}
+          onDismiss={onDismissQueryError}
+        >
+          <Trans>作品状态读取失败</Trans>
+        </Alert>
+      )}
+    </>
+  );
+}

@@ -2,7 +2,7 @@
 //! clip-event emission (`WPN_DROP_MAG`, muzzle/shell cues), Dual Berettas dual-grip,
 //! secondary holster/back/C4 mounts, and dropped ground weapon transforms.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
 use vibe_cs_source_assets::{
@@ -45,6 +45,64 @@ const LADDER_ENTER_END: f32 = 0.10;
 const STANCE_ENTER_START: f32 = -0.04;
 const STANCE_ENTER_END: f32 = 0.12;
 const JUMP_HOLD_PHASE: f32 = 0.82;
+
+// Reload magazine-drop and bolt-cycle fallback phases matching `968dc392:playerPose.ts::POSE_CONFIG.reload`.
+pub const FALLBACK_PISTOL_DROP_PHASE: f32 = 0.16;
+pub const FALLBACK_RIFLE_DROP_PHASE: f32 = 0.24;
+pub const DEFAULT_BOLT_OFFSET_PHASE: f32 = 0.375;
+pub const MAGAZINE_LIFETIME_SEC: f32 = 10.0;
+
+/// Returns `true` when `item` uses shell-by-shell staged reload or is a revolver (no dropped mag).
+#[must_use]
+pub const fn is_staged_reload_or_revolver(item: Option<u16>) -> bool {
+    matches!(item, Some(25 | 29 | 35 | 64))
+}
+
+/// Returns `true` when `item` is a bolt-action sniper rifle (AWP = 9, SSG 08 = 40).
+#[must_use]
+pub const fn is_bolt_action_weapon(item: Option<u16>) -> bool {
+    matches!(item, Some(9 | 40))
+}
+
+/// Returns `true` if a clip event represents a shell-ejection / bolt-cycle marker.
+#[must_use]
+pub fn is_shell_event(event: &NativeClipEvent) -> bool {
+    event
+        .strings
+        .get("m_attachmentPoint0")
+        .is_some_and(|v| v == "shell_eject")
+        || event.name.to_ascii_lowercase().contains("shell")
+}
+
+/// Computes the normalized reload magazine-drop phase for `track`, falling back to
+/// `WPN_RELOAD_ADD_AMMO * 0.5` or CS2's exact pistol (`0.16`) / rifle (`0.24`) phase when
+/// no explicit `WPN_DROP_MAG` event is authored on the clip.
+#[must_use]
+pub fn reload_mag_drop_phase(track: &NativePoseTrack, is_pistol: bool) -> f32 {
+    if let Some(ev) = track.events.iter().find(|e| e.name == "WPN_DROP_MAG") {
+        return ev.start;
+    }
+    if let Some(insert) = track.events.iter().find(|e| e.name == "WPN_RELOAD_ADD_AMMO") {
+        return insert.start * 0.5;
+    }
+    if is_pistol {
+        FALLBACK_PISTOL_DROP_PHASE
+    } else {
+        FALLBACK_RIFLE_DROP_PHASE
+    }
+}
+
+/// Computes the bolt-cycle offset in seconds for a fire/bolt clip, falling back to
+/// `DEFAULT_BOLT_OFFSET_PHASE` (`0.375`) when no shell event is authored on `track`.
+#[must_use]
+pub fn bolt_offset_seconds(track: &NativePoseTrack) -> f32 {
+    let phase = track
+        .events
+        .iter()
+        .find(|e| is_shell_event(e))
+        .map_or(DEFAULT_BOLT_OFFSET_PHASE, |e| e.start);
+    track.duration * phase
+}
 
 // Spine aim distribution constants.
 const AIM_MAX_PITCH_DEG: f32 = 70.0;
@@ -1053,7 +1111,9 @@ impl PlayerAnimManager {
             &mut weapon_tracks,
         );
 
-        // Emit clip events when weapon action phase advances across event timestamps.
+        // Emit clip events when weapon action phase advances across event timestamps,
+        // including CS2 fallback magazine-drop (0.16 pistol / 0.24 rifle) and bolt-cycle (0.375)
+        // phases when the reload/fire clip lacks explicit authored clip markers.
         if let Some(clip_name) = &weapon_tracks.first_clip
             && let Some(track) = rig.kit.action_clips.get(clip_name)
         {
@@ -1069,6 +1129,53 @@ impl PlayerAnimManager {
                         emitted_events.push(EmittedClipEvent {
                             clip_name: clip_name.clone(),
                             event: ev.clone(),
+                            normalized_phase: cur_phase,
+                        });
+                    }
+                }
+
+                let resolved_item = input.weapon_item.or_else(|| weapon_entry.map(|w| w.item));
+                if let Some(w_act) = input.weapon_action.as_ref() {
+                    if matches!(w_act.kind, WeaponActionKind::Reload)
+                        && !is_staged_reload_or_revolver(resolved_item)
+                        && !track.events.iter().any(|e| e.name == "WPN_DROP_MAG")
+                    {
+                        let fallback_phase =
+                            reload_mag_drop_phase(track, pose_class == NativePoseClass::Pistol);
+                        if fallback_phase > prev_phase && fallback_phase <= cur_phase {
+                            emitted_events.push(EmittedClipEvent {
+                                clip_name: clip_name.clone(),
+                                event: NativeClipEvent {
+                                    class: "FallbackReloadMagDrop".to_owned(),
+                                    name: "WPN_DROP_MAG".to_owned(),
+                                    start: fallback_phase,
+                                    duration: MAGAZINE_LIFETIME_SEC,
+                                    strings: BTreeMap::new(),
+                                },
+                                normalized_phase: cur_phase,
+                            });
+                        }
+                    }
+
+                    let is_bolt_action = matches!(w_act.kind, WeaponActionKind::Fire)
+                        || matches!(&w_act.kind, WeaponActionKind::Named(b) if b.eq_ignore_ascii_case("bolt"));
+                    if is_bolt_action
+                        && is_bolt_action_weapon(resolved_item)
+                        && !track.events.iter().any(is_shell_event)
+                        && DEFAULT_BOLT_OFFSET_PHASE > prev_phase
+                        && DEFAULT_BOLT_OFFSET_PHASE <= cur_phase
+                    {
+                        let mut strings = BTreeMap::new();
+                        strings.insert("m_attachmentPoint0".to_owned(), "shell_eject".to_owned());
+                        emitted_events.push(EmittedClipEvent {
+                            clip_name: clip_name.clone(),
+                            event: NativeClipEvent {
+                                class: "FallbackBoltCycle".to_owned(),
+                                name: "WPN_BOLT_CYCLE".to_owned(),
+                                start: DEFAULT_BOLT_OFFSET_PHASE,
+                                duration: 0.0,
+                                strings,
+                            },
                             normalized_phase: cur_phase,
                         });
                     }
@@ -2145,5 +2252,146 @@ mod tests {
         // 3. Backward seek resets animation state cleanly.
         mgr.sync_timeline(32.0, Some(1));
         assert!(mgr.state("t1").is_none());
+    }
+
+    #[test]
+    fn animgraph2_reload_and_bolt_fallback_phases_match_cs2_baseline() {
+        let mut kit = synthetic_kit();
+        let template_frames = kit.action_clips.get("reload_ak47").unwrap().frames.clone();
+
+        // Reload clips with NO authored WPN_DROP_MAG events.
+        kit.action_clips.insert(
+            "reload_glock_no_ev".to_owned(),
+            NativePoseTrack {
+                skeleton_id: 0,
+                duration: 2.0,
+                fps: 30.0,
+                additive: false,
+                frames: template_frames.clone(),
+                secondary: Vec::new(),
+                events: Vec::new(),
+            },
+        );
+        kit.action_clips.insert(
+            "reload_m4_no_ev".to_owned(),
+            NativePoseTrack {
+                skeleton_id: 0,
+                duration: 2.0,
+                fps: 30.0,
+                additive: false,
+                frames: template_frames.clone(),
+                secondary: Vec::new(),
+                events: Vec::new(),
+            },
+        );
+        kit.action_clips.insert(
+            "fire_awp_no_ev".to_owned(),
+            NativePoseTrack {
+                skeleton_id: 0,
+                duration: 1.6,
+                fps: 30.0,
+                additive: false,
+                frames: template_frames,
+                secondary: Vec::new(),
+                events: Vec::new(),
+            },
+        );
+        kit.weapons.push(NativeWeaponEntry {
+            item: 4,
+            name: "weapon_glock".to_owned(),
+            pose_class: NativePoseClass::Pistol,
+            delta: None,
+            fire: None,
+            reload: Some(NativeWeaponReload {
+                stand: "reload_glock_no_ev".to_owned(),
+                crouch: "reload_glock_no_ev".to_owned(),
+            }),
+            world_actions: BTreeMap::new(),
+            viewmodel_actions: BTreeMap::new(),
+            model: "weapons/models/glock18/weapon_pist_glock18.vmdl".to_owned(),
+        });
+        kit.weapons.push(NativeWeaponEntry {
+            item: 16,
+            name: "weapon_m4a1".to_owned(),
+            pose_class: NativePoseClass::Rifle,
+            delta: None,
+            fire: None,
+            reload: Some(NativeWeaponReload {
+                stand: "reload_m4_no_ev".to_owned(),
+                crouch: "reload_m4_no_ev".to_owned(),
+            }),
+            world_actions: BTreeMap::new(),
+            viewmodel_actions: BTreeMap::new(),
+            model: "weapons/models/m4a4/weapon_rif_m4a4.vmdl".to_owned(),
+        });
+        kit.weapons.push(NativeWeaponEntry {
+            item: 9,
+            name: "weapon_awp".to_owned(),
+            pose_class: NativePoseClass::Rifle,
+            delta: None,
+            fire: Some("fire_awp_no_ev".to_owned()),
+            reload: None,
+            world_actions: BTreeMap::new(),
+            viewmodel_actions: BTreeMap::new(),
+            model: "weapons/models/awp/weapon_snip_awp.vmdl".to_owned(),
+        });
+
+        let rig = AnimRig::from_kit(kit).expect("build rig");
+        assert!((bolt_offset_seconds(rig.kit.action_clips.get("fire_awp_no_ev").unwrap()) - 1.6 * 0.375).abs() < 1e-5);
+
+        let mut mgr = PlayerAnimManager::new();
+        let base_input = |player_id: &'static str, tick: f64, item: u16, kind: WeaponActionKind, age: f32| PlayerAnimInput {
+            player_id,
+            tick,
+            tick_rate: 64.0,
+            round_id: Some(1),
+            alive: true,
+            position: [0.0, 0.0, 0.0],
+            velocity: Some([0.0, 0.0, 0.0]),
+            yaw: 0.0,
+            pitch: 0.0,
+            duck: 0.0,
+            on_ground: true,
+            on_ladder: false,
+            planting: false,
+            defusing: false,
+            flashed: false,
+            weapon_item: Some(item),
+            weapon_name: None,
+            weapon_action: Some(WeaponActionSample {
+                kind,
+                age,
+                remaining: 2.0,
+                hold: false,
+            }),
+            flinch: None,
+            corpse: None,
+            death_age_sec: 0.0,
+        };
+
+        // Pistol fallback drop phase = 0.16 (0.32s on 2.0s clip), magazine lifetime = 10.0s.
+        let g0 = mgr.update_player(&rig, &base_input("p_glock", 10.0, 4, WeaponActionKind::Reload, 0.2));
+        assert_eq!(g0.emitted_events.len(), 0);
+        let g1 = mgr.update_player(&rig, &base_input("p_glock", 18.0, 4, WeaponActionKind::Reload, 0.36));
+        assert_eq!(g1.emitted_events.len(), 1);
+        assert_eq!(g1.emitted_events[0].event.name, "WPN_DROP_MAG");
+        assert!((g1.emitted_events[0].event.start - FALLBACK_PISTOL_DROP_PHASE).abs() < 1e-5);
+        assert!((g1.emitted_events[0].event.duration - MAGAZINE_LIFETIME_SEC).abs() < 1e-5);
+
+        // Rifle fallback drop phase = 0.24 (0.48s on 2.0s clip).
+        let m0 = mgr.update_player(&rig, &base_input("p_m4", 18.0, 16, WeaponActionKind::Reload, 0.40));
+        assert_eq!(m0.emitted_events.len(), 0);
+        let m1 = mgr.update_player(&rig, &base_input("p_m4", 24.0, 16, WeaponActionKind::Reload, 0.52));
+        assert_eq!(m1.emitted_events.len(), 1);
+        assert_eq!(m1.emitted_events[0].event.name, "WPN_DROP_MAG");
+        assert!((m1.emitted_events[0].event.start - FALLBACK_RIFLE_DROP_PHASE).abs() < 1e-5);
+
+        // Bolt-action sniper fallback bolt cycle phase = 0.375 (0.60s on 1.6s clip).
+        let a0 = mgr.update_player(&rig, &base_input("p_awp", 24.0, 9, WeaponActionKind::Fire, 0.48));
+        assert_eq!(a0.emitted_events.len(), 0);
+        let a1 = mgr.update_player(&rig, &base_input("p_awp", 32.0, 9, WeaponActionKind::Fire, 0.64));
+        assert_eq!(a1.emitted_events.len(), 1);
+        assert_eq!(a1.emitted_events[0].event.name, "WPN_BOLT_CYCLE");
+        assert!((a1.emitted_events[0].event.start - DEFAULT_BOLT_OFFSET_PHASE).abs() < 1e-5);
     }
 }

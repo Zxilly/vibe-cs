@@ -5,6 +5,7 @@ import type { Scene3DMode } from './types';
 export type NativeQualityLevel = 'off' | 'medium' | 'high';
 export type NativeShadowMode = 'sun' | 'all';
 export type NativeMsaaSamples = 1 | 2 | 4;
+export type NativeFlashMode = 'observer' | 'inEye';
 
 export interface NativeRendererInfo {
   readonly adapterName: string;
@@ -82,9 +83,11 @@ export interface NativePlayerState {
   readonly viewPunch?: readonly [number, number, number];
   readonly zoomLevel?: number;
   readonly flashAlpha?: number;
+  readonly flashMaxAlpha?: number;
   readonly flashDuration?: number;
   readonly flashRemaining?: number;
   readonly flashOnsetTick?: number | null;
+  readonly flashCaptureOnsetTick?: number | null;
   readonly leftHanded?: boolean;
   readonly viewmodelFov?: number | null;
   readonly reloading?: boolean;
@@ -135,6 +138,15 @@ export interface NativeBombState {
   readonly holderId?: string | null;
 }
 
+export interface NativeDroppedWeapon {
+  readonly id?: string | null;
+  readonly itemDef?: number | null;
+  readonly weapon?: string | null;
+  readonly position: readonly [number, number, number];
+  readonly angles?: readonly [number, number, number];
+  readonly paint?: NativePaintState | null;
+}
+
 export type NativeCombatEvent =
   | {
     readonly kind: 'fire';
@@ -180,6 +192,19 @@ export type NativeCombatEvent =
     readonly grenade: string;
     readonly position: readonly [number, number, number];
     readonly team?: string | null;
+  }
+  | {
+    readonly kind: 'breakable';
+    readonly tick: number;
+    readonly entityIndex: number;
+    readonly position: readonly [number, number, number];
+    readonly halfExtents?: readonly [number, number, number] | null;
+  }
+  | {
+    readonly kind: 'bomb';
+    readonly tick: number;
+    readonly event: 'planted' | 'exploded' | 'defused';
+    readonly position: readonly [number, number, number];
   };
 
 export interface NativeCameraSample {
@@ -205,6 +230,7 @@ export interface NativeSceneFrameSnapshot {
   readonly tick: number;
   readonly tickRate: number;
   readonly roundNumber?: number | null;
+  readonly flashMode?: NativeFlashMode;
   readonly mode: Scene3DMode | null;
   readonly selectedPlayerId: string | null;
   readonly showPlayers: boolean;
@@ -219,7 +245,10 @@ export interface NativeSceneFrameSnapshot {
   readonly tracers: readonly NativeTracerState[];
   readonly bomb: NativeBombState | null;
   readonly dynamicProps: readonly NativePropState[];
+  readonly droppedWeapons?: readonly NativeDroppedWeapon[];
   readonly events?: readonly NativeCombatEvent[];
+  readonly roundDecalEvents?: readonly NativeCombatEvent[];
+  readonly roundDecalRevision?: number;
 }
 
 export type NativeCameraInput =

@@ -8,8 +8,8 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use vibe_cs_source_assets::{
     Cs2AssetStore, Encoding, NativeActorMaterial, NativeAlphaMode, NativeBoneTransform,
-    NativeIronsightOpacity, NativeModelAttachment, NativeModelRole, NativeSkinnedModel,
-    NativeTexture, NativeWeaponLabel, Result as AssetResult,
+    NativeBrdfLut, NativeIronsightOpacity, NativeLocalIbl, NativeModelAttachment, NativeModelRole,
+    NativeSkinnedModel, NativeTexture, NativeWeaponLabel, Result as AssetResult,
 };
 use wgpu::util::DeviceExt;
 
@@ -18,6 +18,7 @@ use crate::{
     animation_rig::DualGripSplit,
     gpu::GpuContext,
     map_gpu::{upload_fallback_textures, upload_native_texture_2d},
+    map_lighting_gpu::GpuReflectionProbe,
     pipelines::{DEPTH_FORMAT, HDR_FORMAT},
 };
 
@@ -227,12 +228,118 @@ pub struct ActorPbrVariant {
     pub additive_left_hand: wgpu::RenderPipeline,
 }
 
+/// Uniform parameters for actor split-sum BRDF LUT + local parallax IBL (`@group(2) @binding(12)`).
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct ActorIblUniforms {
+    /// `[origin_x, origin_y, origin_z, cell_size]` in Source coordinates.
+    pub ibl_origin_cell: [f32; 4],
+    /// `[grid_dx, grid_dy, grid_dz, atlas_columns]`.
+    pub ibl_grid_meta: [f32; 4],
+    /// `[has_local_ibl (0/1), atlas_max_mip, has_brdf_lut (0/1), sky_max_lod]`.
+    pub ibl_flags: [f32; 4],
+}
+
+impl Default for ActorIblUniforms {
+    fn default() -> Self {
+        Self {
+            ibl_origin_cell: [0.0, 0.0, 0.0, 1.0],
+            ibl_grid_meta: [1.0, 1.0, 1.0, 1.0],
+            ibl_flags: [0.0, 0.0, 0.0, 5.0],
+        }
+    }
+}
+
+/// GPU-resident split-sum BRDF LUT and local parallax IBL atlas/grid bound to actor materials.
+pub struct ActorIblResources {
+    pub uniforms: ActorIblUniforms,
+    pub uniform_buf: wgpu::Buffer,
+    pub brdf_lut_view: wgpu::TextureView,
+    pub ibl_atlas_view: wgpu::TextureView,
+    pub ibl_grid_view: wgpu::TextureView,
+    pub probe_indices_buf: wgpu::Buffer,
+    pub probes_buf: wgpu::Buffer,
+    pub has_local_ibl: bool,
+    pub has_brdf_lut: bool,
+    pub probe_count: usize,
+}
+
+impl std::fmt::Debug for ActorIblResources {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ActorIblResources")
+            .field("has_local_ibl", &self.has_local_ibl)
+            .field("has_brdf_lut", &self.has_brdf_lut)
+            .field("probe_count", &self.probe_count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ActorIblResources {
+    /// Creates 1×1 fallback BRDF LUT and IBL resources so actor shaders work with no map loaded.
+    #[must_use]
+    pub fn fallback(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
+        Self::upload(device, queue, None, None, 5.0)
+    }
+
+    /// Uploads a map's [`NativeLocalIbl`] and [`NativeBrdfLut`] (falling back to 1×1 placeholders
+    /// when absent) for 1:1 split-sum BRDF + local parallax IBL shading on actors and viewmodels.
+    #[must_use]
+    pub fn upload(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        local_ibl: Option<&NativeLocalIbl>,
+        environment_brdf: Option<&NativeBrdfLut>,
+        sky_max_lod: f32,
+    ) -> Self {
+        let brdf_src = environment_brdf
+            .or_else(|| local_ibl.and_then(|ibl| ibl.environment_brdf.as_ref()));
+        let (brdf_lut_view, has_brdf_lut) = upload_actor_brdf_lut(device, queue, brdf_src);
+        let (ibl_atlas_view, ibl_grid_view, probe_indices_buf, probes_buf, meta) =
+            upload_actor_local_ibl(device, queue, local_ibl);
+
+        let uniforms = ActorIblUniforms {
+            ibl_origin_cell: [meta.origin[0], meta.origin[1], meta.origin[2], meta.cell_size],
+            ibl_grid_meta: [
+                meta.dims[0] as f32,
+                meta.dims[1] as f32,
+                meta.dims[2] as f32,
+                meta.columns as f32,
+            ],
+            ibl_flags: [
+                if meta.has_ibl { 1.0 } else { 0.0 },
+                meta.max_mip,
+                if has_brdf_lut { 1.0 } else { 0.0 },
+                sky_max_lod.max(0.0),
+            ],
+        };
+        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("actor-ibl-uniform"),
+            contents: bytemuck::bytes_of(&uniforms),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        Self {
+            uniforms,
+            uniform_buf,
+            brdf_lut_view,
+            ibl_atlas_view,
+            ibl_grid_view,
+            probe_indices_buf,
+            probes_buf,
+            has_local_ibl: meta.has_ibl,
+            has_brdf_lut,
+            probe_count: meta.probe_count,
+        }
+    }
+}
+
 /// Complete bind-group layouts and precompiled pipelines for `shaders/actor_pbr.wgsl`.
 pub struct ActorPbrPipelines {
     pub frame_bgl: wgpu::BindGroupLayout,
     pub probes_bgl: wgpu::BindGroupLayout,
     pub material_bgl: wgpu::BindGroupLayout,
     pub shadow_depth_double: wgpu::RenderPipeline,
+    active_ibl: ActorIblResources,
     shader: wgpu::ShaderModule,
     pipeline_layout: wgpu::PipelineLayout,
     variants: HashMap<u32, ActorPbrVariant>,
@@ -372,6 +479,48 @@ impl ActorPbrPipelines {
                 tex2d(9),
                 tex2d_arr(10),
                 tex2d_arr(11),
+                wgpu::BindGroupLayoutEntry {
+                    binding: 12,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                tex2d(13), // brdf_lut (Rg16Float)
+                tex2d(14), // ibl_atlas (Rgb9e5Ufloat)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 15,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Uint,
+                        view_dimension: wgpu::TextureViewDimension::D3,
+                        multisampled: false,
+                    },
+                    count: None,
+                }, // ibl_grid (Rg32Uint 3D)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 16,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }, // ibl_probe_indices
+                wgpu::BindGroupLayoutEntry {
+                    binding: 17,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Storage { read_only: true },
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                }, // ibl_probes
             ],
         });
 
@@ -427,17 +576,49 @@ impl ActorPbrPipelines {
             cache: gpu.pipeline_cache.as_ref(),
         });
 
+        let active_ibl = ActorIblResources::fallback(device, &gpu.queue);
+
         let mut set = Self {
             frame_bgl,
             probes_bgl,
             material_bgl,
             shadow_depth_double,
+            active_ibl,
             shader,
             pipeline_layout,
             variants: HashMap::new(),
         };
         set.ensure_variant(gpu, gpu.sample_count);
         set
+    }
+
+    /// Returns the active map BRDF LUT + local parallax IBL resources (or 1×1 fallbacks).
+    #[must_use]
+    pub fn active_ibl(&self) -> &ActorIblResources {
+        &self.active_ibl
+    }
+
+    /// Uploads and activates a loaded map's split-sum BRDF LUT and local parallax IBL probes
+    /// for all subsequent [`GpuCosmeticModel::upload`] and [`GpuCosmeticModel::rebind_ibl`] calls.
+    pub fn set_map_ibl(
+        &mut self,
+        gpu: &GpuContext,
+        local_ibl: Option<&NativeLocalIbl>,
+        environment_brdf: Option<&NativeBrdfLut>,
+        sky_max_lod: f32,
+    ) {
+        self.active_ibl = ActorIblResources::upload(
+            &gpu.device,
+            &gpu.queue,
+            local_ibl,
+            environment_brdf,
+            sky_max_lod,
+        );
+    }
+
+    /// Resets actor IBL bindings back to 1×1 fallback resources (e.g. when unloading a map).
+    pub fn clear_map_ibl(&mut self, gpu: &GpuContext) {
+        self.active_ibl = ActorIblResources::fallback(&gpu.device, &gpu.queue);
     }
 
     pub fn ensure_variant(&mut self, gpu: &GpuContext, samples: u32) {
@@ -616,6 +797,108 @@ impl ActorPbrPipelines {
     }
 }
 
+#[derive(Debug, Clone)]
+struct ActorMaterialTextureViews {
+    albedo: wgpu::TextureView,
+    normal: wgpu::TextureView,
+    ao: wgpu::TextureView,
+    rm: wgpu::TextureView,
+    aniso: wgpu::TextureView,
+    skin_mask: wgpu::TextureView,
+    skin_falloff: wgpu::TextureView,
+    eye_albedo: wgpu::TextureView,
+    eye_mask: wgpu::TextureView,
+    sticker_data: wgpu::TextureView,
+    sticker_color: wgpu::TextureView,
+}
+
+fn create_actor_material_bind_group(
+    device: &wgpu::Device,
+    pipelines: &ActorPbrPipelines,
+    mat_buf: &wgpu::Buffer,
+    views: &ActorMaterialTextureViews,
+) -> wgpu::BindGroup {
+    let ibl = pipelines.active_ibl();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("actor-pbr-mat-bg"),
+        layout: &pipelines.material_bgl,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: mat_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&views.albedo),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&views.normal),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&views.ao),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&views.rm),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&views.aniso),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&views.skin_mask),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&views.skin_falloff),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&views.eye_albedo),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&views.eye_mask),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::TextureView(&views.sticker_data),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(&views.sticker_color),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: ibl.uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::TextureView(&ibl.brdf_lut_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: wgpu::BindingResource::TextureView(&ibl.ibl_atlas_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 15,
+                resource: wgpu::BindingResource::TextureView(&ibl.ibl_grid_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 16,
+                resource: ibl.probe_indices_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 17,
+                resource: ibl.probes_buf.as_entire_binding(),
+            },
+        ],
+    })
+}
+
 /// One draw call within a [`GpuCosmeticModel`].
 #[derive(Debug)]
 pub struct GpuCosmeticDraw {
@@ -623,6 +906,7 @@ pub struct GpuCosmeticDraw {
     pub index_count: u32,
     pub material_bg: wgpu::BindGroup,
     pub material_buf: wgpu::Buffer,
+    material_views: ActorMaterialTextureViews,
     pub base_uniforms: ActorPbrMaterialUniforms,
     pub alpha_mode: NativeAlphaMode,
     pub additive: bool,
@@ -715,6 +999,7 @@ impl GpuCosmeticModel {
         let mut mat_entries: Vec<(
             wgpu::BindGroup,
             wgpu::Buffer,
+            ActorMaterialTextureViews,
             ActorPbrMaterialUniforms,
             &NativeActorMaterial,
         )> = Vec::with_capacity(model.materials.len());
@@ -886,61 +1171,21 @@ impl GpuCosmeticModel {
                 contents: bytemuck::bytes_of(&uniforms),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             });
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("actor-pbr-mat-bg"),
-                layout: &pipelines.material_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: mat_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&albedo_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&normal_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(&ao_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&rm_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 5,
-                        resource: wgpu::BindingResource::TextureView(&aniso_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 6,
-                        resource: wgpu::BindingResource::TextureView(&skin_mask_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 7,
-                        resource: wgpu::BindingResource::TextureView(&skin_falloff_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 8,
-                        resource: wgpu::BindingResource::TextureView(&eye_albedo_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 9,
-                        resource: wgpu::BindingResource::TextureView(&eye_mask_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 10,
-                        resource: wgpu::BindingResource::TextureView(&sticker_data_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 11,
-                        resource: wgpu::BindingResource::TextureView(&sticker_color_view),
-                    },
-                ],
-            });
-            mat_entries.push((bg, mat_buf, uniforms, mat));
+            let views = ActorMaterialTextureViews {
+                albedo: albedo_view,
+                normal: normal_view,
+                ao: ao_view,
+                rm: rm_view,
+                aniso: aniso_view,
+                skin_mask: skin_mask_view,
+                skin_falloff: skin_falloff_view,
+                eye_albedo: eye_albedo_view,
+                eye_mask: eye_mask_view,
+                sticker_data: sticker_data_view,
+                sticker_color: sticker_color_view,
+            };
+            let bg = create_actor_material_bind_group(device, pipelines, &mat_buf, &views);
+            mat_entries.push((bg, mat_buf, views, uniforms, mat));
         }
 
         let smooth_normals = compute_welded_smooth_normals(&model.positions, &model.indices);
@@ -991,12 +1236,13 @@ impl GpuCosmeticModel {
             .draws
             .iter()
             .filter_map(|d| {
-                let (bg, buf, uniforms, mat) = mat_entries.get(d.material)?;
+                let (bg, buf, views, uniforms, mat) = mat_entries.get(d.material)?;
                 Some(GpuCosmeticDraw {
                     first_index: d.first_index,
                     index_count: d.index_count,
                     material_bg: bg.clone(),
                     material_buf: buf.clone(),
+                    material_views: views.clone(),
                     base_uniforms: *uniforms,
                     alpha_mode: mat.alpha_mode,
                     additive: mat.additive,
@@ -1084,6 +1330,19 @@ impl GpuCosmeticModel {
         }
     }
 
+    /// Rebinds all material bind groups in this model to the active BRDF LUT and local parallax
+    /// IBL stored on `pipelines` (call once after loading or unloading a map).
+    pub fn rebind_ibl(&mut self, device: &wgpu::Device, pipelines: &ActorPbrPipelines) {
+        for draw in &mut self.draws {
+            draw.material_bg = create_actor_material_bind_group(
+                device,
+                pipelines,
+                &draw.material_buf,
+                &draw.material_views,
+            );
+        }
+    }
+
     /// Updates world-space raytraced eyeball matrices for character models with `eyeballs`.
     pub fn update_eye_transforms(
         &mut self,
@@ -1143,6 +1402,18 @@ const CHARM_MOUNT_CLEARANCE_EPS: f32 = 0.005;
 const CHARM_MIN_GRAVITY_Y: f32 = -0.4;
 const CHARM_BISECTION_STEPS: usize = 10;
 
+// Exact charm swing inertia constants from `968dc392:viewmodelRenderer.ts::VIEWMODEL_CONFIG.charm`.
+pub const CHARM_INERTIA_LATERAL_GAIN: f32 = 0.035;
+pub const CHARM_INERTIA_FORWARD_GAIN: f32 = 0.018;
+pub const CHARM_INERTIA_MAX_YAW_RATE_DEG_PER_SEC: f32 = 480.0;
+pub const CHARM_INERTIA_MAX_PITCH_RATE_DEG_PER_SEC: f32 = 320.0;
+pub const CHARM_INERTIA_TELEPORT_SPEED_THRESHOLD: f32 = 900.0;
+pub const CHARM_INERTIA_ACCEL_CLAMP: f32 = 350.0;
+pub const CHARM_INERTIA_ACCEL_GAIN: f32 = 0.004;
+pub const CHARM_INERTIA_RECOIL_GAIN: f32 = 0.48;
+pub const CHARM_INERTIA_MAX_DT_SECONDS: f32 = 0.25;
+pub const CHARM_INERTIA_HISTORY_SECONDS: f32 = CHARM_HISTORY_SEC;
+
 /// Underdamped spring impulse response matching CS2 charm pendulum physics.
 #[must_use]
 pub fn charm_spring_response(age_sec: f32) -> f32 {
@@ -1160,6 +1431,282 @@ pub struct CharmImpulseSample {
     pub age_sec: f32,
     /// Acceleration/recoil vector in renderer Y-up world space.
     pub impulse: Vec3,
+}
+
+/// One replay player motion observation used to reconstruct charm swing impulses.
+#[derive(Debug, Clone, Copy)]
+pub struct CharmMotionSample {
+    pub tick: f64,
+    pub alive: bool,
+    /// Player feet position in Source Z-up coordinates.
+    pub position: [f32; 3],
+    /// Aim yaw in Source degrees.
+    pub yaw: f32,
+    /// Aim pitch in Source degrees.
+    pub pitch: f32,
+    /// Active weapon item definition index (used to reset inertia on weapon switch).
+    pub weapon_item: Option<u32>,
+}
+
+/// One weapon-fire recoil event contributing to charm swing inertia.
+#[derive(Debug, Clone, Copy)]
+pub struct CharmFireSample {
+    pub tick: f64,
+    pub weapon_item: Option<u32>,
+    /// Shooter aim yaw in Source degrees at the fire tick.
+    pub yaw: f32,
+}
+
+/// Reconstructs charm swing impulse samples from a player's recent motion and weapon-fire history,
+/// faithfully matching `968dc392:viewmodelRenderer.ts::charmInertia()`.
+pub fn compute_charm_impulses(
+    motion_history: &[CharmMotionSample],
+    fire_history: &[CharmFireSample],
+    tick: f64,
+    tick_rate: f64,
+    out: &mut Vec<CharmImpulseSample>,
+) {
+    out.clear();
+    let safe_rate = tick_rate.max(1.0);
+    let oldest = tick - f64::from(CHARM_INERTIA_HISTORY_SECONDS) * safe_rate;
+
+    // Locate latest motion sample at or before `tick`.
+    let Some(last) = motion_history.iter().rposition(|s| s.tick <= tick) else {
+        return;
+    };
+    let latest = motion_history[last];
+    if !latest.alive {
+        return;
+    }
+    let equipped = |s: &CharmMotionSample| -> bool {
+        s.alive && s.weapon_item == latest.weapon_item
+    };
+
+    let mut first = last;
+    let mut idx = last;
+    while idx > 0 {
+        let cur = motion_history[idx];
+        let prev = motion_history[idx - 1];
+        let age = ((tick - cur.tick) / safe_rate) as f32;
+        let dt = ((cur.tick - prev.tick) / safe_rate) as f32;
+        if cur.tick <= oldest
+            || dt <= 0.0
+            || dt > CHARM_INERTIA_MAX_DT_SECONDS
+            || !equipped(&prev)
+            || !equipped(&cur)
+        {
+            break;
+        }
+        first = idx - 1;
+
+        let yaw = cur.yaw.to_radians();
+        let turn = (cur.yaw - prev.yaw + 180.0).rem_euclid(360.0) - 180.0;
+        let lateral = turn.clamp(
+            -CHARM_INERTIA_MAX_YAW_RATE_DEG_PER_SEC * dt,
+            CHARM_INERTIA_MAX_YAW_RATE_DEG_PER_SEC * dt,
+        ) * CHARM_INERTIA_LATERAL_GAIN;
+        let forward = (cur.pitch - prev.pitch).clamp(
+            -CHARM_INERTIA_MAX_PITCH_RATE_DEG_PER_SEC * dt,
+            CHARM_INERTIA_MAX_PITCH_RATE_DEG_PER_SEC * dt,
+        ) * CHARM_INERTIA_FORWARD_GAIN;
+
+        let mut impulse = Vec3::new(
+            lateral * yaw.sin() + forward * yaw.cos(),
+            0.0,
+            lateral * yaw.cos() - forward * yaw.sin(),
+        );
+
+        if idx >= 2 {
+            let before_sample = motion_history[idx - 2];
+            let prev_dt = ((prev.tick - before_sample.tick) / safe_rate) as f32;
+            if equipped(&before_sample)
+                && prev_dt > 0.0
+                && prev_dt <= CHARM_INERTIA_MAX_DT_SECONDS
+            {
+                let accel_axis = |axis: usize| -> f32 {
+                    let vel = (cur.position[axis] - prev.position[axis]) / dt;
+                    let before_vel = (prev.position[axis] - before_sample.position[axis]) / prev_dt;
+                    if vel.abs().max(before_vel.abs()) > CHARM_INERTIA_TELEPORT_SPEED_THRESHOLD {
+                        return 0.0;
+                    }
+                    (vel - before_vel).clamp(-CHARM_INERTIA_ACCEL_CLAMP, CHARM_INERTIA_ACCEL_CLAMP)
+                        * CHARM_INERTIA_ACCEL_GAIN
+                };
+                // Map Source Z-up (x, y, z) to renderer Y-up (x, z, -y) with inertial sign.
+                impulse.x -= accel_axis(0);
+                impulse.y -= accel_axis(2);
+                impulse.z += accel_axis(1);
+            }
+        }
+
+        out.push(CharmImpulseSample {
+            age_sec: age,
+            impulse,
+        });
+        idx -= 1;
+    }
+
+    let since = oldest.max(motion_history[first].tick);
+    for shot in fire_history.iter().rev() {
+        if shot.tick > tick {
+            continue;
+        }
+        if shot.tick < since {
+            break;
+        }
+        if shot.weapon_item.is_some()
+            && latest.weapon_item.is_some()
+            && shot.weapon_item != latest.weapon_item
+        {
+            continue;
+        }
+        let age = ((tick - shot.tick) / safe_rate) as f32;
+        let yaw = shot.yaw.to_radians();
+        out.push(CharmImpulseSample {
+            age_sec: age,
+            impulse: Vec3::new(
+                CHARM_INERTIA_RECOIL_GAIN * yaw.cos(),
+                0.0,
+                -CHARM_INERTIA_RECOIL_GAIN * yaw.sin(),
+            ),
+        });
+    }
+}
+
+#[derive(Debug, Default)]
+struct PlayerCharmHistory {
+    motion: VecDeque<CharmMotionSample>,
+    fires: VecDeque<CharmFireSample>,
+    motion_scratch: Vec<CharmMotionSample>,
+    fire_scratch: Vec<CharmFireSample>,
+    impulses: Vec<CharmImpulseSample>,
+}
+
+/// Scrub-safe per-player tracker that buffers recent motion & weapon fire events and produces
+/// `CharmImpulseSample` slices for both first-person viewmodel and third-person world charms.
+#[derive(Debug, Default)]
+pub struct CharmInertiaTracker {
+    round_id: Option<u32>,
+    last_tick: Option<f64>,
+    players: HashMap<String, PlayerCharmHistory>,
+}
+
+impl CharmInertiaTracker {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.players.clear();
+        self.round_id = None;
+        self.last_tick = None;
+    }
+
+    /// Resets buffered histories on round change or backward seek so scrubbing stays deterministic.
+    pub fn sync_timeline(&mut self, tick: f64, round_id: Option<u32>) {
+        if round_id.is_some() && self.round_id.is_some() && round_id != self.round_id {
+            self.players.clear();
+        }
+        self.round_id = round_id;
+        if let Some(prev) = self.last_tick
+            && tick < prev - 1e-4
+        {
+            self.players.clear();
+        }
+        self.last_tick = Some(tick);
+    }
+
+    /// Appends a player motion sample and refreshes that player's cached impulse slice at `sample.tick`.
+    pub fn record_sample(
+        &mut self,
+        player_id: &str,
+        sample: CharmMotionSample,
+        tick_rate: f64,
+    ) {
+        let safe_rate = tick_rate.max(1.0);
+        self.last_tick = Some(self.last_tick.map_or(sample.tick, |prev| prev.max(sample.tick)));
+        let cutoff = sample.tick - f64::from(CHARM_INERTIA_HISTORY_SECONDS) * 2.0 * safe_rate;
+        let hist = self.players.entry(player_id.to_owned()).or_default();
+
+        if let Some(back) = hist.motion.back_mut() {
+            if (back.tick - sample.tick).abs() < 1e-4 {
+                *back = sample;
+            } else if sample.tick > back.tick {
+                hist.motion.push_back(sample);
+            } else {
+                hist.motion.clear();
+                hist.fires.clear();
+                hist.motion.push_back(sample);
+            }
+        } else {
+            hist.motion.push_back(sample);
+        }
+        while hist.motion.front().is_some_and(|s| s.tick < cutoff) {
+            hist.motion.pop_front();
+        }
+        while hist.fires.front().is_some_and(|s| s.tick < cutoff) {
+            hist.fires.pop_front();
+        }
+
+        hist.motion_scratch.clear();
+        hist.motion_scratch.extend(hist.motion.iter().copied());
+        hist.fire_scratch.clear();
+        hist.fire_scratch.extend(hist.fires.iter().copied());
+        compute_charm_impulses(
+            &hist.motion_scratch,
+            &hist.fire_scratch,
+            sample.tick,
+            safe_rate,
+            &mut hist.impulses,
+        );
+    }
+
+    /// Records a weapon-fire recoil event for `player_id` and updates cached impulses if motion exists.
+    pub fn record_fire(&mut self, player_id: &str, fire: CharmFireSample, tick_rate: f64) {
+        let safe_rate = tick_rate.max(1.0);
+        let cutoff = fire.tick - f64::from(CHARM_INERTIA_HISTORY_SECONDS) * 2.0 * safe_rate;
+        let hist = self.players.entry(player_id.to_owned()).or_default();
+        if hist
+            .fires
+            .iter()
+            .any(|f| (f.tick - fire.tick).abs() < 1e-4 && f.weapon_item == fire.weapon_item)
+        {
+            return;
+        }
+        hist.fires.push_back(fire);
+        while hist.fires.front().is_some_and(|s| s.tick < cutoff) {
+            hist.fires.pop_front();
+        }
+        if let Some(latest_tick) = hist.motion.back().map(|m| m.tick) {
+            hist.motion_scratch.clear();
+            hist.motion_scratch.extend(hist.motion.iter().copied());
+            hist.fire_scratch.clear();
+            hist.fire_scratch.extend(hist.fires.iter().copied());
+            compute_charm_impulses(
+                &hist.motion_scratch,
+                &hist.fire_scratch,
+                latest_tick,
+                safe_rate,
+                &mut hist.impulses,
+            );
+        }
+    }
+
+    /// Returns the most recently computed impulse samples for `player_id` (suitable for viewmodels).
+    #[must_use]
+    pub fn impulses_for_player(&self, player_id: &str) -> &[CharmImpulseSample] {
+        self.players
+            .get(player_id)
+            .map_or(&[], |h| h.impulses.as_slice())
+    }
+
+    /// Returns the accumulated world-space inertial acceleration vector for `player_id`
+    /// (suitable for third-person world weapon `CharmSwingSolver::evaluate_delta`).
+    #[must_use]
+    pub fn accumulated_impulse(&self, player_id: &str) -> Vec3 {
+        CharmSwingSolver::accumulate_inertia(self.impulses_for_player(player_id))
+    }
 }
 
 /// Pendulum swing solver with receiver mount-plane clearance for `vibe_charm_swing` accessories.
@@ -1426,6 +1973,13 @@ impl ActorCosmeticsCache {
         self.lru_order.clear();
     }
 
+    /// Rebinds every cached cosmetic model to the active map BRDF LUT & local parallax IBL.
+    pub fn rebind_all_ibl(&mut self, device: &wgpu::Device, pipelines: &ActorPbrPipelines) {
+        for model in self.entries.values_mut() {
+            model.rebind_ibl(device, pipelines);
+        }
+    }
+
     #[must_use]
     pub fn peek_agent(&self, key: AgentCacheKey) -> Option<&GpuCosmeticModel> {
         self.entries.get(&CosmeticKey::Agent(key))
@@ -1572,6 +2126,406 @@ impl ActorCosmeticsCache {
         self.entries.insert(key, model);
         self.lru_order.push_back(key);
     }
+}
+
+struct ActorIblMeta {
+    has_ibl: bool,
+    origin: [f32; 3],
+    cell_size: f32,
+    dims: [u32; 3],
+    columns: u32,
+    max_mip: f32,
+    probe_count: usize,
+}
+
+fn upload_actor_local_ibl(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    ibl: Option<&NativeLocalIbl>,
+) -> (
+    wgpu::TextureView,
+    wgpu::TextureView,
+    wgpu::Buffer,
+    wgpu::Buffer,
+    ActorIblMeta,
+) {
+    let dummy_probe = [GpuReflectionProbe::zeroed()];
+    let dummy_idx = [0u32];
+
+    let Some(ibl) = ibl.filter(|i| !i.mips.is_empty() && !i.probes.is_empty()) else {
+        let atlas = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("actor-ibl-fallback-atlas"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgb9e5Ufloat,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let zero_u32 = 0u32;
+        queue.write_texture(
+            atlas.as_image_copy(),
+            bytemuck::bytes_of(&zero_u32),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let grid = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("actor-ibl-fallback-grid"),
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D3,
+            format: wgpu::TextureFormat::Rg32Uint,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let zero_cell = [0u32; 2];
+        queue.write_texture(
+            grid.as_image_copy(),
+            bytemuck::cast_slice(&zero_cell),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
+        );
+        let idx_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("actor-ibl-fallback-indices"),
+            contents: bytemuck::cast_slice(&dummy_idx),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        let probe_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("actor-ibl-fallback-probes"),
+            contents: bytemuck::cast_slice(&dummy_probe),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+        return (
+            atlas.create_view(&wgpu::TextureViewDescriptor::default()),
+            grid.create_view(&wgpu::TextureViewDescriptor {
+                dimension: Some(wgpu::TextureViewDimension::D3),
+                ..Default::default()
+            }),
+            idx_buf,
+            probe_buf,
+            ActorIblMeta {
+                has_ibl: false,
+                origin: [0.0; 3],
+                cell_size: 1.0,
+                dims: [1, 1, 1],
+                columns: 1,
+                max_mip: 0.0,
+                probe_count: 0,
+            },
+        );
+    };
+
+    let top = &ibl.mips[0];
+    let valid_mips: Vec<_> = ibl
+        .mips
+        .iter()
+        .enumerate()
+        .take_while(|(lvl, mip)| {
+            mip.width == (top.width >> lvl).max(1)
+                && mip.height == (top.height >> lvl).max(1)
+                && mip.data.len() >= (mip.width * mip.height * 4) as usize
+        })
+        .collect();
+    let mip_count = valid_mips.len().max(1) as u32;
+    let atlas = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("actor-ibl-octahedral-atlas"),
+        size: wgpu::Extent3d {
+            width: top.width.max(1),
+            height: top.height.max(1),
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: mip_count,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgb9e5Ufloat,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    for (lvl, mip) in &valid_mips {
+        let bpr = mip.width * 4;
+        let expected = (bpr * mip.height) as usize;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &atlas,
+                mip_level: *lvl as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &mip.data[..expected],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: Some(mip.height),
+            },
+            wgpu::Extent3d {
+                width: mip.width,
+                height: mip.height,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+
+    let [dx, dy, dz] = ibl.lookup_grid.dimensions;
+    let (gx, gy, gz) = (dx.max(1), dy.max(1), dz.max(1));
+    let total_cells = (gx * gy * gz) as usize;
+    let mut cell_data = vec![[0u32; 2]; total_cells];
+    let copy_len = cell_data.len().min(ibl.lookup_grid.cells.len());
+    cell_data[..copy_len].copy_from_slice(&ibl.lookup_grid.cells[..copy_len]);
+    let grid = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("actor-ibl-lookup-grid-3d"),
+        size: wgpu::Extent3d {
+            width: gx,
+            height: gy,
+            depth_or_array_layers: gz,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D3,
+        format: wgpu::TextureFormat::Rg32Uint,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        grid.as_image_copy(),
+        bytemuck::cast_slice(&cell_data),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(gx * 8),
+            rows_per_image: Some(gy),
+        },
+        wgpu::Extent3d {
+            width: gx,
+            height: gy,
+            depth_or_array_layers: gz,
+        },
+    );
+
+    let probe_indices: Vec<u32> = if ibl.lookup_grid.probe_indices.is_empty() {
+        vec![0u32]
+    } else {
+        ibl.lookup_grid
+            .probe_indices
+            .iter()
+            .map(|&i| u32::from(i))
+            .collect()
+    };
+    let probe_indices_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("actor-ibl-probe-indices"),
+        contents: bytemuck::cast_slice(&probe_indices),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+
+    let gpu_probes: Vec<GpuReflectionProbe> = ibl
+        .probes
+        .iter()
+        .map(|pr| {
+            let inv_fade = [
+                if pr.edge_fade[0] > 1e-4 { 1.0 / pr.edge_fade[0] } else { 1e6 },
+                if pr.edge_fade[1] > 1e-4 { 1.0 / pr.edge_fade[1] } else { 1e6 },
+                if pr.edge_fade[2] > 1e-4 { 1.0 / pr.edge_fade[2] } else { 1e6 },
+            ];
+            let is_identity = (pr.rows[0][0] - 1.0).abs() < 1e-4
+                && pr.rows[0][1].abs() < 1e-4
+                && pr.rows[0][2].abs() < 1e-4
+                && pr.rows[1][0].abs() < 1e-4
+                && (pr.rows[1][1] - 1.0).abs() < 1e-4
+                && pr.rows[1][2].abs() < 1e-4
+                && pr.rows[2][0].abs() < 1e-4
+                && pr.rows[2][1].abs() < 1e-4
+                && (pr.rows[2][2] - 1.0).abs() < 1e-4;
+
+            let (row0, row1, row2, mins, maxs, proj_mins, proj_maxs, slice_enc) = if is_identity {
+                let mins = [
+                    pr.origin[0] + pr.mins[0],
+                    pr.origin[1] + pr.mins[1],
+                    pr.origin[2] + pr.mins[2],
+                ];
+                let maxs = [
+                    pr.origin[0] + pr.maxs[0],
+                    pr.origin[1] + pr.maxs[1],
+                    pr.origin[2] + pr.maxs[2],
+                ];
+                let pmins = [
+                    pr.origin[0] + pr.projection_mins[0],
+                    pr.origin[1] + pr.projection_mins[1],
+                    pr.origin[2] + pr.projection_mins[2],
+                ];
+                let pmaxs = [
+                    pr.origin[0] + pr.projection_maxs[0],
+                    pr.origin[1] + pr.projection_maxs[1],
+                    pr.origin[2] + pr.projection_maxs[2],
+                ];
+                (
+                    [pr.origin[0], pr.origin[1], pr.origin[2], 0.0],
+                    [inv_fade[0], inv_fade[1], inv_fade[2], 0.0],
+                    [0.0; 4],
+                    mins,
+                    maxs,
+                    pmins,
+                    pmaxs,
+                    -(f32::from(pr.slice) + 1.0),
+                )
+            } else {
+                let r0 = pr.rows[0];
+                let r1 = pr.rows[1];
+                let r2 = pr.rows[2];
+                let t0 = -(r0[0] * pr.origin[0] + r0[1] * pr.origin[1] + r0[2] * pr.origin[2]);
+                let t1 = -(r1[0] * pr.origin[0] + r1[1] * pr.origin[1] + r1[2] * pr.origin[2]);
+                let t2 = -(r2[0] * pr.origin[0] + r2[1] * pr.origin[1] + r2[2] * pr.origin[2]);
+                (
+                    [r0[0], r0[1], r0[2], t0],
+                    [r1[0], r1[1], r1[2], t1],
+                    [r2[0], r2[1], r2[2], t2],
+                    pr.mins,
+                    pr.maxs,
+                    pr.projection_mins,
+                    pr.projection_maxs,
+                    f32::from(pr.slice),
+                )
+            };
+
+            GpuReflectionProbe {
+                row0,
+                row1,
+                row2,
+                mins_slice: [mins[0], mins[1], mins[2], slice_enc],
+                maxs_fade0: [maxs[0], maxs[1], maxs[2], inv_fade[0]],
+                proj_mins_fade1: [proj_mins[0], proj_mins[1], proj_mins[2], inv_fade[1]],
+                proj_maxs_fade2: [proj_maxs[0], proj_maxs[1], proj_maxs[2], inv_fade[2]],
+                normalization: pr.normalization.unwrap_or([0.0; 4]),
+            }
+        })
+        .collect();
+
+    let probes_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("actor-ibl-probes-ssbo"),
+        contents: bytemuck::cast_slice(&gpu_probes),
+        usage: wgpu::BufferUsages::STORAGE,
+    });
+
+    (
+        atlas.create_view(&wgpu::TextureViewDescriptor::default()),
+        grid.create_view(&wgpu::TextureViewDescriptor {
+            dimension: Some(wgpu::TextureViewDimension::D3),
+            ..Default::default()
+        }),
+        probe_indices_buf,
+        probes_buf,
+        ActorIblMeta {
+            has_ibl: true,
+            origin: ibl.lookup_grid.origin,
+            cell_size: ibl.lookup_grid.cell_size,
+            dims: [gx, gy, gz],
+            columns: ibl.columns.max(1),
+            max_mip: (mip_count.saturating_sub(1)) as f32,
+            probe_count: gpu_probes.len(),
+        },
+    )
+}
+
+fn upload_actor_brdf_lut(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    lut: Option<&NativeBrdfLut>,
+) -> (wgpu::TextureView, bool) {
+    if let Some(lut) = lut {
+        let expected = (lut.edge * lut.edge * 4) as usize;
+        if lut.edge >= 2 && lut.data.len() >= expected {
+            let tex = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("actor-brdf-lut-rg16f"),
+                size: wgpu::Extent3d {
+                    width: lut.edge,
+                    height: lut.edge,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rg16Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            queue.write_texture(
+                tex.as_image_copy(),
+                &lut.data[..expected],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(lut.edge * 4),
+                    rows_per_image: Some(lut.edge),
+                },
+                wgpu::Extent3d {
+                    width: lut.edge,
+                    height: lut.edge,
+                    depth_or_array_layers: 1,
+                },
+            );
+            return (tex.create_view(&wgpu::TextureViewDescriptor::default()), true);
+        }
+    }
+
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("actor-brdf-fallback"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rg16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    // Half-float (0.0, 1.0) = [0x0000, 0x3C00]
+    let fallback_rg: [u16; 2] = [0x0000, 0x3C00];
+    queue.write_texture(
+        tex.as_image_copy(),
+        bytemuck::cast_slice(&fallback_rg),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    (tex.create_view(&wgpu::TextureViewDescriptor::default()), false)
 }
 
 // ---------------------------------------------------------------------------
@@ -2138,5 +3092,171 @@ mod tests {
         assert!(charm_spring_response(0.08).abs() > 0.3);
         assert!(charm_spring_response(1.2).abs() < 0.01);
         assert_eq!(charm_spring_response(1.5), 0.0);
+    }
+
+    #[test]
+    fn charm_inertia_tracker_reconstructs_turn_accel_recoil_and_rejects_teleports() {
+        let mut tracker = CharmInertiaTracker::new();
+        let tick_rate = 64.0;
+
+        // 1. Record smooth motion with yaw turn + acceleration, then a weapon shot.
+        tracker.record_sample(
+            "p1",
+            CharmMotionSample {
+                tick: 64.0,
+                alive: true,
+                position: [0.0, 0.0, 0.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                weapon_item: Some(7),
+            },
+            tick_rate,
+        );
+        tracker.record_sample(
+            "p1",
+            CharmMotionSample {
+                tick: 68.0,
+                alive: true,
+                position: [12.5, 0.0, 0.0], // 200 u/s
+                yaw: 20.0,
+                pitch: -4.0,
+                weapon_item: Some(7),
+            },
+            tick_rate,
+        );
+        tracker.record_fire(
+            "p1",
+            CharmFireSample {
+                tick: 68.0,
+                weapon_item: Some(7),
+                yaw: 20.0,
+            },
+            tick_rate,
+        );
+        tracker.record_sample(
+            "p1",
+            CharmMotionSample {
+                tick: 72.0,
+                alive: true,
+                position: [12.5, 0.0, 0.0], // sudden stop -> -200 u/s accel
+                yaw: 30.0,
+                pitch: 0.0,
+                weapon_item: Some(7),
+            },
+            tick_rate,
+        );
+        // Advance slightly so spring response at age > 0 is non-zero.
+        tracker.record_sample(
+            "p1",
+            CharmMotionSample {
+                tick: 76.0,
+                alive: true,
+                position: [12.5, 0.0, 0.0],
+                yaw: 30.0,
+                pitch: 0.0,
+                weapon_item: Some(7),
+            },
+            tick_rate,
+        );
+
+        let impulses = tracker.impulses_for_player("p1");
+        assert!(impulses.len() >= 3, "expected motion + recoil impulse samples");
+        let acc = tracker.accumulated_impulse("p1");
+        assert!(acc.length() > 0.1, "charm inertia must be non-zero after turn/stop/recoil: {acc:?}");
+
+        // 2. Teleport (> 900 u/s) must be rejected from translational accel contribution.
+        let mut out = Vec::new();
+        let teleport_history = [
+            CharmMotionSample {
+                tick: 100.0,
+                alive: true,
+                position: [0.0, 0.0, 0.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                weapon_item: Some(7),
+            },
+            CharmMotionSample {
+                tick: 104.0,
+                alive: true,
+                position: [0.0, 0.0, 0.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                weapon_item: Some(7),
+            },
+            CharmMotionSample {
+                tick: 108.0,
+                alive: true,
+                position: [500.0, 0.0, 0.0], // 8000 u/s teleport!
+                yaw: 0.0,
+                pitch: 0.0,
+                weapon_item: Some(7),
+            },
+        ];
+        compute_charm_impulses(&teleport_history, &[], 112.0, tick_rate, &mut out);
+        assert!(
+            CharmSwingSolver::accumulate_inertia(&out).length() < 1e-5,
+            "teleport jump must not inject acceleration impulse"
+        );
+
+        // 3. Backward seek resets history cleanly.
+        tracker.sync_timeline(32.0, Some(1));
+        assert!(tracker.impulses_for_player("p1").is_empty());
+        assert_eq!(tracker.accumulated_impulse("p1"), Vec3::ZERO);
+    }
+
+    #[test]
+    fn binds_map_brdf_lut_and_local_ibl_probes_into_actor_pipelines() {
+        use vibe_cs_source_assets::{NativeIblLookupGrid, NativeIblMip, NativeReflectionProbe};
+
+        let gpu = GpuContext::new(None).expect("headless GPU context");
+        let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
+        let mut pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
+        assert!(!pipelines.active_ibl().has_local_ibl);
+        assert!(!pipelines.active_ibl().has_brdf_lut);
+
+        let brdf = NativeBrdfLut {
+            edge: 4,
+            data: [0x00, 0x00, 0x00, 0x3C].repeat(16),
+        };
+        let ibl = NativeLocalIbl {
+            slices: 1,
+            columns: 1,
+            tile_edge: 4,
+            mips: vec![NativeIblMip {
+                width: 4,
+                height: 4,
+                tile_edge: 4,
+                data: vec![0u8; 4 * 4 * 4],
+            }],
+            lookup_grid: NativeIblLookupGrid {
+                origin: [-256.0, -256.0, -64.0],
+                cell_size: 512.0,
+                dimensions: [1, 1, 1],
+                cells: vec![[0, 1]],
+                probe_indices: vec![0],
+            },
+            probes: vec![NativeReflectionProbe {
+                slice: 0,
+                origin: [0.0, 0.0, 64.0],
+                rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+                mins: [-256.0, -256.0, -128.0],
+                maxs: [256.0, 256.0, 256.0],
+                projection_mins: [-256.0, -256.0, -128.0],
+                projection_maxs: [256.0, 256.0, 256.0],
+                edge_fade: [32.0, 32.0, 32.0],
+                priority: 0,
+                normalization: None,
+            }],
+            environment_brdf: Some(brdf.clone()),
+        };
+
+        pipelines.set_map_ibl(&gpu, Some(&ibl), Some(&brdf), 5.0);
+        assert!(pipelines.active_ibl().has_local_ibl);
+        assert!(pipelines.active_ibl().has_brdf_lut);
+        assert_eq!(pipelines.active_ibl().probe_count, 1);
+
+        pipelines.clear_map_ibl(&gpu);
+        assert!(!pipelines.active_ibl().has_local_ibl);
+        assert!(!pipelines.active_ibl().has_brdf_lut);
     }
 }

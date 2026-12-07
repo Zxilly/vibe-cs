@@ -5,9 +5,11 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type CSSProperties,
+  type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
@@ -20,7 +22,7 @@ import type {
   ReplayFrameRecord,
   ReplayHeDetonation,
 } from '../../shared/desktop/dto';
-import { frameIndexAtTick, type TickRange } from '../map/replayModel';
+import { frameIndexAtTick, interpolateDynamicPropState, type TickRange } from '../map/replayModel';
 import {
   getNativeScene3DApi,
   type NativeBombState,
@@ -42,6 +44,22 @@ const SCENE3D_MODES = {
   camera: 'camera',
 } as const satisfies Record<Scene3DMode, Scene3DMode>;
 
+const ARROW_PAN_DELTA: Readonly<Record<string, readonly [number, number]>> = {
+  ArrowLeft: [48, 0],
+  ArrowRight: [-48, 0],
+  ArrowUp: [0, 48],
+  ArrowDown: [0, -48],
+};
+
+const FLY_KEYS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
+
+let nextViewportSeq = 0;
+
+function allocateViewportId(): string {
+  nextViewportSeq += 1;
+  return `vp-${nextViewportSeq}`;
+}
+
 function isScene3DMode(value: string): value is Scene3DMode {
   return value === SCENE3D_MODES.free || value === SCENE3D_MODES.follow || value === SCENE3D_MODES.camera;
 }
@@ -50,6 +68,48 @@ function lerpAngleDeg(a: number, b: number, alpha: number): number {
   let delta = ((b - a + 540) % 360) - 180;
   if (delta < -180) delta += 360;
   return a + delta * alpha;
+}
+
+function slerpQuaternion(
+  a: readonly [number, number, number, number],
+  b: readonly [number, number, number, number],
+  alpha: number,
+): [number, number, number, number] {
+  let bx = b[0];
+  let by = b[1];
+  let bz = b[2];
+  let bw = b[3];
+  let dot = a[0] * bx + a[1] * by + a[2] * bz + a[3] * bw;
+  if (dot < 0) {
+    dot = -dot;
+    bx = -bx;
+    by = -by;
+    bz = -bz;
+    bw = -bw;
+  }
+  let x: number;
+  let y: number;
+  let z: number;
+  let w: number;
+  if (dot > 0.9995) {
+    x = a[0] + (bx - a[0]) * alpha;
+    y = a[1] + (by - a[1]) * alpha;
+    z = a[2] + (bz - a[2]) * alpha;
+    w = a[3] + (bw - a[3]) * alpha;
+  } else {
+    const theta0 = Math.acos(Math.min(1, Math.max(-1, dot)));
+    const sinTheta0 = Math.sin(theta0);
+    const theta = theta0 * alpha;
+    const sinTheta = Math.sin(theta);
+    const s0 = Math.cos(theta) - (dot * sinTheta) / sinTheta0;
+    const s1 = sinTheta / sinTheta0;
+    x = a[0] * s0 + bx * s1;
+    y = a[1] * s0 + by * s1;
+    z = a[2] * s0 + bz * s1;
+    w = a[3] * s0 + bw * s1;
+  }
+  const len = Math.hypot(x, y, z, w) || 1;
+  return [x / len, y / len, z / len, w / len];
 }
 
 function quaternionToSourceYawPitch(q: readonly [number, number, number, number]): { yaw: number; pitch: number } {
@@ -63,23 +123,72 @@ function quaternionToSourceYawPitch(q: readonly [number, number, number, number]
   return { yaw, pitch };
 }
 
+function cameraPoseHasIssue(pose: CameraPoseDiagnostic | undefined): boolean {
+  return (
+    pose !== undefined
+    && (pose.insideSolid
+      || pose.nearWall
+      || pose.crossedSurface
+      || pose.headOccluded === true
+      || pose.chestOccluded === true
+      || pose.targetInView === false)
+  );
+}
+
+function buildCameraPathSamples(
+  samples: readonly CameraSample[] | null,
+  diagnostics: readonly CameraPoseDiagnostic[] | null,
+): readonly NativeCameraSample[] {
+  if (samples === null || samples.length === 0) return [];
+  return samples.map((s, index) => {
+    const { yaw, pitch } = quaternionToSourceYawPitch(s.quaternion);
+    return {
+      tick: s.tick,
+      position: [s.position.x, s.position.y, s.position.z],
+      quaternion: [s.quaternion[0], s.quaternion[1], s.quaternion[2], s.quaternion[3]],
+      yaw,
+      pitch,
+      fov: s.fov,
+      hasIssue: cameraPoseHasIssue(diagnostics?.[index]),
+    };
+  });
+}
+
 function sampleCameraAtTick(
   samples: readonly CameraSample[] | null,
+  diagnostics: readonly CameraPoseDiagnostic[] | null,
   tick: number,
 ): NativeCameraSample | null {
   if (samples === null || samples.length === 0) return null;
   if (tick <= samples[0]!.tick) {
     const s = samples[0]!;
     const { yaw, pitch } = quaternionToSourceYawPitch(s.quaternion);
-    return { tick: s.tick, position: [s.position.x, s.position.y, s.position.z], yaw, pitch, fov: s.fov };
+    return {
+      tick: s.tick,
+      position: [s.position.x, s.position.y, s.position.z],
+      quaternion: [s.quaternion[0], s.quaternion[1], s.quaternion[2], s.quaternion[3]],
+      yaw,
+      pitch,
+      fov: s.fov,
+      hasIssue: cameraPoseHasIssue(diagnostics?.[0]),
+    };
   }
-  const last = samples.at(-1)!;
+  const lastIdx = samples.length - 1;
+  const last = samples[lastIdx]!;
   if (tick >= last.tick) {
     const { yaw, pitch } = quaternionToSourceYawPitch(last.quaternion);
-    return { tick: last.tick, position: [last.position.x, last.position.y, last.position.z], yaw, pitch, fov: last.fov };
+    return {
+      tick: last.tick,
+      position: [last.position.x, last.position.y, last.position.z],
+      quaternion: [last.quaternion[0], last.quaternion[1], last.quaternion[2], last.quaternion[3]],
+      yaw,
+      pitch,
+      fov: last.fov,
+      hasIssue: cameraPoseHasIssue(diagnostics?.[lastIdx]),
+    };
   }
   let lo = 0;
-  let hi = samples.length - 1;
+  let hi = lastIdx;
   while (lo + 1 < hi) {
     const mid = (lo + hi) >> 1;
     if (samples[mid]!.tick <= tick) lo = mid;
@@ -89,8 +198,9 @@ function sampleCameraAtTick(
   const b = samples[hi]!;
   const span = Math.max(1e-6, b.tick - a.tick);
   const alpha = Math.max(0, Math.min(1, (tick - a.tick) / span));
-  const angA = quaternionToSourceYawPitch(a.quaternion);
-  const angB = quaternionToSourceYawPitch(b.quaternion);
+  const quat = slerpQuaternion(a.quaternion, b.quaternion, alpha);
+  const { yaw, pitch } = quaternionToSourceYawPitch(quat);
+  const nearestIdx = alpha < 0.5 ? lo : hi;
   return {
     tick,
     position: [
@@ -98,9 +208,11 @@ function sampleCameraAtTick(
       a.position.y + (b.position.y - a.position.y) * alpha,
       a.position.z + (b.position.z - a.position.z) * alpha,
     ],
-    yaw: lerpAngleDeg(angA.yaw, angB.yaw, alpha),
-    pitch: angA.pitch + (angB.pitch - angA.pitch) * alpha,
+    quaternion: quat,
+    yaw,
+    pitch,
     fov: a.fov + (b.fov - a.fov) * alpha,
+    hasIssue: cameraPoseHasIssue(diagnostics?.[nearestIdx]),
   };
 }
 
@@ -110,6 +222,8 @@ function buildFrameSnapshot(
   heDetonations: readonly ReplayHeDetonation[],
   dynamicProps: Scene3DState['dynamicProps'],
   cameraSamples: readonly CameraSample[] | null,
+  cameraDiagnostics: readonly CameraPoseDiagnostic[] | null,
+  cameraPath: readonly NativeCameraSample[],
   cameraAspectRatio: number | null,
   tick: number,
   tickRate: number,
@@ -221,17 +335,15 @@ function buildFrameSnapshot(
   const propStates: NativePropState[] = [];
   if (dynamicProps !== undefined) {
     for (const prop of dynamicProps) {
-      let visible = true;
-      let angles: readonly [number, number, number] = prop.spawn_angles;
-      for (const st of prop.states) {
-        if (st.tick <= tick) {
-          visible = st.intact;
-          angles = st.angles;
-        } else {
-          break;
-        }
-      }
-      propStates.push({ entityIndex: prop.id, visible, angles });
+      const state = interpolateDynamicPropState(prop, tick);
+      propStates.push({
+        entityIndex: prop.id,
+        kind: prop.kind,
+        spawnOrigin: prop.spawn_origin,
+        name: prop.name,
+        visible: state.intact,
+        angles: state.angles,
+      });
     }
   }
 
@@ -243,9 +355,10 @@ function buildFrameSnapshot(
     showPlayers,
     showUtilities,
     showBomb,
-    cutaway,
+    cutaway: mode === SCENE3D_MODES.camera ? false : cutaway,
     cameraAspectRatio,
-    cameraPose: sampleCameraAtTick(cameraSamples, tick),
+    cameraPose: sampleCameraAtTick(cameraSamples, cameraDiagnostics, tick),
+    cameraPath: mode === SCENE3D_MODES.camera ? [] : cameraPath,
     players,
     utilities,
     tracers,
@@ -318,6 +431,7 @@ export function Scene3DView({
   onSelectPlayer,
   cameraSamples = null,
   cameraAspectRatio = null,
+  cameraDiagnostics = null,
   showPlayers = true,
   showUtilities = true,
   showBomb = true,
@@ -347,9 +461,13 @@ export function Scene3DView({
   const cutaway = controlledCutaway ?? internalCutaway;
   const setCutaway = onCutawayChange ?? setInternalCutaway;
 
+  const [viewportId] = useState(allocateViewportId);
+
   const viewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const pendingPresentedTickRef = useRef<number | null>(null);
+  const lastPushedTickRef = useRef<number>(Number.NaN);
   const pumpRef = useRef<{ inFlight: boolean; dirty: boolean; disposed: boolean }>({
     inFlight: false,
     dirty: false,
@@ -357,6 +475,7 @@ export function Scene3DView({
   });
   const dragRef = useRef<{ pointerId: number; button: number; x: number; y: number; moved: boolean } | null>(null);
   const pressedKeysRef = useRef<Set<string>>(new Set());
+  const wakeFlyLoopRef = useRef<(() => void) | null>(null);
 
   const [mapLoad, setMapLoad] = useState<{
     readonly requestKey: string | null;
@@ -367,29 +486,89 @@ export function Scene3DView({
   const [retryCounter, setRetryCounter] = useState(0);
 
   const api = getNativeScene3DApi();
-  const visibleViewport = active && presented;
+  // Active viewports (including hidden pre-warm slots where active=true, presented=false) render!
+  // Frozen presented slots (active=false, presented=true) keep their painted canvas until unmounted.
+  const shouldRender = active;
   const activeMapKey = api.available && mapName !== null ? `${mapName}#${retryCounter}` : null;
   const loadingMap = activeMapKey !== null && mapLoad.requestKey !== activeMapKey;
   const errorText = activeMapKey !== null && mapLoad.requestKey === activeMapKey ? mapLoad.error : null;
   const rendererInfo = activeMapKey !== null && mapLoad.requestKey === activeMapKey ? mapLoad.info : null;
 
-  const visibleRef = useRef(visibleViewport);
+  const cameraPath = useMemo(
+    () => buildCameraPathSamples(cameraSamples, cameraDiagnostics),
+    [cameraSamples, cameraDiagnostics],
+  );
+
+  const shouldRenderRef = useRef(shouldRender);
+  const loadingMapRef = useRef(loadingMap);
   useLayoutEffect(() => {
-    visibleRef.current = visibleViewport;
+    shouldRenderRef.current = shouldRender;
+    loadingMapRef.current = loadingMap;
   });
 
+  // Register and dispose this viewport session independently without unloading the shared GPU map.
   useEffect(() => {
     const pump = pumpRef.current;
     pump.disposed = false;
+    if (api.available) {
+      void api.createViewport(viewportId);
+    }
     return () => {
       pump.disposed = true;
       pump.dirty = false;
+      if (api.available) {
+        void api.destroyViewport(viewportId);
+      }
     };
-  }, []);
+  }, [api, viewportId]);
 
-  // Coalesced offscreen frame pump: never stacks overlapping IPC calls and stays 0% idle when static.
+  const stateRef = useRef({
+    frames,
+    bulletTraces,
+    heDetonations,
+    dynamicProps,
+    cameraSamples,
+    cameraDiagnostics,
+    cameraPath,
+    cameraAspectRatio,
+    tick,
+    readTick,
+    tickRate,
+    mode,
+    selectedPlayerId,
+    showPlayers,
+    showUtilities,
+    showBomb,
+    cutaway,
+    onFramePresented,
+  });
+  useLayoutEffect(() => {
+    stateRef.current = {
+      frames,
+      bulletTraces,
+      heDetonations,
+      dynamicProps,
+      cameraSamples,
+      cameraDiagnostics,
+      cameraPath,
+      cameraAspectRatio,
+      tick,
+      readTick,
+      tickRate,
+      mode,
+      selectedPlayerId,
+      showPlayers,
+      showUtilities,
+      showBomb,
+      cutaway,
+      onFramePresented,
+    };
+  });
+
+  // Coalesced offscreen frame pump: never stacks overlapping IPC calls and fires onFramePresented
+  // ONLY AFTER renderFrame resolves and paintFramePacket draws the canvas.
   const requestRender = useCallback(() => {
-    if (!api.available || !visibleRef.current) return;
+    if (!api.available || !shouldRenderRef.current || loadingMapRef.current) return;
     const pump = pumpRef.current;
     if (pump.disposed) return;
     if (pump.inFlight) {
@@ -403,23 +582,31 @@ export function Scene3DView({
 
     const drain = () => {
       const dims = sizeRef.current;
-      if (pump.disposed || !visibleRef.current || dims.width < 2 || dims.height < 2) {
+      if (pump.disposed || !shouldRenderRef.current || loadingMapRef.current || dims.width < 2 || dims.height < 2) {
         pump.inFlight = false;
         pump.dirty = false;
         return;
       }
+      const tickForFrame = pendingPresentedTickRef.current;
       void api
-        .renderFrame(dims.width, dims.height)
+        .renderFrame(viewportId, dims.width, dims.height)
         .then((packet) => {
-          if (!pump.disposed && canvasRef.current !== null && packet instanceof ArrayBuffer) {
-            paintFramePacket(canvasRef.current, packet);
+          if (pump.disposed || canvasRef.current === null || !(packet instanceof ArrayBuffer)) {
+            return;
+          }
+          const painted = paintFramePacket(canvasRef.current, packet);
+          if (painted && tickForFrame !== null) {
+            if (pendingPresentedTickRef.current === tickForFrame) {
+              pendingPresentedTickRef.current = null;
+            }
+            stateRef.current.onFramePresented?.(tickForFrame);
           }
         })
         .catch(() => {
           // Renderer temporarily unavailable (e.g. shutting down).
         })
         .finally(() => {
-          if (pump.dirty && !pump.disposed && visibleRef.current) {
+          if (pump.dirty && !pump.disposed && shouldRenderRef.current) {
             pump.dirty = false;
             drain();
           } else {
@@ -429,7 +616,7 @@ export function Scene3DView({
     };
 
     drain();
-  }, [api]);
+  }, [api, viewportId]);
 
   // Track viewport size in physical pixels and re-render cleanly on resize.
   useLayoutEffect(() => {
@@ -455,28 +642,28 @@ export function Scene3DView({
       ro?.disconnect();
       window.removeEventListener('resize', measure);
     };
-  }, [api.available, visibleViewport, requestRender]);
+  }, [api.available, shouldRender, requestRender]);
 
-  // Push render quality settings directly to Rust and trigger a fresh frame.
+  // Push render quality settings for this viewport session and trigger a fresh frame.
   useEffect(() => {
     if (!api.available) return;
-    void api.setQuality(toNativeRenderQuality(quality)).then(() => requestRender());
-  }, [api, quality, requestRender]);
+    void api.setQuality(viewportId, toNativeRenderQuality(quality)).then(() => requestRender());
+  }, [api, viewportId, quality, requestRender]);
 
   const onRendererReadyChangeRef = useRef(onRendererReadyChange);
   useLayoutEffect(() => {
     onRendererReadyChangeRef.current = onRendererReadyChange;
   });
 
-  // Load map directly inside Rust (zero binary transfer through WebView2).
+  // Load map into the shared GPU scene (never calls unloadMap when a single viewport has mapName=null).
   useEffect(() => {
     if (!api.available) {
       onRendererReadyChangeRef.current?.(false);
       return;
     }
     if (mapName === null || activeMapKey === null) {
-      void api.unloadMap().then(() => requestRender());
       onRendererReadyChangeRef.current?.(true);
+      requestRender();
       return;
     }
     let cancelled = false;
@@ -489,7 +676,6 @@ export function Scene3DView({
         if (cancelled) return;
         setMapLoad({ requestKey: activeMapKey, status: 'ready', error: null, info });
         onRendererReadyChangeRef.current?.(true);
-        requestRender();
       } catch (err) {
         if (cancelled) return;
         setMapLoad({
@@ -509,53 +695,14 @@ export function Scene3DView({
   // Reset camera when parent bumps resetToken.
   useEffect(() => {
     if (resetToken <= 0 || !api.available) return;
-    void api.cameraInput({ kind: 'reset' }).then(() => requestRender());
-  }, [api, resetToken, requestRender]);
-
-  // Push per-frame replay snapshot (continuous rAF when playing or WASD flying; immediate on seek/props).
-  const stateRef = useRef({
-    frames,
-    bulletTraces,
-    heDetonations,
-    dynamicProps,
-    cameraSamples,
-    cameraAspectRatio,
-    tick,
-    readTick,
-    tickRate,
-    mode,
-    selectedPlayerId,
-    showPlayers,
-    showUtilities,
-    showBomb,
-    cutaway,
-    onFramePresented,
-  });
-  useLayoutEffect(() => {
-    stateRef.current = {
-      frames,
-      bulletTraces,
-      heDetonations,
-      dynamicProps,
-      cameraSamples,
-      cameraAspectRatio,
-      tick,
-      readTick,
-      tickRate,
-      mode,
-      selectedPlayerId,
-      showPlayers,
-      showUtilities,
-      showBomb,
-      cutaway,
-      onFramePresented,
-    };
-  });
+    void api.cameraInput(viewportId, { kind: 'reset' }).then(() => requestRender());
+  }, [api, viewportId, resetToken, requestRender]);
 
   const pushFrame = useCallback(
     (explicitTick?: number) => {
       const s = stateRef.current;
       const currentTick = explicitTick ?? s.readTick?.() ?? s.tick;
+      lastPushedTickRef.current = currentTick;
       if (!api.available) {
         s.onFramePresented?.(currentTick);
         return;
@@ -566,6 +713,8 @@ export function Scene3DView({
         s.heDetonations,
         s.dynamicProps,
         s.cameraSamples,
+        s.cameraDiagnostics,
+        s.cameraPath,
         s.cameraAspectRatio,
         currentTick,
         s.tickRate,
@@ -576,12 +725,12 @@ export function Scene3DView({
         s.showBomb,
         s.cutaway,
       );
-      void api.setFrame(snapshot).then(() => {
+      void api.setFrame(viewportId, snapshot).then(() => {
+        pendingPresentedTickRef.current = currentTick;
         requestRender();
-        s.onFramePresented?.(currentTick);
       });
     },
-    [api, requestRender],
+    [api, viewportId, requestRender],
   );
 
   useEffect(() => {
@@ -598,6 +747,8 @@ export function Scene3DView({
     heDetonations,
     dynamicProps,
     cameraSamples,
+    cameraDiagnostics,
+    cameraPath,
     cameraAspectRatio,
     mode,
     selectedPlayerId,
@@ -607,59 +758,112 @@ export function Scene3DView({
     cutaway,
   ]);
 
-  // Continuous rAF tick sync during playback and WASD flight.
+  // Continuous rAF tick sync during playback (deduplicated by lastTick & paused when document.hidden)
+  // and focused-viewport WASD/QE flight.
   useEffect(() => {
     if (!active || !api.available) return;
     const keys = pressedKeysRef.current;
     let rafId = 0;
     let lastMs = performance.now();
+
     const step = (now: number) => {
+      rafId = 0;
+      if (typeof document !== 'undefined' && document.hidden) return;
       const dt = Math.min(0.1, Math.max(0.001, (now - lastMs) / 1000));
       lastMs = now;
       if (playing) {
-        pushFrame();
+        const nextTick = stateRef.current.readTick?.() ?? stateRef.current.tick;
+        if (nextTick !== lastPushedTickRef.current) {
+          pushFrame(nextTick);
+        }
       }
       if (keys.size > 0 && stateRef.current.mode === SCENE3D_MODES.free) {
         const forward = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
         const right = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
-        const up = (keys.has('KeyE') || keys.has('Space') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
+        const up = (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
         if (forward !== 0 || right !== 0 || up !== 0) {
-          void api.cameraInput({ kind: 'move', forward, right, up, dt }).then(() => requestRender());
+          void api
+            .cameraInput(viewportId, { kind: 'move', forward, right, up, dt })
+            .then(() => requestRender());
         }
       }
       if (playing || keys.size > 0) {
         rafId = requestAnimationFrame(step);
       }
     };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
-      if (['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE'].includes(event.code)) {
-        const wasEmpty = keys.size === 0;
-        keys.add(event.code);
-        if (wasEmpty && !playing) {
-          lastMs = performance.now();
-          rafId = requestAnimationFrame(step);
-        }
+
+    const wake = () => {
+      if (rafId !== 0) return;
+      if (typeof document !== 'undefined' && document.hidden) return;
+      if (playing || keys.size > 0) {
+        lastMs = performance.now();
+        rafId = requestAnimationFrame(step);
       }
     };
-    const onKeyUp = (event: KeyboardEvent) => {
-      keys.delete(event.code);
+
+    wakeFlyLoopRef.current = wake;
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        if (rafId !== 0) {
+          cancelAnimationFrame(rafId);
+          rafId = 0;
+        }
+      } else {
+        wake();
+      }
     };
-    window.addEventListener('keydown', onKeyDown);
-    window.addEventListener('keyup', onKeyUp);
-    if (playing) {
-      rafId = requestAnimationFrame(step);
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (playing || keys.size > 0) {
+      wake();
     }
     return () => {
-      cancelAnimationFrame(rafId);
-      window.removeEventListener('keydown', onKeyDown);
-      window.removeEventListener('keyup', onKeyUp);
+      wakeFlyLoopRef.current = null;
+      if (rafId !== 0) cancelAnimationFrame(rafId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
       keys.clear();
     };
-  }, [active, api, playing, pushFrame, requestRender]);
+  }, [active, api, viewportId, playing, pushFrame, requestRender]);
+
+  const handleViewportKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (!api.available || mode === SCENE3D_MODES.camera) return;
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+
+    const arrow = ARROW_PAN_DELTA[event.key];
+    if (arrow !== undefined) {
+      event.preventDefault();
+      event.stopPropagation();
+      void api
+        .cameraInput(viewportId, { kind: 'pan', dx: arrow[0], dy: arrow[1] })
+        .then(() => requestRender());
+      return;
+    }
+
+    if (mode === SCENE3D_MODES.free && FLY_KEYS.has(event.code)) {
+      event.preventDefault();
+      event.stopPropagation();
+      pressedKeysRef.current.add(event.code);
+      wakeFlyLoopRef.current?.();
+    }
+  };
+
+  const handleViewportKeyUp = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (FLY_KEYS.has(event.code)) {
+      pressedKeysRef.current.delete(event.code);
+    }
+  };
+
+  const handleViewportBlur = () => {
+    pressedKeysRef.current.clear();
+  };
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!api.available || mode === SCENE3D_MODES.camera) return;
+    event.currentTarget.focus({ preventScroll: true });
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = {
       pointerId: event.pointerId,
@@ -679,9 +883,9 @@ export function Scene3DView({
     drag.x = event.clientX;
     drag.y = event.clientY;
     if (drag.button === 2 || drag.button === 1 || event.shiftKey) {
-      void api.cameraInput({ kind: 'pan', dx, dy }).then(() => requestRender());
+      void api.cameraInput(viewportId, { kind: 'pan', dx, dy }).then(() => requestRender());
     } else {
-      void api.cameraInput({ kind: 'orbit', dx, dy }).then(() => requestRender());
+      void api.cameraInput(viewportId, { kind: 'orbit', dx, dy }).then(() => requestRender());
     }
   };
 
@@ -697,7 +901,7 @@ export function Scene3DView({
       if (rect.width > 0 && rect.height > 0) {
         const u = (event.clientX - rect.left) / rect.width;
         const v = (event.clientY - rect.top) / rect.height;
-        void api.pickPlayer(u, v).then((picked) => {
+        void api.pickPlayer(viewportId, u, v).then((picked) => {
           if (picked !== null) onSelectPlayer(picked);
         });
       }
@@ -706,56 +910,70 @@ export function Scene3DView({
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     if (!api.available || mode === SCENE3D_MODES.camera) return;
-    void api.cameraInput({ kind: 'zoom', delta: event.deltaY }).then(() => requestRender());
+    void api.cameraInput(viewportId, { kind: 'zoom', delta: event.deltaY }).then(() => requestRender());
   };
 
+  const isCameraMode = mode === SCENE3D_MODES.camera;
+  const hasTarget = frames[frameIndexAtTick(frames, tick)]?.players.some((player) => player.id === selectedPlayerId) === true;
+  const hasCamera = cameraSamples !== null && cameraSamples.length > 0;
+  const missingPose = !loadingMap && errorText === null && isCameraMode && !hasTarget && !hasCamera;
   const renderTopBar = showTopBar ?? showControls;
 
   return (
     <div
       className={cn(
-        'relative flex min-h-0 flex-1 flex-col overflow-hidden select-none bg-media text-on-media',
+        'relative flex min-h-0 flex-1 flex-col overflow-hidden select-none text-on-media',
+        presented ? 'bg-media' : 'bg-transparent',
         className,
       )}
-      style={frameStyle}
       data-scene3d-root=""
+      data-scene3d-viewport-id={viewportId}
       data-scene3d-native={api.available ? 'true' : 'false'}
+      aria-hidden={!presented && !active}
     >
       {renderTopBar && (
-        <div className="z-10 flex flex-none items-center justify-between gap-2 border-b border-divider bg-surface-chrome px-3 py-1.5 text-xs text-text">
-          <div className="flex items-center gap-2">
+        <div className="z-10 flex flex-none flex-wrap items-center justify-between gap-2 border-b border-divider bg-surface-chrome px-3 py-1.5 text-xs text-text">
+          <div className="flex flex-wrap items-center gap-2">
             <NativeSelect
               size="sm"
-              aria-label={t`3D 视角模式`}
+              className="w-auto min-w-0"
+              aria-label={t`3D 视角`}
               value={mode}
               onChange={(event) => {
                 const value = event.currentTarget.value;
                 if (isScene3DMode(value)) {
                   setMode(value);
                   if (api.available) {
-                    void api.cameraInput({ kind: 'setMode', mode: value }).then(() => requestRender());
+                    void api.cameraInput(viewportId, { kind: 'setMode', mode: value }).then(() => requestRender());
                   }
                 }
               }}
             >
-              <option value="free"><Trans>自由视角</Trans></option>
-              <option value="follow"><Trans>跟随视角</Trans></option>
-              <option value="camera"><Trans>第一人称 / 运镜</Trans></option>
+              <option value={SCENE3D_MODES.free}><Trans>自由视角</Trans></option>
+              <option value={SCENE3D_MODES.follow} disabled={!hasTarget}><Trans>跟随选手</Trans></option>
+              <option value={SCENE3D_MODES.camera} disabled={!hasTarget && !hasCamera}>
+                {hasCamera ? t`机位视角` : t`第一人称视角`}
+              </option>
             </NativeSelect>
-            <Checkbox checked={cutaway} onChange={setCutaway}>
-              <Trans>切顶透视</Trans>
-            </Checkbox>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                if (api.available) {
-                  void api.cameraInput({ kind: 'reset' }).then(() => requestRender());
-                }
-              }}
-            >
-              <Trans>重置视角</Trans>
-            </Button>
+            {!isCameraMode && (
+              <Checkbox size="sm" checked={cutaway} disabled={!hasTarget} onChange={setCutaway}>
+                <Trans>隐藏屋顶</Trans>
+              </Checkbox>
+            )}
+            {!isCameraMode && (
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={loadingMap}
+                onClick={() => {
+                  if (api.available) {
+                    void api.cameraInput(viewportId, { kind: 'reset' }).then(() => requestRender());
+                  }
+                }}
+              >
+                <Trans>复位视角</Trans>
+              </Button>
+            )}
           </div>
           <div className="flex items-center gap-2">
             {rendererInfo !== null && (
@@ -771,13 +989,18 @@ export function Scene3DView({
       {/* Offscreen Vulkan wgpu frame presentation surface */}
       <div
         ref={viewportRef}
-        role={mode === SCENE3D_MODES.camera ? 'img' : 'application'}
-        aria-label={t`3D 原生地图视图`}
-        data-native-3d-viewport={api.available && visibleViewport ? 'visible' : 'hidden'}
+        tabIndex={isCameraMode || !presented ? -1 : 0}
+        role={isCameraMode ? 'img' : 'application'}
+        aria-label={isCameraMode ? (hasCamera ? t`机位视角` : t`第一人称视角`) : t`3D 原生地图视图`}
+        data-native-3d-viewport={api.available && shouldRender ? 'visible' : 'hidden'}
         className={cn(
-          'relative min-h-0 flex-1 bg-media outline-none',
-          mode !== SCENE3D_MODES.camera ? 'cursor-grab active:cursor-grabbing' : '',
+          'relative min-h-0 flex-1 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent',
+          presented ? 'bg-media' : 'bg-transparent',
+          !isCameraMode ? 'cursor-grab active:cursor-grabbing' : '',
         )}
+        onKeyDown={handleViewportKeyDown}
+        onKeyUp={handleViewportKeyUp}
+        onBlur={handleViewportBlur}
         onPointerDown={handlePointerDown}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
@@ -786,11 +1009,13 @@ export function Scene3DView({
       >
         <canvas
           ref={canvasRef}
-          className="block size-full"
+          className={cn('block size-full', !presented && 'pointer-events-none opacity-0')}
+          style={{ ...frameStyle, ...(!presented ? { opacity: 0 } : {}) }}
           aria-hidden="true"
+          data-scene3d-canvas=""
         />
 
-        {!api.available && (
+        {!api.available && active && (
           <div className="absolute inset-0 grid place-items-center bg-media p-6 text-center text-sm text-on-media">
             <p className="max-w-md rounded-md border border-media-divider bg-media/90 px-4 py-3">
               <Trans>原生 3D 视图需要在 Vibe CS 桌面端（Vulkan / DX12）中运行。</Trans>
@@ -798,7 +1023,7 @@ export function Scene3DView({
           </div>
         )}
 
-        {api.available && loadingMap && (
+        {api.available && active && loadingMap && (
           <div className="pointer-events-none absolute inset-0 grid place-items-center bg-media/85 p-4">
             <p
               role="status"
@@ -811,7 +1036,7 @@ export function Scene3DView({
           </div>
         )}
 
-        {api.available && errorText !== null && !loadingMap && (
+        {api.available && active && errorText !== null && !loadingMap && (
           <div
             role="alert"
             className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-media/90 p-6 text-center text-sm text-on-media"
@@ -826,7 +1051,22 @@ export function Scene3DView({
             </Button>
           </div>
         )}
+
+        {api.available && active && missingPose && (
+          <p
+            role="alert"
+            className="absolute inset-x-3 top-1/2 -translate-y-1/2 rounded bg-media/90 p-4 text-center text-sm"
+          >
+            <Trans>当前时刻缺少选手位置，无法预演第一人称画面。</Trans>
+          </p>
+        )}
       </div>
+
+      {showControls && hasCamera && !isCameraMode && (
+        <div className="border-t border-media-divider px-3 py-1.5 text-xs text-on-media-muted">
+          <p><Trans>红色路径标出了需要检查的镜头位置。</Trans></p>
+        </div>
+      )}
     </div>
   );
 }

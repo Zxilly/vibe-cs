@@ -3,7 +3,7 @@
 //! All pipelines for maps, skybox, dynamic actors/utilities, and HDR tonemapping are compiled
 //! once at renderer startup — zero per-map or per-material runtime shader compilation.
 
-use std::time::Instant;
+use std::{collections::HashMap, time::Instant};
 
 use bytemuck::{Pod, Zeroable};
 
@@ -181,6 +181,7 @@ pub struct FrameUniforms {
     pub clip_plane: [f32; 4],
     pub exposure: [f32; 4],
     pub shadow_mask: [f32; 4],
+    pub backdrop_intensity: [f32; 4],
 }
 
 #[repr(C)]
@@ -244,19 +245,13 @@ pub struct PostUniforms {
     pub post_flags: [f32; 4],
     /// `[width, height, tan_half_fov_x, tan_half_fov_y]`.
     pub proj_info: [f32; 4],
+    /// `[bloom_enabled, fsr_sharpness, 0.0, 0.0]`.
+    pub effect_params: [f32; 4],
 }
 
-/// Complete set of precompiled render pipelines and bind-group layouts.
-pub struct PipelineSet {
-    pub map_frame_bgl: wgpu::BindGroupLayout,
-    pub map_batch_bgl: wgpu::BindGroupLayout,
-    pub actor_frame_bgl: wgpu::BindGroupLayout,
-    pub actor_skin_bgl: wgpu::BindGroupLayout,
-    pub actor_mat_bgl: wgpu::BindGroupLayout,
-    pub sky_bgl: wgpu::BindGroupLayout,
-    pub prim_bgl: wgpu::BindGroupLayout,
-    pub post_bgl: wgpu::BindGroupLayout,
-
+/// Complete set of pipelines compiled for a single MSAA sample count (1, 2, or 4).
+#[derive(Debug)]
+pub struct SampledPipelines {
     pub map_opaque_front: wgpu::RenderPipeline,
     pub map_opaque_double: wgpu::RenderPipeline,
     pub map_cutout_front: wgpu::RenderPipeline,
@@ -271,6 +266,36 @@ pub struct PipelineSet {
     pub prim_opaque: wgpu::RenderPipeline,
     pub prim_alpha: wgpu::RenderPipeline,
     pub post: wgpu::RenderPipeline,
+}
+
+/// Complete set of precompiled render pipelines and bind-group layouts (supporting 1x/2x/4x MSAA).
+pub struct PipelineSet {
+    pub map_frame_bgl: wgpu::BindGroupLayout,
+    pub map_batch_bgl: wgpu::BindGroupLayout,
+    pub actor_frame_bgl: wgpu::BindGroupLayout,
+    pub actor_skin_bgl: wgpu::BindGroupLayout,
+    pub actor_mat_bgl: wgpu::BindGroupLayout,
+    pub sky_bgl: wgpu::BindGroupLayout,
+    pub prim_bgl: wgpu::BindGroupLayout,
+    pub post_msaa_bgl: wgpu::BindGroupLayout,
+    pub post_single_bgl: wgpu::BindGroupLayout,
+
+    map_shader: wgpu::ShaderModule,
+    actor_shader: wgpu::ShaderModule,
+    sky_shader: wgpu::ShaderModule,
+    prim_shader: wgpu::ShaderModule,
+    post_msaa_shader: wgpu::ShaderModule,
+    post_single_shader: wgpu::ShaderModule,
+
+    map_pl: wgpu::PipelineLayout,
+    actor_pl: wgpu::PipelineLayout,
+    sky_pl: wgpu::PipelineLayout,
+    prim_pl: wgpu::PipelineLayout,
+    post_msaa_pl: wgpu::PipelineLayout,
+    post_single_pl: wgpu::PipelineLayout,
+
+    output_format: wgpu::TextureFormat,
+    variants: HashMap<u32, SampledPipelines>,
 
     pub compile_ms: f64,
 }
@@ -287,8 +312,6 @@ impl PipelineSet {
     pub fn new(gpu: &GpuContext, output_format: wgpu::TextureFormat) -> Self {
         let start = Instant::now();
         let device = &gpu.device;
-        let cache = gpu.pipeline_cache.as_ref();
-        let samples = gpu.sample_count;
 
         let map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("map-uber-shader"),
@@ -306,9 +329,24 @@ impl PipelineSet {
             label: Some("primitives-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/primitives.wgsl").into()),
         });
-        let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("post-tonemap-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+        let post_body = include_str!("shaders/post.wgsl");
+        let post_msaa_src = format!(
+            "@group(0) @binding(3) var depth_tex: texture_depth_multisampled_2d;\n\
+             fn load_depth(pix: vec2<i32>) -> f32 {{ return textureLoad(depth_tex, pix, 0); }}\n\
+             {post_body}"
+        );
+        let post_single_src = format!(
+            "@group(0) @binding(3) var depth_tex: texture_depth_2d;\n\
+             fn load_depth(pix: vec2<i32>) -> f32 {{ return textureLoad(depth_tex, pix, 0); }}\n\
+             {post_body}"
+        );
+        let post_msaa_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post-tonemap-msaa-shader"),
+            source: wgpu::ShaderSource::Wgsl(post_msaa_src.into()),
+        });
+        let post_single_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post-tonemap-single-shader"),
+            source: wgpu::ShaderSource::Wgsl(post_single_src.into()),
         });
 
         let tex2d = |binding: u32| wgpu::BindGroupLayoutEntry {
@@ -394,21 +432,271 @@ impl PipelineSet {
             immediate_size: 0,
         });
 
+        let actor_frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("actor-frame-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let actor_skin_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("actor-skin-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let actor_mat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("actor-mat-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                tex2d(1),
+                tex2d(2),
+                tex2d(3),
+            ],
+        });
+        let actor_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("actor-pl"),
+            bind_group_layouts: &[
+                Some(&actor_frame_bgl),
+                Some(&actor_skin_bgl),
+                Some(&actor_mat_bgl),
+            ],
+            immediate_size: 0,
+        });
+
+        let sky_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("sky-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let sky_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("sky-pl"),
+            bind_group_layouts: &[Some(&sky_bgl)],
+            immediate_size: 0,
+        });
+
+        let prim_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("prim-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let prim_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("prim-pl"),
+            bind_group_layouts: &[Some(&prim_bgl)],
+            immediate_size: 0,
+        });
+
+        let make_post_bgl = |label: &str, multisampled: bool| {
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some(label),
+                entries: &[
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    tex2d(1),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Depth,
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled,
+                        },
+                        count: None,
+                    },
+                ],
+            })
+        };
+        let post_msaa_bgl = make_post_bgl("post-msaa-bgl", true);
+        let post_single_bgl = make_post_bgl("post-single-bgl", false);
+        let post_msaa_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post-msaa-pl"),
+            bind_group_layouts: &[Some(&post_msaa_bgl)],
+            immediate_size: 0,
+        });
+        let post_single_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("post-single-pl"),
+            bind_group_layouts: &[Some(&post_single_bgl)],
+            immediate_size: 0,
+        });
+
+        let mut set = Self {
+            map_frame_bgl,
+            map_batch_bgl,
+            actor_frame_bgl,
+            actor_skin_bgl,
+            actor_mat_bgl,
+            sky_bgl,
+            prim_bgl,
+            post_msaa_bgl,
+            post_single_bgl,
+            map_shader,
+            actor_shader,
+            sky_shader,
+            prim_shader,
+            post_msaa_shader,
+            post_single_shader,
+            map_pl,
+            actor_pl,
+            sky_pl,
+            prim_pl,
+            post_msaa_pl,
+            post_single_pl,
+            output_format,
+            variants: HashMap::new(),
+            compile_ms: 0.0,
+        };
+        set.ensure_variant(gpu, gpu.sample_count);
+        let compile_ms = start.elapsed().as_secs_f64() * 1000.0;
+        set.compile_ms = compile_ms;
+        tracing::info!(
+            compile_ms = format!("{compile_ms:.1}"),
+            samples = gpu.sample_count,
+            pipelines = 14,
+            "compiled all native wgpu render pipelines"
+        );
+        gpu.persist_pipeline_cache();
+        set
+    }
+
+    pub fn post_bgl_for(&self, samples: u32) -> &wgpu::BindGroupLayout {
+        if samples > 1 {
+            &self.post_msaa_bgl
+        } else {
+            &self.post_single_bgl
+        }
+    }
+
+    pub fn ensure_variant(&mut self, gpu: &GpuContext, samples: u32) {
+        let resolved = gpu.resolve_sample_count(samples);
+        if self.variants.contains_key(&resolved) {
+            return;
+        }
+        let variant = self.compile_variant(gpu, resolved);
+        self.variants.insert(resolved, variant);
+        gpu.persist_pipeline_cache();
+    }
+
+    #[must_use]
+    pub fn variant(&self, samples: u32) -> &SampledPipelines {
+        self.variants
+            .get(&samples)
+            .or_else(|| self.variants.values().next())
+            .expect("at least one pipeline variant compiled")
+    }
+
+    fn compile_variant(&self, gpu: &GpuContext, samples: u32) -> SampledPipelines {
+        let device = &gpu.device;
+        let cache = gpu.pipeline_cache.as_ref();
+
         let make_map_pipeline = |label: &str,
                                  cull_mode: Option<wgpu::Face>,
                                  depth_write: bool,
                                  blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&map_pl),
+                layout: Some(&self.map_pl),
                 vertex: wgpu::VertexState {
-                    module: &map_shader,
+                    module: &self.map_shader,
                     entry_point: Some("vs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(MapVertex::LAYOUT)],
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &map_shader,
+                    module: &self.map_shader,
                     entry_point: Some("fs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -493,95 +781,18 @@ impl PipelineSet {
             }),
         );
 
-        let actor_frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("actor-frame-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let actor_skin_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("actor-skin-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Storage { read_only: true },
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let actor_mat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("actor-mat-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                tex2d(1),
-                tex2d(2),
-                tex2d(3),
-            ],
-        });
-        let actor_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("actor-pl"),
-            bind_group_layouts: &[
-                Some(&actor_frame_bgl),
-                Some(&actor_skin_bgl),
-                Some(&actor_mat_bgl),
-            ],
-            immediate_size: 0,
-        });
         let make_actor_pipeline = |label: &str, cull_mode: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&actor_pl),
+                layout: Some(&self.actor_pl),
                 vertex: wgpu::VertexState {
-                    module: &actor_shader,
+                    module: &self.actor_shader,
                     entry_point: Some("vs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(ActorVertex::LAYOUT)],
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &actor_shader,
+                    module: &self.actor_shader,
                     entry_point: Some("fs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -615,53 +826,17 @@ impl PipelineSet {
         let actor_opaque_front = make_actor_pipeline("actor-opaque-front", Some(wgpu::Face::Back));
         let actor_opaque_double = make_actor_pipeline("actor-opaque-double", None);
 
-        let sky_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sky-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let sky_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("sky-pl"),
-            bind_group_layouts: &[Some(&sky_bgl)],
-            immediate_size: 0,
-        });
         let sky = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("sky-pipeline"),
-            layout: Some(&sky_pl),
+            layout: Some(&self.sky_pl),
             vertex: wgpu::VertexState {
-                module: &sky_shader,
+                module: &self.sky_shader,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &sky_shader,
+                module: &self.sky_shader,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
@@ -687,36 +862,18 @@ impl PipelineSet {
             cache,
         });
 
-        let prim_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("prim-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-        let prim_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("prim-pl"),
-            bind_group_layouts: &[Some(&prim_bgl)],
-            immediate_size: 0,
-        });
         let make_prim_pipeline = |label: &str, depth_write: bool, blend: Option<wgpu::BlendState>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
-                layout: Some(&prim_pl),
+                layout: Some(&self.prim_pl),
                 vertex: wgpu::VertexState {
-                    module: &prim_shader,
+                    module: &self.prim_shader,
                     entry_point: Some("vs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(PrimVertex::LAYOUT)],
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &prim_shader,
+                    module: &self.prim_shader,
                     entry_point: Some("fs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -754,58 +911,26 @@ impl PipelineSet {
             Some(wgpu::BlendState::ALPHA_BLENDING),
         );
 
-        let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                tex2d(1),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: true,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("post-pl"),
-            bind_group_layouts: &[Some(&post_bgl)],
-            immediate_size: 0,
-        });
+        let (post_pl, post_shader) = if samples > 1 {
+            (&self.post_msaa_pl, &self.post_msaa_shader)
+        } else {
+            (&self.post_single_pl, &self.post_single_shader)
+        };
         let post = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("post-pipeline"),
-            layout: Some(&post_pl),
+            layout: Some(post_pl),
             vertex: wgpu::VertexState {
-                module: &post_shader,
+                module: post_shader,
                 entry_point: Some("vs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &post_shader,
+                module: post_shader,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
-                    format: output_format,
+                    format: self.output_format,
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
@@ -817,23 +942,7 @@ impl PipelineSet {
             cache,
         });
 
-        let compile_ms = start.elapsed().as_secs_f64() * 1000.0;
-        tracing::info!(
-            compile_ms = format!("{compile_ms:.1}"),
-            pipelines = 14,
-            "compiled all native wgpu render pipelines"
-        );
-        gpu.persist_pipeline_cache();
-
-        Self {
-            map_frame_bgl,
-            map_batch_bgl,
-            actor_frame_bgl,
-            actor_skin_bgl,
-            actor_mat_bgl,
-            sky_bgl,
-            prim_bgl,
-            post_bgl,
+        SampledPipelines {
             map_opaque_front,
             map_opaque_double,
             map_cutout_front,
@@ -848,7 +957,6 @@ impl PipelineSet {
             prim_opaque,
             prim_alpha,
             post,
-            compile_ms,
         }
     }
 }

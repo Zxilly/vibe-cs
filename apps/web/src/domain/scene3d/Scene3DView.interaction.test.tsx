@@ -2,7 +2,7 @@ import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import type { ReplayFrameRecord } from '../../shared/desktop/dto';
+import type { CameraPoseDiagnostic, CameraSample, ReplayFrameRecord } from '../../shared/desktop/dto';
 import { renderInteractive } from '../../test/render';
 import {
   getNativeScene3DApi,
@@ -32,6 +32,8 @@ function makeMockApi() {
       loadedMap: 'de_inferno',
       mapUploadMs: 358.6,
     }),
+    createViewport: vi.fn().mockResolvedValue(undefined),
+    destroyViewport: vi.fn().mockResolvedValue(undefined),
     renderFrame: vi.fn().mockImplementation(() => Promise.resolve(makeFramePacket(4, 4))),
     loadMap: vi.fn().mockResolvedValue(358.6),
     unloadMap: vi.fn().mockResolvedValue(undefined),
@@ -114,13 +116,13 @@ afterEach(() => {
 });
 
 describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
-  it('loads the map natively in Rust, submits frame snapshots, and pulls binary RGBA frames', async () => {
+  it('registers a viewport session, loads the map, paints frames, and destroys only its viewport on unmount', async () => {
     const api = makeMockApi();
     setNativeScene3DApiForTests(api);
     const onReady = vi.fn();
     const onPresented = vi.fn();
 
-    renderInteractive(
+    const { unmount } = renderInteractive(
       <Scene3DView
         mapName="de_inferno"
         frames={sampleFrames}
@@ -134,17 +136,65 @@ describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
       />,
     );
 
+    expect(api.createViewport).toHaveBeenCalledTimes(1);
+    const viewportId = (api.createViewport as ReturnType<typeof vi.fn>).mock.calls[0]![0] as string;
     expect(api.loadMap).toHaveBeenCalledWith('de_inferno');
     await waitFor(() => expect(onReady).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(api.setFrame).toHaveBeenCalled());
-    await waitFor(() => expect(api.renderFrame).toHaveBeenCalledWith(800, 600));
+    await waitFor(() => expect(api.setFrame).toHaveBeenCalledWith(viewportId, expect.anything()));
+    await waitFor(() => expect(api.renderFrame).toHaveBeenCalledWith(viewportId, 800, 600));
     await waitFor(() => expect(putImageDataSpy).toHaveBeenCalled());
     await waitFor(() => expect(onPresented).toHaveBeenCalledWith(100));
 
     expect(screen.getByText(/Vulkan · NVIDIA GeForce RTX 5060 Ti/u)).toBeTruthy();
+
+    unmount();
+    expect(api.destroyViewport).toHaveBeenCalledWith(viewportId);
+    expect(api.unloadMap).not.toHaveBeenCalled();
   });
 
-  it('routes wheel zoom and mode changes to the native camera host', async () => {
+  it('pre-warms hidden active slots (active=true, presented=false) and fires onFramePresented only after paint', async () => {
+    let resolveRender!: (buf: ArrayBuffer) => void;
+    const renderFrame = vi.fn(
+      () => new Promise<ArrayBuffer>((resolve) => {
+        resolveRender = resolve;
+      }),
+    );
+    const api = { ...makeMockApi(), renderFrame };
+    setNativeScene3DApiForTests(api);
+    const onPresented = vi.fn();
+
+    renderInteractive(
+      <Scene3DView
+        mapName="de_inferno"
+        frames={sampleFrames}
+        bulletTraces={[]}
+        heDetonations={[]}
+        tick={100}
+        tickRate={64}
+        selectedPlayerId="p1"
+        active
+        presented={false}
+        showControls={false}
+        frameStyle={{ transform: 'scale(0.95)' }}
+        onFramePresented={onPresented}
+      />,
+    );
+
+    await waitFor(() => expect(renderFrame).toHaveBeenCalled());
+    expect(onPresented).not.toHaveBeenCalled();
+
+    resolveRender(makeFramePacket(4, 4));
+    await waitFor(() => expect(putImageDataSpy).toHaveBeenCalled());
+    await waitFor(() => expect(onPresented).toHaveBeenCalledWith(100));
+
+    // frameStyle must be applied to <canvas>, not the outer container.
+    const root = document.querySelector<HTMLElement>('[data-scene3d-root]');
+    const canvas = document.querySelector<HTMLCanvasElement>('[data-scene3d-canvas]');
+    expect(root?.style.transform).toBe('');
+    expect(canvas?.style.transform).toBe('scale(0.95)');
+  });
+
+  it('scopes keyboard pan/WASD to the focused viewport div and routes wheel/mode controls', async () => {
     const api = makeMockApi();
     setNativeScene3DApiForTests(api);
 
@@ -160,13 +210,100 @@ describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
       />,
     );
 
+    const viewportId = (api.createViewport as ReturnType<typeof vi.fn>).mock.calls[0]![0] as string;
     const viewport = screen.getByRole('application', { name: '3D 原生地图视图' });
-    fireEvent.wheel(viewport, { deltaY: 120 });
-    expect(api.cameraInput).toHaveBeenCalledWith({ kind: 'zoom', delta: 120 });
 
-    const modeSelect = screen.getByLabelText<HTMLSelectElement>('3D 视角模式');
+    // Window keydown outside viewport must not steal timeline shortcuts or move camera.
+    fireEvent.keyDown(window, { code: 'KeyS', key: 's' });
+    expect(api.cameraInput).not.toHaveBeenCalled();
+
+    // Arrow key pan on focused viewport div routes to cameraInput.
+    viewport.focus();
+    fireEvent.keyDown(viewport, { key: 'ArrowLeft' });
+    expect(api.cameraInput).toHaveBeenCalledWith(viewportId, { kind: 'pan', dx: 48, dy: 0 });
+
+    fireEvent.wheel(viewport, { deltaY: 120 });
+    expect(api.cameraInput).toHaveBeenCalledWith(viewportId, { kind: 'zoom', delta: 120 });
+
+    const modeSelect = screen.getByLabelText<HTMLSelectElement>('3D 视角');
     fireEvent.change(modeSelect, { target: { value: 'follow' } });
-    expect(api.cameraInput).toHaveBeenCalledWith({ kind: 'setMode', mode: 'follow' });
+    expect(api.cameraInput).toHaveBeenCalledWith(viewportId, { kind: 'setMode', mode: 'follow' });
+  });
+
+  it('passes camera quaternions, diagnostic path, and interpolated dynamic prop metadata to Rust', async () => {
+    const api = makeMockApi();
+    setNativeScene3DApiForTests(api);
+
+    const samples: readonly CameraSample[] = [
+      { timeSeconds: 0, tick: 90, position: { x: 0, y: 0, z: 64 }, quaternion: [0, 0, 0, 1], fov: 90 },
+      { timeSeconds: 0.3125, tick: 110, position: { x: 100, y: 0, z: 64 }, quaternion: [0, 0, 0, 1], fov: 90 },
+    ];
+    const diagnostics: readonly CameraPoseDiagnostic[] = [
+      {
+        timeSeconds: 0,
+        tick: 90,
+        wallDistance: 64,
+        insideSolid: false,
+        nearWall: false,
+        crossedSurface: false,
+        headOccluded: false,
+        chestOccluded: false,
+        targetInView: true,
+      },
+      {
+        timeSeconds: 0.3125,
+        tick: 110,
+        wallDistance: 0,
+        insideSolid: true,
+        nearWall: false,
+        crossedSurface: false,
+        headOccluded: false,
+        chestOccluded: false,
+        targetInView: true,
+      },
+    ];
+
+    renderInteractive(
+      <Scene3DView
+        mapName="de_inferno"
+        frames={sampleFrames}
+        bulletTraces={[]}
+        heDetonations={[]}
+        dynamicProps={[
+          {
+            id: 7,
+            kind: 'rotating_door',
+            spawn_origin: [10, 20, 30],
+            spawn_angles: [0, 0, 0],
+            name: 'door_a',
+            states: [
+              { tick: 90, intact: true, angles: [0, 0, 0], interpolate: false },
+              { tick: 110, intact: true, angles: [0, 90, 0], interpolate: true },
+            ],
+          },
+        ]}
+        cameraSamples={samples}
+        cameraDiagnostics={diagnostics}
+        cameraAspectRatio={16 / 9}
+        tick={100}
+        tickRate={64}
+        selectedPlayerId="p1"
+      />,
+    );
+
+    await waitFor(() => expect(api.setFrame).toHaveBeenCalled());
+    const [, snapshot] = (api.setFrame as ReturnType<typeof vi.fn>).mock.lastCall!;
+    expect(snapshot.cameraPose?.quaternion).toEqual([0, 0, 0, 1]);
+    expect(snapshot.cameraPath).toHaveLength(2);
+    expect(snapshot.cameraPath[1].hasIssue).toBe(true);
+    expect(snapshot.dynamicProps[0]).toMatchObject({
+      entityIndex: 7,
+      kind: 'rotating_door',
+      spawnOrigin: [10, 20, 30],
+      name: 'door_a',
+      visible: true,
+      angles: [0, 45, 0],
+    });
   });
 
   it('shows a clear fallback notice when running outside the desktop shell', () => {
@@ -256,7 +393,7 @@ describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
       }
 
       renderInteractive(<ParentHarness />);
-      await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '复位视角' }).disabled).toBe(false));
+      await waitFor(() => expect(screen.getAllByRole<HTMLButtonElement>('button', { name: '复位视角' })[0]!.disabled).toBe(false));
       const loadCalls = invoke.mock.calls.filter(([cmd]) => cmd === 'scene3d_load_map');
       expect(loadCalls).toHaveLength(1);
       expect(readyChanges).toEqual([false, true]);

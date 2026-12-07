@@ -19,6 +19,7 @@ use vibe_cs_source_assets::{
 
 const MAXIMUM_CACHED_RADARS: usize = 16;
 const MAXIMUM_RADAR_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const MAXIMUM_CACHED_NATIVE_MAPS: usize = 2;
 
 #[derive(Debug)]
 struct CachedCameraGeometry {
@@ -36,6 +37,9 @@ struct AssetStoreCache {
     radars: HashMap<String, RadarOverviewData>,
     radar_order: VecDeque<String>,
     radar_bytes: usize,
+    native_maps: HashMap<String, Arc<NativeMapScene>>,
+    native_map_order: VecDeque<String>,
+    native_actor_pack: Option<Arc<NativeActorPack>>,
 }
 
 #[derive(Debug, Clone)]
@@ -43,6 +47,8 @@ pub struct RuntimeSourceAssetPort {
     storage: vibe_cs_storage::Storage,
     cache: Arc<RwLock<AssetStoreCache>>,
     radar_generation: Arc<Mutex<()>>,
+    native_map_generation: Arc<Mutex<()>>,
+    native_actor_generation: Arc<Mutex<()>>,
     /// Holds `.vmap` collision geometry cache for camera planning.
     map_cache_root: PathBuf,
     geometry_generation: Arc<Mutex<()>>,
@@ -56,47 +62,76 @@ impl RuntimeSourceAssetPort {
             storage,
             cache: Arc::new(RwLock::new(AssetStoreCache::default())),
             radar_generation: Arc::new(Mutex::new(())),
+            native_map_generation: Arc::new(Mutex::new(())),
+            native_actor_generation: Arc::new(Mutex::new(())),
             map_cache_root,
             geometry_generation: Arc::new(Mutex::new(())),
             camera_geometry: Arc::new(Mutex::new(None)),
         }
     }
 
-    /// Assembles a map directly from its locally installed CS2 VPK archives into an
+    /// Assembles a map directly from its locally installed CS2 VPK archives into a cached
     /// in-memory [`NativeMapScene`] for the native `wgpu` renderer (zero serialization).
+    /// Retains the most recent 2 maps in memory and invalidates automatically if the CS2
+    /// installation root changes.
     ///
     /// # Errors
     /// Fails when the CS2 installation or map VPK packages cannot be opened or decoded.
     pub async fn load_native_map_scene(
         &self,
         map_name: &str,
-    ) -> Result<NativeMapScene, DomainError> {
+    ) -> Result<Arc<NativeMapScene>, DomainError> {
+        let cache_key = map_name.to_ascii_lowercase();
         let store = self.asset_store().await?;
+        if let Some(cached) = self.cached_native_map(&cache_key).await {
+            return Ok(cached);
+        }
+        let _generation = self.native_map_generation.lock().await;
+        if let Some(cached) = self.cached_native_map(&cache_key).await {
+            return Ok(cached);
+        }
+        let load_store = Arc::clone(&store);
         let name = map_name.to_owned();
-        tokio::task::spawn_blocking(move || {
-            let sources = store
+        let scene = tokio::task::spawn_blocking(move || {
+            let sources = load_store
                 .map_scene_sources(&name)
                 .map_err(map_source_asset_error)?;
             load_native_map_scene(&sources).map_err(map_source_asset_error)
         })
         .await
-        .map_err(|error| DomainError::Internal(format!("native map scene task failed: {error}")))?
+        .map_err(|error| DomainError::Internal(format!("native map scene task failed: {error}")))??;
+        let scene = Arc::new(scene);
+        self.cache_native_map(cache_key, &store, Arc::clone(&scene))
+            .await;
+        Ok(scene)
     }
 
     /// Loads real CS2 agent models, third-person weapons, and Animgraph2 clips directly from
-    /// `pak01_dir.vpk` into memory for the native Vulkan renderer.
+    /// `pak01_dir.vpk` into a cached in-memory [`NativeActorPack`] for the native Vulkan renderer.
+    /// Invalidated automatically if the CS2 installation root changes.
     ///
     /// # Errors
     /// Fails when the CS2 installation or `pak01_dir.vpk` cannot be opened or decoded.
-    pub async fn load_native_actor_pack(&self) -> Result<NativeActorPack, DomainError> {
+    pub async fn load_native_actor_pack(&self) -> Result<Arc<NativeActorPack>, DomainError> {
         let store = self.asset_store().await?;
-        tokio::task::spawn_blocking(move || {
-            store
+        if let Some(cached) = self.cached_native_actor_pack().await {
+            return Ok(cached);
+        }
+        let _generation = self.native_actor_generation.lock().await;
+        if let Some(cached) = self.cached_native_actor_pack().await {
+            return Ok(cached);
+        }
+        let load_store = Arc::clone(&store);
+        let pack = tokio::task::spawn_blocking(move || {
+            load_store
                 .load_native_actor_pack()
                 .map_err(map_source_asset_error)
         })
         .await
-        .map_err(|error| DomainError::Internal(format!("native actor pack task failed: {error}")))?
+        .map_err(|error| DomainError::Internal(format!("native actor pack task failed: {error}")))??;
+        let pack = Arc::new(pack);
+        self.cache_native_actor_pack(&store, Arc::clone(&pack)).await;
+        Ok(pack)
     }
 
     /// Returns one resident map BVH, invalidated by the VMAP source fingerprint.
@@ -184,7 +219,63 @@ impl RuntimeSourceAssetPort {
         cache.radars.clear();
         cache.radar_order.clear();
         cache.radar_bytes = 0;
+        cache.native_maps.clear();
+        cache.native_map_order.clear();
+        cache.native_actor_pack = None;
         Ok(store)
+    }
+
+    async fn cached_native_map(&self, map_name: &str) -> Option<Arc<NativeMapScene>> {
+        let mut cache = self.cache.write().await;
+        let scene = cache.native_maps.get(map_name).cloned()?;
+        cache.native_map_order.retain(|candidate| candidate != map_name);
+        cache.native_map_order.push_back(map_name.to_owned());
+        Some(scene)
+    }
+
+    async fn cache_native_map(
+        &self,
+        map_name: String,
+        store: &Arc<Cs2AssetStore>,
+        scene: Arc<NativeMapScene>,
+    ) {
+        let mut cache = self.cache.write().await;
+        if cache
+            .store
+            .as_ref()
+            .is_none_or(|active| !Arc::ptr_eq(active, store))
+        {
+            return;
+        }
+        cache.native_map_order.retain(|candidate| candidate != &map_name);
+        while cache.native_maps.len() >= MAXIMUM_CACHED_NATIVE_MAPS {
+            let Some(oldest) = cache.native_map_order.pop_front() else {
+                break;
+            };
+            cache.native_maps.remove(&oldest);
+        }
+        cache.native_map_order.push_back(map_name.clone());
+        cache.native_maps.insert(map_name, scene);
+    }
+
+    async fn cached_native_actor_pack(&self) -> Option<Arc<NativeActorPack>> {
+        self.cache.read().await.native_actor_pack.clone()
+    }
+
+    async fn cache_native_actor_pack(
+        &self,
+        store: &Arc<Cs2AssetStore>,
+        pack: Arc<NativeActorPack>,
+    ) {
+        let mut cache = self.cache.write().await;
+        if cache
+            .store
+            .as_ref()
+            .is_none_or(|active| !Arc::ptr_eq(active, store))
+        {
+            return;
+        }
+        cache.native_actor_pack = Some(pack);
     }
 
     async fn cached_radar(&self, map_name: &str) -> Option<RadarOverviewData> {

@@ -1,6 +1,8 @@
-//! Dedicated-thread offscreen Vulkan `wgpu` renderer host serving binary RGBA8 frames on demand.
+//! Dedicated-thread offscreen Vulkan `wgpu` renderer host serving multiple independent
+//! viewport sessions over one shared GPU map & actor scene.
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{
         Arc, Mutex,
@@ -43,25 +45,42 @@ pub enum CameraInput {
 }
 
 enum RenderCmd {
+    CreateViewport {
+        viewport_id: String,
+    },
+    DestroyViewport {
+        viewport_id: String,
+    },
     LoadMap {
         map_name: String,
-        scene: Box<NativeMapScene>,
+        scene: Arc<NativeMapScene>,
         reply: Sender<f64>,
     },
     LoadActors {
-        pack: Box<NativeActorPack>,
+        pack: Arc<NativeActorPack>,
         reply: Sender<f64>,
     },
     UnloadMap,
-    SetSnapshot(SceneFrameSnapshot),
-    CameraInput(CameraInput),
-    SetQuality(RenderQuality),
+    SetSnapshot {
+        viewport_id: String,
+        snapshot: Box<SceneFrameSnapshot>,
+    },
+    CameraInput {
+        viewport_id: String,
+        input: CameraInput,
+    },
+    SetQuality {
+        viewport_id: String,
+        quality: RenderQuality,
+    },
     PickPlayer {
+        viewport_id: String,
         u: f32,
         v: f32,
         reply: Sender<Option<String>>,
     },
     RenderFrame {
+        viewport_id: String,
         width: u32,
         height: u32,
         reply: Sender<Vec<u8>>,
@@ -112,37 +131,47 @@ impl NativeViewportHost {
                 };
                 let _ = init_tx.send(Ok(init_info));
 
-                let mut last_frame = Instant::now();
+                let mut last_frame_times: HashMap<String, Instant> = HashMap::new();
                 let mut last_upload_ms: Option<f64> = None;
 
                 while let Ok(first_cmd) = rx.recv() {
-                    let mut pending_render: Option<(u32, u32, Sender<Vec<u8>>)> = None;
+                    let mut pending_renders: HashMap<String, (u32, u32, Sender<Vec<u8>>)> =
+                        HashMap::new();
+                    let mut render_order: Vec<String> = Vec::new();
                     if !apply_cmd(
                         first_cmd,
                         &mut engine,
                         &mut last_upload_ms,
-                        &mut pending_render,
+                        &mut last_frame_times,
+                        &mut pending_renders,
+                        &mut render_order,
                     ) {
                         break;
                     }
-                    // Drain any queued state updates (camera drags, snapshots, quality tweaks)
-                    // before rendering so interactive input is coalesced to the latest state.
+                    // Drain any queued state updates so per-viewport camera drags, snapshots, and
+                    // quality tweaks coalesce to the latest state without cancelling other viewports.
                     while let Ok(next_cmd) = rx.try_recv() {
                         if !apply_cmd(
                             next_cmd,
                             &mut engine,
                             &mut last_upload_ms,
-                            &mut pending_render,
+                            &mut last_frame_times,
+                            &mut pending_renders,
+                            &mut render_order,
                         ) {
                             return;
                         }
                     }
-                    if let Some((width, height, reply)) = pending_render {
-                        let now = Instant::now();
-                        let dt = (now - last_frame).as_secs_f32().clamp(0.001, 0.1);
-                        last_frame = now;
-                        let packet = engine.render_frame_packet(width, height, dt);
-                        let _ = reply.send(packet);
+                    for viewport_id in render_order {
+                        if let Some((width, height, reply)) = pending_renders.remove(&viewport_id) {
+                            let now = Instant::now();
+                            let dt = last_frame_times
+                                .insert(viewport_id.clone(), now)
+                                .map_or(0.016, |prev| (now - prev).as_secs_f32().clamp(0.001, 0.1));
+                            let packet =
+                                engine.render_frame_packet_for(&viewport_id, width, height, dt);
+                            let _ = reply.send(packet);
+                        }
                     }
                 }
             })
@@ -163,13 +192,18 @@ impl NativeViewportHost {
         self.actors_loaded.load(std::sync::atomic::Ordering::Acquire)
     }
 
-    pub fn load_actors(&self, pack: NativeActorPack) -> Result<f64, String> {
+    pub fn create_viewport(&self, viewport_id: String) {
+        let _ = self.tx.send(RenderCmd::CreateViewport { viewport_id });
+    }
+
+    pub fn destroy_viewport(&self, viewport_id: String) {
+        let _ = self.tx.send(RenderCmd::DestroyViewport { viewport_id });
+    }
+
+    pub fn load_actors(&self, pack: Arc<NativeActorPack>) -> Result<f64, String> {
         let (reply, rx) = mpsc::channel();
         self.tx
-            .send(RenderCmd::LoadActors {
-                pack: Box::new(pack),
-                reply,
-            })
+            .send(RenderCmd::LoadActors { pack, reply })
             .map_err(|_| "render thread stopped".to_owned())?;
         let ms = rx
             .recv()
@@ -179,12 +213,12 @@ impl NativeViewportHost {
         Ok(ms)
     }
 
-    pub fn load_map(&self, map_name: String, scene: NativeMapScene) -> Result<f64, String> {
+    pub fn load_map(&self, map_name: String, scene: Arc<NativeMapScene>) -> Result<f64, String> {
         let (reply, rx) = mpsc::channel();
         self.tx
             .send(RenderCmd::LoadMap {
                 map_name: map_name.clone(),
-                scene: Box::new(scene),
+                scene,
                 reply,
             })
             .map_err(|_| "render thread stopped".to_owned())?;
@@ -206,29 +240,49 @@ impl NativeViewportHost {
         }
     }
 
-    pub fn set_snapshot(&self, snap: SceneFrameSnapshot) {
-        let _ = self.tx.send(RenderCmd::SetSnapshot(snap));
+    pub fn set_snapshot(&self, viewport_id: String, snapshot: SceneFrameSnapshot) {
+        let _ = self.tx.send(RenderCmd::SetSnapshot {
+            viewport_id,
+            snapshot: Box::new(snapshot),
+        });
     }
 
-    pub fn send_camera_input(&self, input: CameraInput) {
-        let _ = self.tx.send(RenderCmd::CameraInput(input));
+    pub fn send_camera_input(&self, viewport_id: String, input: CameraInput) {
+        let _ = self.tx.send(RenderCmd::CameraInput { viewport_id, input });
     }
 
-    pub fn set_quality(&self, quality: RenderQuality) {
-        let _ = self.tx.send(RenderCmd::SetQuality(quality));
+    pub fn set_quality(&self, viewport_id: String, quality: RenderQuality) {
+        let _ = self.tx.send(RenderCmd::SetQuality {
+            viewport_id,
+            quality,
+        });
     }
 
-    pub fn pick_player(&self, u: f32, v: f32) -> Option<String> {
+    pub fn pick_player(&self, viewport_id: String, u: f32, v: f32) -> Option<String> {
         let (reply, rx) = mpsc::channel();
-        self.tx.send(RenderCmd::PickPlayer { u, v, reply }).ok()?;
+        self.tx
+            .send(RenderCmd::PickPlayer {
+                viewport_id,
+                u,
+                v,
+                reply,
+            })
+            .ok()?;
         rx.recv().ok().flatten()
     }
 
-    /// Renders the latest scene state offscreen and returns `[width_u32_le, height_u32_le, ...rgba]`.
-    pub fn render_frame(&self, width: u32, height: u32) -> Result<Vec<u8>, String> {
+    /// Renders the latest scene state offscreen for `viewport_id` and returns
+    /// `[width_u32_le, height_u32_le, ...rgba]`.
+    pub fn render_frame(
+        &self,
+        viewport_id: String,
+        width: u32,
+        height: u32,
+    ) -> Result<Vec<u8>, String> {
         let (reply, rx) = mpsc::channel();
         self.tx
             .send(RenderCmd::RenderFrame {
+                viewport_id,
                 width,
                 height,
                 reply,
@@ -274,9 +328,21 @@ fn apply_cmd(
     cmd: RenderCmd,
     engine: &mut NativeSceneEngine,
     last_upload_ms: &mut Option<f64>,
-    pending_render: &mut Option<(u32, u32, Sender<Vec<u8>>)>,
+    last_frame_times: &mut HashMap<String, Instant>,
+    pending_renders: &mut HashMap<String, (u32, u32, Sender<Vec<u8>>)>,
+    render_order: &mut Vec<String>,
 ) -> bool {
     match cmd {
+        RenderCmd::CreateViewport { viewport_id } => {
+            engine.create_viewport(&viewport_id);
+        }
+        RenderCmd::DestroyViewport { viewport_id } => {
+            engine.destroy_viewport(&viewport_id);
+            last_frame_times.remove(&viewport_id);
+            if let Some((_, _, stale_reply)) = pending_renders.remove(&viewport_id) {
+                let _ = stale_reply.send(Vec::new());
+            }
+        }
         RenderCmd::LoadMap {
             map_name,
             scene,
@@ -294,37 +360,69 @@ fn apply_cmd(
             engine.unload_map();
             *last_upload_ms = None;
         }
-        RenderCmd::SetSnapshot(snap) => {
-            engine.set_snapshot(snap);
+        RenderCmd::SetSnapshot {
+            viewport_id,
+            snapshot,
+        } => {
+            engine.set_snapshot_for(&viewport_id, *snapshot);
         }
-        RenderCmd::CameraInput(input) => match input {
-            CameraInput::Orbit { dx, dy } => engine.camera.orbit(dx, dy),
-            CameraInput::Pan { dx, dy } => engine.camera.pan(dx, dy),
-            CameraInput::Zoom { delta } => engine.camera.zoom(delta),
-            CameraInput::Move { forward, right, up, dt } => {
-                engine.camera.move_local(forward, right, up, dt);
+        RenderCmd::CameraInput { viewport_id, input } => match input {
+            CameraInput::Orbit { dx, dy } => engine.session_mut(&viewport_id).camera.orbit(dx, dy),
+            CameraInput::Pan { dx, dy } => engine.session_mut(&viewport_id).camera.pan(dx, dy),
+            CameraInput::Zoom { delta } => engine.session_mut(&viewport_id).camera.zoom(delta),
+            CameraInput::Move {
+                forward,
+                right,
+                up,
+                dt,
+            } => {
+                engine
+                    .session_mut(&viewport_id)
+                    .camera
+                    .move_local(forward, right, up, dt);
             }
-            CameraInput::SetMode { mode } => engine.camera.mode = mode,
-            CameraInput::Reset => {
-                if let Some(map) = &engine.map {
-                    engine.camera.frame_bounds(map.world_min, map.world_max);
+            CameraInput::SetMode { mode } => {
+                let session = engine.session_mut(&viewport_id);
+                session.camera.mode = mode;
+                if mode != CameraMode::Follow {
+                    session.camera.followed_player_id = None;
+                    session.camera.last_follow_pos = None;
+                }
+                if mode != CameraMode::Camera {
+                    session.camera.eye_override = None;
                 }
             }
+            CameraInput::Reset => {
+                engine.reset_camera_for(&viewport_id);
+            }
         },
-        RenderCmd::SetQuality(quality) => {
-            engine.quality = quality;
+        RenderCmd::SetQuality {
+            viewport_id,
+            quality,
+        } => {
+            engine.set_quality_for(&viewport_id, quality);
         }
-        RenderCmd::PickPlayer { u, v, reply } => {
-            let _ = reply.send(engine.pick_player_at(u, v));
+        RenderCmd::PickPlayer {
+            viewport_id,
+            u,
+            v,
+            reply,
+        } => {
+            let _ = reply.send(engine.pick_player_for(&viewport_id, u, v));
         }
         RenderCmd::RenderFrame {
+            viewport_id,
             width,
             height,
             reply,
         } => {
-            // If an earlier queued RenderFrame hasn't started yet, supersede it with the newest request.
-            if let Some((_, _, stale_reply)) = pending_render.replace((width, height, reply)) {
+            // Coalesce multiple queued renders for the SAME viewport only, never cancelling others.
+            if let Some((_, _, stale_reply)) =
+                pending_renders.insert(viewport_id.clone(), (width, height, reply))
+            {
                 let _ = stale_reply.send(Vec::new());
+            } else {
+                render_order.push(viewport_id);
             }
         }
         RenderCmd::GetInfo(reply) => {

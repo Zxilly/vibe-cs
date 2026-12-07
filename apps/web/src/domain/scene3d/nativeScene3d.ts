@@ -2,6 +2,10 @@
 
 import type { Scene3DMode } from './types';
 
+export type NativeQualityLevel = 'off' | 'medium' | 'high';
+export type NativeShadowMode = 'sun' | 'all';
+export type NativeMsaaSamples = 1 | 2 | 4;
+
 export interface NativeRendererInfo {
   readonly adapterName: string;
   readonly backend: string;
@@ -14,6 +18,12 @@ export interface NativeRendererInfo {
 export interface NativeRenderQuality {
   readonly resolutionScale: number;
   readonly exposureBias: number;
+  readonly msaaSamples: NativeMsaaSamples;
+  readonly aoLevel: NativeQualityLevel;
+  readonly shadowMode: NativeShadowMode;
+  readonly pomLevel: NativeQualityLevel;
+  readonly bloomEnabled: boolean;
+  readonly fsrSharpness: number;
 }
 
 export interface NativePlayerState {
@@ -51,13 +61,18 @@ export interface NativeBombState {
 export interface NativeCameraSample {
   readonly tick: number;
   readonly position: readonly [number, number, number];
+  readonly quaternion?: readonly [number, number, number, number];
   readonly yaw: number;
   readonly pitch: number;
   readonly fov: number;
+  readonly hasIssue?: boolean;
 }
 
 export interface NativePropState {
   readonly entityIndex: number;
+  readonly kind: string;
+  readonly spawnOrigin: readonly [number, number, number];
+  readonly name: string | null;
   readonly visible: boolean;
   readonly angles: readonly [number, number, number];
 }
@@ -73,6 +88,7 @@ export interface NativeSceneFrameSnapshot {
   readonly cutaway: boolean;
   readonly cameraAspectRatio: number | null;
   readonly cameraPose: NativeCameraSample | null;
+  readonly cameraPath: readonly NativeCameraSample[];
   readonly players: readonly NativePlayerState[];
   readonly utilities: readonly NativeUtilityState[];
   readonly tracers: readonly NativeTracerState[];
@@ -91,13 +107,15 @@ export type NativeCameraInput =
 export interface NativeScene3DApi {
   readonly available: boolean;
   readonly info: () => Promise<NativeRendererInfo>;
-  readonly renderFrame: (width: number, height: number) => Promise<ArrayBuffer>;
+  readonly createViewport: (viewportId: string) => Promise<void>;
+  readonly destroyViewport: (viewportId: string) => Promise<void>;
+  readonly renderFrame: (viewportId: string, width: number, height: number) => Promise<ArrayBuffer>;
   readonly loadMap: (mapName: string) => Promise<number>;
   readonly unloadMap: () => Promise<void>;
-  readonly setFrame: (snapshot: NativeSceneFrameSnapshot) => Promise<void>;
-  readonly cameraInput: (input: NativeCameraInput) => Promise<void>;
-  readonly setQuality: (quality: NativeRenderQuality) => Promise<void>;
-  readonly pickPlayer: (u: number, v: number) => Promise<string | null>;
+  readonly setFrame: (viewportId: string, snapshot: NativeSceneFrameSnapshot) => Promise<void>;
+  readonly cameraInput: (viewportId: string, input: NativeCameraInput) => Promise<void>;
+  readonly setQuality: (viewportId: string, quality: NativeRenderQuality) => Promise<void>;
+  readonly pickPlayer: (viewportId: string, u: number, v: number) => Promise<string | null>;
 }
 
 interface TauriInternals {
@@ -116,6 +134,8 @@ let cachedTauriApi: { readonly internals: TauriInternals; readonly api: NativeSc
 const UNAVAILABLE_API: NativeScene3DApi = {
   available: false,
   info: () => Promise.reject(new Error('Native 3D renderer requires the Vibe CS desktop shell')),
+  createViewport: () => Promise.resolve(),
+  destroyViewport: () => Promise.resolve(),
   renderFrame: () => Promise.resolve(new ArrayBuffer(0)),
   loadMap: () => Promise.reject(new Error('Native 3D renderer requires the Vibe CS desktop shell')),
   unloadMap: () => Promise.resolve(),
@@ -142,13 +162,16 @@ export function getNativeScene3DApi(): NativeScene3DApi {
   const api: NativeScene3DApi = {
     available: true,
     info: () => internals.invoke<NativeRendererInfo>('scene3d_info'),
-    renderFrame: (width, height) => internals.invoke<ArrayBuffer>('scene3d_render_frame', { width, height }),
+    createViewport: (viewportId) => internals.invoke<void>('scene3d_create_viewport', { viewportId }),
+    destroyViewport: (viewportId) => internals.invoke<void>('scene3d_destroy_viewport', { viewportId }),
+    renderFrame: (viewportId, width, height) =>
+      internals.invoke<ArrayBuffer>('scene3d_render_frame', { viewportId, width, height }),
     loadMap: (mapName) => internals.invoke<number>('scene3d_load_map', { mapName }),
     unloadMap: () => internals.invoke<void>('scene3d_unload_map'),
-    setFrame: (snapshot) => internals.invoke<void>('scene3d_set_frame', { snapshot }),
-    cameraInput: (input) => internals.invoke<void>('scene3d_camera_input', { input }),
-    setQuality: (quality) => internals.invoke<void>('scene3d_set_quality', { quality }),
-    pickPlayer: (u, v) => internals.invoke<string | null>('scene3d_pick_player', { u, v }),
+    setFrame: (viewportId, snapshot) => internals.invoke<void>('scene3d_set_frame', { viewportId, snapshot }),
+    cameraInput: (viewportId, input) => internals.invoke<void>('scene3d_camera_input', { viewportId, input }),
+    setQuality: (viewportId, quality) => internals.invoke<void>('scene3d_set_quality', { viewportId, quality }),
+    pickPlayer: (viewportId, u, v) => internals.invoke<string | null>('scene3d_pick_player', { viewportId, u, v }),
   };
   cachedTauriApi = { internals, api };
   return api;

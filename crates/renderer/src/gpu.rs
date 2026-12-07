@@ -32,6 +32,7 @@ pub struct GpuContext {
     pub backend: wgpu::Backend,
     pub has_bc_compression: bool,
     pub sample_count: u32,
+    pub supported_sample_counts: [bool; 5],
 }
 
 impl std::fmt::Debug for GpuContext {
@@ -93,12 +94,33 @@ impl GpuContext {
         let pipeline_cache = supports_pipeline_cache
             .then(|| load_pipeline_cache(&device, cache_path.as_deref()));
 
+        let hdr_flags = adapter
+            .get_texture_format_features(crate::pipelines::HDR_FORMAT)
+            .flags;
+        let depth_flags = adapter
+            .get_texture_format_features(crate::pipelines::DEPTH_FORMAT)
+            .flags;
+        let supports_2x = hdr_flags.sample_count_supported(2)
+            && depth_flags.sample_count_supported(2);
+        let supports_4x = hdr_flags.sample_count_supported(4)
+            && depth_flags.sample_count_supported(4);
+        let supported_sample_counts = [false, true, supports_2x, false, supports_4x];
+        let default_samples = if supports_4x {
+            4
+        } else if supports_2x {
+            2
+        } else {
+            1
+        };
+
         tracing::info!(
             adapter = %info.name,
             backend = ?info.backend,
             driver = %info.driver,
             bc_compression = has_bc_compression,
             pipeline_cache = pipeline_cache.is_some(),
+            msaa_2x = supports_2x,
+            msaa_4x = supports_4x,
             "initialized native wgpu renderer"
         );
 
@@ -112,8 +134,35 @@ impl GpuContext {
             adapter_name: info.name,
             backend: info.backend,
             has_bc_compression,
-            sample_count: 4,
+            sample_count: default_samples,
+            supported_sample_counts,
         })
+    }
+
+    /// Resolves a requested MSAA sample count (1, 2, or 4) to the nearest count supported by this GPU.
+    #[must_use]
+    pub fn resolve_sample_count(&self, requested: u32) -> u32 {
+        match requested {
+            0 | 1 => 1,
+            2 => {
+                if self.supported_sample_counts[2] {
+                    2
+                } else if self.supported_sample_counts[4] {
+                    4
+                } else {
+                    1
+                }
+            }
+            _ => {
+                if self.supported_sample_counts[4] {
+                    4
+                } else if self.supported_sample_counts[2] {
+                    2
+                } else {
+                    1
+                }
+            }
+        }
     }
 
     /// Persists the compiled GPU driver pipeline cache to disk so subsequent launches skip

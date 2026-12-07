@@ -66,6 +66,8 @@ pub fn run() {
             agent::agent_chat,
             agent::agent_cancel,
             renderer::scene3d_info,
+            renderer::scene3d_create_viewport,
+            renderer::scene3d_destroy_viewport,
             renderer::scene3d_render_frame,
             renderer::scene3d_load_map,
             renderer::scene3d_unload_map,

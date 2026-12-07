@@ -54,6 +54,8 @@ pub(crate) struct HistoryKey {
     /// `[render_w, render_h, output_w, output_h]`.
     pub dims: [u32; 4],
     pub map_generation: u64,
+    /// Camera mode / POV subject discriminant; any change is a cut.
+    pub view_tag: u64,
 }
 
 /// True when history must be discarded between `prev` and `cur`.
@@ -62,6 +64,7 @@ pub(crate) fn is_camera_cut(prev: Option<&HistoryKey>, cur: &HistoryKey) -> bool
     let Some(prev) = prev else { return true };
     prev.dims != cur.dims
         || prev.map_generation != cur.map_generation
+        || prev.view_tag != cur.view_tag
         || prev.eye.distance(cur.eye) > CUT_EYE_DELTA
         || prev.forward.normalize_or_zero().dot(cur.forward.normalize_or_zero()) < CUT_MIN_DIR_DOT
 }
@@ -83,6 +86,11 @@ impl TemporalHistory {
         self.prev_key = None;
         self.prev_unjittered_vp = None;
         self.current = None;
+    }
+
+    /// Forces the next [`Self::begin_frame`] to discard history.
+    pub(crate) fn request_reset(&mut self) {
+        self.force_reset = true;
     }
 
     /// Advances one frame: detects cuts, picks the jitter phase, and jitters `cam` in place.

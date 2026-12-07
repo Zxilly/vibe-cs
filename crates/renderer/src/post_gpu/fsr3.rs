@@ -39,6 +39,8 @@ pub(super) struct Fsr3State {
     buf: wgpu::Buffer,
     sampler: wgpu::Sampler,
     dummy_reactive: wgpu::TextureView,
+    inputs_bgl: wgpu::BindGroupLayout,
+    inputs_pipe: wgpu::RenderPipeline,
     history: Vec<(wgpu::Texture, wgpu::TextureView)>,
     size: (u32, u32),
     /// Index of the history texture written this frame.
@@ -94,6 +96,7 @@ impl Fsr3State {
                 tex(2, wgpu::TextureSampleType::Depth),
                 tex(3, float),
                 tex(4, float),
+                tex(7, float),
                 wgpu::BindGroupLayoutEntry {
                     binding: 5,
                     visibility: wgpu::ShaderStages::COMPUTE,
@@ -159,7 +162,19 @@ impl Fsr3State {
             wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
         );
         let dummy_reactive = dummy.create_view(&wgpu::TextureViewDescriptor::default());
-        Self { bgl, pipe, buf, sampler, dummy_reactive, history: Vec::new(), size: (0, 0), cur: 0 }
+        let (inputs_bgl, inputs_pipe) = super::fsr3_inputs::build_pipeline(device);
+        Self {
+            bgl,
+            pipe,
+            buf,
+            sampler,
+            dummy_reactive,
+            inputs_bgl,
+            inputs_pipe,
+            history: Vec::new(),
+            size: (0, 0),
+            cur: 0,
+        }
     }
 
     /// Ensures display-res history targets; returns `true` if they were (re)allocated.
@@ -180,6 +195,11 @@ impl PostProcessStack {
         self.fsr3_frame = frame;
     }
 
+    /// Discards temporal history on the next FSR 3 frame (seek / cut / explicit invalidate).
+    pub fn request_fsr3_reset(&mut self) {
+        self.fsr3_force_reset = true;
+    }
+
     /// Prepares FSR 3 resources and flips the history ping-pong. Returns `false` if FSR 3 is inactive.
     pub(super) fn prepare_fsr3(&mut self, queue: &wgpu::Queue, inputs: &PostProcessInputs<'_>) -> bool {
         if !inputs.quality.fsr3_temporal_active() || inputs.depth_multisampled {
@@ -191,6 +211,11 @@ impl PostProcessStack {
         let state = self.fsr3.get_or_insert_with(|| Fsr3State::new(&device, queue));
         let realloc = state.ensure(&device, inputs.output_width.max(1), inputs.output_height.max(1));
         state.cur ^= 1;
+        if let Some(t) = self.targets.as_mut().filter(|t| t.fsr3_motion.is_none() || t.fsr3_reactive.is_none()) {
+            let (motion, reactive) = super::fsr3_inputs::create_targets(&device, t.render_w, t.render_h);
+            t.fsr3_motion = Some(motion);
+            t.fsr3_reactive = Some(reactive);
+        }
         let reset = frame.reset_history || realloc || self.fsr3_force_reset;
         self.fsr3_force_reset = false;
         let u = Fsr3Uniforms {
@@ -222,7 +247,24 @@ impl PostProcessStack {
         let targets = self.targets.as_ref().expect("targets initialized");
         let device = &self.device;
         let (out_view, prev_view) = (&state.history[state.cur].1, &state.history[state.cur ^ 1].1);
-        let reactive = options.fire_bloom_view.unwrap_or(&state.dummy_reactive);
+        let (Some(motion), Some(reactive_t)) = (&targets.fsr3_motion, &targets.fsr3_reactive) else {
+            unreachable!("fsr3 inputs prepared")
+        };
+        super::fsr3_inputs::run_inputs_pass(
+            encoder,
+            device,
+            &state.inputs_bgl,
+            &state.inputs_pipe,
+            &super::fsr3_inputs::InputsPassViews {
+                uniforms: &state.buf,
+                depth: inputs.depth_view,
+                reactive_src: options.fire_bloom_view.unwrap_or(&state.dummy_reactive),
+                sampler: &state.sampler,
+                motion_out: &motion.view,
+                reactive_out: &reactive_t.view,
+            },
+        );
+        let reactive = &reactive_t.view;
         let tv = wgpu::BindingResource::TextureView;
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("fsr3-bg"),
@@ -235,6 +277,7 @@ impl PostProcessStack {
                 wgpu::BindGroupEntry { binding: 4, resource: tv(reactive) },
                 wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&state.sampler) },
                 wgpu::BindGroupEntry { binding: 6, resource: tv(out_view) },
+                wgpu::BindGroupEntry { binding: 7, resource: tv(&motion.view) },
             ],
         });
         {
@@ -262,5 +305,13 @@ impl PostProcessStack {
         });
         run_fs_pass(encoder, "fsr3-rcas", &targets.fsr_rcas.view, &self.fsr1_rcas_pipe, &[&rcas_bg]);
         &targets.fsr_rcas.view
+    }
+}
+
+#[cfg(test)]
+impl PostProcessStack {
+    /// Display-res HDR history texture written by the most recent FSR 3 frame.
+    pub(super) fn fsr3_history_texture(&self) -> Option<&wgpu::Texture> {
+        self.fsr3.as_ref().map(|s| &s.history[s.cur].0)
     }
 }

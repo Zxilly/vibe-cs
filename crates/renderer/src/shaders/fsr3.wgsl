@@ -17,6 +17,8 @@ struct Fsr3Uniforms {
 @group(0) @binding(4) var reactive_tex: texture_2d<f32>;
 @group(0) @binding(5) var lin_samp: sampler;
 @group(0) @binding(6) var out_history: texture_storage_2d<rgba16float, write>;
+// Render-res stored motion vectors (UV delta to previous frame) from the fsr3_inputs pre-pass.
+@group(0) @binding(7) var motion_tex: texture_2d<f32>;
 
 fn luma(c: vec3<f32>) -> f32 { return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)); }
 // Reversible Karis tonemap: bright speculars / fire cannot dominate filtering.
@@ -36,7 +38,7 @@ fn lanczos2(x: f32) -> f32 {
     return 2.0 * sin(px) * sin(px * 0.5) / (px * px);
 }
 fn safe(c: vec3<f32>) -> vec3<f32> {
-    return select(vec3<f32>(0.0), max(c, vec3<f32>(0.0)), c == c && abs(c) < vec3<f32>(65000.0));
+    return select(vec3<f32>(0.0), max(c, vec3<f32>(0.0)), (c == c) & (abs(c) < vec3<f32>(65000.0)));
 }
 
 // Normalized full-target UV -> NDC inside the aperture viewport.
@@ -118,21 +120,8 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
-    // Reproject using the dilated closest depth (unjittered matrices).
-    let cuv = (vec2<f32>(closest_px) + 0.5 - jitter) / rsize;
-    let ndc = uv_to_ndc(cuv);
-    var prev_uv: vec2<f32>;
-    if (closest >= 0.9999) {
-        let wp = u.inv_vp * vec4<f32>(ndc, 1.0, 1.0);
-        let dir = wp.xyz / wp.w - u.eye.xyz;
-        let pc = u.prev_vp * vec4<f32>(dir, 0.0);
-        prev_uv = ndc_to_uv(pc.xy / max(abs(pc.w), 1e-6) * sign(pc.w));
-    } else {
-        let wp = u.inv_vp * vec4<f32>(ndc, closest, 1.0);
-        let pc = u.prev_vp * vec4<f32>(wp.xyz / wp.w, 1.0);
-        prev_uv = ndc_to_uv(pc.xy / pc.w);
-    }
-    let motion = prev_uv - cuv;
+    // Stored motion vector at the 3x3 closest-depth pixel (velocity dilation).
+    let motion = textureLoad(motion_tex, closest_px, 0).xy;
     let huv = uv + motion;
 
     if (any(huv < vec2<f32>(0.0)) || any(huv > vec2<f32>(1.0))) {
@@ -157,9 +146,10 @@ fn cs_accumulate(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     // Blend factor: base accumulation, boosted by reactive / disocclusion / motion.
     var alpha = 0.1;
-    alpha = max(alpha, reactive * 0.9);
+    // reactive = 1.0 overrides history immediately (alpha = 1).
+    alpha = max(alpha, reactive);
     alpha = max(alpha, disocclusion * 0.5);
-    alpha = clamp(alpha + speed * 0.002, 0.05, 1.0);
+    alpha = clamp(max(alpha + speed * 0.002, reactive), 0.05, 1.0);
 
     let cur_y = to_ycocg(cur_tm);
     let res_y = mix(clipped, cur_y, alpha);

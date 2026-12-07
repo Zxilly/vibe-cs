@@ -150,6 +150,7 @@ impl NativeSceneEngine {
             samples,
             aperture,
             cam,
+            cam_unjit,
             clip_plane,
             quality,
             elapsed_sec,
@@ -173,12 +174,14 @@ impl NativeSceneEngine {
             session.last_aperture = aperture.uv;
 
             let mut cam = session.camera.matrices(aperture.scene_aspect);
+            let cam_unjit = cam;
             if session.quality.fsr3_temporal_active() {
                 let key = jitter::HistoryKey {
                     eye: cam.eye,
                     forward: cam.forward,
                     dims: [render_w, render_h, output_w, output_h],
-                    map_generation: 0,
+                    map_generation: self.map_generation,
+                    view_tag: session.camera.mode as u64,
                 };
                 let vp_px = [aperture.vp_w, aperture.vp_h];
                 let ratio = session.quality.upscale_ratio();
@@ -194,6 +197,7 @@ impl NativeSceneEngine {
                 samples,
                 aperture,
                 cam,
+                cam_unjit,
                 clip_plane,
                 session.quality,
                 session.elapsed_sec,
@@ -224,10 +228,10 @@ impl NativeSceneEngine {
         if let Some(map) = &mut self.map {
             map.apply_dynamic_props(&self.gpu.queue, &snapshot.dynamic_props);
             map.lighting
-                .update_local_lights(&self.gpu.queue, cam.eye, cam.view_proj);
+                .update_local_lights(&self.gpu.queue, cam.eye, cam_unjit.view_proj);
             let culled = map
                 .visibility
-                .cull(cam.view_proj, cam.eye, Some(clip_plane));
+                .cull(cam_unjit.view_proj, cam.eye, Some(clip_plane));
             world_vis_ranges = culled.to_vec();
             for batch in &mut map.world_batches {
                 if let Some(res) = world_vis_ranges.get(batch.batch_index) {
@@ -262,8 +266,9 @@ impl NativeSceneEngine {
 
         // ── 5. Prepare Dynamic Shadows (Dual-Cascade CSM + 2x2 Local Atlas + Smoke + 4 Point Lights) ──
         let lighting = self.extract_map_lighting();
+        // Shadows/CSM fit use the unjittered camera so FSR 3 jitter never shimmers shadow texels.
         self.prepare_shadows_stage(
-            &cam,
+            &cam_unjit,
             &lighting,
             quality,
             clip_plane,

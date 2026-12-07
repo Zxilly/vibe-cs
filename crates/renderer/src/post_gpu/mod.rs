@@ -18,6 +18,7 @@ mod composite;
 mod exposure;
 mod fsr1;
 mod fsr3;
+mod fsr3_inputs;
 #[cfg(test)]
 mod tests_fsr3;
 pub use fsr3::Fsr3Frame;
@@ -276,6 +277,7 @@ impl PostProcessStack {
     /// Resets auto-exposure temporal history so the next frame snaps immediately to metered EV.
     pub fn invalidate_exposure_history(&mut self) {
         self.expo_initialized = false;
+        self.fsr3_force_reset = true;
     }
 
     /// Sets the display gamma applied at final composite (`pow(display, gamma / 2.2)`).

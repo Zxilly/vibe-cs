@@ -57,13 +57,14 @@ fn jitter_projection_shifts_by_exact_render_pixels() {
 
 #[test]
 fn camera_cut_detection() {
-    let base = HistoryKey { eye: Vec3::ZERO, forward: Vec3::X, dims: [853, 480, 1280, 720], map_generation: 1 };
+    let base = HistoryKey { eye: Vec3::ZERO, forward: Vec3::X, dims: [853, 480, 1280, 720], map_generation: 1, view_tag: 0 };
     assert!(is_camera_cut(None, &base));
     assert!(!is_camera_cut(Some(&base), &HistoryKey { eye: Vec3::new(10.0, 0.0, 0.0), ..base }));
     assert!(is_camera_cut(Some(&base), &HistoryKey { eye: Vec3::new(300.0, 0.0, 0.0), ..base }));
     assert!(is_camera_cut(Some(&base), &HistoryKey { forward: Vec3::Y, ..base }));
     assert!(is_camera_cut(Some(&base), &HistoryKey { dims: [640, 360, 1280, 720], ..base }));
     assert!(is_camera_cut(Some(&base), &HistoryKey { map_generation: 2, ..base }));
+    assert!(is_camera_cut(Some(&base), &HistoryKey { view_tag: 3, ..base }));
 }
 
 #[test]
@@ -82,4 +83,253 @@ fn fsr_policy_render_dims_and_msaa() {
         serde_json::from_str(r#"{"fsrMode":"ultra-quality","upscalerMethod":"spatial"}"#).expect("parse");
     assert_eq!(parsed.fsr_mode, FsrMode::UltraQuality);
     assert_eq!(parsed.upscaler_method, UpscalerMethod::Spatial);
+}
+
+// ── Real Vulkan GPU tests for the FSR 3 temporal compute accumulator ──
+
+mod gpu {
+    use glam::{Mat4, Vec3};
+
+    use super::super::{
+        Fsr3Frame, PostProcessInputs, PostProcessOptions, PostProcessStack,
+        tests::{sample_exposure, sample_tonemap},
+    };
+    use crate::{
+        engine::{FsrMode, RenderQuality, UpscalerMethod, jitter::jitter_offset},
+        gpu::GpuContext,
+        pipelines::{DEPTH_FORMAT, HDR_FORMAT},
+    };
+
+    const RW: u32 = 64;
+    const RH: u32 = 64;
+    const OW: u32 = 96;
+    const OH: u32 = 96;
+
+    fn f16_bits(v: f32) -> u16 {
+        let b = v.to_bits();
+        let sign = ((b >> 16) & 0x8000) as u16;
+        let exp = ((b >> 23) & 0xff) as i32 - 127 + 15;
+        if v == 0.0 || exp <= 0 {
+            return sign;
+        }
+        sign | ((exp.min(30) as u16) << 10) | ((b >> 13) & 0x3ff) as u16
+    }
+
+    fn f16_to_f32(h: u16) -> f32 {
+        let exp = i32::from((h >> 10) & 0x1f);
+        let man = f32::from(h & 0x3ff);
+        let mag = match exp {
+            0 => man * 2f32.powi(-24),
+            31 => f32::NAN,
+            e => (1.0 + man / 1024.0) * 2f32.powi(e - 15),
+        };
+        if h & 0x8000 != 0 { -mag } else { mag }
+    }
+
+    fn tex(gpu: &GpuContext, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+        gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("fsr3-test-tex"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+    }
+
+    /// Uploads a constant or 4px-checker (`invert` flips phase) HDR pattern.
+    fn upload_hdr(gpu: &GpuContext, t: &wgpu::Texture, w: u32, h: u32, f: impl Fn(u32, u32) -> f32) {
+        let mut data = Vec::with_capacity((w * h * 8) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let v = f16_bits(f(x, y));
+                for c in [v, v, v, f16_bits(1.0)] {
+                    data.extend_from_slice(&c.to_le_bytes());
+                }
+            }
+        }
+        gpu.queue.write_texture(
+            t.as_image_copy(),
+            &data,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w * 8), rows_per_image: Some(h) },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
+
+    fn checker(invert: bool) -> impl Fn(u32, u32) -> f32 {
+        move |x, y| if (((x / 4) + (y / 4)) % 2 == 0) ^ invert { 2.0 } else { 0.05 }
+    }
+
+    struct Rig {
+        gpu: GpuContext,
+        hdr: wgpu::Texture,
+        depth: wgpu::Texture,
+        fire: wgpu::Texture,
+        out: wgpu::Texture,
+    }
+
+    impl Rig {
+        fn new() -> Self {
+            let gpu = GpuContext::new(None).expect("gpu context");
+            let u = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+            let hdr = tex(&gpu, RW, RH, HDR_FORMAT, u);
+            let fire = tex(&gpu, RW / 4, RH / 4, HDR_FORMAT, u);
+            let depth = tex(&gpu, RW, RH, DEPTH_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let out = tex(&gpu, OW, OH, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let dv = depth.create_view(&wgpu::TextureViewDescriptor::default());
+            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("fsr3-test-depth-clear"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &dv,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            }));
+            gpu.queue.submit([enc.finish()]);
+            upload_hdr(&gpu, &fire, RW / 4, RH / 4, |_, _| 100.0);
+            Self { gpu, hdr, depth, fire, out }
+        }
+
+        /// Runs one FSR 3 frame and returns the display-res history (luma per pixel).
+        fn frame(&self, stack: &mut PostProcessStack, idx: u32, reset: bool, reactive: bool) -> Vec<f32> {
+            let vp = crate::camera::perspective_rh(1.2, 1.0, 4.0, 24_000.0)
+                * crate::camera::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
+            stack.set_fsr3_frame(Some(Fsr3Frame {
+                jitter_px: jitter_offset(idx, 18),
+                unjittered_view_proj: vp,
+                prev_unjittered_view_proj: vp,
+                eye: Vec3::ZERO,
+                reset_history: reset,
+                frame_index: idx,
+            }));
+            let (hv, dv, fv, ov) = [&self.hdr, &self.depth, &self.fire, &self.out]
+                .map(|t| t.create_view(&wgpu::TextureViewDescriptor::default()))
+                .into();
+            let inputs = PostProcessInputs {
+                hdr_view: &hv,
+                depth_view: &dv,
+                depth_multisampled: false,
+                render_width: RW,
+                render_height: RH,
+                output_width: OW,
+                output_height: OH,
+                z_near: 4.0,
+                z_far: 24_000.0,
+                proj_matrix: Mat4::IDENTITY,
+                tonemap: sample_tonemap(),
+                exposure: sample_exposure(false),
+                bloom: None,
+                quality: RenderQuality {
+                    fsr_mode: FsrMode::Quality,
+                    upscaler_method: UpscalerMethod::Temporal,
+                    fsr_sharpness: 0.0,
+                    ..RenderQuality::default()
+                },
+                aperture: [0.0, 0.0, 1.0, 1.0],
+                letterbox_enabled: false,
+                dt_seconds: 0.016,
+                reset_history: false,
+                fade_color: [0.0; 4],
+                fade_mode: 0.0,
+                color_correction_default_weight: 0.0,
+            };
+            let options = PostProcessOptions { fire_bloom_view: reactive.then_some(&fv), ..PostProcessOptions::default() };
+            let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            stack.execute_with_options(&mut enc, &self.gpu.queue, &inputs, &options, &ov);
+            let buf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("fsr3-test-readback"),
+                size: u64::from(OW * OH * 8),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            enc.copy_texture_to_buffer(
+                stack.fsr3_history_texture().expect("fsr3 history").as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &buf,
+                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(OW * 8), rows_per_image: Some(OH) },
+                },
+                wgpu::Extent3d { width: OW, height: OH, depth_or_array_layers: 1 },
+            );
+            self.gpu.queue.submit([enc.finish()]);
+            buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+            let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+            let bytes = buf.slice(..).get_mapped_range().expect("map readback").to_vec();
+            bytes.chunks_exact(8).map(|p| f16_to_f32(u16::from_le_bytes([p[2], p[3]]))).collect()
+        }
+    }
+
+    fn mean_abs_diff(a: &[f32], b: &[f32]) -> f32 {
+        a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32
+    }
+
+    /// Runs 8 frames of pattern A, then one frame of inverted pattern B with the given flags.
+    fn a_then_b(rig: &Rig, reset: bool, reactive: bool) -> Vec<f32> {
+        let mut stack = PostProcessStack::new(&rig.gpu);
+        upload_hdr(&rig.gpu, &rig.hdr, RW, RH, checker(false));
+        for i in 0..8 {
+            let _ = rig.frame(&mut stack, i, i == 0, false);
+        }
+        upload_hdr(&rig.gpu, &rig.hdr, RW, RH, checker(true));
+        rig.frame(&mut stack, 8, reset, reactive)
+    }
+
+    /// Fresh-history reference for pattern B at jitter phase 8.
+    fn fresh_b(rig: &Rig) -> Vec<f32> {
+        let mut stack = PostProcessStack::new(&rig.gpu);
+        upload_hdr(&rig.gpu, &rig.hdr, RW, RH, checker(true));
+        rig.frame(&mut stack, 8, true, false)
+    }
+
+    #[test]
+    fn fsr3_multi_frame_halton_accumulation_converges_on_vulkan() {
+        let rig = Rig::new();
+        let mut stack = PostProcessStack::new(&rig.gpu);
+        upload_hdr(&rig.gpu, &rig.hdr, RW, RH, checker(false));
+        let mut prev: Vec<f32> = Vec::new();
+        let mut last_delta = f32::MAX;
+        for i in 0..16 {
+            let cur = rig.frame(&mut stack, i, i == 0, false);
+            assert!(cur.iter().all(|v| v.is_finite() && *v >= 0.0), "non-finite / negative history at frame {i}");
+            if !prev.is_empty() {
+                last_delta = mean_abs_diff(&cur, &prev);
+            }
+            prev = cur;
+        }
+        let mean = prev.iter().sum::<f32>() / prev.len() as f32;
+        let std = (prev.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / prev.len() as f32).sqrt();
+        eprintln!("[FSR3 GPU] converge mean={mean:.3} std={std:.3} last_frame_delta={last_delta:.4}");
+        assert!((0.6..1.5).contains(&mean), "accumulated mean {mean} drifted from checker mean ~1.0");
+        assert!(std > 0.4, "output lost the 4px checker (blurred), std={std}");
+        assert!(last_delta < 0.25, "history did not settle (delta {last_delta})");
+    }
+
+    #[test]
+    fn fsr3_reset_history_discards_stale_frames_on_vulkan() {
+        let rig = Rig::new();
+        let reference = fresh_b(&rig);
+        let with_reset = mean_abs_diff(&a_then_b(&rig, true, false), &reference);
+        let control = mean_abs_diff(&a_then_b(&rig, false, false), &reference);
+        eprintln!("[FSR3 GPU] reset diff={with_reset:.4} control(no reset)={control:.4}");
+        assert!(with_reset < 0.01, "reset frame still carries stale history ({with_reset})");
+        assert!(control > 0.05, "control should ghost prior frame ({control})");
+    }
+
+    #[test]
+    fn fsr3_reactive_mask_overrides_history_on_vulkan() {
+        let rig = Rig::new();
+        let reference = fresh_b(&rig);
+        let reactive = mean_abs_diff(&a_then_b(&rig, false, true), &reference);
+        let control = mean_abs_diff(&a_then_b(&rig, false, false), &reference);
+        eprintln!("[FSR3 GPU] reactive diff={reactive:.4} control(no reactive)={control:.4}");
+        assert!(reactive < 0.02, "reactive=1.0 must override history immediately ({reactive})");
+        assert!(control > 0.05, "control should ghost prior frame ({control})");
+    }
 }

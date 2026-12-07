@@ -232,8 +232,14 @@ impl NativeSceneEngine {
     ) -> Vec<u8> {
         // Pass 4: Volumetric 32^3 Smoke Raymarch & Bilateral Depth-Aware Resolve onto `resolve_hdr_view`.
         {
+            // Smoke raymarch uses the unjittered camera (stable volumetrics under FSR 3 jitter).
+            let smoke_vp = self
+                .sessions
+                .get(viewport_id)
+                .and_then(|s| s.temporal.current)
+                .map_or(cam.view_proj, |f| f.unjittered_view_proj);
             let smoke_params = SmokeRenderParams {
-                inv_view_proj: cam.view_proj.inverse(),
+                inv_view_proj: smoke_vp.inverse(),
                 eye_pos: cam.eye,
                 sun_dir: lighting.sun_dir,
                 sun_color: lighting.sun_color,

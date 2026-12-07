@@ -61,6 +61,10 @@ pub(super) struct PostTargets {
     pub(super) expo_groups: TexturePair,
     pub(super) fsr_easu: TexturePair,
     pub(super) fsr_rcas: TexturePair,
+    /// FSR 3 render-res motion vectors (`Rg16Float`), allocated lazily when temporal is active.
+    pub(super) fsr3_motion: Option<TexturePair>,
+    /// FSR 3 render-res reactive mask (`R8Unorm`), allocated lazily when temporal is active.
+    pub(super) fsr3_reactive: Option<TexturePair>,
 }
 
 impl PostProcessStack {
@@ -127,6 +131,8 @@ impl PostProcessStack {
             expo_groups,
             fsr_easu,
             fsr_rcas,
+            fsr3_motion: None,
+            fsr3_reactive: None,
         });
     }
 }

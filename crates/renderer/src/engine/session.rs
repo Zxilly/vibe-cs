@@ -211,6 +211,9 @@ impl ViewportSession {
     }
 
     pub(super) fn reset_transient_combat_state(&mut self) {
+        // Timeline seek / round change / map switch: snap FSR 3 history (no stale ghost frames).
+        self.temporal.request_reset();
+        self.post.request_fsr3_reset();
         self.decals.reset_round();
         self.smoke_system.clear_holes();
         self.combat_fx.reset();

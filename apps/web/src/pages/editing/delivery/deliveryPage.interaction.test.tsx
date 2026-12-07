@@ -14,133 +14,15 @@
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { OutputItem, OutputPage, OutputQuery } from '../../../shared/desktop/dto';
-import type { ActivityFeed, ActivityItem } from '../../../shared/desktop/viewModels';
-import { ActivityDrawer } from '../../../domain/task/ActivityDrawer';
+import type { OutputItem, OutputQuery } from '../../../shared/desktop/dto';
 import { DeliveryPage } from './DeliveryPage';
 import { renderPage } from '../../../test/renderPage';
 import { unavailableNativeShell } from '../../../data/nativeShell';
-
-const RUNNING: ActivityItem = {
-  id: 'recording:job-1',
-  kind: 'recording',
-  subtype: null,
-  job_id: 'job-1',
-  context_id: 'demo-1',
-  project_id: null,
-  subject: 'Kael_Mirage_1v3',
-  status: 'running',
-  stage: 'recording.stage.capturing',
-  progress_percent: null,
-  completed_units: 3,
-  total_units: 5,
-  unit: 'stages',
-  error: null,
-  failure: null,
-  created_at: '2026-08-15T09:05:00.000Z',
-  updated_at: '2026-08-15T09:09:00.000Z',
-  available_actions: ['cancel', 'open_outputs'],
-};
-
-const OUTPUT: OutputItem = {
-  id: 'out-1',
-  output_kind: 'recording',
-  media_kind: 'clip',
-  title: 'Kael 1v3',
-  path: 'D:\\vibe\\outputs\\Kael_Mirage_1v3.mp4',
-  file_name: 'Kael_Mirage_1v3.mp4',
-  status: 'completed',
-  progress: 1,
-  availability: 'present',
-  managed: true,
-  mutable: true,
-  size_bytes: 186_000_000,
-  media: {
-    width: 1920,
-    height: 1080,
-    duration_seconds: 8.75,
-    frame_rate: '60',
-    video_codec: 'h264',
-    audio_codec: 'aac',
-  },
-  project_id: null,
-  project_revision: null,
-  demo_id: 'demo-1',
-  error: null,
-  created_at: '2026-08-15T09:12:00.000Z',
-  updated_at: '2026-08-15T09:12:00.000Z',
-};
-
-const FEED: ActivityFeed = {
-  items: [RUNNING],
-  total: 1,
-  page: 1,
-  page_size: 50,
-  summary: { total: 1, active: 1, failed: 0, completed: 0, cancelled: 0 },
-};
-
-const OUTPUTS: OutputPage = {
-  items: [OUTPUT],
-  total: 34,
-  page: 1,
-  page_size: 12,
-  scan_limited: false,
-};
-
-interface Stubs {
-  readonly cancelled: string[];
-  readonly feedCalls: () => number;
-  readonly client: Record<string, unknown>;
-}
-
-function stubs(): Stubs {
-  const cancelled: string[] = [];
-  let feedCalls = 0;
-
-  return {
-    cancelled,
-    feedCalls: () => feedCalls,
-    client: {
-      listActivities: () => {
-        feedCalls += 1;
-        return Promise.resolve(FEED);
-      },
-      listOutputs: () => Promise.resolve(OUTPUTS),
-      storageStatus: () =>
-        Promise.resolve({
-          data_dir: 'D:\\vibe',
-          directory_bytes: 1,
-          filesystem_total_bytes: 500_000_000_000,
-          filesystem_available_bytes: 218_000_000_000,
-          file_count: 1,
-          directory_count: 1,
-          scan_complete: true,
-          checked_at: '2026-08-15T09:00:00.000Z',
-        }),
-      cancelRecordingJob: (id: string) => {
-        cancelled.push(id);
-        return Promise.resolve(undefined);
-      },
-    },
-  };
-}
-
-/** Radix opens its menu on pointer down, not on click. */
-async function chooseRowAction(title: string, action: string): Promise<void> {
-  fireEvent.pointerDown(await screen.findByRole('button', { name: `${title} 的更多操作` }), { button: 0, ctrlKey: false });
-  fireEvent.click(await screen.findByRole('menuitem', { name: action }));
-}
-
-function renderActivity(client: Record<string, unknown>) {
-  return renderPage({
-    element: <ActivityDrawer open onClose={() => undefined} onUnreadChange={() => undefined} />,
-    client,
-  });
-}
+import { chooseRowAction, deliveryStubs, OUTPUT, OUTPUTS } from './test/deliveryTestHarness';
 
 describe('成品 › 成品文件', () => {
   it('shows the latest update time for an unfinished output', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     renderPage({
       element: <DeliveryPage />, route: '/delivery',
       client: { ...client, listOutputs: () => Promise.resolve({ ...OUTPUTS, items: [{
@@ -155,7 +37,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('keeps a pending file deletion open and preserves its failed target for retry', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     let rejectDelete!: (error: Error) => void;
     const pending = new Promise<never>((_, reject) => { rejectDelete = reject; });
     const remove = vi.fn().mockReturnValueOnce(pending).mockResolvedValueOnce({
@@ -181,7 +63,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('returns to the preceding page after removing the last output on the final page', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     let removed = false;
     const pages: number[] = [];
     const firstPage = Array.from({ length: 12 }, (_, index) => ({ ...OUTPUT, id: `first-${index}`, title: `Existing output ${index}` }));
@@ -218,7 +100,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('shows failure state and error details for failed outputs instead of claiming the file was moved', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     const failedOutput: OutputItem = {
       ...OUTPUT,
       id: 'out-failed',
@@ -248,7 +130,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('offers a filter reset instead of creating a project when one output type is empty', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     renderPage({
       element: <DeliveryPage />, route: '/delivery',
       client: { ...client, listOutputs: (query: OutputQuery) => Promise.resolve(
@@ -265,7 +147,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('reports cleanup failure and the actual retried result', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     let attempts = 0;
     renderPage({
       element: <DeliveryPage />, route: '/delivery',
@@ -286,7 +168,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('prints the count and the free space the header promises', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     renderPage({
       element: <DeliveryPage />, client, route: '/delivery',
       shell: {
@@ -301,7 +183,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('lists the produced files with their path and a way to find them', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     renderPage({
       element: <DeliveryPage />, client, route: '/delivery',
       shell: {
@@ -319,7 +201,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('leads each row with play and its folder, keeping removal in the row menu', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     const { container } = renderPage({
       element: <DeliveryPage />, client, route: '/delivery',
       shell: { ...unavailableNativeShell, available: true, mediaSrc: (path) => `vibe-cs-media://localhost${path.slice(4)}` },
@@ -341,7 +223,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('keeps 移除记录 visible and neutral on a row whose file is gone', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     const { container } = renderPage({
       element: <DeliveryPage />, route: '/delivery',
       client: { ...client, listOutputs: () => Promise.resolve({ ...OUTPUTS, items: [{ ...OUTPUT, availability: 'missing' }] }) },
@@ -361,7 +243,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('exposes project link and delete inside output details and keeps details accessible for missing files', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     renderPage({
       element: <DeliveryPage />, route: '/delivery',
       client: {
@@ -393,7 +275,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('collapses the empty media metadata column when no outputs on the page have probed metadata', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     renderPage({
       element: <DeliveryPage />, route: '/delivery',
       client: {
@@ -414,7 +296,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('uses one comparable file row and anchors the newest output', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     const { container } = renderPage({
       element: <DeliveryPage />, client, route: '/delivery',
     });
@@ -426,7 +308,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('keeps the file name in the row and opens the full path and storage details on demand', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     renderPage({
       element: <DeliveryPage />,
       client: { ...client, listOutputs: () => Promise.resolve({ ...OUTPUTS, items: [{ ...OUTPUT, output_kind: 'export', path: '\\\\?\\D:\\vibe\\outputs\\Kael_Mirage_1v3.mp4' }] }) },
@@ -446,7 +328,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('asks before deleting a managed file, then reports what the service did', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     const deleted: Array<[string, string, boolean]> = [];
     renderPage({
       element: <DeliveryPage />,
@@ -473,7 +355,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('only removes the record of an external file, and says so before and after', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     const deleted: Array<[string, string, boolean]> = [];
     renderPage({
       element: <DeliveryPage />,
@@ -499,7 +381,7 @@ describe('成品 › 成品文件', () => {
   });
 
   it('shows which Project the list is scoped to, and lets that scope be cleared', async () => {
-    const { client } = stubs();
+    const { client } = deliveryStubs();
     renderPage({
       element: <DeliveryPage />,
       client: {
@@ -519,148 +401,5 @@ describe('成品 › 成品文件', () => {
     fireEvent.click(chip);
     await waitFor(() => expect(screen.queryByRole('button', { name: /清除作品筛选/u })).toBeNull());
     expect(await screen.findByRole('heading', { name: '还没有成片' })).toBeTruthy();
-  });
-});
-
-describe('成品 › 后台任务', () => {
-  it('groups records by state and opens the existing detail body', async () => {
-    const { client } = stubs();
-    renderActivity(client);
-    expect(await screen.findByRole('heading', { name: '进行中 · 1' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
-    expect((await screen.findAllByText('recording:job-1')).length).toBeGreaterThan(0);
-  });
-
-  it('exposes all four task kinds through the unified feed contract', async () => {
-    const items: ActivityItem[] = (['analysis', 'download', 'recording', 'export'] as const).map(
-      (kind, index) => ({
-        ...RUNNING,
-        id: `${kind}:job-${String(index)}`,
-        kind,
-        job_id: `job-${String(index)}`,
-        subject: `subject-${kind}`,
-      }),
-    );
-    const client = {
-      listActivities: () => Promise.resolve({ ...FEED, items, total: 4, summary: { ...FEED.summary, total: 4, active: 4 } }),
-    };
-    renderActivity(client);
-    for (const label of ['分析', '下载', '录制', '导出']) {
-      expect(await screen.findByText(new RegExp(`${label} · subject-`, 'u'))).toBeTruthy();
-    }
-  });
-
-  it('retries a failed task from inside the drawer', async () => {
-    const started: string[] = [];
-    const failed: ActivityItem = {
-      ...RUNNING,
-      id: 'analysis:run-1',
-      kind: 'analysis',
-      job_id: 'run-1',
-      context_id: 'demo-1',
-      project_id: null,
-      status: 'failed',
-      error: 'parser failed',
-      available_actions: ['retry_analysis'],
-    };
-    const client = {
-      listActivities: () => Promise.resolve({
-        ...FEED,
-        items: [failed],
-        summary: { total: 1, active: 0, failed: 1, completed: 0, cancelled: 0 },
-      }),
-      startAnalysisRun: (demoId: string) => {
-        started.push(demoId);
-        return Promise.resolve(undefined);
-      },
-    };
-    renderActivity(client);
-
-    expect((await screen.findByText('parser failed')).closest('[data-task-density]')?.getAttribute('data-task-density')).toBe('compact');
-    expect(document.querySelector('[data-activity-focused="true"]')).toBeNull();
-    fireEvent.click(await screen.findByRole('button', { name: '重试' }));
-    await waitFor(() => expect(started).toEqual(['demo-1']));
-  });
-
-  it('cancels the job it was clicked in, and re-runs the list afterwards', async () => {
-    const { client, cancelled, feedCalls } = stubs();
-    renderActivity(client);
-
-    const cancel = await screen.findByRole('button', { name: '取消' });
-    const before = feedCalls();
-    fireEvent.click(cancel);
-    fireEvent.click(await screen.findByRole('button', { name: '停止录制' }));
-
-    await waitFor(() => {
-      expect(cancelled).toEqual(['job-1']);
-    });
-    await waitFor(() => {
-      expect(feedCalls()).toBeGreaterThan(before);
-    });
-  });
-
-  it('draws a progress bar only where the service sent a denominator', async () => {
-    const { client } = stubs();
-    renderActivity(client);
-
-    // Recording backend reports 5 pre-publish ordinals while the drawn stage
-    // bar has 6 stages including 发布; the bar aligns the denominator to 6.
-    const bar = await screen.findByRole('progressbar');
-    expect(bar.getAttribute('aria-valuemax')).toBe('6');
-    expect(bar.getAttribute('aria-valuenow')).toBe('3');
-  });
-});
-
-describe('密度 (§10.3)', () => {
-  /**
-   * `TASK_RECORD_COUNT` — the 「最近 50 条」 retention default — with more
-   * records behind it than fit on the page. The rule being checked is
-   * 「该分页的要分页且页脚印出总数（静默截断是 bug）」.
-   */
-  const MANY = Array.from({ length: 50 }, (_unused, index): ActivityItem => ({
-    ...RUNNING,
-    id: `recording:job-${String(index)}`,
-    job_id: `job-${String(index)}`,
-    // Only every fifth record carries a denominator; the rest have a stage and
-    // no numbers, which is the artboard's other branch.
-    ...(index % 5 === 0
-      ? {}
-      : { completed_units: null, total_units: null, unit: null, progress_percent: null }),
-  }));
-
-  const client = {
-    listActivities: () =>
-      Promise.resolve({
-        items: MANY,
-        total: 137,
-        page: 1,
-        page_size: 50,
-        summary: { total: 137, active: 50, failed: 0, completed: 87, cancelled: 0 },
-      }),
-    listOutputs: () => Promise.resolve(OUTPUTS),
-  };
-
-  it('prints the real total under a paged list instead of stopping silently', async () => {
-    renderActivity(client);
-
-    expect(await screen.findByText(/共 137 条/u)).toBeTruthy();
-    expect(screen.getByText(/第 1–50 条/u)).toBeTruthy();
-  });
-
-  it('draws a bar for exactly the records that have a denominator', async () => {
-    renderActivity(client);
-
-    await screen.findByRole('heading', { name: '进行中 · 50' });
-    // 10 of the 50 carry `completed_units` / `total_units`; the other 40 show a
-    // stage name and no graphic. This is §10.3's own count, one page larger.
-    expect(screen.getAllByRole('progressbar')).toHaveLength(10);
-  });
-
-  it('scrolls the records inside their own column, never on the document', async () => {
-    const { container } = renderActivity(client);
-
-    await screen.findByRole('heading', { name: '进行中 · 50' });
-    expect(document.querySelector('[data-overlay="drawer"] .overflow-y-auto')).not.toBeNull();
-    expect(container.querySelector('[data-page-body]')).toBeNull();
   });
 });

@@ -1,0 +1,387 @@
+import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
+import { lazy, Suspense, type RefObject } from 'react';
+import type { NavigateFunction } from 'react-router-dom';
+
+import type { NativeShell } from '../../../../data/nativeShell';
+import { Skeleton } from '../../../../design/data';
+import { toast } from '../../../../design/feedback';
+import { AudioTrackMixer } from '../../../../domain/editing/AudioTrackMixer';
+import { planAutomateToSequence } from '../../../../domain/editing/automateSequence';
+import { ClipCameraInspection } from '../../../../domain/editing/ClipCameraInspection';
+import { ClipInspector } from '../../../../domain/editing/ClipInspector';
+import { ProjectMediaWorkspace, type ProjectMediaWorkspaceProps } from '../../../../domain/editing/ProjectMediaWorkspace';
+import { ProjectWorkspaceDock, type ProjectWorkspaceDockHandle } from '../../../../domain/editing/ProjectWorkspaceDock';
+import type { ProjectWorkspacePanel } from '../../../../domain/editing/projectWorkspaceLayout';
+import { sameTimelineClip, trimRippleClip } from '../../../../domain/editing/timelineEditing';
+import { clipLocalTimeAtSourceTime, clipSourceTimeAtLocalTime } from '../../../../domain/editing/timelineInteraction';
+import { TimelineProgramMonitor } from '../../../../domain/editing/TimelineProgramMonitor';
+import { deliveryDecisionToolCallId } from '../../../../shared/desktop/deliveryReview';
+import type { Project, ProjectChangeGroup, ProjectDeliveryGate, TimelineClip, TimelineTrack } from '../../../../shared/desktop/dto';
+import { TacticalPreview } from './TacticalPreview';
+import type { WorkspaceQueries } from './useWorkspaceQueries';
+import type { WorkspaceSession } from './useWorkspaceSession';
+import type { WorkspaceActions } from './workspaceActions';
+import { WorkspaceTimelinePanel } from './WorkspaceTimelinePanel';
+
+const AgentPanel = lazy(() => import('../../../../domain/editing/ProjectAgentPanel').then((module) => ({ default: module.AgentPanel })));
+
+export function WorkspaceDockContent({
+  current,
+  previewProject,
+  selected,
+  transportClip,
+  transportTimeSeconds,
+  activePlaybackRange,
+  readOnly,
+  currentDeliveryGate,
+  deliveryGatePending,
+  latestAgentChangeGroup,
+  historyCommands,
+  queries,
+  session,
+  actions,
+  nativeShell,
+  navigate,
+  workspaceDock,
+  showSourcePanel,
+  agentInitiatedJobIds,
+  panelLabels,
+}: {
+  readonly current: Project;
+  readonly previewProject: Project;
+  readonly selected: { readonly track: TimelineTrack; readonly clip: TimelineClip } | null;
+  readonly transportClip: TimelineClip | null;
+  readonly transportTimeSeconds: number;
+  readonly activePlaybackRange: { readonly start: number; readonly end: number } | null;
+  readonly readOnly: boolean;
+  readonly currentDeliveryGate: ProjectDeliveryGate | null;
+  readonly deliveryGatePending: boolean;
+  readonly latestAgentChangeGroup: ProjectChangeGroup | null;
+  readonly historyCommands: { readonly undo: ProjectChangeGroup | null; readonly redo: ProjectChangeGroup | null };
+  readonly queries: WorkspaceQueries;
+  readonly session: WorkspaceSession;
+  readonly actions: WorkspaceActions;
+  readonly nativeShell: NativeShell;
+  readonly navigate: NavigateFunction;
+  readonly workspaceDock: RefObject<ProjectWorkspaceDockHandle | null>;
+  readonly showSourcePanel: () => void;
+  readonly agentInitiatedJobIds: RefObject<Set<string>>;
+  readonly panelLabels: Readonly<Record<ProjectWorkspacePanel, string>>;
+}) {
+  const renderMediaWorkspace = (children: ProjectMediaWorkspaceProps['children']) => (
+    <ProjectMediaWorkspace
+      previewEpoch={session.mediaPanelEpoch}
+      sourceActive={session.sourceActive}
+      onShowSource={showSourcePanel}
+      assets={queries.mediaAssets.data?.items ?? []}
+      timelineTracks={current.document.tracks}
+      deliveryStateByClipId={queries.deliveryStateByClipId}
+      projectFps={current.document.fps}
+      selectedTimelineClipId={session.selectedClipId}
+      matchedSourceFrame={session.matchedSourceFrame}
+      pending={queries.mediaAssets.isPending}
+      readOnly={readOnly}
+      busy={queries.apply.isPending || queries.relinkMedia.isPending || queries.deleteMedia.isPending || queries.replaceAssetMarkers.isPending || queries.generateMediaProxy.isPending || queries.createMulticam.isPending}
+      proxiesEnabled={current.document.settings.use_media_proxies}
+      generatingProxyAssetId={queries.generateMediaProxy.variables ?? null}
+      proxyCleanupBusy={queries.cleanupMediaProxies.isPending}
+      sequenceMarkerCount={current.document.markers.length}
+      canEditAsset={actions.canApplySourcePatch}
+      sourcePatchTargets={actions.sourcePatchTargets}
+      importAvailable={nativeShell.available}
+      relinkAvailable={nativeShell.available}
+      importing={queries.importMedia.isPending}
+      onCreateFromDemo={() => void navigate(`/library?project=${encodeURIComponent(current.id)}`)}
+      onSelectTimelineClip={(clipId, startSeconds) => {
+        session.setPlaying(false);
+        session.setSelectedClipIds([clipId]);
+        actions.seekTimeline(startSeconds);
+      }}
+      onRequestRecording={(clipId) => {
+        queries.startRecording.reset();
+        session.setExternalConfirm({ kind: 'recording', clipIds: [clipId] });
+      }}
+      onImport={() => void actions.importProjectMedia()}
+      onInsert={(asset, sourceRange, sourcePatch) => actions.addMediaAsset(asset, 'insert', undefined, sourceRange, sourcePatch)}
+      onOverwrite={(asset, sourceRange, sourcePatch) => actions.addMediaAsset(asset, 'overwrite', undefined, sourceRange, sourcePatch)}
+      canReplace={(asset, sourceRange) => actions.replacementClipForAsset(asset, sourceRange) !== null}
+      onReplace={actions.replaceSelectedClipSource}
+      onRelink={(asset) => void actions.relinkProjectMedia(asset)}
+      onDelete={(asset) => queries.deleteMedia.mutateAsync(asset.id).then(() => {
+        toast.success(t`已从项目移除「${asset.name}」`);
+      })}
+      onReplaceAssetMarkers={(asset, markers) => queries.replaceAssetMarkers.mutate({ id: asset.id, markers })}
+      onGenerateProxy={(asset) => queries.generateMediaProxy.mutate(asset.id, {
+        onSuccess: () => toast.success(t`已开始或完成「${asset.name}」的代理生成`),
+      })}
+      onCleanupProxies={() => queries.cleanupMediaProxies.mutate(undefined, {
+        onSuccess: () => toast.success(t`代理媒体已清理`),
+      })}
+      onToggleProxies={() => actions.mutate(
+        `切换代理预览`,
+        { kind: 'project' },
+        [{
+          op: 'replace_settings',
+          settings: {
+            ...current.document.settings,
+            use_media_proxies: !current.document.settings.use_media_proxies,
+          },
+        }],
+      )}
+      onAutomateToSequence={(request) => {
+        const plan = planAutomateToSequence({
+          document: current.document,
+          assets: request.assets,
+          placement: request.placement,
+          method: request.method,
+          startTime: transportTimeSeconds,
+          applyDefaultTransitions: request.applyDefaultTransitions,
+          createId: () => globalThis.crypto.randomUUID(),
+        });
+        if (plan === null) return;
+        const operation = plan.operations[0];
+        if (operation?.op !== 'replace_track_clips') return;
+        actions.mutateTrackClipUpdates([{ trackId: operation.track_id, clips: operation.clips }]);
+        session.setSelectedClipIds(plan.insertedClipIds);
+      }}
+      onCreateMulticam={(request) => queries.createMulticam.mutate({
+        base_revision: current.revision,
+        asset_ids: request.assets.map((asset) => asset.id),
+        sync_method: request.syncMethod,
+        marker_label: request.markerLabel,
+        switch_audio: request.switchAudio,
+      }, {
+        onSuccess: () => toast.success(t`多机位源序列已创建`),
+      })}
+    >{children}</ProjectMediaWorkspace>
+  );
+
+  const programPanel = (
+    <TimelineProgramMonitor
+      showHeader={false}
+      project={previewProject}
+      deliveryStateByClipId={queries.deliveryStateByClipId}
+      mediaAssetsById={queries.mediaAssetsById}
+      useMediaProxies={current.document.settings.use_media_proxies}
+      renderPreviews={queries.renderPreviews.data ?? []}
+      nestedSequenceMediaByClipId={queries.nestedSequenceMediaByClipId}
+      timelineTimeSeconds={transportTimeSeconds}
+      seekRevision={session.seekRevision}
+      timeDisplayMode={session.timeDisplayMode}
+      selectedClipId={session.selectedClipId}
+      readOnly={readOnly || queries.apply.isPending || selected?.track.locked === true}
+      playing={session.playing}
+      playbackRate={session.playbackRate}
+      rollingPreview={session.timelineRollingPreview}
+      slidePreview={session.timelineSlidePreview}
+      playbackRange={activePlaybackRange}
+      onTogglePlayback={actions.togglePlayback}
+      onShuttle={actions.shuttlePlayback}
+      onStepFrame={actions.stepTimelineFrame}
+      onTimelineTimeChange={actions.seekTimeline}
+      onPlaybackEnd={() => session.setPlaying(false)}
+      onReplaceClip={actions.replaceTimelineClip}
+      multicamSwitchPending={queries.switchMulticamAngle.isPending}
+      onSwitchMulticamAngle={(groupId, angle, time) => queries.switchMulticamAngle.mutate({
+        baseRevision: current.revision,
+        groupId,
+        angle,
+        timelineTime: time,
+      })}
+    />
+  );
+
+  const tacticalPanel = (
+    <TacticalPreview
+      selected={transportClip}
+      timelineTimeSeconds={transportTimeSeconds}
+      showHeader={false}
+    />
+  );
+
+  const timelinePanel = (
+    <WorkspaceTimelinePanel
+      current={current}
+      queries={queries}
+      session={session}
+      actions={actions}
+      workspaceDock={workspaceDock}
+      readOnly={readOnly}
+      transportTimeSeconds={transportTimeSeconds}
+      latestAgentChangeGroup={latestAgentChangeGroup}
+      historyCommands={historyCommands}
+    />
+  );
+
+  const agentPanel = (
+    <Suspense fallback={(
+      <div className="p-3" role="status" aria-label={t`加载中`} aria-busy="true">
+        <Skeleton className="h-20" />
+      </div>
+    )}>
+      <AgentPanel
+        draftMessage={session.agentDraft}
+        onDraftChange={session.setAgentDraft}
+        showHeader={false}
+        session={queries.agentSession.data ?? null}
+        chat={queries.agentChat}
+        creatingSession={queries.createAgentSession.isPending}
+        selectedClipId={session.selectedClipId}
+        onSend={actions.sendToAgent}
+        changeGroups={queries.groups.data ?? []}
+        readOnly={readOnly}
+        agentReady={queries.agentStatus.data?.configured === true}
+        agentStatusPending={queries.agentStatus.isPending}
+        deliveryReady={currentDeliveryGate?.ready === true}
+        deliveryGatePending={deliveryGatePending}
+        externalExecutions={queries.agentExternalExecutions}
+        executionActionPending={queries.cancelTask.isPending}
+        onCancelExecution={actions.cancelExecution}
+        onRetryExecution={actions.retryExecution}
+        retryExecutionDisabled={actions.isRetryExecutionDisabled}
+        onOpenOutputs={() => void navigate(`/delivery?project=${encodeURIComponent(current.id)}`)}
+        onOpenAgentSettings={() => void navigate('/settings?section=ai&item=model')}
+        onOpenExternalUrl={nativeShell.openExternalUrl}
+        confirming={queries.appendAgentEntry.isPending || queries.startRecording.isPending || queries.exportProject.isPending}
+        projectId={current.id}
+        projectRevision={current.revision}
+        canRevertReview={latestAgentChangeGroup !== null && latestAgentChangeGroup.operations.length > 0}
+        onRevertReview={actions.revertAgentReview}
+        onNewSession={actions.startNewAgentSession}
+        onConfirmRecording={async (toolCallId, confirmation) => {
+          if (confirmation.projectId !== current.id || confirmation.baseRevision !== current.revision) return;
+          const job = await queries.startRecording.mutateAsync({
+            projectId: confirmation.projectId,
+            expectedRevision: confirmation.baseRevision,
+            clipIds: confirmation.clipIds,
+          });
+          agentInitiatedJobIds.current.add(job.job_id);
+          await actions.appendToolDecision(toolCallId, 'approved', t`允许 Agent 请求的录制操作。`);
+          toast.success(t`录制任务已启动`, {
+            action: { label: <Trans>查看任务</Trans>, onAction: () => session.setTaskDetailsOpen(true) },
+          });
+        }}
+        onConfirmExport={async (toolCallId, confirmation) => {
+          if (confirmation.projectId !== current.id
+            || confirmation.baseRevision !== current.revision
+            || deliveryGatePending
+            || currentDeliveryGate?.ready !== true) return;
+          const job = await queries.exportProject.mutateAsync({
+            projectId: confirmation.projectId,
+            expectedRevision: confirmation.baseRevision,
+          });
+          agentInitiatedJobIds.current.add(job.job_id);
+          await actions.appendToolDecision(toolCallId, 'approved', t`允许 Agent 请求的导出操作。`);
+          toast.success(t`导出任务已启动`, {
+            action: { label: <Trans>查看任务</Trans>, onAction: () => session.setTaskDetailsOpen(true) },
+          });
+        }}
+        onRejectConfirmation={async (toolCallId) => {
+          await actions.appendToolDecision(toolCallId, 'rejected', t`拒绝这次外部执行请求。`);
+        }}
+        onAcceptDelivery={(groupId) => actions.appendToolDecision(
+          deliveryDecisionToolCallId(groupId),
+          'approved',
+          t`已接受这组 Agent 修改。`,
+        )}
+        onReturnDelivery={async (groupId, feedback, agentSelectedClipId) => {
+          await actions.appendToolDecision(
+            deliveryDecisionToolCallId(groupId),
+            'rejected',
+            t`已退回这组 Agent 修改。修改意见：${feedback}`,
+          );
+          await actions.sendToAgent(t`退回修改意见：${feedback}`, agentSelectedClipId);
+        }}
+        onDirectEdit={(groupId, agentSelectedClipId) => {
+          const clipId = agentSelectedClipId ?? queries.allClips[0]?.id ?? null;
+          session.setSelectedClipIds(clipId === null ? [] : [clipId]);
+          if (clipId !== null) workspaceDock.current?.showPanel('inspector');
+          return actions.appendToolDecision(
+            deliveryDecisionToolCallId(groupId),
+            'rejected',
+            t`我已接管这组 Agent 修改，改为手动编辑。`,
+          );
+        }}
+      />
+    </Suspense>
+  );
+
+  const mixerPanel = (
+    <AudioTrackMixer
+      tracks={current.document.tracks}
+      storyTrackId={current.document.story_track_id}
+      timelineTimeSeconds={transportTimeSeconds}
+      durationSeconds={current.document.duration_seconds}
+      fps={current.document.fps}
+      playing={session.playing}
+      readOnly={readOnly}
+      showHeader={false}
+      onReplaceTrack={(track) => actions.mutate(
+        `混音轨 ${track.name}`,
+        { kind: 'track', track_id: track.id },
+        [{ op: 'replace_track', track_id: track.id, track }],
+      )}
+    />
+  );
+
+  const inspectorPanel = (
+    <section className="h-full min-h-0 overflow-y-auto p-3" aria-label={t`片段属性`}>
+      <ClipInspector
+        cameraPreview={selected?.clip.capture_intent != null
+          ? (
+            <ClipCameraInspection
+              projectId={current.id}
+              revision={current.revision}
+              clipId={selected.clip.id}
+              sourceTimeSeconds={clipSourceTimeAtLocalTime(selected.clip, transportTimeSeconds - selected.clip.placement.start)}
+              playing={session.playing}
+              seekRevision={session.seekRevision}
+              sourceRange={{ start: selected.clip.placement.source_in, end: selected.clip.placement.source_out }}
+              onSourceTimeChange={(seconds) => actions.seekTimeline(selected.clip.placement.start + clipLocalTimeAtSourceTime(selected.clip, seconds))}
+            />
+          )
+          : null}
+        selected={selected}
+        readOnly={readOnly || selected?.track.locked === true}
+        timelineTimeSeconds={transportTimeSeconds}
+        fps={current.document.fps}
+        onSeek={actions.seekTimeline}
+        onDelete={actions.deleteClipById}
+        onReplace={(clip) => {
+          const track = selected?.track ?? null;
+          const currentClip = track?.clips.find((candidate) => candidate.id === clip.id);
+          if (track === null || track.locked || currentClip === undefined || sameTimelineClip(currentClip, clip)) return;
+          if (track.id === current.document.story_track_id) {
+            actions.mutateTrackClipUpdates([{ trackId: track.id, clips: trimRippleClip(track.clips, clip) }]);
+          } else {
+            actions.mutate(
+              `修改 ${clip.name}`,
+              { kind: 'track', track_id: track?.id ?? current.document.story_track_id },
+              [{ op: 'replace_clip', clip_id: clip.id, clip }],
+            );
+          }
+        }}
+      />
+    </section>
+  );
+
+  const dockPanels = {
+    inspector: inspectorPanel,
+    program: programPanel,
+    tactical: tacticalPanel,
+    timeline: timelinePanel,
+    agent: agentPanel,
+    mixer: mixerPanel,
+  } as const;
+
+  return renderMediaWorkspace((mediaPanels) => (
+    <ProjectWorkspaceDock
+      ref={workspaceDock}
+      projectId={current.id}
+      panels={{ ...dockPanels, ...mediaPanels }}
+      labels={panelLabels}
+      onPanelVisibilityChange={session.handlePanelVisibilityChange}
+    />
+  ));
+}

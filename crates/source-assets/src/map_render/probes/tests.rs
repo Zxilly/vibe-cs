@@ -628,3 +628,44 @@ fn the_probes_light_only_what_the_baker_left_unlit() {
     let baked = sampler.vertex([u16::MAX, u16::MAX], [0; 4]);
     assert_eq!(sampler.vertex([u16::MAX, u16::MAX], probes), baked);
 }
+
+#[test]
+fn extracts_six_face_rgb9e5_probe_volumes_and_collapsed_sun_visibility() {
+    let mut assets = source(atlas(2, |_, face| FACES[face]));
+    assets.files.insert(
+        SHADOWS.to_owned(),
+        light_texture(
+            20,
+            [8, 4, 1],
+            VOLUME,
+            &[bc7_block(0, 51), bc7_block(0, 201)].concat(),
+        ),
+    );
+    let inner = entity(
+        "env_light_probe_volume",
+        &with(
+            volume([0.0; 3], [0, 0, 0], [2, 1, 1]),
+            "indoor_outdoor_level",
+            text("2"),
+        ),
+    );
+    let outer = entity(
+        "env_light_probe_volume",
+        &with(volume([0.0; 3], [4, 0, 0], [2, 1, 1]), "lightprobetexture_dlshd", text("")),
+    );
+    let mut report = LightingReport::default();
+    let probes = Probes::load(&mut assets, &[outer, inner], Some(0), &mut report).unwrap();
+    let volumes = probes.extract_volumes().unwrap();
+    assert_eq!(volumes.len(), 2);
+    // Inner volume sorts ahead of outer.
+    assert_eq!(volumes[0].dimensions, [2, 1, 1]);
+    assert_eq!(volumes[0].irradiance_rgb9e5.len(), 2 * 6);
+    assert_eq!(volumes[0].sun_dimensions, [1, 1, 1]);
+    assert_eq!(volumes[0].sun, vec![255 - 51]);
+    for (face, &expected) in FACES.iter().enumerate() {
+        assert_eq!(volumes[0].irradiance_rgb9e5[face], rgb9e5(colour(expected)));
+    }
+    // Outer volume has no shadow atlas, so sun visibility collapses to constant 255.
+    assert_eq!(volumes[1].sun_dimensions, [1, 1, 1]);
+    assert_eq!(volumes[1].sun, vec![255]);
+}

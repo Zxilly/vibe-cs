@@ -769,6 +769,111 @@ impl Probes {
             .collect();
         outside
     }
+
+    /// Unpack each occupied BC6H probe volume once into in-memory 6-face `RGB9_E5`
+    /// ambient cubes and `R8` sun visibility without any container encoding.
+    pub(super) fn extract_volumes(
+        &self,
+    ) -> Result<Vec<crate::map_light_probes::NativeProbeVolume>> {
+        use crate::map_light_probes::{
+            MAX_PROBE_IRRADIANCE_BYTES, MAX_PROBE_VOLUMES, NativeProbeVolume,
+        };
+
+        if self.volumes.len() > MAX_PROBE_VOLUMES {
+            return Err(unusable("light probe volume count exceeds limit"));
+        }
+        let cell_count = |v: &Volume| v.size.into_iter().try_fold(1_usize, usize::checked_mul);
+        let _cells = self
+            .volumes
+            .iter()
+            .try_fold(0_usize, |n, v| n.checked_add(cell_count(v)?))
+            .filter(|&n| n <= MAX_PROBE_IRRADIANCE_BYTES / 24)
+            .ok_or_else(|| unusable("light probe irradiance exceeds budget"))?;
+
+        let mut volumes = Vec::with_capacity(self.volumes.len());
+        let mut faces = Cache::<u32>::new();
+        let mut shadows = Cache::<u8>::new();
+        for volume in &self.volumes {
+            let atlas = &self.irradiance[volume.irradiance];
+            let face_depth = atlas.depth / 6;
+            let count = volume.size[0] * volume.size[1] * volume.size[2];
+            let mut irradiance_rgb9e5 = Vec::with_capacity(count * 6);
+            let mut sun = Vec::with_capacity(if volume.shadow.is_some() && self.channel.is_some() {
+                count
+            } else {
+                1
+            });
+            let shadow = volume.shadow.zip(self.channel);
+            for z in 0..volume.size[2] {
+                for y in 0..volume.size[1] {
+                    for x in 0..volume.size[0] {
+                        let at = [
+                            volume.offset[0] + x,
+                            volume.offset[1] + y,
+                            volume.offset[2] + z,
+                        ];
+                        for face in 0..6 {
+                            let address = atlas.address([at[0], at[1], at[2] + face * face_depth]);
+                            let color = faces.texel(volume.irradiance, address, || {
+                                decode_bc6h_block(atlas.block(address.0)).map(rgb9e5)
+                            });
+                            irradiance_rgb9e5.push(color);
+                        }
+                        if let Some((shadow_atlas, channel)) = shadow {
+                            sun.push(255 - self.shadow_texel(&mut shadows, shadow_atlas, channel, at));
+                        }
+                    }
+                }
+            }
+            if shadow.is_none() {
+                sun.push(255);
+            }
+            let dimensions = volume
+                .size
+                .map(|axis| u32::try_from(axis).expect("16-bit entity dimension"));
+            let sun_dimensions = if sun.iter().all(|&v| v == sun[0]) {
+                sun.truncate(1);
+                [1; 3]
+            } else {
+                dimensions
+            };
+            volumes.push(NativeProbeVolume {
+                origin: volume.origin,
+                rows: volume.rows,
+                scales: volume.scales,
+                mins: volume.mins,
+                maxs: volume.maxs,
+                dimensions,
+                irradiance_rgb9e5,
+                sun_dimensions,
+                sun,
+            });
+        }
+        Ok(volumes)
+    }
+}
+
+pub(crate) fn load_probe_volumes(
+    archives: &[&crate::VpkArchive],
+    map: &str,
+) -> Result<Vec<crate::map_light_probes::NativeProbeVolume>> {
+    use super::{MapRenderReport, Packages, entities, lighting};
+    use crate::SourceAssetError;
+
+    let mut source = Packages(archives);
+    let name = format!("maps/{map}/world.vwrld");
+    let world = source
+        .data(&name)?
+        .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{name}_c")))?;
+    let mut report = MapRenderReport::default();
+    let entities = entities::read(&mut source, &world, &mut report)?;
+    Probes::load(
+        &mut source,
+        &entities,
+        lighting::probe_sun_channel(&entities),
+        &mut report.lighting,
+    )?
+    .extract_volumes()
 }
 
 /// The light byte quad of the scene format: `rgb` is the square root of the

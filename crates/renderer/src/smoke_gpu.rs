@@ -372,6 +372,12 @@ impl std::fmt::Debug for VolumetricSmokeSystem {
 }
 
 impl VolumetricSmokeSystem {
+    /// Shared 128³ Worley-Perlin 3D noise texture view (also sampled by CS2 ground fire field).
+    #[must_use]
+    pub fn noise_3d_view(&self) -> &wgpu::TextureView {
+        &self.noise_3d_view
+    }
+
     /// Creates a new volumetric smoke system uploading CS2's 128³ Worley-Perlin noise and
     /// 256² blue-noise dither textures from `NativeUtilitySprites`.
     pub fn new(gpu: &GpuContext, sprites: &NativeUtilitySprites) -> Self {

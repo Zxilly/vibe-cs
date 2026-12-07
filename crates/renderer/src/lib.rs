@@ -162,6 +162,19 @@ mod tests {
             smoke_field.extend_from_slice(&raw_smoke[start..idx]);
         }
 
+        // Project synthetic operators & bomb onto the real Inferno BVH floor so boots sit solidly on cobblestones!
+        let ground = |pos: [f32; 3]| engine.ground_below_source(pos);
+        let p_ct1 = ground([2040.0, 260.0, 160.0]);
+        let p_ct2 = ground([2160.0, 290.0, 160.0]);
+        let p_ct3 = ground([1995.0, 315.0, 160.0]);
+        let p_t1 = ground([1985.0, 95.0, 148.0]);
+        let p_t2 = ground([2060.0, 115.0, 148.0]);
+        let p_bomb = ground([2005.0, 230.0, 160.0]);
+        eprintln!(
+            "[INFERNO GROUNDING] ct1_z={:.2} ct2_z={:.2} ct3_z={:.2} t1_z={:.2} t2_z={:.2} bomb_z={:.2}",
+            p_ct1[2], p_ct2[2], p_ct3[2], p_t1[2], p_t2[2], p_bomb[2]
+        );
+
         // Place 5 posed CS2 operators (3 CT + 2 T) holding real 3D weapons + active smoke, fire, C4 & decals on Inferno A-site!
         let overview_snap = SceneFrameSnapshot {
             tick: 1200.0,
@@ -178,7 +191,7 @@ mod tests {
                     id: "ct1".to_owned(),
                     team: "CT".to_owned(),
                     alive: true,
-                    position: [2040.0, 260.0, 160.0],
+                    position: p_ct1,
                     yaw: -120.0,
                     pitch: -2.0,
                     weapon: Some("weapon_m4a1_silencer".to_owned()),
@@ -195,7 +208,7 @@ mod tests {
                     id: "ct2".to_owned(),
                     team: "CT".to_owned(),
                     alive: true,
-                    position: [2160.0, 290.0, 160.0],
+                    position: p_ct2,
                     yaw: -145.0,
                     pitch: 2.0,
                     duck: 0.9,
@@ -207,7 +220,7 @@ mod tests {
                     id: "ct3".to_owned(),
                     team: "CT".to_owned(),
                     alive: true,
-                    position: [1995.0, 315.0, 160.0],
+                    position: p_ct3,
                     yaw: -95.0,
                     pitch: 0.0,
                     weapon: Some("weapon_usp_silencer".to_owned()),
@@ -218,7 +231,7 @@ mod tests {
                     id: "t1".to_owned(),
                     team: "T".to_owned(),
                     alive: true,
-                    position: [1985.0, 95.0, 148.0],
+                    position: p_t1,
                     yaw: 62.0,
                     pitch: -3.0,
                     weapon: Some("weapon_ak47".to_owned()),
@@ -235,7 +248,7 @@ mod tests {
                     id: "t2".to_owned(),
                     team: "T".to_owned(),
                     alive: true,
-                    position: [2060.0, 115.0, 148.0],
+                    position: p_t2,
                     yaw: 95.0,
                     pitch: 0.0,
                     weapon: Some("weapon_deagle".to_owned()),
@@ -280,7 +293,7 @@ mod tests {
                 },
             ],
             bomb: Some(RenderBombState {
-                position: [2005.0, 230.0, 160.0],
+                position: p_bomb,
                 phase: "planted".to_owned(),
                 planted_at_tick: Some(1000.0),
                 explode_at_tick: Some(3560.0),
@@ -348,8 +361,8 @@ mod tests {
                 attacker_id: Some("ct1".to_owned()),
                 headshot: true,
                 hitgroup: Some(1),
-                victim_position: Some([2060.0, 115.0, 148.0]),
-                attacker_position: Some([2040.0, 260.0, 160.0]),
+                victim_position: Some(p_t2),
+                attacker_position: Some(p_ct1),
                 ragdoll_velocity: None,
                 ragdoll_force: Some([30.0, -140.0, 40.0]),
                 force_is_direction: false,

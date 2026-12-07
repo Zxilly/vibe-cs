@@ -1,0 +1,820 @@
+// Full Source 2 Character & Weapon PBR Shader (wgpu / Vulkan + DX12).
+// Supports:
+// - 4-bone GPU skinning with smooth normals, explicit tangents, and UV2 sticker coordinates
+// - 6-direction Source 2 RGB9_E5/RGBA16F light probe volumes + R8 sun visibility + coarse fallback grid
+// - Packed roughness/metalness/AO/cloth maps, normal-blue roughness, albedo-alpha metalness,
+//   metalness range & weapon transition bias
+// - Cloth sheen + Charlie-like direct/environment cloth lobe
+// - Subsurface skin scattering (per-channel ambient normal softness + curvature warp LUT)
+// - Anisotropic GGX & spherical brushed-metal anisotropy
+// - Raytraced character eyeballs (left/right sphere intersection, iris/pupil, hue/saturation, cornea)
+// - UV2 holo & glitter sticker finish layers (spectrum shift + dual-layer flake glint)
+// - StatTrak 6-digit LED counter, ironsight opacity modulation, character distance contrast,
+//   and 12-tap Vogel PCF viewmodel self-shadowing.
+
+struct ActorPbrFrameUniforms {
+    view_proj: mat4x4<f32>,
+    viewmodel_sun_matrix: mat4x4<f32>,
+    viewmodel_to_world: mat4x4<f32>,
+    // xyz: world eye pos, w: is_viewmodel (0.0 or 1.0)
+    eye_pos: vec4<f32>,
+    // xyz: sun dir (world Y-up), w: has_viewmodel_sun_shadow (0.0 or 1.0)
+    sun_dir: vec4<f32>,
+    // rgb: linear sun color, w: viewmodel_sun_bias
+    sun_color: vec4<f32>,
+    // rgb: fallback sky color, w: has_sky_cube (0.0 or 1.0)
+    sky_color: vec4<f32>,
+    // rgb: fallback ground color, w: unused
+    ground_color: vec4<f32>,
+    // rgb: sky backdrop intensity, w: backdrop_yaw_rad
+    backdrop_intensity: vec4<f32>,
+    // xyz: viewmodel world anchor (for coarse grid fallback), w: ironsight [0, 1]
+    viewmodel_anchor: vec4<f32>,
+    // xyz: cutaway clip plane normal, w: plane offset d
+    clip_plane: vec4<f32>,
+};
+
+struct ProbeBoxGpu {
+    axis_row0: vec4<f32>,
+    axis_row1: vec4<f32>,
+    axis_row2: vec4<f32>,
+    extents: vec4<f32>,
+    atlas_offset: vec4<f32>,
+    dimensions: vec4<f32>,
+};
+
+struct ActorProbeUniforms {
+    face_size_and_count: vec4<f32>,
+    grid_origin_has_grid: vec4<f32>,
+    grid_inv_size: vec4<f32>,
+    grid_half_texel: vec4<f32>,
+};
+
+struct ActorPbrMaterialUniforms {
+    // x: feature flags bitmask, y: ao_channel, z: sticker_count (0..=8), w: stattrak_count
+    flags: vec4<u32>,
+    // x: alpha_cutoff, y: scalar metalness, z: reflectance, w: metalness_transition_bias
+    surface_params: vec4<f32>,
+    // x: metalness_min, y: metalness_max, z: ironsight_mode (0=const,1=pow,2=scale), w: ironsight_param
+    metal_and_opacity: vec4<f32>,
+    // rgb: linear tint, a: base opacity
+    linear_tint: vec4<f32>,
+    // rgb: sheen tint, a: sheen scale
+    cloth_sheen: vec4<f32>,
+    // xyz: skin normal softness RGB, w: skin curvature scale
+    skin_params: vec4<f32>,
+    // xyz: spherical aniso pole, w: angle
+    spherical_aniso: vec4<f32>,
+    // rgb: avg albedo, a: exposure
+    distance_contrast: vec4<f32>,
+    // x: radius, y: iris_size, z: pupil_size, w: hue_shift
+    eye_shape: vec4<f32>,
+    // x: saturation, y: walleye_l_deg, z: walleye_r_deg, w: unused
+    eye_extra: vec4<f32>,
+    // xyz: left eye bind pos (model local), w: unused
+    eye_left_bind: vec4<f32>,
+    // xyz: right eye bind pos (model local), w: unused
+    eye_right_bind: vec4<f32>,
+    eye_left_world: mat4x4<f32>,
+    eye_right_world: mat4x4<f32>,
+    eye_target_world: vec4<f32>,
+    // xy: sticker projection size
+    sticker_proj_size: vec4<f32>,
+    // Up to 8 sticker finish layers:
+    sticker_levels: array<vec4<f32>, 8>,
+    sticker_meta: array<vec4<f32>, 8>,
+    sticker_extra: array<vec4<f32>, 8>,
+};
+
+@group(0) @binding(0) var<uniform> frame: ActorPbrFrameUniforms;
+@group(0) @binding(1) var sky_cube: texture_cube<f32>;
+@group(0) @binding(2) var viewmodel_shadow_tex: texture_depth_2d;
+@group(0) @binding(3) var samp_repeat: sampler;
+@group(0) @binding(4) var samp_clamp: sampler;
+@group(0) @binding(5) var samp_shadow: sampler_comparison;
+
+@group(1) @binding(0) var<storage, read> skin_bones: array<mat4x4<f32>>;
+
+@group(2) @binding(0) var<uniform> probe_params: ActorProbeUniforms;
+@group(2) @binding(1) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
+@group(2) @binding(2) var probe_cube: texture_3d<f32>;
+@group(2) @binding(3) var probe_sun: texture_3d<f32>;
+@group(2) @binding(4) var probe_grid: texture_3d<f32>;
+@group(2) @binding(5) var probe_sampler: sampler;
+
+@group(3) @binding(0) var<uniform> mat: ActorPbrMaterialUniforms;
+@group(3) @binding(1) var tex_albedo: texture_2d<f32>;
+@group(3) @binding(2) var tex_normal: texture_2d<f32>;
+@group(3) @binding(3) var tex_ao: texture_2d<f32>;
+@group(3) @binding(4) var tex_rm: texture_2d<f32>;
+@group(3) @binding(5) var tex_aniso: texture_2d<f32>;
+@group(3) @binding(6) var tex_skin_mask: texture_2d<f32>;
+@group(3) @binding(7) var tex_skin_falloff: texture_2d<f32>;
+@group(3) @binding(8) var tex_eye_albedo: texture_2d<f32>;
+@group(3) @binding(9) var tex_eye_mask: texture_2d<f32>;
+@group(3) @binding(10) var tex_sticker_data: texture_2d_array<f32>;
+@group(3) @binding(11) var tex_sticker_color: texture_2d_array<f32>;
+
+// Feature flag bit constants.
+const FLAG_HAS_NORMAL: u32 = 1u;
+const FLAG_NORMAL_ROUGHNESS_BLUE: u32 = 2u;
+const FLAG_HAS_AO: u32 = 4u;
+const FLAG_HAS_RM: u32 = 8u;
+const FLAG_PACKED_SURFACE: u32 = 16u;
+const FLAG_METAL_FROM_ALPHA: u32 = 32u;
+const FLAG_HAS_CLOTH_SHEEN: u32 = 64u;
+const FLAG_HAS_SKIN_SSS: u32 = 128u;
+const FLAG_HAS_ANISO: u32 = 256u;
+const FLAG_HAS_SPHERICAL_ANISO: u32 = 512u;
+const FLAG_HAS_EYEBALLS: u32 = 1024u;
+const FLAG_HAS_DISTANCE_CONTRAST: u32 = 2048u;
+const FLAG_IS_CUTOUT: u32 = 4096u;
+const FLAG_IS_BLEND: u32 = 8192u;
+const FLAG_IS_ADDITIVE: u32 = 16384u;
+const FLAG_IS_UNLIT: u32 = 32768u;
+const FLAG_IS_WEAPON: u32 = 65536u;
+const FLAG_HAS_STICKERS: u32 = 131072u;
+const FLAG_IS_STATTRAK: u32 = 262144u;
+const FLAG_EYE_POINT_AT_TARGET: u32 = 524288u;
+
+const LUMA_REC709: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
+
+struct VertexInput {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) smooth_normal: vec3<f32>,
+    @location(3) tangent: vec4<f32>,
+    @location(4) uv: vec2<f32>,
+    @location(5) uv2: vec2<f32>,
+    @location(6) joints: vec4<u32>,
+    @location(7) weights: vec4<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) world_tangent: vec4<f32>,
+    @location(3) uv: vec2<f32>,
+    @location(4) uv2: vec2<f32>,
+    @location(5) local_pos: vec3<f32>,
+    @location(6) spherical_tangent: vec3<f32>,
+    @location(7) vm_sun_clip: vec4<f32>,
+};
+
+fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
+    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.y - rg.x);
+    let z = 1.0 - abs(xy.x) - abs(xy.y);
+    return normalize(vec3<f32>(xy, max(z, 0.001)));
+}
+
+fn to_sky_cube_dir(world_dir: vec3<f32>, yaw: f32) -> vec3<f32> {
+    let src = vec3<f32>(world_dir.x, -world_dir.z, world_dir.y);
+    let c = cos(yaw);
+    let s = sin(yaw);
+    return normalize(vec3<f32>(c * src.x + s * src.y, -s * src.x + c * src.y, src.z));
+}
+
+fn select_channel(s: vec4<f32>, ch: u32) -> f32 {
+    if (ch == 3u) { return s.a; }
+    if (ch == 2u) { return s.b; }
+    if (ch == 1u) { return s.g; }
+    return s.r;
+}
+
+fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
+    let box_count = u32(probe_params.face_size_and_count.w + 0.5);
+    if (box_count > 0u) {
+        let p = vec4<f32>(world_pos.x, -world_pos.z, world_pos.y, 1.0);
+        var selected: u32 = 0u;
+        var box_uv: vec3<f32> = vec3<f32>(0.5);
+        var nearest: f32 = 1e30;
+        let max_iter = min(box_count, 512u);
+        for (var i: u32 = 0u; i < max_iter; i = i + 1u) {
+            let b = probe_boxes[i];
+            let q = vec3<f32>(
+                dot(p, b.axis_row0),
+                dot(p, b.axis_row1),
+                dot(p, b.axis_row2),
+            );
+            let outside_uv = q - clamp(q, vec3<f32>(0.0), vec3<f32>(1.0));
+            if (all(outside_uv == vec3<f32>(0.0))) {
+                selected = i;
+                box_uv = q;
+                break;
+            }
+            let outside = outside_uv * b.extents.xyz;
+            let dist_sq = dot(outside, outside);
+            if (dist_sq < nearest) {
+                nearest = dist_sq;
+                selected = i;
+                box_uv = q;
+            }
+        }
+        let b = probe_boxes[selected];
+        let size = b.dimensions.xyz;
+        let texel = b.atlas_offset.xyz + clamp(box_uv * size, vec3<f32>(0.5), max(size - vec3<f32>(0.5), vec3<f32>(0.5)));
+        let n = normalize(vec3<f32>(world_normal.x, -world_normal.z, world_normal.y));
+        let face_size = max(probe_params.face_size_and_count.xyz, vec3<f32>(1.0));
+        let neg_x = select(0.0, face_size.y, n.x < 0.0);
+        let neg_y = select(0.0, face_size.y, n.y < 0.0);
+        let neg_z = select(0.0, face_size.y, n.z < 0.0);
+        let inv_cube = vec3<f32>(1.0) / (face_size * vec3<f32>(3.0, 2.0, 1.0));
+        let cx = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(0.0, neg_x, 0.0)) * inv_cube, 0.0).rgb;
+        let cy = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x, neg_y, 0.0)) * inv_cube, 0.0).rgb;
+        let cz = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x * 2.0, neg_z, 0.0)) * inv_cube, 0.0).rgb;
+        let sun = textureSampleLevel(probe_sun, probe_sampler, texel / face_size, 0.0).r;
+        let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);
+        return vec4<f32>(max(irradiance, vec3<f32>(0.0)), sun);
+    }
+
+    if (probe_params.grid_origin_has_grid.w > 0.5) {
+        let src = vec3<f32>(world_pos.x, -world_pos.z, world_pos.y);
+        let uvw = (src - probe_params.grid_origin_has_grid.xyz) * probe_params.grid_inv_size.xyz
+            + probe_params.grid_half_texel.xyz;
+        let g = textureSampleLevel(probe_grid, probe_sampler, clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0);
+        return vec4<f32>(g.rgb * g.rgb * 4.0, g.a);
+    }
+
+    let hemi = mix(frame.ground_color.rgb * 0.65, frame.sky_color.rgb * 0.95, clamp(world_normal.y * 0.5 + 0.5, 0.0, 1.0));
+    return vec4<f32>(hemi, 1.0);
+}
+
+fn fresnel_schlick(f0: vec3<f32>, cosine: f32) -> vec3<f32> {
+    let g = 1.0 - clamp(cosine, 0.0, 1.0);
+    let g2 = g * g;
+    return mix(f0, vec3<f32>(1.0), g2 * g2 * g);
+}
+
+fn env_fresnel(f0: vec3<f32>, ndotv: f32, roughness: f32) -> vec3<f32> {
+    let g = 1.0 - clamp(ndotv, 0.0, 1.0);
+    let g2 = g * g;
+    return f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * (g2 * g2 * g);
+}
+
+fn compute_specular_ao(ndotv: f32, ao: f32, roughness: f32) -> f32 {
+    return clamp(pow(max(ndotv + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+}
+
+fn ggx_distribution(ndoth: f32, roughness: f32) -> f32 {
+    let alpha = max(roughness * roughness, 1e-4);
+    let a = ndoth * alpha;
+    let d = min(alpha / max((1.0 - ndoth * ndoth) + a * a, 1e-6), 453.5);
+    return d * d;
+}
+
+fn ggx_visibility(ndotl: f32, ndotv: f32, roughness: f32) -> f32 {
+    let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    return 0.25 / max(mix(ndotl, 1.0, k) * mix(ndotv, 1.0, k), 1e-4);
+}
+
+fn direct_cloth_lobe(ndoth: f32, ndotl: f32, ndotv: f32, roughness: f32) -> f32 {
+    let r2 = max(roughness * roughness, 1e-5);
+    let cos_v = clamp(ndotv + 0.001, 0.0, 1.0);
+    let sin2 = max(0.0, 1.0 - ndoth * ndoth);
+    return (2.0 + 1.0 / r2) * pow(sin2, 0.5 / r2) / max(ndotl + cos_v - ndotl * cos_v, 1e-4) * 0.125 * ndotl;
+}
+
+fn sticker_fit(rgb: vec3<f32>, levels: vec3<f32>, boost: f32, boost_factor: f32) -> vec3<f32> {
+    let luma = dot(clamp(rgb * boost, vec3<f32>(0.0), vec3<f32>(1.0)), LUMA_REC709);
+    let hue = normalize(max(vec3<f32>(0.0003), rgb)) * 1.06;
+    let brightness = pow(max(rgb.x, max(rgb.y, rgb.z)) * boost, levels.y);
+    let min_luma = hue * (levels.x * 1.732 / max(length(hue) * dot(hue, LUMA_REC709), 1e-6));
+    var fitted = max(min_luma, hue * mix(levels.x, levels.z, clamp(brightness, 0.0, 1.0)));
+    fitted = mix(fitted, min(vec3<f32>(levels.z), fitted + vec3<f32>(luma * boost)), max(0.0, boost - 1.0) * boost_factor);
+    return mix(vec3<f32>(levels.x), fitted, sqrt(smoothstep(0.0003, max(levels.x, 0.0004), luma)));
+}
+
+fn sticker_flake_normal(rg: vec2<f32>) -> vec3<f32> {
+    let xy = vec2<f32>(rg.x + rg.y - 1.0039216, rg.x - rg.y);
+    return normalize(vec3<f32>(xy, max(1.0 - abs(xy.x) - abs(xy.y), 0.001)));
+}
+
+fn sticker_glint(view: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let wave = sin(reflect(view, n) * 12.0);
+    let peak = max(vec3<f32>(0.0), wave - vec3<f32>(0.99)) * 100.0;
+    let dark = pow(dot(clamp(-wave, vec3<f32>(0.0), vec3<f32>(1.0)), LUMA_REC709), 4.0);
+    let middle = dot(clamp(vec3<f32>(0.15) - wave, vec3<f32>(0.0), vec3<f32>(1.0)), LUMA_REC709) * 0.25;
+    return vec3<f32>(dark + middle) + (peak + pow(peak.yzx, vec3<f32>(4.0))) * 3.0;
+}
+
+fn sample_viewmodel_sun_shadow(
+    sun_clip: vec4<f32>,
+    geom_ndotl: f32,
+    screen_xy: vec2<f32>,
+    d_uvz_dx: vec3<f32>,
+    d_uvz_dy: vec3<f32>,
+) -> f32 {
+    if (frame.sun_dir.w < 0.5 || geom_ndotl <= 0.0) {
+        return 1.0;
+    }
+    let ndc = sun_clip.xyz / max(sun_clip.w, 1e-6);
+    let uvz = vec3<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5, ndc.z);
+    if (uvz.x < 0.0 || uvz.x > 1.0 || uvz.y < 0.0 || uvz.y > 1.0 || uvz.z < 0.0 || uvz.z > 1.0) {
+        return 1.0;
+    }
+
+    let dims = vec2<f32>(textureDimensions(viewmodel_shadow_tex));
+    let texel = vec2<f32>(1.0) / max(dims, vec2<f32>(1.0));
+    let det = d_uvz_dx.x * d_uvz_dy.y - d_uvz_dx.y * d_uvz_dy.x;
+    let raw_grad = vec2<f32>(
+        d_uvz_dx.z * d_uvz_dy.y - d_uvz_dx.y * d_uvz_dy.z,
+        d_uvz_dx.x * d_uvz_dy.z - d_uvz_dx.z * d_uvz_dy.x,
+    );
+    let depth_grad = select(vec2<f32>(0.0), raw_grad / det, abs(det) > 1e-10);
+    let base_bias = frame.sun_color.w;
+    let slope_lim = vec2<f32>(base_bias * 4.0);
+    let slope = clamp(depth_grad * texel, -slope_lim, slope_lim);
+    let bias = base_bias * 0.12 + (abs(slope.x) + abs(slope.y)) * 0.5;
+
+    let rot = 6.2831853 * fract(52.9829189 * fract(dot(screen_xy, vec2<f32>(0.06711056, 0.00583715))));
+    let c = cos(rot) * 2.5;
+    let s = sin(rot) * 2.5;
+    let disk = mat2x2<f32>(vec2<f32>(c, s), vec2<f32>(-s, c));
+
+    var taps = array<vec2<f32>, 12>(
+        vec2<f32>(0.204124, 0.000000),
+        vec2<f32>(-0.260292, 0.239252),
+        vec2<f32>(0.039815, -0.454731),
+        vec2<f32>(0.391009, 0.372485),
+        vec2<f32>(-0.606198, -0.086772),
+        vec2<f32>(0.440423, -0.514162),
+        vec2<f32>(0.045799, 0.734525),
+        vec2<f32>(-0.579862, -0.537080),
+        vec2<f32>(0.838983, 0.067432),
+        vec2<f32>(-0.620390, 0.637835),
+        vec2<f32>(0.060977, -0.933425),
+        vec2<f32>(0.653194, 0.728918),
+    );
+    var sum: f32 = 0.0;
+    for (var i: u32 = 0u; i < 12u; i = i + 1u) {
+        let off = disk * taps[i];
+        let tap_uv = clamp(uvz.xy + off * texel, vec2<f32>(0.0), vec2<f32>(1.0));
+        let ref_d = clamp(uvz.z + dot(slope, off) - bias, 0.0, 1.0);
+        sum = sum + textureSampleCompareLevel(viewmodel_shadow_tex, samp_shadow, tap_uv, ref_d);
+    }
+    return sum / 12.0;
+}
+
+@vertex
+fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOutput {
+    let w_sum = max(in.weights.x + in.weights.y + in.weights.z + in.weights.w, 1e-5);
+    let w = in.weights / w_sum;
+    let skin = skin_bones[base_slot + in.joints.x] * w.x
+             + skin_bones[base_slot + in.joints.y] * w.y
+             + skin_bones[base_slot + in.joints.z] * w.z
+             + skin_bones[base_slot + in.joints.w] * w.w;
+
+    let wp = (skin * vec4<f32>(in.pos, 1.0)).xyz;
+    let wn = normalize((skin * vec4<f32>(in.normal, 0.0)).xyz + vec3<f32>(0.0, 1e-5, 0.0));
+    let wt = normalize((skin * vec4<f32>(in.tangent.xyz, 0.0)).xyz + vec3<f32>(1e-5, 0.0, 0.0));
+
+    var sph_t = vec3<f32>(0.0);
+    if ((mat.flags.x & FLAG_HAS_SPHERICAL_ANISO) != 0u) {
+        var proj = cross(mat.spherical_aniso.xyz, in.smooth_normal);
+        let ang = mat.spherical_aniso.w;
+        if (ang != 0.0) {
+            proj = mix(cross(proj, in.smooth_normal), proj * sign(ang), abs(ang));
+        }
+        sph_t = (skin * vec4<f32>(proj, 0.0)).xyz;
+    }
+
+    var out: VertexOutput;
+    out.clip_pos = frame.view_proj * vec4<f32>(wp, 1.0);
+    out.world_pos = wp;
+    out.world_normal = wn;
+    out.world_tangent = vec4<f32>(wt, in.tangent.w);
+    out.uv = in.uv;
+    out.uv2 = in.uv2;
+    out.local_pos = in.pos;
+    out.spherical_tangent = sph_t;
+    out.vm_sun_clip = frame.viewmodel_sun_matrix * vec4<f32>(wp, 1.0);
+    return out;
+}
+
+@vertex
+fn vs_depth_only(in: VertexInput, @builtin(instance_index) base_slot: u32) -> @builtin(position) vec4<f32> {
+    let w_sum = max(in.weights.x + in.weights.y + in.weights.z + in.weights.w, 1e-5);
+    let w = in.weights / w_sum;
+    let skin = skin_bones[base_slot + in.joints.x] * w.x
+             + skin_bones[base_slot + in.joints.y] * w.y
+             + skin_bones[base_slot + in.joints.z] * w.z
+             + skin_bones[base_slot + in.joints.w] * w.w;
+    let wp = (skin * vec4<f32>(in.pos, 1.0)).xyz;
+    return frame.view_proj * vec4<f32>(wp, 1.0);
+}
+
+@fragment
+fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let flags = mat.flags.x;
+    let is_viewmodel = frame.eye_pos.w > 0.5;
+
+    // Cutaway clip plane for third-person world actors.
+    if (!is_viewmodel) {
+        let plane_dist = dot(in.world_pos, frame.clip_plane.xyz) + frame.clip_plane.w;
+        if (plane_dist < 0.0) {
+            discard;
+        }
+    }
+
+    // Compute screen-space derivatives in uniform control flow before any per-pixel branches.
+    let raw_actor_pos = select(in.world_pos, (frame.viewmodel_to_world * vec4<f32>(in.world_pos, 0.0)).xyz, is_viewmodel);
+    let dp_dx = dpdx(raw_actor_pos);
+    let dp_dy = dpdy(raw_actor_pos);
+    let duv_dx = dpdx(in.uv);
+    let duv_dy = dpdy(in.uv);
+    let vm_ndc = in.vm_sun_clip.xyz / max(in.vm_sun_clip.w, 1e-6);
+    let vm_uvz = vec3<f32>(vm_ndc.x * 0.5 + 0.5, 0.5 - vm_ndc.y * 0.5, vm_ndc.z);
+    let d_vm_dx = dpdx(vm_uvz);
+    let d_vm_dy = dpdy(vm_uvz);
+
+    // Sample base albedo (with optional StatTrak 6-digit atlas mapping).
+    var sample_uv = in.uv;
+    if ((flags & FLAG_IS_STATTRAK) != 0u) {
+        let slot = floor(in.uv.x) - 1.0;
+        let denom = pow(10.0, max(5.0 - slot, 0.0));
+        let digit = floor(f32(mat.flags.w) / denom) % 10.0;
+        sample_uv = vec2<f32>(fract(in.uv.x) + (digit + 1.0 - slot) / 16.0, fract(in.uv.y));
+    }
+    let base_tex = textureSample(tex_albedo, samp_repeat, sample_uv);
+
+    // Resolve ironsight opacity modulation.
+    let ironsight = clamp(frame.viewmodel_anchor.w, 0.0, 1.0);
+    let cover = 1.0 - ironsight;
+    var mat_opacity = mat.linear_tint.a;
+    let is_mode = u32(mat.metal_and_opacity.z + 0.5);
+    if (is_mode == 1u) {
+        mat_opacity = pow(max(cover, 0.0), mat.metal_and_opacity.w);
+    } else if (is_mode == 2u) {
+        mat_opacity = cover * mat.metal_and_opacity.w;
+    }
+
+    let metal_from_alpha = (flags & FLAG_METAL_FROM_ALPHA) != 0u;
+    let out_alpha = select(base_tex.a * mat_opacity, mat_opacity, metal_from_alpha);
+
+    if ((flags & FLAG_IS_CUTOUT) != 0u && out_alpha < mat.surface_params.x) {
+        discard;
+    }
+
+    var albedo = base_tex.rgb * mat.linear_tint.rgb;
+    if ((flags & FLAG_IS_UNLIT) != 0u) {
+        return vec4<f32>(max(albedo, vec3<f32>(0.0)), out_alpha);
+    }
+
+    // World-aligned geometric normal & tangent frame.
+    let raw_n = select(in.world_normal, (frame.viewmodel_to_world * vec4<f32>(in.world_normal, 0.0)).xyz, is_viewmodel);
+    var geom_n = normalize(raw_n);
+    if (!front_facing) {
+        geom_n = -geom_n;
+    }
+    let dn_dx = dpdx(geom_n);
+    let dn_dy = dpdy(geom_n);
+
+    var shade_n = geom_n;
+    var roughness: f32 = 0.75;
+    var metalness: f32 = select(mat.surface_params.y, clamp(base_tex.a, 0.0, 1.0), metal_from_alpha);
+    var ao: f32 = 1.0;
+    var cloth: f32 = 0.0;
+
+    if ((flags & FLAG_HAS_AO) != 0u && (flags & FLAG_PACKED_SURFACE) == 0u) {
+        let ao_s = textureSample(tex_ao, samp_repeat, in.uv);
+        ao = clamp(select_channel(ao_s, mat.flags.y), 0.15, 1.0);
+    }
+    if ((flags & FLAG_HAS_RM) != 0u) {
+        let rm = textureSample(tex_rm, samp_repeat, in.uv);
+        roughness = rm.r;
+        if (!metal_from_alpha) {
+            metalness = mix(mat.metal_and_opacity.x, mat.metal_and_opacity.y, rm.g);
+        }
+        if ((flags & FLAG_PACKED_SURFACE) != 0u) {
+            ao = clamp(rm.b, 0.15, 1.0);
+            cloth = rm.a;
+        }
+    }
+    if ((flags & FLAG_HAS_NORMAL) != 0u) {
+        let nr = textureSample(tex_normal, samp_repeat, in.uv);
+        if ((flags & FLAG_NORMAL_ROUGHNESS_BLUE) != 0u) {
+            roughness = nr.b;
+        }
+        let ts_n = decode_hemi_oct_normal(nr.rg);
+        let det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
+        let raw_t = dp_dx * duv_dy.y - dp_dy * duv_dx.y;
+        let len2 = dot(raw_t, raw_t);
+        if (abs(det) > 1e-10 && len2 > 1e-12) {
+            let hand = sign(det);
+            let t_ortho = raw_t * (hand * inverseSqrt(len2));
+            let b_ortho = cross(geom_n, t_ortho) * hand;
+            shade_n = normalize(t_ortho * ts_n.x + b_ortho * ts_n.y + geom_n * ts_n.z);
+        } else {
+            let wt = normalize(select(in.world_tangent.xyz, (frame.viewmodel_to_world * vec4<f32>(in.world_tangent.xyz, 0.0)).xyz, is_viewmodel));
+            let t_ortho = normalize(wt - geom_n * dot(wt, geom_n));
+            let b_ortho = cross(geom_n, t_ortho) * in.world_tangent.w;
+            shade_n = normalize(t_ortho * ts_n.x + b_ortho * ts_n.y + geom_n * ts_n.z);
+        }
+    }
+
+    let world_pos = select(raw_actor_pos, frame.eye_pos.xyz + raw_actor_pos, is_viewmodel);
+    let surface_to_eye = select(frame.eye_pos.xyz - raw_actor_pos, -raw_actor_pos, is_viewmodel);
+    let view_dir = normalize(surface_to_eye);
+    let sun_dir = normalize(frame.sun_dir.xyz);
+
+    // Holo & glitter sticker finish layers.
+    var sticker_self_illum = vec3<f32>(0.0);
+    if ((flags & FLAG_HAS_STICKERS) != 0u && mat.flags.z > 0u) {
+        let data_dims = max(vec2<f32>(textureDimensions(tex_sticker_data)), vec2<f32>(1.0));
+        let color_dims = max(vec2<f32>(textureDimensions(tex_sticker_color)), vec2<f32>(1.0));
+        let proj_scale = mat.sticker_proj_size.xy / data_dims;
+        let count = min(mat.flags.z, 8u);
+        for (var i: u32 = 0u; i < count; i = i + 1u) {
+            let levels_boost = mat.sticker_levels[i];
+            let st_meta = mat.sticker_meta[i];
+            let extra = mat.sticker_extra[i];
+            let layer = i32(i);
+            let f_uv = fract(in.uv);
+            let filtered_mask = textureSampleGrad(
+                tex_sticker_data,
+                samp_repeat,
+                f_uv * proj_scale,
+                layer,
+                duv_dx * proj_scale * 0.5,
+                duv_dy * proj_scale * 0.5,
+            );
+            if (extra.x < 0.5) {
+                // Holo spectrum shift driven by view dot normal & view dot sun.
+                let pt_coord = vec2<i32>(f_uv * mat.sticker_proj_size.xy);
+                let point_mask = textureLoad(tex_sticker_data, pt_coord, layer, 0);
+                let interp = select(1.0, point_mask.a / max(point_mask.r, 1e-6), point_mask.r > 0.0);
+                let mask_rgb = mix(point_mask.rgb, filtered_mask.rgb, interp);
+                let base_spec_uv = mask_rgb.gb / max(mask_rgb.r, 1e-6);
+                let spec_uv = vec2<f32>(base_spec_uv.x + dot(view_dir, geom_n) + dot(view_dir, sun_dir), base_spec_uv.y);
+                let spec_size = max(st_meta.xy, vec2<f32>(1.0));
+                let wrapped_y = select(
+                    fract(spec_uv.y),
+                    clamp(spec_uv.y, 0.5 / spec_size.y, 1.0 - 0.5 / spec_size.y),
+                    st_meta.w > 0.0,
+                );
+                let wrapped = vec2<f32>(fract(spec_uv.x), wrapped_y) * spec_size / color_dims;
+                let rgb = textureSampleLevel(tex_sticker_color, samp_repeat, wrapped, layer, 0.0).rgb;
+                albedo = albedo + clamp(sticker_fit(rgb, levels_boost.xyz, levels_boost.w, st_meta.z), vec3<f32>(0.0), vec3<f32>(1.0)) * mask_rgb.r;
+            } else {
+                // Glitter flake normal dual-layer glint.
+                let sticker_uv = filtered_mask.gb / max(filtered_mask.r, 1e-6);
+                let flake_layer = i32(extra.y + 0.5);
+                let flake_size = max(st_meta.xy, vec2<f32>(1.0));
+                let scale = st_meta.z;
+                let first_coord = vec2<i32>(fract(sticker_uv * scale) * flake_size);
+                let first = textureLoad(tex_sticker_data, first_coord, flake_layer, 0);
+                let second_uv = fract((sticker_uv + vec2<f32>(0.5)) * scale) * flake_size / data_dims;
+                let second = textureSampleLevel(tex_sticker_data, samp_repeat, second_uv, flake_layer, 0.0);
+                let color_uv = sticker_uv * max(extra.zw, vec2<f32>(1.0)) / color_dims;
+                var raw_rgb = textureSampleLevel(tex_sticker_color, samp_repeat, color_uv, layer, 0.0).rgb;
+                if (filtered_mask.r > 0.0) {
+                    let wt = normalize(select(in.world_tangent.xyz, (frame.viewmodel_to_world * vec4<f32>(in.world_tangent.xyz, 0.0)).xyz, is_viewmodel));
+                    let t_ortho = normalize(wt - geom_n * dot(wt, geom_n));
+                    let b_ortho = cross(geom_n, t_ortho) * in.world_tangent.w;
+                    let tbn = mat3x3<f32>(t_ortho, b_ortho, geom_n);
+                    let n1 = sticker_flake_normal(first.rg);
+                    let glint_a = sticker_glint(view_dir, normalize(tbn * (n1 * n1.z))) * first.a;
+                    let glint_b = sticker_glint(view_dir, normalize(tbn * sticker_flake_normal(second.rg))) * second.a;
+                    if (st_meta.w > 0.0) {
+                        raw_rgb = sticker_fit(raw_rgb, levels_boost.xyz, 1.0, 0.0);
+                    }
+                    sticker_self_illum = sticker_self_illum + max(glint_a, glint_b) * raw_rgb * levels_boost.w * filtered_mask.r;
+                }
+            }
+        }
+    }
+
+    // Raytraced character eyeballs.
+    if ((flags & FLAG_HAS_EYEBALLS) != 0u) {
+        let eye_mask = textureSampleLevel(tex_eye_mask, samp_clamp, in.uv, 0.0).g;
+        let d_left = in.local_pos - mat.eye_left_bind.xyz;
+        let d_right = in.local_pos - mat.eye_right_bind.xyz;
+        let is_left = dot(d_left, d_left) <= dot(d_right, d_right);
+        var eye_mat = mat.eye_right_world;
+        if (is_left) {
+            eye_mat = mat.eye_left_world;
+        }
+        let eye_center_raw = (eye_mat * vec4<f32>(0.0, 0.0, 0.0, 1.0)).xyz;
+        let eye_col0 = (eye_mat * vec4<f32>(1.0, 0.0, 0.0, 0.0)).xyz;
+        let eye_scale = max(length(eye_col0), 1e-4);
+        var eye_fwd_raw = normalize(eye_col0);
+        var eye_up_raw = normalize((eye_mat * vec4<f32>(0.0, 0.0, 1.0, 0.0)).xyz);
+        if ((flags & FLAG_EYE_POINT_AT_TARGET) != 0u) {
+            let walleye_rad = select(mat.eye_extra.z, mat.eye_extra.y, is_left) * 0.017453293;
+            let base_gaze = normalize(mat.eye_target_world.xyz - eye_center_raw);
+            let gaze = normalize(base_gaze * cos(walleye_rad) + cross(eye_up_raw, base_gaze) * sin(walleye_rad));
+            let side = normalize(cross(gaze, eye_up_raw));
+            eye_up_raw = cross(side, gaze);
+            eye_fwd_raw = gaze;
+        }
+        let eye_center = select(eye_center_raw, (frame.viewmodel_to_world * vec4<f32>(eye_center_raw, 0.0)).xyz, is_viewmodel);
+        let eye_fwd = normalize(select(eye_fwd_raw, (frame.viewmodel_to_world * vec4<f32>(eye_fwd_raw, 0.0)).xyz, is_viewmodel));
+        let eye_up = normalize(select(eye_up_raw, (frame.viewmodel_to_world * vec4<f32>(eye_up_raw, 0.0)).xyz, is_viewmodel));
+        let eye_off = raw_actor_pos + surface_to_eye - eye_center;
+        let eye_r = mat.eye_shape.x * eye_scale;
+        let proj = dot(eye_off, view_dir);
+        let disc = proj * proj - dot(eye_off, eye_off) + eye_r * eye_r;
+        let hit_t = proj - sqrt(max(disc, 0.0));
+        if (eye_mask > 0.0 && disc > 0.0 && hit_t > 0.0) {
+            let sphere_n = normalize(eye_off - view_dir * hit_t);
+            let eye_right = normalize(cross(eye_up, eye_fwd));
+            let raw_iris = vec2<f32>(dot(sphere_n, eye_right), -dot(sphere_n, eye_up));
+            let radial = length(raw_iris);
+            let iris = raw_iris * mix(2.0 - mat.eye_shape.y, 1.0, radial);
+            let eye_tex = textureSampleLevel(tex_eye_albedo, samp_clamp, iris * 0.5 + vec2<f32>(0.5), 0.0);
+            let gray_axis = vec3<f32>(0.57735027);
+            let hue_a = mat.eye_shape.w;
+            let cos_h = cos(hue_a);
+            let rotated = eye_tex.rgb * cos_h
+                + cross(gray_axis, eye_tex.rgb) * sin(hue_a)
+                + gray_axis * dot(gray_axis, eye_tex.rgb) * (1.0 - cos_h);
+            var iris_col = mix(eye_tex.rgb, rotated, eye_tex.a);
+            let gray = dot(iris_col, LUMA_REC709);
+            iris_col = mix(iris_col, mix(vec3<f32>(gray), iris_col, mat.eye_extra.x), eye_tex.a);
+            let pupil = smoothstep(mat.eye_shape.z, mat.eye_shape.z + 0.03, radial);
+            let facing = dot(eye_fwd, sphere_n);
+            let cov = eye_mask * smoothstep(0.1, 0.3, facing);
+            albedo = mix(albedo, iris_col * pupil * max(facing, 0.0), cov);
+            let cornea = normalize(sphere_n - eye_fwd * 0.5);
+            let eye_n = normalize(mix(sphere_n, cornea, eye_tex.a));
+            shade_n = normalize(mix(shade_n, eye_n, sqrt(max(cov, 0.0))));
+        }
+    }
+
+    // Roughness + Source 2 geometric roughness floor.
+    var roughness_axes = vec2<f32>(roughness, roughness);
+    if ((flags & FLAG_HAS_ANISO) != 0u) {
+        roughness_axes = textureSample(tex_aniso, samp_repeat, in.uv).rg;
+    }
+    let geom_r = pow(clamp(max(dot(dn_dx, dn_dx), dot(dn_dy, dn_dy)), 0.0, 1.0), 0.333);
+    roughness_axes = max(roughness_axes, vec2<f32>(max(geom_r, 0.04)));
+    roughness = clamp((roughness_axes.x + roughness_axes.y) * 0.5, 0.04, 0.98);
+
+    // 6-direction Source 2 actor light probe + per-channel skin ambient normal softness.
+    let box_count = u32(probe_params.face_size_and_count.w + 0.5);
+    let probe_pos = select(
+        raw_actor_pos,
+        select(frame.viewmodel_anchor.xyz, frame.eye_pos.xyz, box_count > 0u),
+        is_viewmodel,
+    );
+    var probe = evaluate_actor_probe(probe_pos, shade_n);
+    var skin_mask: f32 = 0.0;
+    if ((flags & FLAG_HAS_SKIN_SSS) != 0u) {
+        skin_mask = textureSample(tex_skin_mask, samp_repeat, in.uv).g;
+        let soft_scale = select(skin_mask, 1.0, is_viewmodel);
+        let soft = mat.skin_params.xyz * soft_scale;
+        if (soft.x > 0.0) {
+            probe.x = evaluate_actor_probe(probe_pos, normalize(mix(shade_n, geom_n, soft.x))).x;
+        }
+        if (soft.y > 0.0) {
+            probe.y = evaluate_actor_probe(probe_pos, normalize(mix(shade_n, geom_n, soft.y))).y;
+        }
+        if (soft.z > 0.0) {
+            probe.z = evaluate_actor_probe(probe_pos, normalize(mix(shade_n, geom_n, soft.z))).z;
+        }
+    }
+
+    let ndotl = clamp(dot(shade_n, sun_dir), 0.0, 1.0);
+    let ndotv = clamp(dot(shade_n, view_dir), 0.0, 1.0);
+    let is_weapon = (flags & FLAG_IS_WEAPON) != 0u;
+
+    var base_diffuse: vec3<f32>;
+    var dielectric: vec3<f32>;
+    if (is_weapon) {
+        base_diffuse = albedo * pow(max(1.0 - metalness, 0.0), max(mat.surface_params.w, 0.01));
+        dielectric = vec3<f32>(clamp(mat.surface_params.z, 0.02, 0.16));
+    } else {
+        base_diffuse = albedo * (1.0 - metalness);
+        let sheen = select(
+            min(sqrt(max(albedo, vec3<f32>(0.0))) * 0.667, vec3<f32>(1.0)),
+            clamp(sqrt(max(albedo, vec3<f32>(0.0))) * mat.cloth_sheen.rgb * mat.cloth_sheen.a, vec3<f32>(0.0), vec3<f32>(1.0)),
+            (flags & FLAG_HAS_CLOTH_SHEEN) != 0u,
+        );
+        dielectric = mix(vec3<f32>(0.04), sheen, cloth);
+    }
+    let f0 = mix(dielectric, albedo, metalness);
+
+    // Environment BRDF + cloth energy lobe.
+    var indirect_fresnel = env_fresnel(f0, ndotv, roughness);
+    if (cloth > 0.0) {
+        let cloth_noh = dot(normalize(view_dir + shade_n), view_dir);
+        let r2 = max(roughness * roughness, 1e-5);
+        let cloth_env = (2.0 + 1.0 / r2) * pow(max(0.0, 1.0 - cloth_noh * cloth_noh), 0.5 / r2) * 0.125;
+        indirect_fresnel = mix(indirect_fresnel, f0 * cloth_env, cloth);
+    }
+    let diffuse_weight = mix(vec3<f32>(1.0), vec3<f32>(1.0) - indirect_fresnel, 1.0 - cloth);
+
+    // Indirect diffuse (from 6-direction probe) + IBL specular.
+    var indirect = base_diffuse * diffuse_weight * probe.rgb * ao;
+    let refl_dir = reflect(-view_dir, shade_n);
+    var env_spec = mix(frame.ground_color.rgb, frame.sky_color.rgb, clamp(refl_dir.y * 0.5 + 0.5, 0.0, 1.0));
+    if (frame.sky_color.w > 0.5) {
+        let cube_dir = to_sky_cube_dir(refl_dir, frame.backdrop_intensity.w);
+        env_spec = max(textureSampleLevel(sky_cube, samp_clamp, cube_dir, sqrt(roughness) * 5.0).rgb * frame.backdrop_intensity.rgb, vec3<f32>(0.0));
+    }
+    // Scale indoor reflections by local probe irradiance ratio so indoor weapons/agents do not glow with outdoor sky.
+    let probe_luma = dot(probe.rgb, LUMA_REC709);
+    let env_luma = max(dot(env_spec, LUMA_REC709), 0.05);
+    let ibl_scale = clamp(probe_luma / env_luma, 0.15, 2.5);
+    let spec_ao = select(compute_specular_ao(ndotv, ao, roughness), ao, is_weapon);
+    indirect = indirect + indirect_fresnel * env_spec * ibl_scale * spec_ao * (1.0 - roughness * 0.65);
+
+    // Direct sun lighting + anisotropic GGX + skin SSS + viewmodel self-shadow.
+    var visibility = probe.a;
+    if (is_viewmodel) {
+        let geom_ndotl = clamp(dot(geom_n, sun_dir), 0.0, 1.0);
+        visibility = visibility * sample_viewmodel_sun_shadow(in.vm_sun_clip, geom_ndotl, in.clip_pos.xy, d_vm_dx, d_vm_dy);
+    }
+
+    let half_vec = normalize(sun_dir + view_dir);
+    let ndoth = clamp(dot(shade_n, half_vec), 0.0, 1.0);
+    var dist = ggx_distribution(ndoth, roughness);
+
+    if ((flags & FLAG_HAS_ANISO) != 0u) {
+        var orientation = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
+        var tang = dp_dx * duv_dy.y - dp_dy * duv_dx.y;
+        if ((flags & FLAG_HAS_SPHERICAL_ANISO) != 0u) {
+            let sph = select(in.spherical_tangent, (frame.viewmodel_to_world * vec4<f32>(in.spherical_tangent, 0.0)).xyz, is_viewmodel);
+            if (dot(sph, sph) > 1e-10) {
+                tang = sph;
+                orientation = 1.0;
+            }
+        }
+        let bitang_raw = cross(geom_n, tang);
+        let ortho_t = cross(bitang_raw, shade_n) * sign(orientation);
+        let alpha_xy = max(roughness_axes * roughness_axes, vec2<f32>(1e-4));
+        if (dot(ortho_t, ortho_t) >= 1e-10 && orientation != 0.0) {
+            let t_u = normalize(ortho_t);
+            let b_u = cross(shade_n, t_u);
+            let h_loc = vec3<f32>(
+                dot(half_vec, t_u) / alpha_xy.x,
+                dot(half_vec, b_u) / alpha_xy.y,
+                dot(half_vec, shade_n),
+            );
+            let d_aniso = dot(h_loc, h_loc);
+            dist = 1.0 / max(d_aniso * d_aniso * alpha_xy.x * alpha_xy.y, 1e-4);
+        }
+    }
+
+    var diffuse_sun = vec3<f32>(ndotl);
+    if ((flags & FLAG_HAS_SKIN_SSS) != 0u) {
+        let curv_raw = sqrt((dot(dn_dx, dn_dx) + dot(dn_dy, dn_dy)) / max(dot(dp_dx, dp_dx) + dot(dp_dy, dp_dy), 1e-10));
+        let curvature = clamp((curv_raw * mat.skin_params.w - 0.0254) / (2.54 - 0.0254), 0.0, 1.0);
+        let soft_nol = dot(geom_n, sun_dir);
+        let scatter = clamp(1.0 - soft_nol, 0.0, 1.0);
+        let softness = mix(mat.skin_params.xyz, vec3<f32>(1.0), scatter * scatter);
+        let diff_r = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.x)), sun_dir));
+        let diff_g = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.y)), sun_dir));
+        let diff_b = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.z)), sun_dir));
+        let warp_uv = clamp(vec2<f32>(soft_nol * 0.5 + 0.5, curvature), vec2<f32>(0.01), vec2<f32>(0.99));
+        let falloff = textureSampleLevel(tex_skin_falloff, samp_clamp, warp_uv, 0.0).rgb;
+        diffuse_sun = mix(vec3<f32>(ndotl), clamp(vec3<f32>(diff_r, diff_g, diff_b) + falloff * 0.5 - vec3<f32>(0.25), vec3<f32>(0.0), vec3<f32>(1.0)), skin_mask);
+    }
+
+    var direct = vec3<f32>(0.0);
+    if (visibility > 0.0) {
+        let fresnel = fresnel_schlick(f0, clamp(dot(view_dir, half_vec), 0.0, 1.0));
+        var ndf_vis = dist * ggx_visibility(ndotl, ndotv, max(roughness_axes.x, roughness_axes.y));
+        if (cloth > 0.0) {
+            ndf_vis = mix(ndf_vis, direct_cloth_lobe(ndoth, ndotl, ndotv, roughness), cloth);
+        }
+        let sun_energy = frame.sun_color.rgb * visibility;
+        if (is_weapon) {
+            let r_sum = roughness_axes.x + roughness_axes.y;
+            let r_sum2 = r_sum * r_sum;
+            let comp = vec3<f32>(1.0) + f0 * (r_sum2 * r_sum2 * ndotv * 0.125);
+            direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl * comp * ao) * sun_energy;
+        } else {
+            direct = (base_diffuse * (vec3<f32>(1.0) - fresnel) * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;
+        }
+    }
+
+    var outgoing = indirect + direct + sticker_self_illum;
+
+    // Character distance contrast boost (400..1400 Source units, third-person world actors only).
+    if (!is_viewmodel && (flags & FLAG_HAS_DISTANCE_CONTRAST) != 0u) {
+        let dist_w = smoothstep(400.0, 1400.0, length(surface_to_eye));
+        if ((flags & FLAG_IS_BLEND) != 0u) {
+            outgoing = outgoing * mix(1.0, mat.distance_contrast.a, dist_w);
+        } else if (dist_w > 0.0) {
+            let dc_exp = max(dot(mat.distance_contrast.rgb, LUMA_REC709), max(mat.distance_contrast.a, 0.001));
+            let base_hue = mat.distance_contrast.rgb / dc_exp;
+            let dark_c = min(base_hue.r, min(base_hue.g, base_hue.b));
+            let bright_c = max(base_hue.r, max(base_hue.g, base_hue.b));
+            let hue = mix(base_hue, vec3<f32>(1.0), smoothstep(0.45, 0.55, (bright_c - dark_c) / max(bright_c + dark_c, 0.001)));
+            let amb = clamp(dot(probe.rgb, LUMA_REC709), 0.0, 1.0);
+            let base_luma = dot(albedo, LUMA_REC709);
+            let gain = (2.0 + (1.0 - smoothstep(0.0, 0.5, abs(amb * dc_exp - base_luma)))) * 0.5
+                * (smoothstep(0.0, 1.0, base_luma / dc_exp) + smoothstep(0.0, 0.15, base_luma - dc_exp));
+            let contrasted = min(outgoing * hue * gain, vec3<f32>(1.0)) + max(outgoing - vec3<f32>(1.0), vec3<f32>(0.0)) * mat.distance_contrast.a;
+            outgoing = mix(outgoing, contrasted, dist_w * 0.8);
+        }
+    }
+
+    if ((flags & FLAG_IS_STATTRAK) != 0u) {
+        outgoing = max(outgoing, albedo * 0.8);
+    }
+
+    return vec4<f32>(max(outgoing, vec3<f32>(0.0)), out_alpha);
+}

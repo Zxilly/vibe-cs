@@ -9,7 +9,10 @@
 //!   streams raw binary frame packets over Tauri IPC directly to a normal `<canvas>`, eliminating
 //!   transparent-window HWND compositing and airspace bugs.
 
+pub mod actor_cosmetics_gpu;
+pub mod actor_probes_gpu;
 pub mod actors_gpu;
+pub mod animation_rig;
 pub mod camera;
 pub mod decals_gpu;
 pub mod engine;
@@ -19,9 +22,11 @@ pub mod gpu;
 pub mod host;
 pub mod map_gpu;
 pub mod pipelines;
+pub mod ragdoll;
 pub mod scene;
 pub mod shadows_gpu;
 pub mod smoke_gpu;
+pub mod viewmodel_gpu;
 
 pub use camera::{
     CameraMode, CameraRig, EyeOverride, source_horizontal_to_vertical_fov_deg,

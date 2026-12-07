@@ -92,6 +92,10 @@ export interface NativePlayerState {
   readonly viewmodelFov?: number | null;
   readonly reloading?: boolean;
   readonly firing?: boolean;
+  /** Rounds left in the active clip (`m_iClip1`); selects `reload_empty` / `shoot_empty`. */
+  readonly activeWeaponAmmo?: number | null;
+  /** Grenade pin pulled (`m_bPinPulled`); drives the viewmodel `pullpin` -> `throw` sequence. */
+  readonly pinPulled?: boolean;
   readonly planting?: boolean;
   readonly defusing?: boolean;
   readonly characterDef?: number | null;

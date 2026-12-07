@@ -366,9 +366,10 @@ fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
 
 fn build_tbn(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
     let dp1 = dpdx(world_pos);
-    let dp2 = dpdy(world_pos);
+    // Negate WGSL screen-down dpdy to the GL screen-up convention the TBN math assumes.
+    let dp2 = -dpdy(world_pos);
     let duv1 = dpdx(uv);
-    let duv2 = dpdy(uv);
+    let duv2 = -dpdy(uv);
     let det = duv1.x * duv2.y - duv1.y * duv2.x;
     let handedness = select(1.0, -1.0, det < 0.0);
     let raw_t = (dp1 * duv2.y - dp2 * duv1.y) * handedness;
@@ -1228,7 +1229,8 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.tint = vec4<f32>(srgb_to_linear(in.tint.rgb), in.tint.a);
     out.vlight = vec4<f32>(in.vlight.rgb * in.vlight.rgb * 4.0, in.vlight.a);
     out.paint = in.paint;
-    out.vcolor = vec4<f32>(srgb_to_linear(in.vcolor.rgb), in.vcolor.a);
+    // Keep raw vertex paint: foliage reads .g/.a as linear height/AO data.
+    out.vcolor = in.vcolor;
     return out;
 }
 
@@ -1273,7 +1275,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let keep_backface_n = (flags0 & 536870912u) != 0u;
 
     // Geometric normal
-    let face_n = normalize(cross(dpdx(in.world_pos), dpdy(in.world_pos)) + vec3<f32>(0.0, 1e-6, 0.0));
+    // WGSL dpdy is screen-down; swap operands so the face normal points toward the camera.
+    let face_n = normalize(cross(dpdy(in.world_pos), dpdx(in.world_pos)) + vec3<f32>(0.0, 1e-6, 0.0));
     var base_n = select(face_n, normalize(in.world_normal), dot(in.world_normal, in.world_normal) > 0.01);
     if (!front_facing && !keep_backface_n) {
         base_n = -base_n;
@@ -1391,7 +1394,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
 
         // Vertex color tinting
-        let vpaint = mat.color_tint.rgb * mix(vec3<f32>(1.0), in.vcolor.rgb, in.vcolor.a);
+        let vpaint = mat.color_tint.rgb * mix(vec3<f32>(1.0), srgb_to_linear(in.vcolor.rgb), in.vcolor.a);
         albedo = albedo * mix(vec3<f32>(1.0), vpaint, clamp(mat.pbr_params.z, 0.0, 1.0));
 
         // 3-layer normal/roughness blending

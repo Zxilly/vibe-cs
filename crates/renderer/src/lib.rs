@@ -402,8 +402,11 @@ mod tests {
         //    Kimono (5034 / kit 10033), right-handed. Ticks advance so the tick-clocked `draw`
         //    finishes and the knife settles into `idle`.
         let p_tpov = engine.ground_below_source([-1650.0, 400.0, 120.0]);
-        let p_tmate1 = engine.ground_below_source([-1600.0, 620.0, 120.0]);
-        let p_tmate2 = engine.ground_below_source([-1700.0, 660.0, 120.0]);
+        // Probe the teammates' floor from just above the POV floor height so the ray starts
+        // under the arcade roof instead of landing the operators on top of it.
+        let probe_z = p_tpov[2] + 40.0;
+        let p_tmate1 = engine.ground_below_source([-1600.0, 620.0, probe_z]);
+        let p_tmate2 = engine.ground_below_source([-1700.0, 660.0, probe_z]);
         let t_op = |id: &str, pos: [f32; 3]| RenderPlayerState {
             id: id.to_owned(),
             team: "T".to_owned(),
@@ -488,11 +491,46 @@ mod tests {
             closeup_png.display(),
             pov_png.display()
         );
+        eprintln!("[INFERNO POV GROUND] tpov={p_tpov:?} tmate1={p_tmate1:?} tmate2={p_tmate2:?}");
+        for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png] {
+            let (mean, p10, p50, p90) = png_srgb_luma_stats(png);
+            eprintln!(
+                "[INFERNO LUMA] {} mean={mean:.3} p10={p10:.3} p50={p50:.3} p90={p90:.3}",
+                png.file_name().and_then(|n| n.to_str()).unwrap_or("?")
+            );
+        }
         for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png] {
             assert!(png.exists(), "missing {}", png.display());
             let meta = std::fs::metadata(png).expect("png metadata");
             assert!(meta.len() > 20_000, "{} looks blank/too small ({} bytes)", png.display(), meta.len());
         }
+    }
+
+    /// Mean / p10 / p50 / p90 of Rec.709 luma over the 8-bit sRGB-encoded PNG values.
+    fn png_srgb_luma_stats(path: &std::path::Path) -> (f32, f32, f32, f32) {
+        let bytes = std::fs::read(path).expect("read png");
+        let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().expect("png info");
+        let mut data = vec![0; reader.output_buffer_size().expect("png buffer size")];
+        let info = reader.next_frame(&mut data).expect("png frame");
+        data.truncate(info.buffer_size());
+        let channels = info.color_type.samples();
+        let mut luma: Vec<f32> = data
+            .chunks_exact(channels.max(1))
+            .map(|px| {
+                if channels >= 3 {
+                    (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2])) / 255.0
+                } else {
+                    f32::from(px[0]) / 255.0
+                }
+            })
+            .collect();
+        if luma.is_empty() {
+            return (0.0, 0.0, 0.0, 0.0);
+        }
+        let mean = luma.iter().sum::<f32>() / luma.len() as f32;
+        luma.sort_by(f32::total_cmp);
+        let pct = |q: f32| luma[((luma.len() - 1) as f32 * q).round() as usize];
+        (mean, pct(0.1), pct(0.5), pct(0.9))
     }
 
     #[test]

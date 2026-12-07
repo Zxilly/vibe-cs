@@ -597,9 +597,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // Compute screen-space derivatives in uniform control flow before any per-pixel branches.
     let raw_actor_pos = select(in.world_pos, (frame.viewmodel_to_world * vec4<f32>(in.world_pos, 0.0)).xyz, is_viewmodel);
     let dp_dx = dpdx(raw_actor_pos);
-    let dp_dy = dpdy(raw_actor_pos);
+    // WGSL dpdy is screen-down; negate to the GL screen-up convention used by the
+    // cotangent-frame/aniso math below (sampling grads are sign-agnostic).
+    let dp_dy = -dpdy(raw_actor_pos);
     let duv_dx = dpdx(in.uv);
-    let duv_dy = dpdy(in.uv);
+    let duv_dy = -dpdy(in.uv);
     let vm_ndc = in.vm_sun_clip.xyz / max(in.vm_sun_clip.w, 1e-6);
     let vm_uvz = vec3<f32>(vm_ndc.x * 0.5 + 0.5, 0.5 - vm_ndc.y * 0.5, vm_ndc.z);
     let d_vm_dx = dpdx(vm_uvz);

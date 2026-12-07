@@ -1075,6 +1075,8 @@ function buildFrameSnapshot(
         viewmodelFov: motion?.viewmodel_fov ?? null,
         reloading: motion?.reloading ?? false,
         firing: firingPlayers.has(p.id),
+        activeWeaponAmmo: motion?.active_weapon_ammo ?? null,
+        pinPulled: motion?.pin_pulled ?? false,
         planting: motion?.planting ?? false,
         defusing: motion?.defusing ?? false,
         characterDef: p.character,

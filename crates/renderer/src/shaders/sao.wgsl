@@ -100,7 +100,9 @@ fn fs_estimate(in: VsOut) -> @location(0) vec4<f32> {
     let raw = fetch_half_depth(pixel, full_size, stride);
     let z = view_depth(raw);
     let center = position_at(frag_coord, z);
-    let normal_vec = cross(dpdx(center), dpdy(center));
+    // WGSL framebuffer Y points down, so dpdy(center) walks toward -Y in view space.
+    // cross(dpdy, dpdx) yields the camera-facing (+Z view) normal SAO expects.
+    let normal_vec = cross(dpdy(center), dpdx(center));
     let normal_len2 = dot(normal_vec, normal_vec);
     let pixel_radius = abs(radius * (half_size.y * 0.5 / max(abs(sao.view_ray.y), 1e-5)) / max(z, 1e-4));
     let center_key = depth_key(z);

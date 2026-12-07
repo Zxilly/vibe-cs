@@ -36,22 +36,22 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { useQueryClient } from '@tanstack/react-query';
 import { LoaderCircle } from 'lucide-react';
-import { useEffect, useRef, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 
-import { Empty, Skeleton } from '../../../../design/data';
-import { Alert, StageBar, toast } from '../../../../design/feedback';
+import { Empty } from '../../../../design/data';
 import { Button, cn } from '../../../../design/primitives';
-import { useDemo, useStartDemoAnalysis } from '../../../../data/demos';
 import { dataErrorMessage } from '../../../../data/errors';
 import { invalidateMatch, useMatchAnalysis } from '../../../../data/match';
-import { analysisRunIsActive, useAnalysisRun } from '../../../../data/tasks';
 import { CS2_TICK_RATE } from '../../../../domain/match';
-import { analysisStageEntries } from '../../../../domain/task/taskDetailModel';
 import type { AnalysisWorkspace } from '../../../../shared/desktop/viewModels';
 import { taskCenterPath } from '../../../../domain/task/useTaskActions';
 import { RouteLink } from '../../../shared/navigation/RouteLink';
 import type { MatchViewId } from '../viewContract';
+import { AnalysisRunFeedback, useAnalysisRunTracker } from './analysisRunTracker';
+import { ViewSkeleton, type ViewSkeletonLayout } from './viewSkeleton';
+
+export { ViewSkeleton, type ViewSkeletonLayout };
 
 /* ── the frame ───────────────────────────────────────────────────────────── */
 
@@ -187,91 +187,6 @@ export function MetricStrip({ metrics }: { readonly metrics: readonly ViewMetric
   );
 }
 
-/* ── loading / empty / failed ────────────────────────────────────────────── */
-
-export type ViewSkeletonLayout = 'rows' | 'overview' | 'split';
-
-const SKELETON_ROW_WIDTHS = ['100%', '92%', '96%', '88%', '94%'] as const;
-
-/** Layout-aware placeholders with a visible stage caption. No percentage: there is no denominator (§4.3). */
-export function ViewSkeleton({
-  rows = 5,
-  layout = 'rows',
-}: {
-  readonly rows?: number;
-  readonly layout?: ViewSkeletonLayout;
-}) {
-  const stage = (
-    <p role="status" aria-busy="true" className="flex items-center gap-2 text-xs text-neutral-600">
-      <LoaderCircle className="size-3.5 animate-spin text-accent" aria-hidden="true" />
-      <Trans>正在读取比赛分析</Trans>
-    </p>
-  );
-
-  if (layout === 'overview') {
-    return (
-      <div data-match-view-skeleton="" data-skeleton-layout="overview" className="flex flex-col gap-4 p-3.5">
-        {stage}
-        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
-          {Array.from({ length: 4 }, (_, index) => (
-            <div key={index} className="flex flex-col gap-2 rounded-md border border-divider p-3">
-              <Skeleton width="45%" />
-              <Skeleton width="65%" className="h-5" />
-              <Skeleton width="80%" />
-            </div>
-          ))}
-        </div>
-        <div className="flex flex-col gap-2 rounded-md border border-divider p-3">
-          <Skeleton width="7rem" className="h-3.5" />
-          <div className="grid grid-cols-6 gap-1 sm:grid-cols-12">
-            {Array.from({ length: 12 }, (_, index) => (
-              <Skeleton key={index} className="h-[var(--h-row)]" />
-            ))}
-          </div>
-        </div>
-        <div className="flex flex-col gap-2">
-          {Array.from({ length: 3 }, (_, index) => (
-            <Skeleton key={index} width={SKELETON_ROW_WIDTHS[index % SKELETON_ROW_WIDTHS.length]} className="h-[var(--h-row)]" />
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  if (layout === 'split') {
-    return (
-      <div data-match-view-skeleton="" data-skeleton-layout="split" className="flex flex-col gap-4 p-3.5">
-        {stage}
-        <div className="grid grid-cols-1 gap-4 xl:grid-cols-2">
-          {Array.from({ length: 2 }, (_, index) => (
-            <div key={index} className="flex flex-col gap-3 rounded-md border border-divider p-4">
-              <Skeleton width="35%" className="h-3.5" />
-              <Skeleton width="100%" className="h-24" />
-              <Skeleton width="85%" />
-              <Skeleton width="72%" />
-            </div>
-          ))}
-        </div>
-        <div className="flex flex-col gap-2">
-          {Array.from({ length: 3 }, (_, index) => (
-            <Skeleton key={index} width={SKELETON_ROW_WIDTHS[index % SKELETON_ROW_WIDTHS.length]} className="h-[var(--h-row)]" />
-          ))}
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div data-match-view-skeleton="" data-skeleton-layout="rows" className="flex flex-col gap-2.5 p-3.5">
-      {stage}
-      <Skeleton width="32%" className="h-3.5" />
-      {Array.from({ length: rows }, (_, index) => (
-        <Skeleton key={index} width={SKELETON_ROW_WIDTHS[index % SKELETON_ROW_WIDTHS.length]} className="h-[var(--h-row)]" />
-      ))}
-    </div>
-  );
-}
-
 /* ── the 404 recovery ────────────────────────────────────────────────────── */
 
 /**
@@ -400,11 +315,6 @@ export function useAnalysisGate(
 
 /* ── the failed read ─────────────────────────────────────────────────────── */
 
-/** How often the demo record is re-read while a run started here is on. */
-const REANALYSIS_POLL_MS = 2_000;
-/** Faster stage polling for the exact run started from this panel. */
-const REANALYSIS_STAGE_POLL_MS = 1_000;
-
 export interface AnalysisFailureProps {
   /** The view the address selected; the frame is drawn under its name. */
   readonly view: MatchViewId;
@@ -415,199 +325,6 @@ export interface AnalysisFailureProps {
   readonly onRetry: () => void;
   /** True while a manual retry refetch is in flight. */
   readonly retrying?: boolean | undefined;
-}
-
-function useAnalysisRunTracker({
-  demoId,
-  isRerun,
-  onCompleted,
-}: {
-  readonly demoId: string;
-  readonly isRerun: boolean;
-  readonly onCompleted: () => void;
-}) {
-  const start = useStartDemoAnalysis();
-  const startedRun = start.data?.[0];
-  const startedRunId = startedRun?.id ?? null;
-  const runQuery = useAnalysisRun(startedRunId, { pollWhileActiveMs: REANALYSIS_STAGE_POLL_MS });
-  const run = runQuery.data?.run;
-  const runActive = run !== undefined
-    ? analysisRunIsActive(run.status)
-    : startedRun !== undefined && analysisRunIsActive(startedRun.status) && runQuery.data === undefined;
-  const runFailed = run !== undefined && (run.status === 'failed' || run.status === 'interrupted');
-  const demo = useDemo(demoId, {
-    pollMs: (start.isSuccess && !runFailed) ? REANALYSIS_POLL_MS : false,
-  });
-  const lifecycle = demo.data?.lifecycle_status;
-  const running = runActive || lifecycle === 'analyzing' || lifecycle === 'indexing';
-  const showProgress = start.isPending || running;
-  const currentStage = run?.stage ?? startedRun?.stage ?? 'validating_input';
-  const progressStages = showProgress
-    ? analysisStageEntries(
-      currentStage,
-      start.isPending || run?.status === 'queued' || (run === undefined && startedRun?.status === 'queued')
-        ? 'queued'
-        : 'running',
-      runQuery.data?.events ?? [],
-    )
-    : [];
-  const activeStageLabel = progressStages.find((stage) => stage.state === 'active')?.label;
-  const missingSource = lifecycle === 'missing' || run?.error_code === 'input_missing';
-  const startError = dataErrorMessage(start.error);
-
-  // Re-read once per completed run (or arrival at 「已就绪」 when no run id was returned).
-  const rereadFor = useRef<string | undefined>(undefined);
-  const wasRunning = useRef(false);
-  useEffect(() => {
-    if (running) wasRunning.current = true;
-    if (!start.isSuccess && !wasRunning.current) return;
-    if (startedRunId !== null) {
-      if (run?.status !== 'completed') return;
-      if (rereadFor.current === startedRunId) return;
-      rereadFor.current = startedRunId;
-      onCompleted();
-      return;
-    }
-    if (lifecycle === undefined) return;
-    if (lifecycle !== 'ready') {
-      rereadFor.current = undefined;
-      return;
-    }
-    if (rereadFor.current === lifecycle) return;
-    rereadFor.current = lifecycle;
-    onCompleted();
-  }, [lifecycle, onCompleted, run?.status, running, start.isSuccess, startedRunId]);
-
-  const toastedRunId = useRef<string | undefined>(undefined);
-  useEffect(() => {
-    if (!runFailed || startedRunId === null) return;
-    if (toastedRunId.current === startedRunId) return;
-    toastedRunId.current = startedRunId;
-    if (missingSource) {
-      toast.error(
-        isRerun ? t`重新分析失败：Demo 源文件不存在或已被移动` : t`分析失败：Demo 源文件不存在或已被移动`,
-        { description: run.error ?? t`请恢复原位置的 Demo 文件，或在资料库重新导入。` },
-      );
-    } else {
-      toast.error(
-        isRerun ? t`重新分析未能完成` : t`分析未能完成`,
-        { description: run.error ?? t`请到后台任务查看失败原因。` },
-      );
-    }
-  }, [isRerun, missingSource, run?.error, runFailed, startedRunId]);
-
-  const toastedStartError = useRef<unknown>(null);
-  useEffect(() => {
-    if (startError === null) {
-      toastedStartError.current = null;
-      return;
-    }
-    if (toastedStartError.current === start.error) return;
-    toastedStartError.current = start.error;
-    toast.error(isRerun ? t`没能开始重新分析` : t`没能开始分析`, { description: startError });
-  }, [isRerun, start.error, startError]);
-
-  return {
-    start,
-    run,
-    runFailed,
-    lifecycle,
-    running,
-    showProgress,
-    progressStages,
-    activeStageLabel,
-    missingSource,
-    startError,
-  };
-}
-
-function AnalysisRunFeedback({
-  demoId,
-  tracker,
-  isRerun,
-  onGoLibrary,
-  onGoTasks,
-}: {
-  readonly demoId: string;
-  readonly tracker: ReturnType<typeof useAnalysisRunTracker>;
-  readonly isRerun: boolean;
-  readonly onGoLibrary: () => void;
-  readonly onGoTasks: () => void;
-}) {
-  return (
-    <>
-      {tracker.showProgress ? (
-        <div
-          role="status"
-          data-reanalysis-progress=""
-          className="flex flex-col gap-2.5 rounded-md border border-accent-300 bg-accent-100/50 p-3.5"
-        >
-          <div className="flex items-center justify-between gap-2 text-sm">
-            <span className="inline-flex items-center gap-2 font-medium text-text">
-              <LoaderCircle aria-hidden="true" className="size-4 shrink-0 animate-spin text-accent" />
-              {tracker.start.isPending ? (
-                isRerun ? <Trans>正在提交重新分析…</Trans> : <Trans>正在提交分析…</Trans>
-              ) : (
-                isRerun ? <Trans>正在重新分析，完成后将自动刷新…</Trans> : <Trans>正在分析，完成后将自动刷新…</Trans>
-              )}
-            </span>
-            {tracker.activeStageLabel === undefined ? null : (
-              <span className="text-xs text-neutral-600">{tracker.activeStageLabel}</span>
-            )}
-          </div>
-          <StageBar stages={tracker.progressStages} label={t`分析阶段`} />
-        </div>
-      ) : null}
-      {tracker.startError === null ? null : (
-        <Alert
-          variant="danger"
-          action={{ label: <Trans>重试</Trans>, onAction: () => tracker.start.mutate([demoId]), disabled: tracker.start.isPending }}
-        >
-          {isRerun
-            ? <Trans>没能开始重新分析：{tracker.startError}</Trans>
-            : <Trans>没能开始分析：{tracker.startError}</Trans>}
-        </Alert>
-      )}
-      {tracker.runFailed ? (
-        tracker.missingSource ? (
-          <Alert
-            variant="danger"
-            detail={tracker.run?.error ?? t`请恢复原位置的 Demo 文件，或在资料库重新导入。`}
-            action={{ label: <Trans>回到资料库</Trans>, onAction: onGoLibrary }}
-          >
-            {isRerun
-              ? <Trans>重新分析失败：Demo 源文件不存在或已被移动。</Trans>
-              : <Trans>分析失败：Demo 源文件不存在或已被移动。</Trans>}
-          </Alert>
-        ) : (
-          <Alert
-            variant="danger"
-            {...(tracker.run?.error == null ? {} : { detail: tracker.run.error })}
-            action={{
-              label: <Trans>查看失败详情</Trans>,
-              onAction: onGoTasks,
-            }}
-          >
-            {isRerun
-              ? <Trans>重新分析未能完成，请查看任务详情或重试。</Trans>
-              : <Trans>分析未能完成，请查看任务详情或重试。</Trans>}
-          </Alert>
-        )
-      ) : !tracker.running && tracker.lifecycle === 'failed' ? (
-        <Alert
-          variant="warning"
-          action={{
-            label: <Trans>查看失败详情</Trans>,
-            onAction: onGoTasks,
-          }}
-        >
-          {isRerun
-            ? <Trans>上次重新分析未能完成，可查看失败原因或再次尝试。</Trans>
-            : <Trans>上次分析未能完成，可查看失败原因或再次尝试。</Trans>}
-        </Alert>
-      ) : null}
-    </>
-  );
 }
 
 export function AnalysisFailure({ view, title, demoId, error, onRetry, retrying = false }: AnalysisFailureProps) {

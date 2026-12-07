@@ -1,7 +1,12 @@
 //! Persistence for durable Agent conversations embedded in Projects.
 
+mod helpers;
+
+#[cfg(test)]
+mod tests;
+
 use chrono::{Duration, Utc};
-use rusqlite::{Connection, OptionalExtension as _, TransactionBehavior, params};
+use rusqlite::{TransactionBehavior, params};
 use uuid::Uuid;
 use vibe_cs_domain::{
     AgentSession, AgentSessionEntry, AgentSessionEntryDraft, AgentSessionExport, AgentSessionPage,
@@ -9,10 +14,13 @@ use vibe_cs_domain::{
     AgentTurnStatus, AgentTurnUpdate, AgentWorkspaceSettings, DomainError, normalize_session_title,
 };
 
+pub(super) use self::helpers::recover_interrupted_turns;
+use self::helpers::{
+    AGENT_SETTINGS_KEY, append_entry, like_pattern, parse_uuid, read_agent_settings, read_session,
+    release_turn_lease, session_exists, touch_session, unsigned,
+};
 use super::{Storage, decode, encode, parse_repository_datetime};
 use crate::{Result, StorageError};
-
-const AGENT_SETTINGS_KEY: &str = "agent";
 
 impl Storage {
     pub async fn create_agent_session(&self, title: String) -> Result<AgentSession> {
@@ -96,7 +104,8 @@ impl Storage {
                     title.to_lowercase(),
                     Utc::now().to_rfc3339(),
                 ],
-            )? == 0 {
+            )? == 0
+            {
                 return Ok(None);
             }
             let session = read_session(&transaction, id)?;
@@ -164,27 +173,57 @@ impl Storage {
             )));
         }
         self.run(move |connection| {
-            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let session = read_session(&transaction, session_id)?.ok_or_else(|| StorageError::Domain(DomainError::NotFound("agent session".to_owned())))?;
-            if session.entries.iter().any(|entry| matches!(entry, AgentSessionEntry::Assistant {request_id:Some(id),..} if *id == request_id)) {
-                return Err(StorageError::Domain(DomainError::Conflict("Agent request already exists".to_owned())));
+            let transaction =
+                connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let session = read_session(&transaction, session_id)?
+                .ok_or_else(|| StorageError::Domain(DomainError::NotFound("agent session".to_owned())))?;
+            if session.entries.iter().any(|entry| {
+                matches!(entry, AgentSessionEntry::Assistant { request_id: Some(id), .. } if *id == request_id)
+            }) {
+                return Err(StorageError::Domain(DomainError::Conflict(
+                    "Agent request already exists".to_owned(),
+                )));
             }
-            if retry_of.is_some_and(|id| !session.entries.iter().any(|entry| matches!(entry, AgentSessionEntry::Assistant {id:candidate,status:Some(AgentTurnStatus::Failed | AgentTurnStatus::Cancelled),..} if *candidate == id))) {
-                return Err(StorageError::Domain(DomainError::InvalidInput("retry must refer to a failed or cancelled turn in this session".to_owned())));
+            if retry_of.is_some_and(|id| {
+                !session.entries.iter().any(|entry| {
+                    matches!(
+                        entry,
+                        AgentSessionEntry::Assistant {
+                            id: candidate,
+                            status: Some(AgentTurnStatus::Failed | AgentTurnStatus::Cancelled),
+                            ..
+                        } if *candidate == id
+                    )
+                })
+            }) {
+                return Err(StorageError::Domain(DomainError::InvalidInput(
+                    "retry must refer to a failed or cancelled turn in this session".to_owned(),
+                )));
             }
             let at = Utc::now();
-            let user = AgentSessionEntry::User {id:Uuid::new_v4(), at, content:message};
+            let user = AgentSessionEntry::User {
+                id: Uuid::new_v4(),
+                at,
+                content: message,
+            };
             let turn = AgentSessionEntry::Assistant {
-                id:Uuid::new_v4(), at, content:String::new(), tool_calls:Vec::new(),
-                status:Some(AgentTurnStatus::Streaming), request_id:Some(request_id), retry_of,
-                error:None, metadata:None,
+                id: Uuid::new_v4(),
+                at,
+                content: String::new(),
+                tool_calls: Vec::new(),
+                status: Some(AgentTurnStatus::Streaming),
+                request_id: Some(request_id),
+                retry_of,
+                error: None,
+                metadata: None,
             };
             append_entry(&transaction, session_id, &user)?;
             append_entry(&transaction, session_id, &turn)?;
             touch_session(&transaction, session_id)?;
             transaction.commit()?;
             Ok(turn)
-        }).await
+        })
+        .await
     }
 
     pub async fn finish_agent_turn(
@@ -234,13 +273,16 @@ impl Storage {
                 request_id: stored_request_id,
                 retry_of,
                 ..
-            } = entry else {
+            } = entry
+            else {
                 return Err(StorageError::Domain(DomainError::InvalidInput(
                     "agent turn is not an assistant entry".to_owned(),
                 )));
             };
             if stored_request_id != Some(request_id) {
-                return Err(StorageError::Domain(DomainError::Conflict("Agent turn belongs to a different request".to_owned())));
+                return Err(StorageError::Domain(DomainError::Conflict(
+                    "Agent turn belongs to a different request".to_owned(),
+                )));
             }
             let current = status.unwrap_or(AgentTurnStatus::Completed);
             if current != update.expected_status {
@@ -393,433 +435,5 @@ impl Storage {
             )
         })
         .await
-    }
-}
-
-fn release_turn_lease(connection: &Connection, session_id: Uuid, request_id: Uuid) -> Result<()> {
-    connection.execute(
-        "DELETE FROM project_edit_leases WHERE session_id = ?1 AND turn_id = ?2",
-        params![session_id.to_string(), request_id.to_string()],
-    )?;
-    Ok(())
-}
-
-pub(super) fn recover_interrupted_turns(connection: &mut Connection) -> Result<()> {
-    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut statement = transaction.prepare("SELECT session_id, sequence, document_json FROM agent_session_entries WHERE kind = 'assistant'")?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    drop(statement);
-    for (session_id, sequence, document) in rows {
-        let mut entry: AgentSessionEntry = decode(&document)?;
-        if let AgentSessionEntry::Assistant { status, error, .. } = &mut entry
-            && matches!(
-                status,
-                Some(AgentTurnStatus::Pending | AgentTurnStatus::Streaming)
-            )
-        {
-            *status = Some(AgentTurnStatus::Cancelled);
-            *error = Some("Agent turn was interrupted when the application stopped".to_owned());
-            transaction.execute("UPDATE agent_session_entries SET document_json = ?3 WHERE session_id = ?1 AND sequence = ?2",params![session_id,sequence,encode(&entry)?])?;
-        }
-    }
-    transaction.execute("DELETE FROM project_edit_leases", [])?;
-    transaction.commit()?;
-    Ok(())
-}
-
-fn session_exists(connection: &Connection, id: Uuid) -> Result<bool> {
-    Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM agent_sessions WHERE id = ?1)",
-        [id.to_string()],
-        |row| row.get::<_, bool>(0),
-    )?)
-}
-
-fn touch_session(connection: &Connection, id: Uuid) -> Result<()> {
-    connection.execute(
-        "UPDATE agent_sessions SET updated_at = ?2 WHERE id = ?1",
-        params![id.to_string(), Utc::now().to_rfc3339()],
-    )?;
-    Ok(())
-}
-
-fn append_entry(
-    connection: &Connection,
-    session_id: Uuid,
-    entry: &AgentSessionEntry,
-) -> Result<()> {
-    let sequence = connection.query_row(
-        "SELECT COALESCE(MAX(sequence), -1) + 1 FROM agent_session_entries WHERE session_id = ?1",
-        [session_id.to_string()],
-        |row| row.get::<_, i64>(0),
-    )?;
-    connection.execute(
-        "INSERT INTO agent_session_entries(session_id, sequence, kind, created_at, search_text, document_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
-            session_id.to_string(),
-            sequence,
-            match entry {
-                AgentSessionEntry::User { .. } => "user",
-                AgentSessionEntry::ToolDecision { .. } => "tool_decision",
-                AgentSessionEntry::Assistant { .. } => "assistant",
-            },
-            entry.at().to_rfc3339(),
-            entry.search_text(),
-            encode(entry)?,
-        ],
-    )?;
-    Ok(())
-}
-
-fn read_session(connection: &Connection, id: Uuid) -> Result<Option<AgentSession>> {
-    let header = connection
-        .query_row(
-            "SELECT title, created_at, updated_at FROM agent_sessions WHERE id = ?1",
-            [id.to_string()],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                ))
-            },
-        )
-        .optional()?;
-    let Some((title, created_at, updated_at)) = header else {
-        return Ok(None);
-    };
-    let mut statement = connection.prepare(
-        "SELECT document_json FROM agent_session_entries WHERE session_id = ?1 ORDER BY sequence",
-    )?;
-    let rows = statement.query_map([id.to_string()], |row| row.get::<_, String>(0))?;
-    let mut entries = Vec::new();
-    for row in rows {
-        entries.push(decode(&row?)?);
-    }
-    Ok(Some(AgentSession {
-        id,
-        title,
-        created_at: parse_repository_datetime(&created_at)?,
-        updated_at: parse_repository_datetime(&updated_at)?,
-        entries,
-    }))
-}
-
-fn read_agent_settings(connection: &Connection) -> Result<AgentWorkspaceSettings> {
-    let json = connection
-        .query_row(
-            "SELECT document_json FROM app_config WHERE key = ?1",
-            [AGENT_SETTINGS_KEY],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()?;
-    json.map_or_else(
-        || Ok(AgentWorkspaceSettings::default()),
-        |json| decode(&json),
-    )
-}
-
-fn like_pattern(value: &str) -> String {
-    format!(
-        "%{}%",
-        value
-            .to_lowercase()
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_")
-    )
-}
-
-fn parse_uuid(value: &str) -> rusqlite::Result<Uuid> {
-    Uuid::parse_str(value).map_err(|error| {
-        rusqlite::Error::FromSqlConversionFailure(
-            value.len(),
-            rusqlite::types::Type::Text,
-            Box::new(error),
-        )
-    })
-}
-
-fn unsigned(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or_default()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn terminal(status: AgentTurnStatus) -> AgentTurnUpdate {
-        AgentTurnUpdate {
-            expected_status: AgentTurnStatus::Streaming,
-            status,
-            content: "saved partial text".to_owned(),
-            tool_calls: Vec::new(),
-            error: None,
-            metadata: None,
-        }
-    }
-
-    #[tokio::test]
-    async fn host_turn_start_is_atomic_and_retry_is_session_owned() {
-        let storage = Storage::open_in_memory().await.unwrap();
-        let session = storage
-            .create_agent_session("Session".to_owned())
-            .await
-            .unwrap();
-        storage.run(|connection| {
-            connection.execute_batch("CREATE TEMP TRIGGER fail_agent_placeholder BEFORE INSERT ON agent_session_entries WHEN NEW.kind = 'assistant' BEGIN SELECT RAISE(ABORT, 'test placeholder failure'); END;")?;
-            Ok(())
-        }).await.unwrap();
-        assert!(
-            storage
-                .begin_agent_turn(session.id, Uuid::new_v4(), "hello".to_owned(), None)
-                .await
-                .is_err()
-        );
-        assert_eq!(
-            storage
-                .get_agent_session(session.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .entries
-                .len(),
-            0
-        );
-        storage
-            .run(|connection| {
-                connection.execute_batch("DROP TRIGGER fail_agent_placeholder")?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        let request = Uuid::new_v4();
-        let turn = storage
-            .begin_agent_turn(session.id, request, "hello".to_owned(), None)
-            .await
-            .unwrap();
-        let entries = storage
-            .get_agent_session(session.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .entries;
-        assert!(matches!(
-            &entries[..],
-            [
-                AgentSessionEntry::User { .. },
-                AgentSessionEntry::Assistant { .. }
-            ]
-        ));
-        assert!(
-            storage
-                .begin_agent_turn(session.id, request, "duplicate".to_owned(), None)
-                .await
-                .is_err()
-        );
-        assert!(
-            storage
-                .begin_agent_turn(
-                    session.id,
-                    Uuid::new_v4(),
-                    "retry".to_owned(),
-                    Some(turn.id())
-                )
-                .await
-                .is_err()
-        );
-        storage
-            .finish_agent_turn(
-                session.id,
-                request,
-                turn.id(),
-                terminal(AgentTurnStatus::Failed),
-            )
-            .await
-            .unwrap();
-        storage
-            .begin_agent_turn(
-                session.id,
-                Uuid::new_v4(),
-                "retry".to_owned(),
-                Some(turn.id()),
-            )
-            .await
-            .unwrap();
-        assert_eq!(
-            storage
-                .get_agent_session(session.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .entries
-                .len(),
-            4
-        );
-    }
-
-    #[tokio::test]
-    async fn deleted_session_is_not_recreated_by_a_late_terminal_write() {
-        let storage = Storage::open_in_memory().await.unwrap();
-        let session = storage
-            .create_agent_session("deleted".to_owned())
-            .await
-            .unwrap();
-        let request = Uuid::new_v4();
-        let turn = storage
-            .begin_agent_turn(session.id, request, "hello".to_owned(), None)
-            .await
-            .unwrap();
-        let project_id = Uuid::new_v4();
-        storage.run(move |connection| {
-            connection.execute("INSERT INTO projects(id,name,revision,document_json,created_at,updated_at) VALUES (?1,'test',1,'{}','2026-09-30T00:00:00Z','2026-09-30T00:00:00Z')",[project_id.to_string()])?;
-            connection.execute("INSERT INTO project_edit_leases(project_id,id,session_id,turn_id,base_revision,acquired_at,heartbeat_at) VALUES (?1,?2,?3,?4,1,?5,?5)",params![project_id.to_string(),Uuid::new_v4().to_string(),session.id.to_string(),request.to_string(),Utc::now().to_rfc3339()])?;
-            Ok(())
-        }).await.unwrap();
-        storage.delete_agent_session(session.id).await.unwrap();
-        assert!(
-            storage
-                .finish_agent_turn(
-                    session.id,
-                    request,
-                    turn.id(),
-                    terminal(AgentTurnStatus::Cancelled)
-                )
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(
-            storage
-                .get_agent_session(session.id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[tokio::test]
-    async fn reopening_storage_terminalizes_interrupted_host_turns() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("agent.db");
-        let storage = Storage::open(&path).await.unwrap();
-        let session = storage
-            .create_agent_session("Session".to_owned())
-            .await
-            .unwrap();
-        storage
-            .begin_agent_turn(session.id, Uuid::new_v4(), "unfinished".to_owned(), None)
-            .await
-            .unwrap();
-        drop(storage);
-        let reopened = Storage::open(&path).await.unwrap();
-        let entries = reopened
-            .get_agent_session(session.id)
-            .await
-            .unwrap()
-            .unwrap()
-            .entries;
-        assert!(matches!(
-            &entries[1],
-            AgentSessionEntry::Assistant {
-                status: Some(AgentTurnStatus::Cancelled),
-                error: Some(_),
-                ..
-            }
-        ));
-    }
-
-    #[tokio::test]
-    async fn terminal_failure_rolls_back_turn_and_lease_then_retry_commits_both() {
-        let storage = Storage::open_in_memory().await.unwrap();
-        let session = storage
-            .create_agent_session("Session".to_owned())
-            .await
-            .unwrap();
-        let request = Uuid::new_v4();
-        let turn = storage
-            .begin_agent_turn(session.id, request, "hello".to_owned(), None)
-            .await
-            .unwrap();
-        let project_id = Uuid::new_v4();
-        storage.run(move |connection| {
-            connection.execute("INSERT INTO projects(id,name,revision,document_json,created_at,updated_at) VALUES (?1,'test',1,'{}','2026-09-30T00:00:00Z','2026-09-30T00:00:00Z')",[project_id.to_string()])?;
-            connection.execute("INSERT INTO project_edit_leases(project_id,id,session_id,turn_id,base_revision,acquired_at,heartbeat_at) VALUES (?1,?2,?3,?4,1,?5,?5)",params![project_id.to_string(),Uuid::new_v4().to_string(),session.id.to_string(),request.to_string(),Utc::now().to_rfc3339()])?;
-            connection.execute_batch("CREATE TEMP TRIGGER fail_agent_finish BEFORE UPDATE ON agent_session_entries BEGIN SELECT RAISE(ABORT,'test terminal failure'); END;")?;
-            Ok(())
-        }).await.unwrap();
-        assert!(
-            storage
-                .finish_agent_turn(
-                    session.id,
-                    request,
-                    turn.id(),
-                    terminal(AgentTurnStatus::Completed)
-                )
-                .await
-                .is_err()
-        );
-        assert!(
-            storage
-                .get_project_edit_lease(project_id)
-                .await
-                .unwrap()
-                .is_some()
-        );
-        assert!(matches!(
-            &storage
-                .get_agent_session(session.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .entries[1],
-            AgentSessionEntry::Assistant {
-                status: Some(AgentTurnStatus::Streaming),
-                ..
-            }
-        ));
-        storage
-            .run(|connection| {
-                connection.execute_batch("DROP TRIGGER fail_agent_finish")?;
-                Ok(())
-            })
-            .await
-            .unwrap();
-        storage
-            .finish_agent_turn(
-                session.id,
-                request,
-                turn.id(),
-                terminal(AgentTurnStatus::Completed),
-            )
-            .await
-            .unwrap();
-        assert!(
-            storage
-                .get_project_edit_lease(project_id)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert!(matches!(
-            &storage
-                .get_agent_session(session.id)
-                .await
-                .unwrap()
-                .unwrap()
-                .entries[1],
-            AgentSessionEntry::Assistant {
-                status: Some(AgentTurnStatus::Completed),
-                ..
-            }
-        ));
     }
 }

@@ -1,3 +1,7 @@
+mod storage;
+#[cfg(test)]
+mod tests;
+
 use std::{
     future::Future,
     io::ErrorKind,
@@ -7,16 +11,16 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use sha2::{Digest, Sha256};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    sync::Mutex,
-};
-use uuid::Uuid;
+use tokio::sync::Mutex;
 use vibe_cs_application::{AvatarCacheCleanup, AvatarCacheStatus, PlayerAvatar};
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::{
     MAXIMUM_STEAM_AVATAR_BYTES, SteamAvatarImage, detect_steam_avatar_mime, is_steam_id,
+};
+
+use storage::{
+    cache_io_error, entry_name, hex_digest, is_temporary_name, mime_extension, parse_entry_name,
+    read_bounded, validate_image, write_atomic,
 };
 
 const MAXIMUM_AVATAR_CACHE_BYTES: u64 = 64 * 1024 * 1024;
@@ -287,254 +291,5 @@ impl AvatarCache {
                 .map_err(|error| cache_io_error(&error))?
                 .is_none(),
         ))
-    }
-}
-
-fn validate_image(image: &SteamAvatarImage) -> Result<(), DomainError> {
-    if image.bytes.is_empty()
-        || image.bytes.len() > MAXIMUM_STEAM_AVATAR_BYTES
-        || detect_steam_avatar_mime(&image.bytes) != Some(image.mime_type)
-        || mime_extension(image.mime_type).is_none()
-    {
-        return Err(DomainError::InvalidInput(
-            "Steam avatar bytes or MIME type are invalid".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-async fn read_bounded(path: &Path) -> Result<Vec<u8>, DomainError> {
-    let file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| cache_io_error(&error))?;
-    let limit = u64::try_from(MAXIMUM_STEAM_AVATAR_BYTES).unwrap_or(u64::MAX);
-    let mut bytes = Vec::new();
-    file.take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .await
-        .map_err(|error| cache_io_error(&error))?;
-    if bytes.len() > MAXIMUM_STEAM_AVATAR_BYTES {
-        return Err(DomainError::InvalidInput(
-            "cached Steam avatar exceeds the size limit".to_owned(),
-        ));
-    }
-    Ok(bytes)
-}
-
-async fn write_atomic(
-    root: &Path,
-    destination: &Path,
-    steam_id: &str,
-    bytes: &[u8],
-) -> Result<(), DomainError> {
-    let temporary = root.join(format!(".avatar-{steam_id}-{}.tmp", Uuid::new_v4()));
-    let mut file = tokio::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .await
-        .map_err(|error| cache_io_error(&error))?;
-    let result = async {
-        file.write_all(bytes)
-            .await
-            .map_err(|error| cache_io_error(&error))?;
-        file.flush().await.map_err(|error| cache_io_error(&error))?;
-        file.sync_all()
-            .await
-            .map_err(|error| cache_io_error(&error))?;
-        drop(file);
-        tokio::fs::rename(&temporary, destination)
-            .await
-            .map_err(|error| cache_io_error(&error))
-    }
-    .await;
-    if result.is_err() {
-        let _ = tokio::fs::remove_file(&temporary).await;
-    }
-    result
-}
-
-fn entry_name(steam_id: &str, hash: &str, extension: &str) -> String {
-    format!("{steam_id}-{hash}.{extension}")
-}
-
-fn parse_entry_name(name: &str) -> Option<(String, String, &'static str)> {
-    let (steam_id, file) = name.split_once('-')?;
-    if !is_steam_id(steam_id) {
-        return None;
-    }
-    let path = Path::new(file);
-    let hash = path.file_stem()?.to_str()?;
-    let extension = path.extension()?.to_str()?;
-    let extension = if extension.eq_ignore_ascii_case("jpg") {
-        "jpg"
-    } else if extension.eq_ignore_ascii_case("png") {
-        "png"
-    } else if extension.eq_ignore_ascii_case("webp") {
-        "webp"
-    } else {
-        return None;
-    };
-    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .then(|| (steam_id.to_owned(), hash.to_ascii_lowercase(), extension))
-}
-
-fn is_temporary_name(name: &str) -> bool {
-    name.starts_with(".avatar-")
-        && Path::new(name)
-            .extension()
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("tmp"))
-        && name.len() <= 128
-}
-
-fn mime_extension(mime_type: &str) -> Option<&'static str> {
-    match mime_type {
-        "image/jpeg" => Some("jpg"),
-        "image/png" => Some("png"),
-        "image/webp" => Some("webp"),
-        _ => None,
-    }
-}
-
-fn hex_digest(bytes: &[u8]) -> String {
-    use std::fmt::Write as _;
-
-    let digest = Sha256::digest(bytes);
-    let mut output = String::with_capacity(64);
-    for byte in digest {
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
-}
-
-fn cache_io_error(error: &std::io::Error) -> DomainError {
-    DomainError::Internal(format!("avatar cache I/O failed: {error}"))
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use tempfile::TempDir;
-
-    use super::*;
-
-    const STEAM_ID: &str = "76561198000000001";
-
-    fn image(marker: u8) -> SteamAvatarImage {
-        SteamAvatarImage {
-            bytes: vec![0xff, 0xd8, 0xff, marker],
-            mime_type: "image/jpeg",
-        }
-    }
-
-    #[tokio::test]
-    async fn generated_avatar_is_reused() {
-        let temporary = TempDir::new().expect("temp dir");
-        let cache = AvatarCache::new(temporary.path().join("avatar-cache"));
-        let count = AtomicUsize::new(0);
-        let first = cache
-            .resolve(STEAM_ID, || async {
-                count.fetch_add(1, Ordering::SeqCst);
-                Ok(image(1))
-            })
-            .await
-            .expect("generate");
-        let second = cache
-            .resolve(STEAM_ID, || async {
-                count.fetch_add(1, Ordering::SeqCst);
-                Ok(image(2))
-            })
-            .await
-            .expect("cache hit");
-
-        assert!(!first.cached);
-        assert!(second.cached);
-        assert_eq!(first.bytes, second.bytes);
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn tampered_avatar_is_removed_and_refetched() {
-        let temporary = TempDir::new().expect("temp dir");
-        let cache = AvatarCache::new(temporary.path().join("avatar-cache"));
-        cache
-            .resolve(STEAM_ID, || async { Ok(image(1)) })
-            .await
-            .expect("generate");
-        let (entries, _) = cache.scan_entries().await.expect("entries");
-        tokio::fs::write(&entries[0].path, image(9).bytes)
-            .await
-            .expect("tamper");
-
-        let repaired = cache
-            .resolve(STEAM_ID, || async { Ok(image(2)) })
-            .await
-            .expect("repair");
-        assert!(!repaired.cached);
-        assert_eq!(repaired.bytes, image(2).bytes);
-        assert_eq!(cache.status().await.expect("status").entries, 1);
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn concurrent_requests_share_one_fetch() {
-        let temporary = TempDir::new().expect("temp dir");
-        let cache = Arc::new(AvatarCache::new(temporary.path().join("avatar-cache")));
-        let count = Arc::new(AtomicUsize::new(0));
-        let first_cache = Arc::clone(&cache);
-        let first_count = Arc::clone(&count);
-        let first = tokio::spawn(async move {
-            first_cache
-                .resolve(STEAM_ID, || async move {
-                    first_count.fetch_add(1, Ordering::SeqCst);
-                    tokio::time::sleep(std::time::Duration::from_millis(40)).await;
-                    Ok(image(1))
-                })
-                .await
-        });
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let second_cache = Arc::clone(&cache);
-        let second_count = Arc::clone(&count);
-        let second = tokio::spawn(async move {
-            second_cache
-                .resolve(STEAM_ID, || async move {
-                    second_count.fetch_add(1, Ordering::SeqCst);
-                    Ok(image(2))
-                })
-                .await
-        });
-
-        let first = first.await.expect("first task").expect("first avatar");
-        let second = second.await.expect("second task").expect("second avatar");
-        assert_eq!(count.load(Ordering::SeqCst), 1);
-        assert!(!first.cached);
-        assert!(second.cached);
-    }
-
-    #[tokio::test]
-    async fn limits_status_and_cleanup_are_enforced() {
-        let temporary = TempDir::new().expect("temp dir");
-        let cache = AvatarCache::new(temporary.path().join("avatar-cache"));
-        let oversized = SteamAvatarImage {
-            bytes: vec![0xff; MAXIMUM_STEAM_AVATAR_BYTES + 1],
-            mime_type: "image/jpeg",
-        };
-        assert!(
-            cache
-                .resolve(STEAM_ID, || async { Ok(oversized) })
-                .await
-                .is_err()
-        );
-        cache
-            .resolve(STEAM_ID, || async { Ok(image(1)) })
-            .await
-            .expect("valid avatar");
-        let status = cache.status().await.expect("status");
-        assert_eq!(status.entries, 1);
-        assert!(status.bytes > 0);
-        let cleanup = cache.clear().await.expect("cleanup");
-        assert_eq!(cleanup.removed_entries, 1);
-        assert!(cleanup.scan_complete);
-        assert_eq!(cache.status().await.expect("empty").entries, 0);
     }
 }

@@ -1,0 +1,399 @@
+use std::collections::BTreeMap;
+
+use vibe_cs_source_assets::{
+    NativeAnimationKit, NativeBoneTransform, NativeClassClip, NativeDirection, NativeKitSkeleton,
+    NativeMotion, NativePoseClass, NativeWeaponEntry,
+};
+
+use super::*;
+use vibe_cs_source_assets::NativeWeaponReload;
+
+fn synthetic_kit() -> NativeAnimationKit {
+    let names = vec![
+        "pelvis".to_owned(),
+        "spine_0".to_owned(),
+        "spine_1".to_owned(),
+        "spine_2".to_owned(),
+        "neck_0".to_owned(),
+        "head_0".to_owned(),
+        "weapon_hand_r".to_owned(),
+        "weapon_hand_l".to_owned(),
+    ];
+    let parents = vec![None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(0), Some(0)];
+    let bind = vec![
+        NativeBoneTransform { translation: [0.0, 0.0, 38.0], ..NativeBoneTransform::IDENTITY },
+        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
+        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
+        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
+        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
+        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
+        NativeBoneTransform { translation: [14.0, -6.0, 14.0], ..NativeBoneTransform::IDENTITY },
+        NativeBoneTransform { translation: [14.0, 6.0, 14.0], ..NativeBoneTransform::IDENTITY },
+    ];
+    let skel = NativeKitSkeleton {
+        path: "worldmodel.vnmskel".to_owned(),
+        names,
+        parents,
+        bind: bind.clone(),
+        secondary_mounts: BTreeMap::new(),
+    };
+
+    let make_frame = |z_pelvis: f32, hand_x: f32| -> Vec<NativeBoneTransform> {
+        let mut f = bind.clone();
+        f[0].translation[2] = z_pelvis;
+        f[6].translation[0] = hand_x;
+        f
+    };
+
+    let mut class_clips = vec![
+        NativeClassClip {
+            name: "idle_rifle".to_owned(),
+            class: NativePoseClass::Rifle,
+            motion: NativeMotion::Idle,
+            direction: None,
+            duration: 1.0,
+            fps: 30.0,
+            speed: None,
+            frames: vec![make_frame(38.0, 14.0)],
+            secondary: Vec::new(),
+            events: Vec::new(),
+        },
+        NativeClassClip {
+            name: "idle_crouch_rifle".to_owned(),
+            class: NativePoseClass::Rifle,
+            motion: NativeMotion::IdleCrouch,
+            direction: None,
+            duration: 1.0,
+            fps: 30.0,
+            speed: None,
+            frames: vec![make_frame(24.0, 14.0)],
+            secondary: Vec::new(),
+            events: Vec::new(),
+        },
+    ];
+
+    for (i, dir) in NativeDirection::ALL.into_iter().enumerate() {
+        let shift = 14.0 + i as f32;
+        class_clips.push(NativeClassClip {
+            name: format!("walk_{}_rifle", dir.name()),
+            class: NativePoseClass::Rifle,
+            motion: NativeMotion::Walk,
+            direction: Some(dir),
+            duration: 0.8,
+            fps: 30.0,
+            speed: Some(115.0),
+            frames: vec![make_frame(37.0, shift), make_frame(39.0, shift)],
+            secondary: Vec::new(),
+            events: Vec::new(),
+        });
+        class_clips.push(NativeClassClip {
+            name: format!("run_{}_rifle", dir.name()),
+            class: NativePoseClass::Rifle,
+            motion: NativeMotion::Run,
+            direction: Some(dir),
+            duration: 0.6,
+            fps: 30.0,
+            speed: Some(220.0),
+            frames: vec![make_frame(36.0, shift + 10.0), make_frame(40.0, shift + 10.0)],
+            secondary: Vec::new(),
+            events: Vec::new(),
+        });
+        class_clips.push(NativeClassClip {
+            name: format!("crouch_{}_rifle", dir.name()),
+            class: NativePoseClass::Rifle,
+            motion: NativeMotion::Crouch,
+            direction: Some(dir),
+            duration: 0.9,
+            fps: 30.0,
+            speed: Some(75.0),
+            frames: vec![make_frame(23.0, shift), make_frame(25.0, shift)],
+            secondary: Vec::new(),
+            events: Vec::new(),
+        });
+    }
+
+    let mut action_clips = BTreeMap::new();
+    action_clips.insert(
+        "reload_ak47".to_owned(),
+        NativePoseTrack {
+            skeleton_id: 0,
+            duration: 2.0,
+            fps: 30.0,
+            additive: false,
+            frames: vec![make_frame(38.0, 8.0), make_frame(38.0, 20.0)],
+            secondary: Vec::new(),
+            events: vec![NativeClipEvent {
+                class: "CEvent".to_owned(),
+                name: "WPN_DROP_MAG".to_owned(),
+                start: 0.25,
+                duration: 0.0,
+                strings: BTreeMap::new(),
+            }],
+        },
+    );
+    action_clips.insert(
+        "reload_crouch_ak47".to_owned(),
+        NativePoseTrack {
+            skeleton_id: 0,
+            duration: 2.0,
+            fps: 30.0,
+            additive: false,
+            frames: vec![make_frame(24.0, 8.0), make_frame(24.0, 20.0)],
+            secondary: Vec::new(),
+            events: Vec::new(),
+        },
+    );
+
+    let weapons = vec![NativeWeaponEntry {
+        item: 7,
+        name: "weapon_ak47".to_owned(),
+        pose_class: NativePoseClass::Rifle,
+        delta: None,
+        fire: None,
+        reload: Some(NativeWeaponReload {
+            stand: "reload_ak47".to_owned(),
+            crouch: "reload_crouch_ak47".to_owned(),
+        }),
+        world_actions: BTreeMap::new(),
+        viewmodel_actions: BTreeMap::new(),
+        model: "weapons/models/ak47/weapon_rif_ak47.vmdl".to_owned(),
+    }];
+
+    NativeAnimationKit {
+        skeletons: vec![skel],
+        class_clips,
+        deltas: Vec::new(),
+        action_clips,
+        weapons,
+    }
+}
+
+#[test]
+fn animgraph2_8way_direction_stride_body_yaw_and_clip_events() {
+    // 1. 8-way direction decomposition: facing +X (yaw=0), moving +X is N, moving -Y (right) is E.
+    let (d_fwd, _, f_fwd) = decompose_8way_direction(200.0, 0.0, 0.0);
+    assert_eq!(d_fwd, NativeDirection::N);
+    assert!(f_fwd.abs() < 1e-4);
+    let (d_right, _, f_right) = decompose_8way_direction(0.0, -200.0, 0.0);
+    assert_eq!(d_right, NativeDirection::E);
+    assert!(f_right.abs() < 1e-4);
+    let (d_diag, _, _) = decompose_8way_direction(100.0, -100.0, 0.0);
+    assert_eq!(d_diag, NativeDirection::Ne);
+
+    // 2. Stateful Animgraph2 updates stride phase, blends crouch/run, and emits WPN_DROP_MAG.
+    let rig = AnimRig::from_kit(synthetic_kit()).expect("build rig");
+    let mut mgr = PlayerAnimManager::new();
+
+    let p0 = mgr.update_player(
+        &rig,
+        &PlayerAnimInput {
+            player_id: "t1",
+            tick: 64.0,
+            tick_rate: 64.0,
+            round_id: Some(1),
+            alive: true,
+            position: [0.0, 0.0, 0.0],
+            velocity: Some([220.0, 0.0, 0.0]),
+            yaw: 0.0,
+            pitch: -15.0,
+            duck: 0.0,
+            on_ground: true,
+            on_ladder: false,
+            planting: false,
+            defusing: false,
+            flashed: false,
+            weapon_item: Some(7),
+            weapon_name: Some("weapon_ak47"),
+            weapon_action: Some(WeaponActionSample {
+                kind: WeaponActionKind::Reload,
+                age: 0.3, // phase = 0.15 < 0.25
+                remaining: 1.7,
+                hold: false,
+            }),
+            flinch: None,
+            corpse: None,
+            death_age_sec: 0.0,
+        },
+    );
+    assert_eq!(p0.emitted_events.len(), 0);
+
+    let p1 = mgr.update_player(
+        &rig,
+        &PlayerAnimInput {
+            player_id: "t1",
+            tick: 80.0,
+            tick_rate: 64.0,
+            round_id: Some(1),
+            alive: true,
+            position: [55.0, 0.0, 0.0],
+            velocity: Some([220.0, 0.0, 0.0]),
+            yaw: 0.0,
+            pitch: -15.0,
+            duck: 0.0,
+            on_ground: true,
+            on_ladder: false,
+            planting: false,
+            defusing: false,
+            flashed: false,
+            weapon_item: Some(7),
+            weapon_name: Some("weapon_ak47"),
+            weapon_action: Some(WeaponActionSample {
+                kind: WeaponActionKind::Reload,
+                age: 0.6, // phase = 0.30 crosses 0.25 -> WPN_DROP_MAG!
+                remaining: 1.4,
+                hold: false,
+            }),
+            flinch: None,
+            corpse: None,
+            death_age_sec: 0.0,
+        },
+    );
+    assert_eq!(p1.emitted_events.len(), 1);
+    assert_eq!(p1.emitted_events[0].event.name, "WPN_DROP_MAG");
+    assert!(mgr.state("t1").unwrap().gait_cycles > 0.0);
+
+    // 3. Backward seek resets animation state cleanly.
+    mgr.sync_timeline(32.0, Some(1));
+    assert!(mgr.state("t1").is_none());
+}
+
+#[test]
+fn animgraph2_reload_and_bolt_fallback_phases_match_cs2_baseline() {
+    let mut kit = synthetic_kit();
+    let template_frames = kit.action_clips.get("reload_ak47").unwrap().frames.clone();
+
+    // Reload clips with NO authored WPN_DROP_MAG events.
+    kit.action_clips.insert(
+        "reload_glock_no_ev".to_owned(),
+        NativePoseTrack {
+            skeleton_id: 0,
+            duration: 2.0,
+            fps: 30.0,
+            additive: false,
+            frames: template_frames.clone(),
+            secondary: Vec::new(),
+            events: Vec::new(),
+        },
+    );
+    kit.action_clips.insert(
+        "reload_m4_no_ev".to_owned(),
+        NativePoseTrack {
+            skeleton_id: 0,
+            duration: 2.0,
+            fps: 30.0,
+            additive: false,
+            frames: template_frames.clone(),
+            secondary: Vec::new(),
+            events: Vec::new(),
+        },
+    );
+    kit.action_clips.insert(
+        "fire_awp_no_ev".to_owned(),
+        NativePoseTrack {
+            skeleton_id: 0,
+            duration: 1.6,
+            fps: 30.0,
+            additive: false,
+            frames: template_frames,
+            secondary: Vec::new(),
+            events: Vec::new(),
+        },
+    );
+    kit.weapons.push(NativeWeaponEntry {
+        item: 4,
+        name: "weapon_glock".to_owned(),
+        pose_class: NativePoseClass::Pistol,
+        delta: None,
+        fire: None,
+        reload: Some(NativeWeaponReload {
+            stand: "reload_glock_no_ev".to_owned(),
+            crouch: "reload_glock_no_ev".to_owned(),
+        }),
+        world_actions: BTreeMap::new(),
+        viewmodel_actions: BTreeMap::new(),
+        model: "weapons/models/glock18/weapon_pist_glock18.vmdl".to_owned(),
+    });
+    kit.weapons.push(NativeWeaponEntry {
+        item: 16,
+        name: "weapon_m4a1".to_owned(),
+        pose_class: NativePoseClass::Rifle,
+        delta: None,
+        fire: None,
+        reload: Some(NativeWeaponReload {
+            stand: "reload_m4_no_ev".to_owned(),
+            crouch: "reload_m4_no_ev".to_owned(),
+        }),
+        world_actions: BTreeMap::new(),
+        viewmodel_actions: BTreeMap::new(),
+        model: "weapons/models/m4a4/weapon_rif_m4a4.vmdl".to_owned(),
+    });
+    kit.weapons.push(NativeWeaponEntry {
+        item: 9,
+        name: "weapon_awp".to_owned(),
+        pose_class: NativePoseClass::Rifle,
+        delta: None,
+        fire: Some("fire_awp_no_ev".to_owned()),
+        reload: None,
+        world_actions: BTreeMap::new(),
+        viewmodel_actions: BTreeMap::new(),
+        model: "weapons/models/awp/weapon_snip_awp.vmdl".to_owned(),
+    });
+
+    let rig = AnimRig::from_kit(kit).expect("build rig");
+    assert!((bolt_offset_seconds(rig.kit.action_clips.get("fire_awp_no_ev").unwrap()) - 1.6 * 0.375).abs() < 1e-5);
+
+    let mut mgr = PlayerAnimManager::new();
+    let base_input = |player_id: &'static str, tick: f64, item: u16, kind: WeaponActionKind, age: f32| PlayerAnimInput {
+        player_id,
+        tick,
+        tick_rate: 64.0,
+        round_id: Some(1),
+        alive: true,
+        position: [0.0, 0.0, 0.0],
+        velocity: Some([0.0, 0.0, 0.0]),
+        yaw: 0.0,
+        pitch: 0.0,
+        duck: 0.0,
+        on_ground: true,
+        on_ladder: false,
+        planting: false,
+        defusing: false,
+        flashed: false,
+        weapon_item: Some(item),
+        weapon_name: None,
+        weapon_action: Some(WeaponActionSample {
+            kind,
+            age,
+            remaining: 2.0,
+            hold: false,
+        }),
+        flinch: None,
+        corpse: None,
+        death_age_sec: 0.0,
+    };
+
+    // Pistol fallback drop phase = 0.16 (0.32s on 2.0s clip), magazine lifetime = 10.0s.
+    let g0 = mgr.update_player(&rig, &base_input("p_glock", 10.0, 4, WeaponActionKind::Reload, 0.2));
+    assert_eq!(g0.emitted_events.len(), 0);
+    let g1 = mgr.update_player(&rig, &base_input("p_glock", 18.0, 4, WeaponActionKind::Reload, 0.36));
+    assert_eq!(g1.emitted_events.len(), 1);
+    assert_eq!(g1.emitted_events[0].event.name, "WPN_DROP_MAG");
+    assert!((g1.emitted_events[0].event.start - FALLBACK_PISTOL_DROP_PHASE).abs() < 1e-5);
+    assert!((g1.emitted_events[0].event.duration - MAGAZINE_LIFETIME_SEC).abs() < 1e-5);
+
+    // Rifle fallback drop phase = 0.24 (0.48s on 2.0s clip).
+    let m0 = mgr.update_player(&rig, &base_input("p_m4", 18.0, 16, WeaponActionKind::Reload, 0.40));
+    assert_eq!(m0.emitted_events.len(), 0);
+    let m1 = mgr.update_player(&rig, &base_input("p_m4", 24.0, 16, WeaponActionKind::Reload, 0.52));
+    assert_eq!(m1.emitted_events.len(), 1);
+    assert_eq!(m1.emitted_events[0].event.name, "WPN_DROP_MAG");
+    assert!((m1.emitted_events[0].event.start - FALLBACK_RIFLE_DROP_PHASE).abs() < 1e-5);
+
+    // Bolt-action sniper fallback bolt cycle phase = 0.375 (0.60s on 1.6s clip).
+    let a0 = mgr.update_player(&rig, &base_input("p_awp", 24.0, 9, WeaponActionKind::Fire, 0.48));
+    assert_eq!(a0.emitted_events.len(), 0);
+    let a1 = mgr.update_player(&rig, &base_input("p_awp", 32.0, 9, WeaponActionKind::Fire, 0.64));
+    assert_eq!(a1.emitted_events.len(), 1);
+    assert_eq!(a1.emitted_events[0].event.name, "WPN_BOLT_CYCLE");
+    assert!((a1.emitted_events[0].event.start - DEFAULT_BOLT_OFFSET_PHASE).abs() < 1e-5);
+}

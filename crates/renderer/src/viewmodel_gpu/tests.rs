@@ -1,0 +1,116 @@
+use crate::{actor_cosmetics_gpu::ActorPbrPipelines, gpu::GpuContext};
+
+use super::*;
+
+#[test]
+fn compiles_pov_overlay_and_viewmodel_self_shadow_on_vulkan() {
+    let gpu = GpuContext::new(None).expect("headless GPU context");
+    let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
+    let actor_pipes = ActorPbrPipelines::new(&gpu, &shadow_bgl);
+    let vm = ViewmodelRenderer::new(&gpu, &actor_pipes);
+    assert_eq!(
+        vm.shadow_map_dimensions(),
+        (VIEWMODEL_SHADOW_EDGE, VIEWMODEL_SHADOW_EDGE)
+    );
+
+    let mut overlay = PovOverlayRenderer::new(&gpu, wgpu::TextureFormat::Rgba8Unorm);
+
+    // Execute a real render pass for rifle sight + flash overlay to validate Vulkan bindings.
+    let target_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("pov-test-target"),
+        size: wgpu::Extent3d {
+            width: 64,
+            height: 64,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let target_view = target_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("pov-overlay-test-encoder"),
+        });
+    overlay.render(
+        &mut encoder,
+        &gpu.device,
+        &gpu.queue,
+        &target_tex,
+        &target_view,
+        64,
+        64,
+        wgpu::TextureFormat::Rgba8Unorm,
+        &PovOverlayState {
+            weapon_item: Some(ITEM_AUG),
+            zoom_level: 1,
+            scope_inaccuracy: 0.2,
+            movement: 0.4,
+            flash_remaining: 1.5,
+            flash_max_alpha: 255.0,
+            flash_duration: Some(3.0),
+            flash_mode: PovFlashMode::InEye,
+            flash_capture_onset_tick: Some(500.0),
+            ..PovOverlayState::default()
+        },
+    );
+    gpu.queue.submit(Some(encoder.finish()));
+}
+
+#[test]
+fn viewmodel_left_hand_bob_sway_scope_fov_and_flash_math_match_cs2() {
+    // 1. Left-hand mirror flips determinant to -1, right-hand keeps +1.
+    let bob = solve_viewmodel_bob_and_sway(250.0, 0.0, false, 0.0, 90.0, -45.0, 0.15);
+    assert!(bob.x.abs() > 0.05);
+    assert!(bob.yaw_deg < 0.0);
+    let rh = build_viewmodel_root_matrix(false, [2.0, -1.0, 0.5], CLASSIC_VIEWMODEL_PROFILE, bob);
+    let lh = build_viewmodel_root_matrix(true, [2.0, -1.0, 0.5], CLASSIC_VIEWMODEL_PROFILE, bob);
+    assert!(rh.determinant() > 0.99);
+    assert!(lh.determinant() < -0.99);
+
+    // 2. Scope FOV & zoom transitions match CS2 VData (AWP 40 / 10, SSG08 40 / 15, AUG 45).
+    assert_eq!(pov_zoom_fov(ITEM_AWP, 0, None), 90.0);
+    assert_eq!(pov_zoom_fov(ITEM_AWP, 1, None), 40.0);
+    assert_eq!(pov_zoom_fov(ITEM_AWP, 2, None), 10.0);
+    assert_eq!(pov_zoom_fov(ITEM_SSG08, 2, None), 15.0);
+    assert_eq!(pov_zoom_fov(ITEM_AUG, 1, None), 45.0);
+    assert!(should_hide_viewmodel_for_zoom(Some(ITEM_AWP), 1));
+    assert!(!should_hide_viewmodel_for_zoom(Some(ITEM_AUG), 1));
+
+    let mid_zoom = pov_zoom_fov(
+        ITEM_AWP,
+        1,
+        Some(PovZoomTransition {
+            item_def: ITEM_AWP,
+            from_level: 0,
+            to_level: 1,
+            elapsed_sec: 0.025,
+        }),
+    );
+    assert!((mid_zoom - 65.0).abs() < 0.1, "mid_zoom={mid_zoom}");
+
+    // 3. Flashbang observer vs in-eye alpha curves.
+    let in_eye = pov_flash_alphas(&PovOverlayState {
+        flash_remaining: 2.8,
+        flash_max_alpha: 255.0,
+        flash_duration: Some(3.0),
+        flash_mode: PovFlashMode::InEye,
+        ..PovOverlayState::default()
+    });
+    let observer = pov_flash_alphas(&PovOverlayState {
+        flash_remaining: 2.8,
+        flash_max_alpha: 255.0,
+        flash_duration: Some(3.0),
+        flash_mode: PovFlashMode::Observer,
+        ..PovOverlayState::default()
+    });
+    assert!(in_eye.0 > 0.95, "in_eye full blind={in_eye:?}");
+    assert!(observer.0 > 0.05 && observer.0 < 0.15, "observer={observer:?}");
+}

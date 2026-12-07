@@ -1,0 +1,364 @@
+//! Stateful multi-player animation tracking with timeline-scrub determinism.
+
+use std::collections::{BTreeMap, HashMap};
+
+use glam::Mat4;
+use vibe_cs_source_assets::NativePoseClass;
+
+use crate::camera::source_to_world;
+
+use super::math::{angle_delta_deg, gait_stride, smoothstep, wrap_deg};
+use super::pose_eval::evaluate_animgraph_pose;
+use super::{
+    AIRBORNE_RISE_THRESHOLD, ActiveWeaponTracks, AnimRig, BODY_YAW_MAX_LEAD_DEG,
+    BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC, BODY_YAW_STANDING_DEADZONE_DEG,
+    BODY_YAW_STANDING_FOLLOW_DEG_PER_SEC, BODY_YAW_STANDING_TURN_THRESHOLD_DEG,
+    DEFAULT_BOLT_OFFSET_PHASE, EmittedClipEvent, EvaluatedPlayerPose, LADDER_CYCLE_DISTANCE,
+    MAGAZINE_LIFETIME_SEC, MAX_STEP_TELEPORT, MOVE_FULL_SPEED, MOVE_START_SPEED, NativeClipEvent,
+    PlayerActionKind, PlayerActionSample, PlayerAnimInput, SOURCE_TO_WORLD_MAT, WeaponActionKind,
+    is_bolt_action_weapon, is_shell_event, is_staged_reload_or_revolver, reload_mag_drop_phase,
+};
+
+/// Persistent per-player Animgraph2 state across ticks (scrub-safe).
+#[derive(Debug, Clone)]
+pub struct PlayerAnimState {
+    pub last_tick: f64,
+    pub last_position: [f32; 3],
+    pub body_yaw_deg: f32,
+    pub gait_cycles: f32,
+    pub ladder_phase: f32,
+    pub smoothed_duck: f32,
+    pub was_on_ground: bool,
+    pub active_action: Option<PlayerActionKind>,
+    pub action_start_tick: f64,
+    pub last_weapon_clip: Option<String>,
+    pub last_weapon_phase: f32,
+}
+
+impl PlayerAnimState {
+    fn reset_at(input: &PlayerAnimInput<'_>) -> Self {
+        Self {
+            last_tick: input.tick,
+            last_position: input.position,
+            body_yaw_deg: input.yaw,
+            gait_cycles: 0.0,
+            ladder_phase: 0.0,
+            smoothed_duck: input.duck.clamp(0.0, 1.0),
+            was_on_ground: input.on_ground,
+            active_action: None,
+            action_start_tick: input.tick,
+            last_weapon_clip: None,
+            last_weapon_phase: 0.0,
+        }
+    }
+}
+
+/// Manages per-player [`PlayerAnimState`] across frames with deterministic reset on backward seek
+/// or round change.
+#[derive(Debug, Default)]
+pub struct PlayerAnimManager {
+    round_id: Option<u32>,
+    last_global_tick: Option<f64>,
+    states: HashMap<String, PlayerAnimState>,
+}
+
+impl PlayerAnimManager {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn clear(&mut self) {
+        self.states.clear();
+        self.last_global_tick = None;
+        self.round_id = None;
+    }
+
+    /// Synchronizes global replay tick & round ID, resetting player animation state on round changes
+    /// or backward seeks so scrubbing is always clean and deterministic.
+    pub fn sync_timeline(&mut self, tick: f64, round_id: Option<u32>) {
+        if round_id.is_some() && self.round_id.is_some() && round_id != self.round_id {
+            self.states.clear();
+        }
+        self.round_id = round_id;
+
+        if let Some(prev) = self.last_global_tick
+            && tick < prev - 1e-4
+        {
+            self.states.clear();
+        }
+        self.last_global_tick = Some(tick);
+    }
+
+    #[must_use]
+    pub fn state(&self, player_id: &str) -> Option<&PlayerAnimState> {
+        self.states.get(player_id)
+    }
+
+    /// Advances state and evaluates the complete Animgraph2 pose for one player.
+    pub fn update_player(
+        &mut self,
+        rig: &AnimRig,
+        input: &PlayerAnimInput<'_>,
+    ) -> EvaluatedPlayerPose {
+        self.sync_timeline(input.tick, input.round_id);
+
+        let safe_rate = input.tick_rate.max(1.0);
+        let state = self
+            .states
+            .entry(input.player_id.to_owned())
+            .or_insert_with(|| PlayerAnimState::reset_at(input));
+
+        let dt = ((input.tick - state.last_tick) / safe_rate) as f32;
+        let dx = input.position[0] - state.last_position[0];
+        let dy = input.position[1] - state.last_position[1];
+        let dz = input.position[2] - state.last_position[2];
+        let step_dist = (dx * dx + dy * dy + dz * dz).sqrt();
+
+        if dt < 0.0 || dt > 1.0 || step_dist > MAX_STEP_TELEPORT {
+            *state = PlayerAnimState::reset_at(input);
+        }
+
+        let dt_clamped = ((input.tick - state.last_tick) / safe_rate).clamp(0.0, 0.25) as f32;
+        let (vx, vy, vz) = if let Some(vel) = input.velocity {
+            (vel[0], vel[1], vel[2])
+        } else if dt_clamped > 1e-5 {
+            (dx / dt_clamped, dy / dt_clamped, dz / dt_clamped)
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+
+        let horiz_speed = vx.hypot(vy);
+        let duck = smoothstep(0.0, 1.0, input.duck.clamp(0.0, 1.0));
+        state.smoothed_duck = duck;
+
+        let weapon_entry = rig.resolve_weapon_entry(input.weapon_item, input.weapon_name);
+        let pose_class = weapon_entry.map_or(NativePoseClass::Knife, |w| w.pose_class);
+        let class_set = rig
+            .classes
+            .get(&pose_class)
+            .or_else(|| rig.classes.get(&NativePoseClass::Rifle))
+            .or_else(|| rig.classes.values().next())
+            .expect("AnimRig has at least one pose class");
+
+        // Update stride phase using planted-foot calibrated stride lengths.
+        if dt_clamped > 0.0 && horiz_speed > 1.0 {
+            let stride = gait_stride(class_set, horiz_speed, duck).max(16.0);
+            state.gait_cycles = (state.gait_cycles + horiz_speed * dt_clamped / stride).fract();
+        }
+        if input.on_ladder && dt_clamped > 0.0 {
+            state.ladder_phase =
+                (state.ladder_phase + vz * dt_clamped / LADDER_CYCLE_DISTANCE).rem_euclid(1.0);
+        }
+
+        // Update body_yaw lag and detect TurnLeft/TurnRight when standing.
+        let moving = smoothstep(MOVE_START_SPEED, MOVE_FULL_SPEED, horiz_speed);
+        let yaw_diff = angle_delta_deg(state.body_yaw_deg, input.yaw);
+        let mut turn_action: Option<PlayerActionKind> = None;
+
+        if moving > 0.1 {
+            let max_step = BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC * dt_clamped;
+            let step = yaw_diff.clamp(-max_step, max_step);
+            state.body_yaw_deg = wrap_deg(state.body_yaw_deg + step);
+        } else {
+            let abs_diff = yaw_diff.abs();
+            if abs_diff > BODY_YAW_STANDING_TURN_THRESHOLD_DEG
+                || matches!(
+                    state.active_action,
+                    Some(PlayerActionKind::TurnLeft | PlayerActionKind::TurnRight)
+                ) && abs_diff > BODY_YAW_STANDING_DEADZONE_DEG
+            {
+                let max_step = BODY_YAW_STANDING_FOLLOW_DEG_PER_SEC * dt_clamped;
+                let step = yaw_diff.clamp(-max_step, max_step);
+                state.body_yaw_deg = wrap_deg(state.body_yaw_deg + step);
+                turn_action = Some(if yaw_diff >= 0.0 {
+                    PlayerActionKind::TurnLeft
+                } else {
+                    PlayerActionKind::TurnRight
+                });
+            }
+        }
+        // Clamp residual torso lead to CS2's 55-degree limit.
+        let lead = angle_delta_deg(state.body_yaw_deg, input.yaw);
+        if lead.abs() > BODY_YAW_MAX_LEAD_DEG {
+            state.body_yaw_deg = wrap_deg(input.yaw - lead.signum() * BODY_YAW_MAX_LEAD_DEG);
+        }
+
+        // Determine active stance/locomotion action.
+        let desired_action = if !input.alive {
+            Some(PlayerActionKind::Death)
+        } else if input.on_ladder {
+            Some(PlayerActionKind::Ladder)
+        } else if !input.on_ground || vz > AIRBORNE_RISE_THRESHOLD {
+            Some(PlayerActionKind::Jump)
+        } else if !state.was_on_ground && input.on_ground {
+            Some(PlayerActionKind::Land)
+        } else if input.planting {
+            Some(PlayerActionKind::Plant)
+        } else if input.defusing {
+            Some(PlayerActionKind::Defuse)
+        } else if input.flashed {
+            Some(PlayerActionKind::Flashed)
+        } else if state.active_action == Some(PlayerActionKind::Land)
+            && ((input.tick - state.action_start_tick) / safe_rate) < 0.35
+        {
+            Some(PlayerActionKind::Land)
+        } else {
+            turn_action
+        };
+
+        if desired_action != state.active_action {
+            state.active_action = desired_action;
+            state.action_start_tick = input.tick;
+        }
+        let action_age = if input.alive {
+            ((input.tick - state.action_start_tick) / safe_rate).max(0.0) as f32
+        } else {
+            input.death_age_sec.max(0.0)
+        };
+        let action_sample = state.active_action.map(|kind| PlayerActionSample {
+            kind,
+            age: action_age,
+            ladder_speed: vz,
+            ladder_phase: state.ladder_phase,
+        });
+
+        state.was_on_ground = input.on_ground;
+        state.last_tick = input.tick;
+        state.last_position = input.position;
+
+        // If dead with a baked ragdoll corpse, evaluate the corpse pose directly.
+        if !input.alive
+            && let Some(corpse) = input.corpse
+        {
+            let world_bones =
+                corpse.evaluate_skeleton(&rig.world_skeleton().parents, input.death_age_sec);
+            let foot = source_to_world(corpse.origin);
+            let player_world = Mat4::from_translation(foot)
+                * Mat4::from_rotation_y(corpse.yaw_deg.to_radians())
+                * SOURCE_TO_WORLD_MAT;
+            return EvaluatedPlayerPose {
+                world_bones,
+                local_bones: corpse.launch_local.clone(),
+                player_world,
+                body_yaw_deg: corpse.yaw_deg,
+                weapon_tracks: ActiveWeaponTracks::default(),
+                emitted_events: Vec::new(),
+                active_action: Some(PlayerActionKind::Death),
+            };
+        }
+
+        // Solve full Animgraph2 locomotion + stance + additive delta + weapon action + aim.
+        let mut weapon_tracks = ActiveWeaponTracks::default();
+        let mut emitted_events = Vec::new();
+        let (local_bones, world_bones) = evaluate_animgraph_pose(
+            rig,
+            class_set,
+            pose_class,
+            weapon_entry,
+            vx,
+            vy,
+            duck,
+            state.body_yaw_deg,
+            input.yaw,
+            input.pitch,
+            state.gait_cycles,
+            action_sample,
+            input.weapon_action.as_ref(),
+            input.flinch,
+            &mut weapon_tracks,
+        );
+
+        // Emit clip events when weapon action phase advances across event timestamps,
+        // including CS2 fallback magazine-drop (0.16 pistol / 0.24 rifle) and bolt-cycle (0.375)
+        // phases when the reload/fire clip lacks explicit authored clip markers.
+        if let Some(clip_name) = &weapon_tracks.first_clip
+            && let Some(track) = rig.kit.action_clips.get(clip_name)
+        {
+            let prev_phase = if state.last_weapon_clip.as_deref() == Some(clip_name.as_str()) {
+                state.last_weapon_phase
+            } else {
+                -1e-4
+            };
+            let cur_phase = weapon_tracks.first_phase;
+            if cur_phase >= prev_phase {
+                for ev in &track.events {
+                    if ev.start > prev_phase && ev.start <= cur_phase {
+                        emitted_events.push(EmittedClipEvent {
+                            clip_name: clip_name.clone(),
+                            event: ev.clone(),
+                            normalized_phase: cur_phase,
+                        });
+                    }
+                }
+
+                let resolved_item = input.weapon_item.or_else(|| weapon_entry.map(|w| w.item));
+                if let Some(w_act) = input.weapon_action.as_ref() {
+                    if matches!(w_act.kind, WeaponActionKind::Reload)
+                        && !is_staged_reload_or_revolver(resolved_item)
+                        && !track.events.iter().any(|e| e.name == "WPN_DROP_MAG")
+                    {
+                        let fallback_phase =
+                            reload_mag_drop_phase(track, pose_class == NativePoseClass::Pistol);
+                        if fallback_phase > prev_phase && fallback_phase <= cur_phase {
+                            emitted_events.push(EmittedClipEvent {
+                                clip_name: clip_name.clone(),
+                                event: NativeClipEvent {
+                                    class: "FallbackReloadMagDrop".to_owned(),
+                                    name: "WPN_DROP_MAG".to_owned(),
+                                    start: fallback_phase,
+                                    duration: MAGAZINE_LIFETIME_SEC,
+                                    strings: BTreeMap::new(),
+                                },
+                                normalized_phase: cur_phase,
+                            });
+                        }
+                    }
+
+                    let is_bolt_action = matches!(w_act.kind, WeaponActionKind::Fire)
+                        || matches!(&w_act.kind, WeaponActionKind::Named(b) if b.eq_ignore_ascii_case("bolt"));
+                    if is_bolt_action
+                        && is_bolt_action_weapon(resolved_item)
+                        && !track.events.iter().any(is_shell_event)
+                        && DEFAULT_BOLT_OFFSET_PHASE > prev_phase
+                        && DEFAULT_BOLT_OFFSET_PHASE <= cur_phase
+                    {
+                        let mut strings = BTreeMap::new();
+                        strings.insert("m_attachmentPoint0".to_owned(), "shell_eject".to_owned());
+                        emitted_events.push(EmittedClipEvent {
+                            clip_name: clip_name.clone(),
+                            event: NativeClipEvent {
+                                class: "FallbackBoltCycle".to_owned(),
+                                name: "WPN_BOLT_CYCLE".to_owned(),
+                                start: DEFAULT_BOLT_OFFSET_PHASE,
+                                duration: 0.0,
+                                strings,
+                            },
+                            normalized_phase: cur_phase,
+                        });
+                    }
+                }
+            }
+            state.last_weapon_clip = Some(clip_name.clone());
+            state.last_weapon_phase = cur_phase;
+        } else {
+            state.last_weapon_clip = None;
+            state.last_weapon_phase = 0.0;
+        }
+
+        let foot = source_to_world(input.position);
+        let player_world = Mat4::from_translation(foot)
+            * Mat4::from_rotation_y(state.body_yaw_deg.to_radians())
+            * SOURCE_TO_WORLD_MAT;
+
+        EvaluatedPlayerPose {
+            world_bones,
+            local_bones,
+            player_world,
+            body_yaw_deg: state.body_yaw_deg,
+            weapon_tracks,
+            emitted_events,
+            active_action: state.active_action,
+        }
+    }
+}

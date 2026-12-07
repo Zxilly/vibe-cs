@@ -1,0 +1,129 @@
+//! Scrub-safe multi-player ragdoll lifecycle manager.
+
+use std::collections::HashMap;
+
+use vibe_cs_source_assets::{NativeBoneTransform, NativeKitSkeleton};
+
+use super::{CorpsePose, RagdollClock, RagdollHitZone, RagdollRig, RagdollSurfaceQuery, SettledCorpse};
+/// Manages active baked ragdolls across players with deterministic scrub and round resets.
+#[derive(Debug, Default)]
+pub struct RagdollManager {
+    round_id: Option<u32>,
+    last_tick: Option<f64>,
+    corpses: HashMap<String, CorpsePose>,
+}
+
+impl RagdollManager {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clears all ragdolls immediately (e.g. when loading a new map or demo).
+    pub fn clear(&mut self) {
+        self.corpses.clear();
+        self.last_tick = None;
+        self.round_id = None;
+    }
+
+    /// Synchronizes timeline tick & round number, deterministically clearing corpses on round
+    /// change or evicting corpses whose `death_tick` is in the future after a backward seek.
+    pub fn sync_timeline(&mut self, tick: f64, round_id: Option<u32>) {
+        if round_id.is_some() && self.round_id.is_some() && round_id != self.round_id {
+            self.corpses.clear();
+        }
+        self.round_id = round_id;
+
+        if let Some(prev) = self.last_tick
+            && tick < prev
+        {
+            self.corpses.retain(|_, corpse| corpse.death_tick <= tick);
+        }
+        self.last_tick = Some(tick);
+    }
+
+    /// Removes a player's corpse (e.g. if the player is alive again on the current tick).
+    pub fn remove_player(&mut self, player_id: &str) {
+        self.corpses.remove(player_id);
+    }
+
+    /// Returns a player's active baked corpse if present.
+    #[must_use]
+    pub fn get(&self, player_id: &str) -> Option<&CorpsePose> {
+        self.corpses.get(player_id)
+    }
+
+    /// Returns the number of cached active corpses.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.corpses.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.corpses.is_empty()
+    }
+
+    /// Ensures a dead player has a baked [`CorpsePose`], launching and baking one on demand
+    /// with corpse-to-corpse separation against earlier deaths in the same round.
+    #[allow(clippy::too_many_arguments)]
+    pub fn ensure_corpse(
+        &mut self,
+        player_id: &str,
+        rig: &RagdollRig,
+        skeleton: &NativeKitSkeleton,
+        launch_local: &[NativeBoneTransform],
+        origin: [f32; 3],
+        yaw_deg: f32,
+        death_tick: f64,
+        tick_rate: f64,
+        velocity: [f32; 3],
+        impulse: [f32; 3],
+        native_impact: bool,
+        hit_zone: RagdollHitZone,
+        force_bone: Option<usize>,
+        ground_z: f32,
+        surface: Option<&dyn RagdollSurfaceQuery>,
+    ) -> &CorpsePose {
+        let needs_bake = match self.corpses.get(player_id) {
+            Some(existing) => (existing.death_tick - death_tick).abs() > 1e-3,
+            None => true,
+        };
+        if needs_bake {
+            let safe_rate = tick_rate.max(1.0);
+            let settled: Vec<SettledCorpse> = self
+                .corpses
+                .iter()
+                .filter(|(id, c)| id.as_str() != player_id && c.death_tick <= death_tick)
+                .map(|(_, c)| {
+                    let delay = (death_tick - c.death_tick) / safe_rate;
+                    c.trajectory.as_settled_corpse(delay)
+                })
+                .collect();
+            let pose = CorpsePose::prepare(
+                rig,
+                skeleton,
+                launch_local,
+                origin,
+                yaw_deg,
+                death_tick,
+                velocity,
+                impulse,
+                native_impact,
+                hit_zone,
+                force_bone,
+                ground_z,
+                surface,
+                Some(RagdollClock {
+                    start_tick: death_tick,
+                    tick_rate: safe_rate,
+                }),
+                &settled,
+            );
+            self.corpses.insert(player_id.to_owned(), pose);
+        }
+        self.corpses
+            .get(player_id)
+            .expect("corpse inserted immediately above")
+    }
+}

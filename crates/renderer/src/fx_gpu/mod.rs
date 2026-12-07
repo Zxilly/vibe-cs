@@ -1,0 +1,344 @@
+//! Complete CS2 Combat FX, Particle Engine, Ribbon Trails, and 3D Projectile/Debris Engine
+//! (`CombatFxSystem`) + shared `FxParticlePipelines` (also used by `GroundFireSystem`).
+//!
+//! Features:
+//! - Consumes `NativeUtilitySprites` animated sprite sheets & 22 `.vpcf_c` particle profiles.
+//! - Weapon-specific muzzle flash, smoke, sparks & dynamic point-light bursts anchored to
+//!   world-space MDAT muzzle transforms.
+//! - 6-material bullet impacts (concrete, metal, wood, glass, dirt, water).
+//! - Blood spray, headshot mist, and metallic helmet dink sparks.
+//! - 60Hz rigid-body physics for spinning brass shell casings and dropped magazines (`WPN_DROP_MAG`)
+//!   bouncing on `WorldCollisionBvh`.
+//! - HE fireball, shockwave debris, bright core flare & anamorphic lens glow; Flashbang burst
+//!   & expanding ring; Decoy muzzle pops.
+//! - 3D spinning flying grenades with team-tinted ribbon trails.
+//! - Planted C4 blinking red LED with exact CS2 accelerating beep tempo, ground cookie, dynamic
+//!   red point light, and detonation flash/shockwave.
+//! - 90Hz breakable prop debris physics (glass shards, wood planks, metal plates + dust puffs).
+//! - Deterministic reset/re-simulation guard on backward tick seek or round change.
+
+mod geometry;
+mod physics;
+mod pipeline;
+mod render;
+mod spawn_events;
+mod spawn_weapon;
+mod sprite_sheet;
+mod types;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::HashMap;
+
+use glam::Vec3;
+use vibe_cs_source_assets::{NativeUtilitySprites, ParticleProfiles};
+
+use crate::{decals_gpu::WorldCollisionBvh, gpu::GpuContext};
+
+use geometry::{build_box_mesh, build_cylinder_mesh};
+use pipeline::FxMeshInstance;
+use types::{
+    ActiveParticle, DrawBatch, GrenadeRibbon, MAX_MESH_INSTANCES, MAX_SPRITE_QUADS, SHEET_COUNT,
+    StaticMeshGpu,
+};
+
+pub use geometry::c4_led_blink_pulse;
+pub(crate) use pipeline::FxFrameUniforms;
+pub use pipeline::{FxParticlePipelines, FxSpriteVertex};
+#[allow(unused_imports)]
+pub(crate) use sprite_sheet::{create_sheet_bind_group, make_soft_radial_texture};
+pub use sprite_sheet::{
+    GpuSpriteSheet, append_billboard_quad, append_oriented_quad, sample_sequence_frame,
+};
+pub use types::{
+    BombEvent, BombEventKind, BreakableEvent, CombatFrameInput, DebrisShard, DynamicPointLight,
+    FireEvent, FlyingGrenadeState, FxRenderParams, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
+    ImpactEvent, KillEvent, MagDropEvent, PlantedC4State, RigidBodyProp,
+};
+
+/// Complete CS2 Combat FX, Particle, Ribbon, and 3D Projectile/Casing/Debris GPU System.
+pub struct CombatFxSystem {
+    pipelines: FxParticlePipelines,
+    sheets: Vec<GpuSpriteSheet>,
+    profiles: ParticleProfiles,
+
+    frame_buf: wgpu::Buffer,
+    sprite_vb: wgpu::Buffer,
+    sprite_ib: wgpu::Buffer,
+    instance_buf: wgpu::Buffer,
+
+    casing_mesh: StaticMeshGpu,
+    mag_mesh: StaticMeshGpu,
+    grenade_mesh: StaticMeshGpu,
+    debris_mesh: StaticMeshGpu,
+
+    // Simulation state
+    last_round: u32,
+    last_tick: f64,
+    sim_time_sec: f32,
+    casing_accum: f32,
+    debris_accum: f32,
+    particles: Vec<ActiveParticle>,
+    casings_and_mags: Vec<RigidBodyProp>,
+    debris_shards: Vec<DebrisShard>,
+    ribbons: HashMap<u64, GrenadeRibbon>,
+    flying_grenades: Vec<FlyingGrenadeState>,
+    planted_c4: Option<PlantedC4State>,
+    point_lights: Vec<DynamicPointLight>,
+
+    // Prepared draw data
+    cpu_sprite_verts: Vec<FxSpriteVertex>,
+    cpu_sprite_indices: Vec<u32>,
+    draw_batches: Vec<DrawBatch>,
+    casing_instances: Vec<FxMeshInstance>,
+    mag_instances: Vec<FxMeshInstance>,
+    grenade_instances: Vec<FxMeshInstance>,
+    debris_instances: Vec<FxMeshInstance>,
+    prepared_frame_bg: Option<wgpu::BindGroup>,
+}
+
+impl std::fmt::Debug for CombatFxSystem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CombatFxSystem")
+            .field("particles", &self.particles.len())
+            .field("casings_and_mags", &self.casings_and_mags.len())
+            .field("debris_shards", &self.debris_shards.len())
+            .field("flying_grenades", &self.flying_grenades.len())
+            .field("point_lights", &self.point_lights.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CombatFxSystem {
+    /// Creates a `CombatFxSystem` populated with all CS2 sprite sheets & 22 `.vpcf_c` profiles.
+    pub fn new(gpu: &GpuContext, sprites: &NativeUtilitySprites, sample_count: u32) -> Self {
+        let pipelines = FxParticlePipelines::new(gpu, sample_count);
+        let bgl = &pipelines.sheet_bgl;
+        let sheets = vec![
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.muzzle_fire, "fx-muzzle-fire"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.muzzle_flame, "fx-muzzle-flame"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.muzzle_smoke, "fx-muzzle-smoke"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.impact_spark, "fx-impact-spark"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.impact_dust, "fx-impact-dust"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.blood_spray, "fx-blood-spray"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.headshot, "fx-headshot"),
+            GpuSpriteSheet::from_texture(gpu, bgl, &sprites.he_flare, "fx-he-flare"),
+            GpuSpriteSheet::from_texture(gpu, bgl, &sprites.he_lens, "fx-he-lens"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.he_fireball_smoke, "fx-he-smoke"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.he_fireball_flame, "fx-he-flame"),
+            GpuSpriteSheet::from_texture(gpu, bgl, &sprites.c4_led, "fx-c4-led"),
+            GpuSpriteSheet::from_texture(gpu, bgl, &sprites.c4_cookie, "fx-c4-cookie"),
+            GpuSpriteSheet::procedural(gpu, bgl, "fx-procedural"),
+        ];
+        Self::from_parts(gpu, pipelines, sheets, sprites.particles.clone())
+    }
+
+    /// Creates a `CombatFxSystem` backed by procedural textures (for headless tests or no-VPK mode).
+    pub fn new_procedural(gpu: &GpuContext, sample_count: u32) -> Self {
+        let pipelines = FxParticlePipelines::new(gpu, sample_count);
+        let sheets = (0..SHEET_COUNT)
+            .map(|i| GpuSpriteSheet::procedural(gpu, &pipelines.sheet_bgl, &format!("fx-proc-{i}")))
+            .collect();
+        Self::from_parts(gpu, pipelines, sheets, ParticleProfiles::default())
+    }
+
+    fn from_parts(
+        gpu: &GpuContext,
+        pipelines: FxParticlePipelines,
+        sheets: Vec<GpuSpriteSheet>,
+        profiles: ParticleProfiles,
+    ) -> Self {
+        let device = &gpu.device;
+
+        let frame_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fx-frame-uniforms"),
+            size: std::mem::size_of::<FxFrameUniforms>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sprite_vb = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fx-sprite-vb"),
+            size: (MAX_SPRITE_QUADS * 4 * std::mem::size_of::<FxSpriteVertex>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let sprite_ib = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fx-sprite-ib"),
+            size: (MAX_SPRITE_QUADS * 6 * std::mem::size_of::<u32>()) as u64,
+            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let instance_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("fx-mesh-instances"),
+            size: (MAX_MESH_INSTANCES * std::mem::size_of::<FxMeshInstance>()) as u64,
+            usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+
+        let casing_mesh = build_cylinder_mesh(device, 7, 0.25, 0.21, 1.16);
+        let mag_mesh = build_box_mesh(device, Vec3::new(0.95, 3.1, 0.48));
+        let grenade_mesh = build_cylinder_mesh(device, 10, 1.85, 1.65, 4.6);
+        let debris_mesh = build_box_mesh(device, Vec3::new(1.0, 0.35, 0.85));
+
+        Self {
+            pipelines,
+            sheets,
+            profiles,
+            frame_buf,
+            sprite_vb,
+            sprite_ib,
+            instance_buf,
+            casing_mesh,
+            mag_mesh,
+            grenade_mesh,
+            debris_mesh,
+            last_round: u32::MAX,
+            last_tick: f64::NEG_INFINITY,
+            sim_time_sec: 0.0,
+            casing_accum: 0.0,
+            debris_accum: 0.0,
+            particles: Vec::with_capacity(512),
+            casings_and_mags: Vec::with_capacity(128),
+            debris_shards: Vec::with_capacity(192),
+            ribbons: HashMap::new(),
+            flying_grenades: Vec::new(),
+            planted_c4: None,
+            point_lights: Vec::with_capacity(16),
+            cpu_sprite_verts: Vec::with_capacity(2048),
+            cpu_sprite_indices: Vec::with_capacity(3072),
+            draw_batches: Vec::with_capacity(32),
+            casing_instances: Vec::with_capacity(96),
+            mag_instances: Vec::with_capacity(32),
+            grenade_instances: Vec::with_capacity(32),
+            debris_instances: Vec::with_capacity(192),
+            prepared_frame_bg: None,
+        }
+    }
+
+    /// Clears all transient particles, 60Hz casings/mags, 90Hz debris, ribbons, and point lights.
+    pub fn reset(&mut self) {
+        self.particles.clear();
+        self.casings_and_mags.clear();
+        self.debris_shards.clear();
+        self.ribbons.clear();
+        self.flying_grenades.clear();
+        self.planted_c4 = None;
+        self.point_lights.clear();
+        self.casing_accum = 0.0;
+        self.debris_accum = 0.0;
+        self.sim_time_sec = 0.0;
+    }
+
+    /// Active dynamic point lights (muzzle flash bursts, HE/flashbang bursts, C4 blinking LED &
+    /// explosion) ready for `shadows_gpu`.
+    #[must_use]
+    pub fn dynamic_point_lights(&self) -> &[DynamicPointLight] {
+        &self.point_lights
+    }
+
+    /// Active 60Hz rigid-body shell casings and dropped magazines.
+    #[must_use]
+    pub fn casings_and_mags(&self) -> &[RigidBodyProp] {
+        &self.casings_and_mags
+    }
+
+    /// Active 90Hz breakable prop debris shards.
+    #[must_use]
+    pub fn debris_shards(&self) -> &[DebrisShard] {
+        &self.debris_shards
+    }
+
+    /// Active combat billboard particles.
+    #[must_use]
+    pub fn particle_count(&self) -> usize {
+        self.particles.len()
+    }
+
+    /// Advances all combat FX simulations for a replay frame with deterministic seek/round reset.
+    pub fn step(&mut self, input: &CombatFrameInput, bvh: Option<&WorldCollisionBvh>) {
+        let tick_rate = if input.tick_rate > 1.0 {
+            input.tick_rate
+        } else {
+            64.0
+        };
+
+        // Deterministic reset / re-simulation guard on round change, backward seek, or large jump.
+        let mut dt = 0.0_f32;
+        if self.last_round != input.round_index
+            || !self.last_tick.is_finite()
+            || input.tick < self.last_tick - 1e-3
+        {
+            self.reset();
+            self.last_round = input.round_index;
+            self.last_tick = input.tick;
+        } else {
+            let delta_sec = ((input.tick - self.last_tick) / tick_rate) as f32;
+            if delta_sec > 2.5 {
+                self.reset();
+            } else {
+                dt = delta_sec.clamp(0.0, 0.25);
+            }
+            self.last_tick = input.tick;
+        }
+        self.sim_time_sec += dt;
+        self.point_lights.clear();
+
+        // 1) Process structured combat events.
+        for ev in &input.fire_events {
+            self.spawn_muzzle_fx(ev);
+        }
+        for ev in &input.impact_events {
+            self.spawn_impact_fx(ev);
+        }
+        for ev in &input.hurt_events {
+            self.spawn_hurt_fx(ev);
+        }
+        for ev in &input.kill_events {
+            self.spawn_kill_fx(ev);
+        }
+        for ev in &input.grenade_detonates {
+            self.spawn_grenade_detonate_fx(ev);
+        }
+        for ev in &input.mag_drops {
+            self.spawn_dropped_mag(ev);
+        }
+        for ev in &input.breakables {
+            self.spawn_breakable_debris(ev);
+        }
+        for ev in &input.bomb_events {
+            if ev.kind == BombEventKind::Exploded {
+                self.spawn_c4_explosion_fx(ev.position_world, ev.seed);
+            }
+        }
+
+        // 2) Update flying grenades & ribbon trails.
+        self.flying_grenades.clone_from(&input.flying_grenades);
+        self.update_grenade_ribbons(&input.flying_grenades);
+
+        // 3) Update planted C4 state & accelerating CS2 LED blink light.
+        self.planted_c4 = input.planted_c4;
+        if let Some(c4) = self.planted_c4 {
+            self.emit_c4_lights(&c4);
+        }
+
+        // 4) Step particles.
+        if dt > 0.0 {
+            for p in &mut self.particles {
+                p.age += dt;
+                p.vel.y -= p.gravity * dt;
+                let damp = (1.0 - p.drag * dt).clamp(0.0, 1.0);
+                p.vel *= damp;
+                p.pos += p.vel * dt;
+                p.roll += p.spin * dt;
+            }
+            self.particles.retain(|p| p.age < p.life);
+
+            // 5) Fixed 60Hz rigid-body physics for brass shell casings and dropped magazines.
+            self.step_casings_60hz(dt, bvh);
+
+            // 6) Fixed 90Hz rigid-body physics for shattered breakable debris shards.
+            self.step_debris_90hz(dt, bvh);
+        }
+    }
+}

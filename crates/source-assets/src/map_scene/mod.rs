@@ -17,7 +17,7 @@ mod shading;
 pub use native::{
     DynamicPropKind, Encoding, NativeAlphaMode, NativeBackdrop, NativeBatch, NativeBlend,
     NativeDynamicProp, NativeHeightLayer, NativeLighting, NativeLightmap, NativeMapScene,
-    NativeMaterial, NativeMip, NativeSky, NativeTexture, SkyCamera,
+    NativeMaterial, NativeMip, NativeSky, NativeTexture, NativeTonemap, SkyCamera,
 };
 pub(crate) use native::{DynamicProp, DynamicPropIdentity, LightmapImage, SceneBackdrop, bounds};
 pub(crate) use shading::{

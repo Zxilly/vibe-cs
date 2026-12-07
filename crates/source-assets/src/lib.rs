@@ -25,6 +25,7 @@ mod map_render;
 mod map_scene;
 mod material;
 mod meshopt;
+mod native_actors;
 mod overview;
 mod resource;
 mod vpk;
@@ -45,11 +46,15 @@ pub use map_render::{
 pub use map_scene::{
     DynamicPropKind, Encoding, MapSceneReport, NativeAlphaMode, NativeBackdrop, NativeBatch,
     NativeBlend, NativeDynamicProp, NativeHeightLayer, NativeLighting, NativeLightmap,
-    NativeMapScene, NativeMaterial, NativeMip, NativeSky, NativeTexture, SkyCamera,
+    NativeMapScene, NativeMaterial, NativeMip, NativeSky, NativeTexture, NativeTonemap, SkyCamera,
     load_native_map_scene,
 };
 pub use material::SkipReason;
 use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
+pub use native_actors::{
+    NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeBoneTransform,
+    NativePoseClip, NativeSkinnedModel,
+};
 pub use overview::*;
 use resource::Resource;
 pub use vpk::*;

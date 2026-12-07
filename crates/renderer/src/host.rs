@@ -11,7 +11,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use vibe_cs_source_assets::NativeMapScene;
+use vibe_cs_source_assets::{NativeActorPack, NativeMapScene};
 
 use crate::{
     camera::CameraMode,
@@ -48,6 +48,10 @@ enum RenderCmd {
         scene: Box<NativeMapScene>,
         reply: Sender<f64>,
     },
+    LoadActors {
+        pack: Box<NativeActorPack>,
+        reply: Sender<f64>,
+    },
     UnloadMap,
     SetSnapshot(SceneFrameSnapshot),
     CameraInput(CameraInput),
@@ -71,6 +75,7 @@ pub struct NativeViewportHost {
     tx: Sender<RenderCmd>,
     thread: Mutex<Option<JoinHandle<()>>>,
     info: Arc<Mutex<RendererInfo>>,
+    actors_loaded: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for NativeViewportHost {
@@ -150,7 +155,28 @@ impl NativeViewportHost {
             tx,
             thread: Mutex::new(Some(handle)),
             info: Arc::new(Mutex::new(init_info)),
+            actors_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
+    }
+
+    pub fn has_actors(&self) -> bool {
+        self.actors_loaded.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub fn load_actors(&self, pack: NativeActorPack) -> Result<f64, String> {
+        let (reply, rx) = mpsc::channel();
+        self.tx
+            .send(RenderCmd::LoadActors {
+                pack: Box::new(pack),
+                reply,
+            })
+            .map_err(|_| "render thread stopped".to_owned())?;
+        let ms = rx
+            .recv()
+            .map_err(|_| "render thread dropped actor load reply".to_owned())?;
+        self.actors_loaded
+            .store(true, std::sync::atomic::Ordering::Release);
+        Ok(ms)
     }
 
     pub fn load_map(&self, map_name: String, scene: NativeMapScene) -> Result<f64, String> {
@@ -258,6 +284,10 @@ fn apply_cmd(
         } => {
             let ms = engine.load_map_scene(map_name, &scene);
             *last_upload_ms = Some(ms);
+            let _ = reply.send(ms);
+        }
+        RenderCmd::LoadActors { pack, reply } => {
+            let ms = engine.load_actor_pack(&pack);
             let _ = reply.send(ms);
         }
         RenderCmd::UnloadMap => {

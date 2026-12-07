@@ -82,6 +82,57 @@ impl MapVertex {
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct ActorVertex {
+    pub pos: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+    pub joints: [u8; 4],
+    pub weights: [u8; 4],
+}
+
+impl ActorVertex {
+    pub const LAYOUT: wgpu::VertexBufferLayout<'static> = wgpu::VertexBufferLayout {
+        array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &[
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 0,
+                shader_location: 0,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x3,
+                offset: 12,
+                shader_location: 1,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 24,
+                shader_location: 2,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Uint8x4,
+                offset: 32,
+                shader_location: 3,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Unorm8x4,
+                offset: 36,
+                shader_location: 4,
+            },
+        ],
+    };
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct ActorMaterialUniforms {
+    pub params: [f32; 4],
+    pub tint: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct PrimVertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
@@ -129,6 +180,7 @@ pub struct FrameUniforms {
     pub ground_color: [f32; 4],
     pub clip_plane: [f32; 4],
     pub exposure: [f32; 4],
+    pub shadow_mask: [f32; 4],
 }
 
 #[repr(C)]
@@ -149,6 +201,8 @@ pub struct BatchUniforms {
     pub hband2: [f32; 4],
     pub n0_u: [f32; 4],
     pub n0_v: [f32; 4],
+    pub ao0_u: [f32; 4],
+    pub ao0_v: [f32; 4],
     pub color_tint: [f32; 4],
     pub tint1: [f32; 4],
     pub tint2: [f32; 4],
@@ -180,14 +234,25 @@ pub struct PrimitiveFrameUniforms {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct PostUniforms {
-    pub params0: [f32; 4],
-    pub params1: [f32; 4],
+    /// `[p, q, r, s]` of the CS2 filmic tonemap rational curve.
+    pub tone_curve: [f32; 4],
+    /// `[u, scale * exposure_bias, white, gain]`.
+    pub tone_range: [f32; 4],
+    /// `[aperture_x0, aperture_y0, aperture_x1, aperture_y1]`.
+    pub aperture: [f32; 4],
+    /// `[letterbox_enabled, z_near, z_far, ssao_strength]`.
+    pub post_flags: [f32; 4],
+    /// `[width, height, tan_half_fov_x, tan_half_fov_y]`.
+    pub proj_info: [f32; 4],
 }
 
 /// Complete set of precompiled render pipelines and bind-group layouts.
 pub struct PipelineSet {
     pub map_frame_bgl: wgpu::BindGroupLayout,
     pub map_batch_bgl: wgpu::BindGroupLayout,
+    pub actor_frame_bgl: wgpu::BindGroupLayout,
+    pub actor_skin_bgl: wgpu::BindGroupLayout,
+    pub actor_mat_bgl: wgpu::BindGroupLayout,
     pub sky_bgl: wgpu::BindGroupLayout,
     pub prim_bgl: wgpu::BindGroupLayout,
     pub post_bgl: wgpu::BindGroupLayout,
@@ -200,6 +265,8 @@ pub struct PipelineSet {
     pub map_additive: wgpu::RenderPipeline,
     pub map_multiply: wgpu::RenderPipeline,
     pub map_mod2x: wgpu::RenderPipeline,
+    pub actor_opaque_front: wgpu::RenderPipeline,
+    pub actor_opaque_double: wgpu::RenderPipeline,
     pub sky: wgpu::RenderPipeline,
     pub prim_opaque: wgpu::RenderPipeline,
     pub prim_alpha: wgpu::RenderPipeline,
@@ -226,6 +293,10 @@ impl PipelineSet {
         let map_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("map-uber-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/map.wgsl").into()),
+        });
+        let actor_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("actor-skinned-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/actor.wgsl").into()),
         });
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky-backdrop-shader"),
@@ -313,6 +384,7 @@ impl PipelineSet {
                 tex2d(6),
                 tex2d(7),
                 tex2d(8),
+                tex2d(9),
             ],
         });
 
@@ -420,6 +492,128 @@ impl PipelineSet {
                 alpha: wgpu::BlendComponent::OVER,
             }),
         );
+
+        let actor_frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("actor-frame-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::Cube,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let actor_skin_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("actor-skin-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
+        let actor_mat_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("actor-mat-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                tex2d(1),
+                tex2d(2),
+                tex2d(3),
+            ],
+        });
+        let actor_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("actor-pl"),
+            bind_group_layouts: &[
+                Some(&actor_frame_bgl),
+                Some(&actor_skin_bgl),
+                Some(&actor_mat_bgl),
+            ],
+            immediate_size: 0,
+        });
+        let make_actor_pipeline = |label: &str, cull_mode: Option<wgpu::Face>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&actor_pl),
+                vertex: wgpu::VertexState {
+                    module: &actor_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(ActorVertex::LAYOUT)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &actor_shader,
+                    entry_point: Some("fs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache,
+            })
+        };
+        let actor_opaque_front = make_actor_pipeline("actor-opaque-front", Some(wgpu::Face::Back));
+        let actor_opaque_double = make_actor_pipeline("actor-opaque-double", None);
 
         let sky_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky-bgl"),
@@ -580,6 +774,16 @@ impl PipelineSet {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: true,
+                    },
+                    count: None,
+                },
             ],
         });
         let post_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -616,7 +820,7 @@ impl PipelineSet {
         let compile_ms = start.elapsed().as_secs_f64() * 1000.0;
         tracing::info!(
             compile_ms = format!("{compile_ms:.1}"),
-            pipelines = 12,
+            pipelines = 14,
             "compiled all native wgpu render pipelines"
         );
         gpu.persist_pipeline_cache();
@@ -624,6 +828,9 @@ impl PipelineSet {
         Self {
             map_frame_bgl,
             map_batch_bgl,
+            actor_frame_bgl,
+            actor_skin_bgl,
+            actor_mat_bgl,
             sky_bgl,
             prim_bgl,
             post_bgl,
@@ -635,6 +842,8 @@ impl PipelineSet {
             map_additive,
             map_multiply,
             map_mod2x,
+            actor_opaque_front,
+            actor_opaque_double,
             sky,
             prim_opaque,
             prim_alpha,

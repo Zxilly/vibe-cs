@@ -6,7 +6,7 @@ use glam::{EulerRot, Mat4, Vec3};
 use rayon::prelude::*;
 use vibe_cs_source_assets::{
     DynamicPropKind, Encoding, NativeAlphaMode, NativeBackdrop, NativeBatch, NativeBlend,
-    NativeMapScene, NativeMaterial, NativeTexture, SkyCamera,
+    NativeMapScene, NativeMaterial, NativeTexture, NativeTonemap, SkyCamera,
 };
 use wgpu::util::DeviceExt;
 
@@ -63,8 +63,10 @@ pub struct GpuMapScene {
     pub has_lightmap: bool,
     pub has_dir_lightmap: bool,
     pub has_lm_shadows: bool,
+    pub shadow_mask: [f32; 4],
     pub has_sky_cube: bool,
     pub exposure: f32,
+    pub tonemap: NativeTonemap,
     pub backdrop_intensity: [f32; 3],
     pub backdrop_yaw_rad: f32,
     pub backdrop_horizon: f32,
@@ -75,6 +77,7 @@ pub struct GpuMapScene {
     pub sky_frame_uniform_buf: wgpu::Buffer,
     pub sky_uniform_buf: wgpu::Buffer,
     pub frame_bg: wgpu::BindGroup,
+    pub actor_frame_bg: wgpu::BindGroup,
     pub sky_frame_bg: wgpu::BindGroup,
     pub sky_bg: wgpu::BindGroup,
 
@@ -95,14 +98,21 @@ impl std::fmt::Debug for GpuMapScene {
     }
 }
 
-struct FallbackTextures {
-    white_view: wgpu::TextureView,
-    flat_normal_view: wgpu::TextureView,
-    black_view: wgpu::TextureView,
-    cube_view: wgpu::TextureView,
+pub(crate) struct FallbackViews {
+    pub(crate) white_view: wgpu::TextureView,
+    pub(crate) flat_normal_view: wgpu::TextureView,
+    pub(crate) black_view: wgpu::TextureView,
+    pub(crate) cube_view: wgpu::TextureView,
 }
 
-impl FallbackTextures {
+pub(crate) fn upload_fallback_textures(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> FallbackViews {
+    FallbackViews::new(device, queue)
+}
+
+impl FallbackViews {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         let make_1x1 = |label: &str, format: wgpu::TextureFormat, pixel: [u8; 4]| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -192,7 +202,7 @@ impl GpuMapScene {
         let device = &gpu.device;
         let queue = &gpu.queue;
 
-        let fallbacks = FallbackTextures::new(device, queue);
+        let fallbacks = FallbackViews::new(device, queue);
         let samp_repeat = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("map-sampler-repeat"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -227,7 +237,7 @@ impl GpuMapScene {
         };
 
         // Lightmap textures.
-        let (lm_irr_view, lm_dir_view, lm_sh_view, has_lm, has_dir_lm, has_sh_lm) =
+        let (lm_irr_view, lm_dir_view, lm_sh_view, has_lm, has_dir_lm, has_sh_lm, shadow_mask) =
             if let Some(lm) = &scene.lighting.lightmap {
                 let irr = get_tex(lm.irradiance, false);
                 let dir = lm.directional.and_then(|i| get_tex(i, false));
@@ -242,6 +252,7 @@ impl GpuMapScene {
                     has_i,
                     has_d,
                     has_s,
+                    lm.shadow_mask,
                 )
             } else {
                 (
@@ -251,6 +262,7 @@ impl GpuMapScene {
                     false,
                     false,
                     false,
+                    [1.0, 0.0, 0.0, 0.0],
                 )
             };
 
@@ -277,6 +289,7 @@ impl GpuMapScene {
             ground_color: [0.25, 0.22, 0.2, 0.0],
             clip_plane: [0.0, -1.0, 0.0, 1e9],
             exposure: [1.0, 0.0, 1.0, 0.0],
+            shadow_mask,
         };
         let frame_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("map-frame-uniforms"),
@@ -317,6 +330,16 @@ impl GpuMapScene {
             })
         };
         let frame_bg = make_frame_bg(&frame_uniform_buf, "map-frame-bg");
+        let actor_frame_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("actor-frame-bg"),
+            layout: &pipelines.actor_frame_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: frame_uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp_repeat) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+            ],
+        });
         let sky_frame_bg = make_frame_bg(&sky_frame_uniform_buf, "sky-frame-bg");
         let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky-bg"),
@@ -441,6 +464,7 @@ impl GpuMapScene {
         let sky_color = Vec3::from_array(scene.lighting.sky_color);
         let ground_color = Vec3::from_array(scene.lighting.ground_color);
         let exposure = scene.lighting.exposure;
+        let tonemap = scene.lighting.tonemap;
 
         let upload_ms = start.elapsed().as_secs_f64() * 1000.0;
         tracing::info!(
@@ -462,8 +486,10 @@ impl GpuMapScene {
             has_lightmap: has_lm,
             has_dir_lightmap: has_dir_lm,
             has_lm_shadows: has_sh_lm,
+            shadow_mask,
             has_sky_cube,
             exposure,
+            tonemap,
             backdrop_intensity,
             backdrop_yaw_rad,
             backdrop_horizon,
@@ -473,6 +499,7 @@ impl GpuMapScene {
             sky_frame_uniform_buf,
             sky_uniform_buf,
             frame_bg,
+            actor_frame_bg,
             sky_frame_bg,
             sky_bg,
             world_batches,
@@ -529,7 +556,7 @@ fn build_gpu_batch(
     indices: &[u32],
     model: Mat4,
     is_sky: bool,
-    fallbacks: &FallbackTextures,
+    fallbacks: &FallbackViews,
     get_tex: &mut impl FnMut(usize, bool) -> Option<wgpu::TextureView>,
 ) -> GpuBatch {
     let is_mod2x = matches!(mat.alpha, NativeAlphaMode::Mod2x | NativeAlphaMode::Multiply);
@@ -690,6 +717,24 @@ fn build_gpu_batch(
         flags |= 8;
     }
 
+    let mut ao0_view = fallbacks.white_view.clone();
+    let mut ao0_u = [1.0, 0.0, 0.0, 1.0];
+    let mut ao0_v = [0.0, 1.0, 0.0, 0.0];
+    if let Some((ai, uv, uv_set, ch)) = mat.ao0 {
+        let maybe_view = if Some(ai) == mat.texture && ch == 3 {
+            // Alpha channel of an sRGB base texture is always linear in Vulkan/DX12; reuse it directly.
+            Some(base_view.clone())
+        } else {
+            get_tex(ai, false)
+        };
+        if let Some(v) = maybe_view {
+            ao0_view = v;
+            ao0_u = [uv[0], uv[1], uv[2], f32::from(uv_set)];
+            ao0_v = [uv[3], uv[4], uv[5], f32::from(ch)];
+            flags |= 4096;
+        }
+    }
+
     let (uv_scale, uv_offset) = if matches!(mat.blend, Some(NativeBlend::Height { .. } | NativeBlend::Mask { .. })) {
         ([1.0, 1.0], [0.0, 0.0])
     } else {
@@ -727,6 +772,8 @@ fn build_gpu_batch(
         hband2,
         n0_u,
         n0_v,
+        ao0_u,
+        ao0_v,
         color_tint,
         tint1,
         tint2,
@@ -750,6 +797,7 @@ fn build_gpu_batch(
             wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&normal0_view) },
             wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&normal1_view) },
             wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&tint_mask_view) },
+            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&ao0_view) },
         ],
     });
 
@@ -883,6 +931,16 @@ fn wgpu_format(encoding: Encoding, srgb: bool, has_bc: bool) -> Option<(wgpu::Te
         )),
         _ => None,
     }
+}
+
+pub(crate) fn upload_native_texture_2d(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    desc: &NativeTexture,
+    srgb: bool,
+    has_bc: bool,
+) -> Option<wgpu::TextureView> {
+    upload_texture_2d(device, queue, desc, srgb, has_bc)
 }
 
 fn upload_texture_2d(

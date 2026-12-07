@@ -9,6 +9,7 @@
 //!   streams raw binary frame packets over Tauri IPC directly to a normal `<canvas>`, eliminating
 //!   transparent-window HWND compositing and airspace bugs.
 
+pub mod actors_gpu;
 pub mod camera;
 pub mod engine;
 pub mod gpu;
@@ -96,15 +97,111 @@ mod tests {
         let vpk_ms = t_vpk.elapsed().as_secs_f64() * 1000.0;
 
         let upload_ms = engine.load_map_scene("de_inferno".to_owned(), &scene);
+        let t_actors = Instant::now();
+        let actor_pack = store.load_native_actor_pack().expect("load CS2 actor pack");
+        let actor_vpk_ms = t_actors.elapsed().as_secs_f64() * 1000.0;
+        let actor_upload_ms = engine.load_actor_pack(&actor_pack);
 
-        // 1) Verify the default initial `frame_bounds` camera (exact view shown when opening a map).
+        // Place 5 posed CS2 operators (3 CT SAS + 2 T Phoenix) holding real 3D weapons on Inferno A-site!
+        engine.set_snapshot(SceneFrameSnapshot {
+            tick: 1200.0,
+            tick_rate: 64.0,
+            mode: Some(CameraMode::Free),
+            selected_player_id: Some("ct1".to_owned()),
+            show_players: true,
+            show_utilities: true,
+            show_bomb: true,
+            cutaway: false,
+            camera_aspect_ratio: None,
+            camera_pose: None,
+            players: vec![
+                RenderPlayerState {
+                    id: "ct1".to_owned(),
+                    team: "CT".to_owned(),
+                    alive: true,
+                    position: [2040.0, 260.0, 160.0],
+                    yaw: 155.0,
+                    pitch: -4.0,
+                    duck: 0.0,
+                    health: 100,
+                    weapon: Some("weapon_m4a1_silencer".to_owned()),
+                    has_c4: false,
+                },
+                RenderPlayerState {
+                    id: "ct2".to_owned(),
+                    team: "CT".to_owned(),
+                    alive: true,
+                    position: [2095.0, 190.0, 160.0],
+                    yaw: 170.0,
+                    pitch: 2.0,
+                    duck: 0.9,
+                    health: 100,
+                    weapon: Some("weapon_awp".to_owned()),
+                    has_c4: false,
+                },
+                RenderPlayerState {
+                    id: "ct3".to_owned(),
+                    team: "CT".to_owned(),
+                    alive: true,
+                    position: [1960.0, 310.0, 160.0],
+                    yaw: 140.0,
+                    pitch: 0.0,
+                    duck: 0.0,
+                    health: 100,
+                    weapon: Some("weapon_usp_silencer".to_owned()),
+                    has_c4: false,
+                },
+                RenderPlayerState {
+                    id: "t1".to_owned(),
+                    team: "T".to_owned(),
+                    alive: true,
+                    position: [1920.0, 175.0, 160.0],
+                    yaw: 30.0,
+                    pitch: -5.0,
+                    duck: 0.0,
+                    health: 100,
+                    weapon: Some("weapon_ak47".to_owned()),
+                    has_c4: false,
+                },
+                RenderPlayerState {
+                    id: "t2".to_owned(),
+                    team: "T".to_owned(),
+                    alive: true,
+                    position: [1885.0, 255.0, 160.0],
+                    yaw: -15.0,
+                    pitch: 0.0,
+                    duck: 0.0,
+                    health: 100,
+                    weapon: Some("weapon_deagle".to_owned()),
+                    has_c4: true,
+                },
+            ],
+            utilities: Vec::new(),
+            tracers: Vec::new(),
+            bomb: Some(RenderBombState {
+                position: [1995.0, 235.0, 160.0],
+                phase: "planted".to_owned(),
+            }),
+            dynamic_props: Vec::new(),
+        });
+
+        // 1) Verify the default initial `frame_bounds` camera.
         let default_png = std::env::temp_dir().join("vibe-cs-inferno-default-camera.png");
         engine
             .render_headless_png(1280, 720, &default_png)
             .expect("render default camera png");
         assert!(std::fs::metadata(&default_png).expect("default png meta").len() > 20_000);
 
-        // 2) Benchmark 10 steady-state persistent offscreen frames (exact runtime IPC path).
+        // 2) Render Inferno A-site overview with real CS2 agents & weapons (matching user's view!).
+        let a_eye = camera::source_to_world([2230.0, 60.0, 385.0]);
+        let a_target = camera::source_to_world([1975.0, 260.0, 195.0]);
+        engine.camera.eye_override = Some((a_eye, a_target, 68.0));
+        let out_png = std::env::temp_dir().join("vibe-cs-inferno-vpk-direct.png");
+        engine
+            .render_headless_png(1280, 720, &out_png)
+            .expect("render A-site agents png");
+
+        // 3) Benchmark 10 steady-state persistent offscreen frames with 5 skinned CS2 operators + weapons + SSAO.
         let t_steady = Instant::now();
         let mut last_packet_len = 0usize;
         for _ in 0..10 {
@@ -114,19 +211,11 @@ mod tests {
         let steady_avg_ms = t_steady.elapsed().as_secs_f64() * 1000.0 / 10.0;
         assert_eq!(last_packet_len, 8 + 1280 * 720 * 4);
 
-        // 3) Render a close-up street view as well.
-        let eye = camera::source_to_world([1860.0, 420.0, 220.0]);
-        let target = camera::source_to_world([1450.0, 450.0, 140.0]);
-        engine.camera.eye_override = Some((eye, target, 68.0));
-
-        let out_png = std::env::temp_dir().join("vibe-cs-inferno-vpk-direct.png");
-        engine
-            .render_headless_png(1280, 720, &out_png)
-            .expect("render png");
         let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
-            "[INFERNO VPK->GPU] pipelines={:.1}ms vpk_parse={vpk_ms:.1}ms gpu_upload={upload_ms:.1}ms steady_1280x720_avg={steady_avg_ms:.2}ms total={total_ms:.1}ms tris={} batches={} tex={} default_png={} street_png={}",
+            "[INFERNO VPK->GPU] pipelines={:.1}ms vpk_parse={vpk_ms:.1}ms gpu_upload={upload_ms:.1}ms actors_vpk={actor_vpk_ms:.1}ms actors_gpu={actor_upload_ms:.1}ms weapons={} steady_1280x720_avg={steady_avg_ms:.2}ms total={total_ms:.1}ms tris={} batches={} tex={} default_png={} asite_png={}",
             engine.pipelines.compile_ms,
+            actor_pack.weapons.len(),
             scene.report.triangles,
             scene.batches.len(),
             scene.textures.len(),

@@ -13,8 +13,8 @@ use vibe_cs_application::{
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::discover_paths;
 use vibe_cs_source_assets::{
-    Cs2AssetStore, NativeMapScene, RadarOverview, RadarResourceKind, SourceAssetError,
-    decode_vtex_to_browser_image, load_native_map_scene,
+    Cs2AssetStore, NativeActorPack, NativeMapScene, RadarOverview, RadarResourceKind,
+    SourceAssetError, decode_vtex_to_browser_image, load_native_map_scene,
 };
 
 const MAXIMUM_CACHED_RADARS: usize = 16;
@@ -81,6 +81,22 @@ impl RuntimeSourceAssetPort {
         })
         .await
         .map_err(|error| DomainError::Internal(format!("native map scene task failed: {error}")))?
+    }
+
+    /// Loads real CS2 agent models, third-person weapons, and Animgraph2 clips directly from
+    /// `pak01_dir.vpk` into memory for the native Vulkan renderer.
+    ///
+    /// # Errors
+    /// Fails when the CS2 installation or `pak01_dir.vpk` cannot be opened or decoded.
+    pub async fn load_native_actor_pack(&self) -> Result<NativeActorPack, DomainError> {
+        let store = self.asset_store().await?;
+        tokio::task::spawn_blocking(move || {
+            store
+                .load_native_actor_pack()
+                .map_err(map_source_asset_error)
+        })
+        .await
+        .map_err(|error| DomainError::Internal(format!("native actor pack task failed: {error}")))?
     }
 
     /// Returns one resident map BVH, invalidated by the VMAP source fingerprint.

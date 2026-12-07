@@ -102,14 +102,45 @@ pub(crate) async fn scene3d_load_map(
     let started = std::time::Instant::now();
     tracing::info!(map = %map_name, "loading native 3D map directly from CS2 VPK");
     let source_assets = state.source_assets()?;
-    let scene = source_assets
-        .load_native_map_scene(&map_name)
-        .await
-        .map_err(|e| {
-            tracing::error!(map = %map_name, error = %e, "failed to load native 3D map from VPK");
-            e.to_string()
-        })?;
+    let need_actors = !host.has_actors();
+    let (scene_res, actors_res) = if need_actors {
+        let (s, a) = tokio::join!(
+            source_assets.load_native_map_scene(&map_name),
+            source_assets.load_native_actor_pack()
+        );
+        (s, Some(a))
+    } else {
+        (source_assets.load_native_map_scene(&map_name).await, None)
+    };
+    let scene = scene_res.map_err(|e| {
+        tracing::error!(map = %map_name, error = %e, "failed to load native 3D map from VPK");
+        e.to_string()
+    })?;
     let parse_ms = started.elapsed().as_secs_f64() * 1000.0;
+    if let Some(actors_res) = actors_res {
+        match actors_res {
+            Ok(pack) => {
+                let host_for_actors = Arc::clone(&host);
+                match tokio::task::spawn_blocking(move || host_for_actors.load_actors(pack)).await {
+                    Ok(Ok(ms)) => {
+                        tracing::info!(
+                            upload_ms = format!("{ms:.1}"),
+                            "native CS2 skinned agents & weapons ready on GPU"
+                        );
+                    }
+                    Ok(Err(e)) => {
+                        tracing::warn!(error = %e, "failed to upload CS2 actor pack to GPU");
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "actor pack GPU upload task panicked");
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to load CS2 actor pack from VPK; using fallback silhouettes");
+            }
+        }
+    }
     let map_for_log = map_name.clone();
     let upload_ms = tokio::task::spawn_blocking(move || host.load_map(map_name, scene))
         .await

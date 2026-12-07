@@ -176,9 +176,12 @@ pub fn pick_player(snap: &SceneFrameSnapshot, ray_origin: Vec3, ray_dir: Vec3) -
 }
 
 /// Generates opaque and alpha-blended dynamic primitive geometry for the current replay snapshot.
+/// When `has_actor_models` is true, real skinned CS2 agent & C4 3D models are drawn by `GpuActorPack`
+/// so only grounded contact shadows, tactical rings, utilities, and tracers are emitted here.
 pub fn build_dynamic_primitives(
     snap: &SceneFrameSnapshot,
     camera_mode: CameraMode,
+    has_actor_models: bool,
 ) -> (Vec<PrimVertex>, Vec<PrimVertex>) {
     let mut opaque = Vec::with_capacity(4096);
     let mut alpha = Vec::with_capacity(2048);
@@ -211,70 +214,80 @@ pub fn build_dynamic_primitives(
             };
             let selected = snap.selected_player_id.as_deref() == Some(player.id.as_str());
 
-            // Legs / lower torso / chest / head / weapon silhouette.
-            push_box(
-                &mut opaque,
-                foot + Vec3::Y * (h * 0.22) - right * 5.0,
-                Vec3::new(6.0, h * 0.44, 6.0),
-                fwd,
-                right,
-                accent_col,
-                0.0,
-            );
-            push_box(
-                &mut opaque,
-                foot + Vec3::Y * (h * 0.22) + right * 5.0,
-                Vec3::new(6.0, h * 0.44, 6.0),
-                fwd,
-                right,
-                accent_col,
-                0.0,
-            );
-            push_box(
-                &mut opaque,
-                foot + Vec3::Y * (h * 0.62),
-                Vec3::new(18.0, h * 0.36, 11.0),
-                fwd,
-                right,
-                body_col,
-                0.0,
-            );
-            push_sphere(
-                &mut opaque,
-                foot + Vec3::Y * (h * 0.89),
-                7.2,
-                10,
-                6,
-                [0.82, 0.72, 0.64, 1.0],
-                [0.0, 0.0],
-            );
-            // Weapon barrel pointing along aim direction.
-            let aim = source_angles_to_forward(player.yaw, player.pitch);
-            let aim_right = aim.cross(Vec3::Y).normalize_or_zero();
-            push_box(
-                &mut opaque,
-                foot + Vec3::Y * (h * 0.68) + aim_right * 7.0 + aim * 16.0,
-                Vec3::new(3.2, 3.8, 28.0),
-                aim,
-                aim_right,
-                [0.18, 0.19, 0.22, 1.0],
-                0.0,
-            );
+            if has_actor_models {
+                // Soft contact shadow disc directly beneath the operator's boots for grounding.
+                push_ring(
+                    &mut alpha,
+                    foot + Vec3::Y * 0.7,
+                    0.0,
+                    14.5,
+                    20,
+                    [0.02, 0.02, 0.03, 0.34],
+                );
+            } else {
+                // Fallback placeholder silhouette only when CS2 agent models are unavailable.
+                push_box(
+                    &mut opaque,
+                    foot + Vec3::Y * (h * 0.22) - right * 5.0,
+                    Vec3::new(6.0, h * 0.44, 6.0),
+                    fwd,
+                    right,
+                    accent_col,
+                    0.0,
+                );
+                push_box(
+                    &mut opaque,
+                    foot + Vec3::Y * (h * 0.22) + right * 5.0,
+                    Vec3::new(6.0, h * 0.44, 6.0),
+                    fwd,
+                    right,
+                    accent_col,
+                    0.0,
+                );
+                push_box(
+                    &mut opaque,
+                    foot + Vec3::Y * (h * 0.62),
+                    Vec3::new(18.0, h * 0.36, 11.0),
+                    fwd,
+                    right,
+                    body_col,
+                    0.0,
+                );
+                push_sphere(
+                    &mut opaque,
+                    foot + Vec3::Y * (h * 0.89),
+                    7.2,
+                    10,
+                    6,
+                    [0.82, 0.72, 0.64, 1.0],
+                    [0.0, 0.0],
+                );
+                let aim = source_angles_to_forward(player.yaw, player.pitch);
+                let aim_right = aim.cross(Vec3::Y).normalize_or_zero();
+                push_box(
+                    &mut opaque,
+                    foot + Vec3::Y * (h * 0.68) + aim_right * 7.0 + aim * 16.0,
+                    Vec3::new(3.2, 3.8, 28.0),
+                    aim,
+                    aim_right,
+                    [0.18, 0.19, 0.22, 1.0],
+                    0.0,
+                );
+            }
 
             // Ground selection ring & heading arrow (outside camera mode).
             if camera_mode != CameraMode::Camera {
                 let ring_col = if selected {
-                    [1.0, 0.95, 0.45, 0.95]
+                    [1.0, 0.92, 0.42, 0.88]
                 } else {
-                    [body_col[0], body_col[1], body_col[2], 0.75]
+                    [body_col[0], body_col[1], body_col[2], 0.58]
                 };
-                let inner = if selected { 16.0 } else { 15.0 };
-                let outer = if selected { 24.0 } else { 20.0 };
-                push_ring(&mut alpha, foot + Vec3::Y * 1.8, inner, outer, 24, ring_col);
-                // Heading triangle
-                let tip = foot + Vec3::Y * 2.0 + fwd * (outer + 12.0);
-                let l = foot + Vec3::Y * 2.0 + fwd * outer - right * 6.0;
-                let r = foot + Vec3::Y * 2.0 + fwd * outer + right * 6.0;
+                let inner = if selected { 16.0 } else { 15.5 };
+                let outer = if selected { 21.5 } else { 18.8 };
+                push_ring(&mut alpha, foot + Vec3::Y * 1.4, inner, outer, 24, ring_col);
+                let tip = foot + Vec3::Y * 1.6 + fwd * (outer + 9.0);
+                let l = foot + Vec3::Y * 1.6 + fwd * outer - right * 4.8;
+                let r = foot + Vec3::Y * 1.6 + fwd * outer + right * 4.8;
                 push_tri(&mut alpha, l, r, tip, Vec3::Y, ring_col, [1.0, 0.0]);
             }
         }
@@ -376,15 +389,17 @@ pub fn build_dynamic_primitives(
             "exploded" => [1.8, 0.65, 0.15, 1.0],
             _ => [0.95, 0.82, 0.25, 1.0],
         };
-        push_box(
-            &mut opaque,
-            pos + Vec3::Y * 3.5,
-            Vec3::new(11.0, 5.0, 8.0),
-            Vec3::Z,
-            Vec3::X,
-            col,
-            0.0,
-        );
+        if !has_actor_models {
+            push_box(
+                &mut opaque,
+                pos + Vec3::Y * 3.5,
+                Vec3::new(11.0, 5.0, 8.0),
+                Vec3::Z,
+                Vec3::X,
+                col,
+                0.0,
+            );
+        }
         if camera_mode != CameraMode::Camera {
             push_ring(&mut alpha, pos + Vec3::Y * 2.0, 18.0, 25.0, 24, [col[0], col[1], col[2], 0.85]);
         }

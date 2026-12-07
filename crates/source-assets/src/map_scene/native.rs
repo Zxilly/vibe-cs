@@ -115,6 +115,8 @@ pub struct NativeMaterial {
     pub tint_mask: Option<usize>,
     pub normal0: Option<(usize, [f32; 6], u8)>,
     pub normal1: Option<usize>,
+    /// Baked material ambient occlusion: `(tex_idx, uv_affine, uv_set, channel)` where channel is `0=R, 2=B, 3=A`.
+    pub ao0: Option<(usize, [f32; 6], u8, u8)>,
     pub alpha: NativeAlphaMode,
     pub alpha_cutoff: f32,
     pub opacity: f32,
@@ -167,6 +169,18 @@ pub struct NativeLightmap {
     pub uv_scale: [f32; 2],
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct NativeTonemap {
+    pub p: f32,
+    pub q: f32,
+    pub r: f32,
+    pub s: f32,
+    pub u: f32,
+    pub scale: f32,
+    pub white: f32,
+    pub gain: f32,
+}
+
 #[derive(Debug, Clone)]
 pub struct NativeLighting {
     pub sun_direction: [f32; 3],
@@ -174,6 +188,7 @@ pub struct NativeLighting {
     pub sky_color: [f32; 3],
     pub ground_color: [f32; 3],
     pub exposure: f32,
+    pub tonemap: NativeTonemap,
     pub lightmap: Option<NativeLightmap>,
 }
 
@@ -397,6 +412,16 @@ impl SceneBuilder {
             let tex = layer.normal_roughness.as_deref()?;
             self.take_color(tex)
         });
+        let ao0 = surface.surface_layers.first().and_then(|layer| {
+            let tex = layer.occlusion.as_deref()?;
+            let idx = self.take_color_or_mask(tex)?;
+            let channel = match layer.occlusion_channel {
+                super::shading::OcclusionChannel::R => 0,
+                super::shading::OcclusionChannel::B => 2,
+                super::shading::OcclusionChannel::A => 3,
+            };
+            Some((idx, layer.occlusion_uv, layer.occlusion_uv_set, channel))
+        });
 
         let blend = surface.blend.as_deref().and_then(|b| match b {
             Blend::Height {
@@ -474,6 +499,7 @@ impl SceneBuilder {
             tint_mask,
             normal0,
             normal1,
+            ao0,
             alpha: surface.alpha.into(),
             alpha_cutoff,
             opacity: surface.opacity,
@@ -483,7 +509,7 @@ impl SceneBuilder {
             unlit: surface.unlit,
             is_water: surface.water.is_some(),
             metalness: batch.response.metalness,
-            reflectance: batch.response.reflectance.unwrap_or(0.5),
+            reflectance: batch.response.reflectance.unwrap_or(0.04),
             blend,
         });
 
@@ -599,6 +625,39 @@ pub(super) fn assemble_native_scene(input: NativeInput, textures: Textures) -> N
         yaw: bd.yaw,
     });
 
+    #[allow(clippy::cast_possible_truncation, reason = "GPU uniforms store single-precision filmic curve coefficients")]
+    let tonemap = {
+        let tm = input.lighting.tonemap;
+        let shoulder = f64::from(tm.shoulder);
+        let lin_str = f64::from(tm.linear_strength);
+        let lin_ang = f64::from(tm.linear_angle);
+        let toe_str = f64::from(tm.toe_strength);
+        let toe_num = f64::from(tm.toe_num);
+        let toe_den = f64::from(tm.toe_den);
+        let white = f64::from(tm.white).max(0.01);
+        let num_a = shoulder * (toe_den - toe_num);
+        let num_b = lin_str * (lin_ang * toe_den - toe_num);
+        let den_a = toe_den * shoulder;
+        let den_b = toe_den * lin_str;
+        let den_c = toe_den * toe_den * toe_str;
+        let at_white = white * (num_a * white + num_b) / (white * (den_a * white + den_b) + den_c).max(1e-9);
+        let gain = if at_white.is_finite() && at_white > 1e-6 {
+            1.0 / at_white
+        } else {
+            1.0
+        };
+        NativeTonemap {
+            p: num_a as f32,
+            q: num_b as f32,
+            r: den_a as f32,
+            s: den_b as f32,
+            u: den_c as f32,
+            scale: tm.scale.max(0.05),
+            white: white as f32,
+            gain: gain as f32,
+        }
+    };
+
     let exposure = input.lighting.exposure.compensation.clamp(0.25, 4.0)
         * (input.lighting.tonemap.scale / 2.8).clamp(0.35, 3.0);
 
@@ -613,6 +672,7 @@ pub(super) fn assemble_native_scene(input: NativeInput, textures: Textures) -> N
             sky_color: [0.45, 0.58, 0.78],
             ground_color: [0.22, 0.20, 0.18],
             exposure,
+            tonemap,
             lightmap,
         },
         sky,

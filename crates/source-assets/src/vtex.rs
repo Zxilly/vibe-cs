@@ -179,9 +179,8 @@ pub(crate) fn decode_vtex_linear_chain(bytes: &[u8], max_edge: u32) -> Result<Vt
     )
 }
 
-/// VSKM preserves RGTC blocks for both the `HemiOct` normal and linear R/G
+/// Preserves RGTC blocks for both the `HemiOct` normal and linear R/G
 /// roughness/metalness pair. The two slots accept different compiler steps.
-#[cfg(test)]
 pub(crate) fn decode_model_rg(
     bytes: &[u8],
     max_edge: u32,

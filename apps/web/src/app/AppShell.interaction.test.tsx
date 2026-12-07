@@ -3,7 +3,7 @@
  *
  * Four things a static render cannot show:
  *   · the §8 fold happening *in response to* the viewport, not to a prop
- *   · Ctrl K reaching the palette from anywhere in the shell
+ *   · Ctrl K reaching the palette from anywhere in the shell (see AppShell.commandPalette.interaction.test.tsx)
  *   · what the Agent rail's expand affordance does at each width
  *
  * The viewport is moved with `design/layout/collapse.testing`'s stub: jsdom's
@@ -12,71 +12,14 @@
  */
 
 import { act, fireEvent, waitFor } from '@testing-library/react';
-import { createMemoryRouter, RouterProvider } from 'react-router-dom';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { RouterProvider } from 'react-router-dom';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { DesktopClientProvider, type DesktopClient, type DesktopClientStub } from '../data/desktopClient';
 import { COLLAPSE_BREAKPOINT_PX, COLLAPSE_MEDIA_QUERY } from '../design/layout';
 import { stubMatchMedia, type MatchMediaStub } from '../design/layout/collapse.testing';
-import type { Project } from '../shared/desktop/dto';
 import { renderInteractive } from '../test/render';
-import { AppShell } from './AppShell';
 import { resetShellStore, useShellStore } from './shell';
-
-/** The reader's own work, as the palette's 作品 group will list it. */
-const COLOGNE: Project = {
-  id: '80000000-0000-4000-8000-000000000042',
-  name: 'NiKo · Cologne BO5 · 3分钟',
-  revision: 12,
-  document: {
-    width: 1920, height: 1080, fps: 60, duration_seconds: 0, story_track_id: 'track-1',
-    tracks: [], markers: [],
-    settings: { source_demo_ids: [], ripple_sequence_markers: true, use_media_proxies: false },
-  },
-  created_at: '2026-09-01T00:00:00Z',
-  updated_at: '2026-09-10T00:00:00Z',
-};
-
-function objectSearchClient(overrides: DesktopClientStub = {}): DesktopClientStub {
-  const empty = { items: [], total: 0, page: 1, page_size: 8 };
-  return {
-    listProjects: () => Promise.resolve([COLOGNE]),
-    listDemos: () => Promise.resolve(empty),
-    listPlayers: () => Promise.resolve({
-      ...empty,
-      coverage: { projected_demos: 0, total_analyses: 0, projection_complete: true },
-    }),
-    listActivities: () => Promise.resolve({
-      items: [], total: 0, page: 1, page_size: 50,
-      summary: { total: 0, active: 0, failed: 0, completed: 0, cancelled: 0 },
-    }),
-    ...overrides,
-  };
-}
-
-function shellRouter(initial = '/library', client?: DesktopClientStub) {
-  const shell = <AppShell adapter={null} />;
-  return createMemoryRouter(
-    [
-      {
-        path: '/',
-        element: client === undefined
-          ? shell
-          : <DesktopClientProvider client={client as DesktopClient}>{shell}</DesktopClientProvider>,
-        children: [
-          { index: true, element: <span data-page="home">工作台内容</span> },
-          { path: 'library', element: <span data-page="library">资料库内容</span> },
-          { path: 'players', element: <span data-page="players">玩家内容</span> },
-          { path: 'tasks', element: <span data-page="tasks">任务内容</span> },
-          { path: 'settings', element: <span data-page="settings">设置内容</span> },
-          { path: 'projects/:projectId', element: <span data-page="project">作品内容</span> },
-          { path: 'delivery', element: <span data-page="delivery">成品内容</span> },
-        ],
-      },
-    ],
-    { initialEntries: [initial] },
-  );
-}
+import { objectSearchClient, shellRouter } from './test/appShellTestHarness';
 
 let media: MatchMediaStub | null = null;
 
@@ -175,173 +118,6 @@ describe('AppShell — the retired Agent column', () => {
 
     expect(container.querySelector('[data-nav-item="agent"]')).toBeNull();
     expect(container.querySelector('[data-nav-item="projects"]')).not.toBeNull();
-  });
-});
-
-describe('AppShell — Ctrl K', () => {
-  it('lets keyboard users bypass window chrome and navigation', () => {
-    media = stubMatchMedia(false);
-    const { getByRole } = renderInteractive(<RouterProvider router={shellRouter()} />);
-    const skip = getByRole('link', { name: '跳到主要内容' });
-    skip.focus();
-    fireEvent.click(skip);
-    expect(document.activeElement).toBe(getByRole('main'));
-    expect(getByRole('main').textContent).toContain('资料库内容');
-  });
-
-  it('opens the command palette from anywhere in the shell and Esc closes it', async () => {
-    media = stubMatchMedia(false);
-    renderInteractive(<RouterProvider router={shellRouter()} />);
-
-    expect(document.querySelector('[data-overlay="command-palette"]')).toBeNull();
-
-    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
-    expect(document.querySelector('[data-overlay="command-palette"]')).not.toBeNull();
-
-    fireEvent.keyDown(document, { key: 'Escape' });
-    expect(document.querySelector('[data-overlay="command-palette"]')).toBeNull();
-  });
-
-  it('opens from the title bar field as well', async () => {
-    media = stubMatchMedia(false);
-    const { container } = renderInteractive(<RouterProvider router={shellRouter()} />);
-
-    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-titlebar-command]') as HTMLElement);
-
-    expect(document.querySelector('[data-overlay="command-palette"]')).not.toBeNull();
-  });
-
-  it('navigates when a page command is run', async () => {
-    media = stubMatchMedia(false);
-    const router = shellRouter();
-    const { container } = renderInteractive(<RouterProvider router={router} />);
-
-    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-titlebar-command]') as HTMLElement);
-    const search = document.querySelector('input[role="combobox"]') as HTMLInputElement;
-    fireEvent.change(search, { target: { value: 'Agent' } });
-    // 「回车执行首条」 — the artboard's own contract for the palette.
-    fireEvent.keyDown(search, { key: 'Enter' });
-
-    expect(router.state.location.pathname).toBe('/projects/new');
-    expect(router.state.location.search).toBe('');
-    expect(document.querySelector('[data-overlay="command-palette"]')).toBeNull();
-  });
-
-  it('finds the reader’s own objects — a project typed by name opens its workspace', async () => {
-    media = stubMatchMedia(false);
-    const router = shellRouter('/library', objectSearchClient());
-    const { container } = renderInteractive(<RouterProvider router={router} />);
-
-    fireEvent.click(container.querySelector<HTMLButtonElement>('[data-titlebar-command]') as HTMLElement);
-    const search = document.querySelector('input[role="combobox"]') as HTMLInputElement;
-    fireEvent.change(search, { target: { value: 'Cologne' } });
-
-    const row = await waitFor(() => {
-      const found = document.querySelector(`[data-command-id="project.${COLOGNE.id}"]`);
-      expect(found).not.toBeNull();
-      return found as HTMLElement;
-    });
-    expect(row.textContent).toContain('NiKo · Cologne BO5 · 3分钟');
-
-    fireEvent.keyDown(search, { key: 'Enter' });
-    expect(router.state.location.pathname).toBe(`/projects/${COLOGNE.id}`);
-  });
-
-  it('waits for object reads before declaring that a query has no matches', async () => {
-    media = stubMatchMedia(false);
-    let resolveProjects!: (projects: Project[]) => void;
-    const projects = new Promise<Project[]>((resolve) => { resolveProjects = resolve; });
-    const router = shellRouter('/library', objectSearchClient({ listProjects: () => projects }));
-    const { getByRole, getByText, queryByText } = renderInteractive(<RouterProvider router={router} />);
-
-    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
-    fireEvent.change(getByRole('combobox'), { target: { value: 'Cologne' } });
-
-    expect(getByText('正在搜索比赛、选手和作品…')).toBeTruthy();
-    expect(queryByText('没有匹配的结果')).toBeNull();
-
-    await act(async () => { resolveProjects([]); });
-    await waitFor(() => expect(getByText('没有匹配的结果')).toBeTruthy());
-    expect(queryByText('正在搜索比赛、选手和作品…')).toBeNull();
-  });
-
-  it('reports a rejected object read and retries it without closing or clearing the query', async () => {
-    media = stubMatchMedia(false);
-    let resolveRetry!: (projects: Project[]) => void;
-    const retriedProjects = new Promise<Project[]>((resolve) => { resolveRetry = resolve; });
-    const listProjects = vi.fn()
-      .mockRejectedValueOnce(new Error('project read unavailable'))
-      .mockImplementationOnce(() => retriedProjects);
-    const router = shellRouter('/library', objectSearchClient({ listProjects }));
-    const { getByRole, getByText, queryByText } = renderInteractive(<RouterProvider router={router} />);
-
-    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
-    const search = getByRole('combobox') as HTMLInputElement;
-    fireEvent.change(search, { target: { value: 'Cologne' } });
-
-    await waitFor(() => expect(getByText('搜索结果未能完整加载')).toBeTruthy());
-    expect(queryByText('没有匹配的结果')).toBeNull();
-    const retry = getByRole('button', { name: '重试搜索' });
-    retry.focus();
-    fireEvent.click(retry);
-    await waitFor(() => expect(getByText('正在搜索比赛、选手和作品…')).toBeTruthy());
-    expect(search.value).toBe('Cologne');
-    expect(document.activeElement).toBe(search);
-
-    await act(async () => { resolveRetry([COLOGNE]); });
-    await waitFor(() => expect(getByRole('option', { name: /NiKo · Cologne/u })).toBeTruthy());
-    expect(queryByText('搜索结果未能完整加载')).toBeNull();
-    expect(listProjects).toHaveBeenCalledTimes(2);
-    fireEvent.keyDown(search, { key: 'Enter' });
-    expect(router.state.location.pathname).toBe(`/projects/${COLOGNE.id}`);
-  });
-
-  it('registers real action commands in the 动作 group and wires crash-screen diagnostics export', async () => {
-    media = stubMatchMedia(false);
-    const exportDiagnostics = vi.fn(async () => ({
-      path: 'D:\\VibeCS\\diagnostics.zip',
-      created_at: '2026-12-06T00:00:00Z',
-      contains_secrets: false,
-    }));
-    const Bomb = () => {
-      throw new Error('boom');
-    };
-    const router = createMemoryRouter(
-      [
-        {
-          path: '/',
-          element: (
-            <DesktopClientProvider client={objectSearchClient({ exportDiagnostics }) as DesktopClient}>
-              <AppShell adapter={null} />
-            </DesktopClientProvider>
-          ),
-          children: [
-            { index: true, element: <span data-page="home">工作台内容</span> },
-            { path: 'crash', element: <Bomb /> },
-          ],
-        },
-      ],
-      { initialEntries: ['/'] },
-    );
-
-    const { getByRole, findByText } = renderInteractive(<RouterProvider router={router} />);
-    fireEvent.keyDown(document, { key: 'k', ctrlKey: true });
-    expect(document.querySelector('[data-command-id="action.import-demo"]')).not.toBeNull();
-    expect(document.querySelector('[data-command-id="action.new-project"]')).not.toBeNull();
-    expect(document.querySelector('[data-command-id="action.export-diagnostics"]')).not.toBeNull();
-    fireEvent.keyDown(document, { key: 'Escape' });
-
-    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    try {
-      await act(async () => {
-        await router.navigate('/crash');
-      });
-      fireEvent.click(getByRole('button', { name: '导出诊断' }));
-      expect(await findByText('诊断报告已导出')).toBeTruthy();
-      expect(exportDiagnostics).toHaveBeenCalledTimes(1);
-    } finally {
-      errorSpy.mockRestore();
-    }
   });
 });
 

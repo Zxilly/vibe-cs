@@ -11,8 +11,7 @@
 //!
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
-
+use super::types::NativeClipEvent;
 use crate::{Kv3Value, Resource, Result, SourceAssetError, decode_kv3, map_render::pose::Motion};
 
 pub(super) const MAX_FRAMES: usize = 4096;
@@ -127,66 +126,53 @@ pub(crate) struct Clip {
     /// Per frame, per bone of the skeleton.
     pub(crate) frames: Vec<Vec<Motion>>,
     pub(crate) secondary: Vec<Self>,
-    pub(crate) events: Vec<ClipEvent>,
+    pub(crate) events: Vec<NativeClipEvent>,
 }
 
-/// Authored normalized timing and the named fields of one `AnimGraph2` event.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ClipEvent {
-    pub(crate) class: String,
-    pub(crate) name: String,
-    pub(crate) start: f32,
-    pub(crate) duration: f32,
-    pub(crate) strings: BTreeMap<String, String>,
+fn read_clip_event(value: &Kv3Value) -> Result<NativeClipEvent> {
+    let class = value.field("_class")?.string()?.to_owned();
+    let time = |field| single(value.field(field)?.field("m_flValue")?);
+    let start = time("m_flStartTime")?;
+    let duration = time("m_flDuration")?;
+    let strings = value
+        .object()?
+        .iter()
+        .filter_map(|(key, value)| {
+            let text = value.string().ok()?;
+            (key != "_class" && !text.is_empty()).then(|| (key.clone(), text.to_owned()))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let name = ["m_ID", "m_name", "m_hParticleSystem", "m_syncID"]
+        .iter()
+        .find_map(|&key| strings.get(key))
+        .cloned()
+        .unwrap_or_else(|| class.clone());
+    let event = NativeClipEvent {
+        class,
+        name,
+        start,
+        duration,
+        strings,
+    };
+    if !clip_event_valid(&event) {
+        return Err(invalid("event timing or payload"));
+    }
+    Ok(event)
 }
 
-impl ClipEvent {
-    fn read(value: &Kv3Value) -> Result<Self> {
-        let class = value.field("_class")?.string()?.to_owned();
-        let time = |field| single(value.field(field)?.field("m_flValue")?);
-        let start = time("m_flStartTime")?;
-        let duration = time("m_flDuration")?;
-        let strings = value
-            .object()?
+fn clip_event_valid(event: &NativeClipEvent) -> bool {
+    (0.0..=1.0).contains(&event.start)
+        && (0.0..=1.0).contains(&event.duration)
+        && event.start + event.duration <= 1.000_01
+        && !event.class.is_empty()
+        && event.class.len() <= 128
+        && !event.name.is_empty()
+        && event.name.len() <= 1024
+        && event.strings.len() <= 64
+        && event
+            .strings
             .iter()
-            .filter_map(|(key, value)| {
-                let text = value.string().ok()?;
-                (key != "_class" && !text.is_empty()).then(|| (key.clone(), text.to_owned()))
-            })
-            .collect::<BTreeMap<_, _>>();
-        let name = ["m_ID", "m_name", "m_hParticleSystem", "m_syncID"]
-            .iter()
-            .find_map(|&key| strings.get(key))
-            .cloned()
-            .unwrap_or_else(|| class.clone());
-        let event = Self {
-            class,
-            name,
-            start,
-            duration,
-            strings,
-        };
-        if !event.valid() {
-            return Err(invalid("event timing or payload"));
-        }
-        Ok(event)
-    }
-
-    pub(super) fn valid(&self) -> bool {
-        (0.0..=1.0).contains(&self.start)
-            && (0.0..=1.0).contains(&self.duration)
-            && self.start + self.duration <= 1.000_01
-            && !self.class.is_empty()
-            && self.class.len() <= 128
-            && !self.name.is_empty()
-            && self.name.len() <= 1024
-            && self.strings.len() <= 64
-            && self
-                .strings
-                .iter()
-                .all(|(key, value)| !key.is_empty() && key.len() <= 128 && value.len() <= 1024)
-    }
+            .all(|(key, value)| !key.is_empty() && key.len() <= 128 && value.len() <= 1024)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -379,7 +365,7 @@ impl Clip {
                 .iter()
                 .map(|track| Self::read_track(track, depth + 1, samples))
                 .collect::<Result<_>>()?,
-            events: events.iter().map(ClipEvent::read).collect::<Result<_>>()?,
+            events: events.iter().map(read_clip_event).collect::<Result<_>>()?,
         })
     }
 }

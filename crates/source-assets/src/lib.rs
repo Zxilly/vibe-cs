@@ -73,8 +73,12 @@ pub use map_scene::{
 pub use material::SkipReason;
 use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
 pub use native_actors::{
-    NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeBoneTransform,
-    NativePoseClip, NativeSkinnedModel,
+    NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
+    NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams,
+    NativeIronsightOpacity, NativeKitSkeleton, NativeModelAttachment, NativeModelRole,
+    NativeMotion, NativePoseClass, NativePoseClip, NativePoseTrack, NativeSkinScattering,
+    NativeSkinnedModel, NativeWeaponDelta, NativeWeaponEntry, NativeWeaponLabel,
+    NativeWeaponReload,
 };
 pub use native_sprites::{
     DistanceAlpha, NativeFireTemplate, NativeNoiseTexture2d, NativeNoiseVolume3d,

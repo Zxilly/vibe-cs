@@ -26,6 +26,7 @@ mod map_scene;
 mod material;
 mod meshopt;
 mod native_actors;
+mod native_sprites;
 mod overview;
 mod resource;
 mod vpk;
@@ -54,6 +55,12 @@ use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
 pub use native_actors::{
     NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeBoneTransform,
     NativePoseClip, NativeSkinnedModel,
+};
+pub use native_sprites::{
+    DistanceAlpha, NativeFireTemplate, NativeNoiseTexture2d, NativeNoiseVolume3d,
+    NativeSpriteFrame, NativeSpriteSequence, NativeSpriteSheet, NativeUtilitySprites,
+    ParticleCurve, ParticleProfile, ParticleProfiles, ParticleRange, ParticleVector,
+    generate_procedural_blue_noise_2d, generate_procedural_smoke_noise_3d,
 };
 pub use overview::*;
 use resource::Resource;

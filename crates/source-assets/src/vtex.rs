@@ -154,7 +154,6 @@ pub fn decode_vtex_mip_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain
 
 /// [`decode_vtex_mip_chain`] for the atlas of a material that steps through it
 /// on its own grid, which may carry a sprite sheet. The sheet is not read.
-#[cfg(test)]
 pub(crate) fn decode_vtex_atlas_chain(bytes: &[u8], max_edge: u32) -> Result<VtexMipChain> {
     material_chain(
         bytes,
@@ -500,6 +499,15 @@ pub(crate) fn read_vtex_volume(bytes: &[u8], max_bytes: usize) -> Result<VtexBlo
     )
 }
 
+/// Read the base level of an RGBA8888 volume with known cubic dimensions.
+pub(crate) fn read_rgba_volume(bytes: &[u8], edge: u16) -> Result<Vec<u8>> {
+    let (dimensions, data) = read_color_volume(bytes, edge)?;
+    if dimensions != [u32::from(edge); 3] {
+        return Err(invalid_texture(0, "unexpected RGBA volume dimensions"));
+    }
+    Ok(data)
+}
+
 /// A bounded linear RGBA volume, with slices in increasing texture Z.
 pub(crate) fn read_color_volume(bytes: &[u8], max_edge: u16) -> Result<([u32; 3], Vec<u8>)> {
     let limits = VtexDecodeLimits::default();
@@ -605,7 +613,6 @@ pub(crate) struct VtexLevel {
 /// The smallest stored level of a two-dimensional texture whose larger edge is
 /// at least `min_edge`, or the largest level when none is. Its texels are left
 /// as stored, so that a reader that samples few of them decodes only those.
-#[cfg(test)]
 pub(crate) fn read_vtex_archive_level(
     archive: &VpkArchive,
     path: &str,
@@ -638,6 +645,85 @@ pub(crate) fn archive_texture_header<'a>(
         prefix.extend(archive.read_range(entry, prefix.len()..metadata_end)?);
     }
     Ok((entry, prefix, length))
+}
+
+/// Read the frame table and one GPU-ready level. Large particle atlases ship only a
+/// few mips, and copying their full-resolution payload would dominate cold extraction.
+pub(crate) fn read_vtex_archive_sprite(
+    archive: &VpkArchive,
+    path: &str,
+    max_edge: u32,
+) -> Result<(Vec<u8>, VtexLevel)> {
+    let (entry, prefix, length) = archive_texture_header(archive, path)?;
+    let limits = VtexDecodeLimits::default();
+    let data = parse_resource(&prefix, limits)?;
+    let texture = parse_texture_metadata(&prefix, data, limits, Shape::Flat)?;
+    validate_texture_shape(&texture, limits)?;
+    validate_material_texture(&prefix, &texture, TextureUse::Atlas, length)?;
+    let sheet = texture
+        .sprite_sheet
+        .as_ref()
+        .ok_or_else(|| invalid_texture(data.offset, "missing sprite sheet"))?;
+    let level = (0..texture.mip_levels)
+        .find(|&level| {
+            let (width, height) = level_size(&texture, level);
+            width.max(height) <= max_edge
+        })
+        .unwrap_or(texture.mip_levels - 1);
+    let (width, height) = level_size(&texture, level);
+    let range = mip_range(&texture, level)?;
+    let stored = archive.read_range(entry, range.clone())?;
+    let pixels = unpack_mip(&stored, &texture, level, range.start)?;
+    let mip = match texture.format {
+        format @ (2 | 19) if width.max(height) <= max_edge => VtexLevel {
+            format,
+            width,
+            height,
+            data: pixels,
+        },
+        // HE fireballs ship as single-level BC1 and BC7 atlases. Resize the
+        // complete image so the authored normalized frame rectangles still apply.
+        format @ (1 | 2 | 4 | 20) => {
+            let data = decode_material_pixels(format, width as usize, height as usize, &pixels)?;
+            let mip = bounded_level::<4>(
+                &VtexMip {
+                    width,
+                    height,
+                    data,
+                },
+                max_edge,
+            );
+            VtexLevel {
+                format: 4,
+                width: mip.width,
+                height: mip.height,
+                data: mip.data,
+            }
+        }
+        format => return Err(SourceAssetError::UnsupportedCompiledTextureFormat(format)),
+    };
+    Ok((prefix[sheet.clone()].to_vec(), mip))
+}
+
+pub(crate) fn read_vtex_archive_rgba_level(
+    archive: &VpkArchive,
+    name: &str,
+    min_edge: u32,
+) -> Result<VtexLevel> {
+    let path = if name.ends_with("_c") {
+        name.to_owned()
+    } else {
+        format!("{name}_c")
+    };
+    let mut level = read_vtex_archive_level(archive, &path, min_edge)?;
+    level.data = decode_pixels(
+        level.format,
+        level.width as usize,
+        level.height as usize,
+        &level.data,
+    )?;
+    level.format = 4;
+    Ok(level)
 }
 
 pub(crate) fn read_vtex_level(bytes: &[u8], min_edge: u32) -> Result<VtexLevel> {

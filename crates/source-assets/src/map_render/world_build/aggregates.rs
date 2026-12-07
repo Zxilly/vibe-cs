@@ -1,0 +1,186 @@
+//! Clutter instance and aggregate mesh fragment assembly for world nodes.
+use std::collections::HashMap;
+
+use crate::{Kv3Value, Result};
+
+use super::{
+    Assembler, AssetSource, Placement, Transform,
+    assembler::{skin, transform_clusters},
+    byte_tint, invalid, is_overlay, items, text, word,
+    super::{
+        ModelSkip, WorldVisibility,
+        model::in_lowest_level,
+        streams::Painted,
+    },
+};
+
+impl<S: AssetSource> Assembler<'_, S> {
+    pub(in crate::map_render) fn clutter(&mut self, clutter: &Kv3Value) -> Result<()> {
+        let name = text(clutter, "m_renderableModel")?;
+        if name.is_empty() {
+            return Ok(());
+        }
+        let positions = clutter.field("m_instancePositions")?.array()?;
+        let scales = clutter.field("m_instanceScales")?.array()?;
+        let rotations = clutter.field("m_InstanceOrientations32")?.array()?;
+        let tints = clutter.field("m_instanceTintSrgb")?.array()?;
+        // Only instances that a tile covers are drawn. The last index of a tile
+        // is one past its last instance.
+        let mut tiles = Vec::new();
+        let mut placements = 0_u64;
+        for tile in items(clutter, "m_tiles")? {
+            let first = tile.field("m_nFirstInstance")?.index()?;
+            let end = tile.field("m_nLastInstance")?.index()?;
+            if first > end || end > positions.len() {
+                return Err(invalid(format!("{name}: clutter tile range")));
+            }
+            placements = placements.saturating_add((end - first) as u64);
+            tiles.push(first..end);
+        }
+        // Tiles partition the instances, so together they cannot hold more.
+        if placements > positions.len() as u64 {
+            return Err(invalid(format!("{name}: clutter tiles overlap")));
+        }
+        let Some(model) = self.placed_model(name, placements)? else {
+            return Ok(());
+        };
+        let skin = skin(&model, text(clutter, "m_materialGroup")?);
+        let overlay = is_overlay(clutter.get("m_flags"))?;
+        let instance = |values: &'_ [Kv3Value], index: usize| {
+            values
+                .get(index)
+                .cloned()
+                .ok_or_else(|| invalid(format!("{name}: missing clutter instance value")))
+        };
+        for index in tiles.into_iter().flatten() {
+            #[allow(clippy::cast_possible_truncation, reason = "a model scale")]
+            let scale = instance(scales, index)?.float()? as f32;
+            let transform = Transform::instance(
+                instance(positions, index)?.vector::<3>()?,
+                word(instance(rotations, index)?.integer()?)?,
+                scale,
+            )?;
+            if transform.determinant() == 0.0 {
+                self.report.degenerate_placements += 1;
+                continue;
+            }
+            let placement = Placement {
+                transform,
+                distance_fade: None,
+                tint: byte_tint(&instance(tints, index)?)?,
+                material: "",
+                overlay,
+                overlay_order: 0,
+            };
+            self.place_meshes(&model, &placement, &skin, &[], &[], None)?;
+            self.report.clutter_instances += 1;
+        }
+        Ok(())
+    }
+
+    pub(super) fn aggregate(
+        &mut self,
+        aggregate: &Kv3Value,
+        mut visibility: Option<&mut WorldVisibility>,
+        membership: &[Kv3Value],
+    ) -> Result<()> {
+        let name = text(aggregate, "m_renderableModel")?;
+        if name.is_empty() {
+            return Ok(());
+        }
+        let fragments = aggregate.field("m_aggregateMeshes")?.array()?;
+        let placements = fragments.len() as u64;
+        let Some(model) = self.model(name)? else {
+            self.skip_model(name, ModelSkip::NotInstalled, placements);
+            return Ok(());
+        };
+        // An aggregate's model is merged for it alone and by far the largest
+        // kind, so it is not kept for later placements.
+        self.models.remove(name);
+        if model.meshes.is_empty() {
+            self.skip_model(name, ModelSkip::NoEmbeddedMeshes, placements);
+            return Ok(());
+        }
+        let mut selected = model.meshes.iter().filter(|mesh| mesh.shown);
+        let Some(mesh) = selected.next() else {
+            return Ok(());
+        };
+        if selected.next().is_some() {
+            return Err(invalid(format!(
+                "{name}: aggregate model has multiple selected meshes"
+            )));
+        }
+
+        // Levels are numbered within each LOD setup, so the most detailed one
+        // has to be found per setup.
+        let setup = |fragment: &Kv3Value| {
+            fragment
+                .get("m_nLODSetupIndex")
+                .map_or(Ok(-1), Kv3Value::integer)
+        };
+        let mask = |fragment: &Kv3Value| {
+            fragment
+                .get("m_nLODGroupMask")
+                .map_or(Ok(0), Kv3Value::unsigned)
+        };
+        let mut combined = HashMap::<i64, u64>::new();
+        for fragment in fragments {
+            *combined.entry(setup(fragment)?).or_default() |= mask(fragment)?;
+        }
+
+        let mut transforms = items(aggregate, "m_fragmentTransforms")?.iter();
+        for fragment in fragments {
+            // Transforms are consumed in order, including by fragments that are
+            // then not drawn.
+            let transform = if fragment.field("m_bHasTransform")?.boolean()? {
+                Transform::read(
+                    transforms
+                        .next()
+                        .ok_or_else(|| invalid(format!("{name}: missing fragment transform")))?,
+                )?
+            } else {
+                Transform::IDENTITY
+            };
+            if transform.determinant() == 0.0 {
+                self.report.degenerate_placements += 1;
+                continue;
+            }
+            let levels = mask(fragment)?;
+            if levels != 0 && !in_lowest_level(levels, combined[&setup(fragment)?]) {
+                self.report.lod_fragments += 1;
+                continue;
+            }
+            let draw = mesh
+                .draws
+                .get(fragment.field("m_nDrawCallIndex")?.index()?)
+                .ok_or_else(|| invalid(format!("{name}: fragment draw call index")))?;
+            let clusters = if let Some(pvs) = visibility.as_deref() {
+                pvs.volume
+                    .members(fragment, membership, true)?
+                    .unwrap_or_else(|| {
+                        transform_clusters(&pvs.volume, transform, draw.positions.iter())
+                    })
+            } else {
+                Vec::new()
+            };
+            self.place_with_visibility(
+                draw,
+                &Placement {
+                    transform,
+                    distance_fade: None,
+                    tint: fragment
+                        .get("m_vTintColor")
+                        .map_or(Ok([1.0; 4]), byte_tint)?,
+                    material: &draw.material,
+                    overlay: is_overlay(fragment.get("m_objectFlags"))?,
+                    overlay_order: 0,
+                },
+                &Painted::of(draw),
+                visibility
+                    .as_deref_mut()
+                    .map(|world| (world, clusters.as_slice())),
+            )?;
+        }
+        Ok(())
+    }
+}

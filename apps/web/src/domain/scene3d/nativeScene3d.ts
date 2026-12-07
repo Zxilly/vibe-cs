@@ -318,16 +318,58 @@ export function getNativeScene3DApi(): NativeScene3DApi {
   if (cachedTauriApi !== null && cachedTauriApi.internals === internals) {
     return cachedTauriApi.api;
   }
+  // Round decal event lists can be large; only ship them over IPC when the revision changes.
+  // The native host caches the list at `scene3d_set_frame` ingestion (not at render time), and
+  // the list is only elided once the host has acknowledged (resolved) a frame carrying that
+  // revision, so coalesced / reordered setFrame calls can never drop decals.
+  const sentDecalRevision = new Map<string, number>();
+  let decalAckGeneration = 0;
   const api: NativeScene3DApi = {
     available: true,
     info: () => internals.invoke<NativeRendererInfo>('scene3d_info'),
-    createViewport: (viewportId) => internals.invoke<void>('scene3d_create_viewport', { viewportId }),
-    destroyViewport: (viewportId) => internals.invoke<void>('scene3d_destroy_viewport', { viewportId }),
+    createViewport: (viewportId) => {
+      decalAckGeneration += 1;
+      sentDecalRevision.delete(viewportId);
+      return internals.invoke<void>('scene3d_create_viewport', { viewportId });
+    },
+    destroyViewport: (viewportId) => {
+      decalAckGeneration += 1;
+      sentDecalRevision.delete(viewportId);
+      return internals.invoke<void>('scene3d_destroy_viewport', { viewportId });
+    },
     renderFrame: (viewportId, width, height) =>
       internals.invoke<ArrayBuffer>('scene3d_render_frame', { viewportId, width, height }),
-    loadMap: (mapName) => internals.invoke<number>('scene3d_load_map', { mapName }),
-    unloadMap: () => internals.invoke<void>('scene3d_unload_map'),
-    setFrame: (viewportId, snapshot) => internals.invoke<void>('scene3d_set_frame', { viewportId, snapshot }),
+    loadMap: (mapName) => {
+      decalAckGeneration += 1;
+      sentDecalRevision.clear();
+      return internals.invoke<number>('scene3d_load_map', { mapName });
+    },
+    unloadMap: () => {
+      decalAckGeneration += 1;
+      sentDecalRevision.clear();
+      return internals.invoke<void>('scene3d_unload_map');
+    },
+    setFrame: (viewportId, snapshot) => {
+      const revision = snapshot.roundDecalRevision;
+      const hasEvents = (snapshot.roundDecalEvents?.length ?? 0) > 0;
+      if (revision !== undefined && hasEvents && sentDecalRevision.get(viewportId) === revision) {
+        return internals.invoke<void>('scene3d_set_frame', {
+          viewportId,
+          snapshot: { ...snapshot, roundDecalEvents: [] },
+        });
+      }
+      const sent = internals.invoke<void>('scene3d_set_frame', { viewportId, snapshot });
+      if (revision !== undefined && hasEvents) {
+        const generation = decalAckGeneration;
+        void sent.then(
+          () => {
+            if (generation === decalAckGeneration) sentDecalRevision.set(viewportId, revision);
+          },
+          () => undefined,
+        );
+      }
+      return sent;
+    },
     cameraInput: (viewportId, input) => internals.invoke<void>('scene3d_camera_input', { viewportId, input }),
     setQuality: (viewportId, quality) => internals.invoke<void>('scene3d_set_quality', { viewportId, quality }),
     pickPlayer: (viewportId, u, v) => internals.invoke<string | null>('scene3d_pick_player', { viewportId, u, v }),

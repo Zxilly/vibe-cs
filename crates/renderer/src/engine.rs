@@ -940,6 +940,11 @@ impl NativeSceneEngine {
     pub fn set_snapshot_for(&mut self, viewport_id: &str, snap: SceneFrameSnapshot) {
         let session = self.ensure_viewport(viewport_id);
         apply_camera_for_snapshot(&mut session.camera, &snap);
+        ingest_round_decal_events(
+            &mut session.cached_round_decal_events,
+            &mut session.cached_round_decal_revision,
+            &snap,
+        );
         session.snapshot = snap;
     }
 
@@ -5142,5 +5147,91 @@ mod viewmodel_action_tests {
         assert!((c.now_sec(768.0, 64.0, 9.0) - 3.5).abs() < 1e-9, "(tick - start_tick) / tick_rate");
         assert!((c.now_sec(768.0, 64.0, 20.0) - 3.5).abs() < 1e-9, "paused demo freezes");
         assert!((c.now_sec(f64::NAN, 64.0, 7.0) - 7.0).abs() < 1e-9);
+    }
+}
+
+/// Caches a snapshot's round decal list at ingestion time (`scene3d_set_frame`) rather than at
+/// render time. A frontend may then elide an unchanged list (empty events + same revision), and
+/// back-to-back `set_frame` calls that coalesce before a single render can never drop the only
+/// full copy of the list (the race that forced reverting 88f94d38).
+fn ingest_round_decal_events(
+    cached_events: &mut Vec<RenderCombatEvent>,
+    cached_revision: &mut Option<u64>,
+    snap: &SceneFrameSnapshot,
+) {
+    if !snap.round_decal_events.is_empty()
+        && (snap.round_decal_revision != *cached_revision || cached_events.is_empty())
+    {
+        cached_events.clone_from(&snap.round_decal_events);
+        *cached_revision = snap.round_decal_revision;
+    }
+}
+
+#[cfg(test)]
+mod round_decal_ingest_tests {
+    use super::*;
+
+    fn decal_events() -> Vec<RenderCombatEvent> {
+        serde_json::from_str(
+            r#"[{"kind":"grenadeDetonate","tick":1100.0,"grenade":"hegrenade","position":[300.0,150.0,16.0]},
+                {"kind":"grenadeDetonate","tick":1200.0,"grenade":"hegrenade","position":[10.0,20.0,16.0]}]"#,
+        )
+        .expect("decal events json")
+    }
+
+    /// Mirrors the render-time resolution in `render_frame_packet_for`.
+    fn resolves_to_cached(latest: &SceneFrameSnapshot, cached_revision: Option<u64>) -> bool {
+        latest.round_decal_events.is_empty()
+            && latest.round_decal_revision.is_some()
+            && latest.round_decal_revision == cached_revision
+    }
+
+    #[test]
+    fn back_to_back_set_frames_before_one_render_never_drop_round_decals() {
+        let events = decal_events();
+        let mut cached = Vec::new();
+        let mut cached_rev = None;
+        let full = SceneFrameSnapshot {
+            round_decal_events: events.clone(),
+            round_decal_revision: Some(7),
+            ..Default::default()
+        };
+        let elided = SceneFrameSnapshot {
+            round_decal_events: Vec::new(),
+            round_decal_revision: Some(7),
+            ..Default::default()
+        };
+        // setFrame #1 carries the full list, setFrame #2 elides it; both land before one render,
+        // so the render only ever sees `elided` as the latest snapshot.
+        ingest_round_decal_events(&mut cached, &mut cached_rev, &full);
+        ingest_round_decal_events(&mut cached, &mut cached_rev, &elided);
+        assert!(resolves_to_cached(&elided, cached_rev));
+        assert_eq!(cached.len(), events.len());
+
+        // Many more elided frames keep the cache intact.
+        for _ in 0..5 {
+            ingest_round_decal_events(&mut cached, &mut cached_rev, &elided);
+        }
+        assert_eq!(cached.len(), events.len());
+        assert_eq!(cached_rev, Some(7));
+
+        // A new revision with a new list replaces the cache.
+        let next = SceneFrameSnapshot {
+            round_decal_events: events[..1].to_vec(),
+            round_decal_revision: Some(8),
+            ..Default::default()
+        };
+        ingest_round_decal_events(&mut cached, &mut cached_rev, &next);
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached_rev, Some(8));
+
+        // An elided frame for a revision the host never received must not reuse a stale list.
+        let unknown = SceneFrameSnapshot {
+            round_decal_events: Vec::new(),
+            round_decal_revision: Some(9),
+            ..Default::default()
+        };
+        ingest_round_decal_events(&mut cached, &mut cached_rev, &unknown);
+        assert!(!resolves_to_cached(&unknown, cached_rev));
     }
 }

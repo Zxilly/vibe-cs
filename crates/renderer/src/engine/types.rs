@@ -118,6 +118,12 @@ pub struct RenderQuality {
     pub bloom_enabled: bool,
     #[serde(default = "default_fsr_sharpness")]
     pub fsr_sharpness: f32,
+    /// FSR upscale preset (`off` keeps `resolution_scale`).
+    #[serde(default, alias = "fsr")]
+    pub fsr_mode: super::upscale::FsrMode,
+    /// FSR 3 temporal vs FSR 1 spatial upscaler.
+    #[serde(default)]
+    pub upscaler_method: super::upscale::UpscalerMethod,
 }
 
 impl Default for RenderQuality {
@@ -131,6 +137,8 @@ impl Default for RenderQuality {
             pom_level: default_pom_level(),
             bloom_enabled: default_bloom_enabled(),
             fsr_sharpness: default_fsr_sharpness(),
+            fsr_mode: super::upscale::FsrMode::Off,
+            upscaler_method: super::upscale::UpscalerMethod::Temporal,
         }
     }
 }

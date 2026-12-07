@@ -17,6 +17,10 @@ mod bloom;
 mod composite;
 mod exposure;
 mod fsr1;
+mod fsr3;
+#[cfg(test)]
+mod tests_fsr3;
+pub use fsr3::Fsr3Frame;
 mod lut;
 mod pass_helpers;
 mod pipelines;
@@ -242,6 +246,9 @@ pub struct PostProcessStack {
     bloom_up_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT - 1],
     expo_buf: wgpu::Buffer,
     fsr1_buf: wgpu::Buffer,
+    fsr3: Option<fsr3::Fsr3State>,
+    fsr3_frame: Option<Fsr3Frame>,
+    fsr3_force_reset: bool,
     post_g0_buf: wgpu::Buffer,
     comp_g1_buf: wgpu::Buffer,
 
@@ -355,7 +362,11 @@ impl PostProcessStack {
 
         let bloom = self.run_bloom_pass(encoder, queue, inputs, options, &expo);
 
-        let present_hdr_view = self.run_fsr1_pass(encoder, queue, inputs);
+        let present_hdr_view = if self.prepare_fsr3(queue, inputs) {
+            self.run_fsr3_pass(encoder, queue, inputs, options)
+        } else {
+            self.run_fsr1_pass(encoder, queue, inputs)
+        };
 
         self.run_composite_pass(
             encoder,

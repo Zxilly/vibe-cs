@@ -250,6 +250,8 @@ fn multi_viewport_sessions_render_independently_and_support_msaa_modes() {
             ao_level: QualityLevel::Off,
             bloom_enabled: false,
             fsr_sharpness: 0.0,
+            fsr_mode: crate::FsrMode::default(),
+            upscaler_method: crate::UpscalerMethod::default(),
             ..RenderQuality::default()
         },
     );
@@ -260,6 +262,8 @@ fn multi_viewport_sessions_render_independently_and_support_msaa_modes() {
             ao_level: QualityLevel::High,
             bloom_enabled: true,
             fsr_sharpness: 0.35,
+            fsr_mode: crate::FsrMode::default(),
+            upscaler_method: crate::UpscalerMethod::default(),
             ..RenderQuality::default()
         },
     );

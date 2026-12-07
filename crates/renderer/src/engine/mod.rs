@@ -32,6 +32,8 @@ mod targets;
 #[cfg(test)]
 mod tests;
 mod types;
+mod upscale;
+pub(crate) mod jitter;
 mod uniforms_stage;
 mod vfx_stage;
 mod viewmodel_state;
@@ -55,6 +57,7 @@ use crate::{
 use self::{cosmetics::resolve_model_ref_parts, targets::create_offscreen_targets};
 pub use self::{
     session::ViewportSession,
+    upscale::{FsrMode, UpscalerMethod},
     types::{
         DEFAULT_VIEWPORT_ID, FrameTiming, QualityLevel, RenderQuality, ShadowMode, camera_matrices,
     },
@@ -157,10 +160,8 @@ impl NativeSceneEngine {
             session.elapsed_sec += dt_sec;
             let _ = session.camera.step_damping(dt_sec);
 
-            let scale = session.quality.resolution_scale.clamp(0.5, 1.5);
-            let render_w = ((output_w as f32 * scale).round() as u32).clamp(2, 2560);
-            let render_h = ((output_h as f32 * scale).round() as u32).clamp(2, 1440);
-            let samples = self.gpu.resolve_sample_count(session.quality.msaa_samples);
+            let (render_w, render_h) = session.quality.render_dims(output_w, output_h);
+            let samples = self.gpu.resolve_sample_count(session.quality.effective_msaa_samples());
 
             let aperture = compute_aperture_rect(
                 session.camera.mode,
@@ -171,7 +172,20 @@ impl NativeSceneEngine {
             session.last_aspect = aperture.scene_aspect;
             session.last_aperture = aperture.uv;
 
-            let cam = session.camera.matrices(aperture.scene_aspect);
+            let mut cam = session.camera.matrices(aperture.scene_aspect);
+            if session.quality.fsr3_temporal_active() {
+                let key = jitter::HistoryKey {
+                    eye: cam.eye,
+                    forward: cam.forward,
+                    dims: [render_w, render_h, output_w, output_h],
+                    map_generation: 0,
+                };
+                let vp_px = [aperture.vp_w, aperture.vp_h];
+                let ratio = session.quality.upscale_ratio();
+                let _ = session.temporal.begin_frame(&mut cam, key, vp_px, ratio);
+            } else {
+                session.temporal.clear();
+            }
             let clip_plane = cutaway_clip_plane(&session.snapshot, session.camera.mode);
             let is_pov = is_pov_mode(session.camera.mode, &session.snapshot);
             (

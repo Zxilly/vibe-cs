@@ -319,6 +319,7 @@ impl NativeSceneEngine {
                 full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
                 fire_bloom_view: has_fire_bloom.then_some(&targets.fire_bloom_view),
             };
+            session.post.set_fsr3_frame(session.temporal.current);
             session.post.execute_with_options(
                 &mut encoder,
                 &self.gpu.queue,

@@ -34,7 +34,7 @@ pub use camera::{
     source_quat_to_forward_up,
 };
 pub use engine::{
-    DEFAULT_VIEWPORT_ID, NativeSceneEngine, QualityLevel, RenderQuality, ShadowMode,
+    DEFAULT_VIEWPORT_ID, FsrMode, UpscalerMethod, NativeSceneEngine, QualityLevel, RenderQuality, ShadowMode,
     ViewportSession,
 };
 pub use gpu::{GpuContext, GpuError};

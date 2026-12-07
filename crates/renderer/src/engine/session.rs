@@ -28,6 +28,8 @@ use super::{
 
 /// Independent per-viewport rendering session with isolated transient GPU/VFX/post/animation state.
 pub struct ViewportSession {
+    /// FSR 3 temporal jitter / history state.
+    pub(crate) temporal: super::jitter::TemporalHistory,
     pub camera: CameraRig,
     pub snapshot: SceneFrameSnapshot,
     pub quality: RenderQuality,
@@ -132,6 +134,7 @@ impl ViewportSession {
             elapsed_sec: 0.0,
             framed_map: None,
             post,
+            temporal: super::jitter::TemporalHistory::default(),
             lut_generation: 0,
             anim_manager: PlayerAnimManager::new(),
             ragdoll_manager: RagdollManager::new(),

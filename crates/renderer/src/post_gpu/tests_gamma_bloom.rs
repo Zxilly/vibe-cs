@@ -120,6 +120,8 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
             ao_level: QualityLevel::Off,
             bloom_enabled: false,
             fsr_sharpness: 0.0,
+            fsr_mode: crate::FsrMode::default(),
+            upscaler_method: crate::UpscalerMethod::default(),
             exposure_bias: 1.0,
             ..RenderQuality::default()
         },

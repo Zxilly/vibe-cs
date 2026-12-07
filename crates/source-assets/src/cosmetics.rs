@@ -1,4 +1,8 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
+};
 
 use crate::{
     Cs2AssetStore, DecodedVtexImage, Result, SourceAssetError, VtexDecodeLimits,
@@ -81,7 +85,74 @@ impl CosmeticCatalog {
     }
 }
 
+/// What the player assets read of `items_game`: no localisation, no images.
+#[derive(Debug, Default)]
+pub(crate) struct ItemSchema {
+    pub(crate) items: BTreeMap<u16, SchemaItem>,
+    pub(crate) paint_kits: BTreeMap<u32, SchemaPaintKit>,
+    pub(crate) stickers: BTreeMap<u32, String>,
+    pub(crate) charms: BTreeMap<u32, String>,
+}
+
+/// One item definition, its prefabs resolved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SchemaItem {
+    /// Such as `weapon_ak47` or `customplayer_ct_map_based`.
+    pub(crate) name: String,
+    /// The third-person model, such as `weapons/models/ak47/weapon_rif_ak47.vmdl`.
+    pub(crate) model_player: Option<String>,
+    /// `visuals/player_animation_extension`, such as `ak`.
+    pub(crate) animation_extension: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct SchemaPaintKit {
+    pub(crate) name: String,
+    /// The skin is laid out for the model's `body_legacy` mesh group.
+    pub(crate) use_legacy_model: bool,
+    pub(crate) composite_material_path: Option<String>,
+    /// What an item's wear of 0 and 1 stand for; a kit that leaves one out
+    /// takes that of kit 0, as the game does.
+    pub(crate) wear_remap_min: f32,
+    pub(crate) wear_remap_max: f32,
+}
+
+type ItemSchemaCache = Mutex<HashMap<(PathBuf, u32), Arc<ItemSchema>>>;
+
+static ITEM_SCHEMA_CACHE: OnceLock<ItemSchemaCache> = OnceLock::new();
+
 impl Cs2AssetStore {
+    /// The item definitions, paint kits, stickers, and charms of the installed
+    /// game's item schema, parsed on first use and cached per installation.
+    pub(crate) fn item_schema(&self) -> Result<Arc<ItemSchema>> {
+        let package = self
+            .package()
+            .ok_or_else(|| SourceAssetError::EntryNotFound(ITEMS_GAME_PATH.to_owned()))?;
+        let entry = package
+            .entry(ITEMS_GAME_PATH)?
+            .ok_or_else(|| SourceAssetError::EntryNotFound(ITEMS_GAME_PATH.to_owned()))?;
+        let key = (self.content_root().to_path_buf(), entry.crc32());
+        let cache = ITEM_SCHEMA_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        if let Ok(guard) = cache.lock()
+            && let Some(schema) = guard.get(&key)
+        {
+            return Ok(Arc::clone(schema));
+        }
+        let bytes = package.read(ITEMS_GAME_PATH)?;
+        enforce_catalog_size(
+            "cosmetic item schema",
+            bytes.len(),
+            MAXIMUM_ITEMS_GAME_BYTES,
+        )?;
+        let schema = Arc::new(item_schema(&parse_key_values(&decode_catalog_text(
+            &bytes,
+        )?)?)?);
+        if let Ok(mut guard) = cache.lock() {
+            return Ok(Arc::clone(guard.entry(key).or_insert_with(|| Arc::clone(&schema))));
+        }
+        Ok(schema)
+    }
+
     /// Builds a bounded catalog from the locally installed game's public item schema.
     pub fn cosmetic_catalog(&self) -> Result<CosmeticCatalog> {
         self.cosmetic_catalog_for_locale("en-US")
@@ -539,6 +610,88 @@ fn build_catalog(
     })
 }
 
+fn item_schema(schema: &KvValue) -> Result<ItemSchema> {
+    let root = schema.child("items_game").unwrap_or(schema);
+    let section = |name: &str| {
+        root.child(name)
+            .and_then(KvValue::object)
+            .ok_or_else(|| catalog_error(0, format!("items_game.{name} is missing")))
+    };
+    let prefabs = section("prefabs")?;
+    let mut items = BTreeMap::new();
+    for (raw_id, item) in section("items")? {
+        let (Ok(id), Some(_)) = (raw_id.parse::<u16>(), item.object()) else {
+            continue;
+        };
+        let Some(name) = resolve_field(item, prefabs, "name", 0) else {
+            continue;
+        };
+        items.insert(
+            id,
+            SchemaItem {
+                name,
+                model_player: resolve_field(item, prefabs, "model_player", 0),
+                animation_extension: resolve_path(
+                    item,
+                    prefabs,
+                    &["visuals", "player_animation_extension"],
+                    0,
+                ),
+            },
+        );
+    }
+    let kits = section("paint_kits")?;
+    let default = kits.get("0");
+    let fallback =
+        |key: &str, value: f32| default.map_or(value, |kit| parsed_float(kit, key, value));
+    let (default_min, default_max) = (
+        fallback("wear_remap_min", 0.0),
+        fallback("wear_remap_max", 1.0),
+    );
+    let mut paint_kits = BTreeMap::new();
+    for (raw_id, kit) in kits {
+        let (Ok(id), Some(name)) = (
+            raw_id.parse::<u32>(),
+            kit.child("name").and_then(KvValue::text),
+        ) else {
+            continue;
+        };
+        paint_kits.insert(
+            id,
+            SchemaPaintKit {
+                name: name.to_owned(),
+                use_legacy_model: kit.child("use_legacy_model").and_then(KvValue::text)
+                    == Some("1"),
+                composite_material_path: kit
+                    .child("composite_material_path")
+                    .and_then(KvValue::text)
+                    .filter(|path| !path.is_empty())
+                    .map(str::to_owned),
+                wear_remap_min: parsed_float(kit, "wear_remap_min", default_min),
+                wear_remap_max: parsed_float(kit, "wear_remap_max", default_max),
+            },
+        );
+    }
+    let names = |section_name, path_key| {
+        root.child(section_name)
+            .and_then(KvValue::object)
+            .into_iter()
+            .flatten()
+            .filter_map(|(key, value)| {
+                Some((key.parse().ok()?, value.child(path_key)?.text()?.to_owned()))
+            })
+            .collect()
+    };
+    let stickers = names("sticker_kits", "sticker_material");
+    let charms = names("keychain_definitions", "pedestal_display_model");
+    Ok(ItemSchema {
+        items,
+        paint_kits,
+        stickers,
+        charms,
+    })
+}
+
 fn localization_tokens(root: &KvValue) -> BTreeMap<String, String> {
     let tokens = root
         .child("lang")
@@ -704,6 +857,57 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert_eq!(items.get("1").and_then(KvValue::text), Some("first"));
         assert_eq!(items.get("2").and_then(KvValue::text), Some("second"));
+    }
+
+    #[test]
+    fn reads_the_item_schema_through_prefabs() {
+        let parsed = parse_key_values(
+            r#""items_game" {
+                "prefabs" {
+                    "rifle" { "visuals" { "weapon_type" "Rifle" } }
+                    "weapon_ak47_prefab" {
+                        "prefab" "rifle"
+                        "model_player" "weapons/models/ak47/weapon_rif_ak47.vmdl"
+                        "visuals" { "player_animation_extension" "ak" }
+                    }
+                }
+                "items" {
+                    "7" { "name" "weapon_ak47" "prefab" "weapon_ak47_prefab" }
+                    "default" { "name" "ignored" }
+                }
+                "paint_kits" {
+                    "0" { "name" "default" "wear_remap_min" "0.06" "wear_remap_max" "0.8" }
+                    "180" { "name" "cu_fireserpent" "use_legacy_model" "1" "wear_remap_max" "0.76" }
+                }
+                "paint_kits" {
+                    "1171" { "name" "cu_inheritance" "composite_material_path" "a/b.vcompmat" }
+                }
+            }"#,
+        )
+        .expect("parse");
+        let schema = item_schema(&parsed).expect("schema");
+        assert_eq!(
+            schema.items.get(&7),
+            Some(&SchemaItem {
+                name: "weapon_ak47".to_owned(),
+                model_player: Some("weapons/models/ak47/weapon_rif_ak47.vmdl".to_owned()),
+                animation_extension: Some("ak".to_owned()),
+            })
+        );
+        assert_eq!(schema.items.len(), 1);
+        let serpent = &schema.paint_kits[&180];
+        assert!(serpent.use_legacy_model);
+        assert_eq!(
+            (serpent.wear_remap_min, serpent.wear_remap_max),
+            (0.06, 0.76)
+        );
+        let inheritance = &schema.paint_kits[&1171];
+        assert!(!inheritance.use_legacy_model);
+        assert_eq!(
+            inheritance.composite_material_path.as_deref(),
+            Some("a/b.vcompmat")
+        );
+        assert_eq!(inheritance.wear_remap_max, 0.8);
     }
 
     #[test]

@@ -1,60 +1,57 @@
-//! Direct in-memory CS2 agent, weapon, and animation clip loader for `vibe-cs-renderer`.
+//! Direct in-memory CS2 agent, glove, weapon skin, sticker, accessory,
+//! first-person viewmodel, and full Animgraph2 animation kit loader for `vibe-cs-renderer`.
 //!
-//! Reads third-person agent models (CT SAS, T Phoenix), third-person weapon models (AK-47, M4A4,
-//! M4A1-S, AWP, pistols, SMGs, knives, C4, grenades), and Animgraph2 skeleton/clips directly from
-//! `pak01_dir.vpk` with zero intermediate `.vskm`/`.vpkt` container serialization.
+//! Reads agents (`m_nPawnCharacterDefIndex`), custom gloves with 4-layer `.vcompmat`
+//! textile/wear baking, weapons with `.vcompmat` paint kit recipes, 5-slot UV2 stickers
+//! (including holo/glitter/foil finishes), physical StatTrak/NameTag/Charm sub-meshes,
+//! MDAT attachments, and full Animgraph2 skeletons/clips directly from `pak01_dir.vpk`
+//! into Rust structs with zero intermediate `.vskm`/`.vpkt` container serialization.
 
+mod decorations;
+mod items;
+mod kit;
 mod nm;
+mod skinned;
+mod skins;
+mod stickers;
+#[cfg(test)]
+mod tests;
+mod types;
 
 use std::collections::HashMap;
 
 use rayon::prelude::*;
 
-use crate::{
-    AlphaMode, Cs2AssetStore, Encoding, NativeMip, NativeTexture, Resource, Result,
-    SourceAssetError, VpkArchive,
-    cosmetics::{ITEMS_GAME_PATH, KvValue, decode_catalog_text, parse_key_values},
-    decode_kv3, decode_vtex_mask_chain, decode_vtex_mip_chain,
-    map_render::{
-        model::{Mesh, Model, Skinning},
-        pose::{Motion, world},
-    },
-    material::{self, ResolvedMaterial},
-    read_compiled_resource,
-    vtex::{TextureUse, decode_model_rg, decode_vtex_linear_chain},
+pub use types::{
+    NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
+    NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams,
+    NativeIronsightOpacity, NativeKitSkeleton, NativeModelAttachment, NativeModelRole,
+    NativeMotion, NativePoseClass, NativePoseClip, NativePoseTrack, NativeSkinScattering,
+    NativeSkinnedModel, NativeWeaponDelta, NativeWeaponEntry, NativeWeaponLabel,
+    NativeWeaponReload,
 };
 
-const WORLD_SKELETON: &str = "animation/skeletons/characters/worldmodel.vnmskel";
+use skinned::{Colour, assemble, assemble_parts, inverse_bind_world_rows};
+use skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint};
+
+use crate::{
+    Cs2AssetStore, Resource, Result, SourceAssetError, VpkArchive, decode_kv3,
+    map_render::model::{Mesh, Model, Skinning},
+    read_compiled_resource,
+};
+
 const DEFAULT_CT_AGENT_ID: u16 = 5037; // ctm_sas
 const DEFAULT_T_AGENT_ID: u16 = 5036; // tm_phoenix
 const FALLBACK_CT_MODEL: &str = "agents/models/ctm_sas/ctm_sas.vmdl";
 const FALLBACK_T_MODEL: &str = "agents/models/tm_phoenix/tm_phoenix.vmdl";
 
-const AGENT_TEX_EDGE: u32 = 512;
-const WEAPON_TEX_EDGE: u32 = 256;
-
-/// Essential CS2 animation clips loaded directly from `pak01_dir.vpk`.
-const STANDARD_CLIPS: &[(&str, &str)] = &[
-    ("idle_rifle", "animation/anims/world/rifle/_default_rifle/idle_rifle.vnmclip"),
-    (
-        "idle_crouch_rifle",
-        "animation/anims/world/rifle/_default_rifle/idle_crouch_rifle.vnmclip",
-    ),
-    ("run_rifle", "animation/anims/world/rifle/_default_rifle/run_n_rifle.vnmclip"),
-    ("idle_pistol", "animation/anims/world/pistol/_default_pistol/idle_pistol.vnmclip"),
-    (
-        "idle_crouch_pistol",
-        "animation/anims/world/pistol/_default_pistol/idle_crouch_pistol.vnmclip",
-    ),
-    ("run_pistol", "animation/anims/world/pistol/_default_pistol/run_n_pistol.vnmclip"),
-    ("idle_knife", "animation/anims/world/knife/_default_knife/idle_knife.vnmclip"),
-    (
-        "idle_crouch_knife",
-        "animation/anims/world/knife/_default_knife/idle_crouch_knife.vnmclip",
-    ),
-    ("run_knife", "animation/anims/world/knife/_default_knife/run_n_knife.vnmclip"),
-    ("death", "animation/anims/world/rifle/_default_rifle/death_chest_a.vnmclip"),
-];
+const AGENT_EDGE: u32 = 512;
+const WEAPON_EDGE: u32 = 256;
+const VIEWMODEL_EDGE: u32 = 1024;
+const WEAPON_FINISH_EDGE: u32 = 2048;
+const LEGACY_BODY: &str = "body_legacy";
+const HD_BODY: &str = "body_hd";
+const WEAPON_ROOT: &str = "weapon";
 
 /// Competitive CS2 weapons and equipment preloaded for third-person player hands & C4.
 const STANDARD_WEAPONS: &[&str] = &[
@@ -97,645 +94,581 @@ const STANDARD_WEAPONS: &[&str] = &[
     "weapon_decoy",
 ];
 
-#[derive(Debug, Clone, Copy)]
-pub struct NativeBoneTransform {
-    pub rotation: [f32; 4],
-    pub translation: [f32; 3],
-    pub scale: f32,
-}
-
-impl From<Motion> for NativeBoneTransform {
-    fn from(m: Motion) -> Self {
-        Self {
-            rotation: m.rotation,
-            translation: m.translation,
-            scale: m.scale,
-        }
+pub(super) fn kit_invalid(message: impl Into<String>) -> SourceAssetError {
+    SourceAssetError::InvalidResource {
+        offset: 0,
+        message: format!("animation kit: {}", message.into()),
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct NativeActorBone {
-    pub name: String,
-    pub parent: Option<usize>,
-    pub bind: NativeBoneTransform,
+pub(super) fn model_invalid(message: impl Into<String>) -> SourceAssetError {
+    SourceAssetError::InvalidResource {
+        offset: 0,
+        message: format!("actor model: {}", message.into()),
+    }
 }
 
-#[derive(Debug, Clone)]
-pub struct NativeActorMaterial {
-    pub albedo: Option<usize>,
-    pub normal: Option<usize>,
-    pub ao: Option<usize>,
-    pub ao_channel: u8,
-    pub alpha_cutout: bool,
-    pub alpha_cutoff: f32,
-    pub two_sided: bool,
-    pub metalness: f32,
-    pub reflectance: f32,
-    pub tint: [f32; 4],
+/// The game package and item schema backing an in-memory build.
+pub(super) struct Source<'a> {
+    store: &'a Cs2AssetStore,
+    package: &'a VpkArchive,
 }
 
-#[derive(Debug, Clone, Copy)]
-pub struct NativeActorDraw {
-    pub first_index: u32,
-    pub index_count: u32,
-    pub material: usize,
+impl Source<'_> {
+    /// A compiled resource by its source name, such as `a/b.vmdl`.
+    fn read(&self, name: &str) -> Result<Vec<u8>> {
+        read_compiled_resource(&[self.package], name)
+    }
+
+    fn schema(&self) -> Result<std::sync::Arc<crate::cosmetics::ItemSchema>> {
+        self.store.item_schema()
+    }
 }
 
-/// Complete in-memory CS2 skinned (or rigid weapon) model with GPU-ready BC textures.
-#[derive(Debug, Clone)]
-pub struct NativeSkinnedModel {
-    pub bones: Vec<NativeActorBone>,
-    /// Per-bone inverse bind matrix in Source space (row-major 3x4).
-    pub inverse_binds: Vec<[[f32; 4]; 3]>,
-    pub positions: Vec<[f32; 3]>,
-    pub normals: Vec<[f32; 3]>,
-    pub uvs: Vec<[f32; 2]>,
-    pub joints: Vec<[u8; 4]>,
-    pub weights: Vec<[u8; 4]>,
-    pub indices: Vec<u32>,
-    pub draws: Vec<NativeActorDraw>,
-    pub materials: Vec<NativeActorMaterial>,
-    pub textures: Vec<NativeTexture>,
-    /// For weapons: inverse bind of the weapon's root/hand bone (row-major 3x4) to snap into `weapon_hand_r`.
-    pub attach_inv_bind: [[f32; 4]; 3],
-}
-
-#[derive(Debug, Clone)]
-pub struct NativePoseClip {
-    pub duration: f32,
-    /// `frames[frame_idx][skeleton_bone_idx]` in parent-local Source coordinates.
-    pub frames: Vec<Vec<NativeBoneTransform>>,
-}
-
-/// Ready-to-upload CS2 agents, weapons, and animation clips loaded directly from `pak01_dir.vpk`.
-#[derive(Debug)]
-pub struct NativeActorPack {
-    pub skeleton_names: Vec<String>,
-    pub skeleton_parents: Vec<Option<usize>>,
-    pub skeleton_bind: Vec<NativeBoneTransform>,
-    pub clips: HashMap<String, NativePoseClip>,
-    pub ct_agent: NativeSkinnedModel,
-    pub t_agent: NativeSkinnedModel,
-    pub weapons: HashMap<String, NativeSkinnedModel>,
+pub(super) fn with_source<T>(
+    store: &Cs2AssetStore,
+    build: impl FnOnce(&Source) -> Result<T>,
+) -> Result<T> {
+    let package = store
+        .package()
+        .ok_or_else(|| SourceAssetError::EntryNotFound("pak01_dir.vpk".to_owned()))?;
+    build(&Source {
+        store,
+        package: &package,
+    })
 }
 
 impl Cs2AssetStore {
-    /// Loads real CS2 CT/T agent models, competitive 3D weapon models, and Animgraph2 clips
-    /// directly from the local `pak01_dir.vpk` into memory for `vibe-cs-renderer`.
+    /// Loads the complete in-memory Animgraph2 animation kit (`worldmodel.vnmskel`,
+    /// `viewmodel.vnmskel`, weapon rigs, all 3 pose classes with 8-direction gaits,
+    /// stances, and actions with planted-foot stride calibration, per-weapon additive
+    /// deltas, world and viewmodel action clips with clip events, and the weapon table).
+    pub fn load_native_animation_kit(&self) -> Result<NativeAnimationKit> {
+        with_source(self, kit::build)
+    }
+
+    /// Loads any CS2 agent (`m_nPawnCharacterDefIndex`) directly into memory, supporting
+    /// `mesh_group_mask`, custom gloves with 4-layer `.vcompmat` paint/wear baking, and
+    /// 1024px first-person viewmodel arms (`firstperson_default` / `firstperson_hide_default_gloves`).
+    pub fn load_native_agent(
+        &self,
+        character_def: u16,
+        mesh_group_mask: Option<u64>,
+        glove: Option<(u16, u32, u32, f32)>,
+        first_person: bool,
+    ) -> Result<NativeSkinnedModel> {
+        with_source(self, |source| {
+            let role = if first_person {
+                NativeModelRole::FirstPerson
+            } else {
+                NativeModelRole::ThirdPerson
+            };
+            load_agent_from_source(source, character_def, None, mesh_group_mask, glove, role)
+        })
+    }
+
+    /// Loads any CS2 weapon directly into memory with full `.vcompmat` paint kit baking,
+    /// `PaintRandom` pattern seed and wear, automatic `body_legacy`/`body_hd` selection,
+    /// 5-slot UV2 sticker projection (including holo/glitter/foil finish masks), physical
+    /// StatTrak/NameTag/Charm sub-meshes, MDAT attachments, and 2048px first-person quality.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "weapon item, skin, stickers, accessories, and view role"
+    )]
+    pub fn load_native_weapon(
+        &self,
+        item_def: u16,
+        paint: Option<(u32, u32, f32)>,
+        stickers: [Option<[u32; 7]>; 5],
+        stattrak: bool,
+        nametag: bool,
+        charm: Option<(u32, Option<[f32; 3]>)>,
+        first_person: bool,
+    ) -> Result<NativeSkinnedModel> {
+        with_source(self, |source| {
+            let role = if first_person {
+                NativeModelRole::FirstPerson
+            } else {
+                NativeModelRole::ThirdPerson
+            };
+            load_weapon_from_source(
+                source,
+                item_def,
+                paint,
+                stickers,
+                stattrak,
+                nametag,
+                charm,
+                role,
+            )
+        })
+    }
+
+    /// Loads default CS2 CT/T agent models, competitive 3D weapon models, and the full
+    /// Animgraph2 animation kit directly from local `pak01_dir.vpk` into memory for
+    /// `vibe-cs-renderer`.
     pub fn load_native_actor_pack(&self) -> Result<NativeActorPack> {
-        let package = self
-            .package()
-            .ok_or_else(|| SourceAssetError::EntryNotFound("pak01_dir.vpk".to_owned()))?;
+        with_source(self, |source| {
+            let schema = source.schema()?;
 
-        // 1. Parse `items_game.txt` for canonical CT SAS, T Phoenix, and weapon `model_player` paths.
-        let model_paths = resolve_item_model_paths(&package).unwrap_or_default();
-        let ct_path = model_paths
-            .by_id
-            .get(&DEFAULT_CT_AGENT_ID)
-            .cloned()
-            .unwrap_or_else(|| FALLBACK_CT_MODEL.to_owned());
-        let t_path = model_paths
-            .by_id
-            .get(&DEFAULT_T_AGENT_ID)
-            .cloned()
-            .unwrap_or_else(|| FALLBACK_T_MODEL.to_owned());
+            // 1. Load full Animgraph2 animation kit (worldmodel + viewmodel + weapon rigs + clips).
+            let kit = kit::build(source)?;
+            let world_skel = kit
+                .world_skeleton()
+                .ok_or_else(|| kit_invalid("missing worldmodel skeleton"))?;
+            let skeleton_names = world_skel.names.clone();
+            let skeleton_parents = world_skel.parents.clone();
+            let skeleton_bind = world_skel.bind.clone();
 
-        // 2. Read Animgraph2 worldmodel skeleton and core stance/locomotion clips.
-        let skel_bytes = read_compiled_resource(&[&package], WORLD_SKELETON)?;
-        let skel = nm::Skeleton::read(&skel_bytes)?;
-        let clip_pairs: Vec<(String, NativePoseClip)> = STANDARD_CLIPS
-            .par_iter()
-            .filter_map(|&(key, path)| {
-                let bytes = read_compiled_resource(&[&package], path).ok()?;
-                let clip = nm::Clip::read(&bytes).ok()?;
-                if clip.frames.is_empty() {
-                    return None;
+            // Populate legacy `clips` map for existing renderer code (including compatibility aliases).
+            let mut clips = HashMap::with_capacity(kit.class_clips.len() + 4);
+            for clip in &kit.class_clips {
+                let pose_clip = NativePoseClip {
+                    duration: clip.duration.max(0.01),
+                    frames: clip.frames.clone(),
+                };
+                match (clip.class, clip.motion, clip.direction) {
+                    (NativePoseClass::Rifle, NativeMotion::Run, Some(NativeDirection::N)) => {
+                        clips.insert("run_rifle".to_owned(), pose_clip.clone());
+                    }
+                    (NativePoseClass::Pistol, NativeMotion::Run, Some(NativeDirection::N)) => {
+                        clips.insert("run_pistol".to_owned(), pose_clip.clone());
+                    }
+                    (NativePoseClass::Knife, NativeMotion::Run, Some(NativeDirection::N)) => {
+                        clips.insert("run_knife".to_owned(), pose_clip.clone());
+                    }
+                    (_, NativeMotion::Death, None) => {
+                        clips
+                            .entry("death".to_owned())
+                            .or_insert_with(|| pose_clip.clone());
+                    }
+                    _ => {}
                 }
-                let frames = clip
-                    .frames
-                    .into_iter()
-                    .map(|frame| frame.into_iter().map(NativeBoneTransform::from).collect())
-                    .collect();
-                Some((
-                    key.to_owned(),
-                    NativePoseClip {
-                        duration: clip.duration.max(0.01),
-                        frames,
-                    },
-                ))
-            })
-            .collect();
-        let clips: HashMap<String, NativePoseClip> = clip_pairs.into_iter().collect();
+                clips.insert(clip.name.clone(), pose_clip);
+            }
 
-        // 3. Load CT & T third-person agent models in parallel.
-        let (ct_res, t_res) = rayon::join(
-            || load_agent_model(&package, &ct_path),
-            || load_agent_model(&package, &t_path),
-        );
-        let ct_agent = ct_res?;
-        let t_agent = t_res?;
+            // 2. Load default CT & T third-person agent models in parallel.
+            let (ct_res, t_res) = rayon::join(
+                || {
+                    load_agent_from_source(
+                        source,
+                        DEFAULT_CT_AGENT_ID,
+                        Some(FALLBACK_CT_MODEL),
+                        None,
+                        None,
+                        NativeModelRole::ThirdPerson,
+                    )
+                },
+                || {
+                    load_agent_from_source(
+                        source,
+                        DEFAULT_T_AGENT_ID,
+                        Some(FALLBACK_T_MODEL),
+                        None,
+                        None,
+                        NativeModelRole::ThirdPerson,
+                    )
+                },
+            );
+            let ct_agent = ct_res?;
+            let t_agent = t_res?;
 
-        // 4. Load standard CS2 third-person world weapons in parallel (skipping any missing gracefully).
-        let weapon_targets: Vec<(&str, String)> = STANDARD_WEAPONS
-            .iter()
-            .filter_map(|&name| {
-                let path = model_paths.by_name.get(name)?.clone();
-                Some((name, path))
-            })
-            .collect();
-        let weapons: HashMap<String, NativeSkinnedModel> = weapon_targets
-            .par_iter()
-            .filter_map(|(name, path)| {
-                let model = load_weapon_model(&package, path).ok()?;
-                Some(((*name).to_owned(), model))
-            })
-            .collect();
+            // 3. Load standard CS2 third-person world weapons in parallel (skipping any missing).
+            let weapon_targets: Vec<(&str, u16)> = STANDARD_WEAPONS
+                .iter()
+                .filter_map(|&name| {
+                    let (&id, _) = schema.items.iter().find(|(_, item)| {
+                        item.name == name
+                            && item
+                                .model_player
+                                .as_deref()
+                                .is_some_and(|p| p.starts_with("weapons/models/"))
+                    })?;
+                    Some((name, id))
+                })
+                .collect();
+            let weapons: HashMap<String, NativeSkinnedModel> = weapon_targets
+                .par_iter()
+                .filter_map(|&(name, item_def)| {
+                    let model = load_weapon_from_source(
+                        source,
+                        item_def,
+                        None,
+                        [None; 5],
+                        false,
+                        false,
+                        None,
+                        NativeModelRole::ThirdPerson,
+                    )
+                    .ok()?;
+                    Some((name.to_owned(), model))
+                })
+                .collect();
 
-        Ok(NativeActorPack {
-            skeleton_names: skel.names,
-            skeleton_parents: skel.parents,
-            skeleton_bind: skel.bind.into_iter().map(NativeBoneTransform::from).collect(),
-            clips,
-            ct_agent,
-            t_agent,
-            weapons,
+            Ok(NativeActorPack {
+                skeleton_names,
+                skeleton_parents,
+                skeleton_bind,
+                clips,
+                kit,
+                ct_agent,
+                t_agent,
+                weapons,
+            })
         })
     }
 }
 
-#[derive(Default)]
-struct ResolvedItemModels {
-    by_id: HashMap<u16, String>,
-    by_name: HashMap<String, String>,
-}
-
-fn resolve_item_model_paths(package: &VpkArchive) -> Result<ResolvedItemModels> {
-    let bytes = package.read(ITEMS_GAME_PATH)?;
-    let text = decode_catalog_text(&bytes)?;
-    let root = parse_key_values(&text)?;
-    let Some(items_game) = root.child("items_game") else {
-        return Ok(ResolvedItemModels::default());
-    };
-    let prefabs = items_game.child("prefabs").and_then(KvValue::object);
-    let Some(items) = items_game.child("items").and_then(KvValue::object) else {
-        return Ok(ResolvedItemModels::default());
-    };
-
-    let mut out = ResolvedItemModels::default();
-    for (id_str, item) in items {
-        let Some(name) = item.child("name").and_then(KvValue::text) else {
-            continue;
+fn load_agent_from_source(
+    source: &Source,
+    character: u16,
+    fallback_path: Option<&str>,
+    mesh_group_mask: Option<u64>,
+    glove: Option<(u16, u32, u32, f32)>,
+    role: NativeModelRole,
+) -> Result<NativeSkinnedModel> {
+    let schema = source.schema()?;
+    let model_path = schema
+        .items
+        .get(&character)
+        .and_then(|item| item.model_player.as_deref())
+        .filter(|model| model.starts_with("agents/models/"))
+        .or(fallback_path)
+        .ok_or_else(|| model_invalid(format!("item {character} is not an agent")))?;
+    let model_bytes = source.read(model_path)?;
+    let model = parse_model_bytes(&model_bytes, model_path)?;
+    let glove_item = glove.and_then(|(item, ..)| {
+        schema
+            .items
+            .get(&item)?
+            .model_player
+            .as_deref()
+            .filter(|path| path.starts_with("agents/models/shared/arms/"))
+    });
+    let glove_model = glove_item
+        .map(|path| read_model(source, path))
+        .transpose()?;
+    let first_person = role == NativeModelRole::FirstPerson;
+    let groups = if first_person {
+        let group = if glove_model.is_some() {
+            "firstperson_hide_default_gloves"
+        } else {
+            "firstperson_default"
         };
-        let Some(model_player) = resolve_kv_field(item, prefabs, "model_player", 0) else {
-            continue;
+        Some(require_group(&model, group)?)
+    } else {
+        agent_groups(&model, mesh_group_mask, glove_model.is_some())
+    };
+    let meshes = group_meshes(&model, groups);
+    let paint = glove.and_then(|(_, kit, seed, wear)| {
+        Some((schema.paint_kits.get(&kit)?.name.as_str(), seed, wear))
+    });
+    let colour = GlovePaint {
+        package: source.package,
+        paint,
+        edge: if first_person {
+            VIEWMODEL_EDGE
+        } else {
+            WEAPON_EDGE
+        },
+    };
+    let glove_meshes = glove_model
+        .as_ref()
+        .map(|gloves| {
+            let groups = first_person
+                .then(|| require_group(gloves, "firstperson_default"))
+                .transpose()?;
+            Ok(group_meshes(gloves, groups))
+        })
+        .transpose()?;
+    let arms_edge = if first_person {
+        VIEWMODEL_EDGE
+    } else {
+        AGENT_EDGE
+    };
+    let mut parts = vec![(&model, meshes.as_slice(), arms_edge)];
+    if let Some((glove_model, glove_meshes)) = glove_model.as_ref().zip(glove_meshes.as_ref()) {
+        parts.push((glove_model, glove_meshes.as_slice(), colour.edge));
+    }
+    let mut assembled = assemble_parts(source, &model, &parts, false, &colour)?;
+    model_metadata(
+        &mut assembled,
+        model_path,
+        &model_bytes,
+        &meshes,
+        role,
+        false,
+    )?;
+    Ok(assembled.into_model())
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "appearance inputs and the model role"
+)]
+fn load_weapon_from_source(
+    source: &Source,
+    item: u16,
+    paint: Option<(u32, u32, f32)>,
+    sticker_slots: [Option<[u32; 7]>; 5],
+    stattrak: bool,
+    name_tag: bool,
+    charm: Option<(u32, Option<[f32; 3]>)>,
+    role: NativeModelRole,
+) -> Result<NativeSkinnedModel> {
+    let schema = source.schema()?;
+    let model_path = schema
+        .items
+        .get(&item)
+        .and_then(|item| item.model_player.as_deref())
+        .filter(|model| model.starts_with("weapons/models/"))
+        .ok_or_else(|| model_invalid(format!("item {item} is not a weapon")))?;
+    let painted = paint
+        .filter(|&(kit, ..)| kit != 0)
+        .and_then(|(id, seed, wear)| {
+            let kit = schema.paint_kits.get(&id)?;
+            Some((
+                PaintKit {
+                    name: &kit.name,
+                    composite_material_path: kit.composite_material_path.as_deref(),
+                    wear_remap_min: kit.wear_remap_min,
+                    wear_remap_max: kit.wear_remap_max,
+                },
+                kit.use_legacy_model,
+                seed,
+                (wear * 100.0).round() / 100.0,
+            ))
+        });
+    let model_bytes = source.read(model_path)?;
+    let model = parse_model_bytes(&model_bytes, model_path)?;
+    let meshes = weapon_body(&model, painted.as_ref().map(|&(_, legacy, ..)| legacy));
+    let legacy_group = mesh_group(&model, LEGACY_BODY);
+    let legacy = meshes
+        .iter()
+        .any(|mesh| mesh.groups.is_some_and(|mask| mask & legacy_group != 0));
+    let root = model
+        .skeleton
+        .iter()
+        .position(|bone| bone.name.eq_ignore_ascii_case(WEAPON_ROOT))
+        .or_else(|| {
+            model.skeleton.iter().position(|bone| {
+                bone.name.eq_ignore_ascii_case("weapon_hand_r")
+                    || bone.name.eq_ignore_ascii_case("wpnhand_r")
+            })
+        })
+        .ok_or_else(|| model_invalid(format!("item {item} has no bone {WEAPON_ROOT}")))?;
+    let finish = painted.is_some() || sticker_slots.iter().any(Option::is_some);
+    let edge = if role == NativeModelRole::FirstPerson && finish {
+        WEAPON_FINISH_EDGE
+    } else if role == NativeModelRole::FirstPerson {
+        VIEWMODEL_EDGE
+    } else {
+        WEAPON_EDGE
+    };
+    let decals = stickers::Sticker::read(source, &model_bytes, &meshes, sticker_slots, edge)?;
+    let colour = Painted {
+        source,
+        stickers: &decals,
+        paint: painted
+            .as_ref()
+            .map(|(kit, _, seed, wear)| (kit, *seed, *wear)),
+        edge,
+    };
+    let mut assembled = assemble(source, &model, &meshes, false, edge, &colour)?;
+    model_metadata(
+        &mut assembled,
+        model_path,
+        &model_bytes,
+        &meshes,
+        role,
+        true,
+    )?;
+    assembled.attach_inv_bind = inverse_bind_world_rows(&assembled.bones, root);
+    decorations::assemble_weapon_accessories(
+        source,
+        &model,
+        legacy,
+        &decorations::Accessories {
+            stattrak,
+            name_tag,
+            charm,
+        },
+        edge.min(VIEWMODEL_EDGE),
+        &mut assembled,
+    )?;
+    Ok(assembled.into_model())
+}
+
+fn model_metadata(
+    assembled: &mut skinned::Assembled,
+    path: &str,
+    bytes: &[u8],
+    meshes: &[&Mesh],
+    role: NativeModelRole,
+    weapon: bool,
+) -> Result<()> {
+    let resource = Resource::parse(bytes)?;
+    let data = decode_kv3(resource.required(*b"DATA")?.data)?;
+    let rig_refs = data
+        .get("m_vecNmSkeletonRefs")
+        .map(crate::Kv3Value::array)
+        .transpose()?
+        .unwrap_or_default();
+    let rig = rig_refs.iter().find_map(|value| {
+        let path = value.string().ok()?;
+        let matches = if weapon {
+            path.starts_with("animation/skeletons/weapons/")
+        } else if role == NativeModelRole::FirstPerson {
+            path == kit::VIEWMODEL
+        } else {
+            path == kit::SKELETON
         };
-        let normalized = model_player.replace('\\', "/");
-        if let Ok(id) = id_str.parse::<u16>() {
-            out.by_id.insert(id, normalized.clone());
-        }
-        out.by_name.entry(name.to_owned()).or_insert(normalized);
-    }
-    Ok(out)
+        matches.then(|| path.to_owned())
+    });
+    assembled.role = role;
+    path.clone_into(&mut assembled.model_path);
+    assembled.rig = rig;
+    assembled.attachments = decorations::selected_attachments(&resource, meshes, &assembled.bones)?;
+    Ok(())
 }
 
-fn resolve_kv_field<'a>(
-    node: &'a KvValue,
-    prefabs: Option<&'a std::collections::BTreeMap<String, KvValue>>,
-    field: &str,
-    depth: usize,
-) -> Option<&'a str> {
-    if depth > 12 {
-        return None;
-    }
-    if let Some(val) = node.child(field).and_then(KvValue::text)
-        && !val.is_empty()
-    {
-        return Some(val);
-    }
-    let prefabs = prefabs?;
-    let prefab_list = node.child("prefab").and_then(KvValue::text)?;
-    for prefab_name in prefab_list.split_whitespace() {
-        if let Some(prefab) = prefabs.get(prefab_name)
-            && let Some(val) = resolve_kv_field(prefab, Some(prefabs), field, depth + 1)
-        {
-            return Some(val);
-        }
-    }
-    None
-}
-
-fn mesh_group_bit(model: &Model, name: &str) -> u64 {
+fn mesh_group(model: &Model, name: &str) -> u64 {
     model
         .mesh_groups
         .iter()
         .take(64)
-        .position(|g| g.rsplit_once("#&").map_or(g.as_str(), |(_, label)| label) == name)
-        .map_or(0, |idx| 1u64 << idx)
+        .position(|group| {
+            group
+                .rsplit_once("#&")
+                .map_or(group.as_str(), |(_, label)| label)
+                == name
+        })
+        .map_or(0, |index| 1 << index)
 }
 
-fn load_agent_model(package: &VpkArchive, model_path: &str) -> Result<NativeSkinnedModel> {
-    let bytes = read_compiled_resource(&[package], model_path)?;
-    let model = Model::parse(&bytes, Skinning::Read)?;
-    let tp_group = mesh_group_bit(&model, "thirdperson_default");
-    let meshes: Vec<&Mesh> = model
+fn require_group(model: &Model, name: &str) -> Result<u64> {
+    let mask = mesh_group(model, name);
+    if mask == 0 {
+        return Err(model_invalid(format!("missing mesh group {name}")));
+    }
+    Ok(mask)
+}
+
+fn group_meshes(model: &Model, groups: Option<u64>) -> Vec<&Mesh> {
+    model
         .meshes
         .iter()
-        .filter(|m| {
-            if tp_group != 0
-                && let Some(mask) = m.groups
-            {
-                return (mask & tp_group) != 0;
-            }
-            m.shown
+        .filter(|mesh| match groups.zip(mesh.groups) {
+            Some((groups, mask)) => mask & groups != 0,
+            None => mesh.shown,
         })
-        .collect();
-    assemble_native_model(package, &model, &meshes, false, AGENT_TEX_EDGE)
+        .collect()
 }
 
-fn load_weapon_model(package: &VpkArchive, model_path: &str) -> Result<NativeSkinnedModel> {
-    let bytes = read_compiled_resource(&[package], model_path)?;
-    let model = Model::parse(&bytes, Skinning::Read)?;
-    let has_hd = model.meshes.iter().any(|m| m.name == "body_hd");
-    let meshes: Vec<&Mesh> = model
+fn agent_groups(model: &Model, mask: Option<u64>, glove: bool) -> Option<u64> {
+    let group = |name| mesh_group(model, name);
+    let default = group("thirdperson_default");
+    let hidden = group("thirdperson_hide_default_gloves");
+    let first = group("firstperson_default") | group("firstperson_hide_default_gloves");
+    let selected = mask.filter(|mask| *mask != 0).map(|mask| {
+        let extras = mask & !(first | default | hidden);
+        let visible = mask & (default | hidden);
+        extras
+            | if visible == 0 && mask & first != 0 {
+                default
+            } else {
+                visible
+            }
+    });
+    if glove && hidden != 0 {
+        return Some((selected.unwrap_or_default() & !default) | hidden);
+    }
+    selected.filter(|mask| *mask != 0)
+}
+
+pub(super) fn read_model(source: &Source, name: &str) -> Result<Model> {
+    parse_model_bytes(&source.read(name)?, name)
+}
+
+fn parse_model_bytes(bytes: &[u8], name: &str) -> Result<Model> {
+    Model::parse(bytes, Skinning::Read).map_err(|error| model_invalid(format!("{name}: {error}")))
+}
+
+/// The meshes of one weapon body.
+pub(super) fn weapon_body(model: &Model, legacy: Option<bool>) -> Vec<&Mesh> {
+    let old = mesh_group(model, LEGACY_BODY);
+    let new = mesh_group(model, HD_BODY);
+    let bodies = old | new;
+    let selected = legacy
+        .map(|legacy| if legacy { old } else { new })
+        .filter(|&mask| mask != 0);
+    model
         .meshes
         .iter()
-        .filter(|m| {
-            if has_hd {
-                m.name == "body_hd" || (m.shown && m.name != "body_legacy")
-            } else {
-                m.shown
+        .filter(|mesh| {
+            if bodies == 0 {
+                return mesh.shown;
             }
-        })
-        .collect();
-    let selected = if meshes.is_empty() {
-        model.meshes.iter().take(1).collect()
-    } else {
-        meshes
-    };
-    assemble_native_model(package, &model, &selected, true, WEAPON_TEX_EDGE)
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum TexRole {
-    Albedo,
-    Normal,
-    Ao,
-}
-
-fn assemble_native_model(
-    package: &VpkArchive,
-    model: &Model,
-    meshes: &[&Mesh],
-    rigid: bool,
-    max_edge: u32,
-) -> Result<NativeSkinnedModel> {
-    let bones: Vec<NativeActorBone> = if model.skeleton.is_empty() {
-        vec![NativeActorBone {
-            name: "root".to_owned(),
-            parent: None,
-            bind: NativeBoneTransform {
-                rotation: [0.0, 0.0, 0.0, 1.0],
-                translation: [0.0, 0.0, 0.0],
-                scale: 1.0,
-            },
-        }]
-    } else {
-        model
-            .skeleton
-            .iter()
-            .map(|b| NativeActorBone {
-                name: b.name.clone(),
-                parent: b.parent,
-                bind: b.bind.into(),
-            })
-            .collect()
-    };
-
-    let bind_motions: Vec<Motion> = bones
-        .iter()
-        .map(|b| Motion {
-            rotation: b.bind.rotation,
-            translation: b.bind.translation,
-            scale: b.bind.scale,
-        })
-        .collect();
-    let bind_world = world(bones.iter().map(|b| b.parent), &bind_motions);
-    let mut inverse_binds: Vec<[[f32; 4]; 3]> = bind_world
-        .iter()
-        .map(|m| m.inverse().rows())
-        .collect();
-
-    // Compute weapon attach inverse bind matrix (bone named "weapon_hand_r" / "weapon" / root).
-    let attach_bone_idx = bones
-        .iter()
-        .position(|b| {
-            b.name.eq_ignore_ascii_case("weapon_hand_r")
-                || b.name.eq_ignore_ascii_case("wpnhand_r")
-                || b.name.eq_ignore_ascii_case("weapon")
-        })
-        .unwrap_or(0);
-    let attach_inv_bind = bind_world
-        .get(attach_bone_idx)
-        .map_or(
-            [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
-            |m| m.inverse().rows(),
-        );
-
-    let mut positions = Vec::new();
-    let mut normals = Vec::new();
-    let mut uvs = Vec::new();
-    let mut joints = Vec::new();
-    let mut weights = Vec::new();
-    let mut indices = Vec::new();
-    let mut draws = Vec::new();
-    let mut materials = Vec::new();
-    let mut textures = Vec::new();
-    let mut mat_cache: HashMap<String, (usize, [f32; 2], [f32; 2])> = HashMap::new();
-    let mut tex_cache: HashMap<(String, TexRole), usize> = HashMap::new();
-
-    for &mesh in meshes {
-        if !rigid {
-            for mb in &mesh.bones {
-                if let Some(slot) = inverse_binds.get_mut(mb.model) {
-                    *slot = mb.inverse_bind;
-                }
-            }
-        }
-        for draw in &mesh.draws {
-            if draw.triangles.is_empty() || draw.positions.is_empty() {
-                continue;
-            }
-            // Skip decorative label/sticker overlays that have no base surface.
-            if draw.material.contains("stattrak") || draw.material.contains("nametag") {
-                continue;
-            }
-            let (mat_idx, uv_scale, uv_offset) = if let Some(&cached) = mat_cache.get(&draw.material)
-            {
-                cached
-            } else {
-                let Ok((mat, scale, offset)) = resolve_actor_material(
-                    package,
-                    &draw.material,
-                    draw.tint,
-                    max_edge,
-                    &mut tex_cache,
-                    &mut textures,
-                ) else {
-                    continue;
-                };
-                let idx = materials.len();
-                materials.push(mat);
-                mat_cache.insert(draw.material.clone(), (idx, scale, offset));
-                (idx, scale, offset)
-            };
-
-            let base_vert = u32::try_from(positions.len()).map_err(|_| {
-                SourceAssetError::InvalidResource {
-                    offset: 0,
-                    message: "actor vertex count overflow".to_owned(),
-                }
-            })?;
-            let computed_normals = if draw.normals.len() == draw.positions.len() {
-                None
-            } else {
-                Some(compute_flat_smooth_normals(&draw.positions, &draw.triangles))
-            };
-
-            for v in 0..draw.positions.len() {
-                positions.push(draw.positions[v]);
-                let n = computed_normals
-                    .as_ref()
-                    .map_or_else(|| draw.normals[v], |cn| cn[v]);
-                normals.push(n);
-                let raw_uv = draw.uvs.get(v).copied().unwrap_or([0.0, 0.0]);
-                uvs.push([
-                    raw_uv[0] * uv_scale[0] + uv_offset[0],
-                    raw_uv[1] * uv_scale[1] + uv_offset[1],
-                ]);
-
-                if rigid {
-                    joints.push([0, 0, 0, 0]);
-                    weights.push([255, 0, 0, 0]);
-                } else {
-                    let raw_j = draw.joints.get(v).copied().unwrap_or([0; 4]);
-                    let raw_w = draw.weights.get(v).copied().unwrap_or([255, 0, 0, 0]);
-                    let mut mapped_j = [0u8; 4];
-                    for slot in 0..4 {
-                        if raw_w[slot] > 0
-                            && let Some(mb) = mesh.bones.get(usize::from(raw_j[slot]))
-                            && let Ok(bone_u8) = u8::try_from(mb.model)
-                        {
-                            mapped_j[slot] = bone_u8;
-                        }
-                    }
-                    joints.push(mapped_j);
-                    weights.push(raw_w);
-                }
-            }
-
-            let first_index = u32::try_from(indices.len()).map_err(|_| {
-                SourceAssetError::InvalidResource {
-                    offset: 0,
-                    message: "actor index count overflow".to_owned(),
-                }
-            })?;
-            for &[a, b, c] in &draw.triangles {
-                indices.push(base_vert + a);
-                indices.push(base_vert + b);
-                indices.push(base_vert + c);
-            }
-            let index_count = u32::try_from(draw.triangles.len() * 3).map_err(|_| {
-                SourceAssetError::InvalidResource {
-                    offset: 0,
-                    message: "actor draw index count overflow".to_owned(),
-                }
-            })?;
-            draws.push(NativeActorDraw {
-                first_index,
-                index_count,
-                material: mat_idx,
-            });
-        }
-    }
-
-    if indices.is_empty() {
-        return Err(SourceAssetError::InvalidResource {
-            offset: 0,
-            message: "actor model has no drawable triangles".to_owned(),
-        });
-    }
-
-    Ok(NativeSkinnedModel {
-        bones,
-        inverse_binds,
-        positions,
-        normals,
-        uvs,
-        joints,
-        weights,
-        indices,
-        draws,
-        materials,
-        textures,
-        attach_inv_bind,
-    })
-}
-
-fn resolve_actor_material(
-    package: &VpkArchive,
-    mat_path: &str,
-    instance_tint: [f32; 4],
-    max_edge: u32,
-    tex_cache: &mut HashMap<(String, TexRole), usize>,
-    textures: &mut Vec<NativeTexture>,
-) -> Result<(NativeActorMaterial, [f32; 2], [f32; 2])> {
-    let raw = read_compiled_resource(&[package], mat_path)?;
-    let data = decode_kv3(Resource::parse(&raw)?.required(*b"DATA")?.data)?;
-    let surface = match material::resolve(mat_path, Some(&data))? {
-        ResolvedMaterial::Surface(s) => s,
-        ResolvedMaterial::Skip(_) => {
-            return Err(SourceAssetError::InvalidResource {
-                offset: 0,
-                message: format!("skipped actor material {mat_path}"),
-            });
-        }
-    };
-
-    let mut load_tex = |path: &str, role: TexRole| -> Option<usize> {
-        let key = (path.to_owned(), role);
-        if let Some(&idx) = tex_cache.get(&key) {
-            return Some(idx);
-        }
-        let bytes = read_compiled_resource(&[package], path).ok()?;
-        let (encoding, mips) = match role {
-            TexRole::Albedo => {
-                let chain = decode_vtex_mip_chain(&bytes, max_edge).ok()?;
-                (Encoding::of_vtex(chain.encoding), chain.mips)
-            }
-            TexRole::Normal => {
-                let chain =
-                    decode_model_rg(&bytes, max_edge, TextureUse::NormalRoughness).ok()?;
-                (Encoding::of_vtex(chain.encoding), chain.mips)
-            }
-            TexRole::Ao => {
-                if let Ok(chain) = decode_vtex_linear_chain(&bytes, max_edge) {
-                    (Encoding::of_vtex(chain.encoding), chain.mips)
-                } else {
-                    let mips = decode_vtex_mask_chain(&bytes, max_edge).ok()?;
-                    (Encoding::R8, mips)
-                }
-            }
-        };
-        let idx = textures.len();
-        textures.push(NativeTexture {
-            encoding,
-            mips: mips
-                .into_iter()
-                .map(|m| NativeMip {
-                    width: m.width,
-                    height: m.height,
-                    data: m.data,
+            // Some VMDLs include a separate holster in the default mask. The
+            // held-weapon mount consumes the body variant alone.
+            mesh.groups.is_some_and(|groups| {
+                selected.map_or(mesh.shown && groups & bodies != 0, |body| {
+                    groups & body != 0
                 })
-                .collect(),
-        });
-        tex_cache.insert(key, idx);
-        Some(idx)
-    };
-
-    let albedo = surface
-        .color_texture
-        .as_deref()
-        .and_then(|p| load_tex(p, TexRole::Albedo));
-    let layer0 = surface.surface_layers.first();
-    let normal = layer0
-        .and_then(|l| l.normal_roughness.as_deref())
-        .and_then(|p| load_tex(p, TexRole::Normal));
-    let (ao, ao_channel) = layer0
-        .and_then(|l| {
-            let p = l.occlusion.as_deref()?;
-            let idx = load_tex(p, TexRole::Ao)?;
-            let ch = match l.occlusion_channel {
-                crate::map_scene::OcclusionChannel::R => 0,
-                crate::map_scene::OcclusionChannel::B => 2,
-                crate::map_scene::OcclusionChannel::A => 3,
-            };
-            Some((Some(idx), ch))
-        })
-        .unwrap_or((None, 0));
-
-    let (alpha_cutout, alpha_cutoff) = match surface.alpha {
-        AlphaMode::Cutout { reference } => (true, reference.clamp(0.05, 0.95)),
-        _ => (false, 0.5),
-    };
-
-    let metalness = read_material_scalar(&data, "g_flMetalness", 0.0).clamp(0.0, 1.0);
-    let reflectance = read_material_scalar(&data, "g_flReflectance", 0.04).clamp(0.01, 0.25);
-
-    let mat = NativeActorMaterial {
-        albedo,
-        normal,
-        ao,
-        ao_channel,
-        alpha_cutout,
-        alpha_cutoff,
-        two_sided: surface.two_sided,
-        metalness,
-        reflectance,
-        tint: instance_tint,
-    };
-    Ok((mat, surface.uv_scale, surface.uv_offset))
-}
-
-fn read_material_scalar(data: &crate::Kv3Value, name: &str, default: f32) -> f32 {
-    data.get("m_floatParams")
-        .and_then(|v| v.array().ok())
-        .and_then(|arr| {
-            arr.iter().find_map(|entry| {
-                let n = entry.get("m_name")?.string().ok()?;
-                if n == name {
-                    #[allow(clippy::cast_possible_truncation)]
-                    entry.get("m_flValue")?.float().ok().map(|f| f as f32)
-                } else {
-                    None
-                }
             })
         })
-        .unwrap_or(default)
+        .collect()
 }
 
-fn compute_flat_smooth_normals(positions: &[[f32; 3]], triangles: &[[u32; 3]]) -> Vec<[f32; 3]> {
-    let mut acc = vec![[0.0f32; 3]; positions.len()];
-    for &[a, b, c] in triangles {
-        let (Some(pa), Some(pb), Some(pc)) = (
-            positions.get(a as usize),
-            positions.get(b as usize),
-            positions.get(c as usize),
-        ) else {
-            continue;
+/// Every material keeps its own colour texture.
+pub(super) struct Unpainted;
+
+impl Colour for Unpainted {
+    fn bake(&self, _: &str) -> Result<Option<PaintBake>> {
+        Ok(None)
+    }
+}
+
+struct GlovePaint<'a> {
+    package: &'a VpkArchive,
+    paint: Option<(&'a str, u32, f32)>,
+    edge: u32,
+}
+
+impl Colour for GlovePaint<'_> {
+    fn bake(&self, material: &str) -> Result<Option<PaintBake>> {
+        let Some((kit, seed, wear)) = self.paint else {
+            return Ok(None);
         };
-        let ab = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
-        let ac = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
-        let n = [
-            ab[1] * ac[2] - ab[2] * ac[1],
-            ab[2] * ac[0] - ab[0] * ac[2],
-            ab[0] * ac[1] - ab[1] * ac[0],
-        ];
-        for idx in [a as usize, b as usize, c as usize] {
-            acc[idx][0] += n[0];
-            acc[idx][1] += n[1];
-            acc[idx][2] += n[2];
+        if !material.starts_with("characters/models/shared/arms/glove_") {
+            return Ok(None);
         }
+        bake_glove_paint(self.package, material, kit, seed, wear, self.edge)
     }
-    for n in &mut acc {
-        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
-        if len > 1e-6 {
-            n[0] /= len;
-            n[1] /= len;
-            n[2] /= len;
+}
+
+struct Painted<'a> {
+    source: &'a Source<'a>,
+    stickers: &'a [stickers::Sticker],
+    paint: Option<(&'a PaintKit<'a>, u32, f32)>,
+    edge: u32,
+}
+
+impl Colour for Painted<'_> {
+    fn bake(&self, material: &str) -> Result<Option<PaintBake>> {
+        self.paint
+            .map(|(kit, seed, wear)| {
+                bake_paint(self.source.package, material, kit, seed, wear, self.edge)
+            })
+            .transpose()
+            .map(Option::flatten)
+    }
+
+    fn stickers(&self, material: &str) -> &[stickers::Sticker] {
+        if material.contains("sticker_gaps") {
+            &[]
         } else {
-            *n = [0.0, 0.0, 1.0];
+            self.stickers
         }
     }
-    acc
 }

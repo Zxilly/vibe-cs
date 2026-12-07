@@ -1,0 +1,268 @@
+//! Snapshot camera resolution, cutaway clipping, weapon name mapping, and player ray picking.
+
+use glam::Vec3;
+
+use crate::{
+    camera::{
+        CameraMode, CameraRig, EyeOverride, source_angles_to_forward,
+        source_horizontal_to_vertical_fov_deg, source_quat_to_forward_up, source_to_world,
+    },
+    viewmodel_gpu::{
+        POV_UNZOOMED_FOV, pov_zoom_fov, solve_pov_camera_angles, solve_pov_eye_height,
+    },
+};
+
+use super::{
+    player_types::RenderPlayerState,
+    world_types::{RenderCameraSample, SceneFrameSnapshot},
+};
+
+/// Returns `true` when the active viewport is in first-person player POV mode
+/// (`CameraMode::Pov`, or `CameraMode::Camera` with no authored camera pose).
+#[must_use]
+pub fn is_pov_mode(mode: CameraMode, snap: &SceneFrameSnapshot) -> bool {
+    mode == CameraMode::Pov || (mode == CameraMode::Camera && snap.camera_pose.is_none())
+}
+
+/// Resolves the active POV player when in POV mode.
+#[must_use]
+pub fn active_pov_player(mode: CameraMode, snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
+    if !is_pov_mode(mode, snap) {
+        return None;
+    }
+    selected_or_first_alive(snap)
+}
+
+/// Resolves a [`RenderCameraSample`] into `(eye, forward, up, fov_y_deg)` preserving roll & exact
+/// CS2/HLAE 4:3 horizontal-to-vertical FOV conversion.
+pub fn resolve_camera_sample(pose: &RenderCameraSample) -> (Vec3, Vec3, Vec3, f32) {
+    let eye = source_to_world(pose.position);
+    let (fwd, up) = if let Some(q) = pose.quaternion {
+        source_quat_to_forward_up(q)
+    } else {
+        (source_angles_to_forward(pose.yaw, pose.pitch), Vec3::Y)
+    };
+    let source_fov = if pose.fov > 5.0 { pose.fov } else { POV_UNZOOMED_FOV };
+    let fov_y_deg = source_horizontal_to_vertical_fov_deg(source_fov);
+    (eye, fwd, up, fov_y_deg)
+}
+
+fn build_pov_eye_override(player: &RenderPlayerState) -> EyeOverride {
+    let foot = source_to_world(player.position);
+    let eye_h = solve_pov_eye_height(player.duck, player.eye_offset_z);
+    let eye = foot + Vec3::Y * eye_h;
+    let (yaw, pitch) = solve_pov_camera_angles(
+        player.yaw,
+        player.pitch,
+        player.aim_punch[0],
+        player.aim_punch[1],
+    );
+    let fwd = source_angles_to_forward(yaw, pitch);
+    let item_def = player
+        .weapon_item_def
+        .and_then(|v| u16::try_from(v).ok())
+        .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def))
+        .unwrap_or(0);
+    let source_fov = pov_zoom_fov(item_def, player.zoom_level, None);
+    let fov_y_deg = source_horizontal_to_vertical_fov_deg(source_fov);
+    EyeOverride {
+        eye,
+        target: eye + fwd * 256.0,
+        up: Vec3::Y,
+        fov_y_deg,
+    }
+}
+
+/// Resolves the camera rig's effective pose from the active mode, selected player, or authored camera pose.
+pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot) {
+    let prev_mode = rig.mode;
+    if let Some(mode) = snap.mode {
+        rig.mode = mode;
+    }
+    if rig.mode != CameraMode::Follow {
+        rig.followed_player_id = None;
+        rig.last_follow_pos = None;
+    }
+    if matches!(prev_mode, CameraMode::Camera | CameraMode::Pov)
+        && !matches!(rig.mode, CameraMode::Camera | CameraMode::Pov)
+    {
+        rig.eye_override = None;
+    }
+    rig.eye_override = None;
+
+    match rig.mode {
+        CameraMode::Free => {}
+        CameraMode::Follow => {
+            if let Some(player) = selected_or_first_alive(snap) {
+                let foot = source_to_world(player.position);
+                let follow_pos = foot + Vec3::Y * 48.0;
+                if rig.followed_player_id.as_deref() != Some(player.id.as_str()) {
+                    // First entry into Follow (or switched player): position camera behind & above target.
+                    let fwd = source_angles_to_forward(player.yaw, 0.0);
+                    let back = -fwd;
+                    let behind_yaw = back.x.atan2(back.z);
+                    rig.set_orbit_target(follow_pos, behind_yaw, 0.48, 280.0, rig.has_framed);
+                    rig.followed_player_id = Some(player.id.clone());
+                    rig.last_follow_pos = Some(follow_pos);
+                } else if let Some(prev_pos) = rig.last_follow_pos {
+                    // Track player displacement cleanly while preserving user's interactive orbit/zoom.
+                    let delta = follow_pos - prev_pos;
+                    if delta.length_squared() > 0.0 {
+                        rig.target += delta;
+                        rig.desired_target += delta;
+                    }
+                    rig.last_follow_pos = Some(follow_pos);
+                } else {
+                    rig.last_follow_pos = Some(follow_pos);
+                }
+            }
+        }
+        CameraMode::Camera => {
+            if let Some(pose) = &snap.camera_pose {
+                let (eye, fwd, up, fov_y_deg) = resolve_camera_sample(pose);
+                rig.eye_override = Some(EyeOverride {
+                    eye,
+                    target: eye + fwd * 256.0,
+                    up,
+                    fov_y_deg,
+                });
+            } else if let Some(player) = selected_or_first_alive(snap) {
+                rig.eye_override = Some(build_pov_eye_override(player));
+            }
+        }
+        CameraMode::Pov => {
+            if let Some(player) = selected_or_first_alive(snap) {
+                rig.eye_override = Some(build_pov_eye_override(player));
+            }
+        }
+    }
+}
+
+/// Maps common CS2 weapon names to their canonical econ item definition IDs.
+#[must_use]
+pub fn weapon_name_to_item_def(name: &str) -> Option<u16> {
+    let lower = name.to_ascii_lowercase();
+    let trimmed = lower.strip_prefix("weapon_").unwrap_or(&lower);
+    match trimmed {
+        "deagle" => Some(1),
+        "elite" => Some(2),
+        "fiveseven" => Some(3),
+        "glock" => Some(4),
+        "ak47" => Some(7),
+        "aug" => Some(8),
+        "awp" => Some(9),
+        "famas" => Some(10),
+        "g3sg1" => Some(11),
+        "galilar" => Some(13),
+        "m249" => Some(14),
+        "m4a1" => Some(16),
+        "mac10" => Some(17),
+        "p90" => Some(19),
+        "mp5sd" => Some(23),
+        "ump45" => Some(24),
+        "xm1014" => Some(25),
+        "bizon" => Some(26),
+        "mag7" => Some(27),
+        "negev" => Some(28),
+        "sawedoff" => Some(29),
+        "tec9" => Some(30),
+        "taser" | "zeus" => Some(31),
+        "hkp2000" => Some(32),
+        "mp7" => Some(33),
+        "mp9" => Some(34),
+        "nova" => Some(35),
+        "p250" => Some(36),
+        "scar20" => Some(38),
+        "sg556" | "sg553" => Some(39),
+        "ssg08" => Some(40),
+        "knife" | "knife_ct" => Some(42),
+        "flashbang" => Some(43),
+        "hegrenade" => Some(44),
+        "smokegrenade" => Some(45),
+        "molotov" => Some(46),
+        "decoy" => Some(47),
+        "incgrenade" | "incendiary" => Some(48),
+        "c4" => Some(49),
+        "knife_t" => Some(59),
+        "m4a1_silencer" => Some(60),
+        "usp_silencer" => Some(61),
+        "cz75a" => Some(63),
+        "revolver" => Some(64),
+        _ => None,
+    }
+}
+
+/// Resets the camera rig using priority: `selectedPlayer -> cameraSamples[0] -> map bounds`.
+pub fn reset_camera_for_snapshot(
+    rig: &mut CameraRig,
+    snap: &SceneFrameSnapshot,
+    map_bounds: Option<(Vec3, Vec3)>,
+) {
+    if let Some(player) = selected_player_alive(snap) {
+        let target = source_to_world(player.position) + Vec3::Y * 32.0;
+        rig.reset_to_point(target, true);
+    } else if let Some(first) = snap.camera_path.first().or(snap.camera_pose.as_ref()) {
+        let target = source_to_world(first.position);
+        rig.reset_to_point(target, true);
+    } else if let Some((min, max)) = map_bounds {
+        rig.frame_bounds(min, max);
+    } else {
+        rig.reset_to_point(Vec3::ZERO, true);
+    }
+}
+
+/// Computes the cutaway clip plane `[nx, ny, nz, d]` in renderer Y-up space.
+/// NEVER enables cutaway in [`CameraMode::Camera`] or [`CameraMode::Pov`].
+pub fn cutaway_clip_plane(snap: &SceneFrameSnapshot, mode: CameraMode) -> [f32; 4] {
+    if !snap.cutaway || matches!(mode, CameraMode::Camera | CameraMode::Pov) {
+        return [0.0, -1.0, 0.0, 1e9];
+    }
+    if let Some(player) = selected_or_first_alive(snap) {
+        let head_height = 72.0 - 18.0 * player.duck;
+        let cut_y = player.position[2] + head_height + 8.0;
+        return [0.0, -1.0, 0.0, cut_y];
+    }
+    [0.0, -1.0, 0.0, 1e9]
+}
+
+fn selected_player_alive(snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
+    let id = snap.selected_player_id.as_deref()?;
+    snap.players.iter().find(|p| p.id == id && p.alive)
+}
+
+fn selected_or_first_alive(snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
+    selected_player_alive(snap).or_else(|| snap.players.iter().find(|p| p.alive))
+}
+
+/// Ray-cylinder hit-test against living players so clicking in the native viewport selects a player.
+pub fn pick_player(snap: &SceneFrameSnapshot, ray_origin: Vec3, ray_dir: Vec3) -> Option<String> {
+    if !snap.show_players {
+        return None;
+    }
+    let mut best: Option<(f32, &str)> = None;
+    for player in &snap.players {
+        if !player.alive {
+            continue;
+        }
+        let foot = source_to_world(player.position);
+        let h = 72.0 - 18.0 * player.duck;
+        let center = foot + Vec3::Y * (h * 0.5);
+        let radius = 22.0;
+        let oc = center - ray_origin;
+        let t = oc.dot(ray_dir);
+        if t <= 0.0 {
+            continue;
+        }
+        let closest = ray_origin + ray_dir * t;
+        let dx = closest.x - center.x;
+        let dz = closest.z - center.z;
+        let dy = (closest.y - center.y).abs();
+        if dx * dx + dz * dz <= radius * radius
+            && dy <= h * 0.55
+            && best.is_none_or(|(best_t, _)| t < best_t)
+        {
+            best = Some((t, player.id.as_str()));
+        }
+    }
+    best.map(|(_, id)| id.to_owned())
+}

@@ -21,8 +21,8 @@ use crate::{
     decals_gpu::WorldCollisionBvh,
     gpu::GpuContext,
     map_lighting_gpu::{
-        ExtendedDrawBucket, FullFrameUniforms, GpuAmbientRopes, GpuMapLighting,
-        GpuMapMaterialExtended, GpuSkyEffects, MapVisibilityCuller,
+        ExtendedDrawBucket, FullFrameUniforms, GpuAmbientParticles, GpuAmbientRopes,
+        GpuMapLighting, GpuMapMaterialExtended, GpuSkyEffects, MapVisibilityCuller,
     },
     pipelines::{MapVertex, PipelineSet, SkyUniforms},
     scene::RenderPropState,
@@ -113,8 +113,10 @@ pub struct GpuMapScene {
 
     pub lighting: GpuMapLighting,
     pub actor_probes: ActorProbesGpu,
+    pub raw_actor_probes: Option<NativeActorProbes>,
     pub sky_effects: GpuSkyEffects,
     pub ambient_ropes: Option<GpuAmbientRopes>,
+    pub ambient_particles: Option<GpuAmbientParticles>,
     pub visibility: MapVisibilityCuller,
     pub collision_bvh: WorldCollisionBvh,
 
@@ -402,6 +404,7 @@ impl GpuMapScene {
         let lighting = GpuMapLighting::upload(gpu, &pipelines.map_full, scene);
 
         // 6-direction Source 2 actor light probes + coarse fallback grid.
+        let raw_actor_probes = scene.lighting.actor_probes.clone();
         let actor_probes = match &scene.lighting.actor_probes {
             Some(probes) => ActorProbesGpu::upload(gpu, &pipelines.actor_pbr.probes_bgl, probes),
             None => ActorProbesGpu::upload(
@@ -411,7 +414,7 @@ impl GpuMapScene {
             ),
         };
 
-        // 3D Skybox effects (clouds/beams) & Ambient ropes (catenary cables).
+        // 3D Skybox effects (clouds/beams), Ambient ropes (catenary cables) & Ambient map particles.
         let sky_effects = scene
             .sky
             .as_ref()
@@ -427,6 +430,8 @@ impl GpuMapScene {
             })
             .unwrap_or_default();
         let ambient_ropes = GpuAmbientRopes::upload(gpu, &pipelines.map_full, &scene.ambient);
+        let ambient_particles =
+            GpuAmbientParticles::upload(gpu, &pipelines.map_full, &scene.ambient);
 
         // VXVS octree PVS + frustum + clip-plane + distance-fade visibility culler & collision BVH.
         let visibility = MapVisibilityCuller::new(scene.visibility.clone(), &scene.batches);
@@ -678,8 +683,10 @@ impl GpuMapScene {
             sky_bg,
             lighting,
             actor_probes,
+            raw_actor_probes,
             sky_effects,
             ambient_ropes,
+            ambient_particles,
             visibility,
             collision_bvh,
             world_batches,

@@ -101,6 +101,26 @@ struct ActorPbrMaterialUniforms {
 @group(1) @binding(4) var probe_grid: texture_3d<f32>;
 @group(1) @binding(5) var probe_sampler: sampler;
 
+struct ActorIblUniforms {
+    // xyz = lookup grid origin (Source coords), w = cell size
+    ibl_origin_cell: vec4<f32>,
+    // xyz = lookup grid dimensions, w = atlas columns
+    ibl_grid_meta: vec4<f32>,
+    // x = has_local_ibl (0/1), y = atlas max_mip, z = has_brdf_lut (0/1), w = sky_max_lod
+    ibl_flags: vec4<f32>,
+};
+
+struct ActorReflectionProbe {
+    row0: vec4<f32>,
+    row1: vec4<f32>,
+    row2: vec4<f32>,
+    mins_slice: vec4<f32>,
+    maxs_fade0: vec4<f32>,
+    proj_mins_fade1: vec4<f32>,
+    proj_maxs_fade2: vec4<f32>,
+    normalization: vec4<f32>,
+};
+
 @group(2) @binding(0) var<uniform> mat: ActorPbrMaterialUniforms;
 @group(2) @binding(1) var tex_albedo: texture_2d<f32>;
 @group(2) @binding(2) var tex_normal: texture_2d<f32>;
@@ -113,6 +133,12 @@ struct ActorPbrMaterialUniforms {
 @group(2) @binding(9) var tex_eye_mask: texture_2d<f32>;
 @group(2) @binding(10) var tex_sticker_data: texture_2d_array<f32>;
 @group(2) @binding(11) var tex_sticker_color: texture_2d_array<f32>;
+@group(2) @binding(12) var<uniform> ibl_params: ActorIblUniforms;
+@group(2) @binding(13) var tex_brdf_lut: texture_2d<f32>;
+@group(2) @binding(14) var tex_ibl_atlas: texture_2d<f32>;
+@group(2) @binding(15) var tex_ibl_grid: texture_3d<u32>;
+@group(2) @binding(16) var<storage, read> ibl_probe_indices: array<u32>;
+@group(2) @binding(17) var<storage, read> ibl_probes: array<ActorReflectionProbe>;
 
 // Feature flag bit constants.
 const FLAG_HAS_NORMAL: u32 = 1u;
@@ -137,6 +163,16 @@ const FLAG_IS_STATTRAK: u32 = 262144u;
 const FLAG_EYE_POINT_AT_TARGET: u32 = 524288u;
 
 const LUMA_REC709: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
+const LUMA_PLAYER_REC709: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
+const BRDF_LUT_SCALE: f32 = 0.984375;
+const BRDF_LUT_BIAS: f32 = 0.0078125;
+const BRDF_MULTI_SCATTER_FACTOR: f32 = 0.0476190485;
+const IBL_MAX_LOCAL_PROBES: u32 = 16u;
+const IBL_MAX_SAMPLES: u32 = 2u;
+const IBL_REMAINING_CUTOFF: f32 = 0.01;
+const IBL_PARALLAX_MAX_ROUGHNESS: f32 = 0.8;
+const IBL_PARALLAX_BLEND_START: f32 = 0.65;
+const IBL_ATLAS_LOD_SCALE: f32 = 3.0;
 
 struct VertexInput {
     @location(0) pos: vec3<f32>,
@@ -172,6 +208,149 @@ fn to_sky_cube_dir(world_dir: vec3<f32>, yaw: f32) -> vec3<f32> {
     let c = cos(yaw);
     let s = sin(yaw);
     return normalize(vec3<f32>(c * src.x + s * src.y, -s * src.x + c * src.y, src.z));
+}
+
+fn world_to_source(v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(v.x, -v.z, v.y);
+}
+
+fn actor_octahedron_uv(dir: vec3<f32>) -> vec2<f32> {
+    let p = dir / max(dot(abs(dir), vec3<f32>(1.0)), 1e-5);
+    let signs = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+    let folded = (vec2<f32>(1.0) - abs(vec2<f32>(p.y, p.x))) * signs;
+    let oct = select(p.xy, folded, p.z < 0.0);
+    return oct * 0.375 + vec2<f32>(0.5);
+}
+
+fn specular_direction(n: vec3<f32>, view: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let alpha = roughness * roughness;
+    let smoothness = 1.0 - alpha;
+    return normalize(mix(n, reflect(-view, n), smoothness * (sqrt(max(smoothness, 0.0)) + alpha)));
+}
+
+fn sample_actor_sky_env(world_dir: vec3<f32>, lod: f32) -> vec3<f32> {
+    if (frame.sky_color.w > 0.5) {
+        let sky_max_lod = select(5.0, ibl_params.ibl_flags.w, ibl_params.ibl_flags.w > 0.0);
+        let cd = to_sky_cube_dir(world_dir, frame.backdrop_intensity.w);
+        return max(
+            textureSampleLevel(sky_cube, samp_clamp, cd, clamp(lod, 0.0, sky_max_lod)).rgb * frame.backdrop_intensity.rgb,
+            vec3<f32>(0.0),
+        );
+    }
+    return vec3<f32>(0.0);
+}
+
+fn sample_actor_local_ibl(world_pos: vec3<f32>, world_refl: vec3<f32>, raw_roughness: f32) -> vec3<f32> {
+    let roughness = clamp(raw_roughness, 0.0, 1.0);
+    var result = vec3<f32>(0.0);
+    var remaining: f32 = 1.0;
+
+    if (ibl_params.ibl_flags.x > 0.5) {
+        let p = world_to_source(world_pos);
+        let dir = world_to_source(world_refl);
+        let cell_f = floor((p - ibl_params.ibl_origin_cell.xyz) / max(ibl_params.ibl_origin_cell.w, 1e-5));
+        let dims = ibl_params.ibl_grid_meta.xyz;
+
+        if (all(cell_f >= vec3<f32>(0.0)) && all(cell_f < dims)) {
+            let cell = vec3<i32>(cell_f);
+            let entry = textureLoad(tex_ibl_grid, cell, 0);
+            let offset = entry.x;
+            let count = min(entry.y, IBL_MAX_LOCAL_PROBES);
+            let cols = max(ibl_params.ibl_grid_meta.w, 1.0);
+            let max_mip = min(ibl_params.ibl_flags.y, IBL_ATLAS_LOD_SCALE);
+            let mip_level = roughness * max_mip;
+
+            var samples: u32 = 0u;
+            for (var i: u32 = 0u; i < count; i = i + 1u) {
+                let probe_idx = ibl_probe_indices[offset + i];
+                let pr = ibl_probes[probe_idx];
+                let axis_aligned = pr.mins_slice.w < 0.0;
+
+                var q = p;
+                var row_x = vec3<f32>(1.0, 0.0, 0.0);
+                var row_y = vec3<f32>(0.0, 1.0, 0.0);
+                var row_z = vec3<f32>(0.0, 0.0, 1.0);
+                if (!axis_aligned) {
+                    row_x = pr.row0.xyz;
+                    row_y = pr.row1.xyz;
+                    row_z = pr.row2.xyz;
+                    q = vec3<f32>(
+                        dot(pr.row0.xyz, p) + pr.row0.w,
+                        dot(pr.row1.xyz, p) + pr.row1.w,
+                        dot(pr.row2.xyz, p) + pr.row2.w,
+                    );
+                }
+
+                let inside = min(q - pr.mins_slice.xyz, pr.maxs_fade0.xyz - q);
+                if (min(inside.x, min(inside.y, inside.z)) < 0.0) {
+                    continue;
+                }
+
+                let capture = select(vec3<f32>(0.0), pr.row0.xyz, axis_aligned);
+                let inv_fade = select(
+                    vec3<f32>(pr.maxs_fade0.w, pr.proj_mins_fade1.w, pr.proj_maxs_fade2.w),
+                    pr.row1.xyz,
+                    axis_aligned,
+                );
+                let edge = clamp(inside * inv_fade, vec3<f32>(0.0), vec3<f32>(1.0));
+                let weight = min(edge.x, min(edge.y, edge.z));
+                if (weight <= 0.0) {
+                    continue;
+                }
+
+                var corrected = dir;
+                if (roughness < IBL_PARALLAX_MAX_ROUGHNESS) {
+                    let ray = select(vec3<f32>(dot(row_x, dir), dot(row_y, dir), dot(row_z, dir)), dir, axis_aligned);
+                    let r_sign = vec3<f32>(
+                        select(-1.0, 1.0, ray.x >= 0.0),
+                        select(-1.0, 1.0, ray.y >= 0.0),
+                        select(-1.0, 1.0, ray.z >= 0.0),
+                    );
+                    let inv = r_sign / max(abs(ray), vec3<f32>(1e-5));
+                    let a = (pr.proj_mins_fade1.xyz - q) * inv;
+                    let b = (pr.proj_maxs_fade2.xyz - q) * inv;
+                    let enter = min(a, b);
+                    let exit = max(a, b);
+                    let dist = min(exit.x, min(exit.y, exit.z));
+                    if (dist >= max(0.0, max(enter.x, max(enter.y, enter.z)))) {
+                        let hit = q + ray * dist - capture;
+                        if (dot(hit, hit) > 1e-5) {
+                            let hit_dir = select(
+                                row_x * hit.x + row_y * hit.y + row_z * hit.z,
+                                hit,
+                                axis_aligned,
+                            );
+                            let blend_t = smoothstep(IBL_PARALLAX_BLEND_START, IBL_PARALLAX_MAX_ROUGHNESS, roughness);
+                            corrected = select(
+                                hit_dir,
+                                mix(normalize(hit_dir), dir, blend_t),
+                                roughness > IBL_PARALLAX_BLEND_START,
+                            );
+                        }
+                    }
+                }
+
+                let slice = select(pr.mins_slice.w, -pr.mins_slice.w - 1.0, axis_aligned);
+                let tile = vec2<f32>(slice % cols, floor(slice / cols));
+                let atlas_uv = (tile + actor_octahedron_uv(corrected)) / cols;
+                let tile_col = textureSampleLevel(tex_ibl_atlas, samp_clamp, atlas_uv, mip_level).rgb;
+
+                result = result + tile_col * (remaining * weight);
+                remaining = remaining * (1.0 - weight);
+                samples = samples + 1u;
+                if (samples >= IBL_MAX_SAMPLES || remaining < IBL_REMAINING_CUTOFF) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if (remaining > 0.0) {
+        let sky_max_lod = select(5.0, ibl_params.ibl_flags.w, ibl_params.ibl_flags.w > 0.0);
+        result = result + sample_actor_sky_env(world_refl, roughness * sky_max_lod) * remaining;
+    }
+
+    return result;
 }
 
 fn select_channel(s: vec4<f32>, ch: u32) -> f32 {
@@ -235,8 +414,7 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f
         return vec4<f32>(g.rgb * g.rgb * 4.0, g.a);
     }
 
-    let hemi = mix(frame.ground_color.rgb * 0.65, frame.sky_color.rgb * 0.95, clamp(world_normal.y * 0.5 + 0.5, 0.0, 1.0));
-    return vec4<f32>(hemi, 1.0);
+    return vec4<f32>(0.5, 0.5, 0.5, 1.0);
 }
 
 fn fresnel_schlick(f0: vec3<f32>, cosine: f32) -> vec3<f32> {
@@ -694,39 +872,65 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     }
     let f0 = mix(dielectric, albedo, metalness);
 
-    // Environment BRDF + cloth energy lobe.
-    var indirect_fresnel = env_fresnel(f0, ndotv, roughness);
-    if (cloth > 0.0) {
-        let cloth_noh = dot(normalize(view_dir + shade_n), view_dir);
-        let r2 = max(roughness * roughness, 1e-5);
-        let cloth_env = (2.0 + 1.0 / r2) * pow(max(0.0, 1.0 - cloth_noh * cloth_noh), 0.5 / r2) * 0.125;
-        indirect_fresnel = mix(indirect_fresnel, f0 * cloth_env, cloth);
+    // Split-sum BRDF LUT + multiscatter + cloth energy lobe (matching 968dc392 playerMaterials.ts).
+    var indirect_fresnel: vec3<f32>;
+    var diffuse_weight: vec3<f32>;
+    if (ibl_params.ibl_flags.z > 0.5) {
+        let lut_uv = vec2<f32>(roughness, sqrt(max(1.0 - ndotv, 0.0))) * BRDF_LUT_SCALE + vec2<f32>(BRDF_LUT_BIAS);
+        let endpoints = textureSampleLevel(tex_brdf_lut, samp_clamp, lut_uv, 0.0).rg;
+        var single = mix(vec3<f32>(endpoints.x), vec3<f32>(endpoints.y), f0);
+        if (cloth > 0.0) {
+            let cloth_noh = dot(normalize(view_dir + shade_n), view_dir);
+            let r2 = max(roughness * roughness, 1e-5);
+            let cloth_env = (2.0 + 1.0 / r2) * pow(max(0.0, 1.0 - cloth_noh * cloth_noh), 0.5 / r2) * 0.124999918;
+            single = mix(single, f0 * cloth_env, cloth);
+        }
+        let missing = 1.0 - endpoints.y;
+        let average = f0 + (vec3<f32>(1.0) - f0) * BRDF_MULTI_SCATTER_FACTOR;
+        let multiple = single * average / max(vec3<f32>(1.0) - average * missing, vec3<f32>(1e-5)) * missing;
+        diffuse_weight = mix(vec3<f32>(1.0), vec3<f32>(1.0) - (single + multiple), 1.0 - cloth);
+        indirect_fresnel = single + multiple * (1.0 - cloth);
+    } else {
+        var fallback = env_fresnel(f0, ndotv, roughness);
+        if (cloth > 0.0) {
+            let cloth_noh = dot(normalize(view_dir + shade_n), view_dir);
+            let r2 = max(roughness * roughness, 1e-5);
+            let cloth_env = (2.0 + 1.0 / r2) * pow(max(0.0, 1.0 - cloth_noh * cloth_noh), 0.5 / r2) * 0.124999918;
+            fallback = mix(fallback, f0 * cloth_env, cloth);
+        }
+        diffuse_weight = mix(vec3<f32>(1.0), vec3<f32>(1.0) - fallback, 1.0 - cloth);
+        indirect_fresnel = fallback;
     }
-    let diffuse_weight = mix(vec3<f32>(1.0), vec3<f32>(1.0) - indirect_fresnel, 1.0 - cloth);
 
-    // Indirect diffuse (from 6-direction probe) + IBL specular.
+    // Indirect diffuse (from 6-direction probe) + local parallax IBL / sky specular.
     var indirect = base_diffuse * diffuse_weight * probe.rgb * ao;
-    let refl_dir = reflect(-view_dir, shade_n);
-    var env_spec = mix(frame.ground_color.rgb, frame.sky_color.rgb, clamp(refl_dir.y * 0.5 + 0.5, 0.0, 1.0));
-    if (frame.sky_color.w > 0.5) {
-        let cube_dir = to_sky_cube_dir(refl_dir, frame.backdrop_intensity.w);
-        env_spec = max(textureSampleLevel(sky_cube, samp_clamp, cube_dir, sqrt(roughness) * 5.0).rgb * frame.backdrop_intensity.rgb, vec3<f32>(0.0));
+    if (ibl_params.ibl_flags.x > 0.5 || frame.sky_color.w > 0.5) {
+        let sqrt_rough = sqrt(roughness);
+        if (is_weapon) {
+            let ray = specular_direction(shade_n, view_dir, roughness);
+            var radiance = sample_actor_local_ibl(world_pos, ray, sqrt_rough);
+            if (is_viewmodel && ibl_params.ibl_flags.x > 0.5 && box_count > 0u) {
+                let captured = dot(sample_actor_local_ibl(world_pos, shade_n, 1.0), LUMA_PLAYER_REC709);
+                let directional = dot(probe.rgb, LUMA_PLAYER_REC709);
+                let max_gain = mix(1.0, 3.0, clamp((roughness - 0.2) / 0.8, 0.0, 1.0));
+                radiance = radiance * min(directional / max(captured, 0.01), max_gain);
+            }
+            indirect = indirect + indirect_fresnel * radiance * ao;
+        } else {
+            let reflected = sample_actor_local_ibl(world_pos, reflect(-view_dir, shade_n), sqrt_rough);
+            indirect = indirect + indirect_fresnel * reflected * compute_specular_ao(ndotv, ao, roughness);
+        }
     }
-    // Scale indoor reflections by local probe irradiance ratio so indoor weapons/agents do not glow with outdoor sky.
-    let probe_luma = dot(probe.rgb, LUMA_REC709);
-    let env_luma = max(dot(env_spec, LUMA_REC709), 0.05);
-    let ibl_scale = clamp(probe_luma / env_luma, 0.15, 2.5);
-    let spec_ao = select(compute_specular_ao(ndotv, ao, roughness), ao, is_weapon);
-    indirect = indirect + indirect_fresnel * env_spec * ibl_scale * spec_ao * (1.0 - roughness * 0.65);
 
-    // Direct sun lighting + anisotropic GGX + skin SSS + CSM / smoke / viewmodel self-shadow.
+    // Direct sun lighting + anisotropic GGX + skin SSS + CSM / viewmodel self-shadow.
+    // Combine probe sun visibility with CSM via min() so indoor actors are not double-darkened,
+    // and do not apply duplicate analytic smoke occlusion (smoke casters are already in the CSM depth).
     var visibility = probe.a;
     if (is_viewmodel) {
         let geom_ndotl = clamp(dot(geom_n, sun_dir), 0.0, 1.0);
         visibility = visibility * sample_viewmodel_sun_shadow(in.vm_sun_clip, geom_ndotl, in.clip_pos.xy, d_vm_dx, d_vm_dy);
     } else {
-        visibility = visibility * sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy)
-                                * evaluate_smoke_sun_occlusion(in.world_pos);
+        visibility = min(visibility, sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy));
     }
 
     let half_vec = normalize(sun_dir + view_dir);

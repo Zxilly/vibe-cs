@@ -61,7 +61,7 @@ const fn default_one() -> f32 {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", from = "RenderGloveStateWire")]
 pub struct RenderGloveState {
     pub item_def: u32,
     #[serde(default)]
@@ -70,6 +70,51 @@ pub struct RenderGloveState {
     pub seed: u32,
     #[serde(default)]
     pub wear: f32,
+    #[serde(default)]
+    pub paint: Option<RenderPaintState>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RenderGloveStateWire {
+    pub item_def: u32,
+    #[serde(default)]
+    pub paint_kit: u32,
+    #[serde(default)]
+    pub seed: u32,
+    #[serde(default)]
+    pub wear: f32,
+    #[serde(default)]
+    pub paint: Option<RenderPaintState>,
+}
+
+impl From<RenderGloveStateWire> for RenderGloveState {
+    fn from(wire: RenderGloveStateWire) -> Self {
+        let (paint_kit, seed, wear) = if let Some(p) = &wire.paint {
+            (p.kit, p.seed, p.wear)
+        } else {
+            (wire.paint_kit, wire.seed, wire.wear)
+        };
+        Self {
+            item_def: wire.item_def,
+            paint_kit,
+            seed,
+            wear,
+            paint: wire.paint,
+        }
+    }
+}
+
+impl RenderGloveState {
+    /// Resolves `(paint_kit, seed, wear)` from nested `paint` (`NativeGloveState`) or flat fields.
+    #[must_use]
+    pub fn resolved_paint(&self) -> (u32, u32, f32) {
+        if let Some(p) = &self.paint {
+            (p.kit, p.seed, p.wear)
+        } else {
+            (self.paint_kit, self.seed, self.wear)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -102,9 +147,22 @@ pub struct RenderStickerState {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderCharmState {
+    #[serde(alias = "charmId")]
     pub id: u32,
     #[serde(default)]
+    pub seed: u32,
+    #[serde(default, alias = "offset")]
     pub anchor: Option<[f32; 3]>,
+}
+
+/// POV flashbang overlay mode matching CS2 `povOptics.ts` (`observer` default for demo playback).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum RenderFlashMode {
+    #[default]
+    Observer,
+    #[serde(alias = "in-eye")]
+    InEye,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -159,11 +217,15 @@ pub struct RenderPlayerState {
     #[serde(default)]
     pub flash_alpha: f32,
     #[serde(default)]
+    pub flash_max_alpha: f32,
+    #[serde(default)]
     pub flash_duration: f32,
     #[serde(default)]
     pub flash_remaining: f32,
     #[serde(default)]
     pub flash_onset_tick: Option<f64>,
+    #[serde(default)]
+    pub flash_capture_onset_tick: Option<f64>,
     #[serde(default)]
     pub left_handed: bool,
     #[serde(default)]
@@ -219,9 +281,11 @@ impl Default for RenderPlayerState {
             view_punch: [0.0; 3],
             zoom_level: 0,
             flash_alpha: 0.0,
+            flash_max_alpha: 0.0,
             flash_duration: 0.0,
             flash_remaining: 0.0,
             flash_onset_tick: None,
+            flash_capture_onset_tick: None,
             left_handed: false,
             viewmodel_fov: None,
             reloading: false,
@@ -448,9 +512,15 @@ pub struct SceneFrameSnapshot {
     #[serde(default)]
     pub round_number: Option<u32>,
     #[serde(default)]
+    pub flash_mode: Option<RenderFlashMode>,
+    #[serde(default)]
     pub dropped_weapons: Vec<RenderDroppedWeapon>,
     #[serde(default)]
     pub events: Vec<RenderCombatEvent>,
+    #[serde(default)]
+    pub round_decal_events: Vec<RenderCombatEvent>,
+    #[serde(default)]
+    pub round_decal_revision: Option<u64>,
 }
 
 /// Returns `true` when the active viewport is in first-person player POV mode
@@ -1108,5 +1178,202 @@ fn push_beam(out: &mut Vec<PrimVertex>, start: Vec3, end: Vec3, radius: f32, col
         let p3 = end - off;
         push_tri(out, p0, p1, p2, Vec3::Y, color, [1.0, 0.0]);
         push_tri(out, p0, p2, p3, Vec3::Y, color, [1.0, 0.0]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deserializes_ts_native_scene_frame_snapshot_with_charm_glove_drops_events_flash_and_decals() {
+        let json = r#"{
+            "tick": 1280,
+            "tickRate": 64,
+            "roundNumber": 3,
+            "flashMode": "observer",
+            "mode": "camera",
+            "selectedPlayerId": "p1",
+            "showPlayers": true,
+            "showUtilities": true,
+            "showBomb": true,
+            "cutaway": false,
+            "cameraAspectRatio": 1.7777778,
+            "cameraPose": null,
+            "cameraPath": [],
+            "players": [
+                {
+                    "id": "p1",
+                    "team": "CT",
+                    "alive": true,
+                    "position": [100.0, 200.0, 16.0],
+                    "yaw": 45.0,
+                    "pitch": -5.0,
+                    "duck": 0.0,
+                    "health": 100,
+                    "weapon": "weapon_ak47",
+                    "hasC4": false,
+                    "flashAlpha": 255.0,
+                    "flashMaxAlpha": 255.0,
+                    "flashDuration": 4.2,
+                    "flashRemaining": 2.8,
+                    "flashOnsetTick": 1190.0,
+                    "flashCaptureOnsetTick": 1296.0,
+                    "glove": {
+                        "itemDef": 5030,
+                        "paint": { "kit": 10037, "seed": 42, "wear": 0.12 }
+                    },
+                    "weaponItemDef": 7,
+                    "weaponCharm": {
+                        "charmId": 24,
+                        "seed": 777,
+                        "offset": [4.0, 0.5, 1.5]
+                    },
+                    "inventory": [
+                        {
+                            "itemDef": 7,
+                            "active": true,
+                            "charm": {
+                                "charmId": 24,
+                                "seed": 777,
+                                "offset": [4.0, 0.5, 1.5]
+                            }
+                        }
+                    ]
+                }
+            ],
+            "utilities": [],
+            "tracers": [],
+            "bomb": {
+                "position": [500.0, -100.0, 64.0],
+                "phase": "planted",
+                "plantedAtTick": 900.0,
+                "explodeAtTick": 3460.0,
+                "holderId": null
+            },
+            "dynamicProps": [],
+            "droppedWeapons": [
+                {
+                    "id": "drop:1200:p2:7",
+                    "itemDef": 7,
+                    "weapon": "weapon_ak47",
+                    "position": [120.0, 210.0, 17.25],
+                    "angles": [0.0, 135.0, 0.0],
+                    "paint": { "kit": 180, "seed": 99, "wear": 0.08 }
+                }
+            ],
+            "events": [
+                {
+                    "kind": "breakable",
+                    "tick": 1278.0,
+                    "entityIndex": 42,
+                    "position": [250.0, 50.0, 96.0],
+                    "halfExtents": [16.0, 4.0, 32.0]
+                },
+                {
+                    "kind": "bomb",
+                    "tick": 1280.0,
+                    "event": "exploded",
+                    "position": [500.0, -100.0, 64.0]
+                }
+            ],
+            "roundDecalEvents": [
+                {
+                    "kind": "impact",
+                    "tick": 800.0,
+                    "start": [0.0, 0.0, 64.0],
+                    "end": [200.0, 0.0, 64.0]
+                },
+                {
+                    "kind": "hurt",
+                    "tick": 820.0,
+                    "victimId": "p2",
+                    "attackerId": "p1",
+                    "damage": 27.0,
+                    "hitgroup": 2,
+                    "headshot": false,
+                    "armorDamage": 4.0
+                },
+                {
+                    "kind": "kill",
+                    "tick": 830.0,
+                    "victimId": "p2",
+                    "attackerId": "p1",
+                    "headshot": true,
+                    "hitgroup": 1
+                },
+                {
+                    "kind": "grenadeDetonate",
+                    "tick": 1100.0,
+                    "grenade": "hegrenade",
+                    "position": [300.0, 150.0, 16.0]
+                }
+            ],
+            "roundDecalRevision": 4
+        }"#;
+
+        let snap: SceneFrameSnapshot =
+            serde_json::from_str(json).expect("TS NativeSceneFrameSnapshot JSON must deserialize");
+        assert_eq!(snap.round_number, Some(3));
+        assert_eq!(snap.flash_mode, Some(RenderFlashMode::Observer));
+        assert_eq!(snap.round_decal_revision, Some(4));
+        assert_eq!(snap.round_decal_events.len(), 4);
+        assert_eq!(snap.dropped_weapons.len(), 1);
+        assert_eq!(snap.dropped_weapons[0].item_def, Some(7));
+        assert_eq!(snap.dropped_weapons[0].angles, [0.0, 135.0, 0.0]);
+        assert_eq!(snap.dropped_weapons[0].paint.as_ref().map(|p| p.kit), Some(180));
+
+        let p = &snap.players[0];
+        assert_eq!(p.flash_max_alpha, 255.0);
+        assert_eq!(p.flash_remaining, 2.8);
+        assert_eq!(p.flash_onset_tick, Some(1190.0));
+        assert_eq!(p.flash_capture_onset_tick, Some(1296.0));
+
+        let charm = p.weapon_charm.as_ref().expect("weapon charm deserialized via charmId/offset");
+        assert_eq!(charm.id, 24);
+        assert_eq!(charm.seed, 777);
+        assert_eq!(charm.anchor, Some([4.0, 0.5, 1.5]));
+
+        let inv_charm = p.inventory[0].charm.as_ref().expect("inventory charm deserialized");
+        assert_eq!(inv_charm.id, 24);
+        assert_eq!(inv_charm.seed, 777);
+
+        let glove = p.glove.as_ref().expect("glove deserialized");
+        assert_eq!(glove.item_def, 5030);
+        assert_eq!(glove.resolved_paint(), (10037, 42, 0.12));
+        assert_eq!(glove.paint_kit, 10037);
+        assert_eq!(glove.seed, 42);
+        assert!((glove.wear - 0.12).abs() < 1e-6);
+
+        assert_eq!(snap.events.len(), 2);
+        assert!(matches!(
+            &snap.events[0],
+            RenderCombatEvent::Breakable {
+                entity_index: 42,
+                half_extents: Some([16.0, 4.0, 32.0]),
+                ..
+            }
+        ));
+        assert!(matches!(
+            &snap.events[1],
+            RenderCombatEvent::Bomb { event, .. } if event == "exploded"
+        ));
+
+        // Verify direct `id` / `anchor` and flat glove fields also deserialize cleanly.
+        let flat_charm: RenderCharmState =
+            serde_json::from_str(r#"{"id": 9, "anchor": [1.0, 2.0, 3.0]}"#).expect("direct id");
+        assert_eq!(flat_charm.id, 9);
+        assert_eq!(flat_charm.seed, 0);
+        assert_eq!(flat_charm.anchor, Some([1.0, 2.0, 3.0]));
+
+        let flat_glove: RenderGloveState =
+            serde_json::from_str(r#"{"itemDef": 5031, "paintKit": 10040, "seed": 5, "wear": 0.25}"#)
+                .expect("flat glove");
+        assert_eq!(flat_glove.resolved_paint(), (10040, 5, 0.25));
+
+        let in_eye: RenderFlashMode = serde_json::from_str(r#""inEye""#).expect("inEye");
+        assert_eq!(in_eye, RenderFlashMode::InEye);
+        let in_eye_kebab: RenderFlashMode = serde_json::from_str(r#""in-eye""#).expect("in-eye");
+        assert_eq!(in_eye_kebab, RenderFlashMode::InEye);
     }
 }

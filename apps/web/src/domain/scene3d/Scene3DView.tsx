@@ -33,6 +33,8 @@ import {
   type NativeCameraSample,
   type NativeCharmState,
   type NativeCombatEvent,
+  type NativeDroppedWeapon,
+  type NativeFlashMode,
   type NativeGloveState,
   type NativeInventoryWeapon,
   type NativePaintState,
@@ -382,15 +384,536 @@ function isDeathEvent(v: unknown): v is ReplayDeathEvent {
   return typeof v === 'object' && v !== null && 'victim_player_id' in v && 'headshot' in v && 'tick' in v && !('damage' in v);
 }
 
-function resolveRoundNumber(rounds: readonly TickRange[] | undefined, tick: number): number | null {
-  if (rounds === undefined || rounds.length === 0) return null;
+const DEFAULT_FLASH_MODE: NativeFlashMode = 'observer';
+const C4_TIMER_SECONDS = 40;
+const DEATH_GRIP_RELEASE_SECONDS = 0.04;
+
+// CS2 primary, pistol, and Zeus econ item defs matching `968dc392:worldDynamics.ts::DROP_ITEMS`.
+const DROP_ITEMS: ReadonlySet<number> = new Set([
+  1, 2, 3, 4, 7, 8, 9, 10, 11, 13, 14, 16, 17, 19, 23, 24, 25, 26, 27, 28, 29,
+  30, 31, 32, 33, 34, 35, 36, 38, 39, 40, 60, 61, 63, 64,
+]);
+
+const DROP_PICKUP_DISTANCE = 72;
+const DROP_FLOOR_OFFSET = 1.25;
+const DROP_CONTINUOUS_OBS_MAX_SEC = 0.5;
+const DROP_WEAR_TOLERANCE = 0.001;
+
+function seedOf(text: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < text.length; i += 1) {
+    hash = Math.imul(hash ^ text.charCodeAt(i), 16777619);
+  }
+  return (hash >>> 0) / 4294967296;
+}
+
+function deathGripReleaseTick(deathTick: number, tickRate: number): number {
+  return deathTick + DEATH_GRIP_RELEASE_SECONDS * tickRate;
+}
+
+function normalizeBombPhase(state: string): 'planted' | 'exploded' | 'defused' | null {
+  const lower = state.toLowerCase();
+  if (lower === 'planted' || lower === 'exploded' || lower === 'defused') {
+    return lower;
+  }
+  return null;
+}
+
+function resolveRoundIndex(rounds: readonly TickRange[] | undefined, tick: number): number {
+  if (rounds === undefined || rounds.length === 0) return 0;
   for (let i = 0; i < rounds.length; i += 1) {
     const r = rounds[i]!;
     if (tick >= r.startTick && tick <= r.endTick) {
-      return i + 1;
+      return i;
     }
   }
+  return -1;
+}
+
+function resolveRoundNumber(rounds: readonly TickRange[] | undefined, tick: number): number | null {
+  if (rounds === undefined || rounds.length === 0) return null;
+  const idx = resolveRoundIndex(rounds, tick);
+  return idx >= 0 ? idx + 1 : null;
+}
+
+interface DropChangePoint {
+  readonly tick: number;
+  readonly weapons: readonly NativeDroppedWeapon[];
+}
+
+interface RoundDropSchedule {
+  readonly startTick: number;
+  readonly endTick: number;
+  readonly changes: readonly DropChangePoint[];
+}
+
+const EMPTY_DROPS: readonly NativeDroppedWeapon[] = [];
+
+type ReplayPlayerRecord = ReplayFrameRecord['players'][number];
+
+interface PendingDropRecord {
+  readonly tick: number;
+  readonly releaseTick: number;
+  readonly holder: string;
+  readonly entity: number | null;
+  readonly weapon: NativeDroppedWeapon;
+}
+
+interface PlayerDropObservation {
+  readonly tick: number;
+  readonly player: ReplayPlayerRecord;
+}
+
+function sameNativePaint(a: NativePaintState | null | undefined, b: NativePaintState | null | undefined): boolean {
+  if ((a ?? null) === (b ?? null)) return true;
+  if (a == null || b == null) return false;
+  return a.kit === b.kit && a.seed === b.seed && Math.abs(a.wear - b.wear) < DROP_WEAR_TOLERANCE;
+}
+
+function collectDropPickups(
+  active: PendingDropRecord[],
+  player: ReplayPlayerRecord,
+  before: PlayerDropObservation,
+  tick: number,
+): boolean {
+  const entity = player.motion?.active_weapon_entity ?? null;
+  const exact = entity === null
+    ? -1
+    : active.findIndex(
+      (drop) =>
+        drop.entity === entity
+        && drop.weapon.itemDef === player.weapon_item
+        && drop.holder !== player.id
+        && tick > drop.tick,
+    );
+  if (exact >= 0) active.splice(exact, 1);
+  let picked = exact >= 0;
+
+  const previousItems = before.player.inventory?.weapons;
+  const currentItems = player.inventory?.weapons;
+  if (previousItems === undefined || currentItems === undefined) return picked;
+
+  for (const acquired of currentItems) {
+    if ((exact >= 0 && acquired.active) || previousItems.some((entry) => entry.item === acquired.item)) {
+      continue;
+    }
+    const paint: NativePaintState | null = acquired.active
+      ? (player.weapon_paint !== null
+        ? { kit: player.weapon_paint.kit, seed: player.weapon_paint.seed, wear: player.weapon_paint.wear }
+        : null)
+      : decodeInventoryItemCosmetics(acquired).paint;
+    let nearest = DROP_PICKUP_DISTANCE;
+    let inferred = -1;
+    for (let i = 0; i < active.length; i += 1) {
+      const drop = active[i]!;
+      if (
+        drop.holder === player.id
+        || tick <= drop.tick
+        || acquired.item !== drop.weapon.itemDef
+        || (acquired.active && entity !== null && drop.entity !== null)
+        || !sameNativePaint(paint, drop.weapon.paint)
+      ) {
+        continue;
+      }
+      const [x, y, z] = drop.weapon.position;
+      const distance = Math.hypot(player.position[0] - x, player.position[1] - y, player.position[2] - z);
+      if (distance <= nearest) {
+        nearest = distance;
+        inferred = i;
+      }
+    }
+    if (inferred !== -1) {
+      active.splice(inferred, 1);
+      picked = true;
+    }
+  }
+  return picked;
+}
+
+function placeDroppedWeaponRecord(
+  player: ReplayPlayerRecord,
+  tick: number,
+  tickRate: number,
+): PendingDropRecord | null {
+  const item = player.weapon_item;
+  if (item === null || !DROP_ITEMS.has(item)) return null;
+  if (player.motion?.airborne === true) return null;
+  const releaseTick = deathGripReleaseTick(tick, tickRate);
+  const id = `drop:${tick}:${player.id}:${item}`;
+  const yaw = seedOf(id) * 360;
+  const paint: NativePaintState | null = player.weapon_paint !== null
+    ? { kit: player.weapon_paint.kit, seed: player.weapon_paint.seed, wear: player.weapon_paint.wear }
+    : null;
+  return {
+    tick,
+    releaseTick,
+    holder: player.id,
+    entity: player.motion?.active_weapon_entity ?? null,
+    weapon: {
+      id,
+      itemDef: item,
+      weapon: player.weapon || null,
+      position: [player.position[0], player.position[1], player.position[2] + DROP_FLOOR_OFFSET],
+      angles: [0, yaw, 0],
+      paint,
+    },
+  };
+}
+
+function buildRoundDropSchedule(
+  frames: readonly ReplayFrameRecord[],
+  deaths: readonly ReplayDeathEvent[],
+  startTick: number,
+  endTick: number,
+  tickRate: number,
+): RoundDropSchedule {
+  const previous = new Map<string, PlayerDropObservation>();
+  const lastAlive = new Map<string, PlayerDropObservation>();
+  const active: PendingDropRecord[] = [];
+  const changes: DropChangePoint[] = [];
+
+  let frameIndex = Math.max(0, frameIndexAtTick(frames, startTick - 1) + 1);
+  let deathIndex = Math.max(0, frameIndexAtTick(deaths, startTick - 1) + 1);
+  let releaseIndex = deathIndex;
+  let visible: readonly NativeDroppedWeapon[] = EMPTY_DROPS;
+
+  while (frameIndex < frames.length || deathIndex < deaths.length || releaseIndex < deaths.length) {
+    const frame = frames[frameIndex];
+    const death = deaths[deathIndex];
+    const releaseDeath = deaths[releaseIndex];
+    const releaseTick = releaseDeath !== undefined ? deathGripReleaseTick(releaseDeath.tick, tickRate) : Infinity;
+    const tick = Math.min(frame?.tick ?? Infinity, death?.tick ?? Infinity, releaseTick);
+    if (!Number.isFinite(tick) || tick > endTick) break;
+
+    let changed = false;
+    if (frame?.tick === tick) {
+      frameIndex += 1;
+      for (const player of frame.players) {
+        const before = previous.get(player.id);
+        const observation: PlayerDropObservation = { tick, player };
+        previous.set(player.id, observation);
+        if (!player.alive) continue;
+        lastAlive.set(player.id, observation);
+        if (
+          before !== undefined
+          && before.player.alive
+          && tick - before.tick <= tickRate * DROP_CONTINUOUS_OBS_MAX_SEC
+          && before.player.motion?.pawn_entity === player.motion?.pawn_entity
+        ) {
+          changed = collectDropPickups(active, player, before, tick) || changed;
+        }
+      }
+    }
+
+    while (deathIndex < deaths.length && deaths[deathIndex]!.tick === tick) {
+      const currentDeath = deaths[deathIndex]!;
+      deathIndex += 1;
+      const victim = lastAlive.get(currentDeath.victim_player_id);
+      if (victim === undefined) continue;
+      lastAlive.delete(currentDeath.victim_player_id);
+      const drop = tick - victim.tick <= tickRate ? placeDroppedWeaponRecord(victim.player, tick, tickRate) : null;
+      if (drop !== null) active.push(drop);
+    }
+
+    if (tick === releaseTick) {
+      do {
+        releaseIndex += 1;
+      } while (
+        releaseIndex < deaths.length
+        && deathGripReleaseTick(deaths[releaseIndex]!.tick, tickRate) === tick
+      );
+    }
+
+    if (changed || tick === releaseTick) {
+      const weapons = active.filter((drop) => drop.releaseTick <= tick).map((drop) => drop.weapon);
+      if (weapons.length === visible.length && weapons.every((w, i) => w === visible[i])) continue;
+      visible = weapons;
+      changes.push({ tick, weapons });
+    }
+  }
+
+  return { startTick, endTick, changes };
+}
+
+function buildDroppedWeaponSchedules(
+  frames: readonly ReplayFrameRecord[],
+  replayEvents: PlayerReplayEvents | undefined,
+  rounds: readonly TickRange[] | undefined,
+  tickRate: number,
+): readonly RoundDropSchedule[] {
+  if (frames.length === 0) return [];
+  const safeRate = Math.max(1, tickRate);
+  const deaths: ReplayDeathEvent[] = [];
+  if (replayEvents?.deathEvents !== undefined) {
+    for (const raw of replayEvents.deathEvents) {
+      if (isDeathEvent(raw)) deaths.push(raw);
+    }
+    deaths.sort((a, b) => a.tick - b.tick);
+  }
+  if (deaths.length === 0) return [];
+
+  if (rounds !== undefined && rounds.length > 0) {
+    return rounds.map((r) => buildRoundDropSchedule(frames, deaths, r.startTick, r.endTick, safeRate));
+  }
+  const firstTick = frames[0]!.tick;
+  const lastTick = frames[frames.length - 1]!.tick;
+  return [buildRoundDropSchedule(frames, deaths, firstTick, lastTick, safeRate)];
+}
+
+function droppedWeaponsAtTick(
+  schedules: readonly RoundDropSchedule[],
+  rounds: readonly TickRange[] | undefined,
+  tick: number,
+): readonly NativeDroppedWeapon[] {
+  if (schedules.length === 0) return EMPTY_DROPS;
+  const roundIdx = resolveRoundIndex(rounds, tick);
+  const schedule = roundIdx >= 0 ? schedules[roundIdx] : undefined;
+  if (schedule === undefined || tick < schedule.startTick || tick > schedule.endTick) {
+    return EMPTY_DROPS;
+  }
+  const idx = frameIndexAtTick(schedule.changes, tick);
+  return idx >= 0 ? (schedule.changes[idx]?.weapons ?? EMPTY_DROPS) : EMPTY_DROPS;
+}
+
+interface BreakableTransition {
+  readonly tick: number;
+  readonly entityIndex: number;
+  readonly position: readonly [number, number, number];
+}
+
+function buildBreakableTransitions(
+  dynamicProps: Scene3DState['dynamicProps'],
+): readonly BreakableTransition[] {
+  if (dynamicProps === undefined || dynamicProps.length === 0) return [];
+  const transitions: BreakableTransition[] = [];
+  for (const prop of dynamicProps) {
+    if (prop.kind !== 'breakable') continue;
+    for (let i = 1; i < prop.states.length; i += 1) {
+      const prev = prop.states[i - 1]!;
+      const curr = prop.states[i]!;
+      if (prev.intact && !curr.intact) {
+        transitions.push({
+          tick: curr.tick,
+          entityIndex: prop.id,
+          position: prop.spawn_origin,
+        });
+      }
+    }
+  }
+  transitions.sort((a, b) => a.tick - b.tick);
+  return transitions;
+}
+
+interface BombTransition {
+  readonly tick: number;
+  readonly event: 'planted' | 'exploded' | 'defused';
+  readonly position: readonly [number, number, number];
+}
+
+function buildBombTransitions(
+  frames: readonly ReplayFrameRecord[],
+  rounds: readonly TickRange[] | undefined,
+): readonly BombTransition[] {
+  if (frames.length === 0) return [];
+  const transitions: BombTransition[] = [];
+  let prevRoundIdx = -2;
+  let prevPhase: string | null = null;
+  for (const frame of frames) {
+    const roundIdx = resolveRoundIndex(rounds, frame.tick);
+    if (roundIdx !== prevRoundIdx) {
+      prevRoundIdx = roundIdx;
+      prevPhase = null;
+    }
+    const rawState = frame.bomb?.state.toLowerCase() ?? null;
+    const phase = frame.bomb !== null ? normalizeBombPhase(frame.bomb.state) : null;
+    if (phase !== null && rawState !== prevPhase) {
+      transitions.push({
+        tick: frame.tick,
+        event: phase,
+        position: [frame.bomb!.position[0], frame.bomb!.position[1], frame.bomb!.position[2]],
+      });
+    }
+    prevPhase = rawState;
+  }
+  return transitions;
+}
+
+function latestBombPlantTick(
+  transitions: readonly BombTransition[],
+  rounds: readonly TickRange[] | undefined,
+  tick: number,
+): number | null {
+  if (transitions.length === 0) return null;
+  const roundIdx = resolveRoundIndex(rounds, tick);
+  const roundStart =
+    rounds !== undefined && rounds.length > 0 && roundIdx >= 0
+      ? rounds[roundIdx]!.startTick
+      : -Infinity;
+  for (let i = transitions.length - 1; i >= 0; i -= 1) {
+    const tr = transitions[i]!;
+    if (tr.tick > tick) continue;
+    if (tr.tick < roundStart) break;
+    if (tr.event === 'planted') return tr.tick;
+  }
   return null;
+}
+
+interface RoundDecalBucket {
+  readonly roundKey: number;
+  readonly events: readonly NativeCombatEvent[];
+}
+
+interface RoundDecalCache {
+  roundKey: number;
+  count: number;
+  revision: number;
+  events: readonly NativeCombatEvent[];
+  source: readonly RoundDecalBucket[] | null;
+}
+
+const EMPTY_EVENTS: readonly NativeCombatEvent[] = [];
+
+function buildRoundDecalBuckets(
+  rounds: readonly TickRange[] | undefined,
+  bulletTraces: readonly ReplayBulletTrace[],
+  heDetonations: readonly ReplayHeDetonation[],
+  replayEvents: PlayerReplayEvents | undefined,
+  bombTransitions: readonly BombTransition[],
+): readonly RoundDecalBucket[] {
+  const bucketCount = rounds !== undefined && rounds.length > 0 ? rounds.length : 1;
+  const perRound: NativeCombatEvent[][] = Array.from({ length: bucketCount }, () => []);
+
+  const targetForTick = (evTick: number): NativeCombatEvent[] | null => {
+    if (rounds === undefined || rounds.length === 0) return perRound[0]!;
+    const idx = resolveRoundIndex(rounds, evTick);
+    return idx >= 0 ? (perRound[idx] ?? null) : null;
+  };
+
+  for (const tr of bulletTraces) {
+    const list = targetForTick(tr.tick);
+    if (list !== null) {
+      list.push({
+        kind: 'impact',
+        tick: tr.tick,
+        start: [tr.start[0], tr.start[1], tr.start[2]],
+        end: [tr.end[0], tr.end[1], tr.end[2]],
+      });
+    }
+  }
+
+  for (const he of heDetonations) {
+    const list = targetForTick(he.tick);
+    if (list !== null) {
+      list.push({
+        kind: 'grenadeDetonate',
+        tick: he.tick,
+        grenade: 'hegrenade',
+        position: [he.position[0], he.position[1], he.position[2]],
+      });
+    }
+  }
+
+  if (replayEvents?.hurtEvents !== undefined) {
+    for (const raw of replayEvents.hurtEvents) {
+      if (!isHurtEvent(raw)) continue;
+      const list = targetForTick(raw.tick);
+      if (list !== null) {
+        list.push({
+          kind: 'hurt',
+          tick: raw.tick,
+          victimId: raw.victim_player_id,
+          attackerId: raw.attacker_player_id,
+          damage: raw.damage,
+          hitgroup: raw.hitgroup,
+          headshot: raw.headshot,
+          armorDamage: raw.armor_damage,
+        });
+      }
+    }
+  }
+
+  if (replayEvents?.deathEvents !== undefined) {
+    for (const raw of replayEvents.deathEvents) {
+      if (!isDeathEvent(raw)) continue;
+      const list = targetForTick(raw.tick);
+      if (list !== null) {
+        const rag = raw.ragdoll ?? null;
+        list.push({
+          kind: 'kill',
+          tick: raw.tick,
+          victimId: raw.victim_player_id,
+          attackerId: raw.attacker_player_id,
+          headshot: raw.headshot,
+          hitgroup: raw.hitgroup,
+          victimPosition: rag?.victim_position ?? null,
+          attackerPosition: rag?.attacker_position ?? null,
+          ragdollVelocity: rag?.ragdoll_velocity ?? null,
+          ragdollForce: rag?.ragdoll_force ?? null,
+          forceIsDirection: rag?.force_is_direction ?? false,
+          deathYaw: rag?.death_yaw ?? null,
+        });
+      }
+    }
+  }
+
+  for (const bt of bombTransitions) {
+    if (bt.event !== 'exploded') continue;
+    const list = targetForTick(bt.tick);
+    if (list !== null) {
+      list.push({
+        kind: 'bomb',
+        tick: bt.tick,
+        event: bt.event,
+        position: bt.position,
+      });
+    }
+  }
+
+  return perRound.map((events, roundKey) => {
+    events.sort((a, b) => a.tick - b.tick);
+    return { roundKey, events };
+  });
+}
+
+function queryRoundDecalHistory(
+  buckets: readonly RoundDecalBucket[],
+  rounds: readonly TickRange[] | undefined,
+  tick: number,
+  cache: RoundDecalCache,
+): { readonly events: readonly NativeCombatEvent[]; readonly revision: number } {
+  const roundIdx = resolveRoundIndex(rounds, tick);
+  const bucket = roundIdx >= 0 ? buckets[roundIdx] : undefined;
+  const roundKey = bucket?.roundKey ?? -1;
+
+  let count = 0;
+  if (bucket !== undefined && bucket.events.length > 0) {
+    // Upper bound binary search: number of events with ev.tick <= tick.
+    let lo = 0;
+    let hi = bucket.events.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (bucket.events[mid]!.tick <= tick) lo = mid + 1;
+      else hi = mid;
+    }
+    count = lo;
+  }
+
+  if (cache.source === buckets && cache.roundKey === roundKey && cache.count === count) {
+    return { events: cache.events, revision: cache.revision };
+  }
+
+  const nextEvents =
+    bucket === undefined || count === 0
+      ? EMPTY_EVENTS
+      : count === bucket.events.length
+        ? bucket.events
+        : bucket.events.slice(0, count);
+  cache.source = buckets;
+  cache.roundKey = roundKey;
+  cache.count = count;
+  cache.revision += 1;
+  cache.events = nextEvents;
+  return { events: nextEvents, revision: cache.revision };
 }
 
 function buildFrameSnapshot(
@@ -400,6 +923,11 @@ function buildFrameSnapshot(
   dynamicProps: Scene3DState['dynamicProps'],
   replayEvents: PlayerReplayEvents | undefined,
   rounds: readonly TickRange[] | undefined,
+  droppedWeaponSchedules: readonly RoundDropSchedule[],
+  breakableTransitions: readonly BreakableTransition[],
+  bombTransitions: readonly BombTransition[],
+  roundDecalBuckets: readonly RoundDecalBucket[],
+  roundDecalCache: RoundDecalCache,
   cameraSamples: readonly CameraSample[] | null,
   cameraDiagnostics: readonly CameraPoseDiagnostic[] | null,
   cameraPath: readonly NativeCameraSample[],
@@ -502,6 +1030,17 @@ function buildFrameSnapshot(
         }
       }
 
+      const flashRemaining = motion?.flash_remaining ?? 0;
+      const flashMaxAlpha = motion?.flash_max_alpha ?? 0;
+      const flashOnsetTick = motion?.flash_onset_tick ?? null;
+      const flashDuration =
+        flashOnsetTick !== null
+          ? Math.max(0, flashRemaining + (tick - flashOnsetTick) / safeTickRate)
+          : 0;
+      const nextFlashOnset = next?.motion?.flash_onset_tick ?? null;
+      const flashCaptureOnsetTick =
+        nextFlashOnset !== null && nextFlashOnset > tick ? nextFlashOnset : null;
+
       players.push({
         id: p.id,
         team,
@@ -526,9 +1065,12 @@ function buildFrameSnapshot(
         aimPunch: motion !== undefined ? [motion.aim_punch_pitch, motion.aim_punch_yaw] : [0, 0],
         viewPunch: motion?.view_punch ?? [0, 0, 0],
         zoomLevel: motion?.zoom_level ?? (motion?.scoped === true ? 1 : 0),
-        flashAlpha: motion?.flash_max_alpha ?? 0,
-        flashRemaining: motion?.flash_remaining ?? 0,
-        flashOnsetTick: motion?.flash_onset_tick ?? null,
+        flashAlpha: flashMaxAlpha,
+        flashMaxAlpha,
+        flashDuration,
+        flashRemaining,
+        flashOnsetTick,
+        flashCaptureOnsetTick,
         leftHanded: motion?.left_handed ?? false,
         viewmodelFov: motion?.viewmodel_fov ?? null,
         reloading: motion?.reloading ?? false,
@@ -611,9 +1153,12 @@ function buildFrameSnapshot(
     }
 
     if (frameA.bomb !== null) {
+      const plantedAtTick = latestBombPlantTick(bombTransitions, rounds, tick);
       bomb = {
         position: [frameA.bomb.position[0], frameA.bomb.position[1], frameA.bomb.position[2]],
         phase: frameA.bomb.state,
+        plantedAtTick,
+        explodeAtTick: plantedAtTick !== null ? plantedAtTick + C4_TIMER_SECONDS * safeTickRate : null,
         holderId: frameA.bomb.carrier_id,
       };
     }
@@ -706,6 +1251,33 @@ function buildFrameSnapshot(
     }
   }
 
+  for (const bt of breakableTransitions) {
+    const dt = tick - bt.tick;
+    if (dt >= 0 && dt <= eventWindowTicks) {
+      events.push({
+        kind: 'breakable',
+        tick: bt.tick,
+        entityIndex: bt.entityIndex,
+        position: bt.position,
+      });
+    }
+  }
+
+  for (const bombEv of bombTransitions) {
+    const dt = tick - bombEv.tick;
+    if (dt >= 0 && dt <= eventWindowTicks) {
+      events.push({
+        kind: 'bomb',
+        tick: bombEv.tick,
+        event: bombEv.event,
+        position: bombEv.position,
+      });
+    }
+  }
+
+  const droppedWeapons = droppedWeaponsAtTick(droppedWeaponSchedules, rounds, tick);
+  const roundDecals = queryRoundDecalHistory(roundDecalBuckets, rounds, tick, roundDecalCache);
+
   const propStates: NativePropState[] = [];
   if (dynamicProps !== undefined) {
     for (const prop of dynamicProps) {
@@ -725,6 +1297,7 @@ function buildFrameSnapshot(
     tick,
     tickRate,
     roundNumber: resolveRoundNumber(rounds, tick),
+    flashMode: DEFAULT_FLASH_MODE,
     mode,
     selectedPlayerId,
     showPlayers,
@@ -739,7 +1312,10 @@ function buildFrameSnapshot(
     tracers,
     bomb,
     dynamicProps: propStates,
+    droppedWeapons,
     events,
+    roundDecalEvents: roundDecals.events,
+    roundDecalRevision: roundDecals.revision,
   };
 }
 
@@ -876,6 +1452,29 @@ export function Scene3DView({
     () => buildCameraPathSamples(cameraSamples, cameraDiagnostics),
     [cameraSamples, cameraDiagnostics],
   );
+  const droppedWeaponSchedules = useMemo(
+    () => buildDroppedWeaponSchedules(frames, replayEvents, rounds, tickRate),
+    [frames, replayEvents, rounds, tickRate],
+  );
+  const breakableTransitions = useMemo(
+    () => buildBreakableTransitions(dynamicProps),
+    [dynamicProps],
+  );
+  const bombTransitions = useMemo(
+    () => buildBombTransitions(frames, rounds),
+    [frames, rounds],
+  );
+  const roundDecalBuckets = useMemo(
+    () => buildRoundDecalBuckets(rounds, bulletTraces, heDetonations, replayEvents, bombTransitions),
+    [rounds, bulletTraces, heDetonations, replayEvents, bombTransitions],
+  );
+  const roundDecalCacheRef = useRef<RoundDecalCache>({
+    roundKey: -2,
+    count: -1,
+    revision: 0,
+    events: EMPTY_EVENTS,
+    source: null,
+  });
 
   const shouldRenderRef = useRef(shouldRender);
   const loadingMapRef = useRef(loadingMap);
@@ -907,6 +1506,10 @@ export function Scene3DView({
     dynamicProps,
     replayEvents,
     rounds,
+    droppedWeaponSchedules,
+    breakableTransitions,
+    bombTransitions,
+    roundDecalBuckets,
     cameraSamples,
     cameraDiagnostics,
     cameraPath,
@@ -930,6 +1533,10 @@ export function Scene3DView({
       dynamicProps,
       replayEvents,
       rounds,
+      droppedWeaponSchedules,
+      breakableTransitions,
+      bombTransitions,
+      roundDecalBuckets,
       cameraSamples,
       cameraDiagnostics,
       cameraPath,
@@ -1096,6 +1703,11 @@ export function Scene3DView({
         s.dynamicProps,
         s.replayEvents,
         s.rounds,
+        s.droppedWeaponSchedules,
+        s.breakableTransitions,
+        s.bombTransitions,
+        s.roundDecalBuckets,
+        roundDecalCacheRef.current,
         s.cameraSamples,
         s.cameraDiagnostics,
         s.cameraPath,

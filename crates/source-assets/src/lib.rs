@@ -21,6 +21,7 @@ mod geometry_binary;
 mod hud_icons;
 mod kv3;
 mod map_geometry;
+mod map_light_probes;
 mod map_render;
 mod map_scene;
 mod material;
@@ -39,14 +40,33 @@ pub use geometry_binary::{decode_map_geometry, encode_map_geometry};
 use kv3::decode_kv3;
 pub use kv3::{Kv3Value, decode_physics_kv3};
 pub use map_geometry::*;
+pub use map_light_probes::{
+    MAX_PROBE_IRRADIANCE_BYTES, MAX_PROBE_VOLUMES, NativeActorLightingGrid, NativeActorProbes,
+    NativeProbeVolume, load_native_actor_probes,
+};
 use map_render::{BatchLight, MapRender, MapRenderBatch};
 pub use map_render::{
     LightingFallback, LightingReport, MapRenderReport, ModelSkip, SkippedMaterial, SkippedModel,
 };
 pub use map_scene::{
-    DynamicPropKind, Encoding, MapSceneReport, NativeAlphaMode, NativeBackdrop, NativeBatch,
-    NativeBlend, NativeDynamicProp, NativeHeightLayer, NativeLighting, NativeLightmap,
-    NativeMapScene, NativeMaterial, NativeMip, NativeSky, NativeTexture, NativeTonemap, SkyCamera,
+    DynamicPropKind, Encoding, MapSceneReport, NativeAlphaMode, NativeAmbient, NativeAnimation,
+    NativeAtmosphere, NativeBackdrop, NativeBatch, NativeBatchSection, NativeBlend,
+    NativeBlendMask, NativeBloom, NativeBorder, NativeBorderColor, NativeBrdfLut, NativeColorLut,
+    NativeColorOverlay, NativeDetail, NativeDetailMode, NativeDynamicProp, NativeExposure,
+    NativeExposureMetering, NativeFacing, NativeFancyWater, NativeFlowWater, NativeFogLayer,
+    NativeFoliage, NativeFoliageNoise, NativeFoliageSurface, NativeFoliageVolume,
+    NativeFoliageWind, NativeGlass, NativeHeightLayer, NativeIblLookupGrid, NativeIblMip,
+    NativeLayerBevel, NativeLayerBorder, NativeLayerOcclusion, NativeLayerSurface,
+    NativeLightCookie, NativeLighting, NativeLightmap, NativeLocalIbl, NativeLocalLight,
+    NativeLocalLightKind, NativeLocalLightShape, NativeMapScene, NativeMaterial, NativeMip,
+    NativeOcclusionChannel, NativeParallax, NativeParallaxLayer, NativeParticleEmitter,
+    NativeParticleKind, NativeReflectionProbe, NativeRopeSegment, NativeSelfIllum, NativeSky,
+    NativeSkyEffectAddress, NativeSkyEffectBlend, NativeSkyEffectFade, NativeSkyEffectFeather,
+    NativeSkyEffectLayer, NativeSkyEffectMask, NativeSkyEffectParams, NativeSkyEffects,
+    NativeSoftness, NativeSunShadow, NativeSurfaceLayer, NativeTexture, NativeTonemap,
+    NativeTransmissive, NativeTwoTexture, NativeVisibility, NativeVisibilityRun, NativeWater,
+    NativeWaterFoamCaustics, NativeWaterShader, NativeWaterSkyboxFade, NativeWaterSsr,
+    NativeWetHeight, NativeWetWeather, NativeWetness, NativeWind, SkyCamera,
     load_native_map_scene,
 };
 pub use material::SkipReason;

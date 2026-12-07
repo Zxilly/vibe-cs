@@ -1,0 +1,68 @@
+//! Direct in-memory six-direction HDR irradiance and sun visibility probe volumes
+//! for moving actors, smoke, and volumetric effects.
+//!
+//! Replaces the pre-release `.vlpv` binary container with zero-serialization
+//! in-memory structs ready for direct GPU upload by `vibe-cs-renderer`.
+
+use crate::{MapSceneSources, Result, VpkArchive};
+
+/// Maximum number of probe volumes accepted from a single map.
+pub const MAX_PROBE_VOLUMES: usize = 65_535;
+/// Hard cap on decoded irradiance payload bytes across all probe volumes (128 MiB).
+pub const MAX_PROBE_IRRADIANCE_BYTES: usize = 128 * 1024 * 1024;
+
+/// One Source 2 light probe volume (`env_light_probe_volume` / `env_combined_light_probe_volume`)
+/// unpacked directly into GPU-ready `RGB9_E5` 6-face ambient cubes and `R8` sun visibility.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeProbeVolume {
+    pub origin: [f32; 3],
+    /// World-to-volume rotation, one local axis per row.
+    pub rows: [[f32; 3]; 3],
+    pub scales: [f32; 3],
+    pub mins: [f32; 3],
+    pub maxs: [f32; 3],
+    pub dimensions: [u32; 3],
+    /// Six `RGB9_E5` packed words per cell, in `+X, +Y, +Z, -X, -Y, -Z` order.
+    /// X varies fastest, then Y, then Z (`6 * dx * dy * dz` words total).
+    pub irradiance_rgb9e5: Vec<u32>,
+    /// `[1, 1, 1]` when sun visibility is constant across the volume, else `dimensions`.
+    pub sun_dimensions: [u32; 3],
+    /// Linear `R8` sun visibility (`255 - shadow`), 1 byte when constant across the volume.
+    pub sun: Vec<u8>,
+}
+
+/// Coarse world-space 3D grid of averaged irradiance and direct-sun visibility
+/// for moving actors. X varies fastest, then Y, then Z.
+/// Irradiance is `(rgb / 255)^2 * 4`, and alpha is linear sun visibility.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NativeActorLightingGrid {
+    pub origin: [f32; 3],
+    pub step: f32,
+    pub dimensions: [u32; 3],
+    pub data: Vec<[u8; 4]>,
+}
+
+/// Complete in-memory light probe data for actors and volumetric shading on a map.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct NativeActorProbes {
+    /// Six-direction HDR probe volumes sorted in native selection priority (innermost / highest level first).
+    pub volumes: Vec<NativeProbeVolume>,
+    /// Coarse world-space ambient + sun lookup grid covering playable map geometry.
+    pub grid: Option<NativeActorLightingGrid>,
+}
+
+/// Reads just the world's six-direction probe volumes directly into memory from
+/// the map's VPK packages without assembling full map geometry.
+pub fn load_native_actor_probes(sources: &MapSceneSources) -> Result<NativeActorProbes> {
+    let archives = sources
+        .packages
+        .iter()
+        .map(VpkArchive::open)
+        .collect::<Result<Vec<_>>>()?;
+    let refs = archives.iter().collect::<Vec<_>>();
+    let volumes = crate::map_render::load_probe_volumes(&refs, &sources.map_name)?;
+    Ok(NativeActorProbes {
+        volumes,
+        grid: None,
+    })
+}

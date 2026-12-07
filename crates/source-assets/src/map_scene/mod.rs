@@ -3,21 +3,36 @@
 use std::{num::NonZeroUsize, sync::OnceLock};
 
 use crate::{
-    MapRender, MapRenderReport, MapSceneSources, Result, SkyPackage, SourceAssetError, VpkArchive,
-    VtexMip, VtexMipChain, map_render,
+    MapRender, MapRenderReport, MapSceneSources, Resource, Result, SkyPackage, SourceAssetError,
+    VpkArchive, VtexMip, VtexMipChain, map_render,
     material::decode_compiled_texture,
     read_compiled_resource,
     vtex::{TextureUse, mask_chain, material_chain},
 };
 
+mod cluster;
 mod gather;
 mod native;
 mod shading;
 
 pub use native::{
-    DynamicPropKind, Encoding, NativeAlphaMode, NativeBackdrop, NativeBatch, NativeBlend,
-    NativeDynamicProp, NativeHeightLayer, NativeLighting, NativeLightmap, NativeMapScene,
-    NativeMaterial, NativeMip, NativeSky, NativeTexture, NativeTonemap, SkyCamera,
+    DynamicPropKind, Encoding, NativeAlphaMode, NativeAmbient, NativeAnimation, NativeAtmosphere,
+    NativeBackdrop, NativeBatch, NativeBatchSection, NativeBlend, NativeBlendMask, NativeBloom,
+    NativeBorder, NativeBorderColor, NativeBrdfLut, NativeColorLut, NativeColorOverlay,
+    NativeDetail, NativeDetailMode, NativeDynamicProp, NativeExposure, NativeExposureMetering,
+    NativeFacing, NativeFancyWater, NativeFlowWater, NativeFogLayer, NativeFoliage,
+    NativeFoliageNoise, NativeFoliageSurface, NativeFoliageVolume, NativeFoliageWind, NativeGlass,
+    NativeHeightLayer, NativeIblLookupGrid, NativeIblMip, NativeLayerBevel, NativeLayerBorder,
+    NativeLayerOcclusion, NativeLayerSurface, NativeLightCookie, NativeLighting, NativeLightmap,
+    NativeLocalIbl, NativeLocalLight, NativeLocalLightKind, NativeLocalLightShape, NativeMapScene,
+    NativeMaterial, NativeMip, NativeOcclusionChannel, NativeParallax, NativeParallaxLayer,
+    NativeParticleEmitter, NativeParticleKind, NativeReflectionProbe, NativeRopeSegment,
+    NativeSelfIllum, NativeSky, NativeSkyEffectAddress, NativeSkyEffectBlend, NativeSkyEffectFade,
+    NativeSkyEffectFeather, NativeSkyEffectLayer, NativeSkyEffectMask, NativeSkyEffectParams,
+    NativeSkyEffects, NativeSoftness, NativeSunShadow, NativeSurfaceLayer, NativeTexture,
+    NativeTonemap, NativeTransmissive, NativeTwoTexture, NativeVisibility, NativeVisibilityRun,
+    NativeWater, NativeWaterFoamCaustics, NativeWaterShader, NativeWaterSkyboxFade, NativeWaterSsr,
+    NativeWetHeight, NativeWetWeather, NativeWetness, NativeWind, SkyCamera,
 };
 pub(crate) use native::{DynamicProp, DynamicPropIdentity, LightmapImage, SceneBackdrop, bounds};
 pub(crate) use shading::{
@@ -32,6 +47,7 @@ pub(crate) use shading::{
 
 const MISSING_SHARE: u64 = 20;
 const BUILD_THREADS: usize = 8;
+pub(crate) const BRDF_EDGE: usize = 64;
 
 #[derive(Debug, Default)]
 pub struct MapSceneReport {
@@ -62,11 +78,18 @@ pub fn load_native_map_scene(sources: &MapSceneSources) -> Result<NativeMapScene
         let mut sky_report = None;
         let sky = render.sky.take().and_then(|assembled| {
             require_drawable("3D skybox", &assembled.render).ok()?;
-            sky_report = Some(assembled.render.report);
+            let world = assembled.render;
+            sky_report = Some(world.report);
             Some(native::NativeSkyInput {
                 reference: assembled.reference,
                 camera: assembled.camera,
-                batches: assembled.render.batches,
+                sun_direction: world.lighting.sun_direction,
+                sun_color: world.lighting.sun_color,
+                fog: world.lighting.fog,
+                fog_backdrop: world.fog_backdrop,
+                batches: world.batches,
+                effects: assembled.effects,
+                ambient: world.ambient,
             })
         });
 
@@ -90,12 +113,21 @@ pub fn load_native_map_scene(sources: &MapSceneSources) -> Result<NativeMapScene
         report.backdrop = render.backdrop.is_some();
         report.triangles = triangles;
 
+        let environment_brdf = source.environment_brdf()?;
         let input = native::NativeInput {
             batches: render.batches,
+            visibility: render.visibility,
             dynamic_props: dynamic.props,
             lighting: render.lighting,
+            actor_lighting: render.actor_lighting,
+            probe_volumes: render.probe_volumes,
+            has_light_probes: render.has_light_probes,
+            baked_local_lights: render.baked_local_lights,
+            ambient: render.ambient,
             sky,
             backdrop: render.backdrop,
+            fog_backdrop: render.fog_backdrop,
+            environment_brdf,
             report,
         };
         Ok(native::assemble_native_scene(input, textures))
@@ -154,6 +186,9 @@ trait TextureSource: Sync {
     fn foliage_volume(&self, name: &str) -> Result<([u32; 3], Vec<u8>)> {
         Err(SourceAssetError::EntryNotFound(name.to_owned()))
     }
+    fn environment_brdf(&self) -> Result<Option<Vec<u8>>> {
+        Ok(None)
+    }
     fn normal_roughness(&self, name: &str, max_edge: u32) -> Result<VtexMipChain> {
         self.color(name, max_edge, false)
     }
@@ -172,6 +207,35 @@ struct PackageTextures<'a>(&'a [&'a VpkArchive]);
 impl TextureSource for PackageTextures<'_> {
     fn foliage_volume(&self, name: &str) -> Result<([u32; 3], Vec<u8>)> {
         crate::vtex::read_color_volume(&read_compiled_resource(self.0, name)?, 256)
+    }
+
+    fn environment_brdf(&self) -> Result<Option<Vec<u8>>> {
+        const SLICE: usize = BRDF_EDGE * BRDF_EDGE * 8;
+        let bytes = match read_compiled_resource(self.0, "textures/dev/brdf_lut.vtex") {
+            Ok(bytes) => bytes,
+            Err(SourceAssetError::EntryNotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let resource = Resource::parse(&bytes)?;
+        let header = resource.required(*b"DATA")?.data;
+        let levels = &bytes[resource.declared_size()..];
+        // Valve's reserved texture is three 64x64 RGBA16F layers, one mip.
+        // The middle layer is the GGX split-sum; only its first two channels
+        // are sampled. Its payload is stored verbatim in the shipped VPK.
+        if header.get(20..28) != Some(&[64, 0, 64, 0, 3, 0, 10, 1]) || levels.len() != 3 * SLICE {
+            return Err(SourceAssetError::InvalidResource {
+                offset: 0,
+                message: "unexpected Source 2 BRDF lookup texture".to_owned(),
+            });
+        }
+        Ok(Some(
+            levels[SLICE..2 * SLICE]
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .flat_map(|rgba| rgba[..4].iter().copied())
+                .collect(),
+        ))
     }
 
     fn color(&self, name: &str, max_edge: u32, atlas: bool) -> Result<VtexMipChain> {

@@ -1,0 +1,144 @@
+// CS2 First-Person POV Optics & Flashbang Overlay Shader (wgpu / Vulkan + DX12).
+// Entry points:
+// - `vs_fullscreen`: full-screen triangle with top-left (0, 0) -> bottom-right (1, 1) UVs.
+// - `fs_sniper_scope`: AWP / SSG08 / SCAR20 / G3SG1 scope mask, glass rim, sharp/blurred reticle.
+// - `fs_rifle_sight`: AUG / SG553 $ent_ironsight scope housing, vignette, and blurred red/green dot.
+// - `fs_flash_overlay`: CS2 `csgo_flashbang_overlay_pc_50_ps` white blind + captured afterimage blend.
+
+struct PovOverlayUniforms {
+    // xy: aperture_scale (width / lens_size, height / lens_size), z: opacity, w: blur (0..1)
+    scope_params: vec4<f32>,
+    // x: line_blur_width, y: flash_alpha, z: screenshot_alpha, w: unused
+    extra_params: vec4<f32>,
+    // rgb: rifle sight dot color in display sRGB [0, 1], a: unused
+    dot_color: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> overlay: PovOverlayUniforms;
+@group(0) @binding(1) var tex_scope_circle: texture_2d<f32>;
+@group(0) @binding(2) var tex_scope_lens: texture_2d<f32>;
+@group(0) @binding(3) var tex_scope_line_blur: texture_2d<f32>;
+@group(0) @binding(4) var tex_scene_frame: texture_2d<f32>;
+@group(0) @binding(5) var tex_flash_frame: texture_2d<f32>;
+@group(0) @binding(6) var samp_clamp: sampler;
+
+struct VertexOutput {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_fullscreen(@builtin(vertex_index) idx: u32) -> VertexOutput {
+    var pos = array<vec2<f32>, 3>(
+        vec2<f32>(-1.0, -1.0),
+        vec2<f32>(3.0, -1.0),
+        vec2<f32>(-1.0, 3.0),
+    );
+    let p = pos[idx];
+    var out: VertexOutput;
+    out.clip_pos = vec4<f32>(p, 0.0, 1.0);
+    // Top-left (0, 0) to bottom-right (1, 1) matching screen-space UV conventions.
+    out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
+    return out;
+}
+
+fn srgb_eotf(c: vec3<f32>) -> vec3<f32> {
+    let clamped = max(c, vec3<f32>(0.0));
+    let high = pow(clamped * 0.94786733 + vec3<f32>(0.05213270), vec3<f32>(2.4));
+    let low = clamped * 0.07739938;
+    return select(high, low, clamped <= vec3<f32>(0.04045));
+}
+
+fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let clamped = max(c, vec3<f32>(0.0));
+    let high = pow(clamped, vec3<f32>(1.0 / 2.4)) * 1.055 - vec3<f32>(0.055);
+    let low = clamped * 12.92;
+    return clamp(select(high, low, clamped <= vec3<f32>(0.0031308)), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+@fragment
+fn fs_sniper_scope(in: VertexOutput) -> @location(0) vec4<f32> {
+    let opacity = overlay.scope_params.z;
+    let center = in.uv - vec2<f32>(0.5);
+    let p = center * overlay.scope_params.xy;
+    let fw_p = max(fwidth(p), vec2<f32>(1e-6));
+
+    if (opacity <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    let lens_uv = clamp(p + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
+    let mask = textureSampleLevel(tex_scope_circle, samp_clamp, lens_uv, 0.0).a;
+    let lens = textureSampleLevel(tex_scope_lens, samp_clamp, lens_uv, 0.0);
+
+    // Retain authored glass rim while leaving central scene un-dimmed.
+    let glass = lens.a * smoothstep(0.65, 0.97, length(p) * 2.0);
+
+    // Anti-aliased 1-pixel reticle lines.
+    let pixel_dist = abs(p) / fw_p;
+    let sharp = clamp(1.0 - min(pixel_dist.x, pixel_dist.y), 0.0, 1.0) * 0.65;
+    var stroke = sharp;
+
+    let blur = overlay.scope_params.w;
+    if (blur > 0.0) {
+        let blur_w = max(overlay.extra_params.x, 1e-4);
+        let vert_uv = clamp(vec2<f32>(p.x / blur_w + 0.5, lens_uv.y), vec2<f32>(0.0), vec2<f32>(1.0));
+        let horz_uv = clamp(vec2<f32>(p.y / blur_w + 0.5, lens_uv.x), vec2<f32>(0.0), vec2<f32>(1.0));
+        let vert = textureSampleLevel(tex_scope_line_blur, samp_clamp, vert_uv, 0.0).a;
+        let horz = textureSampleLevel(tex_scope_line_blur, samp_clamp, horz_uv, 0.0).a;
+        stroke = mix(sharp, max(vert, horz) * 0.70, blur);
+    }
+
+    let clear = (1.0 - mask) * (1.0 - stroke);
+    let premult_rgb = lens.rgb * glass * clear;
+    let alpha = 1.0 - clear * (1.0 - glass);
+    return vec4<f32>(premult_rgb, alpha) * opacity;
+}
+
+@fragment
+fn fs_rifle_sight(in: VertexOutput) -> @location(0) vec4<f32> {
+    let opacity = overlay.scope_params.z;
+    let blur = overlay.scope_params.w;
+    let center = in.uv - vec2<f32>(0.5);
+    let p = center * overlay.scope_params.xy;
+    let fw = max(fwidth(p), vec2<f32>(1e-6));
+
+    if (opacity <= 0.0) {
+        return vec4<f32>(0.0);
+    }
+
+    let radius = length(p);
+    let rim = smoothstep(0.46, 0.50, radius) * (1.0 - smoothstep(0.53, 0.64, radius));
+    let housing = rim * 0.30 + smoothstep(0.52, 0.84, radius) * 0.10;
+
+    // Circular anti-aliased dot core + inaccuracy Gaussian blur & halo.
+    let pixels = length(p / fw);
+    let core_radius = max(0.95, 0.0038 / fw.x);
+    let core = 1.0 - smoothstep(core_radius - 0.5, core_radius + 0.5, pixels);
+    let sigma = core_radius * mix(0.65, 2.4, blur);
+    let blurred = exp(-0.5 * pow(pixels / max(sigma, 1e-4), 2.0));
+    let halo = exp(-0.5 * pow(pixels / max(sigma * 2.0 + core_radius, 1e-4), 2.0));
+    let dot_alpha = min(mix(core * 0.88, blurred * 0.29, blur) + halo * 0.15, 1.0);
+    let tint = mix(overlay.dot_color.rgb, vec3<f32>(1.0), core * 0.27 * (1.0 - blur));
+    let alpha = dot_alpha + housing * (1.0 - dot_alpha);
+    return vec4<f32>(tint * dot_alpha, alpha) * opacity;
+}
+
+@fragment
+fn fs_flash_overlay(in: VertexOutput) -> @location(0) vec4<f32> {
+    let scene = textureSampleLevel(tex_scene_frame, samp_clamp, in.uv, 0.0).rgb;
+    let flash_alpha = overlay.extra_params.y;
+    let screenshot_alpha = overlay.extra_params.z;
+
+    var screenshot = vec3<f32>(0.0);
+    if (screenshot_alpha > 0.0) {
+        screenshot = textureSampleLevel(tex_flash_frame, samp_clamp, in.uv, 0.0).rgb;
+    }
+
+    let flash_contrib = pow(clamp(screenshot, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(2.2))
+        * 4.0
+        * srgb_eotf(vec3<f32>(screenshot_alpha))
+        + srgb_eotf(vec3<f32>(flash_alpha));
+    let linear = srgb_eotf(scene) + flash_contrib;
+    return vec4<f32>(linear_to_srgb(linear), 1.0);
+}

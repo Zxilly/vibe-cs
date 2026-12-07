@@ -994,7 +994,7 @@ fn shade_water(
     var roughness = clamp(mix(mat.water_rough.x, mat.water_rough.y, 0.5), 0.02, 0.95);
 
     if (is_flow) {
-        // Dual-phase flow-map water normal (`csgo_water 19-4`)
+        // Dual-phase flow-map water (`csgo_water 19-4`, 1:1 with `968dc392:mapWaterShader.ts` WATER_CONFIG.flow)
         let w_pos = src_xy * mat.water_flow0.x * vec2<f32>(1.0, -1.0);
         let base_uv = w_pos * mat.water_flow0.z;
         let flow_vec = textureSample(tex_layer1, samp_repeat, in.uv * mat.water_flow0.y).rg * 2.0 - vec2<f32>(1.0);
@@ -1011,6 +1011,68 @@ fn shade_water(
         if (sl2 > 1.0) { slope = slope * inverseSqrt(sl2); }
         let ts_n = vec3<f32>(slope, sqrt(max(1.0 - dot(slope, slope), 0.001)));
         water_n = normalize(vec3<f32>(ts_n.x, ts_n.z, -ts_n.y));
+
+        let screen_uv = in.clip_pos.xy / max(frame.opaque_info.xy, vec2<f32>(1.0));
+        let has_opaque = frame.opaque_flags.x > 0.5;
+        var column = mat.water_column.x;
+        if (has_opaque) {
+            let surf_z = linearize_opaque_depth(in.clip_pos.z);
+            let bed_raw = textureSampleLevel(opaque_depth, samp_clamp, screen_uv, 0.0).r;
+            let bed_z = linearize_opaque_depth(bed_raw);
+            column = max(bed_z - surf_z, 0.0);
+        }
+
+        let depth_start = mat.water_waves0.x;
+        let depth_end = mat.water_waves0.y;
+        let clip_adj = mat.water_waves0.z;
+        let water_depth = select(
+            clamp(column / max(mat.water_column.y, 1.0), 0.0, 1.0),
+            clamp((column - clip_adj + depth_start) / max(depth_end - depth_start, 1e-4), 0.0, 1.0),
+            depth_end > depth_start + 1e-4,
+        );
+
+        var refracted = vec3<f32>(0.0);
+        if (has_opaque) {
+            var offset_uv = clamp(
+                screen_uv - ts_n.xy * (mat.water_flow2.z * water_depth),
+                vec2<f32>(0.001),
+                vec2<f32>(0.999),
+            );
+            let off_depth = textureSampleLevel(opaque_depth, samp_clamp, offset_uv, 0.0).r;
+            if (off_depth < in.clip_pos.z) {
+                offset_uv = screen_uv;
+            }
+            refracted = textureSampleLevel(opaque_color, samp_clamp, offset_uv, 0.0).rgb;
+        }
+
+        let nol = max(dot(water_n, sun_dir), 0.0);
+        let baked_fog = mat.water_fog.rgb * (baked_irr + frame.sun_color.rgb * (nol * sun_vis));
+        let water_tint = mat.water_decay.rgb;
+        let refract_tint = mix(vec3<f32>(1.0), water_tint, clamp(water_depth * 3.5, 0.0, 1.0));
+        var col = select(baked_fog, mix(refracted * refract_tint, baked_fog, water_depth), has_opaque);
+
+        let fresnel = mix(
+            mat.water_glint.x,
+            1.0,
+            pow(1.0 - clamp(dot(view_dir, water_n), 0.0, 1.0), 5.0),
+        );
+        let reflected_vec = reflect(-view_dir, water_n);
+        // Near-normal rough IBL lookup matching `WATER_CONFIG.flow` (SSR intentionally skipped).
+        let refl_dir = normalize(mix(water_n, reflected_vec, 0.02231119));
+        let local_refl = sample_local_ibl_detailed(in.world_pos, refl_dir, 0.9949874, true).color;
+        let edge_fade = clamp((water_depth - 0.05) * 20.0, 0.0, 1.0);
+        col = col + local_refl * clamp(water_depth * 2.0, 0.0, 1.0) * (fresnel * edge_fade);
+
+        let refl_hint_dir = mat.water_waves1.xyz;
+        if (dot(refl_hint_dir, refl_hint_dir) > 0.01) {
+            let align = clamp(dot(normalize(refl_hint_dir), -reflected_vec), 0.0, 1.0);
+            col = col + mat.water_ssr.rgb * pow(align, max(mat.water_ssr.w, 1.0));
+        }
+
+        let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
+        col = col * fog.a + fog.rgb;
+        let out_alpha = select(water_depth, 1.0, has_opaque);
+        return vec4<f32>(max(col, vec3<f32>(0.0)), out_alpha);
     } else {
         // Multi-octave fancy wave height + slope feedback (`csgo_water_fancy 5c-2`)
         let iters = clamp(i32(round(mat.water_waves1.x)), 1, 4);

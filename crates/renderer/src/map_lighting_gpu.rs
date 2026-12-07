@@ -17,13 +17,15 @@
 use std::{collections::HashMap, ops::Range};
 
 use bytemuck::{Pod, Zeroable};
-use glam::{Mat4, Vec3, Vec4};
+use glam::{EulerRot, Mat4, Quat, Vec3, Vec4};
+use serde::Deserialize;
 use vibe_cs_source_assets::{
     NativeAlphaMode, NativeAmbient, NativeAtmosphere, NativeBackdrop, NativeBatch, NativeBlend,
     NativeBrdfLut, NativeDetailMode, NativeFoliageVolume, NativeFoliageWind, NativeLighting,
     NativeLocalIbl, NativeLocalLight, NativeLocalLightKind, NativeMapScene, NativeMaterial,
-    NativeSky, NativeSkyEffectAddress, NativeSkyEffectBlend, NativeSkyEffects, NativeSoftness,
-    NativeVisibility, NativeVisibilityRun, NativeWaterShader, NativeWetWeather, NativeWind,
+    NativeParticleEmitter, NativeParticleKind, NativeSky, NativeSkyEffectAddress,
+    NativeSkyEffectBlend, NativeSkyEffects, NativeSoftness, NativeVisibility, NativeVisibilityRun,
+    NativeWaterShader, NativeWetWeather, NativeWind,
 };
 use wgpu::util::DeviceExt;
 
@@ -289,6 +291,30 @@ pub struct RopeUniforms {
     pub ambient_col: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct AmbientParticleUniforms {
+    pub view: [[f32; 4]; 4],
+    pub proj: [[f32; 4]; 4],
+    pub wind_dir_spd: [f32; 4],
+    pub time_pad: [f32; 4],
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+pub struct AmbientParticleInstance {
+    pub source_mode: [f32; 4],
+    pub speed_life: [f32; 4],
+    pub gravity_bounds: [f32; 4],
+    pub shape_seed: [f32; 4],
+    pub appearance: [f32; 4],
+    pub tint: [f32; 4],
+    pub timing_mask: [f32; 4],
+    pub control_point: [f32; 4],
+    pub visibility: [f32; 4],
+    pub emission_noise: [f32; 4],
+}
+
 // ── Precompiled Full Map / Sky Effects / Ambient Rope Pipelines ──────────────────────────
 
 /// Precompiled `map_full.wgsl` + `sky.wgsl` pipelines for a specific MSAA sample count.
@@ -311,6 +337,7 @@ pub struct MapFullSampledPipelines {
     pub sky_effect_translucent_no_depth: wgpu::RenderPipeline,
     pub sky_effect_additive_no_depth: wgpu::RenderPipeline,
     pub ambient_ropes: wgpu::RenderPipeline,
+    pub ambient_particles: wgpu::RenderPipeline,
 }
 
 /// Complete bind-group layouts and MSAA-keyed render pipelines for full Source 2 map rendering.
@@ -320,12 +347,14 @@ pub struct MapFullPipelines {
     pub lighting_bgl: wgpu::BindGroupLayout,
     pub sky_effect_bgl: wgpu::BindGroupLayout,
     pub rope_bgl: wgpu::BindGroupLayout,
+    pub ambient_particle_bgl: wgpu::BindGroupLayout,
 
     map_full_shader: wgpu::ShaderModule,
     sky_shader: wgpu::ShaderModule,
     map_full_pl: wgpu::PipelineLayout,
     sky_effect_pl: wgpu::PipelineLayout,
     rope_pl: wgpu::PipelineLayout,
+    ambient_particle_pl: wgpu::PipelineLayout,
 
     variants: HashMap<u32, MapFullSampledPipelines>,
 }
@@ -526,17 +555,55 @@ impl MapFullPipelines {
             immediate_size: 0,
         });
 
+        // Ambient Map Particle Emitters BGL (at @group(3) in sky.wgsl)
+        let ambient_particle_bgl =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ambient-particle-bgl"),
+                entries: &[
+                    ubo(0, wgpu::ShaderStages::VERTEX_FRAGMENT),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 1,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2Array,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    sampler_entry(3, wgpu::ShaderStages::FRAGMENT),
+                ],
+            });
+        let ambient_particle_pl =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ambient-particle-pl"),
+                bind_group_layouts: &[None, None, None, Some(&ambient_particle_bgl)],
+                immediate_size: 0,
+            });
+
         let mut pipelines = Self {
             frame_bgl,
             material_bgl,
             lighting_bgl,
             sky_effect_bgl,
             rope_bgl,
+            ambient_particle_bgl,
             map_full_shader,
             sky_shader,
             map_full_pl,
             sky_effect_pl,
             rope_pl,
+            ambient_particle_pl,
             variants: HashMap::new(),
         };
         pipelines.ensure_variant(gpu, gpu.sample_count);
@@ -724,6 +791,47 @@ impl MapFullPipelines {
             cache,
         });
 
+        let ambient_particles = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("ambient-particles-pipe"),
+            layout: Some(&self.ambient_particle_pl),
+            vertex: wgpu::VertexState {
+                module: &self.sky_shader,
+                entry_point: Some("vs_ambient_particle"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &self.sky_shader,
+                entry_point: Some("fs_ambient_particle"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState {
+                count: samples,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview_mask: None,
+            cache,
+        });
+
         MapFullSampledPipelines {
             opaque_front: make_map("map-full-opaque-front", Some(wgpu::Face::Back), true, None, false),
             opaque_double: make_map("map-full-opaque-double", None, true, None, false),
@@ -742,6 +850,7 @@ impl MapFullPipelines {
             sky_effect_translucent_no_depth: make_sky_fx("sky-fx-trans-nodepth", wgpu::BlendState::ALPHA_BLENDING, false),
             sky_effect_additive_no_depth: make_sky_fx("sky-fx-add-nodepth", additive_blend, false),
             ambient_ropes,
+            ambient_particles,
         }
     }
 }
@@ -2301,6 +2410,13 @@ impl GpuMapMaterialExtended {
                     u.water_flow0 = [fl.world_position_scale, fl.world_uv_scale, fl.normal_uv_scale, fl.noise_uv_scale];
                     u.water_flow1 = [fl.time_scale, fl.phase_interval, fl.scroll_distance, fl.lerp_exponent];
                     u.water_flow2 = [fl.noise_strength, fl.bump_strength, fl.refraction_amount, fl.reflection_power];
+                    // Pack flow-water depth range, refraction tint, and directional reflection into
+                    // the fancy-only water slots so `shade_water` matches `968dc392:mapWaterShader.ts` 1:1.
+                    u.water_decay = [fl.refraction_tint[0], fl.refraction_tint[1], fl.refraction_tint[2], fl.clip_adjustment];
+                    u.water_waves0 = [fl.depth_start, fl.depth_end, fl.clip_adjustment, 0.0];
+                    let refl_dir_w = source_dir_to_world(fl.reflection_direction);
+                    u.water_waves1 = [refl_dir_w.x, refl_dir_w.y, refl_dir_w.z, 0.0];
+                    u.water_ssr = [fl.reflection_color[0], fl.reflection_color[1], fl.reflection_color[2], fl.reflection_power];
                 }
             }
             if let Some(fc) = wat.foam_caustics {
@@ -2897,6 +3013,1230 @@ impl GpuAmbientRopes {
             ambient_col: [ambient_color.x, ambient_color.y, ambient_color.z, 0.0],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
+    }
+}
+
+// ── Ambient Map Particle Emitters (`GpuAmbientParticles`, 1:1 with 968dc392:mapAmbientEffects.ts) ──
+
+const VPCF_MARKER: &str = "#vpcf1=";
+const AMBIENT_MASK_EDGE: u32 = 16;
+const AMBIENT_MASK_HEX_LEN: usize = 256;
+const AMBIENT_MAX_MASK_LAYERS: usize = 255;
+const AMBIENT_MASK_NIBBLE_TO_BYTE: u8 = 17;
+const AMBIENT_MAX_CONTROL_POINTS: usize = 64;
+const AMBIENT_RAIN_VOLUME_INITIAL: f32 = 64.0;
+const AMBIENT_RAIN_VOLUME_LIFE: [f32; 2] = [0.25, 0.5];
+const AMBIENT_DRAG_MULTIPLIER: f32 = 8.0;
+const AMBIENT_MIN_LIFE: f32 = 0.06;
+const AMBIENT_MIN_RADIUS: f32 = 0.035;
+const AMBIENT_RAIN_DENSITY_GAIN_CAP: f32 = 3.0;
+const AMBIENT_SAND_DENSITY_GAIN_CAP: f32 = 1.7;
+const AMBIENT_RAIN_ALPHA_THRESHOLD: f32 = 0.02;
+const AMBIENT_MIN_ACTIVE_FRACTION: f32 = 0.005;
+const AMBIENT_NOISE_SEED_STRIDE: f32 = 4096.0;
+const AMBIENT_ENVELOPE_BASE_PADDING: f32 = 20.0;
+const AMBIENT_ENVELOPE_RADIUS_SCALE: f32 = 1.65;
+const AMBIENT_ENVELOPE_WIND_SCALE: f32 = 0.4;
+const AMBIENT_SEED_JITTER: f32 = 0.85;
+
+/// Ambient particle style IDs matching `particleModes` in `968dc392:mapAmbientEffects.ts`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum AmbientParticleStyle {
+    Rain = 0,
+    Ripple = 1,
+    Foam = 2,
+    Spray = 3,
+    Steam = 4,
+    Smoke = 5,
+    Dust = 6,
+    Sand = 7,
+    Leaf = 8,
+    Spark = 9,
+    Insect = 10,
+}
+
+impl AmbientParticleStyle {
+    #[inline]
+    const fn mode_f32(self) -> f32 {
+        (self as u32) as f32
+    }
+
+    #[inline]
+    const fn profile(self) -> AmbientParticleProfile {
+        match self {
+            Self::Rain => AmbientParticleProfile {
+                limit: 64,
+                count: 7,
+                extent: [10.0, 4.0, 3.0],
+                velocity: [0.0, 0.0, -130.0],
+                gravity: [0.0, 0.0, -220.0],
+                radius: [0.17, 0.34],
+                life: [0.35, 0.6],
+                color: [0.72, 0.84, 0.96],
+                opacity: 0.25,
+                distance: 570.0,
+                growth: [1.0, 1.0],
+                trail: Some([0.055, 38.0]),
+            },
+            Self::Ripple => AmbientParticleProfile {
+                limit: 12,
+                count: 5,
+                extent: [12.0, 10.0, 0.0],
+                velocity: [0.0, 0.0, 0.0],
+                gravity: [0.0, 0.0, 0.0],
+                radius: [2.0, 4.0],
+                life: [0.4, 0.7],
+                color: [0.76, 0.85, 0.92],
+                opacity: 0.24,
+                distance: 460.0,
+                growth: [0.15, 2.6],
+                trail: None,
+            },
+            Self::Foam => AmbientParticleProfile {
+                limit: 20,
+                count: 14,
+                extent: [15.0, 11.0, 0.0],
+                velocity: [13.0, 5.0, 0.0],
+                gravity: [0.0, 0.0, 0.0],
+                radius: [7.0, 11.0],
+                life: [0.6, 1.0],
+                color: [0.82, 0.89, 0.94],
+                opacity: 0.32,
+                distance: 850.0,
+                growth: [0.65, 1.7],
+                trail: None,
+            },
+            Self::Spray => AmbientParticleProfile {
+                limit: 24,
+                count: 20,
+                extent: [11.0, 12.0, 6.0],
+                velocity: [22.0, 7.0, 26.0],
+                gravity: [0.0, 0.0, -88.0],
+                radius: [1.4, 3.5],
+                life: [0.45, 0.85],
+                color: [0.81, 0.90, 0.93],
+                opacity: 0.49,
+                distance: 850.0,
+                growth: [1.0, 0.7],
+                trail: None,
+            },
+            Self::Steam => AmbientParticleProfile {
+                limit: 16,
+                count: 8,
+                extent: [5.0, 5.0, 4.0],
+                velocity: [0.0, 0.0, 15.0],
+                gravity: [0.0, 0.0, 7.0],
+                radius: [7.0, 14.0],
+                life: [1.7, 2.8],
+                color: [0.72, 0.75, 0.77],
+                opacity: 0.19,
+                distance: 950.0,
+                growth: [0.55, 1.8],
+                trail: None,
+            },
+            Self::Smoke => AmbientParticleProfile {
+                limit: 14,
+                count: 8,
+                extent: [7.0, 7.0, 6.0],
+                velocity: [4.0, 2.0, 19.0],
+                gravity: [0.0, 0.0, 4.0],
+                radius: [9.0, 17.0],
+                life: [2.8, 4.2],
+                color: [0.52, 0.49, 0.46],
+                opacity: 0.22,
+                distance: 1150.0,
+                growth: [0.55, 2.2],
+                trail: None,
+            },
+            Self::Dust => AmbientParticleProfile {
+                limit: 32,
+                count: 14,
+                extent: [42.0, 42.0, 15.0],
+                velocity: [4.0, 3.0, -0.5],
+                gravity: [0.0, 0.0, 0.0],
+                radius: [0.35, 0.75],
+                life: [2.8, 5.4],
+                color: [0.86, 0.78, 0.61],
+                opacity: 0.36,
+                distance: 600.0,
+                growth: [0.8, 1.0],
+                trail: None,
+            },
+            Self::Sand => AmbientParticleProfile {
+                limit: 5,
+                count: 5,
+                extent: [64.0, 64.0, 16.0],
+                velocity: [8.0, 2.0, 0.4],
+                gravity: [0.0, 0.0, 0.0],
+                radius: [12.0, 30.0],
+                life: [3.8, 5.4],
+                color: [0.66, 0.54, 0.36],
+                opacity: 0.15,
+                distance: 1000.0,
+                growth: [0.8, 1.6],
+                trail: None,
+            },
+            Self::Leaf => AmbientParticleProfile {
+                limit: 16,
+                count: 7,
+                extent: [19.0, 19.0, 12.0],
+                velocity: [7.0, 3.0, -7.0],
+                gravity: [0.0, 0.0, -3.0],
+                radius: [1.0, 2.3],
+                life: [2.0, 3.8],
+                color: [0.86, 0.74, 0.49],
+                opacity: 0.6,
+                distance: 730.0,
+                growth: [1.0, 1.0],
+                trail: None,
+            },
+            Self::Spark => AmbientParticleProfile {
+                limit: 16,
+                count: 7,
+                extent: [3.0, 3.0, 3.0],
+                velocity: [18.0, 12.0, 36.0],
+                gravity: [0.0, 0.0, -80.0],
+                radius: [0.28, 1.15],
+                life: [0.24, 0.66],
+                color: [1.0, 0.64, 0.28],
+                opacity: 0.74,
+                distance: 810.0,
+                growth: [1.0, 0.65],
+                trail: Some([0.022, 14.0]),
+            },
+            Self::Insect => AmbientParticleProfile {
+                limit: 8,
+                count: 5,
+                extent: [18.0, 18.0, 14.0],
+                velocity: [2.0, 3.0, 0.0],
+                gravity: [0.0, 0.0, 0.0],
+                radius: [0.45, 0.95],
+                life: [2.4, 4.5],
+                color: [0.75, 0.69, 0.46],
+                opacity: 0.68,
+                distance: 490.0,
+                growth: [1.0, 1.0],
+                trail: None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct AmbientParticleProfile {
+    limit: usize,
+    count: usize,
+    extent: [f32; 3],
+    velocity: [f32; 3],
+    gravity: [f32; 3],
+    radius: [f32; 2],
+    life: [f32; 2],
+    color: [f32; 3],
+    opacity: f32,
+    distance: f32,
+    growth: [f32; 2],
+    trail: Option<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "shape", rename_all = "lowercase")]
+enum VpcfSpawn {
+    Box { bounds: [[f32; 3]; 2] },
+    Sphere { radius: [f32; 2], bias: [f32; 3], hemisphere: [f32; 3] },
+    Ring { radius: [f32; 2] },
+    Snapshot,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct VpcfSnapshotPoint {
+    position: [f32; 3],
+    color: [f32; 3],
+    radius: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct VpcfControlPoint {
+    value: [f32; 3],
+    #[serde(default)]
+    angles: Option<[f32; 3]>,
+    #[serde(default)]
+    parent: Option<usize>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct VpcfControlScalar {
+    point: usize,
+    component: usize,
+    #[serde(default)]
+    remap: Option<[[f32; 2]; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct VpcfNoise {
+    output: [f32; 2],
+    scale: f32,
+    offset: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct VpcfVisibility {
+    distance: [f32; 2],
+    alpha: [f32; 2],
+    radius: [f32; 2],
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VpcfLayer {
+    style: AmbientParticleStyle,
+    #[serde(default)]
+    texture: Option<String>,
+    #[serde(default)]
+    spawn: Option<VpcfSpawn>,
+    #[serde(default)]
+    offset: Option<[[f32; 3]; 2]>,
+    #[serde(default)]
+    local_offset: bool,
+    #[serde(default)]
+    radius: Option<[f32; 2]>,
+    #[serde(default)]
+    radius_scale: Option<[f32; 2]>,
+    #[serde(default)]
+    color: Option<[[f32; 4]; 2]>,
+    #[serde(default)]
+    alpha: Option<[f32; 2]>,
+    #[serde(default)]
+    life: Option<[f32; 2]>,
+    #[serde(default)]
+    rate: Option<f32>,
+    #[serde(default)]
+    noise: Option<VpcfNoise>,
+    #[serde(default)]
+    initial: Option<f32>,
+    #[serde(default)]
+    max_particles: Option<f32>,
+    #[serde(default)]
+    velocity: Option<[[f32; 3]; 2]>,
+    #[serde(default)]
+    gravity: Option<[f32; 3]>,
+    #[serde(default)]
+    drag: Option<f32>,
+    #[serde(default)]
+    draw_distance: Option<f32>,
+    #[serde(default)]
+    visibility: Option<VpcfVisibility>,
+    #[serde(default)]
+    trail: Option<[f32; 2]>,
+    #[serde(default)]
+    spawn_control_point: Option<usize>,
+    #[serde(default)]
+    visibility_control_point: Option<usize>,
+    #[serde(default)]
+    radius_control: Option<VpcfControlScalar>,
+    #[serde(default)]
+    alpha_control: Option<VpcfControlScalar>,
+    #[serde(default)]
+    color_control: Option<usize>,
+    #[serde(default)]
+    color_scale: Option<[f32; 3]>,
+    #[serde(default)]
+    additive: bool,
+    #[serde(default)]
+    secondary: bool,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VpcfPlayback {
+    layers: Vec<VpcfLayer>,
+    #[serde(default)]
+    snapshot: Option<Vec<VpcfSnapshotPoint>>,
+    #[serde(default)]
+    masks: Option<HashMap<String, String>>,
+    #[serde(default)]
+    control_points: Option<HashMap<usize, VpcfControlPoint>>,
+}
+
+fn ambient_seed_of(text: &str) -> f64 {
+    let mut hash: u32 = 2_166_136_261;
+    for unit in text.encode_utf16() {
+        hash = (hash ^ u32::from(unit)).wrapping_mul(16_777_619);
+    }
+    f64::from(hash) / 4_294_967_296.0
+}
+
+struct Mulberry32 {
+    state: u32,
+}
+
+impl Mulberry32 {
+    fn from_seed(seed: f64) -> Self {
+        let state = (seed * 4_294_967_296.0).floor() as u32;
+        Self { state }
+    }
+
+    fn next_f32(&mut self) -> f32 {
+        self.state = self.state.wrapping_add(0x6d2b_79f5);
+        let mut value = self.state;
+        value = (value ^ (value >> 15)).wrapping_mul(value | 1);
+        value ^= value.wrapping_add((value ^ (value >> 7)).wrapping_mul(value | 0x3d));
+        (f64::from(value ^ (value >> 14)) / 4_294_967_296.0) as f32
+    }
+}
+
+fn ambient_srgb_channel_to_linear(c: f32) -> f32 {
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+fn ambient_srgb_to_linear(c: [f32; 3]) -> [f32; 3] {
+    [
+        ambient_srgb_channel_to_linear(c[0].max(0.0)),
+        ambient_srgb_channel_to_linear(c[1].max(0.0)),
+        ambient_srgb_channel_to_linear(c[2].max(0.0)),
+    ]
+}
+
+fn contains_rain_token(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    let needle = b"rain";
+    if bytes.len() < needle.len() {
+        return false;
+    }
+    for i in 0..=bytes.len() - needle.len() {
+        if &bytes[i..i + needle.len()] == needle {
+            let left_ok = i == 0 || bytes[i - 1] == b'_';
+            let right = i + needle.len();
+            let right_ok = right < bytes.len() && (bytes[right] == b'_' || bytes[right] == b'.');
+            if left_ok && right_ok {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn contains_ordered_pair(haystack: &str, first: &str, second: &str) -> bool {
+    haystack
+        .find(first)
+        .is_some_and(|idx| haystack[idx + first.len()..].contains(second))
+}
+
+fn fallback_particle_layers(emitter: &NativeParticleEmitter) -> Vec<VpcfLayer> {
+    let basename = emitter
+        .effect_name
+        .rsplit('/')
+        .next()
+        .unwrap_or(&emitter.effect_name)
+        .to_ascii_lowercase();
+    let mut style = match emitter.kind {
+        NativeParticleKind::Rain => AmbientParticleStyle::Rain,
+        NativeParticleKind::Waterfall => AmbientParticleStyle::Spray,
+        NativeParticleKind::Steam => AmbientParticleStyle::Steam,
+        NativeParticleKind::DustMotes | NativeParticleKind::Other => AmbientParticleStyle::Dust,
+        NativeParticleKind::DustFog => AmbientParticleStyle::Sand,
+        NativeParticleKind::PaperDevil => AmbientParticleStyle::Leaf,
+    };
+
+    if contains_ordered_pair(&basename, "rain", "ground") || basename.contains("ripple") {
+        style = AmbientParticleStyle::Ripple;
+    } else if basename.contains("water_drip") || contains_rain_token(&basename) {
+        style = AmbientParticleStyle::Rain;
+    } else if contains_ordered_pair(&basename, "water", "spray") {
+        style = AmbientParticleStyle::Spray;
+    } else if basename.contains("steam") || basename.contains("mist") {
+        style = AmbientParticleStyle::Steam;
+    } else if basename.contains("paper")
+        || basename.contains("leaf")
+        || basename.contains("leaves")
+        || basename.contains("petal")
+        || basename.contains("confetti")
+        || basename.contains("cofetti")
+        || basename.contains("tv_monitor_impact")
+    {
+        style = AmbientParticleStyle::Leaf;
+    } else if basename.contains("ember") || basename.contains("spark") {
+        style = AmbientParticleStyle::Spark;
+    } else if basename.contains("moth")
+        || basename.contains("insect")
+        || basename.contains("firefl")
+        || basename.contains("flies")
+    {
+        style = AmbientParticleStyle::Insect;
+    } else if basename.contains("fog") || basename.contains("sand") || basename.contains("haze") {
+        style = AmbientParticleStyle::Sand;
+    } else if basename.contains("smoke")
+        || emitter.texture.as_deref().is_some_and(|t| t.contains("/smoke"))
+    {
+        style = AmbientParticleStyle::Smoke;
+    }
+
+    let make_layer = |layer_style: AmbientParticleStyle,
+                      spawn: Option<VpcfSpawn>,
+                      velocity: Option<[[f32; 3]; 2]>,
+                      initial: Option<f32>,
+                      life: Option<[f32; 2]>| VpcfLayer {
+        style: layer_style,
+        texture: None,
+        spawn,
+        offset: None,
+        local_offset: false,
+        radius: None,
+        radius_scale: None,
+        color: None,
+        alpha: None,
+        life,
+        rate: None,
+        noise: None,
+        initial,
+        max_particles: None,
+        velocity,
+        gravity: None,
+        drag: None,
+        draw_distance: None,
+        visibility: None,
+        trail: None,
+        spawn_control_point: None,
+        visibility_control_point: None,
+        radius_control: None,
+        alpha_control: None,
+        color_control: None,
+        color_scale: None,
+        additive: false,
+        secondary: false,
+    };
+
+    let spawn = emitter.bounds.map(|bounds| VpcfSpawn::Box { bounds });
+    let velocity = emitter.velocity.map(|v| [v, v]);
+
+    if basename == "rain_volume.vpcf" || basename == "rain_volume.vpcf_c" {
+        return vec![make_layer(
+            style,
+            spawn,
+            velocity,
+            Some(AMBIENT_RAIN_VOLUME_INITIAL),
+            Some(AMBIENT_RAIN_VOLUME_LIFE),
+        )];
+    }
+
+    let main_layer = make_layer(style, spawn, velocity, None, None);
+    if emitter.kind == NativeParticleKind::Waterfall {
+        vec![
+            make_layer(AmbientParticleStyle::Foam, None, None, None, None),
+            main_layer,
+        ]
+    } else {
+        vec![main_layer]
+    }
+}
+
+fn valid_control_scalar(c: &VpcfControlScalar) -> bool {
+    c.point < AMBIENT_MAX_CONTROL_POINTS
+        && c.component < 3
+        && c.remap.is_none_or(|r| {
+            r[0][0].is_finite() && r[0][1].is_finite() && r[1][0].is_finite() && r[1][1].is_finite()
+        })
+}
+
+fn valid_vpcf_layer(layer: &VpcfLayer) -> bool {
+    let opt_f = |v: Option<f32>| v.is_none_or(f32::is_finite);
+    let opt_r2 = |v: Option<[f32; 2]>| v.is_none_or(|a| a[0].is_finite() && a[1].is_finite());
+    let opt_v3 = |v: Option<[f32; 3]>| v.is_none_or(|a| a.iter().all(|x| x.is_finite()));
+    let opt_v3p = |v: Option<[[f32; 3]; 2]>| {
+        v.is_none_or(|p| p[0].iter().all(|x| x.is_finite()) && p[1].iter().all(|x| x.is_finite()))
+    };
+    if !(opt_f(layer.rate)
+        && opt_f(layer.initial)
+        && opt_f(layer.max_particles)
+        && opt_f(layer.drag)
+        && opt_f(layer.draw_distance))
+    {
+        return false;
+    }
+    if !(opt_r2(layer.radius)
+        && opt_r2(layer.radius_scale)
+        && opt_r2(layer.life)
+        && opt_r2(layer.alpha)
+        && opt_r2(layer.trail))
+    {
+        return false;
+    }
+    if !(opt_v3p(layer.velocity) && opt_v3p(layer.offset) && opt_v3(layer.gravity)) {
+        return false;
+    }
+    if let Some(c) = layer.color
+        && !(c[0].iter().all(|x| x.is_finite()) && c[1].iter().all(|x| x.is_finite()))
+    {
+        return false;
+    }
+    if let Some(v) = &layer.visibility
+        && !(v.distance[0].is_finite()
+            && v.distance[1].is_finite()
+            && v.alpha[0].is_finite()
+            && v.alpha[1].is_finite()
+            && v.radius[0].is_finite()
+            && v.radius[1].is_finite())
+    {
+        return false;
+    }
+    if let Some(n) = &layer.noise
+        && !(n.output[0].is_finite()
+            && n.output[1].is_finite()
+            && n.scale.is_finite()
+            && n.offset.is_finite())
+    {
+        return false;
+    }
+    if layer.spawn_control_point.is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
+        || layer.visibility_control_point.is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
+        || layer.color_control.is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
+        || layer.radius_control.as_ref().is_some_and(|c| !valid_control_scalar(c))
+        || layer.alpha_control.as_ref().is_some_and(|c| !valid_control_scalar(c))
+        || !opt_v3(layer.color_scale)
+    {
+        return false;
+    }
+    if let Some(spawn) = &layer.spawn {
+        match spawn {
+            VpcfSpawn::Box { bounds } => {
+                if !(bounds[0].iter().all(|x| x.is_finite())
+                    && bounds[1].iter().all(|x| x.is_finite()))
+                {
+                    return false;
+                }
+            }
+            VpcfSpawn::Ring { radius } => {
+                if !(radius[0].is_finite() && radius[1].is_finite()) {
+                    return false;
+                }
+            }
+            VpcfSpawn::Sphere { radius, bias, hemisphere } => {
+                if !(radius[0].is_finite()
+                    && radius[1].is_finite()
+                    && bias.iter().all(|x| x.is_finite())
+                    && hemisphere.iter().all(|x| x.is_finite()))
+                {
+                    return false;
+                }
+            }
+            VpcfSpawn::Snapshot => {}
+        }
+    }
+    true
+}
+
+fn parse_particle_playback(emitter: &NativeParticleEmitter) -> VpcfPlayback {
+    if let Some(tex) = emitter.texture.as_deref()
+        && let Some(idx) = tex.find(VPCF_MARKER)
+        && let Ok(parsed) = serde_json::from_str::<VpcfPlayback>(&tex[idx + VPCF_MARKER.len()..])
+        && !parsed.layers.is_empty()
+        && parsed.layers.iter().all(valid_vpcf_layer)
+        && parsed.control_points.as_ref().is_none_or(|cps| {
+            cps.iter().all(|(&k, cp)| {
+                k < AMBIENT_MAX_CONTROL_POINTS
+                    && cp.value.iter().all(|x| x.is_finite())
+                    && cp.angles.is_none_or(|a| a.iter().all(|x| x.is_finite()))
+                    && cp.parent.is_none_or(|p| p < AMBIENT_MAX_CONTROL_POINTS)
+            })
+        })
+        && parsed.snapshot.as_ref().is_none_or(|snap| {
+            snap.iter().all(|pt| {
+                pt.position.iter().all(|x| x.is_finite())
+                    && pt.color.iter().all(|x| x.is_finite())
+                    && pt.radius.is_finite()
+            })
+        })
+    {
+        return parsed;
+    }
+    VpcfPlayback {
+        layers: fallback_particle_layers(emitter),
+        snapshot: None,
+        masks: None,
+        control_points: None,
+    }
+}
+
+fn is_valid_mask_hex(s: &str) -> bool {
+    s.len() == AMBIENT_MASK_HEX_LEN
+        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn sample_range(r: [f32; 2], t: f32) -> f32 {
+    r[0] + (r[1] - r[0]) * t
+}
+
+fn sample_vec_range(lo: [f32; 3], hi: [f32; 3], next: &mut dyn FnMut() -> f32) -> Vec3 {
+    Vec3::new(
+        sample_range([lo[0], hi[0]], next()),
+        sample_range([lo[1], hi[1]], next()),
+        sample_range([lo[2], hi[2]], next()),
+    )
+}
+
+fn sample_spawn_point(
+    spawn: Option<&VpcfSpawn>,
+    extent: [f32; 3],
+    next: &mut dyn FnMut() -> f32,
+) -> Vec3 {
+    match spawn {
+        Some(VpcfSpawn::Snapshot) => Vec3::ZERO,
+        Some(VpcfSpawn::Ring { radius }) => {
+            let angle = std::f32::consts::TAU * next();
+            let r = sample_range(*radius, next());
+            Vec3::new(r * angle.cos(), r * angle.sin(), 0.0)
+        }
+        Some(VpcfSpawn::Sphere { radius, bias, hemisphere }) => {
+            let angle = std::f32::consts::TAU * next();
+            let z = 2.0 * next() - 1.0;
+            let r = (1.0 - z * z).max(0.0).sqrt();
+            let r3 = sample_range([radius[0].powi(3), radius[1].powi(3)], next());
+            let rad = r3.cbrt();
+            let pt = [r * angle.cos(), r * angle.sin(), z];
+            let axis = |i: usize| {
+                let c = if hemisphere[i] == 0.0 { pt[i] } else { pt[i].abs() };
+                c * rad * bias[i]
+            };
+            Vec3::new(axis(0), axis(1), axis(2))
+        }
+        Some(VpcfSpawn::Box { bounds }) => sample_vec_range(bounds[0], bounds[1], next),
+        None => sample_vec_range(
+            [-extent[0], -extent[1], -extent[2]],
+            extent,
+            next,
+        ),
+    }
+}
+
+/// CPU-prepared ambient particle instances + 16×16 `R8Unorm` sprite masks built from [`NativeAmbient`].
+#[derive(Debug, Clone)]
+pub struct AmbientParticleCpuData {
+    pub instances: Vec<AmbientParticleInstance>,
+    pub mask_bytes: Vec<u8>,
+    pub mask_layers: u32,
+    pub active_emitter_count: usize,
+}
+
+/// Builds deterministic GPU ambient particle instances & sprite masks matching `968dc392:mapAmbientEffects.ts`.
+pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientParticleCpuData> {
+    let mask_texels = (AMBIENT_MASK_EDGE * AMBIENT_MASK_EDGE) as usize;
+    let mut instances = Vec::new();
+    let mut mask_ids: HashMap<String, u32> = HashMap::new();
+    let mut mask_bytes: Vec<u8> = vec![255u8; mask_texels];
+    let mut active_emitter_count = 0usize;
+
+    let wind_limit = ambient
+        .wind
+        .map_or(0.0_f32, |w| w.max_speed.max(w.gust_speed[1]));
+
+    for emitter in &ambient.emitters {
+        if !emitter.start_active {
+            continue;
+        }
+        active_emitter_count += 1;
+        let playback = parse_particle_playback(emitter);
+        let seed_key = format!(
+            "{}/{},{},{}",
+            emitter.effect_name, emitter.position[0], emitter.position[1], emitter.position[2]
+        );
+        let seed = ambient_seed_of(&seed_key);
+        let mut rng = Mulberry32::from_seed(seed);
+
+        let scale = Vec3::from_array(emitter.scale);
+        let radius_scale = emitter
+            .scale
+            .iter()
+            .map(|v| v.abs())
+            .fold(0.0_f32, f32::max);
+        let cp0 = VpcfControlPoint {
+            value: emitter.position,
+            angles: Some(emitter.angles),
+            parent: None,
+        };
+        let get_cp = |idx: Option<usize>| -> &VpcfControlPoint {
+            let i = idx.unwrap_or(0);
+            playback
+                .control_points
+                .as_ref()
+                .and_then(|m| m.get(&i))
+                .unwrap_or(&cp0)
+        };
+        let eval_control_scalar = |c: &VpcfControlScalar| -> f32 {
+            let val = get_cp(Some(c.point)).value[c.component];
+            match c.remap {
+                None => val,
+                Some([[from, to], [min_v, max_v]]) => {
+                    let t = if (from - to).abs() < 1e-12 {
+                        if val >= to { 1.0 } else { 0.0 }
+                    } else {
+                        ((val - from) / (to - from)).clamp(0.0, 1.0)
+                    };
+                    sample_range([min_v, max_v], t)
+                }
+            }
+        };
+
+        let mut samples: Vec<f32> = Vec::new();
+        let mut profile = playback.layers[0].style.profile();
+
+        for layer in &playback.layers {
+            if !layer.secondary {
+                samples.clear();
+                profile = layer.style.profile();
+            }
+            let mut sample_idx = 0usize;
+            let mut random = || -> f32 {
+                if sample_idx == samples.len() {
+                    samples.push(rng.next_f32());
+                }
+                let v = samples[sample_idx];
+                sample_idx += 1;
+                v
+            };
+
+            let control = get_cp(layer.spawn_control_point);
+            let [pitch, yaw, roll] = control.angles.unwrap_or_else(|| {
+                control
+                    .parent
+                    .and_then(|p| get_cp(Some(p)).angles)
+                    .unwrap_or(emitter.angles)
+            });
+            let rotation = Quat::from_euler(
+                EulerRot::ZYX,
+                yaw.to_radians(),
+                pitch.to_radians(),
+                roll.to_radians(),
+            );
+            let world = Vec3::from_array(control.value);
+            let mode = layer.style.mode_f32();
+
+            let mut mask_id = 0u32;
+            if let Some(tex_name) = layer.texture.as_deref()
+                && let Some(mask_hex) = playback.masks.as_ref().and_then(|m| m.get(tex_name))
+                && is_valid_mask_hex(mask_hex)
+            {
+                if let Some(&existing) = mask_ids.get(mask_hex) {
+                    mask_id = existing;
+                } else if mask_ids.len() < AMBIENT_MAX_MASK_LAYERS {
+                    let next_id = (mask_bytes.len() / mask_texels) as u32;
+                    for b in mask_hex.bytes() {
+                        let nibble = if b.is_ascii_digit() { b - b'0' } else { b - b'a' + 10 };
+                        mask_bytes.push(nibble * AMBIENT_MASK_NIBBLE_TO_BYTE);
+                    }
+                    mask_ids.insert(mask_hex.clone(), next_id);
+                    mask_id = next_id;
+                }
+            }
+
+            let lives = layer.life.unwrap_or(profile.life);
+            let points = if matches!(layer.spawn, Some(VpcfSpawn::Snapshot)) {
+                playback.snapshot.as_deref()
+            } else {
+                None
+            };
+            let rate = match &layer.noise {
+                None => layer.rate,
+                Some(n) => Some(n.output[1].max(0.0) + layer.rate.unwrap_or(0.0)),
+            };
+            if layer.noise.is_some()
+                && rate == Some(0.0)
+                && layer.initial.is_none_or(|v| v == 0.0)
+            {
+                continue;
+            }
+            let expected = match rate {
+                None => layer.initial.unwrap_or(profile.count as f32),
+                Some(r) => layer
+                    .initial
+                    .unwrap_or(0.0)
+                    .max(r * (lives[0] + lives[1]) * 0.5),
+            };
+            let max_p = layer
+                .max_particles
+                .map_or(profile.limit, |v| (v.max(1.0) as usize).min(profile.limit));
+            let limit = max_p.max(1);
+            let pt_len = points.map_or(0, <[VpcfSnapshotPoint]>::len);
+            let count = (expected.round().max(1.0) as usize).max(pt_len).min(limit);
+
+            let gravity_src = layer.gravity.unwrap_or(profile.gravity);
+            let gravity_w = source_to_world(gravity_src);
+            let base_growth = layer.radius_scale.unwrap_or(profile.growth);
+            let control_radius = layer
+                .radius_control
+                .as_ref()
+                .map_or(1.0, |c| eval_control_scalar(c).max(0.0));
+            let growth = [base_growth[0] * control_radius, base_growth[1] * control_radius];
+            let trail = layer.trail.unwrap_or_else(|| {
+                if layer.style == AmbientParticleStyle::Spark && layer.life.is_some() {
+                    [0.0, 0.0]
+                } else {
+                    profile.trail.unwrap_or([0.0, 0.0])
+                }
+            });
+            let velocity_range = layer.velocity.unwrap_or_else(|| {
+                if layer.gravity.is_some() {
+                    [[0.0; 3], [0.0; 3]]
+                } else {
+                    [profile.velocity, profile.velocity]
+                }
+            });
+            let distance = layer
+                .draw_distance
+                .filter(|&d| d != 0.0)
+                .unwrap_or(profile.distance)
+                .max(1.0);
+            let drag = layer.drag.unwrap_or(0.0).max(0.0) * AMBIENT_DRAG_MULTIPLIER;
+
+            let mut placement_tint = emitter.tint;
+            if let Some(cs) = layer.color_scale {
+                placement_tint[0] *= cs[0];
+                placement_tint[1] *= cs[1];
+                placement_tint[2] *= cs[2];
+            }
+            if let Some(cc) = layer.color_control {
+                let cv = get_cp(Some(cc)).value;
+                placement_tint[0] *= (cv[0] / 255.0).clamp(0.0, 1.0);
+                placement_tint[1] *= (cv[1] / 255.0).clamp(0.0, 1.0);
+                placement_tint[2] *= (cv[2] / 255.0).clamp(0.0, 1.0);
+            }
+            let control_alpha = layer
+                .alpha_control
+                .as_ref()
+                .map_or(1.0, |c| eval_control_scalar(c).max(0.0));
+            let fade = layer.visibility.as_ref();
+            let ratio_sqrt = (expected / count as f32).max(1.0).sqrt();
+            let density_gain = match layer.style {
+                AmbientParticleStyle::Rain => ratio_sqrt.min(AMBIENT_RAIN_DENSITY_GAIN_CAP),
+                AmbientParticleStyle::Sand => ratio_sqrt.min(AMBIENT_SAND_DENSITY_GAIN_CAP),
+                _ => 1.0,
+            };
+
+            let vis_cp_w = source_to_world(get_cp(layer.visibility_control_point).value);
+            let blend_alpha = if layer.additive || layer.style == AmbientParticleStyle::Spark {
+                0.0
+            } else {
+                1.0
+            };
+
+            for index in 0..count {
+                let point = points.filter(|p| !p.is_empty()).map(|p| &p[index % p.len()]);
+                let mut pos_src = match point {
+                    Some(pt) => Vec3::from_array(pt.position),
+                    None => sample_spawn_point(layer.spawn.as_ref(), profile.extent, &mut random),
+                };
+                let offset = match layer.offset {
+                    Some([lo, hi]) => sample_vec_range(lo, hi, &mut random),
+                    None => Vec3::ZERO,
+                };
+                if layer.local_offset {
+                    pos_src += offset;
+                }
+                pos_src = rotation * (pos_src * scale) + world;
+                if !layer.local_offset {
+                    pos_src += offset;
+                }
+                let vel_src =
+                    rotation * sample_vec_range(velocity_range[0], velocity_range[1], &mut random);
+                let life = sample_range(lives, random()).max(AMBIENT_MIN_LIFE);
+                let base_rad = match point {
+                    Some(pt) if pt.radius != 0.0 => pt.radius,
+                    _ => sample_range(layer.radius.unwrap_or(profile.radius), random()),
+                };
+                let radius = (base_rad * radius_scale).max(AMBIENT_MIN_RADIUS);
+
+                let mut color = profile.color;
+                if let Some([ca, cb]) = layer.color {
+                    let m = random();
+                    color = [
+                        sample_range([ca[0], cb[0]], m),
+                        sample_range([ca[1], cb[1]], m),
+                        sample_range([ca[2], cb[2]], m),
+                    ];
+                }
+                if let Some(pt) = point {
+                    color[0] *= pt.color[0];
+                    color[1] *= pt.color[1];
+                    color[2] *= pt.color[2];
+                }
+                color[0] *= placement_tint[0];
+                color[1] *= placement_tint[1];
+                color[2] *= placement_tint[2];
+                let linear_color = ambient_srgb_to_linear(color);
+
+                let alpha = layer
+                    .alpha
+                    .map_or(profile.opacity, |a| sample_range(a, random()))
+                    * control_alpha;
+                let max_speed = vel_src.length() + gravity_w.length() * life;
+                let max_growth = growth[0].max(growth[1]);
+                let max_fade_rad = fade.map_or(1.0_f32, |f| f.radius[0].max(f.radius[1]));
+                let padding = max_speed * life
+                    + AMBIENT_ENVELOPE_RADIUS_SCALE * radius * max_growth * max_fade_rad
+                    + (max_speed * trail[0]).min(trail[1]) * 0.5
+                    + AMBIENT_ENVELOPE_WIND_SCALE * wind_limit * life
+                    + AMBIENT_ENVELOPE_BASE_PADDING;
+
+                let pos_w = source_to_world(pos_src.to_array());
+                let vel_w = source_to_world(vel_src.to_array());
+                let variation = (index as f32 + random() * AMBIENT_SEED_JITTER) / count as f32;
+
+                let weighted_alpha = if layer.style == AmbientParticleStyle::Rain
+                    && alpha >= AMBIENT_RAIN_ALPHA_THRESHOLD
+                {
+                    alpha
+                } else {
+                    alpha * density_gain
+                };
+                let fraction = if (pt_len > 0 || layer.noise.is_some())
+                    && let Some(r) = rate
+                {
+                    (r * life / count as f32).clamp(AMBIENT_MIN_ACTIVE_FRACTION, 1.0)
+                } else {
+                    1.0
+                };
+                let fade_rad = fade.map_or([1.0, 1.0], |f| f.radius);
+                let fade_dist = fade.map_or([0.0, 0.0], |f| f.distance);
+                let fade_alpha = fade.map_or([1.0, 1.0], |f| f.alpha);
+                let emission_noise = match (&layer.noise, rate) {
+                    (Some(n), Some(r)) if r != 0.0 => {
+                        let base_rate = layer.rate.unwrap_or(0.0);
+                        [
+                            (n.output[0] + base_rate) / r,
+                            (n.output[1] + base_rate) / r,
+                            n.scale,
+                            n.offset + (seed as f32) * AMBIENT_NOISE_SEED_STRIDE,
+                        ]
+                    }
+                    _ => [0.0; 4],
+                };
+
+                instances.push(AmbientParticleInstance {
+                    source_mode: [pos_w.x, pos_w.y, pos_w.z, mode],
+                    speed_life: [vel_w.x, vel_w.y, vel_w.z, life],
+                    gravity_bounds: [gravity_w.x, gravity_w.y, gravity_w.z, padding],
+                    shape_seed: [radius, trail[0], trail[1], variation],
+                    appearance: [growth[0], growth[1], drag, distance],
+                    tint: [
+                        linear_color[0],
+                        linear_color[1],
+                        linear_color[2],
+                        weighted_alpha.min(1.0),
+                    ],
+                    timing_mask: [fraction, mask_id as f32, fade_rad[0], fade_rad[1]],
+                    control_point: [vis_cp_w.x, vis_cp_w.y, vis_cp_w.z, blend_alpha],
+                    visibility: [fade_dist[0], fade_dist[1], fade_alpha[0], fade_alpha[1]],
+                    emission_noise,
+                });
+            }
+        }
+    }
+
+    if instances.is_empty() {
+        return None;
+    }
+
+    let mask_layers = (mask_bytes.len() / mask_texels) as u32;
+    Some(AmbientParticleCpuData {
+        instances,
+        mask_bytes,
+        mask_layers,
+        active_emitter_count,
+    })
+}
+
+/// GPU instanced ambient map particle emitters (rain streaks, waterfall foam/spray, rising steam,
+/// blowing dust/sand, leaves, sparks, insects) built from [`NativeAmbient::emitters`].
+pub struct GpuAmbientParticles {
+    pub instance_buf: wgpu::Buffer,
+    pub uniform_buf: wgpu::Buffer,
+    pub bind_group: wgpu::BindGroup,
+    pub wind: Option<NativeWind>,
+    pub wind_dir_world: Vec3,
+    particle_count: u32,
+    emitter_count: usize,
+    mask_layer_count: u32,
+}
+
+impl std::fmt::Debug for GpuAmbientParticles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GpuAmbientParticles")
+            .field("particle_count", &self.particle_count)
+            .field("emitter_count", &self.emitter_count)
+            .field("mask_layer_count", &self.mask_layer_count)
+            .finish_non_exhaustive()
+    }
+}
+
+impl GpuAmbientParticles {
+    /// Uploads all active ambient particle emitters and sprite mask layers from [`NativeAmbient`].
+    pub fn upload(
+        gpu: &GpuContext,
+        pipelines: &MapFullPipelines,
+        ambient: &NativeAmbient,
+    ) -> Option<Self> {
+        let cpu = build_ambient_particle_data(ambient)?;
+        let device = &gpu.device;
+        let queue = &gpu.queue;
+
+        let instance_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ambient-particles-instances-ssbo"),
+            contents: bytemuck::cast_slice(&cpu.instances),
+            usage: wgpu::BufferUsages::STORAGE,
+        });
+
+        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("ambient-particles-ubo"),
+            contents: bytemuck::bytes_of(&AmbientParticleUniforms::zeroed()),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+
+        let mask_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ambient-particles-masks"),
+            size: wgpu::Extent3d {
+                width: AMBIENT_MASK_EDGE,
+                height: AMBIENT_MASK_EDGE,
+                depth_or_array_layers: cpu.mask_layers.max(1),
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
+        });
+        let layer_bytes = (AMBIENT_MASK_EDGE * AMBIENT_MASK_EDGE) as usize;
+        for layer in 0..cpu.mask_layers {
+            let start = layer as usize * layer_bytes;
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &mask_tex,
+                    mip_level: 0,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &cpu.mask_bytes[start..start + layer_bytes],
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(AMBIENT_MASK_EDGE),
+                    rows_per_image: Some(AMBIENT_MASK_EDGE),
+                },
+                wgpu::Extent3d {
+                    width: AMBIENT_MASK_EDGE,
+                    height: AMBIENT_MASK_EDGE,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+        let mask_view = mask_tex.create_view(&wgpu::TextureViewDescriptor {
+            label: Some("ambient-particles-masks-view"),
+            dimension: Some(wgpu::TextureViewDimension::D2Array),
+            ..Default::default()
+        });
+        let mask_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("ambient-particles-mask-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
+
+        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("ambient-particles-bg"),
+            layout: &pipelines.ambient_particle_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: instance_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&mask_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&mask_sampler),
+                },
+            ],
+        });
+
+        let wind_dir_world = ambient
+            .wind
+            .map_or(Vec3::ZERO, |w| source_dir_to_world(w.direction));
+
+        Some(Self {
+            instance_buf,
+            uniform_buf,
+            bind_group,
+            wind: ambient.wind,
+            wind_dir_world,
+            particle_count: cpu.instances.len() as u32,
+            emitter_count: cpu.active_emitter_count,
+            mask_layer_count: cpu.mask_layers,
+        })
+    }
+
+    /// Updates camera matrices, wind gust speed, and transport time for the current frame.
+    pub fn update_camera_and_time(
+        &self,
+        queue: &wgpu::Queue,
+        view: Mat4,
+        proj: Mat4,
+        time_sec: f32,
+    ) {
+        let safe_time = if time_sec.is_finite() { time_sec } else { 0.0 };
+        let wind_speed = sample_map_wind(self.wind.as_ref(), safe_time);
+        let u = AmbientParticleUniforms {
+            view: view.to_cols_array_2d(),
+            proj: proj.to_cols_array_2d(),
+            wind_dir_spd: [
+                self.wind_dir_world.x,
+                self.wind_dir_world.y,
+                self.wind_dir_world.z,
+                wind_speed,
+            ],
+            time_pad: [safe_time, 0.0, 0.0, 0.0],
+        };
+        queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
+    }
+
+    /// Issues the instanced ambient particle draw into an active HDR render pass.
+    pub fn render<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        pipelines: &'a MapFullPipelines,
+        samples: u32,
+    ) {
+        if self.particle_count == 0 {
+            return;
+        }
+        let variant = pipelines.variant(samples);
+        pass.set_pipeline(&variant.ambient_particles);
+        pass.set_bind_group(3, &self.bind_group, &[]);
+        pass.draw(0..6, 0..self.particle_count);
+    }
+
+    pub const fn particle_count(&self) -> u32 {
+        self.particle_count
+    }
+
+    pub const fn emitter_count(&self) -> usize {
+        self.emitter_count
+    }
+
+    pub const fn mask_layer_count(&self) -> u32 {
+        self.mask_layer_count
     }
 }
 
@@ -3932,5 +5272,385 @@ mod tests {
         let view_away = crate::camera::look_at_rh(eye, Vec3::new(0.0, 0.0, 500.0), Vec3::Y);
         let res_away = culler.cull(proj * view_away, eye, None);
         assert!(!res_away[0].visible);
+    }
+
+    #[test]
+    fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
+        let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+        let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
+        let mut pipelines = MapFullPipelines::new(&gpu, &shadow_bgl);
+        pipelines.ensure_variant(&gpu, 1);
+
+        // 1. Build NativeAmbient with rain streaks, waterfall (foam+spray), rising steam, blowing sand,
+        //    and a `#vpcf1=` JSON emitter with an embedded 16x16 hex sprite mask!
+        let mask_hex = "f".repeat(256);
+        let vpcf_tex = format!(
+            "particles/custom.vtex#vpcf1={{\"layers\":[{{\"style\":\"spark\",\"texture\":\"spark_mask\",\"initial\":6,\"additive\":true,\"radius\":[1.5,2.5],\"life\":[0.4,0.8]}}],\"masks\":{{\"spark_mask\":\"{mask_hex}\"}}}}"
+        );
+        let ambient = NativeAmbient {
+            emitters: vec![
+                NativeParticleEmitter {
+                    position: [0.0, 0.0, 80.0],
+                    angles: [0.0, 0.0, 0.0],
+                    effect_name: "particles/ambient_fx/rain_volume.vpcf".to_string(),
+                    kind: NativeParticleKind::Rain,
+                    bounds: Some([[-40.0, -40.0, -20.0], [40.0, 40.0, 20.0]]),
+                    scale: [1.0, 1.0, 1.0],
+                    tint: [1.0, 1.0, 1.0],
+                    start_active: true,
+                    velocity: None,
+                    texture: None,
+                    snapshot: None,
+                },
+                NativeParticleEmitter {
+                    position: [20.0, 0.0, 20.0],
+                    angles: [0.0, 45.0, 0.0],
+                    effect_name: "particles/ambient_fx/waterfall_base.vpcf".to_string(),
+                    kind: NativeParticleKind::Waterfall,
+                    bounds: None,
+                    scale: [1.0, 1.0, 1.0],
+                    tint: [0.9, 0.95, 1.0],
+                    start_active: true,
+                    velocity: None,
+                    texture: None,
+                    snapshot: None,
+                },
+                NativeParticleEmitter {
+                    position: [-15.0, 10.0, 15.0],
+                    angles: [0.0, 0.0, 0.0],
+                    effect_name: "particles/ambient_fx/vent_steam.vpcf".to_string(),
+                    kind: NativeParticleKind::Steam,
+                    bounds: None,
+                    scale: [1.0, 1.0, 1.0],
+                    tint: [1.0, 1.0, 1.0],
+                    start_active: true,
+                    velocity: None,
+                    texture: None,
+                    snapshot: None,
+                },
+                NativeParticleEmitter {
+                    position: [0.0, -10.0, 25.0],
+                    angles: [0.0, 0.0, 0.0],
+                    effect_name: "particles/ambient_fx/desert_sand.vpcf".to_string(),
+                    kind: NativeParticleKind::DustFog,
+                    bounds: None,
+                    scale: [1.0, 1.0, 1.0],
+                    tint: [1.0, 0.92, 0.8],
+                    start_active: true,
+                    velocity: None,
+                    texture: None,
+                    snapshot: None,
+                },
+                NativeParticleEmitter {
+                    position: [5.0, 5.0, 30.0],
+                    angles: [0.0, 0.0, 0.0],
+                    effect_name: "particles/ambient_fx/custom_sparks.vpcf".to_string(),
+                    kind: NativeParticleKind::Other,
+                    bounds: None,
+                    scale: [1.0, 1.0, 1.0],
+                    tint: [1.0, 0.8, 0.4],
+                    start_active: true,
+                    velocity: None,
+                    texture: Some(vpcf_tex),
+                    snapshot: None,
+                },
+                // Inactive emitter must be skipped!
+                NativeParticleEmitter {
+                    position: [0.0, 0.0, 0.0],
+                    angles: [0.0, 0.0, 0.0],
+                    effect_name: "particles/ambient_fx/disabled.vpcf".to_string(),
+                    kind: NativeParticleKind::Steam,
+                    bounds: None,
+                    scale: [1.0, 1.0, 1.0],
+                    tint: [1.0, 1.0, 1.0],
+                    start_active: false,
+                    velocity: None,
+                    texture: None,
+                    snapshot: None,
+                },
+            ],
+            ropes: Vec::new(),
+            wind: Some(NativeWind {
+                direction: [1.0, 0.0, 0.0],
+                min_speed: 12.0,
+                max_speed: 28.0,
+                gust_interval: [3.0, 6.0],
+                gust_speed: [35.0, 60.0],
+                gust_duration: 1.5,
+            }),
+        };
+
+        let particles =
+            GpuAmbientParticles::upload(&gpu, &pipelines, &ambient).expect("particles uploaded");
+        assert_eq!(particles.emitter_count(), 5);
+        // rain_volume (64) + waterfall foam (14) + spray (20) + steam (8) + sand (5) + custom sparks (6) = 117
+        assert_eq!(particles.particle_count(), 117);
+        // Layer 0 (default white) + Layer 1 (custom spark_mask)
+        assert_eq!(particles.mask_layer_count(), 2);
+
+        // Execute real Vulkan instanced draw of `GpuAmbientParticles` into an HDR target!
+        let (w, h) = (64u32, 64u32);
+        let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ambient-particles-test-hdr"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ambient-particles-test-depth"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+        let eye = Vec3::new(0.0, 40.0, 140.0);
+        let view = crate::camera::look_at_rh(eye, Vec3::new(0.0, 30.0, 0.0), Vec3::Y);
+        let proj = crate::camera::perspective_rh(65.0_f32.to_radians(), 1.0, 1.0, 4000.0);
+        particles.update_camera_and_time(&gpu.queue, view, proj, 1.25);
+
+        let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        {
+            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("ambient-particles-test-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            particles.render(&mut pass, &pipelines, 1);
+        }
+        gpu.queue.submit(Some(enc.finish()));
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let val_err = crate::gpu::pollster_block_on(scope.pop());
+        assert!(val_err.is_none(), "ambient particle Vulkan validation error: {val_err:?}");
+
+        // 2. Verify flow-water `csgo_water` material uniform packing & WGSL constants.
+        let flow_shader = include_str!("shaders/map_full.wgsl");
+        assert!(flow_shader.contains("0.02231119"), "missing WATER_CONFIG.flow reflectionNormalMix");
+        assert!(flow_shader.contains("0.9949874"), "missing WATER_CONFIG.flow reflectionRoughness");
+        assert!(flow_shader.contains("water_depth - 0.05") && flow_shader.contains("* 20.0"));
+        assert!(flow_shader.contains("water_depth * 3.5"));
+
+        let flow_mat = NativeMaterial {
+            shader: "csgo_water".to_owned(),
+            texture: None,
+            tint: [1.0; 3],
+            model_tint_amount: 0.0,
+            tint_mask: None,
+            normal0: None,
+            normal1: None,
+            normal1_uv: None,
+            normal2: None,
+            ao0: None,
+            ao1: None,
+            ao2: None,
+            surface_layers: Vec::new(),
+            environment_ao: Vec::new(),
+            alpha: NativeAlphaMode::Blend,
+            alpha_cutoff: 0.5,
+            alpha_cutoffs: Vec::new(),
+            alpha_edge_strength: None,
+            opacity: 1.0,
+            two_sided: true,
+            dont_flip_backface_normals: false,
+            no_shadow_cast: true,
+            uv_scale: [1.0, 1.0],
+            uv_offset: [0.0, 0.0],
+            unlit: false,
+            is_water: true,
+            metalness: 0.0,
+            metalness_texture: None,
+            reflectance: 0.04,
+            blend: None,
+            blend_mask: None,
+            blend_color_overlay: None,
+            two_texture: None,
+            scroll: [0.0, 0.0],
+            animation: None,
+            water: Some(vibe_cs_source_assets::NativeWater {
+                waves: 0,
+                shader: NativeWaterShader::Flow(vibe_cs_source_assets::NativeFlowWater {
+                    flow_map: 0,
+                    noise_map: 0,
+                    world_position_scale: 1.0,
+                    world_uv_scale: 0.01,
+                    normal_uv_scale: 0.02,
+                    noise_uv_scale: 0.005,
+                    time_scale: 1.0,
+                    phase_interval: 2.0,
+                    scroll_distance: 0.25,
+                    lerp_exponent: 1.0,
+                    noise_strength: 0.5,
+                    bump_strength: 0.35,
+                    refraction_amount: 0.04,
+                    clip_adjustment: 2.0,
+                    depth_start: 0.0,
+                    depth_end: 48.0,
+                    refraction_tint: [0.35, 0.55, 0.45],
+                    reflection_direction: [0.0, 0.0, 1.0],
+                    reflection_color: [0.9, 0.95, 1.0],
+                    reflection_power: 16.0,
+                }),
+                debris: None,
+                foam_caustics: None,
+                refraction_limit: None,
+                depth: 24.0,
+                plane_offset: 0.0,
+                glossiness: 0.5,
+                max_depth: 64.0,
+                fog_color: [0.1, 0.25, 0.2],
+                fog_strength: 1.0,
+                decay_color: [0.4, 0.6, 0.5],
+                decay_strength: 1.0,
+                fog_shadow_strength: 0.5,
+                darkening: 0.5,
+                wave_scale: [1.0, 1.0],
+                direction: 0.0,
+                speed: 1.0,
+                iterations: 2,
+                frequency_weights: [1.0, 0.5, 0.25],
+                phase_offset: 0.0,
+                sharpness: 0.5,
+                normal_strength: 1.0,
+                roughness: [0.1, 0.3],
+                debris_range: [0.0, 1.0],
+                debris_scale: 1.0,
+                debris_sharpness: 1.0,
+                debris_reflectance: 0.04,
+                debris_tint: [1.0; 3],
+                reflectance: 0.04,
+                fresnel_exponent: 5.0,
+                specular_power: 64.0,
+                skybox_fade: None,
+            }),
+            glass: None,
+            parallax: None,
+            details: Vec::new(),
+            self_illum: None,
+            foliage: None,
+            transmissive: None,
+            wetness: None,
+        };
+        let empty_scene = NativeMapScene {
+            textures: Vec::new(),
+            foliage_volumes: Vec::new(),
+            materials: Vec::new(),
+            batches: Vec::new(),
+            visibility: None,
+            dynamic_props: Vec::new(),
+            lighting: NativeLighting {
+                sun_direction: [0.0, 0.0, 1.0],
+                sun_color: [1.0; 3],
+                sky_color: [0.5; 3],
+                ground_color: [0.2; 3],
+                sun_shadow: None,
+                tonemap: vibe_cs_source_assets::NativeTonemap {
+                    p: 1.0,
+                    q: 0.22,
+                    r: 1.0,
+                    s: 0.3,
+                    u: 0.06,
+                    scale: 2.8,
+                    white: 11.2,
+                    gain: 1.08,
+                },
+                exposure: 1.0,
+                exposure_params: vibe_cs_source_assets::NativeExposure {
+                    enabled: false,
+                    min: 0.25,
+                    max: 4.0,
+                    speed_up: 3.0,
+                    speed_down: 1.5,
+                    bias_scale: 1.0,
+                    compensation: 1.0,
+                    metering: None,
+                },
+                bloom: None,
+                fog: NativeAtmosphere {
+                    gradient: None,
+                    cubemap: None,
+                    fog_backdrop: None,
+                },
+                wet_weather: None,
+                color_correction: None,
+                lightmap: None,
+                has_light_probes: false,
+                actor_probes: None,
+                local_ibl: None,
+                environment_brdf: None,
+                baked_local_lights: Vec::new(),
+            },
+            sky: None,
+            backdrop: None,
+            ambient,
+            report: vibe_cs_source_assets::MapSceneReport::default(),
+        };
+        let dummy_batch = NativeBatch {
+            material: 0,
+            overlay: false,
+            order: 0,
+            distance_fade: None,
+            positions: Vec::new(),
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            uvs2: Vec::new(),
+            lightmap_uvs: Vec::new(),
+            tints: Vec::new(),
+            vlight: Vec::new(),
+            paint: Vec::new(),
+            colors: Vec::new(),
+            indices: Vec::new(),
+            sections: Vec::new(),
+            visibility_runs: Vec::new(),
+            has_lightmap: false,
+            has_vertex_light: false,
+        };
+        let gpu_flow = GpuMapMaterialExtended::upload(
+            &gpu,
+            &pipelines,
+            &empty_scene,
+            &dummy_batch,
+            &flow_mat,
+            Mat4::IDENTITY,
+            false,
+            false,
+            &mut HashMap::new(),
+            &mut HashMap::new(),
+        );
+        assert_ne!(gpu_flow.uniforms.flags[0] & 128, 0, "is_flow flag bit 7 must be set");
+        assert!((gpu_flow.uniforms.water_decay[0] - 0.35).abs() < 1e-6);
+        assert!((gpu_flow.uniforms.water_waves0[1] - 48.0).abs() < 1e-6);
+        assert!((gpu_flow.uniforms.water_ssr[3] - 16.0).abs() < 1e-6);
     }
 }

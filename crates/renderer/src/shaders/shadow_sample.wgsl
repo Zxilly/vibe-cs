@@ -2,7 +2,7 @@
 // Designed to be composed directly into `map.wgsl` and `actor.wgsl` / `actor_pbr.wgsl`
 // via `vibe_cs_renderer::shadows_gpu::SHADOW_SAMPLE_WGSL`.
 //
-// Byte-aligned to `ShadowSystemUniforms` (`#[repr(C)]`, 864 bytes, 16-byte aligned).
+// Byte-aligned to `ShadowSystemUniforms` (`#[repr(C)]`, 1600 bytes, 16-byte aligned).
 
 struct ShadowSystemUniforms {
     // Cascade 0 (near, 2048x2048) & Cascade 1 (far, 1024x1024) world-to-shadow-texture matrices.
@@ -21,24 +21,39 @@ struct ShadowSystemUniforms {
     sun_crossfade_counts: vec4<f32>,
     // 4 local dynamic shadow world-to-light-texture matrices
     local_matrices: array<mat4x4<f32>, 4>,
-    // 4 atlas quadrant rects [u_min, v_min, u_size, v_size] inside 1024x1024 atlas
+    // 4 atlas quadrant rects [u_min, v_min, u_size, v_size] inside the local shadow atlas
     local_tiles: array<vec4<f32>, 4>,
     // Baked local light index assigned to each atlas slot (-1 if unused)
     local_slots: vec4<i32>,
+    // [inv_local_atlas_size, local_atlas_size, 0.0, 0.0]
+    local_atlas_params: vec4<f32>,
     // 4 dynamic combat point lights: xyz = world pos, w = radius
     point_pos_radius: array<vec4<f32>, 4>,
     // 4 dynamic combat point lights: rgb = linear color, w = intensity
     point_color_intensity: array<vec4<f32>, 4>,
-    // Up to 8 volumetric smoke shadow spheres: xyz = world center, w = radius
-    smoke_pos_radius: array<vec4<f32>, 8>,
-    // Packed opacities for the 8 smoke spheres: [op0..3] and [op4..7]
-    smoke_opacities: array<vec4<f32>, 2>,
+    // Up to 16 volumetric smoke shadow spheres (analytic fallback): xyz = world center, w = radius
+    smoke_pos_radius: array<vec4<f32>, 16>,
+    // Packed opacities for up to 16 smoke spheres: [op0..3], [op4..7], [op8..11], [op12..15]
+    smoke_opacities: array<vec4<f32>, 4>,
+    // Voxel-projected 48x48x2ch smoke shadow basis in Source Z-up space (`968dc392:smokeSunShadows.ts`):
+    // xyz = U basis, w = active voxel smoke caster count (0..16)
+    smoke_shadow_u: vec4<f32>,
+    // xyz = V basis, w = 0.0
+    smoke_shadow_v: vec4<f32>,
+    // xyz = unit sun vector in Source Z-up space, w = 0.0
+    smoke_shadow_sun: vec4<f32>,
+    // Up to 16 voxel-projected smoke shadow rects [u_min, v_min, inv_u_span, inv_v_span]
+    smoke_shadow_rects: array<vec4<f32>, 16>,
+    // Up to 16 voxel-projected smoke shadow intervals [depth_start, inv_depth_span, weight, layer]
+    smoke_shadow_depths: array<vec4<f32>, 16>,
 };
 
 @group(3) @binding(0) var<uniform> shadow_u: ShadowSystemUniforms;
 @group(3) @binding(1) var shadow_sun_depth: texture_depth_2d_array;
 @group(3) @binding(2) var shadow_local_depth: texture_depth_2d;
 @group(3) @binding(3) var shadow_cmp_sampler: sampler_comparison;
+@group(3) @binding(4) var shadow_smoke_atlas: texture_2d_array<f32>;
+@group(3) @binding(5) var shadow_smoke_sampler: sampler;
 
 // Vogel disk offsets ordered so the first 4 taps probe all four quadrants before
 // refining continuous penumbrae with all 12 taps (matches CS2 playerSunShadows.ts).
@@ -218,7 +233,7 @@ fn sample_local_shadow_slot(slot: u32, world_pos: vec3<f32>, world_normal: vec3<
         return 1.0;
     }
 
-    let inv_atlas: f32 = 1.0 / 1024.0;
+    let inv_atlas: f32 = shadow_u.local_atlas_params.x;
     let half_texel = vec2<f32>(0.5 * inv_atlas);
     let tile = shadow_u.local_tiles[slot];
     let tile_min = tile.xy + half_texel;
@@ -280,10 +295,50 @@ fn evaluate_dynamic_point_lights(world_pos: vec3<f32>, world_normal: vec3<f32>) 
     return light;
 }
 
-/// Optional analytical ray-sphere soft sun occlusion for active smoke clouds outside or alongside
-/// depth-cascade smoke rendering. Returns visibility in `[0.05, 1.0]`.
+/// Authoritative sun visibility through active volumetric smoke clouds, returning `[0.05, 1.0]`.
+///
+/// Uses the exact 1:1 `968dc392:smokeSunShadows.ts` 48×48×2ch voxel-projected atlas when voxel
+/// smoke casters are active (preserving HE blast cavities and bullet tunnels), and falls back
+/// cleanly to 16-sphere analytic chord occlusion when only sphere casters are provided.
 fn evaluate_smoke_sun_occlusion(world_pos: vec3<f32>) -> f32 {
-    let count = min(u32(shadow_u.sun_crossfade_counts.w + 0.5), 8u);
+    let voxel_count = min(u32(shadow_u.smoke_shadow_u.w + 0.5), 16u);
+    if (voxel_count > 0u) {
+        let source = vec3<f32>(world_pos.x, -world_pos.z, world_pos.y);
+        let projected = vec2<f32>(
+            dot(source, shadow_u.smoke_shadow_u.xyz),
+            dot(source, shadow_u.smoke_shadow_v.xyz),
+        );
+        let depth = dot(source, shadow_u.smoke_shadow_sun.xyz);
+        var coverage: f32 = 0.0;
+        for (var i: u32 = 0u; i < voxel_count; i = i + 1u) {
+            let rect = shadow_u.smoke_shadow_rects[i];
+            let uv = (projected - rect.xy) * rect.zw;
+            if (uv.x <= 0.0 || uv.y <= 0.0 || uv.x >= 1.0 || uv.y >= 1.0) {
+                continue;
+            }
+            let interval = shadow_u.smoke_shadow_depths[i];
+            let receiver = (depth - interval.x) * interval.y;
+            if (receiver >= 1.0) {
+                continue;
+            }
+            let layer = i32(interval.w + 0.5);
+            let column = textureSampleLevel(shadow_smoke_atlas, shadow_smoke_sampler, uv, layer, 0.0).rg;
+            // Expected coverage of the depth pass's uniform stochastic discard at full fade weight.
+            if (column.x <= 0.425) {
+                continue;
+            }
+            let blocked = min(1.0, column.x * 20.0 - 8.5);
+            let ahead = clamp(
+                (column.y - receiver * column.x) / max(interval.y * 8.0 * column.x, 1e-6),
+                0.0,
+                1.0,
+            );
+            coverage = coverage + blocked * interval.z * ahead;
+        }
+        return 1.0 - min(0.95, coverage);
+    }
+
+    let count = min(u32(shadow_u.sun_crossfade_counts.w + 0.5), 16u);
     if (count == 0u) {
         return 1.0;
     }
@@ -309,7 +364,7 @@ fn evaluate_smoke_sun_occlusion(world_pos: vec3<f32>) -> f32 {
         let t_enter = max(0.0, proj - half_chord);
         let t_exit = max(0.0, proj + half_chord);
         let chord_frac = clamp((t_exit - t_enter) / (2.0 * radius), 0.0, 1.0);
-        let packed = select(shadow_u.smoke_opacities[0], shadow_u.smoke_opacities[1], i >= 4u);
+        let packed = shadow_u.smoke_opacities[i >> 2u];
         let lane = i & 3u;
         var opacity: f32 = packed.w;
         if (lane == 0u) {

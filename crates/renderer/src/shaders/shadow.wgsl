@@ -1,10 +1,11 @@
-// Depth-only shadow caster pipelines for Vibe CS native Vulkan/wgpu renderer.
+// Depth-only shadow caster pipelines for Vibe CS native Vulkan/DX12 renderer.
 // Supports:
 // - Static world map geometry (opaque & cutaway-aware)
 // - Dynamic props (doors / breakables, exempt from cutaway)
 // - Alpha-cutout foliage / grates / fences (sampling base albedo alpha)
 // - GPU-skinned CS2 operators & weapons (`ActorVertexFull` + `ActorPbrMaterialUniforms`)
-// - Volumetric smoke shadow casters (IGN stochastic depth dither for soft PCF cloud shadows)
+// (Volumetric smoke sun shadows use the dedicated 48x48x2ch voxel-projected atlas in
+// `shadow_sample.wgsl`, avoiding double occlusion with the sun CSM cascades.)
 
 struct ShadowPassUniforms {
     light_view_proj: mat4x4<f32>,
@@ -46,10 +47,6 @@ struct ActorPbrMaterialShadowUniforms {
 @group(1) @binding(0) var<storage, read> skin_bones: array<mat4x4<f32>>;
 @group(2) @binding(0) var<uniform> actor_mat: ActorPbrMaterialShadowUniforms;
 @group(2) @binding(1) var actor_albedo: texture_2d<f32>;
-
-fn shadow_pass_ign(pix: vec2<f32>) -> f32 {
-    return fract(52.9829189 * fract(dot(pix, vec2<f32>(0.06711056, 0.00583715))));
-}
 
 // ── Static Map & Dynamic Prop Casters ───────────────────────────────────────────────────
 
@@ -141,43 +138,6 @@ fn fs_actor_cutout(in: ActorShadowVertexOutput) {
     let is_cutout = (actor_mat.flags.x & 4096u) != 0u;
     let sample_alpha = textureSample(actor_albedo, shadow_alpha_sampler, in.uv).a;
     if (is_cutout && sample_alpha < actor_mat.surface_params.x) {
-        discard;
-    }
-}
-
-// ── Volumetric Smoke Shadow Casters ─────────────────────────────────────────────────────
-
-struct SmokeShadowVertexInput {
-    @location(0) local_pos: vec3<f32>,
-    @location(1) local_normal: vec3<f32>,
-    @location(2) center_radius: vec4<f32>,
-    @location(3) opacity_pad: vec4<f32>,
-};
-
-struct SmokeShadowVertexOutput {
-    @builtin(position) clip_pos: vec4<f32>,
-    @location(0) world_normal: vec3<f32>,
-    @location(1) opacity: f32,
-};
-
-@vertex
-fn vs_smoke_shadow(in: SmokeShadowVertexInput) -> SmokeShadowVertexOutput {
-    let wp = in.center_radius.xyz + in.local_pos * in.center_radius.w;
-    var out: SmokeShadowVertexOutput;
-    out.clip_pos = pass_u.light_view_proj * vec4<f32>(wp, 1.0);
-    out.world_normal = in.local_normal;
-    out.opacity = clamp(in.opacity_pad.x, 0.0, 1.0);
-    return out;
-}
-
-@fragment
-fn fs_smoke_shadow(in: SmokeShadowVertexOutput) {
-    let light_dir = normalize(pass_u.light_dir_flags.xyz + vec3<f32>(0.0, 1e-5, 0.0));
-    let n = normalize(in.world_normal + vec3<f32>(0.0, 1e-5, 0.0));
-    // Soft spherical optical depth: thicker in the cloud core, feathering smoothly at silhouette edges.
-    let chord = abs(dot(n, light_dir));
-    let coverage = clamp(in.opacity * pow(chord, 0.65) * 0.95, 0.0, 0.95);
-    if (coverage <= 0.02 || shadow_pass_ign(in.clip_pos.xy) > coverage) {
         discard;
     }
 }

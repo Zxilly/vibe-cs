@@ -18,8 +18,14 @@ pub mod map_gpu;
 pub mod pipelines;
 pub mod scene;
 
-pub use camera::{CameraMode, CameraRig};
-pub use engine::{NativeSceneEngine, RenderQuality};
+pub use camera::{
+    CameraMode, CameraRig, EyeOverride, source_horizontal_to_vertical_fov_deg,
+    source_quat_to_forward_up,
+};
+pub use engine::{
+    DEFAULT_VIEWPORT_ID, NativeSceneEngine, QualityLevel, RenderQuality, ShadowMode,
+    ViewportSession,
+};
 pub use gpu::{GpuContext, GpuError};
 pub use host::{CameraInput, NativeViewportHost, RendererInfo};
 pub use scene::{
@@ -114,6 +120,7 @@ mod tests {
             cutaway: false,
             camera_aspect_ratio: None,
             camera_pose: None,
+            camera_path: Vec::new(),
             players: vec![
                 RenderPlayerState {
                     id: "ct1".to_owned(),
@@ -195,7 +202,12 @@ mod tests {
         // 2) Render Inferno A-site overview with real CS2 agents & weapons (matching user's view!).
         let a_eye = camera::source_to_world([2230.0, 60.0, 385.0]);
         let a_target = camera::source_to_world([1975.0, 260.0, 195.0]);
-        engine.camera.eye_override = Some((a_eye, a_target, 68.0));
+        engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
+            eye: a_eye,
+            target: a_target,
+            up: Vec3::Y,
+            fov_y_deg: 68.0,
+        });
         let out_png = std::env::temp_dir().join("vibe-cs-inferno-vpk-direct.png");
         engine
             .render_headless_png(1280, 720, &out_png)
@@ -226,5 +238,93 @@ mod tests {
         let meta = std::fs::metadata(&out_png).expect("png metadata");
         assert!(meta.len() > 20_000, "rendered PNG looks blank/too small");
         let _ = Vec3::ZERO;
+    }
+
+    #[test]
+    fn camera_fov_roll_cutaway_letterbox_and_prop_rotation_match_source_math() {
+        // 1. 4:3 horizontal 90° -> ~73.74° vertical FOV.
+        let vfov = source_horizontal_to_vertical_fov_deg(90.0);
+        assert!((vfov - 73.7398).abs() < 0.02, "unexpected vfov {vfov}");
+
+        // 2. 90° roll around Source +X axis maps Source +Z up -> Source -Y -> World +Z.
+        let half = std::f32::consts::FRAC_PI_4;
+        let (fwd, up) = source_quat_to_forward_up([half.sin(), 0.0, 0.0, half.cos()]);
+        assert!((fwd - Vec3::X).length() < 1e-4, "fwd={fwd:?}");
+        assert!((up - Vec3::Z).length() < 1e-4, "up={up:?}");
+
+        // 3. Cutaway is never enabled in CameraMode::Camera.
+        let snap = SceneFrameSnapshot {
+            cutaway: true,
+            players: vec![RenderPlayerState {
+                id: "p1".to_owned(),
+                team: "CT".to_owned(),
+                alive: true,
+                position: [0.0, 0.0, 100.0],
+                yaw: 0.0,
+                pitch: 0.0,
+                duck: 0.0,
+                health: 100,
+                weapon: None,
+                has_c4: false,
+            }],
+            selected_player_id: Some("p1".to_owned()),
+            ..Default::default()
+        };
+        assert!(scene::cutaway_clip_plane(&snap, CameraMode::Camera)[3] > 1e8);
+        assert!((scene::cutaway_clip_plane(&snap, CameraMode::Free)[3] - 180.0).abs() < 1e-3);
+
+        // 4. Letterbox aperture computes exact sub-viewport rectangle.
+        let ap = engine::compute_aperture_rect(CameraMode::Camera, 1000, 1000, Some(16.0 / 9.0));
+        assert!(ap.letterboxed);
+        assert_eq!(ap.vp_x, 0);
+        assert_eq!(ap.vp_w, 1000);
+        assert_eq!(ap.vp_h, 563);
+        assert!((ap.scene_aspect - 16.0 / 9.0).abs() < 0.01);
+
+        // 5. Prop rotation matrix matches Source Rz(yaw)*Ry(pitch)*Rx(roll) conjugated to Y-up.
+        let mat = map_gpu::prop_model_matrix(Vec3::ZERO, [0.0, 90.0, 0.0]);
+        let rotated_x = mat.transform_vector3(Vec3::X);
+        // Source +X rotated +90° around +Z is Source +Y, which is World -Z.
+        assert!((rotated_x - Vec3::NEG_Z).length() < 1e-4, "rotated_x={rotated_x:?}");
+    }
+
+    #[test]
+    fn multi_viewport_sessions_render_independently_and_support_msaa_modes() {
+        let mut engine = NativeSceneEngine::new_headless(None).expect("headless engine");
+        engine.create_viewport("vp-a");
+        engine.create_viewport("vp-b");
+        assert_eq!(engine.viewport_count(), 2);
+
+        engine.set_quality_for(
+            "vp-a",
+            RenderQuality {
+                msaa_samples: 1,
+                ao_level: QualityLevel::Off,
+                bloom_enabled: false,
+                fsr_sharpness: 0.0,
+                ..RenderQuality::default()
+            },
+        );
+        engine.set_quality_for(
+            "vp-b",
+            RenderQuality {
+                msaa_samples: 4,
+                ao_level: QualityLevel::High,
+                bloom_enabled: true,
+                fsr_sharpness: 0.35,
+                ..RenderQuality::default()
+            },
+        );
+
+        let pkt_a = engine.render_frame_packet_for("vp-a", 160, 90, 0.016);
+        let pkt_b = engine.render_frame_packet_for("vp-b", 320, 180, 0.016);
+        assert_eq!(pkt_a.len(), 8 + 160 * 90 * 4);
+        assert_eq!(pkt_b.len(), 8 + 320 * 180 * 4);
+
+        // Destroying vp-a leaves vp-b intact.
+        engine.destroy_viewport("vp-a");
+        assert_eq!(engine.viewport_count(), 1);
+        let pkt_b2 = engine.render_frame_packet_for("vp-b", 320, 180, 0.016);
+        assert_eq!(pkt_b2.len(), 8 + 320 * 180 * 4);
     }
 }

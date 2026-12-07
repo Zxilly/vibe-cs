@@ -632,11 +632,11 @@ msgstr "2D map"
 msgid "32 位十六进制密钥"
 msgstr "32-character hexadecimal key"
 
-#: src/domain/scene3d/Scene3DView.tsx:775
+#: src/domain/scene3d/Scene3DView.tsx:994
 msgid "3D 原生地图视图"
 msgstr "Native 3D map view"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:49
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:51
 msgid "3D 原生画质"
 msgstr "Native 3D Quality"
 
@@ -648,13 +648,10 @@ msgstr "3D view"
 msgid "3D 视图加载完成后可复位视角"
 msgstr "Reset camera is available once the 3D view finishes loading"
 
+#: src/domain/scene3d/Scene3DView.tsx:940
 #: src/pages/analysis/match/views/ReplayView.tsx:585
 msgid "3D 视角"
 msgstr "3D camera"
-
-#: src/domain/scene3d/Scene3DView.tsx:729
-msgid "3D 视角模式"
-msgstr "3D camera mode"
 
 #: src/pages/analysis/match/views/TeamsView.tsx:136
 msgid "A"
@@ -1271,6 +1268,11 @@ msgstr "How each team won its rounds"
 msgid "两队逐回合装备价值"
 msgstr "Team equipment value by round"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:146
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:185
+msgid "中"
+msgstr "Medium"
+
 #. placeholder {0}: cameraStyleLabel(inspection.effectiveStyle)
 #: src/domain/editing/ClipCameraInspection.tsx:60
 msgid "为改善画面，录制将改用{0}机位。"
@@ -1362,6 +1364,10 @@ msgstr "Brightness"
 #: src/pages/analysis/match/views/RoundsView.tsx:287
 msgid "人数"
 msgstr "Alive"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:165
+msgid "仅太阳"
+msgstr "Sun only"
 
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2137
 #: src/pages/editing/editor/ProjectWorkspacePage.tsx:2144
@@ -1980,6 +1986,7 @@ msgstr "Full buy"
 msgid "全选本页"
 msgstr "Select all on this page"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:166
 #: src/pages/analysis/match/views/HighlightsView.tsx:227
 #: src/pages/analysis/match/views/ReplayView.tsx:559
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:28
@@ -2111,6 +2118,9 @@ msgstr "Critical moment · Round {0}"
 
 #: src/app/command/CommandPalette.tsx:282
 #: src/design/layout/Inspector.tsx:232
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:125
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:145
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:184
 msgid "关闭"
 msgstr "Close"
 
@@ -2522,10 +2532,6 @@ msgstr "Toggle Track Mute"
 msgid "切换链接选择"
 msgstr "Toggle linked selection"
 
-#: src/domain/scene3d/Scene3DView.tsx:746
-msgid "切顶透视"
-msgstr "Roof cutaway"
-
 #: src/domain/editing/ProjectMediaWorkspace.tsx:511
 msgid "列表视图"
 msgstr "List view"
@@ -2844,6 +2850,10 @@ msgctxt "palette-group"
 msgid "动作"
 msgstr "Actions"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:152
+msgid "动态阴影"
+msgstr "Dynamic shadows"
+
 #: src/pages/analysis/match/views/PlayersView.tsx:188
 #: src/pages/analysis/match/views/PlayersView.tsx:189
 msgid "助攻"
@@ -2940,7 +2950,7 @@ msgstr "Original Out point"
 msgid "原序列"
 msgstr "Previous sequence"
 
-#: src/domain/scene3d/Scene3DView.tsx:796
+#: src/domain/scene3d/Scene3DView.tsx:1021
 msgid "原生 3D 视图需要在 Vibe CS 桌面端（Vulkan / DX12）中运行。"
 msgstr "The native 3D viewport requires the Vibe CS desktop app (Vulkan / DX12)."
 
@@ -3689,6 +3699,7 @@ msgstr "Note"
 msgid "备注没有保存。重试会保存到原来的比赛。"
 msgstr "The note was not saved. Retrying will save it to the original match."
 
+#: src/domain/scene3d/Scene3DView.tsx:974
 #: src/pages/analysis/match/views/ReplayView.tsx:612
 msgid "复位视角"
 msgstr "Reset view"
@@ -3745,6 +3756,10 @@ msgstr "Multicam view"
 #: src/domain/match/matchEnums.ts:222
 msgid "多杀"
 msgstr "Multi-kill"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:112
+msgid "多重采样抗锯齿"
+msgstr "MSAA"
 
 #: src/design/feedback/StageBar.tsx:73
 #: src/domain/task/TaskActivityList.tsx:15
@@ -4672,7 +4687,7 @@ msgstr "Evidence with coordinates"
 msgid "平台"
 msgstr "Platform"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:77
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:79
 msgid "平衡 (85%)"
 msgstr "Balanced (85%)"
 
@@ -4824,6 +4839,10 @@ msgstr "Selected player not found in this frame; cannot hide roofs"
 #: src/domain/editing/ClipInspector.tsx:243
 msgid "当前帧已定格；取消定格后可重新编辑入出点与速度。"
 msgstr "Current frame is frozen; remove freeze frame to edit In/Out points and speed again."
+
+#: src/domain/scene3d/Scene3DView.tsx:1060
+msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
+msgstr "Player position is missing at this moment; first-person preview is unavailable."
 
 #: src/domain/media/Transport.tsx:225
 msgid "当前时间"
@@ -5073,7 +5092,7 @@ msgstr "Ignore timeline In point"
 msgid "忽略时间线出点"
 msgstr "Ignore timeline Out point"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:78
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:80
 msgid "性能 (67%)"
 msgstr "Performance (67%)"
 
@@ -5131,7 +5150,7 @@ msgstr "Failed to restore settings. Try again."
 msgid "恢复面板"
 msgstr "Restore panel"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:57
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:59
 #: src/pages/shared/library/ColumnConfigDialog.tsx:100
 msgid "恢复默认"
 msgstr "Reset to default"
@@ -6728,6 +6747,11 @@ msgstr "{0} not downloaded on this page"
 msgid "本页没有可选项目"
 msgstr "No selectable items on this page"
 
+#: src/domain/scene3d/Scene3DView.tsx:955
+#: src/domain/scene3d/Scene3DView.tsx:994
+msgid "机位视角"
+msgstr "Camera view"
+
 #: src/domain/editing/ClipCameraInspection.tsx:101
 msgid "机位距离墙面不足 16 单位"
 msgstr "Camera is less than 16 units from a surface"
@@ -7146,7 +7170,7 @@ msgstr "Loading…"
 msgid "正在加载作品…"
 msgstr "Loading projects…"
 
-#: src/domain/scene3d/Scene3DView.tsx:809
+#: src/domain/scene3d/Scene3DView.tsx:1034
 msgid "正在加载原生 3D 地图…"
 msgstr "Loading native 3D map…"
 
@@ -8206,12 +8230,12 @@ msgstr "Clear selection"
 msgid "渲染入点到出点"
 msgstr "Render In to Out"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:87
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:89
 msgid "渲染分辨率"
 msgstr "Render resolution"
 
 #. placeholder {0}: Math.round(quality.resolutionScale * 100)
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:84
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:86
 msgid "渲染分辨率 ({0}%)"
 msgstr "Render resolution ({0}%)"
 
@@ -8538,6 +8562,10 @@ msgstr "Players"
 msgid "玩家视图"
 msgstr "Players view"
 
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:132
+msgid "环境光遮蔽"
+msgstr "Ambient occlusion"
+
 #: src/pages/shared/onboarding/GuidePage.tsx:109
 msgid "环境检查"
 msgstr "Requirements check"
@@ -8628,26 +8656,35 @@ msgstr "New project from this match"
 msgid "由 {0} 的 {1} 生成。"
 msgstr "Generated by {1} from {0}."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:43
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:45
 msgid "画质"
 msgstr "Quality"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:35
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:37
 msgid "画质设置"
 msgstr "Quality settings"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:62
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:64
 msgid "画质预设"
 msgstr "Quality preset"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:100
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:102
 msgid "画面曝光"
 msgstr "Exposure"
 
 #. placeholder {0}: quality.exposureBias.toFixed(2)
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:97
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:99
 msgid "画面曝光 ({0}×)"
 msgstr "Exposure ({0}×)"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:194
+msgid "画面锐化"
+msgstr "Sharpness"
+
+#. placeholder {0}: Math.round(quality.fsrSharpness * 100)
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:191
+msgid "画面锐化 ({0}%)"
+msgstr "Sharpness ({0}%)"
 
 #: src/pages/shared/settings/AppSection.tsx:129
 msgid "界面语言"
@@ -8777,6 +8814,10 @@ msgstr "Not enough disk space"
 #: src/pages/shared/library/LibraryPage.tsx:562
 msgid "视图"
 msgstr "View"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:171
+msgid "视差遮蔽映射"
+msgstr "Parallax occlusion"
 
 #: src/domain/editing/ProjectTimeline.tsx:1374
 #: src/domain/editing/ProjectTimeline.tsx:4058
@@ -9049,10 +9090,8 @@ msgstr "Version {version}"
 msgid "第一人称"
 msgstr "First person"
 
-#: src/domain/scene3d/Scene3DView.tsx:743
-msgid "第一人称 / 运镜"
-msgstr "POV / Camera"
-
+#: src/domain/scene3d/Scene3DView.tsx:955
+#: src/domain/scene3d/Scene3DView.tsx:994
 #: src/pages/analysis/match/views/ReplayView.tsx:591
 msgid "第一人称视角"
 msgstr "First-person view"
@@ -9098,6 +9137,10 @@ msgstr "Paste transition at selected edit points"
 #: src/domain/editing/ProjectAgentPanel.tsx:229
 msgid "系统"
 msgstr "System"
+
+#: src/domain/scene3d/Scene3DView.tsx:1067
+msgid "红色路径标出了需要检查的镜头位置。"
+msgstr "Red segments mark camera poses that need inspection."
 
 #: src/pages/editing/editor/RecordingConfirmDialog.tsx:95
 msgid "约 {minutes} 分钟"
@@ -9339,7 +9382,7 @@ msgstr "Detected automatically"
 msgid "自动洞察"
 msgstr "Automatic insights"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:79
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:81
 msgid "自定义"
 msgstr "Custom"
 
@@ -9347,7 +9390,7 @@ msgstr "Custom"
 msgid "自定义指令"
 msgstr "Custom instructions"
 
-#: src/domain/scene3d/Scene3DView.tsx:741
+#: src/domain/scene3d/Scene3DView.tsx:952
 #: src/pages/analysis/match/views/ReplayView.tsx:589
 msgid "自由视角"
 msgstr "Free view"
@@ -9992,7 +10035,7 @@ msgstr "Outside the adjustable range"
 msgid "超出源素材时长"
 msgstr "Beyond the source media"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:75
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:77
 msgid "超高 (125%)"
 msgstr "Ultra (125%)"
 
@@ -10014,14 +10057,11 @@ msgstr "Follow"
 msgid "跟随所选选手"
 msgstr "Follow selected player"
 
-#: src/domain/scene3d/Scene3DView.tsx:742
-msgid "跟随视角"
-msgstr "Follow player"
-
 #: src/pages/shared/settings/AppSection.tsx:150
 msgid "跟随系统"
 msgstr "System"
 
+#: src/domain/scene3d/Scene3DView.tsx:953
 #: src/pages/analysis/match/views/ReplayView.tsx:590
 msgid "跟随选手"
 msgstr "Follow player"
@@ -11117,10 +11157,6 @@ msgstr "Read the replay again"
 msgid "重新选择"
 msgstr "Choose again"
 
-#: src/domain/scene3d/Scene3DView.tsx:757
-msgid "重置视角"
-msgstr "Reset camera"
-
 #: src/pages/shared/library/LibraryFilters.tsx:246
 msgid "重置筛选"
 msgstr "Reset filters"
@@ -11133,7 +11169,7 @@ msgstr "Reset filters"
 #: src/domain/match/RoundTimeline.tsx:203
 #: src/domain/project/AddToProjectDialog.tsx:149
 #: src/domain/scene3d/CameraPreviewViewport.tsx:63
-#: src/domain/scene3d/Scene3DView.tsx:825
+#: src/domain/scene3d/Scene3DView.tsx:1050
 #: src/domain/task/TaskCancelButton.tsx:144
 #: src/domain/task/TaskDetail.tsx:211
 #: src/domain/task/useTaskActions.tsx:231
@@ -11335,6 +11371,7 @@ msgstr "Hide other panels"
 msgid "隐藏右侧面板"
 msgstr "Hide panels to the right"
 
+#: src/domain/scene3d/Scene3DView.tsx:960
 #: src/pages/analysis/match/views/ReplayView.tsx:601
 msgid "隐藏屋顶"
 msgstr "Hide roofs"
@@ -11632,7 +11669,12 @@ msgstr "API key is required for initial setup"
 msgid "首次配置需要填写密钥。"
 msgstr "A key is required for the first setup."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:76
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:147
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:186
+msgid "高"
+msgstr "High"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:78
 msgid "高 (100%)"
 msgstr "High (100%)"
 
@@ -11656,6 +11698,10 @@ msgstr "Highlights"
 #: src/pages/analysis/match/views/TeamsView.tsx:607
 msgid "高光候选"
 msgstr "Highlight candidates"
+
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:210
+msgid "高光泛光"
+msgstr "Bloom"
 
 #: src/pages/analysis/match/views/HighlightsView.tsx:215
 msgid "高光类型"

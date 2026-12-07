@@ -5,7 +5,10 @@ use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    camera::{CameraMode, CameraRig, source_angles_to_forward, source_to_world},
+    camera::{
+        CameraMode, CameraRig, EyeOverride, source_angles_to_forward,
+        source_horizontal_to_vertical_fov_deg, source_quat_to_forward_up, source_to_world,
+    },
     pipelines::PrimVertex,
 };
 
@@ -54,15 +57,27 @@ pub struct RenderBombState {
 pub struct RenderCameraSample {
     pub tick: f64,
     pub position: [f32; 3],
+    #[serde(default)]
+    pub quaternion: Option<[f32; 4]>,
+    #[serde(default)]
     pub yaw: f32,
+    #[serde(default)]
     pub pitch: f32,
     pub fov: f32,
+    #[serde(default)]
+    pub has_issue: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPropState {
     pub entity_index: usize,
+    #[serde(default)]
+    pub kind: String, // "breakable" | "rotating_door"
+    #[serde(default)]
+    pub spawn_origin: Option<[f32; 3]>,
+    #[serde(default)]
+    pub name: Option<String>,
     pub visible: bool,
     pub angles: [f32; 3],
 }
@@ -81,6 +96,8 @@ pub struct SceneFrameSnapshot {
     pub cutaway: bool,
     pub camera_aspect_ratio: Option<f32>,
     pub camera_pose: Option<RenderCameraSample>,
+    #[serde(default)]
+    pub camera_path: Vec<RenderCameraSample>,
     pub players: Vec<RenderPlayerState>,
     pub utilities: Vec<RenderUtilityState>,
     pub tracers: Vec<RenderTracerState>,
@@ -89,10 +106,32 @@ pub struct SceneFrameSnapshot {
     pub dynamic_props: Vec<RenderPropState>,
 }
 
+/// Resolves a [`RenderCameraSample`] into `(eye, forward, up, fov_y_deg)` preserving roll & exact
+/// CS2/HLAE 4:3 horizontal-to-vertical FOV conversion.
+pub fn resolve_camera_sample(pose: &RenderCameraSample) -> (Vec3, Vec3, Vec3, f32) {
+    let eye = source_to_world(pose.position);
+    let (fwd, up) = if let Some(q) = pose.quaternion {
+        source_quat_to_forward_up(q)
+    } else {
+        (source_angles_to_forward(pose.yaw, pose.pitch), Vec3::Y)
+    };
+    let source_fov = if pose.fov > 5.0 { pose.fov } else { 90.0 };
+    let fov_y_deg = source_horizontal_to_vertical_fov_deg(source_fov);
+    (eye, fwd, up, fov_y_deg)
+}
+
 /// Resolves the camera rig's effective pose from the active mode, selected player, or authored camera pose.
 pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot) {
+    let prev_mode = rig.mode;
     if let Some(mode) = snap.mode {
         rig.mode = mode;
+    }
+    if rig.mode != CameraMode::Follow {
+        rig.followed_player_id = None;
+        rig.last_follow_pos = None;
+    }
+    if prev_mode == CameraMode::Camera && rig.mode != CameraMode::Camera {
+        rig.eye_override = None;
     }
     rig.eye_override = None;
 
@@ -101,46 +140,94 @@ pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot)
         CameraMode::Follow => {
             if let Some(player) = selected_or_first_alive(snap) {
                 let foot = source_to_world(player.position);
-                let eye_h = 64.0 - 18.0 * player.duck;
-                rig.target = foot + Vec3::Y * eye_h;
+                let follow_pos = foot + Vec3::Y * 48.0;
+                if rig.followed_player_id.as_deref() != Some(player.id.as_str()) {
+                    // First entry into Follow (or switched player): position camera behind & above target.
+                    let fwd = source_angles_to_forward(player.yaw, 0.0);
+                    let back = -fwd;
+                    let behind_yaw = back.x.atan2(back.z);
+                    rig.set_orbit_target(follow_pos, behind_yaw, 0.48, 280.0, rig.has_framed);
+                    rig.followed_player_id = Some(player.id.clone());
+                    rig.last_follow_pos = Some(follow_pos);
+                } else if let Some(prev_pos) = rig.last_follow_pos {
+                    // Track player displacement cleanly while preserving user's interactive orbit/zoom.
+                    let delta = follow_pos - prev_pos;
+                    if delta.length_squared() > 0.0 {
+                        rig.target += delta;
+                        rig.desired_target += delta;
+                    }
+                    rig.last_follow_pos = Some(follow_pos);
+                } else {
+                    rig.last_follow_pos = Some(follow_pos);
+                }
             }
         }
         CameraMode::Camera => {
             if let Some(pose) = &snap.camera_pose {
-                let eye = source_to_world(pose.position);
-                let fwd = source_angles_to_forward(pose.yaw, pose.pitch);
-                let fov = if pose.fov > 5.0 { pose.fov } else { 68.0 };
-                rig.eye_override = Some((eye, eye + fwd * 256.0, fov));
+                let (eye, fwd, up, fov_y_deg) = resolve_camera_sample(pose);
+                rig.eye_override = Some(EyeOverride {
+                    eye,
+                    target: eye + fwd * 256.0,
+                    up,
+                    fov_y_deg,
+                });
             } else if let Some(player) = selected_or_first_alive(snap) {
                 let foot = source_to_world(player.position);
-                let eye_h = 64.0 - 18.0 * player.duck;
+                let eye_h = 64.0 - 16.0 * player.duck;
                 let eye = foot + Vec3::Y * eye_h;
                 let fwd = source_angles_to_forward(player.yaw, player.pitch);
-                rig.eye_override = Some((eye, eye + fwd * 256.0, 74.0));
+                let fov_y_deg = source_horizontal_to_vertical_fov_deg(90.0);
+                rig.eye_override = Some(EyeOverride {
+                    eye,
+                    target: eye + fwd * 256.0,
+                    up: Vec3::Y,
+                    fov_y_deg,
+                });
             }
         }
     }
 }
 
+/// Resets the camera rig using priority: `selectedPlayer -> cameraSamples[0] -> map bounds`.
+pub fn reset_camera_for_snapshot(
+    rig: &mut CameraRig,
+    snap: &SceneFrameSnapshot,
+    map_bounds: Option<(Vec3, Vec3)>,
+) {
+    if let Some(player) = selected_player_alive(snap) {
+        let target = source_to_world(player.position) + Vec3::Y * 32.0;
+        rig.reset_to_point(target, true);
+    } else if let Some(first) = snap.camera_path.first().or(snap.camera_pose.as_ref()) {
+        let target = source_to_world(first.position);
+        rig.reset_to_point(target, true);
+    } else if let Some((min, max)) = map_bounds {
+        rig.frame_bounds(min, max);
+    } else {
+        rig.reset_to_point(Vec3::ZERO, true);
+    }
+}
+
 /// Computes the cutaway clip plane `[nx, ny, nz, d]` in renderer Y-up space.
-pub fn cutaway_clip_plane(snap: &SceneFrameSnapshot) -> [f32; 4] {
-    if !snap.cutaway {
+/// NEVER enables cutaway in [`CameraMode::Camera`].
+pub fn cutaway_clip_plane(snap: &SceneFrameSnapshot, mode: CameraMode) -> [f32; 4] {
+    if !snap.cutaway || mode == CameraMode::Camera {
         return [0.0, -1.0, 0.0, 1e9];
     }
     if let Some(player) = selected_or_first_alive(snap) {
-        let eye_y = player.position[2] + (72.0 - 18.0 * player.duck);
-        return [0.0, -1.0, 0.0, eye_y + 18.0];
+        let head_height = 72.0 - 18.0 * player.duck;
+        let cut_y = player.position[2] + head_height + 8.0;
+        return [0.0, -1.0, 0.0, cut_y];
     }
     [0.0, -1.0, 0.0, 1e9]
 }
 
+fn selected_player_alive(snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
+    let id = snap.selected_player_id.as_deref()?;
+    snap.players.iter().find(|p| p.id == id && p.alive)
+}
+
 fn selected_or_first_alive(snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
-    if let Some(id) = &snap.selected_player_id
-        && let Some(p) = snap.players.iter().find(|p| p.id == *id && p.alive)
-    {
-        return Some(p);
-    }
-    snap.players.iter().find(|p| p.alive)
+    selected_player_alive(snap).or_else(|| snap.players.iter().find(|p| p.alive))
 }
 
 /// Ray-cylinder hit-test against living players so clicking in the native viewport selects a player.
@@ -166,7 +253,8 @@ pub fn pick_player(snap: &SceneFrameSnapshot, ray_origin: Vec3, ray_dir: Vec3) -
         let dx = closest.x - center.x;
         let dz = closest.z - center.z;
         let dy = (closest.y - center.y).abs();
-        if dx * dx + dz * dz <= radius * radius && dy <= h * 0.55
+        if dx * dx + dz * dz <= radius * radius
+            && dy <= h * 0.55
             && best.is_none_or(|(best_t, _)| t < best_t)
         {
             best = Some((t, player.id.as_str()));
@@ -176,8 +264,7 @@ pub fn pick_player(snap: &SceneFrameSnapshot, ray_origin: Vec3, ray_dir: Vec3) -
 }
 
 /// Generates opaque and alpha-blended dynamic primitive geometry for the current replay snapshot.
-/// When `has_actor_models` is true, real skinned CS2 agent & C4 3D models are drawn by `GpuActorPack`
-/// so only grounded contact shadows, tactical rings, utilities, and tracers are emitted here.
+/// Includes camera diagnostic path segments and 3D frustum wireframe outside [`CameraMode::Camera`].
 pub fn build_dynamic_primitives(
     snap: &SceneFrameSnapshot,
     camera_mode: CameraMode,
@@ -293,6 +380,36 @@ pub fn build_dynamic_primitives(
         }
     }
 
+    // Camera diagnostic path & 3D frustum wireframe (only outside CameraMode::Camera).
+    if camera_mode != CameraMode::Camera {
+        const PATH_OK_COLOR: [f32; 4] = [0.35, 0.86, 1.0, 0.92];
+        const PATH_ISSUE_COLOR: [f32; 4] = [1.0, 0.26, 0.24, 0.96];
+
+        if snap.camera_path.len() >= 2 {
+            for pair in snap.camera_path.windows(2) {
+                let a = source_to_world(pair[0].position);
+                let b = source_to_world(pair[1].position);
+                let color = if pair[0].has_issue || pair[1].has_issue {
+                    PATH_ISSUE_COLOR
+                } else {
+                    PATH_OK_COLOR
+                };
+                push_beam(&mut alpha, a, b, 1.6, color);
+            }
+        }
+
+        if let Some(pose) = snap.camera_pose.as_ref().or_else(|| snap.camera_path.first()) {
+            let (eye, fwd, up, fov_y_deg) = resolve_camera_sample(pose);
+            let aspect = snap.camera_aspect_ratio.filter(|a| *a > 0.1).unwrap_or(16.0 / 9.0);
+            let frustum_color = if pose.has_issue {
+                PATH_ISSUE_COLOR
+            } else {
+                PATH_OK_COLOR
+            };
+            push_camera_frustum(&mut alpha, eye, fwd, up, fov_y_deg, aspect, frustum_color);
+        }
+    }
+
     if snap.show_utilities {
         for util in &snap.utilities {
             let pos = source_to_world(util.position);
@@ -311,7 +428,6 @@ pub fn build_dynamic_primitives(
                 "smoke" => {
                     let r = util.radius.max(120.0);
                     let a = util.alpha.clamp(0.0, 1.0) * 0.72;
-                    // Layered volumetric-feel smoke puffs.
                     let offsets = [
                         Vec3::new(0.0, r * 0.42, 0.0),
                         Vec3::new(r * 0.36, r * 0.30, r * 0.22),
@@ -374,7 +490,13 @@ pub fn build_dynamic_primitives(
         for tracer in &snap.tracers {
             let a = source_to_world(tracer.start);
             let b = source_to_world(tracer.end);
-            push_beam(&mut alpha, a, b, 1.35, [2.2, 1.8, 0.85, tracer.alpha.clamp(0.0, 1.0)]);
+            push_beam(
+                &mut alpha,
+                a,
+                b,
+                1.35,
+                [2.2, 1.8, 0.85, tracer.alpha.clamp(0.0, 1.0)],
+            );
         }
     }
 
@@ -401,11 +523,79 @@ pub fn build_dynamic_primitives(
             );
         }
         if camera_mode != CameraMode::Camera {
-            push_ring(&mut alpha, pos + Vec3::Y * 2.0, 18.0, 25.0, 24, [col[0], col[1], col[2], 0.85]);
+            push_ring(
+                &mut alpha,
+                pos + Vec3::Y * 2.0,
+                18.0,
+                25.0,
+                24,
+                [col[0], col[1], col[2], 0.85],
+            );
         }
     }
 
     (opaque, alpha)
+}
+
+fn push_camera_frustum(
+    out: &mut Vec<PrimVertex>,
+    eye: Vec3,
+    fwd: Vec3,
+    up: Vec3,
+    fov_y_deg: f32,
+    aspect: f32,
+    color: [f32; 4],
+) {
+    let f = fwd.normalize_or_zero();
+    let r = f.cross(up).normalize_or_zero();
+    let u = r.cross(f).normalize_or_zero();
+    if f.length_squared() < 1e-6 || r.length_squared() < 1e-6 {
+        return;
+    }
+
+    let tan_half_y = (fov_y_deg.clamp(10.0, 140.0) * 0.5).to_radians().tan();
+    let near_d = 16.0_f32;
+    let far_d = 192.0_f32; // Matches CAMERA_CONFIG.plannedFrustumFar
+    let nh = near_d * tan_half_y;
+    let nw = nh * aspect;
+    let fh = far_d * tan_half_y;
+    let fw = fh * aspect;
+
+    let nc = eye + f * near_d;
+    let fc = eye + f * far_d;
+
+    let n_tl = nc + u * nh - r * nw;
+    let n_tr = nc + u * nh + r * nw;
+    let n_br = nc - u * nh + r * nw;
+    let n_bl = nc - u * nh - r * nw;
+
+    let f_tl = fc + u * fh - r * fw;
+    let f_tr = fc + u * fh + r * fw;
+    let f_br = fc - u * fh + r * fw;
+    let f_bl = fc - u * fh - r * fw;
+
+    let w = 1.15;
+    // Rays from apex to far corners
+    for corner in [f_tl, f_tr, f_br, f_bl] {
+        push_beam(out, eye, corner, w, color);
+    }
+    // Near plane rectangle
+    push_beam(out, n_tl, n_tr, w, color);
+    push_beam(out, n_tr, n_br, w, color);
+    push_beam(out, n_br, n_bl, w, color);
+    push_beam(out, n_bl, n_tl, w, color);
+    // Far plane rectangle
+    push_beam(out, f_tl, f_tr, w, color);
+    push_beam(out, f_tr, f_br, w, color);
+    push_beam(out, f_br, f_bl, w, color);
+    push_beam(out, f_bl, f_tl, w, color);
+    // Up-direction chevron above top far edge
+    let up_tip = fc + u * (fh * 1.38);
+    let up_l = fc + u * (fh * 1.05) - r * (fw * 0.35);
+    let up_r = fc + u * (fh * 1.05) + r * (fw * 0.35);
+    push_beam(out, up_l, up_tip, w, color);
+    push_beam(out, up_tip, up_r, w, color);
+    push_beam(out, up_l, up_r, w, color);
 }
 
 fn push_tri(
@@ -418,9 +608,24 @@ fn push_tri(
     extra: [f32; 2],
 ) {
     let n = normal.to_array();
-    out.push(PrimVertex { pos: a.to_array(), normal: n, color, extra });
-    out.push(PrimVertex { pos: b.to_array(), normal: n, color, extra });
-    out.push(PrimVertex { pos: c.to_array(), normal: n, color, extra });
+    out.push(PrimVertex {
+        pos: a.to_array(),
+        normal: n,
+        color,
+        extra,
+    });
+    out.push(PrimVertex {
+        pos: b.to_array(),
+        normal: n,
+        color,
+        extra,
+    });
+    out.push(PrimVertex {
+        pos: c.to_array(),
+        normal: n,
+        color,
+        extra,
+    });
 }
 
 fn push_box(
@@ -476,17 +681,54 @@ fn push_sphere(
             let (p10, n10) = pt(r + 1, s);
             let (p11, n11) = pt(r + 1, s + 1);
             let (p01, n01) = pt(r, s + 1);
-            out.push(PrimVertex { pos: p00.to_array(), normal: n00.to_array(), color, extra });
-            out.push(PrimVertex { pos: p10.to_array(), normal: n10.to_array(), color, extra });
-            out.push(PrimVertex { pos: p11.to_array(), normal: n11.to_array(), color, extra });
-            out.push(PrimVertex { pos: p00.to_array(), normal: n00.to_array(), color, extra });
-            out.push(PrimVertex { pos: p11.to_array(), normal: n11.to_array(), color, extra });
-            out.push(PrimVertex { pos: p01.to_array(), normal: n01.to_array(), color, extra });
+            out.push(PrimVertex {
+                pos: p00.to_array(),
+                normal: n00.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p10.to_array(),
+                normal: n10.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p11.to_array(),
+                normal: n11.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p00.to_array(),
+                normal: n00.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p11.to_array(),
+                normal: n11.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p01.to_array(),
+                normal: n01.to_array(),
+                color,
+                extra,
+            });
         }
     }
 }
 
-fn push_ring(out: &mut Vec<PrimVertex>, center: Vec3, inner: f32, outer: f32, segs: u32, color: [f32; 4]) {
+fn push_ring(
+    out: &mut Vec<PrimVertex>,
+    center: Vec3,
+    inner: f32,
+    outer: f32,
+    segs: u32,
+    color: [f32; 4],
+) {
     for i in 0..segs {
         let a0 = std::f32::consts::TAU * (i as f32 / segs as f32);
         let a1 = std::f32::consts::TAU * ((i + 1) as f32 / segs as f32);

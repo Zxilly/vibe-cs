@@ -14,6 +14,7 @@ use crate::{
     camera::{source_dir_to_world, source_to_world},
     gpu::GpuContext,
     pipelines::{BatchUniforms, FrameUniforms, MapVertex, PipelineSet, SkyUniforms},
+    scene::RenderPropState,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +47,9 @@ pub struct GpuDynamicProp {
     pub entity_index: usize,
     pub kind: DynamicPropKind,
     pub name: Option<String>,
+    pub pivot_source: [f32; 3],
     pub pivot_world: Vec3,
+    pub initially_visible: bool,
     pub initial_angles: [f32; 3],
     pub visible: bool,
     pub current_angles: [f32; 3],
@@ -69,6 +72,7 @@ pub struct GpuMapScene {
     pub tonemap: NativeTonemap,
     pub backdrop_intensity: [f32; 3],
     pub backdrop_yaw_rad: f32,
+    pub backdrop_shader_rot_rad: f32,
     pub backdrop_horizon: f32,
     pub backdrop_gain: f32,
     pub sky_ref_world: Option<(Vec3, SkyCamera)>,
@@ -267,18 +271,32 @@ impl GpuMapScene {
             };
 
         // 2D BC6H sky cubemap backdrop.
-        let (sky_cube_view, has_sky_cube, backdrop_intensity, backdrop_yaw_rad, backdrop_horizon, backdrop_gain) =
-            if let Some(bd) = &scene.backdrop {
-                if let Some(cube) = upload_backdrop_cube(device, queue, bd, gpu.has_bc_compression) {
-                    let shader = bd.shader.unwrap_or([0.0, 0.0, 1.0]);
-                    let yaw_rad = bd.yaw.to_radians() + shader[0] * std::f32::consts::TAU;
-                    (cube, true, bd.intensity, yaw_rad, shader[1], shader[2].max(0.05))
-                } else {
-                    (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 1.0)
-                }
+        let (
+            sky_cube_view,
+            has_sky_cube,
+            backdrop_intensity,
+            backdrop_yaw_rad,
+            backdrop_shader_rot_rad,
+            backdrop_horizon,
+            backdrop_gain,
+        ) = if let Some(bd) = &scene.backdrop {
+            if let Some(cube) = upload_backdrop_cube(device, queue, bd, gpu.has_bc_compression) {
+                let shader = bd.shader.unwrap_or([0.0, 0.0, 1.0]);
+                (
+                    cube,
+                    true,
+                    bd.intensity,
+                    bd.yaw.to_radians(),
+                    shader[0] * std::f32::consts::TAU,
+                    shader[1],
+                    shader[2].max(0.05),
+                )
             } else {
-                (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 1.0)
-            };
+                (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
+            }
+        } else {
+            (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
+        };
 
         let zero_frame = FrameUniforms {
             view_proj: Mat4::IDENTITY.to_cols_array_2d(),
@@ -288,8 +306,14 @@ impl GpuMapScene {
             sky_color: [0.5, 0.65, 0.9, 0.0],
             ground_color: [0.25, 0.22, 0.2, 0.0],
             clip_plane: [0.0, -1.0, 0.0, 1e9],
-            exposure: [1.0, 0.0, 1.0, 0.0],
+            exposure: [1.0, 1.0, 1.0, 0.0],
             shadow_mask,
+            backdrop_intensity: [
+                backdrop_intensity[0],
+                backdrop_intensity[1],
+                backdrop_intensity[2],
+                backdrop_yaw_rad,
+            ],
         };
         let frame_uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("map-frame-uniforms"),
@@ -377,6 +401,7 @@ impl GpuMapScene {
                     &batch.indices,
                     Mat4::IDENTITY,
                     false,
+                    false,
                     &fallbacks,
                     &mut get_tex,
                 ));
@@ -413,6 +438,7 @@ impl GpuMapScene {
                         &batch.indices,
                         Mat4::IDENTITY,
                         true,
+                        false,
                         &fallbacks,
                         &mut get_tex,
                     ));
@@ -442,6 +468,7 @@ impl GpuMapScene {
                         &batch.indices,
                         model_mat,
                         false,
+                        true,
                         &fallbacks,
                         &mut get_tex,
                     ));
@@ -451,7 +478,9 @@ impl GpuMapScene {
                 entity_index: prop.entity_index,
                 kind: prop.kind,
                 name: prop.name.clone(),
+                pivot_source: prop.pivot_origin,
                 pivot_world,
+                initially_visible: prop.initially_visible,
                 initial_angles: prop.initial_angles,
                 visible: prop.initially_visible,
                 current_angles: prop.initial_angles,
@@ -492,6 +521,7 @@ impl GpuMapScene {
             tonemap,
             backdrop_intensity,
             backdrop_yaw_rad,
+            backdrop_shader_rot_rad,
             backdrop_horizon,
             backdrop_gain,
             sky_ref_world,
@@ -509,13 +539,103 @@ impl GpuMapScene {
         }
     }
 
-    /// Updates a dynamic prop's transform/visibility if changed.
-    pub fn update_prop(&mut self, queue: &wgpu::Queue, entity_index: usize, visible: bool, angles: [f32; 3]) {
-        if let Some(prop) = self.dynamic_props.iter_mut().find(|p| p.entity_index == entity_index) {
-            prop.visible = visible;
-            if prop.current_angles != angles {
-                prop.current_angles = angles;
-                let mat = prop_model_matrix(prop.pivot_world, angles).to_cols_array_2d();
+    /// Matches replay dynamic prop tracks to map dynamic props (using kind + pivot proximity <= 8
+    /// units + targetname priority, matching `968dc392:mapSceneObjects.ts:matchDynamicProps`) and
+    /// applies visibility and rotation transforms for the active viewport frame.
+    pub fn apply_dynamic_props(&mut self, queue: &wgpu::Queue, tracks: &[RenderPropState]) {
+        const MATCH_TOLERANCE: f32 = 8.0;
+        if self.dynamic_props.is_empty() {
+            return;
+        }
+
+        let prop_matches_kind = |prop: &GpuDynamicProp, kind: &str| -> bool {
+            if kind.is_empty() {
+                return true;
+            }
+            match prop.kind {
+                DynamicPropKind::Breakable => kind.eq_ignore_ascii_case("breakable"),
+                DynamicPropKind::RotatingDoor => {
+                    kind.eq_ignore_ascii_case("rotating_door")
+                        || kind.eq_ignore_ascii_case("rotatingdoor")
+                }
+            }
+        };
+
+        // Candidate tuple: (priority, distance, prop_entity_index, track_entity_index, prop_idx, track_idx)
+        let mut candidates: Vec<(u8, f32, usize, usize, usize, usize)> = Vec::new();
+        for (prop_idx, prop) in self.dynamic_props.iter().enumerate() {
+            for (track_idx, track) in tracks.iter().enumerate() {
+                if !prop_matches_kind(prop, &track.kind) {
+                    continue;
+                }
+                if let Some(origin) = track.spawn_origin {
+                    let dx = prop.pivot_source[0] - origin[0];
+                    let dy = prop.pivot_source[1] - origin[1];
+                    let dz = prop.pivot_source[2] - origin[2];
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    let named = prop.name.is_some() && prop.name == track.name;
+                    if dist <= MATCH_TOLERANCE {
+                        let prio = u8::from(!named);
+                        candidates.push((prio, dist, prop.entity_index, track.entity_index, prop_idx, track_idx));
+                    } else if named {
+                        let unique_prop = self
+                            .dynamic_props
+                            .iter()
+                            .filter(|other| other.kind == prop.kind && other.name == prop.name)
+                            .count()
+                            == 1;
+                        let unique_track = tracks
+                            .iter()
+                            .filter(|other| other.kind == track.kind && other.name == track.name)
+                            .count()
+                            == 1;
+                        if unique_prop && unique_track {
+                            candidates.push((2, dist, prop.entity_index, track.entity_index, prop_idx, track_idx));
+                        }
+                    }
+                } else if prop.entity_index == track.entity_index {
+                    candidates.push((3, 0.0, prop.entity_index, track.entity_index, prop_idx, track_idx));
+                }
+            }
+        }
+
+        candidates.sort_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then_with(|| a.1.total_cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+
+        let mut matched_track: Vec<Option<usize>> = vec![None; self.dynamic_props.len()];
+        let mut used_track = vec![false; tracks.len()];
+        for (_, _, _, _, prop_idx, track_idx) in candidates {
+            if matched_track[prop_idx].is_some() || used_track[track_idx] {
+                continue;
+            }
+            matched_track[prop_idx] = Some(track_idx);
+            used_track[track_idx] = true;
+        }
+
+        for (prop_idx, prop) in self.dynamic_props.iter_mut().enumerate() {
+            let (next_visible, next_angles) = if let Some(track_idx) = matched_track[prop_idx] {
+                let track = &tracks[track_idx];
+                let visible = match prop.kind {
+                    DynamicPropKind::Breakable => track.visible,
+                    DynamicPropKind::RotatingDoor => prop.initially_visible,
+                };
+                let angles = match prop.kind {
+                    DynamicPropKind::RotatingDoor => track.angles,
+                    DynamicPropKind::Breakable => prop.initial_angles,
+                };
+                (visible, angles)
+            } else {
+                (prop.initially_visible, prop.initial_angles)
+            };
+
+            prop.visible = next_visible;
+            if prop.current_angles != next_angles {
+                prop.current_angles = next_angles;
+                let mat = prop_model_matrix(prop.pivot_world, next_angles).to_cols_array_2d();
                 for batch in &mut prop.batches {
                     batch.base_uniforms.model = mat;
                     queue.write_buffer(&batch.uniform_buffer, 0, bytemuck::bytes_of(&batch.base_uniforms));
@@ -525,11 +645,12 @@ impl GpuMapScene {
     }
 }
 
-fn prop_model_matrix(pivot_world: Vec3, source_angles_deg: [f32; 3]) -> Mat4 {
+pub(crate) fn prop_model_matrix(pivot_world: Vec3, source_angles_deg: [f32; 3]) -> Mat4 {
     let pitch = source_angles_deg[0].to_radians();
     let yaw = source_angles_deg[1].to_radians();
     let roll = source_angles_deg[2].to_radians();
-    let rot = Mat4::from_euler(EulerRot::YXZ, yaw, -pitch, -roll);
+    // Source Rz(yaw) * Ry(pitch) * Rx(roll) mapped into Y-up (x, z, -y) is Ry(yaw) * Rz(-pitch) * Rx(roll).
+    let rot = Mat4::from_euler(EulerRot::YZX, yaw, -pitch, roll);
     Mat4::from_translation(pivot_world) * rot
 }
 
@@ -556,6 +677,7 @@ fn build_gpu_batch(
     indices: &[u32],
     model: Mat4,
     is_sky: bool,
+    is_dynamic_prop: bool,
     fallbacks: &FallbackViews,
     get_tex: &mut impl FnMut(usize, bool) -> Option<wgpu::TextureView>,
 ) -> GpuBatch {
@@ -614,6 +736,9 @@ fn build_gpu_batch(
     }
     if is_sky {
         flags |= 2048;
+    }
+    if is_dynamic_prop {
+        flags |= 8192;
     }
 
     if let Some(blend) = &mat.blend {

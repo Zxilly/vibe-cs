@@ -3,12 +3,15 @@ import { Trans } from '@lingui/react/macro';
 import { SlidersHorizontal } from 'lucide-react';
 
 import { Popover } from '../../design/feedback';
-import { Button, Field, NativeSelect, Slider, cn } from '../../design/primitives';
+import { Button, Checkbox, Field, NativeSelect, Slider, cn } from '../../design/primitives';
 import {
   DEFAULT_SCENE3D_QUALITY,
   SCENE3D_QUALITY_PRESETS,
   detectScene3DQualityPreset,
+  isScene3DMsaaSamples,
+  isScene3DQualityLevel,
   isScene3DQualityPreset,
+  isScene3DShadowMode,
   resetScene3DQuality,
   setScene3DQuality,
   useScene3DQuality,
@@ -27,8 +30,7 @@ export function Scene3DQualityPopover({
 }: Scene3DQualityPopoverProps) {
   const quality = useScene3DQuality();
   const preset = detectScene3DQualityPreset(quality);
-  const isDefault = quality.resolutionScale === DEFAULT_SCENE3D_QUALITY.resolutionScale
-    && quality.exposureBias === DEFAULT_SCENE3D_QUALITY.exposureBias;
+  const isDefault = quality === DEFAULT_SCENE3D_QUALITY;
 
   return (
     <Popover
@@ -36,7 +38,7 @@ export function Scene3DQualityPopover({
       side={side}
       align={align}
       width="panel"
-      className="space-y-3"
+      className="max-h-[75vh] space-y-3 overflow-y-auto"
       trigger={
         <Button variant="secondary" size="sm" className={cn('gap-1.5', className)}>
           <SlidersHorizontal className="size-3.5" aria-hidden="true" />
@@ -89,7 +91,7 @@ export function Scene3DQualityPopover({
               max={1.5}
               step={0.05}
               value={quality.resolutionScale}
-              onChange={(resolutionScale) => setScene3DQuality({ ...quality, resolutionScale })}
+              onChange={(resolutionScale) => setScene3DQuality({ resolutionScale })}
             />
           )}
         </Field>
@@ -102,10 +104,112 @@ export function Scene3DQualityPopover({
               max={1.8}
               step={0.05}
               value={quality.exposureBias}
-              onChange={(exposureBias) => setScene3DQuality({ ...quality, exposureBias })}
+              onChange={(exposureBias) => setScene3DQuality({ exposureBias })}
             />
           )}
         </Field>
+
+        <Field label={<Trans>多重采样抗锯齿</Trans>}>
+          {(control) => (
+            <NativeSelect
+              {...control}
+              size="sm"
+              value={String(quality.msaaSamples)}
+              onChange={(event) => {
+                const parsed = Number(event.currentTarget.value);
+                if (isScene3DMsaaSamples(parsed)) {
+                  setScene3DQuality({ msaaSamples: parsed });
+                }
+              }}
+            >
+              <option value="1"><Trans>关闭</Trans></option>
+              <option value="2">2x</option>
+              <option value="4">4x</option>
+            </NativeSelect>
+          )}
+        </Field>
+
+        <Field label={<Trans>环境光遮蔽</Trans>}>
+          {(control) => (
+            <NativeSelect
+              {...control}
+              size="sm"
+              value={quality.aoLevel}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (isScene3DQualityLevel(value)) {
+                  setScene3DQuality({ aoLevel: value });
+                }
+              }}
+            >
+              <option value="off"><Trans>关闭</Trans></option>
+              <option value="medium"><Trans>中</Trans></option>
+              <option value="high"><Trans>高</Trans></option>
+            </NativeSelect>
+          )}
+        </Field>
+
+        <Field label={<Trans>动态阴影</Trans>}>
+          {(control) => (
+            <NativeSelect
+              {...control}
+              size="sm"
+              value={quality.shadowMode}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (isScene3DShadowMode(value)) {
+                  setScene3DQuality({ shadowMode: value });
+                }
+              }}
+            >
+              <option value="sun"><Trans>仅太阳</Trans></option>
+              <option value="all"><Trans>全部</Trans></option>
+            </NativeSelect>
+          )}
+        </Field>
+
+        <Field label={<Trans>视差遮蔽映射</Trans>}>
+          {(control) => (
+            <NativeSelect
+              {...control}
+              size="sm"
+              value={quality.pomLevel}
+              onChange={(event) => {
+                const value = event.currentTarget.value;
+                if (isScene3DQualityLevel(value)) {
+                  setScene3DQuality({ pomLevel: value });
+                }
+              }}
+            >
+              <option value="off"><Trans>关闭</Trans></option>
+              <option value="medium"><Trans>中</Trans></option>
+              <option value="high"><Trans>高</Trans></option>
+            </NativeSelect>
+          )}
+        </Field>
+
+        <Field label={<Trans>画面锐化 ({Math.round(quality.fsrSharpness * 100)}%)</Trans>}>
+          {() => (
+            <Slider
+              aria-label={t`画面锐化`}
+              min={0}
+              max={1}
+              step={0.05}
+              value={quality.fsrSharpness}
+              onChange={(fsrSharpness) => setScene3DQuality({ fsrSharpness })}
+            />
+          )}
+        </Field>
+
+        <div className="pt-0.5">
+          <Checkbox
+            size="sm"
+            checked={quality.bloomEnabled}
+            onChange={(bloomEnabled) => setScene3DQuality({ bloomEnabled })}
+          >
+            <Trans>高光泛光</Trans>
+          </Checkbox>
+        </div>
       </div>
     </Popover>
   );

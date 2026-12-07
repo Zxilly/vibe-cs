@@ -42,9 +42,6 @@ fn vs_main(in: PrimVertex) -> PrimOut {
 
 @fragment
 fn fs_main(in: PrimOut) -> @location(0) vec4<f32> {
-    if (dot(frame.clip_plane.xyz, in.world_pos) + frame.clip_plane.w < 0.0) {
-        discard;
-    }
     let mode = u32(in.extra.x + 0.5);
     if (mode == 1u) {
         return in.color;

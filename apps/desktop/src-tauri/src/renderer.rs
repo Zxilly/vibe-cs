@@ -1,4 +1,5 @@
-//! Tauri command bridge driving the dedicated offscreen Rust Vulkan `wgpu` 3D renderer.
+//! Tauri command bridge driving the dedicated offscreen Rust Vulkan `wgpu` 3D renderer
+//! with independent multi-viewport sessions sharing one GPU map & actor scene.
 
 #![allow(clippy::needless_pass_by_value)]
 
@@ -77,15 +78,35 @@ pub(crate) fn scene3d_info(state: State<'_, NativeRendererState>) -> Result<Rend
 }
 
 #[tauri::command]
+pub(crate) fn scene3d_create_viewport(
+    viewport_id: String,
+    state: State<'_, NativeRendererState>,
+) -> Result<(), String> {
+    state.host()?.create_viewport(viewport_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn scene3d_destroy_viewport(
+    viewport_id: String,
+    state: State<'_, NativeRendererState>,
+) -> Result<(), String> {
+    state.host()?.destroy_viewport(viewport_id);
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) async fn scene3d_render_frame(
+    viewport_id: String,
     width: u32,
     height: u32,
     state: State<'_, NativeRendererState>,
 ) -> Result<tauri::ipc::Response, String> {
     let host = state.host()?;
-    let packet = tokio::task::spawn_blocking(move || host.render_frame(width, height))
-        .await
-        .map_err(|e| format!("render frame task panicked: {e}"))??;
+    let packet =
+        tokio::task::spawn_blocking(move || host.render_frame(viewport_id, width, height))
+            .await
+            .map_err(|e| format!("render frame task panicked: {e}"))??;
     Ok(tauri::ipc::Response::new(packet))
 }
 
@@ -162,36 +183,40 @@ pub(crate) fn scene3d_unload_map(state: State<'_, NativeRendererState>) -> Resul
 
 #[tauri::command]
 pub(crate) fn scene3d_set_frame(
+    viewport_id: String,
     snapshot: SceneFrameSnapshot,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.host()?.set_snapshot(snapshot);
+    state.host()?.set_snapshot(viewport_id, snapshot);
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn scene3d_camera_input(
+    viewport_id: String,
     input: CameraInput,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.host()?.send_camera_input(input);
+    state.host()?.send_camera_input(viewport_id, input);
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn scene3d_set_quality(
+    viewport_id: String,
     quality: RenderQuality,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.host()?.set_quality(quality);
+    state.host()?.set_quality(viewport_id, quality);
     Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn scene3d_pick_player(
+    viewport_id: String,
     u: f32,
     v: f32,
     state: State<'_, NativeRendererState>,
 ) -> Result<Option<String>, String> {
-    Ok(state.host()?.pick_player(u, v))
+    Ok(state.host()?.pick_player(viewport_id, u, v))
 }

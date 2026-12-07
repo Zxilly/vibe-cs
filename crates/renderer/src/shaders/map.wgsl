@@ -12,8 +12,9 @@ struct FrameUniforms {
     sky_color: vec4<f32>,     // rgb = hemisphere sky, w = has_lm_shadows
     ground_color: vec4<f32>,  // rgb = hemisphere ground, w = has_sky_cube
     clip_plane: vec4<f32>,    // xyz = plane normal, w = plane constant (dot(n,p)+w < 0 => discard)
-    exposure: vec4<f32>,      // x = exposure, y = fog_density, z = pom_strength, w = is_sky_pass
-    shadow_mask: vec4<f32>,   // channel selector for baked sun shadow texture
+    exposure: vec4<f32>,           // x = exposure, y = shadow_mode_all, z = pom_strength, w = is_sky_pass
+    shadow_mask: vec4<f32>,        // channel selector for baked sun shadow texture
+    backdrop_intensity: vec4<f32>, // rgb = linear sky intensity, w = backdrop_yaw_rad
 };
 
 struct BatchUniforms {
@@ -123,9 +124,17 @@ fn eval_affine(row_u: vec4<f32>, row_v: vec4<f32>, uv1: vec2<f32>, uv2: vec2<f32
 
 // Exact Source 2 hemi-octahedral normal unpack (matches CS2 `sourceOctahedralNormal`).
 fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
-    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.x - rg.y);
+    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.y - rg.x);
     let z = 1.0 - abs(xy.x) - abs(xy.y);
     return normalize(vec3<f32>(xy, max(z, 0.001)));
+}
+
+// Convert renderer Y-up direction into Source Z-up sky cubemap frame with backdrop yaw rotation.
+fn to_sky_cube_dir(world_dir: vec3<f32>, yaw: f32) -> vec3<f32> {
+    let src = vec3<f32>(world_dir.x, -world_dir.z, world_dir.y);
+    let c = cos(yaw);
+    let s = sin(yaw);
+    return normalize(vec3<f32>(c * src.x + s * src.y, -s * src.x + c * src.y, src.z));
 }
 
 // Handedness-preserving orthonormal TBN matching Source 2 `mapTangentFrame`.
@@ -214,9 +223,10 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let flags = u32(batch.params0.x + 0.5);
     let is_sky = (flags & 2048u) != 0u;
+    let is_dynamic_prop = (flags & 8192u) != 0u;
 
-    // Cutaway clip plane (only applied to main world, never skybox).
-    if (!is_sky && dot(frame.clip_plane.xyz, in.world_pos) + frame.clip_plane.w < 0.0) {
+    // Cutaway clip plane (only applied to static world geometry, never skybox or dynamic props).
+    if (!is_sky && !is_dynamic_prop && dot(frame.clip_plane.xyz, in.world_pos) + frame.clip_plane.w < 0.0) {
         discard;
     }
 
@@ -249,7 +259,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var primary_tbn_uv: vec2<f32> = in.uv;
 
     if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
-        let uv0 = eval_affine(batch.l0_u, batch.l0_v, in.uv, in.uv2);
+        var uv0 = eval_affine(batch.l0_u, batch.l0_v, in.uv, in.uv2);
+        if (frame.exposure.z > 0.01) {
+            let tbn_pom = build_tbn(in.world_pos, base_n, uv0);
+            let view_ts = normalize(transpose(tbn_pom) * normalize(frame.eye_pos.xyz - in.world_pos));
+            let h_pom = textureSample(tex_height0, samp_repeat, uv0).r - 0.5;
+            let pom_off = view_ts.xy / max(abs(view_ts.z), 0.35) * (h_pom * 0.014 * frame.exposure.z);
+            uv0 = uv0 - clamp(pom_off, vec2<f32>(-0.025), vec2<f32>(0.025));
+        }
         primary_tbn_uv = uv0;
         let c0 = textureSample(tex_base, samp_repeat, uv0);
         albedo = c0.rgb;
@@ -362,7 +379,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let refl_dir = reflect(-view_dir, shade_n);
         var env_col = mix(frame.ground_color.rgb, frame.sky_color.rgb, clamp(refl_dir.y * 0.5 + 0.5, 0.0, 1.0));
         if (frame.ground_color.w > 0.5) {
-            env_col = textureSampleLevel(sky_cube, samp_clamp, refl_dir, 1.0).rgb;
+            let cube_dir = to_sky_cube_dir(refl_dir, frame.backdrop_intensity.w);
+            env_col = max(textureSampleLevel(sky_cube, samp_clamp, cube_dir, 1.0).rgb * frame.backdrop_intensity.rgb, vec3<f32>(0.0));
         }
         let water_col = mix(albedo * vec3<f32>(0.18, 0.30, 0.35), env_col, clamp(0.25 + 0.7 * fresnel, 0.0, 0.95));
         return vec4<f32>(water_col, max(alpha, 0.78));
@@ -432,13 +450,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
     let visibility = 0.25 / max(mix(ndotl, 1.0, smith) * mix(ndotv, 1.0, smith), 1e-4);
     let fresnel_sun = mix(f0, vec3<f32>(1.0), pow(1.0 - vdoth, 5.0));
-    let sun_spec = distribution * visibility * fresnel_sun * (1.0 - roughness * 0.35);
+    let sun_spec = distribution * distribution * visibility * fresnel_sun;
 
     // Energy-conserving sky cubemap IBL reflection (roughness-attenuated Fresnel).
     let refl_dir = reflect(-view_dir, shade_n);
     var env_spec = mix(frame.ground_color.rgb, frame.sky_color.rgb, clamp(refl_dir.y * 0.5 + 0.5, 0.0, 1.0));
     if (frame.ground_color.w > 0.5) {
-        env_spec = textureSampleLevel(sky_cube, samp_clamp, refl_dir, roughness * 5.0).rgb;
+        let cube_dir = to_sky_cube_dir(refl_dir, frame.backdrop_intensity.w);
+        env_spec = max(textureSampleLevel(sky_cube, samp_clamp, cube_dir, roughness * 5.0).rgb * frame.backdrop_intensity.rgb, vec3<f32>(0.0));
     }
     let env_fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - ndotv, 5.0);
     let ibl_scale = (1.0 - roughness * 0.85) * 0.28;

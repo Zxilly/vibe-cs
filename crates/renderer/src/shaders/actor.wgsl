@@ -12,6 +12,7 @@ struct FrameUniforms {
     clip_plane: vec4<f32>,
     exposure: vec4<f32>,
     shadow_mask: vec4<f32>,
+    backdrop_intensity: vec4<f32>,
 };
 
 struct ActorMaterialUniforms {
@@ -49,9 +50,16 @@ struct VertexOutput {
 };
 
 fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
-    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.x - rg.y);
+    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.y - rg.x);
     let z = 1.0 - abs(xy.x) - abs(xy.y);
     return normalize(vec3<f32>(xy, max(z, 0.001)));
+}
+
+fn to_sky_cube_dir(world_dir: vec3<f32>, yaw: f32) -> vec3<f32> {
+    let src = vec3<f32>(world_dir.x, -world_dir.z, world_dir.y);
+    let c = cos(yaw);
+    let s = sin(yaw);
+    return normalize(vec3<f32>(c * src.x + s * src.y, -s * src.x + c * src.y, src.z));
 }
 
 fn build_tbn(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
@@ -110,10 +118,6 @@ fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOu
 
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
-    if (dot(frame.clip_plane.xyz, in.world_pos) + frame.clip_plane.w < 0.0) {
-        discard;
-    }
-
     let flags = u32(mat.params.x + 0.5);
     let has_normal = (flags & 1u) != 0u;
     let has_ao = (flags & 2u) != 0u;
@@ -167,12 +171,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
     let visibility = 0.25 / max(mix(ndotl, 1.0, smith) * mix(ndotv, 1.0, smith), 1e-4);
     let fresnel_sun = mix(f0, vec3<f32>(1.0), pow(1.0 - vdoth, 5.0));
-    let sun_spec = distribution * visibility * fresnel_sun;
+    let sun_spec = distribution * distribution * visibility * fresnel_sun;
 
     let refl_dir = reflect(-view_dir, shade_n);
     var env_spec = mix(frame.ground_color.rgb, frame.sky_color.rgb, clamp(refl_dir.y * 0.5 + 0.5, 0.0, 1.0));
     if (frame.ground_color.w > 0.5) {
-        env_spec = textureSampleLevel(sky_cube, samp_clamp, refl_dir, roughness * 4.5).rgb;
+        let cube_dir = to_sky_cube_dir(refl_dir, frame.backdrop_intensity.w);
+        env_spec = max(textureSampleLevel(sky_cube, samp_clamp, cube_dir, roughness * 4.5).rgb * frame.backdrop_intensity.rgb, vec3<f32>(0.0));
     }
     let env_fresnel = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * pow(1.0 - ndotv, 5.0);
     let ibl_spec = env_spec * env_fresnel * (1.0 - roughness * 0.8) * 0.35 * ao;

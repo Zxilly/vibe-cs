@@ -1277,8 +1277,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // Geometric normal
     // WGSL dpdy is screen-down; swap operands so the face normal points toward the camera.
     let face_n = normalize(cross(dpdy(in.world_pos), dpdx(in.world_pos)) + vec3<f32>(0.0, 1e-6, 0.0));
-    var base_n = select(face_n, normalize(in.world_normal), dot(in.world_normal, in.world_normal) > 0.01);
-    if (!front_facing && !keep_backface_n) {
+    // Baseline parity (968dc392 mapSceneShaders.ts:884-897): the derivative face normal is
+    // already camera-facing, so it is flipped by facing only when keepBackfaceNormal is set;
+    // the interpolated vertex normal is flipped on back faces only when it is NOT set.
+    let has_vertex_n = dot(in.world_normal, in.world_normal) > 0.01;
+    var base_n = select(face_n, normalize(in.world_normal), has_vertex_n);
+    if (!front_facing && (keep_backface_n != has_vertex_n)) {
         base_n = -base_n;
     }
 

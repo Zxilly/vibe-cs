@@ -401,12 +401,11 @@ mod tests {
         //    first-person M9 Bayonet | Crimson Web (508 / kit 12) + Specialist Gloves | Crimson
         //    Kimono (5034 / kit 10033), right-handed. Ticks advance so the tick-clocked `draw`
         //    finishes and the knife settles into `idle`.
-        let p_tpov = engine.ground_below_source([-1650.0, 400.0, 120.0]);
-        // Probe the teammates' floor from just above the POV floor height so the ray starts
-        // under the arcade roof instead of landing the operators on top of it.
-        let probe_z = p_tpov[2] + 40.0;
-        let p_tmate1 = engine.ground_below_source([-1600.0, 620.0, probe_z]);
-        let p_tmate2 = engine.ground_below_source([-1700.0, 660.0, probe_z]);
+        // T-spawn courtyard floor is at z~-64 (collision_bvh probes); z=120 starts above the
+        // ground_below search window ([z-128, z+32]) and left the POV/operators floating.
+        let p_tpov = engine.ground_below_source([-1650.0, 400.0, 0.0]);
+        let p_tmate1 = engine.ground_below_source([-1600.0, 620.0, 0.0]);
+        let p_tmate2 = engine.ground_below_source([-1700.0, 660.0, 0.0]);
         let t_op = |id: &str, pos: [f32; 3]| RenderPlayerState {
             id: id.to_owned(),
             team: "T".to_owned(),
@@ -461,6 +460,52 @@ mod tests {
         engine
             .render_headless_png(1280, 720, &tspawn_png)
             .expect("render verify_inferno_tspawn_pov.png");
+
+        // Diagnostics: CPU-side lighting / LUT / foliage inputs, T-spawn floor probes, AO A/B.
+        {
+            let l = &scene.lighting;
+            eprintln!(
+                "[INFERNO LIGHTING] sun_color={:?} sky_color={:?} ground_color={:?} exposure={} exposure_params={:?} tonemap={:?} bloom={:?}",
+                l.sun_color, l.sky_color, l.ground_color, l.exposure, l.exposure_params, l.tonemap, l.bloom
+            );
+            if let Some(lut) = l.color_correction.as_ref() {
+                let s = lut.size;
+                let texel = |o: usize| lut.data.get(o..o + 3).map(<[u8]>::to_vec);
+                let ramp: Vec<_> = (0..s).step_by((s / 4).max(1)).map(|i| (i, texel(((i * s + i) * s + i) * 4))).collect();
+                eprintln!(
+                    "[INFERNO LUT] size={s} gray_ramp={ramp:?} at_red={:?} at_green={:?} at_blue={:?}",
+                    texel((s - 1) * 4),
+                    texel((s - 1) * s * 4),
+                    texel((s - 1) * s * s * 4)
+                );
+            } else {
+                eprintln!("[INFERNO LUT] none");
+            }
+            let dims: Vec<[u32; 3]> = scene.foliage_volumes.iter().map(|v| v.dimensions).collect();
+            eprintln!("[INFERNO FOLIAGE VOL] count={} dims={dims:?}", dims.len());
+            for (name, xy) in [("tpov", [-1650.0f32, 400.0]), ("tmate1", [-1600.0, 620.0]), ("tmate2", [-1700.0, 660.0])] {
+                let hits: Vec<f32> = [360.0f32, 240.0, 120.0, 0.0, -120.0, -240.0]
+                    .iter()
+                    .filter_map(|&z| {
+                        let p = engine.ground_below_source([xy[0], xy[1], z]);
+                        ((p[2] - z).abs() > 1e-3).then_some(p[2])
+                    })
+                    .collect();
+                eprintln!("[INFERNO TSPAWN PROBE] {name} xy={xy:?} floor_hits={hits:?}");
+            }
+            let base_quality = engine.session_mut(DEFAULT_VIEWPORT_ID).quality;
+            let mut ao_off = base_quality;
+            ao_off.ao_level = crate::engine::QualityLevel::Off;
+            engine.set_quality_for(DEFAULT_VIEWPORT_ID, ao_off);
+            for _ in 0..10 {
+                let _ = engine.render_frame_packet(1280, 720, 0.016);
+            }
+            let ao_off_png = std::env::temp_dir().join("vibe_diag_tspawn_ao_off.png");
+            engine.render_headless_png(1280, 720, &ao_off_png).expect("render ao-off diag png");
+            let (mean, p10, p50, p90) = png_srgb_luma_stats(&ao_off_png);
+            eprintln!("[INFERNO A/B] tspawn ao_off mean={mean:.3} p10={p10:.3} p50={p50:.3} p90={p90:.3}");
+            engine.set_quality_for(DEFAULT_VIEWPORT_ID, base_quality);
+        }
 
         // 5) Benchmark 10 steady-state persistent offscreen frames (back to overview).
         engine.session_mut(DEFAULT_VIEWPORT_ID).camera.mode = CameraMode::Free;

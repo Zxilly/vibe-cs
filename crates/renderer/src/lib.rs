@@ -17,6 +17,7 @@ pub mod host;
 pub mod map_gpu;
 pub mod pipelines;
 pub mod scene;
+pub mod shadows_gpu;
 
 pub use camera::{
     CameraMode, CameraRig, EyeOverride, source_horizontal_to_vertical_fov_deg,

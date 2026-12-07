@@ -321,6 +321,7 @@ pub struct ViewportSession {
     last_round: Option<u32>,
     last_processed_tick: Option<f64>,
     last_pov_angles: Option<(f32, f32)>,
+    vm_action: ViewmodelActionState,
     action_timers: HashMap<String, (f64, WeaponActionKind)>,
     flinch_timers: HashMap<String, (f64, FlinchZone)>,
     death_ticks: HashMap<String, f64>,
@@ -328,6 +329,10 @@ pub struct ViewportSession {
     last_emitted_event_tick: f64,
     /// Tracks the last replayed `round_decal_revision` for deterministic round decal rebuilds on seek.
     last_round_decal_revision: Option<u64>,
+    /// Last full round-decal event list received from the frontend, keyed by revision.
+    /// The frontend only re-sends the (potentially large) list when the revision changes.
+    cached_round_decal_events: Vec<RenderCombatEvent>,
+    cached_round_decal_revision: Option<u64>,
 }
 
 impl std::fmt::Debug for ViewportSession {
@@ -404,11 +409,14 @@ impl ViewportSession {
             last_round: None,
             last_processed_tick: None,
             last_pov_angles: None,
+            vm_action: ViewmodelActionState::default(),
             action_timers: HashMap::new(),
             flinch_timers: HashMap::new(),
             death_ticks: HashMap::new(),
             last_emitted_event_tick: f64::NEG_INFINITY,
             last_round_decal_revision: None,
+            cached_round_decal_events: Vec::new(),
+            cached_round_decal_revision: None,
         }
     }
 
@@ -2098,17 +2106,34 @@ impl NativeSceneEngine {
             // or advancing `round_decal_revision`.
             let has_round_decal_stream =
                 !snapshot.round_decal_events.is_empty() || snapshot.round_decal_revision.is_some();
+            if !snapshot.round_decal_events.is_empty()
+                && (snapshot.round_decal_revision != session.cached_round_decal_revision
+                    || session.cached_round_decal_events.is_empty())
+            {
+                session
+                    .cached_round_decal_events
+                    .clone_from(&snapshot.round_decal_events);
+                session.cached_round_decal_revision = snapshot.round_decal_revision;
+            }
             if has_round_decal_stream {
+                let use_cached_events = snapshot.round_decal_events.is_empty()
+                    && snapshot.round_decal_revision.is_some()
+                    && snapshot.round_decal_revision == session.cached_round_decal_revision;
                 let needs_rebuild = round_changed
                     || seeked_back
                     || snapshot.round_decal_revision != session.last_round_decal_revision;
                 if needs_rebuild {
                     if let Some(b) = bvh {
                         session.decals.begin_round_rebuild();
+                        let round_events = if use_cached_events {
+                            &session.cached_round_decal_events
+                        } else {
+                            &snapshot.round_decal_events
+                        };
                         replay_decal_events(
                             &mut session.decals,
                             b,
-                            &snapshot.round_decal_events,
+                            round_events,
                             &snapshot,
                             tick,
                             tick_rate,
@@ -2700,19 +2725,26 @@ impl NativeSceneEngine {
                                 .unwrap_or(CLASSIC_VIEWMODEL_PROFILE.fov),
                             ..CLASSIC_VIEWMODEL_PROFILE
                         };
-                        let action_branch = if pov_p.reloading {
-                            "reload"
-                        } else if pov_p.firing {
-                            "shoot"
-                        } else {
-                            "idle"
+                        let clip_duration = |branch: &str| -> Option<f32> {
+                            item_def
+                                .and_then(|id| rig.kit.weapon_by_item(id))
+                                .and_then(|w| w.viewmodel_actions.get(branch))
+                                .and_then(|name| rig.kit.action_clip(name))
+                                .map(|t| t.duration)
                         };
+                        let (action_branch, action_age_sec) = session.vm_action.advance(
+                            item_def,
+                            pov_p.firing,
+                            pov_p.reloading,
+                            elapsed_sec,
+                            clip_duration,
+                        );
                         let camera_to_world = cam.view.inverse();
                         let charm_impulses = session.charm_inertia.impulses_for_player(&pov_p.id);
                         let vm_in = ViewmodelFrameInput {
                             weapon_item: item_def,
                             action_branch,
-                            action_age_sec: 0.05,
+                            action_age_sec,
                             idle_age_sec: elapsed_sec,
                             camera_to_world,
                             player_source_pos: pov_p.position,
@@ -2755,7 +2787,17 @@ impl NativeSceneEngine {
         let a2c_flag = if samples > 1 { 1.0 } else { 0.0 };
 
         if let Some(map) = &mut self.map {
-            let wind_speed = sample_map_wind(map.wind.as_ref(), elapsed_sec);
+            // Foliage wind parity with the pre-rewrite web renderer (`mapSceneObjects.ts`):
+            // authored env_wind speed is divided by `foliageWindSpeedDivisor = 100`
+            // (default strength 0.5 when no env_wind), and the direction is fed in
+            // Source Z-up space because `eval_foliage_wind_offset` works on Source positions.
+            let wind_speed = map.wind.as_ref().map_or(DEFAULT_FOLIAGE_WIND_STRENGTH, |w| {
+                sample_map_wind(Some(w), elapsed_sec) / FOLIAGE_WIND_SPEED_DIVISOR
+            });
+            let wind_dir_src: [f32; 3] = map
+                .wind
+                .as_ref()
+                .map_or(DEFAULT_FOLIAGE_WIND_DIRECTION, |w| w.direction);
             let make_full_frame = |has_opaque: f32| FullFrameUniforms {
                 view_proj: cam.view_proj.to_cols_array_2d(),
                 view: cam.view.to_cols_array_2d(),
@@ -2798,10 +2840,10 @@ impl NativeSceneEngine {
                 opaque_flags: [
                     has_opaque,
                     wind_speed,
-                    map.wind_dir_world.x,
-                    map.wind_dir_world.z,
+                    wind_dir_src[0],
+                    wind_dir_src[1],
                 ],
-                wind_dir_extra: [map.wind_dir_world.y, a2c_flag, 0.0, 0.0],
+                wind_dir_extra: [wind_dir_src[2], a2c_flag, 0.0, 0.0],
             };
             let main_u = make_full_frame(0.0);
             self.gpu
@@ -2873,8 +2915,8 @@ impl NativeSceneEngine {
                         map.backdrop_yaw_rad,
                     ],
                     opaque_info: [render_w as f32, render_h as f32, 4.0, 24_000.0],
-                    opaque_flags: [0.0, wind_speed, map.wind_dir_world.x, map.wind_dir_world.z],
-                    wind_dir_extra: [map.wind_dir_world.y, a2c_flag, 0.0, 0.0],
+                    opaque_flags: [0.0, wind_speed, wind_dir_src[0], wind_dir_src[1]],
+                    wind_dir_extra: [wind_dir_src[2], a2c_flag, 0.0, 0.0],
                 };
                 self.gpu.queue.write_buffer(
                     &map.sky_frame_uniform_buf,
@@ -4664,4 +4706,120 @@ pub(crate) fn compute_aperture_rect(
 
 pub fn camera_matrices(rig: &CameraRig, aspect: f32) -> CameraMatrices {
     rig.matrices(aspect)
+}
+
+/// Default foliage wind strength when a map has no authored `env_wind` (web parity).
+const DEFAULT_FOLIAGE_WIND_STRENGTH: f32 = 0.5;
+/// `env_wind` speed -> foliage shader strength divisor (web `foliageWindSpeedDivisor`).
+const FOLIAGE_WIND_SPEED_DIVISOR: f32 = 100.0;
+/// Default Source-space foliage wind direction (web `defaultFoliageWindDirection`).
+const DEFAULT_FOLIAGE_WIND_DIRECTION: [f32; 3] = [0.0, -1.0, 0.0];
+
+/// Per-viewport first-person viewmodel action state machine (port of the web
+/// `viewmodelMotionAt` / `prepareViewmodelActions` scheduling): plays `draw` on weapon
+/// switch / spawn, `shoot` on fire edges, `reload` on reload edges, and returns to the
+/// looping `idle` once the one-shot clip finishes.
+#[derive(Debug, Clone, Copy, Default)]
+struct ViewmodelActionState {
+    initialized: bool,
+    item: Option<u16>,
+    branch: &'static str,
+    start_sec: f32,
+    was_firing: bool,
+    was_reloading: bool,
+}
+
+impl ViewmodelActionState {
+    /// Fallback one-shot length when the weapon has no clip for the branch.
+    const FALLBACK_ACTION_SEC: f32 = 0.6;
+
+    fn advance(
+        &mut self,
+        item: Option<u16>,
+        firing: bool,
+        reloading: bool,
+        now_sec: f32,
+        clip_duration: impl Fn(&str) -> Option<f32>,
+    ) -> (&'static str, f32) {
+        if !self.initialized || self.item != item || now_sec + 1e-3 < self.start_sec {
+            // Weapon switch, (re)spawn or timeline seek backwards: play the deploy clip.
+            *self = Self {
+                initialized: true,
+                item,
+                branch: "draw",
+                start_sec: now_sec,
+                was_firing: firing,
+                was_reloading: reloading,
+            };
+        } else {
+            let age = now_sec - self.start_sec;
+            if reloading && !self.was_reloading {
+                self.branch = "reload";
+                self.start_sec = now_sec;
+            } else if firing
+                && self.branch != "reload"
+                && (!self.was_firing
+                    || (self.branch == "shoot"
+                        && age >= clip_duration("shoot").unwrap_or(Self::FALLBACK_ACTION_SEC)))
+            {
+                self.branch = "shoot";
+                self.start_sec = now_sec;
+            }
+            self.was_firing = firing;
+            self.was_reloading = reloading;
+        }
+        let age = (now_sec - self.start_sec).max(0.0);
+        if self.branch != "idle" {
+            let dur = clip_duration(self.branch).unwrap_or(Self::FALLBACK_ACTION_SEC);
+            if age >= dur {
+                self.branch = "idle";
+            }
+        }
+        if self.branch == "idle" {
+            let idle_dur = clip_duration("idle").unwrap_or(0.0);
+            let idle_age = if idle_dur > 1e-3 { now_sec.rem_euclid(idle_dur) } else { now_sec.max(0.0) };
+            return ("idle", idle_age);
+        }
+        (self.branch, age)
+    }
+}
+
+#[cfg(test)]
+mod viewmodel_action_tests {
+    use super::ViewmodelActionState;
+
+    fn dur(branch: &str) -> Option<f32> {
+        match branch {
+            "draw" => Some(1.0),
+            "shoot" => Some(0.3),
+            "reload" => Some(2.0),
+            "idle" => Some(4.0),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn draw_advances_then_returns_to_idle() {
+        let mut st = ViewmodelActionState::default();
+        assert_eq!(st.advance(Some(7), false, false, 10.0, dur), ("draw", 0.0));
+        let (b, age) = st.advance(Some(7), false, false, 10.5, dur);
+        assert_eq!(b, "draw");
+        assert!((age - 0.5).abs() < 1e-4);
+        assert_eq!(st.advance(Some(7), false, false, 11.2, dur).0, "idle");
+        // Weapon switch re-deploys.
+        assert_eq!(st.advance(Some(1), false, false, 12.0, dur), ("draw", 0.0));
+    }
+
+    #[test]
+    fn fire_and_reload_edges_start_clips() {
+        let mut st = ViewmodelActionState::default();
+        st.advance(Some(7), false, false, 0.0, dur);
+        assert_eq!(st.advance(Some(7), true, false, 2.0, dur), ("shoot", 0.0));
+        let (b, age) = st.advance(Some(7), true, false, 2.1, dur);
+        assert_eq!(b, "shoot");
+        assert!((age - 0.1).abs() < 1e-4);
+        assert_eq!(st.advance(Some(7), false, true, 3.0, dur), ("reload", 0.0));
+        assert_eq!(st.advance(Some(7), false, true, 4.0, dur).0, "reload");
+        assert_eq!(st.advance(Some(7), false, false, 5.5, dur).0, "idle");
+    }
 }

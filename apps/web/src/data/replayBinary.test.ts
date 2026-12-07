@@ -1,98 +1,22 @@
 import { readFileSync } from 'node:fs';
-import { deflateSync, inflateSync } from 'node:zlib';
 
 import { describe, expect, it } from 'vitest';
 
-import { crc32 } from './compressedBinary';
 import { decodeReplayBinary } from './replayBinary';
-
-const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./test/fixtures/replay-v14.bin', import.meta.url))).buffer;
-const INVALID = '回放数据无效或超出限制，请重新生成。';
-
-function rewrite(mutate: (payload: Uint8Array) => Uint8Array | void): ArrayBuffer {
-  const bytes = new Uint8Array(fixture());
-  const original = Uint8Array.from(inflateSync(bytes.subarray(16)));
-  const payload = mutate(original) ?? original;
-  const compressed = deflateSync(payload);
-  const out = new Uint8Array(16 + compressed.length);
-  out.set(bytes.subarray(0, 16)); out.set(compressed, 16);
-  new DataView(out.buffer).setUint32(8, payload.length, true);
-  new DataView(out.buffer).setUint32(12, crc32(payload), true);
-  return out.buffer;
-}
-
-function stringTableOffset(payload: Uint8Array): number {
-  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-  const fidelity = 4 + view.getUint32(0, true);
-  return fidelity + 4 + view.getUint32(fidelity, true);
-}
-
-function u16At(payload: Uint8Array, offset: number): number {
-  return new DataView(payload.buffer, payload.byteOffset, payload.byteLength).getUint16(offset, true);
-}
-
-/** Offset of the look palette: after the string table and the roster. */
-function lookPaletteOffset(payload: Uint8Array): number {
-  let offset = stringTableOffset(payload);
-  const strings = u16At(payload, offset); offset += 2;
-  for (let index = 0; index < strings; index += 1) offset += 2 + u16At(payload, offset);
-  return offset + 2 + u16At(payload, offset) * 5;
-}
-
-function firstPlayerOffset(payload: Uint8Array): number {
-  const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-  const palette = lookPaletteOffset(payload);
-  const count = view.getUint16(palette, true);
-  let offset = palette + 2;
-  for (let index = 0; index < count; index += 1) {
-    const painted = payload[offset + 5] === 1;
-    offset += 6 + (painted ? 12 : 0);
-    offset += 4 + view.getUint32(offset, true);
-  }
-  // Skip the frame count and the first frame's tick and player count.
-  return offset + 4 + 4 + 1;
-}
-
-function afterDelta(payload: Uint8Array, offset: number): number {
-  while ((payload[offset++]! & 128) !== 0) { /* skip continuation bytes */ }
-  return offset;
-}
-
-function firstMotionOffset(payload: Uint8Array): number {
-  let offset = firstPlayerOffset(payload) + 1;
-  for (let axis = 0; axis < 3; axis += 1) offset = afterDelta(payload, offset);
-  return offset + 14;
-}
-
-function firstXDelta(payload: Uint8Array, encoding: readonly number[]): Uint8Array {
-  const offset = firstPlayerOffset(payload) + 1;
-  const end = afterDelta(payload, offset);
-  const next = new Uint8Array(payload.length + encoding.length - (end - offset));
-  next.set(payload.subarray(0, offset));
-  next.set(encoding, offset);
-  next.set(payload.subarray(end), offset + encoding.length);
-  return next;
-}
-
-function smokeCellsOffset(payload: Uint8Array): number {
-  const offset = Buffer.from(payload).indexOf(Buffer.from([1, 0, 16, 0, 0, 0, 212, 3, 0, 0, 11, 0, 0, 0, 0, 2, 2, 0, 255, 128, 46, 134, 1, 0, 32]));
-  expect(offset).toBeGreaterThanOrEqual(0);
-  return offset + 14;
-}
-
-function detonationTableOffset(payload: Uint8Array): number {
-  return combatTableOffset(payload) - 4 - 3 * 28 - 4 - 2 * 20;
-}
-
-function combatTableOffset(payload: Uint8Array): number {
-  // Three counts, one hurt, one death with all ragdoll fields, and one throw.
-  return dynamicPropTableOffset(payload) - 3 * 4 - 11 - (11 + 2 + 6 * 12 + 4 + 3 * 2) - 7;
-}
-
-function dynamicPropTableOffset(payload: Uint8Array): number {
-  // Two 35-byte placements, three breakable changes, and three door changes.
-  return payload.length - 2 - 2 * 35 - 3 * 5 - 3 * 17;
-}
+import {
+  INVALID,
+  combatTableOffset,
+  detonationTableOffset,
+  dynamicPropTableOffset,
+  firstMotionOffset,
+  firstPlayerOffset,
+  firstXDelta,
+  fixture,
+  lookPaletteOffset,
+  rewrite,
+  smokeCellsOffset,
+  stringTableOffset,
+} from './test/replayBinaryHelpers';
 
 describe('ARPL v14 replay', () => {
   it('decodes sparse breakables and exact door rotations from the Rust fixture', async () => {
@@ -309,7 +233,6 @@ describe('ARPL v14 replay', () => {
         const offset = payload.findIndex((flag, index) => flag === 15
           && payload[index + 1] === 180 && payload[index + 2] === 129 && payload[index + 3] === 50);
         expect(offset).toBeGreaterThanOrEqual(0);
-        // Clear effect phase, then set an unknown reserved bit.
         payload[offset] = invalidFlag;
       });
       await expect(decodeReplayBinary(wrongFlags)).rejects.toThrow(INVALID);
@@ -319,7 +242,6 @@ describe('ARPL v14 replay', () => {
   it('rejects a look palette entry with an unknown side, a zero paint kit or an out-of-range wear', async () => {
     const side = rewrite((payload) => { payload[lookPaletteOffset(payload) + 2] = 3; });
     await expect(decodeReplayBinary(side)).rejects.toThrow(INVALID);
-    // The first look is the painted AK: side u8, character u16, item u16, painted u8, kit u32, seed u32, wear f32.
     const kit = rewrite((payload) => new DataView(payload.buffer).setUint32(lookPaletteOffset(payload) + 2 + 6, 0, true));
     await expect(decodeReplayBinary(kit)).rejects.toThrow(INVALID);
     const wear = rewrite((payload) => new DataView(payload.buffer).setFloat32(lookPaletteOffset(payload) + 2 + 14, 1.5, true));

@@ -1,13 +1,52 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  parsePlayerComparison,
   parsePlayerDirectoryPage,
   parsePlayerHeatmap,
   parsePlayerMapPage,
   parsePlayerMatchPage,
-  parsePlayerComparison,
   parsePlayerProfile,
 } from './playerContract';
+
+const DEFAULT_STEAM = {
+  state: 'not_configured',
+  persona_name: null,
+  real_name: null,
+  profile_url: null,
+  country_code: null,
+  persona_state: null,
+  last_logoff: null,
+  created_at: null,
+  avatar_url: null,
+  reason: 'Steam Web API key is not configured',
+};
+
+const DEFAULT_STATS = {
+  matches: 3,
+  kills: 37,
+  deaths: 44,
+  assists: 17,
+  headshots: 10,
+  damage: 5_619,
+  average_adr: 89.13,
+  average_kill_death_ratio: 0.84,
+};
+
+function makePlayerItem(overrides: Record<string, unknown> = {}) {
+  return {
+    steam_id: '76561197960690195',
+    name: 'FalleN',
+    aliases: [],
+    aliases_total: 0,
+    last_team: 'A',
+    last_match_date: null,
+    last_cataloged_at: '2026-08-13T18:44:19Z',
+    stats: { ...DEFAULT_STATS },
+    steam: { ...DEFAULT_STEAM },
+    ...overrides,
+  };
+}
 
 describe('player current contract', () => {
   it('accepts only exact identity-bound per-map aggregates', () => {
@@ -29,11 +68,7 @@ describe('player current contract', () => {
       total: 1,
       page: 1,
       page_size: 20,
-      coverage: {
-        projected_demos: 3,
-        total_analyses: 3,
-        projection_complete: true,
-      },
+      coverage: { projected_demos: 3, total_analyses: 3, projection_complete: true },
     };
 
     expect(parsePlayerMapPage(current).items[0]?.map_name).toBe('de_mirage');
@@ -96,11 +131,7 @@ describe('player current contract', () => {
       total: 1,
       page: 1,
       page_size: 20,
-      coverage: {
-        projected_demos: 3,
-        total_analyses: 3,
-        projection_complete: true,
-      },
+      coverage: { projected_demos: 3, total_analyses: 3, projection_complete: true },
     };
 
     const currentItem = current.items[0];
@@ -108,100 +139,27 @@ describe('player current contract', () => {
     expect(parsePlayerMatchPage(current).items[0]?.match_date).toBeNull();
     expect(() => parsePlayerMatchPage({
       ...current,
-      items: [{
-        ...currentItem,
-        played_at: currentItem.cataloged_at,
-      }],
+      items: [{ ...currentItem, played_at: currentItem.cataloged_at }],
     })).toThrow(/current contract/i);
   });
 
   it('keeps the directory last-match date nullable while exposing its catalog timestamp separately', () => {
-    const current = {
-      items: [{
-        steam_id: '76561197960690195',
-        name: 'FalleN',
-        aliases: [],
-        aliases_total: 0,
-        last_team: 'A',
-        last_match_date: null,
-        last_cataloged_at: '2026-08-13T18:44:19Z',
-        stats: {
-          matches: 3,
-          kills: 37,
-          deaths: 44,
-          assists: 17,
-          headshots: 10,
-          damage: 5_619,
-          average_adr: 89.13,
-          average_kill_death_ratio: 0.84,
-        },
-        steam: {
-          state: 'not_configured',
-          persona_name: null,
-          real_name: null,
-          profile_url: null,
-          country_code: null,
-          persona_state: null,
-          last_logoff: null,
-          created_at: null,
-          avatar_url: null,
-          reason: 'Steam Web API key is not configured',
-        },
-      }],
+    const parsed = parsePlayerDirectoryPage({
+      items: [makePlayerItem()],
       total: 1,
       page: 1,
       page_size: 24,
-      coverage: {
-        projected_demos: 3,
-        total_analyses: 3,
-        projection_complete: true,
-      },
-    };
-
-    const parsed = parsePlayerDirectoryPage(current);
+      coverage: { projected_demos: 3, total_analyses: 3, projection_complete: true },
+    });
     expect(parsed.items[0]?.last_match_date).toBeNull();
     expect(parsed.items[0]?.last_cataloged_at).toBe('2026-08-13T18:44:19Z');
   });
 
   it('binds an exact profile to projection coverage instead of a runtime scan count', () => {
-    const item = {
-      steam_id: '76561197960690195',
-      name: 'FalleN',
-      aliases: [],
-      aliases_total: 0,
-      last_team: 'A',
-      last_match_date: null,
-      last_cataloged_at: '2026-08-13T18:44:19Z',
-      stats: {
-        matches: 3,
-        kills: 37,
-        deaths: 44,
-        assists: 17,
-        headshots: 10,
-        damage: 5_619,
-        average_adr: 89.13,
-        average_kill_death_ratio: 0.84,
-      },
-      steam: {
-        state: 'not_configured',
-        persona_name: null,
-        real_name: null,
-        profile_url: null,
-        country_code: null,
-        persona_state: null,
-        last_logoff: null,
-        created_at: null,
-        avatar_url: null,
-        reason: 'Steam Web API key is not configured',
-      },
-    };
+    const item = makePlayerItem();
     const current = {
       player: item,
-      coverage: {
-        projected_demos: 3,
-        total_analyses: 3,
-        projection_complete: true,
-      },
+      coverage: { projected_demos: 3, total_analyses: 3, projection_complete: true },
     };
 
     expect(parsePlayerProfile(current).player.steam_id).toBe(item.steam_id);
@@ -213,47 +171,28 @@ describe('player current contract', () => {
   });
 
   it('preserves the explicit comparison order from one projection response', () => {
-    const player = (steamId: string, name: string) => ({
-      steam_id: steamId,
-      name,
-      aliases: [],
-      aliases_total: 0,
-      last_team: null,
-      last_match_date: null,
-      last_cataloged_at: '2026-08-13T18:44:19Z',
-      stats: {
-        matches: 3,
-        kills: 1,
-        deaths: 1,
-        assists: 0,
-        headshots: 0,
-        damage: 100,
-        average_adr: 33.3,
-        average_kill_death_ratio: 1,
-      },
-      steam: {
-        state: 'not_configured',
-        persona_name: null,
-        real_name: null,
-        profile_url: null,
-        country_code: null,
-        persona_state: null,
-        last_logoff: null,
-        created_at: null,
-        avatar_url: null,
-        reason: 'Steam Web API key is not configured',
-      },
-    });
     const parsed = parsePlayerComparison({
       players: [
-        player('76561198041683378', 'NiKo'),
-        player('76561197960690195', 'FalleN'),
+        makePlayerItem({
+          steam_id: '76561198041683378',
+          name: 'NiKo',
+          last_team: null,
+          stats: {
+            matches: 3, kills: 1, deaths: 1, assists: 0, headshots: 0,
+            damage: 100, average_adr: 33.3, average_kill_death_ratio: 1,
+          },
+        }),
+        makePlayerItem({
+          steam_id: '76561197960690195',
+          name: 'FalleN',
+          last_team: null,
+          stats: {
+            matches: 3, kills: 1, deaths: 1, assists: 0, headshots: 0,
+            damage: 100, average_adr: 33.3, average_kill_death_ratio: 1,
+          },
+        }),
       ],
-      coverage: {
-        projected_demos: 3,
-        total_analyses: 3,
-        projection_complete: true,
-      },
+      coverage: { projected_demos: 3, total_analyses: 3, projection_complete: true },
     });
 
     expect(parsed.players.map((item) => item.steam_id)).toEqual([
@@ -263,37 +202,15 @@ describe('player current contract', () => {
   });
 
   it('rejects Steam enrichment fields that contradict their declared state', () => {
-    const player = {
-      steam_id: '76561197960690195',
-      name: 'FalleN',
-      aliases: [],
-      aliases_total: 0,
-      last_team: 'A',
-      last_match_date: null,
-      last_cataloged_at: '2026-08-13T18:44:19Z',
-      stats: {
-        matches: 3,
-        kills: 37,
-        deaths: 44,
-        assists: 17,
-        headshots: 10,
-        damage: 5_619,
-        average_adr: 89.13,
-        average_kill_death_ratio: 0.84,
-      },
+    const player = makePlayerItem({
       steam: {
+        ...DEFAULT_STEAM,
         state: 'available',
         persona_name: 'FalleN',
-        real_name: null,
-        profile_url: null,
-        country_code: null,
         persona_state: 1,
-        last_logoff: null,
-        created_at: null,
-        avatar_url: null,
         reason: null,
       },
-    };
+    });
     const response = {
       player,
       coverage: { projected_demos: 3, total_analyses: 3, projection_complete: true },
@@ -302,17 +219,11 @@ describe('player current contract', () => {
     expect(parsePlayerProfile(response).player.steam.persona_name).toBe('FalleN');
     expect(() => parsePlayerProfile({
       ...response,
-      player: {
-        ...player,
-        steam: { ...player.steam, persona_name: null },
-      },
+      player: { ...player, steam: { ...player.steam, persona_name: null } },
     })).toThrow(/current contract/i);
     expect(() => parsePlayerProfile({
       ...response,
-      player: {
-        ...player,
-        steam: { ...player.steam, reason: 'stale failure' },
-      },
+      player: { ...player, steam: { ...player.steam, reason: 'stale failure' } },
     })).toThrow(/current contract/i);
     expect(() => parsePlayerProfile({
       ...response,
@@ -328,10 +239,7 @@ describe('player current contract', () => {
     })).toThrow(/current contract/i);
     expect(() => parsePlayerProfile({
       ...response,
-      player: {
-        ...player,
-        steam: { ...player.steam, persona_state: 256 },
-      },
+      player: { ...player, steam: { ...player.steam, persona_state: 256 } },
     })).toThrow(/current contract/i);
   });
 
@@ -343,37 +251,14 @@ describe('player current contract', () => {
       page_size: 20,
       coverage: { projected_demos: 0, total_analyses: 0, projection_complete: true },
     };
-    const item = {
-      steam_id: '76561197960690195',
-      name: 'FalleN',
-      aliases: [],
-      aliases_total: 0,
+    const item = makePlayerItem({
       last_team: null,
-      last_match_date: null,
       last_cataloged_at: '2026-08-13',
       stats: {
-        matches: 0,
-        kills: 0,
-        deaths: 0,
-        assists: 0,
-        headshots: 0,
-        damage: 0,
-        average_adr: null,
-        average_kill_death_ratio: null,
+        matches: 0, kills: 0, deaths: 0, assists: 0, headshots: 0,
+        damage: 0, average_adr: null, average_kill_death_ratio: null,
       },
-      steam: {
-        state: 'not_configured',
-        persona_name: null,
-        real_name: null,
-        profile_url: null,
-        country_code: null,
-        persona_state: null,
-        last_logoff: null,
-        created_at: null,
-        avatar_url: null,
-        reason: 'Steam Web API key is not configured',
-      },
-    };
+    });
 
     expect(() => parsePlayerDirectoryPage({ ...page, items: [item], total: 1 })).toThrow(
       /current contract/i,
@@ -381,37 +266,14 @@ describe('player current contract', () => {
   });
 
   it('rejects calendar-invalid DateTime values instead of accepting JavaScript normalization', () => {
-    const item = {
-      steam_id: '76561197960690195',
-      name: 'FalleN',
-      aliases: [],
-      aliases_total: 0,
+    const item = makePlayerItem({
       last_team: null,
-      last_match_date: null,
       last_cataloged_at: '2026-02-30T18:44:19Z',
       stats: {
-        matches: 0,
-        kills: 0,
-        deaths: 0,
-        assists: 0,
-        headshots: 0,
-        damage: 0,
-        average_adr: null,
-        average_kill_death_ratio: null,
+        matches: 0, kills: 0, deaths: 0, assists: 0, headshots: 0,
+        damage: 0, average_adr: null, average_kill_death_ratio: null,
       },
-      steam: {
-        state: 'not_configured',
-        persona_name: null,
-        real_name: null,
-        profile_url: null,
-        country_code: null,
-        persona_state: null,
-        last_logoff: null,
-        created_at: null,
-        avatar_url: null,
-        reason: 'Steam Web API key is not configured',
-      },
-    };
+    });
 
     expect(() => parsePlayerDirectoryPage({
       items: [item],
@@ -471,37 +333,15 @@ describe('player current contract', () => {
 
   it('keeps aliases explicitly bounded while preserving the complete alias count', () => {
     const aliases = Array.from({ length: 32 }, (_, index) => `Alias ${index + 1}`);
-    const item = {
-      steam_id: '76561197960690195',
-      name: 'FalleN',
+    const item = makePlayerItem({
       aliases,
       aliases_total: 40,
       last_team: null,
-      last_match_date: null,
-      last_cataloged_at: '2026-08-13T18:44:19Z',
       stats: {
-        matches: 41,
-        kills: 0,
-        deaths: 0,
-        assists: 0,
-        headshots: 0,
-        damage: 0,
-        average_adr: null,
-        average_kill_death_ratio: null,
+        matches: 41, kills: 0, deaths: 0, assists: 0, headshots: 0,
+        damage: 0, average_adr: null, average_kill_death_ratio: null,
       },
-      steam: {
-        state: 'not_configured',
-        persona_name: null,
-        real_name: null,
-        profile_url: null,
-        country_code: null,
-        persona_state: null,
-        last_logoff: null,
-        created_at: null,
-        avatar_url: null,
-        reason: 'Steam Web API key is not configured',
-      },
-    };
+    });
     const page = {
       items: [item],
       total: 1,

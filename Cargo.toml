@@ -12,6 +12,7 @@ members = [
   "crates/media",
   "crates/platform-windows",
   "crates/recording",
+  "crates/renderer",
   "crates/runtime",
   "crates/source-assets",
   "crates/storage",
@@ -36,6 +37,7 @@ ahash = "0.8.12"
 async-trait = "0.1.92"
 axum = { version = "0.8.9", features = ["json", "macros", "multipart", "ws"] }
 bzip2 = "0.6.1"
+bytemuck = { version = "1.25.2", features = ["derive"] }
 bytes = "1.12.1"
 cap-std = "4.0.3"
 chrono = { version = "0.4.45", features = ["serde"] }
@@ -47,6 +49,7 @@ ffmpeg-next = "=8.1.0"
 futures-util = "0.3.34"
 fs4 = { version = "1.1.0", features = ["sync"] }
 getrandom = "0.4.3"
+glam = "0.34.3"
 hex = "0.4.3"
 http = "1.5.0"
 lz4_flex = "0.14.0"
@@ -54,6 +57,7 @@ mime_guess = "2.0.5"
 notify = "8.2.0"
 png = "0.18.1"
 rayon = "1.12.0"
+raw-window-handle = "0.6.2"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart", "query", "rustls"] }
 rig-agent = { version = "0.45.0", default-features = false }
 rig-core = { version = "0.45.0", default-features = false, features = ["reqwest", "rustls"] }
@@ -80,6 +84,7 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }
 url = { version = "2.5.9", features = ["serde"] }
 uuid = { version = "1.28.0", features = ["serde", "v4"] }
 walkdir = "2.5.0"
+wgpu = "31.0.1"
 winreg = "0.56.0"
 windows = "0.62.2"
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
@@ -96,6 +101,63 @@ pedantic = { level = "warn", priority = -1 }
 module_name_repetitions = "allow"
 must_use_candidate = "allow"
 too_many_lines = "allow"
+
+[profile.dev.package.vibe-cs-source-assets]
+opt-level = 3
+
+[profile.dev.package.vibe-cs-demo]
+opt-level = 3
+
+[profile.dev.package.texture2ddecoder]
+opt-level = 3
+
+[profile.dev.package.zstd]
+opt-level = 3
+
+[profile.dev.package.lz4_flex]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.meshoptimizer-rs]
+opt-level = 3
+
+[profile.dev.package.vibe-cs-renderer]
+opt-level = 3
+
+[profile.dev.package.wgpu]
+opt-level = 2
+
+[profile.dev.package.png]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package.rayon]
+opt-level = 3
+
+[profile.dev.package.bzip2]
+opt-level = 3
+
+[profile.dev.package.rmp-serde]
+opt-level = 3
+
+[profile.dev.package.serde]
+opt-level = 3
+
+[profile.dev.package.serde_json]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3
+
+[profile.dev.package.vibe-cs-domain]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

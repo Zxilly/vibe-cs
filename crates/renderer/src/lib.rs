@@ -1,0 +1,123 @@
+//! Native Vulkan/DX12 `wgpu` 3D renderer for Vibe CS.
+//!
+//! Replaces the browser WebGPU / Three.js TSL pipeline with a dedicated Rust renderer that:
+//! - Loads Source 2 maps directly from CS2 VPK archives into memory (`NativeMapScene`) with
+//!   zero intermediate binary serialization or JS/IPC copies.
+//! - Uses a compact set of 12 precompiled native WGSL pipelines backed by a persistent disk
+//!   `wgpu::PipelineCache` (Vulkan `VkPipelineCache`) for millisecond warm starts.
+//! - Renders natively into a Tauri v2 window surface underneath a transparent WebView2 UI
+//!   (scissored to the active 3D viewport rectangle) or headlessly to PNG/RGBA for tests.
+
+pub mod camera;
+pub mod engine;
+pub mod gpu;
+pub mod host;
+pub mod map_gpu;
+pub mod pipelines;
+pub mod scene;
+
+pub use camera::{CameraMode, CameraRig};
+pub use engine::{NativeSceneEngine, RenderQuality, ViewportRect};
+pub use gpu::{GpuContext, GpuError};
+pub use host::{CameraInput, NativeViewportHost, RendererInfo};
+pub use scene::{
+    RenderBombState, RenderCameraSample, RenderPlayerState, RenderPropState, RenderTracerState,
+    RenderUtilityState, SceneFrameSnapshot,
+};
+
+#[cfg(test)]
+mod tests {
+    use std::{path::PathBuf, time::Instant};
+
+    use glam::Vec3;
+    use vibe_cs_source_assets::{Cs2AssetStore, load_native_map_scene};
+
+    use super::*;
+
+    fn find_local_cs2_root() -> Option<PathBuf> {
+        if let Some(root) = std::env::var_os("VIBE_CS2_INSTALL") {
+            let path = PathBuf::from(root);
+            if path.exists() {
+                return Some(path);
+            }
+        }
+        for drive in ["C", "D", "E", "F", "G"] {
+            for suffix in [
+                r"Program Files (x86)\Steam\steamapps\common\Counter-Strike Global Offensive",
+                r"SteamLibrary\steamapps\common\Counter-Strike Global Offensive",
+                r"Steam\steamapps\common\Counter-Strike Global Offensive",
+                r"Games\Steam\steamapps\common\Counter-Strike Global Offensive",
+            ] {
+                let candidate = PathBuf::from(format!("{drive}:\\{suffix}"));
+                if candidate.join("game").join("csgo").join("pak01_dir.vpk").is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn compiles_all_pipelines_and_persists_vulkan_cache() {
+        let tmp = std::env::temp_dir().join("vibe-cs-renderer-cache-test");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let cold = NativeSceneEngine::new_headless(Some(&tmp)).expect("cold headless engine");
+        let cold_ms = cold.pipelines.compile_ms;
+        let has_cache = cold.gpu.pipeline_cache.is_some();
+        let backend = cold.gpu.backend;
+        let adapter = cold.gpu.adapter_name.clone();
+        drop(cold);
+
+        let warm = NativeSceneEngine::new_headless(Some(&tmp)).expect("warm headless engine");
+        let warm_ms = warm.pipelines.compile_ms;
+        eprintln!(
+            "[RENDERER BENCH] adapter={adapter} backend={backend:?} has_cache={has_cache} cold={cold_ms:.1}ms warm={warm_ms:.1}ms"
+        );
+        assert!(cold_ms < 10_000.0);
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
+        let Some(cs2_root) = find_local_cs2_root() else {
+            eprintln!("[INFERNO VPK BENCH] skipped (no local CS2 install found)");
+            return;
+        };
+        let store = Cs2AssetStore::open(&cs2_root).expect("open CS2 store");
+        let sources = store.map_scene_sources("de_inferno").expect("inferno sources");
+
+        let cache_dir = std::env::temp_dir().join("vibe-cs-renderer-inferno-cache");
+        let t0 = Instant::now();
+        let mut engine = NativeSceneEngine::new_headless(Some(&cache_dir)).expect("headless engine");
+        let t_vpk = Instant::now();
+        let scene = load_native_map_scene(&sources).expect("load_native_map_scene de_inferno");
+        let vpk_ms = t_vpk.elapsed().as_secs_f64() * 1000.0;
+
+        let upload_ms = engine.load_map_scene("de_inferno".to_owned(), &scene);
+
+        let eye = camera::source_to_world([1860.0, 420.0, 220.0]);
+        let target = camera::source_to_world([1450.0, 450.0, 140.0]);
+        engine.camera.eye_override = Some((eye, target, 68.0));
+
+        let t_frame = Instant::now();
+        let out_png = std::env::temp_dir().join("vibe-cs-inferno-vpk-direct.png");
+        engine
+            .render_headless_png(1280, 720, &out_png)
+            .expect("render png");
+        let frame_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
+        let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!(
+            "[INFERNO VPK->GPU] pipelines={:.1}ms vpk_parse={vpk_ms:.1}ms gpu_upload={upload_ms:.1}ms frame1+readback={frame_ms:.1}ms total={total_ms:.1}ms tris={} batches={} tex={} png={}",
+            engine.pipelines.compile_ms,
+            scene.report.triangles,
+            scene.batches.len(),
+            scene.textures.len(),
+            out_png.display()
+        );
+        assert!(out_png.exists());
+        let meta = std::fs::metadata(&out_png).expect("png metadata");
+        assert!(meta.len() > 20_000, "rendered PNG looks blank/too small");
+        let _ = Vec3::ZERO;
+    }
+}

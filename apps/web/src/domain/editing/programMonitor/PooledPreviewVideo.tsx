@@ -210,7 +210,7 @@ export const PooledPreviewVideo = memo(function PooledPreviewVideo({
         data-preview-transition={previewTransition.kind}
         data-preview-transition-progress={previewTransition.progress}
         onTimeUpdate={(event) => {
-          if (!videoDrivesTimeline || typeof event.currentTarget.requestVideoFrameCallback !== 'function') return;
+          if (!videoDrivesTimeline || typeof event.currentTarget.requestVideoFrameCallback === 'function') return;
           if (target
             && presented
             && !event.currentTarget.seeking) {

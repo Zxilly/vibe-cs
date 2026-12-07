@@ -486,10 +486,27 @@ impl ViewportSession {
     }
 }
 
+/// Wall-clock breakdown of one `render_frame_packet_for` call (diagnostics / benchmarks).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct FrameTiming {
+    /// CPU scene prep before command encoding (camera, culling, animation, uniform uploads).
+    pub cpu_prep_ms: f64,
+    /// CPU command encoding of every pass plus `queue.submit`.
+    pub cpu_encode_ms: f64,
+    /// Blocking wait for the GPU to finish the frame and map the readback buffer.
+    pub gpu_wait_ms: f64,
+    /// Row-stride copy of the mapped readback buffer into the output packet.
+    pub readback_copy_ms: f64,
+    /// CPU prep split by stage: [camera, map vis/props/lights, actors/anim, smoke/fire/fx/decals, shadows prep, viewmodel prep, uniform uploads].
+    pub prep_stage_ms: [f64; 7],
+}
+
 /// Core stateful native `wgpu` 3D renderer serving multiple independent [`ViewportSession`]s.
 pub struct NativeSceneEngine {
     pub gpu: GpuContext,
     pub pipelines: PipelineSet,
+    /// Timing breakdown of the most recent rendered frame.
+    pub last_frame_timing: FrameTiming,
     pub map: Option<GpuMapScene>,
     pub map_name: Option<String>,
     map_generation: u64,
@@ -500,7 +517,9 @@ pub struct NativeSceneEngine {
     utility_sprites_gen: u64,
 
     // Unified Animgraph2 + Cosmetics PBR actor state
-    anim_rig: Option<AnimRig>,
+    /// Shared immutable animation rig. `Arc` so per-frame actor evaluation can hold it while
+    /// mutating `self` without deep-cloning the whole kit (clips, skeleton, weapon tables) every frame.
+    anim_rig: Option<Arc<AnimRig>>,
     default_ct_agent: Option<GpuCosmeticModel>,
     default_t_agent: Option<GpuCosmeticModel>,
     default_weapons: HashMap<String, GpuCosmeticModel>,
@@ -671,6 +690,7 @@ impl NativeSceneEngine {
         Self {
             gpu,
             pipelines,
+            last_frame_timing: FrameTiming::default(),
             map: None,
             map_name: None,
             map_generation: 0,
@@ -741,7 +761,7 @@ impl NativeSceneEngine {
     /// Uploads an in-memory CS2 [`NativeActorPack`] (CT/T default agents + 3D weapons + Animgraph2 kit).
     pub fn load_actor_pack(&mut self, pack: &NativeActorPack) -> f64 {
         let start = Instant::now();
-        self.anim_rig = AnimRig::from_kit(pack.kit.clone());
+        self.anim_rig = AnimRig::from_kit(pack.kit.clone()).map(Arc::new);
         self.default_ct_agent = Some(GpuCosmeticModel::upload(
             &self.gpu,
             &self.pipelines.actor_pbr,
@@ -1094,6 +1114,8 @@ impl NativeSceneEngine {
         css_height: u32,
         dt_sec: f32,
     ) -> Vec<u8> {
+        let t_frame_start = std::time::Instant::now();
+        let mut stage_marks = [t_frame_start; 8];
         let _ = self.ensure_viewport(viewport_id);
 
         // ── 1. Step camera, compute render/output dimensions, aperture & mode ──
@@ -1215,6 +1237,8 @@ impl NativeSceneEngine {
             .snapshot
             .clone();
 
+        stage_marks[1] = std::time::Instant::now();
+
         // ── 2. Update Map Dynamic Props, Local Lights & VXVS PVS + Frustum Visibility ──
         let mut world_vis_ranges: Vec<BatchVisibilityResult> = Vec::new();
         if let Some(map) = &mut self.map {
@@ -1233,6 +1257,8 @@ impl NativeSceneEngine {
                 }
             }
         }
+
+        stage_marks[2] = std::time::Instant::now();
 
         // ── 3. Timeline Sync, Animgraph2, Ragdolls, Cosmetics, and MDAT Extraction ──
         let tick = snapshot.tick;
@@ -1373,7 +1399,7 @@ impl NativeSceneEngine {
 
         // Evaluate all players (living + ragdoll corpses) when AnimRig is loaded.
         if snapshot.show_players && self.anim_rig.is_some() {
-            let rig_clone = self.anim_rig.clone().expect("rig present");
+            let rig_clone = Arc::clone(self.anim_rig.as_ref().expect("rig present"));
             let world_skel = rig_clone.world_skeleton();
 
             for player in &snapshot.players {
@@ -2010,6 +2036,8 @@ impl NativeSceneEngine {
             );
         }
 
+        stage_marks[3] = std::time::Instant::now();
+
         // ── 4. Step Volumetric Smoke, Ground Fire, Combat FX & World Decals ──
         let decal_time_sec = if tick > 0.0 {
             (tick / tick_rate) as f32
@@ -2561,6 +2589,8 @@ impl NativeSceneEngine {
             )
         };
 
+        stage_marks[4] = std::time::Instant::now();
+
         // ── 5. Prepare Dynamic Shadows (Dual-Cascade CSM + 2x2 Local Atlas + Smoke + 4 Point Lights) ──
         let (sun_dir, sun_color, sky_color, ground_color, tonemap, exposure_params, bloom, has_sky_cube, backdrop_intensity, backdrop_yaw_rad) =
             if let Some(map) = &self.map {
@@ -2656,6 +2686,8 @@ impl NativeSceneEngine {
             };
             let _ = self.shadows.prepare_frame(&self.gpu.queue, &shadow_in);
         }
+
+        stage_marks[5] = std::time::Instant::now();
 
         // ── 6. Prepare POV First-Person Viewmodel (1024px FP arms + 2048px FP weapon) ──
         let mut pov_arms_ref: Option<ModelRef> = None;
@@ -2835,6 +2867,8 @@ impl NativeSceneEngine {
                 }
             }
         }
+
+        stage_marks[6] = std::time::Instant::now();
 
         // ── 7. Upload Frame Uniforms (Map Full, Water, Skybox, Actors, Primitives, Ropes, Sky FX) ──
         let shadow_mode_all = if quality.shadow_mode == ShadowMode::All {
@@ -3164,6 +3198,8 @@ impl NativeSceneEngine {
         });
 
         // ── 8. Encode Full Native Vulkan Frame into Single CommandEncoder ──
+        let t_encode_start = std::time::Instant::now();
+        stage_marks[7] = t_encode_start;
         let mut encoder = self
             .gpu
             .device
@@ -3736,6 +3772,7 @@ impl NativeSceneEngine {
             },
         );
         self.gpu.queue.submit(Some(encoder.finish()));
+        let t_submitted = std::time::Instant::now();
 
         let slice = targets.staging_buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -3744,6 +3781,7 @@ impl NativeSceneEngine {
         });
         let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
         let _ = rx.recv();
+        let t_gpu_done = std::time::Instant::now();
 
         let unpadded_bpr = (output_w * 4) as usize;
         let padded_bpr = targets.padded_bpr as usize;
@@ -3762,6 +3800,15 @@ impl NativeSceneEngine {
         }
         drop(mapped);
         targets.staging_buf.unmap();
+        let t_end = std::time::Instant::now();
+        let ms = |a: std::time::Instant, b: std::time::Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+        self.last_frame_timing = FrameTiming {
+            cpu_prep_ms: ms(t_frame_start, t_encode_start),
+            cpu_encode_ms: ms(t_encode_start, t_submitted),
+            gpu_wait_ms: ms(t_submitted, t_gpu_done),
+            readback_copy_ms: ms(t_gpu_done, t_end),
+            prep_stage_ms: std::array::from_fn(|i| ms(stage_marks[i], stage_marks[i + 1])),
+        };
         packet
     }
 

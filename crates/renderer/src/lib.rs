@@ -531,14 +531,58 @@ mod tests {
             up: Vec3::Y,
             fov_y_deg: 68.0,
         });
+        // Warm-up so first-touch allocations/caches do not pollute the steady numbers.
+        for _ in 0..3 {
+            let _ = engine.render_frame_packet(1280, 720, 0.016);
+        }
+        let mut steady_breakdown = [0.0f64; 4];
+        let mut steady_stages = [0.0f64; 7];
         let t_steady = Instant::now();
         let mut last_packet_len = 0usize;
         for _ in 0..10 {
             let packet = engine.render_frame_packet(1280, 720, 0.016);
             last_packet_len = packet.len();
+            let t = engine.last_frame_timing;
+            for (acc, v) in steady_breakdown.iter_mut().zip([t.cpu_prep_ms, t.cpu_encode_ms, t.gpu_wait_ms, t.readback_copy_ms]) {
+                *acc += v / 10.0;
+            }
+            for (acc, v) in steady_stages.iter_mut().zip(t.prep_stage_ms) {
+                *acc += v / 10.0;
+            }
         }
         let steady_avg_ms = t_steady.elapsed().as_secs_f64() * 1000.0 / 10.0;
         assert_eq!(last_packet_len, 8 + 1280 * 720 * 4);
+
+        // 5b) Moving / orbiting camera benchmark (20 frames orbiting the overview target).
+        let orbit_off = a_eye - a_target;
+        let mut moving_breakdown = [0.0f64; 4];
+        let t_moving = Instant::now();
+        for i in 0..20 {
+            let ang = (i as f32) * 0.08;
+            let (s, c) = ang.sin_cos();
+            let off = Vec3::new(orbit_off.x * c - orbit_off.z * s, orbit_off.y, orbit_off.x * s + orbit_off.z * c);
+            engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
+                eye: a_target + off,
+                target: a_target,
+                up: Vec3::Y,
+                fov_y_deg: 68.0,
+            });
+            let _ = engine.render_frame_packet(1280, 720, 0.016);
+            let t = engine.last_frame_timing;
+            for (acc, v) in moving_breakdown.iter_mut().zip([t.cpu_prep_ms, t.cpu_encode_ms, t.gpu_wait_ms, t.readback_copy_ms]) {
+                *acc += v / 20.0;
+            }
+        }
+        let moving_avg_ms = t_moving.elapsed().as_secs_f64() * 1000.0 / 20.0;
+        eprintln!(
+            "[INFERNO PERF] steady_avg={steady_avg_ms:.2}ms (prep={:.2} encode+submit={:.2} gpu_wait={:.2} readback_copy={:.2}) moving_avg={moving_avg_ms:.2}ms (prep={:.2} encode+submit={:.2} gpu_wait={:.2} readback_copy={:.2})",
+            steady_breakdown[0], steady_breakdown[1], steady_breakdown[2], steady_breakdown[3],
+            moving_breakdown[0], moving_breakdown[1], moving_breakdown[2], moving_breakdown[3],
+        );
+        eprintln!(
+            "[INFERNO PERF PREP] camera={:.2} map_vis={:.2} actors_anim={:.2} smoke_fire_fx_decals={:.2} shadows_prep={:.2} viewmodel={:.2} uniforms={:.2}",
+            steady_stages[0], steady_stages[1], steady_stages[2], steady_stages[3], steady_stages[4], steady_stages[5], steady_stages[6]
+        );
 
         let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
         eprintln!(

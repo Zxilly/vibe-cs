@@ -1,0 +1,249 @@
+//! Immutable Animgraph2 rig compilation from NativeAnimationKit.
+
+use std::collections::HashMap;
+
+use vibe_cs_source_assets::{NativeAnimationKit, NativeDirection, NativeMotion, NativePoseClass};
+
+use crate::ragdoll::RagdollRig;
+
+use super::AIM_CHAIN_SPEC;
+#[derive(Debug, Clone)]
+pub(super) struct AimJoint {
+    pub(super) bone: usize,
+    pub(super) pitch: f32,
+    pub(super) yaw: f32,
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ClassClipSet {
+    pub(super) idle: usize,
+    pub(super) idle_crouch: usize,
+    /// Eight direction indices (`NativeDirection::ALL`) into `kit.class_clips`.
+    pub(super) walk: Option<[usize; 8]>,
+    pub(super) run: Option<[usize; 8]>,
+    pub(super) crouch: Option<[usize; 8]>,
+    pub(super) walk_speed: Option<f32>,
+    pub(super) run_speed: Option<f32>,
+    pub(super) walk_stride: Option<f32>,
+    pub(super) run_stride: Option<f32>,
+    pub(super) crouch_stride: Option<f32>,
+    pub(super) actions: HashMap<NativeMotion, usize>,
+}
+
+/// Prepared immutable Animgraph2 rig built once from a [`NativeAnimationKit`].
+#[derive(Debug, Clone)]
+pub struct AnimRig {
+    pub kit: NativeAnimationKit,
+    pub bone_index: HashMap<String, usize>,
+    pub upper_mask: Vec<bool>,
+    pub armed_flinch_mask: Vec<bool>,
+    pub detached_weapon_bones: Vec<usize>,
+    pub weapon_hand_r: Option<usize>,
+    pub weapon_hand_l: Option<usize>,
+    pub wpn_bone: Option<usize>,
+    pub ragdoll_rig: Option<RagdollRig>,
+    pub(super) aim_chain: Vec<AimJoint>,
+    pub(super) classes: HashMap<NativePoseClass, ClassClipSet>,
+    pub(super) deltas_by_name: HashMap<String, usize>,
+    pub(super) weapons_by_item: HashMap<u16, usize>,
+    pub(super) weapons_by_name: HashMap<String, usize>,
+    pub(super) takeoff_clip: Option<String>,
+    pub(super) land_clip: Option<String>,
+    pub(super) ladder_clips: [Option<String>; 6],
+    pub(super) flinch_clips: [Option<String>; 3],
+}
+
+impl AnimRig {
+    /// Compiles fast lookup tables, upper-body masks, stride tables, and ragdoll constraints from `kit`.
+    #[must_use]
+    pub fn from_kit(kit: NativeAnimationKit) -> Option<Self> {
+        let world = kit.world_skeleton()?.clone();
+        let bone_count = world.names.len();
+        let bone_index: HashMap<String, usize> = world
+            .names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (n.to_ascii_lowercase(), i))
+            .collect();
+
+        let mut in_spine = vec![false; bone_count];
+        let mut upper_mask = vec![false; bone_count];
+        let mut armed_flinch_mask = vec![false; bone_count];
+        let mut detached_weapon_bones = Vec::new();
+
+        for (i, name) in world.names.iter().enumerate() {
+            let lower = name.to_ascii_lowercase();
+            let p = world.parents[i];
+            armed_flinch_mask[i] =
+                lower == "neck_0" || lower == "head_0" || p.is_some_and(|pi| armed_flinch_mask[pi]);
+            in_spine[i] = lower == "spine_0" || p.is_some_and(|pi| in_spine[pi]);
+            upper_mask[i] = in_spine[i]
+                || lower.starts_with("wpn")
+                || lower.starts_with("weapon_")
+                || p.is_some_and(|pi| upper_mask[pi]);
+            if upper_mask[i] && !in_spine[i] {
+                detached_weapon_bones.push(i);
+            }
+        }
+
+        let weapon_hand_r = bone_index
+            .get("weapon_hand_r")
+            .or_else(|| bone_index.get("wpnhand_r"))
+            .or_else(|| bone_index.get("wpn"))
+            .copied();
+        let weapon_hand_l = bone_index
+            .get("weapon_hand_l")
+            .or_else(|| bone_index.get("wpnhand_l"))
+            .copied();
+        let wpn_bone = bone_index.get("wpn").copied().or(weapon_hand_r);
+
+        let aim_chain: Vec<AimJoint> = AIM_CHAIN_SPEC
+            .iter()
+            .filter_map(|&(name, pitch, yaw)| {
+                bone_index.get(name).map(|&bone| AimJoint { bone, pitch, yaw })
+            })
+            .collect();
+
+        let mut classes = HashMap::new();
+        for class in NativePoseClass::ALL {
+            let find_clip = |motion: NativeMotion, dir: Option<NativeDirection>| -> Option<usize> {
+                kit.class_clips
+                    .iter()
+                    .position(|c| c.class == class && c.motion == motion && c.direction == dir)
+            };
+            let Some(idle) = find_clip(NativeMotion::Idle, None) else {
+                continue;
+            };
+            let idle_crouch = find_clip(NativeMotion::IdleCrouch, None).unwrap_or(idle);
+
+            let build_gait = |motion: NativeMotion| -> Option<[usize; 8]> {
+                let fallback = find_clip(motion, Some(NativeDirection::N)).or_else(|| {
+                    NativeDirection::ALL
+                        .into_iter()
+                        .find_map(|d| find_clip(motion, Some(d)))
+                })?;
+                Some(std::array::from_fn(|i| {
+                    find_clip(motion, Some(NativeDirection::ALL[i])).unwrap_or(fallback)
+                }))
+            };
+
+            let walk = build_gait(NativeMotion::Walk);
+            let run = build_gait(NativeMotion::Run);
+            let crouch = build_gait(NativeMotion::Crouch);
+
+            let gait_speed = |gait: Option<[usize; 8]>| -> Option<f32> {
+                let idx = gait?[0];
+                kit.class_clips[idx].speed.filter(|s| *s > 1.0)
+            };
+            let gait_stride = |gait: Option<[usize; 8]>| -> Option<f32> {
+                let idx = gait?[0];
+                let clip = &kit.class_clips[idx];
+                let spd = clip.speed.filter(|s| *s > 1.0)?;
+                let dur = clip.duration;
+                (dur > 1e-4).then_some(spd * dur)
+            };
+
+            let mut actions = HashMap::new();
+            for motion in [
+                NativeMotion::Jump,
+                NativeMotion::JumpCrouch,
+                NativeMotion::TurnLeft,
+                NativeMotion::TurnRight,
+                NativeMotion::Plant,
+                NativeMotion::PlantCrouch,
+                NativeMotion::Defuse,
+                NativeMotion::DefuseCrouch,
+                NativeMotion::Flashed,
+                NativeMotion::FlashedCrouch,
+                NativeMotion::Death,
+            ] {
+                if let Some(idx) = find_clip(motion, None) {
+                    actions.insert(motion, idx);
+                }
+            }
+
+            classes.insert(
+                class,
+                ClassClipSet {
+                    idle,
+                    idle_crouch,
+                    walk,
+                    run,
+                    crouch,
+                    walk_speed: gait_speed(walk),
+                    run_speed: gait_speed(run),
+                    walk_stride: gait_stride(walk),
+                    run_stride: gait_stride(run),
+                    crouch_stride: gait_stride(crouch),
+                    actions,
+                },
+            );
+        }
+
+        let deltas_by_name: HashMap<String, usize> = kit
+            .deltas
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.name.clone(), i))
+            .collect();
+        let weapons_by_item: HashMap<u16, usize> = kit
+            .weapons
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (w.item, i))
+            .collect();
+        let weapons_by_name: HashMap<String, usize> = kit
+            .weapons
+            .iter()
+            .enumerate()
+            .map(|(i, w)| (w.name.to_ascii_lowercase(), i))
+            .collect();
+
+        let find_action = |prefix: &str| -> Option<String> {
+            kit.action_clips
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(prefix) || k.starts_with(prefix))
+                .cloned()
+        };
+
+        let takeoff_clip = find_action("jump_additive_start");
+        let land_clip = find_action("jump_additive_land");
+        let ladder_branches = [
+            "ladder_facing_slow",
+            "ladder_facing_fast",
+            "ladder_facing_crouch",
+            "ladder_back_slow",
+            "ladder_back_fast",
+            "ladder_back_crouch",
+        ];
+        let ladder_clips = std::array::from_fn(|i| find_action(ladder_branches[i]));
+        let flinch_clips = [
+            find_action("flinch_head"),
+            find_action("flinch_chest"),
+            find_action("flinch_stomach"),
+        ];
+
+        let ragdoll_rig = RagdollRig::from_kit_skeleton(&world);
+
+        Some(Self {
+            kit,
+            bone_index,
+            upper_mask,
+            armed_flinch_mask,
+            detached_weapon_bones,
+            weapon_hand_r,
+            weapon_hand_l,
+            wpn_bone,
+            ragdoll_rig,
+            aim_chain,
+            classes,
+            deltas_by_name,
+            weapons_by_item,
+            weapons_by_name,
+            takeoff_clip,
+            land_clip,
+            ladder_clips,
+            flinch_clips,
+        })
+    }
+}

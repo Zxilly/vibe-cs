@@ -890,11 +890,7 @@ impl ShadowSystem {
             depth_write_enabled: Some(true),
             depth_compare: Some(wgpu::CompareFunction::LessEqual),
             stencil: wgpu::StencilState::default(),
-            bias: wgpu::DepthBiasState {
-                constant: 1,
-                slope_scale: 1.0,
-                clamp: 0.0,
-            },
+            bias: wgpu::DepthBiasState::default(),
         };
         let double_sided_primitive = wgpu::PrimitiveState {
             topology: wgpu::PrimitiveTopology::TriangleList,

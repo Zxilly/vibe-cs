@@ -663,6 +663,21 @@ impl NativeSceneEngine {
             && self.default_t_agent.is_some()
     }
 
+    /// Projects a Source Z-up position onto the loaded map's BVH floor surface below it.
+    #[cfg(test)]
+    #[must_use]
+    pub(crate) fn ground_below_source(&self, pos: [f32; 3]) -> [f32; 3] {
+        let Some(map) = &self.map else {
+            return pos;
+        };
+        let world = source_to_world(pos);
+        if let Some(hit) = map.collision_bvh.ground_below(world, 32.0, 128.0) {
+            [pos[0], pos[1], hit.point.y]
+        } else {
+            pos
+        }
+    }
+
     /// Attaches a shared read-only [`Cs2AssetStore`] so the engine can lazily load custom agents,
     /// gloves, skinned weapons, 5-slot stickers, StatTrak/NameTag/Charm sub-meshes, and 1024px/2048px
     /// first-person viewmodels directly from local VPK archives on cache miss.
@@ -2634,12 +2649,23 @@ impl NativeSceneEngine {
                 .as_ref()
                 .expect("targets initialized")
                 .resolved_depth_view;
+            let smoke_noise_3d_view = session.smoke_system.noise_3d_view();
+            let inv_view_proj = cam.view_proj.inverse();
+            let viewport_rect = [
+                aperture.vp_x as f32,
+                aperture.vp_y as f32,
+                aperture.vp_w as f32,
+                aperture.vp_h as f32,
+            ];
             session.decals.prepare(&self.gpu.queue, &decal_params);
             session.fire_system.prepare(
                 &self.gpu.device,
                 &self.gpu.queue,
                 &fx_params,
+                inv_view_proj,
+                viewport_rect,
                 Some(resolved_depth_view),
+                Some(smoke_noise_3d_view),
             );
             session.combat_fx.prepare(
                 &self.gpu.device,

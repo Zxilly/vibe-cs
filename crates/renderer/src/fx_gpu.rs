@@ -22,7 +22,8 @@ use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3};
 use vibe_cs_source_assets::{
-    NativeSpriteFrame, NativeSpriteSheet, NativeTexture, NativeUtilitySprites, ParticleProfiles,
+    NativeSpriteFrame, NativeSpriteSequence, NativeSpriteSheet, NativeTexture,
+    NativeUtilitySprites, ParticleProfiles,
 };
 
 use crate::{
@@ -622,36 +623,61 @@ impl FxParticlePipelines {
     }
 }
 
-/// GPU handle for one uploaded CS2 sprite sheet + its compiled animation frame UV rects.
+/// GPU handle for one uploaded CS2 sprite sheet + its compiled animation sequences & frame UV rects.
 pub struct GpuSpriteSheet {
+    pub view: wgpu::TextureView,
     pub bind_group: wgpu::BindGroup,
     pub frames: Vec<[f32; 4]>,
+    pub sequences: Vec<NativeSpriteSequence>,
+    pub has_native_texture: bool,
 }
 
 impl std::fmt::Debug for GpuSpriteSheet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("GpuSpriteSheet")
             .field("frames", &self.frames.len())
+            .field("sequences", &self.sequences.len())
+            .field("has_native_texture", &self.has_native_texture)
             .finish_non_exhaustive()
     }
 }
 
 impl GpuSpriteSheet {
-    /// Uploads a [`NativeSpriteSheet`] (preserving exact cropped UV rects from sequence 0..N).
+    /// Uploads a [`NativeSpriteSheet`] as sRGB (preserving full per-sequence metadata and cropped/uncropped rects).
     pub fn from_native(
         gpu: &GpuContext,
         sheet_bgl: &wgpu::BindGroupLayout,
         sheet: &NativeSpriteSheet,
         label: &str,
     ) -> Self {
-        let view = upload_native_texture_2d(
+        Self::from_native_with_srgb(gpu, sheet_bgl, sheet, true, label)
+    }
+
+    /// Uploads a [`NativeSpriteSheet`] with explicit sRGB/linear sampling (e.g. `srgb = false` for HDR BC6H sheets).
+    pub fn from_native_with_srgb(
+        gpu: &GpuContext,
+        sheet_bgl: &wgpu::BindGroupLayout,
+        sheet: &NativeSpriteSheet,
+        srgb: bool,
+        label: &str,
+    ) -> Self {
+        let uploaded = upload_native_texture_2d(
             &gpu.device,
             &gpu.queue,
             &sheet.texture,
-            true,
+            srgb,
             gpu.has_bc_compression,
-        )
-        .unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
+        );
+        let has_native_texture = uploaded.is_some();
+        if !has_native_texture {
+            tracing::warn!(
+                label,
+                encoding = ?sheet.texture.encoding,
+                mips = sheet.texture.mips.len(),
+                "failed to upload CS2 sprite sheet texture; falling back to procedural radial dot"
+            );
+        }
+        let view = uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
         let frames: Vec<[f32; 4]> = sheet
             .sequences
             .iter()
@@ -662,9 +688,18 @@ impl GpuSpriteSheet {
         } else {
             frames
         };
+        let sequences = if sheet.sequences.is_empty() {
+            vec![default_sprite_sequence()]
+        } else {
+            sheet.sequences.clone()
+        };
+        let bind_group = create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label);
         Self {
-            bind_group: create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label),
+            view,
+            bind_group,
             frames,
+            sequences,
+            has_native_texture,
         }
     }
 
@@ -675,21 +710,30 @@ impl GpuSpriteSheet {
         tex: &NativeTexture,
         label: &str,
     ) -> Self {
-        let view =
-            upload_native_texture_2d(&gpu.device, &gpu.queue, tex, true, gpu.has_bc_compression)
-                .unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
+        let uploaded =
+            upload_native_texture_2d(&gpu.device, &gpu.queue, tex, true, gpu.has_bc_compression);
+        let has_native_texture = uploaded.is_some();
+        let view = uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
+        let bind_group = create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label);
         Self {
-            bind_group: create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label),
+            view,
+            bind_group,
             frames: vec![[0.0, 0.0, 1.0, 1.0]],
+            sequences: vec![default_sprite_sequence()],
+            has_native_texture,
         }
     }
 
     /// Creates a procedural radial fallback sprite sheet (used in headless tests).
     pub fn procedural(gpu: &GpuContext, sheet_bgl: &wgpu::BindGroupLayout, label: &str) -> Self {
         let view = make_soft_radial_texture(&gpu.device, &gpu.queue, 32);
+        let bind_group = create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label);
         Self {
-            bind_group: create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label),
+            view,
+            bind_group,
             frames: vec![[0.0, 0.0, 1.0, 1.0]],
+            sequences: vec![default_sprite_sequence()],
+            has_native_texture: false,
         }
     }
 
@@ -702,6 +746,60 @@ impl GpuSpriteSheet {
         }
         let idx = ((t.clamp(0.0, 0.9999) * len as f32) as usize).min(len - 1);
         self.frames[idx]
+    }
+
+    /// Returns sequences matching `id <= max_id` (or all sequences if `max_id` is `None`).
+    #[must_use]
+    pub fn filtered_sequences(&self, max_id: Option<u32>) -> Vec<NativeSpriteSequence> {
+        let mut out: Vec<NativeSpriteSequence> = self
+            .sequences
+            .iter()
+            .filter(|seq| !seq.frames.is_empty() && max_id.is_none_or(|m| seq.id <= m))
+            .cloned()
+            .collect();
+        if out.is_empty() && !self.sequences.is_empty() {
+            out.push(self.sequences[0].clone());
+        }
+        if out.is_empty() {
+            out.push(default_sprite_sequence());
+        }
+        out
+    }
+}
+
+/// Samples a timed frame inside a [`NativeSpriteSequence`] using weighted frame durations
+/// (matching `968dc392:fireSheetAnimation.ts:fireFrameAt`).
+#[must_use]
+pub fn sample_sequence_frame(seq: &NativeSpriteSequence, progress: f32) -> NativeSpriteFrame {
+    let total = if seq.total_time > 0.0 {
+        seq.total_time
+    } else {
+        seq.frames.iter().map(|f| f.duration.max(0.0)).sum::<f32>()
+    };
+    let mut time = progress.clamp(0.0, 1.0) * total;
+    for frame in &seq.frames {
+        if time < frame.duration {
+            return frame.clone();
+        }
+        time -= frame.duration;
+    }
+    seq.frames.last().cloned().unwrap_or(NativeSpriteFrame {
+        duration: 1.0,
+        cropped: [0.0, 0.0, 1.0, 1.0],
+        uncropped: [0.0, 0.0, 1.0, 1.0],
+    })
+}
+
+fn default_sprite_sequence() -> NativeSpriteSequence {
+    NativeSpriteSequence {
+        id: 0,
+        clamp: false,
+        total_time: 1.0,
+        frames: vec![NativeSpriteFrame {
+            duration: 1.0,
+            cropped: [0.0, 0.0, 1.0, 1.0],
+            uncropped: [0.0, 0.0, 1.0, 1.0],
+        }],
     }
 }
 

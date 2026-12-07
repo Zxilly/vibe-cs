@@ -1,0 +1,253 @@
+use demoparser::second_pass::variants::{PropColumn, VarVec};
+use vibe_cs_domain::{
+    ReplayInputState, ReplayInventory, ReplayInventoryItem, ReplayMotion, ReplayPaint,
+};
+
+use super::MOTION_PROPERTIES;
+use crate::{DemoError, DemoResult};
+
+const MOVETYPE_LADDER: i64 = 9;
+
+pub(super) fn read_motion(
+    columns: [Option<&PropColumn>; MOTION_PROPERTIES.len()],
+    index: usize,
+) -> ReplayMotion {
+    let [
+        airborne,
+        defusing,
+        planting,
+        reloading,
+        scope,
+        zoom,
+        camera_fov,
+        base_fov,
+        move_type,
+        silencer,
+        bolt,
+        pin,
+        strength,
+        ammo,
+        weapon_handle,
+        predictable,
+        unpredictable,
+        legacy,
+        camera_punch,
+        duck_view,
+        view_offset,
+        handedness,
+        viewmodel_fov,
+        pawn_handle,
+    ] = columns;
+
+    let fov = |column| {
+        unsigned_at(column, index)
+            .and_then(|fov| u8::try_from(fov).ok())
+            .filter(|fov| (1..=180).contains(fov))
+    };
+    let scoped = bool_at(scope, index).unwrap_or(false);
+    // m_iFOV is the camera target. m_iDesiredFOV is the controller's base.
+    let fov_override = fov(camera_fov)
+        .or_else(|| fov(base_fov))
+        .filter(|&fov| fov != 90 || scoped);
+    let handle = |column| {
+        unsigned_at(column, index)
+            .and_then(|value| u32::try_from(value).ok())
+            .filter(|&value| vibe_cs_domain::valid_replay_weapon_entity(value))
+    };
+    let aim = match (
+        vector_at(predictable, index),
+        vector_at(unpredictable, index),
+    ) {
+        (None, None) => vector_at(legacy, index).unwrap_or_default(),
+        (predictable, unpredictable) => {
+            let a = predictable.unwrap_or_default();
+            let b = unpredictable.unwrap_or_default();
+            std::array::from_fn(|axis| a[axis] + b[axis])
+        }
+    };
+    let eye_offset_z = vector_at(view_offset, index)
+        .map(|offset| offset[2])
+        .filter(|z| (1.0..=128.0).contains(z))
+        .or_else(|| {
+            float_at(duck_view, index)
+                // The movement field is a delta relative to the 64-unit standing eye height.
+                .filter(|z| (-18.0..=0.0).contains(z))
+                .map(|z| 64.0 + z)
+        });
+
+    ReplayMotion {
+        reloading: bool_at(reloading, index).ok(),
+        airborne: bool_at(airborne, index).ok(),
+        defusing: bool_at(defusing, index).unwrap_or(false),
+        planting: bool_at(planting, index).unwrap_or(false),
+        scoped,
+        zoom_level: unsigned_at(zoom, index)
+            .filter(|&zoom| zoom <= 2)
+            .and_then(|zoom| u8::try_from(zoom).ok())
+            .unwrap_or_default(),
+        fov_override,
+        on_ladder: integer_at(move_type, index) == Some(MOVETYPE_LADDER),
+        silencer_on: bool_at(silencer, index).ok(),
+        needs_bolt_action: bool_at(bolt, index).unwrap_or(false),
+        pin_pulled: bool_at(pin, index).unwrap_or(false),
+        throw_strength: float_at(strength, index).filter(|value| (0.0..=1.0).contains(value)),
+        active_weapon_ammo: unsigned_at(ammo, index).and_then(|value| u16::try_from(value).ok()),
+        active_weapon_entity: handle(weapon_handle),
+        pawn_entity: handle(pawn_handle),
+        aim_punch_pitch: aim[0].clamp(-256.0, 255.992_19),
+        aim_punch_yaw: aim[1].clamp(-256.0, 255.992_19),
+        view_punch: vector_at(camera_punch, index),
+        eye_offset_z,
+        left_handed: bool_at(handedness, index).ok(),
+        viewmodel_fov: float_at(viewmodel_fov, index).filter(|value| (1.0..=180.0).contains(value)),
+        ..ReplayMotion::default()
+    }
+}
+
+pub(super) fn decode_equipment(words: &[u32]) -> Option<ReplayInventory> {
+    let (header, mut words) = words.split_first_chunk::<3>()?;
+    let mesh_group_mask = (header[0] == 1)
+        .then(|| format!("{:x}", (u64::from(header[2]) << 32) | u64::from(header[1])));
+    let mut equipment = ReplayInventory {
+        weapons: Vec::new(),
+        glove: None,
+        mesh_group_mask,
+    };
+    while !words.is_empty() {
+        let (&[item, flags, attribute_count, name_len], rest) = words.split_first_chunk::<4>()?;
+        let (raw_attrs, rest) = rest.split_at_checked(attribute_count as usize * 2)?;
+        let (raw_name, rest) = rest.split_at_checked(name_len as usize)?;
+        words = rest;
+        let attributes = raw_attrs.as_chunks::<2>().0.to_vec();
+        let name = (!raw_name.is_empty()).then(|| {
+            String::from_utf8_lossy(
+                &raw_name
+                    .iter()
+                    .map(|word| word.to_le_bytes()[0])
+                    .collect::<Vec<_>>(),
+            )
+            .into_owned()
+        });
+        let appearance = ReplayInventoryItem {
+            item: u16::try_from(item).ok()?,
+            active: flags == 1,
+            attributes,
+            name,
+        };
+        if flags == 2 {
+            equipment.glove = Some(appearance);
+        } else {
+            equipment.weapons.push(appearance);
+        }
+    }
+    Some(equipment)
+}
+
+pub(super) fn float_at(column: Option<&PropColumn>, index: usize) -> Option<f32> {
+    match column.and_then(|column| column.data.as_ref()) {
+        Some(VarVec::F32(values)) => values.get(index).copied().flatten(),
+        _ => None,
+    }
+}
+
+fn vector_at(column: Option<&PropColumn>, index: usize) -> Option<[f32; 3]> {
+    let Some(VarVec::XYZVec(values)) = column?.data.as_ref() else {
+        return None;
+    };
+    values.get(index).copied().flatten().filter(|values| {
+        values
+            .iter()
+            .all(|value| (-256.0..=255.992_19).contains(value))
+    })
+}
+
+pub(super) fn duck_at(column: Option<&PropColumn>, index: usize) -> Option<f32> {
+    float_at(column, index).filter(|duck| (0.0..=1.0).contains(duck))
+}
+
+/// A paint needs a non-zero kit and a finite wear; the seed attribute is
+/// already floored to an integer by the parser (0 when absent).
+pub(super) fn paint_at(
+    kit: Option<&PropColumn>,
+    seed: Option<&PropColumn>,
+    wear: Option<&PropColumn>,
+    index: usize,
+) -> Option<ReplayPaint> {
+    let kit = unsigned_at(kit, index)
+        .filter(|kit| *kit != 0)
+        .and_then(|kit| u32::try_from(kit).ok())?;
+    let wear = float_at(wear, index).filter(|wear| (0.0..=1.0).contains(wear))?;
+    let seed = unsigned_at(seed, index).and_then(|seed| u32::try_from(seed).ok())?;
+    Some(ReplayPaint { kit, seed, wear })
+}
+
+pub(crate) fn input_from_mask(mask: u64) -> ReplayInputState {
+    let bit = |index: u32| mask & (1_u64 << index) != 0_u64;
+    ReplayInputState {
+        forward: bit(3),
+        left: bit(9),
+        backward: bit(4),
+        right: bit(10),
+        jump: bit(1),
+        crouch: bit(2),
+        walk: bit(17) || bit(18),
+        reload: bit(13),
+        fire: bit(0),
+        secondary_fire: bit(11),
+    }
+}
+
+pub(crate) fn unsigned_at(column: Option<&PropColumn>, index: usize) -> Option<u64> {
+    match column.and_then(|column| column.data.as_ref()) {
+        Some(VarVec::U64(values)) => values.get(index).copied().flatten(),
+        Some(VarVec::U32(values)) => values.get(index).copied().flatten().map(u64::from),
+        Some(VarVec::I32(values)) => values
+            .get(index)
+            .copied()
+            .flatten()
+            .and_then(|value| u64::try_from(value).ok()),
+        _ => None,
+    }
+}
+
+pub(crate) fn integer_at(column: Option<&PropColumn>, index: usize) -> Option<i64> {
+    match column.and_then(|column| column.data.as_ref()) {
+        Some(VarVec::I32(values)) => values.get(index).copied().flatten().map(i64::from),
+        _ => unsigned_at(column, index).and_then(|value| i64::try_from(value).ok()),
+    }
+}
+
+pub(crate) fn finite_at(column: Option<&PropColumn>, index: usize) -> DemoResult<f64> {
+    let value = match column.and_then(|column| column.data.as_ref()) {
+        Some(VarVec::F32(values)) => values.get(index).copied().flatten().map(f64::from),
+        Some(VarVec::I32(values)) => values.get(index).copied().flatten().map(f64::from),
+        Some(VarVec::U32(values)) => values.get(index).copied().flatten().map(f64::from),
+        _ => None,
+    };
+    value
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| DemoError::Parse("required replay numeric field is absent".to_owned()))
+}
+
+pub(crate) fn string_at(column: Option<&PropColumn>, index: usize) -> Option<&str> {
+    match column.and_then(|column| column.data.as_ref()) {
+        Some(VarVec::String(values)) => values.get(index)?.as_deref(),
+        Some(VarVec::StrDict(dict)) => (index < dict.codes.len())
+            .then(|| dict.get(index))
+            .flatten(),
+        _ => None,
+    }
+}
+
+pub(super) fn bool_at(column: Option<&PropColumn>, index: usize) -> DemoResult<bool> {
+    match column.and_then(|column| column.data.as_ref()) {
+        Some(VarVec::Bool(values)) => values
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| DemoError::Parse("required replay boolean is absent".to_owned())),
+        _ => Err(DemoError::Parse(
+            "required replay boolean is absent".to_owned(),
+        )),
+    }
+}

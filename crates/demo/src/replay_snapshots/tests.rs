@@ -1,0 +1,199 @@
+use super::*;
+
+#[test]
+#[ignore = "requires VIBE_CS_REAL_DEMO_DIR and the Cologne final Mirage demo"]
+fn mirage_combat_packets_at_palace() {
+    const VISIBLE: [(u64, &str); 4] = [
+        (76_561_197_960_690_195, "FalleN"),
+        (76_561_198_058_500_492, "KSCERATO"),
+        (76_561_198_134_401_925, "YEKINDAR"),
+        (76_561_197_996_678_278, "TeSeS"),
+    ];
+    let directory = std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+    let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
+    let ticks = demoparser::first_pass::frameparser::FrameParser::packet_ticks(&bytes, 2_000_000)
+        .unwrap()
+        .into_iter()
+        .filter(|tick| (47280..=47800).contains(tick))
+        .map(|tick| u64::try_from(tick).unwrap())
+        .collect::<Vec<_>>();
+    let sample = read_player_snapshots(
+        &bytes,
+        &ticks,
+        &[],
+        &ParseCancellation::default(),
+        8192,
+        64.,
+    )
+    .unwrap();
+    assert_eq!(
+        sample
+            .combat
+            .death
+            .iter()
+            .map(|death| death.tick)
+            .collect::<Vec<_>>(),
+        [47281, 47335, 47770],
+    );
+    for death in &sample.combat.death {
+        println!("{death:?}");
+        let physics = death.ragdoll.as_ref().expect("killing-packet evidence");
+        let player = death.victim_player_id.parse::<u64>().unwrap();
+        let victim = sample
+            .players
+            .iter()
+            .find(|row| row.tick == death.tick && row.steam_id == player)
+            .unwrap();
+        assert_eq!(physics.victim_position.map(f64::from), victim.position);
+        assert!(physics.ragdoll_origin.is_some());
+        assert!(physics.ragdoll_velocity.is_some());
+        assert!(physics.ragdoll_force.is_some() && !physics.force_is_direction);
+        assert!(physics.death_yaw.is_some());
+        assert!(physics.death_pose.is_none() && physics.death_frame.is_none());
+    }
+    for hurt in &sample.combat.hurt {
+        println!("{hurt:?}");
+    }
+    for fire in &sample.fires {
+        if (47400..=47800).contains(&fire.tick) {
+            println!("{fire:?}");
+        }
+    }
+    for row in &sample.players {
+        let Some((_, name)) = VISIBLE.iter().find(|(id, _)| *id == row.steam_id) else {
+            continue;
+        };
+        println!(
+            "{} {} {} alive={} hp={} pos={:?} yaw={} pitch={} duck={} item={:?} active={:?} flash={}",
+            row.tick,
+            name,
+            row.side.as_str(),
+            row.life_state == 0 && row.health > 0,
+            row.health,
+            row.position,
+            row.yaw,
+            row.pitch,
+            row.duck,
+            row.weapon_item,
+            row.motion.active_weapon_entity,
+            row.motion.flash_remaining,
+        );
+    }
+    let before = sample
+        .players
+        .iter()
+        .find(|row| row.tick == 47769 && row.steam_id == VISIBLE[3].0)
+        .unwrap();
+    let killed = sample
+        .players
+        .iter()
+        .find(|row| row.tick == 47770 && row.steam_id == VISIBLE[3].0)
+        .unwrap();
+    assert_eq!(
+        (
+            before.health,
+            before.weapon_item,
+            before.motion.flash_remaining
+        ),
+        (79, Some(16), 0.0)
+    );
+    assert_eq!(
+        (
+            killed.health,
+            killed.weapon_item,
+            killed.motion.flash_remaining
+        ),
+        (0, None, 0.0)
+    );
+    assert!(
+        sample
+            .combat
+            .hurt
+            .iter()
+            .any(|hurt| hurt.tick == 47770 && hurt.headshot && hurt.damage == 142)
+    );
+    let native = sample
+        .combat
+        .death
+        .last()
+        .unwrap()
+        .ragdoll
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        native.ragdoll_origin,
+        Some([-500.15933, -1324.3193, -159.96875])
+    );
+    assert_eq!(
+        native.ragdoll_force,
+        Some([29854.664, -9045.922, 557.04205])
+    );
+    assert_eq!(native.force_bone, Some(7));
+}
+
+#[test]
+#[ignore = "requires VIBE_CS_REAL_DEMO_DIR and the Cologne final Mirage demo"]
+fn mirage_equipment_keeps_definition_ids_from_live_entities() {
+    let directory = std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+    let bytes = std::fs::read(directory.join("furia-vs-falcons-m1-mirage.dem")).unwrap();
+    let ticks = select_snapshot_ticks(&bytes, &[1733, 7500]).unwrap();
+    let sample = read_player_snapshots(
+        &bytes,
+        &ticks,
+        &[],
+        &ParseCancellation::default(),
+        1024,
+        64.,
+    )
+    .unwrap();
+    assert!(sample.traces.iter().any(|trace| trace.tick == 2598
+        && trace.start.map(f32::to_bits)
+            == [-715.70154, -2114.8218, -133.29039].map(f32::to_bits)
+        && trace.end.map(f32::to_bits) == [-606.5158, -352.62085, -104.38927].map(f32::to_bits)));
+    let samples = sample.players;
+    let equipment = samples
+        .iter()
+        .filter_map(|sample| sample.inventory.as_ref())
+        .collect::<Vec<_>>();
+    let attributes = equipment
+        .iter()
+        .flat_map(|look| &look.weapons)
+        .flat_map(|weapon| &weapon.attributes);
+    assert!(attributes.clone().any(|&pair| pair == [113, 5342]));
+    assert!(attributes.clone().any(|&pair| pair == [299, 24]));
+    assert!(attributes.clone().any(|&pair| pair == [80, 10_343]));
+    assert!(equipment.iter().any(|look| {
+        look.weapons
+            .iter()
+            .any(|weapon| !weapon.active && weapon.paint().is_some())
+    }));
+    assert!(
+        equipment
+            .iter()
+            .any(|look| look.mesh_group_mask.as_deref() == Some("2"))
+    );
+    assert!(
+        equipment.iter().any(|look| look.glove.as_ref().is_some_and(
+            |glove| glove.item == 5034 && glove.attributes.contains(&[6, 1440.0_f32.to_bits()])
+        ))
+    );
+}
+
+fn packets(ticks: &[u8]) -> Vec<u8> {
+    let mut bytes = b"PBDEMS2\0".to_vec();
+    bytes.resize(16, 0);
+    for tick in ticks {
+        bytes.extend([7, *tick, 1, 0]);
+    }
+    bytes.extend([0, 100, 0]);
+    bytes
+}
+
+#[test]
+fn nominal_ticks_align_to_real_packets_and_large_holes_stay_explicit() {
+    assert_eq!(
+        select_snapshot_ticks(&packets(&[10, 12]), &[10, 11, 12]).unwrap(),
+        [10, 12]
+    );
+    assert!(select_snapshot_ticks(&packets(&[10, 90]), &[10, 50, 90]).is_err());
+}

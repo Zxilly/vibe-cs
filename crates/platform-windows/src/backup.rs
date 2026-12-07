@@ -1,12 +1,5 @@
-use std::{
-    collections::HashSet,
-    fs::{self, File},
-    io::Read,
-    path::{Component, Path, PathBuf},
-};
+use std::{fs, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
@@ -15,9 +8,15 @@ use crate::{
     io_error,
 };
 
-const JOURNAL_FILE_NAME: &str = "managed-files.json";
-const MAXIMUM_MANAGED_FILES: usize = 128;
-const MAXIMUM_JOURNAL_BYTES: u64 = 256 * 1024;
+mod journal;
+#[cfg(test)]
+mod tests;
+
+use self::journal::{
+    JOURNAL_FILE_NAME, Journal, JournalEntry, OriginalState, RestoreAction, RestoreOperation,
+    backup_name, backup_state, load_journal, optional_file_hash, read_bounded_file, sha256,
+    target_state, validate_absolute_path, validate_managed_files, verify_restored,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ManagedFile {
@@ -203,14 +202,14 @@ impl BackupManager {
     ///
     /// Returns an error when the journal itself is invalid or unreadable.
     pub fn status(&self) -> PlatformResult<RecoveryStatus> {
-        let Some(journal) = self.load_journal()? else {
+        let Some(journal) = load_journal(&self.journal_path())? else {
             return Ok(RecoveryStatus::Clean);
         };
         let mut files = Vec::with_capacity(journal.entries.len());
         let mut restorable = true;
         for (index, entry) in journal.entries.iter().enumerate() {
-            let backup = self.backup_state(index, entry);
-            let target_state = self.target_state(entry)?;
+            let backup = backup_state(&self.recovery_dir, self.maximum_file_bytes, index, entry);
+            let target_state = target_state(entry, self.maximum_file_bytes)?;
             let target_is_safe = match &entry.original {
                 OriginalState::Present { .. } => matches!(
                     target_state,
@@ -242,9 +241,8 @@ impl BackupManager {
     ///
     /// Returns an integrity or conflict error before changing any target.
     pub fn restore(&self) -> PlatformResult<()> {
-        let journal = self
-            .load_journal()?
-            .ok_or(PlatformError::RecoveryNotPending)?;
+        let journal =
+            load_journal(&self.journal_path())?.ok_or(PlatformError::RecoveryNotPending)?;
         let mut actions = Vec::with_capacity(journal.entries.len());
         for (index, entry) in journal.entries.iter().enumerate() {
             let observed = optional_file_hash(&entry.target, self.maximum_file_bytes)?;
@@ -339,7 +337,7 @@ impl BackupManager {
                 RestoreOperation::Remove => remove_file_synced(&action.target)?,
             }
         }
-        self.verify_restored(&journal)?;
+        verify_restored(&journal, self.maximum_file_bytes)?;
 
         // Removing the journal commits recovery. Backup cleanup afterward is
         // best-effort: an orphan is safe, while a journal without its backup is not.
@@ -350,418 +348,5 @@ impl BackupManager {
             }
         }
         Ok(())
-    }
-
-    fn load_journal(&self) -> PlatformResult<Option<Journal>> {
-        let path = self.journal_path();
-        if !path
-            .try_exists()
-            .map_err(|error| io_error("checking recovery journal", &path, error))?
-        {
-            return Ok(None);
-        }
-        let bytes = read_bounded_file(&path, MAXIMUM_JOURNAL_BYTES)?;
-        let journal: Journal = serde_json::from_slice(&bytes)?;
-        if journal.entries.is_empty() || journal.entries.len() > MAXIMUM_MANAGED_FILES {
-            return Err(PlatformError::BackupIntegrity {
-                path,
-                reason: "journal entry count is invalid".to_owned(),
-            });
-        }
-        let managed = journal
-            .entries
-            .iter()
-            .map(|entry| ManagedFile {
-                target: entry.target.clone(),
-                replacement_sha256: entry.replacement_sha256.clone(),
-            })
-            .collect::<Vec<_>>();
-        validate_managed_files(&managed)?;
-        Ok(Some(journal))
-    }
-
-    fn backup_state(&self, index: usize, entry: &JournalEntry) -> BackupState {
-        let OriginalState::Present {
-            sha256: expected_hash,
-            size,
-            backup_name: Some(recorded_name),
-        } = &entry.original
-        else {
-            return if matches!(entry.original, OriginalState::Absent) {
-                BackupState::NotRequired
-            } else {
-                BackupState::Tampered
-            };
-        };
-        let expected_name = backup_name(index, &entry.target);
-        if recorded_name != &expected_name {
-            return BackupState::Tampered;
-        }
-        let path = self.recovery_dir.join(expected_name);
-        match read_bounded_file(&path, self.maximum_file_bytes) {
-            Ok(bytes)
-                if u64::try_from(bytes.len()).ok() == Some(*size)
-                    && sha256(&bytes) == *expected_hash =>
-            {
-                BackupState::Verified
-            }
-            Err(PlatformError::Io { source, .. })
-                if source.kind() == std::io::ErrorKind::NotFound =>
-            {
-                BackupState::Missing
-            }
-            Ok(_) | Err(_) => BackupState::Tampered,
-        }
-    }
-
-    fn target_state(&self, entry: &JournalEntry) -> PlatformResult<TargetState> {
-        let Some(hash) = optional_file_hash(&entry.target, self.maximum_file_bytes)? else {
-            return Ok(TargetState::Missing);
-        };
-        if let OriginalState::Present {
-            sha256: original, ..
-        } = &entry.original
-            && hash == *original
-        {
-            return Ok(TargetState::Original);
-        }
-        if hash == entry.replacement_sha256 {
-            Ok(TargetState::Managed)
-        } else {
-            Ok(TargetState::Diverged)
-        }
-    }
-
-    fn verify_restored(&self, journal: &Journal) -> PlatformResult<()> {
-        for entry in &journal.entries {
-            let current = optional_file_hash(&entry.target, self.maximum_file_bytes)?;
-            let valid = match &entry.original {
-                OriginalState::Absent => current.is_none(),
-                OriginalState::Present { sha256, .. } => current.as_deref() == Some(sha256),
-            };
-            if !valid {
-                return Err(PlatformError::RecoveryConflict {
-                    path: entry.target.clone(),
-                    reason: "restored target failed final verification".to_owned(),
-                });
-            }
-        }
-        Ok(())
-    }
-}
-
-#[derive(Debug)]
-struct RestoreAction {
-    target: PathBuf,
-    observed: Option<String>,
-    operation: RestoreOperation,
-}
-
-#[derive(Debug)]
-enum RestoreOperation {
-    None,
-    Write(Vec<u8>),
-    Remove,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Journal {
-    transaction_id: Uuid,
-    entries: Vec<JournalEntry>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JournalEntry {
-    target: PathBuf,
-    replacement_sha256: String,
-    original: OriginalState,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
-enum OriginalState {
-    Absent,
-    Present {
-        sha256: String,
-        size: u64,
-        backup_name: Option<String>,
-    },
-}
-
-fn validate_managed_files(managed: &[ManagedFile]) -> PlatformResult<()> {
-    if managed.is_empty() || managed.len() > MAXIMUM_MANAGED_FILES {
-        return Err(PlatformError::InvalidInput(format!(
-            "managed file collection must contain 1..={MAXIMUM_MANAGED_FILES} entries"
-        )));
-    }
-    let mut paths = HashSet::with_capacity(managed.len());
-    for file in managed {
-        validate_absolute_path(&file.target)?;
-        let parent = file.target.parent().ok_or_else(|| {
-            PlatformError::InvalidInput("managed target has no parent directory".to_owned())
-        })?;
-        if !parent.is_dir() {
-            return Err(PlatformError::InvalidInput(
-                "managed target parent must be an existing directory".to_owned(),
-            ));
-        }
-        if !is_sha256(&file.replacement_sha256) {
-            return Err(PlatformError::InvalidInput(
-                "replacement SHA-256 must be 64 lowercase hexadecimal characters".to_owned(),
-            ));
-        }
-        let key = normalized_path_key(&file.target)?;
-        if !paths.insert(key) {
-            return Err(PlatformError::InvalidInput(
-                "managed file collection contains duplicate targets".to_owned(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-fn validate_absolute_path(path: &Path) -> PlatformResult<()> {
-    if !path.is_absolute()
-        || path.file_name().is_none()
-        || path
-            .components()
-            .any(|component| matches!(component, Component::ParentDir | Component::CurDir))
-    {
-        return Err(PlatformError::InvalidInput(
-            "managed paths must be absolute, normalized, and named".to_owned(),
-        ));
-    }
-    let text = path.to_str().ok_or_else(|| {
-        PlatformError::InvalidInput("managed path is not valid Unicode".to_owned())
-    })?;
-    if text.chars().any(char::is_control) {
-        return Err(PlatformError::InvalidInput(
-            "managed path contains control characters".to_owned(),
-        ));
-    }
-    Ok(())
-}
-
-fn normalized_path_key(path: &Path) -> PlatformResult<String> {
-    let text = path.to_str().ok_or_else(|| {
-        PlatformError::InvalidInput("managed path is not valid Unicode".to_owned())
-    })?;
-    Ok(if cfg!(windows) {
-        text.to_lowercase()
-    } else {
-        text.to_owned()
-    })
-}
-
-fn backup_name(index: usize, target: &Path) -> String {
-    let path_hash = sha256(target.to_string_lossy().as_bytes());
-    format!("{index:04}-{path_hash}.backup")
-}
-
-fn optional_file_hash(path: &Path, maximum_bytes: u64) -> PlatformResult<Option<String>> {
-    match path.try_exists() {
-        Ok(false) => Ok(None),
-        Ok(true) => read_bounded_file(path, maximum_bytes).map(|bytes| Some(sha256(&bytes))),
-        Err(error) => Err(io_error("checking managed file", path, error)),
-    }
-}
-
-fn read_bounded_file(path: &Path, maximum_bytes: u64) -> PlatformResult<Vec<u8>> {
-    let metadata = fs::symlink_metadata(path)
-        .map_err(|error| io_error("reading file metadata", path, error))?;
-    if !metadata.file_type().is_file() || metadata.file_type().is_symlink() {
-        return Err(PlatformError::BackupIntegrity {
-            path: path.to_path_buf(),
-            reason: "path is not a regular non-symlink file".to_owned(),
-        });
-    }
-    if metadata.len() > maximum_bytes {
-        return Err(PlatformError::BackupIntegrity {
-            path: path.to_path_buf(),
-            reason: format!("file exceeds the {maximum_bytes}-byte safety limit"),
-        });
-    }
-    let file = File::open(path).map_err(|error| io_error("opening file", path, error))?;
-    let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-    file.take(maximum_bytes.saturating_add(1))
-        .read_to_end(&mut bytes)
-        .map_err(|error| io_error("reading file", path, error))?;
-    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > maximum_bytes {
-        return Err(PlatformError::BackupIntegrity {
-            path: path.to_path_buf(),
-            reason: format!("file exceeds the {maximum_bytes}-byte safety limit"),
-        });
-    }
-    Ok(bytes)
-}
-
-fn sha256(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn is_sha256(value: &str) -> bool {
-    value.len() == 64
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn manager(root: &Path) -> BackupManager {
-        BackupManager::new(root.join("recovery")).unwrap()
-    }
-
-    #[test]
-    fn restores_a_file_collection_including_an_originally_absent_file() {
-        let root = tempfile::tempdir().unwrap();
-        let first = root.path().join("first.cfg");
-        let second = root.path().join("second.cfg");
-        fs::write(&first, b"original").unwrap();
-        let replacement = b"managed";
-        let manager = manager(root.path());
-        manager
-            .prepare(&[
-                ManagedFile::for_bytes(&first, replacement),
-                ManagedFile::for_bytes(&second, replacement),
-            ])
-            .unwrap();
-        fs::write(&first, replacement).unwrap();
-        fs::write(&second, replacement).unwrap();
-
-        assert!(matches!(
-            manager.status().unwrap(),
-            RecoveryStatus::Pending {
-                restorable: true,
-                ..
-            }
-        ));
-        manager.restore().unwrap();
-        assert_eq!(fs::read(first).unwrap(), b"original");
-        assert!(!second.exists());
-        assert_eq!(manager.status().unwrap(), RecoveryStatus::Clean);
-    }
-
-    #[test]
-    fn tampered_backup_blocks_all_restore_writes() {
-        let root = tempfile::tempdir().unwrap();
-        let first = root.path().join("first.cfg");
-        let second = root.path().join("second.cfg");
-        fs::write(&first, b"first-original").unwrap();
-        fs::write(&second, b"second-original").unwrap();
-        let replacement = b"managed";
-        let manager = manager(root.path());
-        manager
-            .prepare(&[
-                ManagedFile::for_bytes(&first, replacement),
-                ManagedFile::for_bytes(&second, replacement),
-            ])
-            .unwrap();
-        fs::write(&first, replacement).unwrap();
-        fs::write(&second, replacement).unwrap();
-        let backup = fs::read_dir(root.path().join("recovery"))
-            .unwrap()
-            .filter_map(Result::ok)
-            .map(|entry| entry.path())
-            .find(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "backup")
-            })
-            .unwrap();
-        fs::write(backup, b"tampered").unwrap();
-
-        assert!(matches!(
-            manager.status().unwrap(),
-            RecoveryStatus::Pending {
-                restorable: false,
-                ..
-            }
-        ));
-        assert!(matches!(
-            manager.restore(),
-            Err(PlatformError::BackupIntegrity { .. })
-        ));
-        assert_eq!(fs::read(first).unwrap(), replacement);
-        assert_eq!(fs::read(second).unwrap(), replacement);
-    }
-
-    #[test]
-    fn third_party_target_edit_blocks_collection_restore() {
-        let root = tempfile::tempdir().unwrap();
-        let first = root.path().join("first.cfg");
-        let second = root.path().join("second.cfg");
-        fs::write(&first, b"first-original").unwrap();
-        fs::write(&second, b"second-original").unwrap();
-        let replacement = b"managed";
-        let manager = manager(root.path());
-        manager
-            .prepare(&[
-                ManagedFile::for_bytes(&first, replacement),
-                ManagedFile::for_bytes(&second, replacement),
-            ])
-            .unwrap();
-        fs::write(&first, replacement).unwrap();
-        fs::write(&second, b"external-edit").unwrap();
-
-        assert!(matches!(
-            manager.restore(),
-            Err(PlatformError::RecoveryConflict { .. })
-        ));
-        assert_eq!(fs::read(first).unwrap(), replacement);
-        assert_eq!(fs::read(second).unwrap(), b"external-edit");
-    }
-
-    #[test]
-    fn prepare_exposes_crash_recovery_status_before_managed_write() {
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("config.cfg");
-        fs::write(&target, b"original").unwrap();
-        let manager = manager(root.path());
-        manager
-            .prepare(&[ManagedFile::for_bytes(&target, b"managed")])
-            .unwrap();
-
-        assert!(matches!(
-            manager.status().unwrap(),
-            RecoveryStatus::Pending {
-                restorable: true,
-                files,
-                ..
-            } if files[0].target_state == TargetState::Original
-        ));
-        manager.restore().unwrap();
-    }
-
-    #[test]
-    fn prepare_rejects_control_bearing_target_paths() {
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("unsafe\nconfig.cfg");
-        let manager = manager(root.path());
-        assert!(matches!(
-            manager.prepare(&[ManagedFile::for_bytes(target, b"managed")]),
-            Err(PlatformError::InvalidInput(_))
-        ));
-        assert_eq!(manager.status().unwrap(), RecoveryStatus::Clean);
-    }
-
-    #[test]
-    fn prepare_never_overwrites_a_preexisting_backup() {
-        let root = tempfile::tempdir().unwrap();
-        let target = root.path().join("config.cfg");
-        fs::write(&target, b"original").unwrap();
-        let manager = manager(root.path());
-        let backup = root.path().join("recovery").join(backup_name(0, &target));
-        fs::write(&backup, b"do-not-overwrite").unwrap();
-
-        assert!(matches!(
-            manager.prepare(&[ManagedFile::for_bytes(&target, b"managed")]),
-            Err(PlatformError::BackupIntegrity { .. })
-        ));
-        assert_eq!(fs::read(backup).unwrap(), b"do-not-overwrite");
-        assert_eq!(fs::read(target).unwrap(), b"original");
     }
 }

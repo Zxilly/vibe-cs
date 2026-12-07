@@ -18,7 +18,7 @@
 //! [`GpuMapScene`] and cosmetic model cache with strict per-viewport isolation.
 
 use std::{
-    collections::{HashMap, hash_map::DefaultHasher},
+    collections::{HashMap, HashSet, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
     path::Path,
     sync::Arc,
@@ -28,15 +28,15 @@ use std::{
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use vibe_cs_source_assets::{
-    Cs2AssetStore, NativeActorPack, NativeExposure, NativeMapScene, NativeTonemap,
-    NativeUtilitySprites,
+    Cs2AssetStore, NativeActorPack, NativeActorProbes, NativeExposure, NativeMapScene,
+    NativeTonemap, NativeUtilitySprites,
 };
 use wgpu::util::DeviceExt;
 
 use crate::{
     actor_cosmetics_gpu::{
-        ActorCosmeticsCache, ActorPbrFrameUniforms, AgentCacheKey, GpuCosmeticModel,
-        WeaponCacheKey,
+        ActorCosmeticsCache, ActorPbrFrameUniforms, AgentCacheKey, CharmFireSample,
+        CharmInertiaTracker, CharmMotionSample, GpuCosmeticModel, WeaponCacheKey,
     },
     actor_probes_gpu::ActorProbesGpu,
     animation_rig::{
@@ -45,7 +45,7 @@ use crate::{
     },
     camera::{
         CameraMatrices, CameraMode, CameraRig, look_at_rh, source_angles_to_forward,
-        source_to_world,
+        source_dir_to_world, source_to_world,
     },
     decals_gpu::{DecalRenderParams, SurfaceMaterialKind, WorldCollisionBvh, WorldDecalSystem},
     fire_gpu::{FireKind, GroundFireInput, GroundFireSystem},
@@ -66,27 +66,32 @@ use crate::{
         DEPTH_FORMAT, HDR_FORMAT, OPAQUE_DEPTH_COPY_FORMAT, PipelineSet, PrimitiveFrameUniforms,
         SkyUniforms,
     },
-    post_gpu::{PostProcessInputs, PostProcessStack},
+    post_gpu::{
+        DEFAULT_FULL_SCREEN_GAMMA, PostProcessInputs, PostProcessOptions, PostProcessStack,
+    },
     ragdoll::{
-        RagdollContact, RagdollHitZone, RagdollManager, RagdollSurfaceQuery, ragdoll_impact,
+        RagdollContact, RagdollHitZone, RagdollManager, RagdollSurfaceQuery,
+        death_grip_release_tick, ragdoll_impact,
     },
     scene::{
-        RenderCombatEvent, RenderPlayerState, RenderStickerState, SceneFrameSnapshot,
-        active_pov_player, apply_camera_for_snapshot, build_dynamic_primitives, cutaway_clip_plane,
-        is_pov_mode, pick_player, reset_camera_for_snapshot, weapon_name_to_item_def,
+        RenderCombatEvent, RenderFlashMode, RenderPlayerState, RenderStickerState,
+        SceneFrameSnapshot, active_pov_player, apply_camera_for_snapshot, build_dynamic_primitives,
+        cutaway_clip_plane, is_pov_mode, pick_player, reset_camera_for_snapshot,
+        weapon_name_to_item_def,
     },
     shadows_gpu::{
         DynamicPointLight as ShadowPointLight, ShadowActorRenderList, ShadowCasterBounds,
-        ShadowCosmeticDraw, ShadowFrameInput, ShadowQuality, ShadowSmokeSphere, ShadowSystem,
+        ShadowCosmeticDraw, ShadowFrameInput, ShadowQuality, ShadowSmokeSphere,
+        ShadowSmokeVoxelCaster, ShadowSystem,
     },
     smoke_gpu::{
-        SmokeCloudInput, SmokeRenderParams, SmokeTeam, VolumetricSmokeSystem,
+        SmokeCloudInput, SmokeRenderParams, SmokeTeam, SmokeVoxelRun, VolumetricSmokeSystem,
         decode_smoke_field_cells,
     },
     viewmodel_gpu::{
         CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, PovFlashMode, PovOverlayRenderer,
         PovOverlayState, ViewmodelFrameInput, ViewmodelProfile, ViewmodelRenderer,
-        should_hide_viewmodel_for_zoom, solve_viewmodel_bob_and_sway,
+        should_hide_viewmodel_for_zoom, solve_pov_eye_height, solve_viewmodel_bob_and_sway,
     },
 };
 
@@ -219,6 +224,9 @@ struct OffscreenTargets {
     resolved_depth_tex: wgpu::Texture,
     resolved_depth_view: wgpu::TextureView,
     vm_depth_view: wgpu::TextureView,
+    fire_bloom_width: u32,
+    fire_bloom_height: u32,
+    fire_bloom_view: wgpu::TextureView,
     depth_copy_bg: wgpu::BindGroup,
     output_tex: wgpu::Texture,
     output_view: wgpu::TextureView,
@@ -297,6 +305,7 @@ pub struct ViewportSession {
     lut_generation: u64,
     anim_manager: PlayerAnimManager,
     ragdoll_manager: RagdollManager,
+    charm_inertia: CharmInertiaTracker,
     smoke_system: VolumetricSmokeSystem,
     fire_system: GroundFireSystem,
     combat_fx: CombatFxSystem,
@@ -306,6 +315,7 @@ pub struct ViewportSession {
     vfx_sample_count: u32,
     vfx_sprites_gen: u64,
     viewmodel_map_gen: u64,
+    probes_map_gen: u64,
 
     // Per-viewport timeline & action tracking for deterministic scrubbing
     last_round: Option<u32>,
@@ -316,6 +326,8 @@ pub struct ViewportSession {
     death_ticks: HashMap<String, f64>,
     /// Tracks which event ticks have already been fed into decals/holes/combat_fx so static frames don't re-emit.
     last_emitted_event_tick: f64,
+    /// Tracks the last replayed `round_decal_revision` for deterministic round decal rebuilds on seek.
+    last_round_decal_revision: Option<u64>,
 }
 
 impl std::fmt::Debug for ViewportSession {
@@ -336,13 +348,16 @@ impl ViewportSession {
         output_format: wgpu::TextureFormat,
         sprites: Option<&NativeUtilitySprites>,
         sprites_gen: u64,
+        raw_actor_probes: Option<&NativeActorProbes>,
+        probes_map_gen: u64,
     ) -> Self {
         let samples = gpu.resolve_sample_count(RenderQuality::default().msaa_samples);
         let post = PostProcessStack::new_with_format(gpu, output_format);
-        let smoke_system = match sprites {
+        let mut smoke_system = match sprites {
             Some(s) => VolumetricSmokeSystem::new(gpu, s),
             None => VolumetricSmokeSystem::new_procedural(gpu),
         };
+        smoke_system.set_actor_probes(raw_actor_probes);
         let fire_system = match sprites {
             Some(s) => GroundFireSystem::new(gpu, s, samples),
             None => GroundFireSystem::new_procedural(gpu, samples),
@@ -351,10 +366,11 @@ impl ViewportSession {
             Some(s) => CombatFxSystem::new(gpu, s, samples),
             None => CombatFxSystem::new_procedural(gpu, samples),
         };
-        let decals = match sprites {
+        let mut decals = match sprites {
             Some(s) => WorldDecalSystem::new(gpu, s, samples),
             None => WorldDecalSystem::new_procedural(gpu, samples),
         };
+        decals.set_actor_probes(raw_actor_probes);
         let viewmodel = ViewmodelRenderer::new(gpu, &pipelines.actor_pbr);
         let mut pov_overlay = PovOverlayRenderer::new(gpu, output_format);
         if let Some(s) = sprites {
@@ -374,6 +390,7 @@ impl ViewportSession {
             lut_generation: 0,
             anim_manager: PlayerAnimManager::new(),
             ragdoll_manager: RagdollManager::new(),
+            charm_inertia: CharmInertiaTracker::new(),
             smoke_system,
             fire_system,
             combat_fx,
@@ -383,6 +400,7 @@ impl ViewportSession {
             vfx_sample_count: samples,
             vfx_sprites_gen: sprites_gen,
             viewmodel_map_gen: 0,
+            probes_map_gen,
             last_round: None,
             last_processed_tick: None,
             last_pov_angles: None,
@@ -390,6 +408,7 @@ impl ViewportSession {
             flinch_timers: HashMap::new(),
             death_ticks: HashMap::new(),
             last_emitted_event_tick: f64::NEG_INFINITY,
+            last_round_decal_revision: None,
         }
     }
 
@@ -399,9 +418,12 @@ impl ViewportSession {
         samples: u32,
         sprites: Option<&NativeUtilitySprites>,
         sprites_gen: u64,
+        raw_actor_probes: Option<&NativeActorProbes>,
+        map_gen: u64,
     ) {
         let sprites_changed = self.vfx_sprites_gen != sprites_gen;
         let samples_changed = self.vfx_sample_count != samples;
+        let probes_changed = self.probes_map_gen != map_gen;
         if sprites_changed {
             self.smoke_system = match sprites {
                 Some(s) => VolumetricSmokeSystem::new(gpu, s),
@@ -425,7 +447,13 @@ impl ViewportSession {
                 Some(s) => WorldDecalSystem::new(gpu, s, samples),
                 None => WorldDecalSystem::new_procedural(gpu, samples),
             };
+            self.last_round_decal_revision = None;
             self.vfx_sample_count = samples;
+        }
+        if sprites_changed || samples_changed || probes_changed {
+            self.smoke_system.set_actor_probes(raw_actor_probes);
+            self.decals.set_actor_probes(raw_actor_probes);
+            self.probes_map_gen = map_gen;
         }
     }
 
@@ -433,10 +461,12 @@ impl ViewportSession {
         self.decals.reset_round();
         self.smoke_system.clear_holes();
         self.combat_fx.reset();
+        self.charm_inertia.clear();
         self.action_timers.clear();
         self.flinch_timers.clear();
         self.death_ticks.clear();
         self.last_emitted_event_tick = f64::NEG_INFINITY;
+        self.last_round_decal_revision = None;
     }
 }
 
@@ -725,12 +755,35 @@ impl NativeSceneEngine {
         upload_ms
     }
 
+    fn rebind_all_actor_ibl(&mut self) {
+        if let Some(m) = self.default_ct_agent.as_mut() {
+            m.rebind_ibl(&self.gpu.device, &self.pipelines.actor_pbr);
+        }
+        if let Some(m) = self.default_t_agent.as_mut() {
+            m.rebind_ibl(&self.gpu.device, &self.pipelines.actor_pbr);
+        }
+        for wpn in self.default_weapons.values_mut() {
+            wpn.rebind_ibl(&self.gpu.device, &self.pipelines.actor_pbr);
+        }
+        self.cosmetics_cache
+            .rebind_all_ibl(&self.gpu.device, &self.pipelines.actor_pbr);
+    }
+
     /// Uploads an in-memory [`NativeMapScene`] directly onto the GPU and frames active viewports.
     pub fn load_map_scene(&mut self, map_name: String, scene: &NativeMapScene) -> f64 {
         self.map_generation = self.map_generation.wrapping_add(1).max(1);
         let gpu_map = GpuMapScene::upload(&self.gpu, &self.pipelines, scene, self.map_generation);
         let upload_ms = gpu_map.upload_ms;
         let bounds = (gpu_map.world_min, gpu_map.world_max);
+
+        // Activate map split-sum BRDF LUT + local parallax IBL probes on all actor PBR materials (P1-7).
+        self.pipelines.actor_pbr.set_map_ibl(
+            &self.gpu,
+            scene.lighting.local_ibl.as_ref(),
+            scene.lighting.environment_brdf.as_ref(),
+            gpu_map.sky_max_lod,
+        );
+        self.rebind_all_actor_ibl();
 
         // Rebind actor frame bind group with the new map's sky cubemap.
         self.actor_frame_bg = build_actor_frame_bg(
@@ -749,6 +802,13 @@ impl NativeSceneEngine {
         for session in self.sessions.values_mut() {
             session.post.invalidate_exposure_history();
             session.reset_transient_combat_state();
+            session
+                .decals
+                .set_actor_probes(gpu_map.raw_actor_probes.as_ref());
+            session
+                .smoke_system
+                .set_actor_probes(gpu_map.raw_actor_probes.as_ref());
+            session.probes_map_gen = self.map_generation;
             if session.framed_map.as_deref() != Some(map_name.as_str()) {
                 session.camera.frame_bounds(bounds.0, bounds.1);
                 session.framed_map = Some(map_name.clone());
@@ -763,6 +823,8 @@ impl NativeSceneEngine {
         self.map = None;
         self.map_name = None;
         self.shadows.invalidate_static_cache();
+        self.pipelines.actor_pbr.clear_map_ibl(&self.gpu);
+        self.rebind_all_actor_ibl();
         self.actor_frame_bg = build_actor_frame_bg(
             &self.gpu.device,
             &self.pipelines.actor_pbr.frame_bgl,
@@ -778,18 +840,29 @@ impl NativeSceneEngine {
             session.framed_map = None;
             session.post.invalidate_exposure_history();
             session.reset_transient_combat_state();
+            session.decals.set_actor_probes(None);
+            session.smoke_system.set_actor_probes(None);
+            session.probes_map_gen = 0;
         }
     }
 
     /// Ensures a viewport session exists for `viewport_id`, framing the currently loaded map if any.
     pub fn ensure_viewport(&mut self, viewport_id: &str) -> &mut ViewportSession {
         if !self.sessions.contains_key(viewport_id) {
+            let raw_probes = self.map.as_ref().and_then(|m| m.raw_actor_probes.as_ref());
+            let probes_gen = if self.map.is_some() {
+                self.map_generation
+            } else {
+                0
+            };
             let mut session = ViewportSession::new(
                 &self.gpu,
                 &self.pipelines,
                 self.output_format,
                 self.utility_sprites.as_deref(),
                 self.utility_sprites_gen,
+                raw_probes,
+                probes_gen,
             );
             if let Some(map) = &self.map {
                 session.camera.frame_bounds(map.world_min, map.world_max);
@@ -903,9 +976,10 @@ impl NativeSceneEngine {
                     DEFAULT_T_AGENT_DEF
                 });
             let glove = player.glove.as_ref().and_then(|g| {
-                u16::try_from(g.item_def)
-                    .ok()
-                    .map(|item| (item, g.paint_kit, g.seed, g.wear))
+                u16::try_from(g.item_def).ok().map(|item| {
+                    let (paint_kit, seed, wear) = g.resolved_paint();
+                    (item, paint_kit, seed, wear)
+                })
             });
             let key = AgentCacheKey::new(char_def, player.mesh_group_mask, glove, first_person);
             if self
@@ -1063,11 +1137,20 @@ impl NativeSceneEngine {
                 .as_ref()
                 .and_then(|m| m.color_correction.as_ref());
             let sky_cube_ref = self.map.as_ref().map(|m| &m.sky_cube_view);
+            let raw_probes_ref = self.map.as_ref().and_then(|m| m.raw_actor_probes.as_ref());
+            let probes_gen = if self.map.is_some() { map_gen } else { 0 };
             let sprites_ref = self.utility_sprites.as_deref();
             let sprites_gen = self.utility_sprites_gen;
 
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
-            session.ensure_vfx_resources(&self.gpu, samples, sprites_ref, sprites_gen);
+            session.ensure_vfx_resources(
+                &self.gpu,
+                samples,
+                sprites_ref,
+                sprites_gen,
+                raw_probes_ref,
+                probes_gen,
+            );
             if session.lut_generation != map_gen {
                 session.post.upload_lut(&self.gpu, lut_ref);
                 session.lut_generation = map_gen;
@@ -1142,7 +1225,7 @@ impl NativeSceneEngine {
         self.actor_bones_scratch.clear();
 
         // Sync timeline and detect round change or backward seek for deterministic resets.
-        let is_new_events_window = {
+        let (is_new_events_window, round_changed, seeked_back) = {
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let round_changed = round_num.is_some()
                 && session.last_round.is_some()
@@ -1157,18 +1240,62 @@ impl NativeSceneEngine {
             session.last_processed_tick = Some(tick);
             session.anim_manager.sync_timeline(tick, round_num);
             session.ragdoll_manager.sync_timeline(tick, round_num);
+            session.charm_inertia.sync_timeline(tick, round_num);
 
-            // Track recent weapon fire / hurt / kill event timers for Animgraph2 layering.
+            // Feed per-player motion history into charm swing inertia tracker (P1-3).
+            for player in &snapshot.players {
+                let weapon_item = player.weapon_item_def.or_else(|| {
+                    player
+                        .weapon
+                        .as_deref()
+                        .and_then(weapon_name_to_item_def)
+                        .map(u32::from)
+                });
+                session.charm_inertia.record_sample(
+                    &player.id,
+                    CharmMotionSample {
+                        tick,
+                        alive: player.alive,
+                        position: player.position,
+                        yaw: player.yaw,
+                        pitch: player.pitch,
+                        weapon_item,
+                    },
+                    tick_rate,
+                );
+            }
+
+            // Track recent weapon fire / hurt / kill event timers for Animgraph2 layering & charm recoil.
             for ev in &snapshot.events {
                 match ev {
                     RenderCombatEvent::Fire {
                         tick: ev_tick,
                         player_id,
+                        weapon,
+                        weapon_item_def,
                         ..
                     } if *ev_tick <= tick => {
                         session
                             .action_timers
                             .insert(player_id.clone(), (*ev_tick, WeaponActionKind::Fire));
+                        if let Some(shooter) = snapshot.players.iter().find(|p| p.id == *player_id) {
+                            let w_item = (*weapon_item_def).or_else(|| {
+                                weapon
+                                    .as_deref()
+                                    .or(shooter.weapon.as_deref())
+                                    .and_then(weapon_name_to_item_def)
+                                    .map(u32::from)
+                            });
+                            session.charm_inertia.record_fire(
+                                player_id,
+                                CharmFireSample {
+                                    tick: *ev_tick,
+                                    weapon_item: w_item,
+                                    yaw: shooter.yaw,
+                                },
+                                tick_rate,
+                            );
+                        }
                     }
                     RenderCombatEvent::Hurt {
                         tick: ev_tick,
@@ -1196,7 +1323,11 @@ impl NativeSceneEngine {
                     _ => {}
                 }
             }
-            tick > session.last_emitted_event_tick
+            (
+                tick > session.last_emitted_event_tick,
+                round_changed,
+                seeked_back,
+            )
         };
 
         // Pre-index Kill events for ragdoll launch impulses.
@@ -1222,8 +1353,8 @@ impl NativeSceneEngine {
                     self.resolve_player_agent(player, false)
                 };
 
-                // Manage ragdoll corpse baking / removal.
-                let (corpse_clone, death_age_sec) = {
+                // Manage ragdoll corpse baking / removal (P1-4 death impulse parity & P1-5 death-grip tick).
+                let (corpse_clone, death_age_sec, death_tick_opt) = {
                     let bvh_surface = self
                         .map
                         .as_ref()
@@ -1232,13 +1363,18 @@ impl NativeSceneEngine {
                     if player.alive {
                         session.ragdoll_manager.remove_player(&player.id);
                         session.death_ticks.remove(&player.id);
-                        (None, 0.0_f32)
+                        (None, 0.0_f32, None)
                     } else {
                         let death_tick = *session.death_ticks.entry(player.id.clone()).or_insert(tick);
                         let death_age = ((tick - death_tick) / tick_rate).max(0.0) as f32;
                         let corpse = if let Some(rag_rig) = &rig_clone.ragdoll_rig {
+                            let yaw_fallback = |yaw_deg: f32| -> [f32; 3] {
+                                let rad = yaw_deg.to_radians();
+                                [-60.0 * rad.cos(), -60.0 * rad.sin(), 0.0]
+                            };
                             let (impulse, native_impact, hit_zone, death_yaw, vel) =
                                 if let Some(RenderCombatEvent::Kill {
+                                    attacker_id,
                                     headshot,
                                     hitgroup,
                                     victim_position,
@@ -1250,36 +1386,71 @@ impl NativeSceneEngine {
                                     ..
                                 }) = kill_events_by_victim.get(player.id.as_str())
                                 {
-                                    let zone = if *headshot || *hitgroup == Some(1) {
+                                    let is_head = *headshot || *hitgroup == Some(1);
+                                    let zone = if is_head {
                                         RagdollHitZone::Head
                                     } else if *hitgroup == Some(3) {
                                         RagdollHitZone::Stomach
                                     } else {
                                         RagdollHitZone::Chest
                                     };
+                                    let strength = if is_head { 115.0 } else { 82.0 };
+                                    let resolved_yaw = death_yaw.unwrap_or(player.yaw);
                                     let (imp, is_native) = if let Some(force) = ragdoll_force {
-                                        (
-                                            ragdoll_impact(*force, *force_is_direction, 110.0),
-                                            !*force_is_direction,
-                                        )
-                                    } else if let (Some(vp), Some(ap)) =
-                                        (victim_position, attacker_position)
-                                    {
-                                        let dir = [vp[0] - ap[0], vp[1] - ap[1], vp[2] - ap[2]];
-                                        (ragdoll_impact(dir, true, 105.0), false)
+                                        if *force_is_direction {
+                                            let flen =
+                                                (force[0] * force[0] + force[1] * force[1] + force[2] * force[2])
+                                                    .sqrt();
+                                            let dir = if flen > 1e-6 {
+                                                [force[0] / flen, force[1] / flen, force[2] / flen]
+                                            } else {
+                                                *force
+                                            };
+                                            (ragdoll_impact(dir, true, strength), false)
+                                        } else {
+                                            (ragdoll_impact(*force, false, strength), true)
+                                        }
                                     } else {
-                                        ([-60.0, 0.0, 20.0], false)
+                                        let vp = victim_position.unwrap_or(player.position);
+                                        let ap_opt = attacker_position.or_else(|| {
+                                            attacker_id.as_deref().and_then(|aid| {
+                                                snapshot
+                                                    .players
+                                                    .iter()
+                                                    .find(|p| p.id == aid)
+                                                    .map(|p| p.position)
+                                            })
+                                        });
+                                        if let Some(ap) = ap_opt {
+                                            let dx = vp[0] - ap[0];
+                                            let dy = vp[1] - ap[1];
+                                            let xy_len = dx.hypot(dy);
+                                            if xy_len > 1e-4 {
+                                                (
+                                                    [
+                                                        (dx / xy_len) * strength,
+                                                        (dy / xy_len) * strength,
+                                                        if is_head { 12.0 } else { 0.0 },
+                                                    ],
+                                                    false,
+                                                )
+                                            } else {
+                                                (yaw_fallback(resolved_yaw), false)
+                                            }
+                                        } else {
+                                            (yaw_fallback(resolved_yaw), false)
+                                        }
                                     };
                                     (
                                         imp,
                                         is_native,
                                         zone,
-                                        death_yaw.unwrap_or(player.yaw),
+                                        resolved_yaw,
                                         ragdoll_velocity.unwrap_or(player.velocity),
                                     )
                                 } else {
                                     (
-                                        [-55.0, 0.0, 15.0],
+                                        yaw_fallback(player.yaw),
                                         false,
                                         RagdollHitZone::Chest,
                                         player.yaw,
@@ -1324,7 +1495,7 @@ impl NativeSceneEngine {
                         } else {
                             None
                         };
-                        (corpse, death_age)
+                        (corpse, death_age, Some(death_tick))
                     }
                 };
 
@@ -1484,11 +1655,20 @@ impl NativeSceneEngine {
                     agent_bone_names = Some(bone_names);
                 }
 
-                if !player.alive {
+                // 40 ms death-grip retention (P1-5): keep dead player's active weapon mounted in hand
+                // while `tick < death_grip_release_tick(death_tick, tick_rate)` before handing off to dropped weapon.
+                let retain_death_grip = !player.alive
+                    && death_tick_opt
+                        .is_some_and(|dt| tick < death_grip_release_tick(dt, tick_rate));
+                if !player.alive && !retain_death_grip {
                     continue;
                 }
 
                 // Queue active held weapon + Dual Berettas + secondary weapon rig + MDAT muzzle extraction.
+                let charm_accel = self
+                    .sessions
+                    .get(viewport_id)
+                    .map_or(Vec3::ZERO, |s| s.charm_inertia.accumulated_impulse(&player.id));
                 if let Some(w_ref) = self.resolve_weapon_model(
                     player.weapon.as_deref(),
                     player.weapon_item_def,
@@ -1531,6 +1711,7 @@ impl NativeSceneEngine {
                                 wpn,
                                 &pose.weapon_tracks,
                                 weapon_world,
+                                charm_accel,
                             )
                         };
 
@@ -1554,6 +1735,10 @@ impl NativeSceneEngine {
                         model: w_ref,
                         base_slot,
                     });
+                }
+
+                if !player.alive {
+                    continue;
                 }
 
                 // Queue secondary holstered / back / C4 weapon mounts.
@@ -1769,10 +1954,16 @@ impl NativeSceneEngine {
         }
 
         // ── 4. Step Volumetric Smoke, Ground Fire, Combat FX & World Decals ──
-        let (smoke_shadow_spheres, combined_point_lights) = {
+        let decal_time_sec = if tick > 0.0 {
+            (tick / tick_rate) as f32
+        } else {
+            elapsed_sec
+        };
+        let (smoke_shadow_spheres, smoke_voxel_data, combined_point_lights) = {
             let bvh = self.map.as_ref().map(|m| &m.collision_bvh);
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
 
+            session.decals.set_decal_time(decal_time_sec);
             session.smoke_system.step_holes(dt_sec);
 
             let mut smoke_inputs: Vec<SmokeCloudInput> = Vec::new();
@@ -1842,6 +2033,7 @@ impl NativeSceneEngine {
                         });
                     } else if kind_lower.contains("molotov") || kind_lower.contains("inc") {
                         let age = if util.age_sec > 0.0 { util.age_sec } else { 1.5 };
+                        let dur = util.duration_sec.unwrap_or(7.0);
                         fire_inputs.push(GroundFireInput {
                             id: uid,
                             kind: FireKind::from_name(&kind_lower),
@@ -1849,9 +2041,32 @@ impl NativeSceneEngine {
                             flames_source: util.fire_cells.clone(),
                             radius: util.radius.max(95.0),
                             age_sec: age,
-                            duration_sec: util.duration_sec.unwrap_or(7.0),
+                            duration_sec: dur,
                             alpha: util.alpha.clamp(0.0, 1.0),
                         });
+                        if let Some(b) = bvh {
+                            let burn_birth = (decal_time_sec - age).max(0.0);
+                            let burn_ext = Some(burn_birth + dur);
+                            if util.fire_cells.is_empty() {
+                                session.decals.add_molotov_burn_cell(
+                                    b,
+                                    source_to_world(util.position),
+                                    burn_birth,
+                                    burn_ext,
+                                    hash_u32(&(uid, 0u32)),
+                                );
+                            } else {
+                                for (ci, &cell) in util.fire_cells.iter().enumerate() {
+                                    session.decals.add_molotov_burn_cell(
+                                        b,
+                                        source_to_world(cell),
+                                        burn_birth,
+                                        burn_ext,
+                                        hash_u32(&(uid, ci as u32)),
+                                    );
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1879,8 +2094,35 @@ impl NativeSceneEngine {
                 });
             }
 
+            // P0-12 + P1-11: Deterministic round decal rebuild on round change, backward seek,
+            // or advancing `round_decal_revision`.
+            let has_round_decal_stream =
+                !snapshot.round_decal_events.is_empty() || snapshot.round_decal_revision.is_some();
+            if has_round_decal_stream {
+                let needs_rebuild = round_changed
+                    || seeked_back
+                    || snapshot.round_decal_revision != session.last_round_decal_revision;
+                if needs_rebuild {
+                    if let Some(b) = bvh {
+                        session.decals.begin_round_rebuild();
+                        replay_decal_events(
+                            &mut session.decals,
+                            b,
+                            &snapshot.round_decal_events,
+                            &snapshot,
+                            tick,
+                            tick_rate,
+                            decal_time_sec,
+                        );
+                        session.decals.end_round_rebuild();
+                    }
+                    session.last_round_decal_revision = snapshot.round_decal_revision;
+                }
+            }
+
             // Emit new combat events (shots, impacts, hurts, kills, grenades, breakables, bomb).
             if is_new_events_window {
+                let kill_dedup = build_kill_dedup_set(&snapshot.events, tick);
                 let mut max_ev_tick = session.last_emitted_event_tick;
                 for (e_idx, ev) in snapshot.events.iter().enumerate() {
                     let seed = hash_u32(&(tick.to_bits(), e_idx as u32));
@@ -1893,7 +2135,10 @@ impl NativeSceneEngine {
                             ..
                         } if *ev_tick > session.last_emitted_event_tick && *ev_tick <= tick => {
                             max_ev_tick = max_ev_tick.max(*ev_tick);
-                            if let Some(p) = snapshot.players.iter().find(|p| p.id == *player_id) {
+                            let ev_age_sec = ((tick - *ev_tick) / tick_rate).max(0.0);
+                            if ev_age_sec <= 0.35
+                                && let Some(p) = snapshot.players.iter().find(|p| p.id == *player_id)
+                            {
                                 let m = player_muzzle_transforms.get(player_id).copied().unwrap_or_else(|| {
                                     let fwd = source_angles_to_forward(p.yaw, p.pitch);
                                     Mat4::from_translation(
@@ -1942,56 +2187,77 @@ impl NativeSceneEngine {
                                 .map_or((e_w, Vec3::Y, SurfaceMaterialKind::Concrete), |h| {
                                     (h.point, h.normal, h.material)
                                 });
-                            if let Some(b) = bvh {
-                                session.decals.add_bullet_impact(b, s_w, e_w, None, seed);
+                            if !has_round_decal_stream && let Some(b) = bvh {
+                                let decal_seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                                session.decals.add_bullet_impact(b, s_w, e_w, None, decal_seed);
                             }
-                            combat_input.impact_events.push(ImpactEvent {
-                                start_world: s_w,
-                                end_world: hit_pos,
-                                normal_world: hit_n,
-                                material: hit_mat,
-                                seed,
-                            });
+                            let ev_age_sec = ((tick - *ev_tick) / tick_rate).max(0.0);
+                            if ev_age_sec <= 0.35 {
+                                combat_input.impact_events.push(ImpactEvent {
+                                    start_world: s_w,
+                                    end_world: hit_pos,
+                                    normal_world: hit_n,
+                                    material: hit_mat,
+                                    seed,
+                                });
+                            }
                         }
                         RenderCombatEvent::Hurt {
                             tick: ev_tick,
                             victim_id,
                             attacker_id,
                             damage,
+                            hitgroup,
                             headshot,
                             armor_damage,
-                            ..
                         } if *ev_tick > session.last_emitted_event_tick && *ev_tick <= tick => {
                             max_ev_tick = max_ev_tick.max(*ev_tick);
-                            if let Some(v) = snapshot.players.iter().find(|p| p.id == *victim_id) {
-                                let v_pos = source_to_world(v.position)
-                                    + Vec3::Y * if *headshot { 62.0 } else { 44.0 };
-                                let shot_dir = attacker_id
-                                    .as_deref()
-                                    .and_then(|aid| snapshot.players.iter().find(|p| p.id == aid))
-                                    .map_or(Vec3::X, |a| {
-                                        (v_pos - (source_to_world(a.position) + Vec3::Y * 56.0))
-                                            .normalize_or_zero()
-                                    });
-                                if let Some(b) = bvh {
-                                    session.decals.add_blood_splatter(
+                            if let Some((v_pos, shot_dir)) = resolve_blood_impact_and_dir(
+                                &snapshot,
+                                &snapshot.events,
+                                *ev_tick,
+                                tick,
+                                victim_id,
+                                attacker_id.as_deref(),
+                                None,
+                                None,
+                                Some(*hitgroup),
+                                *headshot,
+                            ) {
+                                // P0-3: never stamp duplicate blood for a Hurt matching a Kill at the same tick.
+                                let dedup_key = (
+                                    ev_tick.round() as i64,
+                                    victim_id.clone(),
+                                    attacker_id.clone().unwrap_or_default(),
+                                );
+                                if !has_round_decal_stream
+                                    && !kill_dedup.contains(&dedup_key)
+                                    && let Some(b) = bvh
+                                {
+                                    let birth_sec = event_birth_sec(*ev_tick, tick, tick_rate, decal_time_sec);
+                                    let decal_seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                                    session.decals.add_blood_splatter_at_time(
                                         b,
                                         v_pos,
                                         shot_dir,
                                         *damage,
                                         *headshot,
                                         false,
-                                        seed,
+                                        birth_sec,
+                                        decal_seed,
                                     );
                                 }
-                                combat_input.hurt_events.push(HurtEvent {
-                                    victim_pos_world: v_pos,
-                                    shot_dir_world: shot_dir,
-                                    damage: *damage,
-                                    headshot: *headshot,
-                                    helmet_dink: *headshot && *armor_damage > 0.0,
-                                    seed,
-                                });
+                                let ev_age_sec = ((tick - *ev_tick) / tick_rate).max(0.0);
+                                if ev_age_sec <= 0.35 {
+                                    combat_input.hurt_events.push(HurtEvent {
+                                        victim_pos_world: v_pos,
+                                        shot_dir_world: shot_dir,
+                                        damage: *damage,
+                                        headshot: *headshot,
+                                        helmet_dink: *headshot && *armor_damage > 0.0,
+                                        seed,
+                                    });
+                                }
                             }
                         }
                         RenderCombatEvent::Kill {
@@ -1999,51 +2265,47 @@ impl NativeSceneEngine {
                             victim_id,
                             attacker_id,
                             headshot,
+                            hitgroup,
                             victim_position,
                             attacker_position,
                             ..
                         } if *ev_tick > session.last_emitted_event_tick && *ev_tick <= tick => {
                             max_ev_tick = max_ev_tick.max(*ev_tick);
-                            let v_src = victim_position.or_else(|| {
-                                snapshot
-                                    .players
-                                    .iter()
-                                    .find(|p| p.id == *victim_id)
-                                    .map(|p| p.position)
-                            });
-                            if let Some(vp) = v_src {
-                                let v_pos = source_to_world(vp) + Vec3::Y * 46.0;
-                                let shot_dir = attacker_position
-                                    .or_else(|| {
-                                        attacker_id.as_deref().and_then(|aid| {
-                                            snapshot
-                                                .players
-                                                .iter()
-                                                .find(|p| p.id == aid)
-                                                .map(|p| p.position)
-                                        })
-                                    })
-                                    .map_or(Vec3::X, |ap| {
-                                        (v_pos - (source_to_world(ap) + Vec3::Y * 56.0))
-                                            .normalize_or_zero()
-                                    });
-                                if let Some(b) = bvh {
-                                    session.decals.add_blood_splatter(
+                            if let Some((v_pos, shot_dir)) = resolve_blood_impact_and_dir(
+                                &snapshot,
+                                &snapshot.events,
+                                *ev_tick,
+                                tick,
+                                victim_id,
+                                attacker_id.as_deref(),
+                                *victim_position,
+                                *attacker_position,
+                                *hitgroup,
+                                *headshot,
+                            ) {
+                                if !has_round_decal_stream && let Some(b) = bvh {
+                                    let birth_sec = event_birth_sec(*ev_tick, tick, tick_rate, decal_time_sec);
+                                    let decal_seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                                    session.decals.add_blood_splatter_at_time(
                                         b,
                                         v_pos,
                                         shot_dir,
                                         100.0,
                                         *headshot,
                                         true,
-                                        seed,
+                                        birth_sec,
+                                        decal_seed,
                                     );
                                 }
-                                combat_input.kill_events.push(KillEvent {
-                                    victim_pos_world: v_pos,
-                                    shot_dir_world: shot_dir,
-                                    headshot: *headshot,
-                                    seed,
-                                });
+                                let ev_age_sec = ((tick - *ev_tick) / tick_rate).max(0.0);
+                                if ev_age_sec <= 0.35 {
+                                    combat_input.kill_events.push(KillEvent {
+                                        victim_pos_world: v_pos,
+                                        shot_dir_world: shot_dir,
+                                        headshot: *headshot,
+                                        seed,
+                                    });
+                                }
                             }
                         }
                         RenderCombatEvent::GrenadeDetonate {
@@ -2055,24 +2317,38 @@ impl NativeSceneEngine {
                             max_ev_tick = max_ev_tick.max(*ev_tick);
                             let pos_w = source_to_world(*position);
                             let kind = GrenadeKind::from_name(grenade);
+                            let decal_seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
                             if kind == GrenadeKind::HeGrenade {
-                                session.smoke_system.add_he_blast_hole(pos_w, 128.0, 0.85);
-                                if let Some(b) = bvh {
-                                    session.decals.add_he_scorch(b, pos_w, 64.0, seed);
+                                session
+                                    .smoke_system
+                                    .add_he_blast_hole_with_bvh(pos_w, 128.0, 0.85, bvh);
+                                if !has_round_decal_stream && let Some(b) = bvh {
+                                    session.decals.add_he_scorch(b, pos_w, 64.0, decal_seed);
                                 }
-                            } else if matches!(kind, GrenadeKind::Molotov | GrenadeKind::Incendiary)
+                            } else if !has_round_decal_stream
+                                && matches!(kind, GrenadeKind::Molotov | GrenadeKind::Incendiary)
                                 && let Some(b) = bvh
                             {
-                                session.decals.add_molotov_scorch(b, pos_w, 56.0, seed);
+                                let birth_sec = event_birth_sec(*ev_tick, tick, tick_rate, decal_time_sec);
+                                session.decals.add_molotov_burn_cell(
+                                    b,
+                                    pos_w,
+                                    birth_sec,
+                                    Some(birth_sec + 7.0),
+                                    decal_seed,
+                                );
                             }
-                            combat_input.grenade_detonates.push(GrenadeDetonateEvent {
-                                kind,
-                                position_world: pos_w,
-                                team_ct: team
-                                    .as_deref()
-                                    .is_some_and(|t| t.eq_ignore_ascii_case("ct")),
-                                seed,
-                            });
+                            let ev_age_sec = ((tick - *ev_tick) / tick_rate).max(0.0);
+                            if ev_age_sec <= 1.5 {
+                                combat_input.grenade_detonates.push(GrenadeDetonateEvent {
+                                    kind,
+                                    position_world: pos_w,
+                                    team_ct: team
+                                        .as_deref()
+                                        .is_some_and(|t| t.eq_ignore_ascii_case("ct")),
+                                    seed,
+                                });
+                            }
                         }
                         RenderCombatEvent::Breakable {
                             tick: ev_tick,
@@ -2104,10 +2380,12 @@ impl NativeSceneEngine {
                                 _ => BombEventKind::Planted,
                             };
                             let pos_w = source_to_world(*position);
-                            if bkind == BombEventKind::Exploded
+                            if !has_round_decal_stream
+                                && bkind == BombEventKind::Exploded
                                 && let Some(b) = bvh
                             {
-                                session.decals.add_he_scorch(b, pos_w, 96.0, seed);
+                                let decal_seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                                session.decals.add_he_scorch(b, pos_w, 96.0, decal_seed);
                             }
                             combat_input.bomb_events.push(BombEvent {
                                 kind: bkind,
@@ -2129,10 +2407,50 @@ impl NativeSceneEngine {
             session
                 .smoke_system
                 .update_clouds(&self.gpu.queue, &smoke_inputs);
+            let bloom_smoke_slots = session.smoke_system.smoke_slots_for_fire_bloom();
             session
                 .fire_system
                 .update(&fire_inputs, bvh, Some(&session.smoke_system), elapsed_sec);
+            session.fire_system.set_bloom_smoke_slots(&bloom_smoke_slots);
             session.combat_fx.step(&combat_input, bvh);
+
+            // Extract real 32³ smoke voxel snapshots & cavities for 16-caster smoke sun shadows (P1-2).
+            let voxel_snapshots = session.smoke_system.voxel_grid_snapshot();
+            let owned_voxel_casters: Vec<OwnedSmokeVoxelCaster> = voxel_snapshots
+                .iter()
+                .filter_map(|snap| {
+                    let (id, origin_source) = smoke_inputs
+                        .get(snap.slot as usize)
+                        .map_or_else(
+                            || {
+                                (
+                                    u64::from(snap.slot) + 1,
+                                    [snap.origin_world.x, -snap.origin_world.z, snap.origin_world.y],
+                                )
+                            },
+                            |inp| (inp.id, inp.origin_source),
+                        );
+                    let expanded_runs = encode_dense_voxels_to_runs(&snap.density_grid);
+                    let mut core_runs = encode_dense_voxels_to_runs(&snap.core_grid);
+                    if core_runs.is_empty() {
+                        core_runs.clone_from(&expanded_runs);
+                    }
+                    if core_runs.is_empty() {
+                        return None;
+                    }
+                    let revision = hash_u64(&(id, &snap.core_grid, &snap.density_grid));
+                    Some(OwnedSmokeVoxelCaster {
+                        id,
+                        origin_source,
+                        opacity: snap.opacity,
+                        core_runs,
+                        expanded_runs,
+                        revision,
+                    })
+                })
+                .collect();
+            let blast_holes = session.smoke_system.blast_holes().to_vec();
+            let bullet_tunnels = session.smoke_system.bullet_tunnels().to_vec();
 
             let smoke_spheres: Vec<ShadowSmokeSphere> = session
                 .smoke_system
@@ -2162,7 +2480,11 @@ impl NativeSceneEngine {
                     intensity: l.intensity,
                 });
             }
-            (smoke_spheres, pts)
+            (
+                smoke_spheres,
+                (owned_voxel_casters, blast_holes, bullet_tunnels),
+                pts,
+            )
         };
 
         // ── 5. Prepare Dynamic Shadows (Dual-Cascade CSM + 2x2 Local Atlas + Smoke + 4 Point Lights) ──
@@ -2214,6 +2536,27 @@ impl NativeSceneEngine {
             };
 
         {
+            let (owned_voxel_casters, blast_holes, bullet_tunnels) = &smoke_voxel_data;
+            let voxel_casters: Vec<ShadowSmokeVoxelCaster<'_>> = owned_voxel_casters
+                .iter()
+                .map(|c| ShadowSmokeVoxelCaster {
+                    id: c.id,
+                    origin_source: c.origin_source,
+                    opacity: c.opacity,
+                    core_runs: &c.core_runs,
+                    expanded_runs: &c.expanded_runs,
+                    revision: c.revision,
+                })
+                .collect();
+            let active_voxel_shadows = self.shadows.update_smoke_voxel_casters(
+                &self.gpu.queue,
+                sun_dir,
+                Some(&cam),
+                &voxel_casters,
+                blast_holes,
+                bullet_tunnels,
+            );
+
             let (sun_shadow, local_lights, map_gen) = self.map.as_ref().map_or(
                 (None, &[][..], 0u64),
                 |m| (m.sun_shadow, m.baked_local_lights.as_slice(), m.generation),
@@ -2231,7 +2574,12 @@ impl NativeSceneEngine {
             shadow_in.local_lights = local_lights;
             shadow_in.dynamic_casters = &dynamic_casters;
             shadow_in.point_lights = &combined_point_lights;
-            shadow_in.smoke_spheres = &smoke_shadow_spheres;
+            // Zero double occlusion: only pass analytic sphere fallback if voxel smoke shadow atlas is inactive.
+            shadow_in.smoke_spheres = if active_voxel_shadows > 0 {
+                &[]
+            } else {
+                &smoke_shadow_spheres
+            };
             let _ = self.shadows.prepare_frame(&self.gpu.queue, &shadow_in);
         }
 
@@ -2255,25 +2603,41 @@ impl NativeSceneEngine {
 
             let horiz_speed = pov_p.velocity[0].hypot(pov_p.velocity[1]);
             let move_norm = (horiz_speed / 250.0).clamp(0.0, 1.0);
+            let flash_mode = match snapshot.flash_mode.unwrap_or_default() {
+                RenderFlashMode::Observer => PovFlashMode::Observer,
+                RenderFlashMode::InEye => PovFlashMode::InEye,
+            };
+            let flash_remaining = if pov_p.flash_remaining > 0.0 {
+                pov_p.flash_remaining
+            } else if pov_p.flash_alpha > 0.01 && pov_p.flash_duration > 0.0 {
+                let norm = if pov_p.flash_alpha > 1.0 {
+                    pov_p.flash_alpha / 255.0
+                } else {
+                    pov_p.flash_alpha
+                };
+                pov_p.flash_duration * norm
+            } else {
+                0.0
+            };
+            let flash_max_alpha = if pov_p.flash_max_alpha > 0.0 {
+                pov_p.flash_max_alpha
+            } else if pov_p.flash_alpha > 1.0 {
+                pov_p.flash_alpha
+            } else {
+                pov_p.flash_alpha * 255.0
+            };
             pov_overlay_state = PovOverlayState {
                 weapon_item: item_def,
                 zoom_level: pov_p.zoom_level,
                 scope_alpha: if pov_p.zoom_level > 0 { 1.0 } else { 0.0 },
                 movement: move_norm,
-                flash_remaining: pov_p.flash_remaining.max(if pov_p.flash_alpha > 0.01 {
-                    pov_p.flash_duration * pov_p.flash_alpha
-                } else {
-                    0.0
-                }),
-                flash_max_alpha: if pov_p.flash_alpha > 1.0 {
-                    pov_p.flash_alpha
-                } else {
-                    pov_p.flash_alpha * 255.0
-                },
+                flash_remaining,
+                flash_max_alpha,
                 flash_duration: (pov_p.flash_duration > 0.0).then_some(pov_p.flash_duration),
                 flash_onset_tick: pov_p.flash_onset_tick,
+                flash_capture_onset_tick: pov_p.flash_capture_onset_tick,
                 flash_view_id: Some(pov_p.id.clone()),
-                flash_mode: PovFlashMode::InEye,
+                flash_mode,
                 ..PovOverlayState::default()
             };
 
@@ -2344,6 +2708,7 @@ impl NativeSceneEngine {
                             "idle"
                         };
                         let camera_to_world = cam.view.inverse();
+                        let charm_impulses = session.charm_inertia.impulses_for_player(&pov_p.id);
                         let vm_in = ViewmodelFrameInput {
                             weapon_item: item_def,
                             action_branch,
@@ -2364,7 +2729,7 @@ impl NativeSceneEngine {
                             has_sky_cube,
                             backdrop_intensity,
                             backdrop_yaw_rad,
-                            charm_impulses: &[],
+                            charm_impulses,
                         };
                         let _ = session.viewmodel.prepare(
                             &self.gpu,
@@ -2544,6 +2909,9 @@ impl NativeSceneEngine {
                     (map.sky_color + map.ground_color) * 0.5,
                 );
             }
+            if let Some(particles) = &map.ambient_particles {
+                particles.update_camera_and_time(&self.gpu.queue, cam.view, cam.proj, elapsed_sec);
+            }
         }
 
         let actor_frame_u = ActorPbrFrameUniforms {
@@ -2650,6 +3018,7 @@ impl NativeSceneEngine {
                 .expect("targets initialized")
                 .resolved_depth_view;
             let smoke_noise_3d_view = session.smoke_system.noise_3d_view();
+            let smoke_atlas_3d_view = session.smoke_system.atlas_view();
             let inv_view_proj = cam.view_proj.inverse();
             let viewport_rect = [
                 aperture.vp_x as f32,
@@ -2658,7 +3027,7 @@ impl NativeSceneEngine {
                 aperture.vp_h as f32,
             ];
             session.decals.prepare(&self.gpu.queue, &decal_params);
-            session.fire_system.prepare(
+            session.fire_system.prepare_with_smoke(
                 &self.gpu.device,
                 &self.gpu.queue,
                 &fx_params,
@@ -2666,6 +3035,7 @@ impl NativeSceneEngine {
                 viewport_rect,
                 Some(resolved_depth_view),
                 Some(smoke_noise_3d_view),
+                Some(smoke_atlas_3d_view),
             );
             session.combat_fx.prepare(
                 &self.gpu.device,
@@ -3066,6 +3436,9 @@ impl NativeSceneEngine {
                             );
                         }
                     }
+                    if let Some(particles) = &map.ambient_particles {
+                        particles.render(&mut pass, &self.pipelines.map_full, samples);
+                    }
                 }
 
                 // Blended / additive actor sub-meshes (glass scopes & lenses).
@@ -3092,6 +3465,45 @@ impl NativeSceneEngine {
                     pass.set_vertex_buffer(0, vb.slice(..));
                     pass.draw(0..alpha_prims.len() as u32, 0..1);
                 }
+            }
+
+            // Pass 3b: Isolated smoke-occluded fire bloom pass (`P1-13`) into quarter-res HDR target.
+            let has_fire_bloom = quality.bloom_enabled && !session.fire_system.particles().is_empty();
+            if has_fire_bloom {
+                let fb_w = targets.fire_bloom_width;
+                let fb_h = targets.fire_bloom_height;
+                let scale_x = fb_w as f32 / render_w as f32;
+                let scale_y = fb_h as f32 / render_h as f32;
+                let bvp_x = (aperture.vp_x as f32 * scale_x).floor() as u32;
+                let bvp_y = (aperture.vp_y as f32 * scale_y).floor() as u32;
+                let bvp_w = ((aperture.vp_w as f32 * scale_x).round() as u32)
+                    .clamp(1, fb_w.saturating_sub(bvp_x).max(1));
+                let bvp_h = ((aperture.vp_h as f32 * scale_y).round() as u32)
+                    .clamp(1, fb_h.saturating_sub(bvp_y).max(1));
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hdr-fire-bloom-isolated-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.fire_bloom_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    ..Default::default()
+                });
+                pass.set_viewport(
+                    bvp_x as f32,
+                    bvp_y as f32,
+                    bvp_w as f32,
+                    bvp_h as f32,
+                    0.0,
+                    1.0,
+                );
+                pass.set_scissor_rect(bvp_x, bvp_y, bvp_w, bvp_h);
+                session.fire_system.render_bloom_isolated(&mut pass);
             }
         }
 
@@ -3149,6 +3561,8 @@ impl NativeSceneEngine {
         // Pass 5: Full Multi-Pass Post-Processing Stack (SAO + Auto-Exposure + Jimenez Bloom + FSR1 + 3D LUT + Tonemap + Letterbox).
         {
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            let has_fire_bloom =
+                quality.bloom_enabled && !session.fire_system.particles().is_empty();
             let targets = session.targets.as_ref().expect("targets initialized");
             let post_inputs = PostProcessInputs {
                 hdr_view: &targets.resolve_hdr_view,
@@ -3173,10 +3587,15 @@ impl NativeSceneEngine {
                 fade_mode: 0.0,
                 color_correction_default_weight: 0.0,
             };
-            session.post.execute(
+            let post_options = PostProcessOptions {
+                full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
+                fire_bloom_view: has_fire_bloom.then_some(&targets.fire_bloom_view),
+            };
+            session.post.execute_with_options(
                 &mut encoder,
                 &self.gpu.queue,
                 &post_inputs,
+                &post_options,
                 &targets.output_view,
             );
 
@@ -3452,6 +3871,24 @@ fn create_offscreen_targets(
     });
     let vm_depth_view = vm_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
+    let (fire_bloom_width, fire_bloom_height) = PostProcessStack::fire_bloom_target_size(rw, rh);
+    let fire_bloom_tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("fire-bloom-isolated-hdr"),
+        size: wgpu::Extent3d {
+            width: fire_bloom_width,
+            height: fire_bloom_height,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let fire_bloom_view = fire_bloom_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
     let depth_copy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("depth-copy-bg"),
         layout: if sample_count > 1 {
@@ -3508,6 +3945,9 @@ fn create_offscreen_targets(
         resolved_depth_tex,
         resolved_depth_view,
         vm_depth_view,
+        fire_bloom_width,
+        fire_bloom_height,
+        fire_bloom_view,
         depth_copy_bg,
         output_tex,
         output_view,
@@ -3632,6 +4072,7 @@ fn evaluate_cosmetic_weapon_skin(
     wpn: &GpuCosmeticModel,
     tracks: &ActiveWeaponTracks,
     weapon_world: Mat4,
+    charm_accel: Vec3,
 ) -> (Vec<Mat4>, Vec<[[f32; 4]; 4]>) {
     let bone_count = wpn.bone_names.len().max(1);
     let mut local = wpn.bone_bind.clone();
@@ -3703,7 +4144,7 @@ fn evaluate_cosmetic_weapon_skin(
             .parent_bone
             .and_then(|p| world.get(p).copied())
             .unwrap_or(Mat4::IDENTITY);
-        let delta = charm.evaluate_delta(weapon_world * parent_m, Vec3::ZERO);
+        let delta = charm.evaluate_delta(weapon_world * parent_m, charm_accel);
         if let Some(slot) = world.get_mut(charm.bone_index) {
             *slot = parent_m * delta * (parent_m.inverse() * *slot);
         }
@@ -3716,6 +4157,370 @@ fn evaluate_cosmetic_weapon_skin(
         })
         .collect();
     (world, palette)
+}
+
+struct OwnedSmokeVoxelCaster {
+    id: u64,
+    origin_source: [f32; 3],
+    opacity: f32,
+    core_runs: Vec<SmokeVoxelRun>,
+    expanded_runs: Vec<SmokeVoxelRun>,
+    revision: u64,
+}
+
+fn encode_dense_voxels_to_runs(grid: &[u8]) -> Vec<SmokeVoxelRun> {
+    let mut runs = Vec::new();
+    let len = grid.len().min(u16::MAX as usize);
+    let mut i = 0usize;
+    while i < len {
+        let d = grid[i];
+        if d == 0 {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < len && grid[i] == d && (i - start) < u16::MAX as usize {
+            i += 1;
+        }
+        runs.push(SmokeVoxelRun {
+            start: start as u16,
+            length: (i - start) as u16,
+            density: d,
+        });
+    }
+    runs
+}
+
+/// Exact CS2 blood impact height in Source units matching `968dc392:worldDecals.ts::hitgroupHeight`.
+fn blood_hitgroup_height(hitgroup: Option<u32>, headshot: bool, duck: f32) -> f32 {
+    let d = duck.clamp(0.0, 1.0);
+    if headshot || hitgroup == Some(1) {
+        64.0 - 18.0 * d
+    } else if hitgroup == Some(3) {
+        41.0 - 13.0 * d
+    } else if matches!(hitgroup, Some(6 | 7)) {
+        22.0 - 5.0 * d
+    } else if hitgroup == Some(8) {
+        58.0 - 16.0 * d
+    } else {
+        50.0 - 15.0 * d
+    }
+}
+
+fn event_birth_sec(ev_tick: f64, current_tick: f64, tick_rate: f64, decal_time_sec: f32) -> f32 {
+    if current_tick > 0.0 && ev_tick >= 0.0 {
+        (ev_tick / tick_rate.max(1.0)) as f32
+    } else {
+        decal_time_sec
+    }
+}
+
+fn build_kill_dedup_set(
+    events: &[RenderCombatEvent],
+    max_tick: f64,
+) -> HashSet<(i64, String, String)> {
+    let mut kills = HashSet::new();
+    for ev in events {
+        if let RenderCombatEvent::Kill {
+            tick: ev_tick,
+            victim_id,
+            attacker_id,
+            ..
+        } = ev
+            && *ev_tick <= max_tick
+        {
+            kills.insert((
+                ev_tick.round() as i64,
+                victim_id.clone(),
+                attacker_id.clone().unwrap_or_default(),
+            ));
+        }
+    }
+    kills
+}
+
+/// Resolves world-space `(impact_pos, shot_dir)` for a blood event using `hitgroupHeight`,
+/// victim duck / attacker eye offset, and matching replay bullet traces within ±1 tick
+/// (eye within 24u, segment impact within 22u, `968dc392:worldDecals.ts::bloodImpact`).
+#[allow(clippy::too_many_arguments)]
+fn resolve_blood_impact_and_dir(
+    snapshot: &SceneFrameSnapshot,
+    events: &[RenderCombatEvent],
+    ev_tick: f64,
+    current_tick: f64,
+    victim_id: &str,
+    attacker_id: Option<&str>,
+    victim_position: Option<[f32; 3]>,
+    attacker_position: Option<[f32; 3]>,
+    hitgroup: Option<u32>,
+    headshot: bool,
+) -> Option<(Vec3, Vec3)> {
+    const EYE_MATCH_RADIUS_SQ: f32 = 24.0 * 24.0;
+    const IMPACT_MATCH_RADIUS_SQ: f32 = 22.0 * 22.0;
+    const TRACE_OVERSHOOT: f32 = 24.0;
+
+    let victim_player = snapshot.players.iter().find(|p| p.id == victim_id);
+    let victim_feet = victim_position.or_else(|| victim_player.map(|p| p.position))?;
+    let victim_duck = victim_player.map_or(0.0, |p| p.duck);
+    let impact_src = Vec3::new(
+        victim_feet[0],
+        victim_feet[1],
+        victim_feet[2] + blood_hitgroup_height(hitgroup, headshot, victim_duck),
+    );
+
+    let attacker_player = attacker_id.and_then(|aid| snapshot.players.iter().find(|p| p.id == aid));
+    let attacker_feet = attacker_position.or_else(|| attacker_player.map(|p| p.position));
+
+    let mut final_impact_src = impact_src;
+    let mut dir_src = Vec3::ZERO;
+
+    if let Some(af) = attacker_feet
+        && attacker_id != Some(victim_id)
+    {
+        let attacker_duck = attacker_player.map_or(0.0, |p| p.duck);
+        let attacker_eye_off = attacker_player.and_then(|p| p.eye_offset_z);
+        let eye_src = Vec3::new(
+            af[0],
+            af[1],
+            af[2] + solve_pov_eye_height(attacker_duck, attacker_eye_off),
+        );
+
+        let mut best: Option<(f32, Vec3, Vec3)> = None;
+        let mut consider_trace = |start: [f32; 3], end: [f32; 3]| {
+            let origin = Vec3::from_array(start);
+            let eye_dist_sq = origin.distance_squared(eye_src);
+            if eye_dist_sq > EYE_MATCH_RADIUS_SQ {
+                return;
+            }
+            let delta = Vec3::from_array(end) - origin;
+            let len = delta.length();
+            if len < 1e-4 {
+                return;
+            }
+            let dir = delta / len;
+            let along = (impact_src - origin).dot(dir);
+            if along < 0.0 || along > len + TRACE_OVERSHOOT {
+                return;
+            }
+            let closest = origin + dir * along.min(len);
+            let miss_sq = closest.distance_squared(impact_src);
+            if miss_sq > IMPACT_MATCH_RADIUS_SQ {
+                return;
+            }
+            let score = eye_dist_sq + miss_sq;
+            if best.is_none_or(|(best_score, _, _)| score < best_score) {
+                best = Some((score, closest, dir));
+            }
+        };
+
+        for ev in events {
+            if let RenderCombatEvent::Impact {
+                tick: imp_tick,
+                start,
+                end,
+            } = ev
+                && (*imp_tick - ev_tick).abs() <= 1.0
+            {
+                consider_trace(*start, *end);
+            }
+        }
+        if (ev_tick - current_tick).abs() <= 1.0 {
+            for tr in &snapshot.tracers {
+                consider_trace(tr.start, tr.end);
+            }
+        }
+
+        if let Some((_, matched_pos, matched_dir)) = best {
+            final_impact_src = matched_pos;
+            dir_src = matched_dir;
+        } else {
+            dir_src = (impact_src - eye_src).normalize_or_zero();
+        }
+    }
+
+    let pos_world = source_to_world(final_impact_src.to_array());
+    let dir_world = if dir_src.length_squared() > 1e-4 {
+        source_dir_to_world(dir_src.to_array())
+    } else {
+        Vec3::ZERO
+    };
+    Some((pos_world, dir_world))
+}
+
+/// Deterministically replays a round's decal history up to `current_tick` (P0-12, P1-11, P0-3, P1-21).
+fn replay_decal_events(
+    decals: &mut WorldDecalSystem,
+    bvh: &WorldCollisionBvh,
+    events: &[RenderCombatEvent],
+    snapshot: &SceneFrameSnapshot,
+    current_tick: f64,
+    tick_rate: f64,
+    decal_time_sec: f32,
+) {
+    let kill_dedup = build_kill_dedup_set(events, current_tick);
+    // Deduplicate multiple Hurt events for the same `(tick, victim, attacker)` preferring headshot then higher damage.
+    let mut best_hurt_idx: HashMap<(i64, String, String), (usize, bool, f32)> = HashMap::new();
+    for (idx, ev) in events.iter().enumerate() {
+        if let RenderCombatEvent::Hurt {
+            tick: ev_tick,
+            victim_id,
+            attacker_id,
+            damage,
+            headshot,
+            ..
+        } = ev
+            && *ev_tick <= current_tick
+            && *damage > 0.0
+        {
+            let key = (
+                ev_tick.round() as i64,
+                victim_id.clone(),
+                attacker_id.clone().unwrap_or_default(),
+            );
+            if kill_dedup.contains(&key) {
+                continue;
+            }
+            let replace = match best_hurt_idx.get(&key) {
+                None => true,
+                Some(&(_, prev_hs, prev_dmg)) => {
+                    if *headshot == prev_hs {
+                        *damage > prev_dmg
+                    } else {
+                        *headshot
+                    }
+                }
+            };
+            if replace {
+                best_hurt_idx.insert(key, (idx, *headshot, *damage));
+            }
+        }
+    }
+
+    for (e_idx, ev) in events.iter().enumerate() {
+        match ev {
+            RenderCombatEvent::Impact {
+                tick: ev_tick,
+                start,
+                end,
+            } if *ev_tick <= current_tick => {
+                let s_w = source_to_world(*start);
+                let e_w = source_to_world(*end);
+                let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                decals.add_bullet_impact(bvh, s_w, e_w, None, seed);
+            }
+            RenderCombatEvent::Hurt {
+                tick: ev_tick,
+                victim_id,
+                attacker_id,
+                damage,
+                hitgroup,
+                headshot,
+                ..
+            } if *ev_tick <= current_tick => {
+                let key = (
+                    ev_tick.round() as i64,
+                    victim_id.clone(),
+                    attacker_id.clone().unwrap_or_default(),
+                );
+                if best_hurt_idx.get(&key).is_none_or(|&(idx, _, _)| idx != e_idx) {
+                    continue;
+                }
+                if let Some((v_pos, shot_dir)) = resolve_blood_impact_and_dir(
+                    snapshot,
+                    events,
+                    *ev_tick,
+                    current_tick,
+                    victim_id,
+                    attacker_id.as_deref(),
+                    None,
+                    None,
+                    Some(*hitgroup),
+                    *headshot,
+                ) {
+                    let birth_sec = event_birth_sec(*ev_tick, current_tick, tick_rate, decal_time_sec);
+                    let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                    decals.add_blood_splatter_at_time(
+                        bvh,
+                        v_pos,
+                        shot_dir,
+                        *damage,
+                        *headshot,
+                        false,
+                        birth_sec,
+                        seed,
+                    );
+                }
+            }
+            RenderCombatEvent::Kill {
+                tick: ev_tick,
+                victim_id,
+                attacker_id,
+                headshot,
+                hitgroup,
+                victim_position,
+                attacker_position,
+                ..
+            } if *ev_tick <= current_tick => {
+                if let Some((v_pos, shot_dir)) = resolve_blood_impact_and_dir(
+                    snapshot,
+                    events,
+                    *ev_tick,
+                    current_tick,
+                    victim_id,
+                    attacker_id.as_deref(),
+                    *victim_position,
+                    *attacker_position,
+                    *hitgroup,
+                    *headshot,
+                ) {
+                    let birth_sec = event_birth_sec(*ev_tick, current_tick, tick_rate, decal_time_sec);
+                    let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                    decals.add_blood_splatter_at_time(
+                        bvh,
+                        v_pos,
+                        shot_dir,
+                        100.0,
+                        *headshot,
+                        true,
+                        birth_sec,
+                        seed,
+                    );
+                }
+            }
+            RenderCombatEvent::GrenadeDetonate {
+                tick: ev_tick,
+                grenade,
+                position,
+                ..
+            } if *ev_tick <= current_tick => {
+                let pos_w = source_to_world(*position);
+                let kind = GrenadeKind::from_name(grenade);
+                let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                if kind == GrenadeKind::HeGrenade {
+                    decals.add_he_scorch(bvh, pos_w, 64.0, seed);
+                } else if matches!(kind, GrenadeKind::Molotov | GrenadeKind::Incendiary) {
+                    let birth_sec = event_birth_sec(*ev_tick, current_tick, tick_rate, decal_time_sec);
+                    decals.add_molotov_burn_cell(
+                        bvh,
+                        pos_w,
+                        birth_sec,
+                        Some(birth_sec + 7.0),
+                        seed,
+                    );
+                }
+            }
+            RenderCombatEvent::Bomb {
+                tick: ev_tick,
+                event,
+                position,
+            } if *ev_tick <= current_tick && event == "exploded" => {
+                let pos_w = source_to_world(*position);
+                let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
+                decals.add_he_scorch(bvh, pos_w, 96.0, seed);
+            }
+            _ => {}
+        }
+    }
 }
 
 fn pack_stickers(stickers: &[RenderStickerState]) -> [Option<[u32; 7]>; 5] {

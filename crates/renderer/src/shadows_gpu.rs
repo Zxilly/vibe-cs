@@ -3620,6 +3620,8 @@ mod tests {
             radius: 360.0,
             age_sec: 0.12,
             duration_sec: 0.85,
+            roof_clearance: f32::INFINITY,
+            roof_cover: 0.0,
         };
         let (_proj_carved, tile_carved) = project_smoke_voxels_to_tile(
             origin_src,

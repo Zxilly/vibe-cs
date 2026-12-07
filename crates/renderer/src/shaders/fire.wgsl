@@ -399,7 +399,16 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
     let particle_alpha = in.color.a;
 
     let texel = textureSample(sprite_tex, linear_clamp, in.uv);
-    let dfade = sprite_depth_fade(in.clip_pos.xy, in.view_depth, fade_width);
+    var depth_xy = in.clip_pos.xy;
+    if (bloom) {
+        let clip = frame.view_proj * vec4<f32>(in.world_pos, 1.0);
+        if (abs(clip.w) > 1e-5) {
+            let ndc = clip.xy / clip.w;
+            let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+            depth_xy = frame.viewport_rect.xy + uv * frame.viewport_rect.zw;
+        }
+    }
+    let dfade = sprite_depth_fade(depth_xy, in.view_depth, fade_width);
 
     var out_col: vec3<f32> = vec3<f32>(0.0);
     var out_str: f32 = 0.0;

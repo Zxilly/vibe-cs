@@ -1,4 +1,4 @@
-/** Typed Tauri IPC bridge to the native Rust Vulkan/DX12 wgpu 3D renderer. */
+/** Typed Tauri IPC bridge to the offscreen native Rust Vulkan/DX12 wgpu 3D renderer. */
 
 import type { Scene3DMode } from './types';
 
@@ -9,15 +9,6 @@ export interface NativeRendererInfo {
   readonly pipelineCompileMs: number;
   readonly loadedMap: string | null;
   readonly mapUploadMs: number | null;
-}
-
-export interface NativeViewportRect {
-  readonly x: number;
-  readonly y: number;
-  readonly width: number;
-  readonly height: number;
-  readonly visible: boolean;
-  readonly backdropRgba: readonly [number, number, number, number];
 }
 
 export interface NativeRenderQuality {
@@ -100,7 +91,7 @@ export type NativeCameraInput =
 export interface NativeScene3DApi {
   readonly available: boolean;
   readonly info: () => Promise<NativeRendererInfo>;
-  readonly setViewport: (rect: NativeViewportRect) => Promise<void>;
+  readonly renderFrame: (width: number, height: number) => Promise<ArrayBuffer>;
   readonly loadMap: (mapName: string) => Promise<number>;
   readonly unloadMap: () => Promise<void>;
   readonly setFrame: (snapshot: NativeSceneFrameSnapshot) => Promise<void>;
@@ -120,6 +111,19 @@ function getTauriInternals(): TauriInternals | null {
 }
 
 let testOverrideApi: NativeScene3DApi | null = null;
+let cachedTauriApi: { readonly internals: TauriInternals; readonly api: NativeScene3DApi } | null = null;
+
+const UNAVAILABLE_API: NativeScene3DApi = {
+  available: false,
+  info: () => Promise.reject(new Error('Native 3D renderer requires the Vibe CS desktop shell')),
+  renderFrame: () => Promise.resolve(new ArrayBuffer(0)),
+  loadMap: () => Promise.reject(new Error('Native 3D renderer requires the Vibe CS desktop shell')),
+  unloadMap: () => Promise.resolve(),
+  setFrame: () => Promise.resolve(),
+  cameraInput: () => Promise.resolve(),
+  setQuality: () => Promise.resolve(),
+  pickPlayer: () => Promise.resolve(null),
+};
 
 /** Test-only injection seam for unit/interaction tests without a live Tauri window. */
 export function setNativeScene3DApiForTests(api: NativeScene3DApi | null): void {
@@ -130,22 +134,15 @@ export function getNativeScene3DApi(): NativeScene3DApi {
   if (testOverrideApi !== null) return testOverrideApi;
   const internals = getTauriInternals();
   if (internals === null) {
-    return {
-      available: false,
-      info: () => Promise.reject(new Error('Native 3D renderer requires the Vibe CS desktop shell')),
-      setViewport: () => Promise.resolve(),
-      loadMap: () => Promise.reject(new Error('Native 3D renderer requires the Vibe CS desktop shell')),
-      unloadMap: () => Promise.resolve(),
-      setFrame: () => Promise.resolve(),
-      cameraInput: () => Promise.resolve(),
-      setQuality: () => Promise.resolve(),
-      pickPlayer: () => Promise.resolve(null),
-    };
+    return UNAVAILABLE_API;
   }
-  return {
+  if (cachedTauriApi !== null && cachedTauriApi.internals === internals) {
+    return cachedTauriApi.api;
+  }
+  const api: NativeScene3DApi = {
     available: true,
     info: () => internals.invoke<NativeRendererInfo>('scene3d_info'),
-    setViewport: (rect) => internals.invoke<void>('scene3d_set_viewport', { rect }),
+    renderFrame: (width, height) => internals.invoke<ArrayBuffer>('scene3d_render_frame', { width, height }),
     loadMap: (mapName) => internals.invoke<number>('scene3d_load_map', { mapName }),
     unloadMap: () => internals.invoke<void>('scene3d_unload_map'),
     setFrame: (snapshot) => internals.invoke<void>('scene3d_set_frame', { snapshot }),
@@ -153,37 +150,6 @@ export function getNativeScene3DApi(): NativeScene3DApi {
     setQuality: (quality) => internals.invoke<void>('scene3d_set_quality', { quality }),
     pickPlayer: (u, v) => internals.invoke<string | null>('scene3d_pick_player', { u, v }),
   };
-}
-
-let activeTransparentCount = 0;
-
-/** Ref-counted toggle for the transparent WebView2 punch-through root style. */
-export function acquireNativeViewportTransparency(): () => void {
-  if (typeof document === 'undefined') return () => {};
-  activeTransparentCount += 1;
-  document.documentElement.dataset.native3dActive = 'true';
-  return () => {
-    activeTransparentCount = Math.max(0, activeTransparentCount - 1);
-    if (activeTransparentCount === 0) {
-      delete document.documentElement.dataset.native3dActive;
-    }
-  };
-}
-
-/** Reads the current theme `--color-bg` as linear RGBA floats for the native swapchain clear color. */
-export function readThemeBackdropRgba(): readonly [number, number, number, number] {
-  if (typeof document === 'undefined' || typeof getComputedStyle !== 'function') {
-    return [1, 1, 1, 1];
-  }
-  const raw = getComputedStyle(document.documentElement).getPropertyValue('--color-bg').trim();
-  const hex = /^#([0-9a-f]{6})$/iu.exec(raw);
-  if (hex !== null) {
-    const n = Number.parseInt(hex[1]!, 16);
-    const toLinear = (byte: number) => {
-      const s = byte / 255;
-      return s <= 0.04045 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-    };
-    return [toLinear((n >> 16) & 0xff), toLinear((n >> 8) & 0xff), toLinear(n & 0xff), 1];
-  }
-  return [1, 1, 1, 1];
+  cachedTauriApi = { internals, api };
+  return api;
 }

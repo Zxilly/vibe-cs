@@ -22,9 +22,7 @@ import type {
 } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type TickRange } from '../map/replayModel';
 import {
-  acquireNativeViewportTransparency,
   getNativeScene3DApi,
-  readThemeBackdropRgba,
   type NativeBombState,
   type NativeCameraSample,
   type NativePlayerState,
@@ -256,6 +254,21 @@ function buildFrameSnapshot(
   };
 }
 
+function paintFramePacket(canvas: HTMLCanvasElement, buffer: ArrayBuffer): boolean {
+  if (buffer.byteLength < 8) return false;
+  const header = new Uint32Array(buffer, 0, 2);
+  const width = header[0] ?? 0;
+  const height = header[1] ?? 0;
+  if (width < 2 || height < 2 || buffer.byteLength < 8 + width * height * 4) return false;
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  const ctx = canvas.getContext('2d', { alpha: false });
+  if (ctx === null) return false;
+  const pixels = new Uint8ClampedArray(buffer, 8, width * height * 4);
+  ctx.putImageData(new ImageData(pixels, width, height), 0, 0);
+  return true;
+}
+
 export interface Scene3DViewProps {
   readonly mapName: string | null;
   readonly frames: readonly ReplayFrameRecord[];
@@ -335,6 +348,13 @@ export function Scene3DView({
   const setCutaway = onCutawayChange ?? setInternalCutaway;
 
   const viewportRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const sizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const pumpRef = useRef<{ inFlight: boolean; dirty: boolean; disposed: boolean }>({
+    inFlight: false,
+    dirty: false,
+    disposed: false,
+  });
   const dragRef = useRef<{ pointerId: number; button: number; x: number; y: number; moved: boolean } | null>(null);
   const pressedKeysRef = useRef<Set<string>>(new Set());
 
@@ -353,75 +373,114 @@ export function Scene3DView({
   const errorText = activeMapKey !== null && mapLoad.requestKey === activeMapKey ? mapLoad.error : null;
   const rendererInfo = activeMapKey !== null && mapLoad.requestKey === activeMapKey ? mapLoad.info : null;
 
-  // Enable transparent WebView2 root punch-through while this native viewport is visible.
+  const visibleRef = useRef(visibleViewport);
   useLayoutEffect(() => {
-    if (!visibleViewport || !api.available) return;
-    return acquireNativeViewportTransparency();
-  }, [visibleViewport, api.available]);
+    visibleRef.current = visibleViewport;
+  });
 
-  // Sync native viewport rectangle (physical pixels) on layout / resize / scroll.
-  const syncViewportRect = useCallback(() => {
-    if (!api.available) return;
-    const el = viewportRef.current;
-    const backdropRgba = readThemeBackdropRgba();
-    if (!visibleViewport || el === null) {
-      void api.setViewport({ x: 0, y: 0, width: 0, height: 0, visible: false, backdropRgba });
+  useEffect(() => {
+    const pump = pumpRef.current;
+    pump.disposed = false;
+    return () => {
+      pump.disposed = true;
+      pump.dirty = false;
+    };
+  }, []);
+
+  // Coalesced offscreen frame pump: never stacks overlapping IPC calls and stays 0% idle when static.
+  const requestRender = useCallback(() => {
+    if (!api.available || !visibleRef.current) return;
+    const pump = pumpRef.current;
+    if (pump.disposed) return;
+    if (pump.inFlight) {
+      pump.dirty = true;
       return;
     }
-    const r = el.getBoundingClientRect();
-    const dpr = window.devicePixelRatio || 1;
-    void api.setViewport({
-      x: Math.max(0, Math.round(r.left * dpr)),
-      y: Math.max(0, Math.round(r.top * dpr)),
-      width: Math.max(0, Math.round(r.width * dpr)),
-      height: Math.max(0, Math.round(r.height * dpr)),
-      visible: r.width >= 2 && r.height >= 2,
-      backdropRgba,
-    });
-  }, [api, visibleViewport]);
+    const { width, height } = sizeRef.current;
+    if (width < 2 || height < 2) return;
+    pump.inFlight = true;
+    pump.dirty = false;
 
+    const drain = () => {
+      const dims = sizeRef.current;
+      if (pump.disposed || !visibleRef.current || dims.width < 2 || dims.height < 2) {
+        pump.inFlight = false;
+        pump.dirty = false;
+        return;
+      }
+      void api
+        .renderFrame(dims.width, dims.height)
+        .then((packet) => {
+          if (!pump.disposed && canvasRef.current !== null && packet instanceof ArrayBuffer) {
+            paintFramePacket(canvasRef.current, packet);
+          }
+        })
+        .catch(() => {
+          // Renderer temporarily unavailable (e.g. shutting down).
+        })
+        .finally(() => {
+          if (pump.dirty && !pump.disposed && visibleRef.current) {
+            pump.dirty = false;
+            drain();
+          } else {
+            pump.inFlight = false;
+          }
+        });
+    };
+
+    drain();
+  }, [api]);
+
+  // Track viewport size in physical pixels and re-render cleanly on resize.
   useLayoutEffect(() => {
-    syncViewportRect();
     const el = viewportRef.current;
     if (el === null || !api.available) return;
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => syncViewportRect());
+    const measure = () => {
+      const r = el.getBoundingClientRect();
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      const nextW = Math.max(0, Math.round(r.width * dpr));
+      const nextH = Math.max(0, Math.round(r.height * dpr));
+      if (nextW !== sizeRef.current.width || nextH !== sizeRef.current.height) {
+        sizeRef.current = { width: nextW, height: nextH };
+        if (nextW >= 2 && nextH >= 2) {
+          requestRender();
+        }
+      }
+    };
+    measure();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => measure());
     ro?.observe(el);
-    window.addEventListener('resize', syncViewportRect);
-    window.addEventListener('scroll', syncViewportRect, true);
+    window.addEventListener('resize', measure);
     return () => {
       ro?.disconnect();
-      window.removeEventListener('resize', syncViewportRect);
-      window.removeEventListener('scroll', syncViewportRect, true);
-      void api.setViewport({
-        x: 0,
-        y: 0,
-        width: 0,
-        height: 0,
-        visible: false,
-        backdropRgba: readThemeBackdropRgba(),
-      });
+      window.removeEventListener('resize', measure);
     };
-  }, [api, syncViewportRect]);
+  }, [api.available, visibleViewport, requestRender]);
 
-  // Push render quality settings directly to Rust.
+  // Push render quality settings directly to Rust and trigger a fresh frame.
   useEffect(() => {
     if (!api.available) return;
-    void api.setQuality(toNativeRenderQuality(quality));
-  }, [api, quality]);
+    void api.setQuality(toNativeRenderQuality(quality)).then(() => requestRender());
+  }, [api, quality, requestRender]);
+
+  const onRendererReadyChangeRef = useRef(onRendererReadyChange);
+  useLayoutEffect(() => {
+    onRendererReadyChangeRef.current = onRendererReadyChange;
+  });
 
   // Load map directly inside Rust (zero binary transfer through WebView2).
   useEffect(() => {
     if (!api.available) {
-      onRendererReadyChange?.(false);
+      onRendererReadyChangeRef.current?.(false);
       return;
     }
     if (mapName === null || activeMapKey === null) {
-      void api.unloadMap();
-      onRendererReadyChange?.(true);
+      void api.unloadMap().then(() => requestRender());
+      onRendererReadyChangeRef.current?.(true);
       return;
     }
     let cancelled = false;
-    onRendererReadyChange?.(false);
+    onRendererReadyChangeRef.current?.(false);
     void (async () => {
       try {
         await api.loadMap(mapName);
@@ -429,8 +488,8 @@ export function Scene3DView({
         const info = await api.info().catch(() => null);
         if (cancelled) return;
         setMapLoad({ requestKey: activeMapKey, status: 'ready', error: null, info });
-        onRendererReadyChange?.(true);
-        syncViewportRect();
+        onRendererReadyChangeRef.current?.(true);
+        requestRender();
       } catch (err) {
         if (cancelled) return;
         setMapLoad({
@@ -439,19 +498,19 @@ export function Scene3DView({
           error: err instanceof Error ? err.message : String(err),
           info: null,
         });
-        onRendererReadyChange?.(false);
+        onRendererReadyChangeRef.current?.(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [api, mapName, activeMapKey, onRendererReadyChange, syncViewportRect]);
+  }, [api, mapName, activeMapKey, requestRender]);
 
   // Reset camera when parent bumps resetToken.
   useEffect(() => {
     if (resetToken <= 0 || !api.available) return;
-    void api.cameraInput({ kind: 'reset' });
-  }, [api, resetToken]);
+    void api.cameraInput({ kind: 'reset' }).then(() => requestRender());
+  }, [api, resetToken, requestRender]);
 
   // Push per-frame replay snapshot (continuous rAF when playing or WASD flying; immediate on seek/props).
   const stateRef = useRef({
@@ -518,10 +577,11 @@ export function Scene3DView({
         s.cutaway,
       );
       void api.setFrame(snapshot).then(() => {
+        requestRender();
         s.onFramePresented?.(currentTick);
       });
     },
-    [api],
+    [api, requestRender],
   );
 
   useEffect(() => {
@@ -564,7 +624,7 @@ export function Scene3DView({
         const right = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
         const up = (keys.has('KeyE') || keys.has('Space') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
         if (forward !== 0 || right !== 0 || up !== 0) {
-          void api.cameraInput({ kind: 'move', forward, right, up, dt });
+          void api.cameraInput({ kind: 'move', forward, right, up, dt }).then(() => requestRender());
         }
       }
       if (playing || keys.size > 0) {
@@ -596,7 +656,7 @@ export function Scene3DView({
       window.removeEventListener('keyup', onKeyUp);
       keys.clear();
     };
-  }, [active, api, playing, pushFrame]);
+  }, [active, api, playing, pushFrame, requestRender]);
 
   const handlePointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (!api.available || mode === SCENE3D_MODES.camera) return;
@@ -619,9 +679,9 @@ export function Scene3DView({
     drag.x = event.clientX;
     drag.y = event.clientY;
     if (drag.button === 2 || drag.button === 1 || event.shiftKey) {
-      void api.cameraInput({ kind: 'pan', dx, dy });
+      void api.cameraInput({ kind: 'pan', dx, dy }).then(() => requestRender());
     } else {
-      void api.cameraInput({ kind: 'orbit', dx, dy });
+      void api.cameraInput({ kind: 'orbit', dx, dy }).then(() => requestRender());
     }
   };
 
@@ -646,7 +706,7 @@ export function Scene3DView({
 
   const handleWheel = (event: ReactWheelEvent<HTMLDivElement>) => {
     if (!api.available || mode === SCENE3D_MODES.camera) return;
-    void api.cameraInput({ kind: 'zoom', delta: event.deltaY });
+    void api.cameraInput({ kind: 'zoom', delta: event.deltaY }).then(() => requestRender());
   };
 
   const renderTopBar = showTopBar ?? showControls;
@@ -654,8 +714,7 @@ export function Scene3DView({
   return (
     <div
       className={cn(
-        'relative flex min-h-0 flex-1 flex-col overflow-hidden select-none',
-        api.available && visibleViewport ? 'bg-transparent' : 'bg-media text-on-media',
+        'relative flex min-h-0 flex-1 flex-col overflow-hidden select-none bg-media text-on-media',
         className,
       )}
       style={frameStyle}
@@ -673,7 +732,9 @@ export function Scene3DView({
                 const value = event.currentTarget.value;
                 if (isScene3DMode(value)) {
                   setMode(value);
-                  if (api.available) void api.cameraInput({ kind: 'setMode', mode: value });
+                  if (api.available) {
+                    void api.cameraInput({ kind: 'setMode', mode: value }).then(() => requestRender());
+                  }
                 }
               }}
             >
@@ -688,7 +749,9 @@ export function Scene3DView({
               variant="ghost"
               size="sm"
               onClick={() => {
-                if (api.available) void api.cameraInput({ kind: 'reset' });
+                if (api.available) {
+                  void api.cameraInput({ kind: 'reset' }).then(() => requestRender());
+                }
               }}
             >
               <Trans>重置视角</Trans>
@@ -705,15 +768,14 @@ export function Scene3DView({
         </div>
       )}
 
-      {/* Native Vulkan wgpu punch-through viewport surface */}
+      {/* Offscreen Vulkan wgpu frame presentation surface */}
       <div
         ref={viewportRef}
         role={mode === SCENE3D_MODES.camera ? 'img' : 'application'}
         aria-label={t`3D 原生地图视图`}
-        data-native-3d-viewport=""
+        data-native-3d-viewport={api.available && visibleViewport ? 'visible' : 'hidden'}
         className={cn(
-          'relative min-h-0 flex-1 outline-none',
-          api.available && visibleViewport ? 'bg-transparent' : 'bg-media',
+          'relative min-h-0 flex-1 bg-media outline-none',
           mode !== SCENE3D_MODES.camera ? 'cursor-grab active:cursor-grabbing' : '',
         )}
         onPointerDown={handlePointerDown}
@@ -722,6 +784,12 @@ export function Scene3DView({
         onContextMenu={(event) => event.preventDefault()}
         onWheel={handleWheel}
       >
+        <canvas
+          ref={canvasRef}
+          className="block size-full"
+          aria-hidden="true"
+        />
+
         {!api.available && (
           <div className="absolute inset-0 grid place-items-center bg-media p-6 text-center text-sm text-on-media">
             <p className="max-w-md rounded-md border border-media-divider bg-media/90 px-4 py-3">

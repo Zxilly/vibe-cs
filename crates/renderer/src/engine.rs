@@ -1,5 +1,5 @@
-//! Native `wgpu` rendering engine supporting both Tauri window surfaces (transparent punch-through
-//! viewport scissor) and headless offscreen PNG rendering for automated testing/verification.
+//! Persistent offscreen native `wgpu` rendering engine producing RGBA8 frame packets for
+//! Tauri binary IPC presentation and headless PNG verification.
 
 use std::path::Path;
 
@@ -22,37 +22,6 @@ use crate::{
     },
 };
 
-/// Screen-space viewport rectangle inside the Tauri window (physical pixels).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ViewportRect {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-    pub visible: bool,
-    /// Opaque window backdrop color outside the 3D viewport so transparent WebView2 never bleeds desktop wallpaper.
-    #[serde(default = "default_backdrop_rgba")]
-    pub backdrop_rgba: [f32; 4],
-}
-
-const fn default_backdrop_rgba() -> [f32; 4] {
-    [1.0, 1.0, 1.0, 1.0]
-}
-
-impl Default for ViewportRect {
-    fn default() -> Self {
-        Self {
-            x: 0,
-            y: 0,
-            width: 1280,
-            height: 720,
-            visible: false,
-            backdrop_rgba: default_backdrop_rgba(),
-        }
-    }
-}
-
 /// Render quality settings synchronized with the frontend quality popover.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -73,10 +42,14 @@ impl Default for RenderQuality {
 struct OffscreenTargets {
     width: u32,
     height: u32,
+    padded_bpr: u32,
     msaa_hdr_view: wgpu::TextureView,
     resolve_hdr_view: wgpu::TextureView,
     depth_view: wgpu::TextureView,
     post_bg: wgpu::BindGroup,
+    output_tex: wgpu::Texture,
+    output_view: wgpu::TextureView,
+    staging_buf: wgpu::Buffer,
 }
 
 /// Core stateful native `wgpu` 3D renderer.
@@ -88,13 +61,13 @@ pub struct NativeSceneEngine {
     pub map: Option<GpuMapScene>,
     pub map_name: Option<String>,
     pub snapshot: SceneFrameSnapshot,
-    pub viewport: ViewportRect,
     output_format: wgpu::TextureFormat,
     post_uniform_buf: wgpu::Buffer,
     post_sampler: wgpu::Sampler,
     prim_uniform_buf: wgpu::Buffer,
     prim_bg: wgpu::BindGroup,
     targets: Option<OffscreenTargets>,
+    last_aspect: f32,
     elapsed_sec: f32,
 }
 
@@ -104,19 +77,19 @@ impl std::fmt::Debug for NativeSceneEngine {
             .field("adapter", &self.gpu.adapter_name)
             .field("backend", &self.gpu.backend)
             .field("map_name", &self.map_name)
-            .field("viewport", &self.viewport)
+            .field("last_aspect", &self.last_aspect)
             .finish_non_exhaustive()
     }
 }
 
 impl NativeSceneEngine {
-    /// Creates a headless engine (ideal for automated tests, benchmarks, and thumbnail renders).
+    /// Creates an offscreen native Vulkan/DX12/Metal engine backed by the disk pipeline cache.
     pub fn new_headless(cache_dir: Option<&Path>) -> Result<Self, GpuError> {
-        let gpu = GpuContext::new(cache_dir, None)?;
+        let gpu = GpuContext::new(cache_dir)?;
         Ok(Self::from_gpu(gpu, wgpu::TextureFormat::Rgba8UnormSrgb))
     }
 
-    /// Creates an engine paired with a live window `wgpu::Surface` format.
+    /// Creates an engine using an initialized [`GpuContext`] and target RGBA8 format.
     pub fn from_gpu(gpu: GpuContext, output_format: wgpu::TextureFormat) -> Self {
         let pipelines = PipelineSet::new(&gpu, output_format);
         let post_uniform_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -163,13 +136,13 @@ impl NativeSceneEngine {
             map: None,
             map_name: None,
             snapshot: SceneFrameSnapshot::default(),
-            viewport: ViewportRect::default(),
             output_format,
             post_uniform_buf,
             post_sampler,
             prim_uniform_buf,
             prim_bg,
             targets: None,
+            last_aspect: 16.0 / 9.0,
             elapsed_sec: 0.0,
         }
     }
@@ -200,14 +173,13 @@ impl NativeSceneEngine {
     }
 
     pub fn pick_player_at(&self, u: f32, v: f32) -> Option<String> {
-        let aspect = self.viewport.width.max(1) as f32 / self.viewport.height.max(1) as f32;
-        let (origin, dir) = self.camera.ray_from_uv(u, v, aspect);
+        let (origin, dir) = self.camera.ray_from_uv(u, v, self.last_aspect);
         pick_player(&self.snapshot, origin, dir)
     }
 
     fn ensure_targets(&mut self, width: u32, height: u32) {
-        let w = width.max(1);
-        let h = height.max(1);
+        let w = width.max(2);
+        let h = height.max(2);
         if self.targets.as_ref().is_some_and(|t| t.width == w && t.height == h) {
             return;
         }
@@ -251,6 +223,26 @@ impl NativeSceneEngine {
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
+        let output_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("offscreen-output"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.output_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let unpadded_bpr = w * 4;
+        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+        let staging_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("offscreen-readback"),
+            size: u64::from(padded_bpr) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
         let resolve_hdr_view = resolve_hdr.create_view(&wgpu::TextureViewDescriptor::default());
         let post_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("post-bg"),
@@ -270,69 +262,32 @@ impl NativeSceneEngine {
                 },
             ],
         });
+        let output_view = output_tex.create_view(&wgpu::TextureViewDescriptor::default());
         self.targets = Some(OffscreenTargets {
             width: w,
             height: h,
+            padded_bpr,
             msaa_hdr_view: msaa_hdr.create_view(&wgpu::TextureViewDescriptor::default()),
             resolve_hdr_view,
             depth_view: depth.create_view(&wgpu::TextureViewDescriptor::default()),
             post_bg,
+            output_tex,
+            output_view,
+            staging_buf,
         });
     }
 
-    /// Renders the current scene into `target_view`, scissored to `rect` inside a full-window target.
-    pub fn render_to_view(
-        &mut self,
-        target_view: &wgpu::TextureView,
-        surface_width: u32,
-        surface_height: u32,
-        rect: ViewportRect,
-        dt_sec: f32,
-    ) {
+    /// Renders a single offscreen frame scaled by `self.quality.resolution_scale` and returns a
+    /// binary packet `[width_u32_le, height_u32_le, ...tightly_packed_rgba8]` ready for zero-copy
+    /// Tauri binary IPC into a frontend `<canvas>`.
+    pub fn render_frame_packet(&mut self, css_width: u32, css_height: u32, dt_sec: f32) -> Vec<u8> {
         self.elapsed_sec += dt_sec;
 
-        let clamped_x = rect.x.min(surface_width.saturating_sub(1));
-        let clamped_y = rect.y.min(surface_height.saturating_sub(1));
-        let clamped_w = rect.width.min(surface_width.saturating_sub(clamped_x));
-        let clamped_h = rect.height.min(surface_height.saturating_sub(clamped_y));
-
-        let bg_clear = wgpu::Color {
-            r: f64::from(rect.backdrop_rgba[0]),
-            g: f64::from(rect.backdrop_rgba[1]),
-            b: f64::from(rect.backdrop_rgba[2]),
-            a: f64::from(rect.backdrop_rgba[3]),
-        };
-
-        if !rect.visible || clamped_w < 2 || clamped_h < 2 {
-            let mut encoder = self
-                .gpu
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("vibe-cs-clear-encoder"),
-                });
-            {
-                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("clear-backdrop"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(bg_clear),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    ..Default::default()
-                });
-            }
-            self.gpu.queue.submit(Some(encoder.finish()));
-            return;
-        }
-
         let scale = self.quality.resolution_scale.clamp(0.5, 1.5);
-        let render_w = ((clamped_w as f32 * scale).round() as u32).clamp(2, 4096);
-        let render_h = ((clamped_h as f32 * scale).round() as u32).clamp(2, 4096);
+        let render_w = ((css_width.max(2) as f32 * scale).round() as u32).clamp(2, 2560);
+        let render_h = ((css_height.max(2) as f32 * scale).round() as u32).clamp(2, 1440);
+        let aspect = render_w as f32 / render_h as f32;
+        self.last_aspect = aspect;
         self.ensure_targets(render_w, render_h);
 
         let device = &self.gpu.device;
@@ -341,7 +296,6 @@ impl NativeSceneEngine {
             label: Some("vibe-cs-frame-encoder"),
         });
 
-        let aspect = clamped_w as f32 / clamped_h as f32;
         let cam = self.camera.matrices(aspect);
         let clip_plane = cutaway_clip_plane(&self.snapshot);
 
@@ -532,128 +486,94 @@ impl NativeSceneEngine {
             }
         }
 
-        // Pass 3: Tonemap HDR into the scissored viewport rect on the output target.
+        // Pass 3: Tonemap HDR into the persistent offscreen RGBA8 target.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("post-tonemap-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
+                    view: &targets.output_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(bg_clear),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.067,
+                            g: 0.094,
+                            b: 0.153,
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: None,
                 ..Default::default()
             });
-            pass.set_viewport(
-                clamped_x as f32,
-                clamped_y as f32,
-                clamped_w as f32,
-                clamped_h as f32,
-                0.0,
-                1.0,
-            );
-            pass.set_scissor_rect(clamped_x, clamped_y, clamped_w, clamped_h);
             pass.set_pipeline(&self.pipelines.post);
             pass.set_bind_group(0, &targets.post_bg, &[]);
             pass.draw(0..3, 0..1);
         }
 
-        queue.submit(Some(encoder.finish()));
-    }
-
-    /// Renders a headless frame at `width x height` and returns tightly packed RGBA8 pixels.
-    pub fn render_headless_rgba(&mut self, width: u32, height: u32) -> Vec<u8> {
-        let tex = self.gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("headless-output"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.output_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let rect = ViewportRect {
-            x: 0,
-            y: 0,
-            width,
-            height,
-            visible: true,
-            backdrop_rgba: [0.067, 0.094, 0.153, 1.0],
-        };
-        self.render_to_view(&view, width, height, rect, 0.016);
-
-        let unpadded_bpr = width * 4;
-        let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-        let padded_bpr = unpadded_bpr.div_ceil(align) * align;
-        let staging = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("headless-readback"),
-            size: u64::from(padded_bpr) * u64::from(height),
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("headless-copy"),
-        });
-        enc.copy_texture_to_buffer(
-            tex.as_image_copy(),
+        encoder.copy_texture_to_buffer(
+            targets.output_tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
-                buffer: &staging,
+                buffer: &targets.staging_buf,
                 layout: wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(padded_bpr),
-                    rows_per_image: Some(height),
+                    bytes_per_row: Some(targets.padded_bpr),
+                    rows_per_image: Some(render_h),
                 },
             },
             wgpu::Extent3d {
-                width,
-                height,
+                width: render_w,
+                height: render_h,
                 depth_or_array_layers: 1,
             },
         );
-        self.gpu.queue.submit(Some(enc.finish()));
+        queue.submit(Some(encoder.finish()));
 
-        let slice = staging.slice(..);
+        let slice = targets.staging_buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
         slice.map_async(wgpu::MapMode::Read, move |res| {
             let _ = tx.send(res);
         });
-        let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        let _ = device.poll(wgpu::PollType::wait_indefinitely());
         let _ = rx.recv();
 
+        let unpadded_bpr = (render_w * 4) as usize;
+        let padded_bpr = targets.padded_bpr as usize;
+        let mut packet = Vec::with_capacity(8 + unpadded_bpr * render_h as usize);
+        packet.extend_from_slice(&render_w.to_le_bytes());
+        packet.extend_from_slice(&render_h.to_le_bytes());
+
         let mapped = slice.get_mapped_range().expect("mapped staging buffer");
-        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-        for row in 0..height as usize {
-            let start = row * padded_bpr as usize;
-            rgba.extend_from_slice(&mapped[start..start + unpadded_bpr as usize]);
+        if padded_bpr == unpadded_bpr {
+            packet.extend_from_slice(&mapped[..unpadded_bpr * render_h as usize]);
+        } else {
+            for row in 0..render_h as usize {
+                let start = row * padded_bpr;
+                packet.extend_from_slice(&mapped[start..start + unpadded_bpr]);
+            }
         }
         drop(mapped);
-        staging.unmap();
-        rgba
+        targets.staging_buf.unmap();
+        packet
     }
 
     /// Renders a headless frame and writes it to a PNG file on disk.
     pub fn render_headless_png(&mut self, width: u32, height: u32, path: &Path) -> std::io::Result<()> {
-        let rgba = self.render_headless_rgba(width, height);
+        let packet = self.render_frame_packet(width, height, 0.016);
+        let actual_w = u32::from_le_bytes([packet[0], packet[1], packet[2], packet[3]]);
+        let actual_h = u32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let file = std::fs::File::create(path)?;
-        let mut encoder = png::Encoder::new(file, width, height);
+        let mut encoder = png::Encoder::new(file, actual_w, actual_h);
         encoder.set_color(png::ColorType::Rgba);
         encoder.set_depth(png::BitDepth::Eight);
         let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
-        writer.write_image_data(&rgba).map_err(std::io::Error::other)
+        writer
+            .write_image_data(&packet[8..])
+            .map_err(std::io::Error::other)
     }
 
     pub fn format(&self) -> wgpu::TextureFormat {

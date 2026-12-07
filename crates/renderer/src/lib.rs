@@ -5,8 +5,9 @@
 //!   zero intermediate binary serialization or JS/IPC copies.
 //! - Uses a compact set of 12 precompiled native WGSL pipelines backed by a persistent disk
 //!   `wgpu::PipelineCache` (Vulkan `VkPipelineCache`) for millisecond warm starts.
-//! - Renders natively into a Tauri v2 window surface underneath a transparent WebView2 UI
-//!   (scissored to the active 3D viewport rectangle) or headlessly to PNG/RGBA for tests.
+//! - Renders offscreen on a dedicated native Vulkan thread into persistent RGBA8 targets and
+//!   streams raw binary frame packets over Tauri IPC directly to a normal `<canvas>`, eliminating
+//!   transparent-window HWND compositing and airspace bugs.
 
 pub mod camera;
 pub mod engine;
@@ -17,7 +18,7 @@ pub mod pipelines;
 pub mod scene;
 
 pub use camera::{CameraMode, CameraRig};
-pub use engine::{NativeSceneEngine, RenderQuality, ViewportRect};
+pub use engine::{NativeSceneEngine, RenderQuality};
 pub use gpu::{GpuContext, GpuError};
 pub use host::{CameraInput, NativeViewportHost, RendererInfo};
 pub use scene::{
@@ -96,23 +97,40 @@ mod tests {
 
         let upload_ms = engine.load_map_scene("de_inferno".to_owned(), &scene);
 
+        // 1) Verify the default initial `frame_bounds` camera (exact view shown when opening a map).
+        let default_png = std::env::temp_dir().join("vibe-cs-inferno-default-camera.png");
+        engine
+            .render_headless_png(1280, 720, &default_png)
+            .expect("render default camera png");
+        assert!(std::fs::metadata(&default_png).expect("default png meta").len() > 20_000);
+
+        // 2) Benchmark 10 steady-state persistent offscreen frames (exact runtime IPC path).
+        let t_steady = Instant::now();
+        let mut last_packet_len = 0usize;
+        for _ in 0..10 {
+            let packet = engine.render_frame_packet(1280, 720, 0.016);
+            last_packet_len = packet.len();
+        }
+        let steady_avg_ms = t_steady.elapsed().as_secs_f64() * 1000.0 / 10.0;
+        assert_eq!(last_packet_len, 8 + 1280 * 720 * 4);
+
+        // 3) Render a close-up street view as well.
         let eye = camera::source_to_world([1860.0, 420.0, 220.0]);
         let target = camera::source_to_world([1450.0, 450.0, 140.0]);
         engine.camera.eye_override = Some((eye, target, 68.0));
 
-        let t_frame = Instant::now();
         let out_png = std::env::temp_dir().join("vibe-cs-inferno-vpk-direct.png");
         engine
             .render_headless_png(1280, 720, &out_png)
             .expect("render png");
-        let frame_ms = t_frame.elapsed().as_secs_f64() * 1000.0;
         let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
         eprintln!(
-            "[INFERNO VPK->GPU] pipelines={:.1}ms vpk_parse={vpk_ms:.1}ms gpu_upload={upload_ms:.1}ms frame1+readback={frame_ms:.1}ms total={total_ms:.1}ms tris={} batches={} tex={} png={}",
+            "[INFERNO VPK->GPU] pipelines={:.1}ms vpk_parse={vpk_ms:.1}ms gpu_upload={upload_ms:.1}ms steady_1280x720_avg={steady_avg_ms:.2}ms total={total_ms:.1}ms tris={} batches={} tex={} default_png={} street_png={}",
             engine.pipelines.compile_ms,
             scene.report.triangles,
             scene.batches.len(),
             scene.textures.len(),
+            default_png.display(),
             out_png.display()
         );
         assert!(out_png.exists());

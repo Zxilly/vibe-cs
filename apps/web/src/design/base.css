@@ -93,15 +93,6 @@
     isolation: isolate;
   }
 
-  /* When the native Rust Vulkan 3D viewport is visible underneath WebView2, keep only the
-     root document backdrop transparent so the scissored 3D viewport punches cleanly through
-     while every UI panel, sidebar, popover, and modal floats on top with its own surface. */
-  :root[data-native-3d-active='true'],
-  :root[data-native-3d-active='true'] body,
-  :root[data-native-3d-active='true'] [data-app-shell] {
-    background: transparent !important;
-  }
-
   /* — type — */
 
   /* Heading level stays a semantic choice; type size stays a utility choice.

@@ -1,4 +1,4 @@
-//! Native Vulkan-first `wgpu` device, persistent disk `PipelineCache`, and surface helpers.
+//! Native Vulkan-first `wgpu` device and persistent disk `PipelineCache`.
 
 use std::{
     fs,
@@ -16,10 +16,8 @@ pub enum GpuError {
     NoAdapter,
     #[error("failed to request GPU device: {0}")]
     DeviceRequest(String),
-    #[error("failed to create GPU surface: {0}")]
-    Surface(String),
-    #[error("failed to configure GPU surface: {0}")]
-    SurfaceConfig(String),
+    #[error("failed to start GPU render thread: {0}")]
+    RenderThread(String),
 }
 
 /// Shared native GPU context with persistent disk pipeline cache.
@@ -50,30 +48,13 @@ impl std::fmt::Debug for GpuContext {
 impl GpuContext {
     /// Creates a Vulkan-first `wgpu` GPU context (falling back to DX12/Metal if needed),
     /// loading any persisted `PipelineCache` from `cache_dir`.
-    pub fn new(
-        cache_dir: Option<&Path>,
-        compatible_surface: Option<&wgpu::Surface<'_>>,
-    ) -> Result<Self, GpuError> {
-        let instance = Self::create_instance();
-        Self::from_instance(instance, cache_dir, compatible_surface)
-    }
-
-    /// Creates a Vulkan-first `wgpu::Instance`.
-    pub fn create_instance() -> wgpu::Instance {
+    pub fn new(cache_dir: Option<&Path>) -> Result<Self, GpuError> {
         let backends = wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL;
-        wgpu::Instance::new(wgpu::InstanceDescriptor {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
-        })
-    }
-
-    /// Initializes adapter, device, queue, and disk-backed `PipelineCache` from an existing instance.
-    pub fn from_instance(
-        instance: wgpu::Instance,
-        cache_dir: Option<&Path>,
-        compatible_surface: Option<&wgpu::Surface<'_>>,
-    ) -> Result<Self, GpuError> {
-        let adapter = pick_best_adapter(&instance, compatible_surface)?;
+        });
+        let adapter = pick_best_adapter(&instance)?;
         let info = adapter.get_info();
         let supported = adapter.features();
 
@@ -162,18 +143,10 @@ impl GpuContext {
     }
 }
 
-fn pick_best_adapter(
-    instance: &wgpu::Instance,
-    compatible_surface: Option<&wgpu::Surface<'_>>,
-) -> Result<wgpu::Adapter, GpuError> {
+fn pick_best_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, GpuError> {
     // Prefer discrete Vulkan GPU first because Vulkan provides persistent PipelineCache on Windows.
     let mut best: Option<(i32, wgpu::Adapter)> = None;
     for adapter in pollster_block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL)) {
-        if let Some(surface) = compatible_surface
-            && !adapter.is_surface_supported(surface)
-        {
-            continue;
-        }
         let info = adapter.get_info();
         let mut score = match info.device_type {
             wgpu::DeviceType::DiscreteGpu => 1000,
@@ -202,7 +175,7 @@ fn pick_best_adapter(
     }
     pollster_block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
         power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface,
+        compatible_surface: None,
         force_fallback_adapter: false,
         ..Default::default()
     }))

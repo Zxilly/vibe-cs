@@ -66,7 +66,7 @@ pub fn run() {
             agent::agent_chat,
             agent::agent_cancel,
             renderer::scene3d_info,
-            renderer::scene3d_set_viewport,
+            renderer::scene3d_render_frame,
             renderer::scene3d_load_map,
             renderer::scene3d_unload_map,
             renderer::scene3d_set_frame,
@@ -114,7 +114,10 @@ pub fn run() {
             tracing_subscriber::fmt()
                 .with_env_filter(
                     tracing_subscriber::EnvFilter::try_from_default_env()
-                        .unwrap_or_else(|_| "vibe_cs_desktop=info,vibe_cs_application=info".into()),
+                        .unwrap_or_else(|_| {
+                            "vibe_cs_desktop=info,vibe_cs_application=info,vibe_cs_renderer=info"
+                                .into()
+                        }),
                 )
                 .with_writer(std::io::stdout.and(file_writer))
                 .with_ansi(false)
@@ -133,6 +136,12 @@ pub fn run() {
             ))?;
             app.state::<renderer::NativeRendererState>()
                 .set_source_assets(application.source_assets);
+            if let Err(error) = app
+                .state::<renderer::NativeRendererState>()
+                .initialize(shader_cache_dir)
+            {
+                tracing::error!(%error, "native wgpu renderer failed to initialize");
+            }
             app.manage(application.agent_bridge.clone());
             setup_router
                 .set(application.dispatcher)
@@ -144,14 +153,14 @@ pub fn run() {
                     tracing::error!(%error, "CS2 GSI receiver stopped");
                 }
             });
-            create_main_window(app, shader_cache_dir)?;
+            create_main_window(app)?;
             Ok(())
         })
         .run(tauri::generate_context!())
         .expect("failed to run desktop application");
 }
 
-fn create_main_window(app: &mut tauri::App, shader_cache_dir: PathBuf) -> tauri::Result<()> {
+fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
     let config = app
         .config()
         .app
@@ -167,12 +176,14 @@ fn create_main_window(app: &mut tauri::App, shader_cache_dir: PathBuf) -> tauri:
         std::env::var_os("VIBE_CS_CDP_PORT").as_deref(),
     ));
     let window = builder.build()?;
-    if let Err(error) = app
-        .state::<renderer::NativeRendererState>()
-        .attach_to_window(&window, shader_cache_dir)
-    {
-        tracing::error!(%error, "native wgpu renderer failed to attach to main window");
-    }
+    let app_handle = app.handle().clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed)
+            && let Some(state) = app_handle.try_state::<renderer::NativeRendererState>()
+        {
+            state.shutdown();
+        }
+    });
     Ok(())
 }
 

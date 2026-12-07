@@ -19,7 +19,6 @@ vibe-cs-renderer = { path = "../../../crates/renderer" }
 vibe-cs-runtime = { path = "../../../crates/runtime" }
 vibe-cs-storage = { path = "../../../crates/storage" }
 axum.workspace = true
-raw-window-handle.workspace = true
 tauri = { version = "2.12.5", features = [] }
 tauri-plugin-dialog = "2.8.3"
 tauri-plugin-fs = "2.7.1"

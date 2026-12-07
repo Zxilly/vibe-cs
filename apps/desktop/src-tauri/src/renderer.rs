@@ -1,4 +1,4 @@
-//! Tauri command bridge driving the native Rust `wgpu` 3D viewport underneath `WebView2`.
+//! Tauri command bridge driving the dedicated offscreen Rust Vulkan `wgpu` 3D renderer.
 
 #![allow(clippy::needless_pass_by_value)]
 
@@ -7,11 +7,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use tauri::{Manager, State, WebviewWindow, WindowEvent};
-use tokio::sync::OnceCell;
+use tauri::State;
+use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use vibe_cs_renderer::{
-    CameraInput, NativeViewportHost, RenderQuality, RendererInfo, SceneFrameSnapshot, ViewportRect,
+    CameraInput, NativeViewportHost, RenderQuality, RendererInfo, SceneFrameSnapshot,
 };
 use vibe_cs_runtime::RuntimeSourceAssetPort;
 
@@ -19,6 +18,7 @@ use vibe_cs_runtime::RuntimeSourceAssetPort;
 pub(crate) struct NativeRendererState {
     host: Mutex<Option<Arc<NativeViewportHost>>>,
     source_assets: OnceCell<Arc<RuntimeSourceAssetPort>>,
+    load_lock: Arc<AsyncMutex<()>>,
 }
 
 impl NativeRendererState {
@@ -30,30 +30,10 @@ impl NativeRendererState {
         let _ = self.source_assets.set(port);
     }
 
-    pub(crate) fn attach_to_window(
-        &self,
-        window: &WebviewWindow,
-        cache_dir: PathBuf,
-    ) -> Result<(), String> {
-        let win_handle = window
-            .window_handle()
-            .map_err(|e| format!("failed to get window handle: {e}"))?;
-        let disp_handle = window
-            .display_handle()
-            .map_err(|e| format!("failed to get display handle: {e}"))?;
-        let size = window
-            .inner_size()
-            .map_err(|e| format!("failed to get window inner size: {e}"))?;
-
+    pub(crate) fn initialize(&self, cache_dir: PathBuf) -> Result<(), String> {
         let host = Arc::new(
-            NativeViewportHost::attach(
-                win_handle.as_raw(),
-                disp_handle.as_raw(),
-                size.width.max(1),
-                size.height.max(1),
-                Some(cache_dir),
-            )
-            .map_err(|e| format!("failed to initialize native wgpu renderer: {e}"))?,
+            NativeViewportHost::new(Some(cache_dir))
+                .map_err(|e| format!("failed to initialize native wgpu renderer: {e}"))?,
         );
         let info = host.info();
         tracing::info!(
@@ -61,33 +41,15 @@ impl NativeRendererState {
             backend = %info.backend,
             pipeline_cache = info.has_pipeline_cache,
             compile_ms = format!("{:.1}", info.pipeline_compile_ms),
-            "attached native wgpu renderer to main window"
+            "initialized offscreen native wgpu renderer"
         );
-
-        let resize_host = Arc::clone(&host);
         if let Ok(mut guard) = self.host.lock() {
             *guard = Some(host);
         }
-
-        let app_handle = window.app_handle().clone();
-        window.on_window_event(move |event| match event {
-            WindowEvent::Resized(new_size) => {
-                if new_size.width > 0 && new_size.height > 0 {
-                    resize_host.resize(new_size.width, new_size.height);
-                }
-            }
-            WindowEvent::Destroyed => {
-                if let Some(state) = app_handle.try_state::<NativeRendererState>() {
-                    state.detach();
-                }
-            }
-            _ => {}
-        });
-
         Ok(())
     }
 
-    pub(crate) fn detach(&self) {
+    pub(crate) fn shutdown(&self) {
         if let Ok(mut guard) = self.host.lock() {
             let _ = guard.take();
         }
@@ -115,12 +77,16 @@ pub(crate) fn scene3d_info(state: State<'_, NativeRendererState>) -> Result<Rend
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_set_viewport(
-    rect: ViewportRect,
+pub(crate) async fn scene3d_render_frame(
+    width: u32,
+    height: u32,
     state: State<'_, NativeRendererState>,
-) -> Result<(), String> {
-    state.host()?.set_viewport(rect);
-    Ok(())
+) -> Result<tauri::ipc::Response, String> {
+    let host = state.host()?;
+    let packet = tokio::task::spawn_blocking(move || host.render_frame(width, height))
+        .await
+        .map_err(|e| format!("render frame task panicked: {e}"))??;
+    Ok(tauri::ipc::Response::new(packet))
 }
 
 #[tauri::command]
@@ -128,18 +94,33 @@ pub(crate) async fn scene3d_load_map(
     map_name: String,
     state: State<'_, NativeRendererState>,
 ) -> Result<f64, String> {
+    let _load_guard = state.load_lock.lock().await;
     let host = state.host()?;
     if host.info().loaded_map.as_deref() == Some(map_name.as_str()) {
         return Ok(0.0);
     }
+    let started = std::time::Instant::now();
+    tracing::info!(map = %map_name, "loading native 3D map directly from CS2 VPK");
     let source_assets = state.source_assets()?;
     let scene = source_assets
         .load_native_map_scene(&map_name)
         .await
-        .map_err(|e| e.to_string())?;
-    tokio::task::spawn_blocking(move || host.load_map(map_name, scene))
+        .map_err(|e| {
+            tracing::error!(map = %map_name, error = %e, "failed to load native 3D map from VPK");
+            e.to_string()
+        })?;
+    let parse_ms = started.elapsed().as_secs_f64() * 1000.0;
+    let map_for_log = map_name.clone();
+    let upload_ms = tokio::task::spawn_blocking(move || host.load_map(map_name, scene))
         .await
-        .map_err(|e| format!("map upload task panicked: {e}"))?
+        .map_err(|e| format!("map upload task panicked: {e}"))??;
+    tracing::info!(
+        map = %map_for_log,
+        vpk_parse_ms = format!("{parse_ms:.1}"),
+        gpu_upload_ms = format!("{upload_ms:.1}"),
+        "native 3D map ready on GPU"
+    );
+    Ok(upload_ms)
 }
 
 #[tauri::command]

@@ -1,10 +1,25 @@
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react';
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ReplayFrameRecord } from '../../shared/desktop/dto';
 import { renderInteractive } from '../../test/render';
-import { setNativeScene3DApiForTests, type NativeScene3DApi } from './nativeScene3d';
+import {
+  getNativeScene3DApi,
+  setNativeScene3DApiForTests,
+  type NativeScene3DApi,
+} from './nativeScene3d';
 import { Scene3DView } from './Scene3DView';
+
+function makeFramePacket(width = 4, height = 4): ArrayBuffer {
+  const buf = new ArrayBuffer(8 + width * height * 4);
+  const header = new Uint32Array(buf, 0, 2);
+  header[0] = width;
+  header[1] = height;
+  const pixels = new Uint8Array(buf, 8);
+  pixels.fill(200);
+  return buf;
+}
 
 function makeMockApi() {
   const api: NativeScene3DApi = {
@@ -17,7 +32,7 @@ function makeMockApi() {
       loadedMap: 'de_inferno',
       mapUploadMs: 358.6,
     }),
-    setViewport: vi.fn().mockResolvedValue(undefined),
+    renderFrame: vi.fn().mockImplementation(() => Promise.resolve(makeFramePacket(4, 4))),
     loadMap: vi.fn().mockResolvedValue(358.6),
     unloadMap: vi.fn().mockResolvedValue(undefined),
     setFrame: vi.fn().mockResolvedValue(undefined),
@@ -56,18 +71,50 @@ const sampleFrames: readonly ReplayFrameRecord[] = [
   },
 ];
 
+const putImageDataSpy = vi.fn();
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+    x: 0,
+    y: 0,
+    left: 0,
+    top: 0,
+    right: 800,
+    bottom: 600,
+    width: 800,
+    height: 600,
+    toJSON: () => ({}),
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    putImageData: putImageDataSpy,
+  } as unknown as CanvasRenderingContext2D);
+  if (typeof globalThis.ImageData === 'undefined') {
+    vi.stubGlobal(
+      'ImageData',
+      class MockImageData {
+        readonly data: Uint8ClampedArray;
+        readonly width: number;
+        readonly height: number;
+        constructor(data: Uint8ClampedArray, width: number, height: number) {
+          this.data = data;
+          this.width = width;
+          this.height = height;
+        }
+      },
+    );
+  }
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   cleanup();
   setNativeScene3DApiForTests(null);
-  delete document.documentElement.dataset.native3dActive;
 });
 
-describe('Scene3DView (native Rust wgpu viewport)', () => {
-  it('enables transparent punch-through, loads the map natively in Rust, and submits frame snapshots', async () => {
+describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
+  it('loads the map natively in Rust, submits frame snapshots, and pulls binary RGBA frames', async () => {
     const api = makeMockApi();
     setNativeScene3DApiForTests(api);
     const onReady = vi.fn();
@@ -87,12 +134,11 @@ describe('Scene3DView (native Rust wgpu viewport)', () => {
       />,
     );
 
-    expect(document.documentElement.dataset.native3dActive).toBe('true');
     expect(api.loadMap).toHaveBeenCalledWith('de_inferno');
-    expect(api.setViewport).toHaveBeenCalled();
-
     await waitFor(() => expect(onReady).toHaveBeenCalledWith(true));
     await waitFor(() => expect(api.setFrame).toHaveBeenCalled());
+    await waitFor(() => expect(api.renderFrame).toHaveBeenCalledWith(800, 600));
+    await waitFor(() => expect(putImageDataSpy).toHaveBeenCalled());
     await waitFor(() => expect(onPresented).toHaveBeenCalledWith(100));
 
     expect(screen.getByText(/Vulkan · NVIDIA GeForce RTX 5060 Ti/u)).toBeTruthy();
@@ -142,7 +188,6 @@ describe('Scene3DView (native Rust wgpu viewport)', () => {
     );
 
     expect(screen.getByText(/原生 3D 视图需要在 Vibe CS 桌面端/u)).toBeTruthy();
-    expect(document.documentElement.dataset.native3dActive).toBeUndefined();
   });
 
   it('surfaces map load errors with a working retry button', async () => {
@@ -164,5 +209,61 @@ describe('Scene3DView (native Rust wgpu viewport)', () => {
     await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('VPK not found'));
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     await waitFor(() => expect(loadMap).toHaveBeenCalledTimes(2));
+  });
+
+  it('returns a stable Tauri API singleton and never loops loadMap or ready state on parent re-renders', async () => {
+    const invoke = vi.fn((cmd: string) => {
+      if (cmd === 'scene3d_load_map') return Promise.resolve(120);
+      if (cmd === 'scene3d_render_frame') return Promise.resolve(makeFramePacket(4, 4));
+      if (cmd === 'scene3d_info') {
+        return Promise.resolve({
+          adapterName: 'RTX 5060 Ti',
+          backend: 'Vulkan',
+          hasPipelineCache: true,
+          pipelineCompileMs: 15,
+          loadedMap: 'de_inferno',
+          mapUploadMs: 120,
+        });
+      }
+      return Promise.resolve(undefined);
+    });
+    const win = window as unknown as { __TAURI_INTERNALS__?: { invoke: typeof invoke } };
+    win.__TAURI_INTERNALS__ = { invoke };
+    try {
+      expect(getNativeScene3DApi()).toBe(getNativeScene3DApi());
+
+      const readyChanges: boolean[] = [];
+      function ParentHarness() {
+        const [ready, setReady] = useState(false);
+        return (
+          <>
+            <button type="button" disabled={!ready}>复位视角</button>
+            <Scene3DView
+              mapName="de_inferno"
+              frames={sampleFrames}
+              bulletTraces={[]}
+              heDetonations={[]}
+              tick={100}
+              tickRate={64}
+              selectedPlayerId="p1"
+              onRendererReadyChange={(next) => {
+                readyChanges.push(next);
+                setReady(next);
+              }}
+            />
+          </>
+        );
+      }
+
+      renderInteractive(<ParentHarness />);
+      await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '复位视角' }).disabled).toBe(false));
+      const loadCalls = invoke.mock.calls.filter(([cmd]) => cmd === 'scene3d_load_map');
+      expect(loadCalls).toHaveLength(1);
+      expect(readyChanges).toEqual([false, true]);
+      const renderCalls = invoke.mock.calls.filter(([cmd]) => cmd === 'scene3d_render_frame');
+      expect(renderCalls.length).toBeGreaterThanOrEqual(1);
+    } finally {
+      delete win.__TAURI_INTERNALS__;
+    }
   });
 });

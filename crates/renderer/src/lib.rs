@@ -11,12 +11,16 @@
 
 pub mod actors_gpu;
 pub mod camera;
+pub mod decals_gpu;
 pub mod engine;
+pub mod fire_gpu;
+pub mod fx_gpu;
 pub mod gpu;
 pub mod host;
 pub mod map_gpu;
 pub mod pipelines;
 pub mod scene;
+pub mod smoke_gpu;
 
 pub use camera::{
     CameraMode, CameraRig, EyeOverride, source_horizontal_to_vertical_fov_deg,

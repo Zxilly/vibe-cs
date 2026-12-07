@@ -90,6 +90,48 @@ impl RuntimeAnalysisPort {
         }
     }
 
+    async fn replay_binary_for_analysis(
+        &self,
+        demo: DemoRecord,
+        analysis: MatchAnalysis,
+    ) -> Result<Vec<u8>, DomainError> {
+        let request = ReplayRequest::from_analysis(
+            AnalysisInputFingerprint {
+                sha256: demo.content_sha256.clone().ok_or_else(|| {
+                    DomainError::DependencyUnavailable(
+                        "replay requires a verified source fingerprint; analyze this Demo again"
+                            .to_owned(),
+                    )
+                })?,
+                size: demo.file_size,
+            },
+            &analysis,
+        )?;
+        self.replay_cache
+            .resolve_binary(&demo, &analysis, || async {
+                if let Some(worker) = &self.worker {
+                    return self
+                        .replay_with_worker::<ReplayArtifact>(
+                            worker,
+                            WorkerRequest::Replay {
+                                demo_path: demo.path.clone(),
+                                request: Box::new(request),
+                            },
+                            "replay",
+                        )
+                        .await;
+                }
+                let path = demo.path.clone();
+                tokio::task::spawn_blocking(move || {
+                    extract_replay(path, &request, &ParseCancellation::default())
+                        .map_err(map_demo_error)
+                })
+                .await
+                .map_err(|error| DomainError::Internal(format!("replay task failed: {error}")))?
+            })
+            .await
+    }
+
     async fn replay_for_analysis(
         &self,
         demo: DemoRecord,
@@ -485,6 +527,11 @@ impl AnalysisPort for RuntimeAnalysisPort {
         self.replay_for_analysis(demo, analysis).await
     }
 
+    async fn replay_binary(&self, demo: DemoRecord) -> Result<Vec<u8>, DomainError> {
+        let analysis = self.stored_analysis(demo.id).await?;
+        self.replay_binary_for_analysis(demo, analysis).await
+    }
+
     async fn replay_from_run(&self, run_id: Uuid) -> Result<ReplayPayload, DomainError> {
         let source = self
             .storage
@@ -493,6 +540,17 @@ impl AnalysisPort for RuntimeAnalysisPort {
             .map_err(storage_error)?
             .ok_or_else(|| DomainError::NotFound("analysis run".to_owned()))?;
         self.replay_for_analysis(source.demo, source.analysis).await
+    }
+
+    async fn replay_binary_from_run(&self, run_id: Uuid) -> Result<Vec<u8>, DomainError> {
+        let source = self
+            .storage
+            .get_analysis_replay_source(run_id)
+            .await
+            .map_err(storage_error)?
+            .ok_or_else(|| DomainError::NotFound("analysis run".to_owned()))?;
+        self.replay_binary_for_analysis(source.demo, source.analysis)
+            .await
     }
 
     async fn replay_round(

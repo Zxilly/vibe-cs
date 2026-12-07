@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     ffi::{OsStr, OsString},
     future::Future,
-    io::{BufReader, BufWriter, ErrorKind, Write as _},
+    io::{BufReader, BufWriter, ErrorKind, Read as _, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
     time::SystemTime,
@@ -14,7 +14,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use vibe_cs_application::{
-    ReplayCacheCleanup, ReplayCacheMetadata, ReplayCacheState, ReplayCacheStatus, ReplayPayload,
+    REPLAY_WIRE_HEADER, ReplayCacheCleanup, ReplayCacheMetadata, ReplayCacheState,
+    ReplayCacheStatus, ReplayPayload, encode_replay_binary,
 };
 use vibe_cs_demo::worker_protocol::{read_message, write_message};
 use vibe_cs_domain::{
@@ -39,12 +40,17 @@ const MAXIMUM_EFFECT_RECORDS: usize = vibe_cs_domain::REPLAY_MAX_EFFECT_RECORDS;
 const MAXIMUM_TEXT_BYTES: usize = 512;
 const CACHE_BUFFER_BYTES: usize = 256 * 1024;
 const CACHE_FILE_EXTENSION: &str = "mpk";
+const WIRE_CACHE_FILE_EXTENSION: &str = "arpl";
+const MAXIMUM_WIRE_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub(crate) struct ReplayCache {
     root: PathBuf,
     directory: Result<Arc<Dir>, Arc<String>>,
     gate: Arc<Mutex<()>>,
+    /// One-slot in-memory cache of the most recently served ARPL wire bytes so
+    /// switching tabs or reopening a match never re-reads or re-encodes 350+ MiB `.mpk`.
+    wire_cache: Arc<Mutex<Option<(String, Arc<Vec<u8>>)>>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -113,7 +119,16 @@ impl ReplayCache {
             root,
             directory,
             gate: Arc::new(Mutex::new(())),
+            wire_cache: Arc::new(Mutex::new(None)),
         }
+    }
+
+    fn directory_arc(&self) -> Result<Arc<Dir>, DomainError> {
+        let directory = self.directory.as_ref().map_err(|message| {
+            DomainError::Internal(format!("replay cache initialization failed: {message}"))
+        })?;
+        ensure_cache_directory_mapping(directory, &self.root)?;
+        Ok(Arc::clone(directory))
     }
 
     fn directory(&self) -> Result<&Dir, DomainError> {
@@ -160,10 +175,28 @@ impl ReplayCache {
         let name = format!("{key}.{CACHE_FILE_EXTENSION}");
 
         let _guard = self.gate.lock().await;
-        let directory = self.directory()?;
-        let (cached, repaired) =
-            Self::read_cached(directory, &name, &key, &content_sha256, &analysis_sha256)?;
-        ensure_cache_directory_mapping(directory, &self.root)?;
+        let directory = self.directory_arc()?;
+        let (cached, repaired) = tokio::task::spawn_blocking({
+            let directory = Arc::clone(&directory);
+            let root = self.root.clone();
+            let name = name.clone();
+            let key = key.clone();
+            let content_sha256 = content_sha256.clone();
+            let analysis_sha256 = analysis_sha256.clone();
+            move || {
+                let result = Self::read_cached(
+                    &directory,
+                    &name,
+                    &key,
+                    &content_sha256,
+                    &analysis_sha256,
+                )?;
+                ensure_cache_directory_mapping(&directory, &root)?;
+                Ok::<_, DomainError>(result)
+            }
+        })
+        .await
+        .map_err(|error| DomainError::Internal(format!("replay cache read task failed: {error}")))??;
         if let Some(cached) = cached {
             return Ok(ReplayPayload {
                 he_detonations: cached.document.he_detonations,
@@ -201,16 +234,27 @@ impl ReplayCache {
             fidelity: artifact.fidelity,
             frames: artifact.frames,
         };
-        let byte_count = write_atomic(directory, &name, &key, |file| {
-            let mut writer = BufWriter::with_capacity(CACHE_BUFFER_BYTES, file);
-            write_message(&mut writer, MAXIMUM_CACHE_FILE_BYTES, &document)
-                .map_err(|error| cache_io_error("encode entry", &error))?;
-            writer
-                .flush()
-                .map_err(|error| cache_io_error("write entry", &error))
-        })?;
-        Self::prune(directory, OsStr::new(&name))?;
-        ensure_cache_directory_mapping(directory, &self.root)?;
+        let (document, byte_count) = tokio::task::spawn_blocking({
+            let directory = Arc::clone(&directory);
+            let root = self.root.clone();
+            let name = name.clone();
+            let key = key.clone();
+            move || {
+                let byte_count = write_atomic(&directory, &name, &key, |file| {
+                    let mut writer = BufWriter::with_capacity(CACHE_BUFFER_BYTES, file);
+                    write_message(&mut writer, MAXIMUM_CACHE_FILE_BYTES, &document)
+                        .map_err(|error| cache_io_error("encode entry", &error))?;
+                    writer
+                        .flush()
+                        .map_err(|error| cache_io_error("write entry", &error))
+                })?;
+                Self::prune(&directory, OsStr::new(&name))?;
+                ensure_cache_directory_mapping(&directory, &root)?;
+                Ok::<_, DomainError>((document, byte_count))
+            }
+        })
+        .await
+        .map_err(|error| DomainError::Internal(format!("replay cache write task failed: {error}")))??;
         Ok(ReplayPayload {
             he_detonations: document.he_detonations,
             bullet_traces: document.bullet_traces,
@@ -228,6 +272,103 @@ impl ReplayCache {
                 reason: None,
             },
         })
+    }
+
+    /// Returns the encoded ARPL v14 binary wire, hitting RAM or disk `{key}.arpl`
+    /// directly without deserializing the 300+ MiB `.mpk` file.
+    pub(crate) async fn resolve_binary<F, Fut>(
+        &self,
+        demo: &DemoRecord,
+        analysis: &MatchAnalysis,
+        generate: F,
+    ) -> Result<Vec<u8>, DomainError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<ReplayArtifact, DomainError>>,
+    {
+        let Some(content_sha256) = normalized_sha256(demo.content_sha256.as_deref()) else {
+            let payload = self.resolve(demo, analysis, generate).await?;
+            return tokio::task::spawn_blocking(move || encode_replay_binary(&payload))
+                .await
+                .map_err(|error| {
+                    DomainError::Internal(format!("replay encoder task failed: {error}"))
+                })?;
+        };
+        let analysis_sha256 = analysis_digest(analysis)?;
+        let key = cache_key(&content_sha256, &analysis_sha256);
+
+        if let Some((cached_key, cached_bytes)) = self.wire_cache.lock().await.as_ref()
+            && cached_key == &key
+        {
+            return Ok((**cached_bytes).clone());
+        }
+
+        let wire_name = format!("{key}.{WIRE_CACHE_FILE_EXTENSION}");
+        {
+            let _guard = self.gate.lock().await;
+            if let Some((cached_key, cached_bytes)) = self.wire_cache.lock().await.as_ref()
+                && cached_key == &key
+            {
+                return Ok((**cached_bytes).clone());
+            }
+            let directory = self.directory_arc()?;
+            let disk_wire = tokio::task::spawn_blocking({
+                let directory = Arc::clone(&directory);
+                let root = self.root.clone();
+                let wire_name = wire_name.clone();
+                move || {
+                    let bytes = Self::read_cached_wire(&directory, &wire_name)?;
+                    ensure_cache_directory_mapping(&directory, &root)?;
+                    Ok::<_, DomainError>(bytes)
+                }
+            })
+            .await
+            .map_err(|error| {
+                DomainError::Internal(format!("replay wire cache read task failed: {error}"))
+            })??;
+            if let Some(bytes) = disk_wire {
+                let shared = Arc::new(bytes);
+                *self.wire_cache.lock().await = Some((key, Arc::clone(&shared)));
+                return Ok((*shared).clone());
+            }
+        }
+
+        let payload = self.resolve(demo, analysis, generate).await?;
+        let bytes = tokio::task::spawn_blocking(move || encode_replay_binary(&payload))
+            .await
+            .map_err(|error| {
+                DomainError::Internal(format!("replay encoder task failed: {error}"))
+            })??;
+
+        let shared = Arc::new(bytes);
+        {
+            let _guard = self.gate.lock().await;
+            let directory = self.directory_arc()?;
+            let write_bytes = Arc::clone(&shared);
+            let write_key = key.clone();
+            let write_name = wire_name;
+            let root = self.root.clone();
+            tokio::task::spawn_blocking(move || {
+                write_atomic(&directory, &write_name, &write_key, |file| {
+                    let mut writer = BufWriter::with_capacity(CACHE_BUFFER_BYTES, file);
+                    writer
+                        .write_all(&write_bytes)
+                        .map_err(|error| cache_io_error("write wire entry", &error))?;
+                    writer
+                        .flush()
+                        .map_err(|error| cache_io_error("flush wire entry", &error))
+                })?;
+                Self::prune(&directory, OsStr::new(&write_name))?;
+                ensure_cache_directory_mapping(&directory, &root)?;
+                Ok::<_, DomainError>(())
+            })
+            .await
+            .map_err(|error| {
+                DomainError::Internal(format!("replay wire cache write task failed: {error}"))
+            })??;
+            *self.wire_cache.lock().await = Some((key, Arc::clone(&shared)));
+        }
+        Ok((*shared).clone())
     }
 
     pub(crate) async fn status(&self) -> Result<ReplayCacheStatus, DomainError> {
@@ -249,6 +390,7 @@ impl ReplayCache {
 
     pub(crate) async fn clear(&self) -> Result<ReplayCacheCleanup, DomainError> {
         let _guard = self.gate.lock().await;
+        *self.wire_cache.lock().await = None;
         let directory = self.directory()?;
         let mut removed_entries = 0_u64;
         let mut freed_bytes = 0_u64;
@@ -292,6 +434,28 @@ impl ReplayCache {
             scan_complete,
             completed_at: Utc::now(),
         })
+    }
+
+    fn read_cached_wire(directory: &Dir, name: &str) -> Result<Option<Vec<u8>>, DomainError> {
+        let (mut file, metadata) = match open_verified_plain_file(directory, name) {
+            Ok(value) => value,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(cache_io_error("open wire entry", &error)),
+        };
+        let len = metadata.len();
+        if len < 16 || len > MAXIMUM_WIRE_CACHE_BYTES {
+            let _ = remove_verified_file(directory, name, &file);
+            return Ok(None);
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
+        if file.read_to_end(&mut bytes).is_err()
+            || bytes.len() < 16
+            || &bytes[..8] != REPLAY_WIRE_HEADER
+        {
+            let _ = remove_verified_file(directory, name, &file);
+            return Ok(None);
+        }
+        Ok(Some(bytes))
     }
 
     fn read_cached(
@@ -624,6 +788,7 @@ fn is_managed_cache_name(name: &str) -> bool {
     name.rsplit_once('.').is_some_and(|(key, extension)| {
         // Obsolete generated entries still count toward pruning and clearing.
         (extension.eq_ignore_ascii_case(CACHE_FILE_EXTENSION)
+            || extension.eq_ignore_ascii_case(WIRE_CACHE_FILE_EXTENSION)
             || extension.eq_ignore_ascii_case("json"))
             && key.len() == 64
             && key.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -1044,6 +1209,71 @@ mod tests {
         assert_eq!(cleanup.removed_entries, 1);
         assert!(cleanup.freed_bytes > 0);
         assert_eq!(cache.status().await.expect("empty status").entries, 0);
+    }
+
+    #[tokio::test]
+    async fn resolve_binary_caches_arpl_wire_on_disk_and_in_memory() {
+        let temporary = TempDir::new().expect("temp dir");
+        let root = temporary.path().join("replay-cache");
+        let cache = ReplayCache::new(root.clone());
+        let demo = demo();
+        let analysis = analysis(demo.id);
+        let generate_calls = AtomicUsize::new(0);
+
+        let first = cache
+            .resolve_binary(&demo, &analysis, || async {
+                generate_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(artifact())
+            })
+            .await
+            .expect("generate wire");
+        assert!(first.starts_with(REPLAY_WIRE_HEADER));
+        assert_eq!(generate_calls.load(Ordering::SeqCst), 1);
+
+        // Remove `.mpk` and instantiate a fresh ReplayCache (empty RAM slot) to prove
+        // disk `{key}.arpl` serves directly without reading `.mpk` or calling `generate`.
+        for entry in fs::read_dir(&root).expect("read cache dir") {
+            let path = entry.expect("dir entry").path();
+            if path.extension().and_then(OsStr::to_str) == Some(CACHE_FILE_EXTENSION) {
+                fs::remove_file(path).expect("remove mpk");
+            }
+        }
+        let cold_cache = ReplayCache::new(root.clone());
+        let from_disk = cold_cache
+            .resolve_binary(&demo, &analysis, || async {
+                generate_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(artifact())
+            })
+            .await
+            .expect("disk wire hit");
+        assert_eq!(from_disk, first);
+        assert_eq!(generate_calls.load(Ordering::SeqCst), 1);
+
+        // Second call hits the in-memory wire cache even without touching disk.
+        let from_memory = cold_cache
+            .resolve_binary(&demo, &analysis, || async {
+                generate_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(artifact())
+            })
+            .await
+            .expect("memory wire hit");
+        assert_eq!(from_memory, first);
+        assert_eq!(generate_calls.load(Ordering::SeqCst), 1);
+
+        // `clear()` removes `.arpl` on disk and resets the in-memory wire cache.
+        let cleanup = cold_cache.clear().await.expect("clear wire cache");
+        assert_eq!(cleanup.removed_entries, 1);
+        assert_eq!(cold_cache.status().await.expect("empty").entries, 0);
+
+        let regenerated = cold_cache
+            .resolve_binary(&demo, &analysis, || async {
+                generate_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(artifact())
+            })
+            .await
+            .expect("regenerate after clear");
+        assert!(regenerated.starts_with(REPLAY_WIRE_HEADER));
+        assert_eq!(generate_calls.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]

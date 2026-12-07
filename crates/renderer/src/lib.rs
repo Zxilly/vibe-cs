@@ -15,7 +15,9 @@ pub mod engine;
 pub mod gpu;
 pub mod host;
 pub mod map_gpu;
+pub mod map_lighting_gpu;
 pub mod pipelines;
+pub mod post_gpu;
 pub mod scene;
 
 pub use camera::{

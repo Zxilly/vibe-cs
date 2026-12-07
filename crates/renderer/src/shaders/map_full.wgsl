@@ -1,0 +1,1757 @@
+// Full Native Source 2 Map Uber-Shader (`map_full.wgsl`) for Vibe CS (wgpu / Vulkan + DX12).
+//
+// Implements complete CS2 / Source 2 surface shading:
+// - Local IBL: 3D lookup grid + OBB parallax-corrected octahedral mip atlas + SH normalization + RG16F split-sum BRDF LUT
+// - Baked Local Lights: Barn / Omni / Rect / Spot (up to 16 active) with 2D array cookie projection & illumination clip boxes
+// - Atmospheric Fog: Gradient + Cubemap height-attenuated fog transfer
+// - Multi-layer Height & Mask Blending (up to 3 layers): 3x4 ColorMatrix correct/tinted, tint mask contrast,
+//   vertex color modes, color overlay/replace, facing mask, border roughness/color, layer AO/bevel, distance softness
+// - Water (`csgo_water_fancy` & `csgo_water` flow): animated wave octaves, flow map, opaque-copy depth refraction,
+//   SSR raymarching, caustics, shore foam, debris + oil sheen, skybox fade
+// - Physical Glass (`csgo_glass`), 2-layer Interior Parallax Windows (`csgo_simple_3layer_parallax`)
+// - Detail Textures (6 modes), Self-Illumination, Two-Texture Blend, UV Scroll & Sprite-Sheet Animation
+// - Environment Wetness / Puddles / Rain Ripples + Steep POM (Off / Medium / High)
+// - Foliage Wind (3D noise volume Sway/Flutter & 2-layer Noise), Back-lit Transmission, Mip Coverage Cutoffs & A2C
+
+// ── Group 0: Frame, Lightmaps, Sky & Opaque Scene Copy ───────────────────────────────────
+
+struct FullFrameUniforms {
+    view_proj: mat4x4<f32>,
+    view: mat4x4<f32>,
+    proj: mat4x4<f32>,
+    eye_pos: vec4<f32>,            // xyz = eye (Y-up), w = time_sec
+    sun_dir: vec4<f32>,            // xyz = toward sun (Y-up), w = has_lightmap
+    sun_color: vec4<f32>,          // rgb = linear sun color, w = has_dir_lightmap
+    sky_color: vec4<f32>,          // rgb = hemisphere sky, w = has_lm_shadows
+    ground_color: vec4<f32>,       // rgb = hemisphere ground, w = has_sky_cube
+    clip_plane: vec4<f32>,         // xyz = normal, w = constant
+    render_params: vec4<f32>,      // x = pom_level (0/1/2), y = shadow_mode_all, z = is_sky_pass, w = sky_max_lod
+    shadow_mask: vec4<f32>,        // baked sun shadow channel mask
+    backdrop_intensity: vec4<f32>, // rgb = linear sky intensity, w = backdrop_yaw_rad
+    opaque_info: vec4<f32>,        // x = screen_w, y = screen_h, z = z_near, w = z_far
+    opaque_flags: vec4<f32>,       // x = has_opaque_scene (0/1), y = wind_speed, z = wind_dir_x, w = wind_dir_z
+    wind_dir_extra: vec4<f32>,     // x = wind_dir_y (Source Z), y = alpha_to_coverage (0/1), z = 0, w = 0
+};
+
+@group(0) @binding(0) var<uniform> frame: FullFrameUniforms;
+@group(0) @binding(1) var lm_irradiance: texture_2d<f32>;
+@group(0) @binding(2) var lm_directional: texture_2d<f32>;
+@group(0) @binding(3) var lm_shadows: texture_2d<f32>;
+@group(0) @binding(4) var sky_cube: texture_cube<f32>;
+@group(0) @binding(5) var opaque_color: texture_2d<f32>;
+@group(0) @binding(6) var opaque_depth: texture_2d<f32>;
+@group(0) @binding(7) var samp_repeat: sampler;
+@group(0) @binding(8) var samp_clamp: sampler;
+
+// ── Group 1: Extended Material Uniforms & Textures ───────────────────────────────────────
+
+// Feature flags in `mat.flags.x` (u32):
+//   bit 0  (1):     unlit
+//   bit 1  (2):     batch_has_lightmap
+//   bit 2  (4):     has_normal0
+//   bit 3  (8):     has_normal1
+//   bit 4  (16):    has_normal2
+//   bit 5  (32):    has_vlight
+//   bit 6  (64):    is_water
+//   bit 7  (128):   is_water_flow (vs fancy)
+//   bit 8  (256):   is_glass
+//   bit 9  (512):   is_cutout
+//   bit 10 (1024):  is_mod2x
+//   bit 11 (2048):  is_multiply
+//   bit 12 (4096):  is_sky
+//   bit 13 (8192):  is_dynamic_prop
+//   bit 14 (16384): height_new_blending
+//   bit 15 (32768): is_decal_multiply
+//   bit 16 (65536): has_ao0
+//   bit 17 (131072): has_ao1
+//   bit 18 (262144): has_ao2
+//   bit 19 (524288): has_tint_mask
+//   bit 20 (1048576): has_metalness_tex
+//   bit 21 (2097152): has_parallax
+//   bit 22 (4194304): has_detail
+//   bit 23 (8388608): has_self_illum
+//   bit 24 (16777216): has_wetness
+//   bit 25 (33554432): is_foliage
+//   bit 26 (67108864): has_transmissive
+//   bit 27 (134217728): has_two_texture
+//   bit 28 (268435456): has_animation
+//   bit 29 (536870912): dont_flip_backface_normals
+//   bit 30 (1073741824): has_blend_color_overlay
+//   bit 31 (2147483648): has_blend_mask
+
+// Secondary flags in `mat.flags.y` (u32):
+//   bit 0 (1):  foliage_wind_sway
+//   bit 1 (2):  foliage_wind_noise
+//   bit 2 (4):  foliage_wind_use_env
+//   bit 3 (8):  transmissive_use_albedo
+//   bit 4 (16): transmissive_disable_shadows
+//   bit 5 (32): water_has_debris
+//   bit 6 (64): water_has_foam
+//   bit 7 (128): water_has_caustics
+//   bit 8 (256): water_has_ssr
+//   bit 9 (512): water_has_skybox_fade
+//   bit 10 (1024): water_triplanar_caustics
+//   bit 11 (2048): detail_gamma22
+//   bit 12 (4096): detail_has_color
+//   bit 13 (8192): detail_has_normal
+//   bit 14 (16384): detail_has_mask
+//   bit 15 (32768): self_illum_secondary_uv
+//   bit 16 (65536): wet_vertical_puddles
+//   bit 17 (131072): wet_has_height
+//   bit 18 (262144): has_alpha_cutoffs
+//   bit 19 (524288): is_additive
+//   bit 20 (1048576): mask_has_border
+//   bit 21 (2097152): has_border_roughness
+//   bit 22 (4194304): water_has_debris_normal
+
+struct MapMaterialUniforms {
+    model: mat4x4<f32>,
+    // x = flags0, y = flags1, z = blend_kind (0=none,1=h1,2=h2,3=h3,4=mask,5=decal), w = detail_mode (0..5)
+    flags: vec4<u32>,
+    // x = alpha_cutoff, y = opacity, z = fade_opacity, w = overlay_depth_bias
+    alpha_params: vec4<f32>,
+    // x = metalness, y = reflectance, z = model_tint_amount, w = mask_channel
+    pbr_params: vec4<f32>,
+    // Base UV transform (scale_x, scale_y, offset_x, offset_y) + scroll (scroll_x, scroll_y, anim_cols, anim_rows)
+    uv_xform: vec4<f32>,
+    scroll_anim: vec4<f32>,
+    // x = anim_frames, y = anim_frame_sec, z = anim_offset_sec, w = alpha_edge_strength (-1 if none)
+    anim_extra: vec4<f32>,
+    // Per-mip coverage alpha cutoffs (up to 8 mips packed in two vec4s; w of cutoffs1 = count)
+    alpha_cutoffs0: vec4<f32>,
+    alpha_cutoffs1: vec4<f32>,
+
+    // Layer affine UVs: u' = dot(row_u.xyz, vec3(uv, 1)), row_u.w = uv_set (0=proj,1=uv1,2=uv2)
+    l0_u: vec4<f32>, l0_v: vec4<f32>,
+    l1_u: vec4<f32>, l1_v: vec4<f32>,
+    l2_u: vec4<f32>, l2_v: vec4<f32>,
+    // Height blend bands: (height_scale, height_zero, softness, mask_with_height)
+    hband0: vec4<f32>, hband1: vec4<f32>, hband2: vec4<f32>,
+    // Normal affine rows for layers 0, 1, 2
+    n0_u: vec4<f32>, n0_v: vec4<f32>,
+    n1_u: vec4<f32>, n1_v: vec4<f32>,
+    n2_u: vec4<f32>, n2_v: vec4<f32>,
+    // AO affine rows for layers 0, 1, 2 (row_v.w = channel 0=R,2=B,3=A)
+    ao0_u: vec4<f32>, ao0_v: vec4<f32>,
+    ao1_u: vec4<f32>, ao1_v: vec4<f32>,
+    ao2_u: vec4<f32>, ao2_v: vec4<f32>,
+
+    // Material/blend tints
+    color_tint: vec4<f32>, // rgb = tint, w = distance_softness
+    tint1: vec4<f32>,      // rgb = mask tint1, w = mask softness mode (0=const,1=maskR,2=paintA)
+    tint2: vec4<f32>,      // rgb = mask tint2, w = mask softness constant
+
+    // Height layer per-layer tint_mask (x=contrast, y=brightness), underlying (z), color_overlay (w)
+    hmeta0: vec4<f32>, hmeta1: vec4<f32>, hmeta2: vec4<f32>,
+    // Height layer extra: x = color_replace, y = vertex_color_mode, z = model_tint (0/1), w = border_roughness
+    hextra0: vec4<f32>, hextra1: vec4<f32>, hextra2: vec4<f32>,
+    // Height layer 3x4 tinted ColorMatrix (3 rows per layer, 3 layers = 9 vec4s)
+    tinted_m0_r0: vec4<f32>, tinted_m0_r1: vec4<f32>, tinted_m0_r2: vec4<f32>,
+    tinted_m1_r0: vec4<f32>, tinted_m1_r1: vec4<f32>, tinted_m1_r2: vec4<f32>,
+    tinted_m2_r0: vec4<f32>, tinted_m2_r1: vec4<f32>, tinted_m2_r2: vec4<f32>,
+    // Height layer facing masks for layers 1 & 2: xyz = dir (world), w = spread; facing_soft = (soft1, soft2, border_spread1, border_soft1)
+    facing1: vec4<f32>,
+    facing2: vec4<f32>,
+    facing_border: vec4<f32>,
+    // Blend mask affine UV & border tint (used by Mask blend or ColorOverlay)
+    mask_u: vec4<f32>, mask_v: vec4<f32>,
+    mask_border: vec4<f32>,      // x=offset, y=softness, z=strength, w=darkness (overlay)
+    mask_border_tint: vec4<f32>, // rgb=border tint (or overlay layer_strength), w=brightness (overlay)
+
+    // Detail texture params
+    detail_u: vec4<f32>, detail_v: vec4<f32>,
+    detail_params: vec4<f32>, // x=strength, y=blend_factor, z=blend_to_full, w=layer
+    detail_tint: vec4<f32>,   // rgb=tint, w=0
+
+    // Self-illum params
+    self_illum_tint: vec4<f32>,   // rgb=tint, w=brightness_stops
+    self_illum_params: vec4<f32>, // x=albedo_factor, y=scale, z=scroll_x, w=scroll_y
+
+    // Glass & Parallax params
+    glass_params: vec4<f32>,    // x=opacity_min, y=opacity_max, z=roughness, w=emissive_fresnel
+    parallax_l0: vec4<f32>,     // x=offset, y=refraction, z=blur_x, w=blur_y
+    parallax_l0_em: vec4<f32>,  // rgb=emissive0, w=0
+    parallax_l1: vec4<f32>,     // x=offset, y=refraction, z=blur_x, w=blur_y
+    parallax_l1_em: vec4<f32>,  // rgb=emissive1, w=0
+
+    // Foliage surface & wind params
+    foliage_surface: vec4<f32>, // x=normal_scale, y=rough_contrast, z=rough_scale, w=0
+    foliage_vlight: vec4<f32>,  // x=ao_amt, y=ao_pow, z=height_amt, w=height_pow
+    foliage_wind0: vec4<f32>,   // sway (amp, speed, scale, pow) OR noise0 (scale.xyz, strength)
+    foliage_wind1: vec4<f32>,   // flutter (amp, speed, scale, pow) OR noise0_speed (speed.xyz, falloff)
+    foliage_wind2: vec4<f32>,   // noise1 (scale.xyz, strength)
+    foliage_wind3: vec4<f32>,   // noise1_speed (speed.xyz, falloff)
+
+    // Wetness params
+    wet_darkening: vec4<f32>, // rgb=darkening, w=puddle_height
+    wet_sediment: vec4<f32>,  // rgb=sediment_tint, w=sediment_opacity
+    wet_puddle: vec4<f32>,    // x=puddle_strength, y=puddle_softness, z=puddle_roughness, w=sheen_strength
+    wet_rain: vec4<f32>,      // x=rain_strength, y=ripple_strength, z=horizontal_tolerance, w=edge_strength
+
+    // Water params (Fancy & Flow)
+    water_column: vec4<f32>,  // x=depth, y=max_depth, z=fog_strength, w=decay_strength
+    water_fog: vec4<f32>,     // rgb=fog_color, w=fog_shadow_strength
+    water_decay: vec4<f32>,   // rgb=decay_color, w=darkening
+    water_waves0: vec4<f32>,  // x=scale_x, y=scale_y, z=direction_rad, w=speed
+    water_waves1: vec4<f32>,  // x=iterations, y=sharpness, z=normal_strength, w=phase_offset
+    water_glint: vec4<f32>,   // x=reflectance, y=fresnel_exp, z=spec_power, w=refraction_limit
+    water_rough: vec4<f32>,   // x=rough0, y=rough1, z=cube_intensity, w=env_brightness
+    water_flow0: vec4<f32>,   // x=world_pos_scale, y=world_uv_scale, z=normal_uv_scale, w=noise_uv_scale
+    water_flow1: vec4<f32>,   // x=time_scale, y=phase_interval, z=scroll_dist, w=lerp_exp
+    water_flow2: vec4<f32>,   // x=noise_strength, y=bump_strength, z=refraction_amt, w=flow_refl_power
+    water_foam: vec4<f32>,    // rgb=foam_color, w=foam_depth
+    water_caustic: vec4<f32>, // x=caustic_scale, y=caustic_strength, z=caustic_sharpness, w=caustic_depth_falloff
+    water_ssr: vec4<f32>,     // x=steps, y=step_size, z=thickness, w=brightness
+    water_fade: vec4<f32>,    // xy=min_xy, zw=inv_size_xy (skybox_fade_range in water_rough.w when fade active)
+};
+
+@group(1) @binding(0) var<uniform> mat: MapMaterialUniforms;
+@group(1) @binding(1) var tex_base: texture_2d<f32>;
+@group(1) @binding(2) var tex_layer1: texture_2d<f32>;
+@group(1) @binding(3) var tex_layer2: texture_2d<f32>;
+@group(1) @binding(4) var tex_height0: texture_2d<f32>;
+@group(1) @binding(5) var tex_height1: texture_2d<f32>;
+@group(1) @binding(6) var tex_height2: texture_2d<f32>;
+@group(1) @binding(7) var tex_normal0: texture_2d<f32>;
+@group(1) @binding(8) var tex_normal1: texture_2d<f32>;
+@group(1) @binding(9) var tex_normal2: texture_2d<f32>;
+@group(1) @binding(10) var tex_ao0: texture_2d<f32>;
+@group(1) @binding(11) var tex_ao1: texture_2d<f32>;
+@group(1) @binding(12) var tex_ao2: texture_2d<f32>;
+@group(1) @binding(13) var tex_aux: texture_2d<f32>;
+@group(1) @binding(14) var tex_foliage_vol: texture_3d<f32>;
+
+// ── Group 2: Local IBL, Baked Local Lights, Fog & Wet Weather ────────────────────────────
+
+struct GpuReflectionProbe {
+    // OBB world->local rows (in Source space) with translation in w;
+    // when mins_slice.w < 0, probe is axis-aligned and row0.xyz = capture_origin, row1.xyz = inv_fade.
+    row0: vec4<f32>,
+    row1: vec4<f32>,
+    row2: vec4<f32>,
+    mins_slice: vec4<f32>,      // xyz = mins, w = slice (or -(slice+1) when axis-aligned)
+    maxs_fade0: vec4<f32>,      // xyz = maxs, w = inv_fade.x
+    proj_mins_fade1: vec4<f32>, // xyz = proj_mins, w = inv_fade.y
+    proj_maxs_fade2: vec4<f32>, // xyz = proj_maxs, w = inv_fade.z
+    normalization: vec4<f32>,   // band 0+1 SH diffuse luminance normalization (Source space)
+};
+
+struct GpuLocalLight {
+    pos_range: vec4<f32>,        // xyz = world pos (Y-up), w = range
+    color_shadow: vec4<f32>,     // rgb = linear intensity, w = baked_shadow_channel (-1 if none)
+    dir_kind: vec4<f32>,         // xyz = world dir (Y-up), w = kind (0=Barn,1=Omni,2=Rect,3=Spot)
+    right_half_w: vec4<f32>,     // xyz = world right, w = half_width
+    up_half_h: vec4<f32>,        // xyz = world up, w = half_height
+    proj_seg: vec4<f32>,         // x = near, y = shear_x, z = shear_y, w = segment_half_len
+    soft_skirts: vec4<f32>,      // x = 1-soft_x, y = 1-soft_y, z = far_skirt, w = near_skirt
+    cone_rough: vec4<f32>,       // x = angle_bias, y = angle_scale, z = roundness, w = min_roughness
+    illum_p0: vec4<f32>,         // illumination clip box plane 0 (world Y-up)
+    illum_p1: vec4<f32>,         // illumination clip box plane 1
+    illum_p2: vec4<f32>,         // illumination clip box plane 2
+    falloff_gates: vec4<f32>,    // xyz = falloff, w = packed gates (bit0=diff, bit1=spec, bits2..=cookie_layer)
+    weight_pad: vec4<f32>,       // x = active blend weight, y = has_illum_box (0/1), z = 0, w = 0
+};
+
+struct LightingUniforms {
+    // IBL grid metadata (Source space)
+    ibl_origin_cell: vec4<f32>,  // xyz = origin, w = cell_size
+    ibl_grid_meta: vec4<f32>,    // xyz = dims, w = columns
+    ibl_flags: vec4<f32>,        // x = has_local_ibl, y = max_mip, z = has_brdf_lut, w = local_light_count
+
+    // Gradient fog: x = -start/(end-start), y = 1/(end-start), z = max_opacity, w = exponent
+    grad_fog: vec4<f32>,
+    // Gradient fog height: x = -h_start/(h_end-h_start), y = 1/(h_end-h_start), z = h_exp, w = world_scale
+    grad_fog_height: vec4<f32>,
+    // Gradient fog color (linear rgb) + world_origin_y
+    grad_fog_color: vec4<f32>,
+
+    // Cubemap fog: x = -start/(end-start), y = 1/(end-start), z = exponent, w = max_opacity
+    cube_fog: vec4<f32>,
+    // Cubemap fog height: x, y, z = height band, w = lod_bias
+    cube_fog_height: vec4<f32>,
+    // Cubemap fog intensity (rgb) + max_lod (w)
+    cube_fog_intensity: vec4<f32>,
+    // World-to-fog-cube 3x3 rows (padded to vec4)
+    fog_cube_r0: vec4<f32>,
+    fog_cube_r1: vec4<f32>,
+    fog_cube_r2: vec4<f32>,
+
+    // Wet weather: x = coverage, y = drying, z = rain, w = ripples
+    wet_weather: vec4<f32>,
+    // x = wind_dir_rad, y = has_fog_cube, z = 0, w = 0
+    wet_extra: vec4<f32>,
+};
+
+@group(2) @binding(0) var<uniform> lighting: LightingUniforms;
+@group(2) @binding(1) var ibl_atlas: texture_2d<f32>;
+@group(2) @binding(2) var ibl_grid: texture_3d<u32>;
+@group(2) @binding(3) var<storage, read> ibl_probe_indices: array<u32>;
+@group(2) @binding(4) var<storage, read> ibl_probes: array<GpuReflectionProbe>;
+@group(2) @binding(5) var brdf_lut: texture_2d<f32>;
+@group(2) @binding(6) var<storage, read> local_lights: array<GpuLocalLight>;
+@group(2) @binding(7) var light_cookies: texture_2d_array<f32>;
+@group(2) @binding(8) var fog_cube: texture_cube<f32>;
+
+// ── Vertex I/O ───────────────────────────────────────────────────────────────────────────
+
+struct VertexInput {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv2: vec2<f32>,
+    @location(4) lm_uv: vec2<f32>,
+    @location(5) tint: vec4<f32>,
+    @location(6) vlight: vec4<f32>,
+    @location(7) paint: vec4<f32>,
+    @location(8) vcolor: vec4<f32>,
+};
+
+struct VertexOutput {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) uv2: vec2<f32>,
+    @location(4) @interpolate(perspective, centroid) lm_uv: vec2<f32>,
+    @location(5) tint: vec4<f32>,
+    @location(6) vlight: vec4<f32>,
+    @location(7) paint: vec4<f32>,
+    @location(8) vcolor: vec4<f32>,
+};
+
+// ── Math & Space Helpers ─────────────────────────────────────────────────────────────────
+
+const LUMA = vec3<f32>(0.2125, 0.7154, 0.0721);
+
+fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let lo = c / 12.92;
+    let hi = pow(max((c + 0.055) / 1.055, vec3<f32>(0.0)), vec3<f32>(2.4));
+    return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+fn world_to_source(w: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(w.x, -w.z, w.y);
+}
+
+fn source_to_world_vec(s: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(s.x, s.z, -s.y);
+}
+
+fn to_sky_cube_dir(world_dir: vec3<f32>, yaw: f32) -> vec3<f32> {
+    let src = world_to_source(world_dir);
+    let c = cos(yaw);
+    let s = sin(yaw);
+    return normalize(vec3<f32>(c * src.x + s * src.y, -s * src.x + c * src.y, src.z));
+}
+
+fn eval_affine(row_u: vec4<f32>, row_v: vec4<f32>, uv1: vec2<f32>, uv2: vec2<f32>, world_pos: vec3<f32>) -> vec2<f32> {
+    var src = uv1;
+    if (row_u.w > 1.5) {
+        src = uv2;
+    } else if (row_u.w < 0.5) {
+        let sp = world_to_source(world_pos);
+        src = sp.xy / 64.0;
+    }
+    return vec2<f32>(
+        dot(row_u.xyz, vec3<f32>(src, 1.0)),
+        dot(row_v.xyz, vec3<f32>(src, 1.0)),
+    );
+}
+
+fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
+    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.y - rg.x);
+    let z = 1.0 - abs(xy.x) - abs(xy.y);
+    return normalize(vec3<f32>(xy, max(z, 0.001)));
+}
+
+fn build_tbn(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
+    let dp1 = dpdx(world_pos);
+    let dp2 = dpdy(world_pos);
+    let duv1 = dpdx(uv);
+    let duv2 = dpdy(uv);
+    let det = duv1.x * duv2.y - duv1.y * duv2.x;
+    let handedness = select(1.0, -1.0, det < 0.0);
+    let raw_t = (dp1 * duv2.y - dp2 * duv1.y) * handedness;
+    let ortho_t = raw_t - base_n * dot(raw_t, base_n);
+    let len_sq = dot(ortho_t, ortho_t);
+    if (len_sq < 1e-12) {
+        let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(base_n.y) > 0.9);
+        let fallback_t = normalize(cross(up, base_n));
+        let fallback_b = cross(base_n, fallback_t);
+        return mat3x3<f32>(fallback_t, fallback_b, base_n);
+    }
+    let t = ortho_t * inverseSqrt(len_sq);
+    let b = cross(base_n, t) * handedness;
+    return mat3x3<f32>(t, b, base_n);
+}
+
+fn eval_directional_lightmap(packed: vec3<f32>, tangent_n: vec3<f32>) -> f32 {
+    let min_z = 0.0872;
+    let max_xy = sqrt(1.0 - min_z * min_z);
+    let raw_xy = packed.rg * 2.0 - 1.0;
+    let len_xy = length(raw_xy);
+    let xy = raw_xy * (max_xy / max(max_xy, len_xy));
+    let z = sqrt(max(1.0 - dot(xy, xy), min_z * min_z));
+    return mix(max(dot(vec3<f32>(xy, z), tangent_n), 0.0) / z, 1.0, packed.b);
+}
+
+fn select_channel(s: vec4<f32>, ch: f32) -> f32 {
+    if (ch > 2.5) { return s.a; }
+    if (ch > 1.5) { return s.b; }
+    if (ch > 0.5) { return s.g; }
+    return s.r;
+}
+
+fn apply_color_matrix(c: vec3<f32>, r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> vec3<f32> {
+    let v = vec4<f32>(c, 1.0);
+    return max(vec3<f32>(dot(r0, v), dot(r1, v), dot(r2, v)), vec3<f32>(0.0));
+}
+
+// ── Foliage Wind Vertex Displacement (CS2 `csgo_foliage_vulkan_60_vs`) ───────────────────
+
+fn sample_signed_wind_noise(p: vec3<f32>) -> vec3<f32> {
+    return textureSampleLevel(tex_foliage_vol, samp_repeat, p, 0.0).rgb * 2.0 - vec3<f32>(1.0);
+}
+
+fn eval_foliage_wind_offset(source_pos: vec3<f32>, paint: vec4<f32>) -> vec3<f32> {
+    let flags1 = mat.flags.y;
+    let t = frame.eye_pos.w;
+    let wind_dir = normalize(vec3<f32>(frame.opaque_flags.z, frame.opaque_flags.w, frame.wind_dir_extra.x) + vec3<f32>(1e-5, 0.0, 0.0));
+    let wind_str = max(frame.opaque_flags.y, 0.15);
+
+    if ((flags1 & 1u) != 0u) {
+        // Sway + Flutter mode
+        let sw = mat.foliage_wind0;
+        let fl = mat.foliage_wind1;
+        let height = paint.y * 2.0 - 1.0;
+        let sway_uv = (source_pos + vec3<f32>(100.0, 0.0, 50.0) * height) * vec3<f32>(0.00075, 0.00075, 0.00005) * sw.z
+            + vec3<f32>(-0.3, 0.0, -0.03) * sw.y * t;
+        let raw_mask = textureSampleLevel(tex_foliage_vol, samp_repeat, sway_uv * vec3<f32>(0.4, 0.4, 0.125), 0.0).b;
+        let mask = clamp(raw_mask * raw_mask * 1.5, 0.0, 1.0);
+        let noise = sample_signed_wind_noise(sway_uv).xy;
+        let sway_dir = vec3<f32>(noise, noise.y * 0.5) * 0.5;
+        let sway = (sway_dir * mask + wind_dir) * pow(max(paint.x, 0.001), sw.w) * wind_str * (sw.x * 150.0) * mask;
+
+        let fl_uv = (source_pos + vec3<f32>(10.0, 5.0, 5.0) * height) * vec3<f32>(0.0025, 0.0025, 0.0005) * fl.z
+            + vec3<f32>(-0.35, 0.0, 0.1) * fl.y * t;
+        let flutter = sample_signed_wind_noise(fl_uv) * (wind_dir + sway_dir) * wind_str * (fl.x * 25.0) * pow(max(paint.z, 0.001), fl.w);
+        let sag = (length(sway.xy) + length(flutter.xy)) * 0.314;
+        return sway + flutter - vec3<f32>(0.0, 0.0, sag);
+    }
+
+    if ((flags1 & 2u) != 0u) {
+        // 2-layer Noise mode
+        let use_env = (flags1 & 4u) != 0u;
+        let s0 = sample_signed_wind_noise(source_pos * mat.foliage_wind0.xyz * 0.001 + mat.foliage_wind1.xyz * t);
+        let g0 = select(s0, s0 * mix(0.33, 1.0, dot(s0, wind_dir)) * wind_str, use_env);
+        let o0 = g0 * mat.foliage_wind0.w * pow(max(paint.x, 0.001), mat.foliage_wind1.w);
+
+        let s1 = sample_signed_wind_noise(source_pos * mat.foliage_wind2.xyz * 0.001 + mat.foliage_wind3.xyz * t);
+        let g1 = select(s1, s1 * mix(0.33, 1.0, dot(s1, wind_dir)) * wind_str, use_env);
+        let o1 = g1 * mat.foliage_wind2.w * pow(max(paint.z, 0.001), mat.foliage_wind3.w);
+        return o0 + o1;
+    }
+
+    return vec3<f32>(0.0);
+}
+
+// ── Local IBL (Octahedral Atlas + 3D Lookup Grid + OBB Parallax + BRDF LUT) ──────────────
+
+fn octahedron_uv(dir: vec3<f32>) -> vec2<f32> {
+    let p = dir / max(dot(abs(dir), vec3<f32>(1.0)), 1e-5);
+    let signs = vec2<f32>(select(-1.0, 1.0, p.x >= 0.0), select(-1.0, 1.0, p.y >= 0.0));
+    let folded = (vec2<f32>(1.0) - abs(vec2<f32>(p.y, p.x))) * signs;
+    let oct = select(p.xy, folded, p.z < 0.0);
+    return oct * 0.375 + vec2<f32>(0.5);
+}
+
+fn sample_sky_env(world_dir: vec3<f32>, lod: f32) -> vec3<f32> {
+    if (frame.ground_color.w > 0.5) {
+        let cd = to_sky_cube_dir(world_dir, frame.backdrop_intensity.w);
+        return max(
+            textureSampleLevel(sky_cube, samp_clamp, cd, clamp(lod, 0.0, frame.render_params.w)).rgb * frame.backdrop_intensity.rgb,
+            vec3<f32>(0.0),
+        );
+    }
+    return mix(frame.ground_color.rgb, frame.sky_color.rgb, clamp(world_dir.y * 0.5 + 0.5, 0.0, 1.0));
+}
+
+struct IblSample {
+    color: vec3<f32>,
+    normalization: vec4<f32>,
+};
+
+fn sample_local_ibl_detailed(world_pos: vec3<f32>, world_refl: vec3<f32>, roughness_in: f32, is_wet: bool) -> IblSample {
+    let roughness = clamp(roughness_in, 0.0, 1.0);
+    var result = vec3<f32>(0.0);
+    var norm_sh = vec4<f32>(0.0);
+    var remaining: f32 = 1.0;
+
+    if (lighting.ibl_flags.x > 0.5) {
+        let p = world_to_source(world_pos);
+        let dir = world_to_source(world_refl);
+        let cell_f = floor((p - lighting.ibl_origin_cell.xyz) / max(lighting.ibl_origin_cell.w, 1e-3));
+        let dims = lighting.ibl_grid_meta.xyz;
+
+        if (all(cell_f >= vec3<f32>(0.0)) && all(cell_f < dims)) {
+            let cell = vec3<i32>(cell_f);
+            let entry = textureLoad(ibl_grid, cell, 0);
+            let offset = entry.x;
+            let count = min(entry.y, 16u);
+            let cols = max(lighting.ibl_grid_meta.w, 1.0);
+            let max_mip = lighting.ibl_flags.y;
+            let mip_level = sqrt(roughness) * max_mip;
+
+            var samples: u32 = 0u;
+            for (var i: u32 = 0u; i < count; i = i + 1u) {
+                let probe_idx = ibl_probe_indices[offset + i];
+                let pr = ibl_probes[probe_idx];
+                let axis_aligned = pr.mins_slice.w < 0.0;
+
+                var q = p;
+                var row_x = vec3<f32>(1.0, 0.0, 0.0);
+                var row_y = vec3<f32>(0.0, 1.0, 0.0);
+                var row_z = vec3<f32>(0.0, 0.0, 1.0);
+                if (!axis_aligned) {
+                    row_x = pr.row0.xyz;
+                    row_y = pr.row1.xyz;
+                    row_z = pr.row2.xyz;
+                    q = vec3<f32>(
+                        dot(pr.row0.xyz, p) + pr.row0.w,
+                        dot(pr.row1.xyz, p) + pr.row1.w,
+                        dot(pr.row2.xyz, p) + pr.row2.w,
+                    );
+                }
+
+                let inside = min(q - pr.mins_slice.xyz, pr.maxs_fade0.xyz - q);
+                if (min(inside.x, min(inside.y, inside.z)) < 0.0) {
+                    continue;
+                }
+
+                let capture = select(vec3<f32>(0.0), pr.row0.xyz, axis_aligned);
+                let inv_fade = select(
+                    vec3<f32>(pr.maxs_fade0.w, pr.proj_mins_fade1.w, pr.proj_maxs_fade2.w),
+                    pr.row1.xyz,
+                    axis_aligned,
+                );
+                let edge = clamp(inside * inv_fade, vec3<f32>(0.0), vec3<f32>(1.0));
+                var weight = min(edge.x, min(edge.y, edge.z));
+                if (weight <= 0.0) {
+                    continue;
+                }
+                if (is_wet) {
+                    weight = weight * weight * (3.0 - 2.0 * weight);
+                }
+
+                var corrected = dir;
+                if (roughness < 1.0) {
+                    let ray = select(vec3<f32>(dot(row_x, dir), dot(row_y, dir), dot(row_z, dir)), dir, axis_aligned);
+                    let r_sign = vec3<f32>(
+                        select(-1.0, 1.0, ray.x >= 0.0),
+                        select(-1.0, 1.0, ray.y >= 0.0),
+                        select(-1.0, 1.0, ray.z >= 0.0),
+                    );
+                    let inv = r_sign / max(abs(ray), vec3<f32>(1e-5));
+                    let a = (pr.proj_mins_fade1.xyz - q) * inv;
+                    let b = (pr.proj_maxs_fade2.xyz - q) * inv;
+                    let enter = min(a, b);
+                    let exit = max(a, b);
+                    let dist = min(exit.x, min(exit.y, exit.z));
+                    if (dist >= max(0.0, max(enter.x, max(enter.y, enter.z)))) {
+                        let hit = q + ray * dist - capture;
+                        if (dot(hit, hit) > 1e-5) {
+                            let world_hit = select(
+                                row_x * hit.x + row_y * hit.y + row_z * hit.z,
+                                hit,
+                                axis_aligned,
+                            );
+                            corrected = mix(normalize(world_hit), dir, roughness);
+                        }
+                    }
+                }
+
+                let slice = select(pr.mins_slice.w, -pr.mins_slice.w - 1.0, axis_aligned);
+                let tile = vec2<f32>(slice % cols, floor(slice / cols));
+                let atlas_uv = (tile + octahedron_uv(corrected)) / cols;
+                let tile_col = textureSampleLevel(ibl_atlas, samp_clamp, atlas_uv, mip_level).rgb;
+
+                let contrib = remaining * weight;
+                result = result + tile_col * contrib;
+                norm_sh = norm_sh + pr.normalization * contrib;
+                remaining = remaining * (1.0 - weight);
+
+                samples = samples + 1u;
+                if (remaining < 0.01 || (!is_wet && samples >= 2u)) {
+                    break;
+                }
+            }
+        }
+    }
+
+    if (is_wet) {
+        let coverage = 1.0 - remaining;
+        if (coverage > 0.0) {
+            result = result / coverage;
+            norm_sh = norm_sh / coverage;
+            remaining = 0.0;
+        }
+    }
+
+    if (remaining > 0.0) {
+        result = result + sample_sky_env(world_refl, roughness * frame.render_params.w) * remaining;
+    }
+
+    return IblSample(result, norm_sh);
+}
+
+fn sample_surface_reflection(
+    world_pos: vec3<f32>,
+    ray: vec3<f32>,
+    normal: vec3<f32>,
+    roughness: f32,
+    metalness: f32,
+    irradiance: vec3<f32>,
+    has_lightmap: bool,
+    is_wet: bool,
+) -> vec3<f32> {
+    if (!has_lightmap) {
+        return sample_local_ibl_detailed(world_pos, ray, roughness, is_wet).color;
+    }
+    let lm_amount = select(
+        select(0.0, clamp((roughness - 0.2) * 10.0, 0.0, 1.0) * (1.0 - metalness), lighting.ibl_flags.x > 0.5),
+        0.0,
+        is_wet,
+    );
+    if (lm_amount >= 1.0) {
+        return irradiance;
+    }
+    let sampled = sample_local_ibl_detailed(world_pos, ray, roughness, is_wet);
+    var res = sampled.color;
+    if (lighting.ibl_flags.x > 0.5) {
+        var probe_lum: f32 = 0.0;
+        if (sampled.normalization.w > 0.0) {
+            probe_lum = dot(vec4<f32>(world_to_source(normal), 1.0), sampled.normalization);
+        } else {
+            probe_lum = dot(sample_local_ibl_detailed(world_pos, normal, 1.0, is_wet).color, LUMA);
+        }
+        let cap = select(1.0, 1.0 + roughness, is_wet);
+        let vis = select(1.0, min(cap, dot(irradiance, LUMA) / max(probe_lum, 1e-4)), probe_lum > 1e-4);
+        res = mix(res * vis, irradiance, lm_amount);
+    }
+    return res;
+}
+
+fn specular_dominant_dir(n: vec3<f32>, view: vec3<f32>, roughness: f32) -> vec3<f32> {
+    let alpha = roughness * roughness;
+    let smoothness = 1.0 - alpha;
+    return normalize(mix(n, reflect(-view, n), smoothness * (sqrt(smoothness) + alpha)));
+}
+
+struct BrdfSplitSum {
+    single: vec3<f32>,
+    multi: vec3<f32>,
+};
+
+fn eval_env_brdf(f0: vec3<f32>, ndotv: f32, roughness: f32) -> BrdfSplitSum {
+    if (lighting.ibl_flags.z > 0.5) {
+        let coord = vec2<f32>(roughness, sqrt(1.0 - clamp(ndotv, 0.0, 1.0)));
+        let uv = coord * (63.0 / 64.0) + vec2<f32>(0.5 / 64.0);
+        let brdf = textureSampleLevel(brdf_lut, samp_clamp, uv, 0.0).rg;
+        let single = mix(vec3<f32>(brdf.x), vec3<f32>(brdf.y), f0);
+        let missing = 1.0 - brdf.y;
+        let average = f0 + (vec3<f32>(1.0) - f0) / 21.0;
+        let multi = single * average * missing / max(vec3<f32>(1.0) - average * missing, vec3<f32>(1e-5));
+        return BrdfSplitSum(single, multi);
+    }
+    let grazing = 1.0 - clamp(ndotv, 0.0, 1.0);
+    let sq = grazing * grazing;
+    let single = f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * (sq * sq * grazing);
+    return BrdfSplitSum(single * (1.0 - roughness * 0.5), vec3<f32>(0.0));
+}
+
+// ── Baked Local Lights (Barn / Omni / Rect / Spot + Cookies) ─────────────────────────────
+
+fn soft_edge(p: vec2<f32>, core: vec2<f32>, roundness: f32) -> f32 {
+    if (roundness == 0.0) {
+        let t = vec2<f32>(1.0) - smoothstep(core, max(vec2<f32>(1.0), core + vec2<f32>(1e-5)), p);
+        return t.x * t.y;
+    }
+    let power = 2.0 / max(roundness, 1e-5);
+    let safe_p = max(p, vec2<f32>(1e-6));
+    let outer = pow(safe_p, vec2<f32>(power));
+    let outer_dist = pow(max(outer.x + outer.y, 1e-30), -1.0 / power);
+    let inner = pow(max(vec2<f32>(core.y, core.x) * safe_p, vec2<f32>(1e-6)), vec2<f32>(power));
+    let inner_dist = core.x * core.y * pow(max(inner.x + inner.y, 1e-30), -1.0 / power);
+    let sm = 1.0 - smoothstep(inner_dist, outer_dist, 1.0);
+    let hd = select(0.0, 1.0, outer_dist > 1.0);
+    return select(hd, sm, inner_dist < outer_dist);
+}
+
+fn project_cookie(layer: i32, ndc: vec2<f32>) -> vec3<f32> {
+    let uv = vec2<f32>(-ndc.x, ndc.y) * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    return textureSampleLevel(light_cookies, samp_clamp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), layer - 1, 0.0).rgb;
+}
+
+struct LocalLightsOut {
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+    transmitted: vec3<f32>,
+};
+
+fn eval_baked_local_lights(
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    roughness: f32,
+    f0: vec3<f32>,
+    shadow_sample: vec4<f32>,
+    has_transmissive: bool,
+    trans_normal: vec3<f32>,
+) -> LocalLightsOut {
+    let count = min(u32(lighting.ibl_flags.w + 0.5), 16u);
+    var diffuse = vec3<f32>(0.0);
+    var specular = vec3<f32>(0.0);
+    var transmitted = vec3<f32>(0.0);
+    let ndotv = clamp(dot(normal, view_dir), 0.0, 1.0);
+
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let lt = local_lights[i];
+        let weight = lt.weight_pad.x;
+        if (weight <= 0.0) { continue; }
+
+        let ch = i32(round(lt.color_shadow.w));
+        var vis: f32 = 1.0;
+        if (ch >= 0 && frame.sky_color.w > 0.5) {
+            var occ: f32 = shadow_sample.x;
+            if (ch == 1) { occ = shadow_sample.y; }
+            else if (ch == 2) { occ = shadow_sample.z; }
+            else if (ch >= 3) { occ = shadow_sample.w; }
+            vis = 1.0 - clamp(occ, 0.0, 1.0);
+        }
+        if (vis <= 0.0) { continue; }
+
+        if (lt.weight_pad.y > 0.5) {
+            let p4 = vec4<f32>(world_pos, 1.0);
+            if (abs(dot(lt.illum_p0, p4)) > 1.0 || abs(dot(lt.illum_p1, p4)) > 1.0 || abs(dot(lt.illum_p2, p4)) > 1.0) {
+                continue;
+            }
+        }
+
+        let delta = world_pos - lt.pos_range.xyz;
+        let range = lt.pos_range.w;
+        let kind = i32(round(lt.dir_kind.w));
+        let gates = i32(round(lt.falloff_gates.w));
+        let cookie_layer = gates >> 2u;
+
+        var light_dir = vec3<f32>(0.0);
+        var cookie = vec3<f32>(1.0);
+        var atten: f32 = 0.0;
+
+        if (kind == 0) {
+            // Barn light
+            let depth = dot(delta, lt.dir_kind.xyz);
+            if (depth > 0.0 && depth < range) {
+                let near_p = lt.proj_seg.x;
+                let inv_proj = select(1.0, near_p / (near_p + depth), near_p > 0.0);
+                let ndc = (vec2<f32>(dot(delta, lt.right_half_w.xyz), dot(delta, lt.up_half_h.xyz)) - lt.proj_seg.yz * depth)
+                    * inv_proj / max(vec2<f32>(lt.right_half_w.w, lt.up_half_h.w), vec2<f32>(1e-5));
+                let xy = abs(ndc);
+                if (max(xy.x, xy.y) < 1.0) {
+                    let z = select(depth / range, (depth * (near_p + range)) / (range * (near_p + depth)), near_p > 0.0);
+                    let far_fade = select(1.0, smoothstep(0.0, 1.0, (1.0 - z) * lt.soft_skirts.z), lt.soft_skirts.z > 0.0);
+                    let near_fade = select(1.0, smoothstep(0.0, 1.0, z * lt.soft_skirts.w), lt.soft_skirts.w > 0.0);
+                    let fade = far_fade * near_fade;
+                    if (cookie_layer > 0) {
+                        cookie = project_cookie(cookie_layer, ndc);
+                    } else {
+                        cookie = vec3<f32>(soft_edge(xy, lt.soft_skirts.xy, lt.cone_rough.z));
+                    }
+                    let beam = lt.dir_kind.xyz + lt.right_half_w.xyz * lt.proj_seg.y + lt.up_half_h.xyz * lt.proj_seg.z;
+                    if (near_p == 0.0) {
+                        light_dir = normalize(-beam);
+                        atten = fade;
+                    } else {
+                        let off = beam * near_p;
+                        let ray = -delta - off;
+                        let d2 = dot(ray, ray);
+                        light_dir = ray * inverseSqrt(max(d2, 1e-8));
+                        atten = fade / max(d2, dot(off, off));
+                    }
+                }
+            }
+        } else {
+            // Omni (1) / Rect (2) / Spot (3)
+            let d2 = dot(delta, delta);
+            if (d2 < range * range && d2 >= 1e-8) {
+                let dist = sqrt(d2);
+                light_dir = -delta / dist;
+                var angle: f32 = 1.0;
+                if (lt.cone_rough.y > 0.0) {
+                    let cos_a = dot(-light_dir, lt.dir_kind.xyz);
+                    let t_a = clamp(cos_a * lt.cone_rough.y + lt.cone_rough.x, 0.0, 1.0);
+                    angle = t_a * t_a * (3.0 - 2.0 * t_a);
+                }
+                if (kind == 2 && dot(delta, lt.dir_kind.xyz) <= 0.0) {
+                    angle = 0.0;
+                }
+                if (lt.falloff_gates.x + lt.falloff_gates.y + lt.falloff_gates.z > 0.0) {
+                    let cd = max(dist, 1.0);
+                    atten = angle / max(dot(lt.falloff_gates.xyz, vec3<f32>(1.0, cd, cd * cd)), 1.0);
+                } else {
+                    let skirt = lt.soft_skirts.z;
+                    let fade = select(1.0, smoothstep(0.0, 1.0, (1.0 - dist / range) * skirt), skirt > 0.0);
+                    atten = (angle * fade) / max(d2, 1.0);
+                }
+                if (kind == 2 && cookie_layer > 0 && lt.right_half_w.w > 0.0 && lt.up_half_h.w > 0.0) {
+                    let ndc = vec2<f32>(dot(delta, lt.right_half_w.xyz), dot(delta, lt.up_half_h.xyz))
+                        / vec2<f32>(lt.right_half_w.w, lt.up_half_h.w);
+                    if (dot(delta, lt.dir_kind.xyz) <= 0.0 || any(abs(ndc) >= vec2<f32>(1.0))) {
+                        atten = 0.0;
+                    } else {
+                        cookie = project_cookie(cookie_layer, ndc);
+                    }
+                }
+            }
+        }
+
+        if (atten <= 0.0 || all(cookie == vec3<f32>(0.0))) { continue; }
+
+        let rad = lt.color_shadow.rgb * cookie * (atten * vis * weight);
+        if (has_transmissive) {
+            let back_nol = clamp(-dot(trans_normal, light_dir), 0.0, 1.0);
+            transmitted = transmitted + rad * back_nol;
+        }
+
+        let ndotl = clamp(dot(normal, light_dir), 0.0, 1.0);
+        if (ndotl <= 0.0) { continue; }
+
+        if ((gates & 1) != 0) {
+            diffuse = diffuse + rad * ndotl;
+        }
+        if ((gates & 2) != 0) {
+            let h = normalize(light_dir + view_dir);
+            let ndoth = clamp(dot(normal, h), 0.0, 1.0);
+            let vdoth = clamp(dot(view_dir, h), 0.0, 1.0);
+            let perc = clamp(max(roughness, lt.cone_rough.w), 0.04, 1.0);
+            let a = perc * perc;
+            let denom = (1.0 - ndoth * ndoth) + a * a * ndoth * ndoth;
+            let k = min(a / max(denom, 1e-6), 453.5);
+            let g = (perc + 1.0) * (perc + 1.0) * 0.125;
+            let smith = 0.25 / max(mix(g, 1.0, ndotl) * mix(g, 1.0, ndotv), 1e-4);
+            let edge = 1.0 - vdoth;
+            let e2 = edge * edge;
+            let fres = f0 + (vec3<f32>(1.0) - f0) * (e2 * e2 * edge);
+            specular = specular + rad * ndotl * fres * (k * k * smith);
+        }
+    }
+
+    return LocalLightsOut(diffuse, specular, transmitted);
+}
+
+// ── Gradient + Cubemap Atmospheric Fog ───────────────────────────────────────────────────
+
+fn fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
+    if (h_band.z <= 0.0) { return 1.0; }
+    let base = max(h_band.x + h_band.y * altitude, 0.0);
+    return clamp(pow(base, max(h_band.z, 1e-6)), 0.0, 1.0);
+}
+
+fn eval_map_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
+    let ray = world_pos - eye_pos;
+    let world_scale = lighting.grad_fog_height.w;
+    let dist = length(ray) * world_scale;
+    let altitude = world_pos.y * world_scale + lighting.grad_fog_color.w;
+
+    var gradient: f32 = 0.0;
+    if (lighting.grad_fog.z > 0.0) {
+        let t = clamp(lighting.grad_fog.x + lighting.grad_fog.y * dist, 0.0, 1.0);
+        gradient = pow(t, max(lighting.grad_fog.w, 1e-6))
+            * fog_height_amount(lighting.grad_fog_height.xyz, altitude)
+            * lighting.grad_fog.z;
+    }
+
+    var scatter = lighting.grad_fog_color.rgb * gradient;
+    var trans = 1.0 - gradient;
+
+    let dist_in = lighting.cube_fog.x + lighting.cube_fog.y * dist;
+    if (lighting.cube_fog.w > 0.0 && dist_in > 0.0 && dist > 0.0 && lighting.wet_extra.y > 0.5) {
+        let h_amt = fog_height_amount(lighting.cube_fog_height.xyz, altitude);
+        if (h_amt > 0.0) {
+            let raw_amt = clamp(pow(dist_in, max(lighting.cube_fog.z, 1e-6)), 0.0, 1.0) * h_amt;
+            let opac = raw_amt * lighting.cube_fog.w;
+            let lod = lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * lighting.cube_fog_height.w, 0.0, 1.0);
+            let cube_dir = normalize(vec3<f32>(
+                dot(lighting.fog_cube_r0.xyz, ray),
+                dot(lighting.fog_cube_r1.xyz, ray),
+                dot(lighting.fog_cube_r2.xyz, ray),
+            ));
+            let cube_col = textureSampleLevel(fog_cube, samp_clamp, cube_dir, lod).rgb * lighting.cube_fog_intensity.rgb;
+            scatter = mix(scatter, cube_col, opac);
+            trans = trans * (1.0 - opac);
+        }
+    }
+
+    return vec4<f32>(scatter, trans);
+}
+
+// ── Steep Parallax Occlusion Mapping (POM Level 0 / 1 / 2) ───────────────────────────────
+
+fn eval_steep_pom(uv0: vec2<f32>, world_pos: vec3<f32>, base_n: vec3<f32>) -> vec2<f32> {
+    let pom_level = frame.render_params.x;
+    if (pom_level < 0.5) {
+        return uv0;
+    }
+    let eye_dist = length(frame.eye_pos.xyz - world_pos);
+    let fade = 1.0 - smoothstep(280.0, 900.0, eye_dist);
+    if (fade <= 0.001) {
+        return uv0;
+    }
+    let tbn = build_tbn(world_pos, base_n, uv0);
+    let view_world = normalize(frame.eye_pos.xyz - world_pos);
+    let view_ts = normalize(transpose(tbn) * view_world);
+    let ndotv = max(abs(view_ts.z), 0.18);
+
+    let max_depth = 0.035 * fade * select(0.65, 1.0, pom_level > 1.5);
+    let layers = select(6.0, mix(12.0, 6.0, ndotv), pom_level > 1.5);
+    let num_steps = i32(clamp(round(layers), 4.0, 12.0));
+    let layer_step = 1.0 / f32(num_steps);
+    let delta_uv = (view_ts.xy / ndotv) * max_depth * layer_step;
+
+    let ddx = dpdx(uv0);
+    let ddy = dpdy(uv0);
+
+    var cur_uv = uv0;
+    var cur_layer: f32 = 0.0;
+    var cur_h = 1.0 - textureSampleGrad(tex_height0, samp_repeat, cur_uv, ddx, ddy).r;
+
+    for (var i: i32 = 0; i < 12; i = i + 1) {
+        if (i >= num_steps || cur_layer >= cur_h) { break; }
+        cur_uv = cur_uv - delta_uv;
+        cur_layer = cur_layer + layer_step;
+        cur_h = 1.0 - textureSampleGrad(tex_height0, samp_repeat, cur_uv, ddx, ddy).r;
+    }
+
+    // 4-step binary refinement for High POM
+    if (pom_level > 1.5) {
+        var half_uv = delta_uv * 0.5;
+        var half_layer = layer_step * 0.5;
+        cur_uv = cur_uv + half_uv;
+        cur_layer = cur_layer - half_layer;
+        for (var b: i32 = 0; b < 4; b = b + 1) {
+            let h = 1.0 - textureSampleGrad(tex_height0, samp_repeat, cur_uv, ddx, ddy).r;
+            half_uv = half_uv * 0.5;
+            half_layer = half_layer * 0.5;
+            if (cur_layer < h) {
+                cur_uv = cur_uv - half_uv;
+                cur_layer = cur_layer + half_layer;
+            } else {
+                cur_uv = cur_uv + half_uv;
+                cur_layer = cur_layer - half_layer;
+            }
+        }
+    }
+
+    return cur_uv;
+}
+
+// ── Water Shading (`csgo_water_fancy` & `csgo_water` flow) ───────────────────────────────
+
+fn linearize_opaque_depth(raw_d: f32) -> f32 {
+    let n = frame.opaque_info.z;
+    let f = frame.opaque_info.w;
+    return (n * f) / max(mix(f, n, raw_d), 1e-6);
+}
+
+fn shade_water(
+    in: VertexOutput,
+    base_n: vec3<f32>,
+    view_dir: vec3<f32>,
+    sun_dir: vec3<f32>,
+    baked_irr: vec3<f32>,
+    sun_vis: f32,
+) -> vec4<f32> {
+    let flags0 = mat.flags.x;
+    let flags1 = mat.flags.y;
+    let is_flow = (flags0 & 128u) != 0u;
+    let t = frame.eye_pos.w;
+    let src_xy = vec2<f32>(in.world_pos.x, -in.world_pos.z);
+
+    // Skybox edge dither fade
+    if ((flags1 & 512u) != 0u) {
+        let auth_uv = (src_xy - mat.water_fade.xy) * mat.water_fade.zw;
+        let extent = abs(auth_uv * 2.0 - vec2<f32>(1.0));
+        let fade = clamp((1.0 - max(extent.x, extent.y)) / max(mat.water_rough.w, 1e-5), 0.0, 1.0);
+        let dither = fract(52.9829189 * fract(dot(in.clip_pos.xy, vec2<f32>(0.06711056, 0.00583715))));
+        if (fade < dither) { discard; }
+    }
+
+    var water_n = base_n;
+    var wave_height: f32 = 0.0;
+    var roughness = clamp(mix(mat.water_rough.x, mat.water_rough.y, 0.5), 0.02, 0.95);
+
+    if (is_flow) {
+        // Dual-phase flow-map water normal (`csgo_water 19-4`)
+        let w_pos = src_xy * mat.water_flow0.x * vec2<f32>(1.0, -1.0);
+        let base_uv = w_pos * mat.water_flow0.z;
+        let flow_vec = textureSample(tex_layer1, samp_repeat, in.uv * mat.water_flow0.y).rg * 2.0 - vec2<f32>(1.0);
+        let noise_val = textureSample(tex_layer2, samp_repeat, w_pos * mat.water_flow0.w).g;
+        let clock = (t * mat.water_flow1.x) / max(mat.water_flow1.y * 2.0, 1e-4) + noise_val * mat.water_flow2.x;
+        let phase = fract(clock);
+        let second = clock + 0.5;
+        let travel = flow_vec * mat.water_flow1.z;
+        let n1 = textureSample(tex_height0, samp_repeat, base_uv + vec2<f32>(floor(clock) * 0.311) + travel * phase).ag;
+        let n2 = textureSample(tex_height0, samp_repeat, base_uv + vec2<f32>(floor(second) * 0.311 + 0.5) + travel * fract(second)).ag;
+        let blend = pow(abs(phase * 2.0 - 1.0), max(mat.water_flow1.w, 0.1));
+        var slope = (mix(n1, n2, blend) * 2.0 - vec2<f32>(1.0)) * ((dot(flow_vec, flow_vec) + 0.1) * mat.water_flow2.y);
+        let sl2 = dot(slope, slope);
+        if (sl2 > 1.0) { slope = slope * inverseSqrt(sl2); }
+        let ts_n = vec3<f32>(slope, sqrt(max(1.0 - dot(slope, slope), 0.001)));
+        water_n = normalize(vec3<f32>(ts_n.x, ts_n.z, -ts_n.y));
+    } else {
+        // Multi-octave fancy wave height + slope feedback (`csgo_water_fancy 5c-2`)
+        let iters = clamp(i32(round(mat.water_waves1.x)), 1, 4);
+        let dir_rad = mat.water_waves0.z;
+        let drift_dir = vec2<f32>(cos(dir_rad), sin(dir_rad));
+        let base = src_xy / 30.0;
+        var slope = vec2<f32>(0.0);
+        var phase = vec2<f32>(0.0);
+        var h_acc: f32 = 0.0;
+        for (var oct: i32 = 0; oct < 4; oct = oct + 1) {
+            if (oct >= iters) { break; }
+            let mult = pow(0.55, f32(oct));
+            let scale = max(mat.water_waves0.xy * mult, vec2<f32>(0.05));
+            let offset = drift_dir * (t * mat.water_waves0.w * (0.15 + 0.08 * f32(oct)));
+            let wuv = (base + phase) / scale + offset;
+            let s = textureSample(tex_height0, samp_repeat, wuv).rgb - vec3<f32>(0.5);
+            let w_wt = pow(0.65, f32(oct));
+            h_acc = h_acc + s.b * w_wt * length(scale) * 0.01;
+            let oct_slope = s.rg * 2.0 * (w_wt * 0.1 * mat.water_waves1.z);
+            phase = phase + oct_slope * mat.water_waves1.y * scale * mat.water_waves1.w;
+            slope = slope + oct_slope;
+        }
+        wave_height = h_acc * 60.0;
+        water_n = normalize(vec3<f32>(slope.x, 1.0, -slope.y));
+    }
+
+    let ndotv = max(dot(water_n, view_dir), 0.001);
+    let fresnel = clamp(
+        mat.water_glint.x + (1.0 - mat.water_glint.x) * pow(1.0 - ndotv, max(mat.water_glint.y, 1.0)),
+        0.02,
+        0.98,
+    );
+
+    // Opaque scene depth & refraction + optional SSR
+    let screen_uv = in.clip_pos.xy / max(frame.opaque_info.xy, vec2<f32>(1.0));
+    var water_depth = mat.water_column.x;
+    var refracted = mat.water_fog.rgb * baked_irr;
+    let has_opaque = frame.opaque_flags.x > 0.5;
+
+    if (has_opaque) {
+        let surf_z = linearize_opaque_depth(in.clip_pos.z);
+        let refract_off = water_n.xz * clamp(0.035 / max(surf_z * 0.01, 0.25), 0.0, 0.04);
+        let refr_uv = clamp(screen_uv + refract_off, vec2<f32>(0.001), vec2<f32>(0.999));
+        let bed_raw = textureSampleLevel(opaque_depth, samp_clamp, refr_uv, 0.0).r;
+        let bed_z = linearize_opaque_depth(bed_raw);
+        let measured = max(bed_z - surf_z, 0.0);
+        water_depth = min(measured, max(mat.water_column.y, 1.0));
+        let scene_col = textureSampleLevel(opaque_color, samp_clamp, refr_uv, 0.0).rgb;
+
+        // Exponential absorption & depth fog
+        let fog_t = 1.0 - exp(-water_depth * mat.water_column.z * 0.01);
+        let decay = exp(-water_depth * mat.water_column.w * 0.01 * (vec3<f32>(1.0) - mat.water_decay.rgb));
+        refracted = mix(scene_col * decay, mat.water_fog.rgb * baked_irr, clamp(fog_t, 0.0, 1.0));
+
+        // Subtle underwater caustics
+        if ((flags1 & 128u) != 0u && mat.water_caustic.y > 0.0) {
+            let c_uv = src_xy * (mat.water_caustic.x * 0.01) + water_n.xz * 0.15 + vec2<f32>(t * 0.04, -t * 0.03);
+            let c1 = textureSample(tex_height0, samp_repeat, c_uv).r;
+            let c2 = textureSample(tex_height0, samp_repeat, c_uv * 1.37 - vec2<f32>(t * 0.05, t * 0.02)).r;
+            let caust = pow(clamp((c1 + c2) * 0.5, 0.0, 1.0), max(mat.water_caustic.z * 3.0, 1.0));
+            let c_fade = exp(-water_depth * mat.water_caustic.w * 0.01);
+            refracted = refracted + frame.sun_color.rgb * (caust * mat.water_caustic.y * 0.35 * c_fade * sun_vis);
+        }
+    }
+
+    // Reflection: Local IBL + Sky + optional Screen-Space Reflections (SSR)
+    let refl_dir = reflect(-view_dir, water_n);
+    var reflected = sample_local_ibl_detailed(in.world_pos, refl_dir, roughness, true).color * max(mat.water_rough.z, 0.25);
+
+    if ((flags1 & 256u) != 0u && has_opaque) {
+        let steps = clamp(i32(round(mat.water_ssr.x)), 4, 24);
+        let step_world = max(mat.water_ssr.y, 4.0);
+        let thickness = max(mat.water_ssr.z, 8.0);
+        var march_pos = in.world_pos + refl_dir * step_world;
+        for (var s: i32 = 0; s < 24; s = s + 1) {
+            if (s >= steps) { break; }
+            let clip_p = frame.view_proj * vec4<f32>(march_pos, 1.0);
+            if (clip_p.w <= 0.01) { break; }
+            let ndc = clip_p.xyz / clip_p.w;
+            let uv_s = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+            if (any(uv_s < vec2<f32>(0.0)) || any(uv_s > vec2<f32>(1.0))) { break; }
+            let ray_z = linearize_opaque_depth(ndc.z);
+            let scene_z = linearize_opaque_depth(textureSampleLevel(opaque_depth, samp_clamp, uv_s, 0.0).r);
+            let diff = ray_z - scene_z;
+            if (diff > 0.0 && diff < thickness) {
+                let ssr_col = textureSampleLevel(opaque_color, samp_clamp, uv_s, 0.0).rgb * mat.water_ssr.w;
+                let edge_fade = clamp(min(min(uv_s.x, 1.0 - uv_s.x), min(uv_s.y, 1.0 - uv_s.y)) * 8.0, 0.0, 1.0);
+                reflected = mix(reflected, ssr_col, edge_fade * 0.75);
+                break;
+            }
+            march_pos = march_pos + refl_dir * (step_world * (1.0 + f32(s) * 0.15));
+        }
+    }
+
+    // Sun specular glint
+    let align = clamp(dot(refl_dir, sun_dir), 0.0, 1.0);
+    let spec_pow = max(mat.water_glint.z, 16.0);
+    let glint = pow(align, spec_pow) * 0.15 + pow(align, spec_pow * 6.0);
+    var col = mix(refracted, reflected, fresnel) + frame.sun_color.rgb * (glint * sun_vis * fresnel);
+
+    // Shore foam
+    if ((flags1 & 64u) != 0u && mat.water_foam.w > 0.0) {
+        let foam_mask = clamp(1.0 - water_depth / max(mat.water_foam.w, 1.0), 0.0, 1.0);
+        let foam_tex = textureSample(tex_height1, samp_repeat, src_xy * 0.02 + vec2<f32>(t * 0.02, wave_height * 0.01)).r;
+        let foam_amt = smoothstep(0.35, 0.85, foam_mask * foam_tex);
+        col = mix(col, mat.water_foam.rgb * (baked_irr + frame.sun_color.rgb * sun_vis), foam_amt);
+    }
+
+    let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
+    col = col * fog.a + fog.rgb;
+    let out_alpha = select(clamp(0.45 + fresnel * 0.55, 0.0, 1.0), 1.0, has_opaque);
+    return vec4<f32>(max(col, vec3<f32>(0.0)), out_alpha);
+}
+
+// ── Vertex Shader ────────────────────────────────────────────────────────────────────────
+
+@vertex
+fn vs_main(in: VertexInput) -> VertexOutput {
+    var out: VertexOutput;
+    var wp = (mat.model * vec4<f32>(in.pos, 1.0)).xyz;
+
+    // Foliage vertex wind displacement
+    if ((mat.flags.x & 33554432u) != 0u && (mat.flags.y & 3u) != 0u) {
+        if (max(in.vcolor.r, in.vcolor.b) > 0.001) {
+            let src_pos = world_to_source(wp);
+            let offset_src = eval_foliage_wind_offset(src_pos, in.vcolor);
+            wp = wp + source_to_world_vec(offset_src);
+        }
+    }
+
+    var clip = frame.view_proj * vec4<f32>(wp, 1.0);
+    if (mat.alpha_params.w > 0.0) {
+        clip.z = clip.z - mat.alpha_params.w * 1e-4 * clip.w;
+    }
+    out.clip_pos = clip;
+    out.world_pos = wp;
+    out.world_normal = (mat.model * vec4<f32>(in.normal, 0.0)).xyz;
+
+    // Base UV + scroll + optional sprite-sheet animation
+    var base_uv = in.uv * mat.uv_xform.xy + mat.uv_xform.zw + mat.scroll_anim.xy * frame.eye_pos.w;
+    if ((mat.flags.x & 268435456u) != 0u && mat.anim_extra.x > 1.0) {
+        let cols = max(mat.scroll_anim.z, 1.0);
+        let rows = max(mat.scroll_anim.w, 1.0);
+        let total = mat.anim_extra.x;
+        let idx = floor(((frame.eye_pos.w + mat.anim_extra.z) / max(mat.anim_extra.y, 1e-4)) % total);
+        let col = idx % cols;
+        let row = floor(idx / cols);
+        base_uv = (fract(base_uv) + vec2<f32>(col, row)) / vec2<f32>(cols, rows);
+    }
+    out.uv = base_uv;
+    out.uv2 = in.uv2;
+    out.lm_uv = in.lm_uv;
+    out.tint = vec4<f32>(srgb_to_linear(in.tint.rgb), in.tint.a);
+    out.vlight = vec4<f32>(in.vlight.rgb * in.vlight.rgb * 4.0, in.vlight.a);
+    out.paint = in.paint;
+    out.vcolor = vec4<f32>(srgb_to_linear(in.vcolor.rgb), in.vcolor.a);
+    return out;
+}
+
+// ── Fragment Shader ──────────────────────────────────────────────────────────────────────
+
+@fragment
+fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
+    let flags0 = mat.flags.x;
+    let flags1 = mat.flags.y;
+    let is_sky = (flags0 & 4096u) != 0u;
+    let is_dynamic_prop = (flags0 & 8192u) != 0u;
+
+    // Cutaway clip plane
+    if (!is_sky && !is_dynamic_prop && dot(frame.clip_plane.xyz, in.world_pos) + frame.clip_plane.w < 0.0) {
+        discard;
+    }
+
+    let blend_kind = mat.flags.z;
+    let unlit = (flags0 & 1u) != 0u;
+    let use_lm = (flags0 & 2u) != 0u && frame.sun_dir.w > 0.5;
+    let has_normal0 = (flags0 & 4u) != 0u;
+    let has_normal1 = (flags0 & 8u) != 0u;
+    let has_normal2 = (flags0 & 16u) != 0u;
+    let has_vlight = (flags0 & 32u) != 0u;
+    let is_water = (flags0 & 64u) != 0u;
+    let is_glass = (flags0 & 256u) != 0u;
+    let is_cutout = (flags0 & 512u) != 0u;
+    let is_mod2x = (flags0 & 1024u) != 0u;
+    let is_multiply = (flags0 & 2048u) != 0u;
+    let has_ao0 = (flags0 & 65536u) != 0u;
+    let has_ao1 = (flags0 & 131072u) != 0u;
+    let has_ao2 = (flags0 & 262144u) != 0u;
+    let has_tint_mask = (flags0 & 524288u) != 0u;
+    let has_metalness_tex = (flags0 & 1048576u) != 0u;
+    let has_parallax = (flags0 & 2097152u) != 0u;
+    let has_detail = (flags0 & 4194304u) != 0u;
+    let has_self_illum = (flags0 & 8388608u) != 0u;
+    let has_wetness = (flags0 & 16777216u) != 0u;
+    let is_foliage = (flags0 & 33554432u) != 0u;
+    let has_transmissive = (flags0 & 67108864u) != 0u;
+    let has_two_texture = (flags0 & 134217728u) != 0u;
+    let keep_backface_n = (flags0 & 536870912u) != 0u;
+
+    // Geometric normal
+    let face_n = normalize(cross(dpdx(in.world_pos), dpdy(in.world_pos)) + vec3<f32>(0.0, 1e-6, 0.0));
+    var base_n = select(face_n, normalize(in.world_normal), dot(in.world_normal, in.world_normal) > 0.01);
+    if (!front_facing && !keep_backface_n) {
+        base_n = -base_n;
+    }
+
+    let view_dir = normalize(frame.eye_pos.xyz - in.world_pos);
+    let sun_dir = normalize(frame.sun_dir.xyz);
+
+    // Pre-sample baked lightmap & shadow mask
+    var shadow_sample = vec4<f32>(0.0);
+    if (use_lm && frame.sky_color.w > 0.5) {
+        shadow_sample = textureSample(lm_shadows, samp_clamp, in.lm_uv);
+    }
+
+    // Water fast-branch
+    if (is_water) {
+        var irr = mix(frame.ground_color.rgb, frame.sky_color.rgb, base_n.y * 0.5 + 0.5) * 0.55;
+        var s_vis: f32 = 1.0;
+        if (use_lm) {
+            irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv).rgb;
+            if (frame.sky_color.w > 0.5) {
+                s_vis = clamp(1.0 - dot(shadow_sample, frame.shadow_mask), 0.0, 1.0);
+            }
+        } else if (has_vlight) {
+            irr = in.vlight.rgb;
+            s_vis = in.vlight.a;
+        }
+        return shade_water(in, base_n, view_dir, sun_dir, irr, s_vis);
+    }
+
+    // 1. Evaluate material albedo, normal, roughness, AO, metalness across all blend modes
+    var albedo = vec3<f32>(1.0);
+    var alpha: f32 = 1.0;
+    var roughness: f32 = 0.72;
+    var ao: f32 = 1.0;
+    var metalness = clamp(mat.pbr_params.x, 0.0, 1.0);
+    var reflectance = clamp(mat.pbr_params.y, 0.01, 0.16);
+    var shade_n = base_n;
+    var primary_tbn_uv = in.uv;
+    var w1: f32 = 0.0;
+    var w2: f32 = 0.0;
+
+    if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
+        // Multi-layer Height Blend (1, 2, or 3 layers)
+        var uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos);
+        uv0 = eval_steep_pom(uv0, in.world_pos, base_n);
+        primary_tbn_uv = uv0;
+
+        let c0_raw = textureSample(tex_base, samp_repeat, uv0);
+        let h0_s = textureSample(tex_height0, samp_repeat, uv0);
+        let tm0 = clamp((h0_s.g - 0.5) * mat.hmeta0.x + 0.5 + mat.hmeta0.y, 0.0, 1.0);
+        var col0 = mix(c0_raw.rgb, apply_color_matrix(c0_raw.rgb, mat.tinted_m0_r0, mat.tinted_m0_r1, mat.tinted_m0_r2), tm0);
+        if (mat.hextra0.z > 0.5) {
+            col0 = col0 * mix(vec3<f32>(1.0), in.tint.rgb, clamp(mat.pbr_params.z, 0.0, 1.0));
+        }
+        albedo = col0;
+        alpha = c0_raw.a;
+
+        let dist_soft = max(mat.color_tint.w, 0.0) * clamp(length(frame.eye_pos.xyz - in.world_pos) / 1024.0, 0.0, 1.0);
+
+        if (blend_kind >= 2u) {
+            let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
+            let c1_raw = textureSample(tex_layer1, samp_repeat, uv1);
+            let h1_s = textureSample(tex_height1, samp_repeat, uv1);
+            let tm1 = clamp((h1_s.g - 0.5) * mat.hmeta1.x + 0.5 + mat.hmeta1.y, 0.0, 1.0);
+            var col1 = mix(c1_raw.rgb, apply_color_matrix(c1_raw.rgb, mat.tinted_m1_r0, mat.tinted_m1_r1, mat.tinted_m1_r2), tm1);
+            if (mat.hextra1.z > 0.5) {
+                col1 = col1 * mix(vec3<f32>(1.0), in.tint.rgb, clamp(mat.pbr_params.z, 0.0, 1.0));
+            }
+            var paint1 = in.paint.r;
+            if (mat.facing1.w > 0.0) {
+                let f_dot = dot(base_n, normalize(mat.facing1.xyz));
+                let f_mask = smoothstep(mat.facing1.w - mat.facing_border.x, mat.facing1.w + mat.facing_border.x, f_dot);
+                paint1 = paint1 * f_mask;
+            }
+            let soft1 = max(mat.hband1.z + dist_soft, 0.02);
+            let h_bias1 = ((h1_s.r - mat.hband1.y) * mat.hband1.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
+            let t1 = clamp((paint1 + h_bias1 - 0.5) / soft1 + 0.5, 0.0, 1.0);
+            w1 = select(t1 * t1 * (3.0 - 2.0 * t1), select(0.0, 1.0, paint1 >= 0.999), paint1 <= 0.001 || paint1 >= 0.999);
+            // Underlying & color_overlay/replace mix
+            let over1 = mix(col1, col0 * col1 * 2.0, clamp(mat.hmeta1.w, 0.0, 1.0));
+            let final1 = mix(over1, col0, clamp(mat.hmeta1.z * (1.0 - w1), 0.0, 1.0));
+            albedo = mix(albedo, final1, w1);
+        }
+
+        if (blend_kind >= 3u) {
+            let uv2 = eval_affine(mat.l2_u, mat.l2_v, in.uv, in.uv2, in.world_pos);
+            let c2_raw = textureSample(tex_layer2, samp_repeat, uv2);
+            let h2_s = textureSample(tex_height2, samp_repeat, uv2);
+            let tm2 = clamp((h2_s.g - 0.5) * mat.hmeta2.x + 0.5 + mat.hmeta2.y, 0.0, 1.0);
+            var col2 = mix(c2_raw.rgb, apply_color_matrix(c2_raw.rgb, mat.tinted_m2_r0, mat.tinted_m2_r1, mat.tinted_m2_r2), tm2);
+            if (mat.hextra2.z > 0.5) {
+                col2 = col2 * mix(vec3<f32>(1.0), in.tint.rgb, clamp(mat.pbr_params.z, 0.0, 1.0));
+            }
+            var paint2 = in.paint.g;
+            if (mat.facing2.w > 0.0) {
+                let f_dot = dot(base_n, normalize(mat.facing2.xyz));
+                let f_mask = smoothstep(mat.facing2.w - mat.facing_border.y, mat.facing2.w + mat.facing_border.y, f_dot);
+                paint2 = paint2 * f_mask;
+            }
+            let soft2 = max(mat.hband2.z + dist_soft, 0.02);
+            let h_bias2 = ((h2_s.r - mat.hband2.y) * mat.hband2.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
+            let t2 = clamp((paint2 + h_bias2 - 0.5) / soft2 + 0.5, 0.0, 1.0);
+            w2 = select(t2 * t2 * (3.0 - 2.0 * t2), select(0.0, 1.0, paint2 >= 0.999), paint2 <= 0.001 || paint2 >= 0.999);
+            albedo = mix(albedo, col2, w2);
+        }
+
+        // Shared blend_color_overlay
+        if ((flags0 & 1073741824u) != 0u) {
+            let ov_uv = eval_affine(mat.mask_u, mat.mask_v, in.uv, in.uv2, in.world_pos);
+            let ov_col = textureSample(tex_ao1, samp_repeat, ov_uv).rgb;
+            let ov_w = mix(mix(mat.mask_border_tint.x, mat.mask_border_tint.y, w1), mat.mask_border_tint.z, w2);
+            let contrasted = mix(vec3<f32>(1.0), ov_col * (1.0 + mat.mask_border_tint.w - mat.mask_border.w), clamp(ov_w, 0.0, 1.0));
+            albedo = albedo * max(contrasted, vec3<f32>(0.0));
+        }
+
+        // Vertex color tinting
+        let vpaint = mat.color_tint.rgb * mix(vec3<f32>(1.0), in.vcolor.rgb, in.vcolor.a);
+        albedo = albedo * mix(vec3<f32>(1.0), vpaint, clamp(mat.pbr_params.z, 0.0, 1.0));
+
+        // 3-layer normal/roughness blending
+        if (has_normal0 || has_normal1 || has_normal2) {
+            let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
+            primary_tbn_uv = n0_uv;
+            var nr = select(vec4<f32>(0.5, 0.5, 0.72, 1.0), textureSample(tex_normal0, samp_repeat, n0_uv), has_normal0);
+            if (has_normal1 && w1 > 0.01) {
+                let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
+                nr = mix(nr, textureSample(tex_normal1, samp_repeat, n1_uv), w1);
+            }
+            if (has_normal2 && w2 > 0.01) {
+                let n2_uv = eval_affine(mat.n2_u, mat.n2_v, in.uv, in.uv2, in.world_pos);
+                nr = mix(nr, textureSample(tex_normal2, samp_repeat, n2_uv), w2);
+            }
+            let ts_n = decode_hemi_oct_normal(nr.rg);
+            let tbn = build_tbn(in.world_pos, base_n, n0_uv);
+            shade_n = normalize(tbn * ts_n);
+            roughness = clamp(nr.b, 0.05, 0.98);
+            // Seam border roughness override
+            if ((flags1 & 2097152u) != 0u) {
+                let seam1 = 4.0 * w1 * (1.0 - w1);
+                roughness = mix(roughness, clamp(mat.hextra1.w, 0.05, 0.98), seam1 * 0.75);
+            }
+        }
+    } else if (blend_kind == 4u) {
+        // Mask Blend (with optional NativeBlendMask channel, softness mode, and border tint)
+        let uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos);
+        let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
+        primary_tbn_uv = uv0;
+        let c0 = textureSample(tex_base, samp_repeat, uv0) * vec4<f32>(mat.tint1.rgb, 1.0);
+        let c1 = textureSample(tex_layer1, samp_repeat, uv1) * vec4<f32>(mat.tint2.rgb, 1.0);
+        var w = clamp(in.paint.r, 0.0, 1.0);
+        if ((flags0 & 2147483648u) != 0u) {
+            let m_uv = eval_affine(mat.mask_u, mat.mask_v, in.uv, in.uv2, in.world_pos);
+            let m_tex = textureSample(tex_height0, samp_repeat, m_uv);
+            let m_val = select_channel(m_tex, mat.pbr_params.w);
+            var soft = max(mat.tint2.w, 0.02);
+            if (mat.tint1.w > 1.5) { soft = max(in.paint.a, 0.1); }
+            else if (mat.tint1.w > 0.5) { soft = max(m_tex.r, 0.02); }
+            w = smoothstep(m_val - soft, m_val + soft, w);
+            if ((flags1 & 1048576u) != 0u) {
+                let b_w = 1.0 - smoothstep(0.0, max(mat.mask_border.y, 0.02), abs(w - 0.5 + mat.mask_border.x));
+                albedo = mix(c0.rgb, c1.rgb, w) * mix(vec3<f32>(1.0), mat.mask_border_tint.rgb, b_w * mat.mask_border.z);
+            } else {
+                albedo = mix(c0.rgb, c1.rgb, w);
+            }
+        } else {
+            albedo = mix(c0.rgb, c1.rgb, w);
+        }
+        alpha = mix(c0.a, c1.a, w);
+        w1 = w;
+        if (has_normal0) {
+            let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
+            var nr = textureSample(tex_normal0, samp_repeat, n0_uv);
+            if (has_normal1 && w > 0.01) {
+                let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
+                nr = mix(nr, textureSample(tex_normal1, samp_repeat, n1_uv), w);
+            }
+            let ts_n = decode_hemi_oct_normal(nr.rg);
+            let tbn = build_tbn(in.world_pos, base_n, n0_uv);
+            shade_n = normalize(tbn * ts_n);
+            roughness = clamp(nr.b, 0.05, 0.98);
+        }
+    } else if (blend_kind == 5u) {
+        // Decal Blend
+        let c0 = textureSample(tex_base, samp_repeat, in.uv);
+        let cd = textureSample(tex_layer1, samp_repeat, in.uv2);
+        if ((flags0 & 32768u) != 0u) {
+            albedo = c0.rgb * mix(vec3<f32>(1.0), cd.rgb, cd.a);
+        } else {
+            albedo = mix(c0.rgb, cd.rgb, cd.a);
+        }
+        alpha = c0.a;
+    } else if (has_two_texture) {
+        // Two-Texture Blend (`csgo_unlitgeneric F_TWOTEXTURE`)
+        let uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos) + mat.scroll_anim.xy * frame.eye_pos.w;
+        let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
+        let c0 = textureSample(tex_base, samp_repeat, uv0);
+        let c1 = textureSample(tex_layer1, samp_repeat, uv1);
+        albedo = c0.rgb * c1.rgb;
+        alpha = c0.a * c1.a;
+    } else {
+        // Standard single-layer surface
+        let c0 = textureSample(tex_base, samp_repeat, in.uv);
+        albedo = c0.rgb;
+        alpha = c0.a;
+        if (has_metalness_tex) {
+            metalness = clamp(textureSample(tex_ao0, samp_repeat, in.uv).a, 0.0, 1.0);
+        }
+        if (has_normal0) {
+            let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
+            primary_tbn_uv = n0_uv;
+            let nr0 = textureSample(tex_normal0, samp_repeat, n0_uv);
+            var ts_n = decode_hemi_oct_normal(nr0.rg);
+            if (is_foliage) {
+                ts_n = normalize(vec3<f32>(ts_n.xy * mat.foliage_surface.x, ts_n.z));
+            }
+            let tbn = build_tbn(in.world_pos, base_n, n0_uv);
+            shade_n = normalize(tbn * ts_n);
+            roughness = clamp(nr0.b, 0.05, 0.98);
+        }
+    }
+
+    // 2. Baked material AO across layers 0/1/2
+    if (has_ao0) {
+        let ao_uv = eval_affine(mat.ao0_u, mat.ao0_v, in.uv, in.uv2, in.world_pos);
+        ao = clamp(select_channel(textureSample(tex_ao0, samp_repeat, ao_uv), mat.ao0_v.w), 0.1, 1.0);
+    }
+    if (has_ao1 && w1 > 0.01) {
+        let ao1_uv = eval_affine(mat.ao1_u, mat.ao1_v, in.uv, in.uv2, in.world_pos);
+        let a1 = clamp(select_channel(textureSample(tex_ao1, samp_repeat, ao1_uv), mat.ao1_v.w), 0.1, 1.0);
+        ao = mix(ao, a1, w1);
+    }
+    if (has_ao2 && w2 > 0.01) {
+        let ao2_uv = eval_affine(mat.ao2_u, mat.ao2_v, in.uv, in.uv2, in.world_pos);
+        let a2 = clamp(select_channel(textureSample(tex_ao2, samp_repeat, ao2_uv), mat.ao2_v.w), 0.1, 1.0);
+        ao = mix(ao, a2, w2);
+    }
+
+    // 3. Detail texture (6 CS2 modes)
+    if (has_detail) {
+        let d_uv = eval_affine(mat.detail_u, mat.detail_v, in.uv, in.uv2, in.world_pos);
+        var d_mask = mat.detail_params.y;
+        if ((flags1 & 16384u) != 0u) {
+            d_mask = d_mask * textureSample(tex_aux, samp_repeat, in.uv).r;
+        }
+        if ((flags1 & 4096u) != 0u) {
+            var d_col = textureSample(tex_ao2, samp_repeat, d_uv).rgb;
+            if ((flags1 & 2048u) != 0u) {
+                d_col = pow(max(d_col, vec3<f32>(0.0)), vec3<f32>(2.2));
+            }
+            let d_mode = mat.flags.w;
+            if (d_mode == 0u) {
+                // Mod2x
+                albedo = mix(albedo, albedo * d_col * 1.9922 * mat.detail_tint.rgb, clamp(d_mask, 0.0, 1.0));
+            } else if (d_mode == 1u || d_mode == 3u) {
+                // Overlay / OverlayNormal
+                let ov = mix(albedo * d_col * 2.0, vec3<f32>(1.0) - 2.0 * (vec3<f32>(1.0) - albedo) * (vec3<f32>(1.0) - d_col), step(vec3<f32>(0.5), albedo));
+                albedo = mix(albedo, ov * mat.detail_tint.rgb, clamp(d_mask * 0.9961, 0.0, 1.0));
+            } else {
+                // Environment / Lightmapped
+                albedo = mix(albedo, albedo * mix(vec3<f32>(1.0), d_col * 2.0, mat.detail_params.x), clamp(d_mask, 0.0, 1.0));
+            }
+        }
+        if ((flags1 & 8192u) != 0u) {
+            let dn_s = textureSample(tex_normal0, samp_repeat, d_uv);
+            let dn_ts = decode_hemi_oct_normal(dn_s.rg);
+            let tbn_d = build_tbn(in.world_pos, shade_n, d_uv);
+            shade_n = normalize(mix(shade_n, normalize(tbn_d * dn_ts), clamp(d_mask * mat.detail_params.x, 0.0, 1.0)));
+        }
+    }
+
+    // 4. Tint mask & vertex tint (non-height-blend)
+    if (blend_kind == 0u || blend_kind == 4u || blend_kind == 5u) {
+        var mask_f: f32 = 1.0;
+        if (has_tint_mask) {
+            mask_f = textureSample(tex_aux, samp_repeat, in.uv).r;
+        }
+        albedo = albedo * mix(vec3<f32>(1.0), in.tint.rgb, mask_f);
+    }
+
+    // 5. Cutout alpha test with mip-preserving `alpha_cutoffs` & optional Alpha-to-Coverage
+    alpha = alpha * in.tint.a * mat.alpha_params.y * mat.alpha_params.z;
+    if (is_cutout) {
+        var cutoff = mat.alpha_params.x;
+        if ((flags1 & 262144u) != 0u) {
+            let tsize = vec2<f32>(textureDimensions(tex_base, 0));
+            let dx_uv = dpdx(in.uv) * tsize;
+            let dy_uv = dpdy(in.uv) * tsize;
+            let footprint = max(min(dot(dx_uv, dx_uv), dot(dy_uv, dy_uv)), max(dot(dx_uv, dx_uv), dot(dy_uv, dy_uv)) / 64.0);
+            let max_idx = clamp(mat.alpha_cutoffs1.w - 1.0, 0.0, 6.0);
+            let lod = clamp(log2(max(footprint, 1.0)) * 0.5, 0.0, max_idx);
+            let lo = i32(floor(lod));
+            let hi = min(lo + 1, i32(max_idx));
+            let c_arr = array<f32, 7>(
+                mat.alpha_cutoffs0.x, mat.alpha_cutoffs0.y, mat.alpha_cutoffs0.z, mat.alpha_cutoffs0.w,
+                mat.alpha_cutoffs1.x, mat.alpha_cutoffs1.y, mat.alpha_cutoffs1.z,
+            );
+            cutoff = mix(c_arr[lo], c_arr[hi], fract(lod));
+        }
+        if (frame.wind_dir_extra.y > 0.5) {
+            let cov = clamp((alpha - cutoff) / max(fwidth(alpha), 1e-4) + 0.5, 0.0, 1.0);
+            if (cov <= 0.001) { discard; }
+            alpha = cov;
+        } else if (alpha < cutoff) {
+            discard;
+        }
+    }
+
+    if (is_mod2x || is_multiply || unlit) {
+        var out_col = albedo;
+        let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
+        if (is_mod2x) {
+            out_col = mix(vec3<f32>(0.5), out_col, fog.a);
+        } else if (is_multiply) {
+            out_col = mix(vec3<f32>(1.0), out_col, fog.a);
+        } else if ((flags1 & 524288u) != 0u) {
+            out_col = out_col * fog.a;
+        } else {
+            out_col = out_col * fog.a + fog.rgb;
+        }
+        return vec4<f32>(max(out_col, vec3<f32>(0.0)), alpha);
+    }
+
+    // 6. Environment Wetness / Puddles / Rain Ripples
+    var puddle_scatter: f32 = 0.0;
+    let ambient_n = shade_n;
+    if (has_wetness && lighting.wet_weather.x > 0.001) {
+        let up_align = select(clamp((base_n.y - (1.0 - mat.wet_rain.z)) * 20.0, 0.0, 1.0), 1.0, (flags1 & 65536u) != 0u);
+        var surf_h: f32 = 0.5;
+        if ((flags1 & 131072u) != 0u) {
+            surf_h = textureSample(tex_height0, samp_repeat, in.uv).r;
+        }
+        let puddle_lvl = mat.wet_darkening.w * lighting.wet_weather.x - lighting.wet_weather.y * 0.5;
+        let puddle = clamp((puddle_lvl - surf_h) / max(mat.wet_puddle.y, 0.01), 0.0, 1.0) * mat.wet_puddle.x * up_align;
+        let wet_edge = clamp(puddle * 1.5 + lighting.wet_weather.z * 0.35 * up_align, 0.0, 1.0);
+
+        // Wet darkening & sediment
+        albedo = mix(albedo, albedo * mat.wet_darkening.rgb, wet_edge * 0.8);
+        albedo = mix(albedo, mat.wet_sediment.rgb, puddle * mat.wet_sediment.w);
+        roughness = mix(roughness, clamp(mat.wet_puddle.z, 0.03, 0.35), puddle);
+        roughness = roughness * (1.0 - wet_edge * 0.35);
+        reflectance = mix(reflectance, 0.035, puddle);
+
+        // Rain ripples on horizontal puddles
+        var wet_n = mix(shade_n, base_n, puddle * 0.85);
+        if (puddle > 0.05 && lighting.wet_weather.w * mat.wet_rain.y > 0.01) {
+            let t_r = frame.eye_pos.w * 6.5;
+            let sp = world_to_source(in.world_pos).xy * 0.12;
+            let cell = floor(sp);
+            let f_p = fract(sp) - vec2<f32>(0.5);
+            let h_c = fract(sin(dot(cell, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+            let ring_r = fract(t_r * 0.18 + h_c);
+            let d_r = length(f_p);
+            let wave = sin((d_r - ring_r * 0.45) * 40.0) * exp(-abs(d_r - ring_r * 0.45) * 14.0) * (1.0 - ring_r);
+            let r_str = puddle * lighting.wet_weather.w * mat.wet_rain.y * 0.12;
+            wet_n = normalize(wet_n + vec3<f32>(f_p.x, 0.0, f_p.y) * (wave * r_str));
+        }
+        shade_n = wet_n;
+        puddle_scatter = puddle * 0.25;
+    }
+
+    // 7. Interior Parallax Windows (`csgo_simple_3layer_parallax`)
+    var parallax_emissive = vec3<f32>(0.0);
+    if (has_parallax) {
+        let tbn_p = build_tbn(in.world_pos, base_n, in.uv);
+        let view_ts = normalize(transpose(tbn_p) * view_dir);
+        let nz = max(abs(view_ts.z), 0.025);
+        let p_mask = textureSample(tex_base, samp_repeat, in.uv).a;
+
+        let uv_p0 = in.uv - (view_ts.xy / nz) * (mat.parallax_l0.x * 0.1);
+        let uv_p1 = in.uv - (view_ts.xy / nz) * (mat.parallax_l1.x * 0.1);
+        let c_p0 = textureSample(tex_layer1, samp_repeat, uv_p0);
+        let c_p1 = textureSample(tex_layer2, samp_repeat, uv_p1);
+        let interior = mix(c_p1.rgb * mat.parallax_l1_em.rgb, c_p0.rgb * mat.parallax_l0_em.rgb, c_p0.a);
+        let p_fres = pow(1.0 - max(dot(shade_n, view_dir), 0.0), max(mat.glass_params.w, 1.0));
+        parallax_emissive = interior * (1.0 - p_mask) * (1.0 - p_fres * 0.4);
+    }
+
+    // 8. Specular AA / Foliage dual-lane roughness
+    if (is_foliage) {
+        let gx = dpdx(base_n);
+        let gy = dpdy(base_n);
+        let geom_r = pow(clamp(max(dot(gx, gx), dot(gy, gy)), 0.0, 1.0), 0.333);
+        let auth_r = clamp(((roughness - 0.5) * mat.foliage_surface.y + 0.5) * mat.foliage_surface.z, 0.0, 1.0);
+        roughness = max(geom_r, auth_r);
+    } else if (has_normal0) {
+        let nx = dpdx(shade_n);
+        let ny = dpdy(shade_n);
+        let variance = min((dot(nx, nx) + dot(ny, ny)) * 0.25, 0.18);
+        roughness = clamp(sqrt(min(1.0, roughness * roughness + variance)), 0.05, 1.0);
+    }
+
+    // 9. Baked Lightmap / Vertex Light / Hemisphere Indirect + Sun Visibility
+    var indirect_light: vec3<f32>;
+    var sun_vis: f32 = 1.0;
+
+    if (use_lm) {
+        let lm_irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv).rgb;
+        var dir_scale: f32 = 1.0;
+        if (frame.sun_color.w > 0.5) {
+            let dir_tbn = build_tbn(in.world_pos, base_n, primary_tbn_uv);
+            let tangent_n = normalize(transpose(dir_tbn) * shade_n);
+            let lm_dir = textureSample(lm_directional, samp_clamp, in.lm_uv).rgb;
+            dir_scale = eval_directional_lightmap(lm_dir, tangent_n);
+        }
+        var irr = lm_irr * dir_scale;
+        let lm_max = max(lm_irr.r, max(lm_irr.g, lm_irr.b));
+        if (has_vlight) {
+            let v_max = max(in.vlight.r, max(in.vlight.g, in.vlight.b));
+            if (v_max > 0.0) {
+                let unbaked = 1.0 - smoothstep(1.0 / 1024.0, 1.0 / 256.0, lm_max / max(v_max, 1e-6));
+                irr = mix(irr, in.vlight.rgb, unbaked);
+            }
+        }
+        if (frame.sky_color.w > 0.5) {
+            sun_vis = clamp(1.0 - dot(shadow_sample, frame.shadow_mask), 0.0, 1.0);
+        }
+        indirect_light = irr;
+    } else if (has_vlight) {
+        sun_vis = in.vlight.a;
+        indirect_light = in.vlight.rgb;
+    } else {
+        let hemi = mix(frame.ground_color.rgb, frame.sky_color.rgb, shade_n.y * 0.5 + 0.5);
+        indirect_light = hemi * 0.55;
+        sun_vis = select(0.85, 0.45, is_sky);
+    }
+
+    // Foliage vertex AO & height boost
+    if (is_foliage && (mat.foliage_vlight.x != 0.0 || mat.foliage_vlight.z != 0.0)) {
+        let fp = clamp(in.vcolor.ga, vec2<f32>(0.001), vec2<f32>(1.0));
+        let f_ao = mix(1.0, pow(fp.y, mat.foliage_vlight.y), mat.foliage_vlight.x);
+        let f_hi = 1.0 + mat.foliage_vlight.z * pow(fp.x, mat.foliage_vlight.w);
+        ao = ao * f_ao;
+        indirect_light = indirect_light * f_hi;
+    }
+
+    // 10. Direct Sun GGX + Local IBL Split-Sum Specular + Baked Local Lights
+    let ndotl = max(dot(shade_n, sun_dir), 0.0);
+    let ndotv = max(dot(shade_n, view_dir), 0.001);
+    let f0 = mix(vec3<f32>(reflectance), albedo, metalness);
+    let diffuse_albedo = albedo * (1.0 - metalness);
+
+    let half_vec = normalize(sun_dir + view_dir);
+    let ndoth = clamp(dot(shade_n, half_vec), 0.0, 1.0);
+    let vdoth = clamp(dot(view_dir, half_vec), 0.0, 1.0);
+    let alpha_r = max(roughness * roughness, 1e-4);
+    let proj = ndoth * alpha_r;
+    let denom = (1.0 - ndoth * ndoth) + proj * proj;
+    let dist_g = min(alpha_r / max(denom, 1e-6), 453.5);
+    let smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    let vis_g = 0.25 / max(mix(ndotl, 1.0, smith) * mix(ndotv, 1.0, smith), 1e-4);
+    let fres_sun = mix(f0, vec3<f32>(1.0), pow(1.0 - vdoth, 5.0));
+    let sun_spec = dist_g * dist_g * vis_g * fres_sun;
+
+    // Local IBL reflection with split-sum BRDF LUT
+    let brdf = eval_env_brdf(f0, ndotv, roughness);
+    let spec_ray = specular_dominant_dir(shade_n, view_dir, roughness);
+    let env_refl = sample_surface_reflection(
+        in.world_pos,
+        spec_ray,
+        shade_n,
+        roughness,
+        metalness,
+        indirect_light,
+        use_lm,
+        has_wetness && puddle_scatter > 0.0,
+    );
+    let ibl_spec = select(
+        brdf.single * env_refl + brdf.multi * indirect_light,
+        (brdf.single + brdf.multi) * env_refl,
+        has_wetness && puddle_scatter > 0.0,
+    );
+    let energy_keep = max(vec3<f32>(1.0) - brdf.single - brdf.multi, vec3<f32>(0.0));
+    var color = diffuse_albedo * indirect_light * ao * energy_keep
+        + ibl_spec * ao
+        + (diffuse_albedo + sun_spec) * frame.sun_color.rgb * (ndotl * sun_vis);
+
+    // Baked local lights (Barn / Omni / Rect / Spot)
+    let local_out = eval_baked_local_lights(
+        in.world_pos,
+        shade_n,
+        view_dir,
+        roughness,
+        f0,
+        shadow_sample,
+        has_transmissive,
+        base_n,
+    );
+    color = color + diffuse_albedo * local_out.diffuse + local_out.specular;
+
+    // Back-lit foliage/material transmission (`csgo_foliage` / `csgo_complex`)
+    if (has_transmissive) {
+        let trans_col = select(
+            textureSample(tex_layer2, samp_repeat, in.uv).rgb * in.tint.rgb,
+            albedo,
+            (flags1 & 8u) != 0u,
+        );
+        let back_nol = max(dot(-base_n, sun_dir), 0.0);
+        let t_vis = select(sun_vis, 1.0, (flags1 & 16u) != 0u);
+        color = color + (frame.sun_color.rgb * (back_nol * t_vis) + local_out.transmitted) * trans_col;
+    }
+
+    // Self-Illumination (`csgo_complex` / `csgo_vertexlitgeneric`)
+    if (has_self_illum) {
+        let si_base_uv = select(in.uv, in.uv2, (flags1 & 32768u) != 0u);
+        let si_uv = si_base_uv + mat.self_illum_params.zw * frame.eye_pos.w;
+        let si_mask = textureSample(tex_ao1, samp_repeat, si_uv).rgb;
+        let si_albedo = mix(vec3<f32>(1.0), albedo, clamp(mat.self_illum_params.x, 0.0, 1.0));
+        let si_gain = mat.self_illum_params.y * exp2(mat.self_illum_tint.w);
+        color = color + si_mask * si_albedo * mat.self_illum_tint.rgb * si_gain;
+    }
+
+    color = color + parallax_emissive;
+
+    // 11. Physical Glass (`csgo_glass` Snell transmission + GGX sun reflection + local IBL)
+    if (is_glass) {
+        let facing_op = clamp(mix(mat.glass_params.x, mat.glass_params.y, alpha), 0.0, 1.0);
+        let glass_r = clamp(mat.glass_params.z, 0.04, 1.0);
+        let geom_nov = max(dot(view_dir, base_n), 0.0);
+        let sin2 = 1.0 - geom_nov * geom_nov;
+        let cos_t = sqrt(max(1.0 - (4.0 / 9.0) * sin2, 0.0));
+        let path_exp = 1.0 / max(0.01, cos_t);
+        let g_fres = mix(0.04, 1.0, pow(1.0 - ndotv, 5.0));
+        let g_tint = textureSample(tex_layer1, samp_repeat, in.uv).rgb * in.tint.rgb;
+        let trans_rgb = (1.0 - g_fres) * pow(max(g_tint, vec3<f32>(0.0)), vec3<f32>(path_exp)) * (1.0 - facing_op);
+        let trans_luma = dot(LUMA, trans_rgb);
+
+        let g_refl = sample_surface_reflection(in.world_pos, reflect(-view_dir, shade_n), shade_n, glass_r, 0.0, indirect_light, use_lm, false);
+        let dust_add = trans_rgb * facing_op * color * pow(max(g_tint, vec3<f32>(0.0)), vec3<f32>(1.6));
+        var g_col = color * facing_op + sun_spec * frame.sun_color.rgb * (ndotl * sun_vis) + dust_add + g_refl * g_fres;
+
+        let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
+        let g_alpha = clamp(1.0 - trans_luma, 0.02, 1.0);
+        g_col = g_col * fog.a + fog.rgb * g_alpha;
+        return vec4<f32>(max(g_col / g_alpha, vec3<f32>(0.0)), g_alpha);
+    }
+
+    // 12. Atmospheric Fog (Gradient + Cubemap)
+    let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
+    if ((flags1 & 524288u) != 0u) {
+        color = color * fog.a;
+    } else {
+        color = color * fog.a + fog.rgb;
+    }
+
+    return vec4<f32>(max(color, vec3<f32>(0.0)), alpha);
+}

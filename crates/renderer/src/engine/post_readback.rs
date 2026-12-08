@@ -54,27 +54,18 @@ impl NativeSceneEngine {
             .msaa_hdr_view
             .as_ref()
             .unwrap_or(&targets.resolve_hdr_view);
-        let resolve_target = targets
-            .msaa_hdr_view
-            .as_ref()
-            .map(|_| &targets.resolve_hdr_view);
 
         // Pass 3: Water + Transparent/Glass World + Transparent Actor Lenses + Ground Fire + Combat FX + Primitives.
         {
-            let world_store = if resolve_target.is_some() {
-                wgpu::StoreOp::Discard
-            } else {
-                wgpu::StoreOp::Store
-            };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hdr-transparent-vfx-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: hdr_view,
                     depth_slice: None,
-                    resolve_target,
+                    resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
-                        store: world_store,
+                        store: wgpu::StoreOp::Store,
                     },
                 })],
                 // Read-only depth: every Pass 3 pipeline depth-tests without writing, so at 1x
@@ -163,6 +154,8 @@ impl NativeSceneEngine {
                 pass.draw(0..draw_prep.alpha_vert_count, 0..1);
             }
         }
+
+        targets.resolve_msaa_hdr(encoder);
 
         // Pass 3b: Isolated smoke-occluded fire target (for bloom and/or temporal reactive mask).
         let has_fire_reactive = (quality.bloom_enabled || quality.temporal_upscaler_active())

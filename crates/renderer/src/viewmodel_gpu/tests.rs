@@ -58,6 +58,14 @@ fn compiles_pov_overlay_and_viewmodel_self_shadow_on_vulkan() {
             flash_duration: Some(3.0),
             flash_mode: PovFlashMode::InEye,
             flash_capture_onset_tick: Some(500.0),
+            // Every screen state at once so the screen-FX copy/bind/draw path is validated too.
+            screen: super::PovScreenState {
+                health: 10,
+                damage: Some(super::PovDamageHit { view_yaw_rad: 1.2, age_sec: 0.3 }),
+                underwater: true,
+                smoke_density: 0.6,
+                time_sec: 2.5,
+            },
             ..PovOverlayState::default()
         },
     );

@@ -71,10 +71,6 @@ impl NativeSceneEngine {
             .msaa_hdr_view
             .as_ref()
             .unwrap_or(&targets.resolve_hdr_view);
-        let resolve_target = targets
-            .msaa_hdr_view
-            .as_ref()
-            .map(|_| &targets.resolve_hdr_view);
 
         // Pass 1: HDR 2D Sky Backdrop + 3D Skybox + 3D Skybox Effects.
         {
@@ -209,7 +205,7 @@ impl NativeSceneEngine {
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: hdr_view,
                     depth_slice: None,
-                    resolve_target: if has_water { resolve_target } else { None },
+                    resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Load,
                         store: wgpu::StoreOp::Store,
@@ -300,6 +296,10 @@ impl NativeSceneEngine {
             // Depth-writing combat FX meshes (casings, mags, grenades, debris) belong to the
             // opaque pass so Pass 3 can attach scene depth read-only.
             session.combat_fx.render_opaque_meshes(&mut pass);
+        }
+
+        if has_water {
+            targets.resolve_msaa_hdr(encoder);
         }
 
         // Pass 2b: MSAA depth resolve (for smoke/fire/FX soft depth) + opaque water copies.

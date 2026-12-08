@@ -5,6 +5,8 @@ use crate::{
     post_gpu::PostProcessStack,
 };
 
+use super::karis_resolve::KarisResolve;
+
 pub(super) struct OffscreenTargets {
     pub(super) render_width: u32,
     pub(super) render_height: u32,
@@ -13,6 +15,8 @@ pub(super) struct OffscreenTargets {
     pub(super) sample_count: u32,
     pub(super) padded_bpr: u32,
     pub(super) msaa_hdr_view: Option<wgpu::TextureView>,
+    /// Karis-weighted MSAA color resolve into `resolve_hdr_view` (MSAA only).
+    karis_resolve: Option<KarisResolve>,
     pub(super) resolve_hdr_tex: wgpu::Texture,
     pub(super) resolve_hdr_view: wgpu::TextureView,
     pub(super) opaque_color_tex: wgpu::Texture,
@@ -36,6 +40,13 @@ impl OffscreenTargets {
     /// depth itself at 1x, the MSAA resolve target otherwise.
     pub(super) fn sampled_depth_view(&self) -> &wgpu::TextureView {
         self.resolved_depth_view.as_ref().unwrap_or(&self.depth_view)
+    }
+
+    /// Karis-resolves the multisampled HDR color into `resolve_hdr_view`; no-op at 1x.
+    pub(super) fn resolve_msaa_hdr(&self, encoder: &mut wgpu::CommandEncoder) {
+        if let Some(karis) = &self.karis_resolve {
+            karis.encode(encoder, &self.resolve_hdr_view);
+        }
     }
 }
 
@@ -121,12 +132,13 @@ pub(super) fn create_offscreen_targets(
             sample_count,
             dimension: wgpu::TextureDimension::D2,
             format: HDR_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         tex.create_view(&wgpu::TextureViewDescriptor::default())
     });
+    let karis_resolve = msaa_hdr_view.as_ref().map(|v| KarisResolve::new(device, v));
 
     let resolve_hdr_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hdr-resolve"),
@@ -278,6 +290,7 @@ pub(super) fn create_offscreen_targets(
         sample_count,
         padded_bpr,
         msaa_hdr_view,
+        karis_resolve,
         resolve_hdr_tex,
         resolve_hdr_view,
         opaque_color_tex,

@@ -23,6 +23,10 @@ pub struct PovOverlayUniforms {
     pub extra_params: [f32; 4],
     /// `[dot_r, dot_g, dot_b, 0.0]`.
     pub dot_color: [f32; 4],
+    /// `[low_hp, damage, underwater, smoke]` screen-state intensities.
+    pub screen_fx: [f32; 4],
+    /// `[damage_view_yaw_rad, time_sec, 0.0, 0.0]`.
+    pub screen_fx_extra: [f32; 4],
 }
 
 pub(super) struct SceneCopyTarget {
@@ -50,6 +54,9 @@ pub struct PovOverlayRenderer {
     pub(super) sniper_pipeline: wgpu::RenderPipeline,
     pub(super) rifle_pipeline: wgpu::RenderPipeline,
     pub(super) flash_pipeline: wgpu::RenderPipeline,
+    pub(super) screen_fx_pipeline: wgpu::RenderPipeline,
+    /// Dedicated uniforms so the screen FX pass never races the scope / flash uniform writes.
+    pub(super) screen_fx_buf: wgpu::Buffer,
     pub(super) uniform_buf: wgpu::Buffer,
     samp_clamp: wgpu::Sampler,
     scope_circle_view: wgpu::TextureView,
@@ -171,14 +178,22 @@ impl PovOverlayRenderer {
         let sniper_pipeline = make_pipe("pov-sniper-scope", "fs_sniper_scope", premult_blend);
         let rifle_pipeline = make_pipe("pov-rifle-sight", "fs_rifle_sight", premult_blend);
         let flash_pipeline = make_pipe("pov-flash-overlay", "fs_flash_overlay", None);
+        let screen_fx_pipeline = make_pipe("pov-screen-fx", "fs_screen_fx", None);
 
         let init = PovOverlayUniforms {
             scope_params: [1.0, 1.0, 0.0, 0.0],
             extra_params: [0.01, 0.0, 0.0, 0.0],
             dot_color: [0.32, 1.0, 0.09, 1.0],
+            screen_fx: [0.0; 4],
+            screen_fx_extra: [0.0; 4],
         };
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("pov-overlay-uniform"),
+            contents: bytemuck::bytes_of(&init),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let screen_fx_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("pov-screen-fx-uniform"),
             contents: bytemuck::bytes_of(&init),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -200,6 +215,8 @@ impl PovOverlayRenderer {
             sniper_pipeline,
             rifle_pipeline,
             flash_pipeline,
+            screen_fx_pipeline,
+            screen_fx_buf,
             uniform_buf,
             samp_clamp,
             scope_circle_view: fallback_transparent.clone(),
@@ -237,13 +254,23 @@ impl PovOverlayRenderer {
         scene_view: &wgpu::TextureView,
         flash_view: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
+        self.make_bind_group_with(device, &self.uniform_buf, scene_view, flash_view)
+    }
+
+    pub(super) fn make_bind_group_with(
+        &self,
+        device: &wgpu::Device,
+        uniforms: &wgpu::Buffer,
+        scene_view: &wgpu::TextureView,
+        flash_view: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("pov-overlay-bg"),
             layout: &self.bgl,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.uniform_buf.as_entire_binding(),
+                    resource: uniforms.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,

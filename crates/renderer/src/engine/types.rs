@@ -94,6 +94,9 @@ const fn default_pom_level() -> QualityLevel {
 const fn default_bloom_enabled() -> bool {
     true
 }
+const fn default_cmaa2_enabled() -> bool {
+    true
+}
 const fn default_fsr_sharpness() -> f32 {
     0.2
 }
@@ -124,6 +127,9 @@ pub struct RenderQuality {
     /// FSR 3 temporal vs FSR 1 spatial upscaler.
     #[serde(default)]
     pub upscaler_method: super::upscale::UpscalerMethod,
+    /// CMAA2 post-tonemap anti-aliasing on the 1x MSAA path without DLSS / FSR 3 temporal AA.
+    #[serde(default = "default_cmaa2_enabled")]
+    pub cmaa2_enabled: bool,
 }
 
 impl Default for RenderQuality {
@@ -139,6 +145,7 @@ impl Default for RenderQuality {
             fsr_sharpness: default_fsr_sharpness(),
             fsr_mode: super::upscale::FsrMode::Off,
             upscaler_method: super::upscale::UpscalerMethod::Temporal,
+            cmaa2_enabled: default_cmaa2_enabled(),
         }
     }
 }

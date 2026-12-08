@@ -148,6 +148,13 @@ impl RenderQuality {
             self.msaa_samples
         }
     }
+
+    /// CMAA2 runs after the tonemap only when enabled, at 1x MSAA and with no temporal upscaler
+    /// (official CS2 `ApplyCMAA2` on the non-DLSS/FSR path).
+    #[must_use]
+    pub fn cmaa2_active(&self) -> bool {
+        self.cmaa2_enabled && self.effective_msaa_samples() <= 1 && !self.temporal_upscaler_active()
+    }
 }
 
 #[cfg(test)]

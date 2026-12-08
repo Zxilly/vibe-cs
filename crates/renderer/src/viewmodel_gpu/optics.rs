@@ -224,6 +224,8 @@ pub struct PovOverlayState {
     pub flash_mode: PovFlashMode,
     /// Observer flash scale `[0, 1]` (defaults to `0.6`).
     pub observer_flash_opacity: Option<f32>,
+    /// Low-HP / damage / underwater / inside-smoke first-person screen states.
+    pub screen: super::PovScreenState,
 }
 
 /// Computes `(flash_alpha, screenshot_afterimage_alpha)` for either Observer or In-Eye flash mode.

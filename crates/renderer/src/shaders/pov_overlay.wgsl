@@ -12,6 +12,10 @@ struct PovOverlayUniforms {
     extra_params: vec4<f32>,
     // rgb: rifle sight dot color in display sRGB [0, 1], a: unused
     dot_color: vec4<f32>,
+    // x: low_hp, y: damage, z: underwater, w: inside-smoke intensity (0..1)
+    screen_fx: vec4<f32>,
+    // x: damage source yaw relative to view (rad, +right), y: time_sec
+    screen_fx_extra: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> overlay: PovOverlayUniforms;
@@ -141,4 +145,45 @@ fn fs_flash_overlay(in: VertexOutput) -> @location(0) vec4<f32> {
         + srgb_eotf(vec3<f32>(flash_alpha));
     let linear = srgb_eotf(scene) + flash_contrib;
     return vec4<f32>(linear_to_srgb(linear), 1.0);
+}
+
+// First-person screen states: underwater, inside smoke, low HP, directional damage.
+@fragment
+fn fs_screen_fx(in: VertexOutput) -> @location(0) vec4<f32> {
+    let fx = overlay.screen_fx;
+    let t = overlay.screen_fx_extra.y;
+    var uv = in.uv;
+    if fx.z > 0.0 {
+        let wave = vec2<f32>(
+            sin(uv.y * 23.0 + t * 2.3) + 0.5 * sin(uv.y * 41.0 - t * 3.1),
+            cos(uv.x * 19.0 + t * 1.7),
+        );
+        uv = clamp(uv + wave * 0.0035 * fx.z, vec2<f32>(0.0), vec2<f32>(1.0));
+    }
+    var c = srgb_eotf(textureSampleLevel(tex_scene_frame, samp_clamp, uv, 0.0).rgb);
+    let luma_w = vec3<f32>(0.2126, 0.7152, 0.0722);
+    if fx.z > 0.0 {
+        let graded = vec3<f32>(dot(c, luma_w)) * vec3<f32>(0.35, 0.85, 0.8) * 0.85 + c * vec3<f32>(0.05, 0.2, 0.22);
+        c = mix(c, graded, fx.z);
+    }
+    if fx.w > 0.0 {
+        let gray = vec3<f32>(dot(c, luma_w));
+        let crushed = clamp((gray - 0.18) * 0.35 + 0.18, vec3<f32>(0.0), vec3<f32>(1.0)) * vec3<f32>(0.9, 0.9, 0.92);
+        c = mix(c, crushed, fx.w);
+    }
+    let centered = in.uv * 2.0 - 1.0;
+    let edge = smoothstep(0.45, 1.35, length(centered));
+    if fx.x > 0.0 {
+        c = mix(c, vec3<f32>(dot(c, luma_w)), 0.6 * fx.x);
+        let pulse = 0.75 + 0.25 * sin(t * 6.2831853 * 0.9);
+        c = mix(c, vec3<f32>(0.45, 0.0, 0.0), edge * 0.35 * fx.x * pulse);
+    }
+    if fx.y > 0.0 {
+        let yaw = overlay.screen_fx_extra.x;
+        let dir = vec2<f32>(sin(yaw), -cos(yaw));
+        let toward = max(dot(normalize(centered + vec2<f32>(1e-5)), dir), 0.0);
+        let mask = edge * smoothstep(0.2, 1.0, toward);
+        c = mix(c, vec3<f32>(0.6, 0.0, 0.0), clamp(mask * fx.y * 0.85, 0.0, 1.0));
+    }
+    return vec4<f32>(linear_to_srgb(c), 1.0);
 }

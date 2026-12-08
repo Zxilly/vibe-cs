@@ -126,6 +126,8 @@ pub struct GpuMapScene {
     pub sky_batches: Vec<GpuBatch>,
     pub dynamic_props: Vec<GpuDynamicProp>,
     pub has_water: bool,
+    /// World-space AABBs of water-surface batches (eye-submersion test for POV screen FX).
+    pub water_bounds: Vec<(Vec3, Vec3)>,
     pub upload_ms: f64,
 }
 

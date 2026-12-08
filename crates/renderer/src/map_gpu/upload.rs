@@ -239,6 +239,7 @@ impl GpuMapScene {
         let mut world_max = Vec3::splat(f32::NEG_INFINITY);
         let mut world_batches = Vec::with_capacity(scene.batches.len());
         let mut has_water = false;
+        let mut water_bounds = Vec::new();
 
         for (batch_index, (batch, (verts, bmin, bmax))) in
             scene.batches.iter().zip(packed_world).enumerate()
@@ -263,6 +264,7 @@ impl GpuMapScene {
                 );
                 if material.bucket == ExtendedDrawBucket::Water {
                     has_water = true;
+                    water_bounds.push((bmin, bmax));
                 }
                 let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some("map-batch-vb"),
@@ -429,6 +431,7 @@ impl GpuMapScene {
             sky_batches,
             dynamic_props,
             has_water,
+            water_bounds,
             upload_ms,
         }
     }

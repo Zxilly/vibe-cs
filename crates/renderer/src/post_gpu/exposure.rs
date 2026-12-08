@@ -120,30 +120,39 @@ impl PostProcessStack {
                 frame_params: [
                     inputs.exposure.compensation.max(1e-4),
                     if reset { 0.0 } else { inputs.dt_seconds.max(0.0) },
-                    (targets.render_w * targets.render_h) as f32,
+                    0.0,
                     0.0,
                 ],
             };
             queue.write_buffer(&self.expo_buf, 0, bytemuck::bytes_of(&expo_u));
 
             let need_rebuild = !matches!(
-                &targets.expo_meter_bg_cache,
+                &targets.expo_hist_bg_cache,
                 Some((v, _)) if v == inputs.hdr_view
             );
             if need_rebuild {
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("expo-meter-bg"),
-                    layout: &self.expo_meter_bgl,
+                    label: Some("expo-hist-bg"),
+                    layout: &self.expo_hist_bgl,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: self.expo_hist_buf.as_entire_binding() },
                     ],
                 });
-                targets.expo_meter_bg_cache = Some((inputs.hdr_view.clone(), bg));
+                targets.expo_hist_bg_cache = Some((inputs.hdr_view.clone(), bg));
             }
-            let meter_bg = &targets.expo_meter_bg_cache.as_ref().expect("expo meter bg cached").1;
-            run_fs_pass(encoder, "expo-meter", &targets.expo_tiles.view, &self.expo_meter_pipe, &[meter_bg]);
-            run_fs_pass(encoder, "expo-reduce", &targets.expo_groups.view, &self.expo_reduce_pipe, &[&targets.expo_reduce_bg]);
+            let hist_bg = &targets.expo_hist_bg_cache.as_ref().expect("expo hist bg cached").1;
+            encoder.clear_buffer(&self.expo_hist_buf, 0, None);
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("expo-histogram"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&self.expo_hist_pipe);
+                pass.set_bind_group(0, hist_bg, &[]);
+                pass.dispatch_workgroups(targets.render_w.div_ceil(16), targets.render_h.div_ceil(16), 1);
+            }
             run_fs_pass(encoder, "expo-adapt", &self.expo_history[dst_idx].view, &self.expo_adapt_pipe, &[&targets.expo_adapt_bgs[src_idx]]);
 
             self.expo_history_index = dst_idx;

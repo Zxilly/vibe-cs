@@ -23,6 +23,7 @@ mod actors_weapons;
 mod combat_events;
 mod cosmetics;
 mod decals_stage;
+mod karis_resolve;
 mod lifecycle;
 mod post_readback;
 mod render_pass;

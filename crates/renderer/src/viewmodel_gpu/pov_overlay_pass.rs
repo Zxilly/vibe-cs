@@ -2,7 +2,8 @@
 
 use super::helpers::{create_copy_texture, smoothstep01};
 use super::optics::zoom_progress;
-use super::pov_overlay::{FlashCaptureTarget, SceneCopyTarget};
+use super::pov_overlay::FlashCaptureTarget;
+use super::screen_fx::pov_screen_fx_params;
 use super::{ITEM_AUG, ITEM_SG553, PovOverlayRenderer, PovOverlayState, PovOverlayUniforms, pov_flash_alphas, pov_weapon_optics};
 
 impl PovOverlayRenderer {
@@ -55,7 +56,9 @@ impl PovOverlayRenderer {
         };
 
         let (flash_alpha, screenshot_alpha) = pov_flash_alphas(state);
-        if scope_opacity <= 0.0
+        let screen_fx = pov_screen_fx_params(&state.screen);
+        if screen_fx.is_none()
+            && scope_opacity <= 0.0
             && sight_opacity <= 0.0
             && flash_alpha <= 0.0
             && state.flash_capture_onset_tick.is_none()
@@ -67,6 +70,12 @@ impl PovOverlayRenderer {
         let move_blur = smoothstep01(((state.movement - 0.25) / 0.6).clamp(0.0, 1.0));
         let blur = state.scope_inaccuracy.clamp(0.0, 1.0).max(move_blur);
         let dot_rgb = state.rifle_dot_color.unwrap_or([0.32, 1.0, 0.09]);
+
+        // 0. First-person screen states (low HP, damage, underwater, inside smoke) under the optics.
+        if let Some(params) = screen_fx {
+            let size = (width, height);
+            self.render_screen_fx(encoder, device, queue, target_tex, target_view, size, target_format, params);
+        }
 
         // 1. Scope or AUG/SG553 red-dot pass.
         if sight_opacity > 0.0 || scope_opacity > 0.0 {
@@ -95,6 +104,8 @@ impl PovOverlayRenderer {
                 scope_params: [aperture_x, aperture_y, opacity, blur],
                 extra_params: [line_blur_w, 0.0, 0.0, 0.0],
                 dot_color: [dot_rgb[0], dot_rgb[1], dot_rgb[2], 1.0],
+                screen_fx: [0.0; 4],
+                screen_fx_extra: [0.0; 4],
             };
             queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
             let bg = self.make_bind_group(
@@ -164,20 +175,7 @@ impl PovOverlayRenderer {
 
         // 3. Flashbang blind + captured afterimage pass.
         if flash_alpha > 0.0 {
-            let needs_realloc = self.scene_copy.as_ref().is_none_or(|c| {
-                c.width != width || c.height != height || c.format != target_format
-            });
-            if needs_realloc {
-                let (texture, view) =
-                    create_copy_texture(device, "pov-scene-copy", width, height, target_format);
-                self.scene_copy = Some(SceneCopyTarget {
-                    texture,
-                    view,
-                    width,
-                    height,
-                    format: target_format,
-                });
-            }
+            self.ensure_scene_copy(device, width, height, target_format);
             let scene_copy = self.scene_copy.as_ref().expect("scene copy");
             encoder.copy_texture_to_texture(
                 target_tex.as_image_copy(),
@@ -205,6 +203,8 @@ impl PovOverlayRenderer {
                 scope_params: [1.0, 1.0, 0.0, 0.0],
                 extra_params: [0.01, flash_alpha, eff_shot_alpha, 0.0],
                 dot_color: [dot_rgb[0], dot_rgb[1], dot_rgb[2], 1.0],
+                screen_fx: [0.0; 4],
+                screen_fx_extra: [0.0; 4],
             };
             queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
             let bg = self.make_bind_group(device, &scene_copy.view, flash_view);

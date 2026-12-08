@@ -6,13 +6,14 @@ use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativeTonemap};
 use crate::{
     camera::{CameraMatrices, CameraMode},
     scene::{
-        RenderFlashMode, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def,
+        RenderCombatEvent, RenderFlashMode, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def,
     },
     shadows_gpu::{
         ShadowCasterBounds, ShadowFrameInput, ShadowQuality, ShadowSmokeVoxelCaster,
     },
     viewmodel_gpu::{
-        CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, PovFlashMode, PovOverlayState,
+        CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, POV_DAMAGE_INDICATOR_SEC, PovDamageHit,
+        PovFlashMode, PovOverlayState, PovScreenState,
         ViewmodelFrameInput, ViewmodelProfile, should_hide_viewmodel_for_zoom,
         solve_viewmodel_bob_and_sway,
     },
@@ -226,6 +227,19 @@ impl NativeSceneEngine {
                 flash_mode,
                 ..PovOverlayState::default()
             };
+            let eye = cam.eye;
+            let underwater = self.map.as_ref().is_some_and(|m| eye_under_water(&m.water_bounds, eye));
+            let smoke_density = self
+                .sessions
+                .get(viewport_id)
+                .map_or(0.0, |s| s.smoke_system.density_at_world(eye).clamp(0.0, 1.0));
+            pov_overlay_state.screen = PovScreenState {
+                health: pov_p.health,
+                damage: latest_pov_damage(snapshot, &pov_p.id, pov_p.position, pov_p.yaw),
+                underwater,
+                smoke_density,
+                time_sec: elapsed_sec,
+            };
 
             if !hide_vm && self.anim_rig.is_some() {
                 pov_arms_ref = self.resolve_player_agent(pov_p, true);
@@ -357,4 +371,57 @@ impl NativeSceneEngine {
             pov_overlay_state,
         }
     }
+}
+
+/// Depth below a water surface that still counts as submerged (about one standing player height).
+const WATER_SUBMERGE_DEPTH: f32 = 72.0;
+/// Water-surface batches thicker than this are not treated as a single flat plane.
+const WATER_PLANE_MAX_THICKNESS: f32 = 8.0;
+
+/// True when the eye sits just under a flat water-surface batch footprint (renderer Y-up space).
+/// AABB-footprint heuristic: non-planar water batches are ignored rather than over-triggering.
+fn eye_under_water(water_bounds: &[(Vec3, Vec3)], eye: Vec3) -> bool {
+    water_bounds.iter().any(|(bmin, bmax)| {
+        bmax.y - bmin.y <= WATER_PLANE_MAX_THICKNESS
+            && eye.x >= bmin.x
+            && eye.x <= bmax.x
+            && eye.z >= bmin.z
+            && eye.z <= bmax.z
+            && eye.y < bmax.y
+            && eye.y > bmin.y - WATER_SUBMERGE_DEPTH
+    })
+}
+
+/// Most recent `Hurt` on the POV player within the indicator window, with the attacker bearing
+/// relative to the view yaw (radians, positive = to the right).
+fn latest_pov_damage(
+    snapshot: &SceneFrameSnapshot,
+    pov_id: &str,
+    position: [f32; 3],
+    yaw_deg: f32,
+) -> Option<PovDamageHit> {
+    let tick = snapshot.tick;
+    let tick_rate = snapshot.tick_rate.max(1.0);
+    let (age_sec, attacker) = snapshot
+        .events
+        .iter()
+        .filter_map(|ev| match ev {
+            RenderCombatEvent::Hurt { tick: ev_tick, victim_id, attacker_id, .. }
+                if victim_id.as_str() == pov_id && *ev_tick <= tick =>
+            {
+                let age = ((tick - *ev_tick) / tick_rate) as f32;
+                (age < POV_DAMAGE_INDICATOR_SEC).then_some((age, attacker_id.as_deref()))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))?;
+    let view_yaw_rad = attacker
+        .filter(|id| *id != pov_id)
+        .and_then(|id| snapshot.players.iter().find(|p| p.id == id))
+        .map_or(0.0, |a| {
+            let bearing = (a.position[1] - position[1]).atan2(a.position[0] - position[0]).to_degrees();
+            let rel_left = (bearing - yaw_deg + 540.0).rem_euclid(360.0) - 180.0;
+            -rel_left.to_radians()
+        });
+    Some(PovDamageHit { view_yaw_rad, age_sec })
 }

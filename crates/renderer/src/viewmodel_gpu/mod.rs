@@ -10,6 +10,7 @@ mod pov_overlay;
 mod pov_overlay_pass;
 mod render_pass;
 mod renderer;
+mod screen_fx;
 #[cfg(test)]
 mod tests;
 
@@ -22,6 +23,9 @@ pub use self::optics::{
     solve_viewmodel_bob_and_sway,
 };
 pub use self::pov_overlay::{PovOverlayRenderer, PovOverlayUniforms};
+pub use self::screen_fx::{
+    POV_DAMAGE_INDICATOR_SEC, POV_LOW_HEALTH_THRESHOLD, PovDamageHit, PovScreenState, pov_screen_fx_params,
+};
 pub use self::render_pass::{build_viewmodel_root_matrix, compute_viewmodel_sun_shadow_matrix};
 pub use self::renderer::{ViewmodelFrameInput, ViewmodelRenderer};
 /// Unzoomed CS2 horizontal 4:3 FOV in degrees.

@@ -6,8 +6,7 @@ pub(super) struct PostBindGroupLayouts {
     pub(super) bloom_msaa_bgl: wgpu::BindGroupLayout,
     pub(super) bloom_filter_bgl: wgpu::BindGroupLayout,
     pub(super) fire_bloom_bgl: wgpu::BindGroupLayout,
-    pub(super) expo_meter_bgl: wgpu::BindGroupLayout,
-    pub(super) expo_reduce_bgl: wgpu::BindGroupLayout,
+    pub(super) expo_hist_bgl: wgpu::BindGroupLayout,
     pub(super) expo_adapt_bgl: wgpu::BindGroupLayout,
     pub(super) fsr1_bgl: wgpu::BindGroupLayout,
     pub(super) comp_g0_single_bgl: wgpu::BindGroupLayout,
@@ -32,16 +31,6 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             visibility: wgpu::ShaderStages::FRAGMENT,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let tex2d_uint = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Uint,
                 view_dimension: wgpu::TextureViewDimension::D2,
                 multisampled: false,
             },
@@ -94,17 +83,45 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             entries: &[tex2d(1, true), sampler_entry(2)],
         });
 
-        let expo_meter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("expo-meter-bgl"),
-            entries: &[ubo(0), tex2d(1, false)],
-        });
-        let expo_reduce_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("expo-reduce-bgl"),
-            entries: &[ubo(0), tex2d_uint(2)],
+        let storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Storage { read_only },
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        };
+        let expo_hist_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("expo-hist-bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::COMPUTE,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                storage(2, wgpu::ShaderStages::COMPUTE, false),
+            ],
         });
         let expo_adapt_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("expo-adapt-bgl"),
-            entries: &[ubo(0), tex2d_uint(2), tex2d(3, false)],
+            entries: &[ubo(0), tex2d(3, false), storage(4, wgpu::ShaderStages::FRAGMENT, true)],
         });
 
         let fsr1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -149,8 +166,7 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             bloom_msaa_bgl,
             bloom_filter_bgl,
             fire_bloom_bgl,
-            expo_meter_bgl,
-            expo_reduce_bgl,
+            expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
             comp_g0_single_bgl,

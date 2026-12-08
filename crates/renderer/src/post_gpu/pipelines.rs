@@ -104,8 +104,7 @@ impl PostProcessStack {
             bloom_msaa_bgl,
             bloom_filter_bgl,
             fire_bloom_bgl,
-            expo_meter_bgl,
-            expo_reduce_bgl,
+            expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
             comp_g0_single_bgl,
@@ -240,24 +239,19 @@ impl PostProcessStack {
             })
         };
 
-        let expo_meter_pipe = create_fs_pipeline(
-            device,
+        let expo_hist_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("expo-hist-pl"),
+            bind_group_layouts: &[Some(&expo_hist_bgl)],
+            immediate_size: 0,
+        });
+        let expo_hist_pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("expo-hist-pipe"),
+            layout: Some(&expo_hist_layout),
+            module: &expo_mod,
+            entry_point: Some("cs_histogram"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
             cache,
-            "expo-meter-pipe",
-            &[Some(&expo_meter_bgl)],
-            &expo_mod,
-            "fs_meter",
-            wgpu::TextureFormat::Rgba32Uint,
-        );
-        let expo_reduce_pipe = create_fs_pipeline(
-            device,
-            cache,
-            "expo-reduce-pipe",
-            &[Some(&expo_reduce_bgl)],
-            &expo_mod,
-            "fs_reduce",
-            wgpu::TextureFormat::Rgba32Uint,
-        );
+        });
         let expo_adapt_pipe = create_fs_pipeline(
             device,
             cache,
@@ -337,6 +331,12 @@ impl PostProcessStack {
         let bloom_up_bufs = std::array::from_fn(|i| {
             make_ubo(&format!("bloom-up-ubo-{i}"), bytemuck::bytes_of(&zero_bloom))
         });
+        let expo_hist_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("expo-hist-bins"),
+            size: 256 * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         let expo_buf = make_ubo("expo-ubo", bytemuck::bytes_of(&zero_expo));
         let fsr1_buf = make_ubo("fsr1-ubo", bytemuck::bytes_of(&zero_fsr));
         let post_g0_buf = make_ubo("post-g0-ubo", bytemuck::bytes_of(&zero_post));
@@ -361,8 +361,7 @@ impl PostProcessStack {
             bloom_msaa_bgl,
             bloom_filter_bgl,
             fire_bloom_bgl,
-            expo_meter_bgl,
-            expo_reduce_bgl,
+            expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
             comp_g0_single_bgl,
@@ -378,8 +377,7 @@ impl PostProcessStack {
             bloom_tent_pipe,
             bloom_final_pipe,
             fire_bloom_add_pipe,
-            expo_meter_pipe,
-            expo_reduce_pipe,
+            expo_hist_pipe,
             expo_adapt_pipe,
             fsr1_easu_pipe,
             fsr1_rcas_pipe,
@@ -395,6 +393,7 @@ impl PostProcessStack {
             bloom_blur_v_bufs,
             bloom_up_bufs,
             expo_buf,
+            expo_hist_buf,
             fsr1_buf,
             fsr3: None,
             fsr3_frame: None,
@@ -402,6 +401,7 @@ impl PostProcessStack {
             post_g0_buf,
             comp_g1_buf,
             grain_time: 0.0,
+            cmaa2: super::cmaa2::Cmaa2Pass::new(device, output_format),
             targets: None,
         }
     }

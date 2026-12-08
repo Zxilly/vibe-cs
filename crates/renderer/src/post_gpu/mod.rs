@@ -3,8 +3,8 @@
 //! Executes the full Source 2 post-processing pipeline in a single CommandEncoder:
 //! 1. **SAO** (sao.wgsl): Half-resolution 11-tap Scalable Ambient Obscurance + 2-pass bilateral
 //!    depth-aware blur (Rg32Float).
-//! 2. **Auto-Exposure** (exposure.wgsl): 16脳16 log-luminance histogram reduction (Rgba32Uint)
-//!    with bounded shadow/highlight metering and EV-space temporal adaptation (R32Float ping-pong).
+//! 2. **Auto-Exposure** (exposure.wgsl): 256-bin log-luminance compute histogram, 50th-percentile
+//!    metering with bounded shadow/highlight tails and exponential EV adaptation (R32Float ping-pong).
 //! 3. **SourceBloom** (loom.wgsl): 4-mip pyramid with Jimenez 13-tap 1/4-res downsample +
 //!    threshold, separable symmetric 5-tap Gaussian blur per mip, and 9-tap tent / 4-corner upsample.
 //! 4. **Spatial FSR 1** (sr1.wgsl): Edge-Adaptive Spatial Upsampling (EASU, 12-tap Lanczos2) +
@@ -12,9 +12,11 @@
 //! 5. **Composite** (post.wgsl s_composite): Full-res bilateral SAO upsample, auto-exposure,
 //!    add/screen/blur bloom composition, CS2 VPOST filmic tonemapping, 3D LUT tetrahedral color
 //!    correction, view fade, and camera aperture letterboxing.
+//! 6. **CMAA2** (cmaa2.wgsl): post-tonemap edge-aware AA on the 1x non-temporal path.
 
 mod actor_motion;
 mod bloom;
+mod cmaa2;
 mod composite;
 mod exposure;
 mod fsr1;
@@ -22,6 +24,8 @@ mod fsr3;
 mod fsr3_inputs;
 #[cfg(test)]
 mod tests_actor_motion;
+#[cfg(test)]
+mod tests_exposure;
 #[cfg(test)]
 mod tests_fsr3;
 #[cfg(test)]
@@ -57,7 +61,6 @@ use targets::{PostTargets, TexturePair};
 pub(super) const BLOOM_MIP_COUNT: usize = 4;
 pub(super) const BLOOM_BASE_DIVISOR: u32 = 4;
 pub(super) const BLOOM_MIN_EXTENT: u32 = 16;
-pub(super) const EXPOSURE_TILE_SIZE: u32 = 16;
 pub(super) const ENGINE_EXPOSURE_FACTOR: f32 = 2.8;
 /// Default display gamma matching 968dc392:scenePostProcess.ts::POST_PROCESS_CONFIG.defaultFullScreenGamma.
 pub const DEFAULT_FULL_SCREEN_GAMMA: f32 = 2.2;
@@ -227,8 +230,7 @@ pub struct PostProcessStack {
     bloom_msaa_bgl: wgpu::BindGroupLayout,
     bloom_filter_bgl: wgpu::BindGroupLayout,
     fire_bloom_bgl: wgpu::BindGroupLayout,
-    expo_meter_bgl: wgpu::BindGroupLayout,
-    expo_reduce_bgl: wgpu::BindGroupLayout,
+    expo_hist_bgl: wgpu::BindGroupLayout,
     expo_adapt_bgl: wgpu::BindGroupLayout,
     fsr1_bgl: wgpu::BindGroupLayout,
     comp_g0_single_bgl: wgpu::BindGroupLayout,
@@ -246,8 +248,7 @@ pub struct PostProcessStack {
     bloom_tent_pipe: wgpu::RenderPipeline,
     bloom_final_pipe: wgpu::RenderPipeline,
     fire_bloom_add_pipe: wgpu::RenderPipeline,
-    expo_meter_pipe: wgpu::RenderPipeline,
-    expo_reduce_pipe: wgpu::RenderPipeline,
+    expo_hist_pipe: wgpu::ComputePipeline,
     expo_adapt_pipe: wgpu::RenderPipeline,
     fsr1_easu_pipe: wgpu::RenderPipeline,
     fsr1_rcas_pipe: wgpu::RenderPipeline,
@@ -267,10 +268,13 @@ pub struct PostProcessStack {
     bloom_blur_v_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT],
     bloom_up_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT - 1],
     expo_buf: wgpu::Buffer,
+    /// 256 x `u32` log-luminance histogram bins (cleared and rebuilt every metered frame).
+    expo_hist_buf: wgpu::Buffer,
     fsr1_buf: wgpu::Buffer,
     fsr3: Option<fsr3::Fsr3State>,
     fsr3_frame: Option<Fsr3Frame>,
     fsr3_force_reset: bool,
+    cmaa2: cmaa2::Cmaa2Pass,
     post_g0_buf: wgpu::Buffer,
     comp_g1_buf: wgpu::Buffer,
     /// Seconds of animated film grain, wrapped to keep the hash precise.
@@ -419,12 +423,17 @@ impl PostProcessStack {
             self.run_fsr1_pass(encoder, queue, inputs).clone()
         };
 
+        let cmaa2 = inputs.quality.cmaa2_active();
+        let composite_view = match &self.targets {
+            Some(t) if cmaa2 => self.cmaa2.source_view(&self.device, t.out_w, t.out_h),
+            _ => output_view.clone(),
+        };
         self.run_composite_pass(
             encoder,
             queue,
             inputs,
             options,
-            output_view,
+            &composite_view,
             &present_hdr_view,
             z_near,
             z_far,
@@ -434,5 +443,8 @@ impl PostProcessStack {
             &expo,
             &bloom,
         );
+        if cmaa2 {
+            self.cmaa2.encode(encoder, output_view);
+        }
     }
 }

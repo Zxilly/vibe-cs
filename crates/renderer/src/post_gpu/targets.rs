@@ -1,6 +1,6 @@
 use crate::{gpu::GpuContext, pipelines::HDR_FORMAT};
 
-use super::{BLOOM_BASE_DIVISOR, BLOOM_MIP_COUNT, EXPOSURE_TILE_SIZE, PostProcessStack};
+use super::{BLOOM_BASE_DIVISOR, BLOOM_MIP_COUNT, PostProcessStack};
 
 pub(super) struct TexturePair {
     pub(super) width: u32,
@@ -57,14 +57,11 @@ pub(super) struct PostTargets {
     pub(super) sao_vis: TexturePair,
     pub(super) sao_scratch: TexturePair,
     pub(super) bloom_mips: [BloomMipTargets; BLOOM_MIP_COUNT],
-    pub(super) expo_tiles: TexturePair,
-    pub(super) expo_groups: TexturePair,
     pub(super) fsr_easu: TexturePair,
     pub(super) fsr_rcas: TexturePair,
     /// Cached internal bind groups rebuilt only on viewport resize (avoids 19 VkDescriptorSet allocs/frame).
     pub(super) sao_blur_h_bg: wgpu::BindGroup,
     pub(super) sao_blur_v_bg: wgpu::BindGroup,
-    pub(super) expo_reduce_bg: wgpu::BindGroup,
     pub(super) expo_adapt_bgs: [wgpu::BindGroup; 2],
     pub(super) bloom_down_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
     pub(super) bloom_blur_h_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT],
@@ -72,7 +69,7 @@ pub(super) struct PostTargets {
     pub(super) bloom_up_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
     /// Cached external-view bind groups (rebuilt only when referenced TextureViews or flags change).
     pub(super) sao_est_bg_cache: Option<(wgpu::TextureView, bool, wgpu::BindGroup)>,
-    pub(super) expo_meter_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    pub(super) expo_hist_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) bloom_thresh_bg_cache: [Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>; 2],
     pub(super) fire_bloom_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) comp_g0_bg_cache: Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>,
@@ -126,13 +123,6 @@ impl PostProcessStack {
             }
         });
 
-        let tiles_w = rw.div_ceil(EXPOSURE_TILE_SIZE);
-        let tiles_h = rh.div_ceil(EXPOSURE_TILE_SIZE);
-        let groups_w = tiles_w.div_ceil(EXPOSURE_TILE_SIZE);
-        let groups_h = tiles_h.div_ceil(EXPOSURE_TILE_SIZE);
-        let expo_tiles = TexturePair::new(device, "post-expo-tiles", tiles_w, tiles_h, wgpu::TextureFormat::Rgba32Uint);
-        let expo_groups = TexturePair::new(device, "post-expo-groups", groups_w, groups_h, wgpu::TextureFormat::Rgba32Uint);
-
         let fsr_easu = TexturePair::new(device, "post-fsr-easu", ow, oh, HDR_FORMAT);
         let fsr_rcas = TexturePair::new(device, "post-fsr-rcas", ow, oh, HDR_FORMAT);
 
@@ -152,21 +142,13 @@ impl PostProcessStack {
                 wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&sao_scratch.view) },
             ],
         });
-        let expo_reduce_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("expo-reduce-bg"),
-            layout: &self.expo_reduce_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&expo_tiles.view) },
-            ],
-        });
         let expo_adapt_bgs = std::array::from_fn(|src_idx| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("expo-adapt-bg"),
                 layout: &self.expo_adapt_bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&expo_groups.view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: self.expo_hist_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[src_idx].view) },
                 ],
             })
@@ -234,20 +216,17 @@ impl PostProcessStack {
             sao_vis,
             sao_scratch,
             bloom_mips,
-            expo_tiles,
-            expo_groups,
             fsr_easu,
             fsr_rcas,
             sao_blur_h_bg,
             sao_blur_v_bg,
-            expo_reduce_bg,
             expo_adapt_bgs,
             bloom_down_bgs,
             bloom_blur_h_bgs,
             bloom_blur_v_bgs,
             bloom_up_bgs,
             sao_est_bg_cache: None,
-            expo_meter_bg_cache: None,
+            expo_hist_bg_cache: None,
             bloom_thresh_bg_cache: [None, None],
             fire_bloom_bg_cache: None,
             comp_g0_bg_cache: None,

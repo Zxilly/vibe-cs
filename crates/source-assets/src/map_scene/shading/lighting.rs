@@ -84,6 +84,8 @@ pub(crate) struct Lighting<T, LutData> {
     pub(crate) exposure: Exposure,
     pub(crate) bloom: Option<Bloom>,
     pub(crate) color_correction: Option<ColorCorrection<LutData>>,
+    /// Every enabled `post_processing_volume`, master included.
+    pub(crate) post_volumes: Vec<super::super::NativePostVolume>,
     pub(crate) local_ibl: Option<LocalIbl<LutData>>,
     pub(crate) fog: Atmosphere,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -104,6 +106,7 @@ impl<T, LutData> Default for Lighting<T, LutData> {
             exposure: Exposure::default(),
             bloom: None,
             color_correction: None,
+            post_volumes: Vec::new(),
             local_ibl: None,
             fog: Atmosphere::default(),
             wet_weather: None,

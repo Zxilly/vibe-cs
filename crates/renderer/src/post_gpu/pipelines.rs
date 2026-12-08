@@ -401,6 +401,7 @@ impl PostProcessStack {
             fsr3_force_reset: true,
             post_g0_buf,
             comp_g1_buf,
+            grain_time: 0.0,
             targets: None,
         }
     }

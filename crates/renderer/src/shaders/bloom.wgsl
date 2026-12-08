@@ -123,7 +123,7 @@ fn fs_downsample(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(col, 1.0);
 }
 
-// Separable 4-tap Gaussian blur matching CS2 `gaussian_bloom_blur`.
+// Separable symmetric Gaussian blur (CS2 `gaussian_bloom_blur`).
 @fragment
 fn fs_blur(in: VsOut) -> @location(0) vec4<f32> {
     let src_dims = vec2<f32>(textureDimensions(src_tex, 0));
@@ -132,10 +132,13 @@ fn fs_blur(in: VsOut) -> @location(0) vec4<f32> {
     let axis = bloom.pass_params.xy;
 
     var col = vec3<f32>(0.0);
-    col = col + textureSampleLevel(src_tex, linear_sampler, clamp((pixel + axis * (-2.196197)) * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.121597;
-    col = col + textureSampleLevel(src_tex, linear_sampler, clamp((pixel + axis * (-0.430063)) * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.529213;
-    col = col + textureSampleLevel(src_tex, linear_sampler, clamp((pixel + axis * 1.0) * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.227595;
-    col = col + textureSampleLevel(src_tex, linear_sampler, clamp((pixel + axis * 2.196197) * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.121597;
+    // Symmetric 9-tap Gaussian folded into 5 linear-filtered taps: centre 0.227027,
+    // pairs 0.316216 at +-1.384615 and 0.070270 at +-3.230769 (weights sum to 1).
+    col = col + textureSampleLevel(src_tex, linear_sampler, clamp((pixel + axis * (-3.230769)) * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.070270;
+    col = col + textureSampleLevel(src_tex, linear_sampler, clamp((pixel + axis * (-1.384615)) * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.316216;
+    col = col + textureSampleLevel(src_tex, linear_sampler, clamp(pixel * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.227027;
+    col = col + textureSampleLevel(src_tex, linear_sampler, clamp((pixel + axis * 1.384615) * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.316216;
+    col = col + textureSampleLevel(src_tex, linear_sampler, clamp((pixel + axis * 3.230769) * texel, vec2<f32>(0.0), vec2<f32>(1.0)), 0.0).rgb * 0.070270;
     return vec4<f32>(col, 1.0);
 }
 

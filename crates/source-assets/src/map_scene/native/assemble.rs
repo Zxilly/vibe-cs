@@ -309,6 +309,7 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
             lightmap,
             has_light_probes: input.has_light_probes,
             actor_probes,
+            post_volumes: input.lighting.post_volumes,
         },
         sky,
         backdrop,

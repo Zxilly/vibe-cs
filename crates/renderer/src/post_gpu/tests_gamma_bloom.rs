@@ -132,6 +132,7 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 0.0,
+        effects: vibe_cs_source_assets::NativePostEffects::default(),
     };
 
     let run_center_rgb = |stack: &mut PostProcessStack,

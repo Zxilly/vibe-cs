@@ -173,6 +173,7 @@ pub(super) fn synthetic_lighting() -> NativeLighting {
         lightmap: None,
         has_light_probes: false,
         actor_probes: None,
+        post_volumes: Vec::new(),
     }
 }
 

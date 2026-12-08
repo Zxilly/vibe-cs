@@ -394,6 +394,7 @@ impl GpuMapScene {
             tonemap: scene.lighting.tonemap,
             bloom: scene.lighting.bloom,
             color_correction: scene.lighting.color_correction.clone(),
+            post_volumes: scene.lighting.post_volumes.clone(),
             baked_local_lights: scene.lighting.baked_local_lights.clone(),
             wind,
             wind_dir_world,

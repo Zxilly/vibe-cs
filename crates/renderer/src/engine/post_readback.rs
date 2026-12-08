@@ -302,6 +302,9 @@ impl NativeSceneEngine {
             let cur_bones_buf = &self.actor_bones_buf;
             let prev_bones_buf = &self.prev_actor_bones_buf;
 
+            let post_effects = self.map.as_ref().map_or_else(Default::default, |map| {
+                vibe_cs_source_assets::blend_post_volumes(&map.post_volumes, cam.eye.into())
+            });
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let has_fire_particles = !session.fire_system.particles().is_empty();
             let has_fire_bloom = quality.bloom_enabled && has_fire_particles;
@@ -329,7 +332,8 @@ impl NativeSceneEngine {
                 reset_history: false,
                 fade_color: [0.0; 4],
                 fade_mode: 0.0,
-                color_correction_default_weight: 0.0,
+                color_correction_default_weight: 1.0 - post_effects.color_correction_weight,
+                effects: post_effects,
             };
             let post_options = PostProcessOptions {
                 full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,

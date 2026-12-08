@@ -216,6 +216,7 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 0.0,
+        effects: vibe_cs_source_assets::NativePostEffects::default(),
     };
 
     stack.execute(&mut enc, &gpu.queue, &inputs, &out_view);

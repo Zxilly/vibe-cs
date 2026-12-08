@@ -87,6 +87,7 @@ pub struct GpuMapScene {
     pub tonemap: NativeTonemap,
     pub bloom: Option<NativeBloom>,
     pub color_correction: Option<NativeColorLut>,
+    pub post_volumes: Vec<vibe_cs_source_assets::NativePostVolume>,
     pub baked_local_lights: Vec<NativeLocalLight>,
     pub wind: Option<NativeWind>,
     pub wind_dir_world: Vec3,

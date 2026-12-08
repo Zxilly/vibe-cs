@@ -6,11 +6,11 @@
 //! 2. **Auto-Exposure** (exposure.wgsl): 16脳16 log-luminance histogram reduction (Rgba32Uint)
 //!    with bounded shadow/highlight metering and EV-space temporal adaptation (R32Float ping-pong).
 //! 3. **SourceBloom** (loom.wgsl): 4-mip pyramid with Jimenez 13-tap 1/4-res downsample +
-//!    threshold, separable 4-tap CS2 Gaussian blur per mip, and 9-tap tent / 4-corner upsample.
+//!    threshold, separable symmetric 5-tap Gaussian blur per mip, and 9-tap tent / 4-corner upsample.
 //! 4. **Spatial FSR 1** (sr1.wgsl): Edge-Adaptive Spatial Upsampling (EASU, 12-tap Lanczos2) +
 //!    Robust Contrast-Adaptive Sharpening (RCAS) in reversible compressed HDR space.
 //! 5. **Composite** (post.wgsl s_composite): Full-res bilateral SAO upsample, auto-exposure,
-//!    add/screen/blur bloom composition, CS2 VPOST filmic tonemapping, 3D LUT trilinear color
+//!    add/screen/blur bloom composition, CS2 VPOST filmic tonemapping, 3D LUT tetrahedral color
 //!    correction, view fade, and camera aperture letterboxing.
 
 mod actor_motion;
@@ -37,12 +37,14 @@ mod targets;
 mod tests;
 #[cfg(test)]
 mod tests_gamma_bloom;
+#[cfg(test)]
+mod tests_vpost_effects;
 
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
-use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativeTonemap};
+use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativePostEffects, NativeTonemap};
 
 use crate::{
     engine::RenderQuality,
@@ -109,6 +111,10 @@ pub(super) struct CompositeUniforms {
     pub(super) ao_info: [f32; 4],
     pub(super) misc: [f32; 4],
     pub(super) fade_color: [f32; 4],
+    /// `[vignette_start, vignette_end, vignette_strength, grain_strength]`
+    pub(super) vignette: [f32; 4],
+    /// `[local_contrast, chromatic_aberration, grain_time, 0]`
+    pub(super) effects: [f32; 4],
 }
 
 /// Per-frame inputs consumed by [`PostProcessStack::execute`].
@@ -144,6 +150,8 @@ pub struct PostProcessInputs<'a> {
     pub fade_mode: f32,
     /// Blend weight toward default (ungraded) color: `0.0` = full 3D LUT, `1.0` = bypass LUT.
     pub color_correction_default_weight: f32,
+    /// Camera-blended VPOST vignette, local contrast, grain and chromatic aberration.
+    pub effects: NativePostEffects,
 }
 
 /// Optional per-frame view overrides & isolated effects bloom input for [`PostProcessStack::execute_with_options`].
@@ -265,6 +273,8 @@ pub struct PostProcessStack {
     fsr3_force_reset: bool,
     post_g0_buf: wgpu::Buffer,
     comp_g1_buf: wgpu::Buffer,
+    /// Seconds of animated film grain, wrapped to keep the hash precise.
+    grain_time: f32,
 
     // Resolution-dependent offscreen targets
     targets: Option<PostTargets>,

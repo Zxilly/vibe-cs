@@ -20,6 +20,7 @@ mod tests;
 pub(super) use assemble::assemble_native_scene;
 pub use lighting_types::{
     NativeAtmosphere, NativeBloom, NativeBrdfLut, NativeColorLut, NativeExposure,
+    NativePostEffects, NativePostVolume, blend_post_volumes,
     NativeExposureMetering, NativeFogLayer, NativeIblLookupGrid, NativeIblMip, NativeLightCookie,
     NativeLighting, NativeLightmap, NativeLocalIbl, NativeLocalLight, NativeLocalLightKind,
     NativeLocalLightShape, NativeReflectionProbe, NativeSunShadow, NativeTonemap, NativeWetWeather,

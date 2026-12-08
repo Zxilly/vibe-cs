@@ -235,4 +235,94 @@ pub struct NativeLighting {
     pub lightmap: Option<NativeLightmap>,
     pub has_light_probes: bool,
     pub actor_probes: Option<NativeActorProbes>,
+    pub post_volumes: Vec<NativePostVolume>,
+}
+
+/// Screen-space VPOST effects of one `post_processing_volume`, all zero when absent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NativePostEffects {
+    /// Radial distance from the screen centre (`length(uv * 2 - 1)`) where darkening starts.
+    pub vignette_start: f32,
+    /// Radial distance where darkening reaches `vignette_strength`.
+    pub vignette_end: f32,
+    pub vignette_strength: f32,
+    /// Unsharp-mask clarity strength from `m_bHasLocalContrastParams`.
+    pub local_contrast: f32,
+    pub grain_strength: f32,
+    pub chromatic_aberration: f32,
+    /// `1.0` where the volume's VPOST grades through its color correction LUT.
+    pub color_correction_weight: f32,
+}
+
+impl NativePostEffects {
+    fn lerp(self, other: Self, t: f32) -> Self {
+        let mix = |a: f32, b: f32| a + (b - a) * t;
+        Self {
+            vignette_start: mix(self.vignette_start, other.vignette_start),
+            vignette_end: mix(self.vignette_end, other.vignette_end),
+            vignette_strength: mix(self.vignette_strength, other.vignette_strength),
+            local_contrast: mix(self.local_contrast, other.local_contrast),
+            grain_strength: mix(self.grain_strength, other.grain_strength),
+            chromatic_aberration: mix(self.chromatic_aberration, other.chromatic_aberration),
+            color_correction_weight: mix(
+                self.color_correction_weight,
+                other.color_correction_weight,
+            ),
+        }
+    }
+}
+
+/// One enabled `post_processing_volume`: the master applies everywhere, others
+/// blend over it by camera position.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct NativePostVolume {
+    pub master: bool,
+    pub priority: i32,
+    /// World-space AABB `[mins, maxs]`; `None` covers the whole map.
+    pub bounds: Option<[[f32; 3]; 2]>,
+    /// Distance outside `bounds` over which the volume's weight falls to zero.
+    pub fade_distance: f32,
+    pub effects: NativePostEffects,
+}
+
+impl NativePostVolume {
+    /// The volume's blend weight for a camera at `eye` (Source world units).
+    #[must_use]
+    pub fn weight(&self, eye: [f32; 3]) -> f32 {
+        let Some([mins, maxs]) = self.bounds else {
+            return 1.0;
+        };
+        let outside = (0..3)
+            .map(|axis| (mins[axis] - eye[axis]).max(eye[axis] - maxs[axis]).max(0.0))
+            .map(|d| d * d)
+            .sum::<f32>()
+            .sqrt();
+        if outside <= 0.0 {
+            1.0
+        } else if self.fade_distance > 0.0 {
+            (1.0 - outside / self.fade_distance).max(0.0)
+        } else {
+            0.0
+        }
+    }
+}
+
+/// Blends every non-master volume over the master by priority (lowest first),
+/// each weighted by [`NativePostVolume::weight`] at `eye`.
+#[must_use]
+pub fn blend_post_volumes(volumes: &[NativePostVolume], eye: [f32; 3]) -> NativePostEffects {
+    let mut blended = volumes
+        .iter()
+        .find(|volume| volume.master)
+        .map(|volume| volume.effects)
+        .unwrap_or_default();
+    let mut local: Vec<_> = volumes.iter().filter(|volume| !volume.master).collect();
+    local.sort_by_key(|volume| volume.priority);
+    for volume in local {
+        let weight = volume.weight(eye);
+        if weight > 0.0 {
+            blended = blended.lerp(volume.effects, weight);
+        }
+    }
+    blended
 }

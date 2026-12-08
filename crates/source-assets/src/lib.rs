@@ -53,6 +53,7 @@ pub use map_scene::{
     DynamicPropKind, Encoding, MapSceneReport, NativeAlphaMode, NativeAmbient, NativeAnimation,
     NativeAtmosphere, NativeBackdrop, NativeBatch, NativeBatchSection, NativeBlend,
     NativeBlendMask, NativeBloom, NativeBorder, NativeBorderColor, NativeBrdfLut, NativeColorLut,
+    NativePostEffects, NativePostVolume, blend_post_volumes,
     NativeColorOverlay, NativeDetail, NativeDetailMode, NativeDynamicProp, NativeExposure,
     NativeExposureMetering, NativeFacing, NativeFancyWater, NativeFlowWater, NativeFogLayer,
     NativeFoliage, NativeFoliageNoise, NativeFoliageSurface, NativeFoliageVolume,

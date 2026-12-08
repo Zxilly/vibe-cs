@@ -72,6 +72,10 @@ struct CompositeUniforms {
     misc: vec4<f32>,
     // [fade_r, fade_g, fade_b, fade_a]
     fade_color: vec4<f32>,
+    // [vignette_start, vignette_end, vignette_strength, grain_strength]
+    vignette: vec4<f32>,
+    // [local_contrast, chromatic_aberration, grain_time, 0]
+    effects: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> comp: CompositeUniforms;
@@ -168,6 +172,60 @@ fn bilateral_ao_visibility(uv_coord: vec2<f32>, exposed_hdr: vec3<f32>) -> f32 {
     return clamp(1.0 - darkness * strength * highlight_fade, 0.0, 1.0);
 }
 
+fn lut_texel(c: vec3<i32>) -> vec3<f32> {
+    let last = vec3<i32>(textureDimensions(lut_tex, 0)) - vec3<i32>(1);
+    return textureLoad(lut_tex, clamp(c, vec3<i32>(0), last), 0).rgb;
+}
+
+// Exact 6-tetrahedron interpolation over the LUT lattice, as CS2 `colorcorrection_ps`
+// grades: each cube cell splits along its main diagonal so neutral ramps stay neutral.
+fn sample_lut_tetrahedral(display: vec3<f32>) -> vec3<f32> {
+    let n = i32(textureDimensions(lut_tex, 0).x);
+    let scaled = clamp(display, vec3<f32>(0.0), vec3<f32>(1.0)) * f32(n - 1);
+    let base = vec3<i32>(min(floor(scaled), vec3<f32>(f32(max(n - 2, 0)))));
+    let f = scaled - vec3<f32>(base);
+    let c000 = lut_texel(base);
+    let c111 = lut_texel(base + vec3<i32>(1, 1, 1));
+    if (f.r >= f.g) {
+        if (f.g >= f.b) {
+            let c100 = lut_texel(base + vec3<i32>(1, 0, 0));
+            let c110 = lut_texel(base + vec3<i32>(1, 1, 0));
+            return c000 + f.r * (c100 - c000) + f.g * (c110 - c100) + f.b * (c111 - c110);
+        }
+        if (f.r >= f.b) {
+            let c100 = lut_texel(base + vec3<i32>(1, 0, 0));
+            let c101 = lut_texel(base + vec3<i32>(1, 0, 1));
+            return c000 + f.r * (c100 - c000) + f.b * (c101 - c100) + f.g * (c111 - c101);
+        }
+        let c001 = lut_texel(base + vec3<i32>(0, 0, 1));
+        let c101 = lut_texel(base + vec3<i32>(1, 0, 1));
+        return c000 + f.b * (c001 - c000) + f.r * (c101 - c001) + f.g * (c111 - c101);
+    }
+    if (f.b > f.g) {
+        let c001 = lut_texel(base + vec3<i32>(0, 0, 1));
+        let c011 = lut_texel(base + vec3<i32>(0, 1, 1));
+        return c000 + f.b * (c001 - c000) + f.g * (c011 - c001) + f.r * (c111 - c011);
+    }
+    if (f.b > f.r) {
+        let c010 = lut_texel(base + vec3<i32>(0, 1, 0));
+        let c011 = lut_texel(base + vec3<i32>(0, 1, 1));
+        return c000 + f.g * (c010 - c000) + f.b * (c011 - c010) + f.r * (c111 - c011);
+    }
+    let c010 = lut_texel(base + vec3<i32>(0, 1, 0));
+    let c110 = lut_texel(base + vec3<i32>(1, 1, 0));
+    return c000 + f.g * (c010 - c000) + f.r * (c110 - c010) + f.b * (c111 - c110);
+}
+
+fn scene_luma(rgb: vec3<f32>) -> f32 {
+    return dot(rgb, vec3<f32>(0.2125, 0.7154, 0.0721));
+}
+
+// Animated hash grain in [-0.5, 0.5].
+fn grain_noise(pix: vec2<f32>, t: f32) -> f32 {
+    let h = fract(sin(dot(vec3<f32>(pix, floor(t * 60.0)), vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
+    return h - 0.5;
+}
+
 @fragment
 fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     if (post.post_flags.x > 0.5) {
@@ -176,8 +234,25 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    let source = textureSampleLevel(hdr_tex, hdr_sampler, in.uv, 0.0);
-    var scene = max(source.rgb, vec3<f32>(0.0));
+    var hdr = textureSampleLevel(hdr_tex, hdr_sampler, in.uv, 0.0).rgb;
+    // VPOST chromatic aberration: radial red/blue split of the HDR scene.
+    if (comp.effects.y > 0.0) {
+        let shift = (in.uv - vec2<f32>(0.5)) * (comp.effects.y * 0.02);
+        hdr.r = textureSampleLevel(hdr_tex, hdr_sampler, in.uv - shift, 0.0).r;
+        hdr.b = textureSampleLevel(hdr_tex, hdr_sampler, in.uv + shift, 0.0).b;
+    }
+    var scene = max(hdr, vec3<f32>(0.0));
+    // VPOST local contrast: luminance unsharp mask against a 2-texel cross blur.
+    if (comp.effects.x > 0.0) {
+        let tap = 2.0 / vec2<f32>(textureDimensions(hdr_tex, 0));
+        let blur = 0.25 * (
+            scene_luma(textureSampleLevel(hdr_tex, hdr_sampler, in.uv + vec2<f32>(tap.x, 0.0), 0.0).rgb)
+            + scene_luma(textureSampleLevel(hdr_tex, hdr_sampler, in.uv - vec2<f32>(tap.x, 0.0), 0.0).rgb)
+            + scene_luma(textureSampleLevel(hdr_tex, hdr_sampler, in.uv + vec2<f32>(0.0, tap.y), 0.0).rgb)
+            + scene_luma(textureSampleLevel(hdr_tex, hdr_sampler, in.uv - vec2<f32>(0.0, tap.y), 0.0).rgb));
+        let detail = (scene_luma(scene) - blur) / max(blur, 1e-4);
+        scene = scene * clamp(1.0 + comp.effects.x * detail, 0.25, 4.0);
+    }
 
     let auto_exp = select(
         comp.exposure_info.x,
@@ -204,11 +279,21 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     let tonemapped = linear_to_srgb(linear_mapped);
     var display = tonemapped + screen_bloom - tonemapped * screen_bloom;
 
-    // 3D LUT Color Correction (trilinear lookup in sRGB display space).
+    // 3D LUT color correction (tetrahedral lookup in sRGB display space).
     if (comp.lut_info.w > 0.5) {
-        let uvw = clamp(display, vec3<f32>(0.0), vec3<f32>(1.0)) * comp.lut_info.x + vec3<f32>(comp.lut_info.y);
-        let graded = textureSampleLevel(lut_tex, lut_sampler, uvw, 0.0).rgb;
+        let graded = sample_lut_tetrahedral(display);
         display = mix(graded, display, comp.lut_info.z);
+    }
+
+    // VPOST vignette: radial darkening between start and end.
+    if (comp.vignette.z > 0.0) {
+        let radius = length(in.uv * 2.0 - vec2<f32>(1.0));
+        let ramp = clamp((radius - comp.vignette.x) / max(comp.vignette.y - comp.vignette.x, 1e-4), 0.0, 1.0);
+        display = display * (1.0 - comp.vignette.z * ramp);
+    }
+    // VPOST film grain after grading.
+    if (comp.vignette.w > 0.0) {
+        display = display + vec3<f32>(grain_noise(in.pos.xy, comp.effects.z) * comp.vignette.w);
     }
 
     // Optional view fade (flashbang / round fade).

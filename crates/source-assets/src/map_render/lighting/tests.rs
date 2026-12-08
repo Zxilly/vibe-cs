@@ -9,6 +9,7 @@ use crate::test_support::light_texture;
 
 mod lightmap;
 mod post_process;
+mod post_volumes;
 
 const ARRAY: u16 = 1 << 6;
 

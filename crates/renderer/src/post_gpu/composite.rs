@@ -26,6 +26,8 @@ impl PostProcessStack {
         expo: &ExposurePassResult,
         bloom: &BloomPassResult,
     ) {
+        self.grain_time = (self.grain_time + inputs.dt_seconds.max(0.0)) % 64.0;
+        let grain_time = self.grain_time;
         let targets = self.targets.as_mut().expect("targets initialized");
         let device = &self.device;
         let first_mip_w = targets.bloom_mips[0].image.width;
@@ -127,6 +129,18 @@ impl PostProcessStack {
             ],
             misc: [rw_f, rh_f, gamma_ratio, inputs.fade_mode],
             fade_color: inputs.fade_color,
+            vignette: [
+                inputs.effects.vignette_start,
+                inputs.effects.vignette_end,
+                inputs.effects.vignette_strength,
+                inputs.effects.grain_strength,
+            ],
+            effects: [
+                inputs.effects.local_contrast,
+                inputs.effects.chromatic_aberration,
+                grain_time,
+                0.0,
+            ],
         };
         queue.write_buffer(&self.comp_g1_buf, 0, bytemuck::bytes_of(&comp_g1));
 

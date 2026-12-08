@@ -18,6 +18,7 @@ mod shading;
 pub use native::{
     DynamicPropKind, Encoding, NativeAlphaMode, NativeAmbient, NativeAnimation, NativeAtmosphere,
     NativeBackdrop, NativeBatch, NativeBatchSection, NativeBlend, NativeBlendMask, NativeBloom,
+    NativePostEffects, NativePostVolume, blend_post_volumes,
     NativeBorder, NativeBorderColor, NativeBrdfLut, NativeColorLut, NativeColorOverlay,
     NativeDetail, NativeDetailMode, NativeDynamicProp, NativeExposure, NativeExposureMetering,
     NativeFacing, NativeFancyWater, NativeFlowWater, NativeFogLayer, NativeFoliage,

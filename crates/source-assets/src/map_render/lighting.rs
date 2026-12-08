@@ -27,6 +27,7 @@ use crate::{
 mod lightmap;
 mod local_lights;
 mod post_process;
+mod post_volumes;
 
 #[cfg(test)]
 mod baked_local_light_tests;
@@ -45,6 +46,8 @@ use local_lights::resolve_light_cookies;
 #[cfg(test)]
 use post_process::{BASE_POSTPROCESS, curve, exposure};
 use post_process::{bloom, color_correction, master_post, tonemap};
+#[cfg(test)]
+use post_volumes::{effects, volume};
 
 /// A map's lighting and the probes to bake the rest of its light from.
 pub(super) struct MapLight {
@@ -135,6 +138,7 @@ pub(super) fn load(
                 direction: entity.scalar("envpuddlerippledirection", 0.0),
             }),
         lightmap,
+        post_volumes: post_volumes::post_volumes(source, entities),
         ..Lighting::default()
     };
     if let Some(sun) = sun {

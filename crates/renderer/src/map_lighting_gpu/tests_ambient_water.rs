@@ -345,6 +345,7 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
             lightmap: None,
             has_light_probes: false,
             actor_probes: None,
+            post_volumes: Vec::new(),
             local_ibl: None,
             environment_brdf: None,
             baked_local_lights: Vec::new(),

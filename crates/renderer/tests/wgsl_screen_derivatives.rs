@@ -89,3 +89,14 @@ fn foliage_vertex_paint_stays_raw_and_height_paint_matches_reference() {
     assert!(MAP_FULL.contains("let vpaint = mat.color_tint.rgb * mix(vec3<f32>(1.0), in.vcolor.rgb, in.vcolor.a);"));
     assert!(!MAP_FULL.contains("srgb_to_linear(in.vcolor.rgb), in.vcolor.a)"));
 }
+
+#[test]
+fn height_blend_tint_mask_and_layer_albedo_match_reference() {
+    // 968dc392 tintMaskOf: clamp(((h - 0.5) * contrast + 0.5) * brightness, 0, 1) (multiplier, not offset).
+    assert!(MAP_FULL.contains("return clamp(((h - 0.5) * m.x + 0.5) * m.y, 0.0, 1.0);"));
+    assert!(!MAP_FULL.contains("* mat.hmeta0.x + 0.5 + mat.hmeta0.y"));
+    // layerAlbedo: mix(correct, tinted, tMask) then hue-preserving model tint.
+    assert!(MAP_FULL.contains("let albedo = mix(corrected, tinted, t_mask);"));
+    assert!(MAP_FULL.contains("return clamp(mix(albedo, hue * level, amount), vec3<f32>(0.0), vec3<f32>(1.0));"));
+    assert!(MAP_FULL.contains("correct_rows: array<vec4<f32>, 9>,"));
+}

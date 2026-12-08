@@ -23,6 +23,12 @@ fn dump_inferno_lighting_and_height_blend_forensics() {
     eprintln!("[FORENSICS] sun_dir={:?} sun_color={:?} lut={}", l.sun_direction, l.sun_color, l.color_correction.is_some());
     eprintln!("[FORENSICS] backdrop={:?}", scene.backdrop.as_ref().map(|b| format!("{b:?}").chars().take(160).collect::<String>()));
     eprintln!("[FORENSICS] baked_local_lights={}", l.baked_local_lights.len());
+    for (i, ll) in l.baked_local_lights.iter().enumerate() {
+        eprintln!(
+            "[FORENSICS] light#{i} kind={:?} pos={:?} color={:?} lumens={:?} range={} shadow={:?} fade={:?} prio={:?}",
+            ll.kind, ll.position, ll.color, ll.lumens, ll.range, ll.baked_shadow_index, ll.distance_fade, ll.priority
+        );
+    }
 
     let mut n_height = 0usize;
     let mut n_layers = 0usize;

@@ -1,7 +1,7 @@
 //! Native Vulkan/DX12 wgpu dynamic shadow & combat point-light system.
 //!
 //! Implements the complete Source 2 / CS2 dynamic shadowing and transient combat light pipeline:
-//! - **Dual-Cascade Sun Shadow Map (CSM)**: Cascade 0 (near, 2048×2048) + Cascade 1 (far,
+//! - **Up-to-4-Cascade Sun Shadow Map (CSM)**: Cascade 0 (near, 2048×2048) + Cascade 1 (far,
 //!   1024×1024) in a 2-layer Depth32Float Texture2DArray with hardware comparison sampling
 //!   (LessEqual), texel-snapped orthographic frustums, and a hardware-copied static-world depth
 //!   cache so only dynamic props, skinned actors, and smoke clouds render every frame.
@@ -44,8 +44,8 @@ use crate::map_gpu::GpuMapScene;
 pub use smoke_projection::{build_smoke_shadow_basis, project_smoke_voxels_to_tile};
 pub use types::{
     DynamicPointLight, ShadowActorRenderList, ShadowCasterBounds, ShadowCosmeticDraw,
-    ShadowFrameInput, ShadowFrameReport, ShadowQuality, ShadowSmokeSphere,
-    ShadowSmokeVoxelCaster, SmokeVoxelShadowProjection,
+    ShadowFrameInput, ShadowFrameReport, ShadowQuality, ShadowSmokeSphere, ShadowSmokeVoxelCaster,
+    SmokeVoxelShadowProjection,
 };
 pub use uniforms::{ShadowPassUniforms, ShadowSystemUniforms, create_shadow_sample_bgl};
 
@@ -62,6 +62,15 @@ pub const SHADOW_CASTER_WGSL: &str = include_str!("../shaders/shadow.wgsl");
 pub const SUN_CASCADE_0_SIZE: u32 = 2048;
 /// Cascade 1 (far, world overview) resolution in texels (rendered inside layer 1 of the 2048 array).
 pub const SUN_CASCADE_1_SIZE: u32 = 1024;
+/// Maximum sun cascades (CS2 Low/Fast=1, Medium=2, High=3, Very High/Ultra=4).
+pub const MAX_SUN_CASCADES: usize = 4;
+/// Per-cascade resolution: one 2048 near map, then 1024 sub-viewports in the shared depth array.
+pub const SUN_CASCADE_SIZES: [u32; MAX_SUN_CASCADES] = [
+    SUN_CASCADE_0_SIZE,
+    SUN_CASCADE_1_SIZE,
+    SUN_CASCADE_1_SIZE,
+    SUN_CASCADE_1_SIZE,
+];
 /// Resolution of each quadrant inside the 2脳2 local dynamic shadow atlas.
 pub const LOCAL_SHADOW_TILE_SIZE: u32 = 512;
 /// Total resolution of the 2脳2 local dynamic shadow atlas (`2 * 512`).
@@ -118,17 +127,17 @@ pub struct ShadowSystem {
 
     // Sun dual-cascade depth array (active + cached static depth).
     sun_depth_tex: wgpu::Texture,
-    sun_depth_layer_views: [wgpu::TextureView; 2],
+    sun_depth_layer_views: [wgpu::TextureView; MAX_SUN_CASCADES],
     static_sun_depth_tex: wgpu::Texture,
-    static_sun_depth_layer_views: [wgpu::TextureView; 2],
+    static_sun_depth_layer_views: [wgpu::TextureView; MAX_SUN_CASCADES],
 
     // 2x2 512px local light dynamic shadow atlas (1024x1024 Depth32Float).
     local_depth_tex: wgpu::Texture,
     local_depth_view: wgpu::TextureView,
 
     // Pre-allocated per-pass uniform buffers & bind groups (2 sun cascades + 4 local quadrants).
-    sun_pass_uniform_bufs: [wgpu::Buffer; 2],
-    sun_pass_bgs: [wgpu::BindGroup; 2],
+    sun_pass_uniform_bufs: [wgpu::Buffer; MAX_SUN_CASCADES],
+    sun_pass_bgs: [wgpu::BindGroup; MAX_SUN_CASCADES],
     local_pass_uniform_bufs: [wgpu::Buffer; MAX_LOCAL_SHADOW_SLOTS],
     local_pass_bgs: [wgpu::BindGroup; MAX_LOCAL_SHADOW_SLOTS],
 
@@ -150,7 +159,7 @@ pub struct ShadowSystem {
     smoke_tile_scratch: Vec<u8>,
 
     // Frame & cache state.
-    cascades: [CascadeState; 2],
+    cascades: [CascadeState; MAX_SUN_CASCADES],
     active_sun_cascades: usize,
     sun_enabled: bool,
     local_slots: [LocalShadowSlotState; MAX_LOCAL_SHADOW_SLOTS],

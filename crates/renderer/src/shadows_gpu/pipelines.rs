@@ -9,9 +9,10 @@ use crate::{
 };
 
 use super::{
-    LOCAL_SHADOW_ATLAS_SIZE, MAX_LOCAL_SHADOW_SLOTS, MAX_SMOKE_SHADOW_CASTERS, SHADOW_CASTER_WGSL,
-    SMOKE_SHADOW_TILE_BYTES, SMOKE_SHADOW_TILE_EDGE, SUN_CASCADE_0_SIZE, SUN_CASCADE_1_SIZE,
-    ShadowPassUniforms, ShadowSystem, ShadowSystemUniforms, create_shadow_sample_bgl,
+    LOCAL_SHADOW_ATLAS_SIZE, MAX_LOCAL_SHADOW_SLOTS, MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES,
+    SHADOW_CASTER_WGSL, SMOKE_SHADOW_TILE_BYTES, SMOKE_SHADOW_TILE_EDGE, SUN_CASCADE_0_SIZE,
+    SUN_CASCADE_SIZES, ShadowPassUniforms, ShadowSystem, ShadowSystemUniforms,
+    create_shadow_sample_bgl,
     uniforms::{CascadeState, LocalShadowSlotState},
 };
 
@@ -30,7 +31,7 @@ impl ShadowSystem {
         let sun_size = wgpu::Extent3d {
             width: SUN_CASCADE_0_SIZE,
             height: SUN_CASCADE_0_SIZE,
-            depth_or_array_layers: 2,
+            depth_or_array_layers: MAX_SUN_CASCADES as u32,
         };
         let sun_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow-sun-csm-depth"),
@@ -49,25 +50,19 @@ impl ShadowSystem {
             label: Some("shadow-sun-csm-array-view"),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
             base_array_layer: 0,
-            array_layer_count: Some(2),
+            array_layer_count: Some(MAX_SUN_CASCADES as u32),
             ..Default::default()
         });
-        let sun_depth_layer_views = [
-            sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("shadow-sun-csm-layer0"),
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: 0,
-                array_layer_count: Some(1),
-                ..Default::default()
-            }),
-            sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("shadow-sun-csm-layer1"),
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: 1,
-                array_layer_count: Some(1),
-                ..Default::default()
-            }),
-        ];
+        let sun_depth_layer_views: [wgpu::TextureView; MAX_SUN_CASCADES] =
+            std::array::from_fn(|layer| {
+                sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("shadow-sun-csm-layer"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            });
 
         let static_sun_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow-sun-static-cache-depth"),
@@ -87,25 +82,19 @@ impl ShadowSystem {
                 label: Some("shadow-sun-static-array-view"),
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 base_array_layer: 0,
-                array_layer_count: Some(2),
+                array_layer_count: Some(MAX_SUN_CASCADES as u32),
                 ..Default::default()
             });
-        let static_sun_depth_layer_views = [
-            static_sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("shadow-sun-static-layer0"),
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: 0,
-                array_layer_count: Some(1),
-                ..Default::default()
-            }),
-            static_sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
-                label: Some("shadow-sun-static-layer1"),
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                base_array_layer: 1,
-                array_layer_count: Some(1),
-                ..Default::default()
-            }),
-        ];
+        let static_sun_depth_layer_views: [wgpu::TextureView; MAX_SUN_CASCADES] =
+            std::array::from_fn(|layer| {
+                static_sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
+                    label: Some("shadow-sun-static-csm-layer"),
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    base_array_layer: layer as u32,
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                })
+            });
 
         // 2. 2x2 512px Local Dynamic Shadow Atlas (1024x1024 Depth32Float).
         let local_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -296,8 +285,14 @@ impl ShadowSystem {
             });
             (buf, bg)
         };
-        let (sun_buf0, sun_bg0) = make_pass_buf_bg("shadow-sun-pass-u0", "shadow-sun-pass-bg0");
-        let (sun_buf1, sun_bg1) = make_pass_buf_bg("shadow-sun-pass-u1", "shadow-sun-pass-bg1");
+        let sun_pass: [(wgpu::Buffer, wgpu::BindGroup); MAX_SUN_CASCADES] =
+            std::array::from_fn(|_| make_pass_buf_bg("shadow-sun-pass-u", "shadow-sun-pass-bg"));
+        let [
+            (sun_buf0, sun_bg0),
+            (sun_buf1, sun_bg1),
+            (sun_buf2, sun_bg2),
+            (sun_buf3, sun_bg3),
+        ] = sun_pass;
         let (loc_buf0, loc_bg0) = make_pass_buf_bg("shadow-local-pass-u0", "shadow-local-pass-bg0");
         let (loc_buf1, loc_bg1) = make_pass_buf_bg("shadow-local-pass-u1", "shadow-local-pass-bg1");
         let (loc_buf2, loc_bg2) = make_pass_buf_bg("shadow-local-pass-u2", "shadow-local-pass-bg2");
@@ -321,11 +316,7 @@ impl ShadowSystem {
         });
         let actor_cutout_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow-actor-cutout-pl"),
-            bind_group_layouts: &[
-                Some(&pass_bgl),
-                Some(&actor_skin_bgl),
-                Some(actor_mat_bgl),
-            ],
+            bind_group_layouts: &[Some(&pass_bgl), Some(&actor_skin_bgl), Some(actor_mat_bgl)],
             immediate_size: 0,
         });
 
@@ -351,51 +342,49 @@ impl ShadowSystem {
             alpha_to_coverage_enabled: false,
         };
 
-        let map_opaque_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("shadow-map-opaque-pipeline"),
-                layout: Some(&map_pl),
-                vertex: wgpu::VertexState {
-                    module: &shadow_shader,
-                    entry_point: Some("vs_map_shadow"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(MapVertex::LAYOUT)],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shadow_shader,
-                    entry_point: Some("fs_map_opaque"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[],
-                }),
-                primitive: double_sided_primitive,
-                depth_stencil: Some(depth_state.clone()),
-                multisample: single_sample,
-                multiview_mask: None,
-                cache,
-            });
+        let map_opaque_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow-map-opaque-pipeline"),
+            layout: Some(&map_pl),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_map_shadow"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(MapVertex::LAYOUT)],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_map_opaque"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[],
+            }),
+            primitive: double_sided_primitive,
+            depth_stencil: Some(depth_state.clone()),
+            multisample: single_sample,
+            multiview_mask: None,
+            cache,
+        });
 
-        let map_cutout_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("shadow-map-cutout-pipeline"),
-                layout: Some(&map_pl),
-                vertex: wgpu::VertexState {
-                    module: &shadow_shader,
-                    entry_point: Some("vs_map_shadow"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(MapVertex::LAYOUT)],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shadow_shader,
-                    entry_point: Some("fs_map_cutout"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[],
-                }),
-                primitive: double_sided_primitive,
-                depth_stencil: Some(depth_state.clone()),
-                multisample: single_sample,
-                multiview_mask: None,
-                cache,
-            });
+        let map_cutout_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow-map-cutout-pipeline"),
+            layout: Some(&map_pl),
+            vertex: wgpu::VertexState {
+                module: &shadow_shader,
+                entry_point: Some("vs_map_shadow"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[Some(MapVertex::LAYOUT)],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shadow_shader,
+                entry_point: Some("fs_map_cutout"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[],
+            }),
+            primitive: double_sided_primitive,
+            depth_stencil: Some(depth_state.clone()),
+            multisample: single_sample,
+            multiview_mask: None,
+            cache,
+        });
 
         let actor_opaque_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -451,8 +440,8 @@ impl ShadowSystem {
             static_sun_depth_layer_views,
             local_depth_tex,
             local_depth_view,
-            sun_pass_uniform_bufs: [sun_buf0, sun_buf1],
-            sun_pass_bgs: [sun_bg0, sun_bg1],
+            sun_pass_uniform_bufs: [sun_buf0, sun_buf1, sun_buf2, sun_buf3],
+            sun_pass_bgs: [sun_bg0, sun_bg1, sun_bg2, sun_bg3],
             local_pass_uniform_bufs: [loc_buf0, loc_buf1, loc_buf2, loc_buf3],
             local_pass_bgs: [loc_bg0, loc_bg1, loc_bg2, loc_bg3],
             map_opaque_pipeline,
@@ -468,10 +457,7 @@ impl ShadowSystem {
             smoke_core_grid: vec![0.0; smoke_voxels],
             smoke_expanded_grid: vec![0.0; smoke_voxels],
             smoke_tile_scratch: vec![0u8; SMOKE_SHADOW_TILE_BYTES],
-            cascades: [
-                CascadeState::new(SUN_CASCADE_0_SIZE),
-                CascadeState::new(SUN_CASCADE_1_SIZE),
-            ],
+            cascades: SUN_CASCADE_SIZES.map(CascadeState::new),
             active_sun_cascades: 0,
             sun_enabled: false,
             local_slots: [LocalShadowSlotState::default(); MAX_LOCAL_SHADOW_SLOTS],

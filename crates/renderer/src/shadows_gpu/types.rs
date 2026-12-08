@@ -2,9 +2,7 @@ use glam::Vec3;
 use vibe_cs_source_assets::{NativeLocalLight, NativeSunShadow};
 
 use crate::{
-    actor_cosmetics_gpu::GpuCosmeticModel,
-    camera::CameraMatrices,
-    engine::ShadowMode,
+    actor_cosmetics_gpu::GpuCosmeticModel, camera::CameraMatrices, engine::ShadowMode,
     smoke_gpu::SmokeVoxelRun,
 };
 
@@ -20,6 +18,10 @@ pub enum ShadowQuality {
     Off,
     /// Single near/mid cascade with 4-tap rotated PCF.
     Fast,
+    /// Two sun cascades (CS2 Medium).
+    Medium,
+    /// Three sun cascades (CS2 High).
+    High,
     /// Full dual-cascade CSM with 12-tap IGN-rotated Vogel-disk PCF, normal-offset + slope bias,
     /// and smooth cascade crossfade.
     #[default]
@@ -28,11 +30,22 @@ pub enum ShadowQuality {
 
 impl ShadowQuality {
     #[inline]
+    /// Active sun cascade count for this tier (Off=0, Fast=1, Medium=2, High=3, Full=4).
+    pub const fn sun_cascade_count(self) -> usize {
+        match self {
+            Self::Off => 0,
+            Self::Fast => 1,
+            Self::Medium => 2,
+            Self::High => 3,
+            Self::Full => super::MAX_SUN_CASCADES,
+        }
+    }
+
     pub(super) const fn mode_f32(self) -> f32 {
         match self {
             Self::Off => 0.0,
             Self::Fast => 1.0,
-            Self::Full => 2.0,
+            Self::Medium | Self::High | Self::Full => 2.0,
         }
     }
 }
@@ -245,7 +258,7 @@ impl<'a> ShadowFrameInput<'a> {
 pub struct ShadowFrameReport {
     pub sun_enabled: bool,
     pub active_cascades: usize,
-    pub static_redraw_needed: [bool; 2],
+    pub static_redraw_needed: [bool; super::MAX_SUN_CASCADES],
     pub local_shadow_count: usize,
     pub local_light_indices: [i32; MAX_LOCAL_SHADOW_SLOTS],
     pub point_light_count: usize,

@@ -2,14 +2,14 @@
 // Designed to be composed directly into `map.wgsl` and `actor.wgsl` / `actor_pbr.wgsl`
 // via `vibe_cs_renderer::shadows_gpu::SHADOW_SAMPLE_WGSL`.
 //
-// Byte-aligned to `ShadowSystemUniforms` (`#[repr(C)]`, 1600 bytes, 16-byte aligned).
+// Byte-aligned to `ShadowSystemUniforms` (`#[repr(C)]`, 1792 bytes, 16-byte aligned).
 
 struct ShadowSystemUniforms {
-    // Cascade 0 (near, 2048x2048) & Cascade 1 (far, 1024x1024) world-to-shadow-texture matrices.
-    sun_cascade_matrices: array<mat4x4<f32>, 2>,
+    // Cascade 0 (near, 2048x2048) & cascades 1-3 (1024x1024 sub-viewports) world-to-shadow-texture matrices.
+    sun_cascade_matrices: array<mat4x4<f32>, 4>,
     // Per-cascade: [texel_world_size, texel_world_size / depth_range, active_uv_scale, resolution_px]
-    sun_cascade_params: array<vec4<f32>, 2>,
-    // xyz = unit vector toward sun (Y-up), w = penumbra world radius
+    sun_cascade_params: array<vec4<f32>, 4>,
+    // xyz = unit vector toward sun (Y-up), w = tan(sun angular diameter / 4) (PCSS penumbra slope)
     sun_dir_penumbra: vec4<f32>,
     // xyz = light-space right basis, w = sun shadow mode (0 = Off, 1 = Fast, 2 = Full)
     sun_right_mode: vec4<f32>,
@@ -17,8 +17,12 @@ struct ShadowSystemUniforms {
     sun_up_local_count: vec4<f32>,
     // View-depth row: view_depth = dot(vec4(world_pos, 1.0), sun_view_depth)
     sun_view_depth: vec4<f32>,
-    // [crossfade_start, crossfade_end, dynamic_point_light_count, smoke_sphere_count]
+    // [cascade_crossfade_width, active_cascade_count, dynamic_point_light_count, smoke_sphere_count]
     sun_crossfade_counts: vec4<f32>,
+    // View-depth end of each sun cascade
+    sun_cascade_splits: vec4<f32>,
+    // [min_kernel_texels, max_kernel_texels, slope_scale_bias, normal_offset_texels]
+    sun_pcss: vec4<f32>,
     // 4 local dynamic shadow world-to-light-texture matrices
     local_matrices: array<mat4x4<f32>, 4>,
     // 4 atlas quadrant rects [u_min, v_min, u_size, v_size] inside the local shadow atlas
@@ -108,6 +112,39 @@ fn shadow_tap_sun_cascade(
     return min(dynamic_lit, static_lit);
 }
 
+const SUN_PCSS_BLOCKER_TAPS: u32 = 8u;
+const SUN_CONSTANT_BIAS_TEXELS: f32 = 0.2;
+
+// Contact-hardening blocker search over `min(static, dynamic)` depth.
+// Returns `(average_blocker_depth, blocker_count)`.
+fn shadow_sun_blocker_search(
+    uvz: vec3<f32>,
+    slope: vec2<f32>,
+    bias: f32,
+    layer: i32,
+    resolution_px: f32,
+    disk: mat2x2<f32>,
+) -> vec2<f32> {
+    var depth_sum: f32 = 0.0;
+    var count: f32 = 0.0;
+    for (var i: u32 = 0u; i < SUN_PCSS_BLOCKER_TAPS; i = i + 1u) {
+        let off = disk * SHADOW_VOGEL_OFFSETS[i];
+        let pixel = clamp(uvz.xy * resolution_px + off, vec2<f32>(0.0), vec2<f32>(resolution_px - 1.0));
+        let coord = vec2<i32>(pixel);
+        let blocker = min(
+            textureLoad(shadow_sun_depth, coord, layer, 0),
+            textureLoad(shadow_sun_static_depth, coord, layer, 0),
+        );
+        if (blocker < uvz.z + dot(slope, off) - bias) {
+            depth_sum = depth_sum + blocker;
+            count = count + 1.0;
+        }
+    }
+    return vec2<f32>(depth_sum / max(count, 1.0), count);
+}
+
+// Contact-hardening PCSS: blocker search, then Vogel PCF with
+// `penumbra = clamp((z_receiver - z_blocker) * tan(sun_angle / 2), min_kernel, max_kernel)`.
 fn shadow_filter_sun_cascade(
     uvz: vec3<f32>,
     params: vec4<f32>,
@@ -116,45 +153,48 @@ fn shadow_filter_sun_cascade(
     layer: i32,
     full_quality: bool,
 ) -> f32 {
-    let texel_world = max(params.x, 1e-6);
-    let depth_scale = params.y;
+    let depth_scale = max(params.y, 1e-9);
     let active_uv_scale = params.z;
     let resolution_px = params.w;
+    let min_kernel = shadow_u.sun_pcss.x;
+    let max_kernel = shadow_u.sun_pcss.y;
 
+    // Authored slope-scale depth bias (per-texel receiver depth slope) plus a constant texel bias.
     let slope = receiver_slope * depth_scale;
-    let bias = 0.12 * depth_scale + 0.5 * dot(abs(slope), vec2<f32>(1.0));
-    let penumbra_radius = clamp(shadow_u.sun_dir_penumbra.w / texel_world, 0.85, 4.0);
+    let bias = SUN_CONSTANT_BIAS_TEXELS * depth_scale
+        + shadow_u.sun_pcss.z * 0.5 * max(abs(slope.x), abs(slope.y));
+    let basis = mat2x2<f32>(rotation, vec2<f32>(-rotation.y, rotation.x));
 
-    let axis = rotation * penumbra_radius;
-    let disk = mat2x2<f32>(axis, vec2<f32>(-axis.y, axis.x));
+    var radius = min_kernel;
+    var taps = 4u;
+    if (full_quality) {
+        let blockers = shadow_sun_blocker_search(uvz, slope, bias, layer, resolution_px, basis * max_kernel);
+        if (blockers.y < 0.5) {
+            return 1.0;
+        }
+        if (blockers.y > f32(SUN_PCSS_BLOCKER_TAPS) - 0.5) {
+            return 0.0;
+        }
+        // Normalized depth delta -> world distance (`/ depth_scale` = texels) times tan(half angle).
+        let receiver_to_blocker = max(uvz.z - blockers.x, 0.0) / depth_scale;
+        radius = clamp(receiver_to_blocker * shadow_u.sun_dir_penumbra.w, min_kernel, max_kernel);
+        taps = 12u;
+    }
 
+    let disk = basis * radius;
     var sum: f32 = 0.0;
-    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+    for (var i: u32 = 0u; i < taps; i = i + 1u) {
         let tap_off = disk * SHADOW_VOGEL_OFFSETS[i];
         sum = sum + shadow_tap_sun_cascade(uvz, slope, bias, layer, active_uv_scale, resolution_px, tap_off);
     }
-    let coarse = sum * 0.25;
-    if (!full_quality) {
-        return coarse;
-    }
-
-    // 4-quadrant early-out: only take the remaining 8 Vogel taps inside penumbra edges.
-    if (sum > 0.0 && sum < 4.0) {
-        let edge_weight = smoothstep(0.0, 0.75, min(sum, 4.0 - sum));
-        for (var i: u32 = 4u; i < 12u; i = i + 1u) {
-            let tap_off = disk * SHADOW_VOGEL_OFFSETS[i];
-            sum = sum + shadow_tap_sun_cascade(uvz, slope, bias, layer, active_uv_scale, resolution_px, tap_off);
-        }
-        return mix(coarse, sum / 12.0, edge_weight);
-    }
-    return coarse;
+    return sum / f32(taps);
 }
 
-/// Evaluates dual-cascade sun shadow visibility in `[0.0, 1.0]` (`1.0` = lit, `0.0` = shadowed).
+/// Evaluates up-to-4-cascade sun shadow visibility in `[0.0, 1.0]` (`1.0` = lit, `0.0` = shadowed).
 /// Respects `ShadowQuality`:
 /// - `Off`  (0): returns `1.0` immediately.
-/// - `Fast` (1): 1-cascade (near) 4-tap rotated PCF.
-/// - `Full` (2): 2-cascade 12-tap IGN-rotated Vogel-disk PCF + normal-offset + slope bias + crossfade.
+/// - `Fast` (1): 1-cascade 4-tap rotated PCF at the minimum kernel.
+/// - `Full` (2): 2-4 cascades with contact-hardening PCSS, normal offset, slope bias and crossfade.
 fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coord_xy: vec2<f32>) -> f32 {
     let mode = u32(shadow_u.sun_right_mode.w + 0.5);
     if (mode == 0u) {
@@ -176,52 +216,41 @@ fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coo
         vec2<f32>(-4.0),
         vec2<f32>(4.0),
     );
-    let normal_offset = world_normal * mix(0.38, 0.08, ndotl);
+    // Normal-offset bias in cascade texels, strongest at grazing angles.
+    let normal_offset = world_normal * shadow_u.sun_pcss.w * mix(1.0, 0.2, ndotl);
 
     let angle = shadow_ign_angle(frag_coord_xy);
     let rotation = vec2<f32>(cos(angle), sin(angle));
     let full_quality = mode >= 2u;
 
-    let params0 = shadow_u.sun_cascade_params[0];
-    let near_pos = world_pos + normal_offset * params0.x;
-    let near_uvz = (shadow_u.sun_cascade_matrices[0] * vec4<f32>(near_pos, 1.0)).xyz;
-    let near_cov = shadow_coverage_fade(near_uvz);
-
-    if (!full_quality) {
-        if (near_cov <= 0.0) {
-            return 1.0;
-        }
-        let near_vis = shadow_filter_sun_cascade(near_uvz, params0, receiver_slope, rotation, 0, false);
-        return mix(1.0, near_vis, near_cov);
-    }
-
+    let cascade_count = i32(shadow_u.sun_crossfade_counts.y + 0.5);
+    let crossfade = shadow_u.sun_crossfade_counts.x;
     let view_depth = dot(vec4<f32>(world_pos, 1.0), shadow_u.sun_view_depth);
-    let crossfade = shadow_u.sun_crossfade_counts.xy;
 
-    var near_weight: f32 = 0.0;
-    var near_vis: f32 = 1.0;
-    if (crossfade.y > 0.0 && view_depth < crossfade.y) {
-        near_weight = (1.0 - smoothstep(crossfade.x, crossfade.y, view_depth)) * near_cov;
-        if (near_weight > 0.0) {
-            near_vis = shadow_filter_sun_cascade(near_uvz, params0, receiver_slope, rotation, 0, true);
+    var visibility: f32 = 0.0;
+    var remaining: f32 = 1.0;
+    for (var c: i32 = 0; c < cascade_count; c = c + 1) {
+        let split = shadow_u.sun_cascade_splits[c];
+        let is_last = c == cascade_count - 1;
+        if (!is_last && view_depth >= split) {
+            continue;
+        }
+        let params = shadow_u.sun_cascade_params[c];
+        let uvz = (shadow_u.sun_cascade_matrices[c] * vec4<f32>(world_pos + normal_offset * params.x, 1.0)).xyz;
+        var weight = shadow_coverage_fade(uvz);
+        if (!is_last) {
+            weight = weight * (1.0 - smoothstep(split - crossfade, split, view_depth));
+        }
+        if (weight > 0.0) {
+            let cascade_vis = shadow_filter_sun_cascade(uvz, params, receiver_slope, rotation, c, full_quality);
+            visibility = visibility + remaining * weight * cascade_vis;
+            remaining = remaining * (1.0 - weight);
+        }
+        if (remaining <= 1e-3) {
+            break;
         }
     }
-
-    if (near_weight >= 1.0) {
-        return near_vis;
-    }
-
-    let params1 = shadow_u.sun_cascade_params[1];
-    let far_pos = world_pos + normal_offset * params1.x;
-    let far_uvz = (shadow_u.sun_cascade_matrices[1] * vec4<f32>(far_pos, 1.0)).xyz;
-    let far_cov = shadow_coverage_fade(far_uvz);
-
-    var far_vis: f32 = 1.0;
-    if (far_cov > 0.0) {
-        let sampled_far = shadow_filter_sun_cascade(far_uvz, params1, receiver_slope, rotation, 1, true);
-        far_vis = mix(1.0, sampled_far, far_cov);
-    }
-    return mix(far_vis, near_vis, near_weight);
+    return visibility + remaining;
 }
 
 /// Evaluates 4-tap PCF dynamic shadow visibility in `[0.0, 1.0]` for a specific local atlas slot `0..3`.

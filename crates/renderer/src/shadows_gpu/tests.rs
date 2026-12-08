@@ -124,7 +124,7 @@ pub(super) fn readback_depth_slice(
 
 #[test]
 fn uniform_struct_sizes_match_wgsl_std140_layout() {
-    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 1600);
+    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 1792);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>(), 96);
     assert_eq!(std::mem::size_of::<ShadowSystemUniforms>() % 16, 0);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>() % 16, 0);
@@ -193,19 +193,61 @@ fn local_atlas_selects_top_4_by_distance_priority_and_culls_invalid() {
     }];
     let lights = vec![
         // 0: Omni far -> excluded (5th closest)
-        make_local_light(NativeLocalLightKind::Omni, [300.0, 0.0, 80.0], [0.0, 0.0, -1.0], 500.0, None),
+        make_local_light(
+            NativeLocalLightKind::Omni,
+            [300.0, 0.0, 80.0],
+            [0.0, 0.0, -1.0],
+            500.0,
+            None,
+        ),
         // 1: Spot close (dist ~84) -> #2
-        make_local_light(NativeLocalLightKind::Spot, [0.0, 0.0, 120.0], [0.0, 0.0, -1.0], 400.0, Some(0)),
+        make_local_light(
+            NativeLocalLightKind::Spot,
+            [0.0, 0.0, 120.0],
+            [0.0, 0.0, -1.0],
+            400.0,
+            Some(0),
+        ),
         // 2: Barn medium (dist ~111) -> #4
-        make_local_light(NativeLocalLightKind::Barn, [40.0, 0.0, 140.0], [0.0, 0.0, -1.0], 450.0, Some(1)),
+        make_local_light(
+            NativeLocalLightKind::Barn,
+            [40.0, 0.0, 140.0],
+            [0.0, 0.0, -1.0],
+            450.0,
+            Some(1),
+        ),
         // 3: Omni directly above caster (dist ~31) -> #1 closest overhead lamp
-        make_local_light(NativeLocalLightKind::Omni, [20.0, 0.0, 60.0], [0.0, 0.0, -1.0], 400.0, Some(2)),
+        make_local_light(
+            NativeLocalLightKind::Omni,
+            [20.0, 0.0, 60.0],
+            [0.0, 0.0, -1.0],
+            400.0,
+            Some(2),
+        ),
         // 4: Rect close (dist ~94) -> #3
-        make_local_light(NativeLocalLightKind::Rect, [0.0, 0.0, 130.0], [0.0, 0.0, -1.0], 400.0, None),
+        make_local_light(
+            NativeLocalLightKind::Rect,
+            [0.0, 0.0, 130.0],
+            [0.0, 0.0, -1.0],
+            400.0,
+            None,
+        ),
         // 5: Spot pointing away from caster -> culled
-        make_local_light(NativeLocalLightKind::Spot, [0.0, 0.0, 120.0], [0.0, 0.0, 1.0], 400.0, Some(3)),
+        make_local_light(
+            NativeLocalLightKind::Spot,
+            [0.0, 0.0, 120.0],
+            [0.0, 0.0, 1.0],
+            400.0,
+            Some(3),
+        ),
         // 6: Out of range -> culled
-        make_local_light(NativeLocalLightKind::Spot, [2000.0, 0.0, 120.0], [0.0, 0.0, -1.0], 200.0, Some(4)),
+        make_local_light(
+            NativeLocalLightKind::Spot,
+            [2000.0, 0.0, 120.0],
+            [0.0, 0.0, -1.0],
+            200.0,
+            Some(4),
+        ),
     ];
 
     let selected = select_local_shadow_lights(&lights, Vec3::new(0.0, 64.0, 150.0), &casters);

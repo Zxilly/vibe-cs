@@ -3,7 +3,7 @@ use glam::{Mat4, Vec3};
 
 use super::{
     LOCAL_ATLAS_TILES, LOCAL_SHADOW_ATLAS_SIZE, MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS,
-    MAX_SMOKE_SHADOW_CASTERS, SUN_CASCADE_0_SIZE, SUN_CASCADE_1_SIZE,
+    MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES,
     types::SmokeVoxelShadowProjection,
 };
 
@@ -79,16 +79,20 @@ pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout 
     })
 }
 
+/// CS2-calibrated sun PCSS constants: `[min_kernel_texels, max_kernel_texels,
+/// slope_scale_bias, normal_offset_texels]` (`light_environment` slope-scale sits near 2-3.5).
+pub(super) const SUN_PCSS_DEFAULT: [f32; 4] = [0.85, 6.0, 2.5, 0.45];
+
 /// Exact 16-byte-aligned uniform block matching `ShadowSystemUniforms` in `shadow_sample.wgsl`
-/// (1600 bytes total, zero implicit padding).
+/// (1792 bytes total, zero implicit padding).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ShadowSystemUniforms {
     /// World-to-shadow-texture matrices for Cascade 0 (near, 2048px) and Cascade 1 (far, 1024px).
-    pub sun_cascade_matrices: [[[f32; 4]; 4]; 2],
+    pub sun_cascade_matrices: [[[f32; 4]; 4]; MAX_SUN_CASCADES],
     /// Per-cascade `[texel_world_size, texel_world_size / depth_range, active_uv_scale, resolution_px]`.
-    pub sun_cascade_params: [[f32; 4]; 2],
-    /// `xyz` = unit vector toward sun (Y-up), `w` = penumbra world radius.
+    pub sun_cascade_params: [[f32; 4]; MAX_SUN_CASCADES],
+    /// `xyz` = unit vector toward sun (Y-up), `w` = `tan(angular_diameter / 4)` PCSS penumbra slope.
     pub sun_dir_penumbra: [f32; 4],
     /// `xyz` = light-space right basis, `w` = sun mode (`0=Off`, `1=Fast`, `2=Full`).
     pub sun_right_mode: [f32; 4],
@@ -96,8 +100,12 @@ pub struct ShadowSystemUniforms {
     pub sun_up_local_count: [f32; 4],
     /// Forward camera view-depth dot vector (`dot(vec4(world_pos, 1.0), sun_view_depth)`).
     pub sun_view_depth: [f32; 4],
-    /// `[crossfade_start, crossfade_end, point_light_count, smoke_sphere_count]`.
+    /// `[cascade_crossfade_width, active_cascade_count, point_light_count, smoke_sphere_count]`.
     pub sun_crossfade_counts: [f32; 4],
+    /// View-depth end of each sun cascade (unused trailing cascades repeat the last split).
+    pub sun_cascade_splits: [f32; 4],
+    /// `[min_kernel_texels, max_kernel_texels, slope_scale_bias, normal_offset_texels]` for PCSS.
+    pub sun_pcss: [f32; 4],
     /// Up to 4 local dynamic shadow world-to-texture matrices.
     pub local_matrices: [[[f32; 4]; 4]; MAX_LOCAL_SHADOW_SLOTS],
     /// 4 atlas tile rects `[u_min, v_min, u_size, v_size]` inside the local shadow atlas.
@@ -129,21 +137,22 @@ pub struct ShadowSystemUniforms {
 impl Default for ShadowSystemUniforms {
     fn default() -> Self {
         Self {
-            sun_cascade_matrices: [Mat4::IDENTITY.to_cols_array_2d(); 2],
-            sun_cascade_params: [
-                [1.0, 1e-3, 1.0, SUN_CASCADE_0_SIZE as f32],
+            sun_cascade_matrices: [Mat4::IDENTITY.to_cols_array_2d(); MAX_SUN_CASCADES],
+            sun_cascade_params: SUN_CASCADE_SIZES.map(|size| {
                 [
                     1.0,
                     1e-3,
-                    SUN_CASCADE_1_SIZE as f32 / SUN_CASCADE_0_SIZE as f32,
-                    SUN_CASCADE_1_SIZE as f32,
-                ],
-            ],
+                    size as f32 / SUN_CASCADE_0_SIZE as f32,
+                    size as f32,
+                ]
+            }),
             sun_dir_penumbra: [0.0, 1.0, 0.0, 0.7],
             sun_right_mode: [1.0, 0.0, 0.0, 0.0],
             sun_up_local_count: [0.0, 0.0, 1.0, 0.0],
             sun_view_depth: [0.0, 0.0, -1.0, 0.0],
             sun_crossfade_counts: [0.0; 4],
+            sun_cascade_splits: [0.0; 4],
+            sun_pcss: SUN_PCSS_DEFAULT,
             local_matrices: [Mat4::IDENTITY.to_cols_array_2d(); MAX_LOCAL_SHADOW_SLOTS],
             local_tiles: LOCAL_ATLAS_TILES,
             local_slots: [-1; MAX_LOCAL_SHADOW_SLOTS],

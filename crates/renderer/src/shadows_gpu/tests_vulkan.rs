@@ -75,33 +75,33 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             ],
             immediate_size: 0,
         });
-    let consumer_pipeline =
-        gpu.device
-            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("shadow-consumer-test-pipeline"),
-                layout: Some(&consumer_pl),
-                vertex: wgpu::VertexState {
-                    module: &consumer_shader,
-                    entry_point: Some("vs_test"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &consumer_shader,
-                    entry_point: Some("fs_test"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            });
+    let consumer_pipeline = gpu
+        .device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("shadow-consumer-test-pipeline"),
+            layout: Some(&consumer_pl),
+            vertex: wgpu::VertexState {
+                module: &consumer_shader,
+                entry_point: Some("vs_test"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &consumer_shader,
+                entry_point: Some("fs_test"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: HDR_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
     let empty_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("empty-bg"),
         layout: &empty_bgl,
@@ -205,24 +205,78 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         label: Some("shadow-test-batch-bg"),
         layout: &map_pipelines.material_bgl,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view) },
-            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view) },
-            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view) },
-            wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&fallback_vol) },
-            wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-            wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view) },
-            wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: u_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 10,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 11,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 12,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 13,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 14,
+                resource: wgpu::BindingResource::TextureView(&fallback_vol),
+            },
+            wgpu::BindGroupEntry {
+                binding: 15,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 16,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 17,
+                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+            },
         ],
     });
     let static_batch = GpuBatch {
@@ -283,8 +337,8 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
 
     let report1 = shadows.prepare_frame(&gpu.queue, &input);
     assert!(report1.sun_enabled);
-    assert_eq!(report1.active_cascades, 2);
-    assert_eq!(report1.static_redraw_needed, [true, true]);
+    assert_eq!(report1.active_cascades, 4);
+    assert_eq!(report1.static_redraw_needed, [true; 4]);
     assert_eq!(report1.local_shadow_count, 1);
     assert_eq!(report1.local_light_indices[0], 0);
     assert_eq!(report1.point_light_count, 2);
@@ -393,8 +447,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     input.camera = &cam2;
     let report2 = shadows.prepare_frame(&gpu.queue, &input);
     assert_eq!(
-        report2.static_redraw_needed,
-        [false, false],
+        report2.static_redraw_needed, [false; 4],
         "expected static cache hit on tiny camera nudge"
     );
 
@@ -402,8 +455,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     input.sun_dir = Vec3::new(-0.35, 0.85, 0.4).normalize();
     let report3 = shadows.prepare_frame(&gpu.queue, &input);
     assert_eq!(
-        report3.static_redraw_needed,
-        [true, true],
+        report3.static_redraw_needed, [true; 4],
         "expected static cache invalidation when sun moves"
     );
 

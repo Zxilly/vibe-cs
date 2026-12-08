@@ -2,7 +2,7 @@ use glam::{Mat4, Vec3, Vec4};
 
 use crate::camera::{CameraMatrices, look_at_rh};
 
-use super::CLIP_TO_TEX_WGPU;
+use super::{CLIP_TO_TEX_WGPU, MAX_SUN_CASCADES};
 
 pub(super) const SUN_DEFAULT_NEAR_RECEIVER_DISTANCE: f32 = 144.0;
 pub(super) const SUN_DEFAULT_FAR_RECEIVER_DISTANCE: f32 = 700.0;
@@ -14,9 +14,30 @@ const SUN_CACHE_MARGIN: f32 = 0.125;
 const SUN_XY_FADE: f32 = 0.035;
 const SUN_DEPTH_FADE: f32 = 0.02;
 const SUN_CAMERA_NEAR: f32 = 1.0;
-pub(super) const SUN_PENUMBRA_CASTER_DISTANCE: f32 = 150.0;
 pub(super) const SUN_DEFAULT_ANGULAR_DIAMETER_DEG: f32 = 0.53;
 const SUN_UP_POLE_THRESHOLD: f32 = 0.99;
+/// Outermost cascade reach as a multiple of the far receiver distance (long CS2 sightlines).
+const SUN_OUTER_CASCADE_EXTENSION: f32 = 2.5;
+
+/// View-depth end of each sun cascade for `count` active cascades.
+///
+/// 1 = near only, 2 = near/far, 3 = near/far/outer, 4 = near/geometric-mid/far/outer.
+/// Unused trailing entries repeat the last active split.
+pub(super) fn sun_cascade_split_distances(
+    near: f32,
+    far: f32,
+    camera_far: f32,
+    count: usize,
+) -> [f32; MAX_SUN_CASCADES] {
+    let outer = (far * SUN_OUTER_CASCADE_EXTENSION).min(camera_far).max(far);
+    let mid = (near * far).sqrt().clamp(near, far);
+    match count {
+        0 | 1 => [near; MAX_SUN_CASCADES],
+        2 => [near, far, far, far],
+        3 => [near, far, outer, outer],
+        _ => [near, mid, far, outer],
+    }
+}
 
 /// Right-handed orthographic projection mapping `[near, far]` along `-Z` into `wgpu`/Vulkan `[0, 1]` depth.
 #[inline]
@@ -28,7 +49,12 @@ fn orthographic_rh(left: f32, right: f32, bottom: f32, top: f32, near: f32, far:
         Vec4::new(2.0 * rml, 0.0, 0.0, 0.0),
         Vec4::new(0.0, 2.0 * tmb, 0.0, 0.0),
         Vec4::new(0.0, 0.0, -fmn, 0.0),
-        Vec4::new(-(right + left) * rml, -(top + bottom) * tmb, -near * fmn, 1.0),
+        Vec4::new(
+            -(right + left) * rml,
+            -(top + bottom) * tmb,
+            -near * fmn,
+            1.0,
+        ),
     )
 }
 
@@ -51,7 +77,12 @@ fn to_light_space(p: Vec3, right: Vec3, up: Vec3, sun_dir: Vec3) -> Vec3 {
 }
 
 #[inline]
-pub(super) fn aabb_contains(outer_min: Vec3, outer_max: Vec3, inner_min: Vec3, inner_max: Vec3) -> bool {
+pub(super) fn aabb_contains(
+    outer_min: Vec3,
+    outer_max: Vec3,
+    inner_min: Vec3,
+    inner_max: Vec3,
+) -> bool {
     outer_min.x <= inner_min.x
         && outer_min.y <= inner_min.y
         && outer_min.z <= inner_min.z
@@ -117,7 +148,9 @@ pub(super) fn fit_texel_snapped_cascade(
     up: Vec3,
     sun_dir: Vec3,
 ) -> FittedCascade {
-    let span = (recv_max.x - recv_min.x).max(recv_max.y - recv_min.y).max(1.0);
+    let span = (recv_max.x - recv_min.x)
+        .max(recv_max.y - recv_min.y)
+        .max(1.0);
     let extent = ((span * (1.0 + 2.0 * SUN_CACHE_MARGIN) + 2.0 * SUN_CASCADE_PADDING)
         / SUN_CASCADE_EXTENT_STEP)
         .ceil()

@@ -4,18 +4,18 @@ use crate::map_gpu::{GpuBatch, GpuDynamicProp};
 
 use super::{
     LOCAL_ATLAS_TILES, LOCAL_SHADOW_ATLAS_SIZE, MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS,
-    MAX_SMOKE_SHADOW_CASTERS, SUN_CASCADE_0_SIZE, SUN_CASCADE_1_SIZE, SUN_DIR_LEN_SQ_EPS,
+    MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, SUN_DIR_LEN_SQ_EPS,
     ShadowActorRenderList, ShadowFrameInput, ShadowFrameReport, ShadowPassUniforms, ShadowQuality,
     ShadowSystem, ShadowSystemUniforms,
     frustum::{
-        SUN_CASCADE_CROSSFADE, SUN_DEFAULT_ANGULAR_DIAMETER_DEG, SUN_PENUMBRA_CASTER_DISTANCE,
-        aabb_contains, build_light_basis, fit_receiver_bounds, fit_texel_snapped_cascade,
+        SUN_CASCADE_CROSSFADE, SUN_DEFAULT_ANGULAR_DIAMETER_DEG, aabb_contains, build_light_basis,
+        fit_receiver_bounds, fit_texel_snapped_cascade, sun_cascade_split_distances,
     },
     local_shadows::{
         draw_actor_shadow_list, draw_map_shadow_batches, select_dynamic_point_lights,
         select_local_shadow_lights,
     },
-    uniforms::LocalShadowSlotState,
+    uniforms::{LocalShadowSlotState, SUN_PCSS_DEFAULT},
 };
 
 impl ShadowSystem {
@@ -45,15 +45,13 @@ impl ShadowSystem {
             .sun_shadow
             .map_or(SUN_DEFAULT_ANGULAR_DIAMETER_DEG, |s| s.angular_diameter)
             .clamp(0.05, 10.0);
-        let penumbra_world =
-            SUN_PENUMBRA_CASTER_DISTANCE * (angular_deg * std::f32::consts::PI / 360.0).tan();
+        // PCSS: penumbra_world = (z_receiver - z_blocker) * tan(angular_diameter / 4) radius.
+        let tan_half_sun_angle = (angular_deg * std::f32::consts::PI / 360.0).tan();
 
-        let active_cascades = if !sun_valid {
-            0
-        } else if input.quality == ShadowQuality::Fast {
-            1
+        let active_cascades = if sun_valid {
+            input.quality.sun_cascade_count()
         } else {
-            2
+            0
         };
         self.sun_enabled = sun_valid;
         self.active_sun_cascades = active_cascades;
@@ -66,9 +64,10 @@ impl ShadowSystem {
             .far_receiver_distance
             .max(near_dist + 32.0)
             .min(input.camera_far);
-        let cascade_distances = [near_dist, far_dist];
+        let cascade_distances =
+            sun_cascade_split_distances(near_dist, far_dist, input.camera_far, active_cascades);
 
-        let mut static_redraw_needed = [false; 2];
+        let mut static_redraw_needed = [false; MAX_SUN_CASCADES];
 
         for c in 0..active_cascades {
             let (recv_min, recv_max) = fit_receiver_bounds(
@@ -95,14 +94,8 @@ impl ShadowSystem {
                 cascade.needs_static_redraw = false;
                 static_redraw_needed[c] = false;
             } else {
-                let fitted = fit_texel_snapped_cascade(
-                    cascade.size,
-                    recv_min,
-                    recv_max,
-                    right,
-                    up,
-                    sun_dir,
-                );
+                let fitted =
+                    fit_texel_snapped_cascade(cascade.size, recv_min, recv_max, right, up, sun_dir);
                 cascade.static_valid = false;
                 cascade.dynamic_cleared = false;
                 cascade.needs_static_redraw = true;
@@ -123,18 +116,18 @@ impl ShadowSystem {
                 clip_plane: input.clip_plane,
                 light_dir_flags: [sun_dir.x, sun_dir.y, sun_dir.z, 1.0],
             };
-            queue.write_buffer(&self.sun_pass_uniform_bufs[c], 0, bytemuck::bytes_of(&pass_u));
+            queue.write_buffer(
+                &self.sun_pass_uniform_bufs[c],
+                0,
+                bytemuck::bytes_of(&pass_u),
+            );
         }
 
         // Local 2x2 512px dynamic shadow atlas selection.
         self.local_slots = [LocalShadowSlotState::default(); MAX_LOCAL_SHADOW_SLOTS];
         let local_enabled = input.quality != ShadowQuality::Off && input.enable_local_shadows;
         let selected_local = if local_enabled && !input.local_lights.is_empty() {
-            select_local_shadow_lights(
-                input.local_lights,
-                input.camera.eye,
-                input.dynamic_casters,
-            )
+            select_local_shadow_lights(input.local_lights, input.camera.eye, input.dynamic_casters)
         } else {
             Vec::new()
         };
@@ -183,34 +176,34 @@ impl ShadowSystem {
         }
 
         // Preserve any active voxel-projected smoke shadow uniforms unless sun shadows are disabled.
-        let (smoke_shadow_u, smoke_shadow_v, smoke_shadow_sun, smoke_shadow_rects, smoke_shadow_depths) =
-            if sun_valid {
-                (
-                    self.uniforms.smoke_shadow_u,
-                    self.uniforms.smoke_shadow_v,
-                    self.uniforms.smoke_shadow_sun,
-                    self.uniforms.smoke_shadow_rects,
-                    self.uniforms.smoke_shadow_depths,
-                )
-            } else {
-                self.active_smoke_voxel_count = 0;
-                (
-                    [1.0, 0.0, 0.0, 0.0],
-                    [0.0, 1.0, 0.0, 0.0],
-                    [0.0, 0.0, 1.0, 0.0],
-                    [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
-                    [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
-                )
-            };
+        let (
+            smoke_shadow_u,
+            smoke_shadow_v,
+            smoke_shadow_sun,
+            smoke_shadow_rects,
+            smoke_shadow_depths,
+        ) = if sun_valid {
+            (
+                self.uniforms.smoke_shadow_u,
+                self.uniforms.smoke_shadow_v,
+                self.uniforms.smoke_shadow_sun,
+                self.uniforms.smoke_shadow_rects,
+                self.uniforms.smoke_shadow_depths,
+            )
+        } else {
+            self.active_smoke_voxel_count = 0;
+            (
+                [1.0, 0.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0, 0.0],
+                [0.0, 0.0, 1.0, 0.0],
+                [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
+                [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
+            )
+        };
 
         // Assemble final `ShadowSystemUniforms`.
         let view_r2 = input.camera.view.row(2);
         let sun_view_depth = [-view_r2.x, -view_r2.y, -view_r2.z, -view_r2.w];
-        let (crossfade_start, crossfade_end) = if active_cascades >= 2 {
-            ((near_dist - SUN_CASCADE_CROSSFADE).max(0.0), near_dist)
-        } else {
-            (0.0, 0.0)
-        };
 
         let mut local_matrices = [Mat4::IDENTITY.to_cols_array_2d(); MAX_LOCAL_SHADOW_SLOTS];
         let mut local_slots = [-1_i32; MAX_LOCAL_SHADOW_SLOTS];
@@ -233,34 +226,30 @@ impl ShadowSystem {
         };
 
         self.uniforms = ShadowSystemUniforms {
-            sun_cascade_matrices: [
-                self.cascades[0].shadow_matrix.to_cols_array_2d(),
-                self.cascades[1].shadow_matrix.to_cols_array_2d(),
-            ],
-            sun_cascade_params: [
+            sun_cascade_matrices: std::array::from_fn(|c| {
+                self.cascades[c].shadow_matrix.to_cols_array_2d()
+            }),
+            sun_cascade_params: std::array::from_fn(|c| {
+                let cascade = &self.cascades[c];
                 [
-                    self.cascades[0].texel_world,
-                    self.cascades[0].texel_world / self.cascades[0].depth_range.max(1.0),
-                    1.0,
-                    SUN_CASCADE_0_SIZE as f32,
-                ],
-                [
-                    self.cascades[1].texel_world,
-                    self.cascades[1].texel_world / self.cascades[1].depth_range.max(1.0),
-                    SUN_CASCADE_1_SIZE as f32 / SUN_CASCADE_0_SIZE as f32,
-                    SUN_CASCADE_1_SIZE as f32,
-                ],
-            ],
-            sun_dir_penumbra: [sun_dir.x, sun_dir.y, sun_dir.z, penumbra_world],
+                    cascade.texel_world,
+                    cascade.texel_world / cascade.depth_range.max(1.0),
+                    cascade.size as f32 / SUN_CASCADE_0_SIZE as f32,
+                    cascade.size as f32,
+                ]
+            }),
+            sun_dir_penumbra: [sun_dir.x, sun_dir.y, sun_dir.z, tan_half_sun_angle],
             sun_right_mode: [right.x, right.y, right.z, mode_f32],
             sun_up_local_count: [up.x, up.y, up.z, self.active_local_count as f32],
             sun_view_depth,
             sun_crossfade_counts: [
-                crossfade_start,
-                crossfade_end,
+                SUN_CASCADE_CROSSFADE,
+                active_cascades as f32,
                 selected_points.len() as f32,
                 smoke_count as f32,
             ],
+            sun_cascade_splits: cascade_distances,
+            sun_pcss: SUN_PCSS_DEFAULT,
             local_matrices,
             local_tiles: LOCAL_ATLAS_TILES,
             local_slots,
@@ -280,7 +269,11 @@ impl ShadowSystem {
             smoke_shadow_rects,
             smoke_shadow_depths,
         };
-        queue.write_buffer(&self.sample_uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+        queue.write_buffer(
+            &self.sample_uniform_buf,
+            0,
+            bytemuck::bytes_of(&self.uniforms),
+        );
 
         ShadowFrameReport {
             sun_enabled: sun_valid,
@@ -305,7 +298,9 @@ impl ShadowSystem {
         if !self.sun_enabled || self.active_sun_cascades == 0 {
             return;
         }
-        let has_dynamic_props = dynamic_props.iter().any(|p| p.visible && !p.batches.is_empty());
+        let has_dynamic_props = dynamic_props
+            .iter()
+            .any(|p| p.visible && !p.batches.is_empty());
         let has_actors = actors.is_some_and(|a| !a.draws.is_empty());
         let has_dynamic = has_dynamic_props || has_actors;
 

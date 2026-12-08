@@ -99,6 +99,8 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
             skin_sss: None,
             anisotropic_gloss: None,
             spherical_anisotropy: None,
+            hair: false,
+            pearlescent_scale: 0.0,
             eyeballs: None,
             distance_contrast: Some([0.4, 0.4, 0.4, 1.0]),
             alpha_mode: NativeAlphaMode::Opaque,
@@ -129,13 +131,13 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
     // Verify LRU cache eviction at capacity boundary (minimum capacity 8).
     let mut cache = ActorCosmeticsCache::new(8);
     for i in 0..10u16 {
-        let key = WeaponCacheKey::new(i, None, [None; 5], false, false, None, true);
+        let key = WeaponCacheKey::new(i, None, [None; 5], false, None, None, true);
         cache.insert_weapon(key, GpuCosmeticModel::upload(&gpu, &pipelines, &synthetic, true));
     }
     assert_eq!(cache.len(), 8);
-    let evicted = WeaponCacheKey::new(0, None, [None; 5], false, false, None, true);
+    let evicted = WeaponCacheKey::new(0, None, [None; 5], false, None, None, true);
     assert!(cache.get_weapon(evicted).is_none());
-    let retained = WeaponCacheKey::new(9, None, [None; 5], false, false, None, true);
+    let retained = WeaponCacheKey::new(9, None, [None; 5], false, None, None, true);
     assert!(cache.get_weapon(retained).is_some());
 }
 

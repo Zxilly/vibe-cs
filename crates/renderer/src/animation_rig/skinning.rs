@@ -190,23 +190,25 @@ impl AnimRig {
         weapon_attach_inv_bind: Mat4,
     ) -> Mat4 {
         let spec = slot.spec();
-        let bone_mat = spec
-            .model_bone
-            .and_then(|mb| {
-                let names = agent_bone_names?;
-                let worlds = agent_model_world?;
-                let idx = names.iter().position(|n| n.eq_ignore_ascii_case(mb))?;
+        let authored = agent_bone_names.zip(agent_model_world).and_then(|(names, worlds)| {
+            spec.authored.iter().find_map(|wanted| {
+                let idx = names.iter().position(|n| n.eq_ignore_ascii_case(wanted))?;
                 worlds.get(idx).copied()
             })
-            .or_else(|| {
-                let idx = self.bone_index.get(spec.bone).copied()?;
-                pose.world_bones.get(idx).copied()
-            })
-            .unwrap_or(Mat4::IDENTITY);
-
-        let local_offset = Mat4::from_translation(Vec3::from_array(spec.position))
-            * Mat4::from_euler(EulerRot::ZYX, spec.yaw, spec.pitch, 0.0);
-        pose.player_world * bone_mat * local_offset * weapon_attach_inv_bind
+        });
+        // Authored agent mounts already carry the CS2 placement; the guessed body-bone offset is
+        // only a fallback for agents that do not ship the attachment.
+        let mount = authored.unwrap_or_else(|| {
+            let bone_mat = self
+                .bone_index
+                .get(spec.bone)
+                .and_then(|&idx| pose.world_bones.get(idx).copied())
+                .unwrap_or(Mat4::IDENTITY);
+            bone_mat
+                * Mat4::from_translation(Vec3::from_array(spec.position))
+                * Mat4::from_euler(EulerRot::ZYX, spec.yaw, spec.pitch, 0.0)
+        });
+        pose.player_world * mount * weapon_attach_inv_bind
     }
 
     /// Builds GPU skinning matrices for a skinned third-person agent model from an evaluated pose.

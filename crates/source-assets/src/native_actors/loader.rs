@@ -2,7 +2,7 @@
 
 use super::{
     AGENT_EDGE, Source, VIEWMODEL_EDGE, WEAPON_EDGE, WEAPON_FINISH_EDGE, decorations, kit,
-    model_invalid,
+    model_invalid, nametag::{self, NametagText},
     skinned::{self, Colour, assemble, assemble_parts, inverse_bind_world_rows},
     skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint},
     stickers,
@@ -110,7 +110,7 @@ pub(super) fn load_weapon_from_source(
     paint: Option<(u32, u32, f32)>,
     sticker_slots: [Option<[u32; 7]>; 5],
     stattrak: bool,
-    name_tag: bool,
+    name_tag: Option<NametagText>,
     charm: Option<(u32, Option<[f32; 3]>)>,
     role: NativeModelRole,
 ) -> Result<NativeSkinnedModel> {
@@ -188,13 +188,17 @@ pub(super) fn load_weapon_from_source(
         legacy,
         &decorations::Accessories {
             stattrak,
-            name_tag,
+            name_tag: name_tag.is_some(),
             charm,
         },
         edge.min(VIEWMODEL_EDGE),
         &mut assembled,
     )?;
-    Ok(assembled.into_model())
+    let mut weapon = assembled.into_model();
+    if let Some(text) = name_tag {
+        nametag::engrave_nametag(&mut weapon, &text);
+    }
+    Ok(weapon)
 }
 
 fn model_metadata(

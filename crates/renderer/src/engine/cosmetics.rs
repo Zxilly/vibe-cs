@@ -144,7 +144,7 @@ impl NativeSceneEngine {
                 paint_arg,
                 sticker_arr,
                 stattrak.is_some(),
-                nametag.is_some(),
+                nametag,
                 charm_arg,
                 first_person,
             );

@@ -132,6 +132,8 @@ pub(super) fn material_of(
         skin_sss: None,
         anisotropic_gloss: None,
         spherical_anisotropy: None,
+        hair: false,
+        pearlescent_scale: 0.0,
         eyeballs: None,
         distance_contrast,
         alpha_mode,
@@ -351,6 +353,8 @@ pub(super) fn material_of(
             metal_from_albedo_alpha,
             anisotropic_gloss: extras.anisotropic_gloss,
             spherical_anisotropy: extras.spherical_anisotropy,
+            hair: extras.hair,
+            pearlescent_scale: extras.pearlescent_scale,
             skin_sss: extras.skin_sss,
             eyeballs,
             ..base_material

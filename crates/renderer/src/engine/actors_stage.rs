@@ -6,7 +6,10 @@ use glam::Vec3;
 
 use crate::{
     actor_cosmetics_gpu::{CharmFireSample, CharmMotionSample},
-    animation_rig::{FlinchZone, PlayerAnimInput, third_person_fire_action},
+    animation_rig::{
+        FOOT_IK_PROBE_RANGE, FlinchZone, PlayerAnimInput, plant_feet_on_ground,
+        third_person_fire_action,
+    },
     camera::{CameraMode, source_to_world},
     fx_gpu::MagDropEvent,
     ragdoll::death_grip_release_tick,
@@ -137,21 +140,19 @@ impl NativeSceneEngine {
                     )
                 };
 
-                // Snap grounded living actors onto the visual floor mesh beneath `m_vecOrigin`
-                // so collision-hull steps over displacements/cobblestone/stairs never float boots.
+                // Foot IK: probe the visual floor under each ankle, drop the pelvis to the lower
+                // supporting foot, and lift the higher foot through its leg chain (slopes/stairs).
                 if player.on_ground
                     && player.alive
                     && !player.on_ladder
                     && let Some(bvh) = self.map.as_ref().map(|m| &m.collision_bvh)
                     && !bvh.is_empty()
                 {
-                    let origin_w = source_to_world(player.position);
-                    if let Some(hit) = bvh.ground_below(origin_w, 12.0, 20.0) {
-                        let drop = origin_w.y - hit.point.y;
-                        if (-2.0..=9.0).contains(&drop) {
-                            pose.player_world.w_axis.y -= drop;
-                        }
-                    }
+                    let hull_floor_y = source_to_world(player.position).y;
+                    plant_feet_on_ground(&rig_clone, &mut pose, hull_floor_y, |column| {
+                        bvh.ground_below(column, FOOT_IK_PROBE_RANGE, FOOT_IK_PROBE_RANGE)
+                            .map(|hit| hit.point.y)
+                    });
                 }
 
                 // Forward `WPN_DROP_MAG` clip events into `CombatFxSystem`.

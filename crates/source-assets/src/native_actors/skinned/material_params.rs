@@ -217,6 +217,8 @@ pub(super) struct CharacterExtras {
     pub(super) anisotropic_gloss: Option<usize>,
     pub(super) spherical_anisotropy: Option<[f32; 4]>,
     pub(super) skin_sss: Option<NativeSkinScattering>,
+    pub(super) hair: bool,
+    pub(super) pearlescent_scale: f32,
 }
 
 pub(super) fn resolve_character_extras(
@@ -275,5 +277,11 @@ pub(super) fn resolve_character_extras(
         anisotropic_gloss,
         spherical_anisotropy,
         skin_sss,
+        hair: shader.contains("hair") || (shader == "csgo_character" && params.enabled("F_HAIR")),
+        pearlescent_scale: if shader == "csgo_weapon" {
+            params.vector("g_flPearlescentScale", [0.0])[0].max(0.0)
+        } else {
+            0.0
+        },
     })
 }

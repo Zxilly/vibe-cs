@@ -6,7 +6,10 @@ use vibe_cs_source_assets::{NativeAnimationKit, NativeDirection, NativeMotion, N
 
 use crate::ragdoll::RagdollRig;
 
+use glam::Vec3;
+
 use super::AIM_CHAIN_SPEC;
+use super::ik::LimbChain;
 #[derive(Debug, Clone)]
 pub(super) struct AimJoint {
     pub(super) bone: usize,
@@ -44,6 +47,12 @@ pub struct AnimRig {
     /// Foot/sole anchor bones `(bone_index, sole_height_source_units)` for ground planting.
     pub foot_bones: Vec<(usize, f32)>,
     pub ragdoll_rig: Option<RagdollRig>,
+    /// `arm_upper_l -> arm_lower_l -> hand_l` support-arm chain for weapon left-hand IK.
+    pub left_arm: Option<LimbChain>,
+    /// Weapon bone the support hand is pinned to (`weapon_hand_l` when detached, else `weapon_hand_r`).
+    pub left_grip_anchor: Option<usize>,
+    /// `leg_upper -> leg_lower -> ankle` chains, `[left, right]`, for slope/stair foot IK.
+    pub legs: [Option<LimbChain>; 2],
     pub(super) aim_chain: Vec<AimJoint>,
     pub(super) classes: HashMap<NativePoseClass, ClassClipSet>,
     pub(super) deltas_by_name: HashMap<String, usize>,
@@ -239,6 +248,30 @@ impl AnimRig {
             }
         }
 
+        let left_arm = LimbChain::resolve(
+            &bone_index,
+            &world.parents,
+            ["arm_upper_l", "arm_lower_l", "hand_l"],
+            Vec3::new(-0.2, 0.6, -1.0),
+        );
+        let left_grip_anchor = weapon_hand_l
+            .filter(|i| detached_weapon_bones.contains(i))
+            .or(weapon_hand_r);
+        let legs = [
+            LimbChain::resolve(
+                &bone_index,
+                &world.parents,
+                ["leg_upper_l", "leg_lower_l", "ankle_l"],
+                Vec3::X,
+            ),
+            LimbChain::resolve(
+                &bone_index,
+                &world.parents,
+                ["leg_upper_r", "leg_lower_r", "ankle_r"],
+                Vec3::X,
+            ),
+        ];
+
         let ragdoll_rig = RagdollRig::from_kit_skeleton(&world);
 
         Some(Self {
@@ -252,6 +285,9 @@ impl AnimRig {
             wpn_bone,
             foot_bones,
             ragdoll_rig,
+            left_arm,
+            left_grip_anchor,
+            legs,
             aim_chain,
             classes,
             deltas_by_name,

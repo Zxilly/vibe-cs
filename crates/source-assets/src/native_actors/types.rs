@@ -130,6 +130,10 @@ pub struct NativeActorMaterial {
     pub anisotropic_gloss: Option<usize>,
     /// Pole XYZ in `.0..3` and angle in `.3` when spherical anisotropic tangents are enabled.
     pub spherical_anisotropy: Option<[f32; 4]>,
+    /// Agent hair card material (`F_HAIR` / hair shader): enables the Kajiya-Kay strand lobe.
+    pub hair: bool,
+    /// `csgo_weapon` `g_flPearlescentScale`: view-angle specular hue shift (0 disables).
+    pub pearlescent_scale: f32,
     pub eyeballs: Option<NativeEyeballParams>,
     /// `[avg_albedo_r, avg_albedo_g, avg_albedo_b, exposure]` for `F_DISTANCE_CONTRAST_ADJUSTMENT`.
     pub distance_contrast: Option<[f32; 4]>,

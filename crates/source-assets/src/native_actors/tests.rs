@@ -401,7 +401,7 @@ fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
             Some((180, 572, 0.12)),
             [None; 5],
             true,
-            true,
+            Some(crate::NametagText::new("vibe")),
             Some((10, None)),
             true,
         )

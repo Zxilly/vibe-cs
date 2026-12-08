@@ -51,6 +51,9 @@ pub const FLAG_IS_WEAPON: u32 = 1 << 16;
 pub const FLAG_HAS_STICKERS: u32 = 1 << 17;
 pub const FLAG_IS_STATTRAK: u32 = 1 << 18;
 pub const FLAG_EYE_POINT_AT_TARGET: u32 = 1 << 19;
+pub const FLAG_IS_HAIR: u32 = 1 << 20;
+/// `[primary_shift, secondary_shift, gloss_exponent]` Kajiya-Kay defaults for agent hair cards.
+pub const HAIR_KAJIYA_KAY: [f32; 3] = [0.08, -0.12, 80.0];
 
 pub(super) const MAX_STICKER_FINISHES: usize = 8;
 pub(super) const STICKER_DESCRIPTOR_WIDTH: u32 = 8;
@@ -191,6 +194,8 @@ pub struct ActorPbrMaterialUniforms {
     pub eye_right_world: [[f32; 4]; 4],
     pub eye_target_world: [f32; 4],
     pub sticker_proj_size: [f32; 4],
+    /// `[pearlescent_scale, hair_primary_shift, hair_secondary_shift, hair_gloss_exponent]`.
+    pub material_extras: [f32; 4],
     pub sticker_levels: [[f32; 4]; MAX_STICKER_FINISHES],
     pub sticker_meta: [[f32; 4]; MAX_STICKER_FINISHES],
     pub sticker_extra: [[f32; 4]; MAX_STICKER_FINISHES],
@@ -215,6 +220,7 @@ impl Default for ActorPbrMaterialUniforms {
             eye_right_world: Mat4::IDENTITY.to_cols_array_2d(),
             eye_target_world: [0.0, 0.0, 0.0, 1.0],
             sticker_proj_size: [1.0, 1.0, 0.0, 0.0],
+            material_extras: [0.0; 4],
             sticker_levels: [[0.0; 4]; MAX_STICKER_FINISHES],
             sticker_meta: [[0.0; 4]; MAX_STICKER_FINISHES],
             sticker_extra: [[0.0; 4]; MAX_STICKER_FINISHES],

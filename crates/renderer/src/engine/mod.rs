@@ -25,6 +25,7 @@ mod cosmetics;
 mod decals_stage;
 mod karis_resolve;
 mod lifecycle;
+mod mount_select;
 mod post_readback;
 mod render_pass;
 mod session;

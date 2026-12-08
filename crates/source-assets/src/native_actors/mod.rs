@@ -11,6 +11,7 @@ mod decorations;
 mod items;
 mod kit;
 mod loader;
+mod nametag;
 mod nm;
 mod skinned;
 mod skins;
@@ -23,6 +24,7 @@ use std::collections::HashMap;
 
 use rayon::prelude::*;
 
+pub use nametag::{NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE, NametagText, rasterize_nametag};
 pub use types::{
     NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
     NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams,
@@ -51,6 +53,7 @@ const WEAPON_FINISH_EDGE: u32 = 2048;
 
 /// Competitive CS2 weapons and equipment preloaded for third-person player hands & C4.
 const STANDARD_WEAPONS: &[&str] = &[
+    "item_defuser",
     "weapon_ak47",
     "weapon_m4a1",
     "weapon_m4a1_silencer",
@@ -177,7 +180,7 @@ impl Cs2AssetStore {
         paint: Option<(u32, u32, f32)>,
         stickers: [Option<[u32; 7]>; 5],
         stattrak: bool,
-        nametag: bool,
+        nametag: Option<NametagText>,
         charm: Option<(u32, Option<[f32; 3]>)>,
         first_person: bool,
     ) -> Result<NativeSkinnedModel> {
@@ -292,7 +295,7 @@ impl Cs2AssetStore {
                         None,
                         [None; 5],
                         false,
-                        false,
+                        None,
                         None,
                         NativeModelRole::ThirdPerson,
                     )

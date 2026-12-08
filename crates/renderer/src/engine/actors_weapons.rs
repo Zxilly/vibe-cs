@@ -5,13 +5,14 @@ use std::collections::HashMap;
 use glam::{Mat4, Vec3};
 
 use crate::{
-    animation_rig::{AnimRig, EvaluatedPlayerPose, SecondaryMountSlot, dropped_weapon_world_matrix},
+    animation_rig::{AnimRig, EvaluatedPlayerPose, dropped_weapon_world_matrix},
     camera::{source_angles_to_forward, source_to_world},
     scene::{RenderPlayerState, SceneFrameSnapshot, weapon_name_to_item_def},
     shadows_gpu::ShadowCasterBounds,
 };
 
 use super::{
+    mount_select::{DEFUSER_ITEM_NAME, MountedItem, select_secondary_mounts},
     NativeSceneEngine,
     cosmetics::evaluate_cosmetic_weapon_skin,
     types::{ModelRef, QueuedCosmetic, hash_u64},
@@ -176,7 +177,7 @@ impl NativeSceneEngine {
         }
     }
 
-    /// Queues holstered primary/pistol/grenade/C4 mounts on a living player.
+    /// Queues holstered primary/pistol/knife/grenade/C4/defuse-kit mounts on a living player.
     pub(super) fn queue_player_secondary_weapons(
         &mut self,
         rig: &AnimRig,
@@ -190,108 +191,71 @@ impl NativeSceneEngine {
             .weapon_item_def
             .and_then(|v| u16::try_from(v).ok())
             .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def));
-        let mut mounted_primary = false;
-        let mut mounted_pistol = false;
-        let mut mounted_c4 = false;
-        let mut grenade_slot_idx = 0usize;
+        let inventory: Vec<(u32, bool)> =
+            player.inventory.iter().map(|inv| (inv.item_def, inv.active)).collect();
+        let mounts = select_secondary_mounts(
+            &inventory,
+            active_item_def,
+            player.has_c4,
+            player.has_defuser,
+            player.team.eq_ignore_ascii_case("CT"),
+        );
 
-        for inv in &player.inventory {
-            if inv.active || Some(inv.item_def as u16) == active_item_def {
-                continue;
-            }
-            let slot = match inv.item_def {
-                7 | 8 | 9 | 10 | 11 | 13 | 14 | 16 | 17 | 19 | 23..=29 | 33..=35 | 38..=40 | 60
-                    if !mounted_primary =>
-                {
-                    mounted_primary = true;
-                    Some(SecondaryMountSlot::Primary)
+        for (slot, item) in mounts {
+            let model_ref = match item {
+                MountedItem::Inventory(index) => {
+                    let inv = &player.inventory[index];
+                    self.resolve_weapon_model(
+                        inv.name.as_deref(),
+                        Some(inv.item_def),
+                        inv.paint.as_ref(),
+                        &inv.stickers,
+                        inv.stattrak,
+                        inv.nametag.as_deref(),
+                        inv.charm.as_ref(),
+                        false,
+                    )
                 }
-                1..=4 | 30 | 32 | 36 | 61 | 63 | 64 if !mounted_pistol => {
-                    mounted_pistol = true;
-                    Some(SecondaryMountSlot::Pistol)
-                }
-                49 if !mounted_c4 => {
-                    mounted_c4 = true;
-                    Some(SecondaryMountSlot::Bomb)
-                }
-                43..=48 if grenade_slot_idx < 3 => {
-                    let s = [
-                        SecondaryMountSlot::GrenadeLeft,
-                        SecondaryMountSlot::GrenadeCenter,
-                        SecondaryMountSlot::GrenadeRight,
-                    ][grenade_slot_idx];
-                    grenade_slot_idx += 1;
-                    Some(s)
-                }
-                _ => None,
-            };
-            if let Some(mount_slot) = slot
-                && let Some(sec_ref) = self.resolve_weapon_model(
-                    inv.name.as_deref(),
-                    Some(inv.item_def),
-                    inv.paint.as_ref(),
-                    &inv.stickers,
-                    inv.stattrak,
-                    inv.nametag.as_deref(),
-                    inv.charm.as_ref(),
+                MountedItem::Bomb => self.resolve_weapon_model(
+                    Some("weapon_c4"),
+                    Some(49),
+                    None,
+                    &[],
+                    None,
+                    None,
+                    None,
                     false,
-                )
-                && let Some(sec_wpn) = self.resolve_model_ref(&sec_ref)
-            {
-                let mount_mat = rig.secondary_mount_world_matrix(
-                    pose,
-                    mount_slot,
-                    agent_model_world,
-                    agent_bone_names,
-                    sec_wpn.attach_inv_bind,
-                );
-                let bone_count = sec_wpn.bone_names.len().max(1);
-                let base_slot = self.actor_bones_scratch.len() as u32;
-                for _ in 0..bone_count {
-                    self.actor_bones_scratch.push(mount_mat.to_cols_array_2d());
-                }
-                queued_draws.push(QueuedCosmetic {
-                    model: sec_ref,
-                    base_slot,
-                    bone_count: bone_count as u32,
-                    entity_key: hash_u64(&("sec", &player.id, inv.item_def, grenade_slot_idx)),
-                });
-            }
-        }
-
-        // Mount C4 on back if `player.has_c4` and not currently held or already mounted from inventory.
-        if player.has_c4
-            && !mounted_c4
-            && active_item_def != Some(49)
-            && let Some(c4_ref) = self.resolve_weapon_model(
-                Some("weapon_c4"),
-                Some(49),
-                None,
-                &[],
-                None,
-                None,
-                None,
-                false,
-            )
-            && let Some(c4_model) = self.resolve_model_ref(&c4_ref)
-        {
+                ),
+                MountedItem::Defuser => self.resolve_weapon_model(
+                    Some(DEFUSER_ITEM_NAME),
+                    None,
+                    None,
+                    &[],
+                    None,
+                    None,
+                    None,
+                    false,
+                ),
+            };
+            let Some(model_ref) = model_ref else { continue };
+            let Some(model) = self.resolve_model_ref(&model_ref) else { continue };
             let mount_mat = rig.secondary_mount_world_matrix(
                 pose,
-                SecondaryMountSlot::Bomb,
+                slot,
                 agent_model_world,
                 agent_bone_names,
-                c4_model.attach_inv_bind,
+                model.attach_inv_bind,
             );
-            let bone_count = c4_model.bone_names.len().max(1);
+            let bone_count = model.bone_names.len().max(1);
             let base_slot = self.actor_bones_scratch.len() as u32;
             for _ in 0..bone_count {
                 self.actor_bones_scratch.push(mount_mat.to_cols_array_2d());
             }
             queued_draws.push(QueuedCosmetic {
-                model: c4_ref,
+                model: model_ref,
                 base_slot,
                 bone_count: bone_count as u32,
-                entity_key: hash_u64(&("c4-back", &player.id)),
+                entity_key: hash_u64(&("mount", &player.id, slot, item)),
             });
         }
     }

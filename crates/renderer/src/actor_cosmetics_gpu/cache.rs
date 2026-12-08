@@ -2,7 +2,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use vibe_cs_source_assets::{Cs2AssetStore, Result as AssetResult};
+use vibe_cs_source_assets::{Cs2AssetStore, NametagText, Result as AssetResult};
 
 use crate::gpu::GpuContext;
 
@@ -50,7 +50,7 @@ pub struct WeaponCacheKey {
     pub paint: Option<(u32, u32, u32)>,
     pub stickers: [Option<[u32; 7]>; 5],
     pub stattrak: bool,
-    pub nametag: bool,
+    pub nametag: Option<NametagText>,
     pub charm: Option<(u32, Option<[u32; 3]>)>,
     pub first_person: bool,
 }
@@ -63,7 +63,7 @@ impl WeaponCacheKey {
         paint: Option<(u32, u32, f32)>,
         stickers: [Option<[u32; 7]>; 5],
         stattrak: bool,
-        nametag: bool,
+        nametag: Option<&str>,
         charm: Option<(u32, Option<[f32; 3]>)>,
         first_person: bool,
     ) -> Self {
@@ -77,7 +77,7 @@ impl WeaponCacheKey {
             paint: q_paint,
             stickers,
             stattrak,
-            nametag,
+            nametag: nametag.map(NametagText::new),
             charm: q_charm,
             first_person,
         }

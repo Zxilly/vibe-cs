@@ -53,7 +53,7 @@ fn real_fire_serpent_projects_five_recorded_stickers() {
             Some((180, 572, 0.117_184_475)),
             slots,
             false,
-            true,
+            Some(crate::NametagText::new("FalleN")),
             Some((10, Some(anchor))),
             true,
         )
@@ -94,7 +94,7 @@ fn real_ak47_emits_holo_glitter_and_foil_mask() {
             Some((180, 572, 0.1172)),
             slots,
             false,
-            false,
+            None,
             None,
             true,
         )
@@ -131,12 +131,12 @@ fn real_ak47_projects_native_sticker_finishes_and_scratches() {
     let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
     let args = (180, 572, 0.1172);
     let plain = store
-        .load_native_weapon(7, Some(args), [None; 5], false, false, None, true)
+        .load_native_weapon(7, Some(args), [None; 5], false, None, None, true)
         .unwrap();
     let mut slots = [None; 5];
     slots[0] = Some([5342, 0, 0, 0, 0, 0, 0]);
     let marked = store
-        .load_native_weapon(7, Some(args), slots, false, false, None, true)
+        .load_native_weapon(7, Some(args), slots, false, None, None, true)
         .unwrap();
     let plain_body = &plain.materials[0];
     let marked_body = &marked.materials[marked.draws[0].material];

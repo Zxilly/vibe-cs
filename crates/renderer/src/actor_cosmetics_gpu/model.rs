@@ -25,7 +25,7 @@ use super::{
     FLAG_EYE_POINT_AT_TARGET, FLAG_HAS_ANISO, FLAG_HAS_AO, FLAG_HAS_CLOTH_SHEEN,
     FLAG_HAS_DISTANCE_CONTRAST, FLAG_HAS_EYEBALLS, FLAG_HAS_NORMAL, FLAG_HAS_RM,
     FLAG_HAS_SKIN_SSS, FLAG_HAS_SPHERICAL_ANISO, FLAG_HAS_STICKERS, FLAG_IS_ADDITIVE,
-    FLAG_IS_BLEND, FLAG_IS_CUTOUT, FLAG_IS_STATTRAK, FLAG_IS_UNLIT, FLAG_IS_WEAPON,
+    FLAG_IS_BLEND, FLAG_IS_CUTOUT, FLAG_IS_HAIR, HAIR_KAJIYA_KAY, FLAG_IS_STATTRAK, FLAG_IS_UNLIT, FLAG_IS_WEAPON,
     FLAG_METAL_FROM_ALPHA, FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE,
 };
 /// One draw call within a [`GpuCosmeticModel`].
@@ -228,6 +228,12 @@ impl GpuCosmeticModel {
                 uniforms.eye_left_world = rig.left_bind.to_cols_array_2d();
                 uniforms.eye_right_world = rig.right_bind.to_cols_array_2d();
             }
+            if mat.hair {
+                flags |= FLAG_IS_HAIR;
+                let [primary, secondary, gloss] = HAIR_KAJIYA_KAY;
+                uniforms.material_extras = [0.0, primary, secondary, gloss];
+            }
+            uniforms.material_extras[0] = mat.pearlescent_scale;
             if let Some(dc) = mat.distance_contrast {
                 flags |= FLAG_HAS_DISTANCE_CONTRAST;
                 uniforms.distance_contrast = dc;

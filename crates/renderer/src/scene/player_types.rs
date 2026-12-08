@@ -184,6 +184,9 @@ pub struct RenderPlayerState {
     pub health: i32,
     pub weapon: Option<String>,
     pub has_c4: bool,
+    /// CT player carries a defuse kit (rendered as a belt mount).
+    #[serde(default)]
+    pub has_defuser: bool,
 
     // Extended CS2 replay / cosmetics / POV fields (all optional for full compatibility)
     #[serde(default)]
@@ -265,6 +268,7 @@ impl Default for RenderPlayerState {
             health: 100,
             weapon: None,
             has_c4: false,
+            has_defuser: false,
             velocity: [0.0; 3],
             on_ground: true,
             on_ladder: false,

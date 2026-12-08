@@ -124,6 +124,7 @@ pub enum SecondaryMountSlot {
     Pistol,
     Knife,
     Bomb,
+    Defuser,
     GrenadeLeft,
     GrenadeCenter,
     GrenadeRight,
@@ -132,7 +133,9 @@ pub enum SecondaryMountSlot {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MountSpec {
     pub(super) bone: &'static str,
-    pub(super) model_bone: Option<&'static str>,
+    /// Authored agent bones/attachments, in preference order; the guessed offset below is only
+    /// applied when none of them exist on the agent model.
+    pub(super) authored: &'static [&'static str],
     pub(super) position: [f32; 3],
     pub(super) pitch: f32,
     pub(super) yaw: f32,
@@ -143,49 +146,56 @@ impl SecondaryMountSlot {
         match self {
             Self::Primary => MountSpec {
                 bone: "spine_1",
-                model_bone: Some("jiggle_primary"),
+                authored: &["jiggle_primary"],
                 position: [-3.0, 1.0, 2.0],
                 pitch: -0.98,
                 yaw: 2.6,
             },
             Self::Pistol => MountSpec {
                 bone: "leg_upper_r",
-                model_bone: Some("jiggle_holster"),
+                authored: &["jiggle_holster", "holster"],
                 position: [1.0, -5.0, -2.0],
                 pitch: 1.46,
                 yaw: 0.1,
             },
             Self::Knife => MountSpec {
                 bone: "pelvis",
-                model_bone: None,
+                authored: &["knife", "jiggle_knife"],
                 position: [-3.0, 9.0, -1.0],
                 pitch: 1.22,
                 yaw: -0.5,
             },
             Self::Bomb => MountSpec {
                 bone: "spine_0",
-                model_bone: None,
+                authored: &["c4", "jiggle_c4"],
                 position: [-9.0, 0.0, 1.0],
                 pitch: 0.0,
                 yaw: std::f32::consts::PI,
             },
+            Self::Defuser => MountSpec {
+                bone: "pelvis",
+                authored: &["defuser", "jiggle_defuser"],
+                position: [-6.0, -6.0, -1.0],
+                pitch: 1.35,
+                yaw: std::f32::consts::FRAC_PI_2,
+            },
             Self::GrenadeLeft => MountSpec {
                 bone: "pelvis",
-                model_bone: None,
+                authored: &["grenade0"],
                 position: [4.0, 8.0, -2.0],
                 pitch: 1.35,
                 yaw: 0.0,
             },
             Self::GrenadeCenter => MountSpec {
                 bone: "pelvis",
-                model_bone: None,
+                authored: &["grenade1"],
                 position: [6.0, 1.0, -2.0],
                 pitch: 1.35,
                 yaw: 0.0,
             },
             Self::GrenadeRight => MountSpec {
                 bone: "pelvis",
-                model_bone: None,
+                authored: &["grenade2"],
                 position: [3.0, -7.0, -3.0],
                 pitch: 1.35,
                 yaw: 0.0,

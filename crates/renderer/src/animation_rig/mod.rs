@@ -2,6 +2,9 @@
 //! clip-event emission (WPN_DROP_MAG, muzzle/shell cues), Dual Berettas dual-grip,
 //! secondary holster/back/C4 mounts, and dropped ground weapon transforms.
 
+mod ik;
+#[cfg(test)]
+mod ik_tests;
 mod layers;
 mod manager;
 mod math;
@@ -15,6 +18,9 @@ mod types;
 use glam::{Mat4, Vec4};
 use vibe_cs_source_assets::{NativeClipEvent, NativePoseTrack};
 
+pub use self::ik::{
+    FOOT_IK_PROBE_RANGE, LimbChain, apply_two_bone_ik, plant_feet_on_ground, solve_two_bone,
+};
 pub use self::manager::{PlayerAnimManager, PlayerAnimState};
 pub use self::math::decompose_8way_direction;
 pub use self::rig::AnimRig;

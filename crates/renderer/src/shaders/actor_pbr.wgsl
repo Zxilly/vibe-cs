@@ -82,6 +82,8 @@ struct ActorPbrMaterialUniforms {
     eye_target_world: vec4<f32>,
     // xy: sticker projection size
     sticker_proj_size: vec4<f32>,
+    // x: pearlescent scale (csgo_weapon), y/z: hair primary/secondary tangent shift, w: hair gloss exponent
+    material_extras: vec4<f32>,
     // Up to 8 sticker finish layers:
     sticker_levels: array<vec4<f32>, 8>,
     sticker_meta: array<vec4<f32>, 8>,
@@ -250,6 +252,7 @@ const FLAG_IS_WEAPON: u32 = 65536u;
 const FLAG_HAS_STICKERS: u32 = 131072u;
 const FLAG_IS_STATTRAK: u32 = 262144u;
 const FLAG_EYE_POINT_AT_TARGET: u32 = 524288u;
+const FLAG_IS_HAIR: u32 = 1048576u;
 
 const LUMA_REC709: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
 const LUMA_PLAYER_REC709: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -507,6 +510,31 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f
     }
 
     return vec4<f32>(0.5, 0.5, 0.5, 1.0);
+}
+
+// Source 2 `HemiOctAnisoRoughness`: RG stores the hemi-octahedral encoding of `(rough_u, rough_v, 1)`,
+// so the per-axis roughness pair is the decoded vector's tangent components over its Z.
+fn decode_hemi_oct_aniso_roughness(rg: vec2<f32>) -> vec2<f32> {
+    let v = decode_hemi_oct_normal(rg);
+    return clamp(abs(v.xy) / max(v.z, 1e-3), vec2<f32>(0.0), vec2<f32>(1.0));
+}
+
+// `csgo_weapon` `g_flPearlescentScale`: rotates the specular f0 hue around the grey axis as the view
+// grazes (Printstream / Fade / Doppler finishes). The rotation preserves f0 luminance.
+fn pearlescent_f0(f0: vec3<f32>, ndotv: f32, scale: f32) -> vec3<f32> {
+    let angle = (1.0 - ndotv) * scale * 6.2831853;
+    let k = vec3<f32>(0.57735027);
+    let c = cos(angle);
+    let s = sin(angle);
+    return max(f0 * c + cross(k, f0) * s + k * dot(k, f0) * (1.0 - c), vec3<f32>(0.0));
+}
+
+// Kajiya-Kay strand lobe along a tangent shifted toward the normal by `shift`.
+fn kajiya_kay_strand(strand: vec3<f32>, n: vec3<f32>, h: vec3<f32>, shift: f32, exponent: f32) -> f32 {
+    let t = normalize(strand + n * shift);
+    let tdoth = dot(t, h);
+    let sin_th = sqrt(max(1.0 - tdoth * tdoth, 0.0));
+    return smoothstep(-1.0, 0.0, tdoth) * pow(sin_th, exponent);
 }
 
 fn fresnel_schlick(f0: vec3<f32>, cosine: f32) -> vec3<f32> {
@@ -1132,7 +1160,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // Roughness + Source 2 geometric roughness floor.
     var roughness_axes = vec2<f32>(roughness, roughness);
     if ((flags & FLAG_HAS_ANISO) != 0u) {
-        roughness_axes = textureSampleBias(tex_aniso, samp_repeat, in.uv, frame.mip_bias).rg;
+        roughness_axes = decode_hemi_oct_aniso_roughness(
+            textureSampleBias(tex_aniso, samp_repeat, in.uv, frame.mip_bias).rg,
+        );
     }
     let geom_r = pow(clamp(max(dot(dn_dx, dn_dx), dot(dn_dy, dn_dy)), 0.0, 1.0), 0.333);
     roughness_axes = max(roughness_axes, vec2<f32>(max(geom_r, 0.04)));
@@ -1179,7 +1209,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         );
         dielectric = mix(vec3<f32>(0.04), sheen, cloth);
     }
-    let f0 = mix(dielectric, albedo, metalness);
+    var f0 = mix(dielectric, albedo, metalness);
+    if (is_weapon && mat.material_extras.x > 0.0) {
+        f0 = pearlescent_f0(f0, ndotv, mat.material_extras.x);
+    }
 
     // Split-sum BRDF LUT + multiscatter + cloth energy lobe (matching 968dc392 playerMaterials.ts).
     var indirect_fresnel: vec3<f32>;
@@ -1320,6 +1353,19 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         } else {
             direct = (base_diffuse * (vec3<f32>(1.0) - fresnel) * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;
         }
+    }
+
+    // Agent hair cards: shifted-tangent Kajiya-Kay primary (light-coloured) and secondary
+    // (albedo-tinted) highlights along the strand (card bitangent) direction.
+    if ((flags & FLAG_IS_HAIR) != 0u && visibility > 0.0) {
+        let hair_t = select(in.world_tangent.xyz, (frame.viewmodel_to_world * vec4<f32>(in.world_tangent.xyz, 0.0)).xyz, is_viewmodel);
+        let strand = normalize(cross(shade_n, hair_t) * select(1.0, -1.0, in.world_tangent.w < 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
+        let gloss = max(mat.material_extras.w, 1.0);
+        let primary = kajiya_kay_strand(strand, shade_n, half_vec, mat.material_extras.y, gloss);
+        let secondary = kajiya_kay_strand(strand, shade_n, half_vec, mat.material_extras.z, gloss * 0.25);
+        let wrap = clamp(dot(shade_n, sun_dir) * 0.75 + 0.25, 0.0, 1.0);
+        let hair_spec = ((f0 + vec3<f32>(0.08)) * primary + albedo * secondary * 0.35) * wrap;
+        direct += hair_spec * frame.sun_color.rgb * visibility * ao;
     }
 
     // Dynamic point lights + baked local lights at `worldPosition` (viewmodel: eye + rotated offset).

@@ -74,6 +74,7 @@ pub use map_scene::{
 pub use material::SkipReason;
 use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
 pub use native_actors::{
+    NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE, NametagText, rasterize_nametag,
     NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
     NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams,
     NativeIronsightOpacity, NativeKitSkeleton, NativeModelAttachment, NativeModelRole,

@@ -150,6 +150,7 @@ pub(super) fn build_inferno_overview_snapshot(
                 weapon: Some("weapon_deagle".to_owned()),
                 weapon_item_def: Some(1),
                 has_c4: true,
+                has_defuser: false,
                 ..Default::default()
             },
         ],

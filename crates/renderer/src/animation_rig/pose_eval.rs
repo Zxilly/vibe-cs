@@ -6,6 +6,7 @@ use vibe_cs_source_assets::{
     NativeWeaponEntry,
 };
 
+use super::ik::{apply_left_hand_ik, capture_left_hand_grip};
 use super::layers::{apply_local_track, apply_spine_aim, apply_weapon_action};
 use super::math::{
     PoseAccum, angle_delta_deg, compose_skeleton, running_weight, smoothstep,
@@ -165,8 +166,15 @@ pub(super) fn evaluate_animgraph_pose(
     if action.map(|a| a.kind) != Some(PlayerActionKind::Ladder)
         && action.map(|a| a.kind) != Some(PlayerActionKind::Death)
     {
+        // Two-handed long guns keep the support hand on the weapon through the aim matrix.
+        let left_grip = (pose_class == NativePoseClass::Rifle && weapon_entry.is_some())
+            .then(|| capture_left_hand_grip(rig, &world))
+            .flatten();
         let aim_yaw_delta = angle_delta_deg(body_yaw_deg, aim_yaw_deg);
         apply_spine_aim(rig, &mut local, &mut world, aim_pitch_deg, aim_yaw_delta);
+        if let Some(grip) = left_grip {
+            apply_left_hand_ik(rig, &mut world, grip);
+        }
     }
 
     (local, world)

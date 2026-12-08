@@ -9,6 +9,57 @@ import {
 
 import type { NativeScene3DApi } from '../nativeScene3d';
 
+/** Maximum single-axis physical pixel extent (matches Rust `MAX_VIEWPORT_EXTENT`). */
+export const MAX_VIEWPORT_EXTENT = 4096;
+/** Maximum total physical pixel budget (exact 4K 16:9, matches Rust `MAX_VIEWPORT_PIXELS`). */
+export const MAX_VIEWPORT_PIXELS = 3840 * 2160;
+/** Trailing debounce window when resizing an active viewport to avoid GPU/upscaler thrash. */
+export const RESIZE_DEBOUNCE_MS = 80;
+
+export interface DevicePixelBoxSize {
+  readonly inlineSize: number;
+  readonly blockSize: number;
+}
+
+/**
+ * Computes physical render dimensions for a viewport from its CSS rect, device pixel ratio,
+ * and optional `ResizeObserverEntry.devicePixelContentBoxSize`, uniformly clamping to 4K
+ * (`MAX_VIEWPORT_EXTENT` / `MAX_VIEWPORT_PIXELS`) while preserving exact aspect ratio.
+ */
+export function computeAdaptiveViewportDims(
+  cssWidth: number,
+  cssHeight: number,
+  devicePixelRatio: number,
+  devicePixelBox?: DevicePixelBoxSize,
+): { width: number; height: number } {
+  const dpr = Number.isFinite(devicePixelRatio) && devicePixelRatio > 0 ? devicePixelRatio : 1;
+  const hasDeviceBox =
+    devicePixelBox !== undefined &&
+    Number.isFinite(devicePixelBox.inlineSize) &&
+    Number.isFinite(devicePixelBox.blockSize);
+  const rawW = hasDeviceBox
+    ? Math.round(Math.max(0, devicePixelBox.inlineSize))
+    : Math.round(Math.max(0, cssWidth) * dpr);
+  const rawH = hasDeviceBox
+    ? Math.round(Math.max(0, devicePixelBox.blockSize))
+    : Math.round(Math.max(0, cssHeight) * dpr);
+
+  if (rawW < 2 || rawH < 2) {
+    return { width: 0, height: 0 };
+  }
+
+  const extentScale = MAX_VIEWPORT_EXTENT / Math.max(rawW, rawH);
+  const pixelScale = Math.sqrt(MAX_VIEWPORT_PIXELS / (rawW * rawH));
+  const scale = Math.min(1, extentScale, pixelScale);
+  if (scale >= 1) {
+    return { width: rawW, height: rawH };
+  }
+  return {
+    width: Math.min(MAX_VIEWPORT_EXTENT, Math.max(2, Math.round(rawW * scale))),
+    height: Math.min(MAX_VIEWPORT_EXTENT, Math.max(2, Math.round(rawH * scale))),
+  };
+}
+
 let nextViewportSeq = 0;
 
 function allocateViewportId(): string {
@@ -140,29 +191,122 @@ export function useViewportCanvasPump({
     drain();
   }, [api, viewportId, onFramePresentedRef]);
 
-  // Track viewport size in physical pixels and re-render cleanly on resize.
+  // Track viewport size in true physical pixels (including cross-monitor DPI changes) and
+  // debounce live resize drags so GPU targets and temporal upscalers do not thrash per pixel.
   useLayoutEffect(() => {
     const el = viewportRef.current;
     if (el === null || !api.available) return;
-    const measure = () => {
-      const r = el.getBoundingClientRect();
-      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-      const nextW = Math.max(0, Math.round(r.width * dpr));
-      const nextH = Math.max(0, Math.round(r.height * dpr));
-      if (nextW !== sizeRef.current.width || nextH !== sizeRef.current.height) {
-        sizeRef.current = { width: nextW, height: nextH };
-        if (nextW >= 2 && nextH >= 2) {
-          requestRender();
-        }
+
+    let resizeTimer: number | null = null;
+    let pendingSize: { width: number; height: number } | null = null;
+    let detachDprListener: (() => void) | null = null;
+
+    const clearPendingResize = () => {
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+        resizeTimer = null;
+      }
+      pendingSize = null;
+    };
+
+    const commitSize = (nextW: number, nextH: number) => {
+      sizeRef.current = { width: nextW, height: nextH };
+      if (nextW >= 2 && nextH >= 2) {
+        requestRender();
       }
     };
-    measure();
-    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(() => measure());
-    ro?.observe(el);
-    window.addEventListener('resize', measure);
+
+    const measure = (entry?: ResizeObserverEntry, immediate = false) => {
+      const r = el.getBoundingClientRect();
+      const deviceBox = entry?.devicePixelContentBoxSize?.[0];
+      const { width: nextW, height: nextH } = computeAdaptiveViewportDims(
+        r.width,
+        r.height,
+        window.devicePixelRatio || 1,
+        deviceBox,
+      );
+
+      if (nextW < 2 || nextH < 2) {
+        clearPendingResize();
+        sizeRef.current = { width: 0, height: 0 };
+        return;
+      }
+
+      const prev = sizeRef.current;
+      if (nextW === prev.width && nextH === prev.height) {
+        clearPendingResize();
+        return;
+      }
+
+      if (immediate || prev.width < 2 || prev.height < 2) {
+        clearPendingResize();
+        commitSize(nextW, nextH);
+        return;
+      }
+
+      if (pendingSize !== null && pendingSize.width === nextW && pendingSize.height === nextH) {
+        return;
+      }
+      pendingSize = { width: nextW, height: nextH };
+      if (resizeTimer !== null) {
+        window.clearTimeout(resizeTimer);
+      }
+      resizeTimer = window.setTimeout(() => {
+        resizeTimer = null;
+        const committed = pendingSize;
+        pendingSize = null;
+        if (committed !== null) {
+          commitSize(committed.width, committed.height);
+        }
+      }, RESIZE_DEBOUNCE_MS);
+    };
+
+    const attachDprListener = () => {
+      detachDprListener?.();
+      detachDprListener = null;
+      if (typeof window.matchMedia !== 'function') return;
+      const dpr = window.devicePixelRatio || 1;
+      const mql = window.matchMedia(`(resolution: ${dpr}dppx)`);
+      if (!mql) return;
+      const onDprChange = () => {
+        attachDprListener();
+        measure();
+      };
+      if (typeof mql.addEventListener === 'function') {
+        mql.addEventListener('change', onDprChange, { once: true });
+        detachDprListener = () => mql.removeEventListener('change', onDprChange);
+      } else if (typeof mql.addListener === 'function') {
+        mql.addListener(onDprChange);
+        detachDprListener = () => mql.removeListener(onDprChange);
+      }
+    };
+
+    measure(undefined, true);
+    attachDprListener();
+
+    const ro =
+      typeof ResizeObserver === 'undefined'
+        ? null
+        : new ResizeObserver((entries) => {
+            measure(entries[entries.length - 1]);
+          });
+    if (ro !== null) {
+      try {
+        ro.observe(el, { box: 'device-pixel-content-box' });
+      } catch {
+        ro.observe(el);
+      }
+    }
+
+    const onWindowResize = () => measure();
+    window.addEventListener('resize', onWindowResize);
+
     return () => {
+      clearPendingResize();
+      detachDprListener?.();
+      detachDprListener = null;
       ro?.disconnect();
-      window.removeEventListener('resize', measure);
+      window.removeEventListener('resize', onWindowResize);
     };
   }, [api.available, shouldRender, requestRender]);
 

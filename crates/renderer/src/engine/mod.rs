@@ -143,8 +143,7 @@ impl NativeSceneEngine {
         let _ = self.ensure_viewport(viewport_id);
 
         // ── 1. Step camera, compute render/output dimensions, aperture & mode ──
-        let output_w = css_width.clamp(2, 2560);
-        let output_h = css_height.clamp(2, 1440);
+        let (output_w, output_h) = upscale::clamp_viewport_dims(css_width, css_height, 2);
 
         let (
             render_w,

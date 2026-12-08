@@ -4,6 +4,31 @@ use serde::{Deserialize, Serialize};
 
 use super::types::RenderQuality;
 
+/// Maximum single-axis viewport dimension in physical pixels (supports 4K and 32:9 ultrawide).
+pub(super) const MAX_VIEWPORT_EXTENT: u32 = 4096;
+/// Maximum total viewport pixel budget (exact 4K 16:9: `3840 * 2160`).
+pub(super) const MAX_VIEWPORT_PIXELS: u64 = 3840 * 2160;
+
+/// Uniformly clamps `(width, height)` into `[min_dim, MAX_VIEWPORT_EXTENT]` and the 4K pixel
+/// budget [`MAX_VIEWPORT_PIXELS`] while preserving the viewport's exact aspect ratio.
+#[must_use]
+pub(super) fn clamp_viewport_dims(width: u32, height: u32, min_dim: u32) -> (u32, u32) {
+    let min_d = min_dim.clamp(1, MAX_VIEWPORT_EXTENT);
+    let base_w = width.max(min_d);
+    let base_h = height.max(min_d);
+    let w = f64::from(base_w);
+    let h = f64::from(base_h);
+    let extent_scale = f64::from(MAX_VIEWPORT_EXTENT) / w.max(h);
+    let pixel_scale = (MAX_VIEWPORT_PIXELS as f64 / (w * h)).sqrt();
+    let scale = 1.0_f64.min(extent_scale).min(pixel_scale);
+    if scale >= 1.0 {
+        return (base_w, base_h);
+    }
+    let scaled_w = ((w * scale).round() as u32).clamp(min_d, MAX_VIEWPORT_EXTENT);
+    let scaled_h = ((h * scale).round() as u32).clamp(min_d, MAX_VIEWPORT_EXTENT);
+    (scaled_w, scaled_h)
+}
+
 /// AMD FSR quality preset (display / render ratio).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -93,14 +118,14 @@ impl RenderQuality {
     pub fn render_dims(&self, output_w: u32, output_h: u32) -> (u32, u32) {
         if self.fsr_mode == FsrMode::Off {
             let scale = self.resolution_scale.clamp(0.5, 1.5);
-            let w = ((output_w as f32 * scale).round() as u32).clamp(2, 2560);
-            let h = ((output_h as f32 * scale).round() as u32).clamp(2, 1440);
-            return (w, h);
+            let w = (output_w as f32 * scale).round().max(0.0) as u32;
+            let h = (output_h as f32 * scale).round().max(0.0) as u32;
+            return clamp_viewport_dims(w, h, 2);
         }
         let ratio = self.fsr_mode.ratio();
-        let w = ((output_w as f32 / ratio).round() as u32).clamp(16, 2560);
-        let h = ((output_h as f32 / ratio).round() as u32).clamp(16, 1440);
-        (w, h)
+        let w = (output_w as f32 / ratio).round().max(0.0) as u32;
+        let h = (output_h as f32 / ratio).round().max(0.0) as u32;
+        clamp_viewport_dims(w, h, 16)
     }
 
     /// Negative texture LOD bias for temporal upscalers (FSR 3 / DLSS):
@@ -127,7 +152,7 @@ impl RenderQuality {
 
 #[cfg(test)]
 mod tests {
-    use super::{FsrMode, UpscalerMethod};
+    use super::{clamp_viewport_dims, FsrMode, UpscalerMethod, MAX_VIEWPORT_EXTENT, MAX_VIEWPORT_PIXELS};
     use crate::engine::types::RenderQuality;
 
     #[test]
@@ -206,6 +231,59 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&UpscalerMethod::Dlss).ok().as_deref(),
             Some("\"dlss\"")
+        );
+    }
+
+    #[test]
+    fn clamp_viewport_dims_supports_4k_ultrawide_and_preserves_aspect_ratio() {
+        assert_eq!(clamp_viewport_dims(1920, 1080, 2), (1920, 1080));
+        assert_eq!(clamp_viewport_dims(3440, 1440, 2), (3440, 1440));
+        assert_eq!(clamp_viewport_dims(3840, 2160, 2), (3840, 2160));
+        assert_eq!(clamp_viewport_dims(2160, 3840, 2), (2160, 3840));
+        assert_eq!(clamp_viewport_dims(0, 1, 2), (2, 2));
+        assert_eq!(clamp_viewport_dims(8, 12, 16), (16, 16));
+
+        // 5K (16:9) scales uniformly to exact 4K without aspect distortion.
+        assert_eq!(clamp_viewport_dims(5120, 2880, 2), (3840, 2160));
+        // 32:9 DQHD scales uniformly to max single-axis extent while preserving 32:9.
+        assert_eq!(clamp_viewport_dims(5120, 1440, 2), (4096, 1152));
+
+        let (sw, sh) = clamp_viewport_dims(6016, 3384, 2);
+        assert!(sw <= MAX_VIEWPORT_EXTENT && sh <= MAX_VIEWPORT_EXTENT);
+        assert!(u64::from(sw) * u64::from(sh) <= MAX_VIEWPORT_PIXELS + u64::from(sw) + u64::from(sh));
+        let in_aspect = 6016.0_f64 / 3384.0;
+        let out_aspect = f64::from(sw) / f64::from(sh);
+        assert!((in_aspect - out_aspect).abs() < 0.01, "{in_aspect} vs {out_aspect}");
+    }
+
+    #[test]
+    fn render_dims_scales_to_4k_and_preserves_ultrawide_supersampling() {
+        let dlaa = RenderQuality {
+            fsr_mode: FsrMode::NativeAA,
+            upscaler_method: UpscalerMethod::Dlss,
+            ..RenderQuality::default()
+        };
+        assert_eq!(dlaa.render_dims(3840, 2160), (3840, 2160));
+
+        let quality = RenderQuality {
+            fsr_mode: FsrMode::Quality,
+            upscaler_method: UpscalerMethod::Dlss,
+            ..RenderQuality::default()
+        };
+        assert_eq!(quality.render_dims(3840, 2160), (2560, 1440));
+
+        let supersampled = RenderQuality {
+            fsr_mode: FsrMode::Off,
+            resolution_scale: 1.25,
+            ..RenderQuality::default()
+        };
+        let (rw, rh) = supersampled.render_dims(3440, 1440);
+        assert_eq!(rw, 4096);
+        let orig_aspect = 3440.0_f64 / 1440.0;
+        let render_aspect = f64::from(rw) / f64::from(rh);
+        assert!(
+            (orig_aspect - render_aspect).abs() < 0.01,
+            "supersampled ultrawide must keep aspect ratio: {rw}x{rh}"
         );
     }
 }

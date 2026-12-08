@@ -79,7 +79,7 @@ impl WorldDecalSystem {
         let mut hits: Vec<Option<SurfaceHit>> = Vec::with_capacity(count);
         for index in 0..count {
             let angle = (azimuth_base + index as f32 / count as f32) * std::f32::consts::TAU;
-            let spread_deg = 4.0 + 6.0 * hash_f32(seed.wrapping_add((index as u32 + 1) * 0x9E37_79B9));
+            let spread_deg = 4.0 + 6.0 * hash_f32(seed.wrapping_add((index as u32 + 1).wrapping_mul(0x9E37_79B9)));
             let spread = spread_deg.to_radians().tan();
             let ray = if dir.length_squared() <= 0.5 {
                 Vec3::NEG_Y

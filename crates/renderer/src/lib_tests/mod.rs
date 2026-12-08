@@ -156,6 +156,29 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
         engine.read_adapted_exposure(DEFAULT_VIEWPORT_ID)
     );
 
+    // 5) T-spawn arcade (RUSTICANELLA approximation): free camera behind the POV slot, raised pitch so
+    //    shaded walls, vaulted ceiling and the two T operators share the frame.
+    let mut rust_snap = tspawn_snap.clone();
+    rust_snap.mode = Some(CameraMode::Free);
+    engine.set_snapshot(rust_snap);
+    engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
+        eye: camera::source_to_world([p_tpov[0], p_tpov[1] - 140.0, p_tpov[2] + 64.0]),
+        target: camera::source_to_world([p_tpov[0] + 30.0, p_tpov[1] + 260.0, p_tpov[2] + 140.0]),
+        up: Vec3::Y,
+        fov_y_deg: 68.0,
+    });
+    for _ in 0..6 {
+        let _ = engine.render_frame_packet(1280, 720, 0.016);
+    }
+    let rust_png = out_dir.join("verify_inferno_tspawn_rusticanella.png");
+    engine
+        .render_headless_png(1280, 720, &rust_png)
+        .expect("render verify_inferno_tspawn_rusticanella.png");
+    eprintln!(
+        "[INFERNO EXPOSURE] tspawn_rusticanella gpu_adapted={:?}",
+        engine.read_adapted_exposure(DEFAULT_VIEWPORT_ID)
+    );
+
     log_inferno_diagnostics(&mut engine, &scene);
     let steady_avg_ms = run_inferno_benchmarks(&mut engine, a_eye, a_target);
     let fsr3_png =
@@ -174,14 +197,14 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
         pov_png.display()
     );
     eprintln!("[INFERNO POV GROUND] tpov={p_tpov:?} tmate1={p_tmate1:?} tmate2={p_tmate2:?}");
-    for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png] {
+    for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png, &rust_png] {
         let (mean, p10, p50, p90) = png_srgb_luma_stats(png);
         eprintln!(
             "[INFERNO LUMA] {} mean={mean:.3} p10={p10:.3} p50={p50:.3} p90={p90:.3}",
             png.file_name().and_then(|n| n.to_str()).unwrap_or("?")
         );
     }
-    for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png, &fsr3_png] {
+    for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png, &rust_png, &fsr3_png] {
         assert!(png.exists(), "missing {}", png.display());
         let meta = std::fs::metadata(png).expect("png metadata");
         assert!(

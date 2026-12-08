@@ -7,7 +7,15 @@ struct SkyUniforms {
     sky_fallback: vec4<f32>,
     ground_fallback: vec4<f32>,
     params: vec4<f32>,    // x = has_cube, y = horizon_offset, z = gain, w = shader_rot_rad
+    horizon_fog: vec4<f32>, // rgb = world gradient fog colour, w = max opacity
 };
+
+// The sky sits at infinite distance, so world gradient fog saturates there; it is
+// strongest on the horizon and fades out towards the zenith.
+fn apply_horizon_fog(col: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let band = 1.0 - smoothstep(0.0, 0.35, dir.y);
+    return mix(col, sky.horizon_fog.rgb, sky.horizon_fog.w * band);
+}
 
 @group(0) @binding(0) var<uniform> sky: SkyUniforms;
 @group(0) @binding(1) var sky_cube: texture_cube<f32>;
@@ -40,7 +48,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (sky.params.x < 0.5) {
         let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
         let col = mix(sky.ground_fallback.rgb, sky.sky_fallback.rgb, pow(t, 0.65));
-        return vec4<f32>(col, 1.0);
+        return vec4<f32>(apply_horizon_fog(col, dir), 1.0);
     }
 
     // Convert Y-up direction to Source Z-up (x, -z, y), apply backdrop yaw around Z-up,
@@ -59,7 +67,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rot.z + sky.params.y,
     ));
     let sampled = textureSampleLevel(sky_cube, sky_sampler, lookup, 0.0).rgb;
-    return vec4<f32>(max(sampled * sky.intensity.rgb * sky.params.z, vec3<f32>(0.0)), 1.0);
+    let lit = max(sampled * sky.intensity.rgb * sky.params.z, vec3<f32>(0.0));
+    return vec4<f32>(apply_horizon_fog(lit, dir), 1.0);
 }
 
 // ── 3D Skybox Cloud & Beam Effect Layers (`GpuSkyEffects`) ───────────────────────────────

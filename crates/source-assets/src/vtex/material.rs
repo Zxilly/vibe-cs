@@ -3,7 +3,7 @@ use std::ops::Range;
 use crate::{Kv3Value, Resource, Result, SourceAssetError, decode_kv3};
 
 use super::{
-    FLAG_YCOCG_DXT5, Shape, TextureMetadata, TextureUse, VtexDecodeLimits, VtexEncoding, VtexMip,
+    FLAG_LINEAR_API_TEXTURE, FLAG_YCOCG_DXT5, Shape, TextureMetadata, TextureUse, VtexDecodeLimits, VtexEncoding, VtexMip,
     VtexMipChain,
     archive::{texture_prefix, whole},
     browser::decode_material_pixels,
@@ -85,12 +85,21 @@ pub(crate) fn material_chain(
     })?;
     let bytes = texture_prefix(head, mip_range(&texture, base)?.end, read)?;
     let bytes = bytes.as_ref();
+    let ycocg = texture.flags & FLAG_YCOCG_DXT5 != 0;
+    let linear = texture.flags & FLAG_LINEAR_API_TEXTURE != 0;
+    let decode = |stored: &[u8], width: u32, height: u32| {
+        let mut data =
+            decode_material_pixels(texture.format, width as usize, height as usize, stored)?;
+        if ycocg {
+            ycocg_to_rgb(&mut data);
+        }
+        Ok::<_, SourceAssetError>(data)
+    };
 
     let (width, height) = level_size(&texture, base);
     if width.max(height) > max_edge {
         let stored = read_mip(bytes, &texture, base)?;
-        let data =
-            decode_material_pixels(texture.format, width as usize, height as usize, &stored)?;
+        let data = decode(&stored, width, height)?;
         return Ok(VtexMipChain {
             encoding: VtexEncoding::Rgba8,
             mips: filtered_levels::<4>(
@@ -102,6 +111,7 @@ pub(crate) fn material_chain(
                 max_edge,
             ),
             reflectivity: texture.reflectivity,
+            linear,
         });
     }
 
@@ -113,6 +123,8 @@ pub(crate) fn material_chain(
         whole(width) && whole(height)
     });
     let encoding = match texture.format {
+        // YCoCg blocks only hold colour once converted per texel.
+        _ if ycocg => VtexEncoding::Rgba8,
         1 if uploadable => VtexEncoding::Bc1,
         2 if uploadable => VtexEncoding::Bc3,
         20 if uploadable => VtexEncoding::Bc7,
@@ -124,7 +136,7 @@ pub(crate) fn material_chain(
             let (width, height) = level_size(&texture, level);
             let stored = read_mip(bytes, &texture, level)?;
             let data = if encoding == VtexEncoding::Rgba8 {
-                decode_material_pixels(texture.format, width as usize, height as usize, &stored)?
+                decode(&stored, width, height)?
             } else {
                 stored
             };
@@ -139,7 +151,23 @@ pub(crate) fn material_chain(
         encoding,
         mips,
         reflectivity: texture.reflectivity,
+        linear,
     })
+}
+
+/// Undoes `PANORAMA_CONVERT_TO_YCOCG_DXT5` on decoded DXT5 texels: R = Co,
+/// G = Cg, B = scale, A = Y (`ValveResourceFormat` `TextureDecoders`).
+pub(super) fn ycocg_to_rgb(rgba: &mut [u8]) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
+        let scale = f32::from((pixel[2] >> 3) + 1);
+        let co = (f32::from(pixel[0]) - 128.0) / scale;
+        let cg = (f32::from(pixel[1]) - 128.0) / scale;
+        let y = f32::from(pixel[3]);
+        // Clamped to 0..=255 first, so the cast is exact.
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let channel = |value: f32| value.round().clamp(0.0, 255.0) as u8;
+        *pixel = [channel(y + co - cg), channel(y + cg), channel(y - co - cg), 255];
+    }
 }
 
 /// The stored levels of a single-channel mask (`ATI1N`, as shaders' tint masks
@@ -259,7 +287,7 @@ fn open_material_texture(
             texture.format,
         ));
     }
-    validate_material_texture(head, &texture, usage, length)?;
+    validate_material_texture(head, &texture, usage, length, true)?;
 
     let edge = |level: u8| {
         let (width, height) = level_size(&texture, level);
@@ -286,10 +314,12 @@ pub(super) fn validate_material_texture(
     texture: &TextureMetadata,
     usage: TextureUse,
     payload_length: usize,
+    decodes_ycocg: bool,
 ) -> Result<()> {
     let unsupported = |message: String| Err(invalid_texture(texture.payload_offset, message));
-    if texture.flags & FLAG_YCOCG_DXT5 != 0 {
-        return unsupported("YCoCg encoded colour is not supported".to_owned());
+    let ycocg = texture.flags & FLAG_YCOCG_DXT5 != 0;
+    if ycocg && !(decodes_ycocg && texture.format == 2) {
+        return unsupported("YCoCg colour is only decoded from DXT5 material chains".to_owned());
     }
     if texture.sprite_sheet.is_some() && usage != TextureUse::Atlas {
         return unsupported("sprite sheet textures are not supported".to_owned());
@@ -304,7 +334,7 @@ pub(super) fn validate_material_texture(
         ));
     }
     if let Some(block) = Resource::parse(bytes)?.unique(*b"RED2")?
-        && let Some(step) = colour_conversion(&decode_kv3(block.data)?, usage)?
+        && let Some(step) = colour_conversion(&decode_kv3(block.data)?, usage, ycocg)?
     {
         return unsupported(format!("compiler step {step:?} is not supported"));
     }
@@ -314,13 +344,17 @@ pub(super) fn validate_material_texture(
 
 /// The compiler records encodings that a shader has to undo only in the edit
 /// information.
-pub(super) fn colour_conversion(edit_info: &Kv3Value, usage: TextureUse) -> Result<Option<&str>> {
+pub(super) fn colour_conversion(
+    edit_info: &Kv3Value,
+    usage: TextureUse,
+    ycocg_decoded: bool,
+) -> Result<Option<&str>> {
     let Some(dependencies) = edit_info.get("m_SpecialDependencies") else {
         return Ok(None);
     };
     for dependency in dependencies.array()? {
         let step = dependency.field("m_String")?.string()?;
-        if step.contains("YCoCg")
+        if (step.contains("YCoCg") && !ycocg_decoded)
             || (step.contains("HemiOct") && usage != TextureUse::NormalRoughness)
         {
             return Ok(Some(step));

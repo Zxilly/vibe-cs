@@ -37,6 +37,9 @@ pub(in crate::map_render) struct Input {
 pub(in crate::map_render) enum Packing {
     Raw,
     Meshopt,
+    /// ZSTD around either raw elements or a meshopt stream; the inflated
+    /// length tells which.
+    Zstd,
     /// A wrapping that no shipped map uses, so that it is not guessed at.
     Unsupported(&'static str),
 }
@@ -56,10 +59,11 @@ pub(super) fn described<'a>(
             } else {
                 Packing::Raw
             };
-            for unsupported in ["m_bCompressedZSTD", "m_bMeshoptIndexSequence"] {
-                if flag(record, unsupported)? {
-                    packing = Packing::Unsupported(unsupported);
-                }
+            if flag(record, "m_bCompressedZSTD")? {
+                packing = Packing::Zstd;
+            }
+            if flag(record, "m_bMeshoptIndexSequence")? {
+                packing = Packing::Unsupported("m_bMeshoptIndexSequence");
             }
             let inputs = items(record, "m_inputLayoutFields")?
                 .iter()
@@ -107,14 +111,24 @@ impl<'a> Buffer<'a> {
             .checked_mul(stride)
             .filter(|&length| length <= MAX_BUFFER_BYTES)
             .ok_or_else(|| invalid(format!("mesh buffer of {count} x {stride} bytes")))?;
+        let meshopt = |bytes: &[u8]| {
+            let decode = if vertices {
+                decode_meshopt_vertex_buffer
+            } else {
+                decode_meshopt_index_buffer
+            };
+            decode(bytes, count, stride)
+        };
         let bytes = match packing {
-            Packing::Meshopt => {
-                let decode = if vertices {
-                    decode_meshopt_vertex_buffer
+            Packing::Meshopt => std::borrow::Cow::Owned(meshopt(block)?),
+            Packing::Zstd => {
+                let inflated = zstd::bulk::decompress(block, MAX_BUFFER_BYTES)
+                    .map_err(|error| invalid(format!("ZSTD mesh buffer: {error}")))?;
+                if inflated.len() == length {
+                    std::borrow::Cow::Owned(inflated)
                 } else {
-                    decode_meshopt_index_buffer
-                };
-                std::borrow::Cow::Owned(decode(block, count, stride)?)
+                    std::borrow::Cow::Owned(meshopt(&inflated)?)
+                }
             }
             Packing::Raw if block.len() == length => std::borrow::Cow::Borrowed(block),
             Packing::Raw => {
@@ -172,4 +186,41 @@ pub(super) fn binding(value: &Kv3Value) -> Result<usize> {
         return Err(invalid("buffer bind offsets are not supported"));
     }
     value.field("m_hBuffer")?.index()
+}
+
+#[cfg(test)]
+mod zstd_tests {
+    use super::{Buffer, Packing, Stored};
+    use crate::meshopt::decode_meshopt_index_buffer;
+
+    // An upstream meshoptimizer version 0 stream of twelve indices.
+    const INDEX_V0: &[u8] = &[
+        0xe0, 0xf0, 0x10, 0xfe, 0xff, 0xf0, 0x0c, 0xff, 0x02, 0x02, 0x02, 0x00, 0x76, 0x87, 0x56,
+        0x67, 0x78, 0xa9, 0x86, 0x65, 0x89, 0x68, 0x98, 0x01, 0x69, 0x00, 0x00,
+    ];
+
+    fn wrapped(count: usize, stride: usize, bytes: &[u8]) -> Stored<'_> {
+        Stored {
+            count,
+            stride,
+            inputs: Vec::new(),
+            packing: Packing::Zstd,
+            bytes,
+        }
+    }
+
+    #[test]
+    fn inflates_zstd_raw_and_meshopt_buffers() {
+        let raw = (0..64_u8).collect::<Vec<_>>();
+        let packed = zstd::bulk::compress(&raw, 3).expect("compress raw");
+        let buffer = Buffer::read(&wrapped(16, 4, &packed), true).expect("raw ZSTD buffer");
+        assert_eq!(&*buffer.bytes, raw.as_slice());
+
+        let packed = zstd::bulk::compress(INDEX_V0, 3).expect("compress meshopt");
+        let buffer = Buffer::read(&wrapped(12, 2, &packed), false).expect("meshopt ZSTD buffer");
+        let expected = decode_meshopt_index_buffer(INDEX_V0, 12, 2).expect("meshopt");
+        assert_eq!(&*buffer.bytes, expected.as_slice());
+
+        assert!(Buffer::read(&wrapped(12, 2, INDEX_V0), false).is_err());
+    }
 }

@@ -338,6 +338,8 @@ pub(crate) struct Glass<T> {
     pub(crate) tint: Option<T>,
     pub(crate) opacity_range: [f32; 2],
     pub(crate) roughness: f32,
+    /// `g_flIndexOfRefraction`, 1.5 when the material leaves it out.
+    pub(crate) index_of_refraction: f32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

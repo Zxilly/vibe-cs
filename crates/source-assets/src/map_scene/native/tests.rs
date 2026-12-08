@@ -117,6 +117,7 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
     let mut textures = Textures::default();
     let rgba_chain = || VtexMipChain {
         encoding: VtexEncoding::Rgba8,
+        linear: false,
         reflectivity: [0.5; 3],
         mips: vec![VtexMip {
             width: 2,

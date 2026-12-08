@@ -159,6 +159,7 @@ impl GpuMapScene {
                 sky_fallback: [0.45, 0.65, 0.95, 1.0],
                 ground_fallback: [0.18, 0.16, 0.14, 1.0],
                 params: [0.0, 0.0, 1.0, 0.0],
+                horizon_fog: [0.0; 4],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -223,6 +224,10 @@ impl GpuMapScene {
         let ambient_ropes = GpuAmbientRopes::upload(gpu, &pipelines.map_full, &scene.ambient);
         let ambient_particles =
             GpuAmbientParticles::upload(gpu, &pipelines.map_full, &scene.ambient);
+        // Skybox-space catenary ropes, drawn through the 3D skybox camera.
+        let sky_ambient_ropes = scene.sky.as_ref().and_then(|sky| {
+            GpuAmbientRopes::upload(gpu, &pipelines.map_full, &sky.ambient)
+        });
 
         // VXVS octree PVS + frustum + clip-plane + distance-fade visibility culler & collision BVH.
         let visibility = MapVisibilityCuller::new(scene.visibility.clone(), &scene.batches);
@@ -424,6 +429,10 @@ impl GpuMapScene {
             actor_probes,
             raw_actor_probes,
             sky_effects,
+            sky_ambient_ropes,
+            sky_horizon_fog: scene.lighting.fog.gradient.filter(|g| g.enabled).map_or([0.0; 4], |g| {
+                [g.color[0], g.color[1], g.color[2], g.max_opacity.clamp(0.0, 1.0)]
+            }),
             ambient_ropes,
             ambient_particles,
             visibility,

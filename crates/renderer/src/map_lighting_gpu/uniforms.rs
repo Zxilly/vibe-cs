@@ -131,6 +131,16 @@ pub struct MapMaterialUniforms {
     pub env_ao_levels: [[f32; 4]; 3],
     /// Upper-layer environment AO composition `[combine1, replace1, combine2, replace2]`.
     pub env_ao_blend: [f32; 4],
+    /// Fancy-water debris `[scale, min, max, edge_sharpness]` (`g_tDebris`).
+    pub water_debris: [f32; 4],
+    /// Debris `[tint.rgb, reflectance]`.
+    pub water_debris_tint: [f32; 4],
+    /// `[oilyness, debris_wobble, debris_normal_strength, 0]`.
+    pub water_debris_ext: [f32; 4],
+    /// Shore foam `[scale, min, max, wobble]`.
+    pub water_foam_ext: [f32; 4],
+    /// `csgo_glass` `[index_of_refraction, 0, 0, 0]`.
+    pub glass_ior: [f32; 4],
 }
 
 #[repr(C)]

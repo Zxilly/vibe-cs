@@ -194,6 +194,7 @@ pub(in crate::native_actors) fn baked_levels(bake: PaintBake) -> Vec<VtexMip> {
 
 pub(super) fn native_texture(encoding: Encoding, mips: Vec<VtexMip>) -> NativeTexture {
     NativeTexture {
+        linear: false,
         encoding,
         mips: mips
             .into_iter()

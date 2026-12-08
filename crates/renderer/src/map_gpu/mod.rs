@@ -124,6 +124,10 @@ pub struct GpuMapScene {
     pub actor_probes: ActorProbesGpu,
     pub raw_actor_probes: Option<NativeActorProbes>,
     pub sky_effects: GpuSkyEffects,
+    /// World gradient fog colour/opacity blended over the 2D backdrop near the horizon.
+    pub sky_horizon_fog: [f32; 4],
+    /// `NativeSky.ambient` ropes, in skybox space.
+    pub sky_ambient_ropes: Option<GpuAmbientRopes>,
     pub ambient_ropes: Option<GpuAmbientRopes>,
     pub ambient_particles: Option<GpuAmbientParticles>,
     pub visibility: MapVisibilityCuller,

@@ -87,6 +87,7 @@ pub fn rasterize_nametag(text: &NametagText) -> NativeTexture {
         }
     }
     NativeTexture {
+        linear: false,
         encoding: Encoding::Rgba8,
         mips: vec![NativeMip {
             width,

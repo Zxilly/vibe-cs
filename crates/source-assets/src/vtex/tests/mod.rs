@@ -13,6 +13,7 @@ use super::{
 };
 
 mod blocks;
+mod codecs;
 
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL"]

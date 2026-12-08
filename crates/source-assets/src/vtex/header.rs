@@ -4,7 +4,8 @@ use crate::{Resource, Result, SourceAssetError};
 
 use super::{
     DataBlock, EXTRA_COMPRESSED_MIP_SIZE, EXTRA_ENTRY_LENGTH, EXTRA_METADATA, EXTRA_SPRITE_SHEET,
-    FLAG_CUBE_TEXTURE, FLAG_TEXTURE_ARRAY, FLAG_VOLUME_TEXTURE, Shape, TEXTURE_HEADER_LENGTH,
+    FLAG_CUBE_TEXTURE, FLAG_TEXTURE_ARRAY, FLAG_VOLUME_TEXTURE, MipCompression, Shape,
+    TEXTURE_HEADER_LENGTH,
     TextureMetadata, VtexDecodeLimits,
 };
 
@@ -96,7 +97,7 @@ pub(super) fn parse_texture_metadata(
     let mut actual_width = width;
     let mut actual_height = height;
     let mut compressed_mips = None;
-    let mut compressed = false;
+    let mut compression = MipCompression::None;
     let mut sprite_sheet = None;
 
     if extra_count > 0 {
@@ -148,7 +149,7 @@ pub(super) fn parse_texture_metadata(
                     }
                     require_range_with_end(bytes, payload, 12, data.end)?;
                     let compression_flag = read_u32(bytes, payload)?;
-                    if compression_flag > 1 {
+                    if compression_flag > 2 {
                         return Err(invalid_texture(
                             payload,
                             format!("invalid compressed-mip flag {compression_flag}"),
@@ -183,7 +184,11 @@ pub(super) fn parse_texture_metadata(
                             invalid_texture(offset, "compressed mip size is not representable")
                         })?);
                     }
-                    compressed = compression_flag == 1;
+                    compression = match compression_flag {
+                        1 => MipCompression::Lz4,
+                        2 => MipCompression::Zstd,
+                        _ => MipCompression::None,
+                    };
                     compressed_mips = Some(sizes);
                 }
                 _ => {}
@@ -202,7 +207,7 @@ pub(super) fn parse_texture_metadata(
         format,
         mip_levels,
         compressed_mips,
-        compressed,
+        compression,
         sprite_sheet,
         payload_offset: data.end,
     })
@@ -284,7 +289,7 @@ pub(super) fn validate_payload_length(length: usize, texture: &TextureMetadata) 
     Ok(())
 }
 
-/// Bytes one level occupies in the payload, LZ4 compressed when smaller.
+/// Bytes one level occupies in the payload, LZ4 or ZSTD compressed when smaller.
 fn stored_mip_size(texture: &TextureMetadata, level: u8) -> Result<usize> {
     let raw_size = level_bytes(texture, level)?;
     Ok(texture
@@ -318,13 +323,21 @@ pub(super) fn unpack_mip(
 ) -> Result<Vec<u8>> {
     let raw_size = level_bytes(texture, level)?;
     let stored_size = stored.len();
-    if texture.compressed && stored_size < raw_size {
-        let mut output = vec![0_u8; raw_size];
-        let written = lz4_flex::block::decompress_into(stored, &mut output)
-            .map_err(|error| SourceAssetError::TextureDecompression(error.to_string()))?;
-        if written != raw_size {
-            return Err(SourceAssetError::TextureDecompression(format!(
-                "expected {raw_size} bytes, decoded {written}"
+    if texture.compression != MipCompression::None && stored_size < raw_size {
+        let decompression = |error: String| SourceAssetError::TextureDecompression(error);
+        let output = if texture.compression == MipCompression::Zstd {
+            zstd::bulk::decompress(stored, raw_size).map_err(|error| decompression(error.to_string()))?
+        } else {
+            let mut output = vec![0_u8; raw_size];
+            let written = lz4_flex::block::decompress_into(stored, &mut output)
+                .map_err(|error| decompression(error.to_string()))?;
+            output.truncate(written);
+            output
+        };
+        if output.len() != raw_size {
+            return Err(decompression(format!(
+                "expected {raw_size} bytes, decoded {}",
+                output.len()
             )));
         }
         Ok(output)

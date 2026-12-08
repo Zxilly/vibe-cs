@@ -62,6 +62,7 @@ pub(super) fn response(data: &Kv3Value, surface: &SurfaceMaterial) -> MapMateria
                 .pair("g_flTranslucencyRemap", [0.0, 1.0])
                 .map(|v| v.clamp(0.0, 1.0)),
             roughness: params.scalar("g_flRoughness", 0.1).clamp(0.0, 1.0),
+            index_of_refraction: params.scalar("g_flIndexOfRefraction", 1.5).max(1.0),
         }),
         detail: detail(&params, surface),
         water_refraction_limit: surface

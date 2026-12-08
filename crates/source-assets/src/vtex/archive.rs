@@ -62,7 +62,7 @@ pub(crate) fn read_vtex_archive_sprite(
     let data = parse_resource(&prefix, limits)?;
     let texture = parse_texture_metadata(&prefix, data, limits, Shape::Flat)?;
     validate_texture_shape(&texture, limits)?;
-    validate_material_texture(&prefix, &texture, TextureUse::Atlas, length)?;
+    validate_material_texture(&prefix, &texture, TextureUse::Atlas, length, false)?;
     let sheet = texture
         .sprite_sheet
         .as_ref()

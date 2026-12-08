@@ -62,6 +62,8 @@ pub struct NativeMip {
 #[derive(Debug, Clone)]
 pub struct NativeTexture {
     pub encoding: Encoding,
+    /// Colour flagged `CREATE_LINEAR_API_TEXTURE`: never sampled through an sRGB view.
+    pub linear: bool,
     pub mips: Vec<NativeMip>,
 }
 

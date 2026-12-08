@@ -32,6 +32,8 @@ const FLAG_CUBE_TEXTURE: u16 = 1 << 4;
 const FLAG_VOLUME_TEXTURE: u16 = 1 << 5;
 const FLAG_TEXTURE_ARRAY: u16 = 1 << 6;
 const FLAG_YCOCG_DXT5: u16 = 1 << 8;
+/// `CREATE_LINEAR_API_TEXTURE`: colour stored linear, sampled without sRGB decode.
+const FLAG_LINEAR_API_TEXTURE: u16 = 1 << 9;
 const EXTRA_SPRITE_SHEET: u32 = 2;
 const EXTRA_METADATA: u32 = 3;
 const EXTRA_COMPRESSED_MIP_SIZE: u32 = 4;
@@ -98,9 +100,17 @@ struct TextureMetadata {
     format: u8,
     mip_levels: u8,
     compressed_mips: Option<Vec<usize>>,
-    compressed: bool,
+    compression: MipCompression,
     sprite_sheet: Option<Range<usize>>,
     payload_offset: usize,
+}
+
+/// How the compiler packed the levels that are stored smaller than raw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MipCompression {
+    None,
+    Lz4,
+    Zstd,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -143,6 +153,9 @@ pub struct VtexMipChain {
     /// The linear average colour of the texture, which material colour
     /// adjustments pivot on.
     pub reflectivity: [f32; 3],
+    /// The compiler flagged the colour as linear (`CREATE_LINEAR_API_TEXTURE`),
+    /// so it must be sampled without an sRGB decode.
+    pub linear: bool,
 }
 
 #[cfg(test)]

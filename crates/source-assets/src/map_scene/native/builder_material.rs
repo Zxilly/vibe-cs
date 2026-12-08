@@ -300,6 +300,7 @@ impl SceneBuilder {    #[allow(
             tint: g.tint.as_deref().and_then(|n| self.take_color(n)),
             opacity_range: g.opacity_range,
             roughness: g.roughness,
+            index_of_refraction: g.index_of_refraction,
         });
 
         let parallax = response.parallax.as_ref().and_then(|p| {

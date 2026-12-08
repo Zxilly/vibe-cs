@@ -94,6 +94,7 @@ pub(super) fn read_flash_sprite(core: Option<&VpkArchive>) -> Result<Option<Nati
         return Err(invalid_texture("expected a square BC1 flash sprite"));
     }
     Ok(Some(NativeTexture {
+        linear: false,
         encoding: Encoding::Bc1,
         mips: vec![NativeMip {
             width: mip.width,
@@ -119,6 +120,7 @@ pub(super) fn read_sheet(
     let sequences = read_sequences(&sheet, images_per_frame)?;
     Ok(NativeSpriteSheet {
         texture: NativeTexture {
+            linear: false,
             encoding,
             mips: vec![NativeMip {
                 width: mip.width,
@@ -133,6 +135,7 @@ pub(super) fn read_sheet(
 pub(super) fn read_rgba_texture(package: &VpkArchive, path: &str) -> Result<NativeTexture> {
     let level = read_vtex_archive_rgba_level(package, path, u32::MAX)?;
     Ok(NativeTexture {
+        linear: false,
         encoding: Encoding::Rgba8,
         mips: vec![NativeMip {
             width: level.width,
@@ -152,6 +155,7 @@ pub(super) fn read_bc7_texture(
         return Err(invalid_texture(format!("expected BC7 in {path}")));
     }
     Ok(NativeTexture {
+        linear: false,
         encoding: Encoding::Bc7,
         mips: vec![NativeMip {
             width: level.width,
@@ -204,6 +208,7 @@ pub(super) fn read_png_texture(package: &VpkArchive, path: &str) -> Result<Nativ
         png::ColorType::Indexed => return Err(invalid_texture("unexpanded scope PNG palette")),
     };
     Ok(NativeTexture {
+        linear: false,
         encoding: Encoding::Rgba8,
         mips: vec![NativeMip {
             width: frame.width,
@@ -218,6 +223,7 @@ pub(super) fn texture_from_vtex_mips(
     levels: impl IntoIterator<Item = VtexMip>,
 ) -> NativeTexture {
     NativeTexture {
+        linear: false,
         encoding,
         mips: levels
             .into_iter()

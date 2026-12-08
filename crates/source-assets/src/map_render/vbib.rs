@@ -89,7 +89,7 @@ fn entry(block: &[u8], at: usize) -> Result<Stored<'_>> {
     {
         Packing::Raw
     } else if size & ZSTD != 0 {
-        Packing::Unsupported("ZSTD")
+        Packing::Zstd
     } else if size & NOT_MESHOPT != 0 {
         Packing::Unsupported("short raw bytes")
     } else {

@@ -121,6 +121,8 @@ pub struct SkyUniforms {
     pub sky_fallback: [f32; 4],
     pub ground_fallback: [f32; 4],
     pub params: [f32; 4],
+    /// World gradient fog composited at the horizon: rgb = colour, w = max opacity.
+    pub horizon_fog: [f32; 4],
 }
 
 #[repr(C)]

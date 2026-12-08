@@ -206,6 +206,7 @@ pub(super) fn apply_surface_and_water_features(
                 state.tex_layer1 = v;
             }
             state.u.glass_params = [gl.opacity_range[0], gl.opacity_range[1], gl.roughness, 1.0];
+            state.u.glass_ior = [gl.index_of_refraction, 0.0, 0.0, 0.0];
         }
 
         // Interior Parallax Windows
@@ -278,6 +279,8 @@ pub(super) fn apply_surface_and_water_features(
                 && let Some(v) = get_tex(wet.waves, false)
             {
                 state.tex_aux = v;
+                // `g_tWetnessWaves` ripple normals are bound (shader bit 25 of flags1).
+                state.flags1 |= 33_554_432;
             }
             state.u.wet_darkening = [wet.darkening[0], wet.darkening[1], wet.darkening[2], wet.puddle_height];
             state.u.wet_sediment = [wet.sediment_tint[0], wet.sediment_tint[1], wet.sediment_tint[2], wet.sediment_opacity];
@@ -291,6 +294,16 @@ pub(super) fn apply_surface_and_water_features(
             if let Some(di) = wat.debris && let Some(v) = get_tex(di, true) {
                 state.tex_base = v;
                 state.flags1 |= 32;
+                let (oil, wobble) = match wat.shader {
+                    NativeWaterShader::Fancy(f) => (f.debris_oilyness, f.debris_wobble),
+                    NativeWaterShader::Flow(_) => (0.0, 0.0),
+                };
+                let normal_strength = wat.foam_caustics.map_or(0.0, |fc| fc.debris_normal_strength);
+                let [min, max] = wat.debris_range;
+                state.u.water_debris = [wat.debris_scale, min, max, wat.debris_sharpness];
+                let tint = wat.debris_tint;
+                state.u.water_debris_tint = [tint[0], tint[1], tint[2], wat.debris_reflectance];
+                state.u.water_debris_ext = [oil, wobble, normal_strength, 0.0];
             }
             state.u.water_column = [wat.depth, wat.max_depth, wat.fog_strength, wat.decay_strength];
             state.u.water_fog = [wat.fog_color[0], wat.fog_color[1], wat.fog_color[2], wat.fog_shadow_strength];
@@ -331,6 +344,7 @@ pub(super) fn apply_surface_and_water_features(
                     state.tex_height1 = v;
                     state.flags1 |= 64;
                     state.u.water_foam = [fc.foam_color[0], fc.foam_color[1], fc.foam_color[2], fc.foam_depth];
+                    state.u.water_foam_ext = [fc.foam_scale, fc.foam_range[0], fc.foam_range[1], fc.foam_wobble];
                 }
                 if let Some(dni) = fc.debris_normal_texture && let Some(v) = get_tex(dni, false) {
                     state.tex_height2 = v;

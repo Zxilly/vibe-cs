@@ -55,7 +55,7 @@ fn takes_the_packing_from_the_length_before_the_flags() {
     // Some shipped buffers say compressed and are stored raw.
     assert_eq!(packing(0, &[0; 64]), Packing::Raw);
     assert_eq!(packing(0, INDEX_V0), Packing::Meshopt);
-    assert_eq!(packing(0x0800_0000, INDEX_V0), Packing::Unsupported("ZSTD"));
+    assert_eq!(packing(0x0800_0000, INDEX_V0), Packing::Zstd);
     assert_eq!(
         packing(0x0400_0000, INDEX_V0),
         Packing::Unsupported("short raw bytes")

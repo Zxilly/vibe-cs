@@ -283,14 +283,16 @@ fn refuses_textures_that_are_not_plain_colour() {
     cube[2..4].copy_from_slice(&FLAG_CUBE_TEXTURE.to_le_bytes());
     let mut sheet = display_rect_extra(4, 4);
     sheet[..4].copy_from_slice(&EXTRA_SPRITE_SHEET.to_le_bytes());
-    for header in [&ycocg, &cube, &texture_header(4, 4, 2, 1, &sheet)] {
+    for header in [&cube, &texture_header(4, 4, 2, 1, &sheet)] {
         assert!(decode_vtex_mip_chain(&build_resource(header, &block), 512).is_err());
     }
+    // YCoCg DXT5 is converted to RGB for materials.
+    assert!(decode_vtex_mip_chain(&build_resource(&ycocg, &block), 512).is_ok());
     // A sheet is read only for a material that steps through it; its other
     // faults still count.
     let atlas = build_resource(&texture_header(4, 4, 2, 1, &sheet), &block);
     assert!(decode_vtex_atlas_chain(&atlas, 512).is_ok());
-    assert!(decode_vtex_atlas_chain(&build_resource(&ycocg, &block), 512).is_err());
+    assert!(decode_vtex_atlas_chain(&build_resource(&ycocg, &block), 512).is_ok());
     // Two-channel block formats are normal maps, never colour.
     let normal = build_resource(&texture_header(4, 4, 21, 1, &[]), &block);
     assert!(matches!(
@@ -311,23 +313,23 @@ fn refuses_textures_that_are_not_plain_colour() {
     };
     let converted = edit_info("Texture Compiler Version Image YCoCg Conversion");
     assert!(
-        colour_conversion(&converted, TextureUse::Colour)
+        colour_conversion(&converted, TextureUse::Colour, false)
             .expect("steps")
             .is_some()
     );
     let hemi = edit_info("Texture Compiler Version HemiOctIsoRoughness");
     assert!(
-        colour_conversion(&hemi, TextureUse::Colour)
+        colour_conversion(&hemi, TextureUse::Colour, false)
             .expect("steps")
             .is_some()
     );
     assert!(
-        colour_conversion(&hemi, TextureUse::NormalRoughness)
+        colour_conversion(&hemi, TextureUse::NormalRoughness, false)
             .expect("steps")
             .is_none()
     );
     assert!(
-        colour_conversion(&converted, TextureUse::NormalRoughness)
+        colour_conversion(&converted, TextureUse::NormalRoughness, false)
             .expect("steps")
             .is_some()
     );
@@ -336,7 +338,7 @@ fn refuses_textures_that_are_not_plain_colour() {
     assert_eq!(mapped.mips[0].data.len(), 4 * 4 * 4);
     let plain = edit_info("Texture Compiler Version Mip Box");
     assert_eq!(
-        colour_conversion(&plain, TextureUse::Colour).expect("steps"),
+        colour_conversion(&plain, TextureUse::Colour, false).expect("steps"),
         None
     );
 }

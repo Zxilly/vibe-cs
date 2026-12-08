@@ -52,7 +52,7 @@ impl Image {
             2 => Some((texture2ddecoder::decode_bc3_block, 16, true, true)),
             20 => Some((texture2ddecoder::decode_bc7_block, 16, true, true)),
             21 => Some((texture2ddecoder::decode_bc5_block, 16, false, false)),
-            27 => Some((texture2ddecoder::decode_bc4_block, 8, true, false)),
+            27 => Some((texture2ddecoder::decode_bc4_block, 8, false, false)),
             _ => None,
         };
         if let Some((decode, block_bytes, has_blue, alpha)) = codec {

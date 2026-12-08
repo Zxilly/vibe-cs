@@ -10,6 +10,8 @@ pub struct NativeGlass {
     pub tint: Option<usize>,
     pub opacity_range: [f32; 2],
     pub roughness: f32,
+    /// `g_flIndexOfRefraction` (1.5 by default).
+    pub index_of_refraction: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]

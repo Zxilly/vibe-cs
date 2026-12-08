@@ -159,6 +159,7 @@ impl NativeSceneEngine {
                     map.backdrop_gain,
                     map.backdrop_shader_rot_rad,
                 ],
+                horizon_fog: map.sky_horizon_fog,
             };
             self.gpu
                 .queue
@@ -210,6 +211,21 @@ impl NativeSceneEngine {
                         elapsed_sec,
                         aperture.vp_w as f32,
                         aperture.vp_h as f32,
+                    );
+                }
+                if let Some(ropes) = &map.sky_ambient_ropes {
+                    ropes.update(
+                        &self.gpu.queue,
+                        sky_vp,
+                        sky_view,
+                        cam.proj,
+                        sky_eye,
+                        elapsed_sec,
+                        aperture.vp_w as f32,
+                        aperture.vp_h as f32,
+                        map.sun_dir,
+                        map.sun_color,
+                        (map.sky_color + map.ground_color) * 0.5,
                     );
                 }
             }

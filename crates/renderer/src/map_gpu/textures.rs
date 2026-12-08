@@ -161,7 +161,7 @@ pub(super) fn upload_texture_2d(
     has_bc: bool,
 ) -> Option<wgpu::TextureView> {
     let top = desc.mips.first()?;
-    let (format, block_dim, block_bytes) = wgpu_format(desc.encoding, srgb, has_bc)?;
+    let (format, block_dim, block_bytes) = wgpu_format(desc.encoding, srgb && !desc.linear, has_bc)?;
     let top_w = top.width.max(block_dim);
     let top_h = top.height.max(block_dim);
     if block_dim > 1 && (!top_w.is_multiple_of(block_dim) || !top_h.is_multiple_of(block_dim)) {

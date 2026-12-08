@@ -59,6 +59,7 @@ impl SceneBuilder {
         let chain = self.source.colors.remove(name)?;
         let idx = self.textures.len();
         self.textures.push(NativeTexture {
+            linear: chain.linear,
             encoding: Encoding::of_vtex(chain.encoding),
             mips: chain
                 .mips
@@ -81,6 +82,7 @@ impl SceneBuilder {
         let mips = self.source.masks.remove(name)?;
         let idx = self.textures.len();
         self.textures.push(NativeTexture {
+            linear: false,
             encoding: Encoding::R8,
             mips: mips
                 .into_iter()
@@ -114,6 +116,7 @@ impl SceneBuilder {
     pub(super) fn push_lightmap_image(&mut self, img: LightmapImage) -> usize {
         let idx = self.textures.len();
         self.textures.push(NativeTexture {
+            linear: false,
             encoding: img.encoding,
             mips: vec![NativeMip {
                 width: img.level.width,

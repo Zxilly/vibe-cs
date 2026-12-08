@@ -6,7 +6,7 @@ use vibe_cs_source_assets::{
 use crate::{camera::source_dir_to_world, map_gpu::DrawBucket};
 
 use super::{
-    ExtendedDrawBucket, color_matrix_rows,
+    ExtendedDrawBucket, color_matrix_rows, set_correct_rows,
     material_upload::MaterialUploadState,
 };
 
@@ -34,7 +34,7 @@ pub(super) fn apply_blend_modes(
                         state.u.hmeta0 = [l0.tint_mask[0], l0.tint_mask[1], l0.underlying, l0.color_overlay];
                         state.u.hextra0 = [l0.color_replace, f32::from(l0.vertex_color_mode), f32::from(l0.model_tint), 0.0];
                         let cm0 = color_matrix_rows(&l0.tinted);
-                        state.u.tinted_m0_r0 = cm0[0]; state.u.tinted_m0_r1 = cm0[1]; state.u.tinted_m0_r2 = cm0[2];
+                        state.u.tinted_m0_r0 = cm0[0]; state.u.tinted_m0_r1 = cm0[1]; state.u.tinted_m0_r2 = cm0[2]; set_correct_rows(&mut state.u, 0, l0.correct.as_ref());
                         if let Some(ds) = l0.distance_softness { state.u.color_tint[3] = ds; }
                         if let Some(v) = get_tex(l0.height, false) { state.tex_height0 = v; }
                     }
@@ -47,7 +47,7 @@ pub(super) fn apply_blend_modes(
                         if br.is_some() { state.flags1 |= 2_097_152; }
                         state.u.hextra1 = [l1.color_replace, f32::from(l1.vertex_color_mode), f32::from(l1.model_tint), br.unwrap_or(0.5)];
                         let cm1 = color_matrix_rows(&l1.tinted);
-                        state.u.tinted_m1_r0 = cm1[0]; state.u.tinted_m1_r1 = cm1[1]; state.u.tinted_m1_r2 = cm1[2];
+                        state.u.tinted_m1_r0 = cm1[0]; state.u.tinted_m1_r1 = cm1[1]; state.u.tinted_m1_r2 = cm1[2]; set_correct_rows(&mut state.u, 1, l1.correct.as_ref());
                         if let Some(f) = l1.facing {
                             let d = source_dir_to_world(f.direction);
                             state.u.facing1 = [d.x, d.y, d.z, f.spread];
@@ -63,7 +63,7 @@ pub(super) fn apply_blend_modes(
                         state.u.hmeta2 = [l2.tint_mask[0], l2.tint_mask[1], l2.underlying, l2.color_overlay];
                         state.u.hextra2 = [l2.color_replace, f32::from(l2.vertex_color_mode), f32::from(l2.model_tint), 0.0];
                         let cm2 = color_matrix_rows(&l2.tinted);
-                        state.u.tinted_m2_r0 = cm2[0]; state.u.tinted_m2_r1 = cm2[1]; state.u.tinted_m2_r2 = cm2[2];
+                        state.u.tinted_m2_r0 = cm2[0]; state.u.tinted_m2_r1 = cm2[1]; state.u.tinted_m2_r2 = cm2[2]; set_correct_rows(&mut state.u, 2, l2.correct.as_ref());
                         if let Some(f) = l2.facing {
                             let d = source_dir_to_world(f.direction);
                             state.u.facing2 = [d.x, d.y, d.z, f.spread];
@@ -76,7 +76,7 @@ pub(super) fn apply_blend_modes(
                         && let Some(v) = get_tex(ov.texture, true)
                     {
                         state.flags0 |= 1_073_741_824;
-                        state.tex_ao1 = v;
+                        state.tex_overlay = v;
                         state.u.mask_u = [ov.uv[0], ov.uv[1], ov.uv[2], f32::from(ov.uv_set)];
                         state.u.mask_v = [ov.uv[3], ov.uv[4], ov.uv[5], 0.0];
                         state.u.mask_border[3] = ov.darkness;

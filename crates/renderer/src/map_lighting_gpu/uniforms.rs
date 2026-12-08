@@ -124,6 +124,9 @@ pub struct MapMaterialUniforms {
     pub water_caustic: [f32; 4],
     pub water_ssr: [f32; 4],
     pub water_fade: [f32; 4],
+
+    /// Height-blend per-layer 3x4 `correct` ColorMatrix rows (layer-major, identity when absent).
+    pub correct_rows: [[f32; 4]; 9],
 }
 
 #[repr(C)]

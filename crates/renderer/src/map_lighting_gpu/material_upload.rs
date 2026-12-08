@@ -39,6 +39,8 @@ pub(super) struct MaterialUploadState {
     pub(super) tex_ao2: wgpu::TextureView,
     pub(super) tex_aux: wgpu::TextureView,
     pub(super) tex_foliage_vol: wgpu::TextureView,
+    /// `blend_color_overlay` texture (binding 15), separate from layer-1 AO / self-illum (`tex_ao1`).
+    pub(super) tex_overlay: wgpu::TextureView,
 }
 
 // 鈹€鈹€ Extended Source 2 Material Uploader (`GpuMapMaterialExtended`) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
@@ -130,6 +132,7 @@ impl GpuMapMaterialExtended {
         let tex_ao2 = fallbacks.white_view.clone();
         let mut tex_aux = fallbacks.white_view.clone();
         let tex_foliage_vol = fallback_vol;
+        let tex_overlay = fallbacks.white_view.clone();
 
         let mut flags0: u32 = 0;
         let mut flags1: u32 = 0;
@@ -180,6 +183,7 @@ impl GpuMapMaterialExtended {
         u.tinted_m0_r0 = id_r0; u.tinted_m0_r1 = id_r1; u.tinted_m0_r2 = id_r2;
         u.tinted_m1_r0 = id_r0; u.tinted_m1_r1 = id_r1; u.tinted_m1_r2 = id_r2;
         u.tinted_m2_r0 = id_r0; u.tinted_m2_r1 = id_r1; u.tinted_m2_r2 = id_r2;
+        u.correct_rows = [id_r0, id_r1, id_r2, id_r0, id_r1, id_r2, id_r0, id_r1, id_r2];
         u.hmeta0 = [1.0, 0.0, 0.0, 0.0];
         u.hmeta1 = [1.0, 0.0, 0.0, 0.0];
         u.hmeta2 = [1.0, 0.0, 0.0, 0.0];
@@ -261,6 +265,7 @@ impl GpuMapMaterialExtended {
             tex_ao2,
             tex_aux,
             tex_foliage_vol,
+            tex_overlay,
         };
 
         apply_blend_modes(mat, &mut state, &mut get_tex);
@@ -340,6 +345,7 @@ impl GpuMapMaterialExtended {
             tex_ao2,
             tex_aux,
             tex_foliage_vol,
+            tex_overlay,
         } = state;
 
         u.flags = [flags0, flags1, blend_kind, detail_mode];
@@ -369,6 +375,7 @@ impl GpuMapMaterialExtended {
                 wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&tex_ao2) },
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&tex_aux) },
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&tex_foliage_vol) },
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&tex_overlay) },
             ],
         });
 

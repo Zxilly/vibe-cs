@@ -81,8 +81,11 @@ fn cotangent_bitangent_sign_requires_negated_wgsl_dpdy() {
 }
 
 #[test]
-fn foliage_vertex_paint_stays_raw_and_tint_is_linearized_at_use() {
+fn foliage_vertex_paint_stays_raw_and_height_paint_matches_reference() {
     assert!(MAP_FULL.contains("out.vcolor = in.vcolor;"));
     assert!(!MAP_FULL.contains("out.vcolor = vec4<f32>(srgb_to_linear(in.vcolor.rgb), in.vcolor.a);"));
-    assert!(MAP_FULL.contains("srgb_to_linear(in.vcolor.rgb), in.vcolor.a)"));
+    // 968dc392 mapSceneShaders.ts: vVertexPaint = colorTint * mix(1, mapColor.rgb, mapColor.a) with the
+    // raw normalized `mapColor` attribute (no sRGB decode), gated per layer by vertexColorMode.
+    assert!(MAP_FULL.contains("let vpaint = mat.color_tint.rgb * mix(vec3<f32>(1.0), in.vcolor.rgb, in.vcolor.a);"));
+    assert!(!MAP_FULL.contains("srgb_to_linear(in.vcolor.rgb), in.vcolor.a)"));
 }

@@ -257,3 +257,20 @@ fn visibility_culler_executes_vxvs_pvs_frustum_and_distance_fade() {
     let res_away = culler.cull(proj * view_away, eye, None);
     assert!(!res_away[0].visible);
 }
+
+#[test]
+fn height_blend_correct_rows_default_to_identity_and_pack_layer_major() {
+    use bytemuck::Zeroable;
+    let mut u = super::MapMaterialUniforms::zeroed();
+    let warm = [1.2, 0.0, 0.0, 0.01, 0.0, 1.1, 0.0, 0.02, 0.0, 0.0, 0.9, 0.03];
+    super::set_correct_rows(&mut u, 0, None);
+    super::set_correct_rows(&mut u, 1, Some(&warm));
+    super::set_correct_rows(&mut u, 2, None);
+    assert_eq!(u.correct_rows[0], [1.0, 0.0, 0.0, 0.0]);
+    assert_eq!(u.correct_rows[2], [0.0, 0.0, 1.0, 0.0]);
+    assert_eq!(u.correct_rows[3], [1.2, 0.0, 0.0, 0.01]);
+    assert_eq!(u.correct_rows[5], [0.0, 0.0, 0.9, 0.03]);
+    assert_eq!(u.correct_rows[6], [1.0, 0.0, 0.0, 0.0]);
+    // 144 bytes of correct rows appended after the 16-byte-aligned prefix.
+    assert_eq!(std::mem::size_of::<super::MapMaterialUniforms>() % 16, 0);
+}

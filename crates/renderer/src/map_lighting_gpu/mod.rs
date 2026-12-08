@@ -66,3 +66,10 @@ pub(super) fn color_matrix_rows(cm: &[f32; 12]) -> [[f32; 4]; 3] {
     ]
 }
 
+/// Writes one height-blend layer's `correct` ColorMatrix rows (identity when absent),
+/// matching `mapSceneMaterials.ts` `correctRows: l.correct ?? identityColorMatrix`.
+pub(super) fn set_correct_rows(u: &mut MapMaterialUniforms, layer: usize, correct: Option<&[f32; 12]>) {
+    const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let rows = color_matrix_rows(correct.unwrap_or(&IDENTITY));
+    u.correct_rows[layer * 3..layer * 3 + 3].copy_from_slice(&rows);
+}

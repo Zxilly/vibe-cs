@@ -1,6 +1,7 @@
 //! Root-level renderer integration & Inferno VPK verification tests.
 
 mod inferno_bench;
+mod inferno_forensics;
 mod inferno_fsr3;
 mod inferno_helpers;
 

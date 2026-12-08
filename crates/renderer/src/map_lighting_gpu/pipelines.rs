@@ -163,6 +163,7 @@ impl MapFullPipelines {
                     },
                     count: None,
                 },
+                tex2d(15, wgpu::ShaderStages::FRAGMENT, true),
             ],
         });
 

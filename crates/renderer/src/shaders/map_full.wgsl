@@ -203,6 +203,8 @@ struct MapMaterialUniforms {
     water_caustic: vec4<f32>, // x=caustic_scale, y=caustic_strength, z=caustic_sharpness, w=caustic_depth_falloff
     water_ssr: vec4<f32>,     // x=steps, y=step_size, z=thickness, w=brightness
     water_fade: vec4<f32>,    // xy=min_xy, zw=inv_size_xy (skybox_fade_range in water_rough.w when fade active)
+    // Height layer 3x4 `correct` ColorMatrix (layer-major, 3 rows per layer)
+    correct_rows: array<vec4<f32>, 9>,
 };
 
 @group(1) @binding(0) var<uniform> mat: MapMaterialUniforms;
@@ -220,6 +222,7 @@ struct MapMaterialUniforms {
 @group(1) @binding(12) var tex_ao2: texture_2d<f32>;
 @group(1) @binding(13) var tex_aux: texture_2d<f32>;
 @group(1) @binding(14) var tex_foliage_vol: texture_3d<f32>;
+@group(1) @binding(15) var tex_overlay: texture_2d<f32>;
 
 // ── Group 2: Local IBL, Baked Local Lights, Fog & Wet Weather ────────────────────────────
 
@@ -444,6 +447,43 @@ fn select_channel(s: vec4<f32>, ch: f32) -> f32 {
 fn apply_color_matrix(c: vec3<f32>, r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>) -> vec3<f32> {
     let v = vec4<f32>(c, 1.0);
     return max(vec3<f32>(dot(r0, v), dot(r1, v), dot(r2, v)), vec3<f32>(0.0));
+}
+
+// ── Height blend helpers (1:1 with `mapSceneShaders.ts` tintMaskOf / layerAlbedo / combineLayer) ──
+const HB_WEIGHT_CUTOFF: f32 = 0.05;
+
+fn hb_tint_mask(h: f32, m: vec4<f32>) -> f32 {
+    return clamp(((h - 0.5) * m.x + 0.5) * m.y, 0.0, 1.0);
+}
+
+fn hb_linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    return select(1.055 * pow(x, vec3<f32>(1.0 / 2.4)) - 0.055, x * 12.92, x <= vec3<f32>(0.0031308));
+}
+
+fn hb_layer_albedo(rgb: vec3<f32>, t_mask: f32, layer: u32, model_tint: f32, inst: vec3<f32>) -> vec3<f32> {
+    let c = vec4<f32>(rgb, 1.0);
+    let r = layer * 3u;
+    let corrected = vec3<f32>(dot(mat.correct_rows[r], c), dot(mat.correct_rows[r + 1u], c), dot(mat.correct_rows[r + 2u], c));
+    var tr0 = mat.tinted_m0_r0; var tr1 = mat.tinted_m0_r1; var tr2 = mat.tinted_m0_r2;
+    if (layer == 1u) { tr0 = mat.tinted_m1_r0; tr1 = mat.tinted_m1_r1; tr2 = mat.tinted_m1_r2; }
+    if (layer == 2u) { tr0 = mat.tinted_m2_r0; tr1 = mat.tinted_m2_r1; tr2 = mat.tinted_m2_r2; }
+    let tinted = vec3<f32>(dot(tr0, c), dot(tr1, c), dot(tr2, c));
+    let albedo = mix(corrected, tinted, t_mask);
+    let amount = mat.pbr_params.z * (1.0 - min(min(inst.r, inst.g), inst.b)) * t_mask * model_tint;
+    let hue = normalize(max(inst, vec3<f32>(0.001)));
+    let luma = dot(albedo, LUMA);
+    let level = min(luma / max(dot(hue, LUMA), 1e-5), luma * 3.0 * max(max(inst.r, inst.g), inst.b));
+    return clamp(mix(albedo, hue * level, amount), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn hb_combine(color: vec3<f32>, upper: vec3<f32>, weight: f32, overlay: f32, replace: f32) -> vec3<f32> {
+    let composite = select(0.0, weight, weight > HB_WEIGHT_CUTOFF);
+    var overlaid = color;
+    if (overlay > 0.0) {
+        overlaid = color * mix(vec3<f32>(1.0), hb_linear_to_srgb(upper) * 2.0, composite * overlay);
+    }
+    return mix(overlaid, upper, composite * replace);
 }
 
 // ── Foliage Wind Vertex Displacement (CS2 `csgo_foliage_vulkan_60_vs`) ───────────────────
@@ -1369,12 +1409,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
         let c0_raw = textureSample(tex_base, samp_repeat, uv0);
         let h0_s = textureSample(tex_height0, samp_repeat, uv0);
-        let tm0 = clamp((h0_s.g - 0.5) * mat.hmeta0.x + 0.5 + mat.hmeta0.y, 0.0, 1.0);
-        var col0 = mix(c0_raw.rgb, apply_color_matrix(c0_raw.rgb, mat.tinted_m0_r0, mat.tinted_m0_r1, mat.tinted_m0_r2), tm0);
-        if (mat.hextra0.z > 0.5) {
-            col0 = col0 * mix(vec3<f32>(1.0), in.tint.rgb, clamp(mat.pbr_params.z, 0.0, 1.0));
-        }
+        let tm0 = hb_tint_mask(h0_s.g, mat.hmeta0);
+        let col0 = hb_layer_albedo(c0_raw.rgb, tm0, 0u, mat.hextra0.z, in.tint.rgb);
         albedo = col0;
+        var tm1_eff: f32 = 0.0;
+        var tm2_eff: f32 = 0.0;
         alpha = c0_raw.a;
 
         let dist_soft = max(mat.color_tint.w, 0.0) * clamp(length(frame.eye_pos.xyz - in.world_pos) / 1024.0, 0.0, 1.0);
@@ -1383,11 +1422,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
             let c1_raw = textureSample(tex_layer1, samp_repeat, uv1);
             let h1_s = textureSample(tex_height1, samp_repeat, uv1);
-            let tm1 = clamp((h1_s.g - 0.5) * mat.hmeta1.x + 0.5 + mat.hmeta1.y, 0.0, 1.0);
-            var col1 = mix(c1_raw.rgb, apply_color_matrix(c1_raw.rgb, mat.tinted_m1_r0, mat.tinted_m1_r1, mat.tinted_m1_r2), tm1);
-            if (mat.hextra1.z > 0.5) {
-                col1 = col1 * mix(vec3<f32>(1.0), in.tint.rgb, clamp(mat.pbr_params.z, 0.0, 1.0));
-            }
+            let tm1 = hb_tint_mask(h1_s.g, mat.hmeta1);
+            let col1 = hb_layer_albedo(c1_raw.rgb, tm1, 1u, mat.hextra1.z, in.tint.rgb);
             var paint1 = in.paint.r;
             if (mat.facing1.w > 0.0) {
                 let f_dot = dot(base_n, normalize(mat.facing1.xyz));
@@ -1398,21 +1434,17 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let h_bias1 = ((h1_s.r - mat.hband1.y) * mat.hband1.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
             let t1 = clamp((paint1 + h_bias1 - 0.5) / soft1 + 0.5, 0.0, 1.0);
             w1 = select(t1 * t1 * (3.0 - 2.0 * t1), select(0.0, 1.0, paint1 >= 0.999), paint1 <= 0.001 || paint1 >= 0.999);
-            // Underlying & color_overlay/replace mix
-            let over1 = mix(col1, col0 * col1 * 2.0, clamp(mat.hmeta1.w, 0.0, 1.0));
-            let final1 = mix(over1, col0, clamp(mat.hmeta1.z * (1.0 - w1), 0.0, 1.0));
-            albedo = mix(albedo, final1, w1);
+            tm1_eff = select(h1_s.g, tm1, w1 > HB_WEIGHT_CUTOFF);
+            // combineLayer: color_overlay (layerMix.y) + color_replace (layerMix.z)
+            albedo = hb_combine(albedo, col1, w1, mat.hmeta1.w, mat.hextra1.x);
         }
 
         if (blend_kind >= 3u) {
             let uv2 = eval_affine(mat.l2_u, mat.l2_v, in.uv, in.uv2, in.world_pos);
             let c2_raw = textureSample(tex_layer2, samp_repeat, uv2);
             let h2_s = textureSample(tex_height2, samp_repeat, uv2);
-            let tm2 = clamp((h2_s.g - 0.5) * mat.hmeta2.x + 0.5 + mat.hmeta2.y, 0.0, 1.0);
-            var col2 = mix(c2_raw.rgb, apply_color_matrix(c2_raw.rgb, mat.tinted_m2_r0, mat.tinted_m2_r1, mat.tinted_m2_r2), tm2);
-            if (mat.hextra2.z > 0.5) {
-                col2 = col2 * mix(vec3<f32>(1.0), in.tint.rgb, clamp(mat.pbr_params.z, 0.0, 1.0));
-            }
+            let tm2 = hb_tint_mask(h2_s.g, mat.hmeta2);
+            let col2 = hb_layer_albedo(c2_raw.rgb, tm2, 2u, mat.hextra2.z, in.tint.rgb);
             var paint2 = in.paint.g;
             if (mat.facing2.w > 0.0) {
                 let f_dot = dot(base_n, normalize(mat.facing2.xyz));
@@ -1423,21 +1455,31 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let h_bias2 = ((h2_s.r - mat.hband2.y) * mat.hband2.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
             let t2 = clamp((paint2 + h_bias2 - 0.5) / soft2 + 0.5, 0.0, 1.0);
             w2 = select(t2 * t2 * (3.0 - 2.0 * t2), select(0.0, 1.0, paint2 >= 0.999), paint2 <= 0.001 || paint2 >= 0.999);
-            albedo = mix(albedo, col2, w2);
+            tm2_eff = select(h2_s.g, tm2, w2 > HB_WEIGHT_CUTOFF);
+            albedo = hb_combine(albedo, col2, w2, mat.hmeta2.w, mat.hextra2.x);
         }
 
         // Shared blend_color_overlay
         if ((flags0 & 1073741824u) != 0u) {
             let ov_uv = eval_affine(mat.mask_u, mat.mask_v, in.uv, in.uv2, in.world_pos);
-            let ov_col = textureSample(tex_ao1, samp_repeat, ov_uv).rgb;
+            let ov_col = textureSample(tex_overlay, samp_repeat, ov_uv).rgb;
             let ov_w = mix(mix(mat.mask_border_tint.x, mat.mask_border_tint.y, w1), mat.mask_border_tint.z, w2);
             let contrasted = mix(vec3<f32>(1.0), ov_col * (1.0 + mat.mask_border_tint.w - mat.mask_border.w), clamp(ov_w, 0.0, 1.0));
             albedo = albedo * max(contrasted, vec3<f32>(0.0));
         }
 
         // Vertex color tinting
-        let vpaint = mat.color_tint.rgb * mix(vec3<f32>(1.0), srgb_to_linear(in.vcolor.rgb), in.vcolor.a);
-        albedo = albedo * mix(vec3<f32>(1.0), vpaint, clamp(mat.pbr_params.z, 0.0, 1.0));
+        // vVertexPaint = colorTint * mix(1, vcolor.rgb, vcolor.a); gated per layer by vertex_color_mode
+        // (0 = tint mask, 1 = full, 2 = off), weighted by layer shares (mapSceneShaders.ts vertexMask).
+        let vpaint = mat.color_tint.rgb * mix(vec3<f32>(1.0), in.vcolor.rgb, in.vcolor.a);
+        let share2 = w1 * (1.0 - w2);
+        let share1 = clamp(1.0 - share2 - w2, 0.0, 1.0);
+        let modes = vec3<f32>(mat.hextra0.y, mat.hextra1.y, mat.hextra2.y);
+        let masked = tm0 * share1 + tm1_eff * share2 + tm2_eff * w2;
+        let unmasked = step(0.5, modes.x) * share1 + step(0.5, modes.y) * share2 + step(0.5, modes.z) * w2;
+        let enabled = step(modes.x, 1.5) * share1 + step(modes.y, 1.5) * share2;
+        let vertex_mask = clamp(unmasked + masked, 0.0, 1.0) * enabled + step(modes.z, 1.5) * w2;
+        albedo = albedo * mix(vec3<f32>(1.0), vpaint, clamp(vertex_mask, 0.0, 1.0));
 
         // 3-layer normal/roughness blending
         if (has_normal0 || has_normal1 || has_normal2) {

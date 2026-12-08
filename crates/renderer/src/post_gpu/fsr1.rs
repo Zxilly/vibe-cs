@@ -54,4 +54,46 @@ impl PostProcessStack {
         };
         present_hdr_view
     }
+
+    /// Runs only the RCAS sharpening pass over an already display-resolution HDR view (used after
+    /// NVIDIA DLSS 4 when `fsr_sharpness > 0.01`, since DLSS 4 deprecates built-in sharpening).
+    pub(super) fn run_rcas_only<'a>(
+        &'a self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        source_view: &'a wgpu::TextureView,
+        sharpness: f32,
+    ) -> &'a wgpu::TextureView {
+        let sharpness = sharpness.clamp(0.0, 1.0);
+        if sharpness <= 0.01 {
+            return source_view;
+        }
+        let targets = self.targets.as_ref().expect("targets initialized");
+        let fsr_u = Fsr1Uniforms {
+            params: [sharpness, 0.0, 0.0, 0.0],
+        };
+        queue.write_buffer(&self.fsr1_buf, 0, bytemuck::bytes_of(&fsr_u));
+        let rcas_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dlss-rcas-bg"),
+            layout: &self.fsr1_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.fsr1_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(source_view),
+                },
+            ],
+        });
+        run_fs_pass(
+            encoder,
+            "dlss-rcas",
+            &targets.fsr_rcas.view,
+            &self.fsr1_rcas_pipe,
+            &[&rcas_bg],
+        );
+        &targets.fsr_rcas.view
+    }
 }

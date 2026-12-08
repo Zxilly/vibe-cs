@@ -174,7 +174,7 @@ impl NativeSceneEngine {
 
             let mut cam = session.camera.matrices(aperture.scene_aspect);
             let cam_unjit = cam;
-            if session.quality.fsr3_temporal_active() {
+            if session.quality.temporal_upscaler_active() {
                 let key = jitter::HistoryKey {
                     eye: cam.eye,
                     forward: cam.forward,

@@ -47,25 +47,35 @@ pub enum UpscalerMethod {
 }
 
 impl RenderQuality {
-    /// True when a temporal upscaler (FSR 3.1 or DLSS) drives the upscale: enables jitter, negative
-    /// mip bias, MSAA 1x and the motion / reactive pre-pass.
+    /// True when NVIDIA DLSS 4 Super Resolution will execute for the current settings.
+    #[must_use]
+    pub fn dlss_active(&self) -> bool {
+        self.fsr_mode != FsrMode::Off
+            && self.upscaler_method == UpscalerMethod::Dlss
+            && crate::upscaler_vk::dlss_available()
+    }
+
+    /// True when a temporal upscaler (DLSS 4 or FSR 3.1) drives the upscale: enables jitter,
+    /// negative mip bias, MSAA 1x and the motion / reactive pre-pass.
     #[must_use]
     pub fn temporal_upscaler_active(&self) -> bool {
         self.fsr_mode != FsrMode::Off
             && match self.upscaler_method {
-                // DLSS EvaluateFeature is not wired yet: `Dlss` currently resolves through FSR 3.1.
-                UpscalerMethod::Temporal | UpscalerMethod::Dlss => {
-                    crate::upscaler_vk::fsr3_available()
+                UpscalerMethod::Dlss => {
+                    crate::upscaler_vk::dlss_available() || crate::upscaler_vk::fsr3_available()
                 }
+                UpscalerMethod::Temporal => crate::upscaler_vk::fsr3_available(),
                 UpscalerMethod::Spatial => false,
             }
     }
 
-    /// True when the official FSR 3.1 temporal pass runs (also the DLSS fallback path until the NGX
-    /// `EvaluateFeature` dispatch is wired).
+    /// True when the official AMD FSR 3.1 temporal pass runs (either selected directly or as the
+    /// fallback when `UpscalerMethod::Dlss` is requested on non-DLSS hardware).
     #[must_use]
     pub fn fsr3_temporal_active(&self) -> bool {
-        self.temporal_upscaler_active() && crate::upscaler_vk::fsr3_available()
+        self.temporal_upscaler_active()
+            && !self.dlss_active()
+            && crate::upscaler_vk::fsr3_available()
     }
 
     /// Effective display / render ratio for the current settings.
@@ -181,8 +191,8 @@ mod tests {
         );
         assert_eq!(
             q.temporal_upscaler_active(),
-            crate::upscaler_vk::fsr3_available(),
-            "Dlss falls back to FSR 3.1"
+            crate::upscaler_vk::dlss_available() || crate::upscaler_vk::fsr3_available(),
+            "Dlss activates when DLSS 4 or FSR 3.1 fallback is available"
         );
         let spatial = RenderQuality {
             upscaler_method: UpscalerMethod::Spatial,

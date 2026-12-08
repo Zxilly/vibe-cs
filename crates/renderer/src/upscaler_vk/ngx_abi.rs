@@ -18,11 +18,93 @@ pub(crate) const NGX_FEATURE_SUPER_SAMPLING: i32 = 1;
 pub(crate) const NGX_IDENTIFIER_PROJECT_ID: i32 = 1;
 /// `NVSDK_NGX_ENGINE_TYPE_CUSTOM`.
 pub(crate) const NGX_ENGINE_TYPE_CUSTOM: i32 = 0;
+/// `NVSDK_NGX_LOGGING_LEVEL_OFF`.
+pub(crate) const NGX_LOGGING_LEVEL_OFF: i32 = 0;
 /// `NVSDK_NGX_LOGGING_LEVEL_VERBOSE`.
 pub(crate) const NGX_LOGGING_LEVEL_VERBOSE: i32 = 2;
+/// `NVSDK_NGX_Resource_VK_Type::NVSDK_NGX_RESOURCE_VK_TYPE_VK_IMAGEVIEW`.
+pub(crate) const NGX_RESOURCE_VK_TYPE_IMAGEVIEW: i32 = 0;
+/// `NVSDK_NGX_PerfQuality_Value`.
+pub(crate) const NGX_PERF_MAX_PERF: i32 = 0;
+pub(crate) const NGX_PERF_BALANCED: i32 = 1;
+pub(crate) const NGX_PERF_MAX_QUALITY: i32 = 2;
+pub(crate) const NGX_PERF_DLAA: i32 = 5;
+/// `NVSDK_NGX_DLSS_Feature_Flags`.
+pub(crate) const NGX_DLSS_FLAG_IS_HDR: i32 = 1 << 0;
+pub(crate) const NGX_DLSS_FLAG_MV_LOW_RES: i32 = 1 << 1;
+pub(crate) const NGX_DLSS_FLAG_DEPTH_INVERTED: i32 = 1 << 3;
+pub(crate) const NGX_DLSS_FLAG_AUTO_EXPOSURE: i32 = 1 << 6;
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset` (DLSS 4 Transformer models).
+pub(crate) const NGX_DLSS_PRESET_K: u32 = 11;
+pub(crate) const NGX_DLSS_PRESET_L: u32 = 12;
+pub(crate) const NGX_DLSS_PRESET_M: u32 = 13;
 /// Project GUID passed to `NVSDK_NGX_VULKAN_Init_with_ProjectID` / feature discovery.
 pub(crate) const PROJECT_ID: &CStr = c"5c2b8b6e-5a0f-4c39-9d3e-7a1f0c6b2d41";
 pub(crate) const ENGINE_VERSION: &CStr = c"1.0";
+
+/// `NVSDK_NGX_ImageViewInfo_VK`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ImageViewInfoVk {
+    pub(crate) image_view: vk::ImageView,
+    pub(crate) image: vk::Image,
+    pub(crate) subresource_range: vk::ImageSubresourceRange,
+    pub(crate) format: vk::Format,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// `NVSDK_NGX_BufferInfo_VK`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct BufferInfoVk {
+    pub(crate) buffer: vk::Buffer,
+    pub(crate) size_in_bytes: u32,
+}
+
+/// `NVSDK_NGX_Resource_VK::Resource`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) union ResourceVkUnion {
+    pub(crate) image_view: ImageViewInfoVk,
+    pub(crate) buffer: BufferInfoVk,
+}
+
+/// `NVSDK_NGX_Resource_VK`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub(crate) struct ResourceVk {
+    pub(crate) resource: ResourceVkUnion,
+    pub(crate) ty: i32,
+    pub(crate) read_write: bool,
+}
+
+impl ResourceVk {
+    pub(crate) const fn image_view(
+        image_view: vk::ImageView,
+        image: vk::Image,
+        subresource_range: vk::ImageSubresourceRange,
+        format: vk::Format,
+        width: u32,
+        height: u32,
+        read_write: bool,
+    ) -> Self {
+        Self {
+            resource: ResourceVkUnion {
+                image_view: ImageViewInfoVk {
+                    image_view,
+                    image,
+                    subresource_range,
+                    format,
+                    width,
+                    height,
+                },
+            },
+            ty: NGX_RESOURCE_VK_TYPE_IMAGEVIEW,
+            read_write,
+        }
+    }
+}
 
 /// `NVSDK_NGX_PathListInfo`.
 #[repr(C)]
@@ -116,9 +198,32 @@ unsafe extern "C" {
         feature_info: *const FeatureCommonInfo,
         sdk_version: i32,
     ) -> u32;
+    pub(crate) fn NVSDK_NGX_VULKAN_AllocateParameters(out: *mut *mut c_void) -> u32;
     pub(crate) fn NVSDK_NGX_VULKAN_GetCapabilityParameters(out: *mut *mut c_void) -> u32;
     pub(crate) fn NVSDK_NGX_VULKAN_DestroyParameters(params: *mut c_void) -> u32;
+    pub(crate) fn NVSDK_NGX_VULKAN_CreateFeature1(
+        device: vk::Device,
+        cmd_list: vk::CommandBuffer,
+        feature_id: i32,
+        params: *mut c_void,
+        out_handle: *mut *mut c_void,
+    ) -> u32;
+    pub(crate) fn NVSDK_NGX_VULKAN_ReleaseFeature(handle: *mut c_void) -> u32;
+    pub(crate) fn NVSDK_NGX_VULKAN_EvaluateFeature_C(
+        cmd_list: vk::CommandBuffer,
+        feature_handle: *const c_void,
+        params: *const c_void,
+        callback: *const c_void,
+    ) -> u32;
     pub(crate) fn NVSDK_NGX_VULKAN_Shutdown1(device: vk::Device) -> u32;
+    pub(crate) fn NVSDK_NGX_Parameter_SetI(params: *mut c_void, name: *const c_char, val: i32);
+    pub(crate) fn NVSDK_NGX_Parameter_SetUI(params: *mut c_void, name: *const c_char, val: u32);
+    pub(crate) fn NVSDK_NGX_Parameter_SetF(params: *mut c_void, name: *const c_char, val: f32);
+    pub(crate) fn NVSDK_NGX_Parameter_SetVoidPointer(
+        params: *mut c_void,
+        name: *const c_char,
+        val: *mut c_void,
+    );
     pub(crate) fn NVSDK_NGX_Parameter_GetI(
         params: *mut c_void,
         name: *const c_char,
@@ -228,8 +333,9 @@ impl CommonInfoStorage {
         }
     }
 
-    /// Feature info with the DLL search path list and the verbose log callback.
+    /// Feature info with the DLL search path list and the app log callback.
     pub(crate) fn common(&self) -> FeatureCommonInfo {
+        let verbose = std::env::var_os("VIBE_CS_NGX_LOG").is_some();
         FeatureCommonInfo {
             path_list: PathListInfo {
                 path: self.paths.as_ptr(),
@@ -238,8 +344,12 @@ impl CommonInfoStorage {
             internal: std::ptr::null_mut(),
             logging: LoggingInfo {
                 callback: Some(ngx_log),
-                minimum_level: NGX_LOGGING_LEVEL_VERBOSE,
-                disable_other_sinks: false,
+                minimum_level: if verbose {
+                    NGX_LOGGING_LEVEL_VERBOSE
+                } else {
+                    NGX_LOGGING_LEVEL_OFF
+                },
+                disable_other_sinks: !verbose,
             },
         }
     }
@@ -250,7 +360,8 @@ mod tests {
     use std::mem::{offset_of, size_of};
 
     use super::{
-        ApplicationIdentifier, FeatureCommonInfo, FeatureDiscoveryInfo, LoggingInfo, PathListInfo,
+        ApplicationIdentifier, FeatureCommonInfo, FeatureDiscoveryInfo, ImageViewInfoVk,
+        LoggingInfo, PathListInfo, ResourceVk,
     };
 
     #[test]
@@ -268,6 +379,13 @@ mod tests {
         assert_eq!(offset_of!(FeatureDiscoveryInfo, application_data_path), 40);
         assert_eq!(offset_of!(FeatureDiscoveryInfo, feature_info), 48);
         assert_eq!(size_of::<FeatureDiscoveryInfo>(), 56);
+        assert_eq!(size_of::<ImageViewInfoVk>(), 48);
+        assert_eq!(offset_of!(ImageViewInfoVk, format), 36);
+        assert_eq!(offset_of!(ImageViewInfoVk, width), 40);
+        assert_eq!(offset_of!(ImageViewInfoVk, height), 44);
+        assert_eq!(size_of::<ResourceVk>(), 56);
+        assert_eq!(offset_of!(ResourceVk, ty), 48);
+        assert_eq!(offset_of!(ResourceVk, read_write), 52);
     }
 
     #[test]

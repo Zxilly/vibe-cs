@@ -140,7 +140,7 @@ impl GpuContext {
             "initialized native wgpu renderer"
         );
 
-        Self {
+        let ctx = Self {
             instance,
             adapter,
             device: Arc::new(device),
@@ -155,7 +155,16 @@ impl GpuContext {
             vulkan_interop: interop.active,
             vk_queue_family_index: interop.queue_family_index,
             has_ngx_vulkan_extensions: interop.ngx_extensions,
+        };
+        if ctx.vulkan_interop && ctx.has_ngx_vulkan_extensions {
+            let p = crate::upscaler_vk::probe_dlss(&ctx);
+            tracing::info!(
+                dlss_available = p.super_sampling_available,
+                needs_updated_driver = p.needs_updated_driver,
+                "probed NVIDIA DLSS 4 capability"
+            );
         }
+        ctx
     }
 
     /// Resolves a requested MSAA sample count (1, 2, or 4) to the nearest count supported by this GPU.

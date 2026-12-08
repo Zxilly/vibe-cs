@@ -21,6 +21,8 @@ mod fsr3;
 mod fsr3_inputs;
 #[cfg(test)]
 mod tests_fsr3;
+#[cfg(test)]
+mod tests_upscaler_signs;
 pub use fsr3::Fsr3Frame;
 mod lut;
 mod pass_helpers;

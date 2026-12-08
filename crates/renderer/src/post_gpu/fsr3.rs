@@ -7,7 +7,9 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
 use super::{PostProcessInputs, PostProcessOptions, PostProcessStack};
-use crate::upscaler_vk::{self, FfxDispatchInputs, FfxUpscaler, ffx_abi};
+use crate::upscaler_vk::{
+    self, DlssDispatchInputs, DlssUpscaler, FfxDispatchInputs, FfxUpscaler, ffx_abi,
+};
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 /// Nominal frame delta handed to FFX (ms); the renderer is driven by replay time, not wall time.
@@ -40,7 +42,15 @@ struct Fsr3Uniforms {
     aperture: [f32; 4],
 }
 
-/// Lazily-created FSR 3 GPU resources (owned by [`PostProcessStack`]).
+/// Active temporal upscaler backend selected by [`PostProcessStack::prepare_fsr3`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ActiveBackend {
+    None,
+    Fsr3,
+    Dlss,
+}
+
+/// Lazily-created temporal upscaler GPU resources (AMD FSR 3.1 + NVIDIA DLSS 4, owned by [`PostProcessStack`]).
 pub(super) struct Fsr3State {
     buf: wgpu::Buffer,
     sampler: wgpu::Sampler,
@@ -51,12 +61,20 @@ pub(super) struct Fsr3State {
     size: (u32, u32),
     ffx: Mutex<Option<FfxUpscaler>>,
     ffx_error: Option<String>,
+    dlss: Mutex<Option<DlssUpscaler>>,
+    dlss_error: Option<String>,
+    active: ActiveBackend,
     reset: bool,
 }
 
-fn output_tex(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
+fn output_tex(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    w: u32,
+    h: u32,
+) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("fsr3-ffx-output"),
+        label: Some("temporal-upscaler-output"),
         size: wgpu::Extent3d {
             width: w,
             height: h,
@@ -68,11 +86,31 @@ fn output_tex(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::Te
         format: OUTPUT_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    // Clear once via wgpu so wgpu's TextureInitTracker marks the texture initialized and never
+    // lazily zeroes out the first external Vulkan FFX/DLSS dispatch result.
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("temporal-upscaler-output-init"),
+    });
+    drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("temporal-upscaler-output-clear"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: &view,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    }));
+    queue.submit([enc.finish()]);
     (tex, view)
 }
 
@@ -131,6 +169,9 @@ impl Fsr3State {
             size: (0, 0),
             ffx: Mutex::new(None),
             ffx_error: None,
+            dlss: Mutex::new(None),
+            dlss_error: None,
+            active: ActiveBackend::None,
             reset: true,
         }
     }
@@ -147,14 +188,14 @@ impl PostProcessStack {
         self.fsr3_force_reset = true;
     }
 
-    /// Prepares the official FSR context + inputs. Returns `false` (=> FSR 1 fallback) if inactive
-    /// or if the FFX upscaler is unavailable on this device.
+    /// Prepares the official temporal upscaler context (NVIDIA DLSS 4 or AMD FSR 3.1) + inputs.
+    /// Returns `false` (=> FSR 1 fallback) if inactive or unavailable on this device.
     pub(super) fn prepare_fsr3(
         &mut self,
         queue: &wgpu::Queue,
         inputs: &PostProcessInputs<'_>,
     ) -> bool {
-        if !inputs.quality.fsr3_temporal_active() || inputs.depth_multisampled {
+        if !inputs.quality.temporal_upscaler_active() || inputs.depth_multisampled {
             self.fsr3_force_reset = true;
             return false;
         }
@@ -165,39 +206,81 @@ impl PostProcessStack {
         let state = self
             .fsr3
             .get_or_insert_with(|| Fsr3State::new(&device, queue));
-        if state.ffx_error.is_some() {
-            return false;
-        }
         let (out_w, out_h) = (inputs.output_width.max(1), inputs.output_height.max(1));
         let render = (inputs.render_width.max(1), inputs.render_height.max(1));
         let mut realloc = false;
         if state.size != (out_w, out_h) || state.output.is_none() {
-            state.output = Some(output_tex(&device, out_w, out_h));
+            state.output = Some(output_tex(&device, queue, out_w, out_h));
             state.size = (out_w, out_h);
             realloc = true;
         }
         let (_, _, inverted) = upscaler_vk::depth_range_from_projection(&frame.proj);
-        let mut flags = ffx_abi::FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE
-            | ffx_abi::FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
-        if inverted {
-            flags |= ffx_abi::FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
-        }
-        let ffx = state
-            .ffx
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if ffx.as_ref().is_none_or(|f| {
-            f.max_render != render || f.display != (out_w, out_h) || f.flags != flags
-        }) {
-            *ffx = None;
-            match FfxUpscaler::new(&device, render, (out_w, out_h), flags) {
-                Ok(f) => *ffx = Some(f),
-                Err(e) => {
-                    tracing::warn!(error = %e, "official AMD FSR unavailable; using FSR 1");
-                    state.ffx_error = Some(e);
-                    return false;
+        let prev_active = state.active;
+        state.active = ActiveBackend::None;
+
+        if inputs.quality.dlss_active() && state.dlss_error.is_none() {
+            let dlss = state
+                .dlss
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mode = inputs.quality.fsr_mode;
+            if dlss.as_ref().is_none_or(|d| {
+                d.render != render || d.display != (out_w, out_h) || d.mode != mode
+            }) {
+                *dlss = None;
+                match DlssUpscaler::new(&device, queue, render, (out_w, out_h), mode, inverted) {
+                    Ok(d) => {
+                        *dlss = Some(d);
+                        state.active = ActiveBackend::Dlss;
+                        realloc = true;
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "official NVIDIA DLSS 4 unavailable; falling back to FSR 3.1");
+                        if std::env::var_os("VIBE_CS_NGX_LOG").is_some() {
+                            #[allow(clippy::print_stderr)]
+                            {
+                                eprintln!("[DLSS4 ERROR] render={render:?} out=({out_w},{out_h}) mode={mode:?}: {e}");
+                            }
+                        }
+                        state.dlss_error = Some(e);
+                    }
                 }
+            } else {
+                state.active = ActiveBackend::Dlss;
             }
+        }
+
+        if state.active == ActiveBackend::None {
+            if !upscaler_vk::fsr3_available() || state.ffx_error.is_some() {
+                return false;
+            }
+            let mut flags = ffx_abi::FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE
+                | ffx_abi::FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+            if inverted {
+                flags |= ffx_abi::FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
+            }
+            let ffx = state
+                .ffx
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if ffx.as_ref().is_none_or(|f| {
+                f.max_render != render || f.display != (out_w, out_h) || f.flags != flags
+            }) {
+                *ffx = None;
+                match FfxUpscaler::new(&device, render, (out_w, out_h), flags) {
+                    Ok(f) => *ffx = Some(f),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "official AMD FSR unavailable; using FSR 1");
+                        state.ffx_error = Some(e);
+                        return false;
+                    }
+                }
+                realloc = true;
+            }
+            state.active = ActiveBackend::Fsr3;
+        }
+
+        if prev_active != state.active {
             realloc = true;
         }
         if let Some(t) = self
@@ -230,8 +313,8 @@ impl PostProcessStack {
         true
     }
 
-    /// Builds motion / reactive inputs and runs the official FSR dispatch (with built-in RCAS);
-    /// returns the display-res HDR view for composite.
+    /// Builds motion / reactive inputs and runs the active temporal upscaler (NVIDIA DLSS 4 with
+    /// optional RCAS, or AMD FSR 3.1 with built-in RCAS); returns the display-res HDR view.
     pub(super) fn run_fsr3_pass<'a>(
         &'a self,
         encoder: &mut wgpu::CommandEncoder,
@@ -261,6 +344,42 @@ impl PostProcessStack {
                 reactive_out: &reactive.view,
             },
         );
+        if state.active == ActiveBackend::Dlss {
+            let dlss_in = DlssDispatchInputs {
+                color_view: inputs.hdr_view,
+                depth_view: inputs.depth_view,
+                motion_view: &motion.view,
+                reactive_view: &reactive.view,
+                output_view: out_view,
+                jitter_px: frame.jitter_px,
+                motion_vector_scale: [inputs.render_width as f32, inputs.render_height as f32],
+                render_size: (inputs.render_width, inputs.render_height),
+                frame_time_ms: FRAME_TIME_MS,
+                reset: state.reset,
+            };
+            let mut dlss = state
+                .dlss
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let res = dlss.as_mut().map_or(Err("dlss context missing".into()), |d| {
+                d.dispatch(queue, encoder, &dlss_in)
+            });
+            drop(dlss);
+            match res {
+                Ok(()) => {
+                    return self.run_rcas_only(
+                        encoder,
+                        queue,
+                        out_view,
+                        inputs.quality.fsr_sharpness,
+                    );
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "official NVIDIA DLSS 4 dispatch failed; FSR 1 this frame");
+                    return self.run_fsr1_pass(encoder, queue, inputs);
+                }
+            }
+        }
         let (near, far, _) = upscaler_vk::depth_range_from_projection(&frame.proj);
         let dispatch = FfxDispatchInputs {
             color: inputs.hdr_view.texture(),

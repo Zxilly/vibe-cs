@@ -1,7 +1,9 @@
-//! Official AMD FidelityFX upscaler backend (FFX API, Vulkan). All `unsafe` FFI lives here.
+//! Official AMD FidelityFX FSR 3.1 + NVIDIA DLSS 4 upscaler backends (Vulkan). All `unsafe` FFI lives here.
 #![allow(unsafe_code)]
 
 mod dispatch;
+#[cfg(all(windows, has_dlss_sdk))]
+mod dlss_dispatch;
 mod dlss_ngx;
 pub mod ffx_abi;
 mod fsr3_ffx;
@@ -9,7 +11,10 @@ mod loader;
 #[cfg(all(windows, has_dlss_sdk))]
 pub(crate) mod ngx_abi;
 
-pub use dlss_ngx::{DlssProbe, dlss_available, probe as probe_dlss};
+pub use dlss_ngx::{
+    DlssDispatchInputs, DlssProbe, DlssUpscaler, dlss_available, dlss_dispatch_stats,
+    last_dlss_info, probe as probe_dlss,
+};
 pub use fsr3_ffx::{FfxDispatchInputs, FfxUpscaler, depth_range_from_projection};
 
 /// True when the official AMD FSR 3.1 backend is usable (alias of [`official_fsr_available`]).

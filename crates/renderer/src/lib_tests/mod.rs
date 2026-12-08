@@ -184,8 +184,8 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
 
     log_inferno_diagnostics(&mut engine, &scene);
     let steady_avg_ms = run_inferno_benchmarks(&mut engine, a_eye, a_target);
-    let fsr3_png =
-        inferno_fsr3::run_inferno_fsr3_quality(&mut engine, &overview_snap, a_eye, a_target, &out_dir);
+    let (fsr3_png, dlss_png) =
+        inferno_fsr3::run_inferno_upscalers_quality(&mut engine, &overview_snap, a_eye, a_target, &out_dir);
 
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!(
@@ -207,7 +207,10 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
             png.file_name().and_then(|n| n.to_str()).unwrap_or("?")
         );
     }
-    for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png, &rust_png, &fsr3_png] {
+    for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png, &rust_png, &fsr3_png]
+        .into_iter()
+        .chain(dlss_png.as_ref())
+    {
         assert!(png.exists(), "missing {}", png.display());
         let meta = std::fs::metadata(png).expect("png metadata");
         assert!(

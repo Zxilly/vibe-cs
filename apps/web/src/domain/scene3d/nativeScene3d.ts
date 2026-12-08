@@ -5,8 +5,14 @@ import type { Scene3DMode } from './types';
 export type NativeQualityLevel = 'off' | 'medium' | 'high';
 export type NativeShadowMode = 'sun' | 'all';
 export type NativeMsaaSamples = 1 | 2 | 4;
-export type NativeFsrMode = 'off' | 'ultra-quality' | 'quality' | 'balanced' | 'performance';
-export type NativeUpscalerMethod = 'temporal' | 'spatial';
+export type NativeFsrMode =
+  | 'off'
+  | 'native-aa'
+  | 'ultra-quality'
+  | 'quality'
+  | 'balanced'
+  | 'performance';
+export type NativeUpscalerMethod = 'dlss' | 'temporal' | 'spatial';
 export type NativeFlashMode = 'observer' | 'inEye';
 
 export interface NativeRendererInfo {
@@ -16,6 +22,8 @@ export interface NativeRendererInfo {
   readonly pipelineCompileMs: number;
   readonly loadedMap: string | null;
   readonly mapUploadMs: number | null;
+  readonly fsr3Available?: boolean;
+  readonly dlssAvailable?: boolean;
 }
 
 export interface NativeRenderQuality {

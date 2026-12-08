@@ -44,6 +44,9 @@
       "../../../.deps/ffmpeg/bin/avutil-60.dll": "avutil-60.dll",
       "../../../.deps/ffmpeg/bin/swresample-6.dll": "swresample-6.dll",
       "../../../.deps/ffmpeg/bin/swscale-9.dll": "swscale-9.dll",
+      "../../../.deps/fsr3/bin/amd_fidelityfx_loader_vk.dll": "amd_fidelityfx_loader_vk.dll",
+      "../../../.deps/fsr3/bin/amd_fidelityfx_upscaler_vk.dll": "amd_fidelityfx_upscaler_vk.dll",
+      "../../../.deps/dlss/bin/nvngx_dlss.dll": "nvngx_dlss.dll",
       "../../../.deps/ffmpeg/LICENSE.txt": "licenses/ffmpeg-LGPL.txt",
       "../../../crates/demo/licenses/MPL-2.0.txt": "licenses/cs2parser-MPL-2.0.txt",
       "../../../.deps/hlae/v2.192.8/": "runtimes/hlae/v2.192.8/"

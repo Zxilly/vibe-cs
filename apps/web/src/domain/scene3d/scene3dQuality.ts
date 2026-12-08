@@ -1,17 +1,25 @@
-import { useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 
-import type {
-  NativeFsrMode,
-  NativeMsaaSamples,
-  NativeQualityLevel,
-  NativeRenderQuality,
-  NativeShadowMode,
-  NativeUpscalerMethod,
+import {
+  getNativeScene3DApi,
+  type NativeFsrMode,
+  type NativeMsaaSamples,
+  type NativeQualityLevel,
+  type NativeRenderQuality,
+  type NativeShadowMode,
+  type NativeUpscalerMethod,
 } from './nativeScene3d';
 
 export const SCENE3D_QUALITY_PRESET_NAMES = ['ultra', 'high', 'balanced', 'performance'] as const;
-export const SCENE3D_FSR_MODES = ['off', 'ultra-quality', 'quality', 'balanced', 'performance'] as const;
-export const SCENE3D_UPSCALER_METHODS = ['temporal', 'spatial'] as const;
+export const SCENE3D_FSR_MODES = [
+  'off',
+  'native-aa',
+  'ultra-quality',
+  'quality',
+  'balanced',
+  'performance',
+] as const;
+export const SCENE3D_UPSCALER_METHODS = ['dlss', 'temporal', 'spatial'] as const;
 export const SCENE3D_MSAA_SAMPLES = [1, 2, 4] as const;
 export const SCENE3D_QUALITY_LEVELS = ['off', 'medium', 'high'] as const;
 export const SCENE3D_SHADOW_MODES = ['sun', 'all'] as const;
@@ -41,6 +49,7 @@ export const SCENE3D_QUALITY_STORAGE_KEY = 'vibe-cs:scene3d-quality';
 
 const FSR_UPSCALE_RATIOS: Readonly<Record<Scene3DFsrMode, number>> = {
   off: 1.0,
+  'native-aa': 1.0,
   'ultra-quality': 1.3,
   quality: 1.5,
   balanced: 1.7,
@@ -88,7 +97,10 @@ export function fsrRenderScale(mode: Scene3DFsrMode): number {
 export function isFsr3TemporalActive(
   settings: Pick<Scene3DQualitySettings, 'fsr' | 'upscalerMethod'>,
 ): boolean {
-  return settings.fsr !== 'off' && settings.upscalerMethod === 'temporal';
+  return (
+    settings.fsr !== 'off'
+    && (settings.upscalerMethod === 'temporal' || settings.upscalerMethod === 'dlss')
+  );
 }
 
 export const SCENE3D_QUALITY_PRESETS: Readonly<Record<Scene3DQualityPreset, Scene3DQualitySettings>> =
@@ -357,4 +369,37 @@ export function subscribeScene3DQuality(listener: () => void): () => void {
 
 export function useScene3DQuality(): Scene3DQualitySettings {
   return useSyncExternalStore(subscribeScene3DQuality, getScene3DQuality, () => DEFAULT_SCENE3D_QUALITY);
+}
+
+export interface Scene3DUpscalerCapabilities {
+  readonly fsr3Available: boolean;
+  readonly dlssAvailable: boolean;
+}
+
+const DEFAULT_UPSCALER_CAPABILITIES: Scene3DUpscalerCapabilities = Object.freeze({
+  fsr3Available: true,
+  dlssAvailable: true,
+});
+
+export function useScene3DUpscalerCapabilities(): Scene3DUpscalerCapabilities {
+  const [caps, setCaps] = useState<Scene3DUpscalerCapabilities>(DEFAULT_UPSCALER_CAPABILITIES);
+  useEffect(() => {
+    const api = getNativeScene3DApi();
+    if (!api.available) return;
+    let active = true;
+    void api
+      .info()
+      .then((info) => {
+        if (!active) return;
+        setCaps({
+          fsr3Available: info.fsr3Available ?? true,
+          dlssAvailable: info.dlssAvailable ?? false,
+        });
+      })
+      .catch(() => undefined);
+    return () => {
+      active = false;
+    };
+  }, []);
+  return caps;
 }

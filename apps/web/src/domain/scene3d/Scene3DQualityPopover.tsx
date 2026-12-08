@@ -19,6 +19,7 @@ import {
   resetScene3DQuality,
   setScene3DQuality,
   useScene3DQuality,
+  useScene3DUpscalerCapabilities,
 } from './scene3dQuality';
 
 export interface Scene3DQualityPopoverProps {
@@ -33,12 +34,14 @@ export function Scene3DQualityPopover({
   className,
 }: Scene3DQualityPopoverProps) {
   const quality = useScene3DQuality();
+  const caps = useScene3DUpscalerCapabilities();
   const preset = detectScene3DQualityPreset(quality);
   const isDefault = quality === DEFAULT_SCENE3D_QUALITY;
   const fsrActive = quality.fsr !== 'off';
   const temporalActive = isFsr3TemporalActive(quality);
   const effectiveResolutionScale = fsrActive ? fsrRenderScale(quality.fsr) : quality.resolutionScale;
   const effectiveResolutionPercent = Math.round(effectiveResolutionScale * 100);
+  const upscalerBadge = quality.upscalerMethod === 'dlss' ? 'DLSS' : 'FSR';
 
   return (
     <Popover
@@ -105,6 +108,7 @@ export function Scene3DQualityPopover({
               }}
             >
               <option value="off"><Trans>关闭</Trans></option>
+              <option value="native-aa"><Trans>原生抗锯齿 (100%)</Trans></option>
               <option value="ultra-quality"><Trans>超高品质 (77%)</Trans></option>
               <option value="quality"><Trans>品质 (67%)</Trans></option>
               <option value="balanced"><Trans>平衡 (59%)</Trans></option>
@@ -127,8 +131,21 @@ export function Scene3DQualityPopover({
                   }
                 }}
               >
-                <option value="temporal"><Trans>FSR 3 时域</Trans></option>
-                <option value="spatial"><Trans>FSR 1 空间</Trans></option>
+                <option value="dlss" disabled={!caps.dlssAvailable}>
+                  {caps.dlssAvailable ? (
+                    <Trans>NVIDIA DLSS 4</Trans>
+                  ) : (
+                    <Trans>NVIDIA DLSS 4 (不可用)</Trans>
+                  )}
+                </option>
+                <option value="temporal" disabled={!caps.fsr3Available}>
+                  {caps.fsr3Available ? (
+                    <Trans>AMD FSR 3.1</Trans>
+                  ) : (
+                    <Trans>AMD FSR 3.1 (不可用)</Trans>
+                  )}
+                </option>
+                <option value="spatial"><Trans>AMD FSR 1 空间</Trans></option>
               </NativeSelect>
             )}
           </Field>
@@ -137,12 +154,12 @@ export function Scene3DQualityPopover({
         <Field
           label={
             fsrActive ? (
-              <Trans>渲染分辨率 ({effectiveResolutionPercent}% · FSR)</Trans>
+              <Trans>渲染分辨率 ({effectiveResolutionPercent}% · {upscalerBadge})</Trans>
             ) : (
               <Trans>渲染分辨率 ({effectiveResolutionPercent}%)</Trans>
             )
           }
-          hint={fsrActive ? <Trans>当前由 FSR 超级分辨率档位控制渲染分辨率。</Trans> : undefined}
+          hint={fsrActive ? <Trans>当前由超级分辨率档位控制渲染分辨率。</Trans> : undefined}
         >
           {() => (
             <Slider
@@ -172,7 +189,7 @@ export function Scene3DQualityPopover({
 
         <Field
           label={<Trans>多重采样抗锯齿</Trans>}
-          hint={temporalActive ? <Trans>启用 FSR 3 时域超分时自动关闭 MSAA。</Trans> : undefined}
+          hint={temporalActive ? <Trans>启用时域超分 (DLSS / FSR 3.1) 时自动关闭 MSAA。</Trans> : undefined}
         >
           {(control) => (
             <NativeSelect

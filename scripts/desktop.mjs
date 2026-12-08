@@ -2,6 +2,7 @@
 import process from 'node:process';
 import { bootstrapFfmpegSdk } from './bootstrap-ffmpeg-sdk.mjs';
 import { bootstrapHlae } from './bootstrap-hlae.mjs';
+import { bootstrapUpscalers } from './bootstrap-upscalers.mjs';
 import { buildDemoWorkerSidecar } from './build-demo-worker-sidecar.mjs';
 import { runPnpm } from './rust-env.mjs';
 
@@ -12,5 +13,6 @@ if (mode !== 'dev' && mode !== 'build') {
 
 bootstrapFfmpegSdk();
 bootstrapHlae();
+bootstrapUpscalers();
 buildDemoWorkerSidecar();
 runPnpm(['--filter', '@vibe-cs/desktop', mode, ...process.argv.slice(3)]);

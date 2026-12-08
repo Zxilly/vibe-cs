@@ -62,21 +62,28 @@ describe('Scene3DQualityPopover', () => {
     expect(screen.getByLabelText<HTMLSelectElement>('超分算法').value).toBe('temporal');
     expect(msaaSelect.disabled).toBe(true);
     expect(msaaSelect.value).toBe('1');
-    expect(screen.getByText('启用 FSR 3 时域超分时自动关闭 MSAA。')).toBeTruthy();
-    expect(screen.getByText('当前由 FSR 超级分辨率档位控制渲染分辨率。')).toBeTruthy();
+    expect(screen.getByText('启用时域超分 (DLSS / FSR 3.1) 时自动关闭 MSAA。')).toBeTruthy();
+    expect(screen.getByText('当前由超级分辨率档位控制渲染分辨率。')).toBeTruthy();
     expect(screen.getByRole('slider', { name: '渲染分辨率' }).getAttribute('data-disabled')).not.toBeNull();
+
+    fireEvent.change(screen.getByLabelText('超分算法'), { target: { value: 'dlss' } });
+    expect(getScene3DQuality().upscalerMethod).toBe('dlss');
+    expect(msaaSelect.disabled).toBe(true);
+    fireEvent.change(fsrSelect, { target: { value: 'native-aa' } });
+    expect(getScene3DQuality().fsr).toBe('native-aa');
+    expect(msaaSelect.disabled).toBe(true);
 
     fireEvent.change(screen.getByLabelText('超分算法'), { target: { value: 'spatial' } });
     expect(getScene3DQuality().upscalerMethod).toBe('spatial');
     expect(presetSelect.value).toBe('custom');
     expect(msaaSelect.disabled).toBe(false);
     expect(msaaSelect.value).toBe('2');
-    expect(screen.queryByText('启用 FSR 3 时域超分时自动关闭 MSAA。')).toBeNull();
+    expect(screen.queryByText('启用时域超分 (DLSS / FSR 3.1) 时自动关闭 MSAA。')).toBeNull();
 
     fireEvent.change(fsrSelect, { target: { value: 'off' } });
     expect(getScene3DQuality().fsr).toBe('off');
     expect(screen.queryByLabelText('超分算法')).toBeNull();
-    expect(screen.queryByText('当前由 FSR 超级分辨率档位控制渲染分辨率。')).toBeNull();
+    expect(screen.queryByText('当前由超级分辨率档位控制渲染分辨率。')).toBeNull();
     expect(screen.getByRole('slider', { name: '渲染分辨率' }).getAttribute('data-disabled')).toBeNull();
 
     fireEvent.change(msaaSelect, { target: { value: '4' } });

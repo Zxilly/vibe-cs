@@ -79,19 +79,23 @@ describe('scene3dQuality', () => {
     });
   });
 
-  it('maps FSR modes, upscaler methods, and auto-disables MSAA for FSR 3 temporal', () => {
+  it('maps FSR/DLSS modes, upscaler methods, and auto-disables MSAA for temporal upscalers', () => {
     expect(fsrUpscaleRatio('off')).toBe(1.0);
+    expect(fsrUpscaleRatio('native-aa')).toBe(1.0);
     expect(fsrUpscaleRatio('ultra-quality')).toBe(1.3);
     expect(fsrUpscaleRatio('quality')).toBe(1.5);
     expect(fsrUpscaleRatio('balanced')).toBe(1.7);
     expect(fsrUpscaleRatio('performance')).toBe(2.0);
+    expect(fsrRenderScale('native-aa')).toBe(1.0);
     expect(fsrRenderScale('performance')).toBe(0.5);
 
+    expect(isScene3DFsrMode('native-aa')).toBe(true);
     expect(isScene3DFsrMode('ultra-quality')).toBe(true);
     expect(isScene3DFsrMode('invalid')).toBe(false);
+    expect(isScene3DUpscalerMethod('dlss')).toBe(true);
     expect(isScene3DUpscalerMethod('temporal')).toBe(true);
     expect(isScene3DUpscalerMethod('spatial')).toBe(true);
-    expect(isScene3DUpscalerMethod('dlss')).toBe(false);
+    expect(isScene3DUpscalerMethod('xess')).toBe(false);
 
     setScene3DQuality(SCENE3D_QUALITY_PRESETS.balanced);
     expect(isFsr3TemporalActive(getScene3DQuality())).toBe(true);
@@ -108,7 +112,15 @@ describe('scene3dQuality', () => {
       upscalerMethod: 'temporal',
     });
 
-    setScene3DQuality({ upscalerMethod: 'spatial' });
+    setScene3DQuality({ fsr: 'native-aa', upscalerMethod: 'dlss' });
+    expect(isFsr3TemporalActive(getScene3DQuality())).toBe(true);
+    expect(toNativeRenderQuality(getScene3DQuality())).toMatchObject({
+      fsrMode: 'native-aa',
+      upscalerMethod: 'dlss',
+      msaaSamples: 1,
+    });
+
+    setScene3DQuality({ fsr: 'quality', upscalerMethod: 'spatial' });
     expect(detectScene3DQualityPreset(getScene3DQuality())).toBe('custom');
     expect(isFsr3TemporalActive(getScene3DQuality())).toBe(false);
     expect(toNativeRenderQuality(getScene3DQuality())).toMatchObject({

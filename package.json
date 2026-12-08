@@ -7,6 +7,7 @@
     "dev": "pnpm --filter @vibe-cs/web dev",
     "ffmpeg:bootstrap": "node scripts/bootstrap-ffmpeg-sdk.mjs",
     "hlae:bootstrap": "node scripts/bootstrap-hlae.mjs",
+    "upscalers:bootstrap": "node scripts/bootstrap-upscalers.mjs",
     "demo-worker:sidecar": "node scripts/build-demo-worker-sidecar.mjs",
     "bindings": "node scripts/generate-ts-bindings.mjs",
     "check:rust-format": "node scripts/check-rust-format.mjs",

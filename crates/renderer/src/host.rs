@@ -31,6 +31,8 @@ pub struct RendererInfo {
     pub pipeline_compile_ms: f64,
     pub loaded_map: Option<String>,
     pub map_upload_ms: Option<f64>,
+    pub fsr3_available: bool,
+    pub dlss_available: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -137,6 +139,8 @@ impl NativeViewportHost {
                     pipeline_compile_ms: engine.pipelines.compile_ms,
                     loaded_map: None,
                     map_upload_ms: None,
+                    fsr3_available: crate::upscaler_vk::fsr3_available(),
+                    dlss_available: crate::upscaler_vk::dlss_available(),
                 };
                 let _ = init_tx.send(Ok(init_info));
 
@@ -345,6 +349,8 @@ impl NativeViewportHost {
                 pipeline_compile_ms: 0.0,
                 loaded_map: None,
                 map_upload_ms: None,
+                fsr3_available: false,
+                dlss_available: false,
             },
             |g| g.clone(),
         )
@@ -478,6 +484,8 @@ fn apply_cmd(
                 pipeline_compile_ms: engine.pipelines.compile_ms,
                 loaded_map: engine.map_name.clone(),
                 map_upload_ms: *last_upload_ms,
+                fsr3_available: crate::upscaler_vk::fsr3_available(),
+                dlss_available: crate::upscaler_vk::dlss_available(),
             });
         }
         RenderCmd::Shutdown => return false,

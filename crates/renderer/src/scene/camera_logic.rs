@@ -1,6 +1,6 @@
 //! Snapshot camera resolution, cutaway clipping, weapon name mapping, and player ray picking.
 
-use glam::Vec3;
+use glam::{Quat, Vec3};
 
 use crate::{
     camera::{
@@ -48,17 +48,24 @@ pub fn resolve_camera_sample(pose: &RenderCameraSample) -> (Vec3, Vec3, Vec3, f3
     (eye, fwd, up, fov_y_deg)
 }
 
+/// CS2 follow-camera orbit target: the player's eased eye height above the origin, so third-person
+/// follow orbits the head / upper torso both standing and crouched.
+#[must_use]
+pub fn follow_camera_target(player: &RenderPlayerState) -> Vec3 {
+    source_to_world(player.position) + Vec3::Y * solve_pov_eye_height(player.duck, player.eye_offset_z)
+}
+
 fn build_pov_eye_override(player: &RenderPlayerState) -> EyeOverride {
     let foot = source_to_world(player.position);
     let eye_h = solve_pov_eye_height(player.duck, player.eye_offset_z);
     let eye = foot + Vec3::Y * eye_h;
-    let (yaw, pitch) = solve_pov_camera_angles(
-        player.yaw,
-        player.pitch,
-        player.aim_punch[0],
-        player.aim_punch[1],
-    );
+    let (yaw, pitch, roll) = solve_pov_camera_angles(player.yaw, player.pitch, player.aim_punch, player.view_punch);
     let fwd = source_angles_to_forward(yaw, pitch);
+    let up = if roll.abs() > 1e-4 {
+        Quat::from_axis_angle(fwd, roll.to_radians()) * Vec3::Y
+    } else {
+        Vec3::Y
+    };
     let item_def = player
         .weapon_item_def
         .and_then(|v| u16::try_from(v).ok())
@@ -69,7 +76,7 @@ fn build_pov_eye_override(player: &RenderPlayerState) -> EyeOverride {
     EyeOverride {
         eye,
         target: eye + fwd * 256.0,
-        up: Vec3::Y,
+        up,
         fov_y_deg,
     }
 }
@@ -95,8 +102,7 @@ pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot)
         CameraMode::Free => {}
         CameraMode::Follow => {
             if let Some(player) = selected_or_first_alive(snap) {
-                let foot = source_to_world(player.position);
-                let follow_pos = foot + Vec3::Y * 48.0;
+                let follow_pos = follow_camera_target(player);
                 if rig.followed_player_id.as_deref() != Some(player.id.as_str()) {
                     // First entry into Follow (or switched player): position camera behind & above target.
                     let fwd = source_angles_to_forward(player.yaw, 0.0);

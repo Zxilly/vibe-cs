@@ -76,6 +76,9 @@ pub struct FireEvent {
     pub seed: u32,
     /// World transform of the held weapon's `weapon_eject` / `shell_eject` attachment.
     pub eject_attachment_world: Option<Mat4>,
+    /// Emits the world-model muzzle point light (off for the POV shooter, who is lit by the
+    /// first-person viewmodel `muzzle_flash` light instead).
+    pub world_light: bool,
 }
 
 /// Bullet surface impact event.

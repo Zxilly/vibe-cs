@@ -75,9 +75,25 @@ fn compiles_pov_overlay_and_viewmodel_self_shadow_on_vulkan() {
 #[test]
 fn viewmodel_left_hand_bob_sway_scope_fov_and_flash_math_match_cs2() {
     // 1. Left-hand mirror flips determinant to -1, right-hand keeps +1.
-    let bob = solve_viewmodel_bob_and_sway(250.0, 0.0, false, 0.0, 90.0, -45.0, 0.15);
-    assert!(bob.x.abs() > 0.05);
-    assert!(bob.yaw_deg < 0.0);
+    let mut motion = ViewmodelMotionState::default();
+    let mut input = ViewmodelMotionInput {
+        player_id: "p1",
+        tick: 100.0,
+        tick_rate: 64.0,
+        wall_dt_sec: 0.0,
+        yaw_deg: 0.0,
+        pitch_deg: 0.0,
+        horizontal_speed: 250.0,
+        vertical_speed: 0.0,
+        on_ground: true,
+        duck: 0.0,
+    };
+    let _ = motion.step(&input);
+    input.tick = 110.0;
+    input.yaw_deg = 20.0;
+    let bob = motion.step(&input);
+    assert!(bob.x.abs() > 0.05, "{bob:?}");
+    assert!(bob.yaw_deg < 0.0, "{bob:?}");
     let rh = build_viewmodel_root_matrix(false, [2.0, -1.0, 0.5], CLASSIC_VIEWMODEL_PROFILE, bob);
     let lh = build_viewmodel_root_matrix(true, [2.0, -1.0, 0.5], CLASSIC_VIEWMODEL_PROFILE, bob);
     assert!(rh.determinant() > 0.99);

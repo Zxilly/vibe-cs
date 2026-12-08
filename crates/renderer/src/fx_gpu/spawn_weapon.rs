@@ -135,12 +135,14 @@ impl CombatFxSystem {
         } else {
             (110.0, 5.2)
         };
-        self.point_lights.push(DynamicPointLight {
-            center_world: ev.muzzle_pos_world + fwd * 4.0 + up * 2.0,
-            color: [1.0, 0.55, 0.22],
-            radius: light_radius,
-            intensity: light_intensity,
-        });
+        if ev.world_light {
+            self.point_lights.push(DynamicPointLight {
+                center_world: ev.muzzle_pos_world + fwd * 4.0 + up * 2.0,
+                color: [1.0, 0.55, 0.22],
+                radius: light_radius,
+                intensity: light_intensity,
+            });
+        }
 
         // Eject a round-persistent brass casing from the weapon eject attachment.
         self.spawn_brass_casing(ev);

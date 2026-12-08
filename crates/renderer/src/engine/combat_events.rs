@@ -11,7 +11,7 @@ use crate::{
         BombEvent, BombEventKind, BreakableEvent, CombatFrameInput, FireEvent,
         GrenadeDetonateEvent, GrenadeKind, HurtEvent, ImpactEvent, KillEvent,
     },
-    scene::{RenderCombatEvent, SceneFrameSnapshot},
+    scene::{RenderCombatEvent, SceneFrameSnapshot, active_pov_player},
 };
 
 use super::{
@@ -34,6 +34,7 @@ pub(super) fn emit_combat_events(
 ) {
     let kill_dedup = build_kill_dedup_set(&snapshot.events, tick);
     let mut max_ev_tick = session.last_emitted_event_tick;
+    let pov_shooter = active_pov_player(session.camera.mode, snapshot).map(|p| p.id.clone());
     for (e_idx, ev) in snapshot.events.iter().enumerate() {
         let seed = hash_u32(&(tick.to_bits(), e_idx as u32));
         match ev {
@@ -87,6 +88,7 @@ pub(super) fn emit_combat_events(
                         || lower.contains("elite")
                         || lower.contains("cz75a");
                     combat_input.fire_events.push(FireEvent {
+                        world_light: pov_shooter.as_deref() != Some(player_id.as_str()),
                         weapon: wname.to_owned(),
                         muzzle_pos_world: m.w_axis.truncate(),
                         muzzle_forward: fwd,

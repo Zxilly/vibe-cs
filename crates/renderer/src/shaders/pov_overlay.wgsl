@@ -1,8 +1,10 @@
 // CS2 First-Person POV Optics & Flashbang Overlay Shader (wgpu / Vulkan + DX12).
 // Entry points:
 // - `vs_fullscreen`: full-screen triangle with top-left (0, 0) -> bottom-right (1, 1) UVs.
-// - `fs_sniper_scope`: AWP / SSG08 / SCAR20 / G3SG1 scope mask, glass rim, sharp/blurred reticle.
-// - `fs_rifle_sight`: AUG / SG553 $ent_ironsight scope housing, vignette, and blurred red/green dot.
+// - `fs_sniper_scope`: AWP / SSG08 / SCAR20 / G3SG1 scope mask, curved-lens reticle with velocity /
+//   inaccuracy blur, specular glass sheen, and radial chromatic rim fringe.
+// - `fs_rifle_sight`: AUG / SG553 illuminated optic (ring + center dot) with glass vignette,
+//   look-lag parallax sway, and a masked/darkened eyepiece periphery.
 // - `fs_flash_overlay`: CS2 `csgo_flashbang_overlay_pc_50_ps` white blind + captured afterimage blend.
 
 struct PovOverlayUniforms {
@@ -16,6 +18,8 @@ struct PovOverlayUniforms {
     screen_fx: vec4<f32>,
     // x: damage source yaw relative to view (rad, +right), y: time_sec
     screen_fx_extra: vec4<f32>,
+    // xy: normalized look-lag sway [-1, 1] (x right, y up) for reticle parallax, zw: unused
+    optic_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> overlay: PovOverlayUniforms;
@@ -60,9 +64,13 @@ fn linear_to_srgb(c: vec3<f32>) -> vec3<f32> {
     return clamp(select(high, low, clamped <= vec3<f32>(0.0031308)), vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+// Soft upper-left glass sheen direction shared by both optics.
+const SHEEN_DIR: vec2<f32> = vec2<f32>(-0.6, -0.8);
+
 @fragment
 fn fs_sniper_scope(in: VertexOutput) -> @location(0) vec4<f32> {
     let opacity = overlay.scope_params.z;
+    let blur = overlay.scope_params.w;
     let center = in.uv - vec2<f32>(0.5);
     let p = center * overlay.scope_params.xy;
     let fw_p = max(fwidth(p), vec2<f32>(1e-6));
@@ -74,27 +82,42 @@ fn fs_sniper_scope(in: VertexOutput) -> @location(0) vec4<f32> {
     let lens_uv = clamp(p + vec2<f32>(0.5), vec2<f32>(0.0), vec2<f32>(1.0));
     let mask = textureSampleLevel(tex_scope_circle, samp_clamp, lens_uv, 0.0).a;
     let lens = textureSampleLevel(tex_scope_lens, samp_clamp, lens_uv, 0.0);
+    // r = 1 at the aperture rim.
+    let r = length(p) * 2.0;
 
     // Retain authored glass rim while leaving central scene un-dimmed.
-    let glass = lens.a * smoothstep(0.65, 0.97, length(p) * 2.0);
+    let glass = lens.a * smoothstep(0.65, 0.97, r);
+
+    // Lens curvature: the reticle is seen through a mildly barrel-magnified coordinate, and
+    // drifts against the look lag (parallax) before settling on the bore axis.
+    let curved = p * (1.0 - 0.06 * r * r) - overlay.optic_params.xy * 0.012;
 
     // Anti-aliased 1-pixel reticle lines.
-    let pixel_dist = abs(p) / fw_p;
+    let pixel_dist = abs(curved) / fw_p;
     let sharp = clamp(1.0 - min(pixel_dist.x, pixel_dist.y), 0.0, 1.0) * 0.65;
     var stroke = sharp;
-
-    let blur = overlay.scope_params.w;
     if (blur > 0.0) {
         let blur_w = max(overlay.extra_params.x, 1e-4);
-        let vert_uv = clamp(vec2<f32>(p.x / blur_w + 0.5, lens_uv.y), vec2<f32>(0.0), vec2<f32>(1.0));
-        let horz_uv = clamp(vec2<f32>(p.y / blur_w + 0.5, lens_uv.x), vec2<f32>(0.0), vec2<f32>(1.0));
+        let vert_uv = clamp(vec2<f32>(curved.x / blur_w + 0.5, lens_uv.y), vec2<f32>(0.0), vec2<f32>(1.0));
+        let horz_uv = clamp(vec2<f32>(curved.y / blur_w + 0.5, lens_uv.x), vec2<f32>(0.0), vec2<f32>(1.0));
         let vert = textureSampleLevel(tex_scope_line_blur, samp_clamp, vert_uv, 0.0).a;
         let horz = textureSampleLevel(tex_scope_line_blur, samp_clamp, horz_uv, 0.0).a;
         stroke = mix(sharp, max(vert, horz) * 0.70, blur);
     }
 
     let clear = (1.0 - mask) * (1.0 - stroke);
-    let premult_rgb = lens.rgb * glass * clear;
+    let inside = 1.0 - smoothstep(0.97, 1.0, r);
+
+    // Specular glass reflection: broad sheen plus a thin crescent highlight inside the rim.
+    let toward = max(dot(normalize(p + vec2<f32>(1e-5)), SHEEN_DIR), 0.0);
+    let sheen = smoothstep(0.15, 0.95, dot(p * 2.0, SHEEN_DIR)) * 0.05;
+    let crescent = smoothstep(0.80, 0.92, r) * (1.0 - smoothstep(0.92, 0.98, r)) * toward * 0.10;
+    // Radial chromatic fringe hugging the rim: warm outer edge, cool inner edge.
+    let warm = smoothstep(0.90, 0.96, r) * vec3<f32>(0.20, 0.05, 0.0);
+    let cool = smoothstep(0.84, 0.90, r) * (1.0 - smoothstep(0.90, 0.95, r)) * vec3<f32>(0.0, 0.05, 0.14);
+    let spec = (vec3<f32>(sheen + crescent) * vec3<f32>(0.85, 0.92, 1.0) + warm + cool) * inside;
+
+    let premult_rgb = lens.rgb * glass * clear + spec * clear * (1.0 - glass);
     let alpha = 1.0 - clear * (1.0 - glass);
     return vec4<f32>(premult_rgb, alpha) * opacity;
 }
@@ -105,27 +128,38 @@ fn fs_rifle_sight(in: VertexOutput) -> @location(0) vec4<f32> {
     let blur = overlay.scope_params.w;
     let center = in.uv - vec2<f32>(0.5);
     let p = center * overlay.scope_params.xy;
-    let fw = max(fwidth(p), vec2<f32>(1e-6));
+    let fw = max(fwidth(p).x, 1e-6);
 
     if (opacity <= 0.0) {
         return vec4<f32>(0.0);
     }
 
+    // Clean eyepiece mask (radius 0.5 lens units): the periphery is the darkened scope body.
     let radius = length(p);
-    let rim = smoothstep(0.46, 0.50, radius) * (1.0 - smoothstep(0.53, 0.64, radius));
-    let housing = rim * 0.30 + smoothstep(0.52, 0.84, radius) * 0.10;
+    let aperture = 1.0 - smoothstep(0.5 - fw, 0.5 + fw, radius);
+    let body = (1.0 - aperture) * mix(0.62, 0.9, smoothstep(0.5, 0.95, radius));
+    // Glass vignette toward the eyepiece edge.
+    let vignette = smoothstep(0.28, 0.5, radius) * 0.42 * aperture;
 
-    // Circular anti-aliased dot core + inaccuracy Gaussian blur & halo.
-    let pixels = length(p / fw);
-    let core_radius = max(0.95, 0.0038 / fw.x);
-    let core = 1.0 - smoothstep(core_radius - 0.5, core_radius + 0.5, pixels);
-    let sigma = core_radius * mix(0.65, 2.4, blur);
-    let blurred = exp(-0.5 * pow(pixels / max(sigma, 1e-4), 2.0));
-    let halo = exp(-0.5 * pow(pixels / max(sigma * 2.0 + core_radius, 1e-4), 2.0));
-    let dot_alpha = min(mix(core * 0.88, blurred * 0.29, blur) + halo * 0.15, 1.0);
-    let tint = mix(overlay.dot_color.rgb, vec3<f32>(1.0), core * 0.27 * (1.0 - blur));
-    let alpha = dot_alpha + housing * (1.0 - dot_alpha);
-    return vec4<f32>(tint * dot_alpha, alpha) * opacity;
+    // Illuminated reticle (ring + center dot) with parallax drift against the look lag.
+    let rp = p - overlay.optic_params.xy * 0.035;
+    let rr = length(rp);
+    let soft = fw * (1.0 + 3.0 * blur);
+    let ring_half = max(0.0045, fw * 0.75);
+    let ring = 1.0 - smoothstep(ring_half - soft * 0.5, ring_half + soft * 0.5, abs(rr - 0.075));
+    let dot_r = max(0.0085, fw * 1.2);
+    let core = 1.0 - smoothstep(dot_r - soft * 0.5, dot_r + soft * 0.5, rr);
+    let glow = exp(-0.5 * pow(rr / (dot_r * 2.5 + soft), 2.0)) * mix(0.12, 0.22, blur);
+    let reticle = min(max(ring * mix(0.9, 0.55, blur), core) + glow, 1.0) * aperture;
+    let tint = mix(overlay.dot_color.rgb, vec3<f32>(1.0), core * 0.3 * (1.0 - blur));
+
+    // Subtle specular glass sheen inside the eyepiece.
+    let sheen = smoothstep(0.1, 0.5, dot(p, SHEEN_DIR)) * 0.04 * aperture;
+
+    let dark = clamp(body + vignette, 0.0, 1.0);
+    let rgb = tint * reticle + vec3<f32>(sheen) * (1.0 - dark);
+    let alpha = dark + reticle * (1.0 - dark);
+    return vec4<f32>(rgb, alpha) * opacity;
 }
 
 @fragment

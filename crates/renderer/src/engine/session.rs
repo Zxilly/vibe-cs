@@ -17,7 +17,7 @@ use crate::{
     ragdoll::RagdollManager,
     scene::{RenderCombatEvent, SceneFrameSnapshot},
     smoke_gpu::VolumetricSmokeSystem,
-    viewmodel_gpu::{PovOverlayRenderer, ViewmodelRenderer},
+    viewmodel_gpu::{PovOverlayRenderer, ViewmodelMotionState, ViewmodelRenderer},
 };
 
 use super::{
@@ -63,7 +63,10 @@ pub struct ViewportSession {
     // Per-viewport timeline & action tracking for deterministic scrubbing
     pub(super) last_round: Option<u32>,
     pub(super) last_processed_tick: Option<f64>,
-    pub(super) last_pov_angles: Option<(f32, f32)>,
+    /// CS2 `cl_bob*` phase and exponential look-lag facing of the POV viewmodel.
+    pub(super) vm_motion: ViewmodelMotionState,
+    /// Previous frame's first-person `muzzle_flash` attachment in world space (POV muzzle light).
+    pub(super) pov_muzzle_world: Option<glam::Vec3>,
     pub(super) vm_action: ViewmodelActionState,
     pub(super) vm_clock: ViewmodelClock,
     /// Last seen `(active item, alive)` per third-person player, used to emit `Deploy`.
@@ -160,7 +163,8 @@ impl ViewportSession {
             probes_map_gen,
             last_round: None,
             last_processed_tick: None,
-            last_pov_angles: None,
+            vm_motion: ViewmodelMotionState::default(),
+            pov_muzzle_world: None,
             vm_action: ViewmodelActionState::default(),
             vm_clock: ViewmodelClock::default(),
             third_person_loadout: HashMap::new(),

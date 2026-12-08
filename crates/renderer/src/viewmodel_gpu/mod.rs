@@ -1,10 +1,11 @@
 //! First-person CS2 Viewmodel renderer (ViewmodelRenderer: 1024px FP arms/gloves + 2048px FP
 //! weapon, nmgraph clips, independent depth clear, left-hand mirror with flipped cull winding,
-//! aim-punch kick, velocity bob & look sway, and 2048×2048 viewmodel self-shadow map) and
+//! view-punch kick, CS2 `cl_bob*` bob & exponential look lag, and 2048×2048 viewmodel self-shadow map) and
 //! POV Optics & Flashbang Overlay pass (PovOverlayRenderer: sniper scope, AUG/SG553 red-dot
 //! \, and CS2 white flashbang blind + captured afterimage blend).
 
 mod helpers;
+mod motion;
 mod optics;
 mod pov_overlay;
 mod pov_overlay_pass;
@@ -13,14 +14,20 @@ mod renderer;
 mod screen_fx;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_motion;
 
 use glam::{Mat4, Vec4};
 
+pub use self::motion::{
+    CL_BOBAMT_LAT, CL_BOBAMT_VERT, CL_BOBCYCLE, CL_BOBUP, CS2_EYE_HEIGHT_DUCKED, CS2_EYE_HEIGHT_STANDING,
+    ViewmodelMotionInput, ViewmodelMotionState, WEAPON_RECOIL_SCALE, cs2_bob_phase, cs2_duck_eye_height,
+    cs2_viewmodel_bob, pov_muzzle_flash_light,
+};
 pub use self::optics::{
     PovFlashMode, PovOverlayState, PovWeaponOptics, PovZoomTransition, ViewmodelBobAndSway,
     pov_flash_alphas, pov_ironsight_opacity, pov_weapon_optics, pov_zoom_fov,
     should_hide_viewmodel_for_zoom, solve_pov_camera_angles, solve_pov_eye_height,
-    solve_viewmodel_bob_and_sway,
 };
 pub use self::pov_overlay::{PovOverlayRenderer, PovOverlayUniforms};
 pub use self::screen_fx::{

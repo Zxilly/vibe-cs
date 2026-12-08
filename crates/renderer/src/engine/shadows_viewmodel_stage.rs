@@ -15,7 +15,7 @@ use crate::{
         CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, POV_DAMAGE_INDICATOR_SEC, PovDamageHit,
         PovFlashMode, PovOverlayState, PovScreenState,
         ViewmodelFrameInput, ViewmodelProfile, should_hide_viewmodel_for_zoom,
-        solve_viewmodel_bob_and_sway,
+        ViewmodelMotionInput,
     },
 };
 
@@ -174,6 +174,12 @@ impl NativeSceneEngine {
         let tick = snapshot.tick;
         let tick_rate = snapshot.tick_rate.max(1.0);
         let round_num = snapshot.round_number;
+        if let Some(session) = self.sessions.get_mut(viewport_id) {
+            session.pov_muzzle_world = None;
+            if !is_pov {
+                session.vm_motion.reset();
+            }
+        }
 
         if is_pov && let Some(pov_p) = active_pov_player(camera_mode, snapshot) {
             let item_def = pov_p
@@ -190,6 +196,20 @@ impl NativeSceneEngine {
 
             let horiz_speed = pov_p.velocity[0].hypot(pov_p.velocity[1]);
             let move_norm = (horiz_speed / 250.0).clamp(0.0, 1.0);
+            let motion = &mut self.sessions.get_mut(viewport_id).expect("session exists").vm_motion;
+            let bob_sway = motion.step(&ViewmodelMotionInput {
+                player_id: &pov_p.id,
+                tick,
+                tick_rate,
+                wall_dt_sec: dt_sec,
+                yaw_deg: pov_p.yaw,
+                pitch_deg: pov_p.pitch,
+                horizontal_speed: horiz_speed,
+                vertical_speed: pov_p.velocity[2],
+                on_ground: pov_p.on_ground,
+                duck: pov_p.duck,
+            });
+            let look_sway = motion.look_sway();
             let flash_mode = match snapshot.flash_mode.unwrap_or_default() {
                 RenderFlashMode::Observer => PovFlashMode::Observer,
                 RenderFlashMode::InEye => PovFlashMode::InEye,
@@ -217,7 +237,10 @@ impl NativeSceneEngine {
                 weapon_item: item_def,
                 zoom_level: pov_p.zoom_level,
                 scope_alpha: if pov_p.zoom_level > 0 { 1.0 } else { 0.0 },
-                movement: move_norm,
+                // Crouching steadies the optic; airborne inaccuracy fully blurs the reticle.
+                movement: move_norm * (1.0 - 0.45 * pov_p.duck.clamp(0.0, 1.0)),
+                scope_inaccuracy: if pov_p.on_ground { 0.0 } else { 1.0 },
+                look_sway,
                 flash_remaining,
                 flash_max_alpha,
                 flash_duration: (pov_p.flash_duration > 0.0).then_some(pov_p.flash_duration),
@@ -273,27 +296,6 @@ impl NativeSceneEngine {
                     });
                     if let (Some(arms_m), Some(rig)) = (arms_model, self.anim_rig.as_ref()) {
                         let session = self.sessions.get_mut(viewport_id).expect("session exists");
-                        let (yaw_vel, pitch_vel) = if let Some((py, pp)) = session.last_pov_angles {
-                            let safe_dt = dt_sec.max(0.004);
-                            let mut dy = (pov_p.yaw - py + 540.0).rem_euclid(360.0) - 180.0;
-                            if dy < -180.0 {
-                                dy += 360.0;
-                            }
-                            (dy / safe_dt, (pov_p.pitch - pp) / safe_dt)
-                        } else {
-                            (0.0, 0.0)
-                        };
-                        session.last_pov_angles = Some((pov_p.yaw, pov_p.pitch));
-
-                        let bob_sway = solve_viewmodel_bob_and_sway(
-                            horiz_speed,
-                            pov_p.velocity[2],
-                            !pov_p.on_ground,
-                            pov_p.duck,
-                            yaw_vel,
-                            pitch_vel,
-                            elapsed_sec,
-                        );
                         let profile = ViewmodelProfile {
                             fov: pov_p
                                 .viewmodel_fov
@@ -351,7 +353,7 @@ impl NativeSceneEngine {
                             backdrop_yaw_rad: lighting.backdrop_yaw_rad,
                             charm_impulses,
                         };
-                        let _ = session.viewmodel.prepare(
+                        let visible = session.viewmodel.prepare(
                             &self.gpu,
                             &self.pipelines.actor_pbr,
                             &rig.kit,
@@ -360,6 +362,11 @@ impl NativeSceneEngine {
                             aperture.scene_aspect,
                             &vm_in,
                         );
+                        session.pov_muzzle_world = session
+                            .viewmodel
+                            .muzzle_attachment_eye
+                            .filter(|_| visible)
+                            .map(|m| camera_to_world.transform_point3(m.w_axis.truncate()));
                     }
                 }
             }

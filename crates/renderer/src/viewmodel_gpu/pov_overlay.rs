@@ -27,6 +27,8 @@ pub struct PovOverlayUniforms {
     pub screen_fx: [f32; 4],
     /// `[damage_view_yaw_rad, time_sec, 0.0, 0.0]`.
     pub screen_fx_extra: [f32; 4],
+    /// `[look_sway_x, look_sway_y, 0.0, 0.0]` optic reticle parallax.
+    pub optic_params: [f32; 4],
 }
 
 pub(super) struct SceneCopyTarget {
@@ -183,6 +185,7 @@ impl PovOverlayRenderer {
         let init = PovOverlayUniforms {
             scope_params: [1.0, 1.0, 0.0, 0.0],
             extra_params: [0.01, 0.0, 0.0, 0.0],
+            optic_params: [0.0; 4],
             dot_color: [0.32, 1.0, 0.09, 1.0],
             screen_fx: [0.0; 4],
             screen_fx_extra: [0.0; 4],

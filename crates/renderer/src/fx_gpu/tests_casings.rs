@@ -15,6 +15,7 @@ fn shot(seed: u32, eject: Option<Mat4>) -> FireEvent {
         is_bolt_action: false,
         seed,
         eject_attachment_world: eject,
+        world_light: true,
     }
 }
 

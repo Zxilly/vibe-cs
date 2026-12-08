@@ -106,6 +106,7 @@ impl PovOverlayRenderer {
                 dot_color: [dot_rgb[0], dot_rgb[1], dot_rgb[2], 1.0],
                 screen_fx: [0.0; 4],
                 screen_fx_extra: [0.0; 4],
+                optic_params: [state.look_sway[0], state.look_sway[1], 0.0, 0.0],
             };
             queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
             let bg = self.make_bind_group(
@@ -205,6 +206,7 @@ impl PovOverlayRenderer {
                 dot_color: [dot_rgb[0], dot_rgb[1], dot_rgb[2], 1.0],
                 screen_fx: [0.0; 4],
                 screen_fx_extra: [0.0; 4],
+                optic_params: [0.0; 4],
             };
             queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
             let bg = self.make_bind_group(device, &scene_copy.view, flash_view);

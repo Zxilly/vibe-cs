@@ -1,9 +1,10 @@
-//! POV weapon optics, zoom FOV transitions, eye height, bob/sway, and flashbang alpha math.
+//! POV weapon optics, zoom FOV transitions, eye height, recoil kick, and flashbang alpha math.
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use vibe_cs_source_assets::NativeIronsightOpacity;
 
 use super::helpers::smoothstep01;
+use super::motion::{WEAPON_RECOIL_SCALE, cs2_duck_eye_height};
 use super::{ITEM_AUG, ITEM_AWP, ITEM_G3SG1, ITEM_SCAR20, ITEM_SG553, ITEM_SSG08, POV_UNZOOMED_FOV};
 // ---------------------------------------------------------------------------
 // POV Optics, Bob/Sway, Eye Height, Aim Punch, and Flash Math
@@ -99,7 +100,8 @@ pub fn pov_ironsight_opacity(opacity: NativeIronsightOpacity, ironsight: f32) ->
     }
 }
 
-/// Resolves CS2 POV eye height in Source units (`64.093811` standing, `46.044968` crouched).
+/// Resolves CS2 POV eye height in Source units: the networked `m_vecViewOffset.z` when present
+/// (`45.5..=65.0`), otherwise the eased stand (`64.093811`) to duck (`46.044968`) curve.
 #[must_use]
 pub fn solve_pov_eye_height(duck: f32, duck_view_offset: Option<f32>) -> f32 {
     if let Some(off) = duck_view_offset
@@ -107,25 +109,23 @@ pub fn solve_pov_eye_height(duck: f32, duck_view_offset: Option<f32>) -> f32 {
     {
         return off;
     }
-    let d = if duck.is_finite() {
-        duck.clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    64.0 - 18.0 * d
+    cs2_duck_eye_height(duck)
 }
 
-/// Resolves POV camera angles with CS2 aim-punch applied (Source degrees, +pitch down).
+/// Resolves POV camera `(yaw, pitch, roll)` in Source degrees (+pitch down): networked aim punch
+/// scaled by CS2 `weapon_recoil_scale` plus the decaying `m_viewPunchAngle`.
 #[must_use]
 pub fn solve_pov_camera_angles(
     yaw_deg: f32,
     pitch_deg: f32,
-    aim_punch_pitch: f32,
-    aim_punch_yaw: f32,
-) -> (f32, f32) {
-    let yaw = (yaw_deg + aim_punch_yaw + 180.0).rem_euclid(360.0) - 180.0;
-    let pitch = (pitch_deg + aim_punch_pitch).clamp(-89.9, 89.9);
-    (yaw, pitch)
+    aim_punch: [f32; 2],
+    view_punch: [f32; 3],
+) -> (f32, f32, f32) {
+    let kick_pitch = aim_punch[0] * WEAPON_RECOIL_SCALE + view_punch[0];
+    let kick_yaw = aim_punch[1] * WEAPON_RECOIL_SCALE + view_punch[1];
+    let yaw = (yaw_deg + kick_yaw + 180.0).rem_euclid(360.0) - 180.0;
+    let pitch = (pitch_deg + kick_pitch).clamp(-89.9, 89.9);
+    (yaw, pitch, view_punch[2])
 }
 
 /// Camera-local viewmodel bob & sway displacement (Source units & degrees).
@@ -153,43 +153,6 @@ impl ViewmodelBobAndSway {
     }
 }
 
-/// Evaluates CS2 velocity bob, crouch dampening, air dip, and angular look sway.
-#[must_use]
-pub fn solve_viewmodel_bob_and_sway(
-    horizontal_speed: f32,
-    vertical_speed: f32,
-    airborne: bool,
-    duck: f32,
-    yaw_velocity_deg_per_sec: f32,
-    pitch_velocity_deg_per_sec: f32,
-    source_time_sec: f32,
-) -> ViewmodelBobAndSway {
-    let movement = (horizontal_speed / 250.0).clamp(0.0, 1.0);
-    let crouch = duck.clamp(0.0, 1.0);
-    let phase = std::f32::consts::TAU * 1.7 * source_time_sec;
-    let stride = if airborne {
-        0.0
-    } else {
-        movement * (1.0 - 0.55 * crouch)
-    };
-    let turn = (yaw_velocity_deg_per_sec / 360.0).clamp(-1.0, 1.0);
-    let look = (pitch_velocity_deg_per_sec / 360.0).clamp(-1.0, 1.0);
-    let air = if airborne {
-        (vertical_speed / 260.0).clamp(-1.0, 1.0)
-    } else {
-        0.0
-    };
-
-    ViewmodelBobAndSway {
-        x: 0.44 * stride * phase.sin() - 0.62 * turn,
-        y: 0.32 * stride * (2.0 * phase).cos() - 0.33 * look - 0.55 * air - 0.14 * crouch,
-        z: 0.28 * stride * (2.0 * phase).sin(),
-        yaw_deg: -1.8 * turn,
-        pitch_deg: 0.65 * stride * (2.0 * phase).sin() - 1.6 * look + 1.1 * air,
-        roll_deg: 0.85 * stride * phase.sin() - 1.2 * turn,
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PovFlashMode {
     #[default]
@@ -210,6 +173,8 @@ pub struct PovOverlayState {
     pub scope_inaccuracy: f32,
     /// Normalized movement speed `[0, 1]` driving peripheral/reticle blur.
     pub movement: f32,
+    /// Normalized look-lag sway `[-1, 1]` (`x` right, `y` up) driving optic reticle parallax.
+    pub look_sway: [f32; 2],
     /// Seconds of flash blind remaining.
     pub flash_remaining: f32,
     /// Peak CS2 flash alpha byte `[0, 255]`.

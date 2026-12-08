@@ -55,4 +55,7 @@ fn map_full_wgsl_uses_reference_detail_overlay() {
         assert!(SHADER.contains(needle), "map_full.wgsl missing `{needle}`");
     }
     assert!(!SHADER.contains("ov * mat.detail_tint.rgb"), "overlay detail must not apply the lightmapped-only tint");
+    // Reference loads detail colour with `loadTexture(index, false)`: sampled values stay encoded.
+    let features = include_str!("material_features.rs");
+    assert!(features.contains("get_tex(ci, false)"), "detail colour must bind a non-sRGB view");
 }

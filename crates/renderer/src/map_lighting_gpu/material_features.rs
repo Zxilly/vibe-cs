@@ -166,7 +166,7 @@ pub(super) fn apply_surface_and_water_features(
             // Shared slots: never clobber an active base normal / layer-2 AO / tint mask.
             if state.flags0 & 262_144 == 0
                 && let Some(ci) = det.color
-                && let Some(v) = get_tex(ci, !det.gamma22) {
+                && let Some(v) = get_tex(ci, false) {
                 state.tex_ao2 = v;
                 state.flags1 |= 4096;
             }

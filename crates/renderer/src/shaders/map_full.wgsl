@@ -481,6 +481,11 @@ fn hb_band_weight(diff: f32, pt: f32, raw_h: f32, soft: f32, mask_with_h: f32) -
     return clamp(cf2 * mix(0.5, raw_h, mask_with_h) * 2.0, 0.0, 1.0);
 }
 
+fn detail_srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
+    let x = max(c, vec3<f32>(0.0));
+    return select(pow((x + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4)), x / 12.92, x <= vec3<f32>(0.04045));
+}
+
 // tslDetailOverlay (968dc392 mapSurfaceResponse.ts): overlay in encoded albedo space, detail * 0.9961.
 fn detail_overlay(albedo: vec3<f32>, detail: vec3<f32>, gamma22: bool) -> vec3<f32> {
     let safe = max(albedo, vec3<f32>(0.0));
@@ -492,9 +497,7 @@ fn detail_overlay(albedo: vec3<f32>, detail: vec3<f32>, gamma22: bool) -> vec3<f
     if (gamma22) {
         return pow(ov, vec3<f32>(2.2));
     }
-    let lin_hi = pow((ov + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
-    let lin_lo = ov / 12.92;
-    return select(lin_hi, lin_lo, ov <= vec3<f32>(0.04045));
+    return detail_srgb_to_linear(ov);
 }
 
 // blendBand carry state: weight, signed paint, carried signed paint, under height, height difference.
@@ -1720,13 +1723,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             d_mask = d_mask * d_mask_tex;
         }
         if ((flags1 & 4096u) != 0u) {
-            // 968dc392 mapSurfaceResponse.ts: colorSample is used as sampled (gamma22 detail stays encoded).
+            // 968dc392 mapSurfaceResponse.ts loads detail textures with srgb=false: colorSample stays encoded.
             let d_raw = textureSample(tex_ao2, samp_repeat, d_uv).rgb;
             let d_gamma22 = (flags1 & 2048u) != 0u;
             let d_mode = mat.flags.w;
             if (d_mode == 5u) {
                 // Lightmapped: approximation retained (reference folds it into the lightmap term).
-                let d_col = select(d_raw, pow(max(d_raw, vec3<f32>(0.0)), vec3<f32>(2.2)), d_gamma22);
+                let d_col = select(detail_srgb_to_linear(d_raw), pow(max(d_raw, vec3<f32>(0.0)), vec3<f32>(2.2)), d_gamma22);
                 albedo = mix(albedo, albedo * mix(vec3<f32>(1.0), d_col * 2.0, mat.detail_params.x), clamp(d_mask, 0.0, 1.0));
             } else {
                 // detailAmount = blendFactor * max(mask, blendToFull); environment uses 1.0. No tint (lightmapped only).

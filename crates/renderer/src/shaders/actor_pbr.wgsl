@@ -94,12 +94,64 @@ struct ActorPbrMaterialUniforms {
 @group(0) @binding(5) var samp_shadow: sampler_comparison;
 @group(0) @binding(6) var<storage, read> skin_bones: array<mat4x4<f32>>;
 
-@group(1) @binding(0) var<uniform> probe_params: ActorProbeUniforms;
-@group(1) @binding(1) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
-@group(1) @binding(2) var probe_cube: texture_3d<f32>;
-@group(1) @binding(3) var probe_sun: texture_3d<f32>;
-@group(1) @binding(4) var probe_grid: texture_3d<f32>;
-@group(1) @binding(5) var probe_sampler: sampler;
+// Group 1 = shared map lighting layout (`create_map_lighting_bgl`, also map_full group 2).
+// Bindings 1-5 (map local IBL / BRDF LUT) are not referenced; actor IBL stays in group 2.
+struct GpuLocalLight {
+    pos_range: vec4<f32>,        // xyz = world pos (Y-up), w = range
+    color_shadow: vec4<f32>,     // rgb = linear intensity, w = baked_shadow_channel (-1 if none)
+    dir_kind: vec4<f32>,         // xyz = world dir (Y-up), w = kind (0=Barn,1=Omni,2=Rect,3=Spot)
+    right_half_w: vec4<f32>,     // xyz = world right, w = half_width
+    up_half_h: vec4<f32>,        // xyz = world up, w = half_height
+    proj_seg: vec4<f32>,         // x = near, y = shear_x, z = shear_y, w = segment_half_len
+    soft_skirts: vec4<f32>,      // x = 1-soft_x, y = 1-soft_y, z = far_skirt, w = near_skirt
+    cone_rough: vec4<f32>,       // x = angle_bias, y = angle_scale, z = roundness, w = min_roughness
+    illum_p0: vec4<f32>,         // illumination clip box plane 0 (world Y-up)
+    illum_p1: vec4<f32>,         // illumination clip box plane 1
+    illum_p2: vec4<f32>,         // illumination clip box plane 2
+    falloff_gates: vec4<f32>,    // xyz = falloff, w = packed gates (bit0=diff, bit1=spec, bits2..=cookie_layer)
+    weight_pad: vec4<f32>,       // x = active blend weight, y = has_illum_box (0/1), z = 0, w = 0
+};
+
+struct LightingUniforms {
+    // IBL grid metadata (Source space)
+    ibl_origin_cell: vec4<f32>,  // xyz = origin, w = cell_size
+    ibl_grid_meta: vec4<f32>,    // xyz = dims, w = columns
+    ibl_flags: vec4<f32>,        // x = has_local_ibl, y = max_mip, z = has_brdf_lut, w = local_light_count
+
+    // Gradient fog: x = -start/(end-start), y = 1/(end-start), z = max_opacity, w = exponent
+    grad_fog: vec4<f32>,
+    // Gradient fog height: x = -h_start/(h_end-h_start), y = 1/(h_end-h_start), z = h_exp, w = world_scale
+    grad_fog_height: vec4<f32>,
+    // Gradient fog color (linear rgb) + world_origin_y
+    grad_fog_color: vec4<f32>,
+
+    // Cubemap fog: x = -start/(end-start), y = 1/(end-start), z = exponent, w = max_opacity
+    cube_fog: vec4<f32>,
+    // Cubemap fog height: x, y, z = height band, w = lod_bias
+    cube_fog_height: vec4<f32>,
+    // Cubemap fog intensity (rgb) + max_lod (w)
+    cube_fog_intensity: vec4<f32>,
+    // World-to-fog-cube 3x3 rows (padded to vec4)
+    fog_cube_r0: vec4<f32>,
+    fog_cube_r1: vec4<f32>,
+    fog_cube_r2: vec4<f32>,
+
+    // Wet weather: x = coverage, y = drying, z = rain, w = ripples
+    wet_weather: vec4<f32>,
+    // x = wind_dir_rad, y = has_fog_cube, z = 0, w = 0
+    wet_extra: vec4<f32>,
+};
+
+@group(1) @binding(0) var<uniform> lighting: LightingUniforms;
+@group(1) @binding(6) var<storage, read> local_lights: array<GpuLocalLight>;
+@group(1) @binding(7) var light_cookies: texture_2d_array<f32>;
+@group(1) @binding(8) var fog_cube: texture_cube<f32>;
+@group(1) @binding(9) var<uniform> probe_params: ActorProbeUniforms;
+@group(1) @binding(10) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
+@group(1) @binding(11) var probe_cube: texture_3d<f32>;
+@group(1) @binding(12) var probe_sun: texture_3d<f32>;
+@group(1) @binding(13) var probe_grid: texture_3d<f32>;
+@group(1) @binding(14) var probe_sampler: sampler;
 
 struct ActorIblUniforms {
     // xyz = lookup grid origin (Source coords), w = cell size
@@ -531,6 +583,199 @@ fn sample_viewmodel_sun_shadow(
         sum = sum + textureSampleCompareLevel(viewmodel_shadow_tex, samp_shadow, tap_uv, ref_d);
     }
     return sum / 12.0;
+}
+
+// -- Baked local lights + map atmospheric fog (968dc392 playerMaterials.ts) --
+
+fn actor_local_soft_edge(p: vec2<f32>, core: vec2<f32>, roundness: f32) -> f32 {
+    if (roundness == 0.0) {
+        let t = vec2<f32>(1.0) - smoothstep(core, max(vec2<f32>(1.0), core + vec2<f32>(1e-5)), p);
+        return t.x * t.y;
+    }
+    let power = 2.0 / max(roundness, 1e-5);
+    let safe_p = max(p, vec2<f32>(1e-6));
+    let outer = pow(safe_p, vec2<f32>(power));
+    let outer_dist = pow(max(outer.x + outer.y, 1e-30), -1.0 / power);
+    let inner = pow(max(vec2<f32>(core.y, core.x) * safe_p, vec2<f32>(1e-6)), vec2<f32>(power));
+    let inner_dist = core.x * core.y * pow(max(inner.x + inner.y, 1e-30), -1.0 / power);
+    let sm = 1.0 - smoothstep(inner_dist, outer_dist, 1.0);
+    let hd = select(0.0, 1.0, outer_dist > 1.0);
+    return select(hd, sm, inner_dist < outer_dist);
+}
+
+fn actor_project_cookie(layer: i32, ndc: vec2<f32>) -> vec3<f32> {
+    let uv = vec2<f32>(-ndc.x, ndc.y) * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5);
+    return textureSampleLevel(light_cookies, samp_clamp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), layer - 1, 0.0).rgb;
+}
+
+// `evaluateBakedLocalLights`: returns base_diffuse * diffuse + specular * spec_scale. The player
+// path has no baked shadow channel, local shadow atlas or transmission term (unlike map_full).
+fn eval_actor_local_lights(
+    world_pos: vec3<f32>,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    roughness: f32,
+    f0: vec3<f32>,
+    base_diffuse: vec3<f32>,
+    spec_scale: f32,
+) -> vec3<f32> {
+    let count = min(u32(lighting.ibl_flags.w + 0.5), 16u);
+    var total_diffuse = vec3<f32>(0.0);
+    var total_specular = vec3<f32>(0.0);
+    let ndotv = clamp(dot(normal, view_dir), 0.0, 1.0);
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let lt = local_lights[i];
+        let weight = lt.weight_pad.x;
+        if (weight <= 0.0) { continue; }
+        if (lt.weight_pad.y > 0.5) {
+            let p4 = vec4<f32>(world_pos, 1.0);
+            if (abs(dot(lt.illum_p0, p4)) > 1.0 || abs(dot(lt.illum_p1, p4)) > 1.0 || abs(dot(lt.illum_p2, p4)) > 1.0) {
+                continue;
+            }
+        }
+        let delta = world_pos - lt.pos_range.xyz;
+        let range = lt.pos_range.w;
+        let kind = i32(round(lt.dir_kind.w));
+        let gates = i32(round(lt.falloff_gates.w));
+        let cookie_layer = gates >> 2u;
+        var light_dir = vec3<f32>(0.0);
+        var cookie = vec3<f32>(1.0);
+        var atten: f32 = 0.0;
+
+        if (kind == 0) {
+            // Barn light
+            let depth = dot(delta, lt.dir_kind.xyz);
+            if (depth > 0.0 && depth < range) {
+                let near_p = lt.proj_seg.x;
+                let inv_proj = select(1.0, near_p / (near_p + depth), near_p > 0.0);
+                let ndc = (vec2<f32>(dot(delta, lt.right_half_w.xyz), dot(delta, lt.up_half_h.xyz)) - lt.proj_seg.yz * depth)
+                    * inv_proj / max(vec2<f32>(lt.right_half_w.w, lt.up_half_h.w), vec2<f32>(1e-6));
+                let xy = abs(ndc);
+                if (max(xy.x, xy.y) < 1.0) {
+                    let z = select(depth / range, (depth * (near_p + range)) / (range * (near_p + depth)), near_p > 0.0);
+                    let far_fade = select(1.0, smoothstep(0.0, 1.0, (1.0 - z) * lt.soft_skirts.z), lt.soft_skirts.z > 0.0);
+                    let near_fade = select(1.0, smoothstep(0.0, 1.0, z * lt.soft_skirts.w), lt.soft_skirts.w > 0.0);
+                    let fade = far_fade * near_fade;
+                    if (cookie_layer > 0) {
+                        cookie = actor_project_cookie(cookie_layer, ndc);
+                    } else {
+                        cookie = vec3<f32>(actor_local_soft_edge(xy, lt.soft_skirts.xy, lt.cone_rough.z));
+                    }
+                    let beam = lt.dir_kind.xyz + lt.right_half_w.xyz * lt.proj_seg.y + lt.up_half_h.xyz * lt.proj_seg.z;
+                    if (near_p == 0.0) {
+                        light_dir = normalize(-beam);
+                        atten = fade;
+                    } else {
+                        let off = beam * near_p;
+                        let ray = -delta - off;
+                        let d2 = dot(ray, ray);
+                        light_dir = ray * inverseSqrt(max(d2, 1e-8));
+                        atten = fade / max(d2, dot(off, off));
+                    }
+                }
+            }
+        } else {
+            // Omni (1) / Rect (2) / Spot (3): linear cone ramp with segment-axis ray (no smoothstep).
+            let d2 = dot(delta, delta);
+            if (d2 < range * range && d2 >= 1e-8) {
+                let dist = sqrt(d2);
+                light_dir = -delta / dist;
+                var angle: f32 = 1.0;
+                if (lt.cone_rough.y != 0.0) {
+                    let half_seg = lt.proj_seg.w;
+                    var axis_ray = delta;
+                    if (half_seg > 0.0) {
+                        let right = lt.right_half_w.xyz;
+                        axis_ray = axis_ray - right * clamp(dot(delta, right), -half_seg, half_seg);
+                    }
+                    let cos_a = dot(lt.dir_kind.xyz, axis_ray) * inverseSqrt(max(dot(axis_ray, axis_ray), 1e-8));
+                    angle = clamp(lt.cone_rough.x + lt.cone_rough.y * cos_a, 0.0, 1.0);
+                }
+                if (lt.falloff_gates.x + lt.falloff_gates.y + lt.falloff_gates.z > 0.0) {
+                    let cd = max(dist, 1.0);
+                    atten = angle / max(dot(lt.falloff_gates.xyz, vec3<f32>(1.0, cd, cd * cd)), 1.0);
+                } else {
+                    let skirt = lt.soft_skirts.z;
+                    let fade = select(1.0, smoothstep(0.0, 1.0, (1.0 - dist / range) * skirt), skirt > 0.0);
+                    atten = (angle * fade) / max(d2, 1.0);
+                }
+                if (kind == 2 && cookie_layer > 0 && lt.right_half_w.w > 0.0 && lt.up_half_h.w > 0.0) {
+                    let ndc = vec2<f32>(dot(delta, lt.right_half_w.xyz), dot(delta, lt.up_half_h.xyz))
+                        / vec2<f32>(lt.right_half_w.w, lt.up_half_h.w);
+                    if (dot(delta, lt.dir_kind.xyz) <= 0.0 || any(abs(ndc) >= vec2<f32>(1.0))) {
+                        atten = 0.0;
+                    } else {
+                        cookie = actor_project_cookie(cookie_layer, ndc);
+                    }
+                }
+            }
+        }
+
+        if (atten <= 0.0) { continue; }
+        let ndotl = clamp(dot(normal, light_dir), 0.0, 1.0);
+        if (ndotl <= 0.0) { continue; }
+        let incident = lt.color_shadow.rgb * cookie * (atten * ndotl * weight);
+        if ((gates & 1) != 0) {
+            total_diffuse = total_diffuse + incident;
+        }
+        if ((gates & 2) != 0) {
+            let half_sum = light_dir + view_dir;
+            let h = half_sum * inverseSqrt(max(dot(half_sum, half_sum), 1e-8));
+            let ndoth = clamp(dot(normal, h), 0.0, 1.0);
+            let vdoth = clamp(dot(view_dir, h), 0.0, 1.0);
+            let perc = clamp(max(roughness, lt.cone_rough.w), 0.04, 1.0);
+            let a = perc * perc;
+            let k = min(a / ((1.0 - ndoth * ndoth) + a * a * ndoth * ndoth), 453.5);
+            let g = (perc + 1.0) * (perc + 1.0) * 0.125;
+            let smith = 0.25 / max(mix(g, 1.0, ndotl) * mix(g, 1.0, ndotv), 1e-4);
+            let edge = 1.0 - vdoth;
+            let e2 = edge * edge;
+            let fres = f0 + (vec3<f32>(1.0) - f0) * (e2 * e2 * edge);
+            total_specular = total_specular + incident * fres * (k * k * smith);
+        }
+    }
+    return base_diffuse * total_diffuse + total_specular * spec_scale;
+}
+
+fn actor_fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
+    if (h_band.z <= 0.0) { return 1.0; }
+    let base = max(h_band.x + h_band.y * altitude, 0.0);
+    return clamp(pow(base, max(h_band.z, 1e-5)), 0.0, 1.0);
+}
+
+// `applyMapFog`: gradient + height-attenuated cubemap fog, world actors only.
+fn apply_actor_map_fog(radiance: vec3<f32>, world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec3<f32> {
+    let ray = world_pos - eye_pos;
+    let world_scale = lighting.grad_fog_height.w;
+    let dist = length(ray) * world_scale;
+    let altitude = world_pos.y * world_scale + lighting.grad_fog_color.w;
+    var gradient: f32 = 0.0;
+    if (lighting.grad_fog.z > 0.0) {
+        let t = clamp(lighting.grad_fog.x + lighting.grad_fog.y * dist, 0.0, 1.0);
+        gradient = pow(t, max(lighting.grad_fog.w, 1e-5))
+            * actor_fog_height_amount(lighting.grad_fog_height.xyz, altitude)
+            * lighting.grad_fog.z;
+    }
+    var scatter = lighting.grad_fog_color.rgb * gradient;
+    var trans = 1.0 - gradient;
+    let dist_in = lighting.cube_fog.x + lighting.cube_fog.y * dist;
+    if (lighting.cube_fog.w > 0.0 && dist_in > 0.0 && dist > 0.0 && lighting.wet_extra.y > 0.5) {
+        let h_amt = actor_fog_height_amount(lighting.cube_fog_height.xyz, altitude);
+        if (h_amt > 0.0) {
+            let raw_amt = clamp(pow(dist_in, max(lighting.cube_fog.z, 1e-5)), 0.0, 1.0) * h_amt;
+            let opac = raw_amt * lighting.cube_fog.w;
+            let lod = lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * lighting.cube_fog_height.w, 0.0, 1.0);
+            let cube_dir = normalize(vec3<f32>(
+                dot(lighting.fog_cube_r0.xyz, ray),
+                dot(lighting.fog_cube_r1.xyz, ray),
+                dot(lighting.fog_cube_r2.xyz, ray),
+            ));
+            let cube_col = textureSampleLevel(fog_cube, samp_clamp, cube_dir, lod).rgb * lighting.cube_fog_intensity.rgb;
+            scatter = mix(scatter, cube_col, opac);
+            trans = trans * (1.0 - opac);
+        }
+    }
+    return radiance * trans + scatter;
 }
 
 @vertex
@@ -993,14 +1238,22 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let r_sum2 = r_sum * r_sum;
             let comp = vec3<f32>(1.0) + f0 * (r_sum2 * r_sum2 * ndotv * 0.125);
             direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl * comp * ao) * sun_energy;
+        } else if (is_viewmodel && (flags & FLAG_HAS_SKIN_SSS) != 0u) {
+            direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;
         } else {
             direct = (base_diffuse * (vec3<f32>(1.0) - fresnel) * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;
         }
     }
 
-    let dyn_light_pos = select(in.world_pos, frame.viewmodel_anchor.xyz, is_viewmodel);
-    let dyn_pt_light = evaluate_dynamic_point_lights(dyn_light_pos, shade_n);
-    var outgoing = indirect + direct + base_diffuse * dyn_pt_light + sticker_self_illum;
+    // Dynamic point lights + baked local lights at `worldPosition` (viewmodel: eye + rotated offset).
+    var dyn_pt_light = evaluate_dynamic_point_lights(world_pos, shade_n);
+    if (is_viewmodel && is_weapon) {
+        dyn_pt_light = dyn_pt_light * ao;
+    }
+    let local_lighting = eval_actor_local_lights(
+        world_pos, shade_n, view_dir, roughness, f0, base_diffuse, select(1.0, ao, is_weapon),
+    );
+    var outgoing = indirect + direct + base_diffuse * dyn_pt_light + local_lighting + sticker_self_illum;
 
     // Character distance contrast boost (400..1400 Source units, third-person world actors only).
     if (!is_viewmodel && (flags & FLAG_HAS_DISTANCE_CONTRAST) != 0u) {
@@ -1024,6 +1277,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     if ((flags & FLAG_IS_STATTRAK) != 0u) {
         outgoing = max(outgoing, albedo * 0.8);
+    }
+    if (!is_viewmodel) {
+        outgoing = apply_actor_map_fog(outgoing, world_pos, frame.eye_pos.xyz);
     }
 
     return vec4<f32>(max(outgoing, vec3<f32>(0.0)), out_alpha);

@@ -10,10 +10,10 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     actor_cosmetics_gpu::{ActorCosmeticsCache, ActorPbrFrameUniforms, GpuCosmeticModel},
-    actor_probes_gpu::ActorProbesGpu,
     animation_rig::AnimRig,
     gpu::{GpuContext, GpuError},
     map_gpu::{GpuMapScene, upload_fallback_textures},
+    map_lighting_gpu::upload_fallback_actor_lighting,
     pipelines::{DEPTH_FORMAT, PipelineSet, PrimitiveFrameUniforms},
     scene::{
         SceneFrameSnapshot, apply_camera_for_snapshot, pick_player, reset_camera_for_snapshot,
@@ -47,7 +47,7 @@ impl NativeSceneEngine {
             &pipelines.map_full.material_bgl,
             &pipelines.actor_pbr.material_bgl,
         );
-        let fallback_actor_probes = ActorProbesGpu::empty(&gpu, &pipelines.actor_pbr.probes_bgl);
+        let fallback_actor_lighting = upload_fallback_actor_lighting(&gpu, &pipelines.map_full);
 
         let fallbacks = upload_fallback_textures(&gpu.device, &gpu.queue);
         let dummy_depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -172,7 +172,7 @@ impl NativeSceneEngine {
             default_t_agent: None,
             default_weapons: HashMap::new(),
             cosmetics_cache: ActorCosmeticsCache::new(COSMETICS_CACHE_CAPACITY),
-            fallback_actor_probes,
+            fallback_actor_lighting,
             actor_frame_uniform_buf,
             actor_bones_buf,
             actor_bones_cap: initial_bone_cap,

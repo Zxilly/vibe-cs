@@ -44,11 +44,10 @@ use vibe_cs_source_assets::{Cs2AssetStore, NativeUtilitySprites};
 
 use crate::{
     actor_cosmetics_gpu::{ActorCosmeticsCache, GpuCosmeticModel},
-    actor_probes_gpu::ActorProbesGpu,
     animation_rig::AnimRig,
     gpu::GpuContext,
     map_gpu::GpuMapScene,
-    map_lighting_gpu::BatchVisibilityResult,
+    map_lighting_gpu::{BatchVisibilityResult, GpuMapLighting},
     pipelines::PipelineSet,
     scene::{cutaway_clip_plane, is_pov_mode},
     shadows_gpu::{ShadowActorRenderList, ShadowCosmeticDraw, ShadowSystem},
@@ -89,7 +88,7 @@ pub struct NativeSceneEngine {
     pub(super) default_t_agent: Option<GpuCosmeticModel>,
     pub(super) default_weapons: HashMap<String, GpuCosmeticModel>,
     pub(super) cosmetics_cache: ActorCosmeticsCache,
-    pub(super) fallback_actor_probes: ActorProbesGpu,
+    pub(super) fallback_actor_lighting: GpuMapLighting,
     pub(super) actor_frame_uniform_buf: wgpu::Buffer,
     pub(super) actor_bones_buf: wgpu::Buffer,
     pub(super) actor_bones_cap: usize,

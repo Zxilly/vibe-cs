@@ -15,6 +15,8 @@ use super::{ActorIblResources, ActorPbrVariant, ActorVertexFull, GpuCosmeticDraw
 pub struct ActorPbrPipelines {
     pub frame_bgl: wgpu::BindGroupLayout,
     pub probes_bgl: wgpu::BindGroupLayout,
+    /// `@group(1)`: shared map lighting layout (fog, local lights, cookies, actor probes 9-14).
+    pub lighting_bgl: wgpu::BindGroupLayout,
     pub material_bgl: wgpu::BindGroupLayout,
     pub shadow_depth_double: wgpu::RenderPipeline,
     active_ibl: ActorIblResources,
@@ -132,6 +134,7 @@ impl ActorPbrPipelines {
         });
 
         let probes_bgl = create_actor_probes_bgl(device);
+        let lighting_bgl = crate::map_lighting_gpu::create_map_lighting_bgl(device);
 
         let material_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("actor-pbr-mat-bgl"),
@@ -206,7 +209,7 @@ impl ActorPbrPipelines {
             label: Some("actor-pbr-pl"),
             bind_group_layouts: &[
                 Some(&frame_bgl),
-                Some(&probes_bgl),
+                Some(&lighting_bgl),
                 Some(&material_bgl),
                 Some(shadow_bgl),
             ],
@@ -259,6 +262,7 @@ impl ActorPbrPipelines {
         let mut set = Self {
             frame_bgl,
             probes_bgl,
+            lighting_bgl,
             material_bgl,
             shadow_depth_double,
             active_ibl,

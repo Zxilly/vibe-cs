@@ -21,6 +21,7 @@ mod ambient_particles;
 mod ambient_ropes;
 mod ibl;
 mod lighting;
+mod lighting_layout;
 mod local_lights;
 mod material_features;
 mod material_upload;
@@ -29,6 +30,8 @@ mod pipelines;
 mod sky_effects;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_actor_lighting;
 #[cfg(test)]
 mod tests_ambient_water;
 #[cfg(test)]
@@ -47,6 +50,7 @@ pub const MAX_ACTIVE_LOCAL_LIGHTS: usize = 16;
 pub use ambient_particle_builder::{AmbientParticleCpuData, build_ambient_particle_data};
 pub use ambient_particle_styles::AmbientParticleStyle;
 pub use ambient_particles::GpuAmbientParticles;
+pub use lighting_layout::{create_map_lighting_bgl, fallback_native_lighting, upload_fallback_actor_lighting};
 pub use ambient_ropes::{GpuAmbientRopes, rope_catenary, sample_map_wind};
 pub use lighting::GpuMapLighting;
 pub use material_upload::{ExtendedDrawBucket, GpuMapMaterialExtended};

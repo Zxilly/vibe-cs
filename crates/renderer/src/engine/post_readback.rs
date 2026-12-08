@@ -41,7 +41,7 @@ impl NativeSceneEngine {
         let probes = self
             .map
             .as_ref()
-            .map_or(&self.fallback_actor_probes, |m| &m.actor_probes);
+            .map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
         let shadow_bg = self.shadows.bind_group();
 
         let session = self.sessions.get(viewport_id).expect("session exists");
@@ -144,7 +144,7 @@ impl NativeSceneEngine {
                     &mut pass,
                     &self.pipelines.actor_pbr,
                     &self.actor_frame_bg,
-                    &probes.bind_group,
+                    probes,
                     shadow_bg,
                     shadow_cosmetic_draws,
                     samples,
@@ -272,7 +272,7 @@ impl NativeSceneEngine {
             let probes = self
                 .map
                 .as_ref()
-                .map_or(&self.fallback_actor_probes, |m| &m.actor_probes);
+                .map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
             let shadow_bg = self.shadows.bind_group();
             let wpn_m = pov_wpn_ref.and_then(|r| self.resolve_model_ref(r));
             let session = self.sessions.get(viewport_id).expect("session exists");

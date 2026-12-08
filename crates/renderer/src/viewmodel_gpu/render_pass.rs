@@ -7,7 +7,6 @@ use crate::{
     actor_cosmetics_gpu::{
         ActorPbrFrameUniforms, ActorPbrPipelines, CharmSwingSolver, GpuCosmeticModel,
     },
-    actor_probes_gpu::ActorProbesGpu,
     camera::{perspective_rh, source_horizontal_to_vertical_fov_deg},
     gpu::GpuContext,
 };
@@ -318,7 +317,7 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
         resolve_target: Option<&wgpu::TextureView>,
         depth_view: &wgpu::TextureView,
         pipelines: &ActorPbrPipelines,
-        probes: &ActorProbesGpu,
+        probes: &wgpu::BindGroup,
         shadow_bg: &wgpu::BindGroup,
         arms: &GpuCosmeticModel,
         weapon: Option<&GpuCosmeticModel>,
@@ -356,7 +355,7 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
             pass.set_scissor_rect(vx, vy, vw, vh);
         }
         pass.set_bind_group(0, &self.frame_bg, &[]);
-        pass.set_bind_group(1, &probes.bind_group, &[]);
+        pass.set_bind_group(1, probes, &[]);
         pass.set_bind_group(3, shadow_bg, &[]);
 
         // Draw opaque passes first, then blended/additive glass scopes & lenses.

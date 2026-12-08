@@ -82,32 +82,12 @@ impl MapFullPipelines {
             },
             count: None,
         };
-        let storage_ro = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only: true },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
         let tex2d = |binding: u32, vis: wgpu::ShaderStages, filterable: bool| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: vis,
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Float { filterable },
                 view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let tex3d = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                view_dimension: wgpu::TextureViewDimension::D3,
                 multisampled: false,
             },
             count: None,
@@ -178,50 +158,7 @@ impl MapFullPipelines {
         });
 
         // Group 2: Local IBL + Baked Local Lights + Fog + Wet Weather
-        let lighting_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("map-full-lighting-bgl"),
-            entries: &[
-                ubo(0, wgpu::ShaderStages::FRAGMENT),
-                tex2d(1, wgpu::ShaderStages::FRAGMENT, true), // ibl_atlas (Rgb9e5Ufloat)
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Uint,
-                        view_dimension: wgpu::TextureViewDimension::D3,
-                        multisampled: false,
-                    },
-                    count: None,
-                }, // ibl_grid (Rg32Uint 3D)
-                storage_ro(3), // ibl_probe_indices
-                storage_ro(4), // ibl_probes
-                tex2d(5, wgpu::ShaderStages::FRAGMENT, true), // brdf_lut (Rg16Float)
-                storage_ro(6), // local_lights
-                wgpu::BindGroupLayoutEntry {
-                    binding: 7,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2Array,
-                        multisampled: false,
-                    },
-                    count: None,
-                }, // light_cookies (2D array)
-                tex_cube(8), // fog_cube
-                // 6-direction actor light probes (pixel/foliage probes + no-lightmap props)
-                ubo(9, wgpu::ShaderStages::FRAGMENT), // probe_params
-                storage_ro(10),                       // probe_boxes
-                tex3d(11),                            // probe_cube
-                tex3d(12),                            // probe_sun
-                tex3d(13),                            // probe_grid
-                wgpu::BindGroupLayoutEntry {
-                    binding: 14,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                }, // probe_sampler
-            ],
-        });
+        let lighting_bgl = super::lighting_layout::create_map_lighting_bgl(device);
 
         let map_full_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("map-full-pl"),

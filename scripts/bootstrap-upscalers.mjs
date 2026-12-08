@@ -25,7 +25,7 @@ const DLSS_RAW = `https://raw.githubusercontent.com/NVIDIA/DLSS/${DLSS_TAG}`;
 const DLSS_MEDIA = DLSS_RAW;
 const DLSS_FILES = [
   { url: `${DLSS_MEDIA}/lib/Windows_x86_64/rel/nvngx_dlss.dll`, dest: 'bin/nvngx_dlss.dll', minBytes: 10_000_000 },
-  { url: `${DLSS_MEDIA}/lib/Windows_x86_64/x64/nvsdk_ngx_d.lib`, dest: 'lib/nvsdk_ngx_d.lib', minBytes: 500_000 },
+  { url: `${DLSS_MEDIA}/lib/Windows_x86_64/x64/nvsdk_ngx_s.lib`, dest: 'lib/nvsdk_ngx_s.lib', minBytes: 500_000 },
   { url: `${DLSS_RAW}/include/nvsdk_ngx.h`, dest: 'include/nvsdk_ngx.h', minBytes: 512 },
   { url: `${DLSS_RAW}/include/nvsdk_ngx_defs.h`, dest: 'include/nvsdk_ngx_defs.h', minBytes: 512 },
   { url: `${DLSS_RAW}/include/nvsdk_ngx_defs_vk.h`, dest: 'include/nvsdk_ngx_defs_vk.h', minBytes: 256 },

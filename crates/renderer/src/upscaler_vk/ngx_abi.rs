@@ -1,6 +1,6 @@
 //! Exact `#[repr(C)]` bindings for the NVIDIA NGX (DLSS) Vulkan SDK v310.9.16
 //! (`.deps/dlss/include/nvsdk_ngx_defs.h`, `nvsdk_ngx_vk.h`, `nvsdk_ngx_params.h`), linked statically
-//! from `nvsdk_ngx_d.lib`, plus shared path / logging helpers used by every NGX entry point.
+//! from `nvsdk_ngx_s.lib`, plus shared path / logging helpers used by every NGX entry point.
 #![allow(non_snake_case)]
 
 use std::{

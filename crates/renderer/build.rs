@@ -11,13 +11,13 @@ fn main() {
     let dlss_dir = env::var_os("VIBE_CS_DLSS_DIR")
         .map_or_else(|| manifest.join("..").join("..").join(".deps").join("dlss"), PathBuf::from);
     let lib_dir = dlss_dir.join("lib");
-    let lib = lib_dir.join("nvsdk_ngx_d.lib");
+    let lib = lib_dir.join("nvsdk_ngx_s.lib");
     println!("cargo:rerun-if-changed={}", lib.display());
     let target = env::var("TARGET").unwrap_or_default();
     if target.ends_with("windows-msvc") && lib.is_file() {
         println!("cargo:rustc-cfg=has_dlss_sdk");
         println!("cargo:rustc-link-search=native={}", lib_dir.display());
-        println!("cargo:rustc-link-lib=static=nvsdk_ngx_d");
+        println!("cargo:rustc-link-lib=static=nvsdk_ngx_s");
         for sys in ["advapi32", "user32", "ole32", "shell32", "version"] {
             println!("cargo:rustc-link-lib=dylib={sys}");
         }

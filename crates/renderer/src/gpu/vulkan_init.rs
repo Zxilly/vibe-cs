@@ -258,7 +258,7 @@ mod ngx {
 }
 
 /// NVIDIA NGX Vulkan extension-requirement queries (`nvsdk_ngx_vk.h`), linked statically from
-/// `nvsdk_ngx_d.lib` when `build.rs` finds the SDK.
+/// `nvsdk_ngx_s.lib` (static CRT `/MT`, matching Tauri's `static_vcruntime`) when `build.rs` finds the SDK.
 #[cfg(all(windows, has_dlss_sdk))]
 mod ngx {
     use std::{

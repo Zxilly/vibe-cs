@@ -18,10 +18,9 @@ pub(super) struct OffscreenTargets {
     pub(super) opaque_color_tex: wgpu::Texture,
     pub(super) opaque_color_view: wgpu::TextureView,
     pub(super) opaque_depth_view: wgpu::TextureView,
-    pub(super) depth_tex: wgpu::Texture,
     pub(super) depth_view: wgpu::TextureView,
-    pub(super) resolved_depth_tex: wgpu::Texture,
-    pub(super) resolved_depth_view: wgpu::TextureView,
+    /// Single-sample depth resolve (MSAA only); see [`OffscreenTargets::sampled_depth_view`].
+    pub(super) resolved_depth_view: Option<wgpu::TextureView>,
     pub(super) vm_depth_view: wgpu::TextureView,
     pub(super) fire_bloom_width: u32,
     pub(super) fire_bloom_height: u32,
@@ -30,6 +29,14 @@ pub(super) struct OffscreenTargets {
     pub(super) output_tex: wgpu::Texture,
     pub(super) output_view: wgpu::TextureView,
     pub(super) staging_buf: wgpu::Buffer,
+}
+
+impl OffscreenTargets {
+    /// Single-sample scene depth for depth-sampling passes (fire, combat FX, smoke): the scene
+    /// depth itself at 1x, the MSAA resolve target otherwise.
+    pub(super) fn sampled_depth_view(&self) -> &wgpu::TextureView {
+        self.resolved_depth_view.as_ref().unwrap_or(&self.depth_view)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -170,28 +177,29 @@ pub(super) fn create_offscreen_targets(
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_SRC,
+            | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
     let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let resolved_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("scene-depth-resolved"),
-        size: render_size,
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
+    // MSAA only: single-sample depth resolve target sampled by fire/FX/smoke. At 1x those
+    // consumers sample `depth_view` directly (read-only attachment in Pass 3), so no copy.
+    let resolved_depth_view = (sample_count > 1).then(|| {
+        device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("scene-depth-resolved"),
+                size: render_size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: DEPTH_FORMAT,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
     });
-    let resolved_depth_view =
-        resolved_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     let vm_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("viewmodel-depth"),
@@ -275,9 +283,7 @@ pub(super) fn create_offscreen_targets(
         opaque_color_tex,
         opaque_color_view,
         opaque_depth_view,
-        depth_tex,
         depth_view,
-        resolved_depth_tex,
         resolved_depth_view,
         vm_depth_view,
         fire_bloom_width,

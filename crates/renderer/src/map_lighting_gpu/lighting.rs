@@ -10,7 +10,8 @@ use crate::{
 };
 
 use super::{
-    GpuLocalLight, LightingUniforms, MAX_ACTIVE_LOCAL_LIGHTS, MapFullPipelines,
+    CLUSTER_COUNT, GpuLocalLight, LightClusterGrid, LightingUniforms, MAX_ACTIVE_LOCAL_LIGHTS,
+    MapFullPipelines,
     extract_frustum_planes,
     ibl::{upload_bc6h_cube, upload_brdf_lut, upload_local_ibl},
     local_lights::{build_lighting_uniforms, upload_local_lights_and_cookies},
@@ -36,6 +37,8 @@ pub struct GpuMapLighting {
     pub uniform_buf: wgpu::Buffer,
     pub sky_uniform_buf: wgpu::Buffer,
     pub local_lights_buf: wgpu::Buffer,
+    /// Froxel cluster grid (`array<vec4<u32>, CLUSTER_COUNT>` of byte-packed light slots).
+    pub light_clusters_buf: wgpu::Buffer,
     pub lighting_bg: wgpu::BindGroup,
     pub sky_lighting_bg: wgpu::BindGroup,
     pub has_local_ibl: bool,
@@ -44,7 +47,8 @@ pub struct GpuMapLighting {
     pub total_local_lights: usize,
     pub active_local_light_count: usize,
     all_lights: Vec<CachedLocalLight>,
-    active_scratch: [GpuLocalLight; MAX_ACTIVE_LOCAL_LIGHTS],
+    active_scratch: Box<[GpuLocalLight]>,
+    cluster_grid: LightClusterGrid,
 }
 
 impl std::fmt::Debug for GpuMapLighting {
@@ -111,7 +115,7 @@ impl GpuMapLighting {
 
         // 3. Baked Local Lights + 2D Array Cookie Texture
         let (all_lights, cookies_view) = upload_local_lights_and_cookies(device, queue, &lighting.baked_local_lights);
-        let mut active_scratch = [GpuLocalLight::zeroed(); MAX_ACTIVE_LOCAL_LIGHTS];
+        let mut active_scratch = vec![GpuLocalLight::zeroed(); MAX_ACTIVE_LOCAL_LIGHTS].into_boxed_slice();
         let initial_count = all_lights.len().min(MAX_ACTIVE_LOCAL_LIGHTS);
         for (slot, (idx, src)) in active_scratch
             .iter_mut()
@@ -125,6 +129,12 @@ impl GpuMapLighting {
             label: Some("map-local-lights-ssbo"),
             contents: bytemuck::cast_slice(&active_scratch),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+        let cluster_grid = LightClusterGrid::default();
+        let light_clusters_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("map-light-clusters-ubo"),
+            contents: bytemuck::cast_slice(&cluster_grid.cells),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
 
         // 4. World & Sky Fog Cubemaps + Uniforms
@@ -205,6 +215,7 @@ impl GpuMapLighting {
                     wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&probes.sun_view) },
                     wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&probes.grid_view) },
                     wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::Sampler(&probes.sampler) },
+                    wgpu::BindGroupEntry { binding: 15, resource: light_clusters_buf.as_entire_binding() },
                 ],
             })
         };
@@ -218,6 +229,7 @@ impl GpuMapLighting {
             uniform_buf,
             sky_uniform_buf,
             local_lights_buf,
+            light_clusters_buf,
             lighting_bg,
             sky_lighting_bg,
             has_local_ibl: ibl_meta.has_ibl,
@@ -227,11 +239,14 @@ impl GpuMapLighting {
             active_local_light_count: initial_count,
             all_lights,
             active_scratch,
+            cluster_grid,
         }
     }
 
     /// Selects and uploads the top [`MAX_ACTIVE_LOCAL_LIGHTS`] baked local lights ranked by
-    /// authored priority, frustum visibility margin, distance fade, and camera proximity.
+    /// authored priority, frustum visibility margin, distance fade, and camera proximity, then
+    /// bins them into the screen-space froxel cluster grid.
+    /// Ranking inputs: authored priority, frustum visibility margin, distance fade, and camera proximity.
     pub fn update_local_lights(
         &mut self,
         queue: &wgpu::Queue,
@@ -304,11 +319,21 @@ impl GpuMapLighting {
                 bytemuck::cast_slice(&self.active_scratch[..count]),
             );
         }
-        if self.active_local_light_count != count {
-            self.active_local_light_count = count;
-            self.uniforms.ibl_flags[3] = count as f32;
-            queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
-        }
+        let active = &self.active_scratch[..count];
+        let all_lights = &self.all_lights;
+        self.cluster_grid.build(
+            view_proj,
+            active.iter().enumerate().filter(|(_, lt)| lt.weight_pad[0] > 0.0).map(|(slot, lt)| {
+                let src = &all_lights[lt.weight_pad[2] as usize];
+                (slot, src.center_world, src.radius)
+            }),
+        );
+        debug_assert_eq!(self.cluster_grid.cells.len(), CLUSTER_COUNT);
+        queue.write_buffer(&self.light_clusters_buf, 0, bytemuck::cast_slice(&self.cluster_grid.cells));
+        self.active_local_light_count = count;
+        self.uniforms.ibl_flags[3] = count as f32;
+        self.uniforms.cluster_view_proj = view_proj.to_cols_array_2d();
+        queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
         count
     }
 }

@@ -151,7 +151,7 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
@@ -179,25 +179,27 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
             viewport_width: w,
             viewport_height: h,
             time_sec: 1.5,
-            soft_depth_enabled: false,
+            soft_depth_enabled: true,
         },
-        None,
+        // 1x engine path: sprites soft-depth sample the scene depth that Pass 3 attaches.
+        Some(&depth_view),
     );
 
     let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
         label: Some("test-fx-enc"),
     });
+    assert!(!fx.draw_batches.is_empty(), "sprites must sample the read-only scene depth");
+    // Mirrors the engine's 1x frame: depth-writing meshes in the opaque pass, then soft-depth
+    // sprites in a pass that attaches the same depth read-only while sampling it.
+    let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("test-fx-pass"),
+            label: Some("test-fx-opaque-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &hdr_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                    store: wgpu::StoreOp::Store,
-                },
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth_view,
@@ -211,10 +213,32 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        fx.render(&mut pass);
+        fx.render_opaque_meshes(&mut pass);
+    }
+    {
+        let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test-fx-read-only-depth-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &hdr_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth_view,
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        fx.render_translucent(&mut pass);
     }
     gpu.queue.submit(Some(enc.finish()));
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    let err = crate::gpu::pollster_block_on(scope.pop());
+    assert!(err.is_none(), "read-only depth attachment + depth sampling hazard: {err:?}");
 
     // 5) Deterministic backward-seek guard resets transient FX cleanly.
     frame.tick = 50.0;

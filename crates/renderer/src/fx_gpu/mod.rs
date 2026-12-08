@@ -96,6 +96,9 @@ pub struct CombatFxSystem {
     grenade_instances: Vec<FxMeshInstance>,
     debris_instances: Vec<FxMeshInstance>,
     prepared_frame_bg: Option<wgpu::BindGroup>,
+    /// Frame bind group for opaque meshes: binds the fallback depth so the meshes can render
+    /// inside the depth-writing opaque pass without sampling the attached scene depth.
+    prepared_mesh_frame_bg: Option<wgpu::BindGroup>,
 }
 
 impl std::fmt::Debug for CombatFxSystem {
@@ -213,6 +216,7 @@ impl CombatFxSystem {
             grenade_instances: Vec::with_capacity(32),
             debris_instances: Vec::with_capacity(192),
             prepared_frame_bg: None,
+            prepared_mesh_frame_bg: None,
         }
     }
 

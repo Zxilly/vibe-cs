@@ -296,25 +296,20 @@ impl NativeSceneEngine {
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.draw(0..draw_prep.opaque_vert_count, 0..1);
             }
+
+            // Depth-writing combat FX meshes (casings, mags, grenades, debris) belong to the
+            // opaque pass so Pass 3 can attach scene depth read-only.
+            session.combat_fx.render_opaque_meshes(&mut pass);
         }
 
-        // Pass 2b: Resolve single-sample depth (for smoke/fire/FX soft depth) + opaque water copies.
-        if samples == 1 {
-            encoder.copy_texture_to_texture(
-                targets.depth_tex.as_image_copy(),
-                targets.resolved_depth_tex.as_image_copy(),
-                wgpu::Extent3d {
-                    width: render_w,
-                    height: render_h,
-                    depth_or_array_layers: 1,
-                },
-            );
-        } else {
+        // Pass 2b: MSAA depth resolve (for smoke/fire/FX soft depth) + opaque water copies.
+        // At 1x those passes sample `depth_view` directly; no full-res depth copy.
+        if let Some(resolved_depth_view) = &targets.resolved_depth_view {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth-resolve-msaa-pass"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &targets.resolved_depth_view,
+                    view: resolved_depth_view,
                     depth_ops: Some(wgpu::Operations {
                         load: wgpu::LoadOp::Clear(1.0),
                         store: wgpu::StoreOp::Store,

@@ -2,7 +2,7 @@
 //
 // Implements complete CS2 / Source 2 surface shading:
 // - Local IBL: 3D lookup grid + OBB parallax-corrected octahedral mip atlas + SH normalization + RG16F split-sum BRDF LUT
-// - Baked Local Lights: Barn / Omni / Rect / Spot (up to 16 active) with 2D array cookie projection & illumination clip boxes
+// - Baked Local Lights: Barn / Omni / Rect / Spot (up to 128 active, froxel-clustered) with 2D array cookie projection & illumination clip boxes
 // - Atmospheric Fog: Gradient + Cubemap height-attenuated fog transfer
 // - Multi-layer Height & Mask Blending (up to 3 layers): 3x4 ColorMatrix correct/tinted, tint mask contrast,
 //   vertex color modes, color overlay/replace, facing mask, border roughness/color, layer AO/bevel, distance softness
@@ -289,6 +289,10 @@ struct LightingUniforms {
     wet_weather: vec4<f32>,
     // x = wind_dir_rad, y = has_fog_cube, z = 0, w = 0
     wet_extra: vec4<f32>,
+    // Main-camera view-projection locating the fragment's local-light froxel cluster.
+    cluster_view_proj: mat4x4<f32>,
+    // x = cluster near w, y = log-depth slice scale
+    cluster_params: vec4<f32>,
 };
 
 @group(2) @binding(0) var<uniform> lighting: LightingUniforms;
@@ -298,6 +302,37 @@ struct LightingUniforms {
 @group(2) @binding(4) var<storage, read> ibl_probes: array<GpuReflectionProbe>;
 @group(2) @binding(5) var brdf_lut: texture_2d<f32>;
 @group(2) @binding(6) var<storage, read> local_lights: array<GpuLocalLight>;
+// 16x9x16 froxel grid; each cell packs up to 16 active-light slots as bytes (0xFF = end).
+@group(2) @binding(15) var<uniform> light_clusters: array<vec4<u32>, 2304>;
+
+const MAX_ACTIVE_LOCAL_LIGHTS: u32 = 128u;
+const LIGHT_CLUSTER_X: u32 = 16u;
+const LIGHT_CLUSTER_Y: u32 = 9u;
+const LIGHT_CLUSTER_Z: u32 = 16u;
+const LIGHT_CLUSTER_MAX: u32 = 16u;
+
+// Cluster cell of `world_pos` in the main camera's grid, or -1 when outside it (evaluate all).
+// Slice 0 spans (0, near]: view-model / near-camera fragments stay on the clustered path.
+fn local_light_cluster(world_pos: vec3<f32>) -> i32 {
+    let clip = lighting.cluster_view_proj * vec4<f32>(world_pos, 1.0);
+    if (clip.w <= 1e-4) { return -1; }
+    let ndc = clip.xy / clip.w;
+    if (abs(ndc.x) > 1.0 || abs(ndc.y) > 1.0) { return -1; }
+    let tx = min(u32((ndc.x * 0.5 + 0.5) * f32(LIGHT_CLUSTER_X)), LIGHT_CLUSTER_X - 1u);
+    let ty = min(u32((ndc.y * 0.5 + 0.5) * f32(LIGHT_CLUSTER_Y)), LIGHT_CLUSTER_Y - 1u);
+    let tz = min(
+        u32(max(log(clip.w / lighting.cluster_params.x) * lighting.cluster_params.y, 0.0)),
+        LIGHT_CLUSTER_Z - 1u,
+    );
+    return i32((tz * LIGHT_CLUSTER_Y + ty) * LIGHT_CLUSTER_X + tx);
+}
+
+// k-th light slot of `cluster` (identity when the fragment falls outside the grid).
+fn local_light_slot(cluster: i32, k: u32) -> u32 {
+    if (cluster < 0) { return k; }
+    let cell = light_clusters[u32(cluster)];
+    return (cell[k >> 2u] >> ((k & 3u) * 8u)) & 0xFFu;
+}
 @group(2) @binding(7) var light_cookies: texture_2d_array<f32>;
 @group(2) @binding(8) var fog_cube: texture_cube<f32>;
 
@@ -1006,13 +1041,17 @@ fn eval_baked_local_lights(
     has_transmissive: bool,
     trans_normal: vec3<f32>,
 ) -> LocalLightsOut {
-    let count = min(u32(lighting.ibl_flags.w + 0.5), 16u);
+    let count = min(u32(lighting.ibl_flags.w + 0.5), MAX_ACTIVE_LOCAL_LIGHTS);
+    let cluster = local_light_cluster(world_pos);
+    let iter_count = select(count, min(count, LIGHT_CLUSTER_MAX), cluster >= 0);
     var diffuse = vec3<f32>(0.0);
     var specular = vec3<f32>(0.0);
     var transmitted = vec3<f32>(0.0);
     let ndotv = clamp(dot(normal, view_dir), 0.0, 1.0);
 
-    for (var i: u32 = 0u; i < count; i = i + 1u) {
+    for (var k: u32 = 0u; k < iter_count; k = k + 1u) {
+        let i = local_light_slot(cluster, k);
+        if (i >= count) { break; }
         let lt = local_lights[i];
         let weight = lt.weight_pad.x;
         if (weight <= 0.0) { continue; }

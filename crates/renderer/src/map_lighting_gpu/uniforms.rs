@@ -181,6 +181,10 @@ pub struct LightingUniforms {
     pub fog_cube_r2: [f32; 4],
     pub wet_weather: [f32; 4],
     pub wet_extra: [f32; 4],
+    /// Main-camera view-projection used to locate a fragment's light cluster cell.
+    pub cluster_view_proj: [[f32; 4]; 4],
+    /// x = cluster near `w`, y = log-depth slice scale, zw = 0.
+    pub cluster_params: [f32; 4],
 }
 
 #[repr(C)]

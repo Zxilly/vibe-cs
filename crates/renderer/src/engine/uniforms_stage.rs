@@ -358,11 +358,11 @@ impl NativeSceneEngine {
         };
         {
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
-            let resolved_depth_view = &session
+            let resolved_depth_view = session
                 .targets
                 .as_ref()
                 .expect("targets initialized")
-                .resolved_depth_view;
+                .sampled_depth_view();
             let smoke_noise_3d_view = session.smoke_system.noise_3d_view();
             let smoke_atlas_3d_view = session.smoke_system.atlas_view();
             let inv_view_proj = cam.view_proj.inverse();

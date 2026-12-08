@@ -70,6 +70,8 @@ impl CombatFxSystem {
             &self.frame_buf,
             scene_depth_view,
         ));
+        self.prepared_mesh_frame_bg =
+            Some(self.pipelines.create_frame_bind_group(device, &self.frame_buf, None));
 
         // 1) Build sprite/ribbon batches grouped by `(sheet, additive)`.
         self.cpu_sprite_verts.clear();
@@ -339,14 +341,12 @@ impl CombatFxSystem {
         );
     }
 
-    /// Renders all 3D instanced rigid-body props (casings, mags, flying grenades, debris) followed
-    /// by all animated combat sprite billboards, ribbons, and C4 glow into the active HDR pass.
-    pub fn render<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        let Some(frame_bg) = &self.prepared_frame_bg else {
+    /// Depth-writing instanced rigid-body props (casings, mags, flying grenades, debris); drawn
+    /// inside the opaque world pass.
+    pub fn render_opaque_meshes<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some(frame_bg) = &self.prepared_mesh_frame_bg else {
             return;
         };
-
-        // 1) Draw 3D instanced meshes.
         let mut inst_cursor = 0u32;
         let mesh_groups: [(&StaticMeshGpu, usize); 4] = [
             (&self.casing_mesh, self.casing_instances.len()),
@@ -370,8 +370,13 @@ impl CombatFxSystem {
                 inst_cursor += draw_n;
             }
         }
+    }
 
-        // 2) Draw combat sprite billboards, ribbons & C4 glow.
+    /// Soft-depth sprite billboards, ribbons & C4 glow; drawn in the read-only-depth Pass 3.
+    pub fn render_translucent<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some(frame_bg) = &self.prepared_frame_bg else {
+            return;
+        };
         if !self.draw_batches.is_empty() {
             pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
             pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);

@@ -21,6 +21,7 @@ mod ambient_particles;
 mod ambient_ropes;
 mod ibl;
 mod lighting;
+mod light_clusters;
 mod lighting_layout;
 mod local_lights;
 mod material_features;
@@ -37,6 +38,8 @@ mod tests_ambient_water;
 #[cfg(test)]
 mod tests_height_blend;
 #[cfg(test)]
+mod tests_light_clusters;
+#[cfg(test)]
 mod tests_pipelines;
 #[cfg(test)]
 mod tests_pixel_probes;
@@ -45,13 +48,17 @@ mod tests_surface_detail;
 mod uniforms;
 mod visibility;
 
-pub const MAX_ACTIVE_LOCAL_LIGHTS: usize = 16;
+/// Active baked local lights uploaded per frame (binned into the froxel cluster grid).
+pub const MAX_ACTIVE_LOCAL_LIGHTS: usize = 128;
 
 pub use ambient_particle_builder::{AmbientParticleCpuData, build_ambient_particle_data};
 pub use ambient_particle_styles::AmbientParticleStyle;
 pub use ambient_particles::GpuAmbientParticles;
 pub use lighting_layout::{create_map_lighting_bgl, fallback_native_lighting, upload_fallback_actor_lighting};
 pub use ambient_ropes::{GpuAmbientRopes, rope_catenary, sample_map_wind};
+pub use light_clusters::{
+    CLUSTER_COUNT, CLUSTER_MAX_LIGHTS, CLUSTER_X, CLUSTER_Y, CLUSTER_Z, LightClusterGrid,
+};
 pub use lighting::GpuMapLighting;
 pub use material_upload::{ExtendedDrawBucket, GpuMapMaterialExtended};
 pub use pipelines::{MapFullPipelines, MapFullSampledPipelines};

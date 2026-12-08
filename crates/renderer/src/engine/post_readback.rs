@@ -77,12 +77,11 @@ impl NativeSceneEngine {
                         store: world_store,
                     },
                 })],
+                // Read-only depth: every Pass 3 pipeline depth-tests without writing, so at 1x
+                // fire / combat FX sample this same `depth_view` with no copy or layout hazard.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    }),
+                    depth_ops: None,
                     stencil_ops: None,
                 }),
                 ..Default::default()
@@ -155,7 +154,7 @@ impl NativeSceneEngine {
 
             // Ground Fire (CT Incendiary + T Molotov) & Combat FX (muzzle flash, casings, blood, grenades, C4 LED).
             session.fire_system.render(&mut pass);
-            session.combat_fx.render(&mut pass);
+            session.combat_fx.render_translucent(&mut pass);
 
             if let Some(vb) = &draw_prep.alpha_vb {
                 pass.set_pipeline(&prim_variant.prim_alpha);
@@ -247,7 +246,7 @@ impl NativeSceneEngine {
                 &self.gpu.queue,
                 &mut encoder,
                 &smoke_params,
-                &targets.resolved_depth_view,
+                targets.sampled_depth_view(),
                 &targets.resolve_hdr_view,
             );
         }

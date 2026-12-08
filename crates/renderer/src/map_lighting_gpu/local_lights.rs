@@ -328,5 +328,9 @@ pub(super) fn build_lighting_uniforms(
         fog_cube_r2: fog_r2,
         wet_weather: wet_vec,
         wet_extra: [wet_dir, if has_fog_cube { 1.0 } else { 0.0 }, 0.0, 0.0],
+        // Zero view-projection => every fragment takes the evaluate-all path until the first
+        // `update_local_lights` builds the cluster grid.
+        cluster_view_proj: [[0.0; 4]; 4],
+        cluster_params: [super::light_clusters::CLUSTER_NEAR, super::light_clusters::cluster_depth_scale(), 0.0, 0.0],
     }
 }

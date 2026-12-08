@@ -101,6 +101,7 @@ pub fn create_map_lighting_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             }, // probe_sampler
+            ubo(15, wgpu::ShaderStages::FRAGMENT), // light_clusters (froxel grid)
         ],
     })
 }

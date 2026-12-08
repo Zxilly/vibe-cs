@@ -79,7 +79,7 @@ pub(super) fn apply_blend_modes(
                         state.tex_overlay = v;
                         state.u.mask_u = [ov.uv[0], ov.uv[1], ov.uv[2], f32::from(ov.uv_set)];
                         state.u.mask_v = [ov.uv[3], ov.uv[4], ov.uv[5], 0.0];
-                        state.u.mask_border[3] = ov.darkness;
+                        state.u.mask_border = [ov.mask_strength[0], ov.mask_strength[1], ov.mask_strength[2], ov.darkness];
                         state.u.mask_border_tint = [
                             ov.layer_strength[0],
                             ov.layer_strength[1],

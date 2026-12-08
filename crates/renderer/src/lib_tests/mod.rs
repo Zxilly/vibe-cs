@@ -4,6 +4,7 @@ mod inferno_bench;
 mod inferno_forensics;
 mod inferno_fsr3;
 mod inferno_helpers;
+mod overlay_contrast;
 
 use std::{path::PathBuf, time::Instant};
 
@@ -158,13 +159,14 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
     );
 
     // 5) T-spawn arcade (RUSTICANELLA approximation): free camera behind the POV slot, raised pitch so
-    //    shaded walls, vaulted ceiling and the two T operators share the frame.
+    //    shaded walls, vaulted ceiling and the two T operators share the frame; yawed right so the
+    //    left sky strip stays out of frame (RUSTICANELLA doors, planter, van, bells ceiling).
     let mut rust_snap = tspawn_snap.clone();
     rust_snap.mode = Some(CameraMode::Free);
     engine.set_snapshot(rust_snap);
     engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
         eye: camera::source_to_world([p_tpov[0], p_tpov[1] - 140.0, p_tpov[2] + 64.0]),
-        target: camera::source_to_world([p_tpov[0] + 30.0, p_tpov[1] + 260.0, p_tpov[2] + 140.0]),
+        target: camera::source_to_world([p_tpov[0] - 60.0, p_tpov[1] + 260.0, p_tpov[2] + 140.0]),
         up: Vec3::Y,
         fov_y_deg: 68.0,
     });

@@ -155,7 +155,7 @@ struct MapMaterialUniforms {
     facing_border: vec4<f32>,
     // Blend mask affine UV & border tint (used by Mask blend or ColorOverlay)
     mask_u: vec4<f32>, mask_v: vec4<f32>,
-    mask_border: vec4<f32>,      // x=offset, y=softness, z=strength, w=darkness (overlay)
+    mask_border: vec4<f32>,      // Mask: x=offset, y=softness, z=strength; overlay: xyz=mask_strength, w=darkness
     mask_border_tint: vec4<f32>, // rgb=border tint (or overlay layer_strength), w=brightness (overlay)
 
     // Detail texture params
@@ -475,6 +475,20 @@ fn hb_layer_albedo(rgb: vec3<f32>, t_mask: f32, layer: u32, model_tint: f32, ins
     let luma = dot(albedo, LUMA);
     let level = min(luma / max(dot(hue, LUMA), 1e-5), luma * 3.0 * max(max(inst.r, inst.g), inst.b));
     return clamp(mix(albedo, hue * level, amount), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// 968dc392 mapSceneShaders.ts ovAmt: per-layer overlay amount from tint mask, mask/layer strength and layer share.
+fn hb_overlay_amount(t_mask: f32, m_str: f32, l_str: f32, share: f32) -> f32 {
+    let m = select(1.0 - t_mask, t_mask, m_str > 0.0);
+    return mix(1.0, m, abs(m_str)) * l_str * share;
+}
+
+// 968dc392 mapSceneShaders.ts overlay contrast factor; ov_col is the sRGB-decoded overlay sample.
+fn hb_overlay_factor(ov_col: vec3<f32>, darkness: f32, brightness: f32) -> vec3<f32> {
+    let overlay = ov_col * 2.0 - vec3<f32>(1.0);
+    let bright_term = (vec3<f32>(1.0) - pow(max(vec3<f32>(1.0) - max(vec3<f32>(0.0), overlay), vec3<f32>(1e-9)), vec3<f32>(brightness))) * brightness;
+    let dark_term = (pow(max(vec3<f32>(1.0) + min(vec3<f32>(0.0), overlay), vec3<f32>(1e-9)), vec3<f32>(darkness)) - vec3<f32>(1.0)) * darkness;
+    return max(vec3<f32>(0.0), vec3<f32>(1.0) + bright_term + dark_term);
 }
 
 fn hb_combine(color: vec3<f32>, upper: vec3<f32>, weight: f32, overlay: f32, replace: f32) -> vec3<f32> {
@@ -1459,13 +1473,19 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             albedo = hb_combine(albedo, col2, w2, mat.hmeta2.w, mat.hextra2.x);
         }
 
-        // Shared blend_color_overlay
+        // Shared blend_color_overlay: 968dc392 mapSceneShaders.ts ovAmt + darkness/brightness contrast.
+        // mask_border.xyz = overlay mask_strength, .w = darkness; mask_border_tint.xyz = layer_strength, .w = brightness.
         if ((flags0 & 1073741824u) != 0u) {
             let ov_uv = eval_affine(mat.mask_u, mat.mask_v, in.uv, in.uv2, in.world_pos);
             let ov_col = textureSample(tex_overlay, samp_repeat, ov_uv).rgb;
-            let ov_w = mix(mix(mat.mask_border_tint.x, mat.mask_border_tint.y, w1), mat.mask_border_tint.z, w2);
-            let contrasted = mix(vec3<f32>(1.0), ov_col * (1.0 + mat.mask_border_tint.w - mat.mask_border.w), clamp(ov_w, 0.0, 1.0));
-            albedo = albedo * max(contrasted, vec3<f32>(0.0));
+            let ov_share2 = w1 * (1.0 - w2);
+            let ov_share1 = clamp(1.0 - ov_share2 - w2, 0.0, 1.0);
+            let ov_amount = hb_overlay_amount(tm0, mat.mask_border.x, mat.mask_border_tint.x, ov_share1)
+                + hb_overlay_amount(tm1_eff, mat.mask_border.y, mat.mask_border_tint.y, ov_share2)
+                + hb_overlay_amount(tm2_eff, mat.mask_border.z, mat.mask_border_tint.z, w2);
+            if (ov_amount > 0.0) {
+                albedo = albedo * mix(vec3<f32>(1.0), hb_overlay_factor(ov_col, mat.mask_border.w, mat.mask_border_tint.w), ov_amount);
+            }
         }
 
         // Vertex color tinting

@@ -1,0 +1,58 @@
+//! Standard-material detail parity with 968dc392 `mapSurfaceResponse.ts` (`tslDetailOverlay`,
+//! `detailAmount = blendFactor * max(mask, blendToFull)`).
+
+const SHADER: &str = include_str!("../shaders/map_full.wgsl");
+
+fn linear_to_srgb(c: f32) -> f32 {
+    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+}
+
+fn srgb_to_linear(c: f32) -> f32 {
+    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+}
+
+fn detail_overlay(albedo: f32, detail: f32, gamma22: bool) -> f32 {
+    let safe = albedo.max(0.0);
+    let enc = if gamma22 { safe.powf(1.0 / 2.2) } else { linear_to_srgb(safe) };
+    let c = detail * 0.9961;
+    let ov = (if enc >= 0.5 { 1.0 - (1.0 - c) * (1.0 - enc) * 2.0 } else { c * enc * 2.0 }).max(0.0);
+    if gamma22 { ov.powf(2.2) } else { srgb_to_linear(ov) }
+}
+
+fn detail_amount(blend_factor: f32, blend_to_full: f32, mask: f32) -> f32 {
+    blend_factor * mask.max(blend_to_full)
+}
+
+#[test]
+fn detail_overlay_is_neutral_at_mid_grey_in_encoded_space() {
+    for albedo in [0.05_f32, 0.2, 0.5, 0.8] {
+        // A 0.5/0.9961 detail texel leaves the sRGB-encoded albedo unchanged.
+        let out = detail_overlay(albedo, 0.5 / 0.9961, false);
+        assert!((out - albedo).abs() < 2e-3, "{albedo} -> {out}");
+        let out22 = detail_overlay(albedo, 0.5 / 0.9961, true);
+        assert!((out22 - albedo).abs() < 2e-3, "{albedo} -> {out22}");
+    }
+    // Brighter detail brightens, darker darkens.
+    assert!(detail_overlay(0.2, 0.8, false) > 0.2);
+    assert!(detail_overlay(0.2, 0.2, false) < 0.2);
+}
+
+#[test]
+fn detail_amount_uses_blend_to_full_floor() {
+    assert!((detail_amount(0.8, 0.0, 0.25) - 0.2).abs() < 1e-6);
+    assert!((detail_amount(0.8, 0.5, 0.25) - 0.4).abs() < 1e-6);
+    assert!((detail_amount(1.0, 0.0, 1.0) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn map_full_wgsl_uses_reference_detail_overlay() {
+    for needle in [
+        "fn detail_overlay(albedo: vec3<f32>, detail: vec3<f32>, gamma22: bool) -> vec3<f32>",
+        "let c = detail * 0.9961;",
+        "mat.detail_params.y * max(d_mask_tex, mat.detail_params.z)",
+        "d_target = detail_overlay(albedo, d_raw, d_gamma22);",
+    ] {
+        assert!(SHADER.contains(needle), "map_full.wgsl missing `{needle}`");
+    }
+    assert!(!SHADER.contains("ov * mat.detail_tint.rgb"), "overlay detail must not apply the lightmapped-only tint");
+}

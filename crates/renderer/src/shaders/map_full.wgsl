@@ -481,6 +481,22 @@ fn hb_band_weight(diff: f32, pt: f32, raw_h: f32, soft: f32, mask_with_h: f32) -
     return clamp(cf2 * mix(0.5, raw_h, mask_with_h) * 2.0, 0.0, 1.0);
 }
 
+// tslDetailOverlay (968dc392 mapSurfaceResponse.ts): overlay in encoded albedo space, detail * 0.9961.
+fn detail_overlay(albedo: vec3<f32>, detail: vec3<f32>, gamma22: bool) -> vec3<f32> {
+    let safe = max(albedo, vec3<f32>(0.0));
+    let enc = select(hb_linear_to_srgb(safe), pow(safe, vec3<f32>(1.0 / 2.2)), gamma22);
+    let c = detail * 0.9961;
+    let low = c * enc * 2.0;
+    let high = vec3<f32>(1.0) - (vec3<f32>(1.0) - c) * (vec3<f32>(1.0) - enc) * 2.0;
+    let ov = max(select(low, high, enc >= vec3<f32>(0.5)), vec3<f32>(0.0));
+    if (gamma22) {
+        return pow(ov, vec3<f32>(2.2));
+    }
+    let lin_hi = pow((ov + vec3<f32>(0.055)) / 1.055, vec3<f32>(2.4));
+    let lin_lo = ov / 12.92;
+    return select(lin_hi, lin_lo, ov <= vec3<f32>(0.04045));
+}
+
 // blendBand carry state: weight, signed paint, carried signed paint, under height, height difference.
 struct HbBand { w: f32, s_raw: f32, s_carry: f32, under: f32, diff: f32 }
 
@@ -1698,25 +1714,29 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     if (has_detail) {
         let d_uv = eval_affine(mat.detail_u, mat.detail_v, in.uv, in.uv2, in.world_pos);
         var d_mask = mat.detail_params.y;
+        var d_mask_tex: f32 = 1.0;
         if ((flags1 & 16384u) != 0u) {
-            d_mask = d_mask * textureSample(tex_aux, samp_repeat, in.uv).r;
+            d_mask_tex = textureSample(tex_aux, samp_repeat, in.uv).r;
+            d_mask = d_mask * d_mask_tex;
         }
         if ((flags1 & 4096u) != 0u) {
-            var d_col = textureSample(tex_ao2, samp_repeat, d_uv).rgb;
-            if ((flags1 & 2048u) != 0u) {
-                d_col = pow(max(d_col, vec3<f32>(0.0)), vec3<f32>(2.2));
-            }
+            // 968dc392 mapSurfaceResponse.ts: colorSample is used as sampled (gamma22 detail stays encoded).
+            let d_raw = textureSample(tex_ao2, samp_repeat, d_uv).rgb;
+            let d_gamma22 = (flags1 & 2048u) != 0u;
             let d_mode = mat.flags.w;
-            if (d_mode == 0u) {
-                // Mod2x
-                albedo = mix(albedo, albedo * d_col * 1.9922 * mat.detail_tint.rgb, clamp(d_mask, 0.0, 1.0));
-            } else if (d_mode == 1u || d_mode == 3u) {
-                // Overlay / OverlayNormal
-                let ov = mix(albedo * d_col * 2.0, vec3<f32>(1.0) - 2.0 * (vec3<f32>(1.0) - albedo) * (vec3<f32>(1.0) - d_col), step(vec3<f32>(0.5), albedo));
-                albedo = mix(albedo, ov * mat.detail_tint.rgb, clamp(d_mask * 0.9961, 0.0, 1.0));
-            } else {
-                // Environment / Lightmapped
+            if (d_mode == 5u) {
+                // Lightmapped: approximation retained (reference folds it into the lightmap term).
+                let d_col = select(d_raw, pow(max(d_raw, vec3<f32>(0.0)), vec3<f32>(2.2)), d_gamma22);
                 albedo = mix(albedo, albedo * mix(vec3<f32>(1.0), d_col * 2.0, mat.detail_params.x), clamp(d_mask, 0.0, 1.0));
+            } else {
+                // detailAmount = blendFactor * max(mask, blendToFull); environment uses 1.0. No tint (lightmapped only).
+                let d_amount = select(mat.detail_params.y * max(d_mask_tex, mat.detail_params.z), 1.0, d_mode == 4u);
+                var d_target = albedo * d_raw * 1.9922;
+                if (d_mode != 0u) {
+                    // Overlay / Normal / OverlayNormal / Environment share tslDetailOverlay.
+                    d_target = detail_overlay(albedo, d_raw, d_gamma22);
+                }
+                albedo = mix(albedo, d_target, d_amount);
             }
         }
         if ((flags1 & 8192u) != 0u) {

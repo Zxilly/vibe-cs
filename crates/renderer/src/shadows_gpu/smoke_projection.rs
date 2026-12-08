@@ -26,7 +26,7 @@ const SMOKE_PROJ_DENSITY_GAIN: f32 = 6.0;
 /// (`Rg8Unorm`) shadow tile matching `968dc392:smokeSunShadows.ts::projectVoxels` 1:1.
 ///
 /// Returns `None` if `core_runs` has no occupied voxels or `sun_dir_world` is degenerate.
-pub fn project_smoke_voxels_to_tile(
+pub(super) fn project_smoke_voxels_to_tile(
     origin_source: [f32; 3],
     core_runs: &[SmokeVoxelRun],
     expanded_runs: &[SmokeVoxelRun],

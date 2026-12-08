@@ -275,3 +275,39 @@ fn height_blend_correct_rows_default_to_identity_and_pack_layer_major() {
     // 144 bytes of correct rows appended after the 16-byte-aligned prefix.
     assert_eq!(std::mem::size_of::<super::MapMaterialUniforms>() % 16, 0);
 }
+
+#[test]
+fn visibility_culler_skips_3d_sky_only_when_camera_clusters_lack_sky_pvs() {
+    let vis = |sky_cluster: usize, rows: Vec<u8>| NativeVisibility {
+        min: [-512.0, -512.0, -512.0],
+        max: [512.0, 512.0, 512.0],
+        grid_size: 256.0,
+        cluster_count: 3,
+        row_bytes: 1,
+        row_count: 3,
+        sky_cluster,
+        sun_cluster: 0,
+        nodes: vec![[1, 1]],
+        regions: vec![[1, 0]],
+        masks: vec![u64::MAX],
+        rows,
+        enclosed_lists: Vec::new(),
+        enclosed_clusters: Vec::new(),
+        memberships: Vec::new(),
+    };
+    let eye = Vec3::new(0.0, 0.0, 200.0);
+    let sky_visible = |v: Option<NativeVisibility>| {
+        let mut culler = MapVisibilityCuller::new(v, &[]);
+        let _ = culler.cull(glam::Mat4::IDENTITY, eye, None);
+        culler.sky_visible()
+    };
+    // Camera sits in cluster 1: row 1 lacks sky cluster 2 and row 2 lacks cluster 1 -> skipped.
+    assert!(!sky_visible(Some(vis(2, vec![0b001, 0b010, 0b100]))));
+    // Camera row references the sky cluster -> 3D skybox drawn.
+    assert!(sky_visible(Some(vis(2, vec![0b001, 0b110, 0b100]))));
+    // Sky cluster row references the camera cluster -> drawn.
+    assert!(sky_visible(Some(vis(2, vec![0b001, 0b010, 0b110]))));
+    // Sky cluster 0 and absent PVS data fall back to visible.
+    assert!(sky_visible(Some(vis(0, vec![0b001, 0b010, 0b100]))));
+    assert!(sky_visible(None));
+}

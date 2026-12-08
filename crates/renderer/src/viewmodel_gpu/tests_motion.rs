@@ -100,7 +100,7 @@ fn weapon_recoil_scale_kicks_pov_camera_with_view_punch() {
 fn duck_eye_height_is_eased_between_cs2_view_offsets() {
     assert!((cs2_duck_eye_height(0.0) - 64.093_81).abs() < 1e-5);
     assert!((cs2_duck_eye_height(1.0) - 46.044_968).abs() < 1e-5);
-    let mid = 0.5 * (CS2_EYE_HEIGHT_STANDING + CS2_EYE_HEIGHT_DUCKED);
+    let mid = f32::midpoint(CS2_EYE_HEIGHT_STANDING, CS2_EYE_HEIGHT_DUCKED);
     assert!((cs2_duck_eye_height(0.5) - mid).abs() < 1e-4);
     let linear_quarter = CS2_EYE_HEIGHT_STANDING + 0.25 * (CS2_EYE_HEIGHT_DUCKED - CS2_EYE_HEIGHT_STANDING);
     assert!(cs2_duck_eye_height(0.25) > linear_quarter, "ease-in from standing");

@@ -1,6 +1,5 @@
 //! Per-player ragdoll corpse baking and third-person weapon action/flinch timer resolution.
 
-use std::collections::HashMap;
 
 use crate::{
     animation_rig::{
@@ -13,7 +12,7 @@ use crate::{
     },
 };
 
-use super::{session::ViewportSession, types::BvhRagdollSurface};
+use super::{actor_prep_scratch::KillEventIndex, session::ViewportSession, types::BvhRagdollSurface};
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn update_player_ragdoll(
@@ -21,7 +20,7 @@ pub(super) fn update_player_ragdoll(
     rig: &AnimRig,
     snapshot: &SceneFrameSnapshot,
     player: &RenderPlayerState,
-    kill_events_by_victim: &HashMap<&str, &RenderCombatEvent>,
+    kill_events_by_victim: &KillEventIndex<'_>,
     bvh_surface: Option<&BvhRagdollSurface<'_>>,
     tick: f64,
     tick_rate: f64,

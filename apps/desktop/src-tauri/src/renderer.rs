@@ -168,8 +168,8 @@ pub(crate) async fn scene3d_sync_surface(
     Ok(visible && width >= 2 && height >= 2)
 }
 
-#[tauri::command]
-pub(crate) async fn scene3d_present_frame(
+#[tauri::command(async)]
+pub(crate) fn scene3d_present_frame(
     viewport_id: String,
     width: u32,
     height: u32,
@@ -183,10 +183,9 @@ pub(crate) async fn scene3d_present_frame(
     if let Some(snap) = snapshot {
         host.set_snapshot(viewport_id.clone(), snap);
     }
-    tokio::task::spawn_blocking(move || host.present_frame(viewport_id, width, height))
-        .await
-        .map_err(|e| format!("present frame task panicked: {e}"))??;
-    Ok(())
+    // Coalesced latest-request mailbox: returns once the render thread is woken, never waiting
+    // for GPU submission or swapchain presentation (snapshots stay on the ordered channel).
+    host.enqueue_present(&viewport_id, width, height)
 }
 
 #[tauri::command]

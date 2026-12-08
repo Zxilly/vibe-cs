@@ -89,6 +89,8 @@ pub struct MapVisibilityCuller {
     last_node: Option<usize>,
     last_bit: Option<usize>,
     cached_row_valid: bool,
+    cached_sky_visible: bool,
+    sky_visible: bool,
     results: Vec<BatchVisibilityResult>,
 }
 
@@ -181,6 +183,8 @@ impl MapVisibilityCuller {
             last_node: None,
             last_bit: None,
             cached_row_valid: false,
+            cached_sky_visible: true,
+            sky_visible: true,
             results,
         }
     }
@@ -245,6 +249,10 @@ impl MapVisibilityCuller {
         self.last_bit = Some(bit);
         self.union_row.fill(0);
         let mut any_cluster = false;
+        let mut sky_sees_camera = false;
+        let sky_row = vis
+            .rows
+            .get(vis.sky_cluster * vis.row_bytes..(vis.sky_cluster + 1) * vis.row_bytes);
 
         let region_start = (first >> 1) as usize;
         for r_idx in region_start..region_start + region_count {
@@ -262,11 +270,26 @@ impl MapVisibilityCuller {
             for (dst, &src) in self.union_row.iter_mut().zip(src_row) {
                 *dst |= src;
             }
+            sky_sees_camera |= sky_row.and_then(|row| row_bit(row, cluster)) == Some(true);
             any_cluster = true;
         }
 
         self.cached_row_valid = any_cluster;
+        // Sky-cluster PVS: hidden only when neither the camera clusters' rows reference the sky
+        // cluster nor the sky cluster's row references a camera cluster. Cluster 0 (always
+        // visible) and out-of-range indices conservatively keep the 3D skybox visible.
+        self.cached_sky_visible = !any_cluster
+            || vis.sky_cluster == 0
+            || row_bit(&self.union_row, vis.sky_cluster) != Some(false)
+            || sky_sees_camera;
         any_cluster.then_some(self.union_row.as_slice())
+    }
+
+    /// Whether the 3D skybox is visible from the last culled camera position. Falls back to
+    /// visible when PVS data is absent, the camera is outside every cluster, or cutaway is active.
+    #[must_use]
+    pub fn sky_visible(&self) -> bool {
+        self.sky_visible
     }
 
     /// Returns the most recently computed visibility results without cloning.
@@ -294,6 +317,7 @@ impl MapVisibilityCuller {
 
         let cam_src = [camera_world.x, -camera_world.z, camera_world.y];
         let has_pvs = !cutaway_active && self.query_pvs(cam_src).is_some();
+        self.sky_visible = !has_pvs || self.cached_sky_visible;
         let pvs_row: Option<&[u8]> = if has_pvs {
             Some(self.union_row.as_slice())
         } else {
@@ -413,6 +437,11 @@ fn in_pvs(row: &[u8], memberships: &[u16], start: usize, count: usize) -> bool {
 
 /// Extracts 6 normalized inward-facing frustum planes from a wgpu `[0, 1]` depth clip `view_proj`.
 #[must_use]
+/// Reads bit `index` of a PVS cluster row; `None` when the index lies outside the row.
+fn row_bit(row: &[u8], index: usize) -> Option<bool> {
+    row.get(index >> 3).map(|&byte| byte & (1u8 << (index & 7)) != 0)
+}
+
 pub fn extract_frustum_planes(view_proj: Mat4) -> [Vec4; 6] {
     let r0 = view_proj.row(0);
     let r1 = view_proj.row(1);

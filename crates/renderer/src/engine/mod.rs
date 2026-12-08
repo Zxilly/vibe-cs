@@ -17,6 +17,7 @@
 //! Serves multiple independent [`ViewportSession`]s keyed by `viewport_id` sharing one GPU
 //! [`GpuMapScene`] and cosmetic model cache with strict per-viewport isolation.
 
+mod actor_prep_scratch;
 mod actors_ragdoll;
 mod actors_stage;
 mod actors_weapons;
@@ -98,6 +99,7 @@ pub struct NativeSceneEngine {
     pub(super) actor_bones_cap: usize,
     pub(super) actor_bones_scratch: Vec<[[f32; 4]; 4]>,
     pub(super) prev_actor_bones_scratch: Vec<[[f32; 4]; 4]>,
+    pub(super) actor_prep: actor_prep_scratch::ActorPrepScratch,
     pub(super) actor_motion: crate::post_gpu::ActorMotionPass,
     pub(super) actor_frame_bg: wgpu::BindGroup,
     pub(super) actor_shadow_skin_bg: wgpu::BindGroup,
@@ -270,16 +272,15 @@ impl NativeSceneEngine {
         stage_marks[2] = Instant::now();
 
         // ── 3. Timeline Sync, Animgraph2, Ragdolls, Cosmetics, and MDAT Extraction ──
-        let actors = self.prepare_actors_stage(viewport_id, &snapshot, camera_mode);
+        let mut actors = self.prepare_actors_stage(viewport_id, &snapshot, camera_mode);
 
         stage_marks[3] = Instant::now();
-
         // ── 4. Step Volumetric Smoke, Ground Fire, Combat FX & World Decals ──
         let vfx = self.prepare_vfx_stage(
             viewport_id,
             &snapshot,
             &actors.player_muzzle_transforms,
-            actors.emitted_mag_drops,
+            &mut actors.emitted_mag_drops,
             actors.is_new_events_window,
             actors.round_changed,
             actors.seeked_back,
@@ -288,7 +289,6 @@ impl NativeSceneEngine {
         );
 
         stage_marks[4] = Instant::now();
-
         // ── 5. Prepare Dynamic Shadows (Dual-Cascade CSM + 2x2 Local Atlas + Smoke + 4 Point Lights) ──
         let lighting = self.extract_map_lighting();
         // Shadows/CSM fit use the unjittered camera so FSR 3 jitter never shimmers shadow texels.
@@ -302,7 +302,6 @@ impl NativeSceneEngine {
         );
 
         stage_marks[5] = Instant::now();
-
         // ── 6. Prepare POV First-Person Viewmodel (1024px FP arms + 2048px FP weapon) ──
         let vm = self.prepare_viewmodel_stage(
             viewport_id,
@@ -427,6 +426,7 @@ impl NativeSceneEngine {
             vm.pov_wpn_ref.as_ref(),
             &vm.pov_overlay_state,
         );
+        self.actor_prep.recycle(actors);
         (encoder, output_w, output_h, t_frame_start, t_encode_start, stage_marks)
     }
 

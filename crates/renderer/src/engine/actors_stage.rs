@@ -21,6 +21,7 @@ use crate::{
 
 use super::{
     NativeSceneEngine,
+    actor_prep_scratch::{ActorPrepScratch, KillEventIndex, index_kill_events},
     actors_ragdoll::{resolve_player_action_and_flinch, update_player_ragdoll},
     session::ViewportSession,
     types::{BvhRagdollSurface, QueuedCosmetic, hash_u32},
@@ -34,6 +35,7 @@ pub(super) struct ActorStageOutput {
     pub(super) dynamic_casters: Vec<ShadowCasterBounds>,
     pub(super) player_muzzle_transforms: HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
     pub(super) emitted_mag_drops: Vec<MagDropEvent>,
+    pub(super) kill_event_indices: Vec<usize>,
 }
 
 impl NativeSceneEngine {
@@ -49,11 +51,14 @@ impl NativeSceneEngine {
         let round_num = snapshot.round_number;
         let pov_player_id = active_pov_player(camera_mode, snapshot).map(|p| p.id.clone());
 
-        let mut queued_draws: Vec<QueuedCosmetic> = Vec::new();
-        let mut dynamic_casters: Vec<ShadowCasterBounds> = Vec::new();
-        let mut player_muzzle_transforms: HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms> =
-            HashMap::new();
-        let mut emitted_mag_drops: Vec<MagDropEvent> = Vec::new();
+        // Reuse persistent scratch buffers (capacity retained, recycled at frame end).
+        let ActorPrepScratch {
+            mut queued_draws,
+            mut dynamic_casters,
+            mut player_muzzle_transforms,
+            mut emitted_mag_drops,
+            mut kill_event_indices,
+        } = self.actor_prep.begin_frame();
         self.actor_bones_scratch.clear();
 
         let (is_new_events_window, round_changed, seeked_back) = {
@@ -62,12 +67,8 @@ impl NativeSceneEngine {
         };
 
         // Pre-index Kill events for ragdoll launch impulses.
-        let mut kill_events_by_victim: HashMap<&str, &RenderCombatEvent> = HashMap::new();
-        for ev in &snapshot.events {
-            if let RenderCombatEvent::Kill { victim_id, .. } = ev {
-                kill_events_by_victim.insert(victim_id.as_str(), ev);
-            }
-        }
+        index_kill_events(&snapshot.events, &mut kill_event_indices);
+        let kill_events_by_victim = KillEventIndex::new(&snapshot.events, &kill_event_indices);
 
         // Evaluate all players (living + ragdoll corpses) when AnimRig is loaded.
         if snapshot.show_players && self.anim_rig.is_some() {
@@ -231,6 +232,7 @@ impl NativeSceneEngine {
             dynamic_casters,
             player_muzzle_transforms,
             emitted_mag_drops,
+            kill_event_indices,
         }
     }
 

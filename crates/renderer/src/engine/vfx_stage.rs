@@ -39,7 +39,7 @@ impl NativeSceneEngine {
         viewport_id: &str,
         snapshot: &SceneFrameSnapshot,
         player_muzzle_transforms: &HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
-        emitted_mag_drops: Vec<MagDropEvent>,
+        emitted_mag_drops: &mut Vec<MagDropEvent>,
         is_new_events_window: bool,
         round_changed: bool,
         seeked_back: bool,
@@ -74,7 +74,7 @@ impl NativeSceneEngine {
             round_index: round_num.unwrap_or(0),
             tick,
             tick_rate,
-            mag_drops: emitted_mag_drops,
+            mag_drops: std::mem::take(emitted_mag_drops),
             ..CombatFrameInput::default()
         };
 
@@ -274,6 +274,7 @@ impl NativeSceneEngine {
             .fire_system
             .set_bloom_smoke_slots(&bloom_smoke_slots);
         session.combat_fx.step(&combat_input, bvh);
+        *emitted_mag_drops = std::mem::take(&mut combat_input.mag_drops);
 
         // Extract real 32³ smoke voxel snapshots & cavities for 16-caster smoke sun shadows (P1-2).
         let voxel_snapshots = session.smoke_system.voxel_grid_snapshot();

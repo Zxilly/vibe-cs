@@ -186,6 +186,7 @@ impl NativeSceneEngine {
             actor_bones_cap: initial_bone_cap,
             actor_bones_scratch: Vec::with_capacity(initial_bone_cap),
             prev_actor_bones_scratch: Vec::with_capacity(initial_bone_cap),
+            actor_prep: super::actor_prep_scratch::ActorPrepScratch::default(),
             actor_motion,
             actor_frame_bg,
             actor_shadow_skin_bg,

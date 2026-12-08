@@ -182,8 +182,9 @@ export function useViewportCanvasPump({
     };
   }, [api, viewportId]);
 
-  // Coalesced offscreen frame pump: never stacks overlapping IPC calls and fires onFramePresented
-  // ONLY AFTER renderFrame resolves and paintFramePacket draws the canvas.
+  // Coalesced frame pump: never stacks overlapping IPC calls. Native presents resolve as soon as
+  // the render thread's latest-request present mailbox accepts them (no GPU/present wait); the
+  // canvas fallback fires onFramePresented only after renderFrame resolves and the packet paints.
   const requestRender = useCallback(() => {
     if (!api.available || !shouldRenderRef.current || loadingMapRef.current) return;
     const pump = pumpRef.current;

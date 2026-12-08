@@ -12,6 +12,7 @@ use crate::{
 };
 
 use super::host::{CameraInput, RenderCmd, RendererInfo};
+use super::host_present::PresentMailbox;
 
 enum PendingRender {
     Readback {
@@ -22,13 +23,17 @@ enum PendingRender {
     Present {
         width: u32,
         height: u32,
-        reply: Sender<Result<(), String>>,
     },
 }
 
-pub(crate) fn run_worker_loop(mut engine: NativeSceneEngine, rx: &Receiver<RenderCmd>) {
+pub(crate) fn run_worker_loop(
+    mut engine: NativeSceneEngine,
+    rx: &Receiver<RenderCmd>,
+    presents: &PresentMailbox,
+) {
     let mut last_frame_times: HashMap<String, Instant> = HashMap::new();
     let mut last_upload_ms: Option<f64> = None;
+    let mut posted: Vec<(String, u32, u32)> = Vec::new();
 
     while let Ok(first_cmd) = rx.recv() {
         let mut pending_renders: HashMap<String, PendingRender> = HashMap::new();
@@ -43,19 +48,32 @@ pub(crate) fn run_worker_loop(mut engine: NativeSceneEngine, rx: &Receiver<Rende
         ) {
             break;
         }
-        // Drain any queued state updates so per-viewport camera drags, snapshots, and
-        // quality tweaks coalesce to the latest state without cancelling other viewports.
-        while let Ok(next_cmd) = rx.try_recv() {
-            if !apply_cmd(
-                next_cmd,
-                &mut engine,
-                &mut last_upload_ms,
-                &mut last_frame_times,
-                &mut pending_renders,
-                &mut render_order,
-            ) {
-                return;
-            }
+        // Drain queued state updates so per-viewport camera drags, snapshots, and quality tweaks
+        // coalesce to the latest state, fold the coalesced present mailbox, then drain again: a
+        // snapshot sent before its mailbox post is always applied before that present renders.
+        if !drain_queued(
+            rx,
+            &mut engine,
+            &mut last_upload_ms,
+            &mut last_frame_times,
+            &mut pending_renders,
+            &mut render_order,
+        ) {
+            return;
+        }
+        presents.take_all(&mut posted);
+        for (viewport_id, width, height) in posted.drain(..) {
+            queue_present(&mut pending_renders, &mut render_order, viewport_id, width, height);
+        }
+        if !drain_queued(
+            rx,
+            &mut engine,
+            &mut last_upload_ms,
+            &mut last_frame_times,
+            &mut pending_renders,
+            &mut render_order,
+        ) {
+            return;
         }
         for viewport_id in render_order {
             if let Some(req) = pending_renders.remove(&viewport_id) {
@@ -73,14 +91,10 @@ pub(crate) fn run_worker_loop(mut engine: NativeSceneEngine, rx: &Receiver<Rende
                             engine.render_frame_packet_for(&viewport_id, width, height, dt);
                         let _ = reply.send(packet);
                     }
-                    PendingRender::Present {
-                        width,
-                        height,
-                        reply,
-                    } => {
+                    PendingRender::Present { width, height } => {
                         let res =
                             engine.render_frame_to_surface_for(&viewport_id, width, height, dt);
-                        let _ = reply.send(res);
+                        presents.report(&viewport_id, res);
                     }
                 }
             }
@@ -93,9 +107,7 @@ fn reply_stale(stale: PendingRender) {
         PendingRender::Readback { reply, .. } => {
             let _ = reply.send(Vec::new());
         }
-        PendingRender::Present { reply, .. } => {
-            let _ = reply.send(Ok(()));
-        }
+        PendingRender::Present { .. } => {}
     }
 }
 
@@ -228,25 +240,7 @@ fn apply_cmd(
                 render_order.push(viewport_id);
             }
         }
-        RenderCmd::PresentFrame {
-            viewport_id,
-            width,
-            height,
-            reply,
-        } => {
-            if let Some(stale) = pending_renders.insert(
-                viewport_id.clone(),
-                PendingRender::Present {
-                    width,
-                    height,
-                    reply,
-                },
-            ) {
-                reply_stale(stale);
-            } else {
-                render_order.push(viewport_id);
-            }
-        }
+        RenderCmd::PresentWake => {}
         RenderCmd::GetInfo(reply) => {
             let _ = reply.send(RendererInfo {
                 adapter_name: engine.gpu.adapter_name.clone(),
@@ -262,4 +256,47 @@ fn apply_cmd(
         RenderCmd::Shutdown => return false,
     }
     true
+}
+
+/// Applies every already-queued command without blocking; returns `false` on shutdown.
+fn drain_queued(
+    rx: &Receiver<RenderCmd>,
+    engine: &mut NativeSceneEngine,
+    last_upload_ms: &mut Option<f64>,
+    last_frame_times: &mut HashMap<String, Instant>,
+    pending_renders: &mut HashMap<String, PendingRender>,
+    render_order: &mut Vec<String>,
+) -> bool {
+    while let Ok(next_cmd) = rx.try_recv() {
+        if !apply_cmd(
+            next_cmd,
+            engine,
+            last_upload_ms,
+            last_frame_times,
+            pending_renders,
+            render_order,
+        ) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Queues a coalesced mailbox present. An explicit readback request for the same viewport always
+/// wins so `scene3d_render_frame` stays synchronous and deterministic.
+fn queue_present(
+    pending_renders: &mut HashMap<String, PendingRender>,
+    render_order: &mut Vec<String>,
+    viewport_id: String,
+    width: u32,
+    height: u32,
+) {
+    match pending_renders.get_mut(&viewport_id) {
+        Some(PendingRender::Readback { .. }) => {}
+        Some(slot) => *slot = PendingRender::Present { width, height },
+        None => {
+            render_order.push(viewport_id.clone());
+            pending_renders.insert(viewport_id, PendingRender::Present { width, height });
+        }
+    }
 }

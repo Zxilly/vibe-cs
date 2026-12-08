@@ -115,7 +115,9 @@ impl NativeSceneEngine {
                 pass.set_bind_group(0, &map.sky_bg, &[]);
                 pass.draw(0..3, 0..1);
 
-                if !map.sky_batches.is_empty() {
+                // VXVS sky-cluster PVS: skip 3D skybox geometry, ropes and effects when no sky is visible.
+                let sky_visible = map.visibility.sky_visible();
+                if sky_visible && !map.sky_batches.is_empty() {
                     draw_extended_batch_list(
                         &mut pass,
                         map_variant,
@@ -136,7 +138,7 @@ impl NativeSceneEngine {
                     }
                 }
 
-                for layer in &map.sky_effects.layers {
+                for layer in map.sky_effects.layers.iter().filter(|_| sky_visible) {
                     let pipe = if layer.additive {
                         &map_variant.sky_effect_additive
                     } else {

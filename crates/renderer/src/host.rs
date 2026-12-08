@@ -18,6 +18,7 @@ use crate::{
     camera::CameraMode,
     engine::{NativeSceneEngine, RenderQuality},
     gpu::GpuError,
+    host_present::PresentMailbox,
     scene::SceneFrameSnapshot,
 };
 
@@ -104,12 +105,8 @@ pub(crate) enum RenderCmd {
         height: u32,
         reply: Sender<Vec<u8>>,
     },
-    PresentFrame {
-        viewport_id: String,
-        width: u32,
-        height: u32,
-        reply: Sender<Result<(), String>>,
-    },
+    /// Wakes the render thread to drain the coalesced present mailbox.
+    PresentWake,
     GetInfo(Sender<RendererInfo>),
     Shutdown,
 }
@@ -122,6 +119,7 @@ pub struct NativeViewportHost {
     actors_loaded: Arc<std::sync::atomic::AtomicBool>,
     sprites_loaded: Arc<std::sync::atomic::AtomicBool>,
     asset_store_set: Arc<std::sync::atomic::AtomicBool>,
+    presents: Arc<PresentMailbox>,
 }
 
 impl std::fmt::Debug for NativeViewportHost {
@@ -137,6 +135,8 @@ impl NativeViewportHost {
     pub fn new(cache_dir: Option<PathBuf>) -> Result<Self, GpuError> {
         let (tx, rx) = mpsc::channel::<RenderCmd>();
         let (init_tx, init_rx) = mpsc::channel::<Result<RendererInfo, GpuError>>();
+        let presents = Arc::new(PresentMailbox::default());
+        let worker_presents = Arc::clone(&presents);
 
         let handle = thread::Builder::new()
             .name("vibe-cs-wgpu-render".to_owned())
@@ -159,7 +159,7 @@ impl NativeViewportHost {
                     dlss_available: crate::upscaler_vk::dlss_available(),
                 };
                 let _ = init_tx.send(Ok(init_info));
-                crate::host_worker::run_worker_loop(engine, &rx);
+                crate::host_worker::run_worker_loop(engine, &rx, &worker_presents);
             })
             .map_err(|e| GpuError::RenderThread(e.to_string()))?;
 
@@ -173,6 +173,7 @@ impl NativeViewportHost {
             actors_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             sprites_loaded: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             asset_store_set: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            presents,
         })
     }
 
@@ -212,6 +213,7 @@ impl NativeViewportHost {
     }
 
     pub fn destroy_viewport(&self, viewport_id: String) {
+        self.presents.forget(&viewport_id);
         let _ = self.tx.send(RenderCmd::DestroyViewport { viewport_id });
     }
 
@@ -294,6 +296,7 @@ impl NativeViewportHost {
         width: u32,
         height: u32,
     ) -> Result<(), String> {
+        self.presents.forget(&viewport_id);
         let (reply, rx) = mpsc::channel();
         self.tx
             .send(RenderCmd::AttachSurface {
@@ -310,6 +313,7 @@ impl NativeViewportHost {
 
     /// Detaches and drops any native GPU swapchain surface bound to `viewport_id` synchronously.
     pub fn detach_surface(&self, viewport_id: String) {
+        self.presents.forget(&viewport_id);
         let (reply, rx) = mpsc::channel();
         if self
             .tx
@@ -320,25 +324,21 @@ impl NativeViewportHost {
         }
     }
 
-    /// Renders and presents the latest scene state directly to `viewport_id`'s native swapchain
-    /// with ZERO CPU readback and ZERO pixel copy.
-    pub fn present_frame(
-        &self,
-        viewport_id: String,
-        width: u32,
-        height: u32,
-    ) -> Result<(), String> {
-        let (reply, rx) = mpsc::channel();
-        self.tx
-            .send(RenderCmd::PresentFrame {
-                viewport_id,
-                width,
-                height,
-                reply,
-            })
-            .map_err(|_| "render thread stopped".to_owned())?;
-        rx.recv()
-            .map_err(|_| "render thread dropped present_frame reply".to_owned())?
+    /// Posts a coalesced latest-request present for `viewport_id` and wakes the render thread
+    /// without waiting for GPU submission or swapchain presentation. A newer request while one is
+    /// still pending only overwrites the pending target dimensions (zero queue buildup).
+    ///
+    /// # Errors
+    ///
+    /// Returns the last asynchronous present failure for this viewport, or an error when the
+    /// render thread has stopped.
+    pub fn enqueue_present(&self, viewport_id: &str, width: u32, height: u32) -> Result<(), String> {
+        if self.presents.post(viewport_id, width, height)? {
+            self.tx
+                .send(RenderCmd::PresentWake)
+                .map_err(|_| "render thread stopped".to_owned())?;
+        }
+        Ok(())
     }
 
     /// Renders the latest scene state offscreen for `viewport_id` and returns

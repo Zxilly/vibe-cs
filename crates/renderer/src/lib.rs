@@ -19,6 +19,7 @@ pub mod fire_gpu;
 pub mod fx_gpu;
 pub mod gpu;
 pub mod host;
+mod host_present;
 mod host_worker;
 pub mod map_gpu;
 pub mod map_lighting_gpu;

@@ -2,7 +2,10 @@ use glam::Vec3;
 
 use crate::{
     camera::source_to_world,
-    smoke_gpu::{SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SmokeBlastHole, SmokeBulletTunnel, SmokeVoxelRun},
+    smoke_gpu::{
+        SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SMOKE_HE_INFLUENCE_RADIUS, SmokeBlastHole, SmokeBulletTunnel,
+        SmokeVoxelRun,
+    },
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -134,11 +137,13 @@ pub(super) fn smoke_volume_intersects_cavities(
     let max_w = center_w + Vec3::splat(half_span);
 
     for hole in blast_holes {
-        if hole.carve_strength() <= 0.001 || hole.radius <= 0.5 {
+        if hole.carve_strength() <= 0.001 {
             continue;
         }
         let clamped = hole.position_world.clamp(min_w, max_w);
-        if clamped.distance_squared(hole.position_world) <= hole.radius * hole.radius {
+        if clamped.distance_squared(hole.position_world)
+            <= SMOKE_HE_INFLUENCE_RADIUS * SMOKE_HE_INFLUENCE_RADIUS
+        {
             return true;
         }
     }
@@ -161,6 +166,7 @@ pub(super) fn smoke_volume_intersects_cavities(
     false
 }
 
+#[cfg(test)]
 pub(super) fn carve_cavities_in_smoke_grid(
     grid: &mut [f32],
     origin_source: [f32; 3],
@@ -196,15 +202,7 @@ pub(super) fn carve_cavities_in_smoke_grid(
 
                 let mut keep = 1.0_f32;
                 for hole in blast_holes {
-                    let s = hole.carve_strength();
-                    if s <= 0.001 || hole.radius <= 0.5 {
-                        continue;
-                    }
-                    let dist = wp.distance(hole.position_world);
-                    if dist < hole.radius {
-                        let carve = smoothstep_f32(hole.radius, hole.radius * 0.35, dist) * s;
-                        keep *= (1.0 - carve).max(0.0);
-                    }
+                    keep *= hole.density_keep(wp);
                 }
                 for tunnel in bullet_tunnels {
                     let s = tunnel.carve_strength();

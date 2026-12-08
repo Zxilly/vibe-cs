@@ -6,11 +6,11 @@ use crate::{
 };
 
 use super::{
-    MAX_SMOKE_SHADOW_CASTERS, SMOKE_SHADOW_CHANNELS, SMOKE_SHADOW_TILE_EDGE, SUN_DIR_LEN_SQ_EPS,
+    MAX_SMOKE_SHADOW_CASTERS, SUN_DIR_LEN_SQ_EPS,
     ShadowSmokeVoxelCaster, ShadowSystem,
     frustum::extract_shadow_frustum_planes,
     smoke_cavities::{smoke_volume_intersects_cavities, smoothstep_f32},
-    smoke_projection::{build_smoke_shadow_basis, project_smoke_voxels_into_scratch},
+    smoke_projection_gpu::build_smoke_shadow_basis,
     uniforms::SmokeShadowTileSlot,
 };
 
@@ -25,9 +25,9 @@ impl ShadowSystem {
     /// along `sun_dir_world` into the `48 脳 48 脳 16` `Rg8Unorm` shadow atlas and updates `@group(3)`
     /// uniforms (`968dc392:smokeSunShadows.ts`).
     ///
-    /// Active HE [`SmokeBlastHole`]s and [`SmokeBulletTunnel`]s are carved directly into the
-    /// projected 32鲁 density grids so grenade blast holes and bullet tunnels punch light straight
-    /// through the smoke shadow.
+    /// Active HE [`SmokeBlastHole`]s and [`SmokeBulletTunnel`]s are carved per voxel on the GPU
+    /// (`smoke_shadow_project.wgsl`) so grenade blast holes and bullet tunnels punch light
+    /// straight through the smoke shadow.
     pub fn update_smoke_voxel_casters(
         &mut self,
         queue: &wgpu::Queue,
@@ -123,6 +123,7 @@ impl ShadowSystem {
             }
         }
 
+        self.smoke_projector.upload_cavities(queue, blast_holes, bullet_tunnels);
         let mut rects = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_CASTERS];
         let mut depths = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_CASTERS];
         let mut count = 0usize;
@@ -155,43 +156,18 @@ impl ShadowSystem {
             let projection = if cache_hit {
                 self.smoke_tiles[layer].expect("cache hit").projection
             } else {
-                let Some(proj) = project_smoke_voxels_into_scratch(
+                let Some(proj) = self.smoke_projector.project_layer(
+                    queue,
+                    layer,
                     caster.origin_source,
                     caster.core_runs,
                     caster.expanded_runs,
                     basis,
-                    if has_cavities { blast_holes } else { &[] },
-                    if has_cavities { bullet_tunnels } else { &[] },
-                    &mut self.smoke_core_grid,
-                    &mut self.smoke_expanded_grid,
-                    &mut self.smoke_tile_scratch,
+                    has_cavities,
                 ) else {
                     self.smoke_tiles[layer] = None;
                     continue;
                 };
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &self.smoke_atlas_tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d {
-                            x: 0,
-                            y: 0,
-                            z: layer as u32,
-                        },
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    &self.smoke_tile_scratch,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(SMOKE_SHADOW_TILE_EDGE * SMOKE_SHADOW_CHANNELS as u32),
-                        rows_per_image: Some(SMOKE_SHADOW_TILE_EDGE),
-                    },
-                    wgpu::Extent3d {
-                        width: SMOKE_SHADOW_TILE_EDGE,
-                        height: SMOKE_SHADOW_TILE_EDGE,
-                        depth_or_array_layers: 1,
-                    },
-                );
                 self.smoke_tiles[layer] = Some(SmokeShadowTileSlot {
                     id: caster.id,
                     revision: caster.revision,

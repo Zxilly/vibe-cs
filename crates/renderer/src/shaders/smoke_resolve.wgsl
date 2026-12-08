@@ -97,8 +97,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let tap_metric = bilateral_metric(tap_z, z_near, z_far);
         let rel_err = abs(dst_metric - tap_metric) / max(dst_metric, 0.02);
 
-        // Also check whether foreground geometry sits strictly in front of the smoke mean depth.
-        let behind_geo = select(1.0, 0.15, dst_z + 12.0 < mom.y && mom.w > 0.05);
+        // Moment-aware occlusion: `mom.z` (tau) tells how quickly the tap's smoke saturates. Dense
+        // smoke concentrates its opacity near the front of the slab, so geometry in front of the mean
+        // smoke depth is quickly rejected; thin smoke spreads deeper and fades more gently.
+        let gap = max(mom.y - dst_z, 0.0);
+        let spread = 12.0 + 96.0 / (1.0 + max(mom.z, 0.0));
+        let behind_geo = mix(1.0, exp(-gap / spread), smoothstep(0.0, 0.05, mom.w));
         let w_depth = exp(-rel_err * rel_err * inv_2sigma2) * behind_geo;
         let w = bweights[i] * w_depth;
 

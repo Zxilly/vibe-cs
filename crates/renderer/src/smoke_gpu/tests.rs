@@ -27,15 +27,15 @@ fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
     assert!(before > 0.5, "expected dense smoke core, got {before}");
 
     // 2) Carve an HE blast hole through the center and verify density drops then re-closes.
-    sys.add_he_blast_hole(center_world, 120.0, 0.85);
+    sys.add_he_blast_hole(center_world);
     sys.step_holes(0.10);
     let carved_he = sys.density_at_world(center_world);
     assert!(
         carved_he < before * 0.2,
         "HE blast should carve smoke core: before={before} carved={carved_he}"
     );
-    sys.step_holes(0.80);
-    assert!(sys.blast_holes().is_empty(), "HE blast hole should re-close after 0.85s");
+    sys.step_holes(6.95);
+    assert!(sys.blast_holes().is_empty(), "HE blast transient must be gone at 7s");
     assert!(sys.density_at_world(center_world) > 0.5);
 
     // 3) Carve a bullet ray tunnel and verify cylindrical hole & ~0.42s re-close.
@@ -139,6 +139,9 @@ fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
             time_sec: 3.0,
             full_width: w,
             full_height: h,
+            point_pos_radius: [[0.0; 4]; MAX_SMOKE_POINT_LIGHTS],
+            point_color_intensity: [[0.0; 4]; MAX_SMOKE_POINT_LIGHTS],
+            point_light_count: 0,
         },
         &depth_view,
         &hdr_view,
@@ -176,7 +179,7 @@ fn pack_rgb9e5(r: f32, g: f32, b: f32) -> u32 {
 }
 
 #[test]
-fn smoke_probe_bake_roof_clearance_and_128_procedural_noise() {
+fn smoke_probe_bake_and_128_procedural_noise() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
 
@@ -231,39 +234,46 @@ fn smoke_probe_bake_roof_clearance_and_128_procedural_noise() {
     let bloom_slots = sys.smoke_slots_for_fire_bloom();
     assert_eq!(bloom_slots.len(), 1);
     assert_eq!(bloom_slots[0].slot, 0);
+}
 
-    // Verify HE blast roof clearance (`mapRoof.ts::roofClearance` + `smokeBlast.ts:402-404`).
-    let ceiling_bvh = WorldCollisionBvh::from_triangles(vec![
-        crate::decals_gpu::CollisionTriangle::new(
-            Vec3::new(-200.0, 100.0, -200.0),
-            Vec3::new(200.0, 100.0, -200.0),
-            Vec3::new(200.0, 100.0, 200.0),
-            true,
-            crate::decals_gpu::SurfaceMaterialKind::Concrete,
-        ),
-        crate::decals_gpu::CollisionTriangle::new(
-            Vec3::new(-200.0, 100.0, -200.0),
-            Vec3::new(200.0, 100.0, 200.0),
-            Vec3::new(-200.0, 100.0, 200.0),
-            true,
-            crate::decals_gpu::SurfaceMaterialKind::Concrete,
-        ),
-    ]);
-    let (open_clear, open_cover) = eval_he_roof_clearance(None, Vec3::ZERO);
-    assert!((open_clear - SMOKE_BLAST_ROOF_REACH).abs() < 1e-3);
-    assert_eq!(open_cover, 0.0);
+#[test]
+fn he_cavity_follows_decompiled_cs2_law() {
+    assert_eq!(MAX_SMOKE_BLAST_HOLES, 5);
+    assert!((DEFAULT_HE_RECLOSE_SEC - 7.0).abs() < 1e-6);
+    let mut hole = SmokeBlastHole::new(Vec3::ZERO);
+    assert_eq!(hole.carve_strength(), 0.0);
+    for (age, expected) in [(0.06_f32, 1.0_f32), (0.5, 1.0), (5.0, 0.0), (6.5, 0.0)] {
+        hole.age_sec = age;
+        assert!((hole.carve_strength() - expected).abs() < 1e-5, "age {age}");
+    }
+    for age in [1.0_f32, 2.75, 4.0] {
+        hole.age_sec = age;
+        let u = ((age - 0.5) / 4.5).clamp(0.0, 1.0);
+        let expected = 1.0 - (u * u * (3.0 - 2.0 * u)).powf(1.8);
+        assert!((hole.carve_strength() - expected).abs() < 1e-5, "age {age}");
+    }
+    hole.age_sec = 7.0;
+    assert!(!hole.is_active());
 
-    let (low_clear, low_cover) = eval_he_roof_clearance(Some(&ceiling_bvh), Vec3::ZERO);
-    assert!((low_clear - 100.0).abs() < 1.0);
-    assert!((low_cover - 1.0).abs() < 1e-4);
+    // Fixed 200u core, 200->240u feather, 250u influence, 2% residual density.
+    assert!((he_cavity_keep(0.0, 1.0) - SMOKE_HE_RESIDUAL_DENSITY).abs() < 1e-6);
+    assert!((he_cavity_keep(SMOKE_HE_CORE_RADIUS, 1.0) - 0.02).abs() < 1e-6);
+    let mid = he_cavity_keep(220.0, 1.0);
+    assert!((mid - 0.51).abs() < 1e-4, "feather midpoint {mid}");
+    assert!((he_cavity_keep(SMOKE_HE_FEATHER_RADIUS, 1.0) - 1.0).abs() < 1e-6);
+    assert_eq!(he_cavity_keep(SMOKE_HE_INFLUENCE_RADIUS, 1.0), 1.0);
+    assert!((he_cavity_keep(100.0, 0.5) - 0.51).abs() < 1e-5);
 
-    let (mid_clear, mid_cover) =
-        eval_he_roof_clearance(Some(&ceiling_bvh), Vec3::new(0.0, -115.0, 0.0));
-    assert!((mid_clear - 215.0).abs() < 1.0);
-    assert!(mid_cover > 0.3 && mid_cover < 0.7, "expected mid smoothstep cover, got {mid_cover}");
-
-    sys.add_he_blast_hole_with_bvh(Vec3::ZERO, SMOKE_BLAST_OPEN_AIR_RADIUS, 3.85, Some(&ceiling_bvh));
-    let hole = sys.blast_holes().last().expect("added covered HE blast");
-    assert!((hole.radius - SMOKE_BLAST_COVERED_RADIUS).abs() < 1.0);
-    assert!(hole.duration_sec < 2.1, "covered HE blast should refill faster: {}", hole.duration_sec);
+    // 5-slot trail drops the oldest blast; transient is pruned by 7s.
+    let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
+    for i in 0..7 {
+        sys.add_he_blast_hole(Vec3::X * i as f32);
+    }
+    assert_eq!(sys.blast_holes().len(), 5);
+    assert_eq!(sys.blast_holes()[0].position_world, Vec3::X * 2.0);
+    sys.step_holes(6.99);
+    assert_eq!(sys.blast_holes().len(), 5);
+    sys.step_holes(0.02);
+    assert!(sys.blast_holes().is_empty());
 }

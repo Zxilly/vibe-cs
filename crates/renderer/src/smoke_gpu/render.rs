@@ -3,7 +3,8 @@ use bytemuck::Zeroable;
 use super::{
     VolumetricSmokeSystem,
     types::{
-        HalfResTargets, MAX_SMOKE_BLAST_HOLES, MAX_SMOKE_BULLET_TUNNELS, ResolveUniforms,
+        HalfResTargets, MAX_SMOKE_BLAST_HOLES, MAX_SMOKE_BULLET_TUNNELS, MAX_SMOKE_POINT_LIGHTS,
+        ResolveUniforms, SMOKE_HE_CORE_RADIUS,
         SmokeBlastHoleGpu, SmokeBulletTunnelGpu, SmokeFrameUniforms, SmokeRenderParams,
         SmokeSceneBuffer,
     },
@@ -45,9 +46,9 @@ impl VolumetricSmokeSystem {
                     hole.position_world.x,
                     hole.position_world.y,
                     hole.position_world.z,
-                    hole.radius,
+                    SMOKE_HE_CORE_RADIUS,
                 ],
-                params: [carve, hole.glow_strength(), 0.85, hole.roof_cover],
+                params: [carve, hole.glow_strength(), 0.0, 0.0],
             };
             blast_count += 1;
         }
@@ -70,6 +71,7 @@ impl VolumetricSmokeSystem {
                     tun.radius,
                 ],
                 end_strength: [tun.end_world.x, tun.end_world.y, tun.end_world.z, carve],
+                params: [if tun.is_fresh() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             };
             bullet_count += 1;
         }
@@ -117,6 +119,14 @@ impl VolumetricSmokeSystem {
                 params.full_height as f32,
                 1.0 / params.full_width as f32,
                 1.0 / params.full_height as f32,
+            ],
+            point_pos_radius: params.point_pos_radius,
+            point_color_intensity: params.point_color_intensity,
+            point_counts: [
+                params.point_light_count.min(MAX_SMOKE_POINT_LIGHTS as u32),
+                0,
+                0,
+                0,
             ],
         };
         let scene_u = SmokeSceneBuffer {

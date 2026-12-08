@@ -1,3 +1,5 @@
+//! CPU reference (test oracle) for the GPU smoke shadow projection in `smoke_projection_gpu.rs`.
+
 use glam::Vec3;
 
 use crate::smoke_gpu::{
@@ -5,6 +7,7 @@ use crate::smoke_gpu::{
 };
 
 use super::{
+    smoke_projection_gpu::build_smoke_shadow_basis,
     SMOKE_SHADOW_CHANNELS, SMOKE_SHADOW_TILE_BYTES, SMOKE_SHADOW_TILE_EDGE, SUN_DIR_LEN_SQ_EPS,
     SmokeVoxelShadowProjection,
     smoke_cavities::{
@@ -18,18 +21,6 @@ const SMOKE_PROJ_BLOCKER_TAP_COUNT: usize = 4;
 const SMOKE_PROJ_BLOCKER_SAMPLE_STEP: f32 = 1.5;
 const SMOKE_PROJ_BLOCKER_DEPTH_BIAS: f32 = 5.0 / SMOKE_CELL_SIZE;
 const SMOKE_PROJ_DENSITY_GAIN: f32 = 6.0;
-const SMOKE_PROJ_VERTICAL_SUN_DOT_THRESHOLD: f32 = 0.99;
-
-/// Builds the orthonormal `(u, v)` Source-space basis perpendicular to unit `sun_src`
-/// matching `968dc392:smokeSunShadows.ts::SmokeSunShadows::setSun`.
-pub fn build_smoke_shadow_basis(sun_src: Vec3) -> (Vec3, Vec3) {
-    let sun = sun_src.normalize_or_zero();
-    let vertical = sun.z.abs() > SMOKE_PROJ_VERTICAL_SUN_DOT_THRESHOLD;
-    let ref_axis = if vertical { Vec3::X } else { Vec3::Z };
-    let u = ref_axis.cross(sun).normalize();
-    let v = sun.cross(u).normalize();
-    (u, v)
-}
 
 /// Projects a 32鲁 volumetric smoke voxel field along `sun_dir_world` into a `48 脳 48 脳 2ch`
 /// (`Rg8Unorm`) shadow tile matching `968dc392:smokeSunShadows.ts::projectVoxels` 1:1.

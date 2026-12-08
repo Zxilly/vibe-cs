@@ -5,7 +5,7 @@
 //! and 256² blue-noise ray jitter. Supports:
 //! - Direct demo `smoke_field` RLE voxel keyframes OR procedural 32³ flood-fill expansion.
 //! - CT cool-slate vs T warm-beige dye tinting, smooth bloom-in, and dissipation lifecycle.
-//! - Dynamic HE blast cavities (~0.85s re-close) and bullet ray tunnels (~0.42s re-close).
+//! - Decompiled CS2 HE blast cavities (200/240/250u, 7s recovery) and bullet ray tunnels (~0.42s re-close).
 //! - Half-resolution volumetric raymarch (`smoke_ray.wgsl`) + depth-aware bilateral resolve
 //!   and premultiplied HDR composite (`smoke_resolve.wgsl`).
 //! - Shadow-caster sphere export (`active_shadow_spheres`) for `shadows_gpu`.
@@ -19,26 +19,27 @@ mod types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_lighting;
 
 use std::collections::{HashMap, VecDeque};
 
 use glam::Vec3;
 use vibe_cs_source_assets::NativeActorProbes;
 
-use crate::decals_gpu::WorldCollisionBvh;
-
 use types::{
-    CpuCloudSlot, DEFAULT_BULLET_RECLOSE_SEC, DEFAULT_HE_RECLOSE_SEC, HalfResTargets, SmokeCloudGpu,
+    CpuCloudSlot, DEFAULT_BULLET_RECLOSE_SEC, HalfResTargets, SmokeCloudGpu,
 };
 
 pub use lighting::{bake_smoke_light, f16_to_f32, f32_to_f16};
 pub use procedural::{
-    eval_he_roof_clearance, generate_procedural_smoke_voxels, smoke_lifecycle_opacity,
+    generate_procedural_smoke_voxels, smoke_lifecycle_opacity,
 };
 pub use types::{
     MAX_SMOKE_BLAST_HOLES, MAX_SMOKE_BULLET_TUNNELS, MAX_SMOKE_CLOUDS,
-    SMOKE_BLAST_COVERED_RADIUS, SMOKE_BLAST_OPEN_AIR_RADIUS, SMOKE_BLAST_ROOF_CLEARANCE_MIN,
-    SMOKE_BLAST_ROOF_REACH, SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SMOKE_SLOT_EDGE, SMOKE_SPAN,
+    DEFAULT_HE_RECLOSE_SEC, MAX_SMOKE_POINT_LIGHTS, SMOKE_FIELD_TUNNEL_SYNC_SEC, SMOKE_HE_CORE_RADIUS,
+    SMOKE_HE_FEATHER_RADIUS, SMOKE_HE_INFLUENCE_RADIUS, SMOKE_HE_RESIDUAL_DENSITY, he_cavity_keep,
+    SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SMOKE_SLOT_EDGE, SMOKE_SPAN,
     SmokeBlastHole, SmokeBloomSlot, SmokeBulletTunnel, SmokeCloudInput, SmokeRenderParams,
     SmokeShadowSphere, SmokeTeam, SmokeVoxelRun, SmokeVoxelSnapshot, decode_smoke_field_cells,
 };
@@ -144,46 +145,13 @@ impl VolumetricSmokeSystem {
         self.uploaded_light_keys = [None; MAX_SMOKE_CLOUDS];
     }
 
-    /// Adds a temporary HE blast cavity through volumetric smoke (re-closes over `duration_sec`,
-    /// defaulting to `~0.85s` if `duration_sec <= 0.0`).
-    pub fn add_he_blast_hole(&mut self, position_world: Vec3, radius: f32, duration_sec: f32) {
-        self.add_he_blast_hole_with_bvh(position_world, radius, duration_sec, None);
-    }
-
-    /// Adds a roof-clearance-aware HE blast cavity through volumetric smoke matching
-    /// `968dc392:smokeBlast.ts:402-404` & `mapRoof.ts::roofClearance`.
-    ///
-    /// When an overhead ceiling lies within `150..280` units above `position_world`, the blast
-    /// expands toward the covered cavity radius (`265 / 179 ≈ 1.48x`) and refills faster
-    /// (`1.94 / 3.85 ≈ 0.504x`).
-    pub fn add_he_blast_hole_with_bvh(
-        &mut self,
-        position_world: Vec3,
-        radius: f32,
-        duration_sec: f32,
-        bvh: Option<&WorldCollisionBvh>,
-    ) {
+    /// Adds a CS2 HE blast cavity at `position_world` (fixed 200u core / 240u feather / 250u
+    /// influence, 2% residual, 7 s recovery). The trail keeps the 5 most recent blasts.
+    pub fn add_he_blast_hole(&mut self, position_world: Vec3) {
         if self.blast_holes.len() >= MAX_SMOKE_BLAST_HOLES {
             self.blast_holes.remove(0);
         }
-        let (roof_clearance, roof_cover) = eval_he_roof_clearance(bvh, position_world);
-        let base_radius = radius.max(32.0);
-        let cover_radius_scale =
-            1.0 + (SMOKE_BLAST_COVERED_RADIUS / SMOKE_BLAST_OPEN_AIR_RADIUS - 1.0) * roof_cover;
-        let base_duration = if duration_sec > 0.0 {
-            duration_sec
-        } else {
-            DEFAULT_HE_RECLOSE_SEC
-        };
-        let cover_duration_scale = 1.0 + (1.94 / 3.85 - 1.0) * roof_cover;
-        self.blast_holes.push(SmokeBlastHole {
-            position_world,
-            radius: base_radius * cover_radius_scale,
-            age_sec: 0.0,
-            duration_sec: (base_duration * cover_duration_scale).max(0.25),
-            roof_clearance,
-            roof_cover,
-        });
+        self.blast_holes.push(SmokeBlastHole::new(position_world));
     }
 
     /// Adds a temporary cylindrical bullet ray tunnel through volumetric smoke (re-closes over
@@ -220,8 +188,7 @@ impl VolumetricSmokeSystem {
         for hole in &mut self.blast_holes {
             hole.age_sec += dt;
         }
-        self.blast_holes
-            .retain(|h| h.age_sec >= 0.0 && h.age_sec < h.duration_sec);
+        self.blast_holes.retain(SmokeBlastHole::is_active);
 
         for tunnel in &mut self.bullet_tunnels {
             tunnel.age_sec += dt;

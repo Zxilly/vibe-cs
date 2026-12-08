@@ -13,22 +13,28 @@ pub const SMOKE_CELL_SIZE: f32 = 20.0;
 pub const SMOKE_SPAN: f32 = SMOKE_GRID_EDGE as f32 * SMOKE_CELL_SIZE;
 /// Maximum concurrent volumetric smoke clouds rendered simultaneously.
 pub const MAX_SMOKE_CLOUDS: usize = 8;
-/// Maximum concurrent HE blast cavities carved through smoke.
-pub const MAX_SMOKE_BLAST_HOLES: usize = 8;
+/// Decompiled CS2 client HE-in-smoke trail length (5 concurrent blast cavities).
+pub const MAX_SMOKE_BLAST_HOLES: usize = 5;
+/// Transient combat point lights evaluated inside volumetric smoke.
+pub const MAX_SMOKE_POINT_LIGHTS: usize = 4;
 /// Maximum concurrent bullet ray tunnels carved through smoke.
 pub const MAX_SMOKE_BULLET_TUNNELS: usize = 32;
 
-pub(super) const DEFAULT_HE_RECLOSE_SEC: f32 = 0.85;
+/// Transient lifetime of a CS2 HE smoke cavity (recovery curve reaches zero well before 7 s).
+pub const DEFAULT_HE_RECLOSE_SEC: f32 = 7.0;
 pub(super) const DEFAULT_BULLET_RECLOSE_SEC: f32 = 0.42;
-
-/// Minimum overhead clearance (CS2 units) below which an HE blast is fully roof-covered (`968dc392:smokeBlast.ts`).
-pub const SMOKE_BLAST_ROOF_CLEARANCE_MIN: f32 = 150.0;
-/// Maximum upward ray distance checked for HE blast roof cover (`968dc392:smokeBlast.ts`).
-pub const SMOKE_BLAST_ROOF_REACH: f32 = 280.0;
-/// Open-air HE blast cavity radius in CS2 units (`968dc392:smokeBlast.ts`).
-pub const SMOKE_BLAST_OPEN_AIR_RADIUS: f32 = 179.0;
-/// Roof-covered HE blast cavity radius in CS2 units (`968dc392:smokeBlast.ts`).
-pub const SMOKE_BLAST_COVERED_RADIUS: f32 = 265.0;
+/// CS2 HE cavity fully carved core radius in world units (decompiled client smoke shader).
+pub const SMOKE_HE_CORE_RADIUS: f32 = 200.0;
+/// CS2 HE cavity outer feather radius (`smoothstep(200, 240, dist)`).
+pub const SMOKE_HE_FEATHER_RADIUS: f32 = 240.0;
+/// CS2 HE cavity hard influence cutoff; blasts farther than this never touch a voxel.
+pub const SMOKE_HE_INFLUENCE_RADIUS: f32 = 250.0;
+/// Residual smoke density retained inside a fully open HE cavity (2%).
+pub const SMOKE_HE_RESIDUAL_DENSITY: f32 = 0.02;
+/// Age below which a bullet tunnel is treated as fresh: the networked 32^3 occupancy field has not
+/// yet been re-keyed with the bullet edit, so the analytic tunnel is still carved on networked clouds.
+/// Engineering choice (no published client constant); older tunnels are owned by the networked field.
+pub const SMOKE_FIELD_TUNNEL_SYNC_SEC: f32 = 0.25;
 
 pub(super) const SMOKE_LIGHT_MAX_CACHED_FIELDS: usize = 32;
 pub(super) const HALF_FLOAT_ONE: u16 = 0x3C00;
@@ -164,31 +170,55 @@ impl SmokeCloudInput {
     }
 }
 
-/// Active HE grenade blast cavity carved through volumetric smoke.
+/// Decompiled CS2 HE cavity density multiplier at `dist` world units from the blast centre for
+/// recovery `strength`: `mix(1.0, 0.02, (1 - smoothstep(200, 240, dist)) * strength)` inside 250u.
+#[must_use]
+pub fn he_cavity_keep(dist: f32, strength: f32) -> f32 {
+    if dist >= SMOKE_HE_INFLUENCE_RADIUS || strength <= 0.0 {
+        return 1.0;
+    }
+    let cavity = 1.0 - smoothstep(SMOKE_HE_CORE_RADIUS, SMOKE_HE_FEATHER_RADIUS, dist);
+    1.0 + (SMOKE_HE_RESIDUAL_DENSITY - 1.0) * cavity * strength.clamp(0.0, 1.0)
+}
+
+/// Active HE grenade blast cavity carved through volumetric smoke (fixed spherical CS2 law).
 #[derive(Debug, Clone, Copy)]
 pub struct SmokeBlastHole {
     pub position_world: Vec3,
-    pub radius: f32,
     pub age_sec: f32,
-    pub duration_sec: f32,
-    /// Overhead solid clearance in CS2 units (`[0, SMOKE_BLAST_ROOF_REACH]`).
-    pub roof_clearance: f32,
-    /// Roof cover factor in `[0, 1]` (`0` = open air, `1` = ceiling `<= 150u` above blast).
-    pub roof_cover: f32,
 }
 
 impl SmokeBlastHole {
-    /// Current cavity carve strength in `[0.0, 1.0]` matching CS2's rapid opening and
-    /// `1 - pow(smoothstep(0.5/7, 5.0/7, t), 1.8)` re-close recovery curve.
+    /// New cavity detonating at `position_world`.
+    #[must_use]
+    pub const fn new(position_world: Vec3) -> Self {
+        Self {
+            position_world,
+            age_sec: 0.0,
+        }
+    }
+
+    /// Whether the cavity is still inside its 7 s transient lifetime.
+    #[must_use]
+    pub fn is_active(&self) -> bool {
+        (0.0..DEFAULT_HE_RECLOSE_SEC).contains(&self.age_sec)
+    }
+
+    /// CS2 recovery curve `smoothstep(0, 0.06, age) * (1 - pow(smoothstep(0.5, 5.0, age), 1.8))`.
     #[must_use]
     pub fn carve_strength(&self) -> f32 {
-        if self.age_sec < 0.0 || self.age_sec >= self.duration_sec || self.duration_sec <= 1e-4 {
+        if !self.is_active() {
             return 0.0;
         }
         let open = smoothstep(0.0, 0.06, self.age_sec);
-        let u = (self.age_sec / self.duration_sec).clamp(0.0, 1.0);
-        let close = 1.0 - smoothstep(0.0714, 0.92, u).powf(1.8);
-        (open * close).clamp(0.0, 1.0)
+        let recovery = smoothstep(0.5, 5.0, self.age_sec).powf(1.8);
+        (open * (1.0 - recovery)).clamp(0.0, 1.0)
+    }
+
+    /// Smoke density multiplier at world position `pos_world`.
+    #[must_use]
+    pub fn density_keep(&self, pos_world: Vec3) -> f32 {
+        he_cavity_keep(pos_world.distance(self.position_world), self.carve_strength())
     }
 
     /// Warm orange blast rim glow intensity during the first ~0.35s of detonation.
@@ -223,6 +253,12 @@ impl SmokeBulletTunnel {
         let open = smoothstep(0.0, 0.025, self.age_sec);
         let close = 1.0 - smoothstep(self.duration_sec * 0.18, self.duration_sec, self.age_sec);
         (open * close).clamp(0.0, 1.0)
+    }
+
+    /// Whether the networked 32^3 occupancy field may not yet contain this tunnel's edit.
+    #[must_use]
+    pub fn is_fresh(&self) -> bool {
+        self.age_sec < SMOKE_FIELD_TUNNEL_SYNC_SEC
     }
 }
 
@@ -279,6 +315,13 @@ pub struct SmokeRenderParams {
     pub time_sec: f32,
     pub full_width: u32,
     pub full_height: u32,
+    /// Up to 4 transient combat point lights (same selection fed to `shadow_sample.wgsl`):
+    /// `[x, y, z, radius]` world position + cutoff radius.
+    pub point_pos_radius: [[f32; 4]; MAX_SMOKE_POINT_LIGHTS],
+    /// `[r, g, b, intensity]` linear color + intensity for each point light.
+    pub point_color_intensity: [[f32; 4]; MAX_SMOKE_POINT_LIGHTS],
+    /// Number of valid entries in `point_pos_radius` / `point_color_intensity`.
+    pub point_light_count: u32,
 }
 
 #[repr(C)]
@@ -292,6 +335,10 @@ pub(super) struct SmokeFrameUniforms {
     pub(super) ground_color: [f32; 4],
     pub(super) counts: [u32; 4],
     pub(super) full_dims: [f32; 4],
+    pub(super) point_pos_radius: [[f32; 4]; MAX_SMOKE_POINT_LIGHTS],
+    pub(super) point_color_intensity: [[f32; 4]; MAX_SMOKE_POINT_LIGHTS],
+    /// `x` = point light count.
+    pub(super) point_counts: [u32; 4],
 }
 
 #[repr(C)]
@@ -317,6 +364,8 @@ pub(super) struct SmokeBlastHoleGpu {
 pub(super) struct SmokeBulletTunnelGpu {
     pub(super) start_radius: [f32; 4],
     pub(super) end_strength: [f32; 4],
+    /// `x` = fresh flag (1 = carve even on clouds carrying a networked occupancy field).
+    pub(super) params: [f32; 4],
 }
 
 #[repr(C)]

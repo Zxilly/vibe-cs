@@ -245,9 +245,7 @@ pub(super) fn emit_combat_events(
                 let kind = GrenadeKind::from_name(grenade);
                 let decal_seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
                 if kind == GrenadeKind::HeGrenade {
-                    session
-                        .smoke_system
-                        .add_he_blast_hole_with_bvh(pos_w, 128.0, 0.85, bvh);
+                    session.smoke_system.add_he_blast_hole(pos_w);
                     if !has_round_decal_stream && let Some(b) = bvh {
                         session.decals.add_he_scorch(b, pos_w, 64.0, decal_seed);
                     }

@@ -51,6 +51,7 @@ impl VolumetricSmokeSystem {
                 };
 
             let has_light_probe = self.upload_light_slot(queue, slot, cloud.origin_source);
+            let has_networked_field = cloud.curr_voxels.is_some();
             let world_min = origin_world + aabb_min;
             let world_max = origin_world + aabb_max;
             let dye = cloud.custom_dye.unwrap_or_else(|| cloud.team.dye_rgb());
@@ -62,7 +63,12 @@ impl VolumetricSmokeSystem {
                 aabb_max: [world_max.x, world_max.y, world_max.z, opacity],
                 state: [cloud.age_sec, cloud.radius.max(32.0), 1.0, cloud.age_sec],
                 dye_color: [dye[0], dye[1], dye[2], dye_strength],
-                light_flags: [if has_light_probe { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                light_flags: [
+                    if has_light_probe { 1.0 } else { 0.0 },
+                    if has_networked_field { 1.0 } else { 0.0 },
+                    0.0,
+                    0.0,
+                ],
             };
             self.active_clouds.push(CpuCloudSlot {
                 slot: slot as u32,
@@ -367,9 +373,7 @@ impl VolumetricSmokeSystem {
             if s <= 0.001 {
                 continue;
             }
-            let dist = (pos_world - hole.position_world).length();
-            let cavity = 1.0 - smoothstep(hole.radius * 0.45, hole.radius * 1.05, dist);
-            keep *= 1.0 - cavity * s;
+            keep *= super::he_cavity_keep((pos_world - hole.position_world).length(), s);
         }
         for tun in &self.bullet_tunnels {
             let s = tun.carve_strength();

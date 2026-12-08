@@ -87,7 +87,7 @@ pub struct ShadowSmokeVoxelCaster<'a> {
     pub revision: u64,
 }
 
-/// Projected light-space bounds returned by [`project_smoke_voxels_to_tile`].
+/// Projected light-space bounds of one GPU-projected smoke shadow atlas tile.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SmokeVoxelShadowProjection {
     /// Minimum light-space `(u, v, depth)` coordinates in Source world units relative to cloud origin.

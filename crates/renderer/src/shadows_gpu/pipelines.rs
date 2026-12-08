@@ -5,12 +5,11 @@ use crate::{
     actor_cosmetics_gpu::ActorVertexFull,
     gpu::GpuContext,
     pipelines::{DEPTH_FORMAT, MapVertex},
-    smoke_gpu::SMOKE_GRID_EDGE,
 };
 
 use super::{
     LOCAL_SHADOW_ATLAS_SIZE, MAX_LOCAL_SHADOW_SLOTS, MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES,
-    SHADOW_CASTER_WGSL, SMOKE_SHADOW_TILE_BYTES, SMOKE_SHADOW_TILE_EDGE, SUN_CASCADE_0_SIZE,
+    SHADOW_CASTER_WGSL, SMOKE_SHADOW_TILE_EDGE, SUN_CASCADE_0_SIZE,
     SUN_CASCADE_SIZES, ShadowPassUniforms, ShadowSystem, ShadowSystemUniforms,
     create_shadow_sample_bgl,
     uniforms::{CascadeState, LocalShadowSlotState},
@@ -155,11 +154,14 @@ impl ShadowSystem {
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rg8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
         });
+        let smoke_projector =
+            super::smoke_projection_gpu::SmokeShadowProjector::new(device, &smoke_atlas_tex);
         let smoke_atlas_view = smoke_atlas_tex.create_view(&wgpu::TextureViewDescriptor {
             label: Some("shadow-smoke-voxel-atlas-view"),
             dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -427,7 +429,6 @@ impl ShadowSystem {
                 cache,
             });
 
-        let smoke_voxels = SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
         Self {
             sample_bgl,
             sample_bg,
@@ -454,9 +455,7 @@ impl ShadowSystem {
             smoke_voxel_u: Vec3::X,
             smoke_voxel_v: Vec3::Y,
             active_smoke_voxel_count: 0,
-            smoke_core_grid: vec![0.0; smoke_voxels],
-            smoke_expanded_grid: vec![0.0; smoke_voxels],
-            smoke_tile_scratch: vec![0u8; SMOKE_SHADOW_TILE_BYTES],
+            smoke_projector,
             cascades: SUN_CASCADE_SIZES.map(CascadeState::new),
             active_sun_cascades: 0,
             sun_enabled: false,

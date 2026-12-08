@@ -16,7 +16,7 @@ use crate::{
     smoke_gpu::{SMOKE_GRID_EDGE, SmokeBlastHole, SmokeBulletTunnel, SmokeVoxelRun},
 };
 
-fn build_dense_smoke_sphere_runs(radius_cells: f32) -> Vec<SmokeVoxelRun> {
+pub(super) fn build_dense_smoke_sphere_runs(radius_cells: f32) -> Vec<SmokeVoxelRun> {
     let mut runs = Vec::new();
     let edge = SMOKE_GRID_EDGE;
     let center = (edge as f32 - 1.0) * 0.5;
@@ -124,11 +124,7 @@ fn voxel_smoke_sun_shadow_16_casters_cavity_carve_and_single_occlusion_verify() 
 
     let blast = SmokeBlastHole {
         position_world: center_w,
-        radius: 360.0,
         age_sec: 0.12,
-        duration_sec: 0.85,
-        roof_clearance: f32::INFINITY,
-        roof_cover: 0.0,
     };
     let (_proj_carved, tile_carved) = project_smoke_voxels_to_tile(
         origin_src,

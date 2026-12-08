@@ -25,13 +25,17 @@ mod frustum;
 mod local_shadows;
 mod pipelines;
 mod smoke_cavities;
+#[cfg(test)]
 mod smoke_projection;
+mod smoke_projection_gpu;
 mod smoke_shadows;
 mod sun_csm;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_smoke;
+#[cfg(test)]
+mod tests_smoke_gpu;
 #[cfg(test)]
 mod tests_vulkan;
 mod types;
@@ -41,7 +45,9 @@ use glam::{Mat4, Vec3, Vec4};
 
 use crate::map_gpu::GpuMapScene;
 
-pub use smoke_projection::{build_smoke_shadow_basis, project_smoke_voxels_to_tile};
+#[cfg(test)]
+use smoke_projection::project_smoke_voxels_to_tile;
+pub use smoke_projection_gpu::build_smoke_shadow_basis;
 pub use types::{
     DynamicPointLight, ShadowActorRenderList, ShadowCasterBounds, ShadowCosmeticDraw,
     ShadowFrameInput, ShadowFrameReport, ShadowQuality, ShadowSmokeSphere, ShadowSmokeVoxelCaster,
@@ -154,9 +160,7 @@ pub struct ShadowSystem {
     smoke_voxel_u: Vec3,
     smoke_voxel_v: Vec3,
     active_smoke_voxel_count: usize,
-    smoke_core_grid: Vec<f32>,
-    smoke_expanded_grid: Vec<f32>,
-    smoke_tile_scratch: Vec<u8>,
+    smoke_projector: smoke_projection_gpu::SmokeShadowProjector,
 
     // Frame & cache state.
     cascades: [CascadeState; MAX_SUN_CASCADES],
@@ -223,6 +227,24 @@ impl ShadowSystem {
     /// Returns the `48 脳 48 脳 16` `Rg8Unorm` voxel-projected smoke sun shadow atlas texture.
     pub fn smoke_atlas_texture(&self) -> &wgpu::Texture {
         &self.smoke_atlas_tex
+    }
+
+    /// The up-to-4 transient combat point lights selected by the last `prepare_frame`
+    /// (`[pos, radius]`, `[color, intensity]`, count), shared with volumetric smoke so muzzle
+    /// flashes, flashbangs, HE blasts and molotovs light the cloud interior.
+    #[must_use]
+    pub fn dynamic_point_light_uniforms(
+        &self,
+    ) -> (
+        [[f32; 4]; MAX_DYNAMIC_POINT_LIGHTS],
+        [[f32; 4]; MAX_DYNAMIC_POINT_LIGHTS],
+        u32,
+    ) {
+        (
+            self.uniforms.point_pos_radius,
+            self.uniforms.point_color_intensity,
+            self.uniforms.sun_crossfade_counts[2].max(0.0) as u32,
+        )
     }
 
     /// Returns the number of currently active voxel-projected smoke shadow casters (`0..=16`).

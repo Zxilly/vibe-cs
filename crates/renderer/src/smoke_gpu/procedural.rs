@@ -6,11 +6,7 @@ use vibe_cs_source_assets::{
     NativeNoiseTexture2d, NativeNoiseVolume3d, generate_procedural_blue_noise_2d,
 };
 
-use super::types::{
-    SMOKE_BLAST_ROOF_CLEARANCE_MIN, SMOKE_BLAST_ROOF_REACH, SMOKE_CELL_SIZE, SMOKE_GRID_EDGE,
-    SmokeVoxelRun, push_run,
-};
-use crate::decals_gpu::WorldCollisionBvh;
+use super::types::{SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SmokeVoxelRun, push_run};
 
 /// Generates a CS2-style billowing 32³ procedural flood-fill smoke volume (`(core, expanded)`)
 /// when demo `smoke_field` voxel cells are unavailable.
@@ -93,28 +89,6 @@ pub(super) fn dist_point_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     let len_sq = ab.length_squared().max(1e-6);
     let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
     (p - (a + ab * t)).length()
-}
-
-/// Evaluates overhead solid roof clearance and cover factor (`[0, 1]`) for an HE grenade blast
-/// at `position_world` matching `968dc392:smokeBlast.ts:402-404` & `mapRoof.ts::roofClearance`.
-///
-/// Returns `(clearance_units, cover)` where `cover = 1.0 - smoothstep(150.0, 280.0, clearance)`.
-#[must_use]
-pub fn eval_he_roof_clearance(bvh: Option<&WorldCollisionBvh>, position_world: Vec3) -> (f32, f32) {
-    let Some(bvh) = bvh else {
-        return (SMOKE_BLAST_ROOF_REACH, 0.0);
-    };
-    let clearance = bvh
-        .raycast(
-            position_world + Vec3::Y * 0.5,
-            Vec3::Y,
-            SMOKE_BLAST_ROOF_REACH,
-        )
-        .map_or(SMOKE_BLAST_ROOF_REACH, |hit| {
-            (hit.t + 0.5).clamp(0.0, SMOKE_BLAST_ROOF_REACH)
-        });
-    let cover = 1.0 - smoothstep(SMOKE_BLAST_ROOF_CLEARANCE_MIN, SMOKE_BLAST_ROOF_REACH, clearance);
-    (clearance, cover)
 }
 
 /// Process-cached `128³` tileable 3D turbulence noise and `256²` blue-noise dither fallback

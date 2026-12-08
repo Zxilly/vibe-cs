@@ -1,6 +1,7 @@
 // Half-resolution CS2 32^3 Voxel Volumetric Smoke Raymarch pass.
 //
 // 1:1 port of `968dc392:apps/web/src/domain/scene3d/smokeRayShader.ts`:
+// - Decompiled CS2 HE cavity law (5 slots, 200/240/250u, 2% residual) + combat point lights.
 // - Up to 8 concurrent 32^3 voxel smoke clouds packed in a padded 3D atlas (34x34x(34*8)).
 // - Per-cloud 6-face light probe irradiance + sun visibility field (`smoke_light_atlas_3d`,
 //   RGBA16F 34x34x(34*8)) sampled at domain-warped `light_uv`.
@@ -13,7 +14,15 @@
 // - HE blast cavities, bullet ray tunnels, and luminance-preserving CT/T dye transfer.
 
 const MAX_CLOUDS: u32 = 8u;
-const MAX_BLAST_HOLES: u32 = 8u;
+const MAX_BLAST_HOLES: u32 = 5u;
+// Decompiled CS2 client HE-in-smoke law: 200u core, smoothstep(200, 240) feather, 250u influence, 2% residual.
+const HE_CORE_RADIUS: f32 = 200.0;
+const HE_FEATHER_RADIUS: f32 = 240.0;
+const HE_INFLUENCE_RADIUS: f32 = 250.0;
+const HE_RESIDUAL_DENSITY: f32 = 0.02;
+const MAX_POINT_LIGHTS: u32 = 4u;
+// Forward-biased Henyey-Greenstein anisotropy for combat point lights scattering inside smoke.
+const COMBAT_LIGHT_HG_G: f32 = 0.45;
 const MAX_BULLET_TUNNELS: u32 = 32u;
 const SMOKE_SPAN: f32 = 640.0; // 32 cells * 20 units
 const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 border on each side
@@ -68,6 +77,9 @@ struct SmokeFrameUniforms {
     ground_color: vec4<f32>,   // rgb = linear ground ambient, w = half_height
     counts: vec4<u32>,         // x = cloud_count, y = blast_count, z = bullet_count, w = frame_index
     full_dims: vec4<f32>,      // x = full_w, y = full_h, z = inv_full_w, w = inv_full_h
+    point_pos_radius: array<vec4<f32>, 4>,      // xyz = world pos, w = cutoff radius
+    point_color_intensity: array<vec4<f32>, 4>, // rgb = linear color, w = intensity
+    point_counts: vec4<u32>,                    // x = active combat point light count
 };
 
 struct SmokeCloudGpu {
@@ -76,22 +88,23 @@ struct SmokeCloudGpu {
     aabb_max: vec4<f32>,       // xyz = world occupied max, w = opacity (0..1)
     state: vec4<f32>,          // x = age_sec, y = radius, z = extinction_scale, w = clock_sec
     dye_color: vec4<f32>,      // rgb = CT/T team dye tint, w = dye_strength
-    light_flags: vec4<f32>,    // x = has_light_probe (0 or 1), yzw = pad
+    light_flags: vec4<f32>,    // x = has_light_probe, y = has_networked_field (0 or 1), zw = pad
 };
 
 struct SmokeBlastHoleGpu {
     pos_radius: vec4<f32>,     // xyz = world pos, w = radius
-    params: vec4<f32>,         // x = carve_strength (0..1), y = glow_strength (0..1), z = vertical_scale, w = roof_cover (0..1)
+    params: vec4<f32>,         // x = carve_strength (0..1), y = glow_strength (0..1), zw = pad
 };
 
 struct SmokeBulletTunnelGpu {
     start_radius: vec4<f32>,   // xyz = world start, w = radius
     end_strength: vec4<f32>,   // xyz = world end, w = carve_strength (0..1)
+    params: vec4<f32>,         // x = fresh (1 = not yet in the networked occupancy field)
 };
 
 struct SmokeSceneBuffer {
     clouds: array<SmokeCloudGpu, 8>,
-    blasts: array<SmokeBlastHoleGpu, 8>,
+    blasts: array<SmokeBlastHoleGpu, 5>,
     bullets: array<SmokeBulletTunnelGpu, 32>,
 };
 
@@ -283,28 +296,26 @@ fn turbulence_at(
     return TurbulenceSample(height, shading, light_uv, light_normal);
 }
 
-fn eval_holes(world_pos: vec3<f32>, turb_hint: f32) -> vec2<f32> {
-    // Returns (carve_factor 0..1 where 1 = untouched, 0 = carved away; blast_glow 0..1).
-    var keep: f32 = 1.0;
+fn eval_holes(world_pos: vec3<f32>, turb_hint: f32, networked: bool) -> vec3<f32> {
+    // Returns (he_keep extinction multiplier with 2% floor, tunnel_keep 0..1, blast_glow 0..1).
+    var he_keep: f32 = 1.0;
+    var tunnel_keep: f32 = 1.0;
     var blast_glow: f32 = 0.0;
 
     let blast_count = min(frame.counts.y, MAX_BLAST_HOLES);
     for (var b: u32 = 0u; b < blast_count; b = b + 1u) {
         let hole = scene.blasts[b];
         let strength = hole.params.x;
-        if (strength <= 0.001) {
+        let dist = length(world_pos - hole.pos_radius.xyz);
+        if (strength <= 0.001 || dist >= HE_INFLUENCE_RADIUS) {
             continue;
         }
-        var d = world_pos - hole.pos_radius.xyz;
-        d.y = d.y * max(hole.params.z, 0.5);
-        let dist = length(d);
-        let r = max(hole.pos_radius.w, 1.0);
-        let eff_dist = dist + (turb_hint - 0.5) * r * 0.16;
-        // Official CS2 HE cavity: core ~0.833*r to feather 1.0*r, retaining 2% residual smoke density.
-        let cavity = 1.0 - smoothstep(r * 0.72, r * 1.02, eff_dist);
-        keep = keep * mix(1.0, 0.02, cavity * strength);
+        let eff_dist = dist + (turb_hint - 0.5) * HE_CORE_RADIUS * 0.16;
+        let cavity = 1.0 - smoothstep(HE_CORE_RADIUS, HE_FEATHER_RADIUS, eff_dist);
+        he_keep = he_keep * mix(1.0, HE_RESIDUAL_DENSITY, cavity * strength);
 
-        let rim = smoothstep(r * 0.55, r * 0.92, eff_dist) * (1.0 - smoothstep(r * 0.92, r * 1.32, eff_dist));
+        let r = HE_CORE_RADIUS;
+        let rim = smoothstep(r * 0.55, r * 0.92, eff_dist) * (1.0 - smoothstep(r * 0.92, r * 1.25, eff_dist));
         blast_glow = max(blast_glow, rim * hole.params.y);
     }
 
@@ -312,7 +323,8 @@ fn eval_holes(world_pos: vec3<f32>, turb_hint: f32) -> vec2<f32> {
     for (var k: u32 = 0u; k < bullet_count; k = k + 1u) {
         let tun = scene.bullets[k];
         let strength = tun.end_strength.w;
-        if (strength <= 0.001) {
+        // Networked 32^3 occupancy already carries settled bullet edits: only carve fresh tunnels there.
+        if (strength <= 0.001 || (networked && tun.params.x < 0.5)) {
             continue;
         }
         let r = max(tun.start_radius.w, 1.0);
@@ -321,11 +333,41 @@ fn eval_holes(world_pos: vec3<f32>, turb_hint: f32) -> vec2<f32> {
         if (d_sq < r_max * r_max) {
             let d = sqrt(d_sq) + (turb_hint - 0.5) * r * 0.30;
             let cavity = 1.0 - smoothstep(r * 0.35, r * 1.15, d);
-            keep = keep * (1.0 - cavity * strength);
+            tunnel_keep = tunnel_keep * (1.0 - cavity * strength);
         }
     }
 
-    return vec2<f32>(clamp(keep, 0.0, 1.0), blast_glow);
+    return vec3<f32>(he_keep, clamp(tunnel_keep, 0.0, 1.0), blast_glow);
+}
+
+/// Normalized Henyey-Greenstein phase (isotropic = 1).
+fn hg_phase_normalized(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
+    return (1.0 - g2) / (denom * sqrt(denom));
+}
+
+/// In-scattered radiance from up to 4 transient combat point lights (muzzle flash, flashbang, HE,
+/// molotov) using the `shadow_sample.wgsl` range falloff and a forward-biased HG phase.
+fn eval_combat_lights(pos: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
+    let count = min(frame.point_counts.x, MAX_POINT_LIGHTS);
+    var acc = vec3<f32>(0.0);
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let pr = frame.point_pos_radius[i];
+        let to_light = pr.xyz - pos;
+        let d2 = dot(to_light, to_light);
+        let r2 = pr.w * pr.w;
+        if (d2 >= r2 || r2 <= 1e-6) {
+            continue;
+        }
+        let ci = frame.point_color_intensity[i];
+        let radial = max(0.0, 1.0 - d2 / r2);
+        let atten = ci.w * radial * radial / (1.0 + d2 * 0.002);
+        // Light propagates light->pos then scatters toward the eye (-rd): cos = dot(l_dir, rd).
+        let l_dir = to_light * inverseSqrt(max(d2, 0.01));
+        acc = acc + ci.rgb * atten * hg_phase_normalized(dot(l_dir, rd), COMBAT_LIGHT_HG_G);
+    }
+    return acc;
 }
 
 @fragment
@@ -466,13 +508,13 @@ fn fs_main(in: VsOut) -> RayOut {
             );
             let turb = sample_turb.height;
 
-            var hole_keep: f32 = 1.0;
+            var he_keep: f32 = 1.0;
             var blast_glow: f32 = 0.0;
             if (has_holes) {
-                let hole = eval_holes(pos, turb);
-                hole_keep = hole.x;
-                blast_glow = hole.y;
-                cell = clamp(mix(-0.05, cell, hole_keep), 0.0, 1.0);
+                let hole = eval_holes(pos, turb, c.light_flags.y > 0.5);
+                he_keep = hole.x;
+                blast_glow = hole.z;
+                cell = clamp(mix(-0.05, cell, hole.y), 0.0, 1.0);
                 if (cell <= MIN_CELL_DENSITY) {
                     continue;
                 }
@@ -487,7 +529,7 @@ fn fs_main(in: VsOut) -> RayOut {
             let core = smoothstep(0.0, 0.2, density * 2.0 - 1.0 + turb);
             let fringe = smoothstep(0.0, 0.56, cell) * mix(0.45, 1.35, turb);
             let c_op = c.aabb_max.w;
-            let ext = 0.98 * c_op * c_op * (fringe * 0.15 + core * 0.22) * c.state.z * depth_fade;
+            let ext = 0.98 * c_op * c_op * (fringe * 0.15 + core * 0.22) * c.state.z * depth_fade * he_keep;
             if (ext <= 1e-5) {
                 continue;
             }
@@ -542,7 +584,7 @@ fn fs_main(in: VsOut) -> RayOut {
             let dyed = base_light * c.dye_color.rgb;
             let luma_scale = dot(base_light, LUMA) / max(dot(dyed, LUMA), 0.001);
             let dye_transfer = mix(vec3<f32>(1.0), c.dye_color.rgb * luma_scale, dye_mix);
-            let lit = base_light * dye_transfer + blast_emit;
+            let lit = base_light * dye_transfer + blast_emit + eval_combat_lights(pos, rd) * c.dye_color.rgb;
 
             total_ext = total_ext + ext;
             step_rad_weighted = step_rad_weighted + lit * ext;

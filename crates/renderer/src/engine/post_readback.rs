@@ -219,6 +219,8 @@ impl NativeSceneEngine {
                 .get(viewport_id)
                 .and_then(|s| s.temporal.current)
                 .map_or(cam.view_proj, |f| f.unjittered_view_proj);
+            let (point_pos_radius, point_color_intensity, point_light_count) =
+                self.shadows.dynamic_point_light_uniforms();
             let smoke_params = SmokeRenderParams {
                 inv_view_proj: smoke_vp.inverse(),
                 eye_pos: cam.eye,
@@ -231,6 +233,9 @@ impl NativeSceneEngine {
                 time_sec: elapsed_sec,
                 full_width: render_w,
                 full_height: render_h,
+                point_pos_radius,
+                point_color_intensity,
+                point_light_count,
             };
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let targets = session.targets.as_ref().expect("targets initialized");

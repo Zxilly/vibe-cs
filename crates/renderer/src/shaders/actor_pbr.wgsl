@@ -417,7 +417,10 @@ fn select_channel(s: vec4<f32>, ch: u32) -> f32 {
 fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
     let box_count = u32(probe_params.face_size_and_count.w + 0.5);
     if (box_count > 0u) {
-        let p = vec4<f32>(world_pos.x, -world_pos.z, world_pos.y, 1.0);
+        // CS2 / VRF `lighting_lpv.slang` lifts probe lookups 2 Source units along the surface normal
+        // so actors standing beside walls do not sample dark probes embedded inside wall geometry.
+        let lifted = world_pos + world_normal * 2.0;
+        let p = vec4<f32>(lifted.x, -lifted.z, lifted.y, 1.0);
         var selected: u32 = 0u;
         var box_uv: vec3<f32> = vec3<f32>(0.5);
         var nearest: f32 = 1e30;
@@ -503,7 +506,8 @@ fn direct_cloth_lobe(ndoth: f32, ndotl: f32, ndotv: f32, roughness: f32) -> f32 
     let r2 = max(roughness * roughness, 1e-5);
     let cos_v = clamp(ndotv + 0.001, 0.0, 1.0);
     let sin2 = max(0.0, 1.0 - ndoth * ndoth);
-    return (2.0 + 1.0 / r2) * pow(sin2, 0.5 / r2) / max(ndotl + cos_v - ndotl * cos_v, 1e-4) * 0.125 * ndotl;
+    // Caller multiplies `fresnel * ndf_vis * ndotl`, so do not multiply `ndotl` twice.
+    return (2.0 + 1.0 / r2) * pow(sin2, 0.5 / r2) / max(ndotl + cos_v - ndotl * cos_v, 1e-4) * 0.125;
 }
 
 fn sticker_fit(rgb: vec3<f32>, levels: vec3<f32>, boost: f32, boost_factor: f32) -> vec3<f32> {
@@ -775,7 +779,8 @@ fn apply_actor_map_fog(radiance: vec3<f32>, world_pos: vec3<f32>, eye_pos: vec3<
         if (h_amt > 0.0) {
             let raw_amt = clamp(pow(dist_in, max(lighting.cube_fog.z, 1e-5)), 0.0, 1.0) * h_amt;
             let opac = raw_amt * lighting.cube_fog.w;
-            let lod = lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * lighting.cube_fog_height.w, 0.0, 1.0);
+            // Official CS2 `env_cubemap_fog`: `clamp(lod_bias + (1 - raw_amt) * max_lod, 0, max_lod)`.
+            let lod = clamp(lighting.cube_fog_height.w + (1.0 - raw_amt) * lighting.cube_fog_intensity.w, 0.0, lighting.cube_fog_intensity.w);
             let cube_dir = normalize(vec3<f32>(
                 dot(lighting.fog_cube_r0.xyz, ray),
                 dot(lighting.fog_cube_r1.xyz, ray),
@@ -791,12 +796,17 @@ fn apply_actor_map_fog(radiance: vec3<f32>, world_pos: vec3<f32>, eye_pos: vec3<
 
 @vertex
 fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOutput {
-    let w_sum = max(in.weights.x + in.weights.y + in.weights.z + in.weights.w, 1e-5);
-    let w = in.weights / w_sum;
-    let skin = skin_bones[base_slot + in.joints.x] * w.x
+    let raw_w_sum = in.weights.x + in.weights.y + in.weights.z + in.weights.w;
+    var skin: mat4x4<f32>;
+    if (raw_w_sum <= 1e-5) {
+        skin = skin_bones[base_slot];
+    } else {
+        let w = in.weights / raw_w_sum;
+        skin = skin_bones[base_slot + in.joints.x] * w.x
              + skin_bones[base_slot + in.joints.y] * w.y
              + skin_bones[base_slot + in.joints.z] * w.z
              + skin_bones[base_slot + in.joints.w] * w.w;
+    }
 
     let wp = (skin * vec4<f32>(in.pos, 1.0)).xyz;
     let wn = normalize((skin * vec4<f32>(in.normal, 0.0)).xyz + vec3<f32>(0.0, 1e-5, 0.0));
@@ -1054,9 +1064,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         if (eye_mask > 0.0 && disc > 0.0 && hit_t > 0.0) {
             let sphere_n = normalize(eye_off - view_dir * hit_t);
             let eye_right = normalize(cross(eye_up, eye_fwd));
-            let raw_iris = vec2<f32>(dot(sphere_n, eye_right), -dot(sphere_n, eye_up));
+            // Snell cornea refraction (n_cornea ~ 1.376, eta = 1 / 1.376) onto iris plane.
+            let refr_ray = refract(-view_dir, sphere_n, 0.726744);
+            let refr_hit = sphere_n + refr_ray * (0.22 / max(dot(-refr_ray, eye_fwd), 0.25));
+            let raw_iris = vec2<f32>(dot(refr_hit, eye_right), -dot(refr_hit, eye_up));
             let radial = length(raw_iris);
-            let iris = raw_iris * mix(2.0 - mat.eye_shape.y, 1.0, radial);
+            let pupil_scale = mix(1.0, 1.0 + mat.eye_shape.z * 0.5, 1.0 - clamp(radial, 0.0, 1.0));
+            let iris = raw_iris * pupil_scale * mix(2.0 - mat.eye_shape.y, 1.0, clamp(radial, 0.0, 1.0));
             let eye_tex = textureSampleLevel(tex_eye_albedo, samp_clamp, iris * 0.5 + vec2<f32>(0.5), 0.0);
             let gray_axis = vec3<f32>(0.57735027);
             let hue_a = mat.eye_shape.w;
@@ -1067,10 +1081,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             var iris_col = mix(eye_tex.rgb, rotated, eye_tex.a);
             let gray = dot(iris_col, LUMA_REC709);
             iris_col = mix(iris_col, mix(vec3<f32>(gray), iris_col, mat.eye_extra.x), eye_tex.a);
-            let pupil = smoothstep(mat.eye_shape.z, mat.eye_shape.z + 0.03, radial);
             let facing = dot(eye_fwd, sphere_n);
             let cov = eye_mask * smoothstep(0.1, 0.3, facing);
-            albedo = mix(albedo, iris_col * pupil * max(facing, 0.0), cov);
+            albedo = mix(albedo, iris_col, cov);
             let cornea = normalize(sphere_n - eye_fwd * 0.5);
             let eye_n = normalize(mix(sphere_n, cornea, eye_tex.a));
             shade_n = normalize(mix(shade_n, eye_n, sqrt(max(cov, 0.0))));
@@ -1097,8 +1110,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var skin_mask: f32 = 0.0;
     if ((flags & FLAG_HAS_SKIN_SSS) != 0u) {
         skin_mask = textureSampleBias(tex_skin_mask, samp_repeat, in.uv, frame.mip_bias).g;
-        let soft_scale = select(skin_mask, 1.0, is_viewmodel);
-        let soft = mat.skin_params.xyz * soft_scale;
+        let soft = mat.skin_params.xyz * skin_mask;
         if (soft.x > 0.0) {
             probe.x = evaluate_actor_probe(probe_pos, normalize(mix(shade_n, geom_n, soft.x))).x;
         }
@@ -1175,7 +1187,16 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             }
             indirect = indirect + indirect_fresnel * radiance * ao;
         } else {
-            let reflected = sample_actor_local_ibl(world_pos, reflect(-view_dir, shade_n), sqrt_rough);
+            let ray = specular_direction(shade_n, view_dir, roughness);
+            var reflected = sample_actor_local_ibl(world_pos, ray, sqrt_rough);
+            // Normalize third-person actor specular IBL against local 6-dir probe irradiance so
+            // indoor/shaded players do not reflect full outdoor cubemap brightness.
+            if (ibl_params.ibl_flags.x > 0.5 && box_count > 0u) {
+                let captured = dot(sample_actor_local_ibl(world_pos, shade_n, 1.0), LUMA_PLAYER_REC709);
+                let directional = dot(probe.rgb, LUMA_PLAYER_REC709);
+                let gain = clamp(directional / max(captured, 0.01), 0.12, 2.5);
+                reflected = reflected * gain;
+            }
             indirect = indirect + indirect_fresnel * reflected * compute_specular_ao(ndotv, ao, roughness);
         }
     }
@@ -1186,9 +1207,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var visibility = probe.a;
     if (is_viewmodel) {
         let geom_ndotl = clamp(dot(geom_n, sun_dir), 0.0, 1.0);
+        visibility = min(visibility, sample_sun_shadow_csm(world_pos, geom_n, in.clip_pos.xy));
         visibility = visibility * sample_viewmodel_sun_shadow(in.vm_sun_clip, geom_ndotl, in.clip_pos.xy, d_vm_dx, d_vm_dy);
+        visibility = visibility * evaluate_smoke_sun_occlusion(world_pos);
     } else {
         visibility = min(visibility, sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy));
+        visibility = visibility * evaluate_smoke_sun_occlusion(in.world_pos);
     }
 
     let half_vec = normalize(sun_dir + view_dir);
@@ -1233,7 +1257,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let diff_b = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.z)), sun_dir));
         let warp_uv = clamp(vec2<f32>(soft_nol * 0.5 + 0.5, curvature), vec2<f32>(0.01), vec2<f32>(0.99));
         let falloff = textureSampleLevel(tex_skin_falloff, samp_clamp, warp_uv, 0.0).rgb;
-        diffuse_sun = mix(vec3<f32>(ndotl), clamp(vec3<f32>(diff_r, diff_g, diff_b) + falloff * 0.5 - vec3<f32>(0.25), vec3<f32>(0.0), vec3<f32>(1.0)), skin_mask);
+        // `g_tDiffuseFalloff` is CS2's pre-integrated wrapped N·L RGB table; modulate with micro-normal delta.
+        let fine_delta = vec3<f32>(diff_r, diff_g, diff_b) - vec3<f32>(max(soft_nol, 0.0));
+        let sss_diff = clamp(falloff + fine_delta * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
+        diffuse_sun = mix(vec3<f32>(ndotl), sss_diff, skin_mask);
     }
 
     var direct = vec3<f32>(0.0);
@@ -1286,8 +1313,17 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
     }
 
+    // Official CS2 character silhouette rim / visibility boost (world agents only).
+    if (!is_viewmodel && !is_weapon) {
+        let rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 4.0) * (0.20 * ao);
+        outgoing = outgoing + max(probe.rgb, vec3<f32>(0.06)) * rim;
+    }
+
     if ((flags & FLAG_IS_STATTRAK) != 0u) {
-        outgoing = max(outgoing, albedo * 0.8);
+        // Only boost emissive LED digit texels so dark StatTrak housing stays unlifted.
+        let led_peak = max(albedo.r, max(albedo.g, albedo.b));
+        let led_mask = smoothstep(0.12, 0.35, led_peak);
+        outgoing = max(outgoing, albedo * (1.35 * led_mask));
     }
     if (!is_viewmodel) {
         outgoing = apply_actor_map_fog(outgoing, world_pos, frame.eye_pos.xyz);

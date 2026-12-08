@@ -362,7 +362,8 @@ impl ActorPbrPipelines {
                     front_face: wgpu::FrontFace,
                     cull_mode: Option<wgpu::Face>,
                     depth_write: bool,
-                    blend: Option<wgpu::BlendState>| {
+                    blend: Option<wgpu::BlendState>,
+                    a2c: bool| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&self.pipeline_layout),
@@ -401,7 +402,7 @@ impl ActorPbrPipelines {
                 multisample: wgpu::MultisampleState {
                     count: samples,
                     mask: !0,
-                    alpha_to_coverage_enabled: false,
+                    alpha_to_coverage_enabled: a2c && samples > 1,
                 },
                 multiview_mask: None,
                 cache,
@@ -424,14 +425,23 @@ impl ActorPbrPipelines {
                 Some(wgpu::Face::Back),
                 true,
                 None,
+                false,
             ),
-            opaque_double: make("actor-pbr-opaque-double", wgpu::FrontFace::Ccw, None, true, None),
+            opaque_double: make(
+                "actor-pbr-opaque-double",
+                wgpu::FrontFace::Ccw,
+                None,
+                true,
+                None,
+                true,
+            ),
             opaque_left_hand: make(
                 "actor-pbr-opaque-lh",
                 wgpu::FrontFace::Cw,
                 Some(wgpu::Face::Back),
                 true,
                 None,
+                false,
             ),
             blend_front: make(
                 "actor-pbr-blend-front",
@@ -439,6 +449,7 @@ impl ActorPbrPipelines {
                 Some(wgpu::Face::Back),
                 false,
                 Some(wgpu::BlendState::ALPHA_BLENDING),
+                false,
             ),
             blend_double: make(
                 "actor-pbr-blend-double",
@@ -446,6 +457,7 @@ impl ActorPbrPipelines {
                 None,
                 false,
                 Some(wgpu::BlendState::ALPHA_BLENDING),
+                false,
             ),
             blend_left_hand: make(
                 "actor-pbr-blend-lh",
@@ -453,6 +465,7 @@ impl ActorPbrPipelines {
                 Some(wgpu::Face::Back),
                 false,
                 Some(wgpu::BlendState::ALPHA_BLENDING),
+                false,
             ),
             additive_front: make(
                 "actor-pbr-add-front",
@@ -460,6 +473,7 @@ impl ActorPbrPipelines {
                 Some(wgpu::Face::Back),
                 false,
                 add_blend,
+                false,
             ),
             additive_double: make(
                 "actor-pbr-add-double",
@@ -467,6 +481,7 @@ impl ActorPbrPipelines {
                 None,
                 false,
                 add_blend,
+                false,
             ),
             additive_left_hand: make(
                 "actor-pbr-add-lh",
@@ -474,6 +489,7 @@ impl ActorPbrPipelines {
                 Some(wgpu::Face::Back),
                 false,
                 add_blend,
+                false,
             ),
         }
     }

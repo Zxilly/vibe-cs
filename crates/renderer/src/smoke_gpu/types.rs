@@ -178,14 +178,16 @@ pub struct SmokeBlastHole {
 }
 
 impl SmokeBlastHole {
-    /// Current cavity carve strength in `[0.0, 1.0]` (rapid opening, smooth re-close over `duration_sec`).
+    /// Current cavity carve strength in `[0.0, 1.0]` matching CS2's rapid opening and
+    /// `1 - pow(smoothstep(0.5/7, 5.0/7, t), 1.8)` re-close recovery curve.
     #[must_use]
     pub fn carve_strength(&self) -> f32 {
         if self.age_sec < 0.0 || self.age_sec >= self.duration_sec || self.duration_sec <= 1e-4 {
             return 0.0;
         }
-        let open = smoothstep(0.0, 0.08, self.age_sec);
-        let close = 1.0 - smoothstep(self.duration_sec * 0.25, self.duration_sec, self.age_sec);
+        let open = smoothstep(0.0, 0.06, self.age_sec);
+        let u = (self.age_sec / self.duration_sec).clamp(0.0, 1.0);
+        let close = 1.0 - smoothstep(0.0714, 0.92, u).powf(1.8);
         (open * close).clamp(0.0, 1.0)
     }
 

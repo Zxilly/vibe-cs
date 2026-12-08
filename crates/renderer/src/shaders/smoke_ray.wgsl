@@ -299,9 +299,10 @@ fn eval_holes(world_pos: vec3<f32>, turb_hint: f32) -> vec2<f32> {
         d.y = d.y * max(hole.params.z, 0.5);
         let dist = length(d);
         let r = max(hole.pos_radius.w, 1.0);
-        let eff_dist = dist + (turb_hint - 0.5) * r * 0.20;
-        let cavity = 1.0 - smoothstep(r * 0.45, r * 1.05, eff_dist);
-        keep = keep * (1.0 - cavity * strength);
+        let eff_dist = dist + (turb_hint - 0.5) * r * 0.16;
+        // Official CS2 HE cavity: core ~0.833*r to feather 1.0*r, retaining 2% residual smoke density.
+        let cavity = 1.0 - smoothstep(r * 0.72, r * 1.02, eff_dist);
+        keep = keep * mix(1.0, 0.02, cavity * strength);
 
         let rim = smoothstep(r * 0.55, r * 0.92, eff_dist) * (1.0 - smoothstep(r * 0.92, r * 1.32, eff_dist));
         blast_glow = max(blast_glow, rim * hole.params.y);
@@ -387,7 +388,8 @@ fn fs_main(in: VsOut) -> RayOut {
             continue;
         }
         let hit = intersect_aabb(ro, inv_rd, c.aabb_min.xyz, c.aabb_max.xyz);
-        let c_first = max(hit.x, max(z_near, 4.0));
+        // Start inside-smoke integration directly at `z_near` (no 4-unit shell pop when entering smoke).
+        let c_first = max(hit.x, z_near);
         let c_last = min(hit.y, opaque_t);
         if (c_last > c_first + 0.25) {
             cloud_enter[i] = c_first;

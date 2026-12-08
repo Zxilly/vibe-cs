@@ -123,7 +123,46 @@ impl PovOverlayRenderer {
             pass.draw(0..3, 0..1);
         }
 
-        // 2. Flashbang blind + captured afterimage pass.
+        // 2. Capture flash-onset afterimage BEFORE drawing the white flash overlay so the
+        //    afterimage preserves the un-blinded frame rather than an already-flashed white screen.
+        if let Some(onset) = state.flash_capture_onset_tick {
+            let needs_realloc = self.flash_capture.as_ref().is_none_or(|cap| {
+                cap.width != width || cap.height != height || cap.format != target_format
+            });
+            if needs_realloc {
+                let (texture, view) = create_copy_texture(
+                    device,
+                    "pov-flash-afterimage",
+                    width,
+                    height,
+                    target_format,
+                );
+                self.flash_capture = Some(FlashCaptureTarget {
+                    texture,
+                    view,
+                    width,
+                    height,
+                    format: target_format,
+                    onset_tick: onset,
+                    view_id: state.flash_view_id.clone(),
+                });
+            } else if let Some(cap) = self.flash_capture.as_mut() {
+                cap.onset_tick = onset;
+                cap.view_id.clone_from(&state.flash_view_id);
+            }
+            let cap = self.flash_capture.as_ref().expect("flash capture");
+            encoder.copy_texture_to_texture(
+                target_tex.as_image_copy(),
+                cap.texture.as_image_copy(),
+                wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+
+        // 3. Flashbang blind + captured afterimage pass.
         if flash_alpha > 0.0 {
             let needs_realloc = self.scene_copy.as_ref().is_none_or(|c| {
                 c.width != width || c.height != height || c.format != target_format
@@ -188,44 +227,6 @@ impl PovOverlayRenderer {
             pass.set_pipeline(&self.flash_pipeline);
             pass.set_bind_group(0, &bg, &[]);
             pass.draw(0..3, 0..1);
-        }
-
-        // 3. Capture flash-onset afterimage when a flashbang is about to blind the player.
-        if let Some(onset) = state.flash_capture_onset_tick {
-            let needs_realloc = self.flash_capture.as_ref().is_none_or(|cap| {
-                cap.width != width || cap.height != height || cap.format != target_format
-            });
-            if needs_realloc {
-                let (texture, view) = create_copy_texture(
-                    device,
-                    "pov-flash-afterimage",
-                    width,
-                    height,
-                    target_format,
-                );
-                self.flash_capture = Some(FlashCaptureTarget {
-                    texture,
-                    view,
-                    width,
-                    height,
-                    format: target_format,
-                    onset_tick: onset,
-                    view_id: state.flash_view_id.clone(),
-                });
-            } else if let Some(cap) = self.flash_capture.as_mut() {
-                cap.onset_tick = onset;
-                cap.view_id.clone_from(&state.flash_view_id);
-            }
-            let cap = self.flash_capture.as_ref().expect("flash capture");
-            encoder.copy_texture_to_texture(
-                target_tex.as_image_copy(),
-                cap.texture.as_image_copy(),
-                wgpu::Extent3d {
-                    width,
-                    height,
-                    depth_or_array_layers: 1,
-                },
-            );
         }
     }
 

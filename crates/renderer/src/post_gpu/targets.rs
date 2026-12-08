@@ -113,8 +113,8 @@ impl PostProcessStack {
         let device = &self.device;
         let half_w = rw.div_ceil(2);
         let half_h = rh.div_ceil(2);
-        let sao_vis = TexturePair::new(device, "post-sao-vis", half_w, half_h, wgpu::TextureFormat::Rg32Float);
-        let sao_scratch = TexturePair::new(device, "post-sao-scratch", half_w, half_h, wgpu::TextureFormat::Rg32Float);
+        let sao_vis = TexturePair::new(device, "post-sao-vis", half_w, half_h, wgpu::TextureFormat::Rg16Float);
+        let sao_scratch = TexturePair::new(device, "post-sao-scratch", half_w, half_h, wgpu::TextureFormat::Rg16Float);
 
         let bloom_mips = std::array::from_fn(|level| {
             let div = BLOOM_BASE_DIVISOR << level;

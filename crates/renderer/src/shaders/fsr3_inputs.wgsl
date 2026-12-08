@@ -60,7 +60,7 @@ fn fs_main(in: VsOut) -> FsOut {
         prev_uv = ndc_to_uv(pc.xy / pc.w);
     }
     var mv = prev_uv - cuv;
-    if (!all(mv == mv) || any(abs(mv) > vec2<f32>(4.0))) { mv = vec2<f32>(4.0); }
+    if (!all(mv == mv) || any(abs(mv) > vec2<f32>(4.0))) { mv = vec2<f32>(0.0); }
     // Reactive: fire / HE radiance + volumetric smoke coverage -> history reactivity.
     let fire = textureSampleLevel(reactive_src, lin_samp, in.uv, 0.0).rgb;
     let e = max(dot(fire, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0) * u.jitter.w;

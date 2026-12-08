@@ -156,6 +156,7 @@ pub(crate) fn upload_native_texture_2d(
             4,
             16,
         ),
+        Encoding::Bc4 if has_bc => (wgpu::TextureFormat::Bc4RUnorm, 4, 8),
         Encoding::Bc5 if has_bc => (wgpu::TextureFormat::Bc5RgUnorm, 4, 16),
         Encoding::Bc6h if has_bc => (wgpu::TextureFormat::Bc6hRgbUfloat, 4, 16),
         Encoding::Bc7 if has_bc => (
@@ -188,10 +189,20 @@ pub(crate) fn upload_native_texture_2d(
         return None;
     }
 
-    let blocks_w = width.div_ceil(block_dim);
-    let blocks_h = height.div_ceil(block_dim);
-    let expected = (blocks_w * blocks_h * bytes_per_block) as usize;
-    if top.data.len() < expected {
+    let valid_mips: Vec<_> = tex_desc
+        .mips
+        .iter()
+        .enumerate()
+        .take_while(|(level, mip)| {
+            let exp_w = (top.width >> *level).max(1);
+            let exp_h = (top.height >> *level).max(1);
+            let bw = mip.width.div_ceil(block_dim);
+            let bh = mip.height.div_ceil(block_dim);
+            let exp_bytes = (bw * bh * bytes_per_block) as usize;
+            mip.width == exp_w && mip.height == exp_h && mip.data.len() >= exp_bytes
+        })
+        .collect();
+    if valid_mips.is_empty() {
         return None;
     }
 
@@ -202,7 +213,7 @@ pub(crate) fn upload_native_texture_2d(
             height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: 1,
+        mip_level_count: valid_mips.len() as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -210,20 +221,33 @@ pub(crate) fn upload_native_texture_2d(
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
-    queue.write_texture(
-        tex.as_image_copy(),
-        &top.data[..expected],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(blocks_w * bytes_per_block),
-            rows_per_image: Some(blocks_h),
-        },
-        wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-    );
+    for (level, mip) in valid_mips {
+        let bw = mip.width.div_ceil(block_dim);
+        let bh = mip.height.div_ceil(block_dim);
+        let bpr = bw * bytes_per_block;
+        let exp_bytes = (bpr * bh) as usize;
+        let copy_w = if block_dim > 1 { bw * block_dim } else { mip.width };
+        let copy_h = if block_dim > 1 { bh * block_dim } else { mip.height };
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: level as u32,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &mip.data[..exp_bytes],
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(bpr),
+                rows_per_image: Some(bh),
+            },
+            wgpu::Extent3d {
+                width: copy_w,
+                height: copy_h,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
     Some(tex.create_view(&wgpu::TextureViewDescriptor::default()))
 }
 

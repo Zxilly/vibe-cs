@@ -77,6 +77,11 @@ mod imp {
             .clone()
     }
 
+    /// Returns the current process `HINSTANCE` for `raw_window_handle::Win32WindowHandle`.
+    pub fn current_module_hinstance() -> Option<isize> {
+        unsafe { GetModuleHandleW(None).ok().map(|h| h.0 as isize) }
+    }
+
     /// Creates a click-through `WS_CHILD` window under `parent_raw` on the parent's UI thread.
     pub fn create_child_hwnd(
         parent_raw: isize,
@@ -196,7 +201,11 @@ mod imp {
     ) {
     }
 
+    pub fn current_module_hinstance() -> Option<isize> {
+        None
+    }
+
     pub fn destroy_child_hwnd(_raw_hwnd: isize) {}
 }
 
-pub use imp::{create_child_hwnd, destroy_child_hwnd, update_child_hwnd};
+pub use imp::{create_child_hwnd, current_module_hinstance, destroy_child_hwnd, update_child_hwnd};

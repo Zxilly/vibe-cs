@@ -121,7 +121,7 @@ impl PostProcessStack {
             &[Some(&sao_est_single_bgl)],
             &sao_single_mod,
             "fs_estimate",
-            wgpu::TextureFormat::Rg32Float,
+            wgpu::TextureFormat::Rg16Float,
         );
         let sao_est_msaa_pipe = create_fs_pipeline(
             device,
@@ -130,7 +130,7 @@ impl PostProcessStack {
             &[Some(&sao_est_msaa_bgl)],
             &sao_msaa_mod,
             "fs_estimate",
-            wgpu::TextureFormat::Rg32Float,
+            wgpu::TextureFormat::Rg16Float,
         );
         let sao_blur_pipe = create_fs_pipeline(
             device,
@@ -139,7 +139,7 @@ impl PostProcessStack {
             &[Some(&sao_blur_bgl)],
             &sao_single_mod,
             "fs_blur",
-            wgpu::TextureFormat::Rg32Float,
+            wgpu::TextureFormat::Rg16Float,
         );
 
         let bloom_thresh_single_pipe = create_fs_pipeline(

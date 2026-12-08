@@ -7,6 +7,8 @@ use crate::gpu::GpuContext;
 /// Precompiled `map_full.wgsl` + `sky.wgsl` pipelines for a specific MSAA sample count.
 #[derive(Debug)]
 pub struct MapFullSampledPipelines {
+    pub depth_prepass_front: wgpu::RenderPipeline,
+    pub depth_prepass_double: wgpu::RenderPipeline,
     pub opaque_front: wgpu::RenderPipeline,
     pub opaque_double: wgpu::RenderPipeline,
     pub cutout_front: wgpu::RenderPipeline,

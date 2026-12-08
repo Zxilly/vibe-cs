@@ -16,6 +16,7 @@ use super::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchFilter {
     All,
+    OpaqueDepthPrepass,
     OpaqueAndCutout,
     WaterOnly,
     TransparentNonWater,
@@ -146,6 +147,61 @@ impl NativeSceneEngine {
             }
         }
 
+        // Pass 1.5: Depth-Only Opaque World Prepass (restores Hardware Early-Z / Hi-Z rejection
+        // before heavy `map_full.wgsl` shading when cutaway clip_plane is inactive).
+        let run_depth_prepass = self.map.is_some()
+            && crate::scene::cutaway_clip_plane(&session.snapshot, session.camera.mode)[3] > 1e8;
+        if run_depth_prepass {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hdr-opaque-depth-prepass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &targets.depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_viewport(
+                aperture.vp_x as f32,
+                aperture.vp_y as f32,
+                aperture.vp_w as f32,
+                aperture.vp_h as f32,
+                0.0,
+                1.0,
+            );
+            pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
+            if let Some(map) = &self.map {
+                draw_extended_batch_list(
+                    &mut pass,
+                    map_variant,
+                    &map.frame_bg,
+                    &map.lighting.lighting_bg,
+                    shadow_bg,
+                    &map.world_batches,
+                    Some(world_vis_ranges),
+                    BatchFilter::OpaqueDepthPrepass,
+                );
+                for prop in &map.dynamic_props {
+                    if prop.visible {
+                        draw_extended_batch_list(
+                            &mut pass,
+                            map_variant,
+                            &map.frame_bg,
+                            &map.lighting.lighting_bg,
+                            shadow_bg,
+                            &prop.batches,
+                            None,
+                            BatchFilter::OpaqueDepthPrepass,
+                        );
+                    }
+                }
+            }
+        }
+
         // Pass 2: Opaque/Cutout Main World + Dynamic Props + Ropes + Decals + Opaque Actors.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -162,7 +218,11 @@ impl NativeSceneEngine {
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth_view,
                     depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
+                        load: if run_depth_prepass {
+                            wgpu::LoadOp::Load
+                        } else {
+                            wgpu::LoadOp::Clear(1.0)
+                        },
                         store: wgpu::StoreOp::Store,
                     }),
                     stencil_ops: None,
@@ -319,6 +379,10 @@ pub(super) fn draw_extended_batch_list<'a>(
         let bucket = batch.material.bucket;
         let include = match filter {
             BatchFilter::All => true,
+            BatchFilter::OpaqueDepthPrepass => matches!(
+                bucket,
+                ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront | DrawBucket::OpaqueDouble)
+            ),
             BatchFilter::OpaqueAndCutout => is_opaque_or_cutout_bucket(bucket),
             BatchFilter::WaterOnly => bucket == ExtendedDrawBucket::Water,
             BatchFilter::TransparentNonWater => {
@@ -336,19 +400,36 @@ pub(super) fn draw_extended_batch_list<'a>(
         }
 
         if current_bucket != Some(bucket) {
-            let pipeline = match bucket {
-                ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront) => &pipelines.opaque_front,
-                ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => &pipelines.opaque_double,
-                ExtendedDrawBucket::Standard(DrawBucket::CutoutFront) => &pipelines.cutout_front,
-                ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble) => &pipelines.cutout_double,
-                ExtendedDrawBucket::CutoutA2CFront => &pipelines.cutout_a2c_front,
-                ExtendedDrawBucket::CutoutA2CDouble => &pipelines.cutout_a2c_double,
-                ExtendedDrawBucket::Water => &pipelines.water,
-                ExtendedDrawBucket::Glass => &pipelines.glass,
-                ExtendedDrawBucket::Standard(DrawBucket::Blend) => &pipelines.blend,
-                ExtendedDrawBucket::Standard(DrawBucket::Additive) => &pipelines.additive,
-                ExtendedDrawBucket::Standard(DrawBucket::Multiply) => &pipelines.multiply,
-                ExtendedDrawBucket::Standard(DrawBucket::Mod2x) => &pipelines.mod2x,
+            let pipeline = if filter == BatchFilter::OpaqueDepthPrepass {
+                match bucket {
+                    ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => {
+                        &pipelines.depth_prepass_double
+                    }
+                    _ => &pipelines.depth_prepass_front,
+                }
+            } else {
+                match bucket {
+                    ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront) => {
+                        &pipelines.opaque_front
+                    }
+                    ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => {
+                        &pipelines.opaque_double
+                    }
+                    ExtendedDrawBucket::Standard(DrawBucket::CutoutFront) => {
+                        &pipelines.cutout_front
+                    }
+                    ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble) => {
+                        &pipelines.cutout_double
+                    }
+                    ExtendedDrawBucket::CutoutA2CFront => &pipelines.cutout_a2c_front,
+                    ExtendedDrawBucket::CutoutA2CDouble => &pipelines.cutout_a2c_double,
+                    ExtendedDrawBucket::Water => &pipelines.water,
+                    ExtendedDrawBucket::Glass => &pipelines.glass,
+                    ExtendedDrawBucket::Standard(DrawBucket::Blend) => &pipelines.blend,
+                    ExtendedDrawBucket::Standard(DrawBucket::Additive) => &pipelines.additive,
+                    ExtendedDrawBucket::Standard(DrawBucket::Multiply) => &pipelines.multiply,
+                    ExtendedDrawBucket::Standard(DrawBucket::Mod2x) => &pipelines.mod2x,
+                }
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, frame_bg, &[]);

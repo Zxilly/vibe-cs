@@ -125,11 +125,14 @@ fn fs_estimate(in: VsOut) -> @location(0) vec4<f32> {
             let mip_tap = depth_mip_texel(tap, level, half_size_int);
             let tap_z = view_depth(fetch_half_depth(mip_tap, full_size, stride));
             let v = position_at(vec2<f32>(tap) + vec2<f32>(0.5), tap_z) - center;
-            let falloff = max(1.0 - dot(v, v) * inv_r2, 0.0);
-            let horizon = max(dot(v, normal) - bias, 0.0);
-            sum = sum + falloff * horizon * 4.0;
+            let vv = dot(v, v);
+            let falloff = max(1.0 - vv * inv_r2, 0.0);
+            // Distance-normalized horizon elevation (`sin(theta)`), matching McGuire/CS2 SAO
+            // so near foot-to-floor contacts get full weight instead of vanishing with `|v|/radius`.
+            let horizon = max(dot(v, normal) - bias, 0.0) * inverseSqrt(vv + 1.0);
+            sum = sum + falloff * falloff * horizon;
         }
-        visibility = pow(clamp(1.0 - (sum * strength) / (11.0 * max(radius, 1e-4)), 0.0, 1.0), 1.4);
+        visibility = pow(clamp(1.0 - (sum * strength * 2.2) / 11.0, 0.0, 1.0), 1.4);
     }
 
     return vec4<f32>(visibility, center_key, 0.0, 1.0);

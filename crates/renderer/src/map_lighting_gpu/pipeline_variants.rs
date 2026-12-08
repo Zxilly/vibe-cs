@@ -29,6 +29,40 @@ impl MapFullPipelines {
         let device = &gpu.device;
         let cache = gpu.pipeline_cache.as_ref();
 
+        let make_depth_prepass = |label: &str, cull_mode: Option<wgpu::Face>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.map_full_pl),
+                vertex: wgpu::VertexState {
+                    module: &self.map_full_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(MapVertex::LAYOUT)],
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache,
+            })
+        };
+
         let make_map = |label: &str,
                         cull_mode: Option<wgpu::Face>,
                         depth_write: bool,
@@ -231,6 +265,8 @@ impl MapFullPipelines {
         });
 
         MapFullSampledPipelines {
+            depth_prepass_front: make_depth_prepass("map-depth-prepass-front", Some(wgpu::Face::Back)),
+            depth_prepass_double: make_depth_prepass("map-depth-prepass-double", None),
             opaque_front: make_map("map-full-opaque-front", Some(wgpu::Face::Back), true, None, false),
             opaque_double: make_map("map-full-opaque-double", None, true, None, false),
             cutout_front: make_map("map-full-cutout-front", Some(wgpu::Face::Back), true, None, false),

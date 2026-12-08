@@ -41,6 +41,8 @@ pub struct AnimRig {
     pub weapon_hand_r: Option<usize>,
     pub weapon_hand_l: Option<usize>,
     pub wpn_bone: Option<usize>,
+    /// Foot/sole anchor bones `(bone_index, sole_height_source_units)` for ground planting.
+    pub foot_bones: Vec<(usize, f32)>,
     pub ragdoll_rig: Option<RagdollRig>,
     pub(super) aim_chain: Vec<AimJoint>,
     pub(super) classes: HashMap<NativePoseClass, ClassClipSet>,
@@ -223,6 +225,20 @@ impl AnimRig {
             find_action("flinch_stomach"),
         ];
 
+        let mut foot_bones = Vec::new();
+        for name in ["ball_l", "ball_r", "toe_l", "toe_r"] {
+            if let Some(&idx) = bone_index.get(name) {
+                foot_bones.push((idx, 1.35));
+            }
+        }
+        if foot_bones.is_empty() {
+            for name in ["ankle_l", "ankle_r", "foot_l", "foot_r"] {
+                if let Some(&idx) = bone_index.get(name) {
+                    foot_bones.push((idx, 3.8));
+                }
+            }
+        }
+
         let ragdoll_rig = RagdollRig::from_kit_skeleton(&world);
 
         Some(Self {
@@ -234,6 +250,7 @@ impl AnimRig {
             weapon_hand_r,
             weapon_hand_l,
             wpn_bone,
+            foot_bones,
             ragdoll_rig,
             aim_chain,
             classes,

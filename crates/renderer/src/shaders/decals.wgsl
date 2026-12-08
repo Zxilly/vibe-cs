@@ -266,7 +266,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         let direct = frame.sun_color.rgb * (nl * probe_sun);
         var specular = vec3<f32>(0.0);
         if (nl > 0.0) {
-            let h = normalize(sun_dir + normalize(frame.eye_pos.xyz - in.world_pos - mapped_normal));
+            let h = normalize(sun_dir + normalize(frame.eye_pos.xyz - in.world_pos));
             let nh = dot(shade_n, h);
             let lh = max(0.0, dot(sun_dir, h));
             let r2 = roughness * roughness;

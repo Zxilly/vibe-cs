@@ -175,7 +175,10 @@ pub(super) fn upload_texture_2d(
         .take_while(|(level, mip)| {
             let expected_w = (top.width >> *level).max(1);
             let expected_h = (top.height >> *level).max(1);
-            mip.width == expected_w && mip.height == expected_h
+            let blocks_x = mip.width.div_ceil(block_dim);
+            let blocks_y = mip.height.div_ceil(block_dim);
+            let expected_bytes = (blocks_x * block_bytes * blocks_y) as usize;
+            mip.width == expected_w && mip.height == expected_h && mip.data.len() >= expected_bytes
         })
         .collect();
     if valid_mips.is_empty() {

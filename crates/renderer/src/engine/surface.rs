@@ -75,7 +75,9 @@ impl NativeViewportSurface {
 
         let hwnd = NonZeroIsize::new(raw_hwnd)
             .ok_or_else(|| "cannot attach surface to null HWND".to_owned())?;
-        let win_handle = Win32WindowHandle::new(hwnd);
+        let mut win_handle = Win32WindowHandle::new(hwnd);
+        win_handle.hinstance = crate::win32_surface::current_module_hinstance()
+            .and_then(NonZeroIsize::new);
         let target = wgpu::SurfaceTargetUnsafe::RawHandle {
             raw_display_handle: Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
             raw_window_handle: RawWindowHandle::Win32(win_handle),

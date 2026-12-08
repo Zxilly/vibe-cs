@@ -161,10 +161,10 @@ pub fn bolt_offset_seconds(track: &NativePoseTrack) -> f32 {
 pub(super) const AIM_MAX_PITCH_DEG: f32 = 70.0;
 pub(super) const AIM_GRIP_PITCH_SCALE: f32 = 0.82;
 pub(super) const AIM_CHAIN_SPEC: [(&str, f32, f32); 6] = [
-    ("spine_0", 0.30, 0.40),
-    ("spine_1", 0.22, 0.25),
-    ("spine_2", 0.18, 0.20),
-    ("spine_3", 0.12, 0.15),
+    ("spine_0", 0.30, 0.34),
+    ("spine_1", 0.22, 0.22),
+    ("spine_2", 0.18, 0.18),
+    ("spine_3", 0.12, 0.13),
     ("neck_0", 0.10, 0.08),
-    ("head_0", 0.08, 0.06),
+    ("head_0", 0.08, 0.05),
 ];

@@ -106,7 +106,7 @@ impl NativeSceneEngine {
                     > 0.01)
                     .then_some(player.velocity);
 
-                let pose = {
+                let mut pose = {
                     let session = self.sessions.get_mut(viewport_id).expect("session exists");
                     session.anim_manager.update_player(
                         &rig_clone,
@@ -135,6 +135,23 @@ impl NativeSceneEngine {
                         },
                     )
                 };
+
+                // Snap grounded living actors onto the visual floor mesh beneath `m_vecOrigin`
+                // so collision-hull steps over displacements/cobblestone/stairs never float boots.
+                if player.on_ground
+                    && player.alive
+                    && !player.on_ladder
+                    && let Some(bvh) = self.map.as_ref().map(|m| &m.collision_bvh)
+                    && !bvh.is_empty()
+                {
+                    let origin_w = source_to_world(player.position);
+                    if let Some(hit) = bvh.ground_below(origin_w, 12.0, 20.0) {
+                        let drop = origin_w.y - hit.point.y;
+                        if (-2.0..=9.0).contains(&drop) {
+                            pose.player_world.w_axis.y -= drop;
+                        }
+                    }
+                }
 
                 // Forward `WPN_DROP_MAG` clip events into `CombatFxSystem`.
                 for ev in &pose.emitted_events {

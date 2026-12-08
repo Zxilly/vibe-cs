@@ -269,7 +269,7 @@ impl TextureSource for PackageTextures<'_> {
                 read,
                 max_edge,
                 TextureUse::NormalRoughness,
-                false,
+                true,
             )
         })
     }

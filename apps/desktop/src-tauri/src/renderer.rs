@@ -120,7 +120,7 @@ pub(crate) fn scene3d_destroy_viewport(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn scene3d_sync_surface(
+pub(crate) async fn scene3d_sync_surface(
     viewport_id: String,
     x: i32,
     y: i32,
@@ -138,20 +138,29 @@ pub(crate) fn scene3d_sync_surface(
         height,
         visible,
     };
-    let synced = state
+    let synced = match state
         .surfaces
-        .sync_surface(&window, &viewport_id, bounds, occluders)?;
+        .sync_surface(&window, &viewport_id, bounds, occluders)
+    {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::warn!(viewport_id = %viewport_id, error = %err, "scene3d_sync_surface failed to sync Win32 HWND");
+            return Err(err);
+        }
+    };
     let Some((raw_hwnd, newly_created)) = synced else {
         return Ok(false);
     };
     if newly_created {
         let host = state.host()?;
-        if let Err(err) = host.attach_surface(
-            viewport_id.clone(),
-            raw_hwnd,
-            width.max(2).cast_unsigned(),
-            height.max(2).cast_unsigned(),
-        ) {
+        let attach_vp = viewport_id.clone();
+        let w = width.max(2).cast_unsigned();
+        let h = height.max(2).cast_unsigned();
+        let res = tokio::task::spawn_blocking(move || host.attach_surface(attach_vp, raw_hwnd, w, h))
+            .await
+            .map_err(|e| format!("attach surface task panicked: {e}"))?;
+        if let Err(err) = res {
+            tracing::warn!(viewport_id = %viewport_id, error = %err, "scene3d_sync_surface failed to attach native wgpu swapchain");
             state.surfaces.destroy_surface(Some(&window), &viewport_id);
             return Err(err);
         }

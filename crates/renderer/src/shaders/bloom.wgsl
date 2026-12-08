@@ -71,7 +71,7 @@ fn sample_threshold_tap(
             col = col * bloom.thresh_params.w;
         }
     }
-    let luma = dot(col, vec3<f32>(0.3, 0.59, 0.11));
+    let luma = dot(col, vec3<f32>(0.2125, 0.7154, 0.0721));
     let w = clamp(
         (luma * exposure_scale - bloom.thresh_params.x) / max(bloom.thresh_params.y, 0.0001),
         0.0,

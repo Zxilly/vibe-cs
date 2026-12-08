@@ -99,11 +99,11 @@ pub fn pov_ironsight_opacity(opacity: NativeIronsightOpacity, ironsight: f32) ->
     }
 }
 
-/// Resolves CS2 POV eye height in Source units (64 standing, 46 crouched).
+/// Resolves CS2 POV eye height in Source units (`64.093811` standing, `46.044968` crouched).
 #[must_use]
 pub fn solve_pov_eye_height(duck: f32, duck_view_offset: Option<f32>) -> f32 {
     if let Some(off) = duck_view_offset
-        && (46.0..=64.0).contains(&off)
+        && (45.5..=65.0).contains(&off)
     {
         return off;
     }

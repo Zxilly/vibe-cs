@@ -158,8 +158,11 @@ export function useViewportCanvasPump({
           requestRenderRef.current();
         }
       })
-      .catch(() => {
+      .catch((err) => {
         surfaceReadyRef.current = false;
+        if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+          console.warn('[scene3d] native swapchain surface sync failed; falling back to canvas readback:', err);
+        }
       });
   }, [api, viewportId]);
 
@@ -369,29 +372,59 @@ export function useViewportCanvasPump({
       }
     }
 
+    let surfaceSyncRaf: number | null = null;
+    const scheduleSurfaceSync = () => {
+      if (surfaceSyncRaf !== null) return;
+      surfaceSyncRaf = window.requestAnimationFrame(() => {
+        surfaceSyncRaf = null;
+        syncNativeSurface();
+      });
+    };
+
     const onWindowResize = () => {
       measure();
-      syncNativeSurface();
+      scheduleSurfaceSync();
     };
-    const onScrollOrLayout = () => syncNativeSurface();
+    const onScrollOrLayout = () => scheduleSurfaceSync();
     window.addEventListener('resize', onWindowResize);
     window.addEventListener('scroll', onScrollOrLayout, true);
     const mo =
       api.syncSurface !== undefined && typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
-        ? new MutationObserver(() => syncNativeSurface())
+        ? new MutationObserver((records) => {
+            for (const rec of records) {
+              if (rec.type === 'childList') {
+                if (rec.addedNodes.length > 0 || rec.removedNodes.length > 0) {
+                  scheduleSurfaceSync();
+                  return;
+                }
+              } else if (
+                rec.target instanceof HTMLElement &&
+                rec.target.matches(
+                  '[data-radix-popper-content-wrapper], [role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [role="tooltip"]',
+                )
+              ) {
+                scheduleSurfaceSync();
+                return;
+              }
+            }
+          })
         : null;
     if (mo !== null && document.body !== null) {
       mo.observe(document.body, {
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['style', 'class', 'data-state', 'hidden', 'aria-hidden'],
+        attributeFilter: ['data-state', 'hidden', 'aria-hidden'],
       });
     }
     syncNativeSurface(true);
 
     return () => {
       clearPendingResize();
+      if (surfaceSyncRaf !== null) {
+        window.cancelAnimationFrame(surfaceSyncRaf);
+        surfaceSyncRaf = null;
+      }
       detachDprListener?.();
       detachDprListener = null;
       ro?.disconnect();

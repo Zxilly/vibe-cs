@@ -431,13 +431,20 @@ fn to_sky_cube_dir(world_dir: vec3<f32>, yaw: f32) -> vec3<f32> {
     return normalize(vec3<f32>(c * src.x + s * src.y, -s * src.x + c * src.y, src.z));
 }
 
-fn eval_affine(row_u: vec4<f32>, row_v: vec4<f32>, uv1: vec2<f32>, uv2: vec2<f32>, world_pos: vec3<f32>) -> vec2<f32> {
+fn eval_affine(row_u: vec4<f32>, row_v: vec4<f32>, uv1: vec2<f32>, uv2: vec2<f32>, world_pos: vec3<f32>, base_n: vec3<f32>) -> vec2<f32> {
     var src = uv1;
     if (row_u.w > 1.5) {
         src = uv2;
     } else if (row_u.w < 0.5) {
         let sp = world_to_source(world_pos);
-        src = sp.xy / 64.0;
+        let sn = abs(world_to_source(base_n));
+        if (sn.z >= sn.x && sn.z >= sn.y) {
+            src = sp.xy / 64.0;
+        } else if (sn.x >= sn.y) {
+            src = sp.yz / 64.0;
+        } else {
+            src = sp.xz / 64.0;
+        }
     }
     return vec2<f32>(
         dot(row_u.xyz, vec3<f32>(src, 1.0)),
@@ -478,8 +485,13 @@ fn remap_environment_ao(raw_ao: f32, levels: vec4<f32>) -> f32 {
     if (levels.w < 0.5) {
         return raw_ao;
     }
-    let val = select(pow(max(raw_ao, 0.0), levels.y), 1.0, levels.y == 0.0);
-    return clamp(mix(levels.x, levels.z, val), 0.0, 1.0);
+    // Official CS2 `csgo_environment` `g_vAmbientOcclusionLevels` (default 0, 0.5, 1 -> identity):
+    // low = -x, exp = -log2(1 - y) = -1.442695 * ln(1 - y), high = 2 - z.
+    let low = -levels.x;
+    let high = 2.0 - levels.z;
+    let exp_val = -1.442695 * log(max(1e-4, 1.0 - levels.y));
+    let val = pow(clamp(raw_ao, 0.0, 1.0), exp_val);
+    return clamp(mix(low, high, val), 0.0, 1.0);
 }
 
 fn combine_environment_ao(below: f32, above: f32, weight: f32, comp_combine: f32, comp_replace: f32) -> f32 {
@@ -1053,9 +1065,13 @@ fn eval_baked_local_lights(
                 light_dir = -delta / dist;
                 var angle: f32 = 1.0;
                 if (lt.cone_rough.y > 0.0) {
-                    let cos_a = dot(-light_dir, lt.dir_kind.xyz);
-                    let t_a = clamp(cos_a * lt.cone_rough.y + lt.cone_rough.x, 0.0, 1.0);
-                    angle = t_a * t_a * (3.0 - 2.0 * t_a);
+                    var cone_delta = delta;
+                    if (lt.proj_seg.w > 0.0) {
+                        let axis_t = clamp(dot(delta, lt.right_half_w.xyz), -lt.proj_seg.w, lt.proj_seg.w);
+                        cone_delta = delta - lt.right_half_w.xyz * axis_t;
+                    }
+                    let cos_a = dot(normalize(cone_delta), lt.dir_kind.xyz);
+                    angle = clamp(cos_a * lt.cone_rough.y + lt.cone_rough.x, 0.0, 1.0);
                 }
                 if (kind == 2 && dot(delta, lt.dir_kind.xyz) <= 0.0) {
                     angle = 0.0;
@@ -1095,7 +1111,41 @@ fn eval_baked_local_lights(
             diffuse = diffuse + rad * ndotl;
         }
         if ((gates & 2) != 0) {
-            let h = normalize(light_dir + view_dir);
+            // Representative-point specular for Barn / Rect / Tube local lights (VRF `lighting_barn.slang` / Karis).
+            var spec_dir = light_dir;
+            var spec_norm: f32 = 1.0;
+            let refl = reflect(-view_dir, normal);
+            if ((kind == 0 || kind == 2) && lt.right_half_w.w > 0.0 && lt.up_half_h.w > 0.0) {
+                let l_center = -delta;
+                let denom_p = dot(refl, lt.dir_kind.xyz);
+                let t_hit = select(length(l_center), dot(l_center, lt.dir_kind.xyz) / denom_p, abs(denom_p) > 1e-4);
+                let hit_pt = select(l_center, refl * max(t_hit, 0.0) - l_center, t_hit > 0.0);
+                let rx = clamp(dot(hit_pt, lt.right_half_w.xyz), -lt.right_half_w.w, lt.right_half_w.w);
+                let ry = clamp(dot(hit_pt, lt.up_half_h.xyz), -lt.up_half_h.w, lt.up_half_h.w);
+                let rep = l_center + lt.right_half_w.xyz * rx + lt.up_half_h.xyz * ry;
+                let rep_len2 = dot(rep, rep);
+                if (rep_len2 > 1e-6) {
+                    spec_dir = rep * inverseSqrt(rep_len2);
+                }
+                let area_r = sqrt(lt.right_half_w.w * lt.up_half_h.w);
+                let a_base = max(roughness, lt.cone_rough.w);
+                let a_prime = clamp(a_base + area_r / max(2.0 * sqrt(max(rep_len2, 1.0)), 1.0), 0.04, 1.0);
+                spec_norm = (a_base / a_prime) * (a_base / a_prime);
+            } else if (lt.proj_seg.w > 0.0) {
+                // Tube / linear segment representative point.
+                let seg_a = lt.right_half_w.xyz * lt.proj_seg.w;
+                let l0 = -delta - seg_a;
+                let ld = seg_a * 2.0;
+                let r_dot_ld = dot(refl, ld);
+                let t_seg = clamp((dot(refl, l0) * r_dot_ld - dot(l0, ld)) / max(dot(ld, ld) - r_dot_ld * r_dot_ld, 1e-5), 0.0, 1.0);
+                let rep = l0 + ld * t_seg;
+                let rep_len2 = dot(rep, rep);
+                if (rep_len2 > 1e-6) {
+                    spec_dir = rep * inverseSqrt(rep_len2);
+                }
+            }
+            let spec_ndotl = clamp(dot(normal, spec_dir), 0.0, 1.0);
+            let h = normalize(spec_dir + view_dir);
             let ndoth = clamp(dot(normal, h), 0.0, 1.0);
             let vdoth = clamp(dot(view_dir, h), 0.0, 1.0);
             let perc = clamp(max(roughness, lt.cone_rough.w), 0.04, 1.0);
@@ -1103,11 +1153,11 @@ fn eval_baked_local_lights(
             let denom = (1.0 - ndoth * ndoth) + a * a * ndoth * ndoth;
             let k = min(a / max(denom, 1e-6), 453.5);
             let g = (perc + 1.0) * (perc + 1.0) * 0.125;
-            let smith = 0.25 / max(mix(g, 1.0, ndotl) * mix(g, 1.0, ndotv), 1e-4);
+            let smith = 0.25 / max(mix(g, 1.0, spec_ndotl) * mix(g, 1.0, ndotv), 1e-4);
             let edge = 1.0 - vdoth;
             let e2 = edge * edge;
             let fres = f0 + (vec3<f32>(1.0) - f0) * (e2 * e2 * edge);
-            specular = specular + rad * ndotl * fres * (k * k * smith);
+            specular = specular + rad * spec_ndotl * fres * (k * k * smith * spec_norm);
         }
     }
 
@@ -1145,7 +1195,8 @@ fn eval_map_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
         if (h_amt > 0.0) {
             let raw_amt = clamp(pow(dist_in, max(lighting.cube_fog.z, 1e-6)), 0.0, 1.0) * h_amt;
             let opac = raw_amt * lighting.cube_fog.w;
-            let lod = lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * lighting.cube_fog_height.w, 0.0, 1.0);
+            // Official CS2 `env_cubemap_fog`: `clamp(lod_bias + (1 - raw_amt) * max_lod, 0, max_lod)`.
+            let lod = clamp(lighting.cube_fog_height.w + (1.0 - raw_amt) * lighting.cube_fog_intensity.w, 0.0, lighting.cube_fog_intensity.w);
             let cube_dir = normalize(vec3<f32>(
                 dot(lighting.fog_cube_r0.xyz, ray),
                 dot(lighting.fog_cube_r1.xyz, ray),
@@ -1286,8 +1337,8 @@ fn shade_water(
         let screen_uv = in.clip_pos.xy / max(frame.opaque_info.xy, vec2<f32>(1.0));
         let has_opaque = frame.opaque_flags.x > 0.5;
         var column = mat.water_column.x;
+        let surf_z = linearize_opaque_depth(in.clip_pos.z);
         if (has_opaque) {
-            let surf_z = linearize_opaque_depth(in.clip_pos.z);
             let bed_raw = textureSampleLevel(opaque_depth, samp_clamp, screen_uv, 0.0).r;
             let bed_z = linearize_opaque_depth(bed_raw);
             column = max(bed_z - surf_z, 0.0);
@@ -1304,8 +1355,10 @@ fn shade_water(
 
         var refracted = vec3<f32>(0.0);
         if (has_opaque) {
+            let flow_scale = 0.04 / max(surf_z * 0.01, 0.35);
+            let flow_off = clamp(ts_n.xy * (mat.water_flow2.z * water_depth) * flow_scale, vec2<f32>(-0.045), vec2<f32>(0.045));
             var offset_uv = clamp(
-                screen_uv - ts_n.xy * (mat.water_flow2.z * water_depth),
+                screen_uv - flow_off,
                 vec2<f32>(0.001),
                 vec2<f32>(0.999),
             );
@@ -1386,8 +1439,13 @@ fn shade_water(
     if (has_opaque) {
         let surf_z = linearize_opaque_depth(in.clip_pos.z);
         let refract_off = water_n.xz * clamp(0.035 / max(surf_z * 0.01, 0.25), 0.0, 0.04);
-        let refr_uv = clamp(screen_uv + refract_off, vec2<f32>(0.001), vec2<f32>(0.999));
-        let bed_raw = textureSampleLevel(opaque_depth, samp_clamp, refr_uv, 0.0).r;
+        var refr_uv = clamp(screen_uv + refract_off, vec2<f32>(0.001), vec2<f32>(0.999));
+        var bed_raw = textureSampleLevel(opaque_depth, samp_clamp, refr_uv, 0.0).r;
+        // Reject foreground occluders sticking out of the water surface.
+        if (bed_raw < in.clip_pos.z) {
+            refr_uv = screen_uv;
+            bed_raw = textureSampleLevel(opaque_depth, samp_clamp, screen_uv, 0.0).r;
+        }
         let bed_z = linearize_opaque_depth(bed_raw);
         let measured = max(bed_z - surf_z, 0.0);
         water_depth = min(measured, max(mat.water_column.y, 1.0));
@@ -1597,7 +1655,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
         // Multi-layer Height Blend (1, 2, or 3 layers)
-        let uv0_raw = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos);
+        let uv0_raw = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos, base_n);
         let uv0 = eval_steep_pom(uv0_raw, in.world_pos, base_n, 0u, mat.hband0.x, mat.l0_u.w);
         pom_delta = uv0 - uv0_raw;
 
@@ -1623,7 +1681,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         var nb_band = HbBand(0.0, 0.0, 0.0, (h0_s.r - mat.hband0.y) * mat.hband0.x, 0.0);
 
         if (blend_kind >= 2u) {
-            let uv1_raw = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
+            let uv1_raw = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos, base_n);
             var uv1 = uv1_raw;
             if (in.paint.r > 0.01 || mat.facing1.w > 0.0) {
                 uv1 = eval_steep_pom(uv1_raw, in.world_pos, base_n, 1u, mat.hband1.x, mat.l1_u.w);
@@ -1657,7 +1715,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
 
         if (blend_kind >= 3u) {
-            let uv2_raw = eval_affine(mat.l2_u, mat.l2_v, in.uv, in.uv2, in.world_pos);
+            let uv2_raw = eval_affine(mat.l2_u, mat.l2_v, in.uv, in.uv2, in.world_pos, base_n);
             var uv2 = uv2_raw;
             if (in.paint.g > 0.01 || mat.facing2.w > 0.0) {
                 uv2 = eval_steep_pom(uv2_raw, in.world_pos, base_n, 2u, mat.hband2.x, mat.l2_u.w);
@@ -1691,7 +1749,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         // Shared blend_color_overlay: 968dc392 mapSceneShaders.ts ovAmt + darkness/brightness contrast.
         // mask_border.xyz = overlay mask_strength, .w = darkness; mask_border_tint.xyz = layer_strength, .w = brightness.
         if ((flags0 & 1073741824u) != 0u) {
-            let ov_uv = eval_affine(mat.mask_u, mat.mask_v, in.uv, in.uv2, in.world_pos);
+            let ov_uv = eval_affine(mat.mask_u, mat.mask_v, in.uv, in.uv2, in.world_pos, base_n);
             let ov_col = textureSampleBias(tex_overlay, samp_repeat, ov_uv, frame.wind_dir_extra.z).rgb;
             let ov_share2 = w1 * (1.0 - w2);
             let ov_share1 = clamp(1.0 - ov_share2 - w2, 0.0, 1.0);
@@ -1723,7 +1781,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             var mapped_n = base_n;
             var r_acc: f32 = 1.0;
             if (has_normal0) {
-                var n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
+                var n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos, base_n);
                 if (abs(mat.n0_u.w - mat.l0_u.w) < 0.5) {
                     n0_uv = n0_uv + pom_delta;
                 }
@@ -1734,7 +1792,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 r_acc = r_acc + share1 * (r0 - 1.0);
             }
             if (has_normal1 && share2 > 0.001) {
-                var n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
+                var n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos, base_n);
                 if (abs(mat.n1_u.w - mat.l1_u.w) < 0.5) {
                     n1_uv = n1_uv + pom_delta1;
                 }
@@ -1745,7 +1803,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 r_acc = r_acc + share2 * (r1 - 1.0);
             }
             if (has_normal2 && w2 > 0.001) {
-                var n2_uv = eval_affine(mat.n2_u, mat.n2_v, in.uv, in.uv2, in.world_pos);
+                var n2_uv = eval_affine(mat.n2_u, mat.n2_v, in.uv, in.uv2, in.world_pos, base_n);
                 if (abs(mat.n2_u.w - mat.l2_u.w) < 0.5) {
                     n2_uv = n2_uv + pom_delta2;
                 }
@@ -1765,13 +1823,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
     } else if (blend_kind == 4u) {
         // Mask Blend (with optional NativeBlendMask channel, softness mode, and border tint)
-        let uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos);
-        let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
+        let uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos, base_n);
+        let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos, base_n);
         let c0 = textureSampleBias(tex_base, samp_repeat, uv0, frame.wind_dir_extra.z) * vec4<f32>(mat.tint1.rgb, 1.0);
         let c1 = textureSampleBias(tex_layer1, samp_repeat, uv1, frame.wind_dir_extra.z) * vec4<f32>(mat.tint2.rgb, 1.0);
         var w = clamp(in.paint.r, 0.0, 1.0);
         if ((flags0 & 2147483648u) != 0u) {
-            let m_uv = eval_affine(mat.mask_u, mat.mask_v, in.uv, in.uv2, in.world_pos);
+            let m_uv = eval_affine(mat.mask_u, mat.mask_v, in.uv, in.uv2, in.world_pos, base_n);
             let m_tex = textureSampleBias(tex_height0, samp_repeat, m_uv, frame.wind_dir_extra.z);
             let m_val = select_channel(m_tex, mat.pbr_params.w);
             var soft = max(mat.tint2.w, 0.02);
@@ -1793,7 +1851,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             var mapped_n = base_n;
             var r_acc: f32 = 1.0;
             if (has_normal0) {
-                let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
+                let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos, base_n);
                 let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
                 let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv) * decode_hemi_oct_normal(nr0.rg));
                 let r0 = select(0.75, nr0.b, mat.n0_v.w > 0.5);
@@ -1801,7 +1859,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 r_acc = r_acc + (1.0 - w) * (r0 - 1.0);
             }
             if (has_normal1 && w > 0.001) {
-                let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
+                let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos, base_n);
                 let nr1 = textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z);
                 let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv) * decode_hemi_oct_normal(nr1.rg));
                 let r1 = select(0.75, nr1.b, mat.n1_v.w > 0.5);
@@ -1823,8 +1881,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         alpha = c0.a;
     } else if (has_two_texture) {
         // Two-Texture Blend (`csgo_unlitgeneric F_TWOTEXTURE`)
-        let uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos) + mat.scroll_anim.xy * frame.eye_pos.w;
-        let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
+        let uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos, base_n) + mat.scroll_anim.xy * frame.eye_pos.w;
+        let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos, base_n);
         let c0 = textureSampleBias(tex_base, samp_repeat, uv0, frame.wind_dir_extra.z);
         let c1 = textureSampleBias(tex_layer1, samp_repeat, uv1, frame.wind_dir_extra.z);
         albedo = c0.rgb * c1.rgb;
@@ -1838,7 +1896,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             metalness = clamp(textureSampleBias(tex_ao0, samp_repeat, in.uv, frame.wind_dir_extra.z).a, 0.0, 1.0);
         }
         if (has_normal0) {
-            let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
+            let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos, base_n);
             let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
             var ts_n = decode_hemi_oct_normal(nr0.rg);
             if (is_foliage) {
@@ -1856,18 +1914,18 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var ao_l1: f32 = 1.0;
     var ao_l2: f32 = 1.0;
     if (has_ao0) {
-        var ao_uv = eval_affine(mat.ao0_u, mat.ao0_v, in.uv, in.uv2, in.world_pos);
+        var ao_uv = eval_affine(mat.ao0_u, mat.ao0_v, in.uv, in.uv2, in.world_pos, base_n);
         if ((blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) && abs(mat.ao0_u.w - mat.l0_u.w) < 0.5) {
             ao_uv = ao_uv + pom_delta;
         }
         ao_l0 = clamp(select_channel(textureSampleBias(tex_ao0, samp_repeat, ao_uv, frame.wind_dir_extra.z), mat.ao0_v.w), 0.0, 1.0);
     }
     if (has_ao1 && w1 > 0.001) {
-        let ao1_uv = eval_affine(mat.ao1_u, mat.ao1_v, in.uv, in.uv2, in.world_pos);
+        let ao1_uv = eval_affine(mat.ao1_u, mat.ao1_v, in.uv, in.uv2, in.world_pos, base_n);
         ao_l1 = clamp(select_channel(textureSampleBias(tex_ao1, samp_repeat, ao1_uv, frame.wind_dir_extra.z), mat.ao1_v.w), 0.0, 1.0);
     }
     if (has_ao2 && w2 > 0.001) {
-        let ao2_uv = eval_affine(mat.ao2_u, mat.ao2_v, in.uv, in.uv2, in.world_pos);
+        let ao2_uv = eval_affine(mat.ao2_u, mat.ao2_v, in.uv, in.uv2, in.world_pos, base_n);
         ao_l2 = clamp(select_channel(textureSampleBias(tex_ao2, samp_repeat, ao2_uv, frame.wind_dir_extra.z), mat.ao2_v.w), 0.0, 1.0);
     }
     if (has_env_ao) {
@@ -1891,7 +1949,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     // 3. Detail texture (6 CS2 modes, dedicated color & normal slots)
     if (has_detail) {
-        let d_uv = eval_affine(mat.detail_u, mat.detail_v, in.uv, in.uv2, in.world_pos);
+        let d_uv = eval_affine(mat.detail_u, mat.detail_v, in.uv, in.uv2, in.world_pos, base_n);
         var d_mask = mat.detail_params.y;
         var d_mask_tex: f32 = 1.0;
         if ((flags1 & 16384u) != 0u) {
@@ -2180,9 +2238,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         (brdf.single + brdf.multi) * env_refl,
         has_wetness && puddle_scatter > 0.0,
     );
+    let spec_ao = clamp(pow(ndotv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
     let energy_keep = max(vec3<f32>(1.0) - brdf.single - brdf.multi, vec3<f32>(0.0));
     var color = diffuse_albedo * indirect_light * ao * energy_keep
-        + ibl_spec * ao
+        + ibl_spec * spec_ao
         + (diffuse_albedo + sun_spec) * frame.sun_color.rgb * (ndotl * sun_vis);
 
     // Baked local lights (Barn / Omni / Rect / Spot)
@@ -2239,10 +2298,20 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let trans_luma = dot(LUMA, trans_rgb);
 
         let g_refl = sample_surface_reflection(in.world_pos, reflect(-view_dir, shade_n), shade_n, glass_r, 0.0, indirect_light, use_lm, false);
-        let dust_add = trans_rgb * facing_op * color * pow(max(g_tint, vec3<f32>(0.0)), vec3<f32>(1.6));
-        var g_col = color * facing_op + sun_spec_raw * frame.sun_color.rgb * (ndotl * sun_vis) + dust_add + g_refl * g_fres;
+        // Remove the already-added `sun_spec` from `color` so glass does not double-add sun specular.
+        let glass_base_color = max(color - sun_spec * frame.sun_color.rgb * (ndotl * sun_vis), vec3<f32>(0.0));
+        let dust_add = trans_rgb * facing_op * glass_base_color * pow(max(g_tint, vec3<f32>(0.0)), vec3<f32>(1.6));
+        var g_col = glass_base_color * facing_op + sun_spec_raw * frame.sun_color.rgb * (ndotl * sun_vis) * g_fres + dust_add + g_refl * g_fres;
 
         let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
+        if (frame.opaque_flags.x > 0.5) {
+            let screen_uv = in.clip_pos.xy / max(frame.opaque_info.xy, vec2<f32>(1.0));
+            let n_diff = shade_n - base_n;
+            let refr_uv = clamp(screen_uv + n_diff.xy * 0.012, vec2<f32>(0.001), vec2<f32>(0.999));
+            let bg = textureSampleLevel(opaque_color, samp_clamp, refr_uv, 0.0).rgb;
+            let final_glass = (bg * trans_rgb + g_col) * fog.a + fog.rgb;
+            return vec4<f32>(max(final_glass, vec3<f32>(0.0)), 1.0);
+        }
         let g_alpha = clamp(1.0 - trans_luma, 0.02, 1.0);
         g_col = g_col * fog.a + fog.rgb * g_alpha;
         return vec4<f32>(max(g_col / g_alpha, vec3<f32>(0.0)), g_alpha);

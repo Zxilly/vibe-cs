@@ -295,6 +295,84 @@ struct LightingUniforms {
 @group(2) @binding(7) var light_cookies: texture_2d_array<f32>;
 @group(2) @binding(8) var fog_cube: texture_cube<f32>;
 
+// 6-direction actor light probes (shared with actor_pbr.wgsl `evaluate_actor_probe`).
+struct ProbeBoxGpu {
+    axis_row0: vec4<f32>,
+    axis_row1: vec4<f32>,
+    axis_row2: vec4<f32>,
+    extents: vec4<f32>,
+    atlas_offset: vec4<f32>,
+    dimensions: vec4<f32>,
+};
+
+struct ActorProbeUniforms {
+    face_size_and_count: vec4<f32>,
+    grid_origin_has_grid: vec4<f32>,
+    grid_inv_size: vec4<f32>,
+    grid_half_texel: vec4<f32>,
+};
+
+@group(2) @binding(9) var<uniform> probe_params: ActorProbeUniforms;
+@group(2) @binding(10) var<storage, read> probe_boxes: array<ProbeBoxGpu>;
+@group(2) @binding(11) var probe_cube: texture_3d<f32>;
+@group(2) @binding(12) var probe_sun: texture_3d<f32>;
+@group(2) @binding(13) var probe_grid: texture_3d<f32>;
+@group(2) @binding(14) var probe_sampler: sampler;
+
+// Identical to actor_pbr.wgsl `evaluate_actor_probe`: RGB irradiance + sun visibility in `.a`.
+fn evaluate_map_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
+    let box_count = u32(probe_params.face_size_and_count.w + 0.5);
+    if (box_count > 0u) {
+        let p = vec4<f32>(world_pos.x, -world_pos.z, world_pos.y, 1.0);
+        var selected: u32 = 0u;
+        var box_uv: vec3<f32> = vec3<f32>(0.5);
+        var nearest: f32 = 1e30;
+        let max_iter = min(box_count, 512u);
+        for (var i: u32 = 0u; i < max_iter; i = i + 1u) {
+            let b = probe_boxes[i];
+            let q = vec3<f32>(dot(p, b.axis_row0), dot(p, b.axis_row1), dot(p, b.axis_row2));
+            let outside_uv = q - clamp(q, vec3<f32>(0.0), vec3<f32>(1.0));
+            if (all(outside_uv == vec3<f32>(0.0))) {
+                selected = i;
+                box_uv = q;
+                break;
+            }
+            let outside = outside_uv * b.extents.xyz;
+            let dist_sq = dot(outside, outside);
+            if (dist_sq < nearest) {
+                nearest = dist_sq;
+                selected = i;
+                box_uv = q;
+            }
+        }
+        let b = probe_boxes[selected];
+        let size = b.dimensions.xyz;
+        let texel = b.atlas_offset.xyz + clamp(box_uv * size, vec3<f32>(0.5), max(size - vec3<f32>(0.5), vec3<f32>(0.5)));
+        let n = normalize(vec3<f32>(world_normal.x, -world_normal.z, world_normal.y));
+        let face_size = max(probe_params.face_size_and_count.xyz, vec3<f32>(1.0));
+        let neg_x = select(0.0, face_size.y, n.x < 0.0);
+        let neg_y = select(0.0, face_size.y, n.y < 0.0);
+        let neg_z = select(0.0, face_size.y, n.z < 0.0);
+        let inv_cube = vec3<f32>(1.0) / (face_size * vec3<f32>(3.0, 2.0, 1.0));
+        let cx = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(0.0, neg_x, 0.0)) * inv_cube, 0.0).rgb;
+        let cy = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x, neg_y, 0.0)) * inv_cube, 0.0).rgb;
+        let cz = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x * 2.0, neg_z, 0.0)) * inv_cube, 0.0).rgb;
+        let sun = textureSampleLevel(probe_sun, probe_sampler, texel / face_size, 0.0).r;
+        let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);
+        return vec4<f32>(max(irradiance, vec3<f32>(0.0)), sun);
+    }
+
+    if (probe_params.grid_origin_has_grid.w > 0.5) {
+        let src = vec3<f32>(world_pos.x, -world_pos.z, world_pos.y);
+        let uvw = (src - probe_params.grid_origin_has_grid.xyz) * probe_params.grid_inv_size.xyz
+            + probe_params.grid_half_texel.xyz;
+        let g = textureSampleLevel(probe_grid, probe_sampler, clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)), 0.0);
+        return vec4<f32>(g.rgb * g.rgb * 4.0, g.a);
+    }
+
+    return vec4<f32>(0.5, 0.5, 0.5, 1.0);
+}
+
 // ── Vertex I/O ───────────────────────────────────────────────────────────────────────────
 
 struct VertexInput {
@@ -1901,6 +1979,29 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let hemi = mix(frame.ground_color.rgb, frame.sky_color.rgb, shade_n.y * 0.5 + 0.5);
         indirect_light = hemi * 0.55;
         sun_vis = select(0.85, 0.45, is_sky);
+        // Non-lightmapped props without vertex light: sample the baked actor probes when the
+        // map ships them; only maps without any probes keep the hemisphere fallback.
+        let map_has_probes = probe_params.face_size_and_count.w > 0.5
+            || probe_params.grid_origin_has_grid.w > 0.5;
+        if (!is_sky && map_has_probes) {
+            let probe = evaluate_map_actor_probe(in.world_pos, shade_n);
+            indirect_light = probe.rgb;
+            sun_vis = probe.a;
+        }
+    }
+
+    // 968dc392 pixelProbes / foliageProbes: foliage always uses the per-pixel probe sample;
+    // other two-sided / transmissive props keep the baked term on front faces only
+    // (TSL `select(faceDirection > 0, baked, sampled)`).
+    if ((flags1 & 8388608u) != 0u && probe_params.face_size_and_count.w > 0.5) {
+        let sampled = evaluate_map_actor_probe(in.world_pos, shade_n);
+        if (is_foliage) {
+            indirect_light = sampled.rgb;
+            sun_vis = sampled.a;
+        } else {
+            indirect_light = select(sampled.rgb, indirect_light, front_facing);
+            sun_vis = select(sampled.a, sun_vis, front_facing);
+        }
     }
 
     if (!is_sky) {

@@ -102,6 +102,16 @@ impl MapFullPipelines {
             },
             count: None,
         };
+        let tex3d = |binding: u32| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        };
         let tex_cube = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -198,6 +208,18 @@ impl MapFullPipelines {
                     count: None,
                 }, // light_cookies (2D array)
                 tex_cube(8), // fog_cube
+                // 6-direction actor light probes (pixel/foliage probes + no-lightmap props)
+                ubo(9, wgpu::ShaderStages::FRAGMENT), // probe_params
+                storage_ro(10),                       // probe_boxes
+                tex3d(11),                            // probe_cube
+                tex3d(12),                            // probe_sun
+                tex3d(13),                            // probe_grid
+                wgpu::BindGroupLayoutEntry {
+                    binding: 14,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                }, // probe_sampler
             ],
         });
 

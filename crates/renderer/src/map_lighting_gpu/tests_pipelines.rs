@@ -28,7 +28,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
     let variant = pipelines.variant(1);
 
     let lighting_data = synthetic_lighting();
-    let mut gpu_lighting = GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting_data, None, None);
+    let mut gpu_lighting = GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting_data, None, None, None);
     assert!(gpu_lighting.has_local_ibl);
     assert!(gpu_lighting.has_brdf_lut);
     assert_eq!(gpu_lighting.probe_count, 1);

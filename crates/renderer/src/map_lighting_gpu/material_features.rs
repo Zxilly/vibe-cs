@@ -351,6 +351,48 @@ pub(super) fn apply_surface_and_water_features(
         }
 }
 
+/// Flag bit in `flags1` enabling per-pixel actor-probe lighting (968dc392 `hasPixelProbes`).
+pub(super) const FLAG1_PIXEL_PROBES: u32 = 8_388_608;
+
+/// Ports 968dc392 `mapSceneMaterials.ts` `hasPixelProbes`: foliage, transmissive and flipped
+/// two-sided opaque materials without a lightmap sample the 6-direction actor probes per pixel.
+pub(super) fn has_pixel_probes(mat: &vibe_cs_source_assets::NativeMaterial, has_lightmap: bool) -> bool {
+    pixel_probe_gate(PixelProbeInputs {
+        foliage: mat.foliage.is_some(),
+        transmissive: mat.transmissive.is_some(),
+        two_sided: mat.two_sided,
+        dont_flip_backface_normals: mat.dont_flip_backface_normals,
+        has_lightmap,
+        blend: mat.blend.is_some(),
+        water: mat.is_water || mat.water.is_some(),
+        glass: mat.glass.is_some(),
+        opaque: mat.alpha == vibe_cs_source_assets::NativeAlphaMode::Opaque,
+    })
+}
+
+/// Material traits feeding the `hasPixelProbes` gate.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct PixelProbeInputs {
+    pub foliage: bool,
+    pub transmissive: bool,
+    pub two_sided: bool,
+    pub dont_flip_backface_normals: bool,
+    pub has_lightmap: bool,
+    pub blend: bool,
+    pub water: bool,
+    pub glass: bool,
+    pub opaque: bool,
+}
+
+pub(super) fn pixel_probe_gate(i: PixelProbeInputs) -> bool {
+    (i.foliage || i.transmissive || (i.two_sided && !i.dont_flip_backface_normals))
+        && !i.has_lightmap
+        && !i.blend
+        && !i.water
+        && !i.glass
+        && i.opaque
+}
+
 pub(super) fn resolve_draw_bucket(mat: &NativeMaterial) -> ExtendedDrawBucket {
     if mat.water.is_some() || mat.is_water {
         ExtendedDrawBucket::Water

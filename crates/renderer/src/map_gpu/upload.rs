@@ -193,8 +193,6 @@ impl GpuMapScene {
         });
 
         // Full Source 2 lighting (Local IBL + BRDF LUT + baked local lights + cookies + fog + wetness).
-        let lighting = GpuMapLighting::upload(gpu, &pipelines.map_full, scene);
-
         // 6-direction Source 2 actor light probes + coarse fallback grid.
         let raw_actor_probes = scene.lighting.actor_probes.clone();
         let actor_probes = match &scene.lighting.actor_probes {
@@ -205,6 +203,7 @@ impl GpuMapScene {
                 &NativeActorProbes::default(),
             ),
         };
+        let lighting = GpuMapLighting::upload(gpu, &pipelines.map_full, scene, Some(&actor_probes));
 
         // 3D Skybox effects (clouds/beams), Ambient ropes (catenary cables) & Ambient map particles.
         let sky_effects = scene

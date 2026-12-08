@@ -36,6 +36,8 @@ mod tests_height_blend;
 #[cfg(test)]
 mod tests_pipelines;
 #[cfg(test)]
+mod tests_pixel_probes;
+#[cfg(test)]
 mod tests_surface_detail;
 mod uniforms;
 mod visibility;

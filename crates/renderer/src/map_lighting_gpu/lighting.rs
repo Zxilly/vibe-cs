@@ -3,7 +3,11 @@ use glam::{Mat4, Vec3};
 use vibe_cs_source_assets::{NativeBackdrop, NativeLighting, NativeMapScene, NativeSky};
 use wgpu::util::DeviceExt;
 
-use crate::{gpu::GpuContext, map_gpu::upload_fallback_textures};
+use crate::{
+    actor_probes_gpu::{ActorProbesGpu, create_actor_probes_bgl},
+    gpu::GpuContext,
+    map_gpu::upload_fallback_textures,
+};
 
 use super::{
     GpuLocalLight, LightingUniforms, MAX_ACTIVE_LOCAL_LIGHTS, MapFullPipelines,
@@ -58,13 +62,19 @@ impl std::fmt::Debug for GpuMapLighting {
 impl GpuMapLighting {
     /// Uploads all lighting, local IBL, BRDF LUT, local lights + cookies, fog, and wet weather
     /// resources from [`NativeMapScene`] directly to the GPU.
-    pub fn upload(gpu: &GpuContext, pipelines: &MapFullPipelines, scene: &NativeMapScene) -> Self {
+    pub fn upload(
+        gpu: &GpuContext,
+        pipelines: &MapFullPipelines,
+        scene: &NativeMapScene,
+        probes: Option<&ActorProbesGpu>,
+    ) -> Self {
         Self::upload_parts(
             gpu,
             pipelines,
             &scene.lighting,
             scene.backdrop.as_ref(),
             scene.sky.as_ref(),
+            probes,
         )
     }
 
@@ -74,8 +84,17 @@ impl GpuMapLighting {
         lighting: &NativeLighting,
         backdrop: Option<&NativeBackdrop>,
         sky: Option<&NativeSky>,
+        probes: Option<&ActorProbesGpu>,
     ) -> Self {
         let device = &gpu.device;
+        // Placeholder probes (box_count = 0, no grid) keep the bind group valid without a map.
+        let placeholder_probes;
+        let probes = if let Some(p) = probes {
+            p
+        } else {
+            placeholder_probes = ActorProbesGpu::empty(gpu, &create_actor_probes_bgl(device));
+            &placeholder_probes
+        };
         let queue = &gpu.queue;
         let fallbacks = upload_fallback_textures(device, queue);
 
@@ -180,6 +199,12 @@ impl GpuMapLighting {
                     wgpu::BindGroupEntry { binding: 6, resource: local_lights_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&cookies_view) },
                     wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(fog_view) },
+                    wgpu::BindGroupEntry { binding: 9, resource: probes.uniform_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 10, resource: probes.boxes_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&probes.cube_view) },
+                    wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&probes.sun_view) },
+                    wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&probes.grid_view) },
+                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::Sampler(&probes.sampler) },
                 ],
             })
         };

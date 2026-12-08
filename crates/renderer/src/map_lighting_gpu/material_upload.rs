@@ -151,6 +151,9 @@ impl GpuMapMaterialExtended {
         if is_dynamic_prop { flags0 |= 8192; }
         if mat.dont_flip_backface_normals { flags0 |= 536_870_912; }
         if mat.alpha == NativeAlphaMode::Additive { flags1 |= 524_288; }
+        if super::material_features::has_pixel_probes(mat, batch.has_lightmap) {
+            flags1 |= super::material_features::FLAG1_PIXEL_PROBES;
+        }
 
         let mut u = MapMaterialUniforms::zeroed();
         u.model = model.to_cols_array_2d();

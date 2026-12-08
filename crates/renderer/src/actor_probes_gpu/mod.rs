@@ -139,12 +139,15 @@ pub struct ActorProbesGpu {
     pub has_grid: bool,
     pub atlas_face_dims: [u32; 3],
     pub cube_format: wgpu::TextureFormat,
-    _uniform_buf: wgpu::Buffer,
-    _boxes_buf: wgpu::Buffer,
+    pub(crate) uniform_buf: wgpu::Buffer,
+    pub(crate) boxes_buf: wgpu::Buffer,
+    pub(crate) cube_view: wgpu::TextureView,
+    pub(crate) sun_view: wgpu::TextureView,
+    pub(crate) grid_view: wgpu::TextureView,
     _cube_tex: wgpu::Texture,
     _sun_tex: wgpu::Texture,
     _grid_tex: wgpu::Texture,
-    _sampler: wgpu::Sampler,
+    pub(crate) sampler: wgpu::Sampler,
 }
 
 impl std::fmt::Debug for ActorProbesGpu {
@@ -391,12 +394,15 @@ impl ActorProbesGpu {
             has_grid,
             atlas_face_dims,
             cube_format,
-            _uniform_buf: uniform_buf,
-            _boxes_buf: boxes_buf,
+            uniform_buf,
+            boxes_buf,
+            cube_view,
+            sun_view,
+            grid_view,
             _cube_tex: cube_tex,
             _sun_tex: sun_tex,
             _grid_tex: grid_tex,
-            _sampler: sampler,
+            sampler,
         }
     }
 }

@@ -55,9 +55,9 @@ fn vulkan_interop_context_exposes_raw_handles_and_upscaler_extensions() {
     }
 }
 
-/// NGX's driver-side query (`GetFeature*ExtensionRequirements`) still returns `FAIL_PlatformError`
-/// (`0xBAD00002`) on the RTX 5060 Ti dev box (before NGX logging starts); `vulkan_init` then falls back
-/// to `NVSDK_NGX_VULKAN_RequiredExtensions` + the documented DLSS-SR extension list.
+/// On the RTX 5060 Ti dev box `NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements` still returns
+/// `FAIL_PlatformError` (`0xBAD00002`; NGX log: `NGXGetPath failed to obtain path to models`), so the
+/// instance list comes from the `NVSDK_NGX_VULKAN_RequiredExtensions` + documented-list fallback.
 #[test]
 fn ngx_dlss_vulkan_extensions_are_enabled_on_nvidia() {
     let Ok(gpu) = GpuContext::new(None) else {

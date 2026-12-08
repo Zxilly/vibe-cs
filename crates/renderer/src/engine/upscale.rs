@@ -53,9 +53,9 @@ impl RenderQuality {
     pub fn temporal_upscaler_active(&self) -> bool {
         self.fsr_mode != FsrMode::Off
             && match self.upscaler_method {
-                UpscalerMethod::Temporal => crate::upscaler_vk::fsr3_available(),
-                UpscalerMethod::Dlss => {
-                    crate::upscaler_vk::dlss_available() || crate::upscaler_vk::fsr3_available()
+                // DLSS EvaluateFeature is not wired yet: `Dlss` currently resolves through FSR 3.1.
+                UpscalerMethod::Temporal | UpscalerMethod::Dlss => {
+                    crate::upscaler_vk::fsr3_available()
                 }
                 UpscalerMethod::Spatial => false,
             }
@@ -164,5 +164,38 @@ mod tests {
         q.fsr_mode = FsrMode::Performance;
         assert!((q.temporal_mip_bias(1920, 960) + 2.0).abs() < 1e-6);
         assert_eq!(q.temporal_mip_bias(3840, 16), -4.0, "clamped to -4");
+    }
+
+    #[test]
+    fn native_aa_and_dlss_method_policy() {
+        assert_eq!(FsrMode::NativeAA.ratio(), 1.0);
+        let q = RenderQuality {
+            fsr_mode: FsrMode::NativeAA,
+            upscaler_method: UpscalerMethod::Dlss,
+            ..RenderQuality::default()
+        };
+        assert_eq!(
+            q.render_dims(1280, 720),
+            (1280, 720),
+            "DLAA / native AA renders at output resolution"
+        );
+        assert_eq!(
+            q.temporal_upscaler_active(),
+            crate::upscaler_vk::fsr3_available(),
+            "Dlss falls back to FSR 3.1"
+        );
+        let spatial = RenderQuality {
+            upscaler_method: UpscalerMethod::Spatial,
+            ..q
+        };
+        assert!(!spatial.temporal_upscaler_active());
+        assert_eq!(
+            serde_json::to_string(&FsrMode::NativeAA).ok().as_deref(),
+            Some("\"native-aa\"")
+        );
+        assert_eq!(
+            serde_json::to_string(&UpscalerMethod::Dlss).ok().as_deref(),
+            Some("\"dlss\"")
+        );
     }
 }

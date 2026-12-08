@@ -7,7 +7,8 @@ import {
   type RefObject,
 } from 'react';
 
-import type { NativeScene3DApi } from '../nativeScene3d';
+import type { NativeScene3DApi, NativeSceneFrameSnapshot } from '../nativeScene3d';
+import { blitFramePacketToCanvas } from './glCanvasBlit';
 
 /** Maximum single-axis physical pixel extent (matches Rust `MAX_VIEWPORT_EXTENT`). */
 export const MAX_VIEWPORT_EXTENT = 4096;
@@ -67,19 +68,9 @@ function allocateViewportId(): string {
   return `vp-${nextViewportSeq}`;
 }
 
-function paintFramePacket(canvas: HTMLCanvasElement, buffer: ArrayBuffer): boolean {
-  if (buffer.byteLength < 8) return false;
-  const header = new Uint32Array(buffer, 0, 2);
-  const width = header[0] ?? 0;
-  const height = header[1] ?? 0;
-  if (width < 2 || height < 2 || buffer.byteLength < 8 + width * height * 4) return false;
-  if (canvas.width !== width) canvas.width = width;
-  if (canvas.height !== height) canvas.height = height;
-  const ctx = canvas.getContext('2d', { alpha: false });
-  if (ctx === null) return false;
-  const pixels = new Uint8ClampedArray(buffer, 8, width * height * 4);
-  ctx.putImageData(new ImageData(pixels, width, height), 0, 0);
-  return true;
+export interface PendingRenderSnapshot {
+  readonly tick: number;
+  readonly snapshot: NativeSceneFrameSnapshot;
 }
 
 export interface UseViewportCanvasPumpParams {
@@ -87,6 +78,7 @@ export interface UseViewportCanvasPumpParams {
   readonly shouldRender: boolean;
   readonly loadingMap: boolean;
   readonly onFramePresentedRef: RefObject<((tick: number) => void) | undefined>;
+  readonly takePendingSnapshotRef?: RefObject<(() => PendingRenderSnapshot | null) | undefined>;
 }
 
 export interface ViewportCanvasPumpHandle {
@@ -102,6 +94,7 @@ export function useViewportCanvasPump({
   shouldRender,
   loadingMap,
   onFramePresentedRef,
+  takePendingSnapshotRef,
 }: UseViewportCanvasPumpParams): ViewportCanvasPumpHandle {
   const [viewportId] = useState(allocateViewportId);
 
@@ -160,14 +153,18 @@ export function useViewportCanvasPump({
         pump.dirty = false;
         return;
       }
-      const tickForFrame = pendingPresentedTickRef.current;
-      void api
-        .renderFrame(viewportId, dims.width, dims.height)
+      const pending = takePendingSnapshotRef?.current?.() ?? null;
+      const tickForFrame = pending !== null ? pending.tick : pendingPresentedTickRef.current;
+      const renderPromise =
+        pending !== null
+          ? api.renderFrame(viewportId, dims.width, dims.height, pending.snapshot)
+          : api.renderFrame(viewportId, dims.width, dims.height);
+      void renderPromise
         .then((packet) => {
           if (pump.disposed || canvasRef.current === null || !(packet instanceof ArrayBuffer)) {
             return;
           }
-          const painted = paintFramePacket(canvasRef.current, packet);
+          const painted = blitFramePacketToCanvas(canvasRef.current, packet);
           if (painted && tickForFrame !== null) {
             if (pendingPresentedTickRef.current === tickForFrame) {
               pendingPresentedTickRef.current = null;
@@ -189,7 +186,7 @@ export function useViewportCanvasPump({
     };
 
     drain();
-  }, [api, viewportId, onFramePresentedRef]);
+  }, [api, viewportId, onFramePresentedRef, takePendingSnapshotRef]);
 
   // Track viewport size in true physical pixels (including cross-monitor DPI changes) and
   // debounce live resize drags so GPU targets and temporal upscalers do not thrash per pixel.

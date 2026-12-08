@@ -1,21 +1,63 @@
 // Half-resolution CS2 32^3 Voxel Volumetric Smoke Raymarch pass.
 //
-// Features:
+// 1:1 port of `968dc392:apps/web/src/domain/scene3d/smokeRayShader.ts`:
 // - Up to 8 concurrent 32^3 voxel smoke clouds packed in a padded 3D atlas (34x34x(34*8)).
 // - Per-cloud 6-face light probe irradiance + sun visibility field (`smoke_light_atlas_3d`,
-//   RGBA16F 34x34x(34*8)) matching `968dc392:smokeLightProbe.ts` & `smokeRayShader.ts`.
-// - Tileable 128^3 Worley-Perlin 3D turbulence + 256^2 blue-noise ray jitter.
-// - HE blast cavities (roof-clearance-aware open-air vs covered cavities) and bullet ray tunnels.
-// - Beer-Lambert transmittance, Henyey-Greenstein sun forward scattering, self-shadow march,
-//   LPV 6-face probe ambient + sun visibility, luminance-preserving CT/T dye transfer, and soft depth fade.
+//   RGBA16F 34x34x(34*8)) sampled at domain-warped `light_uv`.
+// - CS2 `smokeNoiseHeight` (`dot(rg, vec2(1.0, 0.95)) * (4.6 * 1.05)`) over the 128^3
+//   Worley-Perlin 3D volume + 256^2 blue-noise spatiotemporal ray jitter.
+// - Camera-basis-aligned 2-octave domain-warped `turbulence_at` with finite-difference
+//   coarse & fine slopes (`light_normal`, `light_uv`) and voxel-density `surface_normal`.
+// - Opaque CS2 core/fringe extinction (`0.98 * opacity^2 * (fringe * 0.15 + core * 0.22)`)
+//   integrated via `exp2(-total_ext * step_len)` with early opaque cutoff (`alpha > 0.991`).
+// - HE blast cavities, bullet ray tunnels, and luminance-preserving CT/T dye transfer.
 
 const MAX_CLOUDS: u32 = 8u;
 const MAX_BLAST_HOLES: u32 = 8u;
 const MAX_BULLET_TUNNELS: u32 = 32u;
 const SMOKE_SPAN: f32 = 640.0; // 32 cells * 20 units
 const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 border on each side
-const MAX_STEPS: u32 = 72u;
+const MAX_STEPS: u32 = 96u;
+const BASE_STEP_SIZE: f32 = 6.0;
+const OPAQUE_STOP_ALPHA: f32 = 0.991;
+const MIN_CELL_DENSITY: f32 = 0.01;
+const RAY_EPSILON: f32 = 1e-8;
 const LUMA: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
+
+// CS2 `SMOKE_RAY_CONFIG.turbulence` constants.
+const TB_NOISE_GAIN: f32 = 4.83; // 4.6 * 1.05
+const TB_CLOCK_RATE: f32 = 1.5;
+const TB_PHASE_WOBBLE_FREQ: f32 = 0.5;
+const TB_PHASE_WOBBLE_AMP: f32 = 0.02;
+const TB_ANGLE_DRIFT_RATE: f32 = 0.04;
+const TB_ANGLE_MOD_FREQ_B: f32 = 0.187;
+const TB_ANGLE_MOD_Z_FREQ: f32 = 35.0;
+const TB_ANGLE_MOD_Z_BASE: f32 = 0.2;
+const TB_ANGLE_MOD_Z_AMP: f32 = 0.15;
+const TB_ANGLE_MOD_SCALE: f32 = 0.2;
+const TB_DOMAIN_SCALE: f32 = 7.0;
+const TB_WARP_AMP: f32 = 0.05;
+const TB_WARP_X_FREQ_Z: f32 = 18.9;
+const TB_WARP_Z_FREQ_COS_X: f32 = 2.7;
+const TB_WARP_Z_FREQ_SIN_X: f32 = 3.0;
+const TB_WARP_Z_TIME_RATE_X: f32 = 0.35;
+const TB_WARP_Z_FREQ_SIN_Y: f32 = 2.84;
+const TB_WARP_Z_TIME_RATE_Y: f32 = 0.235;
+const TB_COARSE_FREQ: f32 = 3.0;
+const TB_NOISE_UV_SCALE: f32 = 0.07;
+const TB_FINITE_DIFF_OFFSET: f32 = 0.2;
+const TB_SLOPE_Z: f32 = 0.26666668; // 0.8 / 3.0
+const TB_FINE_NORMAL_WARP: f32 = 0.06;
+const TB_FINE_COARSE_EXP: f32 = 0.1;
+const TB_FINE_COARSE_EPS: f32 = 1e-6;
+const TB_FINE_VERTICAL_SCALE: f32 = 0.3;
+const TB_FINE_TIME_RATE: f32 = 0.25;
+const TB_VIEW_DIST_SCALE: f32 = 0.005;
+const TB_VIEW_WEIGHT_SCALE: f32 = 0.35;
+const TB_RADIAL_SLOPE_SCALE: f32 = 3.2; // 640 / 200
+const TB_LIGHT_UV_SURFACE_OFFSET: f32 = 0.025;
+const TB_LIGHT_UV_SLOPE_OFFSET: f32 = 0.05;
+const TB_HEIGHT_BASELINE: f32 = 0.95;
 
 struct SmokeFrameUniforms {
     inv_view_proj: mat4x4<f32>,
@@ -73,6 +115,13 @@ struct RayOut {
     @location(1) depth_moments: vec4<f32>, // x = linear scene depth, y = mean smoke depth, z = tau, w = coverage
 };
 
+struct TurbulenceSample {
+    height: f32,
+    shading: f32,
+    light_uv: vec3<f32>,
+    light_normal: vec3<f32>,
+};
+
 @vertex
 fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
     var positions = array<vec2<f32>, 3>(
@@ -85,6 +134,10 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
     out.pos = vec4<f32>(p, 0.0, 1.0);
     out.uv = vec2<f32>(p.x * 0.5 + 0.5, 0.5 - p.y * 0.5);
     return out;
+}
+
+fn world_to_source(v: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(v.x, -v.z, v.y);
 }
 
 fn linearize_depth(raw_d: f32, z_near: f32, z_far: f32) -> f32 {
@@ -102,12 +155,6 @@ fn intersect_aabb(ro: vec3<f32>, inv_rd: vec3<f32>, bmin: vec3<f32>, bmax: vec3<
     return vec2<f32>(enter, exit_t);
 }
 
-fn hg_phase(cos_theta: f32, g: f32) -> f32 {
-    let g2 = g * g;
-    let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 0.001);
-    return (1.0 - g2) / (4.0 * 3.14159265 * pow(denom, 1.5));
-}
-
 fn dist_sq_point_segment(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> f32 {
     let ab = b - a;
     let ap = p - a;
@@ -118,19 +165,16 @@ fn dist_sq_point_segment(p: vec3<f32>, a: vec3<f32>, b: vec3<f32>) -> f32 {
 }
 
 fn cloud_atlas_uvw(slot: f32, uvw: vec3<f32>) -> vec3<f32> {
-    let inner_xy = (uvw.xy * 32.0 + 1.0) / SLOT_EDGE;
+    let clamped = clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0));
+    let inner_xy = (clamped.xy * 32.0 + 1.0) / SLOT_EDGE;
     let total_z = SLOT_EDGE * f32(MAX_CLOUDS);
-    let inner_z = (slot * SLOT_EDGE + uvw.z * 32.0 + 1.0) / total_z;
+    let inner_z = (slot * SLOT_EDGE + clamped.z * 32.0 + 1.0) / total_z;
     return vec3<f32>(inner_xy, inner_z);
 }
 
-fn sample_cloud_voxel(cloud: SmokeCloudGpu, world_pos: vec3<f32>) -> vec2<f32> {
-    // Convert world Y-up offset (dx, dy, dz) back to Source Z-up (dx, -dz, dy)
-    let rel = world_pos - cloud.origin_slot.xyz;
-    let src = vec3<f32>(rel.x, -rel.z, rel.y);
-    let uvw = src / SMOKE_SPAN + vec3<f32>(0.5);
+fn field_density(cloud: SmokeCloudGpu, uvw: vec3<f32>, edge_weight: f32) -> f32 {
     if (any(uvw < vec3<f32>(0.0)) || any(uvw > vec3<f32>(1.0))) {
-        return vec2<f32>(0.0);
+        return 0.0;
     }
     let texel = textureSampleLevel(
         smoke_atlas_3d,
@@ -141,7 +185,7 @@ fn sample_cloud_voxel(cloud: SmokeCloudGpu, world_pos: vec3<f32>) -> vec2<f32> {
     let mix_t = clamp(cloud.aabb_min.w, 0.0, 1.0);
     let expanded = mix(texel.r, texel.g, mix_t);
     let core = mix(texel.b, texel.a, mix_t);
-    return vec2<f32>(expanded, core);
+    return mix(core, max(expanded, core), edge_weight);
 }
 
 fn sample_cloud_light(cloud: SmokeCloudGpu, uvw: vec3<f32>) -> vec4<f32> {
@@ -154,7 +198,92 @@ fn sample_cloud_light(cloud: SmokeCloudGpu, uvw: vec3<f32>) -> vec4<f32> {
     );
 }
 
-fn eval_holes(world_pos: vec3<f32>, turb: f32) -> vec2<f32> {
+fn smoke_noise_height(uv3: vec3<f32>) -> f32 {
+    let rg = textureSampleLevel(smoke_noise_3d, linear_repeat, uv3, 0.0).rg;
+    return dot(rg, vec2<f32>(1.0, 0.95)) * TB_NOISE_GAIN;
+}
+
+fn turbulence_at(
+    uvw: vec3<f32>,
+    dist_along_ray: f32,
+    view_cos: f32,
+    normal: vec3<f32>,
+    src_sun: vec3<f32>,
+    smoke_clock: f32,
+    src_right: vec3<f32>,
+    src_up: vec3<f32>,
+    src_back: vec3<f32>,
+) -> TurbulenceSample {
+    let p = clamp(uvw, vec3<f32>(0.0), vec3<f32>(1.0)) - vec3<f32>(0.5);
+    let t = smoke_clock * TB_CLOCK_RATE;
+    let phase = t + sin(t * TB_PHASE_WOBBLE_FREQ) * TB_PHASE_WOBBLE_AMP;
+    let angle = t * TB_ANGLE_DRIFT_RATE
+        + sin(t * TB_PHASE_WOBBLE_FREQ + 0.5)
+        * sin(t * TB_ANGLE_MOD_FREQ_B + 0.5)
+        * (TB_ANGLE_MOD_Z_BASE + (sin(p.z * TB_ANGLE_MOD_Z_FREQ) + 0.5) * TB_ANGLE_MOD_Z_AMP)
+        * TB_ANGLE_MOD_SCALE;
+
+    let q = p * TB_DOMAIN_SCALE;
+    let cs = cos(angle);
+    let sn = sin(angle);
+    let rotated = mat2x2<f32>(vec2<f32>(cs, sn), vec2<f32>(-sn, cs)) * q.xy;
+    let warp_x = rotated.x + sin(p.z * TB_WARP_X_FREQ_Z + phase) * TB_WARP_AMP;
+    let warp_z = q.z
+        + (cos(rotated.x * TB_WARP_Z_FREQ_COS_X + phase)
+            + sin(warp_x * TB_WARP_Z_FREQ_SIN_X + t * TB_WARP_Z_TIME_RATE_X)
+            + sin(rotated.y * TB_WARP_Z_FREQ_SIN_Y + t * TB_WARP_Z_TIME_RATE_Y))
+            * TB_WARP_AMP;
+    let warp = vec3<f32>(warp_x, rotated.y, warp_z);
+    let drift = vec3<f32>(0.2, 0.2, 0.45) * t;
+    let coarse_coord = warp * TB_COARSE_FREQ;
+
+    let coarse = smoke_noise_height((abs(coarse_coord) - drift) * TB_NOISE_UV_SCALE);
+    let coarse_up = smoke_noise_height((abs(coarse_coord + src_up * TB_FINITE_DIFF_OFFSET) - drift) * TB_NOISE_UV_SCALE);
+    let coarse_right = smoke_noise_height((abs(coarse_coord + src_right * TB_FINITE_DIFF_OFFSET) - drift) * TB_NOISE_UV_SCALE);
+    let slope = normalize(vec3<f32>(coarse - coarse_right, coarse - coarse_up, TB_SLOPE_Z));
+
+    let perturbed = slope + normal;
+    let source_normal = src_right * perturbed.x + src_up * perturbed.y + src_back * perturbed.z;
+    let fine_base = q
+        - source_normal * (pow(max(coarse, TB_FINE_COARSE_EPS), TB_FINE_COARSE_EXP) * TB_FINE_NORMAL_WARP)
+        - vec3<f32>(0.4, 0.4, 0.9) * (p.z * (coarse - 1.0) * TB_FINE_VERTICAL_SCALE);
+    let fine_coord = vec3<f32>(
+        fine_base.x + sin(t * TB_FINE_TIME_RATE + warp_z) * TB_WARP_AMP,
+        fine_base.y,
+        fine_base.z,
+    ) * TB_DOMAIN_SCALE;
+
+    let fine = smoke_noise_height(fine_coord * TB_NOISE_UV_SCALE);
+    let fine_up = smoke_noise_height((fine_coord + src_up * TB_FINITE_DIFF_OFFSET) * TB_NOISE_UV_SCALE);
+    let fine_right = smoke_noise_height((fine_coord + src_right * TB_FINITE_DIFF_OFFSET) * TB_NOISE_UV_SCALE);
+    let fine_slope = normalize(vec3<f32>(fine - fine_right, fine - fine_up, TB_SLOPE_Z)).xy
+        * (0.5 + clamp(coarse - 0.5, 0.0, 1.0) * 0.5);
+
+    let view_weight = view_cos * min(dist_along_ray * TB_VIEW_DIST_SCALE, 1.0) * TB_VIEW_WEIGHT_SCALE;
+    let light_slope = (slope.xy * 0.5 + fine_slope * view_weight)
+        * (max(1.0, length(p) * TB_RADIAL_SLOPE_SCALE) * 0.5);
+    let surface_normal = src_right * normal.x + src_up * normal.y + src_back * normal.z;
+    let raw_radial = uvw - vec3<f32>(0.5);
+    let radial = raw_radial / max(length(raw_radial), RAY_EPSILON);
+    let light_slope_world = src_right * light_slope.x + src_up * light_slope.y;
+
+    let light_normal = (surface_normal + radial) * 0.5 + light_slope_world;
+    let light_uv = clamp(
+        uvw + surface_normal * TB_LIGHT_UV_SURFACE_OFFSET + light_slope_world * TB_LIGHT_UV_SLOPE_OFFSET,
+        vec3<f32>(0.03),
+        vec3<f32>(0.97),
+    );
+    let height = TB_HEIGHT_BASELINE
+        + (min(coarse, 1.0) - TB_HEIGHT_BASELINE) * 0.5
+        + view_weight * (min(fine, 1.0) - TB_HEIGHT_BASELINE);
+    let shading = dot(
+        src_right * (slope.x + fine_slope.x) + src_up * (slope.y + fine_slope.y),
+        src_sun,
+    );
+    return TurbulenceSample(height, shading, light_uv, light_normal);
+}
+
+fn eval_holes(world_pos: vec3<f32>, turb_hint: f32) -> vec2<f32> {
     // Returns (carve_factor 0..1 where 1 = untouched, 0 = carved away; blast_glow 0..1).
     var keep: f32 = 1.0;
     var blast_glow: f32 = 0.0;
@@ -170,8 +299,7 @@ fn eval_holes(world_pos: vec3<f32>, turb: f32) -> vec2<f32> {
         d.y = d.y * max(hole.params.z, 0.5);
         let dist = length(d);
         let r = max(hole.pos_radius.w, 1.0);
-        // Perturb blast rim with turbulence so cavity walls look shredded and volumetric.
-        let eff_dist = dist + (turb - 0.5) * r * 0.24;
+        let eff_dist = dist + (turb_hint - 0.5) * r * 0.20;
         let cavity = 1.0 - smoothstep(r * 0.45, r * 1.05, eff_dist);
         keep = keep * (1.0 - cavity * strength);
 
@@ -190,7 +318,7 @@ fn eval_holes(world_pos: vec3<f32>, turb: f32) -> vec2<f32> {
         let d_sq = dist_sq_point_segment(world_pos, tun.start_radius.xyz, tun.end_strength.xyz);
         let r_max = r * 1.35;
         if (d_sq < r_max * r_max) {
-            let d = sqrt(d_sq) + (turb - 0.5) * r * 0.35;
+            let d = sqrt(d_sq) + (turb_hint - 0.5) * r * 0.30;
             let cavity = 1.0 - smoothstep(r * 0.35, r * 1.15, d);
             keep = keep * (1.0 - cavity * strength);
         }
@@ -199,41 +327,11 @@ fn eval_holes(world_pos: vec3<f32>, turb: f32) -> vec2<f32> {
     return vec2<f32>(clamp(keep, 0.0, 1.0), blast_glow);
 }
 
-fn eval_smoke_density(cloud: SmokeCloudGpu, world_pos: vec3<f32>, clock: f32) -> vec3<f32> {
-    let vox = sample_cloud_voxel(cloud, world_pos);
-    let expanded = vox.x;
-    let core = vox.y;
-    if (expanded <= 0.004 && core <= 0.004) {
-        return vec3<f32>(0.0);
-    }
-
-    // Dual-octave 3D Worley-Perlin advection matching Source 2 smoke billows.
-    let drift = vec3<f32>(0.015, 0.038, 0.015) * clock;
-    let p_coarse = world_pos * 0.0038 - drift;
-    let n0 = textureSampleLevel(smoke_noise_3d, linear_repeat, p_coarse, 0.0).rg;
-    let warp = vec3<f32>(n0.r - 0.5, n0.g - 0.5, (n0.r + n0.g) * 0.5 - 0.5) * 0.065;
-    let p_detail = world_pos * 0.0095 - drift * 1.65 + warp;
-    let n1 = textureSampleLevel(smoke_noise_3d, linear_repeat, p_detail, 0.0).rg;
-
-    let turb = clamp(n0.r * 0.58 + n1.g * 0.42, 0.0, 1.0);
-    let hole = eval_holes(world_pos, turb);
-
-    // Core stays thick; fringe erodes smoothly with Worley-Perlin turbulence.
-    let fringe_mask = smoothstep(0.02, 0.56, expanded);
-    let eroded_fringe = max(fringe_mask - (1.0 - turb) * 0.46, 0.0);
-    let core_mask = smoothstep(0.02, 0.22, core);
-    let base_density = max(eroded_fringe * 0.72, core_mask) * cloud.aabb_max.w;
-    let final_density = base_density * hole.x * cloud.state.z;
-
-    return vec3<f32>(max(final_density, 0.0), hole.y, turb);
-}
-
 @fragment
 fn fs_main(in: VsOut) -> RayOut {
     let half_dims = vec2<i32>(i32(max(frame.sky_color.w, 1.0)), i32(max(frame.ground_color.w, 1.0)));
     let half_pix = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), half_dims - vec2<i32>(1));
 
-    // Read matching 2x2 center depth from full-resolution scene depth buffer.
     let full_dims_i = vec2<i32>(i32(max(frame.full_dims.x, 1.0)), i32(max(frame.full_dims.y, 1.0)));
     let full_pix = clamp(half_pix * 2, vec2<i32>(0), full_dims_i - vec2<i32>(1));
     let raw_d = textureLoad(scene_depth, full_pix, 0);
@@ -246,19 +344,29 @@ fn fs_main(in: VsOut) -> RayOut {
         return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, 0.0, 0.0));
     }
 
-    // Reconstruct world-space view ray for this pixel.
+    // Reconstruct world ray and camera orthonormal basis from inv_view_proj.
     let ndc = vec2<f32>(in.uv.x * 2.0 - 1.0, 1.0 - in.uv.y * 2.0);
     let far_clip = frame.inv_view_proj * vec4<f32>(ndc, 1.0, 1.0);
     let far_world = far_clip.xyz / max(abs(far_clip.w), 1e-6) * sign(far_clip.w);
     let ro = frame.eye_pos.xyz;
     let rd = normalize(far_world - ro);
 
-    // Compute world ray distance to opaque scene surface (approx using forward cosine).
     let center_clip = frame.inv_view_proj * vec4<f32>(0.0, 0.0, 1.0, 1.0);
     let center_world = center_clip.xyz / max(abs(center_clip.w), 1e-6) * sign(center_clip.w);
+    let right_clip = frame.inv_view_proj * vec4<f32>(1.0, 0.0, 1.0, 1.0);
+    let right_world = right_clip.xyz / max(abs(right_clip.w), 1e-6) * sign(right_clip.w);
     let cam_fwd = normalize(center_world - ro);
+    let cam_back = -cam_fwd;
+    let raw_right = right_world - center_world;
+    let cam_right = normalize(raw_right - cam_fwd * dot(raw_right, cam_fwd));
+    let cam_up = normalize(cross(cam_right, cam_fwd));
+
+    let src_right = world_to_source(cam_right);
+    let src_up = world_to_source(cam_up);
+    let src_back = world_to_source(cam_back);
+
     let along_z = max(dot(rd, cam_fwd), 0.05);
-    let opaque_t = select(linear_z / along_z, z_far, raw_d >= 0.9999);
+    let opaque_t = select(linear_z / along_z + 2.0, z_far, raw_d >= 0.9999);
 
     let inv_rd = vec3<f32>(
         select(1e6, 1.0 / rd.x, abs(rd.x) > 1e-6),
@@ -266,91 +374,129 @@ fn fs_main(in: VsOut) -> RayOut {
         select(1e6, 1.0 / rd.z, abs(rd.z) > 1e-6),
     );
 
-    // Find union ray span [t_start, t_end] across all active clouds.
+    // Intersect every active cloud once and compute union ray span [t_start, t_end].
+    var cloud_enter: array<f32, 8>;
+    var cloud_exit: array<f32, 8>;
     var t_start: f32 = 1e9;
     var t_end: f32 = 0.0;
     for (var i: u32 = 0u; i < cloud_count; i = i + 1u) {
         let c = scene.clouds[i];
+        cloud_enter[i] = 1e9;
+        cloud_exit[i] = 0.0;
         if (c.aabb_max.w <= 0.001) {
             continue;
         }
         let hit = intersect_aabb(ro, inv_rd, c.aabb_min.xyz, c.aabb_max.xyz);
-        if (hit.y > max(hit.x, z_near) && hit.x < opaque_t) {
-            t_start = min(t_start, max(hit.x, z_near));
-            t_end = max(t_end, min(hit.y, opaque_t));
+        let c_first = max(hit.x, max(z_near, 4.0));
+        let c_last = min(hit.y, opaque_t);
+        if (c_last > c_first + 0.25) {
+            cloud_enter[i] = c_first;
+            cloud_exit[i] = c_last;
+            t_start = min(t_start, c_first);
+            t_end = max(t_end, c_last);
         }
     }
 
-    if (t_end <= t_start + 0.5) {
+    if (t_end <= t_start + 0.25) {
         return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, 0.0, 0.0));
     }
 
-    // Blue-noise spatiotemporal jitter to eliminate banding at half-res.
+    // CS2 blue-noise spatiotemporal ray jitter (`SMOKE_RAY_CONFIG.jitter`).
     let bn_dims = vec2<i32>(textureDimensions(blue_noise_2d, 0));
-    let bn_pix = vec2<i32>(
-        (half_pix.x + i32(frame.counts.w * 7u)) % max(bn_dims.x, 1),
-        (half_pix.y + i32(frame.counts.w * 13u)) % max(bn_dims.y, 1),
-    );
-    let jitter = textureLoad(blue_noise_2d, bn_pix, 0).r;
+    let bn_mask = max(bn_dims - vec2<i32>(1), vec2<i32>(0));
+    let bn_pix = vec2<i32>(half_pix.x & bn_mask.x, half_pix.y & bn_mask.y);
+    let blue_raw = textureLoad(blue_noise_2d, bn_pix, 0).r;
+    let blue = fract(blue_raw + f32(frame.counts.w) * 0.618034);
+    let jitter_offset = blue * 4.8 * (0.1 + clamp((t_start + 150.0) * 0.05, 0.0, 1.0) * 0.7);
 
     let span = t_end - t_start;
-    let step_len = max(6.0, span / f32(MAX_STEPS));
-    var t: f32 = t_start + jitter * step_len;
+    let step_len = max(BASE_STEP_SIZE, span / f32(MAX_STEPS));
+    var t: f32 = t_start + min(jitter_offset, step_len);
 
     let sun_dir = normalize(frame.sun_dir.xyz);
-    let src_sun = vec3<f32>(sun_dir.x, -sun_dir.z, sun_dir.y);
-    let cos_theta = dot(rd, sun_dir);
-    let phase = mix(hg_phase(cos_theta, 0.42), hg_phase(cos_theta, -0.18), 0.30) * 4.0 * 3.14159265;
+    let src_sun = world_to_source(sun_dir);
+    let has_holes = frame.counts.y > 0u || frame.counts.z > 0u;
 
-    var transmittance: f32 = 1.0;
+    var accum_alpha: f32 = 0.0;
     var accum_rad: vec3<f32> = vec3<f32>(0.0);
     var weighted_depth: f32 = 0.0;
     var depth_weight: f32 = 0.0;
     var total_tau: f32 = 0.0;
 
     for (var s: u32 = 0u; s < MAX_STEPS; s = s + 1u) {
-        if (t >= t_end || transmittance < 0.008) {
+        if (t >= t_end || accum_alpha > OPAQUE_STOP_ALPHA) {
             break;
         }
         let pos = ro + rd * t;
-        // Soft depth fade right against scene surfaces to avoid harsh intersections.
-        let depth_fade = clamp((opaque_t - t) / 18.0, 0.0, 1.0);
+        let depth_fade = clamp((opaque_t - t) / 3.0, 0.0, 1.0);
 
-        var step_sigma: f32 = 0.0;
-        var step_scatter: vec3<f32> = vec3<f32>(0.0);
+        var total_ext: f32 = 0.0;
+        var step_rad_weighted: vec3<f32> = vec3<f32>(0.0);
 
         for (var i: u32 = 0u; i < cloud_count; i = i + 1u) {
+            if (t < cloud_enter[i] || t >= cloud_exit[i]) {
+                continue;
+            }
             let c = scene.clouds[i];
-            if (c.aabb_max.w <= 0.001) {
+            let rel = pos - c.origin_slot.xyz;
+            let uvw = world_to_source(rel) / SMOKE_SPAN + vec3<f32>(0.5);
+            let edge_weight = smoothstep(10.0, 40.0, max(cloud_exit[i] - t, 0.0));
+            var cell = field_density(c, uvw, edge_weight);
+            if (cell <= MIN_CELL_DENSITY) {
                 continue;
             }
-            if (any(pos < c.aabb_min.xyz) || any(pos > c.aabb_max.xyz)) {
-                continue;
-            }
-            let d_glow_turb = eval_smoke_density(c, pos, c.state.w);
-            let dens = d_glow_turb.x * depth_fade;
-            if (dens <= 0.001) {
-                continue;
-            }
-            let turb = d_glow_turb.z;
 
-            // Two-tap self-shadow march toward the sun inside the voxel volume.
-            let sh1 = sample_cloud_voxel(c, pos + sun_dir * 26.0);
-            let sh2 = sample_cloud_voxel(c, pos + sun_dir * 68.0);
-            let sun_occ = (max(sh1.x, sh1.y) * 0.6 + max(sh2.x, sh2.y) * 0.9) * c.aabb_max.w;
-            let sun_trans = exp(-sun_occ * 1.45);
-            let multi_scatter = exp(-sun_occ * 0.38) * 0.55;
-            let rel_y = clamp((pos.y - c.aabb_min.y) / max(c.aabb_max.y - c.aabb_min.y, 1.0), 0.0, 1.0);
+            // Voxel density surface normal in camera plane (`smokeRayShader.ts:887-889`).
+            let up_d = field_density(c, uvw - src_up * 0.03, edge_weight);
+            let right_d = field_density(c, uvw + src_right * 0.03, edge_weight);
+            let normal = normalize(vec3<f32>(cell - right_d, up_d - cell, 0.06));
+
+            let sample_turb = turbulence_at(
+                uvw,
+                t,
+                along_z,
+                normal,
+                src_sun,
+                c.state.w,
+                src_right,
+                src_up,
+                src_back,
+            );
+            let turb = sample_turb.height;
+
+            var hole_keep: f32 = 1.0;
+            var blast_glow: f32 = 0.0;
+            if (has_holes) {
+                let hole = eval_holes(pos, turb);
+                hole_keep = hole.x;
+                blast_glow = hole.y;
+                cell = clamp(mix(-0.05, cell, hole_keep), 0.0, 1.0);
+                if (cell <= MIN_CELL_DENSITY) {
+                    continue;
+                }
+            }
+
+            // CS2 core + fringe extinction (`smokeRayShader.ts:892-907`).
+            let density = clamp(
+                ((cell - MIN_CELL_DENSITY) / (1.0 - MIN_CELL_DENSITY)) * (2.0 - clamp(t * 0.1, 0.0, 1.0)),
+                0.0,
+                1.0,
+            );
+            let core = smoothstep(0.0, 0.2, density * 2.0 - 1.0 + turb);
+            let fringe = smoothstep(0.0, 0.56, cell) * mix(0.45, 1.35, turb);
+            let c_op = c.aabb_max.w;
+            let ext = 0.98 * c_op * c_op * (fringe * 0.15 + core * 0.22) * c.state.z * depth_fade;
+            if (ext <= 1e-5) {
+                continue;
+            }
 
             var base_light: vec3<f32>;
             if (c.light_flags.x > 0.5) {
-                // Authentic 6-face light probe field (`968dc392:smokeLightProbe.ts` & `smokeRayShader.ts`).
-                let rel = pos - c.origin_slot.xyz;
-                let src = vec3<f32>(rel.x, -rel.z, rel.y);
-                let uvw = src / SMOKE_SPAN + vec3<f32>(0.5);
-                let lpv = sample_cloud_light(c, uvw);
-                let radial = normalize(uvw - vec3<f32>(0.5) + vec3<f32>(1e-8));
-                let incidence = dot(radial, src_sun);
+                // Authentic 6-face light probe field sampled at turbulence-warped `light_uv`
+                // and lit by sculptural cauliflower `light_normal` (`smokeRayShader.ts:930-965`).
+                let lpv = sample_cloud_light(c, sample_turb.light_uv);
+                let radial = normalize(uvw - vec3<f32>(0.5) + vec3<f32>(RAY_EPSILON));
+                let incidence = dot(mix(radial, sample_turb.light_normal, 0.5), src_sun);
                 let broad = pow(clamp(incidence * 0.8 + 0.2, 0.0, 1.0), 1.5);
                 let narrow = clamp(incidence * 1.4 - 0.5, 0.0, 1.0);
                 let facing = lpv.w * (broad + narrow * narrow * narrow);
@@ -361,58 +507,62 @@ fn fs_main(in: VsOut) -> RayOut {
                     vec3<f32>(peak) + (lpv.xyz - vec3<f32>(peak)) * 1.1,
                 );
                 let amb_base = normalize(saturated + vec3<f32>(0.001)) * min(length(saturated), 4.0);
-                let step_density = max(dens * 2.0 + turb - 1.0, 0.0);
+                let step_density = max(density * 2.0 + turb - 1.0, 0.0);
                 let amb_atten = (1.0 - min(step_density, 0.25))
-                    * clamp(1.0 - (dens * 2.4 - step_density) * 0.5, 0.0, 1.0);
+                    * clamp(1.0 - (density * 2.4 - step_density) * 0.5, 0.0, 1.0);
                 let ambient = amb_base
                     * amb_atten
-                    * (0.55 + 0.45 * turb)
+                    * turb
                     * (0.75 + facing * 0.25)
-                    * (0.75 + 0.5 * rel_y)
-                    * 0.6;
-                let direct = frame.sun_color.rgb
-                    * (facing * (0.175 + sun_trans * phase * 0.28) + lpv.w * multi_scatter * 0.22);
-                base_light = ambient + direct;
+                    * (1.0 + sample_turb.light_normal.z * 0.5);
+                let direct = frame.sun_color.rgb * (facing * 0.175);
+                base_light = ambient * 0.6 + direct;
             } else {
-                // Fallback hemisphere + sun scattering when no map probe volumes are loaded.
-                let hemi = mix(frame.ground_color.rgb * 0.72, frame.sky_color.rgb * 1.08, rel_y);
-                let direct = frame.sun_color.rgb * (sun_trans * phase * 0.55 + multi_scatter * 0.35);
-                let ambient = hemi * (0.68 + 0.32 * rel_y);
-                base_light = direct + ambient;
+                // Fallback hemisphere + directional puff lighting when no map probes are loaded.
+                let brightness = (0.34 + turb * 0.94) * clamp(1.0 + sample_turb.shading, 0.42, 1.30);
+                let radial = normalize(uvw - vec3<f32>(0.5) + vec3<f32>(RAY_EPSILON));
+                let incidence = dot(mix(radial, sample_turb.light_normal, 0.5), src_sun);
+                let broad = pow(clamp(incidence * 0.8 + 0.2, 0.0, 1.0), 1.5);
+                let narrow = clamp(incidence * 1.4 - 0.5, 0.0, 1.0);
+                let hemi = mix(
+                    frame.ground_color.rgb,
+                    frame.sky_color.rgb,
+                    clamp(sample_turb.light_normal.z * 0.5 + 0.5, 0.0, 1.0),
+                );
+                let direct = frame.sun_color.rgb * ((broad + narrow * narrow * narrow) * 0.175);
+                base_light = hemi * brightness * 0.65 + direct;
             }
 
-            let blast_emit = vec3<f32>(1.45, 0.52, 0.14) * d_glow_turb.y * 1.8;
+            let blast_emit = vec3<f32>(1.45, 0.52, 0.14) * blast_glow * 1.8;
 
-            // Luminance-preserving CT/T dye transfer (`smokeRayShader.ts:962-966`).
-            let dye_mix = clamp(c.dye_color.w, 0.0, 1.0)
-                * (1.0 - smoothstep(4.0, 18.0, c.state.x));
+            // Luminance-preserving CT/T dye transfer (`smokeRayShader.ts:961-965`).
+            let dye_mix = 0.5 * (1.0 - smoothstep(4.0, 18.0, c.state.x));
             let dyed = base_light * c.dye_color.rgb;
             let luma_scale = dot(base_light, LUMA) / max(dot(dyed, LUMA), 0.001);
             let dye_transfer = mix(vec3<f32>(1.0), c.dye_color.rgb * luma_scale, dye_mix);
             let lit = base_light * dye_transfer + blast_emit;
 
-            let sigma = dens * 0.052;
-            step_sigma = step_sigma + sigma;
-            step_scatter = step_scatter + lit * sigma;
+            total_ext = total_ext + ext;
+            step_rad_weighted = step_rad_weighted + lit * ext;
         }
 
-        if (step_sigma > 0.0001) {
-            let dt_tau = step_sigma * step_len;
-            let step_trans = exp(-dt_tau);
-            let scatter_int = (1.0 - step_trans) / step_sigma;
-            let weight = transmittance * (1.0 - step_trans);
-
-            accum_rad = accum_rad + transmittance * step_scatter * scatter_int;
-            transmittance = transmittance * step_trans;
-            total_tau = total_tau + dt_tau;
-            weighted_depth = weighted_depth + weight * (t * along_z);
-            depth_weight = depth_weight + weight;
+        if (total_ext > 0.0) {
+            let da = (1.0 - accum_alpha) * (1.0 - exp2(-total_ext * step_len));
+            accum_alpha = accum_alpha + da;
+            accum_rad = accum_rad + (step_rad_weighted / total_ext) * da;
+            total_tau = total_tau + total_ext * step_len * 0.69314718;
+            weighted_depth = weighted_depth + da * (t * along_z);
+            depth_weight = depth_weight + da;
+            if (accum_alpha > OPAQUE_STOP_ALPHA) {
+                accum_alpha = 1.0;
+                break;
+            }
         }
 
         t = t + step_len;
     }
 
-    let alpha = clamp(1.0 - transmittance, 0.0, 1.0);
+    let alpha = clamp(accum_alpha, 0.0, 1.0);
     let mean_z = select(linear_z, weighted_depth / max(depth_weight, 1e-5), depth_weight > 1e-4);
     return RayOut(
         vec4<f32>(accum_rad, alpha),

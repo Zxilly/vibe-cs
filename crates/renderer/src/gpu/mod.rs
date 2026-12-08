@@ -271,7 +271,7 @@ fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
     let adapter_limits = adapter.limits();
     limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(8192);
     limits.max_sampled_textures_per_shader_stage =
-        adapter_limits.max_sampled_textures_per_shader_stage.min(32);
+        adapter_limits.max_sampled_textures_per_shader_stage.min(64);
     limits.max_samplers_per_shader_stage = adapter_limits.max_samplers_per_shader_stage.min(16);
     limits.max_bind_groups = adapter_limits.max_bind_groups.min(4);
     limits

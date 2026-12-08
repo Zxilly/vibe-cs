@@ -58,26 +58,8 @@ impl PostProcessStack {
                 ],
             });
             run_fs_pass(encoder, "sao-estimate", &targets.sao_vis.view, est_pipe, &[&est_bg]);
-
-            let blur_h_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sao-blur-h-bg"),
-                layout: &self.sao_blur_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.sao_blur_h_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&targets.sao_vis.view) },
-                ],
-            });
-            run_fs_pass(encoder, "sao-blur-h", &targets.sao_scratch.view, &self.sao_blur_pipe, &[&blur_h_bg]);
-
-            let blur_v_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sao-blur-v-bg"),
-                layout: &self.sao_blur_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.sao_blur_v_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&targets.sao_scratch.view) },
-                ],
-            });
-            run_fs_pass(encoder, "sao-blur-v", &targets.sao_vis.view, &self.sao_blur_pipe, &[&blur_v_bg]);
+            run_fs_pass(encoder, "sao-blur-h", &targets.sao_scratch.view, &self.sao_blur_pipe, &[&targets.sao_blur_h_bg]);
+            run_fs_pass(encoder, "sao-blur-v", &targets.sao_vis.view, &self.sao_blur_pipe, &[&targets.sao_blur_v_bg]);
         }
 
         (run_sao, ao_strength)

@@ -75,8 +75,15 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
       />,
     );
 
-    await waitFor(() => expect(api.setFrame).toHaveBeenCalled());
-    const [, snapshot] = (api.setFrame as ReturnType<typeof vi.fn>).mock.lastCall!;
+    await waitFor(() =>
+      expect(api.renderFrame).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Number),
+        expect.any(Number),
+        expect.anything(),
+      ),
+    );
+    const snapshot = (api.renderFrame as ReturnType<typeof vi.fn>).mock.lastCall![3];
     expect(snapshot.cameraPose?.quaternion).toEqual([0, 0, 0, 1]);
     expect(snapshot.cameraPath).toHaveLength(2);
     expect(snapshot.cameraPath[1].hasIssue).toBe(true);
@@ -270,8 +277,15 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
       />,
     );
 
-    await waitFor(() => expect(api.setFrame).toHaveBeenCalled());
-    const [, snap120] = (api.setFrame as ReturnType<typeof vi.fn>).mock.lastCall!;
+    await waitFor(() =>
+      expect(api.renderFrame).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(Number),
+        expect.any(Number),
+        expect.anything(),
+      ),
+    );
+    const snap120 = (api.renderFrame as ReturnType<typeof vi.fn>).mock.lastCall![3];
     expect(snap120.flashMode).toBe('observer');
     expect(snap120.droppedWeapons).toHaveLength(1);
     expect(snap120.droppedWeapons[0]).toMatchObject({
@@ -315,10 +329,10 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
     );
 
     await waitFor(() => {
-      const [, last] = (api.setFrame as ReturnType<typeof vi.fn>).mock.lastCall!;
-      expect(last.tick).toBe(100);
+      const last = (api.renderFrame as ReturnType<typeof vi.fn>).mock.lastCall?.[3];
+      expect(last?.tick).toBe(100);
     });
-    const [, snap100] = (api.setFrame as ReturnType<typeof vi.fn>).mock.lastCall!;
+    const snap100 = (api.renderFrame as ReturnType<typeof vi.fn>).mock.lastCall![3];
     expect(snap100.roundDecalEvents).toHaveLength(3);
     expect(snap100.droppedWeapons).toHaveLength(0);
     expect(snap100.players[0].flashMaxAlpha).toBe(255);

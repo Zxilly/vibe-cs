@@ -41,7 +41,11 @@ export function Scene3DQualityPopover({
   const temporalActive = isFsr3TemporalActive(quality);
   const effectiveResolutionScale = fsrActive ? fsrRenderScale(quality.fsr) : quality.resolutionScale;
   const effectiveResolutionPercent = Math.round(effectiveResolutionScale * 100);
-  const upscalerBadge = quality.upscalerMethod === 'dlss' ? 'DLSS' : 'FSR';
+  const effectiveUpscaler =
+    quality.upscalerMethod === 'dlss' && !caps.dlssAvailable
+      ? (caps.fsr3Available ? 'temporal' : 'spatial')
+      : quality.upscalerMethod;
+  const upscalerBadge = effectiveUpscaler === 'dlss' ? 'DLSS' : 'FSR';
 
   return (
     <Popover
@@ -123,7 +127,7 @@ export function Scene3DQualityPopover({
               <NativeSelect
                 {...control}
                 size="sm"
-                value={quality.upscalerMethod}
+                value={effectiveUpscaler}
                 onChange={(event) => {
                   const value = event.currentTarget.value;
                   if (isScene3DUpscalerMethod(value)) {

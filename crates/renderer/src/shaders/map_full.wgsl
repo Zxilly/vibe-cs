@@ -205,6 +205,10 @@ struct MapMaterialUniforms {
     water_fade: vec4<f32>,    // xy=min_xy, zw=inv_size_xy (skybox_fade_range in water_rough.w when fade active)
     // Height layer 3x4 `correct` ColorMatrix (layer-major, 3 rows per layer)
     correct_rows: array<vec4<f32>, 9>,
+    // Per-layer environment AO remap [min, power, max, enabled]
+    env_ao_levels: array<vec4<f32>, 3>,
+    // Upper-layer environment AO composition [combine1, replace1, combine2, replace2]
+    env_ao_blend: vec4<f32>,
 };
 
 @group(1) @binding(0) var<uniform> mat: MapMaterialUniforms;
@@ -223,6 +227,8 @@ struct MapMaterialUniforms {
 @group(1) @binding(13) var tex_aux: texture_2d<f32>;
 @group(1) @binding(14) var tex_foliage_vol: texture_3d<f32>;
 @group(1) @binding(15) var tex_overlay: texture_2d<f32>;
+@group(1) @binding(16) var tex_detail_normal: texture_2d<f32>;
+@group(1) @binding(17) var tex_detail_color: texture_2d<f32>;
 
 // ── Group 2: Local IBL, Baked Local Lights, Fog & Wet Weather ────────────────────────────
 
@@ -440,23 +446,24 @@ fn eval_affine(row_u: vec4<f32>, row_v: vec4<f32>, uv1: vec2<f32>, uv2: vec2<f32
 }
 
 fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
-    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.x - rg.y);
+    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.y - rg.x);
     let z = 1.0 - abs(xy.x) - abs(xy.y);
     return normalize(vec3<f32>(xy, max(z, 0.001)));
 }
 
 fn build_tbn(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
+    // Matches `968dc392:mapSurfaceResponse.ts::tslMappedSurfaceNormal` / `tslTangentFrame` directly
+    // in WGSL screen derivatives without flipping bitangent handedness.
     let dp1 = dpdx(world_pos);
-    // Negate WGSL screen-down dpdy to the GL screen-up convention the TBN math assumes.
-    let dp2 = -dpdy(world_pos);
+    let dp2 = dpdy(world_pos);
     let duv1 = dpdx(uv);
-    let duv2 = -dpdy(uv);
+    let duv2 = dpdy(uv);
     let det = duv1.x * duv2.y - duv1.y * duv2.x;
     let handedness = select(1.0, -1.0, det < 0.0);
     let raw_t = (dp1 * duv2.y - dp2 * duv1.y) * handedness;
     let ortho_t = raw_t - base_n * dot(raw_t, base_n);
     let len_sq = dot(ortho_t, ortho_t);
-    if (len_sq < 1e-12) {
+    if (abs(det) <= 1e-12 || len_sq < 1e-12) {
         let up = select(vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0), abs(base_n.y) > 0.9);
         let fallback_t = normalize(cross(up, base_n));
         let fallback_b = cross(base_n, fallback_t);
@@ -465,6 +472,21 @@ fn build_tbn(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>) -> mat3x3<f
     let t = ortho_t * inverseSqrt(len_sq);
     let b = cross(base_n, t) * handedness;
     return mat3x3<f32>(t, b, base_n);
+}
+
+fn remap_environment_ao(raw_ao: f32, levels: vec4<f32>) -> f32 {
+    if (levels.w < 0.5) {
+        return raw_ao;
+    }
+    let val = select(pow(max(raw_ao, 0.0), levels.y), 1.0, levels.y == 0.0);
+    return clamp(mix(levels.x, levels.z, val), 0.0, 1.0);
+}
+
+fn combine_environment_ao(below: f32, above: f32, weight: f32, comp_combine: f32, comp_replace: f32) -> f32 {
+    if (weight <= HB_WEIGHT_CUTOFF) {
+        return below;
+    }
+    return mix(below * mix(1.0, above, weight * comp_combine), above, weight * comp_replace);
 }
 
 fn map_specular_weight(n0: bool, n1: bool, n2: bool, wet: bool, w1: f32, w2: f32) -> f32 {
@@ -1558,15 +1580,15 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var metalness = clamp(mat.pbr_params.x, 0.0, 1.0);
     var reflectance = clamp(mat.pbr_params.y, 0.01, 0.16);
     var shade_n = base_n;
-    var primary_tbn_uv = in.uv;
+    var pom_delta = vec2<f32>(0.0);
     var w1: f32 = 0.0;
     var w2: f32 = 0.0;
 
     if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
         // Multi-layer Height Blend (1, 2, or 3 layers)
-        var uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos);
-        uv0 = eval_steep_pom(uv0, in.world_pos, base_n);
-        primary_tbn_uv = uv0;
+        let uv0_raw = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos);
+        let uv0 = eval_steep_pom(uv0_raw, in.world_pos, base_n);
+        pom_delta = uv0 - uv0_raw;
 
         let c0_raw = textureSampleBias(tex_base, samp_repeat, uv0, frame.wind_dir_extra.z);
         let h0_s = textureSampleBias(tex_height0, samp_repeat, uv0, frame.wind_dir_extra.z);
@@ -1673,23 +1695,38 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let vertex_mask = clamp(unmasked + masked, 0.0, 1.0) * enabled + step(modes.z, 1.5) * w2;
         albedo = albedo * mix(vec3<f32>(1.0), vpaint, clamp(vertex_mask, 0.0, 1.0));
 
-        // 3-layer normal/roughness blending
+        // 3-layer per-layer world-space normal/roughness blending (`968dc392:mapSurfaceResponse.ts`).
+        // Decode each layer's normal in world space with its own UV TBN (and locked POM offset on layer 0)
+        // before blending so multi-scale cobblestone/brick/dirt layers keep full micro-relief.
         if (has_normal0 || has_normal1 || has_normal2) {
-            let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
-            primary_tbn_uv = n0_uv;
-            var nr = select(vec4<f32>(0.5, 0.5, 0.72, 1.0), textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z), has_normal0);
-            if (has_normal1 && w1 > 0.01) {
+            var mapped_n = base_n;
+            var r_acc: f32 = 1.0;
+            if (has_normal0) {
+                var n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
+                if (abs(mat.n0_u.w - mat.l0_u.w) < 0.5) {
+                    n0_uv = n0_uv + pom_delta;
+                }
+                let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
+                let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv) * decode_hemi_oct_normal(nr0.rg));
+                mapped_n = mapped_n + share1 * (n0_w - base_n);
+                r_acc = r_acc + share1 * (nr0.b - 1.0);
+            }
+            if (has_normal1 && share2 > 0.001) {
                 let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
-                nr = mix(nr, textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z), w1);
+                let nr1 = textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z);
+                let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv) * decode_hemi_oct_normal(nr1.rg));
+                mapped_n = mapped_n + share2 * (n1_w - base_n);
+                r_acc = r_acc + share2 * (nr1.b - 1.0);
             }
-            if (has_normal2 && w2 > 0.01) {
+            if (has_normal2 && w2 > 0.001) {
                 let n2_uv = eval_affine(mat.n2_u, mat.n2_v, in.uv, in.uv2, in.world_pos);
-                nr = mix(nr, textureSampleBias(tex_normal2, samp_repeat, n2_uv, frame.wind_dir_extra.z), w2);
+                let nr2 = textureSampleBias(tex_normal2, samp_repeat, n2_uv, frame.wind_dir_extra.z);
+                let n2_w = normalize(build_tbn(in.world_pos, base_n, n2_uv) * decode_hemi_oct_normal(nr2.rg));
+                mapped_n = mapped_n + w2 * (n2_w - base_n);
+                r_acc = r_acc + w2 * (nr2.b - 1.0);
             }
-            let ts_n = decode_hemi_oct_normal(nr.rg);
-            let tbn = build_tbn(in.world_pos, base_n, n0_uv);
-            shade_n = normalize(tbn * ts_n);
-            roughness = clamp(nr.b, 0.05, 0.98);
+            shade_n = select(base_n, normalize(mapped_n), dot(mapped_n, mapped_n) > 1e-8);
+            roughness = clamp(r_acc, 0.04, 1.0);
             // Seam border roughness override
             if ((flags1 & 2097152u) != 0u) {
                 let seam1 = 4.0 * w1 * (1.0 - w1);
@@ -1700,7 +1737,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         // Mask Blend (with optional NativeBlendMask channel, softness mode, and border tint)
         let uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos);
         let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
-        primary_tbn_uv = uv0;
         let c0 = textureSampleBias(tex_base, samp_repeat, uv0, frame.wind_dir_extra.z) * vec4<f32>(mat.tint1.rgb, 1.0);
         let c1 = textureSampleBias(tex_layer1, samp_repeat, uv1, frame.wind_dir_extra.z) * vec4<f32>(mat.tint2.rgb, 1.0);
         var w = clamp(in.paint.r, 0.0, 1.0);
@@ -1723,17 +1759,25 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
         alpha = mix(c0.a, c1.a, w);
         w1 = w;
-        if (has_normal0) {
-            let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
-            var nr = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
-            if (has_normal1 && w > 0.01) {
-                let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
-                nr = mix(nr, textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z), w);
+        if (has_normal0 || has_normal1) {
+            var mapped_n = base_n;
+            var r_acc: f32 = 1.0;
+            if (has_normal0) {
+                let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
+                let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
+                let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv) * decode_hemi_oct_normal(nr0.rg));
+                mapped_n = mapped_n + (1.0 - w) * (n0_w - base_n);
+                r_acc = r_acc + (1.0 - w) * (nr0.b - 1.0);
             }
-            let ts_n = decode_hemi_oct_normal(nr.rg);
-            let tbn = build_tbn(in.world_pos, base_n, n0_uv);
-            shade_n = normalize(tbn * ts_n);
-            roughness = clamp(nr.b, 0.05, 0.98);
+            if (has_normal1 && w > 0.001) {
+                let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
+                let nr1 = textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z);
+                let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv) * decode_hemi_oct_normal(nr1.rg));
+                mapped_n = mapped_n + w * (n1_w - base_n);
+                r_acc = r_acc + w * (nr1.b - 1.0);
+            }
+            shade_n = select(base_n, normalize(mapped_n), dot(mapped_n, mapped_n) > 1e-8);
+            roughness = clamp(r_acc, 0.04, 1.0);
         }
     } else if (blend_kind == 5u) {
         // Decal Blend
@@ -1763,7 +1807,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
         if (has_normal0) {
             let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
-            primary_tbn_uv = n0_uv;
             let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
             var ts_n = decode_hemi_oct_normal(nr0.rg);
             if (is_foliage) {
@@ -1771,27 +1814,50 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             }
             let tbn = build_tbn(in.world_pos, base_n, n0_uv);
             shade_n = normalize(tbn * ts_n);
-            roughness = clamp(nr0.b, 0.05, 0.98);
+            roughness = clamp(nr0.b, 0.04, 1.0);
         }
     }
 
-    // 2. Baked material AO across layers 0/1/2
+    // 2. Baked material AO across layers 0/1/2 + CS2 environment_ao levels/combine/replace
+    let has_env_ao = (flags1 & 16777216u) != 0u;
+    var ao_l0: f32 = 1.0;
+    var ao_l1: f32 = 1.0;
+    var ao_l2: f32 = 1.0;
     if (has_ao0) {
-        let ao_uv = eval_affine(mat.ao0_u, mat.ao0_v, in.uv, in.uv2, in.world_pos);
-        ao = clamp(select_channel(textureSampleBias(tex_ao0, samp_repeat, ao_uv, frame.wind_dir_extra.z), mat.ao0_v.w), 0.1, 1.0);
+        var ao_uv = eval_affine(mat.ao0_u, mat.ao0_v, in.uv, in.uv2, in.world_pos);
+        if ((blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) && abs(mat.ao0_u.w - mat.l0_u.w) < 0.5) {
+            ao_uv = ao_uv + pom_delta;
+        }
+        ao_l0 = clamp(select_channel(textureSampleBias(tex_ao0, samp_repeat, ao_uv, frame.wind_dir_extra.z), mat.ao0_v.w), 0.0, 1.0);
     }
-    if (has_ao1 && w1 > 0.01) {
+    if (has_ao1 && w1 > 0.001) {
         let ao1_uv = eval_affine(mat.ao1_u, mat.ao1_v, in.uv, in.uv2, in.world_pos);
-        let a1 = clamp(select_channel(textureSampleBias(tex_ao1, samp_repeat, ao1_uv, frame.wind_dir_extra.z), mat.ao1_v.w), 0.1, 1.0);
-        ao = mix(ao, a1, w1);
+        ao_l1 = clamp(select_channel(textureSampleBias(tex_ao1, samp_repeat, ao1_uv, frame.wind_dir_extra.z), mat.ao1_v.w), 0.0, 1.0);
     }
-    if (has_ao2 && w2 > 0.01) {
+    if (has_ao2 && w2 > 0.001) {
         let ao2_uv = eval_affine(mat.ao2_u, mat.ao2_v, in.uv, in.uv2, in.world_pos);
-        let a2 = clamp(select_channel(textureSampleBias(tex_ao2, samp_repeat, ao2_uv, frame.wind_dir_extra.z), mat.ao2_v.w), 0.1, 1.0);
-        ao = mix(ao, a2, w2);
+        ao_l2 = clamp(select_channel(textureSampleBias(tex_ao2, samp_repeat, ao2_uv, frame.wind_dir_extra.z), mat.ao2_v.w), 0.0, 1.0);
+    }
+    if (has_env_ao) {
+        ao = remap_environment_ao(ao_l0, mat.env_ao_levels[0]);
+        if (blend_kind >= 2u) {
+            let a1 = remap_environment_ao(ao_l1, mat.env_ao_levels[1]);
+            ao = combine_environment_ao(ao, a1, w1, mat.env_ao_blend.x, mat.env_ao_blend.y);
+        }
+        if (blend_kind >= 3u) {
+            let a2 = remap_environment_ao(ao_l2, mat.env_ao_levels[2]);
+            ao = combine_environment_ao(ao, a2, w2, mat.env_ao_blend.z, mat.env_ao_blend.w);
+        }
+    } else {
+        let ao_s1 = w1 * (1.0 - w2);
+        let ao_s0 = clamp(1.0 - ao_s1 - w2, 0.0, 1.0);
+        if (has_ao0) { ao = ao + ao_s0 * (ao_l0 - 1.0); }
+        if (has_ao1 && ao_s1 > 0.001) { ao = ao + ao_s1 * (ao_l1 - 1.0); }
+        if (has_ao2 && w2 > 0.001) { ao = ao + w2 * (ao_l2 - 1.0); }
+        ao = clamp(ao, 0.0, 1.0);
     }
 
-    // 3. Detail texture (6 CS2 modes)
+    // 3. Detail texture (6 CS2 modes, dedicated color & normal slots)
     if (has_detail) {
         let d_uv = eval_affine(mat.detail_u, mat.detail_v, in.uv, in.uv2, in.world_pos);
         var d_mask = mat.detail_params.y;
@@ -1800,31 +1866,37 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             d_mask_tex = textureSampleBias(tex_aux, samp_repeat, in.uv, frame.wind_dir_extra.z).r;
             d_mask = d_mask * d_mask_tex;
         }
+        let d_mode = mat.flags.w;
+        let d_amount = select(mat.detail_params.y * max(d_mask_tex, mat.detail_params.z), 1.0, d_mode == 4u || d_mode == 5u);
         if ((flags1 & 4096u) != 0u) {
             // 968dc392 mapSurfaceResponse.ts loads detail textures with srgb=false: colorSample stays encoded.
-            let d_raw = textureSampleBias(tex_ao2, samp_repeat, d_uv, frame.wind_dir_extra.z).rgb;
+            let d_raw = textureSampleBias(tex_detail_color, samp_repeat, d_uv, frame.wind_dir_extra.z).rgb;
             let d_gamma22 = (flags1 & 2048u) != 0u;
-            let d_mode = mat.flags.w;
             if (d_mode == 5u) {
-                // Lightmapped: approximation retained (reference folds it into the lightmap term).
                 let d_col = select(detail_srgb_to_linear(d_raw), pow(max(d_raw, vec3<f32>(0.0)), vec3<f32>(2.2)), d_gamma22);
-                albedo = mix(albedo, albedo * mix(vec3<f32>(1.0), d_col * 2.0, mat.detail_params.x), clamp(d_mask, 0.0, 1.0));
+                albedo = mix(albedo, albedo * mix(vec3<f32>(1.0), d_col * mat.detail_tint.rgb * 2.0, mat.detail_params.x), clamp(d_mask, 0.0, 1.0));
             } else {
-                // detailAmount = blendFactor * max(mask, blendToFull); environment uses 1.0. No tint (lightmapped only).
-                let d_amount = select(mat.detail_params.y * max(d_mask_tex, mat.detail_params.z), 1.0, d_mode == 4u);
                 var d_target = albedo * d_raw * 1.9922;
                 if (d_mode != 0u) {
-                    // Overlay / Normal / OverlayNormal / Environment share tslDetailOverlay.
                     d_target = detail_overlay(albedo, d_raw, d_gamma22);
                 }
-                albedo = mix(albedo, d_target, d_amount);
+                albedo = mix(albedo, d_target, clamp(d_amount, 0.0, 1.0));
             }
         }
         if ((flags1 & 8192u) != 0u) {
-            let dn_s = textureSampleBias(tex_normal0, samp_repeat, d_uv, frame.wind_dir_extra.z);
+            let dn_s = textureSampleBias(tex_detail_normal, samp_repeat, d_uv, frame.wind_dir_extra.z);
             let dn_ts = decode_hemi_oct_normal(dn_s.rg);
-            let tbn_d = build_tbn(in.world_pos, shade_n, d_uv);
-            shade_n = normalize(mix(shade_n, normalize(tbn_d * dn_ts), clamp(d_mask * mat.detail_params.x, 0.0, 1.0)));
+            if (d_mode == 4u) {
+                let detail_dir = normalize(build_tbn(in.world_pos, base_n, d_uv) * dn_ts);
+                let detail_world = normalize(mix(base_n, detail_dir, clamp(mat.detail_params.x, 0.0, 1.0)));
+                shade_n = normalize(shade_n + detail_world - base_n);
+            } else {
+                let tbn_d = build_tbn(in.world_pos, base_n, in.uv);
+                let base_ts = transpose(tbn_d) * shade_n;
+                let bump = mix(vec3<f32>(0.0, 0.0, 1.0), dn_ts, clamp(d_amount * mat.detail_params.x, 0.0, 1.0));
+                let combined_ts = base_ts + vec3<f32>(bump.xy * base_ts.z, 0.0);
+                shade_n = normalize(tbn_d * combined_ts);
+            }
         }
     }
 
@@ -1954,7 +2026,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let lm_irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv).rgb;
         var dir_scale: f32 = 1.0;
         if (frame.sun_color.w > 0.5) {
-            let dir_tbn = build_tbn(in.world_pos, base_n, primary_tbn_uv);
+            let dir_tbn = build_tbn(in.world_pos, base_n, in.uv);
             let tangent_n = normalize(transpose(dir_tbn) * shade_n);
             let lm_dir = textureSample(lm_directional, samp_clamp, in.lm_uv).rgb;
             dir_scale = eval_directional_lightmap(lm_dir, tangent_n);

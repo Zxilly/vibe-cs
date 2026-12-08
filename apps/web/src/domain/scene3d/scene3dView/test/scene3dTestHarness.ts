@@ -30,7 +30,6 @@ export function makeMockApi(): NativeScene3DApi {
     renderFrame: vi.fn().mockImplementation(() => Promise.resolve(makeFramePacket(4, 4))),
     loadMap: vi.fn().mockResolvedValue(358.6),
     unloadMap: vi.fn().mockResolvedValue(undefined),
-    setFrame: vi.fn().mockResolvedValue(undefined),
     cameraInput: vi.fn().mockResolvedValue(undefined),
     setQuality: vi.fn().mockResolvedValue(undefined),
     pickPlayer: vi.fn().mockResolvedValue('p1'),

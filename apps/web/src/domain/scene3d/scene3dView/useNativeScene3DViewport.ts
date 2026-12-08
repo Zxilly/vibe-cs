@@ -29,7 +29,10 @@ import {
   EMPTY_EVENTS,
   type RoundDecalCache,
 } from './roundEvents';
-import { useViewportCanvasPump } from './useViewportCanvasPump';
+import {
+  useViewportCanvasPump,
+  type PendingRenderSnapshot,
+} from './useViewportCanvasPump';
 
 export interface UseNativeScene3DViewportParams {
   readonly api: NativeScene3DApi;
@@ -105,10 +108,13 @@ export function useNativeScene3DViewport({
   onRendererReadyChange,
 }: UseNativeScene3DViewportParams): NativeScene3DViewportHandle {
   const lastPushedTickRef = useRef<number>(Number.NaN);
+  const pendingSnapshotTickRef = useRef<number | null>(null);
+  const snapshotDirtyRef = useRef<boolean>(false);
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const wakeFlyLoopRef = useRef<(() => void) | null>(null);
   const onFramePresentedRef = useRef(onFramePresented);
   const onRendererReadyChangeRef = useRef(onRendererReadyChange);
+  const takePendingSnapshotRef = useRef<(() => PendingRenderSnapshot | null) | undefined>(undefined);
 
   const [mapLoad, setMapLoad] = useState<{
     readonly requestKey: string | null;
@@ -137,6 +143,7 @@ export function useNativeScene3DViewport({
     shouldRender,
     loadingMap,
     onFramePresentedRef,
+    takePendingSnapshotRef,
   });
 
   const cameraPath = useMemo(
@@ -271,6 +278,48 @@ export function useNativeScene3DViewport({
     void api.cameraInput(viewportId, { kind: 'reset' }).then(() => requestRender());
   }, [api, viewportId, resetToken, requestRender]);
 
+  // Build the latest scene snapshot lazily right when the GPU frame pump starts a new frame,
+  // avoiding wasted JSON serialization during playback and halving Tauri IPC round-trips.
+  const takePendingSnapshot = useCallback((): PendingRenderSnapshot | null => {
+    if (!snapshotDirtyRef.current) return null;
+    snapshotDirtyRef.current = false;
+    const s = stateRef.current;
+    const currentTick = pendingSnapshotTickRef.current ?? s.readTick?.() ?? s.tick;
+    pendingSnapshotTickRef.current = null;
+    lastPushedTickRef.current = currentTick;
+    pendingPresentedTickRef.current = currentTick;
+    const snapshot = buildFrameSnapshot({
+      frames: s.frames,
+      bulletTraces: s.bulletTraces,
+      heDetonations: s.heDetonations,
+      dynamicProps: s.dynamicProps,
+      replayEvents: s.replayEvents,
+      rounds: s.rounds,
+      droppedWeaponSchedules: s.droppedWeaponSchedules,
+      breakableTransitions: s.breakableTransitions,
+      bombTransitions: s.bombTransitions,
+      roundDecalBuckets: s.roundDecalBuckets,
+      roundDecalCache: roundDecalCacheRef.current,
+      cameraSamples: s.cameraSamples,
+      cameraDiagnostics: s.cameraDiagnostics,
+      cameraPath: s.cameraPath,
+      cameraAspectRatio: s.cameraAspectRatio,
+      tick: currentTick,
+      tickRate: s.tickRate,
+      mode: s.mode,
+      selectedPlayerId: s.selectedPlayerId,
+      showPlayers: s.showPlayers,
+      showUtilities: s.showUtilities,
+      showBomb: s.showBomb,
+      cutaway: s.cutaway,
+    });
+    return { tick: currentTick, snapshot };
+  }, [pendingPresentedTickRef]);
+
+  useLayoutEffect(() => {
+    takePendingSnapshotRef.current = takePendingSnapshot;
+  }, [takePendingSnapshot]);
+
   const pushFrame = useCallback(
     (explicitTick?: number) => {
       const s = stateRef.current;
@@ -280,37 +329,11 @@ export function useNativeScene3DViewport({
         onFramePresentedRef.current?.(currentTick);
         return;
       }
-      const snapshot = buildFrameSnapshot({
-        frames: s.frames,
-        bulletTraces: s.bulletTraces,
-        heDetonations: s.heDetonations,
-        dynamicProps: s.dynamicProps,
-        replayEvents: s.replayEvents,
-        rounds: s.rounds,
-        droppedWeaponSchedules: s.droppedWeaponSchedules,
-        breakableTransitions: s.breakableTransitions,
-        bombTransitions: s.bombTransitions,
-        roundDecalBuckets: s.roundDecalBuckets,
-        roundDecalCache: roundDecalCacheRef.current,
-        cameraSamples: s.cameraSamples,
-        cameraDiagnostics: s.cameraDiagnostics,
-        cameraPath: s.cameraPath,
-        cameraAspectRatio: s.cameraAspectRatio,
-        tick: currentTick,
-        tickRate: s.tickRate,
-        mode: s.mode,
-        selectedPlayerId: s.selectedPlayerId,
-        showPlayers: s.showPlayers,
-        showUtilities: s.showUtilities,
-        showBomb: s.showBomb,
-        cutaway: s.cutaway,
-      });
-      void api.setFrame(viewportId, snapshot).then(() => {
-        pendingPresentedTickRef.current = currentTick;
-        requestRender();
-      });
+      pendingSnapshotTickRef.current = currentTick;
+      snapshotDirtyRef.current = true;
+      requestRender();
     },
-    [api, viewportId, pendingPresentedTickRef, requestRender],
+    [api, requestRender],
   );
 
   useEffect(() => {

@@ -127,6 +127,10 @@ pub struct MapMaterialUniforms {
 
     /// Height-blend per-layer 3x4 `correct` ColorMatrix rows (layer-major, identity when absent).
     pub correct_rows: [[f32; 4]; 9],
+    /// Per-layer environment AO remap `[min, power, max, 0.0]` (`968dc392:mapSurfaceResponse.ts`).
+    pub env_ao_levels: [[f32; 4]; 3],
+    /// Upper-layer environment AO composition `[combine1, replace1, combine2, replace2]`.
+    pub env_ao_blend: [f32; 4],
 }
 
 #[repr(C)]

@@ -135,27 +135,8 @@ impl PostProcessStack {
                 ],
             });
             run_fs_pass(encoder, "expo-meter", &targets.expo_tiles.view, &self.expo_meter_pipe, &[&meter_bg]);
-
-            let reduce_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("expo-reduce-bg"),
-                layout: &self.expo_reduce_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&targets.expo_tiles.view) },
-                ],
-            });
-            run_fs_pass(encoder, "expo-reduce", &targets.expo_groups.view, &self.expo_reduce_pipe, &[&reduce_bg]);
-
-            let adapt_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("expo-adapt-bg"),
-                layout: &self.expo_adapt_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&targets.expo_groups.view) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[src_idx].view) },
-                ],
-            });
-            run_fs_pass(encoder, "expo-adapt", &self.expo_history[dst_idx].view, &self.expo_adapt_pipe, &[&adapt_bg]);
+            run_fs_pass(encoder, "expo-reduce", &targets.expo_groups.view, &self.expo_reduce_pipe, &[&targets.expo_reduce_bg]);
+            run_fs_pass(encoder, "expo-adapt", &self.expo_history[dst_idx].view, &self.expo_adapt_pipe, &[&targets.expo_adapt_bgs[src_idx]]);
 
             self.expo_history_index = dst_idx;
             self.expo_initialized = true;

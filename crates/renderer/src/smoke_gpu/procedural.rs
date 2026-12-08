@@ -145,8 +145,11 @@ fn generate_fast_procedural_smoke_noise_128() -> NativeNoiseVolume3d {
                     let mid = tileable_value_noise_3d(u, v, w, 8, 0x5E6F_7081);
                     let hi = tileable_value_noise_3d(u, v, w, 16, 0x92A3_B4C5);
                     let fine = tileable_value_noise_3d(u, v, w, 32, 0xD6E7_F809);
-                    let shape = (low * 0.52 + mid * 0.32 + hi * 0.16).clamp(0.0, 1.0);
-                    let detail = (mid * 0.45 + hi * 0.35 + fine * 0.20).clamp(0.0, 1.0);
+                    // Scale procedural fallback RG to match CS2's shipped `worley_perlin_z0000`
+                    // distribution (mean R ≈ 19/255, G ≈ 38/255) so `smoke_noise_height`
+                    // (`dot(rg, vec2(1.0, 0.95)) * 4.83`) produces identical billowing contrast.
+                    let shape = (low * 0.52 + mid * 0.32 + hi * 0.16).clamp(0.0, 1.0) * 0.15;
+                    let detail = (mid * 0.45 + hi * 0.35 + fine * 0.20).clamp(0.0, 1.0) * 0.30;
                     slice[row_off + x * 2] = (shape * 255.0).round() as u8;
                     slice[row_off + x * 2 + 1] = (detail * 255.0).round() as u8;
                 }

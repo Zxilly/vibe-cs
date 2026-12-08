@@ -280,10 +280,14 @@ export interface NativeScene3DApi {
   readonly info: () => Promise<NativeRendererInfo>;
   readonly createViewport: (viewportId: string) => Promise<void>;
   readonly destroyViewport: (viewportId: string) => Promise<void>;
-  readonly renderFrame: (viewportId: string, width: number, height: number) => Promise<ArrayBuffer>;
+  readonly renderFrame: (
+    viewportId: string,
+    width: number,
+    height: number,
+    snapshot?: NativeSceneFrameSnapshot,
+  ) => Promise<ArrayBuffer>;
   readonly loadMap: (mapName: string) => Promise<number>;
   readonly unloadMap: () => Promise<void>;
-  readonly setFrame: (viewportId: string, snapshot: NativeSceneFrameSnapshot) => Promise<void>;
   readonly cameraInput: (viewportId: string, input: NativeCameraInput) => Promise<void>;
   readonly setQuality: (viewportId: string, quality: NativeRenderQuality) => Promise<void>;
   readonly pickPlayer: (viewportId: string, u: number, v: number) => Promise<string | null>;
@@ -310,7 +314,6 @@ const UNAVAILABLE_API: NativeScene3DApi = {
   renderFrame: () => Promise.resolve(new ArrayBuffer(0)),
   loadMap: () => Promise.reject(new Error('Native 3D renderer requires the Vibe CS desktop shell')),
   unloadMap: () => Promise.resolve(),
-  setFrame: () => Promise.resolve(),
   cameraInput: () => Promise.resolve(),
   setQuality: () => Promise.resolve(),
   pickPlayer: () => Promise.resolve(null),
@@ -352,31 +355,29 @@ export function getNativeScene3DApi(): NativeScene3DApi {
       sentDecalRevision.delete(viewportId);
       return internals.invoke<void>('scene3d_destroy_viewport', { viewportId });
     },
-    renderFrame: (viewportId, width, height) =>
-      internals.invoke<ArrayBuffer>('scene3d_render_frame', { viewportId, width, height }),
-    loadMap: (mapName) => {
-      decalAckGeneration += 1;
-      sentDecalRevision.clear();
-      return internals.invoke<number>('scene3d_load_map', { mapName });
-    },
-    unloadMap: () => {
-      decalAckGeneration += 1;
-      sentDecalRevision.clear();
-      return internals.invoke<void>('scene3d_unload_map');
-    },
-    setFrame: (viewportId, snapshot) => {
+    renderFrame: (viewportId, width, height, snapshot) => {
+      if (snapshot === undefined) {
+        return internals.invoke<ArrayBuffer>('scene3d_render_frame', { viewportId, width, height });
+      }
       const revision = snapshot.roundDecalRevision;
       const events = snapshot.roundDecalEvents;
       const hasEvents = (events?.length ?? 0) > 0;
       const prev = sentDecalRevision.get(viewportId);
       const sameList = prev !== undefined && prev.revision === revision && prev.events === events;
       if (revision !== undefined && hasEvents && sameList && prev.acked) {
-        return internals.invoke<void>('scene3d_set_frame', {
+        return internals.invoke<ArrayBuffer>('scene3d_render_frame', {
           viewportId,
+          width,
+          height,
           snapshot: { ...snapshot, roundDecalEvents: [] },
         });
       }
-      const sent = internals.invoke<void>('scene3d_set_frame', { viewportId, snapshot });
+      const sent = internals.invoke<ArrayBuffer>('scene3d_render_frame', {
+        viewportId,
+        width,
+        height,
+        snapshot,
+      });
       if (revision !== undefined && hasEvents) {
         if (!sameList) {
           const entry: DecalSendState = { revision, events, acked: false };
@@ -395,6 +396,16 @@ export function getNativeScene3DApi(): NativeScene3DApi {
         sentDecalRevision.delete(viewportId);
       }
       return sent;
+    },
+    loadMap: (mapName) => {
+      decalAckGeneration += 1;
+      sentDecalRevision.clear();
+      return internals.invoke<number>('scene3d_load_map', { mapName });
+    },
+    unloadMap: () => {
+      decalAckGeneration += 1;
+      sentDecalRevision.clear();
+      return internals.invoke<void>('scene3d_unload_map');
     },
     cameraInput: (viewportId, input) => internals.invoke<void>('scene3d_camera_input', { viewportId, input }),
     setQuality: (viewportId, quality) => internals.invoke<void>('scene3d_set_quality', { viewportId, quality }),

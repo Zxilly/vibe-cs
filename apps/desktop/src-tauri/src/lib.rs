@@ -71,7 +71,6 @@ pub fn run() {
             renderer::scene3d_render_frame,
             renderer::scene3d_load_map,
             renderer::scene3d_unload_map,
-            renderer::scene3d_set_frame,
             renderer::scene3d_camera_input,
             renderer::scene3d_set_quality,
             renderer::scene3d_pick_player

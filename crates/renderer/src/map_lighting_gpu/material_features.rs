@@ -163,22 +163,22 @@ pub(super) fn apply_surface_and_water_features(
                 NativeDetailMode::Lightmapped => 5,
             };
             if det.gamma22 { state.flags1 |= 2048; }
-            // Shared slots: never clobber an active base normal / layer-2 AO / tint mask.
-            if state.flags0 & 262_144 == 0
-                && let Some(ci) = det.color
-                && let Some(v) = get_tex(ci, false) {
-                state.tex_ao2 = v;
+            if let Some(ci) = det.color
+                && let Some(v) = get_tex(ci, false)
+            {
+                state.tex_detail_color = v;
                 state.flags1 |= 4096;
             }
-            if state.flags0 & 4 == 0
-                && let Some(ni) = det.normal
-                && let Some(v) = get_tex(ni, false) {
-                state.tex_normal0 = v;
+            if let Some(ni) = det.normal
+                && let Some(v) = get_tex(ni, false)
+            {
+                state.tex_detail_normal = v;
                 state.flags1 |= 8192;
             }
             if state.flags0 & 524_288 == 0
                 && let Some(mi) = det.mask
-                && let Some(v) = get_tex(mi, false) {
+                && let Some(v) = get_tex(mi, false)
+            {
                 state.tex_aux = v;
                 state.flags1 |= 16384;
             }

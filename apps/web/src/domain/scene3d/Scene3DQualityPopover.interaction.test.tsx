@@ -33,11 +33,11 @@ describe('Scene3DQualityPopover', () => {
 
     expect(screen.getByRole('dialog', { name: '画质设置' })).toBeTruthy();
     expect(screen.getByLabelText<HTMLSelectElement>('画质预设').value).toBe('high');
-    expect(screen.getByLabelText<HTMLSelectElement>('超级分辨率').value).toBe('off');
-    expect(screen.queryByLabelText('超分算法')).toBeNull();
-    expect(screen.getByLabelText<HTMLSelectElement>('多重采样抗锯齿').value).toBe('4');
-    expect(screen.getByLabelText<HTMLSelectElement>('多重采样抗锯齿').disabled).toBe(false);
-    expect(screen.getByLabelText<HTMLSelectElement>('环境光遮蔽').value).toBe('medium');
+    expect(screen.getByLabelText<HTMLSelectElement>('超级分辨率').value).toBe('ultra-quality');
+    expect(screen.getByLabelText<HTMLSelectElement>('超分算法').value).toBe('dlss');
+    expect(screen.getByLabelText<HTMLSelectElement>('多重采样抗锯齿').value).toBe('1');
+    expect(screen.getByLabelText<HTMLSelectElement>('多重采样抗锯齿').disabled).toBe(true);
+    expect(screen.getByLabelText<HTMLSelectElement>('环境光遮蔽').value).toBe('high');
     expect(screen.getByLabelText<HTMLSelectElement>('动态阴影').value).toBe('all');
     expect(screen.getByLabelText<HTMLSelectElement>('视差遮蔽映射').value).toBe('high');
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '恢复默认' }).disabled).toBe(true);
@@ -59,15 +59,15 @@ describe('Scene3DQualityPopover', () => {
     fireEvent.change(presetSelect, { target: { value: 'balanced' } });
     expect(getScene3DQuality()).toEqual(SCENE3D_QUALITY_PRESETS.balanced);
     expect(fsrSelect.value).toBe('quality');
-    expect(screen.getByLabelText<HTMLSelectElement>('超分算法').value).toBe('temporal');
+    expect(screen.getByLabelText<HTMLSelectElement>('超分算法').value).toBe('dlss');
     expect(msaaSelect.disabled).toBe(true);
     expect(msaaSelect.value).toBe('1');
     expect(screen.getByText('启用时域超分 (DLSS / FSR 3.1) 时自动关闭 MSAA。')).toBeTruthy();
     expect(screen.getByText('当前由超级分辨率档位控制渲染分辨率。')).toBeTruthy();
     expect(screen.getByRole('slider', { name: '渲染分辨率' }).getAttribute('data-disabled')).not.toBeNull();
 
-    fireEvent.change(screen.getByLabelText('超分算法'), { target: { value: 'dlss' } });
-    expect(getScene3DQuality().upscalerMethod).toBe('dlss');
+    fireEvent.change(screen.getByLabelText('超分算法'), { target: { value: 'temporal' } });
+    expect(getScene3DQuality().upscalerMethod).toBe('temporal');
     expect(msaaSelect.disabled).toBe(true);
     fireEvent.change(fsrSelect, { target: { value: 'native-aa' } });
     expect(getScene3DQuality().fsr).toBe('native-aa');
@@ -77,7 +77,7 @@ describe('Scene3DQualityPopover', () => {
     expect(getScene3DQuality().upscalerMethod).toBe('spatial');
     expect(presetSelect.value).toBe('custom');
     expect(msaaSelect.disabled).toBe(false);
-    expect(msaaSelect.value).toBe('2');
+    expect(msaaSelect.value).toBe('1');
     expect(screen.queryByText('启用时域超分 (DLSS / FSR 3.1) 时自动关闭 MSAA。')).toBeNull();
 
     fireEvent.change(fsrSelect, { target: { value: 'off' } });
@@ -122,8 +122,8 @@ describe('Scene3DQualityPopover', () => {
     });
 
     expect(screen.getByLabelText<HTMLSelectElement>('画质预设').value).toBe('performance');
-    expect(screen.getByLabelText<HTMLSelectElement>('超级分辨率').value).toBe('performance');
-    expect(screen.getByLabelText<HTMLSelectElement>('超分算法').value).toBe('temporal');
+    expect(screen.getByLabelText<HTMLSelectElement>('超级分辨率').value).toBe('balanced');
+    expect(screen.getByLabelText<HTMLSelectElement>('超分算法').value).toBe('dlss');
     expect(screen.getByLabelText<HTMLSelectElement>('多重采样抗锯齿').value).toBe('1');
   });
 });

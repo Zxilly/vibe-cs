@@ -41,6 +41,10 @@ pub(super) struct MaterialUploadState {
     pub(super) tex_foliage_vol: wgpu::TextureView,
     /// `blend_color_overlay` texture (binding 15), separate from layer-1 AO / self-illum (`tex_ao1`).
     pub(super) tex_overlay: wgpu::TextureView,
+    /// Dedicated micro-detail normal map (binding 16) so base normals never clobber detail normals.
+    pub(super) tex_detail_normal: wgpu::TextureView,
+    /// Dedicated micro-detail color map (binding 17) so layer-2 AO never clobbers detail color.
+    pub(super) tex_detail_color: wgpu::TextureView,
 }
 
 // 鈹€鈹€ Extended Source 2 Material Uploader (`GpuMapMaterialExtended`) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
@@ -133,6 +137,8 @@ impl GpuMapMaterialExtended {
         let mut tex_aux = fallbacks.white_view.clone();
         let tex_foliage_vol = fallback_vol;
         let tex_overlay = fallbacks.white_view.clone();
+        let tex_detail_normal = fallbacks.flat_normal_view.clone();
+        let tex_detail_color = fallbacks.white_view.clone();
 
         let mut flags0: u32 = 0;
         let mut flags1: u32 = 0;
@@ -187,6 +193,21 @@ impl GpuMapMaterialExtended {
         u.tinted_m1_r0 = id_r0; u.tinted_m1_r1 = id_r1; u.tinted_m1_r2 = id_r2;
         u.tinted_m2_r0 = id_r0; u.tinted_m2_r1 = id_r1; u.tinted_m2_r2 = id_r2;
         u.correct_rows = [id_r0, id_r1, id_r2, id_r0, id_r1, id_r2, id_r0, id_r1, id_r2];
+        u.env_ao_levels = [[0.0, 1.0, 1.0, 0.0]; 3];
+        u.env_ao_blend = [0.0, 1.0, 0.0, 1.0];
+        if !mat.environment_ao.is_empty() {
+            flags1 |= 16_777_216;
+            for (i, occ) in mat.environment_ao.iter().take(3).enumerate() {
+                u.env_ao_levels[i] = [occ.levels[0], occ.levels[1], occ.levels[2], 1.0];
+                if i == 1 {
+                    u.env_ao_blend[0] = occ.combine;
+                    u.env_ao_blend[1] = occ.replace;
+                } else if i == 2 {
+                    u.env_ao_blend[2] = occ.combine;
+                    u.env_ao_blend[3] = occ.replace;
+                }
+            }
+        }
         u.hmeta0 = [1.0, 0.0, 0.0, 0.0];
         u.hmeta1 = [1.0, 0.0, 0.0, 0.0];
         u.hmeta2 = [1.0, 0.0, 0.0, 0.0];
@@ -269,6 +290,8 @@ impl GpuMapMaterialExtended {
             tex_aux,
             tex_foliage_vol,
             tex_overlay,
+            tex_detail_normal,
+            tex_detail_color,
         };
 
         apply_blend_modes(mat, &mut state, &mut get_tex);
@@ -349,6 +372,8 @@ impl GpuMapMaterialExtended {
             tex_aux,
             tex_foliage_vol,
             tex_overlay,
+            tex_detail_normal,
+            tex_detail_color,
         } = state;
 
         u.flags = [flags0, flags1, blend_kind, detail_mode];
@@ -379,6 +404,8 @@ impl GpuMapMaterialExtended {
                 wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&tex_aux) },
                 wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&tex_foliage_vol) },
                 wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&tex_overlay) },
+                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&tex_detail_normal) },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&tex_detail_color) },
             ],
         });
 

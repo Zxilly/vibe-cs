@@ -39,8 +39,9 @@ describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
     const viewportId = (api.createViewport as ReturnType<typeof vi.fn>).mock.calls[0]![0] as string;
     expect(api.loadMap).toHaveBeenCalledWith('de_inferno');
     await waitFor(() => expect(onReady).toHaveBeenCalledWith(true));
-    await waitFor(() => expect(api.setFrame).toHaveBeenCalledWith(viewportId, expect.anything()));
-    await waitFor(() => expect(api.renderFrame).toHaveBeenCalledWith(viewportId, 800, 600));
+    await waitFor(() =>
+      expect(api.renderFrame).toHaveBeenCalledWith(viewportId, 800, 600, expect.anything()),
+    );
     await waitFor(() => expect(putImageDataSpy).toHaveBeenCalled());
     await waitFor(() => expect(onPresented).toHaveBeenCalledWith(100));
 

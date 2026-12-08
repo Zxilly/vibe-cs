@@ -119,28 +119,15 @@ impl PostProcessStack {
                 );
             }
 
-            // Downsample + separable Gaussian blur per mip
+            // Downsample + separable Gaussian blur per mip (using cached target bind groups)
             for level in 0..BLOOM_MIP_COUNT {
                 if level > 0 {
-                    let prev_view = &targets.bloom_mips[level - 1].image.view;
-                    let down_u = BloomUniforms::zeroed();
-                    queue.write_buffer(&self.bloom_down_bufs[level - 1], 0, bytemuck::bytes_of(&down_u));
-                    let down_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("bloom-down-bg"),
-                        layout: &self.bloom_filter_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: self.bloom_down_bufs[level - 1].as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(prev_view) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
-                            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                        ],
-                    });
                     run_fs_pass(
                         encoder,
                         "bloom-downsample",
                         &targets.bloom_mips[level].image.view,
                         &self.bloom_down_pipe,
-                        &[&down_bg],
+                        &[&targets.bloom_down_bgs[level - 1]],
                     );
                 }
 
@@ -155,40 +142,20 @@ impl PostProcessStack {
                 queue.write_buffer(&self.bloom_blur_h_bufs[level], 0, bytemuck::bytes_of(&blur_h_u));
                 queue.write_buffer(&self.bloom_blur_v_bufs[level], 0, bytemuck::bytes_of(&blur_v_u));
 
-                let blur_h_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("bloom-blur-h-bg"),
-                    layout: &self.bloom_filter_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_h_bufs[level].as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&targets.bloom_mips[level].image.view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
-                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                    ],
-                });
                 run_fs_pass(
                     encoder,
                     "bloom-blur-h",
                     &targets.bloom_mips[level].scratch.view,
                     &self.bloom_blur_pipe,
-                    &[&blur_h_bg],
+                    &[&targets.bloom_blur_h_bgs[level]],
                 );
 
-                let blur_v_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("bloom-blur-v-bg"),
-                    layout: &self.bloom_filter_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_v_bufs[level].as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&targets.bloom_mips[level].scratch.view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
-                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                    ],
-                });
                 run_fs_pass(
                     encoder,
                     "bloom-blur-v",
                     &targets.bloom_mips[level].image.view,
                     &self.bloom_blur_pipe,
-                    &[&blur_v_bg],
+                    &[&targets.bloom_blur_v_bgs[level]],
                 );
             }
 
@@ -196,11 +163,6 @@ impl PostProcessStack {
             let top_mip = BLOOM_MIP_COUNT - 1;
             let first_up = top_mip - 1;
             for level in (0..=first_up).rev() {
-                let src_view = if level == first_up {
-                    &targets.bloom_mips[top_mip].image.view
-                } else {
-                    &targets.bloom_mips[level + 1].scratch.view
-                };
                 let mip = &targets.bloom_mips[level];
                 let src_tint = if level == first_up {
                     weighted_tint(&bloom_settings, BLOOM_MIP_COUNT)
@@ -221,22 +183,12 @@ impl PostProcessStack {
                     ..BloomUniforms::zeroed()
                 };
                 queue.write_buffer(&self.bloom_up_bufs[level], 0, bytemuck::bytes_of(&up_u));
-                let up_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("bloom-up-bg"),
-                    layout: &self.bloom_filter_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: self.bloom_up_bufs[level].as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src_view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&mip.image.view) },
-                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                    ],
-                });
                 let pipe = if level == 0 {
                     &self.bloom_final_pipe
                 } else {
                     &self.bloom_tent_pipe
                 };
-                run_fs_pass(encoder, "bloom-upsample", &mip.scratch.view, pipe, &[&up_bg]);
+                run_fs_pass(encoder, "bloom-upsample", &mip.scratch.view, pipe, &[&targets.bloom_up_bgs[level]]);
             }
         }
 

@@ -109,7 +109,7 @@ describe('scene3dQuality', () => {
       bloomEnabled: true,
       fsrSharpness: 0.25,
       fsrMode: 'quality',
-      upscalerMethod: 'temporal',
+      upscalerMethod: 'dlss',
     });
 
     setScene3DQuality({ fsr: 'native-aa', upscalerMethod: 'dlss' });
@@ -120,7 +120,7 @@ describe('scene3dQuality', () => {
       msaaSamples: 1,
     });
 
-    setScene3DQuality({ fsr: 'quality', upscalerMethod: 'spatial' });
+    setScene3DQuality({ fsr: 'quality', upscalerMethod: 'spatial', msaaSamples: 2 });
     expect(detectScene3DQualityPreset(getScene3DQuality())).toBe('custom');
     expect(isFsr3TemporalActive(getScene3DQuality())).toBe(false);
     expect(toNativeRenderQuality(getScene3DQuality())).toMatchObject({

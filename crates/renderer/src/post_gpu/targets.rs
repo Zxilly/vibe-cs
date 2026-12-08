@@ -61,6 +61,15 @@ pub(super) struct PostTargets {
     pub(super) expo_groups: TexturePair,
     pub(super) fsr_easu: TexturePair,
     pub(super) fsr_rcas: TexturePair,
+    /// Cached internal bind groups rebuilt only on viewport resize (avoids 19 VkDescriptorSet allocs/frame).
+    pub(super) sao_blur_h_bg: wgpu::BindGroup,
+    pub(super) sao_blur_v_bg: wgpu::BindGroup,
+    pub(super) expo_reduce_bg: wgpu::BindGroup,
+    pub(super) expo_adapt_bgs: [wgpu::BindGroup; 2],
+    pub(super) bloom_down_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
+    pub(super) bloom_blur_h_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT],
+    pub(super) bloom_blur_v_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT],
+    pub(super) bloom_up_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
     /// FSR 3 render-res motion vectors (`Rg16Float`), allocated lazily when temporal is active.
     pub(super) fsr3_motion: Option<TexturePair>,
     /// FSR 3 render-res reactive mask (`R8Unorm`), allocated lazily when temporal is active.
@@ -119,6 +128,96 @@ impl PostProcessStack {
         let fsr_easu = TexturePair::new(device, "post-fsr-easu", ow, oh, HDR_FORMAT);
         let fsr_rcas = TexturePair::new(device, "post-fsr-rcas", ow, oh, HDR_FORMAT);
 
+        let sao_blur_h_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sao-blur-h-bg"),
+            layout: &self.sao_blur_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.sao_blur_h_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&sao_vis.view) },
+            ],
+        });
+        let sao_blur_v_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sao-blur-v-bg"),
+            layout: &self.sao_blur_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.sao_blur_v_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&sao_scratch.view) },
+            ],
+        });
+        let expo_reduce_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("expo-reduce-bg"),
+            layout: &self.expo_reduce_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&expo_tiles.view) },
+            ],
+        });
+        let expo_adapt_bgs = std::array::from_fn(|src_idx| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("expo-adapt-bg"),
+                layout: &self.expo_adapt_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&expo_groups.view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[src_idx].view) },
+                ],
+            })
+        });
+        let bloom_down_bgs = std::array::from_fn(|idx| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom-down-bg"),
+                layout: &self.bloom_filter_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_down_bufs[idx].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bloom_mips[idx].image.view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                ],
+            })
+        });
+        let bloom_blur_h_bgs = std::array::from_fn(|level| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom-blur-h-bg"),
+                layout: &self.bloom_filter_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_h_bufs[level].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bloom_mips[level].image.view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                ],
+            })
+        });
+        let bloom_blur_v_bgs = std::array::from_fn(|level| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom-blur-v-bg"),
+                layout: &self.bloom_filter_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_v_bufs[level].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bloom_mips[level].scratch.view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                ],
+            })
+        });
+        let first_up = BLOOM_MIP_COUNT - 2;
+        let bloom_up_bgs = std::array::from_fn(|level| {
+            let src_view = if level == first_up {
+                &bloom_mips[BLOOM_MIP_COUNT - 1].image.view
+            } else {
+                &bloom_mips[level + 1].scratch.view
+            };
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("bloom-up-bg"),
+                layout: &self.bloom_filter_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_up_bufs[level].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&bloom_mips[level].image.view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                ],
+            })
+        });
+
         self.targets = Some(PostTargets {
             render_w: rw,
             render_h: rh,
@@ -131,6 +230,14 @@ impl PostProcessStack {
             expo_groups,
             fsr_easu,
             fsr_rcas,
+            sao_blur_h_bg,
+            sao_blur_v_bg,
+            expo_reduce_bg,
+            expo_adapt_bgs,
+            bloom_down_bgs,
+            bloom_blur_h_bgs,
+            bloom_blur_v_bgs,
+            bloom_up_bgs,
             fsr3_motion: None,
             fsr3_reactive: None,
         });

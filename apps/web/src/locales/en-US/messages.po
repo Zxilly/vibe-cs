@@ -636,7 +636,7 @@ msgstr "32-character hexadecimal key"
 msgid "3D 原生地图视图"
 msgstr "Native 3D map view"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:62
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:66
 msgid "3D 原生画质"
 msgstr "Native 3D Quality"
 
@@ -777,15 +777,15 @@ msgstr "AI & Agent"
 msgid "AI 点评"
 msgstr "AI commentary"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:148
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:152
 msgid "AMD FSR 1 空间"
 msgstr "AMD FSR 1 Spatial"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:143
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:147
 msgid "AMD FSR 3.1"
 msgstr "AMD FSR 3.1"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:145
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:149
 msgid "AMD FSR 3.1 (不可用)"
 msgstr "AMD FSR 3.1 (Unavailable)"
 
@@ -926,11 +926,11 @@ msgstr "K/D"
 msgid "L 正向播放"
 msgstr "L Play forward"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:136
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:140
 msgid "NVIDIA DLSS 4"
 msgstr "NVIDIA DLSS 4"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:138
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:142
 msgid "NVIDIA DLSS 4 (不可用)"
 msgstr "NVIDIA DLSS 4 (Unavailable)"
 
@@ -1288,8 +1288,8 @@ msgstr "How each team won its rounds"
 msgid "两队逐回合装备价值"
 msgstr "Team equipment value by round"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:228
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:267
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:232
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:271
 msgid "中"
 msgstr "Medium"
 
@@ -1385,7 +1385,7 @@ msgstr "Brightness"
 msgid "人数"
 msgstr "Alive"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:247
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:251
 msgid "仅太阳"
 msgstr "Sun only"
 
@@ -2006,7 +2006,7 @@ msgstr "Full buy"
 msgid "全选本页"
 msgstr "Select all on this page"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:248
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:252
 #: src/pages/analysis/match/views/HighlightsView.tsx:194
 #: src/pages/analysis/match/views/replayToolbar.tsx:186
 #: src/pages/analysis/players/PlayerHeatmapPanel.tsx:28
@@ -2138,10 +2138,10 @@ msgstr "Critical moment · Round {0}"
 
 #: src/app/command/CommandPalette.tsx:282
 #: src/design/layout/Inspector.tsx:232
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:110
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:207
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:227
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:266
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:114
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:211
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:231
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:270
 msgid "关闭"
 msgstr "Close"
 
@@ -2871,7 +2871,7 @@ msgctxt "palette-group"
 msgid "动作"
 msgstr "Actions"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:234
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:238
 msgid "动态阴影"
 msgstr "Dynamic shadows"
 
@@ -2975,7 +2975,7 @@ msgstr "Previous sequence"
 msgid "原生 3D 视图需要在 Vibe CS 桌面端（Vulkan / DX12）中运行。"
 msgstr "The native 3D viewport requires the Vibe CS desktop app (Vulkan / DX12)."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:111
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:115
 msgid "原生抗锯齿 (100%)"
 msgstr "Native AA / DLAA (100%)"
 
@@ -3358,7 +3358,7 @@ msgstr "Enable effect {0}"
 msgid "启用文字背景"
 msgstr "Enable text background"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:192
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:196
 msgid "启用时域超分 (DLSS / FSR 3.1) 时自动关闭 MSAA。"
 msgstr "MSAA is automatically disabled while temporal upscaling (DLSS / FSR 3.1) is active."
 
@@ -3392,7 +3392,7 @@ msgstr "Commands"
 msgid "命令面板"
 msgstr "Command palette"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:113
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:117
 msgid "品质 (67%)"
 msgstr "Quality (67%)"
 
@@ -3790,7 +3790,7 @@ msgstr "Multicam view"
 msgid "多杀"
 msgstr "Multi-kill"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:191
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:195
 msgid "多重采样抗锯齿"
 msgstr "MSAA"
 
@@ -4720,11 +4720,11 @@ msgstr "Evidence with coordinates"
 msgid "平台"
 msgstr "Platform"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:90
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:94
 msgid "平衡"
 msgstr "Balanced"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:114
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:118
 msgid "平衡 (59%)"
 msgstr "Balanced (59%)"
 
@@ -4918,7 +4918,7 @@ msgstr "Clip is read-only. Finish Agent editing or unlock the track first."
 msgid "当前片段只读，请先结束 Agent 编辑或解锁轨道。"
 msgstr "This clip is read-only. End the Agent editing session or unlock the track first."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:162
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:166
 msgid "当前由超级分辨率档位控制渲染分辨率。"
 msgstr "Render resolution is controlled by the super resolution mode."
 
@@ -5133,11 +5133,11 @@ msgstr "Ignore timeline In point"
 msgid "忽略时间线出点"
 msgstr "Ignore timeline Out point"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:91
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:95
 msgid "性能"
 msgstr "Performance"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:115
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:119
 msgid "性能 (50%)"
 msgstr "Performance (50%)"
 
@@ -5195,7 +5195,7 @@ msgstr "Failed to restore settings. Try again."
 msgid "恢复面板"
 msgstr "Restore panel"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:70
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:74
 #: src/pages/shared/library/ColumnConfigDialog.tsx:100
 msgid "恢复默认"
 msgstr "Reset to default"
@@ -8275,15 +8275,15 @@ msgstr "Clear selection"
 msgid "渲染入点到出点"
 msgstr "Render In to Out"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:166
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:170
 msgid "渲染分辨率"
 msgstr "Render resolution"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:157
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:161
 msgid "渲染分辨率 ({effectiveResolutionPercent}% · {upscalerBadge})"
 msgstr "Render resolution ({effectiveResolutionPercent}% · {upscalerBadge})"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:159
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:163
 msgid "渲染分辨率 ({effectiveResolutionPercent}%)"
 msgstr "Render resolution ({effectiveResolutionPercent}%)"
 
@@ -8610,7 +8610,7 @@ msgstr "Players"
 msgid "玩家视图"
 msgstr "Players view"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:214
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:218
 msgid "环境光遮蔽"
 msgstr "Ambient occlusion"
 
@@ -8704,33 +8704,33 @@ msgstr "New project from this match"
 msgid "由 {0} 的 {1} 生成。"
 msgstr "Generated by {1} from {0}."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:56
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:60
 msgid "画质"
 msgstr "Quality"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:48
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:52
 msgid "画质设置"
 msgstr "Quality settings"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:75
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:79
 msgid "画质预设"
 msgstr "Quality preset"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:180
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:184
 msgid "画面曝光"
 msgstr "Exposure"
 
 #. placeholder {0}: quality.exposureBias.toFixed(2)
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:177
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:181
 msgid "画面曝光 ({0}×)"
 msgstr "Exposure ({0}×)"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:276
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:280
 msgid "画面锐化"
 msgstr "Sharpness"
 
 #. placeholder {0}: Math.round(quality.fsrSharpness * 100)
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:273
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:277
 msgid "画面锐化 ({0}%)"
 msgstr "Sharpness ({0}%)"
 
@@ -8863,7 +8863,7 @@ msgstr "Not enough disk space"
 msgid "视图"
 msgstr "View"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:253
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:257
 msgid "视差遮蔽映射"
 msgstr "Parallax occlusion"
 
@@ -9430,7 +9430,7 @@ msgstr "Detected automatically"
 msgid "自动洞察"
 msgstr "Automatic insights"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:92
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:96
 msgid "自定义"
 msgstr "Custom"
 
@@ -10083,19 +10083,19 @@ msgstr "Outside the adjustable range"
 msgid "超出源素材时长"
 msgstr "Beyond the source media"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:121
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:125
 msgid "超分算法"
 msgstr "Upscaler method"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:97
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:101
 msgid "超级分辨率"
 msgstr "Super resolution"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:88
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:92
 msgid "超高"
 msgstr "Ultra"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:112
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:116
 msgid "超高品质 (77%)"
 msgstr "Ultra Quality (77%)"
 
@@ -11729,9 +11729,9 @@ msgstr "API key is required for initial setup"
 msgid "首次配置需要填写密钥。"
 msgstr "A key is required for the first setup."
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:89
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:229
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:268
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:93
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:233
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:272
 msgid "高"
 msgstr "High"
 
@@ -11756,7 +11756,7 @@ msgstr "Highlights"
 msgid "高光候选"
 msgstr "Highlight candidates"
 
-#: src/domain/scene3d/Scene3DQualityPopover.tsx:292
+#: src/domain/scene3d/Scene3DQualityPopover.tsx:296
 msgid "高光泛光"
 msgstr "Bloom"
 

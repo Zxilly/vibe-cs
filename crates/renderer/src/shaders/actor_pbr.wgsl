@@ -252,7 +252,7 @@ struct VertexOutput {
 };
 
 fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
-    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.x - rg.y);
+    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.y - rg.x);
     let z = 1.0 - abs(xy.x) - abs(xy.y);
     return normalize(vec3<f32>(xy, max(z, 0.001)));
 }

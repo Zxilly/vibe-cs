@@ -100,9 +100,13 @@ pub(crate) async fn scene3d_render_frame(
     viewport_id: String,
     width: u32,
     height: u32,
+    snapshot: Option<SceneFrameSnapshot>,
     state: State<'_, NativeRendererState>,
 ) -> Result<tauri::ipc::Response, String> {
     let host = state.host()?;
+    if let Some(snap) = snapshot {
+        host.set_snapshot(viewport_id.clone(), snap);
+    }
     let packet =
         tokio::task::spawn_blocking(move || host.render_frame(viewport_id, width, height))
             .await
@@ -228,16 +232,6 @@ pub(crate) async fn scene3d_load_map(
 #[tauri::command]
 pub(crate) fn scene3d_unload_map(state: State<'_, NativeRendererState>) -> Result<(), String> {
     state.host()?.unload_map();
-    Ok(())
-}
-
-#[tauri::command]
-pub(crate) fn scene3d_set_frame(
-    viewport_id: String,
-    snapshot: SceneFrameSnapshot,
-    state: State<'_, NativeRendererState>,
-) -> Result<(), String> {
-    state.host()?.set_snapshot(viewport_id, snapshot);
     Ok(())
 }
 

@@ -221,6 +221,8 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
             wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&fallback_vol) },
             wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
+            wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&fallbacks.flat_normal_view) },
+            wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
         ],
     });
     let static_batch = GpuBatch {

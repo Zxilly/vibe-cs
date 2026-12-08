@@ -22,6 +22,8 @@ mod types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_routing;
 
 use std::collections::{HashSet, VecDeque};
 

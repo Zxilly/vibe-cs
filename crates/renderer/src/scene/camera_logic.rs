@@ -13,6 +13,7 @@ use crate::{
 };
 
 use super::{
+    blast_shake::he_blast_shake_angles,
     player_types::RenderPlayerState,
     world_types::{RenderCameraSample, SceneFrameSnapshot},
 };
@@ -136,6 +137,9 @@ pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot)
             }
         }
     }
+    // HE blast screen-shake applies to every camera mode (POV, follow and free-cam).
+    let eye = rig.matrices(1.0).eye;
+    rig.blast_shake = he_blast_shake_angles(eye, &snap.events, snap.tick, snap.tick_rate);
 }
 
 /// Maps common CS2 weapon names to their canonical econ item definition IDs.

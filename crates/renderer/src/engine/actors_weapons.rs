@@ -89,7 +89,7 @@ impl NativeSceneEngine {
         pose: &EvaluatedPlayerPose,
         player: &RenderPlayerState,
         queued_draws: &mut Vec<QueuedCosmetic>,
-        player_muzzle_transforms: &mut HashMap<String, Mat4>,
+        player_muzzle_transforms: &mut HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
     ) {
         let charm_accel = self
             .sessions
@@ -140,18 +140,29 @@ impl NativeSceneEngine {
                 )
             };
 
+            let eject = wpn
+                .world_attachment_matrix("weapon_eject", &wpn_world_bones, weapon_world)
+                .or_else(|| wpn.world_attachment_matrix("shell_eject", &wpn_world_bones, weapon_world));
             if let Some(muzzle_m) =
                 wpn.world_attachment_matrix("muzzle_flash", &wpn_world_bones, weapon_world)
             {
-                player_muzzle_transforms.insert(player.id.clone(), muzzle_m);
+                player_muzzle_transforms.insert(
+                    player.id.clone(),
+                    crate::fx_gpu::WeaponAttachmentTransforms { muzzle: muzzle_m, eject },
+                );
             } else {
                 // Fallback muzzle slightly forward of hand_r if model lacks MDAT attachment.
                 let fwd = source_angles_to_forward(player.yaw, player.pitch);
                 let fallback_pos = source_to_world(player.position)
                     + Vec3::Y * (56.0 - 14.0 * player.duck)
                     + fwd * 26.0;
-                player_muzzle_transforms
-                    .insert(player.id.clone(), Mat4::from_translation(fallback_pos));
+                player_muzzle_transforms.insert(
+                    player.id.clone(),
+                    crate::fx_gpu::WeaponAttachmentTransforms {
+                        muzzle: Mat4::from_translation(fallback_pos),
+                        eject,
+                    },
+                );
             }
 
             let base_slot = self.actor_bones_scratch.len() as u32;

@@ -132,12 +132,17 @@ pub enum FireShaderKind {
     IncendiaryGas = 8,
     CtIgnitionBurst = 9,
     CtIgnitionSpray = 10,
+    /// Rising dark soot column above the inferno (premultiplied alpha pass, no bloom).
+    Soot = 11,
 }
 
 impl FireShaderKind {
     #[must_use]
     pub const fn is_outline_alpha_pass(self) -> bool {
-        matches!(self, Self::MolotovOutline | Self::IncendiaryOutline)
+        matches!(
+            self,
+            Self::MolotovOutline | Self::IncendiaryOutline | Self::Soot
+        )
     }
 
     #[must_use]
@@ -149,6 +154,7 @@ impl FireShaderKind {
             Self::MolotovGas | Self::IncendiaryGas => 20.0,
             Self::CtIgnitionBurst => 22.0,
             Self::MolotovWarm | Self::IncendiaryFlame => 30.0,
+            Self::Soot => 40.0,
         }
     }
 
@@ -156,6 +162,7 @@ impl FireShaderKind {
     pub const fn cover(self) -> f32 {
         match self {
             Self::MolotovOutline | Self::IncendiaryOutline => 0.45,
+            Self::Soot => 1.0,
             _ => 0.0,
         }
     }

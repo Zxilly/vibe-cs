@@ -298,7 +298,8 @@ impl NativeSceneEngine {
             session.combat_fx.render_opaque_meshes(&mut pass);
         }
 
-        if has_water {
+        let needs_opaque_copy = has_water || session.fire_system.has_heat_haze();
+        if needs_opaque_copy {
             targets.resolve_msaa_hdr(encoder);
         }
 
@@ -323,7 +324,8 @@ impl NativeSceneEngine {
             pass.draw(0..3, 0..1);
         }
 
-        if has_water {
+        // Water refraction and inferno heat haze both sample the opaque scene copy.
+        if needs_opaque_copy {
             encoder.copy_texture_to_texture(
                 targets.resolve_hdr_tex.as_image_copy(),
                 targets.opaque_color_tex.as_image_copy(),

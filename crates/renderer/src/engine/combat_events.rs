@@ -25,7 +25,7 @@ pub(super) fn emit_combat_events(
     session: &mut ViewportSession,
     bvh: Option<&WorldCollisionBvh>,
     snapshot: &SceneFrameSnapshot,
-    player_muzzle_transforms: &HashMap<String, Mat4>,
+    player_muzzle_transforms: &HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
     combat_input: &mut CombatFrameInput,
     has_round_decal_stream: bool,
     tick: f64,
@@ -49,14 +49,19 @@ pub(super) fn emit_combat_events(
                 if ev_age_sec <= 0.35
                     && let Some(p) = snapshot.players.iter().find(|p| p.id == *player_id)
                 {
-                    let m = player_muzzle_transforms.get(player_id).copied().unwrap_or_else(|| {
-                        let fwd = source_angles_to_forward(p.yaw, p.pitch);
-                        Mat4::from_translation(
-                            source_to_world(p.position)
-                                + Vec3::Y * (56.0 - 14.0 * p.duck)
-                                + fwd * 26.0,
-                        )
-                    });
+                    let attachments = player_muzzle_transforms.get(player_id).copied();
+                    let eject_attachment_world = attachments.and_then(|a| a.eject);
+                    let m = attachments.map_or_else(
+                        || {
+                            let fwd = source_angles_to_forward(p.yaw, p.pitch);
+                            Mat4::from_translation(
+                                source_to_world(p.position)
+                                    + Vec3::Y * (56.0 - 14.0 * p.duck)
+                                    + fwd * 26.0,
+                            )
+                        },
+                        |a| a.muzzle,
+                    );
                     let fwd = source_angles_to_forward(p.yaw, p.pitch);
                     let right = fwd.cross(Vec3::Y).normalize_or_zero();
                     let up = right.cross(fwd).normalize_or_zero();
@@ -92,6 +97,7 @@ pub(super) fn emit_combat_events(
                         is_pistol,
                         is_bolt_action: is_bolt,
                         seed,
+                        eject_attachment_world,
                     });
                 }
             }

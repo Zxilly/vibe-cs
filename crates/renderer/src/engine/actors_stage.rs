@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, sync::Arc};
 
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 
 use crate::{
     actor_cosmetics_gpu::{CharmFireSample, CharmMotionSample},
@@ -29,7 +29,7 @@ pub(super) struct ActorStageOutput {
     pub(super) seeked_back: bool,
     pub(super) queued_draws: Vec<QueuedCosmetic>,
     pub(super) dynamic_casters: Vec<ShadowCasterBounds>,
-    pub(super) player_muzzle_transforms: HashMap<String, Mat4>,
+    pub(super) player_muzzle_transforms: HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
     pub(super) emitted_mag_drops: Vec<MagDropEvent>,
 }
 
@@ -48,7 +48,8 @@ impl NativeSceneEngine {
 
         let mut queued_draws: Vec<QueuedCosmetic> = Vec::new();
         let mut dynamic_casters: Vec<ShadowCasterBounds> = Vec::new();
-        let mut player_muzzle_transforms: HashMap<String, Mat4> = HashMap::new();
+        let mut player_muzzle_transforms: HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms> =
+            HashMap::new();
         let mut emitted_mag_drops: Vec<MagDropEvent> = Vec::new();
         self.actor_bones_scratch.clear();
 

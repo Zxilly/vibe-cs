@@ -80,7 +80,60 @@ fn sample_bullet_tex(slot: u32, uv: vec2<f32>) -> vec4<f32> {
     if (slot == 2u) {
         return textureSample(tex_metal, decal_sampler, uv);
     }
+    if (slot == 6u) {
+        return glass_star_crack(uv);
+    }
+    if (slot == 7u) {
+        return dirt_soil_crater(uv);
+    }
     return textureSample(tex_concrete, decal_sampler, uv);
+}
+
+fn decal_hash11(x: f32) -> f32 {
+    return fract(sin(x * 127.1 + 311.7) * 43758.5453);
+}
+
+// Glass bullet impact (`decals/glass/shot*`): punched core, star-burst radial cracks and two
+// concentric stress rings, alpha-blended pale over the pane (slot 6, alpha pass).
+fn glass_star_crack(uv: vec2<f32>) -> vec4<f32> {
+    let d = (uv - vec2<f32>(0.5)) * 2.0;
+    let r = length(d);
+    if (r > 1.0) {
+        return vec4<f32>(0.0);
+    }
+    let ang = atan2(d.y, d.x) / 6.2831853 + 0.5;
+    let spokes = 11.0;
+    let cell = floor(ang * spokes);
+    let jitter = decal_hash11(cell) * 0.35 - 0.175;
+    let spoke_pos = fract(ang * spokes) - 0.5 - jitter;
+    let reach = 0.55 + 0.45 * decal_hash11(cell + 17.0);
+    let width = 0.035 + 0.05 * (1.0 - r);
+    let spoke = (1.0 - smoothstep(0.0, width, abs(spoke_pos))) * (1.0 - smoothstep(reach * 0.8, reach, r));
+    let ring1 = 1.0 - smoothstep(0.0, 0.025, abs(r - 0.32 - 0.04 * decal_hash11(cell + 5.0)));
+    let ring2 = (1.0 - smoothstep(0.0, 0.02, abs(r - 0.62))) * step(0.45, decal_hash11(cell + 9.0));
+    let core = 1.0 - smoothstep(0.06, 0.13, r);
+    let frost = (1.0 - smoothstep(0.1, 0.28, r)) * 0.55;
+    let crack = clamp(max(max(spoke, ring1 * 0.85), ring2 * 0.7), 0.0, 1.0);
+    let a = clamp(max(max(crack * 0.9, frost), core), 0.0, 1.0);
+    let rgb = mix(vec3<f32>(0.86, 0.9, 0.92), vec3<f32>(0.04, 0.045, 0.05), core);
+    return vec4<f32>(rgb, a);
+}
+
+// Dirt / sand bullet impact: dark churned soil crater in neutral-gray modulate space (slot 7).
+// `ink.rgb * MODULATE_NEUTRAL_GRAY_SCALE == 1` leaves the ground unchanged.
+fn dirt_soil_crater(uv: vec2<f32>) -> vec4<f32> {
+    let d = (uv - vec2<f32>(0.5)) * 2.0;
+    let r = length(d);
+    let ang = atan2(d.y, d.x);
+    let lobe = 0.08 * sin(ang * 5.0 + 1.3) + 0.05 * sin(ang * 9.0 + 0.4);
+    let edge = 0.78 + lobe;
+    let pit = 1.0 - smoothstep(0.05, 0.42, r);
+    let spray = 1.0 - smoothstep(edge * 0.55, edge, r);
+    let soil = vec3<f32>(0.42, 0.33, 0.24);
+    let darkness = clamp(spray * 0.55 + pit * 0.4, 0.0, 0.92);
+    let neutral = vec3<f32>(1.0 / MODULATE_NEUTRAL_GRAY_SCALE);
+    let rgb = mix(neutral, neutral * soil * (1.0 - pit * 0.6), darkness);
+    return vec4<f32>(rgb, spray);
 }
 
 // Source 2 octahedral normal decode (`968dc392:tslCommon.ts::tslOctahedralNormal`).
@@ -322,13 +375,10 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             discard;
         }
         // Concrete and wood csgo_decalmodulate materials author neutral gray at byte 128 in linear space.
-        var tint = vec3<f32>(1.0);
-        if (slot == 7u) {
-            tint = vec3<f32>(0.78, 0.72, 0.64);
-        }
+        // Dirt (7) authors its own dark soil albedo in `dirt_soil_crater`, so no tint is applied.
         let modulated_rgb = mix(
             vec3<f32>(1.0),
-            ink.rgb * MODULATE_NEUTRAL_GRAY_SCALE * pom_shadow * tint,
+            ink.rgb * MODULATE_NEUTRAL_GRAY_SCALE * pom_shadow,
             opacity,
         );
         return vec4<f32>(modulated_rgb, 1.0);

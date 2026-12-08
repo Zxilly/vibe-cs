@@ -17,7 +17,9 @@
 //! - 90Hz breakable prop debris physics (glass shards, wood planks, metal plates + dust puffs).
 //! - Deterministic reset/re-simulation guard on backward tick seek or round change.
 
+mod casings;
 mod geometry;
+mod he_blast;
 mod physics;
 mod pipeline;
 mod render;
@@ -28,6 +30,8 @@ mod types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_casings;
 
 use std::collections::HashMap;
 
@@ -43,7 +47,9 @@ use types::{
     StaticMeshGpu,
 };
 
+pub use casings::{MAX_ROUND_CASINGS, brass_eject_origin};
 pub use geometry::c4_led_blink_pulse;
+pub use he_blast::{HE_DEBRIS_CHUNKS, HE_SHOCKWAVE_DOME_RADIUS};
 pub(crate) use pipeline::FxFrameUniforms;
 pub use pipeline::{FxParticlePipelines, FxSpriteVertex};
 #[allow(unused_imports)]
@@ -53,7 +59,7 @@ pub use sprite_sheet::{
 };
 pub use types::{
     BombEvent, BombEventKind, BreakableEvent, CombatFrameInput, DebrisShard, DynamicPointLight,
-    FireEvent, FlyingGrenadeState, FxRenderParams, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
+    FireEvent, FlyingGrenadeState, WeaponAttachmentTransforms, FxRenderParams, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
     ImpactEvent, KillEvent, MagDropEvent, PlantedC4State, RigidBodyProp,
 };
 

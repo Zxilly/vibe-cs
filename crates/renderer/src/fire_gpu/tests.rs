@@ -175,7 +175,20 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
     let view = crate::camera::look_at_rh(eye, Vec3::new(0.0, 15.0, 0.0), Vec3::Y);
     let proj = crate::camera::perspective_rh(60_f32.to_radians(), 1.0, 2.0, 2000.0);
     let vp = proj * view;
-    fire_sys.prepare(
+    let opaque_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("test-fire-opaque-copy"),
+        size: hdr_tex.size(),
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let opaque_view = opaque_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    assert!(fire_sys.has_heat_haze(), "burning inferno must drive the heat-haze column");
+    fire_sys.prepare_with_smoke(
         &gpu.device,
         &gpu.queue,
         &FxRenderParams {
@@ -199,6 +212,8 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
         [0.0, 0.0, w as f32, h as f32],
         None,
         Some(smoke_sys.noise_3d_view()),
+        Some(smoke_sys.atlas_view()),
+        Some(&opaque_view),
     );
 
     let mut enc = gpu
@@ -276,6 +291,7 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
         None,
         Some(smoke_sys.noise_3d_view()),
         Some(smoke_sys.atlas_view()),
+        None,
     );
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {

@@ -185,6 +185,7 @@ impl CombatFxSystem {
                         ground_aligned: false,
                     });
                 }
+                self.spawn_he_debris_and_shockwave(ev.position_world, ev.seed);
                 // Shockwave ring on the ground.
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 4.0,

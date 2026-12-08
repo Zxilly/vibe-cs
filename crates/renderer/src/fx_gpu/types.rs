@@ -74,6 +74,8 @@ pub struct FireEvent {
     pub is_pistol: bool,
     pub is_bolt_action: bool,
     pub seed: u32,
+    /// World transform of the held weapon's `weapon_eject` / `shell_eject` attachment.
+    pub eject_attachment_world: Option<Mat4>,
 }
 
 /// Bullet surface impact event.
@@ -306,4 +308,11 @@ pub(super) struct DrawBatch {
     pub(super) additive: bool,
     pub(super) index_start: u32,
     pub(super) index_count: u32,
+}
+
+/// Per-player held-weapon attachment transforms resolved from the weapon model each frame.
+#[derive(Debug, Clone, Copy)]
+pub struct WeaponAttachmentTransforms {
+    pub muzzle: Mat4,
+    pub eject: Option<Mat4>,
 }

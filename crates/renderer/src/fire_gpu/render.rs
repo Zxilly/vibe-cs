@@ -37,6 +37,7 @@ impl GroundFireSystem {
             scene_depth_view,
             smoke_noise_3d_view,
             None,
+            None,
         );
     }
 
@@ -53,7 +54,16 @@ impl GroundFireSystem {
         scene_depth_view: Option<&wgpu::TextureView>,
         smoke_noise_3d_view: Option<&wgpu::TextureView>,
         smoke_atlas_3d_view: Option<&wgpu::TextureView>,
+        opaque_color_view: Option<&wgpu::TextureView>,
     ) {
+        self.pipelines.heat_haze.prepare(
+            device,
+            queue,
+            params.view_proj.to_cols_array_2d(),
+            [params.eye_pos.x, params.eye_pos.y, params.eye_pos.z, params.time_sec],
+            &self.heat_haze_columns,
+            opaque_color_view,
+        );
         let frame_u = FireFrameUniforms {
             view_proj: params.view_proj.to_cols_array_2d(),
             inv_view_proj: inv_view_proj.to_cols_array_2d(),
@@ -252,6 +262,9 @@ impl GroundFireSystem {
                 pass.draw(0..3, 0..1);
             }
         }
+
+        // Pass 1.5: Heat-haze refraction of the hot-air column (flames then draw over it).
+        self.pipelines.heat_haze.render(pass);
 
         if self.batches.is_empty() {
             return;

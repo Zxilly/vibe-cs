@@ -17,18 +17,23 @@
 //!      orange -> gold -> cream; Incendiary cyan -> sulfur gold -> pale gold).
 //! - Smoke proximity attenuation & dynamic flickering point lights for `shadows_gpu`.
 
+mod coverage;
 mod emit_incendiary;
 mod emit_molotov;
 mod emit_perimeter;
 mod gpu_types;
+mod haze;
 mod math;
 mod pipeline;
 mod render;
 mod simulation;
+mod soot;
 mod types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_coverage;
 
 use vibe_cs_source_assets::{NativeFireTemplate, NativeUtilitySprites};
 
@@ -47,6 +52,7 @@ use types::{
     MAX_BLOOM_SMOKE_SLOTS, MAX_FIRE_QUADS,
 };
 
+pub use soot::HeatHazeColumn;
 pub use types::{
     FireKind, FireOrientation, FireParticle, FireShaderKind, FireSheetId, GroundFireInput,
 };
@@ -73,6 +79,8 @@ pub struct GroundFireSystem {
     bloom_smoke_slots: Vec<SmokeBloomSlot>,
     particles: Vec<FireParticle>,
     point_lights: Vec<DynamicPointLight>,
+    heat_haze_columns: Vec<soot::HeatHazeColumn>,
+    extinguish_latch: coverage::ExtinguishLatch,
     cpu_verts: Vec<FireSpriteVertex>,
     cpu_indices: Vec<u32>,
     batches: Vec<FireBatch>,
@@ -310,11 +318,24 @@ impl GroundFireSystem {
             bloom_smoke_slots: Vec::with_capacity(MAX_BLOOM_SMOKE_SLOTS),
             particles: Vec::with_capacity(768),
             point_lights: Vec::with_capacity(16),
+            heat_haze_columns: Vec::with_capacity(MAX_ACTIVE_FIRE_FIELDS),
+            extinguish_latch: coverage::ExtinguishLatch::default(),
             cpu_verts: Vec::with_capacity(3072),
             cpu_indices: Vec::with_capacity(4608),
             batches: Vec::with_capacity(FIRE_SHEET_COUNT * 2),
             prepared_frame_bg: None,
         }
+    }
+
+    /// `true` while any inferno drives the heat-haze pass (gates the opaque scene-color copy).
+    #[must_use]
+    pub fn has_heat_haze(&self) -> bool {
+        !self.heat_haze_columns.is_empty()
+    }
+
+    /// Hot-air columns above active infernos (empty when no fire burns, so haze is free).
+    pub fn heat_haze_columns(&self) -> &[HeatHazeColumn] {
+        &self.heat_haze_columns
     }
 
     /// Dynamic fire glow point lights emitted this frame for `shadows_gpu`.

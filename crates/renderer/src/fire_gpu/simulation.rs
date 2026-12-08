@@ -6,6 +6,9 @@ use super::{
         ease_out, fire_curve, fire_lifecycle_fade, flame_seed, hash01, mix_seed, project_to_ground,
         smoothstep,
     },
+    coverage::{
+        SMOKE_COVERED_CELL_DENSITY, fire_light_clusters, inferno_smoke_extinguished,
+    },
     types::{
         ActiveFireField, FALLBACK_FLAME_COUNT, FIRE_RADIUS_END_CURVE, FireKind, GroundFireInput,
         INFERNO_MAX_SITES, MAX_ACTIVE_FIRE_FIELDS,
@@ -32,13 +35,15 @@ impl GroundFireSystem {
         self.particles.clear();
         self.point_lights.clear();
         self.active_fields.clear();
+        self.heat_haze_columns.clear();
+        self.extinguish_latch.begin_frame(fires);
         self.bloom_smoke_slots =
             smoke.map_or_else(Vec::new, VolumetricSmokeSystem::smoke_slots_for_fire_bloom);
 
         for fire in fires {
             let fade =
                 fire_lifecycle_fade(fire.age_sec, fire.duration_sec) * fire.alpha.clamp(0.0, 1.0);
-            if fade <= 0.01 {
+            if fade <= 0.01 || self.extinguish_latch.is_extinguished(fire.id) {
                 continue;
             }
 
@@ -54,21 +59,28 @@ impl GroundFireSystem {
             }
 
             // 2) Filter sites against volumetric smoke clouds (smoke extinguishes/dims fire).
-            let mut centroid = Vec3::ZERO;
             let mut active_weight = 0.0_f32;
             let mut surviving_sites: Vec<(Vec3, f32)> = Vec::with_capacity(raw_sites.len());
+            let mut covered_cells = 0usize;
 
             for &site_pos in &raw_sites {
                 let smoke_dens =
                     smoke.map_or(0.0, |s| s.density_at_world(site_pos + Vec3::Y * 14.0));
+                if smoke_dens >= SMOKE_COVERED_CELL_DENSITY {
+                    covered_cells += 1;
+                }
                 let smoke_atten = (1.0 - smoke_dens * 1.35).clamp(0.0, 1.0);
                 let cell_strength = fade * smoke_atten;
                 if cell_strength <= 0.03 {
                     continue;
                 }
                 surviving_sites.push((site_pos, cell_strength));
-                centroid += site_pos * cell_strength;
                 active_weight += cell_strength;
+            }
+            // Official law: the whole inferno dies once more than 1/3 of its cells are smoked.
+            if inferno_smoke_extinguished(covered_cells, raw_sites.len()) {
+                self.extinguish_latch.latch(fire.id, fire.age_sec);
+                continue;
             }
             if surviving_sites.is_empty() {
                 continue;
@@ -175,12 +187,11 @@ impl GroundFireSystem {
             // 6) Exposed 6-sector perimeter rising flame ribbons (Molotov blue-purple / Incendiary cyan!).
             self.emit_perimeter_outline_trails(&surviving_sites, is_ct, age, life, fire.id, bvh);
 
-            // 7) Dynamic flickering point light for `shadows_gpu`.
+            // 6b) Rising black soot column + heat-haze column above the burning cells.
+            self.emit_soot_column(&surviving_sites, age, fade, fire.id);
+
+            // 7) Up to two dynamic flickering orange point lights (clustered for wide fires).
             if active_weight > 0.05 {
-                let center = centroid / active_weight + Vec3::Y * 22.0;
-                let flicker = 0.88
-                    + 0.12 * (time_sec * 11.3 + (fire.id as f32) * 1.7).sin()
-                    + 0.06 * (time_sec * 23.7 + (fire.id as f32) * 0.9).cos();
                 let ignition_boost = 1.0 + 0.9 * (1.0 - smoothstep(0.0, 0.55, age));
                 let color = if is_ct && age < 0.55 {
                     let blend = smoothstep(0.05, 0.55, age);
@@ -194,17 +205,22 @@ impl GroundFireSystem {
                 } else {
                     [1.0, 0.40, 0.10]
                 };
-                let spread_r =
-                    (140.0 + (surviving_sites.len() as f32 * 8.0).min(140.0)).min(280.0);
-                self.point_lights.push(DynamicPointLight {
-                    center_world: center,
-                    color,
-                    radius: spread_r,
-                    intensity: 3.2
-                        * flicker
-                        * ignition_boost
-                        * (active_weight / 4.0).clamp(0.35, 1.4),
-                });
+                for (ci, cluster) in fire_light_clusters(&surviving_sites).iter().enumerate() {
+                    let phase = (fire.id as f32) + ci as f32 * 2.31;
+                    let flicker = 0.88
+                        + 0.12 * (time_sec * 11.3 + phase * 1.7).sin()
+                        + 0.06 * (time_sec * 23.7 + phase * 0.9).cos();
+                    let spread_r = (140.0 + (cluster.cells as f32 * 8.0).min(140.0)).min(280.0);
+                    self.point_lights.push(DynamicPointLight {
+                        center_world: cluster.centroid + Vec3::Y * 22.0,
+                        color,
+                        radius: spread_r,
+                        intensity: 3.2
+                            * flicker
+                            * ignition_boost
+                            * (cluster.weight / 4.0).clamp(0.35, 1.4),
+                    });
+                }
             }
         }
     }

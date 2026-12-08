@@ -1,9 +1,9 @@
-use glam::{Quat, Vec3};
+use glam::Vec3;
 
 use super::{
     CombatFxSystem,
     geometry::{hash01, ortho_basis, range_sample},
-    types::{ActiveParticle, DynamicPointLight, FireEvent, ImpactEvent, RigidBodyProp, SheetId},
+    types::{ActiveParticle, DynamicPointLight, FireEvent, ImpactEvent, SheetId},
 };
 use crate::decals_gpu::SurfaceMaterialKind;
 
@@ -142,46 +142,8 @@ impl CombatFxSystem {
             intensity: light_intensity,
         });
 
-        // Eject a 60Hz spinning brass shell casing from the weapon breech.
-        let eject_pos = ev.muzzle_pos_world - fwd * 14.0 + right * 2.2 + up * 1.0;
-        let eject_vel = right * (62.0 + hash01(ev.seed ^ 0x44) * 34.0)
-            + up * (48.0 + hash01(ev.seed ^ 0x55) * 26.0)
-            - fwd * (14.0 + hash01(ev.seed ^ 0x66) * 18.0);
-        let scale_mul = if ev.is_bolt_action || ev.is_sniper {
-            1.28
-        } else if ev.is_pistol {
-            0.82
-        } else {
-            1.0
-        };
-        if self.casings_and_mags.len() >= 96 {
-            self.casings_and_mags.remove(0);
-        }
-        self.casings_and_mags.push(RigidBodyProp {
-            pos: eject_pos,
-            vel: eject_vel,
-            rot: Quat::from_euler(
-                glam::EulerRot::XYZ,
-                hash01(ev.seed) * std::f32::consts::TAU,
-                hash01(ev.seed ^ 0x03) * std::f32::consts::TAU,
-                0.0,
-            ),
-            ang_vel: Vec3::new(
-                (hash01(ev.seed ^ 0x47) - 0.5) * 32.0,
-                16.0 + hash01(ev.seed ^ 0x49) * 22.0,
-                (hash01(ev.seed ^ 0x4F) - 0.5) * 28.0,
-            ),
-            radius: 1.2 * scale_mul,
-            scale: Vec3::splat(scale_mul),
-            age: 0.0,
-            life: 1.8,
-            bounces: 0,
-            settled: false,
-            color: [0.88, 0.68, 0.24, 1.0],
-            metalness: 0.92,
-            roughness: 0.24,
-            is_mag: false,
-        });
+        // Eject a round-persistent brass casing from the weapon eject attachment.
+        self.spawn_brass_casing(ev);
     }
 
     pub(super) fn spawn_impact_fx(&mut self, ev: &ImpactEvent) {

@@ -45,6 +45,7 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
             is_pistol: false,
             is_bolt_action: false,
             seed: 7,
+            eject_attachment_world: None,
         }],
         impact_events: vec![
             ImpactEvent {

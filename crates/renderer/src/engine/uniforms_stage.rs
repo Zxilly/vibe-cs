@@ -373,6 +373,11 @@ impl NativeSceneEngine {
                 aperture.vp_h as f32,
             ];
             session.decals.prepare(&self.gpu.queue, &decal_params);
+            let opaque_color_view = &session
+                .targets
+                .as_ref()
+                .expect("targets initialized")
+                .opaque_color_view;
             session.fire_system.prepare_with_smoke(
                 &self.gpu.device,
                 &self.gpu.queue,
@@ -382,6 +387,7 @@ impl NativeSceneEngine {
                 Some(resolved_depth_view),
                 Some(smoke_noise_3d_view),
                 Some(smoke_atlas_3d_view),
+                Some(opaque_color_view),
             );
             session.combat_fx.prepare(
                 &self.gpu.device,

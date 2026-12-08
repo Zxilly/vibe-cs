@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 
 use crate::{
     camera::source_to_world,
@@ -37,7 +37,7 @@ impl NativeSceneEngine {
         &mut self,
         viewport_id: &str,
         snapshot: &SceneFrameSnapshot,
-        player_muzzle_transforms: &HashMap<String, Mat4>,
+        player_muzzle_transforms: &HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
         emitted_mag_drops: Vec<MagDropEvent>,
         is_new_events_window: bool,
         round_changed: bool,

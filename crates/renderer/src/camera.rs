@@ -1,6 +1,6 @@
 //! Source-space to renderer Y-up coordinate math and multi-mode camera rig.
 
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 
 /// Converts a Source 2 point `(x, y, z)` (Z-up) into renderer right-handed Y-up `(x, z, -y)`.
@@ -107,6 +107,8 @@ pub struct CameraRig {
     pub followed_player_id: Option<String>,
     pub last_follow_pos: Option<Vec3>,
     pub has_framed: bool,
+    /// HE blast screen-shake `(pitch, yaw, roll)` radians applied on top of every view.
+    pub blast_shake: Vec3,
 }
 
 impl Default for CameraRig {
@@ -126,6 +128,7 @@ impl Default for CameraRig {
             followed_player_id: None,
             last_follow_pos: None,
             has_framed: false,
+            blast_shake: Vec3::ZERO,
         }
     }
 }
@@ -280,6 +283,7 @@ impl CameraRig {
             ) * self.distance;
             (self.target + offset, self.target, Vec3::Y, self.fov_y_deg)
         };
+        let (target, up) = apply_blast_shake(eye, target, up, self.blast_shake);
         let forward = (target - eye).normalize_or_zero();
         let view = look_at_rh(eye, target, up);
         let fov_y_rad = fov_deg.clamp(10.0, 140.0).to_radians();
@@ -312,4 +316,21 @@ fn wrap_angle_rad(mut angle: f32) -> f32 {
     let pi = std::f32::consts::PI;
     angle = (angle + pi).rem_euclid(tau) - pi;
     angle
+}
+
+/// Rotates the view target/up by the HE blast shake `(pitch, yaw, roll)` angles.
+fn apply_blast_shake(eye: Vec3, target: Vec3, up: Vec3, shake: Vec3) -> (Vec3, Vec3) {
+    if shake == Vec3::ZERO {
+        return (target, up);
+    }
+    let fwd = (target - eye).normalize_or_zero();
+    let right = fwd.cross(up).normalize_or_zero();
+    if fwd == Vec3::ZERO || right == Vec3::ZERO {
+        return (target, up);
+    }
+    let true_up = right.cross(fwd);
+    let q = Quat::from_axis_angle(fwd, shake.z)
+        * Quat::from_axis_angle(true_up, shake.y)
+        * Quat::from_axis_angle(right, shake.x);
+    (eye + q * (target - eye), q * up)
 }

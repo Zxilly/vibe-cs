@@ -2,14 +2,18 @@
 //! fire, combat events, C4, camera) and lightweight overlay primitive generation for the native
 //! `wgpu` renderer.
 
+mod blast_shake;
 mod camera_logic;
 mod player_types;
 mod primitives;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_blast_shake;
 mod world_types;
 
 pub use self::{
+    blast_shake::{HE_SHAKE_DURATION_SEC, HE_SHAKE_RADIUS, he_blast_shake_angles, he_shake_envelope},
     camera_logic::{
         active_pov_player, apply_camera_for_snapshot, cutaway_clip_plane, is_pov_mode, pick_player,
         reset_camera_for_snapshot, resolve_camera_sample, weapon_name_to_item_def,

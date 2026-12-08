@@ -451,6 +451,56 @@ fn apply_color_matrix(c: vec3<f32>, r0: vec4<f32>, r1: vec4<f32>, r2: vec4<f32>)
 
 // ── Height blend helpers (1:1 with `mapSceneShaders.ts` tintMaskOf / layerAlbedo / combineLayer) ──
 const HB_WEIGHT_CUTOFF: f32 = 0.05;
+// 968dc392 mapSceneShaders.ts MAP_SHADER_CONFIG (hb.newBlending path).
+const HB_PAINT_REMAP_SCALE: f32 = 1.1;
+const HB_PAINT_REMAP_BIAS: f32 = 0.05;
+const HB_HEIGHT_SOFTNESS_BIAS: f32 = 0.0125;
+const HB_HEIGHT_SOFTNESS_GAIN: f32 = 0.02;
+
+fn hb_paint_remap(p: f32) -> f32 {
+    return clamp(p * HB_PAINT_REMAP_SCALE - HB_PAINT_REMAP_BIAS, 0.0, 1.0);
+}
+
+// blendHeightSoftness: mip-LOD squared * fwidth(height) scaled by blendDistanceSoftness.
+fn hb_height_softness(h_val: f32, coord: vec2<f32>, res: vec2<f32>, distance_softness: f32) -> f32 {
+    let x = dpdx(coord) * res;
+    let y = dpdy(coord) * res;
+    let lod = log2(max(1.0, max(dot(x, x), dot(y, y)))) * 0.5;
+    return lod * lod * (fwidth(h_val) + HB_HEIGHT_SOFTNESS_BIAS) * HB_HEIGHT_SOFTNESS_GAIN * distance_softness;
+}
+
+// bandWeight: crossfade with high/low paint clamps, modulated by mask_with_height.
+fn hb_band_weight(diff: f32, pt: f32, raw_h: f32, soft: f32, mask_with_h: f32) -> f32 {
+    let quarter = soft * 0.25;
+    let edge = quarter + 0.02;
+    let crossfade = clamp(diff / (soft * 2.0) + 0.5, 0.0, 1.0);
+    let high = clamp((clamp(pt + diff * 0.1 + 0.2, 0.0, 1.0) - (0.98 - quarter)) / edge, 0.0, 1.0);
+    let cf1 = mix(crossfade, 1.0, high);
+    let low = clamp((edge - clamp(pt + diff * 0.05 - 0.05, 0.0, 1.0)) / edge, 0.0, 1.0);
+    let cf2 = mix(cf1, 0.0, low);
+    return clamp(cf2 * mix(0.5, raw_h, mask_with_h) * 2.0, 0.0, 1.0);
+}
+
+// blendBand carry state: weight, signed paint, carried signed paint, under height, height difference.
+struct HbBand { w: f32, s_raw: f32, s_carry: f32, under: f32, diff: f32 }
+
+fn hb_blend_band(prev: HbBand, pt: f32, raw_h: f32, band: vec4<f32>, underlying: f32, soft: f32) -> HbBand {
+    var o = HbBand(0.0, 0.0, 0.0, prev.under, 0.0);
+    if (pt > 0.0) {
+        let sp = pt * 2.0 - 1.0;
+        let h = (raw_h - band.y) * band.x + sp + max(prev.s_raw, 0.0);
+        let diff = h - mix(prev.s_carry, prev.under, underlying);
+        let w = hb_band_weight(diff, pt, raw_h, soft, band.w);
+        o.w = w;
+        o.diff = diff;
+        o.s_raw = sp;
+        if (w > HB_WEIGHT_CUTOFF) {
+            o.s_carry = sp * w;
+            o.under = mix(prev.under, max(prev.under, h), w);
+        }
+    }
+    return o;
+}
 
 fn hb_tint_mask(h: f32, m: vec4<f32>) -> f32 {
     return clamp(((h - 0.5) * m.x + 0.5) * m.y, 0.0, 1.0);
@@ -1431,6 +1481,16 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         alpha = c0_raw.a;
 
         let dist_soft = max(mat.color_tint.w, 0.0) * clamp(length(frame.eye_pos.xyz - in.world_pos) / 1024.0, 0.0, 1.0);
+        // hb.newBlending (flags0 bit 14): remapped paint, cumulative distance softness, carried band heights.
+        let new_blend = (flags0 & 16384u) != 0u;
+        let nb_rp2 = hb_paint_remap(in.paint.r);
+        let nb_rp3 = select(0.0, hb_paint_remap(in.paint.g), blend_kind >= 3u);
+        let nb_hw = normalize(max(vec3<f32>(max(1.0 - nb_rp2 - nb_rp3, 0.0), nb_rp2, nb_rp3), vec3<f32>(1e-6)));
+        var nb_dist: f32 = 0.0;
+        if (new_blend) {
+            nb_dist = hb_height_softness(h0_s.r * mat.hband0.x, uv0, vec2<f32>(textureDimensions(tex_height0)), mat.color_tint.w) * nb_hw.x;
+        }
+        var nb_band = HbBand(0.0, 0.0, 0.0, (h0_s.r - mat.hband0.y) * mat.hband0.x, 0.0);
 
         if (blend_kind >= 2u) {
             let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
@@ -1438,16 +1498,24 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let h1_s = textureSample(tex_height1, samp_repeat, uv1);
             let tm1 = hb_tint_mask(h1_s.g, mat.hmeta1);
             let col1 = hb_layer_albedo(c1_raw.rgb, tm1, 1u, mat.hextra1.z, in.tint.rgb);
-            var paint1 = in.paint.r;
+            var paint1 = select(in.paint.r, nb_rp2, new_blend);
             if (mat.facing1.w > 0.0) {
                 let f_dot = dot(base_n, normalize(mat.facing1.xyz));
                 let f_mask = smoothstep(mat.facing1.w - mat.facing_border.x, mat.facing1.w + mat.facing_border.x, f_dot);
                 paint1 = paint1 * f_mask;
             }
-            let soft1 = max(mat.hband1.z + dist_soft, 0.02);
-            let h_bias1 = ((h1_s.r - mat.hband1.y) * mat.hband1.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
-            let t1 = clamp((paint1 + h_bias1 - 0.5) / soft1 + 0.5, 0.0, 1.0);
-            w1 = select(t1 * t1 * (3.0 - 2.0 * t1), select(0.0, 1.0, paint1 >= 0.999), paint1 <= 0.001 || paint1 >= 0.999);
+            if (new_blend) {
+                let d2 = nb_dist + hb_height_softness(h1_s.r * mat.hband1.x, uv1, vec2<f32>(textureDimensions(tex_height1)), mat.color_tint.w) * nb_hw.y;
+                let soft_nb2 = max(min(in.paint.a + mat.hband1.z, 1.0), 1e-4) + nb_dist + d2;
+                nb_dist = d2;
+                nb_band = hb_blend_band(nb_band, paint1, h1_s.r, mat.hband1, mat.hmeta1.z, soft_nb2);
+                w1 = nb_band.w;
+            } else {
+                let soft1 = max(mat.hband1.z + dist_soft, 0.02);
+                let h_bias1 = ((h1_s.r - mat.hband1.y) * mat.hband1.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
+                let t1 = clamp((paint1 + h_bias1 - 0.5) / soft1 + 0.5, 0.0, 1.0);
+                w1 = select(t1 * t1 * (3.0 - 2.0 * t1), select(0.0, 1.0, paint1 >= 0.999), paint1 <= 0.001 || paint1 >= 0.999);
+            }
             tm1_eff = select(h1_s.g, tm1, w1 > HB_WEIGHT_CUTOFF);
             // combineLayer: color_overlay (layerMix.y) + color_replace (layerMix.z)
             albedo = hb_combine(albedo, col1, w1, mat.hmeta1.w, mat.hextra1.x);
@@ -1459,16 +1527,23 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let h2_s = textureSample(tex_height2, samp_repeat, uv2);
             let tm2 = hb_tint_mask(h2_s.g, mat.hmeta2);
             let col2 = hb_layer_albedo(c2_raw.rgb, tm2, 2u, mat.hextra2.z, in.tint.rgb);
-            var paint2 = in.paint.g;
+            var paint2 = select(in.paint.g, nb_rp3, new_blend);
             if (mat.facing2.w > 0.0) {
                 let f_dot = dot(base_n, normalize(mat.facing2.xyz));
                 let f_mask = smoothstep(mat.facing2.w - mat.facing_border.y, mat.facing2.w + mat.facing_border.y, f_dot);
                 paint2 = paint2 * f_mask;
             }
-            let soft2 = max(mat.hband2.z + dist_soft, 0.02);
-            let h_bias2 = ((h2_s.r - mat.hband2.y) * mat.hband2.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
-            let t2 = clamp((paint2 + h_bias2 - 0.5) / soft2 + 0.5, 0.0, 1.0);
-            w2 = select(t2 * t2 * (3.0 - 2.0 * t2), select(0.0, 1.0, paint2 >= 0.999), paint2 <= 0.001 || paint2 >= 0.999);
+            if (new_blend) {
+                let d3 = nb_dist + hb_height_softness(h2_s.r * mat.hband2.x, uv2, vec2<f32>(textureDimensions(tex_height2)), mat.color_tint.w) * nb_hw.z;
+                let soft_nb3 = max(min(in.paint.a + mat.hband2.z, 1.0), 1e-4) + d3;
+                nb_band = hb_blend_band(nb_band, paint2, h2_s.r, mat.hband2, mat.hmeta2.z, soft_nb3);
+                w2 = nb_band.w;
+            } else {
+                let soft2 = max(mat.hband2.z + dist_soft, 0.02);
+                let h_bias2 = ((h2_s.r - mat.hband2.y) * mat.hband2.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
+                let t2 = clamp((paint2 + h_bias2 - 0.5) / soft2 + 0.5, 0.0, 1.0);
+                w2 = select(t2 * t2 * (3.0 - 2.0 * t2), select(0.0, 1.0, paint2 >= 0.999), paint2 <= 0.001 || paint2 >= 0.999);
+            }
             tm2_eff = select(h2_s.g, tm2, w2 > HB_WEIGHT_CUTOFF);
             albedo = hb_combine(albedo, col2, w2, mat.hmeta2.w, mat.hextra2.x);
         }

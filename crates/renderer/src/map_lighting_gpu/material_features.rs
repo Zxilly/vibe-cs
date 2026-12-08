@@ -35,7 +35,7 @@ pub(super) fn apply_blend_modes(
                         state.u.hextra0 = [l0.color_replace, f32::from(l0.vertex_color_mode), f32::from(l0.model_tint), 0.0];
                         let cm0 = color_matrix_rows(&l0.tinted);
                         state.u.tinted_m0_r0 = cm0[0]; state.u.tinted_m0_r1 = cm0[1]; state.u.tinted_m0_r2 = cm0[2]; set_correct_rows(&mut state.u, 0, l0.correct.as_ref());
-                        if let Some(ds) = l0.distance_softness { state.u.color_tint[3] = ds; }
+                        if let Some(ds) = l0.distance_softness { state.u.color_tint[3] = ds; } else if *new_blending { state.u.color_tint[3] = 1.0; }
                         if let Some(v) = get_tex(l0.height, false) { state.tex_height0 = v; }
                     }
                     if let Some(l1) = layers.get(1) {

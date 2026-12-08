@@ -32,6 +32,8 @@ mod tests;
 #[cfg(test)]
 mod tests_ambient_water;
 #[cfg(test)]
+mod tests_height_blend;
+#[cfg(test)]
 mod tests_pipelines;
 mod uniforms;
 mod visibility;

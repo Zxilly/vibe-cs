@@ -359,7 +359,7 @@ fn eval_affine(row_u: vec4<f32>, row_v: vec4<f32>, uv1: vec2<f32>, uv2: vec2<f32
 }
 
 fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
-    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.y - rg.x);
+    let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.x - rg.y);
     let z = 1.0 - abs(xy.x) - abs(xy.y);
     return normalize(vec3<f32>(xy, max(z, 0.001)));
 }
@@ -1744,8 +1744,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     }
 
     if (!is_sky) {
-        sun_vis = sun_vis * sample_sun_shadow_csm(in.world_pos, base_n, in.clip_pos.xy)
-                          * evaluate_smoke_sun_occlusion(in.world_pos);
+        // Static-world sun occlusion is already baked into lm_shadows; the CSM only carries
+        // dynamic casters, so combine with min() like 968dc392 mapSunVisibility (skip on water).
+        if (!is_water && sun_vis > 0.001) {
+            sun_vis = min(sun_vis, sample_sun_shadow_csm(in.world_pos, base_n, in.clip_pos.xy));
+        }
+        sun_vis = sun_vis * evaluate_smoke_sun_occlusion(in.world_pos);
     }
 
     // Foliage vertex AO & height boost

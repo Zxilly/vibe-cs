@@ -163,15 +163,22 @@ pub(super) fn apply_surface_and_water_features(
                 NativeDetailMode::Lightmapped => 5,
             };
             if det.gamma22 { state.flags1 |= 2048; }
-            if let Some(ci) = det.color && let Some(v) = get_tex(ci, !det.gamma22) {
+            // Shared slots: never clobber an active base normal / layer-2 AO / tint mask.
+            if state.flags0 & 262_144 == 0
+                && let Some(ci) = det.color
+                && let Some(v) = get_tex(ci, !det.gamma22) {
                 state.tex_ao2 = v;
                 state.flags1 |= 4096;
             }
-            if let Some(ni) = det.normal && let Some(v) = get_tex(ni, false) {
+            if state.flags0 & 4 == 0
+                && let Some(ni) = det.normal
+                && let Some(v) = get_tex(ni, false) {
                 state.tex_normal0 = v;
                 state.flags1 |= 8192;
             }
-            if let Some(mi) = det.mask && let Some(v) = get_tex(mi, false) {
+            if state.flags0 & 524_288 == 0
+                && let Some(mi) = det.mask
+                && let Some(v) = get_tex(mi, false) {
                 state.tex_aux = v;
                 state.flags1 |= 16384;
             }
@@ -185,7 +192,9 @@ pub(super) fn apply_surface_and_water_features(
         if let Some(si) = mat.self_illum {
             state.flags0 |= 8_388_608;
             if si.use_secondary_uv { state.flags1 |= 32768; }
-            if let Some(mi) = si.mask_texture && let Some(v) = get_tex(mi, true) {
+            if state.flags0 & (131_072 | 1_073_741_824) == 0
+                && let Some(mi) = si.mask_texture
+                && let Some(v) = get_tex(mi, true) {
                 state.tex_ao1 = v;
             }
             state.u.self_illum_tint = [si.tint[0], si.tint[1], si.tint[2], si.brightness];
@@ -266,7 +275,11 @@ pub(super) fn apply_surface_and_water_features(
                 state.tex_height0 = v;
                 state.flags1 |= 131_072;
             }
-            if let Some(v) = get_tex(wet.waves, false) { state.tex_aux = v; }
+            if state.flags0 & 524_288 == 0
+                && let Some(v) = get_tex(wet.waves, false)
+            {
+                state.tex_aux = v;
+            }
             state.u.wet_darkening = [wet.darkening[0], wet.darkening[1], wet.darkening[2], wet.puddle_height];
             state.u.wet_sediment = [wet.sediment_tint[0], wet.sediment_tint[1], wet.sediment_tint[2], wet.sediment_opacity];
             state.u.wet_puddle = [wet.puddle_strength, wet.puddle_softness, wet.puddle_roughness, wet.sheen_strength];

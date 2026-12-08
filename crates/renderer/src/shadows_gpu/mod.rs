@@ -230,10 +230,10 @@ impl ShadowSystem {
         map: Option<&GpuMapScene>,
         actors: Option<ShadowActorRenderList<'_>>,
     ) {
-        let (static_batches, dynamic_props) = map.map_or((&[][..], &[][..]), |m| {
-            (m.world_batches.as_slice(), m.dynamic_props.as_slice())
-        });
-        self.render_sun_cascades(encoder, static_batches, dynamic_props, actors);
+        let dynamic_props = map.map_or(&[][..], |m| m.dynamic_props.as_slice());
+        // Static world sun occlusion is baked into lm_shadows (direct_light_shadows.vtex), so like
+        // 968dc392 playerSunShadows.ts only dynamic props, actors and smoke cast into the CSM.
+        self.render_sun_cascades(encoder, &[], dynamic_props, actors);
         // Local lights in Source 2 already have baked static shadows in the map lightmap, so
         // dynamic props + posed actors cast into the 2x2 local atlas without redrawing static world.
         self.render_local_atlas(encoder, &[], dynamic_props, actors);

@@ -406,6 +406,7 @@ impl GpuMapScene {
             backdrop_horizon,
             backdrop_gain,
             sky_ref_world,
+            pending_shatters: Vec::new(),
             sky_cube_view,
             lm_irr_view,
             lm_dir_view,

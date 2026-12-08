@@ -750,7 +750,8 @@ fn eval_foliage_wind_offset(source_pos: vec3<f32>, paint: vec4<f32>) -> vec3<f32
     let flags1 = mat.flags.y;
     let t = frame.eye_pos.w;
     let wind_dir = normalize(vec3<f32>(frame.opaque_flags.z, frame.opaque_flags.w, frame.wind_dir_extra.x) + vec3<f32>(1e-5, 0.0, 0.0));
-    let wind_str = max(frame.opaque_flags.y, 0.15);
+    // An explicitly calm env_wind (0) stays still; maps without one get the CPU default.
+    let wind_str = max(frame.opaque_flags.y, 0.0);
 
     if ((flags1 & 1u) != 0u) {
         // Sway + Flutter mode

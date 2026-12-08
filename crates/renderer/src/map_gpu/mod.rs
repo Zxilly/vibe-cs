@@ -4,6 +4,8 @@
 //! WorldCollisionBvh).
 
 mod dynamic_props;
+pub(crate) mod prop_motion;
+pub(crate) mod sky_camera;
 mod textures;
 mod upload;
 mod vertices;
@@ -64,6 +66,11 @@ pub struct GpuDynamicProp {
     pub initial_angles: [f32; 3],
     pub visible: bool,
     pub current_angles: [f32; 3],
+    /// Degrees per second about Source pitch, yaw and roll (`func_rotating`).
+    pub angular_velocity: Option<[f32; 3]>,
+    /// Centre and half extents of the geometry in the prop's Y-up model space.
+    pub burst_center_local: Vec3,
+    pub burst_half_extents: Vec3,
     pub batches: Vec<GpuBatch>,
 }
 
@@ -125,6 +132,8 @@ pub struct GpuMapScene {
     pub world_batches: Vec<GpuBatch>,
     pub sky_batches: Vec<GpuBatch>,
     pub dynamic_props: Vec<GpuDynamicProp>,
+    /// Breakables hidden since the last VFX step, waiting to burst into shards.
+    pub pending_shatters: Vec<crate::fx_gpu::BreakableEvent>,
     pub has_water: bool,
     /// World-space AABBs of water-surface batches (eye-submersion test for POV screen FX).
     pub water_bounds: Vec<(Vec3, Vec3)>,

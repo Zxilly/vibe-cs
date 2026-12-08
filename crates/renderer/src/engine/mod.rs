@@ -252,7 +252,7 @@ impl NativeSceneEngine {
 
         // ── 2. Update Map Dynamic Props, Local Lights & VXVS PVS + Frustum Visibility ──
         if let Some(map) = &mut self.map {
-            map.apply_dynamic_props(&self.gpu.queue, &snapshot.dynamic_props);
+            map.apply_dynamic_props(&self.gpu.queue, &snapshot.dynamic_props, elapsed_sec);
             map.lighting
                 .update_local_lights(&self.gpu.queue, cam.eye, cam_unjit.view_proj);
             let culled = map

@@ -176,6 +176,7 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
                 health: prop.identity.health,
                 spawnflags: prop.identity.spawnflags,
                 distance: prop.identity.distance,
+                angular_velocity: prop.identity.angular_velocity,
                 batches: prop_batches,
             }
         })

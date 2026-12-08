@@ -254,10 +254,13 @@ fn vs_rope(in: RopeVertIn) -> RopeVertOut {
         vec3<f32>(-in.span.z, 0.0, in.span.x) / max(horiz, 0.001),
         horiz > 0.001,
     );
-    let gust = dot(across, rope.wind_dir_spd.xyz) * in.cable.z * clamp(rope.wind_dir_spd.w * 0.025, 0.0, 2.0);
+    // Sway along the env_wind vector; the component along the chord cannot move the cable.
+    let chord = in.span / max(length(in.span), 0.001);
+    let wind_push = rope.wind_dir_spd.xyz - chord * dot(rope.wind_dir_spd.xyz, chord);
+    let gust = in.cable.z * clamp(rope.wind_dir_spd.w * 0.025, 0.0, 2.0);
     let sway = gust * (0.60 + sin(rope.eye_time.w * 1.52 + in.cable.w) * 0.40);
-    p = p + across * (sway * 4.0 * t * (1.0 - t));
-    tangent = tangent + across * (sway * 4.0 * (1.0 - t * 2.0));
+    p = p + wind_push * (sway * 4.0 * t * (1.0 - t));
+    tangent = tangent + wind_push * (sway * 4.0 * (1.0 - t * 2.0));
 
     let along = normalize(tangent + vec3<f32>(1e-5, 0.0, 0.0));
     let view_pos = rope.view * vec4<f32>(p, 1.0);
@@ -268,7 +271,11 @@ fn vs_rope(in: RopeVertIn) -> RopeVertOut {
     let dir_px = (axis.xy * centre.w - centre.xy * axis.w) * vp_size;
     let perp = vec2<f32>(-dir_px.y, dir_px.x) * inverseSqrt(max(dot(dir_px, dir_px), 1e-10));
 
-    let half_w = max(in.cable.x, in.cable.y);
+    // Elliptical section: support width of the (radius_side, radius_up) ellipse
+    // across the silhouette direction, perpendicular to the cable and the view ray.
+    let up_axis = normalize(cross(across, along) + vec3<f32>(0.0, 1e-5, 0.0));
+    let silhouette = normalize(cross(along, p - rope.eye_time.xyz) + vec3<f32>(1e-5, 0.0, 0.0));
+    let half_w = length(vec2<f32>(in.cable.x * dot(across, silhouette), in.cable.y * dot(up_axis, silhouette)));
     let raw_r_px = half_w * rope.proj[1][1] * 0.5 * vp_size.y / max(centre.w, 0.01);
     let radius_px = max(raw_r_px, 0.65);
     let ndc_off = (perp * (radius_px * in.color.a) / vp_size) * 2.0;

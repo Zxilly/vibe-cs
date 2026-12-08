@@ -41,6 +41,8 @@ pub struct ViewportSession {
     pub last_aspect: f32,
     pub last_aperture: [f32; 4],
     pub elapsed_sec: f32,
+    /// Breakables that already burst into shards this round (replay events or hides).
+    pub shattered_props: std::collections::HashSet<usize>,
     pub(super) framed_map: Option<String>,
 
     // Per-viewport isolated Wave 2 subsystems
@@ -144,6 +146,7 @@ impl ViewportSession {
             last_aspect: 16.0 / 9.0,
             last_aperture: [0.0, 0.0, 1.0, 1.0],
             elapsed_sec: 0.0,
+            shattered_props: std::collections::HashSet::new(),
             framed_map: None,
             post,
             temporal: super::jitter::TemporalHistory::default(),

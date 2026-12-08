@@ -12,7 +12,11 @@ use crate::{
     scene::RenderPropState,
 };
 
-use super::{GpuBatch, GpuDynamicProp, GpuMapScene, vertices::pack_batch_vertices};
+use super::{
+    GpuBatch, GpuDynamicProp, GpuMapScene,
+    prop_motion::{local_bounds, shatter_burst, spin_angles},
+    vertices::pack_batch_vertices,
+};
 
 pub(super) fn upload_dynamic_props(
     gpu: &GpuContext,
@@ -69,6 +73,7 @@ pub(super) fn upload_dynamic_props(
                     });
                 }
             }
+            let (burst_center_local, burst_half_extents) = local_bounds(&prop.batches);
             dynamic_props.push(GpuDynamicProp {
                 entity_index: prop.entity_index,
                 kind: prop.kind,
@@ -79,6 +84,9 @@ pub(super) fn upload_dynamic_props(
                 initial_angles: prop.initial_angles,
                 visible: prop.initially_visible,
                 current_angles: prop.initial_angles,
+                angular_velocity: prop.angular_velocity,
+                burst_center_local,
+                burst_half_extents,
                 batches: prop_batches,
             });
         }
@@ -87,18 +95,29 @@ pub(super) fn upload_dynamic_props(
 
 impl GpuMapScene {
     /// Matches replay dynamic prop tracks to map dynamic props and applies visibility & transforms.
-    pub fn apply_dynamic_props(&mut self, queue: &wgpu::Queue, tracks: &[RenderPropState]) {
+    /// Spinning props follow `elapsed_sec`; breakables the replay hides queue a shard burst.
+    pub fn apply_dynamic_props(
+        &mut self,
+        queue: &wgpu::Queue,
+        tracks: &[RenderPropState],
+        elapsed_sec: f32,
+    ) {
         const MATCH_TOLERANCE: f32 = 8.0;
         if self.dynamic_props.is_empty() {
             return;
         }
 
         let prop_matches_kind = |prop: &GpuDynamicProp, kind: &str| -> bool {
+            // Rotators are driven by the clock, never by replay tracks.
+            if prop.kind == DynamicPropKind::Rotating {
+                return false;
+            }
             if kind.is_empty() {
                 return true;
             }
             match prop.kind {
                 DynamicPropKind::Breakable => kind.eq_ignore_ascii_case("breakable"),
+                DynamicPropKind::Rotating => false,
                 DynamicPropKind::RotatingDoor => {
                     kind.eq_ignore_ascii_case("rotating_door")
                         || kind.eq_ignore_ascii_case("rotatingdoor")
@@ -186,17 +205,35 @@ impl GpuMapScene {
                 let track = &tracks[track_idx];
                 let visible = match prop.kind {
                     DynamicPropKind::Breakable => track.visible,
-                    DynamicPropKind::RotatingDoor => prop.initially_visible,
+                    DynamicPropKind::RotatingDoor | DynamicPropKind::Rotating => {
+                        prop.initially_visible
+                    }
                 };
                 let angles = match prop.kind {
                     DynamicPropKind::RotatingDoor => track.angles,
-                    DynamicPropKind::Breakable => prop.initial_angles,
+                    DynamicPropKind::Breakable | DynamicPropKind::Rotating => prop.initial_angles,
                 };
                 (visible, angles)
             } else {
-                (prop.initially_visible, prop.initial_angles)
+                let angles = prop.angular_velocity.map_or(prop.initial_angles, |velocity| {
+                    spin_angles(prop.initial_angles, velocity, elapsed_sec)
+                });
+                (prop.initially_visible, angles)
             };
 
+            let prop_id = matched_track[prop_idx].map_or(prop.entity_index, |t| tracks[t].entity_index);
+            let center = prop_model_matrix(prop.pivot_world, prop.current_angles)
+                .transform_point3(prop.burst_center_local);
+            if let Some(burst) = shatter_burst(
+                prop.kind,
+                prop.visible,
+                next_visible,
+                prop_id,
+                center,
+                prop.burst_half_extents,
+            ) {
+                self.pending_shatters.push(burst);
+            }
             prop.visible = next_visible;
             if prop.current_angles != next_angles {
                 prop.current_angles = next_angles;

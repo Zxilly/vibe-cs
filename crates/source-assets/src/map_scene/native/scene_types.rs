@@ -195,6 +195,8 @@ pub struct NativeMapScene {
 pub enum DynamicPropKind {
     Breakable,
     RotatingDoor,
+    /// A `func_rotating` that starts on and spins at its `maxspeed`.
+    Rotating,
 }
 
 #[derive(Debug)]
@@ -217,13 +219,17 @@ pub(crate) struct DynamicPropIdentity {
     pub(crate) health: Option<f64>,
     pub(crate) spawnflags: Option<u32>,
     pub(crate) distance: Option<f64>,
+    /// Degrees per second about Source pitch, yaw and roll for spinning props.
+    pub(crate) angular_velocity: Option<[f32; 3]>,
 }
 
-/// `sky position = (camera position - reference) / scale + origin`.
+/// `sky position = R(angles)^-1 * (camera position - reference) / scale + origin`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 pub struct SkyCamera {
     pub origin: [f32; 3],
     pub scale: f32,
+    /// Source pitch, yaw and roll of the `sky_camera`, in degrees.
+    pub angles: [f32; 3],
 }
 
 #[derive(Debug, PartialEq)]

@@ -7,8 +7,10 @@
 //! de4b5fd2bcd5897e56ac887f71e3ea8333281d86 (MIT).
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 //!
-//! Entity inputs and map scripts are not run, nothing moves afterwards, and
-//! `holdanimation`, body group choices and model states are not read.
+//! Entity inputs and map scripts are not run. Besides replayed doors and
+//! breakables, only `func_rotating` entities that start on keep moving (they
+//! spin at `maxspeed`), and `holdanimation`, body group choices and model
+//! states are not read.
 use std::{
     collections::{BTreeMap, HashMap},
     rc::Rc,
@@ -223,6 +225,8 @@ impl<S: AssetSource> Assembler<'_, S> {
                     health: entity.number("health"),
                     spawnflags: spawnflags(entity),
                     distance: entity.number("distance"),
+                    angular_velocity: rotating::spin(entity)
+                        .filter(|_| kind == DynamicPropKind::Rotating),
                 },
                 geometry,
             });
@@ -333,6 +337,7 @@ fn prop_kinds(
                     Some(DynamicPropKind::Breakable)
                 }
                 "prop_door_rotating" | "func_door_rotating" => Some(DynamicPropKind::RotatingDoor),
+                "func_rotating" => rotating::spin(entity).map(|_| DynamicPropKind::Rotating),
                 "prop_dynamic"
                 | "prop_dynamic_override"
                 | "prop_physics"
@@ -472,6 +477,8 @@ fn skin_name(entity: &Entity) -> String {
         name => name.to_owned(),
     }
 }
+
+mod rotating;
 
 #[cfg(test)]
 mod tests;

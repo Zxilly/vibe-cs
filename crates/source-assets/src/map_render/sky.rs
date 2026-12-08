@@ -144,6 +144,9 @@ fn camera(entities: &[Entity]) -> SkyCamera {
             .and_then(|camera| camera.vector("origin"))
             .unwrap_or([0.0; 3]),
         scale: if scale > 0.0 { scale } else { 1.0 },
+        angles: camera
+            .and_then(|camera| camera.vector("angles"))
+            .unwrap_or([0.0; 3]),
     }
 }
 

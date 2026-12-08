@@ -55,6 +55,12 @@ impl NativeSceneEngine {
             elapsed_sec
         };
 
+        // Breakables the replay hid since the last step (`apply_dynamic_props`).
+        let hidden_breakables = self
+            .map
+            .as_mut()
+            .map(|m| std::mem::take(&mut m.pending_shatters))
+            .unwrap_or_default();
         let bvh = self.map.as_ref().map(|m| &m.collision_bvh);
         let session = self.sessions.get_mut(viewport_id).expect("session exists");
 
@@ -246,6 +252,14 @@ impl NativeSceneEngine {
             );
         }
 
+        if round_changed || seeked_back {
+            session.shattered_props.clear();
+        }
+        crate::map_gpu::prop_motion::merge_shatter_bursts(
+            &mut combat_input.breakables,
+            if is_new_events_window { hidden_breakables } else { Vec::new() },
+            &mut session.shattered_props,
+        );
         combat_input.flying_grenades = flying_grenades;
 
         // Update volumetric smoke clouds, ground fire (attenuated by smoke), and combat FX.

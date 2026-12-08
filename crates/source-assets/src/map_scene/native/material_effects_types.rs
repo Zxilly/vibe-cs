@@ -302,5 +302,7 @@ pub struct NativeDynamicProp {
     pub health: Option<f64>,
     pub spawnflags: Option<u32>,
     pub distance: Option<f64>,
+    /// Degrees per second about Source pitch, yaw and roll for spinning props.
+    pub angular_velocity: Option<[f32; 3]>,
     pub batches: Vec<NativeBatch>,
 }

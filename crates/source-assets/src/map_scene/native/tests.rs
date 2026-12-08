@@ -287,6 +287,7 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
                     health: Some(100.0),
                     spawnflags: Some(4),
                     distance: Some(90.0),
+                    angular_velocity: None,
                 },
                 geometry: Vec::new(),
             }],
@@ -327,6 +328,7 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
                 camera: SkyCamera {
                     origin: [0.0; 3],
                     scale: 16.0,
+                    angles: [0.0; 3],
                 },
                 sun_direction: [0.0, 0.0, 1.0],
                 sun_color: [2.0, 1.8, 1.5],

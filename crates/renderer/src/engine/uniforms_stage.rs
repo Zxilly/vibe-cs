@@ -1,11 +1,13 @@
 //! Stage 7: uploading frame uniforms, overlay primitive buffers, VFX GPU prep, and water bind group.
 
 use glam::Mat4;
+
+use crate::map_gpu::sky_camera::sky_camera_view;
 use wgpu::util::DeviceExt;
 
 use crate::{
     actor_cosmetics_gpu::ActorPbrFrameUniforms,
-    camera::{CameraMatrices, CameraMode, look_at_rh, source_to_world},
+    camera::{CameraMatrices, CameraMode, look_at_rh},
     decals_gpu::DecalRenderParams,
     fx_gpu::FxRenderParams,
     map_lighting_gpu::{FullFrameUniforms, sample_map_wind},
@@ -163,10 +165,9 @@ impl NativeSceneEngine {
                 .write_buffer(&map.sky_uniform_buf, 0, bytemuck::bytes_of(&sky_u));
 
             if let Some((sky_ref, sky_cam)) = map.sky_ref_world {
-                let scale = sky_cam.scale.max(1.0);
-                let sky_origin = source_to_world(sky_cam.origin);
-                let sky_eye = (cam.eye - sky_ref) / scale + sky_origin;
-                let sky_view = look_at_rh(sky_eye, sky_eye + cam.forward * 100.0, cam.up);
+                let (sky_eye, sky_forward, sky_up) =
+                    sky_camera_view(cam.eye, cam.forward, cam.up, sky_ref, &sky_cam);
+                let sky_view = look_at_rh(sky_eye, sky_eye + sky_forward * 100.0, sky_up);
                 let sky_vp = cam.proj * sky_view;
                 let sky_frame_u = FullFrameUniforms {
                     view_proj: sky_vp.to_cols_array_2d(),

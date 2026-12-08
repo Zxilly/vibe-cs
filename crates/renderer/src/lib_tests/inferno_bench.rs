@@ -59,6 +59,21 @@ pub(super) fn log_inferno_diagnostics(engine: &mut NativeSceneEngine, scene: &Na
     }
     let dims: Vec<[u32; 3]> = scene.foliage_volumes.iter().map(|v| v.dimensions).collect();
     eprintln!("[INFERNO FOLIAGE VOL] count={} dims={dims:?}", dims.len());
+    let probes = scene.lighting.actor_probes.as_ref();
+    let mats = &scene.materials;
+    let cand: Vec<_> = scene.batches.iter().filter(|b| {
+        let m = &mats[b.material];
+        m.foliage.is_some() || m.transmissive.is_some() || (m.two_sided && !m.dont_flip_backface_normals)
+    }).collect();
+    let no_lm: Vec<_> = cand.iter().filter(|b| !b.has_lightmap).collect();
+    let vl: Vec<_> = no_lm.iter().filter(|b| !b.vlight.is_empty()).collect();
+    let opaque = vl.iter().filter(|b| mats[b.material].alpha == vibe_cs_source_assets::NativeAlphaMode::Opaque).count();
+    let unlit = scene.batches.iter().filter(|b| !b.has_lightmap && b.vlight.is_empty()).count();
+    eprintln!(
+        "[INFERNO ACTOR PROBES] boxes={} grid={} cand={} no_lm={} vlight={} opaque={} no_lm_no_vlight={}",
+        probes.map_or(0, |p| p.volumes.len()), probes.is_some_and(|p| p.grid.is_some()),
+        cand.len(), no_lm.len(), vl.len(), opaque, unlit,
+    );
     for (name, xy) in [
         ("tpov", [-1650.0f32, 400.0]),
         ("tmate1", [-1600.0, 620.0]),

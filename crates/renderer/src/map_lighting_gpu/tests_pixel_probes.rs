@@ -13,29 +13,30 @@ use crate::{
 };
 
 fn two_sided() -> PixelProbeInputs {
-    PixelProbeInputs { two_sided: true, opaque: true, ..Default::default() }
+    PixelProbeInputs { two_sided: true, vertex_light: true, ..Default::default() }
 }
 
 #[test]
 fn pixel_probes_gate_matches_reference_material_rules() {
     assert_eq!(FLAG1_PIXEL_PROBES, 1 << 23);
     assert!(pixel_probe_gate(two_sided()));
-    assert!(pixel_probe_gate(PixelProbeInputs { foliage: true, opaque: true, ..Default::default() }));
-    assert!(pixel_probe_gate(PixelProbeInputs { transmissive: true, opaque: true, ..Default::default() }));
+    assert!(pixel_probe_gate(PixelProbeInputs { foliage: true, vertex_light: true, ..Default::default() }));
+    assert!(pixel_probe_gate(PixelProbeInputs { transmissive: true, vertex_light: true, ..Default::default() }));
     // Lightmapped surfaces keep their baked lighting.
     assert!(!pixel_probe_gate(PixelProbeInputs { has_lightmap: true, ..two_sided() }));
+    // Reference requires a baked vertex-light term (`batch.light !== null`).
+    assert!(!pixel_probe_gate(PixelProbeInputs { vertex_light: false, ..two_sided() }));
     // Two-sided materials that keep backface normals do not flip, so no pixel probes.
     assert!(!pixel_probe_gate(PixelProbeInputs { dont_flip_backface_normals: true, ..two_sided() }));
     for excluded in [
         PixelProbeInputs { blend: true, ..two_sided() },
         PixelProbeInputs { water: true, ..two_sided() },
         PixelProbeInputs { glass: true, ..two_sided() },
-        PixelProbeInputs { opaque: false, ..two_sided() },
     ] {
         assert!(!pixel_probe_gate(excluded), "{excluded:?}");
     }
     // Plain one-sided opaque materials never sample per-pixel probes.
-    assert!(!pixel_probe_gate(PixelProbeInputs { opaque: true, ..Default::default() }));
+    assert!(!pixel_probe_gate(PixelProbeInputs { vertex_light: true, ..Default::default() }));
 }
 
 #[test]

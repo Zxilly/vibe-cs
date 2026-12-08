@@ -13,7 +13,10 @@ pub(super) struct VulkanInteropInfo {
     pub(super) ngx_extensions: bool,
 }
 
-pub(super) fn load_pipeline_cache(device: &wgpu::Device, path: Option<&Path>) -> wgpu::PipelineCache {
+pub(super) fn load_pipeline_cache(
+    device: &wgpu::Device,
+    path: Option<&Path>,
+) -> wgpu::PipelineCache {
     let initial = path.and_then(|p| fs::read(p).ok());
     if let Some(bytes) = &initial {
         tracing::info!(bytes = bytes.len(), "loaded persisted wgpu pipeline cache");
@@ -44,7 +47,9 @@ mod interop {
     /// Interns extension names reported by NGX so they satisfy wgpu-hal's `&'static CStr` lists.
     pub(super) fn intern(name: &CStr) -> &'static CStr {
         static POOL: Mutex<Vec<&'static CStr>> = Mutex::new(Vec::new());
-        let mut pool = POOL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut pool = POOL
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(existing) = pool.iter().find(|e| **e == name) {
             return existing;
         }
@@ -63,10 +68,12 @@ mod interop {
         let instance_cb: Box<hv::CreateInstanceCallback<'_>> =
             Box::new(move |args: hv::CreateInstanceCallbackArgs<'_, '_, '_>| {
                 // SAFETY: `entry` is the live Vulkan loader owned by wgpu-hal for this call.
-                let supported =
-                    unsafe { args.entry.enumerate_instance_extension_properties(None) }.unwrap_or_default();
+                let supported = unsafe { args.entry.enumerate_instance_extension_properties(None) }
+                    .unwrap_or_default();
                 for ext in inst_exts {
-                    let ok = supported.iter().any(|p| p.extension_name_as_c_str() == Ok(ext));
+                    let ok = supported
+                        .iter()
+                        .any(|p| p.extension_name_as_c_str() == Ok(ext));
                     if !ok {
                         inst_ok_cb.set(false);
                     } else if !args.extensions.contains(&ext) {
@@ -83,7 +90,9 @@ mod interop {
             display: None,
         };
         // SAFETY: the descriptor is valid and the callback only appends supported extensions.
-        let hal_instance = match unsafe { hv::Instance::init_with_callback(&desc, Some(instance_cb)) } {
+        let hal_instance = match unsafe {
+            hv::Instance::init_with_callback(&desc, Some(instance_cb))
+        } {
             Ok(i) => i,
             Err(e) => {
                 tracing::warn!(error = %e, "Vulkan interop instance unavailable; using portable wgpu");
@@ -112,20 +121,26 @@ mod interop {
                 .as_ref()
                 .and_then(|_| super::ngx::device_extensions(raw_instance, physical));
             let mut ngx_ok = ngx_device.is_some() && inst_ok.get();
-            let mut wanted: Vec<&'static CStr> =
-                vec![ash::khr::get_memory_requirements2::NAME, ash::khr::dedicated_allocation::NAME];
+            let mut wanted: Vec<&'static CStr> = vec![
+                ash::khr::get_memory_requirements2::NAME,
+                ash::khr::dedicated_allocation::NAME,
+            ];
             for ext in ngx_device.unwrap_or_default() {
                 if caps.supports_extension(ext) {
                     wanted.push(ext);
-                } else {
+                } else if ext != ash::ext::buffer_device_address::NAME {
                     ngx_ok = false;
                 }
             }
             wanted.retain(|ext| caps.supports_extension(ext));
             let device_cb: Box<hv::CreateDeviceCallback<'_>> =
                 Box::new(move |args: hv::CreateDeviceCallbackArgs<'_, '_, '_>| {
+                    let khr_bda = args
+                        .extensions
+                        .contains(&ash::khr::buffer_device_address::NAME);
                     for ext in wanted {
-                        if !args.extensions.contains(&ext) {
+                        let dup_bda = khr_bda && ext == ash::ext::buffer_device_address::NAME;
+                        if !dup_bda && !args.extensions.contains(&ext) {
                             args.extensions.push(ext);
                         }
                     }
@@ -154,15 +169,22 @@ mod interop {
         // SAFETY: the device was created on the Vulkan backend.
         let queue_family_index =
             unsafe { device.as_hal::<Vulkan>() }.map_or(0, |d| d.queue_family_index());
-        let interop = VulkanInteropInfo { active: true, queue_family_index, ngx_extensions: ngx_ok };
-        Some(GpuContext::assemble(instance, adapter, device, queue, cache_dir, interop))
+        let interop = VulkanInteropInfo {
+            active: true,
+            queue_family_index,
+            ngx_extensions: ngx_ok,
+        };
+        Some(GpuContext::assemble(
+            instance, adapter, device, queue, cache_dir, interop,
+        ))
     }
 
     impl GpuContext {
         /// Raw `VkInstance` (Vulkan backend only).
         pub fn vk_instance(&self) -> Option<vk::Instance> {
             // SAFETY: read-only handle query on the live instance.
-            unsafe { self.instance.as_hal::<Vulkan>() }.map(|i| i.shared_instance().raw_instance().handle())
+            unsafe { self.instance.as_hal::<Vulkan>() }
+                .map(|i| i.shared_instance().raw_instance().handle())
         }
 
         /// Raw `VkPhysicalDevice` of the active device (Vulkan backend only).
@@ -186,22 +208,33 @@ mod interop {
         /// Loader `vkGetInstanceProcAddr` (Vulkan backend only).
         pub fn vk_get_instance_proc_addr(&self) -> Option<vk::PFN_vkGetInstanceProcAddr> {
             // SAFETY: read-only function-pointer query on the live instance.
-            unsafe { self.instance.as_hal::<Vulkan>() }
-                .map(|i| i.shared_instance().entry().static_fn().get_instance_proc_addr)
+            unsafe { self.instance.as_hal::<Vulkan>() }.map(|i| {
+                i.shared_instance()
+                    .entry()
+                    .static_fn()
+                    .get_instance_proc_addr
+            })
         }
 
         /// Instance-level `vkGetDeviceProcAddr` (Vulkan backend only).
         pub fn vk_get_device_proc_addr(&self) -> Option<vk::PFN_vkGetDeviceProcAddr> {
             // SAFETY: read-only function-pointer query on the live instance.
-            unsafe { self.instance.as_hal::<Vulkan>() }
-                .map(|i| i.shared_instance().raw_instance().fp_v1_0().get_device_proc_addr)
+            unsafe { self.instance.as_hal::<Vulkan>() }.map(|i| {
+                i.shared_instance()
+                    .raw_instance()
+                    .fp_v1_0()
+                    .get_device_proc_addr
+            })
         }
 
         /// Names of every enabled Vulkan device extension (empty when not on Vulkan).
         pub fn vk_enabled_device_extensions(&self) -> Vec<String> {
             // SAFETY: read-only query on the live device.
             unsafe { self.device.as_hal::<Vulkan>() }.map_or_else(Vec::new, |d| {
-                d.enabled_device_extensions().iter().map(|e| e.to_string_lossy().into_owned()).collect()
+                d.enabled_device_extensions()
+                    .iter()
+                    .map(|e| e.to_string_lossy().into_owned())
+                    .collect()
             })
         }
     }
@@ -229,95 +262,70 @@ mod ngx {
 #[cfg(all(windows, has_dlss_sdk))]
 mod ngx {
     use std::{
-        ffi::{CStr, c_char, c_void},
+        ffi::{CStr, c_char},
         ptr,
     };
 
     use ash::vk;
 
-    const NGX_VERSION_API: i32 = 0x15;
-    const NGX_FEATURE_SUPER_SAMPLING: i32 = 1;
-    const NGX_IDENTIFIER_PROJECT_ID: i32 = 1;
-    const NGX_ENGINE_TYPE_CUSTOM: i32 = 0;
-    const DATA_PATH: [u16; 2] = [b'.' as u16, 0];
+    use crate::upscaler_vk::ngx_abi::{
+        ApplicationIdentifier, CommonInfoStorage, FeatureDiscoveryInfo, IdentifierValue,
+        NGX_ENGINE_TYPE_CUSTOM, NGX_FEATURE_SUPER_SAMPLING, NGX_IDENTIFIER_PROJECT_ID,
+        NGX_VERSION_API, NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements,
+        NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements,
+        NVSDK_NGX_VULKAN_RequiredExtensions, ProjectIdDescription, diag, module_loaded, succeeded,
+    };
 
-    #[repr(C)]
-    struct PathListInfo {
-        path: *const *const u16,
-        length: u32,
-    }
-    #[repr(C)]
-    struct LoggingInfo {
-        callback: Option<unsafe extern "C" fn(*const c_char, i32, i32)>,
-        minimum_level: i32,
-        disable_other_sinks: bool,
-    }
-    #[repr(C)]
-    struct FeatureCommonInfo {
-        path_list: PathListInfo,
-        internal: *mut c_void,
-        logging: LoggingInfo,
-    }
-    #[repr(C)]
-    #[derive(Clone, Copy)]
-    struct ProjectIdDescription {
-        project_id: *const c_char,
-        engine_type: i32,
-        engine_version: *const c_char,
-    }
-    #[repr(C)]
-    union IdentifierValue {
-        project: ProjectIdDescription,
-        application_id: u64,
-    }
-    #[repr(C)]
-    struct ApplicationIdentifier {
-        identifier_type: i32,
-        v: IdentifierValue,
-    }
-    #[repr(C)]
-    struct FeatureDiscoveryInfo {
-        sdk_version: i32,
-        feature_id: i32,
-        identifier: ApplicationIdentifier,
-        application_data_path: *const u16,
-        feature_info: *const FeatureCommonInfo,
-    }
+    /// Documented NGX DLSS-SR Vulkan requirements, used when the driver-side query fails.
+    const FALLBACK_INSTANCE: [&CStr; 3] = [
+        c"VK_KHR_get_physical_device_properties2",
+        c"VK_KHR_external_memory_capabilities",
+        c"VK_KHR_external_semaphore_capabilities",
+    ];
+    const FALLBACK_DEVICE: [&CStr; 4] = [
+        c"VK_NVX_binary_import",
+        c"VK_NVX_image_view_handle",
+        c"VK_KHR_push_descriptor",
+        c"VK_EXT_buffer_device_address",
+    ];
 
-    #[allow(non_snake_case)]
-    unsafe extern "C" {
-        fn NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(
-            info: *const FeatureDiscoveryInfo,
-            out_count: *mut u32,
-            out_props: *mut *mut vk::ExtensionProperties,
-        ) -> u32;
-        fn NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
-            instance: vk::Instance,
-            physical_device: vk::PhysicalDevice,
-            info: *const FeatureDiscoveryInfo,
-            out_count: *mut u32,
-            out_props: *mut *mut vk::ExtensionProperties,
-        ) -> u32;
-    }
-
-    /// `NVSDK_NGX_SUCCEED`: anything outside the `0xBAD00000` failure range.
-    fn succeeded(result: u32) -> bool {
-        (result & 0xFFF0_0000) != 0xBAD0_0000
+    /// Deprecated `NVSDK_NGX_VULKAN_RequiredExtensions` cross-check, merged with the documented list.
+    fn fallback(device: bool) -> Vec<&'static CStr> {
+        let (mut ic, mut dc) = (0u32, 0u32);
+        let (mut ip, mut dp): (*const *const c_char, *const *const c_char) =
+            (ptr::null(), ptr::null());
+        // SAFETY: valid out-pointers per `nvsdk_ngx_vk.h:114`; NGX owns the returned string arrays.
+        let r = unsafe {
+            NVSDK_NGX_VULKAN_RequiredExtensions(&raw mut ic, &raw mut ip, &raw mut dc, &raw mut dp)
+        };
+        diag(&format!(
+            "NVSDK_NGX_VULKAN_RequiredExtensions -> {r:#x} ({ic} instance / {dc} device)"
+        ));
+        let (list, n) = if device { (dp, dc) } else { (ip, ic) };
+        let mut out: Vec<&'static CStr> = Vec::new();
+        if succeeded(r) && !list.is_null() {
+            // SAFETY: NGX returned `n` valid NUL-terminated strings.
+            for &name in unsafe { std::slice::from_raw_parts(list, n as usize) } {
+                if !name.is_null() {
+                    out.push(super::interop::intern(unsafe { CStr::from_ptr(name) }));
+                }
+            }
+        }
+        for ext in if device {
+            &FALLBACK_DEVICE[..]
+        } else {
+            &FALLBACK_INSTANCE[..]
+        } {
+            if !out.contains(ext) {
+                out.push(ext);
+            }
+        }
+        out
     }
 
     fn with_discovery_info<R>(f: impl FnOnce(&FeatureDiscoveryInfo) -> R) -> R {
-        // Search the SDK's `bin/` (where `nvngx_dlss.dll` lives) after the exe folder.
-        let dll_dir: Vec<u16> = option_env!("VIBE_CS_DLSS_BIN")
-            .unwrap_or(".")
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
-        let paths = [dll_dir.as_ptr()];
-        let common = FeatureCommonInfo {
-            path_list: PathListInfo { path: paths.as_ptr(), length: 1 },
-            internal: ptr::null_mut(),
-            logging: LoggingInfo { callback: None, minimum_level: 0, disable_other_sinks: false },
-        };
+        let storage = CommonInfoStorage::new();
+        let common = storage.common();
         let info = FeatureDiscoveryInfo {
             sdk_version: NGX_VERSION_API,
             feature_id: NGX_FEATURE_SUPER_SAMPLING,
@@ -325,21 +333,29 @@ mod ngx {
                 identifier_type: NGX_IDENTIFIER_PROJECT_ID,
                 v: IdentifierValue {
                     project: ProjectIdDescription {
-                        project_id: c"5c2b8b6e-5a0f-4c39-9d3e-7a1f0c6b2d41".as_ptr(),
+                        project_id: crate::upscaler_vk::ngx_abi::PROJECT_ID.as_ptr(),
                         engine_type: NGX_ENGINE_TYPE_CUSTOM,
                         engine_version: c"1.0".as_ptr(),
                     },
                 },
             },
-            application_data_path: DATA_PATH.as_ptr(),
+            application_data_path: storage.data.as_ptr(),
             feature_info: &raw const common,
         };
         f(&info)
     }
 
-    fn collect(result: u32, count: u32, props: *mut vk::ExtensionProperties) -> Option<Vec<&'static CStr>> {
+    fn collect(
+        result: u32,
+        count: u32,
+        props: *mut vk::ExtensionProperties,
+    ) -> Option<Vec<&'static CStr>> {
         if !succeeded(result) {
-            tracing::warn!(result = format_args!("{result:#x}"), "NGX Vulkan extension query failed");
+            diag(&format!(
+                "NGX Vulkan extension query failed: {result:#x} (_nvngx.dll loaded: {}, nvngx_dlss.dll loaded: {})",
+                module_loaded("_nvngx.dll"),
+                module_loaded("nvngx_dlss.dll")
+            ));
             return None;
         }
         if props.is_null() || count == 0 {
@@ -363,10 +379,15 @@ mod ngx {
             let mut props: *mut vk::ExtensionProperties = ptr::null_mut();
             // SAFETY: valid discovery info and out-pointers per `nvsdk_ngx_vk.h`.
             let r = unsafe {
-                NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(info, &raw mut count, &raw mut props)
+                NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(
+                    info,
+                    &raw mut count,
+                    &raw mut props,
+                )
             };
             collect(r, count, props)
         })
+        .or_else(|| Some(fallback(false)))
     }
 
     /// NGX DLSS-SR device extensions for `physical_device` (`None` when the query fails).
@@ -389,5 +410,6 @@ mod ngx {
             };
             collect(r, count, props)
         })
+        .or_else(|| Some(fallback(true)))
     }
 }

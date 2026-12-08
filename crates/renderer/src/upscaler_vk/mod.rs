@@ -2,11 +2,21 @@
 #![allow(unsafe_code)]
 
 mod dispatch;
+mod dlss_ngx;
 pub mod ffx_abi;
 mod fsr3_ffx;
 mod loader;
+#[cfg(all(windows, has_dlss_sdk))]
+pub(crate) mod ngx_abi;
 
+pub use dlss_ngx::{DlssProbe, dlss_available, probe as probe_dlss};
 pub use fsr3_ffx::{FfxDispatchInputs, FfxUpscaler, depth_range_from_projection};
+
+/// True when the official AMD FSR 3.1 backend is usable (alias of [`official_fsr_available`]).
+#[must_use]
+pub fn fsr3_available() -> bool {
+    official_fsr_available()
+}
 
 /// True when the official FFX loader DLL could be loaded on this machine.
 #[must_use]

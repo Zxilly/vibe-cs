@@ -111,12 +111,15 @@ impl TemporalHistory {
         let unjittered_vp = cam.view_proj;
         let prev_vp = if reset { unjittered_vp } else { self.prev_unjittered_vp.unwrap_or(unjittered_vp) };
         let jitter = jitter_offset(self.frame_index, jitter_phase_count(ratio));
+        let unjittered_proj = cam.proj;
         cam.proj = jitter_projection(cam.proj, jitter, viewport_px[0], viewport_px[1]);
         cam.view_proj = cam.proj * cam.view;
         self.prev_key = Some(key);
         self.prev_unjittered_vp = Some(unjittered_vp);
         let frame = Fsr3Frame {
             jitter_px: jitter,
+            proj: unjittered_proj,
+            fov_y_rad: cam.fov_y_rad,
             unjittered_view_proj: unjittered_vp,
             prev_unjittered_view_proj: prev_vp,
             eye: key.eye,

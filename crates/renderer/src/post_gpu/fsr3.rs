@@ -1,12 +1,17 @@
-//! FSR 3-style temporal super resolution: display-res ping-pong HDR history + compute accumulator,
-//! followed by the shared FSR 1 RCAS sharpening pass.
+//! FSR 3 temporal super resolution through the official AMD FidelityFX upscaler (Vulkan FFX API).
+//! Falls back to FSR 1 (`run_fsr1_pass`) when the FFX DLLs or a Vulkan device are unavailable.
+
+use std::sync::Mutex;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
-use super::{Fsr1Uniforms, PostProcessInputs, PostProcessOptions, PostProcessStack, pass_helpers::run_fs_pass};
+use super::{PostProcessInputs, PostProcessOptions, PostProcessStack};
+use crate::upscaler_vk::{self, FfxDispatchInputs, FfxUpscaler, ffx_abi};
 
-const HISTORY_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// Nominal frame delta handed to FFX (ms); the renderer is driven by replay time, not wall time.
+const FRAME_TIME_MS: f32 = 1000.0 / 60.0;
 
 /// Per-frame temporal description produced by the engine jitter stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -15,6 +20,9 @@ pub struct Fsr3Frame {
     pub jitter_px: [f32; 2],
     pub unjittered_view_proj: Mat4,
     pub prev_unjittered_view_proj: Mat4,
+    /// Unjittered projection (near / far / depth direction are derived from it).
+    pub proj: Mat4,
+    pub fov_y_rad: f32,
     pub eye: Vec3,
     /// Discard history and re-initialize from the current upscaled frame.
     pub reset_history: bool,
@@ -34,31 +42,33 @@ struct Fsr3Uniforms {
 
 /// Lazily-created FSR 3 GPU resources (owned by [`PostProcessStack`]).
 pub(super) struct Fsr3State {
-    bgl: wgpu::BindGroupLayout,
-    pipe: wgpu::ComputePipeline,
     buf: wgpu::Buffer,
     sampler: wgpu::Sampler,
     dummy_reactive: wgpu::TextureView,
     inputs_bgl: wgpu::BindGroupLayout,
     inputs_pipe: wgpu::RenderPipeline,
-    history: Vec<(wgpu::Texture, wgpu::TextureView)>,
+    output: Option<(wgpu::Texture, wgpu::TextureView)>,
     size: (u32, u32),
-    /// Index of the history texture written this frame.
-    cur: usize,
+    ffx: Mutex<Option<FfxUpscaler>>,
+    ffx_error: Option<String>,
+    reset: bool,
 }
 
-fn history_tex(device: &wgpu::Device, w: u32, h: u32, i: usize) -> (wgpu::Texture, wgpu::TextureView) {
+fn output_tex(device: &wgpu::Device, w: u32, h: u32) -> (wgpu::Texture, wgpu::TextureView) {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(if i == 0 { "fsr3-history-a" } else { "fsr3-history-b" }),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        label: Some("fsr3-ffx-output"),
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: HISTORY_FORMAT,
+        format: OUTPUT_FORMAT,
         usage: wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::STORAGE_BINDING
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::COPY_DST,
+            | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
@@ -68,73 +78,9 @@ fn history_tex(device: &wgpu::Device, w: u32, h: u32, i: usize) -> (wgpu::Textur
 
 impl Fsr3State {
     pub(super) fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let tex = |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Texture {
-                sample_type,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let float = wgpu::TextureSampleType::Float { filterable: true };
-        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("fsr3-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                tex(1, float),
-                tex(2, wgpu::TextureSampleType::Depth),
-                tex(3, float),
-                tex(4, float),
-                tex(7, float),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 6,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::StorageTexture {
-                        access: wgpu::StorageTextureAccess::WriteOnly,
-                        format: HISTORY_FORMAT,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("fsr3-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/fsr3.wgsl").into()),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("fsr3-layout"),
-            bind_group_layouts: &[Some(&bgl)],
-            immediate_size: 0,
-        });
-        let pipe = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("fsr3-accumulate"),
-            layout: Some(&layout),
-            module: &module,
-            entry_point: Some("cs_accumulate"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("fsr3-uniforms"),
-            size: std::mem::size_of::<Fsr3Uniforms>() as u64,
+            label: Some("fsr3-inputs-ubo"),
+            size: size_of::<Fsr3Uniforms>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
@@ -146,7 +92,11 @@ impl Fsr3State {
         });
         let dummy = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fsr3-reactive-dummy"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -158,34 +108,31 @@ impl Fsr3State {
         queue.write_texture(
             dummy.as_image_copy(),
             &[0u8],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(1), rows_per_image: Some(1) },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(1),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
         let dummy_reactive = dummy.create_view(&wgpu::TextureViewDescriptor::default());
         let (inputs_bgl, inputs_pipe) = super::fsr3_inputs::build_pipeline(device);
         Self {
-            bgl,
-            pipe,
             buf,
             sampler,
             dummy_reactive,
             inputs_bgl,
             inputs_pipe,
-            history: Vec::new(),
+            output: None,
             size: (0, 0),
-            cur: 0,
+            ffx: Mutex::new(None),
+            ffx_error: None,
+            reset: true,
         }
-    }
-
-    /// Ensures display-res history targets; returns `true` if they were (re)allocated.
-    fn ensure(&mut self, device: &wgpu::Device, w: u32, h: u32) -> bool {
-        if self.size == (w, h) && self.history.len() == 2 {
-            return false;
-        }
-        self.history = (0..2).map(|i| history_tex(device, w, h, i)).collect();
-        self.size = (w, h);
-        self.cur = 0;
-        true
     }
 }
 
@@ -200,42 +147,91 @@ impl PostProcessStack {
         self.fsr3_force_reset = true;
     }
 
-    /// Prepares FSR 3 resources and flips the history ping-pong. Returns `false` if FSR 3 is inactive.
-    pub(super) fn prepare_fsr3(&mut self, queue: &wgpu::Queue, inputs: &PostProcessInputs<'_>) -> bool {
+    /// Prepares the official FSR context + inputs. Returns `false` (=> FSR 1 fallback) if inactive
+    /// or if the FFX upscaler is unavailable on this device.
+    pub(super) fn prepare_fsr3(
+        &mut self,
+        queue: &wgpu::Queue,
+        inputs: &PostProcessInputs<'_>,
+    ) -> bool {
         if !inputs.quality.fsr3_temporal_active() || inputs.depth_multisampled {
             self.fsr3_force_reset = true;
             return false;
         }
-        let Some(frame) = self.fsr3_frame else { return false };
+        let Some(frame) = self.fsr3_frame else {
+            return false;
+        };
         let device = self.device.clone();
-        let state = self.fsr3.get_or_insert_with(|| Fsr3State::new(&device, queue));
-        let realloc = state.ensure(&device, inputs.output_width.max(1), inputs.output_height.max(1));
-        state.cur ^= 1;
-        if let Some(t) = self.targets.as_mut().filter(|t| t.fsr3_motion.is_none() || t.fsr3_reactive.is_none()) {
-            let (motion, reactive) = super::fsr3_inputs::create_targets(&device, t.render_w, t.render_h);
+        let state = self
+            .fsr3
+            .get_or_insert_with(|| Fsr3State::new(&device, queue));
+        if state.ffx_error.is_some() {
+            return false;
+        }
+        let (out_w, out_h) = (inputs.output_width.max(1), inputs.output_height.max(1));
+        let render = (inputs.render_width.max(1), inputs.render_height.max(1));
+        let mut realloc = false;
+        if state.size != (out_w, out_h) || state.output.is_none() {
+            state.output = Some(output_tex(&device, out_w, out_h));
+            state.size = (out_w, out_h);
+            realloc = true;
+        }
+        let (_, _, inverted) = upscaler_vk::depth_range_from_projection(&frame.proj);
+        let mut flags = ffx_abi::FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE
+            | ffx_abi::FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+        if inverted {
+            flags |= ffx_abi::FFX_UPSCALE_ENABLE_DEPTH_INVERTED;
+        }
+        let ffx = state
+            .ffx
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ffx.as_ref().is_none_or(|f| {
+            f.max_render != render || f.display != (out_w, out_h) || f.flags != flags
+        }) {
+            *ffx = None;
+            match FfxUpscaler::new(&device, render, (out_w, out_h), flags) {
+                Ok(f) => *ffx = Some(f),
+                Err(e) => {
+                    tracing::warn!(error = %e, "official AMD FSR unavailable; using FSR 1");
+                    state.ffx_error = Some(e);
+                    return false;
+                }
+            }
+            realloc = true;
+        }
+        if let Some(t) = self
+            .targets
+            .as_mut()
+            .filter(|t| t.fsr3_motion.is_none() || t.fsr3_reactive.is_none())
+        {
+            let (motion, reactive) =
+                super::fsr3_inputs::create_targets(&device, t.render_w, t.render_h);
             t.fsr3_motion = Some(motion);
             t.fsr3_reactive = Some(reactive);
         }
         let reset = frame.reset_history || realloc || self.fsr3_force_reset;
         self.fsr3_force_reset = false;
+        state.reset = reset;
         let u = Fsr3Uniforms {
             inv_vp: frame.unjittered_view_proj.inverse().to_cols_array_2d(),
             prev_vp: frame.prev_unjittered_view_proj.to_cols_array_2d(),
             eye: [frame.eye.x, frame.eye.y, frame.eye.z, 1.0],
-            sizes: [
-                inputs.render_width as f32,
-                inputs.render_height as f32,
-                inputs.output_width as f32,
-                inputs.output_height as f32,
+            sizes: [render.0 as f32, render.1 as f32, out_w as f32, out_h as f32],
+            jitter: [
+                frame.jitter_px[0],
+                frame.jitter_px[1],
+                if reset { 1.0 } else { 0.0 },
+                1.0,
             ],
-            jitter: [frame.jitter_px[0], frame.jitter_px[1], if reset { 1.0 } else { 0.0 }, 1.0],
             aperture: inputs.aperture,
         };
         queue.write_buffer(&state.buf, 0, bytemuck::bytes_of(&u));
         true
     }
 
-    /// Runs the temporal accumulator + RCAS; returns the display-res HDR view for composite.
+    /// Builds motion / reactive inputs and runs the official FSR dispatch (with built-in RCAS);
+    /// returns the display-res HDR view for composite.
     pub(super) fn run_fsr3_pass<'a>(
         &'a self,
         encoder: &mut wgpu::CommandEncoder,
@@ -245,14 +241,15 @@ impl PostProcessStack {
     ) -> &'a wgpu::TextureView {
         let state = self.fsr3.as_ref().expect("fsr3 prepared");
         let targets = self.targets.as_ref().expect("targets initialized");
-        let device = &self.device;
-        let (out_view, prev_view) = (&state.history[state.cur].1, &state.history[state.cur ^ 1].1);
-        let (Some(motion), Some(reactive_t)) = (&targets.fsr3_motion, &targets.fsr3_reactive) else {
+        let frame = self.fsr3_frame.expect("fsr3 frame installed");
+        let (Some(motion), Some(reactive), Some((out_tex, out_view))) =
+            (&targets.fsr3_motion, &targets.fsr3_reactive, &state.output)
+        else {
             unreachable!("fsr3 inputs prepared")
         };
         super::fsr3_inputs::run_inputs_pass(
             encoder,
-            device,
+            &self.device,
             &state.inputs_bgl,
             &state.inputs_pipe,
             &super::fsr3_inputs::InputsPassViews {
@@ -261,57 +258,61 @@ impl PostProcessStack {
                 reactive_src: options.fire_bloom_view.unwrap_or(&state.dummy_reactive),
                 sampler: &state.sampler,
                 motion_out: &motion.view,
-                reactive_out: &reactive_t.view,
+                reactive_out: &reactive.view,
             },
         );
-        let reactive = &reactive_t.view;
-        let tv = wgpu::BindingResource::TextureView;
-        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("fsr3-bg"),
-            layout: &state.bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: state.buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: tv(inputs.hdr_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: tv(inputs.depth_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: tv(prev_view) },
-                wgpu::BindGroupEntry { binding: 4, resource: tv(reactive) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&state.sampler) },
-                wgpu::BindGroupEntry { binding: 6, resource: tv(out_view) },
-                wgpu::BindGroupEntry { binding: 7, resource: tv(&motion.view) },
-            ],
+        let (near, far, _) = upscaler_vk::depth_range_from_projection(&frame.proj);
+        let dispatch = FfxDispatchInputs {
+            color: inputs.hdr_view.texture(),
+            depth: inputs.depth_view.texture(),
+            motion: &motion.tex,
+            reactive: &reactive.tex,
+            output: out_tex,
+            jitter_px: frame.jitter_px,
+            motion_vector_scale: [inputs.render_width as f32, inputs.render_height as f32],
+            render_size: (inputs.render_width, inputs.render_height),
+            sharpness: inputs.quality.fsr_sharpness.clamp(0.0, 1.0),
+            frame_time_ms: FRAME_TIME_MS,
+            reset: state.reset,
+            camera_near: near,
+            camera_far: far,
+            fov_y_rad: frame.fov_y_rad,
+        };
+        let mut ffx = state
+            .ffx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let result = ffx.as_mut().map_or(Err("ffx context missing".into()), |f| {
+            f.dispatch(queue, encoder, &dispatch)
         });
-        {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("fsr3-accumulate"),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&state.pipe);
-            pass.set_bind_group(0, &bg, &[]);
-            pass.dispatch_workgroups(state.size.0.div_ceil(8), state.size.1.div_ceil(8), 1);
+        match result {
+            Ok(()) => out_view,
+            Err(e) => {
+                tracing::error!(error = %e, "official AMD FSR dispatch failed; FSR 1 this frame");
+                drop(ffx);
+                self.run_fsr1_pass(encoder, queue, inputs)
+            }
         }
-        let sharpness = inputs.quality.fsr_sharpness.clamp(0.0, 1.0);
-        if sharpness <= 0.01 {
-            return out_view;
-        }
-        let fsr_u = Fsr1Uniforms { params: [sharpness, 0.0, 0.0, 0.0] };
-        queue.write_buffer(&self.fsr1_buf, 0, bytemuck::bytes_of(&fsr_u));
-        let rcas_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("fsr3-rcas-bg"),
-            layout: &self.fsr1_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.fsr1_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: tv(out_view) },
-            ],
-        });
-        run_fs_pass(encoder, "fsr3-rcas", &targets.fsr_rcas.view, &self.fsr1_rcas_pipe, &[&rcas_bg]);
-        &targets.fsr_rcas.view
+    }
+
+    /// Provider version string of the live official FSR context (if any).
+    #[must_use]
+    pub fn fsr3_provider_version(&self) -> Option<String> {
+        let state = self.fsr3.as_ref()?;
+        let ffx = state
+            .ffx
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        ffx.as_ref().map(|f| f.provider_version.clone())
     }
 }
 
 #[cfg(test)]
 impl PostProcessStack {
-    /// Display-res HDR history texture written by the most recent FSR 3 frame.
+    /// Display-res HDR output texture written by the most recent official FSR frame.
     pub(super) fn fsr3_history_texture(&self) -> Option<&wgpu::Texture> {
-        self.fsr3.as_ref().map(|s| &s.history[s.cur].0)
+        self.fsr3
+            .as_ref()
+            .and_then(|s| s.output.as_ref().map(|(t, _)| t))
     }
 }

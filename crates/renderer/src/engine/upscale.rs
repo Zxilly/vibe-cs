@@ -45,7 +45,9 @@ impl RenderQuality {
     /// True when the FSR 3 temporal accumulator drives the upscale.
     #[must_use]
     pub fn fsr3_temporal_active(&self) -> bool {
-        self.fsr_mode != FsrMode::Off && self.upscaler_method == UpscalerMethod::Temporal
+        self.fsr_mode != FsrMode::Off
+            && self.upscaler_method == UpscalerMethod::Temporal
+            && crate::upscaler_vk::official_fsr_available()
     }
 
     /// Effective display / render ratio for the current settings.

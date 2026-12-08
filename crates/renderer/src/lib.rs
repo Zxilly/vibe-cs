@@ -27,6 +27,7 @@ pub mod ragdoll;
 pub mod scene;
 pub mod shadows_gpu;
 pub mod smoke_gpu;
+pub mod upscaler_vk;
 pub mod viewmodel_gpu;
 
 pub use camera::{

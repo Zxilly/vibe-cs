@@ -50,8 +50,13 @@ pub(super) fn run_inferno_fsr3_quality(
     for _ in 0..3 {
         let _ = engine.render_frame_packet(1280, 720, 0.016);
     }
-    // 10 Halton-jittered temporal frames (accumulating history), timed.
-    let fsr_ms = steady_ms(engine, 10);
+    // 20 Halton-jittered temporal frames through the official AMD FidelityFX upscaler, timed.
+    let fsr_ms = steady_ms(engine, 20);
+    eprintln!(
+        "[INFERNO FSR3] official AMD FidelityFX provider version: {} (dispatches, resets)={:?}",
+        crate::upscaler_vk::last_provider_version().unwrap_or_else(|| "NONE (FSR 1 fallback)".into()),
+        crate::upscaler_vk::dispatch_stats()
+    );
     let fsr_png = out_dir.join("verify_inferno_fsr3_quality.png");
     engine.render_headless_png(1280, 720, &fsr_png).expect("render verify_inferno_fsr3_quality.png");
     engine.set_quality_for(DEFAULT_VIEWPORT_ID, native_quality);

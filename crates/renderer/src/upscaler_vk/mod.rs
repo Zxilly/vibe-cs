@@ -1,0 +1,42 @@
+//! Official AMD FidelityFX upscaler backend (FFX API, Vulkan). All `unsafe` FFI lives here.
+#![allow(unsafe_code)]
+
+mod dispatch;
+pub mod ffx_abi;
+mod fsr3_ffx;
+mod loader;
+
+pub use fsr3_ffx::{FfxDispatchInputs, FfxUpscaler, depth_range_from_projection};
+
+/// True when the official FFX loader DLL could be loaded on this machine.
+#[must_use]
+pub fn official_fsr_available() -> bool {
+    loader::library().is_some()
+}
+
+static LAST_PROVIDER: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Provider version string of the most recently created official FSR context.
+#[must_use]
+pub fn last_provider_version() -> Option<String> {
+    LAST_PROVIDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone()
+}
+
+fn record_provider_version(v: &str) {
+    *LAST_PROVIDER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(v.to_owned());
+}
+
+static DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static RESETS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `(official FSR dispatches, of which history resets)` since process start.
+#[must_use]
+pub fn dispatch_stats() -> (u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (DISPATCHES.load(Relaxed), RESETS.load(Relaxed))
+}

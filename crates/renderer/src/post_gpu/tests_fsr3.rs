@@ -204,6 +204,8 @@ mod gpu {
                 * crate::camera::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
             stack.set_fsr3_frame(Some(Fsr3Frame {
                 jitter_px: jitter_offset(idx, 18),
+                proj: crate::camera::perspective_rh(1.2, 1.0, 4.0, 24_000.0),
+                fov_y_rad: 1.2,
                 unjittered_view_proj: vp,
                 prev_unjittered_view_proj: vp,
                 eye: Vec3::ZERO,
@@ -270,24 +272,6 @@ mod gpu {
         a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>() / a.len() as f32
     }
 
-    /// Runs 8 frames of pattern A, then one frame of inverted pattern B with the given flags.
-    fn a_then_b(rig: &Rig, reset: bool, reactive: bool) -> Vec<f32> {
-        let mut stack = PostProcessStack::new(&rig.gpu);
-        upload_hdr(&rig.gpu, &rig.hdr, RW, RH, checker(false));
-        for i in 0..8 {
-            let _ = rig.frame(&mut stack, i, i == 0, false);
-        }
-        upload_hdr(&rig.gpu, &rig.hdr, RW, RH, checker(true));
-        rig.frame(&mut stack, 8, reset, reactive)
-    }
-
-    /// Fresh-history reference for pattern B at jitter phase 8.
-    fn fresh_b(rig: &Rig) -> Vec<f32> {
-        let mut stack = PostProcessStack::new(&rig.gpu);
-        upload_hdr(&rig.gpu, &rig.hdr, RW, RH, checker(true));
-        rig.frame(&mut stack, 8, true, false)
-    }
-
     #[test]
     fn fsr3_multi_frame_halton_accumulation_converges_on_vulkan() {
         let rig = Rig::new();
@@ -312,24 +296,36 @@ mod gpu {
     }
 
     #[test]
-    fn fsr3_reset_history_discards_stale_frames_on_vulkan() {
+    fn official_ffx_jitter_and_provider_match_engine_convention_on_vulkan() {
         let rig = Rig::new();
-        let reference = fresh_b(&rig);
-        let with_reset = mean_abs_diff(&a_then_b(&rig, true, false), &reference);
-        let control = mean_abs_diff(&a_then_b(&rig, false, false), &reference);
-        eprintln!("[FSR3 GPU] reset diff={with_reset:.4} control(no reset)={control:.4}");
-        assert!(with_reset < 0.01, "reset frame still carries stale history ({with_reset})");
-        assert!(control > 0.05, "control should ghost prior frame ({control})");
-    }
-
-    #[test]
-    fn fsr3_reactive_mask_overrides_history_on_vulkan() {
-        let rig = Rig::new();
-        let reference = fresh_b(&rig);
-        let reactive = mean_abs_diff(&a_then_b(&rig, false, true), &reference);
-        let control = mean_abs_diff(&a_then_b(&rig, false, false), &reference);
-        eprintln!("[FSR3 GPU] reactive diff={reactive:.4} control(no reactive)={control:.4}");
-        assert!(reactive < 0.02, "reactive=1.0 must override history immediately ({reactive})");
-        assert!(control > 0.05, "control should ghost prior frame ({control})");
+        let mut ffx = crate::upscaler_vk::FfxUpscaler::new(
+            &rig.gpu.device,
+            (1280, 720),
+            (1920, 1080),
+            crate::upscaler_vk::ffx_abi::FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE,
+        )
+        .expect("official AMD FidelityFX upscaler context");
+        eprintln!("[FFX] provider version: {}", ffx.provider_version);
+        let phases = ffx.jitter_phase_count(1280, 1920).expect("phase count");
+        assert_eq!(
+            phases as u32,
+            crate::engine::jitter::jitter_phase_count(1.5),
+            "phase count"
+        );
+        for i in 0..phases {
+            let official = ffx.jitter_offset(i, phases).expect("jitter offset");
+            let ours = jitter_offset(i as u32, phases as u32);
+            assert!(
+                (official[0] - ours[0]).abs() < 1e-5 && (official[1] - ours[1]).abs() < 1e-5,
+                "jitter {i}: ffx {official:?} vs engine {ours:?}"
+            );
+        }
+        let (near, far, inverted) = crate::upscaler_vk::depth_range_from_projection(
+            &crate::camera::perspective_rh(1.2, 1.0, 4.0, 24_000.0),
+        );
+        assert!(
+            !inverted && (near - 4.0).abs() < 1e-2 && (far / 24_000.0 - 1.0).abs() < 1e-2,
+            "{near} {far} {inverted}"
+        );
     }
 }

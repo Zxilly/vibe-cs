@@ -170,6 +170,8 @@ pub(super) enum ModelRef {
 pub(super) struct QueuedCosmetic {
     pub(super) model: ModelRef,
     pub(super) base_slot: u32,
+    pub(super) bone_count: u32,
+    pub(super) entity_key: u64,
 }
 
 pub(super) struct OwnedSmokeVoxelCaster {

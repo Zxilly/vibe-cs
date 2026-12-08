@@ -74,10 +74,18 @@ pub struct ViewmodelRenderer {
     pub(super) frame_buf: wgpu::Buffer,
     pub(super) shadow_frame_buf: wgpu::Buffer,
     pub(super) skin_buf: wgpu::Buffer,
+    pub(super) prev_skin_buf: wgpu::Buffer,
     pub(super) skin_capacity: usize,
     pub(super) shadow_frame_bg: wgpu::BindGroup,
     pub(super) frame_bg: wgpu::BindGroup,
     pub(super) bone_scratch: Vec<[[f32; 4]; 4]>,
+    pub(super) prev_bones: Vec<[[f32; 4]; 4]>,
+    pub(super) cur_proj: Mat4,
+    pub(super) prev_proj_frame: Mat4,
+    pub(super) prev_proj_next: Mat4,
+    pub(super) prev_weapon_item: Option<u16>,
+    pub(super) prev_left_handed: bool,
+    pub(super) motion_reset_pending: bool,
     pub(super) frame_uniforms: ActorPbrFrameUniforms,
     pub(super) shadow_uniforms: ActorPbrFrameUniforms,
 }
@@ -165,6 +173,11 @@ impl ViewmodelRenderer {
         let init_bones = vec![Mat4::IDENTITY.to_cols_array_2d(); skin_capacity];
         let skin_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("viewmodel-skin-bones"),
+            contents: bytemuck::cast_slice(&init_bones),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        });
+        let prev_skin_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("viewmodel-prev-skin-bones"),
             contents: bytemuck::cast_slice(&init_bones),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
         });
@@ -258,13 +271,37 @@ impl ViewmodelRenderer {
             frame_buf,
             shadow_frame_buf,
             skin_buf,
+            prev_skin_buf,
             skin_capacity,
             shadow_frame_bg,
             frame_bg,
             bone_scratch: Vec::with_capacity(256),
+            prev_bones: Vec::new(),
+            cur_proj: Mat4::IDENTITY,
+            prev_proj_frame: Mat4::IDENTITY,
+            prev_proj_next: Mat4::IDENTITY,
+            prev_weapon_item: None,
+            prev_left_handed: false,
+            motion_reset_pending: true,
             frame_uniforms,
             shadow_uniforms,
         }
+    }
+
+    /// Resets previous-frame viewmodel bones/projection on camera cut or temporal reset.
+    pub fn reset_motion_history(&mut self) {
+        self.motion_reset_pending = true;
+    }
+
+    /// Returns `(cur_bones, prev_bones, cur_proj, prev_proj)` when the viewmodel rendered this frame.
+    #[must_use]
+    pub fn motion_state(&self) -> Option<(&wgpu::Buffer, &wgpu::Buffer, Mat4, Mat4)> {
+        self.visible.then_some((
+            &self.skin_buf,
+            &self.prev_skin_buf,
+            self.cur_proj,
+            self.prev_proj_frame,
+        ))
     }
 
     /// Returns the dimensions of the dedicated viewmodel self-shadow depth map.

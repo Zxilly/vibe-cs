@@ -14,6 +14,7 @@ struct Fsr3Uniforms {
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
 @group(0) @binding(2) var reactive_src: texture_2d<f32>;
 @group(0) @binding(3) var lin_samp: sampler;
+@group(0) @binding(4) var smoke_src: texture_2d<f32>;
 
 struct VsOut { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 
@@ -60,11 +61,13 @@ fn fs_main(in: VsOut) -> FsOut {
     }
     var mv = prev_uv - cuv;
     if (!all(mv == mv) || any(abs(mv) > vec2<f32>(4.0))) { mv = vec2<f32>(4.0); }
-    // Reactive: fire / HE / high-energy VFX radiance -> immediate history override.
+    // Reactive: fire / HE radiance + volumetric smoke coverage -> history reactivity.
     let fire = textureSampleLevel(reactive_src, lin_samp, in.uv, 0.0).rgb;
     let e = max(dot(fire, vec3<f32>(0.2126, 0.7152, 0.0722)), 0.0) * u.jitter.w;
+    let fire_reactive = clamp(1.0 - exp(-2.0 * e), 0.0, 1.0);
+    let smoke_alpha = clamp(textureSampleLevel(smoke_src, lin_samp, in.uv, 0.0).a, 0.0, 1.0);
     var out: FsOut;
     out.motion = mv;
-    out.reactive = clamp(1.0 - exp(-2.0 * e), 0.0, 1.0);
+    out.reactive = clamp(max(fire_reactive, smoke_alpha * 0.9), 0.0, 1.0);
     return out;
 }

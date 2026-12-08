@@ -73,6 +73,8 @@ pub struct ViewportSession {
     pub(super) last_round_decal_revision: Option<u64>,
     /// Last full round-decal event list received from the frontend, keyed by revision.
     /// The frontend only re-sends the (potentially large) list when the revision changes.
+    /// Previous-frame skinned bone palettes per 3P entity key for temporal motion vectors.
+    pub(super) prev_actor_bones: HashMap<u64, Vec<[[f32; 4]; 4]>>,
     pub(super) cached_round_decal_events: Vec<RenderCombatEvent>,
     pub(super) cached_round_decal_revision: Option<u64>,
 }
@@ -160,6 +162,7 @@ impl ViewportSession {
             death_ticks: HashMap::new(),
             last_emitted_event_tick: f64::NEG_INFINITY,
             last_round_decal_revision: None,
+            prev_actor_bones: HashMap::new(),
             cached_round_decal_events: Vec::new(),
             cached_round_decal_revision: None,
         }

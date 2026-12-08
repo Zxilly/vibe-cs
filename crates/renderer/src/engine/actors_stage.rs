@@ -201,6 +201,7 @@ impl NativeSceneEngine {
         }
 
         self.queue_world_weapons(snapshot, &mut queued_draws);
+        self.build_prev_actor_bones(viewport_id, &queued_draws);
         self.upload_actor_bones();
 
         ActorStageOutput {
@@ -212,6 +213,32 @@ impl NativeSceneEngine {
             player_muzzle_transforms,
             emitted_mag_drops,
         }
+    }
+
+    fn build_prev_actor_bones(&mut self, viewport_id: &str, queued_draws: &[QueuedCosmetic]) {
+        self.prev_actor_bones_scratch.clear();
+        self.prev_actor_bones_scratch
+            .resize(self.actor_bones_scratch.len(), [[0.0; 4]; 4]);
+        let session = self.sessions.get_mut(viewport_id).expect("session exists");
+        if session.temporal.current.is_some_and(|f| f.reset_history) {
+            session.prev_actor_bones.clear();
+        }
+        let mut next_prev = HashMap::with_capacity(queued_draws.len());
+        for q in queued_draws {
+            let start = q.base_slot as usize;
+            let end = start + q.bone_count as usize;
+            let Some(cur_slice) = self.actor_bones_scratch.get(start..end) else {
+                continue;
+            };
+            let prev_slice = session
+                .prev_actor_bones
+                .get(&q.entity_key)
+                .filter(|p| p.len() == cur_slice.len())
+                .map_or(cur_slice, Vec::as_slice);
+            self.prev_actor_bones_scratch[start..end].copy_from_slice(prev_slice);
+            next_prev.insert(q.entity_key, cur_slice.to_vec());
+        }
+        session.prev_actor_bones = next_prev;
     }
 }
 

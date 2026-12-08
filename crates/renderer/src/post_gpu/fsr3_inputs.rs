@@ -45,6 +45,7 @@ pub(super) fn build_pipeline(device: &wgpu::Device) -> (wgpu::BindGroupLayout, w
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            tex(4, wgpu::TextureSampleType::Float { filterable: true }),
         ],
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -93,6 +94,7 @@ pub(super) struct InputsPassViews<'a> {
     pub uniforms: &'a wgpu::Buffer,
     pub depth: &'a wgpu::TextureView,
     pub reactive_src: &'a wgpu::TextureView,
+    pub smoke_src: &'a wgpu::TextureView,
     pub sampler: &'a wgpu::Sampler,
     pub motion_out: &'a wgpu::TextureView,
     pub reactive_out: &'a wgpu::TextureView,
@@ -115,6 +117,7 @@ pub(super) fn run_inputs_pass(
             wgpu::BindGroupEntry { binding: 1, resource: tv(v.depth) },
             wgpu::BindGroupEntry { binding: 2, resource: tv(v.reactive_src) },
             wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(v.sampler) },
+            wgpu::BindGroupEntry { binding: 4, resource: tv(v.smoke_src) },
         ],
     });
     let att = |view| {

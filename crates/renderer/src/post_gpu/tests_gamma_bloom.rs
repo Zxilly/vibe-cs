@@ -155,12 +155,12 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
     let mid_bright = run_center_rgb(
         &mut stack,
         &base_inputs,
-        &PostProcessOptions { full_screen_gamma: 1.2, fire_bloom_view: None },
+        &PostProcessOptions { full_screen_gamma: 1.2, ..PostProcessOptions::default() },
     );
     let mid_dark = run_center_rgb(
         &mut stack,
         &base_inputs,
-        &PostProcessOptions { full_screen_gamma: 3.4, fire_bloom_view: None },
+        &PostProcessOptions { full_screen_gamma: 3.4, ..PostProcessOptions::default() },
     );
     assert!(
         mid_bright[0] > mid_default[0] + 15 && mid_default[0] > mid_dark[0] + 15,
@@ -179,6 +179,7 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
         &PostProcessOptions {
             full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
             fire_bloom_view: Some(&fire_view),
+            ..PostProcessOptions::default()
         },
     );
     assert_eq!(no_fire, [0, 0, 0], "dark scene without fire bloom must be black");

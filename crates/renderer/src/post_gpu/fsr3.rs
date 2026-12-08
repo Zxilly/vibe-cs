@@ -138,17 +138,17 @@ impl Fsr3State {
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
+            format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
             texture_binding_view_dimension: None,
         });
         queue.write_texture(
             dummy.as_image_copy(),
-            &[0u8],
+            &[0u8, 0, 0, 0],
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(1),
+                bytes_per_row: Some(4),
                 rows_per_image: Some(1),
             },
             wgpu::Extent3d {
@@ -313,15 +313,19 @@ impl PostProcessStack {
         true
     }
 
-    /// Builds motion / reactive inputs and runs the active temporal upscaler (NVIDIA DLSS 4 with
-    /// optional RCAS, or AMD FSR 3.1 with built-in RCAS); returns the display-res HDR view.
-    pub(super) fn run_fsr3_pass<'a>(
+    /// Builds motion / reactive inputs, invokes `draw_dynamic_motion` to stamp per-object actor &
+    /// viewmodel motion vectors, and runs the active temporal upscaler (NVIDIA DLSS 4 or AMD FSR 3.1).
+    pub(super) fn run_fsr3_pass<'a, F>(
         &'a self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         inputs: &PostProcessInputs<'a>,
         options: &PostProcessOptions<'a>,
-    ) -> &'a wgpu::TextureView {
+        draw_dynamic_motion: F,
+    ) -> &'a wgpu::TextureView
+    where
+        F: FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+    {
         let state = self.fsr3.as_ref().expect("fsr3 prepared");
         let targets = self.targets.as_ref().expect("targets initialized");
         let frame = self.fsr3_frame.expect("fsr3 frame installed");
@@ -330,6 +334,11 @@ impl PostProcessStack {
         else {
             unreachable!("fsr3 inputs prepared")
         };
+        let fire_reactive = options
+            .reactive_fire_view
+            .or(options.fire_bloom_view)
+            .unwrap_or(&state.dummy_reactive);
+        let smoke_reactive = options.reactive_smoke_view.unwrap_or(&state.dummy_reactive);
         super::fsr3_inputs::run_inputs_pass(
             encoder,
             &self.device,
@@ -338,12 +347,14 @@ impl PostProcessStack {
             &super::fsr3_inputs::InputsPassViews {
                 uniforms: &state.buf,
                 depth: inputs.depth_view,
-                reactive_src: options.fire_bloom_view.unwrap_or(&state.dummy_reactive),
+                reactive_src: fire_reactive,
+                smoke_src: smoke_reactive,
                 sampler: &state.sampler,
                 motion_out: &motion.view,
                 reactive_out: &reactive.view,
             },
         );
+        draw_dynamic_motion(encoder, &motion.view);
         if state.active == ActiveBackend::Dlss {
             let dlss_in = DlssDispatchInputs {
                 color_view: inputs.hdr_view,

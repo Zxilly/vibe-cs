@@ -114,6 +114,13 @@ impl NativeSceneEngine {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        let prev_actor_bones_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("actor-prev-skin-bones"),
+            size: (initial_bone_cap * std::mem::size_of::<[[f32; 4]; 4]>()) as u64,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let actor_motion = crate::post_gpu::ActorMotionPass::new(&gpu.device);
 
         let actor_frame_bg = build_actor_frame_bg(
             &gpu.device,
@@ -175,8 +182,11 @@ impl NativeSceneEngine {
             fallback_actor_lighting,
             actor_frame_uniform_buf,
             actor_bones_buf,
+            prev_actor_bones_buf,
             actor_bones_cap: initial_bone_cap,
             actor_bones_scratch: Vec::with_capacity(initial_bone_cap),
+            prev_actor_bones_scratch: Vec::with_capacity(initial_bone_cap),
+            actor_motion,
             actor_frame_bg,
             actor_shadow_skin_bg,
             dummy_depth_view,

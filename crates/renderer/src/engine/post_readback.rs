@@ -5,7 +5,7 @@ use std::{path::Path, time::Instant};
 use crate::{
     camera::CameraMatrices,
     map_lighting_gpu::BatchVisibilityResult,
-    post_gpu::{DEFAULT_FULL_SCREEN_GAMMA, PostProcessInputs, PostProcessOptions},
+    post_gpu::{DEFAULT_FULL_SCREEN_GAMMA, DynamicMotionPass, PostProcessInputs, PostProcessOptions},
     shadows_gpu::ShadowCosmeticDraw,
     smoke_gpu::SmokeRenderParams,
     viewmodel_gpu::PovOverlayState,
@@ -13,9 +13,10 @@ use crate::{
 
 use super::{
     NativeSceneEngine,
+    cosmetics::resolve_model_ref_parts,
     render_pass::{BatchFilter, draw_cosmetic_actors, draw_extended_batch_list},
     shadows_viewmodel_stage::MapLightingSummary,
-    types::{ApertureRect, FrameTiming, ModelRef, RenderQuality},
+    types::{ApertureRect, FrameTiming, ModelRef, QueuedCosmetic, RenderQuality},
     uniforms_stage::FrameDrawPrep,
 };
 
@@ -164,13 +165,12 @@ impl NativeSceneEngine {
             }
         }
 
-        // Pass 3b: Isolated smoke-occluded fire bloom pass (`P1-13`) into quarter-res HDR target.
-        let has_fire_bloom = quality.bloom_enabled && !session.fire_system.particles().is_empty();
-        if has_fire_bloom {
-            let fb_w = targets.fire_bloom_width;
-            let fb_h = targets.fire_bloom_height;
-            let scale_x = fb_w as f32 / render_w as f32;
-            let scale_y = fb_h as f32 / render_h as f32;
+        // Pass 3b: Isolated smoke-occluded fire target (for bloom and/or temporal reactive mask).
+        let has_fire_reactive = (quality.bloom_enabled || quality.temporal_upscaler_active())
+            && !session.fire_system.particles().is_empty();
+        if has_fire_reactive {
+            let (fb_w, fb_h) = (targets.fire_bloom_width, targets.fire_bloom_height);
+            let (scale_x, scale_y) = (fb_w as f32 / render_w as f32, fb_h as f32 / render_h as f32);
             let bvp_x = (aperture.vp_x as f32 * scale_x).floor() as u32;
             let bvp_y = (aperture.vp_y as f32 * scale_y).floor() as u32;
             let bvp_w = ((aperture.vp_w as f32 * scale_x).round() as u32)
@@ -183,22 +183,12 @@ impl NativeSceneEngine {
                     view: &targets.fire_bloom_view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
                 })],
                 depth_stencil_attachment: None,
                 ..Default::default()
             });
-            pass.set_viewport(
-                bvp_x as f32,
-                bvp_y as f32,
-                bvp_w as f32,
-                bvp_h as f32,
-                0.0,
-                1.0,
-            );
+            pass.set_viewport(bvp_x as f32, bvp_y as f32, bvp_w as f32, bvp_h as f32, 0.0, 1.0);
             pass.set_scissor_rect(bvp_x, bvp_y, bvp_w, bvp_h);
             session.fire_system.render_bloom_isolated(&mut pass);
         }
@@ -213,6 +203,7 @@ impl NativeSceneEngine {
         viewport_id: &str,
         cam: &CameraMatrices,
         aperture: ApertureRect,
+        clip_plane: [f32; 4],
         lighting: &MapLightingSummary,
         quality: RenderQuality,
         render_w: u32,
@@ -223,6 +214,7 @@ impl NativeSceneEngine {
         elapsed_sec: f32,
         dt_sec: f32,
         is_pov: bool,
+        queued_draws: &[QueuedCosmetic],
         pov_arms_ref: Option<&ModelRef>,
         pov_wpn_ref: Option<&ModelRef>,
         pov_overlay_state: &PovOverlayState,
@@ -292,11 +284,33 @@ impl NativeSceneEngine {
             );
         }
 
-        // Pass 5: Full Multi-Pass Post-Processing Stack (SAO + Auto-Exposure + Jimenez Bloom + FSR1 + 3D LUT + Tonemap + Letterbox).
+        // Pass 5: Full Multi-Pass Post-Processing Stack + per-object actor/viewmodel motion vectors.
         {
+            let resolve = |r: &ModelRef| {
+                resolve_model_ref_parts(
+                    self.default_ct_agent.as_ref(),
+                    self.default_t_agent.as_ref(),
+                    &self.default_weapons,
+                    &self.cosmetics_cache,
+                    r,
+                )
+            };
+            let actor_motion_draws: Vec<_> = queued_draws
+                .iter()
+                .filter_map(|q| resolve(&q.model).map(|m| (m, q.base_slot)))
+                .collect();
+            let vm_arms = is_pov.then_some(pov_arms_ref).flatten().and_then(resolve);
+            let vm_wpn = is_pov.then_some(pov_wpn_ref).flatten().and_then(resolve);
+            let actor_motion = &self.actor_motion;
+            let gpu = &self.gpu;
+            let cur_bones_buf = &self.actor_bones_buf;
+            let prev_bones_buf = &self.prev_actor_bones_buf;
+
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
-            let has_fire_bloom =
-                quality.bloom_enabled && !session.fire_system.particles().is_empty();
+            let has_fire_particles = !session.fire_system.particles().is_empty();
+            let has_fire_bloom = quality.bloom_enabled && has_fire_particles;
+            let has_fire_reactive =
+                (quality.bloom_enabled || quality.temporal_upscaler_active()) && has_fire_particles;
             let targets = session.targets.as_ref().expect("targets initialized");
             let post_inputs = PostProcessInputs {
                 hdr_view: &targets.resolve_hdr_view,
@@ -324,14 +338,57 @@ impl NativeSceneEngine {
             let post_options = PostProcessOptions {
                 full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
                 fire_bloom_view: has_fire_bloom.then_some(&targets.fire_bloom_view),
+                reactive_fire_view: has_fire_reactive.then_some(&targets.fire_bloom_view),
+                reactive_smoke_view: session.smoke_system.active_color_view(),
             };
-            session.post.set_fsr3_frame(session.temporal.current);
-            session.post.execute_with_options(
+            let temporal_frame = session.temporal.current;
+            let vm_motion = session.viewmodel.motion_state();
+            let vm_draws: Vec<_> = vm_arms
+                .into_iter()
+                .map(|m| (m, session.viewmodel.arms_base_slot))
+                .chain(vm_wpn.into_iter().map(|m| (m, session.viewmodel.weapon_base_slot)))
+                .collect();
+            let vp_px = (aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
+            session.post.set_fsr3_frame(temporal_frame);
+            session.post.execute_with_options_and_motion(
                 &mut encoder,
-                &self.gpu.queue,
+                &gpu.queue,
                 &post_inputs,
                 &post_options,
                 &targets.output_view,
+                |enc, motion_view| {
+                    let Some(frame) = temporal_frame else { return };
+                    actor_motion.encode(&gpu.device, &gpu.queue, enc, &DynamicMotionPass {
+                        label: "actor-motion-3p",
+                        cur_vp_jittered: cam.view_proj,
+                        cur_vp_unjittered: frame.unjittered_view_proj,
+                        prev_vp_unjittered: frame.prev_unjittered_view_proj,
+                        aperture: aperture.uv,
+                        clip_plane,
+                        viewport_px: vp_px,
+                        cur_bones: cur_bones_buf,
+                        prev_bones: prev_bones_buf,
+                        depth_view: &targets.depth_view,
+                        motion_view,
+                        use_vm_slot: false,
+                    }, &actor_motion_draws);
+                    if let Some((vm_cur, vm_prev, vm_proj, vm_prev_proj)) = vm_motion {
+                        actor_motion.encode(&gpu.device, &gpu.queue, enc, &DynamicMotionPass {
+                            label: "actor-motion-vm",
+                            cur_vp_jittered: vm_proj,
+                            cur_vp_unjittered: vm_proj,
+                            prev_vp_unjittered: vm_prev_proj,
+                            aperture: aperture.uv,
+                            clip_plane: [0.0, -1.0, 0.0, 1e9],
+                            viewport_px: vp_px,
+                            cur_bones: vm_cur,
+                            prev_bones: vm_prev,
+                            depth_view: &targets.vm_depth_view,
+                            motion_view,
+                            use_vm_slot: true,
+                        }, &vm_draws);
+                    }
+                },
             );
 
             // Pass 6: POV Optics (Sniper Scope, AUG/SG553 Red-Dot) & CS2 Flashbang + Afterimage Overlay.

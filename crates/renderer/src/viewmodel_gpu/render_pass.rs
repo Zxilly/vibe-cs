@@ -184,12 +184,19 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
             combined_min.1 = combined_min.1.max(w_bounds.1);
         }
 
-        // Grow GPU bone storage buffer if needed and upload.
+        // Grow GPU bone storage buffers if needed and upload current + previous palettes.
         if self.bone_scratch.len() > self.skin_capacity {
             self.skin_capacity = self.bone_scratch.len().next_power_of_two();
+            let byte_size = (self.skin_capacity * std::mem::size_of::<[[f32; 4]; 4]>()) as u64;
             self.skin_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("viewmodel-skin-bones"),
-                size: (self.skin_capacity * std::mem::size_of::<[[f32; 4]; 4]>()) as u64,
+                size: byte_size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.prev_skin_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("viewmodel-prev-skin-bones"),
+                size: byte_size,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -206,6 +213,25 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
         };
         let v_fov_rad = source_horizontal_to_vertical_fov_deg(h_fov).to_radians();
         let proj = perspective_rh(v_fov_rad, aspect.max(0.05), VIEWMODEL_NEAR, VIEWMODEL_FAR);
+
+        let reset_vm = self.motion_reset_pending
+            || self.prev_bones.len() != self.bone_scratch.len()
+            || self.prev_weapon_item != input.weapon_item
+            || self.prev_left_handed != input.left_handed;
+        self.motion_reset_pending = false;
+        let prev_slice: &[[[f32; 4]; 4]] = if reset_vm {
+            &self.bone_scratch
+        } else {
+            &self.prev_bones
+        };
+        gpu.queue
+            .write_buffer(&self.prev_skin_buf, 0, bytemuck::cast_slice(prev_slice));
+        self.cur_proj = proj;
+        self.prev_proj_frame = if reset_vm { proj } else { self.prev_proj_next };
+        self.prev_proj_next = proj;
+        self.prev_bones.clone_from(&self.bone_scratch);
+        self.prev_weapon_item = input.weapon_item;
+        self.prev_left_handed = input.left_handed;
 
         let has_sun = input.sun_dir_world.length_squared() > 1e-6
             && input.sun_color.length_squared() > 1e-6;

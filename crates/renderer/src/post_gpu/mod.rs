@@ -13,6 +13,7 @@
 //!    add/screen/blur bloom composition, CS2 VPOST filmic tonemapping, 3D LUT trilinear color
 //!    correction, view fade, and camera aperture letterboxing.
 
+mod actor_motion;
 mod bloom;
 mod composite;
 mod exposure;
@@ -20,9 +21,12 @@ mod fsr1;
 mod fsr3;
 mod fsr3_inputs;
 #[cfg(test)]
+mod tests_actor_motion;
+#[cfg(test)]
 mod tests_fsr3;
 #[cfg(test)]
 mod tests_upscaler_signs;
+pub use actor_motion::{ActorMotionPass, DynamicMotionPass};
 pub use fsr3::Fsr3Frame;
 mod lut;
 mod pass_helpers;
@@ -153,6 +157,11 @@ pub struct PostProcessOptions<'a> {
     /// Optional isolated HDR 1x texture containing smoke-occluded fire/HE bloom radiance
     /// composited into bloom mip 0 before Gaussian blur & tent upsample (`968dc392:sourceBloom.ts`).
     pub fire_bloom_view: Option<&'a wgpu::TextureView>,
+    /// Optional isolated fire/HE radiance view for temporal upscaler reactive masking even when
+    /// bloom is disabled (falls back to `fire_bloom_view`).
+    pub reactive_fire_view: Option<&'a wgpu::TextureView>,
+    /// Optional half-res premultiplied volumetric smoke color+alpha view for temporal reactivity.
+    pub reactive_smoke_view: Option<&'a wgpu::TextureView>,
 }
 
 impl Default for PostProcessOptions<'_> {
@@ -160,6 +169,8 @@ impl Default for PostProcessOptions<'_> {
         Self {
             full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
             fire_bloom_view: None,
+            reactive_fire_view: None,
+            reactive_smoke_view: None,
         }
     }
 }
@@ -316,7 +327,7 @@ impl PostProcessStack {
     ) {
         let options = PostProcessOptions {
             full_screen_gamma: self.full_screen_gamma,
-            fire_bloom_view: None,
+            ..PostProcessOptions::default()
         };
         self.execute_with_options(encoder, queue, inputs, &options, output_view);
     }
@@ -334,6 +345,8 @@ impl PostProcessStack {
         let options = PostProcessOptions {
             full_screen_gamma: self.full_screen_gamma,
             fire_bloom_view,
+            reactive_fire_view: fire_bloom_view,
+            reactive_smoke_view: None,
         };
         self.execute_with_options(encoder, queue, inputs, &options, output_view);
     }
@@ -348,6 +361,29 @@ impl PostProcessStack {
         options: &PostProcessOptions<'_>,
         output_view: &wgpu::TextureView,
     ) {
+        self.execute_with_options_and_motion(
+            encoder,
+            queue,
+            inputs,
+            options,
+            output_view,
+            |_, _| {},
+        );
+    }
+
+    /// Executes the full multi-pass post-processing pipeline, invoking `draw_dynamic_motion` right
+    /// after static-world motion vectors are written and before DLSS 4 / FSR 3.1 executes.
+    pub fn execute_with_options_and_motion<F>(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        inputs: &PostProcessInputs<'_>,
+        options: &PostProcessOptions<'_>,
+        output_view: &wgpu::TextureView,
+        draw_dynamic_motion: F,
+    ) where
+        F: FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
+    {
         self.ensure_targets_internal(
             inputs.render_width,
             inputs.render_height,
@@ -367,7 +403,7 @@ impl PostProcessStack {
         let bloom = self.run_bloom_pass(encoder, queue, inputs, options, &expo);
 
         let present_hdr_view = if self.prepare_fsr3(queue, inputs) {
-            self.run_fsr3_pass(encoder, queue, inputs, options)
+            self.run_fsr3_pass(encoder, queue, inputs, options, draw_dynamic_motion)
         } else {
             self.run_fsr1_pass(encoder, queue, inputs)
         };

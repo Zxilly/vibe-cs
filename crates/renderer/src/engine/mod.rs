@@ -91,8 +91,11 @@ pub struct NativeSceneEngine {
     pub(super) fallback_actor_lighting: GpuMapLighting,
     pub(super) actor_frame_uniform_buf: wgpu::Buffer,
     pub(super) actor_bones_buf: wgpu::Buffer,
+    pub(super) prev_actor_bones_buf: wgpu::Buffer,
     pub(super) actor_bones_cap: usize,
     pub(super) actor_bones_scratch: Vec<[[f32; 4]; 4]>,
+    pub(super) prev_actor_bones_scratch: Vec<[[f32; 4]; 4]>,
+    pub(super) actor_motion: crate::post_gpu::ActorMotionPass,
     pub(super) actor_frame_bg: wgpu::BindGroup,
     pub(super) actor_shadow_skin_bg: wgpu::BindGroup,
     pub(super) dummy_depth_view: wgpu::TextureView,
@@ -184,7 +187,10 @@ impl NativeSceneEngine {
                 };
                 let vp_px = [aperture.vp_w, aperture.vp_h];
                 let ratio = session.quality.upscale_ratio();
-                let _ = session.temporal.begin_frame(&mut cam, key, vp_px, ratio);
+                let frame = session.temporal.begin_frame(&mut cam, key, vp_px, ratio);
+                if frame.reset_history {
+                    session.viewmodel.reset_motion_history();
+                }
             } else {
                 session.temporal.clear();
             }
@@ -381,6 +387,7 @@ impl NativeSceneEngine {
             viewport_id,
             &cam,
             aperture,
+            clip_plane,
             &lighting,
             quality,
             render_w,
@@ -391,6 +398,7 @@ impl NativeSceneEngine {
             elapsed_sec,
             dt_sec,
             is_pov,
+            &actors.queued_draws,
             vm.pov_arms_ref.as_ref(),
             vm.pov_wpn_ref.as_ref(),
             &vm.pov_overlay_state,

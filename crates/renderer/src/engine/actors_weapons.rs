@@ -14,7 +14,7 @@ use crate::{
 use super::{
     NativeSceneEngine,
     cosmetics::evaluate_cosmetic_weapon_skin,
-    types::{ModelRef, QueuedCosmetic},
+    types::{ModelRef, QueuedCosmetic, hash_u64},
 };
 
 impl NativeSceneEngine {
@@ -71,6 +71,8 @@ impl NativeSceneEngine {
         queued_draws.push(QueuedCosmetic {
             model: a_ref,
             base_slot,
+            bone_count: palette.len() as u32,
+            entity_key: hash_u64(&("agent", &player.id)),
         });
         dynamic_casters.push(ShadowCasterBounds {
             center: source_to_world(player.position) + Vec3::Y * 36.0,
@@ -157,6 +159,8 @@ impl NativeSceneEngine {
             queued_draws.push(QueuedCosmetic {
                 model: w_ref,
                 base_slot,
+                bone_count: wpn_palette.len() as u32,
+                entity_key: hash_u64(&("held", &player.id, player.weapon_item_def, &player.weapon)),
             });
         }
     }
@@ -238,6 +242,8 @@ impl NativeSceneEngine {
                 queued_draws.push(QueuedCosmetic {
                     model: sec_ref,
                     base_slot,
+                    bone_count: bone_count as u32,
+                    entity_key: hash_u64(&("sec", &player.id, inv.item_def, grenade_slot_idx)),
                 });
             }
         }
@@ -273,6 +279,8 @@ impl NativeSceneEngine {
             queued_draws.push(QueuedCosmetic {
                 model: c4_ref,
                 base_slot,
+                bone_count: bone_count as u32,
+                entity_key: hash_u64(&("c4-back", &player.id)),
             });
         }
     }
@@ -283,7 +291,7 @@ impl NativeSceneEngine {
         snapshot: &SceneFrameSnapshot,
         queued_draws: &mut Vec<QueuedCosmetic>,
     ) {
-        for dropped in &snapshot.dropped_weapons {
+        for (drop_idx, dropped) in snapshot.dropped_weapons.iter().enumerate() {
             if let Some(w_ref) = self.resolve_weapon_model(
                 dropped.weapon.as_deref(),
                 dropped.item_def,
@@ -308,6 +316,8 @@ impl NativeSceneEngine {
                 queued_draws.push(QueuedCosmetic {
                     model: w_ref,
                     base_slot,
+                    bone_count: bone_count as u32,
+                    entity_key: hash_u64(&("drop", drop_idx, dropped.item_def, &dropped.weapon)),
                 });
             }
         }
@@ -340,6 +350,8 @@ impl NativeSceneEngine {
             queued_draws.push(QueuedCosmetic {
                 model: c4_ref,
                 base_slot,
+                bone_count: bone_count as u32,
+                entity_key: hash_u64(&("world-c4", &bomb.phase)),
             });
         }
     }

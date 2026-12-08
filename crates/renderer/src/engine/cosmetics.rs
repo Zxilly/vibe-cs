@@ -169,16 +169,23 @@ impl NativeSceneEngine {
         None
     }
 
-    /// Uploads `actor_bones_scratch` to GPU storage buffer, growing and rebinding when needed.
+    /// Uploads `actor_bones_scratch` and `prev_actor_bones_scratch` to GPU storage buffers.
     pub(super) fn upload_actor_bones(&mut self) {
         if self.actor_bones_scratch.is_empty() {
             return;
         }
         if self.actor_bones_scratch.len() > self.actor_bones_cap {
             let new_cap = self.actor_bones_scratch.len().next_power_of_two();
+            let byte_size = (new_cap * std::mem::size_of::<[[f32; 4]; 4]>()) as u64;
             self.actor_bones_buf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("actor-skin-bones"),
-                size: (new_cap * std::mem::size_of::<[[f32; 4]; 4]>()) as u64,
+                size: byte_size,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            self.prev_actor_bones_buf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("actor-prev-skin-bones"),
+                size: byte_size,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
@@ -213,6 +220,13 @@ impl NativeSceneEngine {
             0,
             bytemuck::cast_slice(&self.actor_bones_scratch),
         );
+        if self.prev_actor_bones_scratch.len() == self.actor_bones_scratch.len() {
+            self.gpu.queue.write_buffer(
+                &self.prev_actor_bones_buf,
+                0,
+                bytemuck::cast_slice(&self.prev_actor_bones_scratch),
+            );
+        }
     }
 }
 

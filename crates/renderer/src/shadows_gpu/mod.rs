@@ -196,9 +196,14 @@ impl ShadowSystem {
         &self.uniforms
     }
 
-    /// Returns the active 2-layer sun CSM `Depth32Float` texture (useful for diagnostics/tests).
+    /// Returns the 2-layer sun CSM `Depth32Float` texture holding only dynamic casters.
     pub fn sun_depth_texture(&self) -> &wgpu::Texture {
         &self.sun_depth_tex
+    }
+
+    /// Returns the 2-layer cached static-world sun CSM `Depth32Float` texture.
+    pub fn static_sun_depth_texture(&self) -> &wgpu::Texture {
+        &self.static_sun_depth_tex
     }
 
     /// Returns the 2脳2 512px local light `Depth32Float` atlas texture.

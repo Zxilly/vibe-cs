@@ -41,7 +41,6 @@ impl ShadowSystem {
             format: DEPTH_FORMAT,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                 | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
             texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
@@ -77,10 +76,20 @@ impl ShadowSystem {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
-            texture_binding_view_dimension: None,
+            texture_binding_view_dimension: Some(wgpu::TextureViewDimension::D2Array),
         });
+        let static_sun_depth_array_view =
+            static_sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
+                label: Some("shadow-sun-static-array-view"),
+                dimension: Some(wgpu::TextureViewDimension::D2Array),
+                base_array_layer: 0,
+                array_layer_count: Some(2),
+                ..Default::default()
+            });
         let static_sun_depth_layer_views = [
             static_sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
                 label: Some("shadow-sun-static-layer0"),
@@ -215,6 +224,10 @@ impl ShadowSystem {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: wgpu::BindingResource::Sampler(&smoke_atlas_sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&static_sun_depth_array_view),
                 },
             ],
         });

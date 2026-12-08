@@ -104,7 +104,7 @@ impl ShadowSystem {
                     sun_dir,
                 );
                 cascade.static_valid = false;
-                cascade.combined_is_static = false;
+                cascade.dynamic_cleared = false;
                 cascade.needs_static_redraw = true;
                 cascade.cached_receiver_min = fitted.cached_min;
                 cascade.cached_receiver_max = fitted.cached_max;
@@ -312,9 +312,9 @@ impl ShadowSystem {
         for c in 0..self.active_sun_cascades {
             let size = self.cascades[c].size;
             let redraw_static = self.cascades[c].needs_static_redraw;
-            let combined_is_static = self.cascades[c].combined_is_static;
+            let dynamic_cleared = self.cascades[c].dynamic_cleared;
 
-            if !redraw_static && !has_dynamic && combined_is_static {
+            if !redraw_static && !has_dynamic && dynamic_cleared {
                 continue;
             }
 
@@ -350,41 +350,12 @@ impl ShadowSystem {
                 }
                 self.cascades[c].static_valid = true;
                 self.cascades[c].needs_static_redraw = false;
-                self.cascades[c].combined_is_static = false;
             }
 
-            // 2. Hardware DMA copy cached static depth into active cascade layer.
-            // WebGPU/Vulkan requires full-subresource extents when copying Depth32Float textures.
-            encoder.copy_texture_to_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.static_sun_depth_tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: c as u32,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::TexelCopyTextureInfo {
-                    texture: &self.sun_depth_tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d {
-                        x: 0,
-                        y: 0,
-                        z: c as u32,
-                    },
-                    aspect: wgpu::TextureAspect::All,
-                },
-                wgpu::Extent3d {
-                    width: SUN_CASCADE_0_SIZE,
-                    height: SUN_CASCADE_0_SIZE,
-                    depth_or_array_layers: 1,
-                },
-            );
-
-            // 3. Composite dynamic props, skinned actors, and smoke clouds on top of static depth.
-            if has_dynamic {
+            // 2. Dynamic props and skinned actors own a separate layer that shading
+            //    combines with the static cache, so the static depth is never copied.
+            //    The layer is cleared once more after the last dynamic caster leaves.
+            if has_dynamic || !dynamic_cleared {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(if c == 0 {
                         "shadow-sun-dynamic-cascade0"
@@ -395,7 +366,7 @@ impl ShadowSystem {
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &self.sun_depth_layer_views[c],
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
+                            load: wgpu::LoadOp::Clear(1.0),
                             store: wgpu::StoreOp::Store,
                         }),
                         stencil_ops: None,
@@ -424,10 +395,8 @@ impl ShadowSystem {
                         actor_list,
                     );
                 }
-                self.cascades[c].combined_is_static = false;
-            } else {
-                self.cascades[c].combined_is_static = true;
             }
+            self.cascades[c].dynamic_cleared = !has_dynamic;
         }
     }
 }

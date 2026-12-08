@@ -54,6 +54,8 @@ struct ShadowSystemUniforms {
 @group(3) @binding(3) var shadow_cmp_sampler: sampler_comparison;
 @group(3) @binding(4) var shadow_smoke_atlas: texture_2d_array<f32>;
 @group(3) @binding(5) var shadow_smoke_sampler: sampler;
+// Static world depth cache; `shadow_sun_depth` holds only dynamic casters.
+@group(3) @binding(6) var shadow_sun_static_depth: texture_depth_2d_array;
 
 // Vogel disk offsets ordered so the first 4 taps probe all four quadrants before
 // refining continuous penumbrae with all 12 taps (matches CS2 playerSunShadows.ts).
@@ -101,7 +103,9 @@ fn shadow_tap_sun_cascade(
     let pixel = clamp(uvz.xy * resolution_px + offset_texels, vec2<f32>(0.5), vec2<f32>(resolution_px - 0.5));
     let sample_uv = (pixel / resolution_px) * active_uv_scale;
     let ref_depth = clamp(uvz.z + dot(slope, offset_texels) - bias, 0.0, 1.0);
-    return textureSampleCompareLevel(shadow_sun_depth, shadow_cmp_sampler, sample_uv, layer, ref_depth);
+    let dynamic_lit = textureSampleCompareLevel(shadow_sun_depth, shadow_cmp_sampler, sample_uv, layer, ref_depth);
+    let static_lit = textureSampleCompareLevel(shadow_sun_static_depth, shadow_cmp_sampler, sample_uv, layer, ref_depth);
+    return min(dynamic_lit, static_lit);
 }
 
 fn shadow_filter_sun_cascade(

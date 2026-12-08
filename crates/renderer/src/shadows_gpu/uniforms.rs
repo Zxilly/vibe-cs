@@ -65,6 +65,16 @@ pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout 
                 ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Depth,
+                    view_dimension: wgpu::TextureViewDimension::D2Array,
+                    multisampled: false,
+                },
+                count: None,
+            },
         ],
     })
 }
@@ -177,7 +187,7 @@ pub(super) struct SmokeShadowTileSlot {
 pub(super) struct CascadeState {
     pub(super) size: u32,
     pub(super) static_valid: bool,
-    pub(super) combined_is_static: bool,
+    pub(super) dynamic_cleared: bool,
     pub(super) needs_static_redraw: bool,
     pub(super) cached_receiver_min: Vec3,
     pub(super) cached_receiver_max: Vec3,
@@ -195,7 +205,7 @@ impl CascadeState {
         Self {
             size,
             static_valid: false,
-            combined_is_static: false,
+            dynamic_cleared: false,
             needs_static_redraw: true,
             cached_receiver_min: Vec3::splat(f32::INFINITY),
             cached_receiver_max: Vec3::splat(f32::NEG_INFINITY),
@@ -211,7 +221,7 @@ impl CascadeState {
 
     pub(super) fn invalidate(&mut self) {
         self.static_valid = false;
-        self.combined_is_static = false;
+        self.dynamic_cleared = false;
         self.needs_static_redraw = true;
     }
 }

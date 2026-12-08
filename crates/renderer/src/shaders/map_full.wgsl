@@ -549,6 +549,30 @@ fn eval_directional_lightmap(packed: vec3<f32>, tangent_n: vec3<f32>) -> f32 {
     return mix(max(dot(vec3<f32>(xy, z), tangent_n), 0.0) / z, 1.0, packed.b);
 }
 
+// `SampleLightmapShadowsBicubic`: a cubic B-spline over the baked shadow atlas, folded
+// into four bilinear taps (Sigg & Hadwiger). The weights sum to one per axis.
+fn sample_lightmap_shadows_bicubic(uv: vec2<f32>) -> vec4<f32> {
+    let size = vec2<f32>(textureDimensions(lm_shadows, 0));
+    let texel = uv * size - 0.5;
+    let base = floor(texel);
+    let f = texel - base;
+    let f2 = f * f;
+    let f3 = f2 * f;
+    let w0 = (1.0 - 3.0 * f + 3.0 * f2 - f3) / 6.0;
+    let w1 = (4.0 - 6.0 * f2 + 3.0 * f3) / 6.0;
+    let w2 = (1.0 + 3.0 * f + 3.0 * f2 - 3.0 * f3) / 6.0;
+    let w3 = f3 / 6.0;
+    let g0 = w0 + w1;
+    let g1 = w2 + w3;
+    let p0 = (base - 0.5 + w1 / g0) / size;
+    let p1 = (base + 1.5 + w3 / g1) / size;
+    let s00 = textureSampleLevel(lm_shadows, samp_clamp, vec2<f32>(p0.x, p0.y), 0.0);
+    let s10 = textureSampleLevel(lm_shadows, samp_clamp, vec2<f32>(p1.x, p0.y), 0.0);
+    let s01 = textureSampleLevel(lm_shadows, samp_clamp, vec2<f32>(p0.x, p1.y), 0.0);
+    let s11 = textureSampleLevel(lm_shadows, samp_clamp, vec2<f32>(p1.x, p1.y), 0.0);
+    return g0.y * (g0.x * s00 + g1.x * s10) + g1.y * (g0.x * s01 + g1.x * s11);
+}
+
 fn select_channel(s: vec4<f32>, ch: f32) -> f32 {
     if (ch > 2.5) { return s.a; }
     if (ch > 1.5) { return s.b; }
@@ -1620,7 +1644,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // Pre-sample baked lightmap & shadow mask
     var shadow_sample = vec4<f32>(0.0);
     if (use_lm && frame.sky_color.w > 0.5) {
-        shadow_sample = textureSample(lm_shadows, samp_clamp, in.lm_uv);
+        shadow_sample = sample_lightmap_shadows_bicubic(in.lm_uv);
     }
 
     // Water fast-branch

@@ -299,10 +299,10 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     shadows.render_local_atlas(&mut enc1, std::slice::from_ref(&static_batch), &[], None);
     gpu.queue.submit(Some(enc1.finish()));
 
-    // Read back Cascade 0 depth and verify our caster quad wrote depth strictly < 1.0!
+    // Read back the static Cascade 0 cache and verify our caster quad wrote depth strictly < 1.0!
     let sun_depths = readback_depth_slice(
         &gpu,
-        shadows.sun_depth_texture(),
+        shadows.static_sun_depth_texture(),
         SUN_CASCADE_0_SIZE,
         SUN_CASCADE_0_SIZE,
         0,

@@ -19,6 +19,7 @@ pub mod fire_gpu;
 pub mod fx_gpu;
 pub mod gpu;
 pub mod host;
+mod host_worker;
 pub mod map_gpu;
 pub mod map_lighting_gpu;
 pub mod pipelines;
@@ -29,6 +30,7 @@ pub mod shadows_gpu;
 pub mod smoke_gpu;
 pub mod upscaler_vk;
 pub mod viewmodel_gpu;
+pub mod win32_surface;
 
 pub use camera::{
     CameraMode, CameraRig, EyeOverride, source_horizontal_to_vertical_fov_deg,

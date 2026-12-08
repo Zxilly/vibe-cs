@@ -2,6 +2,7 @@ mod agent;
 mod agent_context;
 mod bridge;
 mod renderer;
+mod surface_hwnd;
 
 use std::{
     ffi::OsStr,
@@ -68,6 +69,8 @@ pub fn run() {
             renderer::scene3d_info,
             renderer::scene3d_create_viewport,
             renderer::scene3d_destroy_viewport,
+            renderer::scene3d_sync_surface,
+            renderer::scene3d_present_frame,
             renderer::scene3d_render_frame,
             renderer::scene3d_load_map,
             renderer::scene3d_unload_map,

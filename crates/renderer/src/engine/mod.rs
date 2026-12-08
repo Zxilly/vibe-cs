@@ -28,6 +28,7 @@ mod post_readback;
 mod render_pass;
 mod session;
 mod shadows_viewmodel_stage;
+mod surface;
 mod targets;
 #[cfg(test)]
 mod tests;
@@ -138,6 +139,26 @@ impl NativeSceneEngine {
         css_height: u32,
         dt_sec: f32,
     ) -> Vec<u8> {
+        let (encoder, output_w, output_h, t_frame_start, t_encode_start, stage_marks) =
+            self.encode_full_frame_for(viewport_id, css_width, css_height, dt_sec);
+        self.finish_frame_readback(
+            encoder,
+            viewport_id,
+            output_w,
+            output_h,
+            t_frame_start,
+            t_encode_start,
+            &stage_marks,
+        )
+    }
+
+    pub(super) fn encode_full_frame_for(
+        &mut self,
+        viewport_id: &str,
+        css_width: u32,
+        css_height: u32,
+        dt_sec: f32,
+    ) -> (wgpu::CommandEncoder, u32, u32, Instant, Instant, [Instant; 8]) {
         let t_frame_start = Instant::now();
         let mut stage_marks = [t_frame_start; 8];
         let _ = self.ensure_viewport(viewport_id);
@@ -228,7 +249,6 @@ impl NativeSceneEngine {
         stage_marks[1] = Instant::now();
 
         // ── 2. Update Map Dynamic Props, Local Lights & VXVS PVS + Frustum Visibility ──
-        let mut world_vis_ranges: Vec<BatchVisibilityResult> = Vec::new();
         if let Some(map) = &mut self.map {
             map.apply_dynamic_props(&self.gpu.queue, &snapshot.dynamic_props);
             map.lighting
@@ -236,9 +256,8 @@ impl NativeSceneEngine {
             let culled = map
                 .visibility
                 .cull(cam_unjit.view_proj, cam.eye, Some(clip_plane));
-            world_vis_ranges = culled.to_vec();
             for batch in &mut map.world_batches {
-                if let Some(res) = world_vis_ranges.get(batch.batch_index) {
+                if let Some(res) = culled.get(batch.batch_index) {
                     batch
                         .material
                         .update_fade_opacity(&self.gpu.queue, res.fade_opacity);
@@ -353,6 +372,10 @@ impl NativeSceneEngine {
             self.shadows
                 .render_map_shadows(&mut encoder, self.map.as_ref(), actor_shadow_list);
 
+            let world_vis_ranges: &[BatchVisibilityResult] = self
+                .map
+                .as_ref()
+                .map_or(&[], |m| m.visibility.last_results());
             self.encode_shadow_and_opaque_passes(
                 &mut encoder,
                 viewport_id,
@@ -363,7 +386,7 @@ impl NativeSceneEngine {
                 is_pov,
                 vm.pov_arms_ref.as_ref(),
                 vm.pov_wpn_ref.as_ref(),
-                &world_vis_ranges,
+                world_vis_ranges,
                 &shadow_cosmetic_draws,
                 &draw_prep,
             );
@@ -375,13 +398,13 @@ impl NativeSceneEngine {
                 render_h,
                 samples,
                 quality,
-                &world_vis_ranges,
+                world_vis_ranges,
                 &shadow_cosmetic_draws,
                 &draw_prep,
             );
         }
 
-        self.encode_smoke_post_and_readback(
+        let encoder = self.encode_smoke_post_and_overlay(
             encoder,
             viewport_id,
             &cam,
@@ -401,10 +424,8 @@ impl NativeSceneEngine {
             vm.pov_arms_ref.as_ref(),
             vm.pov_wpn_ref.as_ref(),
             &vm.pov_overlay_state,
-            t_frame_start,
-            t_encode_start,
-            &stage_marks,
-        )
+        );
+        (encoder, output_w, output_h, t_frame_start, t_encode_start, stage_marks)
     }
 
     fn sync_viewport_resources(

@@ -77,10 +77,19 @@ impl GpuContext {
 
     fn new_portable(cache_dir: Option<&Path>) -> Result<Self, GpuError> {
         let backends = wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL;
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        #[cfg(windows)]
+        let desc = wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_with_display_handle(Box::new(
+                vulkan_init::WinDisplayHandle,
+            ))
+        };
+        #[cfg(not(windows))]
+        let desc = wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
+        };
+        let instance = wgpu::Instance::new(desc);
         let adapter = pick_best_adapter(&instance)?;
         let required_features = base_features(&adapter);
         let (device, queue) = pollster_block_on(adapter.request_device(&device_descriptor(

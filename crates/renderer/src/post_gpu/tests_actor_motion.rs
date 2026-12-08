@@ -201,6 +201,7 @@ fn actor_motion_pass_writes_per_object_mv_and_reactive_captures_smoke_and_fire()
         }),
         ..Default::default()
     }));
+    let mut inputs_bg_cache = None;
     fsr3_inputs::run_inputs_pass(&mut enc, &gpu.device, &in_bgl, &in_pipe, &InputsPassViews {
         uniforms: &ubo,
         depth: &dv,
@@ -209,7 +210,7 @@ fn actor_motion_pass_writes_per_object_mv_and_reactive_captures_smoke_and_fire()
         sampler: &sampler,
         motion_out: &mv,
         reactive_out: &rv,
-    });
+    }, &mut inputs_bg_cache);
     motion_pass.encode_raw_mesh(&gpu.device, &gpu.queue, &mut enc, &DynamicMotionPass {
         label: "am-pass",
         cur_vp_jittered: vp,

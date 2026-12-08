@@ -15,16 +15,24 @@ use vibe_cs_renderer::{
 };
 use vibe_cs_runtime::RuntimeSourceAssetPort;
 
+use crate::surface_hwnd::{SurfaceBounds, SurfaceHwndRegistry};
+
 #[derive(Debug, Default)]
 pub(crate) struct NativeRendererState {
     host: Mutex<Option<Arc<NativeViewportHost>>>,
+    surfaces: SurfaceHwndRegistry,
     source_assets: OnceCell<Arc<RuntimeSourceAssetPort>>,
     load_lock: Arc<AsyncMutex<()>>,
 }
 
 impl NativeRendererState {
     pub(crate) fn new() -> Self {
-        Self::default()
+        Self {
+            host: Mutex::new(None),
+            surfaces: SurfaceHwndRegistry::new(),
+            source_assets: OnceCell::new(),
+            load_lock: Arc::new(AsyncMutex::new(())),
+        }
     }
 
     pub(crate) fn set_source_assets(&self, port: Arc<RuntimeSourceAssetPort>) {
@@ -51,6 +59,17 @@ impl NativeRendererState {
     }
 
     pub(crate) fn shutdown(&self) {
+        let viewport_ids = self.surfaces.take_all_viewport_ids();
+        if let Ok(guard) = self.host.lock()
+            && let Some(host) = guard.as_ref()
+        {
+            for id in &viewport_ids {
+                host.detach_surface(id.clone());
+            }
+        }
+        for id in &viewport_ids {
+            self.surfaces.destroy_surface(None, id);
+        }
         if let Ok(mut guard) = self.host.lock() {
             let _ = guard.take();
         }
@@ -89,9 +108,75 @@ pub(crate) fn scene3d_create_viewport(
 #[tauri::command]
 pub(crate) fn scene3d_destroy_viewport(
     viewport_id: String,
+    window: tauri::WebviewWindow,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.host()?.destroy_viewport(viewport_id);
+    let host = state.host()?;
+    host.detach_surface(viewport_id.clone());
+    state.surfaces.destroy_surface(Some(&window), &viewport_id);
+    host.destroy_viewport(viewport_id);
+    Ok(())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scene3d_sync_surface(
+    viewport_id: String,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+    visible: bool,
+    occluders: Vec<[i32; 4]>,
+    window: tauri::WebviewWindow,
+    state: State<'_, NativeRendererState>,
+) -> Result<bool, String> {
+    let bounds = SurfaceBounds {
+        x,
+        y,
+        width,
+        height,
+        visible,
+    };
+    let synced = state
+        .surfaces
+        .sync_surface(&window, &viewport_id, bounds, occluders)?;
+    let Some((raw_hwnd, newly_created)) = synced else {
+        return Ok(false);
+    };
+    if newly_created {
+        let host = state.host()?;
+        if let Err(err) = host.attach_surface(
+            viewport_id.clone(),
+            raw_hwnd,
+            width.max(2).cast_unsigned(),
+            height.max(2).cast_unsigned(),
+        ) {
+            state.surfaces.destroy_surface(Some(&window), &viewport_id);
+            return Err(err);
+        }
+    }
+    Ok(visible && width >= 2 && height >= 2)
+}
+
+#[tauri::command]
+pub(crate) async fn scene3d_present_frame(
+    viewport_id: String,
+    width: u32,
+    height: u32,
+    snapshot: Option<SceneFrameSnapshot>,
+    state: State<'_, NativeRendererState>,
+) -> Result<(), String> {
+    if state.surfaces.get_hwnd(&viewport_id).is_none() {
+        return Err(format!("viewport '{viewport_id}' has no active surface HWND"));
+    }
+    let host = state.host()?;
+    if let Some(snap) = snapshot {
+        host.set_snapshot(viewport_id.clone(), snap);
+    }
+    tokio::task::spawn_blocking(move || host.present_frame(viewport_id, width, height))
+        .await
+        .map_err(|e| format!("present frame task panicked: {e}"))??;
     Ok(())
 }
 

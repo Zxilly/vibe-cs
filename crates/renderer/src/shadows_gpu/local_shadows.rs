@@ -198,30 +198,6 @@ fn local_light_fov_deg(light: &NativeLocalLight) -> f32 {
     }
 }
 
-/// Checks whether a world-space caster sphere overlaps a local light's Source-space illumination box.
-fn point_in_illumination_box(
-    world_pos: Vec3,
-    radius: f32,
-    illum: Option<[[f32; 4]; 3]>,
-) -> bool {
-    let Some(rows) = illum else {
-        return true;
-    };
-    // Invert `source_to_world(x, y, z) = (x, z, -y)` back to Source `(x, -z, y)`.
-    let sx = world_pos.x;
-    let sy = -world_pos.z;
-    let sz = world_pos.y;
-    for row in rows {
-        let v = row[0] * sx + row[1] * sy + row[2] * sz + row[3];
-        let row_scale = (row[0] * row[0] + row[1] * row[1] + row[2] * row[2]).sqrt();
-        let pad = radius * row_scale;
-        if v.abs() > 1.0 + pad {
-            return false;
-        }
-    }
-    true
-}
-
 /// Selects up to 4 most influential shadow-casting local lights around active casters / camera.
 pub(super) fn select_local_shadow_lights(
     lights: &[NativeLocalLight],
@@ -290,9 +266,6 @@ pub(super) fn select_local_shadow_lights(
                 if dist_sq > max_reach * max_reach {
                     continue;
                 }
-                if !point_in_illumination_box(caster.center, caster.radius, light.illumination) {
-                    continue;
-                }
                 let dist = dist_sq.sqrt();
                 if is_directional && dist > caster.radius {
                     let forward = to_caster.dot(light_dir);
@@ -330,11 +303,11 @@ pub(super) fn select_local_shadow_lights(
     }
 
     candidates.sort_by(|a, b| {
-        b.has_baked_shadow
-            .cmp(&a.has_baked_shadow)
-            .then_with(|| b.is_directional.cmp(&a.is_directional))
-            .then_with(|| a.min_distance_sq.total_cmp(&b.min_distance_sq))
+        a.min_distance_sq
+            .total_cmp(&b.min_distance_sq)
             .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| b.has_baked_shadow.cmp(&a.has_baked_shadow))
+            .then_with(|| b.is_directional.cmp(&a.is_directional))
             .then_with(|| a.light_index.cmp(&b.light_index))
     });
 
@@ -343,7 +316,8 @@ pub(super) fn select_local_shadow_lights(
         .take(MAX_LOCAL_SHADOW_SLOTS)
         .map(|cand| {
             let dir = if cand.light.kind == NativeLocalLightKind::Omni {
-                let d = cand.centroid - cand.position;
+                let target = cand.centroid - Vec3::Y * 16.0;
+                let d = target - cand.position;
                 if d.length_squared() < 1e-6 {
                     Vec3::NEG_Y
                 } else {

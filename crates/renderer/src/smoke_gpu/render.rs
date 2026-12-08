@@ -26,9 +26,9 @@ impl VolumetricSmokeSystem {
             return;
         }
         self.ensure_targets(device, params.full_width, params.full_height);
-        let targets = self.targets.as_ref().expect("half-res targets initialized");
-
         self.frame_index = self.frame_index.wrapping_add(1);
+        let half_width = self.targets.as_ref().expect("half-res targets initialized").half_width;
+        let half_height = self.targets.as_ref().expect("half-res targets initialized").half_height;
 
         let mut blasts = [SmokeBlastHoleGpu::zeroed(); MAX_SMOKE_BLAST_HOLES];
         let mut blast_count = 0usize;
@@ -98,13 +98,13 @@ impl VolumetricSmokeSystem {
                 params.sky_color.x,
                 params.sky_color.y,
                 params.sky_color.z,
-                targets.half_width as f32,
+                half_width as f32,
             ],
             ground_color: [
                 params.ground_color.x,
                 params.ground_color.y,
                 params.ground_color.z,
-                targets.half_height as f32,
+                half_height as f32,
             ],
             counts: [
                 self.gpu_cloud_count,
@@ -128,8 +128,8 @@ impl VolumetricSmokeSystem {
             dims: [
                 params.full_width as f32,
                 params.full_height as f32,
-                targets.half_width as f32,
-                targets.half_height as f32,
+                half_width as f32,
+                half_height as f32,
             ],
             depth: [params.z_near, params.z_far, 0.0012, 1.0],
         };
@@ -138,71 +138,79 @@ impl VolumetricSmokeSystem {
         queue.write_buffer(&self.scene_uniform_buf, 0, bytemuck::bytes_of(&scene_u));
         queue.write_buffer(&self.resolve_uniform_buf, 0, bytemuck::bytes_of(&resolve_u));
 
-        let ray_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("smoke-ray-bg"),
-            layout: &self.ray_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.frame_uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: self.scene_uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&self.atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(&self.noise_3d_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&self.blue_noise_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::TextureView(scene_depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 7,
-                    resource: wgpu::BindingResource::Sampler(&self.linear_repeat),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 8,
-                    resource: wgpu::BindingResource::TextureView(&self.light_atlas_view),
-                },
-            ],
-        });
-
-        let resolve_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("smoke-resolve-bg"),
-            layout: &self.resolve_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: self.resolve_uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&targets.color_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&targets.moments_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::TextureView(scene_depth_view),
-                },
-            ],
-        });
+        let targets = self.targets.as_mut().expect("half-res targets initialized");
+        if targets.cached_depth_view.as_ref() != Some(scene_depth_view)
+            || targets.cached_ray_bg.is_none()
+            || targets.cached_resolve_bg.is_none()
+        {
+            targets.cached_ray_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("smoke-ray-bg"),
+                layout: &self.ray_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.frame_uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: self.scene_uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&self.noise_3d_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&self.blue_noise_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(scene_depth_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_repeat),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(&self.light_atlas_view),
+                    },
+                ],
+            }));
+            targets.cached_resolve_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("smoke-resolve-bg"),
+                layout: &self.resolve_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.resolve_uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&targets.color_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&targets.moments_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(scene_depth_view),
+                    },
+                ],
+            }));
+            targets.cached_depth_view = Some(scene_depth_view.clone());
+        }
+        let ray_bg = targets.cached_ray_bg.as_ref().expect("smoke ray bg cached");
+        let resolve_bg = targets.cached_resolve_bg.as_ref().expect("smoke resolve bg cached");
 
         // Pass 1: Half-resolution volumetric raymarch.
         {
@@ -234,7 +242,7 @@ impl VolumetricSmokeSystem {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.ray_pipeline);
-            pass.set_bind_group(0, &ray_bg, &[]);
+            pass.set_bind_group(0, ray_bg, &[]);
             pass.draw(0..3, 0..1);
         }
 
@@ -257,7 +265,7 @@ impl VolumetricSmokeSystem {
                 multiview_mask: None,
             });
             pass.set_pipeline(&self.resolve_pipeline);
-            pass.set_bind_group(0, &resolve_bg, &[]);
+            pass.set_bind_group(0, resolve_bg, &[]);
             pass.draw(0..3, 0..1);
         }
     }
@@ -315,6 +323,9 @@ impl VolumetricSmokeSystem {
             color_view,
             _moments_tex: moments_tex,
             moments_view,
+            cached_depth_view: None,
+            cached_ray_bg: None,
+            cached_resolve_bg: None,
         });
     }
 }

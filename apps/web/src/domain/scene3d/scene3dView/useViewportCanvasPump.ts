@@ -9,6 +9,7 @@ import {
 
 import type { NativeScene3DApi, NativeSceneFrameSnapshot } from '../nativeScene3d';
 import { blitFramePacketToCanvas } from './glCanvasBlit';
+import { measureNativeSurfaceRect, sameSurfaceSyncKey } from './nativeSurfaceSync';
 
 /** Maximum single-axis physical pixel extent (matches Rust `MAX_VIEWPORT_EXTENT`). */
 export const MAX_VIEWPORT_EXTENT = 4096;
@@ -77,6 +78,7 @@ export interface UseViewportCanvasPumpParams {
   readonly api: NativeScene3DApi;
   readonly shouldRender: boolean;
   readonly loadingMap: boolean;
+  readonly surfaceVisible?: boolean;
   readonly onFramePresentedRef: RefObject<((tick: number) => void) | undefined>;
   readonly takePendingSnapshotRef?: RefObject<(() => PendingRenderSnapshot | null) | undefined>;
 }
@@ -93,6 +95,7 @@ export function useViewportCanvasPump({
   api,
   shouldRender,
   loadingMap,
+  surfaceVisible = true,
   onFramePresentedRef,
   takePendingSnapshotRef,
 }: UseViewportCanvasPumpParams): ViewportCanvasPumpHandle {
@@ -101,6 +104,8 @@ export function useViewportCanvasPump({
   const viewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
+  const surfaceReadyRef = useRef<boolean>(false);
+  const lastSurfaceKeyRef = useRef<string>('');
   const pendingPresentedTickRef = useRef<number | null>(null);
   const pumpRef = useRef<{ inFlight: boolean; dirty: boolean; disposed: boolean }>({
     inFlight: false,
@@ -110,10 +115,53 @@ export function useViewportCanvasPump({
 
   const shouldRenderRef = useRef(shouldRender);
   const loadingMapRef = useRef(loadingMap);
+  const surfaceVisibleRef = useRef(surfaceVisible);
+  const requestRenderRef = useRef<() => void>(() => {});
   useLayoutEffect(() => {
     shouldRenderRef.current = shouldRender;
     loadingMapRef.current = loadingMap;
+    surfaceVisibleRef.current = surfaceVisible;
   });
+
+  const syncNativeSurface = useCallback((force = false) => {
+    const syncFn = api.syncSurface;
+    if (!api.available || syncFn === undefined || api.presentFrame === undefined) {
+      surfaceReadyRef.current = false;
+      return;
+    }
+    const el = viewportRef.current;
+    const dims = sizeRef.current;
+    const wantVisible =
+      surfaceVisibleRef.current &&
+      shouldRenderRef.current &&
+      !loadingMapRef.current &&
+      el !== null &&
+      dims.width >= 2 &&
+      dims.height >= 2;
+    const rect = wantVisible && el !== null ? measureNativeSurfaceRect(el, dims.width, dims.height) : null;
+    const key = sameSurfaceSyncKey(wantVisible, rect);
+    if (!force && key === lastSurfaceKeyRef.current) {
+      return;
+    }
+    lastSurfaceKeyRef.current = key;
+    if (!wantVisible || rect === null) {
+      surfaceReadyRef.current = false;
+      void syncFn(viewportId, 0, 0, 0, 0, false, []).catch(() => undefined);
+      return;
+    }
+    void syncFn(viewportId, rect.x, rect.y, rect.width, rect.height, true, rect.occluders)
+      .then((ready) => {
+        if (pumpRef.current.disposed) return;
+        const wasReady = surfaceReadyRef.current;
+        surfaceReadyRef.current = ready;
+        if (ready && !wasReady) {
+          requestRenderRef.current();
+        }
+      })
+      .catch(() => {
+        surfaceReadyRef.current = false;
+      });
+  }, [api, viewportId]);
 
   // Register and dispose this viewport session independently without unloading the shared GPU map.
   useEffect(() => {
@@ -155,23 +203,44 @@ export function useViewportCanvasPump({
       }
       const pending = takePendingSnapshotRef?.current?.() ?? null;
       const tickForFrame = pending !== null ? pending.tick : pendingPresentedTickRef.current;
-      const renderPromise =
-        pending !== null
-          ? api.renderFrame(viewportId, dims.width, dims.height, pending.snapshot)
-          : api.renderFrame(viewportId, dims.width, dims.height);
-      void renderPromise
-        .then((packet) => {
-          if (pump.disposed || canvasRef.current === null || !(packet instanceof ArrayBuffer)) {
-            return;
+      const finishPresent = () => {
+        if (tickForFrame !== null) {
+          if (pendingPresentedTickRef.current === tickForFrame) {
+            pendingPresentedTickRef.current = null;
           }
-          const painted = blitFramePacketToCanvas(canvasRef.current, packet);
-          if (painted && tickForFrame !== null) {
-            if (pendingPresentedTickRef.current === tickForFrame) {
-              pendingPresentedTickRef.current = null;
+          onFramePresentedRef.current?.(tickForFrame);
+        }
+      };
+
+      const presentFn = api.presentFrame;
+      const useNativeSwapchain = surfaceReadyRef.current && presentFn !== undefined;
+      const framePromise: Promise<void> = useNativeSwapchain
+        ? (pending !== null
+            ? presentFn(viewportId, dims.width, dims.height, pending.snapshot)
+            : presentFn(viewportId, dims.width, dims.height)
+          ).then(
+            () => {
+              if (!pump.disposed) finishPresent();
+            },
+            () => {
+              surfaceReadyRef.current = false;
+              lastSurfaceKeyRef.current = '';
+            },
+          )
+        : (pending !== null
+            ? api.renderFrame(viewportId, dims.width, dims.height, pending.snapshot)
+            : api.renderFrame(viewportId, dims.width, dims.height)
+          ).then((packet) => {
+            if (pump.disposed || canvasRef.current === null || !(packet instanceof ArrayBuffer)) {
+              return;
             }
-            onFramePresentedRef.current?.(tickForFrame);
-          }
-        })
+            const painted = blitFramePacketToCanvas(canvasRef.current, packet);
+            if (painted) {
+              finishPresent();
+            }
+          });
+
+      void framePromise
         .catch(() => {
           // Renderer temporarily unavailable (e.g. shutting down).
         })
@@ -187,6 +256,10 @@ export function useViewportCanvasPump({
 
     drain();
   }, [api, viewportId, onFramePresentedRef, takePendingSnapshotRef]);
+
+  useLayoutEffect(() => {
+    requestRenderRef.current = requestRender;
+  }, [requestRender]);
 
   // Track viewport size in true physical pixels (including cross-monitor DPI changes) and
   // debounce live resize drags so GPU targets and temporal upscalers do not thrash per pixel.
@@ -208,6 +281,7 @@ export function useViewportCanvasPump({
 
     const commitSize = (nextW: number, nextH: number) => {
       sizeRef.current = { width: nextW, height: nextH };
+      syncNativeSurface();
       if (nextW >= 2 && nextH >= 2) {
         requestRender();
       }
@@ -295,17 +369,37 @@ export function useViewportCanvasPump({
       }
     }
 
-    const onWindowResize = () => measure();
+    const onWindowResize = () => {
+      measure();
+      syncNativeSurface();
+    };
+    const onScrollOrLayout = () => syncNativeSurface();
     window.addEventListener('resize', onWindowResize);
+    window.addEventListener('scroll', onScrollOrLayout, true);
+    const mo =
+      api.syncSurface !== undefined && typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
+        ? new MutationObserver(() => syncNativeSurface())
+        : null;
+    if (mo !== null && document.body !== null) {
+      mo.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['style', 'class', 'data-state', 'hidden', 'aria-hidden'],
+      });
+    }
+    syncNativeSurface(true);
 
     return () => {
       clearPendingResize();
       detachDprListener?.();
       detachDprListener = null;
       ro?.disconnect();
+      mo?.disconnect();
       window.removeEventListener('resize', onWindowResize);
+      window.removeEventListener('scroll', onScrollOrLayout, true);
     };
-  }, [api.available, shouldRender, requestRender]);
+  }, [api.available, api.syncSurface, shouldRender, loadingMap, surfaceVisible, requestRender, syncNativeSurface]);
 
   return {
     viewportId,

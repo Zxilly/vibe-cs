@@ -67,7 +67,7 @@ impl PostProcessStack {
         queue: &wgpu::Queue,
         inputs: &PostProcessInputs<'_>,
     ) -> ExposurePassResult {
-        let targets = self.targets.as_ref().expect("targets initialized");
+        let targets = self.targets.as_mut().expect("targets initialized");
         let device = &self.device;
 
         // 鈹€鈹€ 2. Auto-Exposure Histogram & Temporal Adaptation 鈹€鈹€
@@ -126,15 +126,23 @@ impl PostProcessStack {
             };
             queue.write_buffer(&self.expo_buf, 0, bytemuck::bytes_of(&expo_u));
 
-            let meter_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("expo-meter-bg"),
-                layout: &self.expo_meter_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },
-                ],
-            });
-            run_fs_pass(encoder, "expo-meter", &targets.expo_tiles.view, &self.expo_meter_pipe, &[&meter_bg]);
+            let need_rebuild = !matches!(
+                &targets.expo_meter_bg_cache,
+                Some((v, _)) if v == inputs.hdr_view
+            );
+            if need_rebuild {
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("expo-meter-bg"),
+                    layout: &self.expo_meter_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },
+                    ],
+                });
+                targets.expo_meter_bg_cache = Some((inputs.hdr_view.clone(), bg));
+            }
+            let meter_bg = &targets.expo_meter_bg_cache.as_ref().expect("expo meter bg cached").1;
+            run_fs_pass(encoder, "expo-meter", &targets.expo_tiles.view, &self.expo_meter_pipe, &[meter_bg]);
             run_fs_pass(encoder, "expo-reduce", &targets.expo_groups.view, &self.expo_reduce_pipe, &[&targets.expo_reduce_bg]);
             run_fs_pass(encoder, "expo-adapt", &self.expo_history[dst_idx].view, &self.expo_adapt_pipe, &[&targets.expo_adapt_bgs[src_idx]]);
 

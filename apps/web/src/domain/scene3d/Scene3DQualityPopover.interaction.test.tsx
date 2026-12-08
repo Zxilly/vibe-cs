@@ -33,10 +33,9 @@ describe('Scene3DQualityPopover', () => {
 
     expect(screen.getByRole('dialog', { name: '画质设置' })).toBeTruthy();
     expect(screen.getByLabelText<HTMLSelectElement>('画质预设').value).toBe('high');
-    expect(screen.getByLabelText<HTMLSelectElement>('超级分辨率').value).toBe('ultra-quality');
-    expect(screen.getByLabelText<HTMLSelectElement>('超分算法').value).toBe('dlss');
+    expect(screen.getByLabelText<HTMLSelectElement>('超级分辨率').value).toBe('off');
     expect(screen.getByLabelText<HTMLSelectElement>('多重采样抗锯齿').value).toBe('1');
-    expect(screen.getByLabelText<HTMLSelectElement>('多重采样抗锯齿').disabled).toBe(true);
+    expect(screen.getByLabelText<HTMLSelectElement>('多重采样抗锯齿').disabled).toBe(false);
     expect(screen.getByLabelText<HTMLSelectElement>('环境光遮蔽').value).toBe('high');
     expect(screen.getByLabelText<HTMLSelectElement>('动态阴影').value).toBe('all');
     expect(screen.getByLabelText<HTMLSelectElement>('视差遮蔽映射').value).toBe('high');

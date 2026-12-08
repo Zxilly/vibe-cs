@@ -18,14 +18,14 @@ pub(super) struct BloomPassResult {
 
 impl PostProcessStack {
     pub(super) fn run_bloom_pass(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         inputs: &PostProcessInputs<'_>,
         options: &PostProcessOptions<'_>,
         expo: &ExposurePassResult,
     ) -> BloomPassResult {
-        let targets = self.targets.as_ref().expect("targets initialized");
+        let targets = self.targets.as_mut().expect("targets initialized");
         let device = &self.device;
         let use_auto_exposure = expo.use_auto_exposure;
         let bias_scale = expo.bias_scale;
@@ -54,9 +54,9 @@ impl PostProcessStack {
         } else {
             0.0
         };
-        let first_mip = &targets.bloom_mips[0];
-        let mip_big_enough = first_mip.image.width >= BLOOM_MIN_EXTENT
-            && first_mip.image.height >= BLOOM_MIN_EXTENT;
+        let first_mip_w = targets.bloom_mips[0].image.width;
+        let first_mip_h = targets.bloom_mips[0].image.height;
+        let mip_big_enough = first_mip_w >= BLOOM_MIN_EXTENT && first_mip_h >= BLOOM_MIN_EXTENT;
         let run_bloom = mip_big_enough
             && ((inputs.quality.bloom_enabled && strongest_bloom > 1e-5) || has_fire_bloom);
 
@@ -75,7 +75,7 @@ impl PostProcessStack {
                     if use_auto_exposure { 1.0 } else { 0.0 },
                     if (sky_s - 1.0).abs() > 1e-4 { 1.0 } else { 0.0 },
                 ],
-                pass_params: [0.0, 0.0, first_mip.image.width as f32, first_mip.image.height as f32],
+                pass_params: [0.0, 0.0, first_mip_w as f32, first_mip_h as f32],
                 src_tint: [1.0; 4],
                 cur_tint: [1.0; 4],
             };
@@ -86,36 +86,53 @@ impl PostProcessStack {
             } else {
                 (&self.bloom_single_bgl, &self.bloom_thresh_single_pipe)
             };
-            let thresh_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("bloom-thresh-bg"),
-                layout: b_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_thresh_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
-                ],
-            });
-            run_fs_pass(encoder, "bloom-threshold", &first_mip.image.view, b_pipe, &[&thresh_bg]);
+            let need_thresh = !matches!(
+                &targets.bloom_thresh_bg_cache[active_expo_idx],
+                Some((hv, dv, msaa, _)) if hv == inputs.hdr_view && dv == inputs.depth_view && *msaa == inputs.depth_multisampled
+            );
+            if need_thresh {
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("bloom-thresh-bg"),
+                    layout: b_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.bloom_thresh_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },
+                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
+                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
+                    ],
+                });
+                targets.bloom_thresh_bg_cache[active_expo_idx] =
+                    Some((inputs.hdr_view.clone(), inputs.depth_view.clone(), inputs.depth_multisampled, bg));
+            }
+            let thresh_bg = &targets.bloom_thresh_bg_cache[active_expo_idx].as_ref().expect("bloom thresh cached").3;
+            run_fs_pass(encoder, "bloom-threshold", &targets.bloom_mips[0].image.view, b_pipe, &[thresh_bg]);
 
             // Composite isolated smoke-occluded fire/HE bloom radiance additively into mip 0
             // before the 4-mip Gaussian blur & tent upsample chain (`968dc392:sourceBloom.ts`).
             if let Some(fire_view) = options.fire_bloom_view {
-                let fire_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("fire-bloom-add-bg"),
-                    layout: &self.fire_bloom_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(fire_view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                    ],
-                });
+                let need_fire = !matches!(
+                    &targets.fire_bloom_bg_cache,
+                    Some((v, _)) if v == fire_view
+                );
+                if need_fire {
+                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("fire-bloom-add-bg"),
+                        layout: &self.fire_bloom_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(fire_view) },
+                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                        ],
+                    });
+                    targets.fire_bloom_bg_cache = Some((fire_view.clone(), bg));
+                }
+                let fire_bg = &targets.fire_bloom_bg_cache.as_ref().expect("fire bloom cached").1;
                 run_additive_fs_pass(
                     encoder,
                     "bloom-add-fire",
-                    &first_mip.image.view,
+                    &targets.bloom_mips[0].image.view,
                     &self.fire_bloom_add_pipe,
-                    &[&fire_bg],
+                    &[fire_bg],
                 );
             }
 

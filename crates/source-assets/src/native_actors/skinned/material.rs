@@ -287,11 +287,24 @@ pub(super) fn material_of(
             Some(index) => Some(index),
             None => load_texture(source, normal_path, TextureRole::Normal, edge, indices, textures)?,
         };
+        let ao_ch = layer.map_or(0, |l| match l.occlusion_channel {
+            crate::map_scene::OcclusionChannel::R => 0,
+            crate::map_scene::OcclusionChannel::B => 2,
+            crate::map_scene::OcclusionChannel::A => 3,
+        });
         let packed = if let Some(surface) = painted_surface {
             surface_mips(edge, surface)
         } else {
             let colour = baked_colour.map(|index| textures[index].mips[0].data.as_slice());
-            character_surface(source.package, &data, normal_path, ao_path, colour, edge)?
+            character_surface(
+                source.package,
+                &data,
+                normal_path,
+                ao_path,
+                ao_ch,
+                colour,
+                edge,
+            )?
         };
         let index = textures.len();
         textures.push(native_texture(Encoding::Rgba8, baked_levels(packed)));

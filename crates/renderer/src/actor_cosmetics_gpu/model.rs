@@ -52,7 +52,6 @@ pub struct EyeRigIndices {
     pub target_bone: Option<usize>,
     pub left_bind: Mat4,
     pub right_bind: Mat4,
-    pub target_bind: Mat4,
 }
 
 /// GPU-uploaded CS2 skinned agent, glove, or weapon model with full PBR materials & MDAT attachments.

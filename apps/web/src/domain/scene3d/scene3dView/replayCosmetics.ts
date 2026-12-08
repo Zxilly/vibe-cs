@@ -122,8 +122,19 @@ export function decodeInventoryItemCosmetics(item: ReplayInventoryItem): Decoded
   return { paint, stickers, stattrak, charm };
 }
 
+const cachedByteArrays = new WeakMap<Uint8Array, readonly number[]>();
+
 function toByteArray(cells: Uint8Array | number[]): readonly number[] {
-  return Array.isArray(cells) ? cells : Array.from(cells);
+  if (Array.isArray(cells)) {
+    return cells;
+  }
+  const existing = cachedByteArrays.get(cells);
+  if (existing !== undefined) {
+    return existing;
+  }
+  const converted = Array.from(cells);
+  cachedByteArrays.set(cells, converted);
+  return converted;
 }
 
 export function sampleSmokeKeyframes(

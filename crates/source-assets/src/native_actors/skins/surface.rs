@@ -68,6 +68,7 @@ pub(in crate::native_actors) fn character_surface(
     material: &Kv3Value,
     normal: Option<&str>,
     occlusion: Option<&str>,
+    ao_channel: usize,
     baked_colour: Option<&[u8]>,
     max_edge: u32,
 ) -> Result<PaintBake> {
@@ -97,6 +98,12 @@ pub(in crate::native_actors) fn character_surface(
             .as_ref()
             .map_or(default, |image| image.sample(uv[0], uv[1]))
     };
+    let roughness_has_blue = roughness.as_ref().is_some_and(Image::has_blue);
+    let ao_ch = if ao_channel == 3 && !occlusion.as_ref().is_some_and(Image::has_alpha) {
+        0
+    } else {
+        ao_channel.min(3)
+    };
     rows.for_each(|(y, row)| {
         for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             #[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
@@ -107,14 +114,17 @@ pub(in crate::native_actors) fn character_surface(
             let [rx, ry, isotropic, _] = sample(&roughness, uv, [0.75; 4]);
             let roughness = if aniso {
                 f32::midpoint(rx, ry)
-            } else {
+            } else if roughness_has_blue {
                 isotropic
+            } else {
+                // 2-channel BC5 normal maps have B == 0; fall back to CS2 default roughness.
+                0.75
             };
             let [_, base_metal, cloth_mask, _] = sample(&metallic, uv, [0.0; 4]);
             let metal = baked_colour.map_or(base_metal, |bake| {
                 f32::from(bake[4 * (y * edge as usize + x) + 3]) / 255.0
             });
-            let ao = sample(&occlusion, uv, [1.0; 4])[0];
+            let ao = sample(&occlusion, uv, [1.0; 4])[ao_ch];
             let cloth = if cloth {
                 cloth_mask * (1.0 - metal)
             } else {

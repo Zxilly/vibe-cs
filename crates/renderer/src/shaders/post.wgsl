@@ -88,13 +88,13 @@ fn linear_to_srgb(linear_col: vec3<f32>) -> vec3<f32> {
     return select(hi, lo, clamped <= vec3<f32>(0.0031308));
 }
 
-fn bilateral_ao_visibility(uv_coord: vec2<f32>, hdr: vec3<f32>) -> f32 {
+fn bilateral_ao_visibility(uv_coord: vec2<f32>, exposed_hdr: vec3<f32>) -> f32 {
     let strength = comp.ao_info.z;
     if (strength <= 0.0) {
         return 1.0;
     }
-    let peak = max(hdr.r, max(hdr.g, hdr.b));
-    if (peak >= 2.0) {
+    let peak = max(exposed_hdr.r, max(exposed_hdr.g, exposed_hdr.b));
+    if (peak >= 2.5) {
         return 1.0;
     }
     let depth_size = max(vec2<i32>(i32(comp.misc.x), i32(comp.misc.y)), vec2<i32>(1));
@@ -135,8 +135,36 @@ fn bilateral_ao_visibility(uv_coord: vec2<f32>, hdr: vec3<f32>) -> f32 {
         max(0.0, 1.0 - abs(d.g - center_key) * key_scale),
     );
     let weights = bilinear * dw;
-    let darkness = dot(weights, vec4<f32>(1.0) - vec4<f32>(a.r, b.r, c.r, d.r)) / max(0.03, dot(weights, vec4<f32>(1.0)));
-    let highlight_fade = 1.0 - smoothstep(1.0, 2.0, peak);
+    let sao_darkness = dot(weights, vec4<f32>(1.0) - vec4<f32>(a.r, b.r, c.r, d.r)) / max(0.03, dot(weights, vec4<f32>(1.0)));
+
+    // Full-res opposite-pair contact AO for tight foot/wall grounding (zero on flat planes, zero far-wall halo).
+    var contact_darkness: f32 = 0.0;
+    if (view_z > 8.0 && view_z < 520.0) {
+        let step_px = i32(clamp(round(220.0 / view_z), 1.0, 5.0));
+        let max_d = depth_size - vec2<i32>(1);
+        let offsets = array<vec2<i32>, 2>(vec2<i32>(step_px, step_px), vec2<i32>(step_px, -step_px));
+        var occ_sum: f32 = 0.0;
+        for (var i: i32 = 0; i < 2; i = i + 1) {
+            let off = offsets[i];
+            let ra = load_depth(clamp(depth_pix + off, vec2<i32>(0), max_d));
+            let rb = load_depth(clamp(depth_pix - off, vec2<i32>(0), max_d));
+            let za = comp.ao_info.x / max(1.0 - comp.ao_info.y * ra, 1e-6);
+            let zb = comp.ao_info.x / max(1.0 - comp.ao_info.y * rb, 1e-6);
+            let dz_a = view_z - za;
+            let dz_b = view_z - zb;
+            let max_close = max(dz_a, dz_b);
+            let concavity = view_z - 0.5 * (za + zb);
+            if (concavity > 0.35 && max_close < 22.0) {
+                let range_w = 1.0 - smoothstep(6.0, 22.0, max_close);
+                occ_sum = occ_sum + clamp((concavity - 0.35) / 5.5, 0.0, 1.0) * range_w;
+            }
+        }
+        let dist_fade = 1.0 - smoothstep(320.0, 520.0, view_z);
+        contact_darkness = clamp(occ_sum * 0.42 * dist_fade, 0.0, 0.65);
+    }
+
+    let darkness = max(sao_darkness, contact_darkness);
+    let highlight_fade = 1.0 - smoothstep(1.25, 2.5, peak);
     return clamp(1.0 - darkness * strength * highlight_fade, 0.0, 1.0);
 }
 
@@ -150,7 +178,6 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
 
     let source = textureSampleLevel(hdr_tex, hdr_sampler, in.uv, 0.0);
     var scene = max(source.rgb, vec3<f32>(0.0));
-    scene = scene * bilateral_ao_visibility(in.uv, scene);
 
     let auto_exp = select(
         comp.exposure_info.x,
@@ -159,6 +186,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     );
     let frame_exposure = auto_exp * comp.exposure_info.y;
     scene = scene * frame_exposure;
+    scene = scene * bilateral_ao_visibility(in.uv, scene);
 
     var exposed = scene * (1.0 - comp.bloom_weights.w);
     var screen_bloom = vec3<f32>(0.0);

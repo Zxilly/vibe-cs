@@ -296,31 +296,30 @@ impl GpuMapMaterialExtended {
 
         apply_blend_modes(mat, &mut state, &mut get_tex);
 
-        // Normals & AO across layers 0/1/2 (from surface_layers or legacy normal0/1/2 & ao0/1/2)
-        if let Some((ni, uv, set)) = mat.normal0
-            && let Some(v) = get_tex(ni, false)
-        {
+        // `n*_v.w = 1.0` when normal carries roughness in `.b` (non-BC5), `0.0` for 2-ch BC5.
+        let has_rough = |idx: usize| -> f32 {
+            f32::from(u8::from(scene.textures.get(idx).is_some_and(|t| t.encoding != vibe_cs_source_assets::Encoding::Bc5)))
+        };
+        if let Some((ni, uv, set)) = mat.normal0 && let Some(v) = get_tex(ni, false) {
             state.tex_normal0 = v;
             state.u.n0_u = [uv[0], uv[1], uv[2], f32::from(set)];
-            state.u.n0_v = [uv[3], uv[4], uv[5], 0.0];
+            state.u.n0_v = [uv[3], uv[4], uv[5], has_rough(ni)];
             state.flags0 |= 4;
         }
-        if let Some(ni) = mat.normal1
-            && let Some(v) = get_tex(ni, false)
-        {
+        if let Some(ni) = mat.normal1 && let Some(v) = get_tex(ni, false) {
             state.tex_normal1 = v;
             if let Some((uv, set)) = mat.normal1_uv {
                 state.u.n1_u = [uv[0], uv[1], uv[2], f32::from(set)];
-                state.u.n1_v = [uv[3], uv[4], uv[5], 0.0];
+                state.u.n1_v = [uv[3], uv[4], uv[5], has_rough(ni)];
+            } else {
+                state.u.n1_v[3] = has_rough(ni);
             }
             state.flags0 |= 8;
         }
-        if let Some((ni, uv, set)) = mat.normal2
-            && let Some(v) = get_tex(ni, false)
-        {
+        if let Some((ni, uv, set)) = mat.normal2 && let Some(v) = get_tex(ni, false) {
             state.tex_normal2 = v;
             state.u.n2_u = [uv[0], uv[1], uv[2], f32::from(set)];
-            state.u.n2_v = [uv[3], uv[4], uv[5], 0.0];
+            state.u.n2_v = [uv[3], uv[4], uv[5], has_rough(ni)];
             state.flags0 |= 16;
         }
 
@@ -420,11 +419,12 @@ impl GpuMapMaterialExtended {
         }
     }
 
-    /// Updates dynamic distance-fade opacity (from [`MapVisibilityCuller`]).
+    /// Updates dynamic distance-fade opacity (from [`MapVisibilityCuller`]) via a 4-byte partial write.
     pub fn update_fade_opacity(&mut self, queue: &wgpu::Queue, fade_opacity: f32) {
         if (self.uniforms.alpha_params[2] - fade_opacity).abs() > 1e-4 {
             self.uniforms.alpha_params[2] = fade_opacity;
-            queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+            let offset = (std::mem::offset_of!(MapMaterialUniforms, alpha_params) + 8) as u64;
+            queue.write_buffer(&self.uniform_buf, offset, bytemuck::bytes_of(&fade_opacity));
         }
     }
 }

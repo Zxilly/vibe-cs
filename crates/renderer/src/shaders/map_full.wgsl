@@ -1162,24 +1162,45 @@ fn eval_map_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
 
 // ── Steep Parallax Occlusion Mapping (POM Level 0 / 1 / 2) ───────────────────────────────
 
-fn eval_steep_pom(uv0: vec2<f32>, world_pos: vec3<f32>, base_n: vec3<f32>) -> vec2<f32> {
+fn sample_pom_height(layer_idx: u32, uv: vec2<f32>, ddx: vec2<f32>, ddy: vec2<f32>) -> f32 {
+    if (layer_idx == 1u) {
+        return 1.0 - textureSampleGrad(tex_height1, samp_repeat, uv, ddx, ddy).r;
+    }
+    if (layer_idx == 2u) {
+        return 1.0 - textureSampleGrad(tex_height2, samp_repeat, uv, ddx, ddy).r;
+    }
+    return 1.0 - textureSampleGrad(tex_height0, samp_repeat, uv, ddx, ddy).r;
+}
+
+fn eval_steep_pom(
+    uv0: vec2<f32>,
+    world_pos: vec3<f32>,
+    base_n: vec3<f32>,
+    layer_idx: u32,
+    height_scale: f32,
+    uv_set: f32,
+) -> vec2<f32> {
     let pom_level = frame.render_params.x;
-    if (pom_level < 0.5) {
+    if (pom_level < 0.5 || uv_set > 1.5) {
+        return uv0;
+    }
+    let scale = clamp(abs(height_scale), 0.0, 2.0);
+    if (scale <= 0.001) {
         return uv0;
     }
     let eye_dist = length(frame.eye_pos.xyz - world_pos);
-    let fade = 1.0 - smoothstep(280.0, 900.0, eye_dist);
+    let fade = 1.0 - smoothstep(240.0, 760.0, eye_dist);
     if (fade <= 0.001) {
         return uv0;
     }
     let tbn = build_tbn(world_pos, base_n, uv0);
     let view_world = normalize(frame.eye_pos.xyz - world_pos);
     let view_ts = normalize(transpose(tbn) * view_world);
-    let ndotv = max(abs(view_ts.z), 0.18);
+    let ndotv = max(abs(view_ts.z), 0.22);
 
-    let max_depth = 0.035 * fade * select(0.65, 1.0, pom_level > 1.5);
-    let layers = select(6.0, mix(12.0, 6.0, ndotv), pom_level > 1.5);
-    let num_steps = i32(clamp(round(layers), 4.0, 12.0));
+    let max_depth = 0.024 * scale * fade * select(0.65, 1.0, pom_level > 1.5);
+    let layers = select(5.0, mix(10.0, 5.0, ndotv), pom_level > 1.5);
+    let num_steps = i32(clamp(round(layers), 4.0, 10.0));
     let layer_step = 1.0 / f32(num_steps);
     let delta_uv = (view_ts.xy / ndotv) * max_depth * layer_step;
 
@@ -1187,37 +1208,25 @@ fn eval_steep_pom(uv0: vec2<f32>, world_pos: vec3<f32>, base_n: vec3<f32>) -> ve
     let ddy = dpdy(uv0);
 
     var cur_uv = uv0;
+    var prev_uv = uv0;
     var cur_layer: f32 = 0.0;
-    var cur_h = 1.0 - textureSampleGrad(tex_height0, samp_repeat, cur_uv, ddx, ddy).r;
+    var cur_h = sample_pom_height(layer_idx, cur_uv, ddx, ddy);
+    var prev_h = cur_h;
 
-    for (var i: i32 = 0; i < 12; i = i + 1) {
+    for (var i: i32 = 0; i < 10; i = i + 1) {
         if (i >= num_steps || cur_layer >= cur_h) { break; }
+        prev_uv = cur_uv;
+        prev_h = cur_h;
         cur_uv = cur_uv - delta_uv;
         cur_layer = cur_layer + layer_step;
-        cur_h = 1.0 - textureSampleGrad(tex_height0, samp_repeat, cur_uv, ddx, ddy).r;
+        cur_h = sample_pom_height(layer_idx, cur_uv, ddx, ddy);
     }
 
-    // 4-step binary refinement for High POM
-    if (pom_level > 1.5) {
-        var half_uv = delta_uv * 0.5;
-        var half_layer = layer_step * 0.5;
-        cur_uv = cur_uv + half_uv;
-        cur_layer = cur_layer - half_layer;
-        for (var b: i32 = 0; b < 4; b = b + 1) {
-            let h = 1.0 - textureSampleGrad(tex_height0, samp_repeat, cur_uv, ddx, ddy).r;
-            half_uv = half_uv * 0.5;
-            half_layer = half_layer * 0.5;
-            if (cur_layer < h) {
-                cur_uv = cur_uv - half_uv;
-                cur_layer = cur_layer + half_layer;
-            } else {
-                cur_uv = cur_uv + half_uv;
-                cur_layer = cur_layer - half_layer;
-            }
-        }
-    }
-
-    return cur_uv;
+    // Secant linear interpolation between crossing steps (fast and swim-free).
+    let after_d = cur_h - cur_layer;
+    let before_d = prev_h - (cur_layer - layer_step);
+    let weight = clamp(after_d / min(after_d - before_d, -1e-5), 0.0, 1.0);
+    return mix(cur_uv, prev_uv, weight);
 }
 
 // ── Water Shading (`csgo_water_fancy` & `csgo_water` flow) ───────────────────────────────
@@ -1581,13 +1590,15 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var reflectance = clamp(mat.pbr_params.y, 0.01, 0.16);
     var shade_n = base_n;
     var pom_delta = vec2<f32>(0.0);
+    var pom_delta1 = vec2<f32>(0.0);
+    var pom_delta2 = vec2<f32>(0.0);
     var w1: f32 = 0.0;
     var w2: f32 = 0.0;
 
     if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
         // Multi-layer Height Blend (1, 2, or 3 layers)
         let uv0_raw = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos);
-        let uv0 = eval_steep_pom(uv0_raw, in.world_pos, base_n);
+        let uv0 = eval_steep_pom(uv0_raw, in.world_pos, base_n, 0u, mat.hband0.x, mat.l0_u.w);
         pom_delta = uv0 - uv0_raw;
 
         let c0_raw = textureSampleBias(tex_base, samp_repeat, uv0, frame.wind_dir_extra.z);
@@ -1612,7 +1623,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         var nb_band = HbBand(0.0, 0.0, 0.0, (h0_s.r - mat.hband0.y) * mat.hband0.x, 0.0);
 
         if (blend_kind >= 2u) {
-            let uv1 = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
+            let uv1_raw = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos);
+            var uv1 = uv1_raw;
+            if (in.paint.r > 0.01 || mat.facing1.w > 0.0) {
+                uv1 = eval_steep_pom(uv1_raw, in.world_pos, base_n, 1u, mat.hband1.x, mat.l1_u.w);
+                pom_delta1 = uv1 - uv1_raw;
+            }
             let c1_raw = textureSampleBias(tex_layer1, samp_repeat, uv1, frame.wind_dir_extra.z);
             let h1_s = textureSampleBias(tex_height1, samp_repeat, uv1, frame.wind_dir_extra.z);
             let tm1 = hb_tint_mask(h1_s.g, mat.hmeta1);
@@ -1641,7 +1657,12 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
 
         if (blend_kind >= 3u) {
-            let uv2 = eval_affine(mat.l2_u, mat.l2_v, in.uv, in.uv2, in.world_pos);
+            let uv2_raw = eval_affine(mat.l2_u, mat.l2_v, in.uv, in.uv2, in.world_pos);
+            var uv2 = uv2_raw;
+            if (in.paint.g > 0.01 || mat.facing2.w > 0.0) {
+                uv2 = eval_steep_pom(uv2_raw, in.world_pos, base_n, 2u, mat.hband2.x, mat.l2_u.w);
+                pom_delta2 = uv2 - uv2_raw;
+            }
             let c2_raw = textureSampleBias(tex_layer2, samp_repeat, uv2, frame.wind_dir_extra.z);
             let h2_s = textureSampleBias(tex_height2, samp_repeat, uv2, frame.wind_dir_extra.z);
             let tm2 = hb_tint_mask(h2_s.g, mat.hmeta2);
@@ -1708,22 +1729,31 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 }
                 let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
                 let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv) * decode_hemi_oct_normal(nr0.rg));
+                let r0 = select(0.75, nr0.b, mat.n0_v.w > 0.5);
                 mapped_n = mapped_n + share1 * (n0_w - base_n);
-                r_acc = r_acc + share1 * (nr0.b - 1.0);
+                r_acc = r_acc + share1 * (r0 - 1.0);
             }
             if (has_normal1 && share2 > 0.001) {
-                let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
+                var n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
+                if (abs(mat.n1_u.w - mat.l1_u.w) < 0.5) {
+                    n1_uv = n1_uv + pom_delta1;
+                }
                 let nr1 = textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z);
                 let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv) * decode_hemi_oct_normal(nr1.rg));
+                let r1 = select(0.75, nr1.b, mat.n1_v.w > 0.5);
                 mapped_n = mapped_n + share2 * (n1_w - base_n);
-                r_acc = r_acc + share2 * (nr1.b - 1.0);
+                r_acc = r_acc + share2 * (r1 - 1.0);
             }
             if (has_normal2 && w2 > 0.001) {
-                let n2_uv = eval_affine(mat.n2_u, mat.n2_v, in.uv, in.uv2, in.world_pos);
+                var n2_uv = eval_affine(mat.n2_u, mat.n2_v, in.uv, in.uv2, in.world_pos);
+                if (abs(mat.n2_u.w - mat.l2_u.w) < 0.5) {
+                    n2_uv = n2_uv + pom_delta2;
+                }
                 let nr2 = textureSampleBias(tex_normal2, samp_repeat, n2_uv, frame.wind_dir_extra.z);
                 let n2_w = normalize(build_tbn(in.world_pos, base_n, n2_uv) * decode_hemi_oct_normal(nr2.rg));
+                let r2 = select(0.75, nr2.b, mat.n2_v.w > 0.5);
                 mapped_n = mapped_n + w2 * (n2_w - base_n);
-                r_acc = r_acc + w2 * (nr2.b - 1.0);
+                r_acc = r_acc + w2 * (r2 - 1.0);
             }
             shade_n = select(base_n, normalize(mapped_n), dot(mapped_n, mapped_n) > 1e-8);
             roughness = clamp(r_acc, 0.04, 1.0);
@@ -1766,15 +1796,17 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos);
                 let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
                 let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv) * decode_hemi_oct_normal(nr0.rg));
+                let r0 = select(0.75, nr0.b, mat.n0_v.w > 0.5);
                 mapped_n = mapped_n + (1.0 - w) * (n0_w - base_n);
-                r_acc = r_acc + (1.0 - w) * (nr0.b - 1.0);
+                r_acc = r_acc + (1.0 - w) * (r0 - 1.0);
             }
             if (has_normal1 && w > 0.001) {
                 let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos);
                 let nr1 = textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z);
                 let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv) * decode_hemi_oct_normal(nr1.rg));
+                let r1 = select(0.75, nr1.b, mat.n1_v.w > 0.5);
                 mapped_n = mapped_n + w * (n1_w - base_n);
-                r_acc = r_acc + w * (nr1.b - 1.0);
+                r_acc = r_acc + w * (r1 - 1.0);
             }
             shade_n = select(base_n, normalize(mapped_n), dot(mapped_n, mapped_n) > 1e-8);
             roughness = clamp(r_acc, 0.04, 1.0);
@@ -1814,7 +1846,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             }
             let tbn = build_tbn(in.world_pos, base_n, n0_uv);
             shade_n = normalize(tbn * ts_n);
-            roughness = clamp(nr0.b, 0.04, 1.0);
+            roughness = clamp(select(0.75, nr0.b, mat.n0_v.w > 0.5), 0.04, 1.0);
         }
     }
 
@@ -2014,7 +2046,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     } else if (has_normal0) {
         let nx = dpdx(shade_n);
         let ny = dpdy(shade_n);
-        let variance = min((dot(nx, nx) + dot(ny, ny)) * 0.25, 0.18);
+        let variance = min((dot(nx, nx) + dot(ny, ny)) * 0.12, 0.06);
         roughness = clamp(sqrt(min(1.0, roughness * roughness + variance)), 0.05, 1.0);
     }
 
@@ -2081,6 +2113,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         // dynamic casters, so combine with min() like 968dc392 mapSunVisibility (skip on water).
         if (!is_water && sun_vis > 0.001) {
             sun_vis = min(sun_vis, sample_sun_shadow_csm(in.world_pos, base_n, in.clip_pos.xy));
+        }
+        if (!is_water && use_lm) {
+            let local_dyn_vis = sample_local_shadow_indirect_occlusion(in.world_pos, base_n);
+            indirect_light = indirect_light * mix(0.42, 1.0, local_dyn_vis);
         }
         sun_vis = sun_vis * evaluate_smoke_sun_occlusion(in.world_pos);
     }

@@ -45,7 +45,7 @@ export interface Scene3DQualitySettings {
   readonly fsrSharpness: number;
 }
 
-export const SCENE3D_QUALITY_STORAGE_KEY = 'vibe-cs:scene3d-quality';
+export const SCENE3D_QUALITY_STORAGE_KEY = 'vibe-cs:scene3d-quality:v2';
 
 const FSR_UPSCALE_RATIOS: Readonly<Record<Scene3DFsrMode, number>> = {
   off: 1.0,
@@ -120,7 +120,7 @@ export const SCENE3D_QUALITY_PRESETS: Readonly<Record<Scene3DQualityPreset, Scen
     high: Object.freeze({
       resolutionScale: 1.0,
       exposureBias: 1.0,
-      fsr: 'ultra-quality',
+      fsr: 'off',
       upscalerMethod: 'dlss',
       msaaSamples: 1,
       aoLevel: 'high',

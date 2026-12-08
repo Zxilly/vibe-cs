@@ -25,16 +25,12 @@ pub(super) fn detect_eye_rig(
         .position(|n| n.eq_ignore_ascii_case("eye_target"));
     let left_bind = inverse_binds.get(left_bone).copied()?.inverse();
     let right_bind = inverse_binds.get(right_bone).copied()?.inverse();
-    let target_bind = target_bone
-        .and_then(|tb| inverse_binds.get(tb).copied())
-        .map_or(Mat4::IDENTITY, |m| m.inverse());
     Some(EyeRigIndices {
         left_bone,
         right_bone,
         target_bone,
         left_bind,
         right_bind,
-        target_bind,
     })
 }
 

@@ -24,6 +24,8 @@ enum Texels {
     Blocks {
         decode: BlockDecoder,
         block_bytes: usize,
+        /// Whether the decoded image carries a meaningful blue channel (false for 2-channel BC5).
+        has_blue: bool,
         /// Whether the alpha a decoder reports is meaningful.
         alpha: bool,
         data: Vec<u8>,
@@ -45,15 +47,15 @@ impl Image {
             height,
             data,
         } = level;
-        let codec: Option<(BlockDecoder, usize, bool)> = match format {
-            1 => Some((texture2ddecoder::decode_bc1_block, 8, false)),
-            2 => Some((texture2ddecoder::decode_bc3_block, 16, true)),
-            20 => Some((texture2ddecoder::decode_bc7_block, 16, true)),
-            21 => Some((texture2ddecoder::decode_bc5_block, 16, false)),
-            27 => Some((texture2ddecoder::decode_bc4_block, 8, false)),
+        let codec: Option<(BlockDecoder, usize, bool, bool)> = match format {
+            1 => Some((texture2ddecoder::decode_bc1_block, 8, true, false)),
+            2 => Some((texture2ddecoder::decode_bc3_block, 16, true, true)),
+            20 => Some((texture2ddecoder::decode_bc7_block, 16, true, true)),
+            21 => Some((texture2ddecoder::decode_bc5_block, 16, false, false)),
+            27 => Some((texture2ddecoder::decode_bc4_block, 8, true, false)),
             _ => None,
         };
-        if let Some((decode, block_bytes, alpha)) = codec {
+        if let Some((decode, block_bytes, has_blue, alpha)) = codec {
             let count = width.div_ceil(4) as usize * height.div_ceil(4) as usize;
             return Ok(Self {
                 width,
@@ -61,6 +63,7 @@ impl Image {
                 texels: Texels::Blocks {
                     decode,
                     block_bytes,
+                    has_blue,
                     alpha,
                     data,
                     words: (count <= MAX_CACHED_BLOCKS)
@@ -106,6 +109,20 @@ impl Image {
         self.width.max(self.height)
     }
 
+    pub(super) fn has_blue(&self) -> bool {
+        match &self.texels {
+            Texels::Blocks { has_blue, .. } => *has_blue,
+            Texels::Rgba8(_) | Texels::Rgba16f(_) => true,
+        }
+    }
+
+    pub(super) fn has_alpha(&self) -> bool {
+        match &self.texels {
+            Texels::Blocks { alpha, .. } => *alpha,
+            Texels::Rgba8(_) | Texels::Rgba16f(_) => true,
+        }
+    }
+
     pub(in crate::native_actors) fn rgba8_level(&self) -> crate::VtexMip {
         let data = (0..self.height)
             .flat_map(|y| {
@@ -139,6 +156,7 @@ impl Image {
             Texels::Blocks {
                 decode,
                 block_bytes,
+                has_blue: _,
                 alpha,
                 data,
                 words,

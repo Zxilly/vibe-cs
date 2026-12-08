@@ -273,6 +273,17 @@ fn sample_local_shadow_atlas(light_index: i32, world_pos: vec3<f32>, world_norma
     return 1.0;
 }
 
+/// Evaluates minimum dynamic caster visibility across all active local shadow atlas slots so
+/// indoor lightmapped floors receive grounded dynamic shadows from players standing under lamps.
+fn sample_local_shadow_indirect_occlusion(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+    let count = min(u32(shadow_u.sun_up_local_count.w + 0.5), 4u);
+    var vis: f32 = 1.0;
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        vis = min(vis, sample_local_shadow_slot(i, world_pos, world_normal));
+    }
+    return vis;
+}
+
 /// Evaluates up to 4 transient combat point lights (muzzle flash, C4 LED, molotov glow, HE flash)
 /// with smooth quadratic radial falloff and inverse-square distance attenuation.
 fn evaluate_dynamic_point_lights(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {

@@ -357,4 +357,7 @@ pub(super) struct HalfResTargets {
     pub(super) color_view: wgpu::TextureView,
     pub(super) _moments_tex: wgpu::Texture,
     pub(super) moments_view: wgpu::TextureView,
+    pub(super) cached_depth_view: Option<wgpu::TextureView>,
+    pub(super) cached_ray_bg: Option<wgpu::BindGroup>,
+    pub(super) cached_resolve_bg: Option<wgpu::BindGroup>,
 }

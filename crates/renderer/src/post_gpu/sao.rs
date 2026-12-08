@@ -7,14 +7,14 @@ use super::{
 
 impl PostProcessStack {
     pub(super) fn run_sao_pass(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         inputs: &PostProcessInputs<'_>,
         z_near: f32,
         one_minus_n_over_f: f32,
     ) -> (bool, f32) {
-        let targets = self.targets.as_ref().expect("targets initialized");
+        let targets = self.targets.as_mut().expect("targets initialized");
         let device = &self.device;
 
         // 鈹€鈹€ 1. Half-resolution SAO + Bilateral Depth-Aware Blur 鈹€鈹€
@@ -49,15 +49,23 @@ impl PostProcessStack {
             } else {
                 (&self.sao_est_single_bgl, &self.sao_est_single_pipe)
             };
-            let est_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("sao-est-bg"),
-                layout: est_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.sao_est_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
-                ],
-            });
-            run_fs_pass(encoder, "sao-estimate", &targets.sao_vis.view, est_pipe, &[&est_bg]);
+            let need_rebuild = !matches!(
+                &targets.sao_est_bg_cache,
+                Some((v, msaa, _)) if v == inputs.depth_view && *msaa == inputs.depth_multisampled
+            );
+            if need_rebuild {
+                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("sao-est-bg"),
+                    layout: est_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry { binding: 0, resource: self.sao_est_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
+                    ],
+                });
+                targets.sao_est_bg_cache = Some((inputs.depth_view.clone(), inputs.depth_multisampled, bg));
+            }
+            let est_bg = &targets.sao_est_bg_cache.as_ref().expect("sao bg cached").2;
+            run_fs_pass(encoder, "sao-estimate", &targets.sao_vis.view, est_pipe, &[est_bg]);
             run_fs_pass(encoder, "sao-blur-h", &targets.sao_scratch.view, &self.sao_blur_pipe, &[&targets.sao_blur_h_bg]);
             run_fs_pass(encoder, "sao-blur-v", &targets.sao_vis.view, &self.sao_blur_pipe, &[&targets.sao_blur_v_bg]);
         }

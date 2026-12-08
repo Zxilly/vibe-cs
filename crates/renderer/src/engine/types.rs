@@ -80,7 +80,7 @@ const fn default_exposure_bias() -> f32 {
     1.0
 }
 const fn default_msaa_samples() -> u32 {
-    4
+    1
 }
 const fn default_ao_level() -> QualityLevel {
     QualityLevel::Medium

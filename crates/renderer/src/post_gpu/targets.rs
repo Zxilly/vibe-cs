@@ -70,6 +70,14 @@ pub(super) struct PostTargets {
     pub(super) bloom_blur_h_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT],
     pub(super) bloom_blur_v_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT],
     pub(super) bloom_up_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
+    /// Cached external-view bind groups (rebuilt only when referenced TextureViews or flags change).
+    pub(super) sao_est_bg_cache: Option<(wgpu::TextureView, bool, wgpu::BindGroup)>,
+    pub(super) expo_meter_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    pub(super) bloom_thresh_bg_cache: [Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>; 2],
+    pub(super) fire_bloom_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    pub(super) comp_g0_bg_cache: Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>,
+    pub(super) comp_g1_bg_cache: [Option<(bool, bool, wgpu::BindGroup)>; 2],
+    pub(super) fsr3_inputs_bg_cache: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     /// FSR 3 render-res motion vectors (`Rg16Float`), allocated lazily when temporal is active.
     pub(super) fsr3_motion: Option<TexturePair>,
     /// FSR 3 render-res reactive mask (`R8Unorm`), allocated lazily when temporal is active.
@@ -238,6 +246,13 @@ impl PostProcessStack {
             bloom_blur_h_bgs,
             bloom_blur_v_bgs,
             bloom_up_bgs,
+            sao_est_bg_cache: None,
+            expo_meter_bg_cache: None,
+            bloom_thresh_bg_cache: [None, None],
+            fire_bloom_bg_cache: None,
+            comp_g0_bg_cache: None,
+            comp_g1_bg_cache: [None, None],
+            fsr3_inputs_bg_cache: None,
             fsr3_motion: None,
             fsr3_reactive: None,
         });

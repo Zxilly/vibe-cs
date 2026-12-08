@@ -192,8 +192,8 @@ pub(super) fn apply_surface_and_water_features(
         if let Some(si) = mat.self_illum {
             state.flags0 |= 8_388_608;
             if si.use_secondary_uv { state.flags1 |= 32768; }
-            // map_full samples tex_ao1 unconditionally as the self-illum mask, so the mask must win here.
-            if let Some(mi) = si.mask_texture && let Some(v) = get_tex(mi, true) {
+            // Self-illum mask is linear data (not sRGB).
+            if let Some(mi) = si.mask_texture && let Some(v) = get_tex(mi, false) {
                 state.tex_ao1 = v;
             }
             state.u.self_illum_tint = [si.tint[0], si.tint[1], si.tint[2], si.brightness];

@@ -174,20 +174,16 @@ impl GpuCosmeticModel {
             * model_world_bones
                 .get(rig.left_bone)
                 .copied()
-                .unwrap_or(Mat4::IDENTITY)
-            * rig.left_bind;
+                .unwrap_or(Mat4::IDENTITY);
         let right_m = root_world
             * model_world_bones
                 .get(rig.right_bone)
                 .copied()
-                .unwrap_or(Mat4::IDENTITY)
-            * rig.right_bind;
+                .unwrap_or(Mat4::IDENTITY);
         let target = rig
             .target_bone
             .and_then(|tb| model_world_bones.get(tb).copied())
-            .map_or(Vec3::ZERO, |tm| {
-                (root_world * tm * rig.target_bind).w_axis.truncate()
-            });
+            .map_or(Vec3::ZERO, |tm| (root_world * tm).w_axis.truncate());
 
         for draw in &mut self.draws {
             if (draw.base_uniforms.flags[0] & FLAG_HAS_EYEBALLS) != 0 {

@@ -269,6 +269,12 @@ impl MapVisibilityCuller {
         any_cluster.then_some(self.union_row.as_slice())
     }
 
+    /// Returns the most recently computed visibility results without cloning.
+    #[must_use]
+    pub fn last_results(&self) -> &[BatchVisibilityResult] {
+        &self.results
+    }
+
     /// Evaluates visibility for all batches, returning merged contiguous visible index ranges per batch.
     pub fn cull(
         &mut self,

@@ -100,26 +100,35 @@ pub(super) struct InputsPassViews<'a> {
     pub reactive_out: &'a wgpu::TextureView,
 }
 
-/// Encodes the motion-vector + reactive-mask pre-pass.
+/// Encodes the motion-vector + reactive-mask pre-pass, caching the bind group across steady-state frames.
 pub(super) fn run_inputs_pass(
     encoder: &mut wgpu::CommandEncoder,
     device: &wgpu::Device,
     bgl: &wgpu::BindGroupLayout,
     pipe: &wgpu::RenderPipeline,
     v: &InputsPassViews<'_>,
+    cache: &mut Option<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
 ) {
-    let tv = wgpu::BindingResource::TextureView;
-    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("fsr3-inputs-bg"),
-        layout: bgl,
-        entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: v.uniforms.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: tv(v.depth) },
-            wgpu::BindGroupEntry { binding: 2, resource: tv(v.reactive_src) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(v.sampler) },
-            wgpu::BindGroupEntry { binding: 4, resource: tv(v.smoke_src) },
-        ],
-    });
+    let need_rebuild = !matches!(
+        cache,
+        Some((d, r, s, _)) if d == v.depth && r == v.reactive_src && s == v.smoke_src
+    );
+    if need_rebuild {
+        let tv = wgpu::BindingResource::TextureView;
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("fsr3-inputs-bg"),
+            layout: bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: v.uniforms.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: tv(v.depth) },
+                wgpu::BindGroupEntry { binding: 2, resource: tv(v.reactive_src) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(v.sampler) },
+                wgpu::BindGroupEntry { binding: 4, resource: tv(v.smoke_src) },
+            ],
+        });
+        *cache = Some((v.depth.clone(), v.reactive_src.clone(), v.smoke_src.clone(), bg));
+    }
+    let bg = &cache.as_ref().expect("fsr3 inputs bg cached").3;
     let att = |view| {
         Some(wgpu::RenderPassColorAttachment {
             view,
@@ -137,6 +146,6 @@ pub(super) fn run_inputs_pass(
         multiview_mask: None,
     });
     pass.set_pipeline(pipe);
-    pass.set_bind_group(0, &bg, &[]);
+    pass.set_bind_group(0, bg, &[]);
     pass.draw(0..3, 0..1);
 }

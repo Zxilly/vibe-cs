@@ -610,8 +610,8 @@ fn actor_project_cookie(layer: i32, ndc: vec2<f32>) -> vec3<f32> {
     return textureSampleLevel(light_cookies, samp_clamp, clamp(uv, vec2<f32>(0.0), vec2<f32>(1.0)), layer - 1, 0.0).rgb;
 }
 
-// `evaluateBakedLocalLights`: returns base_diffuse * diffuse + specular * spec_scale. The player
-// path has no baked shadow channel, local shadow atlas or transmission term (unlike map_full).
+// `evaluateBakedLocalLights`: returns base_diffuse * diffuse + specular * spec_scale.
+// Third-person actors also sample the local shadow atlas for grounded indoor lamp shading.
 fn eval_actor_local_lights(
     world_pos: vec3<f32>,
     normal: vec3<f32>,
@@ -620,6 +620,7 @@ fn eval_actor_local_lights(
     f0: vec3<f32>,
     base_diffuse: vec3<f32>,
     spec_scale: f32,
+    use_local_shadows: bool,
 ) -> vec3<f32> {
     let count = min(u32(lighting.ibl_flags.w + 0.5), 16u);
     var total_diffuse = vec3<f32>(0.0);
@@ -716,7 +717,15 @@ fn eval_actor_local_lights(
         if (atten <= 0.0) { continue; }
         let ndotl = clamp(dot(normal, light_dir), 0.0, 1.0);
         if (ndotl <= 0.0) { continue; }
-        let incident = lt.color_shadow.rgb * cookie * (atten * ndotl * weight);
+        var vis: f32 = 1.0;
+        if (use_local_shadows) {
+            let orig_light_idx = i32(round(lt.weight_pad.z));
+            if (orig_light_idx >= 0) {
+                vis = sample_local_shadow_atlas(orig_light_idx, world_pos, normal);
+            }
+        }
+        if (vis <= 0.0) { continue; }
+        let incident = lt.color_shadow.rgb * cookie * (atten * ndotl * weight * vis);
         if ((gates & 1) != 0) {
             total_diffuse = total_diffuse + incident;
         }
@@ -1013,7 +1022,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     // Raytraced character eyeballs.
     if ((flags & FLAG_HAS_EYEBALLS) != 0u) {
-        let eye_mask = textureSampleLevel(tex_eye_mask, samp_clamp, in.uv, 0.0).g;
+        let eye_mask = textureSampleLevel(tex_eye_mask, samp_repeat, in.uv, 0.0).g;
         let d_left = in.local_pos - mat.eye_left_bind.xyz;
         let d_right = in.local_pos - mat.eye_right_bind.xyz;
         let is_left = dot(d_left, d_left) <= dot(d_right, d_right);
@@ -1253,7 +1262,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         dyn_pt_light = dyn_pt_light * ao;
     }
     let local_lighting = eval_actor_local_lights(
-        world_pos, shade_n, view_dir, roughness, f0, base_diffuse, select(1.0, ao, is_weapon),
+        world_pos, shade_n, view_dir, roughness, f0, base_diffuse, select(1.0, ao, is_weapon), !is_viewmodel,
     );
     var outgoing = indirect + direct + base_diffuse * dyn_pt_light + local_lighting + sticker_self_illum;
 

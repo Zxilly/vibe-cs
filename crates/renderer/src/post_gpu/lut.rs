@@ -15,12 +15,18 @@ impl PostProcessStack {
     pub fn upload_lut(&mut self, gpu: &GpuContext, lut: Option<&NativeColorLut>) {
         let Some(lut) = lut else {
             self.lut = create_identity_lut(&gpu.device, &gpu.queue);
+            if let Some(t) = &mut self.targets {
+                t.comp_g1_bg_cache = [None, None];
+            }
             return;
         };
         let size = lut.size as u32;
         let expected = lut.size * lut.size * lut.size * 4;
         if size < 2 || lut.data.len() < expected {
             self.lut = create_identity_lut(&gpu.device, &gpu.queue);
+            if let Some(t) = &mut self.targets {
+                t.comp_g1_bg_cache = [None, None];
+            }
             return;
         }
         let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
@@ -62,6 +68,9 @@ impl PostProcessStack {
             view,
             has_lut: true,
         };
+        if let Some(t) = &mut self.targets {
+            t.comp_g1_bg_cache = [None, None];
+        }
     }
 }
 

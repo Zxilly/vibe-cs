@@ -21,10 +21,13 @@ use crate::{
 };
 
 use super::{
+    surface::NativeViewportSurface,
     targets::OffscreenTargets,
     types::RenderQuality,
     viewmodel_state::{ViewmodelActionState, ViewmodelClock},
 };
+
+pub(super) type CachedSmokeFieldPair = (Option<Vec<u8>>, Option<Vec<u8>>);
 
 /// Independent per-viewport rendering session with isolated transient GPU/VFX/post/animation state.
 pub struct ViewportSession {
@@ -34,6 +37,7 @@ pub struct ViewportSession {
     pub snapshot: SceneFrameSnapshot,
     pub quality: RenderQuality,
     pub(super) targets: Option<OffscreenTargets>,
+    pub(super) surface: Option<NativeViewportSurface>,
     pub last_aspect: f32,
     pub last_aperture: [f32; 4],
     pub elapsed_sec: f32,
@@ -77,6 +81,8 @@ pub struct ViewportSession {
     pub(super) prev_actor_bones: HashMap<u64, Vec<[[f32; 4]; 4]>>,
     pub(super) cached_round_decal_events: Vec<RenderCombatEvent>,
     pub(super) cached_round_decal_revision: Option<u64>,
+    /// Cached per-utility smoke voxel fields so unchanged keyframes can be elided from IPC JSON.
+    pub(super) cached_smoke_fields: HashMap<String, CachedSmokeFieldPair>,
 }
 
 impl std::fmt::Debug for ViewportSession {
@@ -131,6 +137,7 @@ impl ViewportSession {
             snapshot: SceneFrameSnapshot::default(),
             quality: RenderQuality::default(),
             targets: None,
+            surface: None,
             last_aspect: 16.0 / 9.0,
             last_aperture: [0.0, 0.0, 1.0, 1.0],
             elapsed_sec: 0.0,
@@ -165,6 +172,7 @@ impl ViewportSession {
             prev_actor_bones: HashMap::new(),
             cached_round_decal_events: Vec::new(),
             cached_round_decal_revision: None,
+            cached_smoke_fields: HashMap::new(),
         }
     }
 
@@ -227,5 +235,6 @@ impl ViewportSession {
         self.death_ticks.clear();
         self.last_emitted_event_tick = f64::NEG_INFINITY;
         self.last_round_decal_revision = None;
+        self.cached_smoke_fields.clear();
     }
 }

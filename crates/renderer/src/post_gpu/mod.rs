@@ -404,8 +404,9 @@ impl PostProcessStack {
 
         let present_hdr_view = if self.prepare_fsr3(queue, inputs) {
             self.run_fsr3_pass(encoder, queue, inputs, options, draw_dynamic_motion)
+                .clone()
         } else {
-            self.run_fsr1_pass(encoder, queue, inputs)
+            self.run_fsr1_pass(encoder, queue, inputs).clone()
         };
 
         self.run_composite_pass(
@@ -414,7 +415,7 @@ impl PostProcessStack {
             inputs,
             options,
             output_view,
-            present_hdr_view,
+            &present_hdr_view,
             z_near,
             z_far,
             one_minus_n_over_f,

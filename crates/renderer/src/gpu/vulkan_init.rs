@@ -36,6 +36,26 @@ pub(super) fn load_pipeline_cache(
 pub(super) use interop::try_create;
 
 #[cfg(windows)]
+#[derive(Debug)]
+pub(super) struct WinDisplayHandle;
+
+#[cfg(windows)]
+impl raw_window_handle::HasDisplayHandle for WinDisplayHandle {
+    fn display_handle(
+        &self,
+    ) -> Result<raw_window_handle::DisplayHandle<'_>, raw_window_handle::HandleError> {
+        // SAFETY: `WindowsDisplayHandle` carries no borrowed pointers.
+        Ok(unsafe {
+            raw_window_handle::DisplayHandle::borrow_raw(
+                raw_window_handle::RawDisplayHandle::Windows(
+                    raw_window_handle::WindowsDisplayHandle::new(),
+                ),
+            )
+        })
+    }
+}
+
+#[cfg(windows)]
 mod interop {
     use std::{cell::Cell, ffi::CStr, path::Path, rc::Rc, sync::Mutex};
 
@@ -81,13 +101,20 @@ mod interop {
                     }
                 }
             });
+        let display_handle = unsafe {
+            raw_window_handle::DisplayHandle::borrow_raw(
+                raw_window_handle::RawDisplayHandle::Windows(
+                    raw_window_handle::WindowsDisplayHandle::new(),
+                ),
+            )
+        };
         let desc = wgpu_hal::InstanceDescriptor {
             name: "vibe-cs-native-renderer",
             flags: wgpu::InstanceFlags::from_build_config().with_env(),
             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
             backend_options: wgpu::BackendOptions::default(),
             telemetry: None,
-            display: None,
+            display: Some(display_handle),
         };
         // SAFETY: the descriptor is valid and the callback only appends supported extensions.
         let hal_instance = match unsafe {
@@ -122,6 +149,7 @@ mod interop {
                 .and_then(|_| super::ngx::device_extensions(raw_instance, physical));
             let mut ngx_ok = ngx_device.is_some() && inst_ok.get();
             let mut wanted: Vec<&'static CStr> = vec![
+                ash::khr::swapchain::NAME,
                 ash::khr::get_memory_requirements2::NAME,
                 ash::khr::dedicated_allocation::NAME,
             ];

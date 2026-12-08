@@ -186,21 +186,21 @@ fn texel_snapping_is_invariant_under_sub_texel_camera_jitter() {
 }
 
 #[test]
-fn local_atlas_selects_top_4_by_baked_shadow_directionality_and_distance() {
+fn local_atlas_selects_top_4_by_distance_priority_and_culls_invalid() {
     let casters = [ShadowCasterBounds {
         center: Vec3::new(0.0, 36.0, 0.0),
         radius: 40.0,
     }];
     let lights = vec![
-        // 0: Omni far, no baked shadow
+        // 0: Omni far -> excluded (5th closest)
         make_local_light(NativeLocalLightKind::Omni, [300.0, 0.0, 80.0], [0.0, 0.0, -1.0], 500.0, None),
-        // 1: Spot close, baked shadow -> should be #1
+        // 1: Spot close (dist ~84) -> #2
         make_local_light(NativeLocalLightKind::Spot, [0.0, 0.0, 120.0], [0.0, 0.0, -1.0], 400.0, Some(0)),
-        // 2: Barn medium, baked shadow -> should be #2
+        // 2: Barn medium (dist ~111) -> #4
         make_local_light(NativeLocalLightKind::Barn, [40.0, 0.0, 140.0], [0.0, 0.0, -1.0], 450.0, Some(1)),
-        // 3: Omni close, baked shadow -> should be #3 (baked shadow beats non-baked spot)
+        // 3: Omni directly above caster (dist ~31) -> #1 closest overhead lamp
         make_local_light(NativeLocalLightKind::Omni, [20.0, 0.0, 60.0], [0.0, 0.0, -1.0], 400.0, Some(2)),
-        // 4: Rect close, no baked shadow -> should be #4 (directional beats non-baked omni)
+        // 4: Rect close (dist ~94) -> #3
         make_local_light(NativeLocalLightKind::Rect, [0.0, 0.0, 130.0], [0.0, 0.0, -1.0], 400.0, None),
         // 5: Spot pointing away from caster -> culled
         make_local_light(NativeLocalLightKind::Spot, [0.0, 0.0, 120.0], [0.0, 0.0, 1.0], 400.0, Some(3)),
@@ -211,5 +211,5 @@ fn local_atlas_selects_top_4_by_baked_shadow_directionality_and_distance() {
     let selected = select_local_shadow_lights(&lights, Vec3::new(0.0, 64.0, 150.0), &casters);
     assert_eq!(selected.len(), 4);
     let indices: Vec<i32> = selected.iter().map(|s| s.light_index).collect();
-    assert_eq!(indices, vec![1, 2, 3, 4]);
+    assert_eq!(indices, vec![3, 1, 4, 2]);
 }

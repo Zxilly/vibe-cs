@@ -31,10 +31,22 @@ impl TextureRole {
             Self::Normal => decode_model_rg(bytes, edge, TextureUse::NormalRoughness)?,
             Self::Occlusion => match decode_vtex_linear_chain(bytes, edge) {
                 Err(SourceAssetError::UnsupportedCompiledTextureFormat(_)) => {
-                    return Ok(native_texture(
-                        Encoding::R8,
-                        decode_vtex_mask_chain(bytes, edge)?,
-                    ));
+                    // Single-channel masks (BC4/ATI1N, I8) are sampled on `.g` by `actor_pbr.wgsl`
+                    // for eye and skin SSS masks and on arbitrary channels for occlusion; expand
+                    // to grayscale RGBA8 so `.r == .g == .b` instead of WGSL R8Unorm `(r,0,0,1)`.
+                    let mips = decode_vtex_mask_chain(bytes, edge)?
+                        .into_iter()
+                        .map(|mip| crate::VtexMip {
+                            width: mip.width,
+                            height: mip.height,
+                            data: mip
+                                .data
+                                .into_iter()
+                                .flat_map(|v| [v, v, v, 255])
+                                .collect(),
+                        })
+                        .collect();
+                    return Ok(native_texture(Encoding::Rgba8, mips));
                 }
                 other => other?,
             },

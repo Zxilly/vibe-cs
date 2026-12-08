@@ -102,6 +102,9 @@ export function Scene3DView({
   const setCutaway = onCutawayChange ?? setInternalCutaway;
 
   const api = getNativeScene3DApi();
+  const isCameraMode = mode === SCENE3D_MODES.camera;
+  const hasTarget = frames[frameIndexAtTick(frames, tick)]?.players.some((player) => player.id === selectedPlayerId) === true;
+  const hasCamera = cameraSamples !== null && cameraSamples.length > 0;
   const {
     viewportId,
     viewportRef,
@@ -140,6 +143,7 @@ export function Scene3DView({
     cutaway,
     resetToken,
     active,
+    surfaceVisible: presented && !(isCameraMode && !hasTarget && !hasCamera),
     onFramePresented,
     onRendererReadyChange,
   });
@@ -162,9 +166,6 @@ export function Scene3DView({
     requestRender,
   });
 
-  const isCameraMode = mode === SCENE3D_MODES.camera;
-  const hasTarget = frames[frameIndexAtTick(frames, tick)]?.players.some((player) => player.id === selectedPlayerId) === true;
-  const hasCamera = cameraSamples !== null && cameraSamples.length > 0;
   const missingPose = !loadingMap && errorText === null && isCameraMode && !hasTarget && !hasCamera;
   const renderTopBar = showTopBar ?? showControls;
 

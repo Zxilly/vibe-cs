@@ -11,7 +11,7 @@ use super::{
 impl PostProcessStack {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run_composite_pass(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         inputs: &PostProcessInputs<'_>,
@@ -26,9 +26,10 @@ impl PostProcessStack {
         expo: &ExposurePassResult,
         bloom: &BloomPassResult,
     ) {
-        let targets = self.targets.as_ref().expect("targets initialized");
+        let targets = self.targets.as_mut().expect("targets initialized");
         let device = &self.device;
-        let first_mip = &targets.bloom_mips[0];
+        let first_mip_w = targets.bloom_mips[0].image.width;
+        let first_mip_h = targets.bloom_mips[0].image.height;
         let use_auto_exposure = expo.use_auto_exposure;
         let bias_scale = expo.bias_scale;
         let fixed_exposure = expo.fixed_exposure;
@@ -74,8 +75,8 @@ impl PostProcessStack {
         } else {
             (1.0, 0.0, 0.0)
         };
-        let bw = first_mip.image.width as f32;
-        let bh = first_mip.image.height as f32;
+        let bw = first_mip_w as f32;
+        let bh = first_mip_h as f32;
         let rw_f = targets.render_w as f32;
         let rh_f = targets.render_h as f32;
         let bloom_uv = [
@@ -134,46 +135,63 @@ impl PostProcessStack {
         } else {
             (&self.comp_g0_single_bgl, &self.comp_single_pipe)
         };
-        let comp_g0_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post-comp-g0-bg"),
-            layout: g0_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.post_g0_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(present_hdr_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
-            ],
-        });
+        let need_g0 = !matches!(
+            &targets.comp_g0_bg_cache,
+            Some((pv, dv, msaa, _)) if pv == present_hdr_view && dv == inputs.depth_view && *msaa == inputs.depth_multisampled
+        );
+        if need_g0 {
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("post-comp-g0-bg"),
+                layout: g0_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.post_g0_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(present_hdr_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
+                ],
+            });
+            targets.comp_g0_bg_cache =
+                Some((present_hdr_view.clone(), inputs.depth_view.clone(), inputs.depth_multisampled, bg));
+        }
 
-        let sao_view = if run_sao {
-            &targets.sao_vis.view
-        } else {
-            &self.fallback_sao_white.view
-        };
-        let bloom_view = if run_bloom {
-            &first_mip.scratch.view
-        } else {
-            &self.fallback_black_hdr.view
-        };
-        let comp_g1_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("post-comp-g1-bg"),
-            layout: &self.comp_g1_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.comp_g1_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(sao_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(bloom_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.lut.view) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-            ],
-        });
+        let need_g1 = !matches!(
+            &targets.comp_g1_bg_cache[active_expo_idx],
+            Some((s, b, _)) if *s == run_sao && *b == run_bloom
+        );
+        if need_g1 {
+            let sao_view = if run_sao {
+                &targets.sao_vis.view
+            } else {
+                &self.fallback_sao_white.view
+            };
+            let bloom_view = if run_bloom {
+                &targets.bloom_mips[0].scratch.view
+            } else {
+                &self.fallback_black_hdr.view
+            };
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("post-comp-g1-bg"),
+                layout: &self.comp_g1_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: self.comp_g1_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(sao_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(bloom_view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.lut.view) },
+                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                ],
+            });
+            targets.comp_g1_bg_cache[active_expo_idx] = Some((run_sao, run_bloom, bg));
+        }
+        let comp_g0_bg = &targets.comp_g0_bg_cache.as_ref().expect("comp g0 cached").3;
+        let comp_g1_bg = &targets.comp_g1_bg_cache[active_expo_idx].as_ref().expect("comp g1 cached").2;
 
         run_fs_pass(
             encoder,
             "post-composite",
             output_view,
             comp_pipe,
-            &[&comp_g0_bg, &comp_g1_bg],
+            &[comp_g0_bg, comp_g1_bg],
         );
     }
 }

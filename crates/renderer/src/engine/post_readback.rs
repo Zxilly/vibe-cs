@@ -1,6 +1,6 @@
 //! Stage 8b: transparent/VFX passes, volumetric smoke, POV viewmodel, post stack, readback, and PNG export.
 
-use std::{path::Path, time::Instant};
+use std::time::Instant;
 
 use crate::{
     camera::CameraMatrices,
@@ -195,9 +195,9 @@ impl NativeSceneEngine {
     }
 
     /// Encodes Pass 4 (volumetric smoke), Pass 4b (POV viewmodel color), Pass 5 (post stack),
-    /// Pass 6 (POV optics/flash overlay), submits, and reads back the RGBA8 frame packet.
+    /// and Pass 6 (POV optics/flash overlay) into `encoder`.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn encode_smoke_post_and_readback(
+    pub(super) fn encode_smoke_post_and_overlay(
         &mut self,
         mut encoder: wgpu::CommandEncoder,
         viewport_id: &str,
@@ -218,10 +218,7 @@ impl NativeSceneEngine {
         pov_arms_ref: Option<&ModelRef>,
         pov_wpn_ref: Option<&ModelRef>,
         pov_overlay_state: &PovOverlayState,
-        t_frame_start: Instant,
-        t_encode_start: Instant,
-        stage_marks: &[Instant; 8],
-    ) -> Vec<u8> {
+    ) -> wgpu::CommandEncoder {
         // Pass 4: Volumetric 32^3 Smoke Raymarch & Bilateral Depth-Aware Resolve onto `resolve_hdr_view`.
         {
             // Smoke raymarch uses the unjittered camera (stable volumetrics under FSR 3 jitter).
@@ -406,7 +403,21 @@ impl NativeSceneEngine {
                 );
             }
         }
+        encoder
+    }
 
+    /// Submits `encoder` and performs synchronous CPU RGBA8 readback (headless PNG / benches / fallback).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn finish_frame_readback(
+        &mut self,
+        mut encoder: wgpu::CommandEncoder,
+        viewport_id: &str,
+        output_w: u32,
+        output_h: u32,
+        t_frame_start: Instant,
+        t_encode_start: Instant,
+        stage_marks: &[Instant; 8],
+    ) -> Vec<u8> {
         // Copy final RGBA8 frame into CPU readback staging buffer.
         let session = self.sessions.get(viewport_id).expect("session exists");
         let targets = session.targets.as_ref().expect("targets initialized");
@@ -465,28 +476,5 @@ impl NativeSceneEngine {
             prep_stage_ms: std::array::from_fn(|i| ms(stage_marks[i], stage_marks[i + 1])),
         };
         packet
-    }
-
-    /// Renders a headless frame for the default viewport and writes it to a PNG file on disk.
-    pub fn render_headless_png(
-        &mut self,
-        width: u32,
-        height: u32,
-        path: &Path,
-    ) -> std::io::Result<()> {
-        let packet = self.render_frame_packet(width, height, 0.016);
-        let actual_w = u32::from_le_bytes([packet[0], packet[1], packet[2], packet[3]]);
-        let actual_h = u32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        let file = std::fs::File::create(path)?;
-        let mut encoder = png::Encoder::new(file, actual_w, actual_h);
-        encoder.set_color(png::ColorType::Rgba);
-        encoder.set_depth(png::BitDepth::Eight);
-        let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
-        writer
-            .write_image_data(&packet[8..])
-            .map_err(std::io::Error::other)
     }
 }

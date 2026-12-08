@@ -7541,6 +7541,7 @@ dependencies = [
  "async-trait",
  "axum",
  "chrono",
+ "raw-window-handle",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -7686,6 +7687,7 @@ dependencies = [
  "glam 0.34.3",
  "libloading 0.8.9",
  "png",
+ "raw-window-handle",
  "rayon",
  "serde",
  "serde_json",
@@ -7694,6 +7696,7 @@ dependencies = [
  "vibe-cs-source-assets",
  "wgpu",
  "wgpu-hal",
+ "windows",
 ]
 
 [[package]]

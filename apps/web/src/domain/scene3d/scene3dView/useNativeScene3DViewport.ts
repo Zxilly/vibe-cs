@@ -60,6 +60,7 @@ export interface UseNativeScene3DViewportParams {
   readonly cutaway: boolean;
   readonly resetToken: number;
   readonly active: boolean;
+  readonly surfaceVisible?: boolean;
   readonly onFramePresented: ((tick: number) => void) | undefined;
   readonly onRendererReadyChange: ((ready: boolean) => void) | undefined;
 }
@@ -104,6 +105,7 @@ export function useNativeScene3DViewport({
   cutaway,
   resetToken,
   active,
+  surfaceVisible = true,
   onFramePresented,
   onRendererReadyChange,
 }: UseNativeScene3DViewportParams): NativeScene3DViewportHandle {
@@ -142,6 +144,7 @@ export function useNativeScene3DViewport({
     api,
     shouldRender,
     loadingMap,
+    surfaceVisible: surfaceVisible && errorText === null,
     onFramePresentedRef,
     takePendingSnapshotRef,
   });

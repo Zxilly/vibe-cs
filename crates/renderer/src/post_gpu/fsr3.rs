@@ -316,7 +316,7 @@ impl PostProcessStack {
     /// Builds motion / reactive inputs, invokes `draw_dynamic_motion` to stamp per-object actor &
     /// viewmodel motion vectors, and runs the active temporal upscaler (NVIDIA DLSS 4 or AMD FSR 3.1).
     pub(super) fn run_fsr3_pass<'a, F>(
-        &'a self,
+        &'a mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
         inputs: &PostProcessInputs<'a>,
@@ -327,7 +327,7 @@ impl PostProcessStack {
         F: FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
     {
         let state = self.fsr3.as_ref().expect("fsr3 prepared");
-        let targets = self.targets.as_ref().expect("targets initialized");
+        let targets = self.targets.as_mut().expect("targets initialized");
         let frame = self.fsr3_frame.expect("fsr3 frame installed");
         let (Some(motion), Some(reactive), Some((out_tex, out_view))) =
             (&targets.fsr3_motion, &targets.fsr3_reactive, &state.output)
@@ -353,6 +353,7 @@ impl PostProcessStack {
                 motion_out: &motion.view,
                 reactive_out: &reactive.view,
             },
+            &mut targets.fsr3_inputs_bg_cache,
         );
         draw_dynamic_motion(encoder, &motion.view);
         if state.active == ActiveBackend::Dlss {

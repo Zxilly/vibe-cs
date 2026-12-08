@@ -1,5 +1,6 @@
 /** Typed Tauri IPC bridge to the offscreen native Rust Vulkan/DX12 wgpu 3D renderer. */
 
+import { createSnapshotElisionTracker } from './scene3dView/snapshotElision';
 import type { Scene3DMode } from './types';
 
 export type NativeQualityLevel = 'off' | 'medium' | 'high';
@@ -280,6 +281,21 @@ export interface NativeScene3DApi {
   readonly info: () => Promise<NativeRendererInfo>;
   readonly createViewport: (viewportId: string) => Promise<void>;
   readonly destroyViewport: (viewportId: string) => Promise<void>;
+  readonly syncSurface?: (
+    viewportId: string,
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    visible: boolean,
+    occluders: readonly (readonly [number, number, number, number])[],
+  ) => Promise<boolean>;
+  readonly presentFrame?: (
+    viewportId: string,
+    width: number,
+    height: number,
+    snapshot?: NativeSceneFrameSnapshot,
+  ) => Promise<void>;
   readonly renderFrame: (
     viewportId: string,
     width: number,
@@ -339,77 +355,59 @@ export function getNativeScene3DApi(): NativeScene3DApi {
   // revision, so coalesced / reordered setFrame calls can never drop decals. Only the latest
   // full-sent list is tracked (same revision *and* same array identity), so switching to a
   // different list before its ack — or a revision counter reset — always ships the full list.
-  type DecalSendState = { readonly revision: number; readonly events: unknown; acked: boolean };
-  const sentDecalRevision = new Map<string, DecalSendState>();
-  let decalAckGeneration = 0;
+  const tracker = createSnapshotElisionTracker();
+  const tauri = internals;
+  function prepareAndDispatch<T>(
+    cmd: 'scene3d_render_frame' | 'scene3d_present_frame',
+    viewportId: string,
+    width: number,
+    height: number,
+    snapshot?: NativeSceneFrameSnapshot,
+  ): Promise<T> {
+    if (snapshot === undefined) {
+      return tauri.invoke<T>(cmd, { viewportId, width, height });
+    }
+    return tracker.elideAndTrack(viewportId, snapshot, (payload) =>
+      tauri.invoke<T>(cmd, { viewportId, width, height, snapshot: payload }),
+    );
+  }
+
   const api: NativeScene3DApi = {
     available: true,
-    info: () => internals.invoke<NativeRendererInfo>('scene3d_info'),
+    info: () => tauri.invoke<NativeRendererInfo>('scene3d_info'),
     createViewport: (viewportId) => {
-      decalAckGeneration += 1;
-      sentDecalRevision.delete(viewportId);
-      return internals.invoke<void>('scene3d_create_viewport', { viewportId });
+      tracker.resetViewport(viewportId);
+      return tauri.invoke<void>('scene3d_create_viewport', { viewportId });
     },
     destroyViewport: (viewportId) => {
-      decalAckGeneration += 1;
-      sentDecalRevision.delete(viewportId);
-      return internals.invoke<void>('scene3d_destroy_viewport', { viewportId });
+      tracker.resetViewport(viewportId);
+      return tauri.invoke<void>('scene3d_destroy_viewport', { viewportId });
     },
-    renderFrame: (viewportId, width, height, snapshot) => {
-      if (snapshot === undefined) {
-        return internals.invoke<ArrayBuffer>('scene3d_render_frame', { viewportId, width, height });
-      }
-      const revision = snapshot.roundDecalRevision;
-      const events = snapshot.roundDecalEvents;
-      const hasEvents = (events?.length ?? 0) > 0;
-      const prev = sentDecalRevision.get(viewportId);
-      const sameList = prev !== undefined && prev.revision === revision && prev.events === events;
-      if (revision !== undefined && hasEvents && sameList && prev.acked) {
-        return internals.invoke<ArrayBuffer>('scene3d_render_frame', {
-          viewportId,
-          width,
-          height,
-          snapshot: { ...snapshot, roundDecalEvents: [] },
-        });
-      }
-      const sent = internals.invoke<ArrayBuffer>('scene3d_render_frame', {
+    syncSurface: (viewportId, x, y, width, height, visible, occluders) =>
+      tauri.invoke<boolean>('scene3d_sync_surface', {
         viewportId,
+        x,
+        y,
         width,
         height,
-        snapshot,
-      });
-      if (revision !== undefined && hasEvents) {
-        if (!sameList) {
-          const entry: DecalSendState = { revision, events, acked: false };
-          sentDecalRevision.set(viewportId, entry);
-          const generation = decalAckGeneration;
-          void sent.then(
-            () => {
-              if (generation === decalAckGeneration && sentDecalRevision.get(viewportId) === entry) {
-                entry.acked = true;
-              }
-            },
-            () => undefined,
-          );
-        }
-      } else if (hasEvents) {
-        sentDecalRevision.delete(viewportId);
-      }
-      return sent;
-    },
+        visible,
+        occluders,
+      }),
+    presentFrame: (viewportId, width, height, snapshot) =>
+      prepareAndDispatch<void>('scene3d_present_frame', viewportId, width, height, snapshot),
+    renderFrame: (viewportId, width, height, snapshot) =>
+      prepareAndDispatch<ArrayBuffer>('scene3d_render_frame', viewportId, width, height, snapshot),
     loadMap: (mapName) => {
-      decalAckGeneration += 1;
-      sentDecalRevision.clear();
-      return internals.invoke<number>('scene3d_load_map', { mapName });
+      tracker.resetAll();
+      return tauri.invoke<number>('scene3d_load_map', { mapName });
     },
     unloadMap: () => {
-      decalAckGeneration += 1;
-      sentDecalRevision.clear();
-      return internals.invoke<void>('scene3d_unload_map');
+      tracker.resetAll();
+      return tauri.invoke<void>('scene3d_unload_map');
     },
-    cameraInput: (viewportId, input) => internals.invoke<void>('scene3d_camera_input', { viewportId, input }),
-    setQuality: (viewportId, quality) => internals.invoke<void>('scene3d_set_quality', { viewportId, quality }),
-    pickPlayer: (viewportId, u, v) => internals.invoke<string | null>('scene3d_pick_player', { viewportId, u, v }),
+    cameraInput: (viewportId, input) => tauri.invoke<void>('scene3d_camera_input', { viewportId, input }),
+    setQuality: (viewportId, quality) => tauri.invoke<void>('scene3d_set_quality', { viewportId, quality }),
+    pickPlayer: (viewportId, u, v) => tauri.invoke<string | null>('scene3d_pick_player', { viewportId, u, v }),
   };
   cachedTauriApi = { internals, api };
   return api;

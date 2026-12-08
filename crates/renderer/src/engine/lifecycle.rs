@@ -405,7 +405,7 @@ impl NativeSceneEngine {
         self.sessions.len()
     }
 
-    pub fn set_snapshot_for(&mut self, viewport_id: &str, snap: SceneFrameSnapshot) {
+    pub fn set_snapshot_for(&mut self, viewport_id: &str, mut snap: SceneFrameSnapshot) {
         let session = self.ensure_viewport(viewport_id);
         apply_camera_for_snapshot(&mut session.camera, &snap);
         ingest_round_decal_events(
@@ -413,11 +413,59 @@ impl NativeSceneEngine {
             &mut session.cached_round_decal_revision,
             &snap,
         );
+        // Hydrate elided smoke voxel fields from per-utility cache when frontend omits unchanged keyframes.
+        let mut active_ids = std::collections::HashSet::with_capacity(snap.utilities.len());
+        for util in &mut snap.utilities {
+            if !util.kind.to_ascii_lowercase().contains("smoke") {
+                continue;
+            }
+            let Some(id) = util.id.as_ref() else {
+                continue;
+            };
+            active_ids.insert(id.clone());
+            let has_curr = util.smoke_field.as_ref().is_some_and(|v| !v.is_empty());
+            let has_prev = util.prev_smoke_field.as_ref().is_some_and(|v| !v.is_empty());
+            if has_curr || has_prev {
+                session.cached_smoke_fields.insert(
+                    id.clone(),
+                    (util.smoke_field.clone(), util.prev_smoke_field.clone()),
+                );
+            } else if let Some((cached_curr, cached_prev)) = session.cached_smoke_fields.get(id) {
+                util.smoke_field.clone_from(cached_curr);
+                util.prev_smoke_field.clone_from(cached_prev);
+            }
+        }
+        session
+            .cached_smoke_fields
+            .retain(|id, _| active_ids.contains(id));
         session.snapshot = snap;
     }
 
     pub fn set_snapshot(&mut self, snap: SceneFrameSnapshot) {
         self.set_snapshot_for(DEFAULT_VIEWPORT_ID, snap);
+    }
+
+    /// Renders a headless frame for the default viewport and writes it to a PNG file on disk.
+    pub fn render_headless_png(
+        &mut self,
+        width: u32,
+        height: u32,
+        path: &Path,
+    ) -> std::io::Result<()> {
+        let packet = self.render_frame_packet(width, height, 0.016);
+        let actual_w = u32::from_le_bytes([packet[0], packet[1], packet[2], packet[3]]);
+        let actual_h = u32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let file = std::fs::File::create(path)?;
+        let mut encoder = png::Encoder::new(file, actual_w, actual_h);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().map_err(std::io::Error::other)?;
+        writer
+            .write_image_data(&packet[8..])
+            .map_err(std::io::Error::other)
     }
 
     pub fn set_quality_for(&mut self, viewport_id: &str, quality: RenderQuality) {

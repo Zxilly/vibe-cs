@@ -42,6 +42,8 @@ pub struct ViewmodelFrameInput<'a> {
     pub sun_color: Vec3,
     pub sky_color: Vec3,
     pub ground_color: Vec3,
+    /// Temporal-upscaler texture LOD bias (`0.0` when native), packed into `ground_color.w`.
+    pub mip_bias: f32,
     pub has_sky_cube: bool,
     pub backdrop_intensity: [f32; 3],
     pub backdrop_yaw_rad: f32,

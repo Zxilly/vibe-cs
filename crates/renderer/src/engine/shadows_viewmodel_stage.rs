@@ -329,6 +329,9 @@ impl NativeSceneEngine {
                             sun_color: lighting.sun_color,
                             sky_color: lighting.sky_color,
                             ground_color: lighting.ground_color,
+                            mip_bias: session.targets.as_ref().map_or(0.0, |t| {
+                                session.quality.temporal_mip_bias(t.output_width, t.render_width)
+                            }),
                             has_sky_cube: lighting.has_sky_cube,
                             backdrop_intensity: lighting.backdrop_intensity,
                             backdrop_yaw_rad: lighting.backdrop_yaw_rad,

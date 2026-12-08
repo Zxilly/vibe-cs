@@ -247,7 +247,7 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
                 input.sky_color.z,
                 if input.has_sky_cube { 1.0 } else { 0.0 },
             ],
-            ground_color: [input.ground_color.x, input.ground_color.y, input.ground_color.z, 0.0],
+            ground_color: [input.ground_color.x, input.ground_color.y, input.ground_color.z, input.mip_bias],
             backdrop_intensity: [
                 input.backdrop_intensity[0],
                 input.backdrop_intensity[1],

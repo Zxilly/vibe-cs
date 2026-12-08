@@ -22,7 +22,7 @@ fn parallax_mask_is_not_bound_as_base_albedo() {
     assert!(!MAP_LIGHTING.contains("get_tex(px.mask, false) { state.tex_base = v; }"));
     assert!(!MAP_LIGHTING.contains("get_tex(px.mask, false) { tex_base = v; }"));
     assert!(MAP_LIGHTING.contains("get_tex(px.mask, false) { state.tex_height2 = v; }"));
-    assert!(MAP_FULL.contains("let mask = textureSample(tex_height2, samp_repeat, uv).r;"));
+    assert!(MAP_FULL.contains("let mask = textureSampleBias(tex_height2, samp_repeat, uv, frame.wind_dir_extra.z).r;"));
     // Baseline: color = mix(mix(b, a.rgb, a.a), outside, mask); uv = mapUv + shift * shape.x.
     assert!(MAP_FULL.contains("r.color = mix(mix(b, a.rgb, a.a), outside, mask);"));
     assert!(MAP_FULL.contains("uv + shift * mat.parallax_l0.x"));

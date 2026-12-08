@@ -25,7 +25,9 @@ struct ActorPbrFrameUniforms {
     // rgb: fallback sky color, w: has_sky_cube (0.0 or 1.0)
     sky_color: vec4<f32>,
     // rgb: fallback ground color, w: unused
-    ground_color: vec4<f32>,
+    ground_color: vec3<f32>,
+    // Negative texture LOD bias for temporal upscaling (0.0 when native).
+    mip_bias: f32,
     // rgb: sky backdrop intensity, w: backdrop_yaw_rad
     backdrop_intensity: vec4<f32>,
     // xyz: viewmodel world anchor (for coarse grid fallback), w: ironsight [0, 1]
@@ -860,7 +862,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let digit = floor(f32(mat.flags.w) / denom) % 10.0;
         sample_uv = vec2<f32>(fract(in.uv.x) + (digit + 1.0 - slot) / 16.0, fract(in.uv.y));
     }
-    let base_tex = textureSample(tex_albedo, samp_repeat, sample_uv);
+    let base_tex = textureSampleBias(tex_albedo, samp_repeat, sample_uv, frame.mip_bias);
 
     // Resolve ironsight opacity modulation.
     let ironsight = clamp(frame.viewmodel_anchor.w, 0.0, 1.0);
@@ -901,11 +903,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var cloth: f32 = 0.0;
 
     if ((flags & FLAG_HAS_AO) != 0u && (flags & FLAG_PACKED_SURFACE) == 0u) {
-        let ao_s = textureSample(tex_ao, samp_repeat, in.uv);
+        let ao_s = textureSampleBias(tex_ao, samp_repeat, in.uv, frame.mip_bias);
         ao = clamp(select_channel(ao_s, mat.flags.y), 0.15, 1.0);
     }
     if ((flags & FLAG_HAS_RM) != 0u) {
-        let rm = textureSample(tex_rm, samp_repeat, in.uv);
+        let rm = textureSampleBias(tex_rm, samp_repeat, in.uv, frame.mip_bias);
         roughness = rm.r;
         if (!metal_from_alpha) {
             metalness = mix(mat.metal_and_opacity.x, mat.metal_and_opacity.y, rm.g);
@@ -916,7 +918,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
     }
     if ((flags & FLAG_HAS_NORMAL) != 0u) {
-        let nr = textureSample(tex_normal, samp_repeat, in.uv);
+        let nr = textureSampleBias(tex_normal, samp_repeat, in.uv, frame.mip_bias);
         if ((flags & FLAG_NORMAL_ROUGHNESS_BLUE) != 0u) {
             roughness = nr.b;
         }
@@ -1069,7 +1071,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // Roughness + Source 2 geometric roughness floor.
     var roughness_axes = vec2<f32>(roughness, roughness);
     if ((flags & FLAG_HAS_ANISO) != 0u) {
-        roughness_axes = textureSample(tex_aniso, samp_repeat, in.uv).rg;
+        roughness_axes = textureSampleBias(tex_aniso, samp_repeat, in.uv, frame.mip_bias).rg;
     }
     let geom_r = pow(clamp(max(dot(dn_dx, dn_dx), dot(dn_dy, dn_dy)), 0.0, 1.0), 0.333);
     roughness_axes = max(roughness_axes, vec2<f32>(max(geom_r, 0.04)));
@@ -1085,7 +1087,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var probe = evaluate_actor_probe(probe_pos, shade_n);
     var skin_mask: f32 = 0.0;
     if ((flags & FLAG_HAS_SKIN_SSS) != 0u) {
-        skin_mask = textureSample(tex_skin_mask, samp_repeat, in.uv).g;
+        skin_mask = textureSampleBias(tex_skin_mask, samp_repeat, in.uv, frame.mip_bias).g;
         let soft_scale = select(skin_mask, 1.0, is_viewmodel);
         let soft = mat.skin_params.xyz * soft_scale;
         if (soft.x > 0.0) {

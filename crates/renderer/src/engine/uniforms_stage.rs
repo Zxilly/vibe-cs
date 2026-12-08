@@ -56,6 +56,12 @@ impl NativeSceneEngine {
         };
         let pom_level = quality.pom_level.pom_shader_level();
         let a2c_flag = if samples > 1 { 1.0 } else { 0.0 };
+        let output_w = self
+            .sessions
+            .get(viewport_id)
+            .and_then(|s| s.targets.as_ref())
+            .map_or(render_w, |t| t.output_width);
+        let mip_bias = quality.temporal_mip_bias(output_w, render_w);
 
         if let Some(map) = &mut self.map {
             // Foliage wind parity with the pre-rewrite web renderer (`mapSceneObjects.ts`):
@@ -114,7 +120,7 @@ impl NativeSceneEngine {
                     wind_dir_src[0],
                     wind_dir_src[1],
                 ],
-                wind_dir_extra: [wind_dir_src[2], a2c_flag, 0.0, 0.0],
+                wind_dir_extra: [wind_dir_src[2], a2c_flag, mip_bias, 0.0],
             };
             let main_u = make_full_frame(0.0);
             self.gpu
@@ -187,7 +193,7 @@ impl NativeSceneEngine {
                     ],
                     opaque_info: [render_w as f32, render_h as f32, 4.0, 24_000.0],
                     opaque_flags: [0.0, wind_speed, wind_dir_src[0], wind_dir_src[1]],
-                    wind_dir_extra: [wind_dir_src[2], a2c_flag, 0.0, 0.0],
+                    wind_dir_extra: [wind_dir_src[2], a2c_flag, mip_bias, 0.0],
                 };
                 self.gpu.queue.write_buffer(
                     &map.sky_frame_uniform_buf,
@@ -249,7 +255,7 @@ impl NativeSceneEngine {
                 lighting.ground_color.x,
                 lighting.ground_color.y,
                 lighting.ground_color.z,
-                0.0,
+                mip_bias,
             ],
             backdrop_intensity: [
                 lighting.backdrop_intensity[0],

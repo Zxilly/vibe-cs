@@ -8,6 +8,12 @@ use std::{
 
 use thiserror::Error;
 
+mod vulkan_init;
+#[cfg(test)]
+mod tests;
+
+use vulkan_init::{VulkanInteropInfo, load_pipeline_cache};
+
 const PIPELINE_CACHE_FILE: &str = "wgpu-vulkan-pipeline.cache";
 
 #[derive(Debug, Error)]
@@ -33,6 +39,12 @@ pub struct GpuContext {
     pub has_bc_compression: bool,
     pub sample_count: u32,
     pub supported_sample_counts: [bool; 5],
+    /// True when the device was created through the `wgpu-hal` Vulkan interop path.
+    pub vulkan_interop: bool,
+    /// Vulkan queue family index of the `wgpu` queue (`0` when not on Vulkan).
+    pub vk_queue_family_index: u32,
+    /// True when every NVIDIA NGX (DLSS) instance + device extension was enabled.
+    pub has_ngx_vulkan_extensions: bool,
 }
 
 impl std::fmt::Debug for GpuContext {
@@ -42,6 +54,8 @@ impl std::fmt::Debug for GpuContext {
             .field("backend", &self.backend)
             .field("has_bc_compression", &self.has_bc_compression)
             .field("has_pipeline_cache", &self.pipeline_cache.is_some())
+            .field("vulkan_interop", &self.vulkan_interop)
+            .field("has_ngx_vulkan_extensions", &self.has_ngx_vulkan_extensions)
             .finish_non_exhaustive()
     }
 }
@@ -50,46 +64,46 @@ impl GpuContext {
     /// Creates a Vulkan-first `wgpu` GPU context (falling back to DX12/Metal if needed),
     /// loading any persisted `PipelineCache` from `cache_dir`.
     pub fn new(cache_dir: Option<&Path>) -> Result<Self, GpuError> {
+        // Windows Vulkan: create instance/device through `wgpu-hal` so NGX (DLSS) and FidelityFX
+        // (FSR 3.1) Vulkan extensions are enabled; any failure falls back to the portable path.
+        #[cfg(windows)]
+        if std::env::var_os("VIBE_CS_DISABLE_VK_INTEROP").is_none()
+            && let Some(ctx) = vulkan_init::try_create(cache_dir)
+        {
+            return Ok(ctx);
+        }
+        Self::new_portable(cache_dir)
+    }
+
+    fn new_portable(cache_dir: Option<&Path>) -> Result<Self, GpuError> {
         let backends = wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL;
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let adapter = pick_best_adapter(&instance)?;
-        let info = adapter.get_info();
-        let supported = adapter.features();
-
-        let mut required_features = wgpu::Features::empty();
-        let has_bc_compression = supported.contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
-        if has_bc_compression {
-            required_features |= wgpu::Features::TEXTURE_COMPRESSION_BC;
-        }
-        let supports_pipeline_cache = supported.contains(wgpu::Features::PIPELINE_CACHE);
-        if supports_pipeline_cache {
-            required_features |= wgpu::Features::PIPELINE_CACHE;
-        }
-
-        let mut limits = wgpu::Limits::default();
-        let adapter_limits = adapter.limits();
-        limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(8192);
-        limits.max_sampled_textures_per_shader_stage = adapter_limits
-            .max_sampled_textures_per_shader_stage
-            .min(32);
-        limits.max_samplers_per_shader_stage =
-            adapter_limits.max_samplers_per_shader_stage.min(16);
-        limits.max_bind_groups = adapter_limits.max_bind_groups.min(4);
-
-        let (device, queue) = pollster_block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            label: Some("vibe-cs-native-renderer"),
+        let required_features = base_features(&adapter);
+        let (device, queue) = pollster_block_on(adapter.request_device(&device_descriptor(
             required_features,
-            required_limits: limits,
-            experimental_features: wgpu::ExperimentalFeatures::disabled(),
-            memory_hints: wgpu::MemoryHints::Performance,
-            trace: wgpu::Trace::Off,
-            ..Default::default()
-        }))
+            device_limits(&adapter),
+        )))
         .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
+        Ok(Self::assemble(instance, adapter, device, queue, cache_dir, VulkanInteropInfo::default()))
+    }
 
+    /// Shared post-device setup (pipeline cache, MSAA capabilities, logging).
+    fn assemble(
+        instance: wgpu::Instance,
+        adapter: wgpu::Adapter,
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        cache_dir: Option<&Path>,
+        interop: VulkanInteropInfo,
+    ) -> Self {
+        let info = adapter.get_info();
+        let enabled = device.features();
+        let has_bc_compression = enabled.contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
+        let supports_pipeline_cache = enabled.contains(wgpu::Features::PIPELINE_CACHE);
         let cache_path = cache_dir.map(|dir| dir.join(PIPELINE_CACHE_FILE));
         let pipeline_cache = supports_pipeline_cache
             .then(|| load_pipeline_cache(&device, cache_path.as_deref()));
@@ -121,10 +135,12 @@ impl GpuContext {
             pipeline_cache = pipeline_cache.is_some(),
             msaa_2x = supports_2x,
             msaa_4x = supports_4x,
+            vulkan_interop = interop.active,
+            ngx_extensions = interop.ngx_extensions,
             "initialized native wgpu renderer"
         );
 
-        Ok(Self {
+        Self {
             instance,
             adapter,
             device: Arc::new(device),
@@ -136,7 +152,10 @@ impl GpuContext {
             has_bc_compression,
             sample_count: default_samples,
             supported_sample_counts,
-        })
+            vulkan_interop: interop.active,
+            vk_queue_family_index: interop.queue_family_index,
+            has_ngx_vulkan_extensions: interop.ngx_extensions,
+        }
     }
 
     /// Resolves a requested MSAA sample count (1, 2, or 4) to the nearest count supported by this GPU.
@@ -231,20 +250,36 @@ fn pick_best_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, GpuErro
     .map_err(|_| GpuError::NoAdapter)
 }
 
-#[allow(unsafe_code)]
-fn load_pipeline_cache(device: &wgpu::Device, path: Option<&Path>) -> wgpu::PipelineCache {
-    let initial = path.and_then(|p| fs::read(p).ok());
-    if let Some(bytes) = &initial {
-        tracing::info!(bytes = bytes.len(), "loaded persisted wgpu pipeline cache");
-    }
-    // SAFETY: `wgpu::Device::create_pipeline_cache` validates driver header/UUID and safely
-    // falls back to an empty cache when `fallback: true` if driver version changed.
-    unsafe {
-        device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
-            label: Some("vibe-cs-pipeline-cache"),
-            data: initial.as_deref(),
-            fallback: true,
-        })
+/// Features requested on every backend (BC compression + persistent pipeline cache when available).
+fn base_features(adapter: &wgpu::Adapter) -> wgpu::Features {
+    let supported = adapter.features();
+    supported & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::PIPELINE_CACHE)
+}
+
+/// Renderer device limits clamped to the adapter.
+fn device_limits(adapter: &wgpu::Adapter) -> wgpu::Limits {
+    let mut limits = wgpu::Limits::default();
+    let adapter_limits = adapter.limits();
+    limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(8192);
+    limits.max_sampled_textures_per_shader_stage =
+        adapter_limits.max_sampled_textures_per_shader_stage.min(32);
+    limits.max_samplers_per_shader_stage = adapter_limits.max_samplers_per_shader_stage.min(16);
+    limits.max_bind_groups = adapter_limits.max_bind_groups.min(4);
+    limits
+}
+
+fn device_descriptor(
+    required_features: wgpu::Features,
+    required_limits: wgpu::Limits,
+) -> wgpu::DeviceDescriptor<'static> {
+    wgpu::DeviceDescriptor {
+        label: Some("vibe-cs-native-renderer"),
+        required_features,
+        required_limits,
+        experimental_features: wgpu::ExperimentalFeatures::disabled(),
+        memory_hints: wgpu::MemoryHints::Performance,
+        trace: wgpu::Trace::Off,
+        ..Default::default()
     }
 }
 

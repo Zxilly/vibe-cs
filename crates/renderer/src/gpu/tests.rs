@@ -1,0 +1,50 @@
+//! GPU bootstrap tests: Vulkan interop raw handles + NGX / FidelityFX extension injection.
+
+use super::GpuContext;
+
+#[test]
+fn vulkan_interop_context_exposes_raw_handles_and_upscaler_extensions() {
+    let Ok(gpu) = GpuContext::new(None) else {
+        eprintln!("skipping: no GPU adapter available");
+        return;
+    };
+    if gpu.backend != wgpu::Backend::Vulkan {
+        eprintln!("skipping: backend {:?} is not Vulkan", gpu.backend);
+        return;
+    }
+    #[cfg(windows)]
+    {
+        use ash::vk::Handle;
+        assert!(gpu.vulkan_interop, "Windows Vulkan must use the wgpu-hal interop path");
+        assert!(gpu.vk_instance().is_some_and(|h| !h.is_null()), "VkInstance");
+        assert!(gpu.vk_physical_device().is_some_and(|h| !h.is_null()), "VkPhysicalDevice");
+        assert!(gpu.vk_device().is_some_and(|h| !h.is_null()), "VkDevice");
+        assert!(gpu.vk_queue().is_some_and(|h| !h.is_null()), "VkQueue");
+        assert!(gpu.vk_get_instance_proc_addr().is_some(), "vkGetInstanceProcAddr");
+        assert!(gpu.vk_get_device_proc_addr().is_some(), "vkGetDeviceProcAddr");
+        let exts = gpu.vk_enabled_device_extensions();
+        eprintln!(
+            "adapter={} qfi={} ngx={} device_exts={exts:?}",
+            gpu.adapter_name, gpu.vk_queue_family_index, gpu.has_ngx_vulkan_extensions
+        );
+        assert!(
+            exts.iter().any(|e| e == "VK_KHR_dedicated_allocation"),
+            "FidelityFX requires VK_KHR_dedicated_allocation"
+        );
+        if gpu.adapter.features().contains(wgpu::Features::SHADER_F16) {
+            assert!(gpu.device.features().contains(wgpu::Features::SHADER_F16), "FP16 for FSR 3.1");
+        }
+    }
+}
+
+/// KNOWN FAILING (Phase 1 open item): on the RTX 5060 Ti dev box
+/// `NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements` returns `FAIL_PlatformError`
+/// (`0xBAD00002`), so no NGX extensions are injected. Run with `--ignored` once fixed.
+#[test]
+#[ignore = "NGX extension query returns 0xBAD00002 (FAIL_PlatformError); open Phase 1 item"]
+fn ngx_dlss_vulkan_extensions_are_enabled_on_nvidia() {
+    let Ok(gpu) = GpuContext::new(None) else { return };
+    if cfg!(has_dlss_sdk) && gpu.backend == wgpu::Backend::Vulkan && gpu.adapter_name.contains("NVIDIA") {
+        assert!(gpu.has_ngx_vulkan_extensions, "NGX DLSS Vulkan extensions must be enabled on NVIDIA");
+    }
+}

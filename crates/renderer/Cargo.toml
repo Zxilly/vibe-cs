@@ -18,6 +18,11 @@ tracing.workspace = true
 vibe-cs-source-assets = { path = "../source-assets" }
 wgpu.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+ash = "0.38"
+libloading = "0.8"
+wgpu-hal = { version = "31.0.1", features = ["vulkan"] }
+
 [lints.rust]
 unsafe_code = "deny"
 missing_debug_implementations = "warn"

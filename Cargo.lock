@@ -7681,8 +7681,10 @@ dependencies = [
 name = "vibe-cs-renderer"
 version = "0.1.0"
 dependencies = [
+ "ash",
  "bytemuck",
  "glam 0.34.3",
+ "libloading 0.8.9",
  "png",
  "rayon",
  "serde",
@@ -7691,6 +7693,7 @@ dependencies = [
  "tracing",
  "vibe-cs-source-assets",
  "wgpu",
+ "wgpu-hal",
 ]
 
 [[package]]

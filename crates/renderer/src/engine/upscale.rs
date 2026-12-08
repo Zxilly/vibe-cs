@@ -73,9 +73,54 @@ impl RenderQuality {
         (w, h)
     }
 
+    /// Negative texture LOD bias for temporal upscalers (FSR 3 / DLSS):
+    /// `-log2(output_w / render_w) - 1.0`, clamped to `[-4.0, 0.0]`; `0.0` when temporal upscaling is off.
+    #[must_use]
+    pub fn temporal_mip_bias(&self, output_w: u32, render_w: u32) -> f32 {
+        if !self.fsr3_temporal_active() || output_w == 0 || render_w == 0 {
+            return 0.0;
+        }
+        let ratio = output_w as f32 / render_w as f32;
+        (-ratio.log2() - 1.0).clamp(-4.0, 0.0)
+    }
+
     /// MSAA sample count after FSR policy: temporal accumulation wants crisp 1x depth/color.
     #[must_use]
     pub fn effective_msaa_samples(&self) -> u32 {
         if self.fsr3_temporal_active() { 1 } else { self.msaa_samples }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FsrMode, UpscalerMethod};
+    use crate::engine::types::RenderQuality;
+
+    #[test]
+    fn temporal_mip_bias_is_zero_when_native_and_negative_when_temporal() {
+        let mut q = RenderQuality { fsr_mode: FsrMode::Off, ..RenderQuality::default() };
+        assert_eq!(q.temporal_mip_bias(1920, 1920), 0.0, "native rendering must not bias textures");
+        assert_eq!(q.temporal_mip_bias(1920, 960), 0.0, "fsr off keeps zero bias even with resolution_scale");
+
+        q.upscaler_method = UpscalerMethod::Spatial;
+        q.fsr_mode = FsrMode::Performance;
+        assert_eq!(q.temporal_mip_bias(1920, 960), 0.0, "spatial FSR1 is not temporal");
+
+        q.upscaler_method = UpscalerMethod::Temporal;
+        for (mode, render_w) in [
+            (FsrMode::UltraQuality, 1477_u32),
+            (FsrMode::Quality, 1280),
+            (FsrMode::Balanced, 1129),
+            (FsrMode::Performance, 960),
+        ] {
+            q.fsr_mode = mode;
+            let expected = (-(1920.0_f32 / render_w as f32).log2() - 1.0).clamp(-4.0, 0.0);
+            let got = q.temporal_mip_bias(1920, render_w);
+            assert!((got - expected).abs() < 1e-6, "{mode:?}: {got} vs {expected}");
+            assert!((-4.0..-1.0).contains(&got), "{mode:?}: {got}");
+        }
+        q.fsr_mode = FsrMode::Performance;
+        assert!((q.temporal_mip_bias(1920, 960) + 2.0).abs() < 1e-6);
+        assert_eq!(q.temporal_mip_bias(3840, 16), -4.0, "clamped to -4");
     }
 }

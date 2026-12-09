@@ -269,9 +269,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
         let bloom_uv = min(in.uv, comp.bloom_uv.zw) * comp.bloom_uv.xy;
         let bl = max(textureSampleLevel(bloom_tex, hdr_sampler, bloom_uv, 0.0).rgb, vec3<f32>(0.0));
         exposed = exposed + bl * (comp.bloom_weights.z * frame_exposure);
-        exposed = exposed + bl * (comp.bloom_weights.x * frame_exposure);
+        exposed = exposed + bl * comp.bloom_weights.x;
         let bloom_screen_col = bl * frame_exposure;
-        screen_bloom = linear_to_srgb(cs2_filmic_tonemap(bloom_screen_col)) * comp.bloom_weights.y;
+        screen_bloom = clamp((bloom_screen_col * 1.035) / (bloom_screen_col + vec3<f32>(0.187)), vec3<f32>(0.0), vec3<f32>(1.0)) * comp.bloom_weights.y;
     }
 
     // CS2 VPOST filmic rational tonemap curve (exposure + user bias already applied above via bias_scale; tone_range.y is fixed 2.8).

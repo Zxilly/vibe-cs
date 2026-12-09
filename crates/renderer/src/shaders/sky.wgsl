@@ -7,19 +7,71 @@ struct SkyUniforms {
     sky_fallback: vec4<f32>,
     ground_fallback: vec4<f32>,
     params: vec4<f32>,    // x = has_cube, y = horizon_offset, z = gain, w = shader_rot_rad
-    horizon_fog: vec4<f32>, // rgb = world gradient fog colour, w = max opacity
+    grad_fog: vec4<f32>,           // x=-start/span, y=1/span, z=max_opacity, w=exponent
+    grad_fog_height: vec4<f32>,    // xyz=[end/span, -1/span, exponent], w=horizon_fog_dist
+    grad_fog_color: vec4<f32>,     // rgb=linear color, w=has_fog_cube
+    cube_fog: vec4<f32>,           // x=-start/span, y=1/span, z=exponent, w=max_opacity
+    cube_fog_height: vec4<f32>,    // xyz=[end/span, -1/span, exponent], w=lod
+    cube_fog_intensity: vec4<f32>, // rgb=intensity, w=max_lod
+    fog_cube_r0: vec4<f32>,
+    fog_cube_r1: vec4<f32>,
+    fog_cube_r2: vec4<f32>,
 };
-
-// The sky sits at infinite distance, so world gradient fog saturates there; it is
-// strongest on the horizon and fades out towards the zenith.
-fn apply_horizon_fog(col: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
-    let band = 1.0 - smoothstep(0.0, 0.35, dir.y);
-    return mix(col, sky.horizon_fog.rgb, sky.horizon_fog.w * band);
-}
 
 @group(0) @binding(0) var<uniform> sky: SkyUniforms;
 @group(0) @binding(1) var sky_cube: texture_cube<f32>;
 @group(0) @binding(2) var sky_sampler: sampler;
+@group(0) @binding(3) var fog_cube: texture_cube<f32>;
+
+fn sky_fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
+    if (h_band.z <= 0.0) { return 1.0; }
+    let base = max(h_band.x + h_band.y * altitude, 0.0);
+    return clamp(pow(base, max(h_band.z, 1e-6)), 0.0, 1.0);
+}
+
+// CS2 backdrop atmospheric fog transfer (`968dc392:tslBuildBackdropMaterialNodes` + `tslMapFogTransfer`):
+// evaluates world gradient + cubemap fog at `eye + dir * max(grad.end, cube.end)` so height attenuation
+// keeps the upper sky crisp while smoothly blending the true horizon into distant fog.
+fn apply_horizon_fog(col: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    let horizon_dist = sky.grad_fog_height.w;
+    if (horizon_dist <= 0.0) {
+        return col;
+    }
+    let ray = dir * horizon_dist;
+    let dist = horizon_dist;
+    let altitude = sky.eye_pos.y + ray.y;
+
+    var gradient: f32 = 0.0;
+    if (sky.grad_fog.z > 0.0) {
+        let t = clamp(sky.grad_fog.x + sky.grad_fog.y * dist, 0.0, 1.0);
+        gradient = pow(t, max(sky.grad_fog.w, 1e-6))
+            * sky_fog_height_amount(sky.grad_fog_height.xyz, altitude)
+            * sky.grad_fog.z;
+    }
+
+    var scatter = sky.grad_fog_color.rgb * gradient;
+    var trans = 1.0 - gradient;
+
+    let dist_in = sky.cube_fog.x + sky.cube_fog.y * dist;
+    if (sky.cube_fog.w > 0.0 && dist_in > 0.0 && sky.grad_fog_color.w > 0.5) {
+        let h_amt = sky_fog_height_amount(sky.cube_fog_height.xyz, altitude);
+        if (h_amt > 0.0) {
+            let raw_amt = clamp(pow(dist_in, max(sky.cube_fog.z, 1e-6)), 0.0, 1.0) * h_amt;
+            let opac = raw_amt * sky.cube_fog.w;
+            let lod = sky.cube_fog_intensity.w * clamp(1.0 - raw_amt * sky.cube_fog_height.w, 0.0, 1.0);
+            let cube_dir = normalize(vec3<f32>(
+                dot(sky.fog_cube_r0.xyz, ray),
+                dot(sky.fog_cube_r1.xyz, ray),
+                dot(sky.fog_cube_r2.xyz, ray),
+            ));
+            let cube_col = textureSampleLevel(fog_cube, sky_sampler, cube_dir, lod).rgb * sky.cube_fog_intensity.rgb;
+            scatter = mix(scatter, cube_col, opac);
+            trans = trans * (1.0 - opac);
+        }
+    }
+
+    return col * trans + scatter;
+}
 
 struct VsOut {
     @builtin(position) pos: vec4<f32>,

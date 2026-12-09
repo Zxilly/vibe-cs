@@ -80,6 +80,8 @@ pub struct GpuMapScene {
     pub world_max: Vec3,
     pub sun_dir: Vec3,
     pub sun_color: Vec3,
+    pub sky_sun_dir: Vec3,
+    pub sky_sun_color: Vec3,
     pub sun_shadow: Option<NativeSunShadow>,
     pub sky_color: Vec3,
     pub ground_color: Vec3,
@@ -124,8 +126,8 @@ pub struct GpuMapScene {
     pub actor_probes: ActorProbesGpu,
     pub raw_actor_probes: Option<NativeActorProbes>,
     pub sky_effects: GpuSkyEffects,
-    /// World gradient fog colour/opacity blended over the 2D backdrop near the horizon.
-    pub sky_horizon_fog: [f32; 4],
+    /// Horizon distance `max(grad.end, cube.end)` for CS2 backdrop atmospheric fog transfer.
+    pub sky_horizon_fog_dist: f32,
     /// `NativeSky.ambient` ropes, in skybox space.
     pub sky_ambient_ropes: Option<GpuAmbientRopes>,
     pub ambient_ropes: Option<GpuAmbientRopes>,

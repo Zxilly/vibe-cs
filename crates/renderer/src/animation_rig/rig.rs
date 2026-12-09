@@ -6,10 +6,12 @@ use vibe_cs_source_assets::{NativeAnimationKit, NativeDirection, NativeMotion, N
 
 use crate::ragdoll::RagdollRig;
 
-use glam::Vec3;
+use glam::{Mat4, Quat, Vec3};
 
 use super::AIM_CHAIN_SPEC;
+use super::ActiveWeaponTracks;
 use super::ik::LimbChain;
+use super::pose_eval::evaluate_animgraph_pose;
 #[derive(Debug, Clone)]
 pub(super) struct AimJoint {
     pub(super) bone: usize,
@@ -43,6 +45,11 @@ pub struct AnimRig {
     pub detached_weapon_bones: Vec<usize>,
     pub weapon_hand_r: Option<usize>,
     pub weapon_hand_l: Option<usize>,
+    /// Dual-grip palm bones (`wpnhand_l` / `wpnhand_r`) used for Dual Berettas world models.
+    pub wpnhand_l: Option<usize>,
+    pub wpnhand_r: Option<usize>,
+    /// Neutral-pose rotation calibration aligning `[wpnhand_l, wpnhand_r]` palm axes to `wpn`.
+    pub dual_grip_adjustments: [Mat4; 2],
     pub wpn_bone: Option<usize>,
     /// Foot/sole anchor bones `(bone_index, sole_height_source_units)` for ground planting.
     pub foot_bones: Vec<(usize, f32)>,
@@ -106,6 +113,8 @@ impl AnimRig {
             .get("weapon_hand_l")
             .or_else(|| bone_index.get("wpnhand_l"))
             .copied();
+        let wpnhand_l = bone_index.get("wpnhand_l").copied();
+        let wpnhand_r = bone_index.get("wpnhand_r").copied();
         let wpn_bone = bone_index.get("wpn").copied().or(weapon_hand_r);
 
         let aim_chain: Vec<AimJoint> = AIM_CHAIN_SPEC
@@ -256,7 +265,7 @@ impl AnimRig {
         );
         let left_grip_anchor = weapon_hand_l
             .filter(|i| detached_weapon_bones.contains(i))
-            .or(weapon_hand_r);
+            .or(wpn_bone);
         let legs = [
             LimbChain::resolve(
                 &bone_index,
@@ -274,7 +283,7 @@ impl AnimRig {
 
         let ragdoll_rig = RagdollRig::from_kit_skeleton(&world);
 
-        Some(Self {
+        let mut rig = Self {
             kit,
             bone_index,
             upper_mask,
@@ -282,6 +291,9 @@ impl AnimRig {
             detached_weapon_bones,
             weapon_hand_r,
             weapon_hand_l,
+            wpnhand_l,
+            wpnhand_r,
+            dual_grip_adjustments: [Mat4::IDENTITY; 2],
             wpn_bone,
             foot_bones,
             ragdoll_rig,
@@ -297,6 +309,59 @@ impl AnimRig {
             land_clip,
             ladder_clips,
             flinch_clips,
-        })
+        };
+        rig.calibrate_dual_grips();
+        Some(rig)
+    }
+
+    /// Calibrates `[wpnhand_l, wpnhand_r]` rotation adjustments against the neutral Dual Berettas
+    /// aiming pose (`item = 2`), matching `968dc392:playerFigures.ts::calibrateGrips`.
+    fn calibrate_dual_grips(&mut self) {
+        const DUAL_BERETTAS_ITEM_ID: u16 = 2;
+        let Some(wpn_idx) = self.wpn_bone else {
+            return;
+        };
+        let Some(entry) = self.resolve_weapon_entry(Some(DUAL_BERETTAS_ITEM_ID), None).cloned() else {
+            return;
+        };
+        let Some(class_set) = self
+            .classes
+            .get(&entry.pose_class)
+            .or_else(|| self.classes.get(&NativePoseClass::Pistol))
+            .cloned()
+        else {
+            return;
+        };
+        let mut tracks = ActiveWeaponTracks::default();
+        let (_, world_bones) = evaluate_animgraph_pose(
+            self,
+            &class_set,
+            entry.pose_class,
+            Some(&entry),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            None,
+            None,
+            None,
+            &mut tracks,
+        );
+        let Some(&wpn_m) = world_bones.get(wpn_idx) else {
+            return;
+        };
+        let facing = Quat::from_mat4(&wpn_m).normalize();
+        for (slot, hand_opt) in [self.wpnhand_l, self.wpnhand_r].into_iter().enumerate() {
+            if let Some(hand_idx) = hand_opt
+                && let Some(&hand_m) = world_bones.get(hand_idx)
+            {
+                let hand_rot = Quat::from_mat4(&hand_m).normalize();
+                self.dual_grip_adjustments[slot] =
+                    Mat4::from_quat((hand_rot.conjugate() * facing).normalize());
+            }
+        }
     }
 }

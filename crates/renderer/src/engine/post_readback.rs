@@ -300,8 +300,9 @@ impl NativeSceneEngine {
             let cur_bones_buf = &self.actor_bones_buf;
             let prev_bones_buf = &self.prev_actor_bones_buf;
 
+            let eye_source = [cam.eye.x, -cam.eye.z, cam.eye.y];
             let post_effects = self.map.as_ref().map_or_else(Default::default, |map| {
-                vibe_cs_source_assets::blend_post_volumes(&map.post_volumes, cam.eye.into())
+                vibe_cs_source_assets::blend_post_volumes(&map.post_volumes, eye_source)
             });
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let has_fire_particles = !session.fire_system.particles().is_empty();

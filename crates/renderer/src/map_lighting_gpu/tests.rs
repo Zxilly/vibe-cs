@@ -311,3 +311,56 @@ fn visibility_culler_skips_3d_sky_only_when_camera_clusters_lack_sky_pvs() {
     assert!(sky_visible(Some(vis(0, vec![0b001, 0b010, 0b100]))));
     assert!(sky_visible(None));
 }
+
+#[test]
+fn fog_height_band_is_full_at_ground_and_zero_above_end_altitude() {
+    use vibe_cs_source_assets::{NativeAtmosphere, NativeFogLayer};
+
+    let fog = NativeAtmosphere {
+        gradient: Some(NativeFogLayer {
+            enabled: true,
+            start: 500.0,
+            end: 15_000.0,
+            max_opacity: 1.0,
+            color: [0.2, 0.4, 0.65],
+            height: Some([0.0, 10_000.0, 1.0]),
+            exponent: 1.0,
+            lod: 0.0,
+        }),
+        cubemap: Some(NativeFogLayer {
+            enabled: true,
+            start: 800.0,
+            end: 280_000.0,
+            max_opacity: 1.0,
+            color: [1.0, 1.0, 1.0],
+            height: Some([-2_000.0, 35_000.0, 1.0]),
+            exponent: 1.0,
+            lod: 0.2,
+        }),
+        fog_backdrop: None,
+    };
+    let ibl = super::ibl::IblMeta {
+        origin: [0.0; 3],
+        cell_size: 64.0,
+        dims: [1; 3],
+        columns: 1,
+        has_ibl: false,
+        max_mip: 0.0,
+        probe_count: 0,
+    };
+    let u = super::local_lights::build_lighting_uniforms(
+        &ibl, false, 0, &fog, None, false, 1.0, 0.0, None,
+    );
+    let eval = |band: [f32; 4], alt: f32| -> f32 {
+        (band[0] + band[1] * alt).max(0.0).powf(band[2]).clamp(0.0, 1.0)
+    };
+    // At ground (altitude = 0): full fog height weight (1.0).
+    assert!((eval(u.grad_fog_height, 0.0) - 1.0).abs() < 1e-5);
+    // Mid-height (altitude = 5000): half fog height weight (0.5).
+    assert!((eval(u.grad_fog_height, 5_000.0) - 0.5).abs() < 1e-5);
+    // Above end (altitude = 12000): zero fog height weight (0.0) so upper sky & 3D skybox stay clear.
+    assert!((eval(u.grad_fog_height, 12_000.0)).abs() < 1e-5);
+    // Cubemap fog follows the same ground=1 -> high=0 attenuation.
+    assert!((eval(u.cube_fog_height, -2_000.0) - 1.0).abs() < 1e-5);
+    assert!((eval(u.cube_fog_height, 40_000.0)).abs() < 1e-5);
+}

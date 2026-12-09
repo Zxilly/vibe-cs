@@ -1,4 +1,4 @@
-//! ZSTD levels, YCoCg colour and the linear flag, on textures built in code.
+//! ZSTD levels, `YCoCg` colour and the linear flag, on textures built in code.
 use super::{
     super::material::ycocg_to_rgb, build_resource, compressed_mip_extra, shaped_header,
     texture_header,

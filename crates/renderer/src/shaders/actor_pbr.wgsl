@@ -846,8 +846,8 @@ fn apply_actor_map_fog(radiance: vec3<f32>, world_pos: vec3<f32>, eye_pos: vec3<
         if (h_amt > 0.0) {
             let raw_amt = clamp(pow(dist_in, max(lighting.cube_fog.z, 1e-5)), 0.0, 1.0) * h_amt;
             let opac = raw_amt * lighting.cube_fog.w;
-            // Official CS2 `env_cubemap_fog`: `clamp(lod_bias + (1 - raw_amt) * max_lod, 0, max_lod)`.
-            let lod = clamp(lighting.cube_fog_height.w + (1.0 - raw_amt) * lighting.cube_fog_intensity.w, 0.0, lighting.cube_fog_intensity.w);
+            // Matches `968dc392:mapAtmosphereShader.ts`: `max_lod * clamp(1 - raw_amt * fog_lod, 0, 1)`.
+            let lod = lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * lighting.cube_fog_height.w, 0.0, 1.0);
             let cube_dir = normalize(vec3<f32>(
                 dot(lighting.fog_cube_r0.xyz, ray),
                 dot(lighting.fog_cube_r1.xyz, ray),
@@ -1396,12 +1396,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let contrasted = min(outgoing * hue * gain, vec3<f32>(1.0)) + max(outgoing - vec3<f32>(1.0), vec3<f32>(0.0)) * mat.distance_contrast.a;
             outgoing = mix(outgoing, contrasted, dist_w * 0.8);
         }
-    }
-
-    // Official CS2 character silhouette rim / visibility boost (world agents only).
-    if (!is_viewmodel && !is_weapon) {
-        let rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 4.0) * (0.20 * ao);
-        outgoing = outgoing + max(probe.rgb, vec3<f32>(0.06)) * rim;
     }
 
     if ((flags & FLAG_IS_STATTRAK) != 0u) {

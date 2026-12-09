@@ -139,10 +139,11 @@ impl NativeSceneEngine {
                 }
 
                 for layer in map.sky_effects.layers.iter().filter(|_| sky_visible) {
-                    let pipe = if layer.additive {
-                        &map_variant.sky_effect_additive
-                    } else {
-                        &map_variant.sky_effect_translucent
+                    let pipe = match (layer.additive, layer.depth_test) {
+                        (true, true) => &map_variant.sky_effect_additive,
+                        (true, false) => &map_variant.sky_effect_additive_no_depth,
+                        (false, true) => &map_variant.sky_effect_translucent,
+                        (false, false) => &map_variant.sky_effect_translucent_no_depth,
                     };
                     pass.set_pipeline(pipe);
                     pass.set_bind_group(1, &layer.bind_group, &[]);

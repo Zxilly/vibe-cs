@@ -146,7 +146,57 @@ impl AnimRig {
             .collect()
     }
 
-    /// Computes skinning matrices for Dual Berettas split across `weapon_hand_l` and `weapon_hand_r`.
+    /// Resolves the world-skeleton mount bone for a held third-person weapon: prefers the
+    /// weapon rig's authored `secondary_mounts` bone (e.g. `wpn` or `weapon_hand_l` for C4/nade)
+    /// and falls back to `wpn` — never the palm-axis `weapon_hand_r` bone, which flips guns 180°.
+    #[must_use]
+    pub fn held_weapon_mount_bone(&self, weapon_rig_path: Option<&str>) -> Option<usize> {
+        let rig_id = weapon_rig_path
+            .and_then(|path| self.kit.skeleton_by_path(path))
+            .map(|(id, _)| id);
+        rig_id
+            .and_then(|id| self.world_skeleton().secondary_mounts.get(&id).copied())
+            .or(self.wpn_bone)
+    }
+
+    /// Computes the renderer Y-up world matrix for a held third-person weapon.
+    #[must_use]
+    pub fn held_weapon_world_matrix(
+        &self,
+        pose: &EvaluatedPlayerPose,
+        weapon_rig_path: Option<&str>,
+        attach_inv_bind: Mat4,
+    ) -> Mat4 {
+        let mount_m = self
+            .held_weapon_mount_bone(weapon_rig_path)
+            .and_then(|idx| pose.world_bones.get(idx).copied())
+            .unwrap_or(Mat4::IDENTITY);
+        pose.player_world * mount_m * attach_inv_bind
+    }
+
+    /// Computes `[left, body, right]` placement prefixes for Dual Berettas world models using
+    /// calibrated `wpnhand_l` / `wpnhand_r` palm bones (`968dc392:playerFigures.ts::placeHand`).
+    #[must_use]
+    pub fn dual_grip_side_matrices(
+        &self,
+        pose: &EvaluatedPlayerPose,
+        split: &DualGripSplit,
+        weapon_world: Mat4,
+        inverse_binds: &[Mat4],
+    ) -> [Mat4; 3] {
+        let place_hand = |hand_bone: Option<usize>, adj: Mat4, attach_idx: usize| -> Mat4 {
+            let Some(hand_m) = hand_bone.and_then(|idx| pose.world_bones.get(idx).copied()) else {
+                return weapon_world;
+            };
+            let inv = inverse_binds.get(attach_idx).copied().unwrap_or(Mat4::IDENTITY);
+            pose.player_world * hand_m * adj * inv
+        };
+        let left = place_hand(self.wpnhand_l, self.dual_grip_adjustments[0], split.weapon_hand_l);
+        let right = place_hand(self.wpnhand_r, self.dual_grip_adjustments[1], split.weapon_hand_r);
+        [left, weapon_world, right]
+    }
+
+    /// Computes skinning matrices for Dual Berettas split across `wpnhand_l` and `wpnhand_r`.
     #[must_use]
     pub fn evaluate_dual_berettas_skin(
         &self,
@@ -154,26 +204,24 @@ impl AnimRig {
         split: &DualGripSplit,
         pose: &EvaluatedPlayerPose,
     ) -> Option<Vec<[[f32; 4]; 4]>> {
-        let hand_l_world = self
-            .weapon_hand_l
-            .and_then(|idx| pose.world_bones.get(idx).copied())?;
-        let hand_r_world = self
-            .weapon_hand_r
-            .and_then(|idx| pose.world_bones.get(idx).copied())?;
         let attach_inv = rows3x4_to_mat4(model.attach_inv_bind);
-        let left_mat = pose.player_world * hand_l_world * attach_inv;
-        let right_mat = pose.player_world * hand_r_world * attach_inv;
+        let weapon_world = self.held_weapon_world_matrix(pose, model.rig.as_deref(), attach_inv);
+        let inverse_binds: Vec<Mat4> = model
+            .inverse_binds
+            .iter()
+            .map(|r| rows3x4_to_mat4(*r))
+            .collect();
+        let sides = self.dual_grip_side_matrices(pose, split, weapon_world, &inverse_binds);
+        let local_pal = self.evaluate_weapon_skin(model, &pose.weapon_tracks, Mat4::IDENTITY);
 
         Some(
-            split
-                .bone_sides
-                .iter()
-                .map(|&side| {
-                    if side < 0 {
-                        left_mat.to_cols_array_2d()
-                    } else {
-                        right_mat.to_cols_array_2d()
-                    }
+            local_pal
+                .into_iter()
+                .enumerate()
+                .map(|(i, cols)| {
+                    let side = split.bone_sides.get(i).copied().unwrap_or(0);
+                    let prefix = sides[(side + 1).clamp(0, 2) as usize];
+                    (prefix * Mat4::from_cols_array_2d(&cols)).to_cols_array_2d()
                 })
                 .collect(),
         )

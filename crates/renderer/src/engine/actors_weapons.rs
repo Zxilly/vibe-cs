@@ -107,45 +107,49 @@ impl NativeSceneEngine {
             false,
         ) && let Some(wpn) = self.resolve_model_ref(&w_ref)
         {
-            let hand_r_m = rig
-                .weapon_hand_r
-                .and_then(|idx| pose.world_bones.get(idx).copied())
-                .unwrap_or(Mat4::IDENTITY);
-            let weapon_world = pose.player_world * hand_r_m * wpn.attach_inv_bind;
+            let weapon_world =
+                rig.held_weapon_world_matrix(pose, wpn.rig.as_deref(), wpn.attach_inv_bind);
 
-            let (wpn_world_bones, wpn_palette) = if let Some(split) = &wpn.dual_grip
-                && let Some(hand_l_m) = rig
-                    .weapon_hand_l
-                    .and_then(|idx| pose.world_bones.get(idx).copied())
-            {
-                let left_m = pose.player_world * hand_l_m * wpn.attach_inv_bind;
-                let pal: Vec<[[f32; 4]; 4]> = split
-                    .bone_sides
-                    .iter()
-                    .map(|&side| {
-                        if side < 0 {
-                            left_m.to_cols_array_2d()
-                        } else {
-                            weapon_world.to_cols_array_2d()
-                        }
+            let (wpn_world_bones, wpn_palette, muzzle_base) = if let Some(split) = &wpn.dual_grip {
+                let (local_world, local_pal) = evaluate_cosmetic_weapon_skin(
+                    rig,
+                    wpn,
+                    &pose.weapon_tracks,
+                    Mat4::IDENTITY,
+                    charm_accel,
+                );
+                let sides = rig.dual_grip_side_matrices(
+                    pose,
+                    split,
+                    weapon_world,
+                    &wpn.inverse_binds,
+                );
+                let pal: Vec<[[f32; 4]; 4]> = local_pal
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, cols)| {
+                        let side = split.bone_sides.get(i).copied().unwrap_or(0);
+                        let prefix = sides[(side + 1).clamp(0, 2) as usize];
+                        (prefix * Mat4::from_cols_array_2d(&cols)).to_cols_array_2d()
                     })
                     .collect();
-                (vec![Mat4::IDENTITY; wpn.bone_names.len().max(1)], pal)
+                (local_world, pal, sides[2])
             } else {
-                evaluate_cosmetic_weapon_skin(
+                let (w_bones, pal) = evaluate_cosmetic_weapon_skin(
                     rig,
                     wpn,
                     &pose.weapon_tracks,
                     weapon_world,
                     charm_accel,
-                )
+                );
+                (w_bones, pal, weapon_world)
             };
 
             let eject = wpn
-                .world_attachment_matrix("weapon_eject", &wpn_world_bones, weapon_world)
-                .or_else(|| wpn.world_attachment_matrix("shell_eject", &wpn_world_bones, weapon_world));
+                .world_attachment_matrix("weapon_eject", &wpn_world_bones, muzzle_base)
+                .or_else(|| wpn.world_attachment_matrix("shell_eject", &wpn_world_bones, muzzle_base));
             if let Some(muzzle_m) =
-                wpn.world_attachment_matrix("muzzle_flash", &wpn_world_bones, weapon_world)
+                wpn.world_attachment_matrix("muzzle_flash", &wpn_world_bones, muzzle_base)
             {
                 player_muzzle_transforms.insert(
                     player.id.clone(),

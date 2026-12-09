@@ -137,6 +137,7 @@ impl NativeSceneEngine {
                 );
             }
 
+            let lu = &map.lighting.uniforms;
             let sky_u = SkyUniforms {
                 inv_view_proj: cam.view_proj.inverse().to_cols_array_2d(),
                 eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
@@ -159,7 +160,25 @@ impl NativeSceneEngine {
                     map.backdrop_gain,
                     map.backdrop_shader_rot_rad,
                 ],
-                horizon_fog: map.sky_horizon_fog,
+                grad_fog: lu.grad_fog,
+                grad_fog_height: [
+                    lu.grad_fog_height[0],
+                    lu.grad_fog_height[1],
+                    lu.grad_fog_height[2],
+                    map.sky_horizon_fog_dist,
+                ],
+                grad_fog_color: [
+                    lu.grad_fog_color[0],
+                    lu.grad_fog_color[1],
+                    lu.grad_fog_color[2],
+                    lu.wet_extra[1],
+                ],
+                cube_fog: lu.cube_fog,
+                cube_fog_height: lu.cube_fog_height,
+                cube_fog_intensity: lu.cube_fog_intensity,
+                fog_cube_r0: lu.fog_cube_r0,
+                fog_cube_r1: lu.fog_cube_r1,
+                fog_cube_r2: lu.fog_cube_r2,
             };
             self.gpu
                 .queue
@@ -175,8 +194,8 @@ impl NativeSceneEngine {
                     view: sky_view.to_cols_array_2d(),
                     proj: cam.proj.to_cols_array_2d(),
                     eye_pos: [sky_eye.x, sky_eye.y, sky_eye.z, elapsed_sec],
-                    sun_dir: [map.sun_dir.x, map.sun_dir.y, map.sun_dir.z, 0.0],
-                    sun_color: [map.sun_color.x, map.sun_color.y, map.sun_color.z, 0.0],
+                    sun_dir: [map.sky_sun_dir.x, map.sky_sun_dir.y, map.sky_sun_dir.z, 0.0],
+                    sun_color: [map.sky_sun_color.x, map.sky_sun_color.y, map.sky_sun_color.z, 0.0],
                     sky_color: [map.sky_color.x, map.sky_color.y, map.sky_color.z, 0.0],
                     ground_color: [
                         map.ground_color.x,

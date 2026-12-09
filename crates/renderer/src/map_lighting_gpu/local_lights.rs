@@ -254,7 +254,9 @@ pub(super) fn build_lighting_uniforms(
         if span.abs() < 1e-5 || h_exp <= 0.0 {
             return [0.0, 0.0, 0.0];
         }
-        [-h_start / span, 1.0 / span, h_exp]
+        // Matches CS2 / `968dc392:mapSceneObjects.ts::buildFogUniforms`:
+        // `(end - altitude) / (end - start)` -> 1 at/below `h_start`, 0 at/above `h_end`.
+        [h_end / span, -1.0 / span, h_exp]
     };
 
     let (grad_fog, grad_h, grad_col) = match fog.gradient.filter(|g| g.enabled && g.max_opacity > 0.0) {

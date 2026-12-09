@@ -121,8 +121,22 @@ pub struct SkyUniforms {
     pub sky_fallback: [f32; 4],
     pub ground_fallback: [f32; 4],
     pub params: [f32; 4],
-    /// World gradient fog composited at the horizon: rgb = colour, w = max opacity.
-    pub horizon_fog: [f32; 4],
+    /// World gradient fog `[-start/span, 1/span, max_opacity, exponent]`.
+    pub grad_fog: [f32; 4],
+    /// World gradient height band `[end/span, -1/span, exponent, horizon_fog_dist]`.
+    pub grad_fog_height: [f32; 4],
+    /// World gradient fog linear RGB, `w = has_fog_cube (0/1)`.
+    pub grad_fog_color: [f32; 4],
+    /// World cubemap fog `[-start/span, 1/span, exponent, max_opacity]`.
+    pub cube_fog: [f32; 4],
+    /// World cubemap height band `[end/span, -1/span, exponent, lod]`.
+    pub cube_fog_height: [f32; 4],
+    /// World cubemap fog intensity RGB, `w = max_lod`.
+    pub cube_fog_intensity: [f32; 4],
+    /// World-to-fog-cube 3x3 rows (matching `LightingUniforms::fog_cube_r0..r2`).
+    pub fog_cube_r0: [f32; 4],
+    pub fog_cube_r1: [f32; 4],
+    pub fog_cube_r2: [f32; 4],
 }
 
 #[repr(C)]

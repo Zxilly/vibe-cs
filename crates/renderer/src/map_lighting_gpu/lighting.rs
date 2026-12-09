@@ -41,6 +41,7 @@ pub struct GpuMapLighting {
     pub light_clusters_buf: wgpu::Buffer,
     pub lighting_bg: wgpu::BindGroup,
     pub sky_lighting_bg: wgpu::BindGroup,
+    pub world_fog_cube_view: wgpu::TextureView,
     pub has_local_ibl: bool,
     pub has_brdf_lut: bool,
     pub probe_count: usize,
@@ -174,15 +175,19 @@ impl GpuMapLighting {
             let has_sky_cube = sky_cube.is_some();
             let view = sky_cube.unwrap_or_else(|| world_fog_cube_view.clone());
             let scale = sky.camera.scale.max(1e-4);
+            let sky_ibl_meta = super::ibl::IblMeta {
+                has_ibl: false,
+                ..ibl_meta
+            };
             let sky_u = build_lighting_uniforms(
-                &ibl_meta,
+                &sky_ibl_meta,
                 has_brdf_lut,
                 0,
                 &sky.fog,
                 sky_bd,
                 has_sky_cube,
                 scale,
-                sky.reference[2],
+                sky.reference[2] - sky.camera.origin[2] * scale,
                 lighting.wet_weather.as_ref(),
             );
             (view, sky_u)
@@ -232,6 +237,7 @@ impl GpuMapLighting {
             light_clusters_buf,
             lighting_bg,
             sky_lighting_bg,
+            world_fog_cube_view,
             has_local_ibl: ibl_meta.has_ibl,
             has_brdf_lut,
             probe_count: ibl_meta.probe_count,

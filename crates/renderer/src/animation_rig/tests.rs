@@ -397,3 +397,42 @@ fn animgraph2_reload_and_bolt_fallback_phases_match_cs2_baseline() {
     assert_eq!(a1.emitted_events[0].event.name, "WPN_BOLT_CYCLE");
     assert!((a1.emitted_events[0].event.start - DEFAULT_BOLT_OFFSET_PHASE).abs() < 1e-5);
 }
+
+#[test]
+fn held_weapon_mount_prefers_secondary_mount_or_wpn_over_weapon_hand_r() {
+    let mut kit = synthetic_kit();
+    // `synthetic_kit` already has `weapon_hand_r` (6) and `weapon_hand_l` (7); add `wpn` (8)
+    // and map secondary skeleton 42 to `weapon_hand_l` (7).
+    let world = kit.skeletons.first_mut().expect("world skel");
+    let wpn_idx = world.names.len();
+    world.names.push("wpn".to_owned());
+    world.parents.push(Some(0));
+    world.bind.push(NativeBoneTransform::IDENTITY);
+    let hand_r_idx = 6;
+    let alt_mount_idx = 7;
+    let c4_rig_id = kit.skeletons.len();
+    kit.skeletons[0].secondary_mounts.insert(c4_rig_id, alt_mount_idx);
+
+    kit.skeletons.push(NativeKitSkeleton {
+        path: "weapons/rigs/c4.vmdl".to_owned(),
+        names: vec!["root".to_owned()],
+        parents: vec![None],
+        bind: vec![NativeBoneTransform::IDENTITY],
+        secondary_mounts: BTreeMap::new(),
+    });
+
+    let rig = AnimRig::from_kit(kit).expect("build rig");
+    assert_eq!(rig.wpn_bone, Some(wpn_idx));
+    assert_eq!(rig.weapon_hand_r, Some(hand_r_idx));
+    // Standard rifle without a custom secondary_mount resolves to `wpn`, never `weapon_hand_r`.
+    assert_eq!(rig.held_weapon_mount_bone(None), Some(wpn_idx));
+    assert_eq!(
+        rig.held_weapon_mount_bone(Some("weapons/rigs/unmapped_rifle.vmdl")),
+        Some(wpn_idx)
+    );
+    // Rig with an authored secondary_mount resolves to its authored bone.
+    assert_eq!(
+        rig.held_weapon_mount_bone(Some("weapons/rigs/c4.vmdl")),
+        Some(alt_mount_idx)
+    );
+}

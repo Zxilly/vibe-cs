@@ -159,7 +159,15 @@ impl GpuMapScene {
                 sky_fallback: [0.45, 0.65, 0.95, 1.0],
                 ground_fallback: [0.18, 0.16, 0.14, 1.0],
                 params: [0.0, 0.0, 1.0, 0.0],
-                horizon_fog: [0.0; 4],
+                grad_fog: [0.0; 4],
+                grad_fog_height: [0.0; 4],
+                grad_fog_color: [0.0; 4],
+                cube_fog: [0.0; 4],
+                cube_fog_height: [0.0; 4],
+                cube_fog_intensity: [0.0; 4],
+                fog_cube_r0: [1.0, 0.0, 0.0, 0.0],
+                fog_cube_r1: [0.0, 0.0, -1.0, 0.0],
+                fog_cube_r2: [0.0, 1.0, 0.0, 0.0],
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -183,15 +191,6 @@ impl GpuMapScene {
         };
         let frame_bg = make_frame_bg(&frame_uniform_buf, "map-full-frame-bg");
         let sky_frame_bg = make_frame_bg(&sky_frame_uniform_buf, "sky-full-frame-bg");
-        let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sky-bg"),
-            layout: &pipelines.sky_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: sky_uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
-            ],
-        });
 
         // Full Source 2 lighting (Local IBL + BRDF LUT + baked local lights + cookies + fog + wetness).
         // 6-direction Source 2 actor light probes + coarse fallback grid.
@@ -205,6 +204,16 @@ impl GpuMapScene {
             ),
         };
         let lighting = GpuMapLighting::upload(gpu, &pipelines.map_full, scene, Some(&actor_probes));
+        let sky_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("sky-bg"),
+            layout: &pipelines.sky_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: sky_uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lighting.world_fog_cube_view) },
+            ],
+        });
 
         // 3D Skybox effects (clouds/beams), Ambient ropes (catenary cables) & Ambient map particles.
         let sky_effects = scene
@@ -362,6 +371,24 @@ impl GpuMapScene {
 
         let sun_dir = source_dir_to_world(scene.lighting.sun_direction);
         let sun_color = Vec3::from_array(scene.lighting.sun_color);
+        let (sky_sun_dir, sky_sun_color) = scene.sky.as_ref().map_or((sun_dir, sun_color), |sky| {
+            (source_dir_to_world(sky.sun_direction), Vec3::from_array(sky.sun_color))
+        });
+        let sky_horizon_fog_dist = {
+            let g_end = scene
+                .lighting
+                .fog
+                .gradient
+                .filter(|g| g.enabled && g.max_opacity > 0.0)
+                .map_or(0.0_f32, |g| g.end.max(0.0));
+            let c_end = scene
+                .lighting
+                .fog
+                .cubemap
+                .filter(|c| c.enabled && c.max_opacity > 0.0)
+                .map_or(0.0_f32, |c| c.end.max(0.0));
+            g_end.max(c_end)
+        };
         let sky_color = Vec3::from_array(scene.lighting.sky_color);
         let ground_color = Vec3::from_array(scene.lighting.ground_color);
         let wind = scene.ambient.wind;
@@ -387,6 +414,8 @@ impl GpuMapScene {
             world_max,
             sun_dir,
             sun_color,
+            sky_sun_dir,
+            sky_sun_color,
             sun_shadow: scene.lighting.sun_shadow,
             sky_color,
             ground_color,
@@ -430,9 +459,7 @@ impl GpuMapScene {
             raw_actor_probes,
             sky_effects,
             sky_ambient_ropes,
-            sky_horizon_fog: scene.lighting.fog.gradient.filter(|g| g.enabled).map_or([0.0; 4], |g| {
-                [g.color[0], g.color[1], g.color[2], g.max_opacity.clamp(0.0, 1.0)]
-            }),
+            sky_horizon_fog_dist,
             ambient_ropes,
             ambient_particles,
             visibility,

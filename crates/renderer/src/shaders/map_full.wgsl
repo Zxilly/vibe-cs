@@ -526,13 +526,11 @@ fn remap_environment_ao(raw_ao: f32, levels: vec4<f32>) -> f32 {
     if (levels.w < 0.5) {
         return raw_ao;
     }
-    // Official CS2 `csgo_environment` `g_vAmbientOcclusionLevels` (default 0, 0.5, 1 -> identity):
-    // low = -x, exp = -log2(1 - y) = -1.442695 * ln(1 - y), high = 2 - z.
-    let low = -levels.x;
-    let high = 2.0 - levels.z;
-    let exp_val = -1.442695 * log(max(1e-4, 1.0 - levels.y));
+    // CS2 `csgo_environment` `g_vAmbientOcclusionLevels = [min, midtone, max]` (default `[0, 0.5, 1]` -> identity):
+    // midtone slider maps to exponent `-log2(1 - mid)` (`0.5 -> 1.0`), then remaps into `[min, max]`.
+    let exp_val = -1.442695 * log(max(1e-4, 1.0 - clamp(levels.y, 0.0, 0.9999)));
     let val = pow(clamp(raw_ao, 0.0, 1.0), exp_val);
-    return clamp(mix(low, high, val), 0.0, 1.0);
+    return clamp(mix(levels.x, levels.z, val), 0.0, 1.0);
 }
 
 fn combine_environment_ao(below: f32, above: f32, weight: f32, comp_combine: f32, comp_replace: f32) -> f32 {
@@ -1265,8 +1263,8 @@ fn eval_map_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
         if (h_amt > 0.0) {
             let raw_amt = clamp(pow(dist_in, max(lighting.cube_fog.z, 1e-6)), 0.0, 1.0) * h_amt;
             let opac = raw_amt * lighting.cube_fog.w;
-            // Official CS2 `env_cubemap_fog`: `clamp(lod_bias + (1 - raw_amt) * max_lod, 0, max_lod)`.
-            let lod = clamp(lighting.cube_fog_height.w + (1.0 - raw_amt) * lighting.cube_fog_intensity.w, 0.0, lighting.cube_fog_intensity.w);
+            // Matches `968dc392:mapAtmosphereShader.ts`: `max_lod * clamp(1 - raw_amt * fog_lod, 0, 1)`.
+            let lod = lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * lighting.cube_fog_height.w, 0.0, 1.0);
             let cube_dir = normalize(vec3<f32>(
                 dot(lighting.fog_cube_r0.xyz, ray),
                 dot(lighting.fog_cube_r1.xyz, ray),

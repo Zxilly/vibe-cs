@@ -60,3 +60,33 @@ fn settled_brass_persists_for_the_round_in_a_bounded_ring() {
     fx.step(&frame, None);
     assert!(fx.casings_and_mags().is_empty());
 }
+
+#[test]
+fn brass_and_mags_fall_with_source_sv_gravity() {
+    let gpu = crate::gpu::GpuContext::new(None).expect("headless Vulkan GPU context");
+    let mut fx = CombatFxSystem::new_procedural(&gpu, 1);
+    for is_mag in [false, true] {
+        fx.casings_and_mags.clear();
+        fx.push_round_casing(RigidBodyProp {
+            pos: Vec3::new(0.0, 64.0, 0.0),
+            vel: Vec3::ZERO,
+            rot: glam::Quat::IDENTITY,
+            ang_vel: Vec3::ZERO,
+            radius: 0.72,
+            scale: Vec3::ONE,
+            age: 0.0,
+            life: f32::INFINITY,
+            bounces: 0,
+            settled: false,
+            color: [0.82, 0.64, 0.24, 1.0],
+            metalness: 0.92,
+            roughness: 0.28,
+            is_mag,
+        });
+        fx.casing_accum = 0.0;
+        // One fixed 60 Hz step: `v_y = -sv_gravity * dt` for brass and magazines alike.
+        fx.step_casings_60hz(0.02, None);
+        let vy = fx.casings_and_mags()[0].vel.y;
+        assert!((vy + 800.0 / 60.0).abs() < 1e-3, "is_mag={is_mag} vy={vy}");
+    }
+}

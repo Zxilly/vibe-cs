@@ -12,7 +12,7 @@ import type {
   ReplayHeDetonation,
 } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type TickRange } from '../map/replayModel';
-import { getNativeScene3DApi } from './nativeScene3d';
+import { getNativeScene3DApi, type ReplaySourceRef } from './nativeScene3d';
 import { Scene3DQualityPopover } from './Scene3DQualityPopover';
 import { useScene3DQuality } from './scene3dQuality';
 import { isScene3DMode, SCENE3D_MODES } from './scene3dView/cameraMath';
@@ -22,6 +22,8 @@ import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from './types';
 
 export interface Scene3DViewProps {
   readonly mapName: string | null;
+  readonly replaySource?: ReplaySourceRef | null;
+  readonly playbackRate?: number;
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
@@ -59,6 +61,8 @@ export interface Scene3DViewProps {
 
 export function Scene3DView({
   mapName,
+  replaySource = null,
+  playbackRate = 1,
   frames,
   heDetonations,
   bulletTraces,
@@ -112,6 +116,7 @@ export function Scene3DView({
     pressedKeysRef,
     wakeFlyLoopRef,
     shouldRender,
+    nativeReplay,
     loadingMap,
     errorText,
     rendererInfo,
@@ -121,6 +126,8 @@ export function Scene3DView({
     api,
     quality,
     mapName,
+    replaySource,
+    playbackRate,
     frames,
     bulletTraces,
     heDetonations,
@@ -193,7 +200,7 @@ export function Scene3DView({
                 const value = event.currentTarget.value;
                 if (isScene3DMode(value)) {
                   setMode(value);
-                  if (api.available) {
+                  if (api.available && !nativeReplay) {
                     void api.cameraInput(viewportId, { kind: 'setMode', mode: value }).then(() => requestRender());
                   }
                 }

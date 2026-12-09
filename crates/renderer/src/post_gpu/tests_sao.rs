@@ -268,3 +268,23 @@ fn scene_shaders_consume_sao_only_in_indirect_lighting() {
     assert!(actor.contains("outgoing = indirect + direct + base_diffuse * dyn_pt_light + dyn_pt_spec + local_lighting + sticker_self_illum"));
     assert!(!composite.contains("sao_tex"));
 }
+
+#[test]
+fn sao_depth_keys_stay_below_sky_sentinel_and_separate_viewmodel_edges() {
+    use super::sao::sao_depth_key_params;
+    use crate::post_gpu::SaoLayer;
+    let key = |z: f32, inv: f32| (z.abs() * inv).clamp(0.0, 0.999);
+    let weight = |a: f32, b: f32, scale: f32| (1.0 - (a - b).abs() * scale).max(0.0);
+    let (world_scale, world_inv) = sao_depth_key_params(SaoLayer::World);
+    // Far world geometry (old 0.0002 key clamped to 1.0 at 5000u == sky sentinel).
+    for z in [5_000.0_f32, 8_000.0, 20_000.0] {
+        assert!(key(z, world_inv) < 0.999, "world key at {z} collides with sky");
+    }
+    assert!(weight(key(1000.0, world_inv), key(1001.0, world_inv), world_scale) > 0.5);
+    assert!(weight(key(1000.0, world_inv), key(1003.0, world_inv), world_scale) < 1e-6);
+    let (vm_scale, vm_inv) = sao_depth_key_params(SaoLayer::Viewmodel);
+    // Hand at 10u over gun at 11u must not bleed; same-surface 0.1u steps must blend.
+    assert!(weight(key(10.0, vm_inv), key(11.0, vm_inv), vm_scale) < 1e-6);
+    assert!(weight(key(10.0, vm_inv), key(10.1, vm_inv), vm_scale) > 0.8);
+    assert!(key(40.0, vm_inv) < 0.999);
+}

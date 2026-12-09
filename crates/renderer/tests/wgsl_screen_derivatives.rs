@@ -40,8 +40,11 @@ fn sao_normal_faces_camera_with_wgsl_screen_down_dpdy() {
 fn map_face_normal_and_tbn_use_screen_up_convention() {
     assert!(MAP_FULL.contains("cross(dpdy(in.world_pos), dpdx(in.world_pos))"));
     assert!(!MAP_FULL.contains("cross(dpdx(in.world_pos), dpdy(in.world_pos))"));
-    assert!(MAP_FULL.contains("let dp2 = -dpdy(world_pos);"));
-    assert!(MAP_FULL.contains("let duv2 = -dpdy(uv);"));
+    // `build_tbn` keeps WGSL `dpdy` (B = screen-up / -V) paired with `decode_hemi_oct_normal`'s
+    // `rg.y - rg.x` Y convention so normal-map signs stay synchronized.
+    assert!(MAP_FULL.contains("let dp2 = dpdy(world_pos);"));
+    assert!(MAP_FULL.contains("let duv2 = dpdy(uv);"));
+    assert!(MAP_FULL.contains("rg.y - rg.x"));
 }
 
 #[test]

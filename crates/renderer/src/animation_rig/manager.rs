@@ -19,6 +19,10 @@ use super::{
     is_staged_reload_or_revolver, reload_mag_drop_phase,
 };
 
+/// Backward timeline corrections up to this many ticks are clock resyncs (pause/resume snaps the
+/// native playback clock onto the UI timeline), not seeks, so per-player state is kept.
+const RESYNC_JITTER_TICKS: f64 = 4.0;
+
 /// Persistent per-player Animgraph2 state across ticks (scrub-safe).
 #[derive(Debug, Clone)]
 pub struct PlayerAnimState {
@@ -37,6 +41,10 @@ pub struct PlayerAnimState {
     /// instead of snapping to the standing bind A-pose on death.
     pub last_live_local: Option<Vec<NativeBoneTransform>>,
     pub last_live_body_yaw: f32,
+    /// Foot-IK pelvis offset (renderer-world Y == Source Z) applied to the last live render.
+    pub last_live_pelvis_offset: f32,
+    /// Replay tick at which `last_live_pelvis_offset` was rendered.
+    pub last_live_pelvis_tick: f64,
 }
 
 impl PlayerAnimState {
@@ -55,6 +63,8 @@ impl PlayerAnimState {
             last_weapon_phase: 0.0,
             last_live_local: None,
             last_live_body_yaw: input.yaw,
+            last_live_pelvis_offset: 0.0,
+            last_live_pelvis_tick: f64::NEG_INFINITY,
         }
     }
 }
@@ -69,6 +79,9 @@ pub struct PlayerAnimManager {
 }
 
 impl PlayerAnimManager {
+    /// Backward tick corrections up to this size are clock resyncs, not seeks.
+    pub const RESYNC_JITTER_TICKS: f64 = RESYNC_JITTER_TICKS;
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -89,7 +102,7 @@ impl PlayerAnimManager {
         self.round_id = round_id;
 
         if let Some(prev) = self.last_global_tick
-            && tick < prev - 1e-4
+            && tick < prev - RESYNC_JITTER_TICKS
         {
             self.states.clear();
         }
@@ -107,6 +120,24 @@ impl PlayerAnimManager {
         let st = self.states.get(player_id)?;
         let local = st.last_live_local.as_deref()?;
         Some((local, st.last_live_body_yaw))
+    }
+
+    /// Records the foot-IK pelvis offset applied to the live render of `player_id` at `tick`.
+    pub fn record_live_pelvis_offset(&mut self, player_id: &str, tick: f64, offset: f32) {
+        if let Some(st) = self.states.get_mut(player_id) {
+            st.last_live_pelvis_offset = offset;
+            st.last_live_pelvis_tick = tick;
+        }
+    }
+
+    /// Foot-IK pelvis offset rendered just before `death_tick` (0 when missing or stale, e.g. after
+    /// a forward scrub past the death).
+    #[must_use]
+    pub fn last_live_pelvis_offset(&self, player_id: &str, death_tick: f64, tick_rate: f64) -> f32 {
+        self.states
+            .get(player_id)
+            .filter(|st| (death_tick - st.last_live_pelvis_tick).abs() <= 0.25 * tick_rate.max(1.0))
+            .map_or(0.0, |st| st.last_live_pelvis_offset)
     }
 
     /// Evaluates a single-frame fallback live pose (stand/crouch idle + weapon delta + aim) when a
@@ -169,7 +200,8 @@ impl PlayerAnimManager {
         let dz = input.position[2] - state.last_position[2];
         let step_dist = (dx * dx + dy * dy + dz * dz).sqrt();
 
-        if dt < 0.0 || dt > 1.0 || step_dist > MAX_STEP_TELEPORT {
+        let seeked_back = input.tick < state.last_tick - RESYNC_JITTER_TICKS;
+        if seeked_back || dt > 1.0 || step_dist > MAX_STEP_TELEPORT {
             *state = PlayerAnimState::reset_at(input);
         }
 

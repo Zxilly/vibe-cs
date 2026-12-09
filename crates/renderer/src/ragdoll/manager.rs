@@ -94,10 +94,18 @@ impl RagdollManager {
         };
         if needs_bake {
             let safe_rate = tick_rate.max(1.0);
-            let settled: Vec<SettledCorpse> = self
+            let mut earlier: Vec<_> = self
                 .corpses
                 .iter()
                 .filter(|(id, c)| id.as_str() != player_id && c.death_tick <= death_tick)
+                .collect();
+            earlier.sort_unstable_by(|(id_a, a), (id_b, b)| {
+                a.death_tick
+                    .total_cmp(&b.death_tick)
+                    .then_with(|| id_a.cmp(id_b))
+            });
+            let settled: Vec<SettledCorpse> = earlier
+                .into_iter()
                 .map(|(_, c)| {
                     let delay = (death_tick - c.death_tick) / safe_rate;
                     c.trajectory.as_settled_corpse(delay)

@@ -71,3 +71,41 @@ fn uploads_native_actor_probes_to_vulkan_and_evaluates_6_directions() {
     assert!(down_light[0] < 0.1, "expected dark floor bounce, got {down_light:?}");
     assert_eq!(up_light[3], 0.0, "expected indoor zero sun visibility");
 }
+
+#[test]
+fn cpu_probe_lookup_lifts_along_normal_like_the_gpu_shader() {
+    // Two stacked cells split at Source z = 0: the lower cell sits inside floor geometry (black,
+    // no sun) and the upper cell holds the real room lighting. A foot vertex 1u below the cell
+    // boundary must read the room cell after the 2u normal lift used by `actor_pbr.wgsl`.
+    let mut words = Vec::with_capacity(2 * 6);
+    for _ in 0..6 {
+        words.push(encode_rgb9e5([0.0, 0.0, 0.0]));
+    }
+    for _ in 0..6 {
+        words.push(encode_rgb9e5([1.0, 0.75, 0.5]));
+    }
+    let probes = NativeActorProbes {
+        volumes: vec![NativeProbeVolume {
+            origin: [0.0, 0.0, 0.0],
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scales: [1.0, 1.0, 1.0],
+            mins: [-32.0, -32.0, -32.0],
+            maxs: [32.0, 32.0, 32.0],
+            dimensions: [1, 1, 2],
+            irradiance_rgb9e5: words,
+            sun_dimensions: [1, 1, 2],
+            sun: vec![0, 255],
+        }],
+        grid: None,
+    };
+    assert!((super::eval::ACTOR_PROBE_NORMAL_LIFT - 2.0).abs() < f32::EPSILON);
+
+    // Renderer Y-up (0, -1, 0) is Source z = -1 (floor cell); lifted along +Y it lands at z = +1.
+    let lit = evaluate_probes_cpu(&probes, Vec3::new(0.0, -1.0, 0.0), Vec3::Y);
+    assert!((lit[0] - 1.0).abs() < 1e-2, "expected room irradiance, got {lit:?}");
+    assert!((lit[3] - 1.0).abs() < 1e-6, "expected room sun visibility, got {lit:?}");
+
+    // A downward-facing normal at the same point stays inside the floor cell.
+    let buried = evaluate_probes_cpu(&probes, Vec3::new(0.0, -1.0, 0.0), Vec3::NEG_Y);
+    assert!(buried[0] < 1e-3, "expected floor cell irradiance, got {buried:?}");
+}

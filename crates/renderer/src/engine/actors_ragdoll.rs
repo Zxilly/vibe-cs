@@ -8,7 +8,8 @@ use crate::{
         third_person_action_window_sec,
     },
     ragdoll::{
-        RagdollHitZone, RagdollManager, RagdollSurfaceQuery, RecordedDeaths, ragdoll_impact,
+        RagdollHitZone, RagdollManager, RagdollPhysicsSpec, RagdollSurfaceQuery, RecordedDeaths,
+        ragdoll_impact,
     },
     scene::{RenderCombatEvent, RenderPlayerState, weapon_name_to_item_def},
 };
@@ -20,6 +21,7 @@ pub(super) fn bake_player_corpses(
     animations: &PlayerAnimManager,
     deaths: &RecordedDeaths,
     rig: &AnimRig,
+    [ct_physics, t_physics]: [Option<&RagdollPhysicsSpec>; 2],
     surface: Option<&dyn RagdollSurfaceQuery>,
     tick_rate: f64,
 ) {
@@ -127,12 +129,25 @@ pub(super) fn bake_player_corpses(
             );
             (fallback_pose.as_slice(), player.yaw)
         };
+        let physics = if player.team.eq_ignore_ascii_case("ct") {
+            ct_physics
+        } else if player.team.eq_ignore_ascii_case("t") {
+            t_physics
+        } else {
+            None
+        };
+        let authored_rig =
+            physics.and_then(|spec| ragdoll_rig.clone().with_physics_spec(spec.clone()));
+        // Launch from the pelvis height the last live frame was rendered at: foot IK drops the
+        // pelvis toward the lower foot on stairs/slopes, so the hull origin alone pops the body.
+        let pelvis = animations.last_live_pelvis_offset(&player.id, death.tick, tick_rate);
+        let launch_origin = [x, y, z + pelvis];
         ragdolls.ensure_corpse(
             &player.id,
-            ragdoll_rig,
+            authored_rig.as_ref().unwrap_or(ragdoll_rig),
             skeleton,
             launch_local,
-            player.position,
+            launch_origin,
             yaw.unwrap_or(launch_yaw),
             death.tick,
             tick_rate,
@@ -266,4 +281,156 @@ pub(super) fn resolve_player_action_and_flinch(
             })
         });
     (w_act, fl)
+}
+
+#[cfg(test)]
+mod tests {
+    use vibe_cs_source_assets::{
+        NativeRagdollBody, NativeRagdollCapsule, NativeRagdollJoint, NativeRagdollSphere,
+    };
+
+    use std::collections::BTreeMap;
+
+    use glam::{Quat, Vec3};
+    use vibe_cs_source_assets::{
+        NativeBoneTransform, NativeKitSkeleton, NativeRagdollJointKind, NativeRagdollPhysics,
+    };
+
+    use crate::ragdoll::{
+        RAGDOLL_BONE_NAMES, RagdollJointLimits, RagdollPhysicsSpec, RagdollRig,
+        RagdollShape::{Capsule, ConvexHull, Sphere},
+        node::{
+            ANKLE_L, ANKLE_R, CHEST, ELBOW_L, ELBOW_R, HAND_L, HAND_R, HEAD, HIP_L, HIP_R, KNEE_L,
+            KNEE_R, PELVIS, SHOULDER_L, SHOULDER_R,
+        },
+    };
+
+    #[test]
+    fn converts_fifteen_valve_parts_without_changing_joint_indices() {
+        let kit_rotation = Quat::from_rotation_y(0.3);
+        let names: Vec<_> = RAGDOLL_BONE_NAMES.into_iter().map(str::to_owned).collect();
+        let mut bind = vec![
+            NativeBoneTransform {
+                translation: [10.0, 20.0, 30.0],
+                ..NativeBoneTransform::IDENTITY
+            };
+            names.len()
+        ];
+        bind[HIP_L].rotation = kit_rotation.to_array();
+        let rig = RagdollRig::from_kit_skeleton(&NativeKitSkeleton {
+            path: "worldmodel.vnmskel".to_owned(),
+            parents: vec![None; names.len()],
+            names,
+            bind,
+            secondary_mounts: BTreeMap::new(),
+        })
+        .unwrap();
+        let offset = Vec3::new(2.0, -3.0, 4.0);
+        let rotation = Quat::from_rotation_z(1.1);
+        let joint_rotation = Quat::from_rotation_x(0.5);
+        let point = |p| kit_rotation.conjugate() * (offset + rotation * p);
+        let slots = [
+            HIP_L, KNEE_L, HIP_R, KNEE_R, HEAD, PELVIS, CHEST, SHOULDER_L, ELBOW_L, SHOULDER_R,
+            ELBOW_R, HAND_L, HAND_R, ANKLE_L, ANKLE_R,
+        ];
+        let capsule = NativeRagdollCapsule {
+            start: [1.0, 0.0, 0.0],
+            end: [8.0, 0.0, 0.0],
+            radius: 2.0,
+        };
+        let sphere = NativeRagdollSphere {
+            center: [0.0, 1.0, 0.0],
+            radius: 3.0,
+        };
+        let hull = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
+        // Parent by child part index. The pelvis (part 5) is the root.
+        let pairs: Vec<_> = [5, 0, 5, 2, 6, 5, 5, 6, 7, 6, 9, 8, 10, 1, 3]
+            .into_iter()
+            .enumerate()
+            .filter(|&(child, _)| child != 5)
+            .map(|(child, parent)| [parent, child as u16])
+            .collect();
+        let mut native = NativeRagdollPhysics {
+            bodies: slots
+                .iter()
+                .map(|&slot| NativeRagdollBody {
+                    bone_name: RAGDOLL_BONE_NAMES[slot].to_ascii_uppercase(),
+                    mass: 1.0 + slot as f32,
+                    bind_translation: (Vec3::new(10.0, 20.0, 30.0) + offset).to_array(),
+                    bind_rotation: rotation.to_array(),
+                    capsules: vec![capsule.clone()],
+                    spheres: vec![sphere.clone()],
+                    hull_points: vec![hull.map(|v| v.to_array()).to_vec()],
+                })
+                .collect(),
+            joints: pairs
+                .iter()
+                .map(|&[parent_body, child_body]| {
+                    let hinge = matches!(child_body, 1 | 3);
+                    NativeRagdollJoint {
+                        parent_body,
+                        child_body,
+                        kind: if hinge {
+                            NativeRagdollJointKind::Revolute
+                        } else {
+                            NativeRagdollJointKind::Conical
+                        },
+                        parent_frame_pos: [1.0, 0.0, 0.0],
+                        parent_frame_rot: joint_rotation.to_array(),
+                        child_frame_pos: [0.0, 1.0, 0.0],
+                        child_frame_rot: joint_rotation.to_array(),
+                        swing_limit_rad: (!hinge).then_some([0.0, 0.25]),
+                        twist_limit_rad: Some([-0.5, 1.25]),
+                        friction: 0.0,
+                        linear_damping_ratio: 0.0,
+                        angular_damping_ratio: 0.0,
+                    }
+                })
+                .collect(),
+            disabled_collision_pairs: pairs.clone(),
+        };
+
+        let spec = RagdollPhysicsSpec::from_native(&native, &rig).unwrap();
+        for ((body, &bone), part) in spec.bodies.iter().zip(&slots).zip(&native.bodies) {
+            assert_eq!((body.bone, body.mass), (bone, part.mass));
+        }
+        let pairs: Vec<_> = pairs.iter().map(|pair| pair.map(usize::from)).collect();
+        assert_eq!(spec.disabled_collision_pairs, pairs);
+        let shapes = spec.bodies[0].shapes.as_slice();
+        let [
+            Capsule { start, end, radius },
+            Sphere {
+                center,
+                radius: ball,
+            },
+            ConvexHull { vertices },
+        ] = shapes
+        else {
+            panic!("part collider sequence changed");
+        };
+        assert_eq!((*radius, *ball), (2.0, 3.0));
+        assert!(start.abs_diff_eq(point(Vec3::X), 1e-5));
+        assert!(end.abs_diff_eq(point(8.0 * Vec3::X), 1e-5));
+        assert!(center.abs_diff_eq(point(Vec3::Y), 1e-5));
+        for (vertex, original) in vertices.iter().zip(hull) {
+            assert!(vertex.abs_diff_eq(point(original), 1e-5));
+        }
+        let cone = spec.joints[0];
+        assert_eq!([cone.parent, cone.child], [5, 0]);
+        assert!(cone.child_frame.anchor.abs_diff_eq(point(Vec3::Y), 1e-5));
+        let expected_frame = kit_rotation.conjugate() * rotation * joint_rotation;
+        assert!(cone.child_frame.rotation.abs_diff_eq(expected_frame, 1e-5));
+        let expected_anchor = offset + rotation * Vec3::X;
+        assert!(cone.parent_frame.anchor.abs_diff_eq(expected_anchor, 1e-5));
+        let RagdollJointLimits::Cone { swing, twist } = cone.limits else {
+            panic!("expected cone")
+        };
+        assert_eq!((swing, twist), (Some([0.0, 0.25]), Some([-0.5, 1.25])));
+        let RagdollJointLimits::Hinge { angle } = spec.joints[1].limits else {
+            panic!("expected hinge")
+        };
+        assert_eq!(angle, Some([-0.5, 1.25]));
+        native.joints[0].child_body = 15;
+        assert!(RagdollPhysicsSpec::from_native(&native, &rig).is_none());
+    }
 }

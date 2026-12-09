@@ -339,3 +339,39 @@ fn smoke_gpu_uniform_layouts_and_bullet_radius_contract() {
         "smoke_ray.wgsl must read packed bullet-tunnel radius from tun.params.y"
     );
 }
+
+#[test]
+fn smoke_ray_scatters_point_lights_and_sun_phase_with_early_exit() {
+    let wgsl = include_str!("../shaders/smoke_ray.wgsl");
+    assert!(
+        wgsl.contains("let point_glow = eval_point_glow(pos, point_count);")
+            && wgsl.contains("base_light = base_light + point_glow;"),
+        "combat point lights must in-scatter inside the smoke volume once per march step"
+    );
+    assert!(
+        wgsl.contains("0.175 * sun_phase") && wgsl.contains("fn smoke_sun_phase"),
+        "direct sun term must use the dual-lobe Henyey-Greenstein phase"
+    );
+    assert!(
+        wgsl.contains("const OPAQUE_STOP_ALPHA: f32 = 0.995;"),
+        "rays must terminate once transmittance drops below 0.005"
+    );
+
+    // Mirror of `hg_lobe` / `smoke_sun_phase`: sphere-average must stay ~1 (energy neutral)
+    // and forward scatter must brighten back-lit rims (silver lining).
+    let hg = |c: f32, g: f32| {
+        let denom = (1.0 + g * g - 2.0 * g * c).max(1e-4);
+        (1.0 - g * g) / (denom * denom.sqrt())
+    };
+    let phase = |c: f32| {
+        let dual = hg(c, -0.2) + (hg(c, 0.45) - hg(c, -0.2)) * 0.7;
+        (1.0 + (dual - 1.0) * 0.5).min(3.0)
+    };
+    let n = 2000_u16;
+    let mean = (0..n)
+        .map(|i| phase(-1.0 + 2.0 * (f32::from(i) + 0.5) / f32::from(n)))
+        .sum::<f32>()
+        / f32::from(n);
+    assert!((mean - 1.0).abs() < 0.03, "phase sphere average {mean} must be ~1");
+    assert!(phase(1.0) > 1.8 && phase(0.0) > 0.75, "forward lobe must dominate");
+}

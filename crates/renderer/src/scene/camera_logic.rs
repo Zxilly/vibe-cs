@@ -27,11 +27,39 @@ pub fn is_pov_mode(mode: CameraMode, snap: &SceneFrameSnapshot) -> bool {
         && (mode == CameraMode::Pov || (mode == CameraMode::Camera && snap.camera_pose.is_none()))
 }
 
-fn deathcam_view(
+const DEATHCAM_PULLBACK_SECONDS: f32 = 0.8;
+const DEATHCAM_DISTANCE: f32 = 112.0;
+const DEATHCAM_LIFT: f32 = 26.0;
+const DEATHCAM_WALL_MARGIN: f32 = 12.0;
+
+pub(super) fn resolve_deathcam_eye(
+    origin: Vec3,
+    desired_eye: Vec3,
+    clip_ray: impl FnOnce(Vec3, Vec3) -> Option<Vec3>,
+) -> Vec3 {
+    let ray = desired_eye - origin;
+    let length = ray.length();
+    if length <= f32::EPSILON {
+        return desired_eye;
+    }
+    let direction = ray / length;
+    clip_ray(origin, desired_eye).map_or(desired_eye, |point| {
+        let distance = (point - origin).dot(direction);
+        if distance.is_finite() {
+            let safe_distance = (distance.clamp(0.0, length) - DEATHCAM_WALL_MARGIN).max(0.0);
+            origin + direction * safe_distance
+        } else {
+            desired_eye
+        }
+    })
+}
+
+pub(super) fn calc_deathcam_view(
     victim: &RenderPlayerState,
     attacker_position: Option<[f32; 3]>,
     age: f32,
     corpse: Option<&crate::ragdoll::CorpsePose>,
+    clip_ray: impl FnOnce(Vec3, Vec3) -> Option<Vec3>,
 ) -> EyeOverride {
     let origin = source_to_world(victim.position);
     let toward_attacker = attacker_position
@@ -42,13 +70,28 @@ fn deathcam_view(
         })
         .filter(|direction| *direction != Vec3::ZERO)
         .unwrap_or_else(|| source_angles_to_forward(victim.yaw, 0.0));
-    let side = toward_attacker.cross(Vec3::Y);
-    let pullback = (age / 0.45).clamp(0.0, 1.0);
-    let eye = origin + side * (65.0 + 40.0 * pullback) - toward_attacker * 65.0 + Vec3::Y * 65.0;
-    let target = corpse.map_or_else(
-        || origin + Vec3::Y * ((43.0 - 16.0 * victim.duck) - 28.0 * (age / 0.6).clamp(0.0, 1.0)),
-        |body| source_to_world(body.trajectory.sample(age)[crate::ragdoll::node::CHEST]),
+    let launch_eye = follow_camera_target(victim);
+    let t = (age / DEATHCAM_PULLBACK_SECONDS).clamp(0.0, 1.0);
+    let pullback = t * t * (3.0 - 2.0 * t);
+    let focus = corpse.map_or_else(
+        || origin + Vec3::Y * (43.0 - 16.0 * victim.duck - 28.0 * pullback),
+        |body| {
+            source_to_world(
+                body.trajectory
+                    .sample_node(age, crate::ragdoll::node::CHEST),
+            )
+        },
     );
+    let trailing_eye = focus - toward_attacker * DEATHCAM_DISTANCE + Vec3::Y * DEATHCAM_LIFT;
+    let eye = resolve_deathcam_eye(focus, launch_eye.lerp(trailing_eye, pullback), clip_ray);
+    let live_forward = source_angles_to_forward(victim.yaw, victim.pitch);
+    let target = (eye + live_forward * 64.0).lerp(focus, pullback);
+    // A wall inside the clearance margin can collapse the eye onto the focus.
+    let target = if (target - eye).with_y(0.0).length_squared() <= 1e-6 {
+        eye + toward_attacker
+    } else {
+        target
+    };
     EyeOverride {
         eye,
         target,
@@ -142,37 +185,50 @@ fn build_pov_eye_override(player: &RenderPlayerState) -> EyeOverride {
 
 /// Resolves the camera rig's effective pose from the active mode, selected player, or authored camera pose.
 pub fn apply_camera_for_snapshot(camera: &mut ViewportCamera, snap: &SceneFrameSnapshot) {
-    let players = camera
-        .recorded_deaths
-        .apply(snap, &mut camera.ragdoll_manager);
-    let mode = snap.mode.unwrap_or(camera.rig.mode);
-    let watched = snap
-        .selected_player_id
-        .as_deref()
-        .or(camera.watched_player_id.as_deref());
-    let deathcam = watched
-        .filter(|_| matches!(mode, CameraMode::Pov | CameraMode::Follow))
-        .and_then(|id| {
-            let death = camera.recorded_deaths.players.get(id)?;
-            let victim = death.player.as_ref()?;
-            let age = death.age(snap.tick, snap.tick_rate);
-            let corpse = camera
-                .ragdoll_manager
-                .get(id)
-                .filter(|c| c.death_tick == death.tick);
-            (age < 2.5).then(|| deathcam_view(victim, death.attacker_position, age, corpse))
-        });
-    if !players.is_empty() {
-        let _ = snap.resolved_deaths.0.set((players, deathcam));
-    }
+    camera.apply_snapshot_with_deathcam_clip(snap, |_, _| None);
+}
 
-    apply_resolved_camera(&mut camera.rig, snap);
-    if deathcam.is_none() {
-        camera.watched_player_id = if mode == CameraMode::Follow {
-            camera.rig.followed_player_id.clone()
-        } else {
-            active_pov_player(mode, snap).map(|player| player.id.clone())
-        };
+impl ViewportCamera {
+    /// Resolves snapshot camera state with a map cast for the deathcam.
+    ///
+    /// The callback receives a segment and returns its first hit point in renderer Y-up space.
+    pub fn apply_snapshot_with_deathcam_clip(
+        &mut self,
+        snap: &SceneFrameSnapshot,
+        clip_ray: impl FnOnce(Vec3, Vec3) -> Option<Vec3>,
+    ) {
+        let players = self.recorded_deaths.apply(snap, &mut self.ragdoll_manager);
+        let mode = snap.mode.unwrap_or(self.rig.mode);
+        let watched = snap
+            .selected_player_id
+            .as_deref()
+            .or(self.watched_player_id.as_deref());
+        let deathcam = watched
+            .filter(|_| matches!(mode, CameraMode::Pov | CameraMode::Follow))
+            .and_then(|id| {
+                let death = self.recorded_deaths.players.get(id)?;
+                let victim = death.player.as_ref()?;
+                let age = death.age(snap.tick, snap.tick_rate);
+                let corpse = self
+                    .ragdoll_manager
+                    .get(id)
+                    .filter(|c| c.death_tick == death.tick);
+                (age < 2.5).then(|| {
+                    calc_deathcam_view(victim, death.attacker_position, age, corpse, clip_ray)
+                })
+            });
+        if !players.is_empty() {
+            let _ = snap.resolved_deaths.0.set((players, deathcam));
+        }
+
+        apply_resolved_camera(&mut self.rig, snap);
+        if deathcam.is_none() {
+            self.watched_player_id = if mode == CameraMode::Follow {
+                self.rig.followed_player_id.clone()
+            } else {
+                active_pov_player(mode, snap).map(|player| player.id.clone())
+            };
+        }
     }
 }
 

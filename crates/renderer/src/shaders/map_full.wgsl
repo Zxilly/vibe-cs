@@ -1255,6 +1255,24 @@ fn eval_baked_local_lights(
 
 // ── Gradient + Cubemap Atmospheric Fog ───────────────────────────────────────────────────
 
+// 968dc392 `mapGlassShader.ts::tslGlassSunReflection`: GGX pane lobe on its own roughness (floored
+// at 0.04) with dielectric Schlick Fresnel on V.H only (no second N.V Fresnel factor).
+fn glass_sun_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, pane_roughness: f32) -> f32 {
+    let no_l = dot(n, l);
+    let no_v = dot(n, v);
+    if (no_l <= 0.0 || no_v <= 0.0) { return 0.0; }
+    let h = normalize(l + v);
+    let no_h = clamp(dot(n, h), 0.0, 1.0);
+    let r = max(pane_roughness, 0.04);
+    let a = r * r;
+    let p = a * no_h;
+    let d = min(a / max(1.0 - no_h * no_h + p * p, 1e-6), 453.5);
+    let k = (r + 1.0) * (r + 1.0) * 0.125;
+    let vis = 0.25 / max(mix(no_l, 1.0, k) * mix(no_v, 1.0, k), 1e-4);
+    let f = mix(0.04, 1.0, pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0));
+    return no_l * d * d * vis * f;
+}
+
 fn fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
     if (h_band.z <= 0.0) { return 1.0; }
     let base = max(h_band.x + h_band.y * altitude, 0.0);
@@ -1444,7 +1462,8 @@ fn shade_water(
         if (has_opaque) {
             let bed_raw = textureSampleLevel(opaque_depth, samp_clamp, screen_uv, 0.0).r;
             let bed_z = linearize_opaque_depth(bed_raw);
-            column = max(bed_z - surf_z, 0.0);
+            // 968dc392 `waterBed`: vertical column to the bed on the same pixel ray (bed = eye + ray * bed_z / surf_z).
+            column = (in.world_pos.y - frame.eye_pos.y) * (1.0 - bed_z / max(surf_z, 1e-4));
         }
 
         let depth_start = mat.water_waves0.x;
@@ -1495,6 +1514,8 @@ fn shade_water(
             col = col + mat.water_ssr.rgb * pow(align, max(mat.water_ssr.w, 1.0));
         }
 
+        // `csgo_water` saturates the surface colour before atmospheric fog (968dc392 flow path).
+        col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));
         let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
         col = col * fog.a + fog.rgb;
         let out_alpha = select(water_depth, 1.0, has_opaque);
@@ -1562,7 +1583,8 @@ fn shade_water(
         }
         let bed_z = linearize_opaque_depth(bed_raw);
         let measured = max(bed_z - surf_z, 0.0);
-        water_depth = min(measured, max(mat.water_column.y, 1.0));
+        // `g_flWaterMaxDepth` is authored in metres (`water_depth.rs` caps at `max_depth * 100`).
+        water_depth = min(measured, mat.water_column.y * 100.0);
         let scene_col = textureSampleLevel(opaque_color, samp_clamp, refr_uv, 0.0).rgb;
 
         // Exponential absorption & depth fog
@@ -2476,11 +2498,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // 11. Physical Glass (`08e0becc:mapGlassShader.ts` path-length transmission + GGX sun + local IBL)
     if (is_glass) {
         let facing_op = clamp(mix(mat.glass_params.x, mat.glass_params.y, alpha), 0.0, 1.0);
-        let glass_r = clamp(mat.glass_params.z, 0.04, 1.0);
+        // 968dc392 `mapSurfaceResponse.ts`: pane roughness blends to the mapped roughness by specularWeight.
+        let glass_r = clamp(mix(mat.glass_params.z, roughness, spec_w), 0.0, 1.0);
         let geom_nov = max(dot(view_dir, base_n), 0.0);
         let sin2 = 1.0 - geom_nov * geom_nov;
-        // CS2 `invIorSquared = 4 / 9` (`(1 / 1.5)^2`) Snell-path thickness without screen-space offset.
-        let cos_t = sqrt(max(1.0 - (4.0 / 9.0) * sin2, 0.0));
+        // Snell-path thickness from `g_flIndexOfRefraction` (CS2 default 1.5 -> `invIorSquared = 4 / 9`).
+        let glass_ior = select(1.5, mat.glass_ior.x, mat.glass_ior.x >= 1.0);
+        let cos_t = sqrt(max(1.0 - sin2 / (glass_ior * glass_ior), 0.0));
         let path_exp = 1.0 / max(0.01, cos_t);
         let g_fres = mix(0.04, 1.0, pow(1.0 - ndotv, 5.0));
         let g_tint = textureSampleBias(tex_layer1, samp_repeat, in.uv, frame.wind_dir_extra.z).rgb * in.tint.rgb;
@@ -2491,7 +2515,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         // Remove the already-added `sun_spec` from `color` so glass does not double-add sun specular.
         let glass_base_color = max(color - sun_spec * frame.sun_color.rgb * (ndotl * sun_vis), vec3<f32>(0.0));
         let dust_add = trans_rgb * facing_op * glass_base_color * pow(max(g_tint, vec3<f32>(0.0)), vec3<f32>(1.6));
-        var g_col = glass_base_color * facing_op + sun_spec_raw * frame.sun_color.rgb * (ndotl * sun_vis) * g_fres + dust_add + g_refl * g_fres;
+        var g_col = glass_base_color * facing_op + frame.sun_color.rgb * (glass_sun_lobe(shade_n, view_dir, sun_dir, glass_r) * sun_vis) + dust_add + g_refl * g_fres;
 
         let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
         let g_alpha = clamp(1.0 - trans_luma, 0.02, 1.0);

@@ -300,7 +300,13 @@ impl Recipe {
             paint_roughness_texture: switch(params, "F_ROUGHNESS_TEXTURE")
                 .then(|| texture(params, "g_tPaintRoughness"))
                 .flatten(),
+            // Per-colour paints such as sp_tape_urban and sp_dapple author
+            // only g_vPaintRoughness; it is approximated by its first entry.
             paint_roughness: numbers(params, "g_flPaintRoughness")
+                .or_else(|| {
+                    numbers(params, "g_vPaintRoughness")
+                        .filter(|_| switch(params, "F_ROUGHNESS_PER_COLOR"))
+                })
                 .and_then(|values| values.first().copied()),
             masks: texture(params, "g_tMasks"),
             position: when_needed("g_tPosition", projected)?,

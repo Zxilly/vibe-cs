@@ -1,12 +1,15 @@
 use crate::{
+    decals_gpu::WorldCollisionBvh,
     ragdoll::ViewportCamera,
-    scene::{RenderCombatEvent, SceneFrameSnapshot, apply_camera_for_snapshot},
+    scene::{RenderCombatEvent, SceneFrameSnapshot},
 };
 
 use super::types::ingest_round_decal_events;
 
 #[derive(Default)]
 pub(super) struct RoundDecalHistory {
+    // The snapshot ingest path shares the map's immutable BVH with the render stages.
+    pub(super) collision: Option<WorldCollisionBvh>,
     events: Vec<RenderCombatEvent>,
     revision: Option<u64>,
     active: bool,
@@ -29,8 +32,17 @@ impl RoundDecalHistory {
         timeline_reset: bool,
     ) -> bool {
         if timeline_reset {
-            *self = Self::default();
+            *self = Self {
+                collision: self.collision.take(),
+                ..Self::default()
+            };
         }
+        let clip_ray = |from, to| {
+            self.collision
+                .as_ref()?
+                .segment_cast(from, to)
+                .map(|hit| hit.point)
+        };
         let append = snap.round_decal_append.take();
         let had_append = append.is_some();
         let base = snap.round_decal_base_count.take();
@@ -40,11 +52,11 @@ impl RoundDecalHistory {
             self.revision = snap.round_decal_revision;
             // The death resolver reads the event history on ingress. Give it the new events only.
             snap.round_decal_events = events;
-            apply_camera_for_snapshot(camera, snap);
+            camera.apply_snapshot_with_deathcam_clip(snap, clip_ray);
             self.events.append(&mut snap.round_decal_events);
             false
         } else {
-            apply_camera_for_snapshot(camera, snap);
+            camera.apply_snapshot_with_deathcam_clip(snap, clip_ray);
             let has_full = !snap.round_decal_events.is_empty()
                 || (!had_append && base.is_none() && snap.round_decal_revision.is_some());
             let replaced = has_full

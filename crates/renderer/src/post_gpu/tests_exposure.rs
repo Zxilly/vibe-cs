@@ -132,3 +132,37 @@ fn histogram_median_exposure_ignores_bright_sky_and_fire_outliers() {
         "bounded {bounded_exposure} must reject bright outliers unlike unbounded mean {mean_exposure}"
     );
 }
+
+/// CPU mirror of the `fs_adapt` EV-space temporal step in `exposure.wgsl`.
+fn adapt_step(prev: f32, target: f32, speed_up: f32, speed_down: f32, dt: f32) -> f32 {
+    let current_ev = prev.max(1e-6).log2();
+    let delta = target.max(1e-6).log2() - current_ev;
+    let rate = if delta > 0.0 { speed_up } else { speed_down };
+    if rate > 0.0 {
+        let alpha = 1.0 - (-dt * rate).exp();
+        (current_ev + delta * alpha).exp2()
+    } else {
+        target
+    }
+}
+
+#[test]
+fn exposure_adaptation_gates_each_direction_on_its_own_speed() {
+    let dt = 1.0 / 60.0;
+    // speed_up = 0 must not freeze or snap the darkening (speed_down) direction.
+    let darkened = adapt_step(4.0, 1.0, 0.0, 1.5, dt);
+    assert!(darkened < 4.0 && darkened > 3.5, "speed_down must ease toward the target, got {darkened}");
+    // ...and a zero speed in the brightening direction snaps (instant) only that direction.
+    assert_eq!(adapt_step(1.0, 4.0, 0.0, 1.5, dt), 4.0);
+    // speed_down = 0 no longer blocks brightening adaptation.
+    let brightened = adapt_step(1.0, 4.0, 3.0, 0.0, dt);
+    assert!(brightened > 1.0 && brightened < 1.2, "speed_up must ease toward the target, got {brightened}");
+    // Exponential EV adaptation is symmetric in log space for equal rates.
+    let up = adapt_step(1.0, 2.0, 2.0, 2.0, dt).log2();
+    let down = adapt_step(2.0, 1.0, 2.0, 2.0, dt).log2();
+    assert!((up - (1.0 - down)).abs() < 1e-5, "{up} vs {down}");
+
+    let wgsl = include_str!("../shaders/exposure.wgsl");
+    assert!(!wgsl.contains("!reset && expo.adapt_params.z > 0.0"), "speed_up must not gate both directions");
+    assert!(wgsl.contains("if (rate > 0.0)"));
+}

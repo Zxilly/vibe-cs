@@ -5,6 +5,9 @@ use crate::decals_gpu::SurfaceMaterialKind;
 pub(super) const MAX_SPRITE_QUADS: usize = 4096;
 pub(super) const MAX_MESH_INSTANCES: usize = 512;
 pub(super) const CASING_SIM_HZ: f32 = 60.0;
+/// Source `sv_gravity` (800 u/s²) on ejected brass and dropped magazines: both are physics
+/// props in CS2 and fall with the same world gravity as the ragdoll solver.
+pub(super) const CASING_GRAVITY: f32 = 800.0;
 pub(super) const DEBRIS_SIM_HZ: f32 = 90.0;
 
 /// Dynamic point light emitted by muzzle flashes, HE/C4 blasts, C4 LED, or ground fires

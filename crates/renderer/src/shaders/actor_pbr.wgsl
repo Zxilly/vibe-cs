@@ -942,8 +942,17 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var sample_uv = in.uv;
     if ((flags & FLAG_IS_STATTRAK) != 0u) {
         let slot = floor(in.uv.x) - 1.0;
-        let denom = pow(10.0, max(5.0 - slot, 0.0));
-        let digit = floor(f32(mat.flags.w) / denom) % 10.0;
+        // Exact integer place value: a float 10^k power is exp2(k*log2(10)) on GPUs and may overshoot
+        // (e.g. 100.00001), making floor(300 / denom) = 2 and showing the wrong kill digit.
+        let place = u32(clamp(5.0 - slot, 0.0, 6.0));
+        var denom = 1u;
+        denom = select(denom, 10u, place == 1u);
+        denom = select(denom, 100u, place == 2u);
+        denom = select(denom, 1000u, place == 3u);
+        denom = select(denom, 10000u, place == 4u);
+        denom = select(denom, 100000u, place == 5u);
+        // Slots left of the 6-digit field (place 6 = 10^6) keep reading 0, as before.
+        let digit = select(f32((mat.flags.w / denom) % 10u), 0.0, place > 5u);
         sample_uv = vec2<f32>(fract(in.uv.x) + (digit + 1.0 - slot) / 16.0, fract(in.uv.y));
     }
     let base_tex = textureSampleBias(tex_albedo, samp_repeat, sample_uv, frame.mip_bias);

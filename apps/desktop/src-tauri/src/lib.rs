@@ -72,6 +72,9 @@ pub fn run() {
             renderer::scene3d_sync_surface,
             renderer::scene3d_present_frame,
             renderer::scene3d_render_frame,
+            renderer::scene3d_load_replay,
+            renderer::scene3d_set_replay_control,
+            renderer::scene3d_unload_replay,
             renderer::scene3d_load_map,
             renderer::scene3d_unload_map,
             renderer::scene3d_camera_input,
@@ -138,8 +141,9 @@ pub fn run() {
                 hlae_root,
                 agent_dispatcher,
             ))?;
-            app.state::<renderer::NativeRendererState>()
-                .set_source_assets(application.source_assets);
+            let renderer = app.state::<renderer::NativeRendererState>();
+            renderer.set_source_assets(application.source_assets);
+            renderer.set_replay_source(application.replay_source);
             if let Err(error) = app
                 .state::<renderer::NativeRendererState>()
                 .initialize(shader_cache_dir)
@@ -202,6 +206,34 @@ struct DesktopApplication {
     gsi_listener: tokio::net::TcpListener,
     agent_bridge: agent::AgentBridge,
     source_assets: Arc<vibe_cs_runtime::RuntimeSourceAssetPort>,
+    replay_source: ReplayBytesSource,
+}
+
+#[derive(Debug)]
+struct ReplayBytesSource {
+    storage: vibe_cs_storage::Storage,
+    analysis: Arc<vibe_cs_runtime::RuntimeAnalysisPort>,
+}
+
+impl ReplayBytesSource {
+    async fn fetch(&self, source: renderer::ReplaySourceRef) -> Result<Vec<u8>, String> {
+        use renderer::ReplaySourceRef;
+        use vibe_cs_application::AnalysisPort;
+
+        match source {
+            ReplaySourceRef::Demo { demo_id } => {
+                let demo = self
+                    .storage
+                    .get_demo(demo_id)
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .ok_or_else(|| "replay demo not found".to_owned())?;
+                self.analysis.replay_binary(demo).await
+            }
+            ReplaySourceRef::Run { run_id } => self.analysis.replay_binary_from_run(run_id).await,
+        }
+        .map_err(|e| e.to_string())
+    }
 }
 
 async fn build_application(
@@ -217,13 +249,23 @@ async fn build_application(
         data_dir.join("map-geometry"),
     ));
     let demo_worker = bundled_demo_worker()?;
+    let replay_source = ReplayBytesSource {
+        storage: storage.clone(),
+        analysis: Arc::new(vibe_cs_runtime::RuntimeAnalysisPort::new_with_worker(
+            storage.clone(),
+            data_dir.join("worker-tasks"),
+            data_dir.join("replay-cache"),
+            demo_worker.clone(),
+        )),
+    };
     let state = vibe_cs_runtime::build_app_state_with_bundled_runtime(
         storage,
         data_dir,
         hlae_root,
         demo_worker,
     )
-    .await?;
+    .await?
+    .with_analysis(replay_source.analysis.clone());
     let gsi_listener = tokio::net::TcpListener::bind(GSI_RECEIVER_ADDRESS).await?;
     tracing::info!(address = GSI_RECEIVER_ADDRESS, "CS2 GSI receiver ready");
     Ok(DesktopApplication {
@@ -232,6 +274,7 @@ async fn build_application(
         gsi_listener,
         agent_bridge,
         source_assets,
+        replay_source,
     })
 }
 

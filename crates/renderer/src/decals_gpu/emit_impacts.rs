@@ -21,7 +21,7 @@ impl WorldDecalSystem {
         start_world: Vec3,
         end_world: Vec3,
         material_hint: Option<SurfaceMaterialKind>,
-        seed: u32,
+        _seed: u32,
     ) -> Option<ProjectedDecal> {
         let delta = end_world - start_world;
         let len = delta.length();
@@ -55,6 +55,14 @@ impl WorldDecalSystem {
             return None;
         }
 
+        let seed = content_seed(
+            &[
+                quantize(hit.point, 1.0),
+                quantize(hit.normal, 2.0),
+                [mat.decal_slot().to_bits(), 0, 0],
+            ]
+            .concat(),
+        );
         let j = hash_f32(seed ^ 0x55);
         let angle = hash_f32(seed) * std::f32::consts::TAU;
         let tangent = rotated_surface_tangent(hit.normal, angle);
@@ -114,12 +122,13 @@ impl WorldDecalSystem {
         bvh: &WorldCollisionBvh,
         blast_pos_world: Vec3,
         _radius: f32,
-        seed: u32,
+        _seed: u32,
     ) -> Option<ProjectedDecal> {
         let hit = bvh.ground_below(blast_pos_world, 3.0, 36.0)?;
         if hit.material == SurfaceMaterialKind::Water {
             return None;
         }
+        let seed = content_seed(&quantize(blast_pos_world, 1.0));
         let j = hash_f32(seed ^ 0x33);
         // Exact `DECAL_CONFIG.scorchSize`: full `(58 + 18j) x (55 + 15j)`, opacity `0.65`.
         let half_width = f32::midpoint(58.0, 18.0 * j);
@@ -174,7 +183,7 @@ impl WorldDecalSystem {
         pos_world: Vec3,
         _birth_sec: f32,
         extinguished_sec: Option<f32>,
-        seed: u32,
+        _seed: u32,
     ) -> Option<ProjectedDecal> {
         let cell_key = (
             (pos_world.x / INFERNO_CELL_SIZE).round() as i32,
@@ -189,6 +198,7 @@ impl WorldDecalSystem {
         if hit.material == SurfaceMaterialKind::Water {
             return None;
         }
+        let seed = content_seed(&quantize(pos_world, 1.0));
         let j = hash_f32(seed ^ 0x44);
         let half_width = f32::midpoint(37.0, 14.0 * j);
         let half_height = f32::midpoint(38.0, 12.0 * j);
@@ -245,6 +255,23 @@ impl WorldDecalSystem {
         let now = self.decal_time_sec.unwrap_or(0.0);
         self.add_molotov_burn_cell(bvh, pos_world, now, Some(now + 7.0), seed)
     }
+}
+
+/// Decal variation seed hashed from quantized event content (never the caller's event index),
+/// so incremental playback and a full round rebuild produce identical decals.
+pub(super) fn content_seed(words: &[u32]) -> u32 {
+    words.iter().fold(0x811C_9DC5, |hash: u32, &word| {
+        (hash ^ word).wrapping_mul(0x0100_0193).rotate_left(13)
+    })
+}
+
+/// Rounds `value * cells_per_unit` to integer cells, reinterpreted as hash words.
+#[allow(clippy::cast_possible_truncation, reason = "map-sized integer cells")]
+pub(super) fn quantize(value: Vec3, cells_per_unit: f32) -> [u32; 3] {
+    (value * cells_per_unit)
+        .round()
+        .to_array()
+        .map(|cell| u32::from_ne_bytes((cell as i32).to_ne_bytes()))
 }
 
 pub(super) fn push_ring<T>(ring: &mut VecDeque<T>, capacity: usize, item: T) {

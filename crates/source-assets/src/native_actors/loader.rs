@@ -5,13 +5,14 @@ use super::{
     cosmetics_spec::{CharmSpec, GloveSpec, PaintSpec, StickerSlotSpec},
     decorations, kit, model_invalid,
     nametag::{self, NametagText},
+    physics::{self, NativeRagdollPhysics},
     skinned::{self, Colour, assemble, assemble_parts, inverse_bind_world_rows},
     skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint},
     stickers,
     types::{NativeModelRole, NativeSkinnedModel},
 };
 use crate::{
-    Resource, Result, VpkArchive, decode_kv3,
+    Resource, Result, VpkArchive, cosmetics::ItemSchema, decode_kv3,
     map_render::model::{Mesh, Model, Skinning},
 };
 
@@ -19,24 +20,50 @@ const LEGACY_BODY: &str = "body_legacy";
 const HD_BODY: &str = "body_hd";
 const WEAPON_ROOT: &str = "weapon";
 
-pub(super) fn load_agent_from_source(
-    source: &Source,
+pub(super) fn agent_model_path<'a>(
+    schema: &'a ItemSchema,
     character: u16,
-    fallback_path: Option<&str>,
-    mesh_group_mask: Option<u64>,
-    glove: Option<GloveSpec>,
-    role: NativeModelRole,
-) -> Result<NativeSkinnedModel> {
-    let schema = source.schema()?;
-    let model_path = schema
+    fallback_path: Option<&'a str>,
+) -> Result<&'a str> {
+    schema
         .items
         .get(&character)
         .and_then(|item| item.model_player.as_deref())
         .filter(|model| model.starts_with("agents/models/"))
         .or(fallback_path)
-        .ok_or_else(|| model_invalid(format!("item {character} is not an agent")))?;
-    let model_bytes = source.read(model_path)?;
-    let model = parse_model_bytes(&model_bytes, model_path)?;
+        .ok_or_else(|| model_invalid(format!("item {character} is not an agent")))
+}
+
+pub(super) fn load_default_agent(
+    source: &Source,
+    schema: &ItemSchema,
+    character: u16,
+    fallback_path: &str,
+) -> Result<(NativeSkinnedModel, Option<NativeRagdollPhysics>)> {
+    let path = agent_model_path(schema, character, Some(fallback_path))?;
+    let bytes = source.read(path)?;
+    let ragdoll = physics::read(source, &bytes)?;
+    let model = load_agent_from_source(
+        source,
+        path,
+        &bytes,
+        None,
+        None,
+        NativeModelRole::ThirdPerson,
+    )?;
+    Ok((model, ragdoll))
+}
+
+pub(super) fn load_agent_from_source(
+    source: &Source,
+    model_path: &str,
+    model_bytes: &[u8],
+    mesh_group_mask: Option<u64>,
+    glove: Option<GloveSpec>,
+    role: NativeModelRole,
+) -> Result<NativeSkinnedModel> {
+    let schema = source.schema()?;
+    let model = parse_model_bytes(model_bytes, model_path)?;
     let glove_item = glove.and_then(|g| {
         schema
             .items
@@ -98,7 +125,7 @@ pub(super) fn load_agent_from_source(
     model_metadata(
         &mut assembled,
         model_path,
-        &model_bytes,
+        model_bytes,
         &meshes,
         role,
         false,

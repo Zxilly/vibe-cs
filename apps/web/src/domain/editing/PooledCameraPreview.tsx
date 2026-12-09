@@ -8,7 +8,7 @@ import { useProjectCameraPreview } from '../../data/projects';
 import { Button } from '../../design/primitives';
 import type { CameraPreview, TimelineClip } from '../../shared/desktop/dto';
 import { CameraPreviewViewport } from '../scene3d/CameraPreviewViewport';
-import { clipSourceTimeAtLocalTime } from './timelineInteraction';
+import { clipPlaybackSpeedAtLocalTime, clipSourceTimeAtLocalTime } from './timelineInteraction';
 import { evaluatePreviewFilter, evaluatePreviewTransform, evaluatePreviewTransition } from './programVisual';
 
 export interface CameraPreviewEntry {
@@ -19,13 +19,14 @@ export interface CameraPreviewEntry {
 }
 
 /** One immutable Head/Clip slot. Time comes only from the existing transport. */
-export function PooledCameraPreview({ entry, target, presented, timelineTimeSeconds, readTimelineTime, playing, seekRevision, onReady, projectWidth, projectHeight }: {
+export function PooledCameraPreview({ entry, target, presented, timelineTimeSeconds, readTimelineTime, playing, playbackRate, seekRevision, onReady, projectWidth, projectHeight }: {
   readonly entry: CameraPreviewEntry;
   readonly target: boolean;
   readonly presented: boolean;
   readonly timelineTimeSeconds: number;
   readonly readTimelineTime: () => number;
   readonly playing: boolean;
+  readonly playbackRate: number;
   readonly seekRevision: number;
   readonly onReady: () => void;
   readonly projectWidth: number;
@@ -63,12 +64,12 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
     const local = current.readTimelineTime() - entry.clip.placement.start;
     const source = clipSourceTimeAtLocalTime(entry.clip, local);
     const expected = Math.max(0, Math.min((preview.endTick - preview.startTick) / preview.tickRate, source));
-    if (!Number.isFinite(seconds) || Math.abs(expected - seconds) > 0.5 / preview.tickRate) return;
+    if (!Number.isFinite(seconds) || (!playing && Math.abs(expected - seconds) > 0.5 / preview.tickRate)) return;
     frozenTime.current = seconds;
     frozenPreview.current = preview;
     lastLocalTime.current = local;
     if (!current.presented) current.onReady();
-  }, [entry.clip, preview, request]);
+  }, [entry.clip, playing, preview, request]);
 
   return (
     <div className="absolute inset-0" style={{ pointerEvents: target ? 'auto' : 'none', zIndex: target ? 1 : 0 }}
@@ -77,7 +78,8 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
       {/* oxlint-disable-next-line react/refs -- renders the frozen last-presented preview until the replacement is ready */}
       {preview !== undefined && (target || presented) && (
         <CameraPreviewViewport preview={preview} sourceTimeSeconds={time} readSourceTime={readSourceTime}
-          playing={active && playing} seekRevision={seekRevision}
+          playing={active && playing} playbackRate={playbackRate * clipPlaybackSpeedAtLocalTime(entry.clip, localTime)}
+          seekRevision={seekRevision}
           frameStyle={{
             opacity: transform.opacity * transition.opacityFactor,
             transform: `translate3d(${transform.x / Math.max(1, projectWidth) * 100}%, ${transform.y / Math.max(1, projectHeight) * 100}%, 0) rotate(${transform.rotation + transition.rotation}deg) scale(${transform.scaleX * transition.scale}, ${transform.scaleY * transition.scale})`,

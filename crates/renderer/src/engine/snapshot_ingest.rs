@@ -1,6 +1,9 @@
-use std::{sync::Arc, time::Instant};
+use std::sync::Arc;
 
-use crate::scene::{SceneFrameSnapshot, active_pov_player};
+use crate::{
+    animation_rig::PlayerAnimManager,
+    scene::{SceneFrameSnapshot, active_pov_player},
+};
 
 use super::{NativeSceneEngine, types::DEFAULT_VIEWPORT_ID};
 
@@ -10,15 +13,15 @@ impl NativeSceneEngine {
     }
 
     pub fn set_snapshot_for(&mut self, viewport_id: &str, snap: SceneFrameSnapshot) {
-        self.ingest_snapshot(viewport_id, snap, Instant::now());
+        if self
+            .session(viewport_id)
+            .is_none_or(|session| session.replay.is_none())
+        {
+            self.ingest_snapshot(viewport_id, snap);
+        }
     }
 
-    pub(crate) fn ingest_snapshot(
-        &mut self,
-        viewport_id: &str,
-        mut snap: SceneFrameSnapshot,
-        arrived: Instant,
-    ) {
+    pub(super) fn ingest_snapshot(&mut self, viewport_id: &str, mut snap: SceneFrameSnapshot) {
         let session = self.ensure_viewport(viewport_id);
         let round_changed = session.snapshot.round_number != snap.round_number;
         let seeked_back = snap.tick < session.snapshot.tick;
@@ -29,12 +32,10 @@ impl NativeSceneEngine {
             &mut session.camera,
             round_changed || seeked_back,
         );
-        // A full history on a new revision is also how the Web cursor signals a forward seek.
-        let reset_clock = round_changed || seeked_back || replaced_history;
-        session
-            .presentation_clock
-            .ingest(snap.tick, snap.tick_rate, arrived, reset_clock);
-        if round_changed || seeked_back {
+        // Pause/resume snaps the native clock a few ticks back onto the UI timeline. That resync is
+        // not a seek: keep gait phase and body-yaw lag (the manager still resets on real scrubs).
+        let anim_seek = session.snapshot.tick - snap.tick > PlayerAnimManager::RESYNC_JITTER_TICKS;
+        if round_changed || anim_seek {
             session.anim_manager.clear();
         }
         session.smoke_fields.ingest(&mut snap.utilities);

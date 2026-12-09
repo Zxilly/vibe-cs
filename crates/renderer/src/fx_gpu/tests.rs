@@ -387,3 +387,73 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     assert!(fx.casings_and_mags().is_empty());
     assert!(fx.debris_shards().is_empty());
 }
+
+#[test]
+fn rigid_mesh_fade_scale_dissolves_mags_and_debris_instead_of_popping() {
+    use super::render::{DEBRIS_FADE_WINDOW_SEC, MAG_FADE_WINDOW_SEC, mesh_fade_scale};
+    // `fs_mesh` ignores alpha (opaque `blend: None`), so the fade must drive instance scale.
+    // Round-persistent brass never fades (and must not turn NaN from `INFINITY - window`).
+    assert!((mesh_fade_scale(f32::INFINITY, 0.0, MAG_FADE_WINDOW_SEC) - 1.0).abs() < 1e-6);
+    assert!((mesh_fade_scale(f32::INFINITY, 1.0e6, MAG_FADE_WINDOW_SEC) - 1.0).abs() < 1e-6);
+    assert!((mesh_fade_scale(6.5, f32::NAN, MAG_FADE_WINDOW_SEC) - 1.0).abs() < 1e-6);
+    // Full size until the fade window, zero at end of life, partial inside the window.
+    assert!((mesh_fade_scale(6.5, 1.0, MAG_FADE_WINDOW_SEC) - 1.0).abs() < 1e-6);
+    assert!((mesh_fade_scale(6.5, 6.15, MAG_FADE_WINDOW_SEC) - 1.0).abs() < 1e-6);
+    assert!(mesh_fade_scale(6.5, 6.5, MAG_FADE_WINDOW_SEC) <= 1e-6);
+    let mid = mesh_fade_scale(3.0, 2.75, DEBRIS_FADE_WINDOW_SEC);
+    assert!(mid > 0.2 && mid < 0.8, "mid-window debris scale {mid}");
+    // Monotonic shrink across the whole window (no pop-in/pop-out).
+    let mut prev = 1.0_f32;
+    for i in 0..=32 {
+        let age = 6.15 + MAG_FADE_WINDOW_SEC * i as f32 / 32.0;
+        let s = mesh_fade_scale(6.5, age, MAG_FADE_WINDOW_SEC);
+        assert!((0.0..=1.0).contains(&s) && s <= prev + 1e-6, "age {age}: {s} > {prev}");
+        prev = s;
+    }
+    // Lifetimes shorter than the window start shrinking at spawn instead of underflowing.
+    assert!(mesh_fade_scale(0.2, 0.1, DEBRIS_FADE_WINDOW_SEC) < 1.0);
+}
+
+#[test]
+fn c4_led_and_cookie_quads_respect_sprite_buffer_capacity() {
+    use super::render::sprite_quad_budget_left;
+    use super::types::MAX_SPRITE_QUADS;
+    assert!(sprite_quad_budget_left(0));
+    assert!(sprite_quad_budget_left((MAX_SPRITE_QUADS - 1) * 6));
+    assert!(!sprite_quad_budget_left(MAX_SPRITE_QUADS * 6));
+
+    let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let mut fx = CombatFxSystem::new_procedural(&gpu, 1);
+    // Planted 1.05 s ago on a 40 s timer: inside the first LED beep, so both quads are emitted.
+    fx.planted_c4 = Some(PlantedC4State {
+        position_world: Vec3::new(10.0, 0.0, -20.0),
+        planted_age_sec: 1.05,
+        timer_sec: 40.0,
+        detonated_age_sec: None,
+        defused: false,
+    });
+    fx.append_c4_led_quad(Vec3::X, Vec3::Y);
+    fx.append_c4_cookie_quad();
+    assert_eq!(fx.cpu_sprite_indices.len(), 12, "LED + cookie quads with free capacity");
+
+    // With the sprite VB/IB already full, neither quad may overflow `write_buffer`.
+    fx.cpu_sprite_indices.clear();
+    fx.cpu_sprite_indices.resize(MAX_SPRITE_QUADS * 6, 0);
+    let verts_before = fx.cpu_sprite_verts.len();
+    fx.append_c4_led_quad(Vec3::X, Vec3::Y);
+    fx.append_c4_cookie_quad();
+    assert_eq!(fx.cpu_sprite_indices.len(), MAX_SPRITE_QUADS * 6);
+    assert_eq!(fx.cpu_sprite_verts.len(), verts_before);
+}
+
+#[test]
+fn mesh_instance_upload_ranges_match_draw_order_and_clamp() {
+    use super::render::mesh_instance_ranges;
+    use super::types::MAX_MESH_INSTANCES;
+    assert_eq!(mesh_instance_ranges([3, 2, 5]), [(0, 3), (3, 2), (5, 5)]);
+    assert_eq!(mesh_instance_ranges([0, 0, 0]), [(0, 0), (0, 0), (0, 0)]);
+    // Overflow: casings fill first, mags get the remainder, debris is dropped (never past the buffer).
+    let r = mesh_instance_ranges([160, MAX_MESH_INSTANCES, 100]);
+    assert_eq!(r, [(0, 160), (160, MAX_MESH_INSTANCES - 160), (MAX_MESH_INSTANCES, 0)]);
+    assert!(r.iter().all(|&(first, n)| first + n <= MAX_MESH_INSTANCES));
+}

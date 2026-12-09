@@ -257,9 +257,12 @@ impl Track {
     }
 }
 
-/// The smallest three components in 15 bits each over `±1/√2`, the largest
-/// left out; bit 15 of the first two words says which one it was. The third
-/// word is used whole, as the game reads it.
+/// The smallest three components in 15 bits each over `[-1/sqrt 2, 1/sqrt 2]`,
+/// the largest left out; bit 15 of the first two words says which one it was
+/// (`x, y, z, w` for 0 to 3). The third word is also a 15-bit value: across all
+/// 2841 `vnmclip_c` in CS2 `pak01_dir.vpk` (10,413,416 animated rotations) its
+/// bit 15 is never set, and only this 15-bit step keeps the rebuilt component
+/// the largest (a 16-bit step breaks that for 777,719 of them).
 fn quaternion(data: [u16; 3]) -> [f32; 4] {
     let low = -std::f32::consts::FRAC_1_SQRT_2;
     let step = (2.0 * std::f32::consts::FRAC_1_SQRT_2) / f32::from(0x7fff_u16);
@@ -399,6 +402,60 @@ mod tests {
         // Largest index 0 puts the reconstructed component first.
         let [w0, ..] = quaternion([zero, zero, zero]);
         assert!((w0 - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn decodes_real_cs2_clip_rotations() {
+        // Frame 0 words from CS2 `vnmclip_c`, one for each largest slot `x, y, z, w`.
+        let cases: [([u16; 3], [f32; 4]); 4] = [
+            // chick_idle01 headTopFront_0, largest x
+            (
+                [3_895, 16_383, 16_384],
+                [0.842_306, -0.539, -0.000_022, 0.000_022],
+            ),
+            // chick_idle01 eyeLidChick_R, largest y
+            (
+                [13_890, 49_149, 22_408],
+                [-0.107_619, 0.959_588, -0.000_108, 0.260_016],
+            ),
+            // planted_walk_s2n_crossleg_knife leg_upper_L, largest z
+            (
+                [49_470, 13_486, 17_908],
+                [0.013_746, -0.125_055, 0.989_87, 0.065_797],
+            ),
+            // draw_crouch_sawedoff finger_ring_meta_L, largest w
+            (
+                [49_144, 47_482, 16_081],
+                [-0.000_324, -0.072_055, -0.013_056, 0.997_315],
+            ),
+        ];
+        for (words, expected) in cases {
+            let decoded = quaternion(words);
+            for (got, want) in decoded.iter().zip(expected) {
+                assert!((got - want).abs() < 1e-5, "{words:?}: {decoded:?}");
+            }
+            let norm = decoded.iter().map(|value| value * value).sum::<f32>();
+            assert!((norm - 1.0).abs() < 1e-4);
+            assert_eq!(words[2] & 0x8000, 0, "the third word is 15 bits");
+        }
+        // Three of them rest on the bone's bind rotation in its `vnmskel_c`.
+        let binds: [([u16; 3], [f32; 4]); 3] = [
+            ([3_895, 16_383, 16_384], [0.842_314, -0.538_987, 0.0, 0.0]),
+            (
+                [13_890, 49_149, 22_408],
+                [-0.107_604, 0.959_587, -0.000_089, 0.260_027],
+            ),
+            (
+                [49_144, 47_482, 16_081],
+                [-0.000_305, -0.072_054, -0.013_037, 0.997_316],
+            ),
+        ];
+        for (words, bind) in binds {
+            let decoded = quaternion(words);
+            for (got, want) in decoded.iter().zip(bind) {
+                assert!((got - want).abs() < 1e-4, "{words:?}: {decoded:?}");
+            }
+        }
     }
 
     #[test]

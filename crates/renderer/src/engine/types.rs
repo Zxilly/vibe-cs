@@ -194,6 +194,10 @@ impl RagdollSurfaceQuery for BvhRagdollSurface<'_> {
         self.bvh.ground_below(world, 20.0, 256.0).map(|h| h.point.y)
     }
 
+    fn local_triangles(&self, min: [f32; 3], max: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+        self.bvh.triangles_in_aabb(min, max)
+    }
+
     fn resolve_collision(
         &self,
         point: [f32; 3],

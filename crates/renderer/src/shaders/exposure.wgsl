@@ -1,4 +1,4 @@
-// 256-bin log-luminance histogram auto-exposure with 50th-percentile (median) metering, bounded
+// 256-bin log-luminance histogram auto-exposure with weighted log-mean bin metering, bounded
 // shadow/highlight tail weighting and exponential EV-space temporal adaptation.
 // Matches CS2 1.42.0.1 `histogram_cs_pc_50_cs` and `SourceExposure`.
 
@@ -114,12 +114,16 @@ fn fs_adapt(in: VsOut) -> @location(0) vec4<f32> {
     let luminance = exp2(mean_bin * (LOG_RANGE / 255.0) + LOG_MIN);
 
     var out_exposure = clamp(0.18 / max(luminance, 1e-6), min_exp, max_exp) * comp;
-    if (!reset && expo.adapt_params.z > 0.0) {
+    if (!reset) {
         let current_ev = log2(max(prev, 1e-6));
         let delta = log2(max(out_exposure, 1e-6)) - current_ev;
+        // Gate on the rate of the direction actually taken (speed_up brightens, speed_down darkens);
+        // a zero rate in one direction must not disable or snap adaptation in the other.
         let rate = select(expo.adapt_params.w, expo.adapt_params.z, delta > 0.0);
-        let alpha = 1.0 - exp(-expo.frame_params.y * rate);
-        out_exposure = exp2(current_ev + delta * alpha);
+        if (rate > 0.0) {
+            let alpha = 1.0 - exp(-expo.frame_params.y * rate);
+            out_exposure = exp2(current_ev + delta * alpha);
+        }
     }
     return vec4<f32>(out_exposure, 0.0, 0.0, 1.0);
 }

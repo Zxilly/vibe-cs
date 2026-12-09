@@ -47,7 +47,11 @@ impl PostProcessStack {
             weights: [0.2; 5],
             tints: [[1.0; 3]; 5],
         });
-        let (add_s, screen_s, blur_s) = bloom_strengths(&bloom_settings);
+        let (add_s, screen_s, blur_s) = effective_bloom_strengths(
+            &bloom_settings,
+            inputs.quality.bloom_enabled && has_map_bloom,
+            has_fire_bloom,
+        );
         let strongest_bloom = add_s.max(screen_s).max(blur_s);
         let scene_bloom_strength = if inputs.quality.bloom_enabled && has_map_bloom {
             strongest_bloom
@@ -225,6 +229,19 @@ fn bloom_strengths(bloom: &NativeBloom) -> (f32, f32, f32) {
         Some(1) => (0.0, bloom.screen_strength, 0.0),
         Some(2) => (0.0, 0.0, bloom.blur_strength),
         _ => (bloom.add_strength, bloom.screen_strength, bloom.blur_strength),
+    }
+}
+
+/// Composite blend strengths. Without map scene bloom (quality toggle off or no VPOST bloom) the
+/// pyramid only holds the isolated fire/HE radiance, so it is added at unit strength: the map's
+/// blur/screen modes must not dim the whole scene by `1 - blur` or remap the fire glow.
+pub(super) fn effective_bloom_strengths(bloom: &NativeBloom, scene_bloom: bool, fire_bloom: bool) -> (f32, f32, f32) {
+    if scene_bloom {
+        bloom_strengths(bloom)
+    } else if fire_bloom {
+        (1.0, 0.0, 0.0)
+    } else {
+        (0.0, 0.0, 0.0)
     }
 }
 

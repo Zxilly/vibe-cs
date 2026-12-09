@@ -26,6 +26,7 @@ pub mod map_lighting_gpu;
 pub mod pipelines;
 pub mod post_gpu;
 pub mod ragdoll;
+pub mod replay_store;
 pub mod scene;
 pub mod shadows_gpu;
 pub mod smoke_gpu;
@@ -43,6 +44,12 @@ pub use engine::{
 };
 pub use gpu::{GpuContext, GpuError};
 pub use host::{CameraInput, NativeViewportHost, RendererInfo};
+pub use replay_store::{
+    NativeReplayStore, ReplayBombPhase, ReplayBombTransition, ReplayBreakableTransition,
+    ReplayCameraDiagnostic, ReplayDecalCursor, ReplayDropChange, ReplayDropSchedule,
+    ReplayLookCosmetics, ReplayRosterEntry, ReplayRound, ReplayStoreError, ReplaySupplements,
+    ReplayViewControl,
+};
 pub use scene::{
     RenderBombState, RenderCameraSample, RenderCharmState, RenderCombatEvent, RenderDroppedWeapon,
     RenderGloveState, RenderInventoryWeapon, RenderPaintState, RenderPlayerState, RenderPropState,

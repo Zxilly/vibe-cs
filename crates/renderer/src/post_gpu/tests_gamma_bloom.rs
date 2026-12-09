@@ -205,3 +205,64 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
         "exposure_bias=2.0 must equal 2x HDR (single application, not 4x): biased={biased_rgb:?} vs 2x={doubled_hdr_rgb:?}"
     );
 }
+
+fn map_blur_bloom() -> vibe_cs_source_assets::NativeBloom {
+    vibe_cs_source_assets::NativeBloom {
+        add_strength: 0.0,
+        screen_strength: 0.0,
+        blur_strength: 0.6,
+        threshold: 1.05,
+        threshold_width: 1.661,
+        skybox_strength: Some(1.0),
+        start_value: None,
+        blend_mode: Some(2),
+        weights: [0.2; 5],
+        tints: [[1.0; 3]; 5],
+    }
+}
+
+#[test]
+fn fire_only_bloom_ignores_map_blur_mode_when_scene_bloom_is_off() {
+    use super::bloom::effective_bloom_strengths;
+    let map = map_blur_bloom();
+    // Scene bloom on: the authored VPOST blend mode drives the composite.
+    assert_eq!(effective_bloom_strengths(&map, true, true), (0.0, 0.0, 0.6));
+    assert_eq!(effective_bloom_strengths(&map, true, false), (0.0, 0.0, 0.6));
+    // Scene bloom off but fire/HE glow present: additive unit strength, no `1 - blur` scene dimming.
+    assert_eq!(effective_bloom_strengths(&map, false, true), (1.0, 0.0, 0.0));
+    // Nothing to bloom.
+    assert_eq!(effective_bloom_strengths(&map, false, false), (0.0, 0.0, 0.0));
+}
+
+#[test]
+fn karis_resolve_scrubs_fp16_overflow_and_nan_samples() {
+    const LUMA: [f32; 3] = [0.2125, 0.7154, 0.0721];
+    const HALF_MAX: f32 = 65504.0;
+    let resolve = |samples: &[[f32; 3]], scrub: bool| -> [f32; 3] {
+        let (mut sum, mut wsum) = ([0.0f32; 3], 0.0f32);
+        for s in samples {
+            let rgb = s.map(|c| if !scrub { c.max(0.0) } else if c.is_nan() { 0.0 } else { c.clamp(0.0, HALF_MAX) });
+            let w = 1.0 / (1.0 + rgb[0] * LUMA[0] + rgb[1] * LUMA[1] + rgb[2] * LUMA[2]);
+            for (acc, c) in sum.iter_mut().zip(rgb) {
+                *acc += c * w;
+            }
+            wsum += w;
+        }
+        sum.map(|c| c / wsum.max(1e-6))
+    };
+    let samples = [[0.5; 3], [0.5; 3], [0.5; 3], [f32::INFINITY, 2.0, 1.0]];
+    // Old contract: `Inf * (1 / (1 + Inf)) = Inf * 0 = NaN` poisons the resolved pixel.
+    assert!(resolve(&samples, false)[0].is_nan());
+    let fixed = resolve(&samples, true);
+    assert!(fixed.iter().all(|c| c.is_finite() && *c >= 0.0), "{fixed:?}");
+    // The overflowed highlight is Karis-suppressed (~2.85) instead of dominating the pixel the way an
+    // equal-weight box resolve would ((3 * 0.5 + 65504) / 4 ~= 16k).
+    assert!(fixed[0] > 0.5 && fixed[0] < 4.0, "{fixed:?}");
+    let nan = resolve(&[[0.5; 3], [f32::NAN, 0.5, 0.5]], true);
+    assert!(nan.iter().all(|c| c.is_finite()), "{nan:?}");
+
+    let wgsl = include_str!("../shaders/karis_resolve.wgsl");
+    assert!(wgsl.contains("const HALF_MAX: f32 = 65504.0;"));
+    assert!(wgsl.contains("c.rgb == c.rgb") && wgsl.contains("c.a == c.a"));
+    assert!(!wgsl.contains("let rgb = max(c.rgb, vec3<f32>(0.0));"));
+}

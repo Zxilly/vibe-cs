@@ -1,15 +1,16 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 
-use glam::Mat4;
+use glam::{Mat4, Vec3};
 use vibe_cs_source_assets::{
-    NativeAnimationKit, NativeBoneTransform, NativeClassClip, NativeKitSkeleton, NativeMotion,
-    NativePoseClass,
+    Cs2AssetStore, NativeAnimationKit, NativeBoneTransform, NativeClassClip, NativeKitSkeleton,
+    NativeMotion, NativePoseClass, load_native_map_scene,
 };
 
 use crate::{
     actor_cosmetics_gpu::GpuCosmeticModel,
     animation_rig::{AnimRig, SOURCE_TO_WORLD_MAT},
     camera::{CameraMode, source_to_world},
+    decals_gpu::{CollisionTriangle, SurfaceMaterialKind, WorldCollisionBvh},
     engine::{
         NativeSceneEngine,
         types::{DEFAULT_VIEWPORT_ID, compute_aperture_rect, hash_u64},
@@ -322,4 +323,178 @@ fn follow_deathcam_ends_on_respawn_and_replayed_kill_stays_retired() {
     assert!(session.camera.recorded_deaths.players.is_empty());
     assert!(rendered_victim(&session.snapshot).alive);
     assert_eq!(session.camera.followed_player_id.as_deref(), Some("victim"));
+}
+
+#[test]
+fn deathcam_pulls_inside_bvh_walls_and_ceilings_on_snapshot_ingest() {
+    let mut engine = NativeSceneEngine::new_headless(None).expect("headless GPU");
+    let eye = |engine: &mut NativeSceneEngine| {
+        engine.set_snapshot(frame(DEATH - 1.0, Some(victim())));
+        let mut lethal = frame(DEATH, Some(victim()));
+        lethal.events.push(kill());
+        engine.set_snapshot(lethal);
+        engine.set_snapshot(frame(DEATH + RATE, None));
+        engine
+            .session(DEFAULT_VIEWPORT_ID)
+            .unwrap()
+            .camera
+            .eye_override
+            .unwrap()
+    };
+    let open = eye(&mut engine);
+    let hit_point = open.target.lerp(open.eye, 0.5);
+    let toward_eye = (open.eye - open.target).normalize();
+    for normal in [Vec3::Z, Vec3::Y] {
+        let u = 200.0 * Vec3::X;
+        let v = 200.0 * normal.cross(Vec3::X);
+        let bvh = WorldCollisionBvh::from_triangles(vec![CollisionTriangle {
+            a: hit_point - u - v,
+            b: hit_point + u - v,
+            c: hit_point + v,
+            normal,
+            two_sided: true,
+            material: SurfaceMaterialKind::Concrete,
+        }]);
+        engine
+            .session_mut(DEFAULT_VIEWPORT_ID)
+            .round_decals
+            .collision = Some(bvh.clone());
+        let clipped = eye(&mut engine);
+        assert!(clipped.eye.abs_diff_eq(hit_point - 12.0 * toward_eye, 1e-4));
+        assert!(clipped.target.abs_diff_eq(open.target, 1e-4));
+        assert!(bvh.segment_cast(clipped.target, clipped.eye).is_none());
+    }
+    engine.unload_map();
+    assert!(eye(&mut engine).eye.abs_diff_eq(open.eye, 1e-4));
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL and a headless GPU"]
+fn ragdoll_bakes_both_native_teams_on_real_inferno() {
+    let root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
+    let store = Cs2AssetStore::open(root).unwrap();
+    let sources = store.map_scene_sources("de_inferno").unwrap();
+    let scene = load_native_map_scene(&sources).unwrap();
+    let pack = store.load_native_actor_pack().unwrap();
+    let mut engine = NativeSceneEngine::new_headless(None).expect("headless GPU");
+    engine.load_map_scene("de_inferno".to_owned(), &scene);
+    engine.load_actor_pack(&pack);
+    let viewport = DEFAULT_VIEWPORT_ID;
+    assert!(
+        !engine
+            .session_mut(viewport)
+            .round_decals
+            .collision
+            .as_ref()
+            .unwrap()
+            .is_empty()
+    );
+
+    for (round, team, model, site) in [
+        (1, "CT", &pack.ct_agent, [2040.0, 260.0, 160.0]),
+        (2, "T", &pack.t_agent, [2060.0, 115.0, 148.0]),
+    ] {
+        let physics = if team == "CT" {
+            &engine.ct_ragdoll_physics
+        } else {
+            &engine.t_ragdoll_physics
+        };
+        let physics = physics
+            .as_ref()
+            .expect("installed VPhys binds to the animation kit");
+        assert_eq!(
+            (
+                physics.bodies.len(),
+                physics.joints.len(),
+                physics.disabled_collision_pairs.len()
+            ),
+            (15, 14, 14)
+        );
+        let body_bones: Vec<_> = physics.bodies.iter().map(|body| body.bone).collect();
+        let position = engine.ground_below_source(site);
+        let mut player = victim();
+        player.position = position;
+        player.team = team.to_owned();
+        player.character_def = None;
+        engine.set_snapshot(SceneFrameSnapshot {
+            round_number: Some(round),
+            ..frame(DEATH - 1.0, Some(player.clone()))
+        });
+        let mut dead = frame(DEATH + 32.0, Some(player));
+        dead.round_number = Some(round);
+        let mut event = kill();
+        if let RenderCombatEvent::Kill {
+            ragdoll_origin,
+            impact_position,
+            attacker_position,
+            ragdoll_velocity,
+            ..
+        } = &mut event
+        {
+            *ragdoll_origin = Some(position);
+            *impact_position = None;
+            *attacker_position = None;
+            *ragdoll_velocity = Some([0.0; 3]);
+        }
+        dead.events.push(event);
+        engine.set_snapshot(dead);
+        let snapshot = Arc::clone(&engine.session(viewport).unwrap().snapshot);
+        let start = Instant::now();
+        let output = engine.prepare_actors_stage(viewport, &snapshot, CameraMode::Pov);
+        let bake_stage_ms = start.elapsed().as_secs_f64() * 1000.0;
+        assert!(
+            output
+                .queued_draws
+                .iter()
+                .any(|draw| draw.entity_key == hash_u64(&("agent", "victim")))
+        );
+        engine.actor_prep.recycle(output);
+
+        let rig = engine.anim_rig.as_ref().unwrap();
+        let corpse = engine
+            .session(viewport)
+            .unwrap()
+            .camera
+            .ragdoll_manager
+            .get("victim")
+            .unwrap();
+        let mut launch = body_bones
+            .into_iter()
+            .map(|bone| corpse.trajectory.sample_bone(0.0, bone).unwrap().position);
+        let mut min = launch.next().unwrap();
+        let mut max = min;
+        for point in launch {
+            min = min.min(point);
+            max = max.max(point);
+        }
+        let neck = rig.ragdoll_rig.as_ref().unwrap().nodes[node::NECK].bone;
+        assert!(
+            corpse.trajectory.sample_bone(0.0, neck).is_none(),
+            "expected native body layout"
+        );
+        let bvh = &engine.map.as_ref().unwrap().collision_bvh;
+        min.z = min.z.min(position[2]);
+        let margin = Vec3::splat(96.0);
+        let triangles = bvh.triangles_in_aabb((min - margin).to_array(), (max + margin).to_array());
+        assert!(
+            !triangles.is_empty(),
+            "Inferno must supply local TriMesh geometry"
+        );
+        for step in 0..=120 {
+            let age = step as f32 / 60.0;
+            let skeleton = corpse.evaluate_skeleton(&rig.world_skeleton().parents, age);
+            assert!(skeleton.iter().all(Mat4::is_finite));
+            let pelvis_z = corpse.trajectory.sample_node(age, node::PELVIS)[2];
+            assert!(
+                pelvis_z > position[2] - 20.0,
+                "corpse fell through Inferno at {age}s"
+            );
+        }
+        let (model_path, local_triangles) = (&model.model_path, triangles.len());
+        eprintln!("[INFERNO VPHYS] {model_path} | 15 bodies, 14 joints, {local_triangles} local triangles | corpse bake and actor staging {bake_stage_ms:.2} ms");
+        assert_eq!(
+            engine.render_frame_packet(320, 180, 0.016).len(),
+            8 + 320 * 180 * 4
+        );
+    }
 }

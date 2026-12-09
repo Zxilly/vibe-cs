@@ -16,7 +16,7 @@ import type {
   ReplayHeDetonation,
 } from '../../../shared/desktop/dto';
 import type { TickRange } from '../../map/replayModel';
-import type { NativeRendererInfo, NativeScene3DApi } from '../nativeScene3d';
+import type { NativeRendererInfo, NativeReplayPlaybackControl, NativeReplaySupplements, NativeScene3DApi, ReplaySourceRef } from '../nativeScene3d';
 import { toNativeRenderQuality, type Scene3DQualitySettings } from '../scene3dQuality';
 import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from '../types';
 import { buildFrameSnapshot } from './buildFrameSnapshot';
@@ -31,13 +31,17 @@ import {
 } from './roundEvents';
 import {
   useViewportCanvasPump,
+  type NativeReplayReadback,
   type PendingRenderSnapshot,
 } from './useViewportCanvasPump';
+import { useNativeReplay } from './useNativeReplay';
 
 export interface UseNativeScene3DViewportParams {
   readonly api: NativeScene3DApi;
   readonly quality: Scene3DQualitySettings;
   readonly mapName: string | null;
+  readonly replaySource: ReplaySourceRef | null;
+  readonly playbackRate: number;
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
   readonly heDetonations: readonly ReplayHeDetonation[];
@@ -72,6 +76,7 @@ export interface NativeScene3DViewportHandle {
   readonly pressedKeysRef: RefObject<Set<string>>;
   readonly wakeFlyLoopRef: RefObject<(() => void) | null>;
   readonly shouldRender: boolean;
+  readonly nativeReplay: boolean;
   readonly loadingMap: boolean;
   readonly errorText: string | null;
   readonly rendererInfo: NativeRendererInfo | null;
@@ -83,6 +88,8 @@ export function useNativeScene3DViewport({
   api,
   quality,
   mapName,
+  replaySource,
+  playbackRate,
   frames,
   bulletTraces,
   heDetonations,
@@ -116,6 +123,9 @@ export function useNativeScene3DViewport({
   const onFramePresentedRef = useRef(onFramePresented);
   const onRendererReadyChangeRef = useRef(onRendererReadyChange);
   const takePendingSnapshotRef = useRef<(() => PendingRenderSnapshot | null) | undefined>(undefined);
+  const replayReadbackRef = useRef<NativeReplayReadback | null>(null);
+  const nativeReplay = api.available && replaySource !== null
+    && api.loadReplay !== undefined && api.setReplayControl !== undefined && api.unloadReplay !== undefined;
 
   const [mapLoad, setMapLoad] = useState<{
     readonly requestKey: string | null;
@@ -129,8 +139,8 @@ export function useNativeScene3DViewport({
   // Frozen presented slots (active=false, presented=true) keep their painted canvas until unmounted.
   const shouldRender = active;
   const activeMapKey = api.available && mapName !== null ? `${mapName}#${retryCounter}` : null;
-  const loadingMap = activeMapKey !== null && mapLoad.requestKey !== activeMapKey;
-  const errorText = activeMapKey !== null && mapLoad.requestKey === activeMapKey ? mapLoad.error : null;
+  const mapPending = activeMapKey !== null && mapLoad.requestKey !== activeMapKey;
+  const mapError = activeMapKey !== null && mapLoad.requestKey === activeMapKey ? mapLoad.error : null;
   const rendererInfo = activeMapKey !== null && mapLoad.requestKey === activeMapKey ? mapLoad.info : null;
 
   const {
@@ -141,10 +151,12 @@ export function useNativeScene3DViewport({
   } = useViewportCanvasPump({
     api,
     shouldRender,
-    loadingMap,
-    surfaceVisible: surfaceVisible && errorText === null,
+    loadingMap: mapPending,
+    surfaceVisible: surfaceVisible && mapError === null,
     onFramePresentedRef,
     takePendingSnapshotRef,
+    nativeReplay,
+    replayReadbackRef,
   });
 
   const cameraPath = useMemo(
@@ -155,23 +167,48 @@ export function useNativeScene3DViewport({
     () => buildDroppedWeaponSchedules(frames, replayEvents, rounds, tickRate),
     [frames, replayEvents, rounds, tickRate],
   );
+  const supplements = useMemo<NativeReplaySupplements>(() => ({
+    ...(rounds === undefined ? {} : { rounds }),
+    ...(cameraPath.length === 0 ? {} : { cameraSamples: cameraPath }),
+    ...(droppedWeaponSchedules.length === 0 ? {} : { droppedWeaponSchedules }),
+  }), [rounds, cameraPath, droppedWeaponSchedules]);
+  const replayView = useMemo<NativeReplayPlaybackControl['view']>(() => {
+    const layers = (showPlayers ? 1 : 0) | (showUtilities ? 2 : 0) | (showBomb ? 4 : 0);
+    return {
+      mode,
+      ...(selectedPlayerId === null ? {} : { selectedPlayerId }),
+      ...(layers === 7 ? {} : { layers }),
+      ...(cutaway ? { cutaway: true } : {}),
+      ...(cameraAspectRatio === null ? {} : { cameraAspectRatio }),
+    };
+  }, [mode, selectedPlayerId, showPlayers, showUtilities, showBomb, cutaway, cameraAspectRatio]);
+  const replay = useNativeReplay({
+    api, viewportId, source: nativeReplay ? replaySource : null, supplements,
+    mapKey: activeMapKey, mapReady: !mapPending && mapError === null,
+    tick, readTick, playing: playing && active, surfaceVisible, rate: playbackRate,
+    seekRevision: Math.max(0, seekRevision), view: replayView,
+    replayReadbackRef, requestRender,
+  });
+  const errorText = mapError ?? replay.error;
+  const loadingMap = mapPending || (nativeReplay && errorText === null && !replay.ready);
   const breakableTransitions = useMemo(
-    () => buildBreakableTransitions(dynamicProps),
-    [dynamicProps],
+    () => nativeReplay ? [] : buildBreakableTransitions(dynamicProps),
+    [nativeReplay, dynamicProps],
   );
   const bombTransitions = useMemo(
-    () => buildBombTransitions(frames, rounds),
-    [frames, rounds],
+    () => nativeReplay ? [] : buildBombTransitions(frames, rounds),
+    [nativeReplay, frames, rounds],
   );
   const roundDecalBuckets = useMemo(
     () => {
+      if (nativeReplay) return [];
       indexedTraces(frames, bulletTraces);
       return buildRoundDecalBuckets(rounds, bulletTraces, heDetonations, replayEvents, bombTransitions, frames);
     },
-    [rounds, bulletTraces, heDetonations, replayEvents, bombTransitions, frames],
+    [nativeReplay, rounds, bulletTraces, heDetonations, replayEvents, bombTransitions, frames],
   );
   const roundDecalCacheRef = useRef<RoundDecalCache>({});
-  const liveClock = playing ? readTick : null;
+  const liveClock = playing && !nativeReplay ? readTick : null;
   const usesLiveClock = liveClock !== null;
   const committedTick = usesLiveClock ? null : tick;
   const snapshotInputs = useMemo(() => ({
@@ -220,16 +257,13 @@ export function useNativeScene3DViewport({
   // Load map into the shared GPU scene (never calls unloadMap when a single viewport has mapName=null).
   useEffect(() => {
     if (!api.available) {
-      onRendererReadyChangeRef.current?.(false);
       return;
     }
     if (mapName === null || activeMapKey === null) {
-      onRendererReadyChangeRef.current?.(true);
       requestRender();
       return;
     }
     let cancelled = false;
-    onRendererReadyChangeRef.current?.(false);
     void (async () => {
       try {
         await api.loadMap(mapName);
@@ -237,7 +271,6 @@ export function useNativeScene3DViewport({
         const info = await api.info().catch(() => null);
         if (cancelled) return;
         setMapLoad({ requestKey: activeMapKey, status: 'ready', error: null, info });
-        onRendererReadyChangeRef.current?.(true);
       } catch (err) {
         if (cancelled) return;
         setMapLoad({
@@ -246,13 +279,16 @@ export function useNativeScene3DViewport({
           error: err instanceof Error ? err.message : String(err),
           info: null,
         });
-        onRendererReadyChangeRef.current?.(false);
       }
     })();
     return () => {
       cancelled = true;
     };
   }, [api, mapName, activeMapKey, requestRender]);
+
+  useEffect(() => {
+    onRendererReadyChangeRef.current?.(api.available && !loadingMap && errorText === null);
+  }, [api.available, loadingMap, errorText]);
 
   // Reset camera when parent bumps resetToken.
   useEffect(() => {
@@ -277,8 +313,9 @@ export function useNativeScene3DViewport({
   }, []);
 
   useLayoutEffect(() => {
-    takePendingSnapshotRef.current = takePendingSnapshot;
-  }, [takePendingSnapshot]);
+    takePendingSnapshotRef.current = nativeReplay ? undefined : takePendingSnapshot;
+    if (nativeReplay) pendingSnapshotTickRef.current = null;
+  }, [nativeReplay, takePendingSnapshot]);
 
   const pushFrame = useCallback((currentTick: number) => {
     lastPushedTickRef.current = currentTick;
@@ -293,10 +330,10 @@ export function useNativeScene3DViewport({
   // A live clock owns animation ticks. React publications only supply ticks when
   // paused or when this caller has no live clock. Seeks arrive via snapshotInputs.
   useEffect(() => {
-    if (!active || loadingMap) return;
+    if (nativeReplay || !active || loadingMap) return;
     const nextTick = liveClockRef.current?.() ?? committedTick;
     if (nextTick !== null) pushFrame(nextTick);
-  }, [active, loadingMap, usesLiveClock, committedTick, snapshotInputs, pushFrame]);
+  }, [nativeReplay, active, loadingMap, usesLiveClock, committedTick, snapshotInputs, pushFrame]);
 
   // Continuous rAF tick sync during playback (deduplicated by lastTick & paused when document.hidden)
   // and focused-viewport WASD/QE flight.
@@ -378,6 +415,7 @@ export function useNativeScene3DViewport({
     pressedKeysRef,
     wakeFlyLoopRef,
     shouldRender,
+    nativeReplay,
     loadingMap,
     errorText,
     rendererInfo,

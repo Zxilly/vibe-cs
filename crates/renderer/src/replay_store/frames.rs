@@ -1,0 +1,392 @@
+use std::{collections::HashSet, sync::Arc};
+
+use super::{
+    ReplayLookCosmetics, ReplayRosterEntry, ReplayStoreError, Result,
+    motion::Motion,
+    wire::{
+        CacheMetadata, Fidelity, MAX_EFFECT_RECORDS, MAX_FRAMES, MAX_LOOKS, MAX_PLAYER_RECORDS,
+        MAX_PLAYERS, MAX_STRINGS, Reader, require,
+    },
+};
+
+#[derive(Debug)]
+pub(super) struct ReplayFrames {
+    pub(super) fidelity: Fidelity,
+    pub(super) strings: Vec<String>,
+    pub(super) roster: Vec<ReplayRosterEntry>,
+    pub(super) looks: Vec<ReplayLookCosmetics>,
+    pub(super) frames: Vec<Frame>,
+    pub(super) cosmetic_hints: Vec<(u8, u16)>,
+}
+
+#[derive(Debug)]
+pub(super) struct Frame {
+    pub(super) tick: u32,
+    pub(super) players: Vec<Player>,
+    pub(super) projectiles: Vec<Projectile>,
+    pub(super) bomb: Option<Bomb>,
+}
+
+impl Frame {
+    pub(super) fn player(&self, actor: u8) -> Option<&Player> {
+        self.players.iter().find(|player| player.actor == actor)
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Player {
+    pub(super) position: [f32; 3],
+    pub(super) yaw: f32,
+    pub(super) pitch: f32,
+    pub(super) actor: u8,
+    pub(super) health: u8,
+    pub(super) alive: bool,
+    pub(super) weapon: u16,
+    pub(super) look: u16,
+    pub(super) duck: f32,
+    pub(super) secondary_fire: bool,
+    pub(super) motion: Motion,
+}
+
+#[derive(Debug)]
+pub(super) struct Projectile {
+    pub(super) position: [f32; 3],
+    pub(super) id: u16,
+    pub(super) kind: u16,
+    pub(super) owner: Option<u16>,
+    pub(super) active: bool,
+    pub(super) flying: bool,
+    pub(super) radius: Option<f32>,
+    pub(super) start: u32,
+    pub(super) end: u32,
+    pub(super) flames: Box<[[f32; 3]]>,
+    pub(super) smoke: Option<Arc<[SmokeKeyframe]>>,
+    pub(super) smoke_color: Option<[u8; 3]>,
+}
+
+#[derive(Debug)]
+pub(super) struct SmokeKeyframe {
+    pub(super) tick: u32,
+    pub(super) server_tick: u32,
+    pub(super) cells: Box<[u8]>,
+}
+
+#[derive(Debug)]
+pub(super) struct Bomb {
+    pub(super) position: [f32; 3],
+    pub(super) state: u16,
+    pub(super) carrier: Option<u16>,
+}
+
+pub(super) fn string(table: &[String], index: u16) -> Result<&str> {
+    table
+        .get(usize::from(index))
+        .map(String::as_str)
+        .ok_or(ReplayStoreError::Invalid("string index"))
+}
+
+pub(super) fn optional_string_index(table: &[String], index: u16) -> Result<Option<u16>> {
+    if index == u16::MAX {
+        Ok(None)
+    } else {
+        string(table, index)?;
+        Ok(Some(index))
+    }
+}
+
+impl ReplayFrames {
+    pub(super) fn read(reader: &mut Reader<'_>) -> Result<Self> {
+        reader.json::<CacheMetadata>()?.validate()?;
+        let fidelity = reader.json::<Fidelity>()?;
+        fidelity.validate()?;
+        let strings = read_strings(reader)?;
+        let roster = read_roster(reader, &strings)?;
+        let look_count = usize::from(reader.u16()?);
+        require(look_count <= MAX_LOOKS, "look palette size")?;
+        let looks = (0..look_count)
+            .map(|_| ReplayLookCosmetics::read(reader))
+            .collect::<Result<Vec<_>>>()?;
+
+        let count = reader.count(MAX_FRAMES, "frame count")?;
+        require(count == fidelity.frame_count, "frame count metadata")?;
+        let mut input = FrameReader {
+            strings: &strings,
+            look_count,
+            projectile_state: (0..strings.len())
+                .map(|_| ProjectileHistory::default())
+                .collect(),
+            positions: vec![[0; 3]; roster.len()],
+            bomb_position: [0; 3],
+            players_read: 0,
+            effects_read: 0,
+            hints: HashSet::new(),
+        };
+
+        let mut frames = Vec::new();
+        for index in 0..count {
+            let frame = input.read(reader, index)?;
+            require(
+                frames
+                    .last()
+                    .is_none_or(|previous: &Frame| previous.tick < frame.tick)
+                    && (index != 0 || frame.tick == fidelity.start_tick)
+                    && (index + 1 != count || frame.tick == fidelity.end_tick),
+                "frame tick order or bounds",
+            )?;
+            frames.push(frame);
+        }
+        let mut cosmetic_hints: Vec<_> = input.hints.into_iter().collect();
+        cosmetic_hints.sort_unstable();
+        Ok(Self {
+            fidelity,
+            strings,
+            roster,
+            looks,
+            frames,
+            cosmetic_hints,
+        })
+    }
+
+    pub(super) fn text(&self, index: u16) -> &str {
+        &self.strings[usize::from(index)]
+    }
+
+    pub(super) fn player_id(&self, actor: u8) -> &str {
+        &self.roster[usize::from(actor)].id
+    }
+
+    pub(super) fn look(&self, player: &Player) -> &ReplayLookCosmetics {
+        &self.looks[usize::from(player.look)]
+    }
+
+    pub(super) fn frame_index(&self, tick: f64) -> usize {
+        self.frames
+            .partition_point(|frame| f64::from(frame.tick) <= tick)
+            .saturating_sub(1)
+    }
+}
+
+fn read_strings(reader: &mut Reader<'_>) -> Result<Vec<String>> {
+    let count = usize::from(reader.u16()?);
+    require(count <= MAX_STRINGS, "string table size")?;
+    let strings = (0..count)
+        .map(|_| reader.text())
+        .collect::<Result<Vec<_>>>()?;
+    require(
+        strings.iter().collect::<HashSet<_>>().len() == count,
+        "duplicate string",
+    )?;
+    Ok(strings)
+}
+
+fn read_roster(reader: &mut Reader<'_>, strings: &[String]) -> Result<Vec<ReplayRosterEntry>> {
+    let count = usize::from(reader.u16()?);
+    require(count <= MAX_PLAYERS, "roster size")?;
+    let mut ids = HashSet::new();
+    (0..count)
+        .map(|_| {
+            let id = string(strings, reader.u16()?)?;
+            let name = string(strings, reader.u16()?)?;
+            let team = if reader.flag()? { "B" } else { "A" };
+            require(!id.is_empty() && ids.insert(id), "roster identity")?;
+            Ok(ReplayRosterEntry {
+                id: id.to_owned(),
+                name: name.to_owned(),
+                team,
+            })
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct ProjectileHistory {
+    position: [i32; 3],
+    stamp: usize,
+    smoke: Option<Arc<[SmokeKeyframe]>>,
+}
+
+struct FrameReader<'a> {
+    strings: &'a [String],
+    look_count: usize,
+    projectile_state: Vec<ProjectileHistory>,
+    positions: Vec<[i32; 3]>,
+    bomb_position: [i32; 3],
+    players_read: usize,
+    effects_read: usize,
+    hints: HashSet<(u8, u16)>,
+}
+
+impl FrameReader<'_> {
+    fn read(&mut self, reader: &mut Reader<'_>, index: usize) -> Result<Frame> {
+        let tick = reader.u32()?;
+        let count = usize::from(reader.u8()?);
+        self.players_read += count;
+        require(
+            count <= self.positions.len() && self.players_read <= MAX_PLAYER_RECORDS,
+            "player count",
+        )?;
+        let mut seen = 0u64;
+        let mut players = Vec::with_capacity(count);
+        for _ in 0..count {
+            let actor = reader.u8()?;
+            require(usize::from(actor) < self.positions.len(), "player index")?;
+            let flag = 1u64 << actor;
+            require(seen & flag == 0, "duplicate player in frame")?;
+            seen |= flag;
+            let position = reader.position(&mut self.positions[usize::from(actor)])?;
+            let yaw = reader.angle()?;
+            let pitch = reader.angle()?;
+            require(yaw.abs() <= 180.0 && pitch.abs() <= 180.0, "player angle")?;
+            let health = reader.u8()?;
+            let _armor = reader.u8()?;
+            let alive = reader.flag()?;
+            let weapon = reader.u16()?;
+            string(self.strings, weapon)?;
+            let input = reader.u16()?;
+            require(input == u16::MAX || input <= 1023, "input flags")?;
+            let look = reader.u16()?;
+            require(usize::from(look) < self.look_count, "look index")?;
+            let duck = f32::from(reader.u8()?) / 255.0;
+            let motion = Motion::read(reader, tick)?;
+            players.push(Player {
+                position,
+                yaw,
+                pitch,
+                actor,
+                health,
+                alive,
+                weapon,
+                look,
+                duck,
+                motion,
+                secondary_fire: input != u16::MAX && input & 512 != 0,
+            });
+            self.hints.insert((actor, look));
+        }
+        let count = usize::from(reader.u16()?);
+        self.effects_read += count;
+        require(
+            count <= 512 && self.effects_read <= MAX_EFFECT_RECORDS,
+            "projectile count",
+        )?;
+        let projectiles = (0..count)
+            .map(|_| self.read_projectile(reader, index + 1))
+            .collect::<Result<_>>()?;
+        let has_bomb = reader.flag()?;
+        let bomb = reader.optional(has_bomb, |reader| {
+            let position = reader.position(&mut self.bomb_position)?;
+            let state = reader.u16()?;
+            string(self.strings, state)?;
+            let carrier = optional_string_index(self.strings, reader.u16()?)?;
+            Ok(Bomb {
+                position,
+                state,
+                carrier,
+            })
+        })?;
+        Ok(Frame {
+            tick,
+            players,
+            projectiles,
+            bomb,
+        })
+    }
+
+    fn read_projectile(&mut self, reader: &mut Reader<'_>, stamp: usize) -> Result<Projectile> {
+        let id = reader.u16()?;
+        let previous = self
+            .projectile_state
+            .get_mut(usize::from(id))
+            .ok_or(ReplayStoreError::Invalid("projectile identity"))?;
+        require(previous.stamp != stamp, "duplicate projectile in frame")?;
+        previous.stamp = stamp;
+        let kind = reader.u16()?;
+        let kind_name = string(self.strings, kind)?;
+        let owner = optional_string_index(self.strings, reader.u16()?)?;
+        let flags = reader.u8()?;
+        require(flags <= 15, "projectile flags")?;
+        let flying = flags & 4 == 0;
+        let is_smoke = kind_name == "smoke" && !flying;
+        let smoke_color = reader.optional(flags & 8 != 0, |r| {
+            require(is_smoke, "smoke color on non-smoke effect")?;
+            r.bytes()
+        })?;
+        let position = reader.position(&mut previous.position)?;
+        let raw_radius = reader.f32()?;
+        let radius = (!raw_radius.is_nan()).then_some(raw_radius);
+        require(
+            radius.is_none_or(|value| (0.0..=4096.0).contains(&value)),
+            "effect radius",
+        )?;
+        let start = reader.u32()?;
+        let end = reader.u32()?;
+        require(start <= end, "effect tick range")?;
+        let count = reader.u8()?;
+        require(count <= 64, "flame count")?;
+        let mut flame = previous.position;
+        let flames = (0..count)
+            .map(|_| reader.position(&mut flame))
+            .collect::<Result<_>>()?;
+        let smoke_count = reader.u16()?;
+        match smoke_count {
+            u16::MAX => previous.smoke = None,
+            0xfffe => require(
+                is_smoke && previous.smoke.is_some(),
+                "smoke field reference",
+            )?,
+            count => {
+                require(is_smoke, "smoke field on non-smoke effect")?;
+                previous.smoke = Some(read_smoke(reader, count)?);
+            }
+        }
+        Ok(Projectile {
+            position,
+            id,
+            kind,
+            owner,
+            active: flags & 1 != 0,
+            flying,
+            radius,
+            start,
+            end,
+            flames,
+            smoke: previous.smoke.clone(),
+            smoke_color,
+        })
+    }
+}
+
+fn read_smoke(reader: &mut Reader<'_>, count: u16) -> Result<Arc<[SmokeKeyframe]>> {
+    const SMOKE_CELLS: usize = 32 * 32 * 32;
+    let mut previous_tick = None;
+    let mut keyframes = Vec::new();
+    for _ in 0..count {
+        let tick = reader.u32()?;
+        require(
+            previous_tick.is_none_or(|previous| previous < tick),
+            "smoke tick order",
+        )?;
+        previous_tick = Some(tick);
+        let server_tick = reader.u32()?;
+        let len = reader.count(SMOKE_CELLS * 5, "smoke cell byte count")?;
+        let cells = reader.raw(len)?;
+        let mut spans = Reader(cells);
+        let mut end = 0;
+        while !spans.0.is_empty() {
+            let start = usize::from(spans.u16()? & 0x7fff);
+            let count = usize::from(spans.u16()?);
+            let values = spans.raw(count)?;
+            require(
+                start >= end && count != 0 && start + count <= SMOKE_CELLS && !values.contains(&0),
+                "smoke span",
+            )?;
+            end = start + count;
+        }
+        keyframes.push(SmokeKeyframe {
+            tick,
+            server_tick,
+            cells: cells.into(),
+        });
+    }
+    Ok(keyframes.into())
+}

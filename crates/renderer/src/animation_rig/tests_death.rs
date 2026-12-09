@@ -95,3 +95,52 @@ fn authored_death_fallback_selects_matching_clip_and_holds_final_frame() {
         }
     }
 }
+
+#[test]
+fn pause_clock_resync_keeps_gait_phase_while_real_backward_seek_resets() {
+    let rig = AnimRig::from_kit(synthetic_kit()).unwrap();
+    let mut manager = PlayerAnimManager::new();
+    let input = |tick: f64, x: f32| PlayerAnimInput {
+        player_id: "runner",
+        tick,
+        tick_rate: 64.0,
+        round_id: Some(1),
+        alive: true,
+        position: [x, 0.0, 0.0],
+        velocity: Some([250.0, 0.0, 0.0]),
+        yaw: 0.0,
+        pitch: 0.0,
+        duck: 0.0,
+        on_ground: true,
+        on_ladder: false,
+        planting: false,
+        defusing: false,
+        flashed: false,
+        weapon_item: Some(7),
+        weapon_name: None,
+        weapon_action: None,
+        flinch: None,
+        corpse: None,
+        death_age_sec: 0.0,
+        death_hit_zone: RagdollHitZone::Chest,
+    };
+    let _ = manager.update_player(&rig, &input(64.0, 0.0));
+    let _ = manager.update_player(&rig, &input(65.0, 3.906_25));
+    let phase = manager.state("runner").unwrap().gait_cycles;
+    assert!(phase > 0.0, "one running tick advances the stride phase");
+
+    // Pausing snaps the native clock half a tick back onto the UI timeline: not a seek.
+    let _ = manager.update_player(&rig, &input(64.5, 1.953_125));
+    let state = manager.state("runner").expect("state survives the resync");
+    assert!((state.gait_cycles - phase).abs() < 1e-6, "no leg pop on pause");
+
+    // The ragdoll handoff only trusts a pelvis offset rendered right before the death tick.
+    manager.record_live_pelvis_offset("runner", 64.5, -8.0);
+    assert!((manager.last_live_pelvis_offset("runner", 65.0, 64.0) + 8.0).abs() < 1e-6);
+    let stale = manager.last_live_pelvis_offset("runner", 64.5 + 640.0, 64.0);
+    assert!(stale.abs() < 1e-6, "forward scrub past the death ignores a stale offset");
+
+    // A genuine backward scrub still resets deterministically.
+    manager.sync_timeline(40.0, Some(1));
+    assert!(manager.state("runner").is_none());
+}

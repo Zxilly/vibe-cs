@@ -4,39 +4,51 @@
 #![allow(clippy::needless_pass_by_value)]
 
 use std::{
+    collections::HashMap,
     path::PathBuf,
     sync::{Arc, Mutex},
 };
 
+use serde::{Deserialize, Serialize};
 use tauri::State;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
+use uuid::Uuid;
 use vibe_cs_renderer::{
     CameraInput, NativeViewportHost, RenderQuality, RendererInfo, SceneFrameSnapshot,
+    replay_store::{NativeReplayStore, ReplayPlaybackControl, ReplaySupplements},
 };
 use vibe_cs_runtime::RuntimeSourceAssetPort;
 
-use crate::surface_hwnd::{SurfaceBounds, SurfaceHwndRegistry};
+use crate::{
+    ReplayBytesSource,
+    surface_hwnd::{SurfaceBounds, SurfaceHwndRegistry},
+};
 
 #[derive(Debug, Default)]
 pub(crate) struct NativeRendererState {
     host: Mutex<Option<Arc<NativeViewportHost>>>,
     surfaces: SurfaceHwndRegistry,
     source_assets: OnceCell<Arc<RuntimeSourceAssetPort>>,
-    load_lock: Arc<AsyncMutex<()>>,
+    replay_source: OnceCell<ReplayBytesSource>,
+    replay_loads: Mutex<HashMap<String, Arc<()>>>,
+    load_lock: AsyncMutex<()>,
+    surface_sync: AsyncMutex<()>,
 }
 
 impl NativeRendererState {
     pub(crate) fn new() -> Self {
         Self {
-            host: Mutex::new(None),
             surfaces: SurfaceHwndRegistry::new(),
-            source_assets: OnceCell::new(),
-            load_lock: Arc::new(AsyncMutex::new(())),
+            ..Self::default()
         }
     }
 
     pub(crate) fn set_source_assets(&self, port: Arc<RuntimeSourceAssetPort>) {
         let _ = self.source_assets.set(port);
+    }
+
+    pub(crate) fn set_replay_source(&self, source: ReplayBytesSource) {
+        let _ = self.replay_source.set(source);
     }
 
     pub(crate) fn initialize(&self, cache_dir: PathBuf) -> Result<(), String> {
@@ -95,6 +107,26 @@ impl NativeRendererState {
     }
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub(crate) enum ReplaySourceRef {
+    Demo { demo_id: Uuid },
+    Run { run_id: Uuid },
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ReplayLoadedInfo {
+    start_tick: f64,
+    end_tick: f64,
+    tick_rate: f64,
+    frame_count: usize,
+}
+
 #[tauri::command]
 pub(crate) fn scene3d_info(state: State<'_, NativeRendererState>) -> Result<RendererInfo, String> {
     Ok(state.host()?.info())
@@ -110,13 +142,23 @@ pub(crate) fn scene3d_create_viewport(
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_destroy_viewport(
+pub(crate) async fn scene3d_destroy_viewport(
     viewport_id: String,
     window: tauri::WebviewWindow,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
+    let _sync = state.surface_sync.lock().await;
     let host = state.host()?;
-    host.detach_surface(viewport_id.clone());
+    state
+        .replay_loads
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&viewport_id);
+    let detach_host = Arc::clone(&host);
+    let id = viewport_id.clone();
+    tokio::task::spawn_blocking(move || detach_host.detach_surface(id))
+        .await
+        .map_err(|e| e.to_string())?;
     state.surfaces.destroy_surface(Some(&window), &viewport_id);
     host.destroy_viewport(viewport_id);
     Ok(())
@@ -135,6 +177,7 @@ pub(crate) async fn scene3d_sync_surface(
     window: tauri::WebviewWindow,
     state: State<'_, NativeRendererState>,
 ) -> Result<bool, String> {
+    let _sync = state.surface_sync.lock().await;
     let bounds = SurfaceBounds {
         x,
         y,
@@ -155,21 +198,98 @@ pub(crate) async fn scene3d_sync_surface(
     let Some((raw_hwnd, newly_created)) = synced else {
         return Ok(false);
     };
+    let host = state.host()?;
+    let size = (visible && width >= 2 && height >= 2)
+        .then_some((width.cast_unsigned(), height.cast_unsigned()));
     if newly_created {
-        let host = state.host()?;
         let attach_vp = viewport_id.clone();
         let w = width.max(2).cast_unsigned();
         let h = height.max(2).cast_unsigned();
-        let res = tokio::task::spawn_blocking(move || host.attach_surface(attach_vp, raw_hwnd, w, h))
-            .await
-            .map_err(|e| format!("attach surface task panicked: {e}"))?;
+        let attach_host = Arc::clone(&host);
+        let res = tokio::task::spawn_blocking(move || {
+            attach_host.attach_surface(attach_vp, raw_hwnd, w, h)
+        })
+        .await
+        .map_err(|e| format!("attach surface task panicked: {e}"))?;
         if let Err(err) = res {
             tracing::warn!(viewport_id = %viewport_id, error = %err, "scene3d_sync_surface failed to attach native wgpu swapchain");
             state.surfaces.destroy_surface(Some(&window), &viewport_id);
             return Err(err);
         }
     }
-    Ok(visible && width >= 2 && height >= 2)
+    host.set_surface_size(viewport_id, size);
+    Ok(size.is_some())
+}
+
+#[tauri::command]
+pub(crate) async fn scene3d_load_replay(
+    viewport_id: String,
+    source: ReplaySourceRef,
+    supplements: ReplaySupplements,
+    state: State<'_, NativeRendererState>,
+) -> Result<ReplayLoadedInfo, String> {
+    let host = state.host()?;
+    let replay_source = state
+        .replay_source
+        .get()
+        .ok_or("replay source is not initialized")?;
+    let request = Arc::new(());
+    state
+        .replay_loads
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(viewport_id.clone(), Arc::clone(&request));
+    let store = async {
+        let bytes = replay_source.fetch(source).await?;
+        tokio::task::spawn_blocking(move || NativeReplayStore::from_arpl_bytes(&bytes, supplements))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())
+    }
+    .await;
+    let mut loads = state.replay_loads.lock().map_err(|e| e.to_string())?;
+    if !loads
+        .get(&viewport_id)
+        .is_some_and(|active| Arc::ptr_eq(active, &request))
+    {
+        return Err("replay load was superseded".to_owned());
+    }
+    loads.remove(&viewport_id);
+    let store = store?;
+    let (start_tick, end_tick) = store.tick_bounds();
+    let info = ReplayLoadedInfo {
+        start_tick,
+        end_tick,
+        tick_rate: store.tick_rate(),
+        frame_count: store.frame_count(),
+    };
+    host.load_replay(viewport_id, Arc::new(store))?;
+    Ok(info)
+}
+
+#[tauri::command]
+pub(crate) fn scene3d_set_replay_control(
+    viewport_id: String,
+    control: ReplayPlaybackControl,
+    width: Option<u32>,
+    height: Option<u32>,
+    state: State<'_, NativeRendererState>,
+) -> Result<(), String> {
+    let host = state.host()?;
+    if let Some(size) = width.zip(height).filter(|&(w, h)| w >= 2 && h >= 2) {
+        host.set_surface_size(viewport_id.clone(), Some(size));
+    }
+    host.set_replay_control(viewport_id, control)
+}
+
+#[tauri::command]
+pub(crate) fn scene3d_unload_replay(
+    viewport_id: String,
+    state: State<'_, NativeRendererState>,
+) -> Result<(), String> {
+    let mut loads = state.replay_loads.lock().map_err(|e| e.to_string())?;
+    loads.remove(&viewport_id);
+    state.host()?.unload_replay(viewport_id)
 }
 
 #[tauri::command(async)]
@@ -181,7 +301,9 @@ pub(crate) fn scene3d_present_frame(
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
     if state.surfaces.get_hwnd(&viewport_id).is_none() {
-        return Err(format!("viewport '{viewport_id}' has no active surface HWND"));
+        return Err(format!(
+            "viewport '{viewport_id}' has no active surface HWND"
+        ));
     }
     let host = state.host()?;
     if let Some(snap) = snapshot {
@@ -206,10 +328,9 @@ pub(crate) async fn scene3d_render_frame(
     if let Some(snap) = snapshot {
         host.set_snapshot(viewport_id.clone(), snap);
     }
-    let packet =
-        tokio::task::spawn_blocking(move || host.render_frame(viewport_id, width, height))
-            .await
-            .map_err(|e| format!("render frame task panicked: {e}"))??;
+    let packet = tokio::task::spawn_blocking(move || host.render_frame(viewport_id, width, height))
+        .await
+        .map_err(|e| format!("render frame task panicked: {e}"))??;
     Ok(tauri::ipc::Response::new(packet))
 }
 

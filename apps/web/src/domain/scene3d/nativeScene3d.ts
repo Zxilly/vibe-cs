@@ -305,6 +305,42 @@ export type NativeCameraInput =
   | { readonly kind: 'setMode'; readonly mode: Scene3DMode }
   | { readonly kind: 'reset' };
 
+export type ReplaySourceRef =
+  | { readonly kind: 'demo'; readonly demoId: string }
+  | { readonly kind: 'run'; readonly runId: string };
+
+export interface NativeReplaySupplements {
+  readonly rounds?: readonly { readonly startTick: number; readonly endTick: number }[];
+  readonly cameraSamples?: readonly NativeCameraSample[];
+  readonly droppedWeaponSchedules?: readonly {
+    readonly startTick: number;
+    readonly endTick: number;
+    readonly changes: readonly { readonly tick: number; readonly weapons: readonly NativeDroppedWeapon[] }[];
+  }[];
+}
+
+export interface NativeReplayLoadedInfo {
+  readonly startTick: number;
+  readonly endTick: number;
+  readonly tickRate: number;
+  readonly frameCount: number;
+}
+
+export interface NativeReplayPlaybackControl {
+  readonly tick: number;
+  readonly playing: boolean;
+  readonly rate: number;
+  readonly seekRevision: number;
+  readonly view: {
+    readonly mode: Scene3DMode;
+    readonly selectedPlayerId?: string;
+    /** Visible layer mask. Players = 1, utilities = 2, bomb = 4. Omit when all are visible. */
+    readonly layers?: number;
+    readonly cutaway?: true;
+    readonly cameraAspectRatio?: number;
+  };
+}
+
 export interface NativeScene3DApi {
   readonly available: boolean;
   readonly info: () => Promise<NativeRendererInfo>;
@@ -333,6 +369,9 @@ export interface NativeScene3DApi {
   ) => Promise<ArrayBuffer>;
   readonly loadMap: (mapName: string) => Promise<number>;
   readonly unloadMap: () => Promise<void>;
+  readonly loadReplay?: (viewportId: string, source: ReplaySourceRef, supplements: NativeReplaySupplements) => Promise<NativeReplayLoadedInfo>;
+  readonly setReplayControl?: (viewportId: string, control: NativeReplayPlaybackControl, width?: number, height?: number) => Promise<void>;
+  readonly unloadReplay?: (viewportId: string) => Promise<void>;
   readonly cameraInput: (viewportId: string, input: NativeCameraInput) => Promise<void>;
   readonly setQuality: (viewportId: string, quality: NativeRenderQuality) => Promise<void>;
   readonly pickPlayer: (viewportId: string, u: number, v: number) => Promise<string | null>;
@@ -429,6 +468,11 @@ export function getNativeScene3DApi(): NativeScene3DApi {
       tracker.resetAll();
       return tauri.invoke<void>('scene3d_unload_map');
     },
+    loadReplay: (viewportId, source, supplements) =>
+      tauri.invoke<NativeReplayLoadedInfo>('scene3d_load_replay', { viewportId, source, supplements }),
+    setReplayControl: (viewportId, control, width, height) =>
+      tauri.invoke<void>('scene3d_set_replay_control', { viewportId, control, width, height }),
+    unloadReplay: (viewportId) => tauri.invoke<void>('scene3d_unload_replay', { viewportId }),
     cameraInput: (viewportId, input) => tauri.invoke<void>('scene3d_camera_input', { viewportId, input }),
     setQuality: (viewportId, quality) => tauri.invoke<void>('scene3d_set_quality', { viewportId, quality }),
     pickPlayer: (viewportId, u, v) => tauri.invoke<string | null>('scene3d_pick_player', { viewportId, u, v }),

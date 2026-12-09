@@ -45,7 +45,7 @@ impl ShadowSystem {
             .sun_shadow
             .map_or(SUN_DEFAULT_ANGULAR_DIAMETER_DEG, |s| s.angular_diameter)
             .clamp(0.05, 10.0);
-        // PCSS: penumbra_world = (z_receiver - z_blocker) * tan(angular_diameter / 4) radius.
+        // PCSS: penumbra_world = (z_receiver - z_blocker) * tan(angular_diameter / 2) radius.
         let tan_half_sun_angle = (angular_deg * std::f32::consts::PI / 360.0).tan();
 
         let active_cascades = if sun_valid {

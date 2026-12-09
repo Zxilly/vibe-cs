@@ -14,6 +14,44 @@ use super::{
     },
 };
 
+/// Seconds over which a dropped magazine shrinks away at the end of its life.
+pub(super) const MAG_FADE_WINDOW_SEC: f32 = 0.35;
+/// Seconds over which an HE debris chunk shrinks away at the end of its life.
+pub(super) const DEBRIS_FADE_WINDOW_SEC: f32 = 0.5;
+
+/// Uniform scale multiplier that dissolves an instanced rigid-body prop over the last `window`
+/// seconds of its life. `fs_mesh` writes alpha 1.0 into the `blend: None` opaque mesh pipeline, so
+/// an instance-colour alpha fade is discarded and mags/debris would pop out; shrinking the
+/// instance hides them smoothly instead. Round-persistent brass (`life = INFINITY`) and
+/// non-finite inputs always return 1.0.
+#[must_use]
+pub(super) fn mesh_fade_scale(life: f32, age: f32, window: f32) -> f32 {
+    if !life.is_finite() || !age.is_finite() {
+        return 1.0;
+    }
+    let start = (life - window.max(0.0)).max(0.0);
+    (1.0 - smoothstep(start, life, age)).clamp(0.0, 1.0)
+}
+
+/// Clamped `(first_instance, count)` ranges for the casing -> mag -> debris instance groups, in
+/// the same order and `MAX_MESH_INSTANCES` clamp that `render_opaque_meshes` draws them.
+#[must_use]
+pub(super) fn mesh_instance_ranges(counts: [usize; 3]) -> [(usize, usize); 3] {
+    let mut cursor = 0usize;
+    counts.map(|c| {
+        let n = c.min(MAX_MESH_INSTANCES - cursor);
+        let range = (cursor, n);
+        cursor += n;
+        range
+    })
+}
+
+/// True while the CPU sprite index list still has room for another quad in `sprite_vb`/`sprite_ib`.
+#[must_use]
+pub(super) fn sprite_quad_budget_left(index_len: usize) -> bool {
+    index_len / 6 < MAX_SPRITE_QUADS
+}
+
 impl CombatFxSystem {
     /// Prepares GPU vertex/index/instance buffers and uniforms for this frame.
     pub fn prepare(
@@ -101,7 +139,7 @@ impl CombatFxSystem {
                         {
                             continue;
                         }
-                        if self.cpu_sprite_indices.len() / 6 >= MAX_SPRITE_QUADS {
+                        if !sprite_quad_budget_left(self.cpu_sprite_indices.len()) {
                             break;
                         }
                         let t = (p.age / p.life.max(1e-4)).clamp(0.0, 1.0);
@@ -209,8 +247,11 @@ impl CombatFxSystem {
         self.debris_instances.clear();
 
         for b in &self.casings_and_mags {
-            let fade = 1.0 - smoothstep((b.life - 0.35).max(0.0), b.life, b.age);
-            let mat = Mat4::from_scale_rotation_translation(b.scale, b.rot, b.pos);
+            let fade = mesh_fade_scale(b.life, b.age, MAG_FADE_WINDOW_SEC);
+            if fade <= 1e-3 {
+                continue;
+            }
+            let mat = Mat4::from_scale_rotation_translation(b.scale * fade, b.rot, b.pos);
             let inst = FxMeshInstance {
                 model: mat.to_cols_array_2d(),
                 color: [b.color[0], b.color[1], b.color[2], b.color[3] * fade],
@@ -224,8 +265,11 @@ impl CombatFxSystem {
         }
 
         for d in &self.debris_shards {
-            let fade = 1.0 - smoothstep((d.life - 0.5).max(0.0), d.life, d.age);
-            let mat = Mat4::from_scale_rotation_translation(d.scale, d.rot, d.pos);
+            let fade = mesh_fade_scale(d.life, d.age, DEBRIS_FADE_WINDOW_SEC);
+            if fade <= 1e-3 {
+                continue;
+            }
+            let mat = Mat4::from_scale_rotation_translation(d.scale * fade, d.rot, d.pos);
             self.debris_instances.push(FxMeshInstance {
                 model: mat.to_cols_array_2d(),
                 color: [d.color[0], d.color[1], d.color[2], d.color[3] * fade],
@@ -233,22 +277,28 @@ impl CombatFxSystem {
             });
         }
 
-        let mut all_instances = Vec::with_capacity(
-            self.casing_instances.len() + self.mag_instances.len() + self.debris_instances.len(),
-        );
-        all_instances.extend_from_slice(&self.casing_instances);
-        all_instances.extend_from_slice(&self.mag_instances);
-        all_instances.extend_from_slice(&self.debris_instances);
-        all_instances.truncate(MAX_MESH_INSTANCES);
-
-        if !all_instances.is_empty() {
-            queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&all_instances));
+        // Upload casing -> mag -> debris slices at running offsets (same order & clamp as
+        // `render_opaque_meshes`) without a per-frame concatenation allocation.
+        let stride = std::mem::size_of::<FxMeshInstance>();
+        let groups = [&self.casing_instances, &self.mag_instances, &self.debris_instances];
+        let ranges = mesh_instance_ranges(groups.map(Vec::len));
+        for (group, (first, n)) in groups.into_iter().zip(ranges) {
+            if n > 0 {
+                queue.write_buffer(
+                    &self.instance_buf,
+                    (first * stride) as u64,
+                    bytemuck::cast_slice(&group[..n]),
+                );
+            }
         }
     }
 
-    fn append_c4_led_quad(&mut self, cam_right: Vec3, cam_up: Vec3) {
+    pub(super) fn append_c4_led_quad(&mut self, cam_right: Vec3, cam_up: Vec3) {
         let Some(c4) = self.planted_c4 else { return };
-        if c4.defused || c4.detonated_age_sec.is_some() {
+        if c4.defused
+            || c4.detonated_age_sec.is_some()
+            || !sprite_quad_budget_left(self.cpu_sprite_indices.len())
+        {
             return;
         }
         let pulse = c4_led_blink_pulse(c4.planted_age_sec, c4.timer_sec.max(5.0));
@@ -271,9 +321,12 @@ impl CombatFxSystem {
         );
     }
 
-    fn append_c4_cookie_quad(&mut self) {
+    pub(super) fn append_c4_cookie_quad(&mut self) {
         let Some(c4) = self.planted_c4 else { return };
-        if c4.defused || c4.detonated_age_sec.is_some() {
+        if c4.defused
+            || c4.detonated_age_sec.is_some()
+            || !sprite_quad_budget_left(self.cpu_sprite_indices.len())
+        {
             return;
         }
         let pulse = c4_led_blink_pulse(c4.planted_age_sec, c4.timer_sec.max(5.0));

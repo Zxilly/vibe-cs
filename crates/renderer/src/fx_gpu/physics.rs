@@ -4,7 +4,7 @@ use super::{
     CombatFxSystem,
     geometry::{c4_led_blink_pulse, hash01},
     types::{
-        ActiveParticle, BreakableEvent, CASING_SIM_HZ, DEBRIS_SIM_HZ, DebrisShard,
+        ActiveParticle, BreakableEvent, CASING_GRAVITY, CASING_SIM_HZ, DEBRIS_SIM_HZ, DebrisShard,
         DynamicPointLight, FlyingGrenadeState, GrenadeKind, MagDropEvent, PlantedC4State,
         RigidBodyProp, SheetId,
     },
@@ -214,8 +214,7 @@ impl CombatFxSystem {
                 if body.settled {
                     continue;
                 }
-                let gravity = if body.is_mag { 420.0 } else { 320.0 };
-                body.vel.y -= gravity * fixed_dt;
+                body.vel.y -= CASING_GRAVITY * fixed_dt;
                 let next_pos = body.pos + body.vel * fixed_dt;
 
                 if let Some(bvh) = bvh {

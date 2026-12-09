@@ -21,6 +21,7 @@ export interface CameraPreviewViewportProps {
   readonly sourceTimeSeconds: number;
   readonly readSourceTime?: () => number;
   readonly playing?: boolean;
+  readonly playbackRate?: number;
   readonly seekRevision?: number;
   readonly onSourceTimeChange?: (seconds: number) => void;
   readonly onFramePresented?: (seconds: number) => void;
@@ -35,7 +36,7 @@ export interface CameraPreviewViewportProps {
 /** The caller owns transport. This viewport only projects its source time. */
 export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTime, onSourceTimeChange,
   onFramePresented, showControls = true, className, sourceRange, presented = true, active = true, frameStyle,
-  playing = false, seekRevision = 0,
+  playing = false, playbackRate = 1, seekRevision = 0,
 }: CameraPreviewViewportProps) {
   const replay = useCameraReplay(preview.replay);
   const replayEvents = useMemo(() => replay.data === undefined ? undefined : {
@@ -71,6 +72,8 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
         </div>
       ) : (
         <Scene3DView mapName={preview.mapName} frames={replay.data.frames} heDetonations={replay.data.he_detonations} bulletTraces={replay.data.bullet_traces}
+          replaySource={preview.replay?.producerRunId ? { kind: 'run', runId: preview.replay.producerRunId } : null}
+          playbackRate={playbackRate}
           dynamicProps={replay.data.fidelity.dynamic_props} replayEvents={replayEvents} rounds={replay.data.rounds}
           tick={preview.startTick + time * preview.tickRate}
           readTick={readTick} tickRate={preview.tickRate} selectedPlayerId={preview.playerId}

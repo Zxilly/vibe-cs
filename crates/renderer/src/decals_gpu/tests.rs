@@ -1,10 +1,8 @@
 use glam::Vec3;
 
 use super::{
-    *,
-    clip_and_probes::clip_decal_to_bvh,
-    textures::PLACEHOLDER_DECAL_RGBA,
-    types::DECAL_NORMAL_OFFSET,
+    clip_and_probes::clip_decal_to_bvh, textures::PLACEHOLDER_DECAL_RGBA,
+    types::DECAL_NORMAL_OFFSET, *,
 };
 use crate::{
     gpu::GpuContext,
@@ -84,9 +82,18 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
         true,
         11,
     );
-    assert!(blood_count >= 2, "expected wall + floor blood decals, got {blood_count}");
+    assert!(
+        blood_count >= 2,
+        "expected wall + floor blood decals, got {blood_count}"
+    );
     for density in [0.55, 1.0] {
-        assert!(decals.blood_ring.iter().flat_map(|entry| &entry.vertices).any(|v| v.params[3] == density));
+        assert!(
+            decals
+                .blood_ring
+                .iter()
+                .flat_map(|entry| &entry.vertices)
+                .any(|v| v.params[3] == density)
+        );
     }
 
     // Project HE scorch onto concrete floor.
@@ -119,13 +126,21 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
         )
         .expect("projected glass chip");
     let glass_vertices = &decals.bullet_ring.back().unwrap().vertices;
-    assert!(glass_vertices.iter().all(|v| v.params == [6.0, glass.opacity, 0.0, glass.variant]));
+    assert!(
+        glass_vertices
+            .iter()
+            .all(|v| v.params == [6.0, glass.opacity, 0.0, glass.variant])
+    );
 
     // Render decals onto headless Vulkan HDR + depth target.
     let (w, h) = (128u32, 128u32);
     let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-decals-hdr"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -136,7 +151,11 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
     });
     let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-decals-depth"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -148,7 +167,11 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
     let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let view = crate::camera::look_at_rh(Vec3::new(0.0, 60.0, 80.0), Vec3::new(0.0, 40.0, -100.0), Vec3::Y);
+    let view = crate::camera::look_at_rh(
+        Vec3::new(0.0, 60.0, 80.0),
+        Vec3::new(0.0, 40.0, -100.0),
+        Vec3::Y,
+    );
     let proj = crate::camera::perspective_rh(60_f32.to_radians(), 1.0, 2.0, 2000.0);
     decals.prepare(
         &gpu.queue,
@@ -165,9 +188,11 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
         },
     );
 
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("test-decals-enc"),
-    });
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test-decals-enc"),
+        });
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("test-decals-pass"),
@@ -264,7 +289,10 @@ fn bvh_triangle_decal_clipping_never_overhangs_stair_risers() {
         Vec3::new(10.0, 17.0, 1.0),
         |_| visited += 1,
     );
-    assert!(visited >= 2, "expected upper tread triangles to be visited, got {visited}");
+    assert!(
+        visited >= 2,
+        "expected upper tread triangles to be visited, got {visited}"
+    );
 
     // Project a large 60x60 blood decal right near the edge of the upper stair tread (z = -5).
     // Without triangle clipping it would overhang z = 0..+25 over the drop; with clipping every
@@ -281,7 +309,10 @@ fn bvh_triangle_decal_clipping_never_overhangs_stair_risers() {
         [0.0, 0.0, 0.5, 1.0],
         None,
     );
-    assert!(!indices.is_empty(), "clipped upper tread should emit triangles");
+    assert!(
+        !indices.is_empty(),
+        "clipped upper tread should emit triangles"
+    );
     for v in &verts {
         assert!(
             (v.pos[1] - (16.0 + DECAL_NORMAL_OFFSET)).abs() < 1e-3,
@@ -307,7 +338,10 @@ fn blood_coverage_threshold_aging_and_decal_sizing_match_baseline() {
     assert_eq!(eval_blood_coverage(0.50, 15.0, 0.99, 0.0, 0.0), 0.0);
     assert_eq!(eval_blood_coverage(0.86, 15.0, 0.99, 0.0, 0.0), 0.0);
     let mid = eval_blood_coverage(0.94, 15.0, 0.99, 0.0, 0.0);
-    assert!((mid - 0.25).abs() < 1e-4, "expected (0.08*6.25)^2 = 0.25, got {mid}");
+    assert!(
+        (mid - 0.25).abs() < 1e-4,
+        "expected (0.08*6.25)^2 = 0.25, got {mid}"
+    );
     // At alpha = 1.0: ((1.0 - 0.86) * 6.25)^2 = 0.875^2 = 0.765625.
     let peak = eval_blood_coverage(1.0, 15.0, 0.99, 0.0, 0.0);
     assert!(
@@ -368,4 +402,39 @@ fn blood_coverage_threshold_aging_and_decal_sizing_match_baseline() {
     assert!(b2.is_none(), "duplicate 15u grid cell should be skipped");
     assert!(b3.is_some());
     assert_eq!(decals.detailed_counts().3, 2);
+}
+
+#[test]
+fn incremental_decal_emission_matches_round_rebuild_regardless_of_event_index() {
+    let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let bvh = sample_room_bvh();
+    let shots = [
+        (Vec3::new(0.0, 50.0, 20.0), Vec3::new(0.0, 50.0, -100.0)),
+        (Vec3::new(30.0, 40.0, 20.0), Vec3::new(30.0, 40.0, -100.0)),
+        (Vec3::new(-20.0, 60.0, 20.0), Vec3::new(-25.0, 55.0, -100.0)),
+    ];
+    let emit = |decals: &mut WorldDecalSystem, first_index: u32| {
+        for (index, &(start, end)) in (first_index..).zip(&shots) {
+            decals.add_bullet_impact(&bvh, start, end, None, index);
+            let victim = end + Vec3::new(0.0, 6.0, 30.0);
+            decals.add_blood_splatter(&bvh, victim, Vec3::NEG_Z, 100.0, true, true, index);
+        }
+    };
+    let mut rebuilt = WorldDecalSystem::new_procedural(&gpu, 1);
+    rebuilt.begin_round_rebuild();
+    emit(&mut rebuilt, 0);
+    rebuilt.end_round_rebuild();
+    let mut incremental = WorldDecalSystem::new_procedural(&gpu, 1);
+    emit(&mut incremental, 1_000);
+
+    let dump = |d: &WorldDecalSystem| {
+        format!(
+            "{:?}
+{:?}",
+            d.bullet_ring, d.blood_ring
+        )
+    };
+    assert_eq!(rebuilt.bullet_ring.len(), shots.len());
+    assert!(!rebuilt.blood_ring.is_empty());
+    assert_eq!(dump(&rebuilt), dump(&incremental));
 }

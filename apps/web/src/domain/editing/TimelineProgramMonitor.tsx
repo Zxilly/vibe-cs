@@ -315,7 +315,7 @@ export function TimelineProgramMonitor({
                 target={entry.key === activeCameraKey}
                 presented={storyOutputEnabled && entry.key === presentedCamera?.key}
                 timelineTimeSeconds={targetTimelineTime} readTimelineTime={readTimelineTime}
-                playing={playing} seekRevision={seekRevision}
+                playing={playing} playbackRate={playbackRate} seekRevision={seekRevision}
                 projectWidth={project.document.width} projectHeight={project.document.height}
                 onReady={() => {
                   if (targetCameraKeyRef.current !== entry.key) return;

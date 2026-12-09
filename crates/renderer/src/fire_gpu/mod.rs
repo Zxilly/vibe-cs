@@ -15,7 +15,7 @@
 //!      with premultiplied alpha (`One`, `OneMinusSrcAlpha`, `cover = 0.45`) AFTER the additive core,
 //!      running CS2's exact `outline_gradient` (Molotov deep blue -> purple/violet -> crimson ->
 //!      orange -> gold -> cream; Incendiary cyan -> sulfur gold -> pale gold).
-//! - Smoke proximity attenuation & dynamic flickering point lights for `shadows_gpu`.
+//! - Smoke bloom interaction via `SmokeBloomSlot`. Dynamic point lights are intentionally not emitted (removed in 171de6cc; guarded by `tests.rs`).
 
 mod emit_incendiary;
 mod emit_molotov;

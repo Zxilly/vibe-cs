@@ -38,6 +38,8 @@ mod tests_smoke;
 mod tests_smoke_gpu;
 #[cfg(test)]
 mod tests_vulkan;
+#[cfg(test)]
+mod tests_local_bias;
 mod types;
 mod uniforms;
 

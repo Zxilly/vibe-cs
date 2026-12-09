@@ -14,7 +14,7 @@ struct SaoUniforms {
     view_ray: vec4<f32>,
     // Framebuffer-space [x, y, width, height] of the projected viewport.
     viewport: vec4<f32>,
-    // [strength, depth_key_scale, blur_stride, 0.0]
+    // [strength, depth_key_scale, blur_stride, inv_depth_key_range]
     params: vec4<f32>,
 };
 
@@ -45,7 +45,8 @@ fn view_depth(raw_d: f32) -> f32 {
 }
 
 fn depth_key(z: f32) -> f32 {
-    return clamp(abs(z) * 0.0002, 0.0, 1.0);
+    // Per-layer key range keeps far world geometry below the 1.0 sky sentinel.
+    return clamp(abs(z) * sao.params.w, 0.0, 0.999);
 }
 
 fn depth_weight(tap_key: f32, center_key: f32) -> f32 {

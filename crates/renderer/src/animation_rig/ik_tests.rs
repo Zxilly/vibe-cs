@@ -120,3 +120,25 @@ fn foot_ik_ignores_misses_and_out_of_range_hits() {
     assert!(player_world.abs_diff_eq(SOURCE_TO_WORLD_MAT, 1e-6));
     assert!(world.iter().zip(&before).all(|(a, b)| a.abs_diff_eq(*b, 1e-6)));
 }
+
+#[test]
+fn foot_ik_reports_applied_pelvis_offset_for_ragdoll_handoff() {
+    let (parents, index, mut world) = leg_skeleton();
+    let legs = legs(&parents, &index);
+    let mut player_world = SOURCE_TO_WORLD_MAT;
+    let ground = |column: Vec3| Some(if column.z < 0.0 { -6.0 } else { 2.0 });
+    let pelvis = plant_feet(&legs, &mut world, &mut player_world, 0.0, ground);
+    assert!((pelvis + 6.0).abs() < EPS, "reported pelvis drop: {pelvis}");
+    assert!((player_world.w_axis.y - pelvis).abs() < EPS, "matches the rendered root");
+
+    let mut untouched = SOURCE_TO_WORLD_MAT;
+    let none = plant_feet(&[None, None], &mut world, &mut untouched, 0.0, |_| Some(-6.0));
+    assert!(none.abs() < EPS && untouched.abs_diff_eq(SOURCE_TO_WORLD_MAT, 1e-6));
+}
+
+#[test]
+fn ragdoll_handoff_pelvis_offset_defaults_to_zero_without_live_state() {
+    let mut manager = super::PlayerAnimManager::new();
+    manager.record_live_pelvis_offset("ghost", 64.0, -8.0);
+    assert!(manager.last_live_pelvis_offset("ghost", 64.0, 64.0).abs() < EPS);
+}

@@ -117,10 +117,11 @@ impl PostProcessStack {
 
         let targets = slot.targets.as_ref().expect("SAO targets prepared");
         let p = inputs.projection.to_cols_array_2d();
-        let (radius, bias, depth_key_scale, blur_stride) = match layer {
-            SaoLayer::World => (24.0, 0.55, 2000.0, 2.0),
-            SaoLayer::Viewmodel => (3.5, 0.05, 8000.0, 1.0),
+        let (radius, bias, blur_stride) = match layer {
+            SaoLayer::World => (24.0, 0.55, 2.0),
+            SaoLayer::Viewmodel => (3.5, 0.05, 1.0),
         };
+        let (depth_key_scale, inv_depth_key_range) = sao_depth_key_params(layer);
         let uniforms = SaoUniforms {
             depth_proj: [
                 inputs.z_near,
@@ -135,7 +136,12 @@ impl PostProcessStack {
                 p[2][1] / p[1][1],
             ],
             viewport: inputs.viewport.map(|value| value as f32),
-            params: [inputs.strength, depth_key_scale, blur_stride, 0.0],
+            params: [
+                inputs.strength,
+                depth_key_scale,
+                blur_stride,
+                inv_depth_key_range,
+            ],
         };
         queue.write_buffer(&targets.uniforms, 0, bytemuck::bytes_of(&uniforms));
     }
@@ -180,4 +186,15 @@ impl PostProcessStack {
         );
         Some(&targets.lighting_bg)
     }
+}
+
+/// Bilateral depth-key parameters `(weight_scale, 1 / key_range)` per SAO layer.
+/// Keys are `z / range` so world depths up to 24000u stay below the 1.0 sky sentinel,
+/// and the blur weight reaches zero at a fixed view-space delta: 2.5u world, 0.625u viewmodel.
+pub(crate) fn sao_depth_key_params(layer: SaoLayer) -> (f32, f32) {
+    let (range, cutoff) = match layer {
+        SaoLayer::World => (24_000.0_f32, 2.5_f32),
+        SaoLayer::Viewmodel => (128.0_f32, 0.625_f32),
+    };
+    (range / cutoff, 1.0 / range)
 }

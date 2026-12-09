@@ -190,19 +190,22 @@ pub(super) fn apply_left_hand_ik(rig: &AnimRig, world: &mut [Mat4], grip: Mat4) 
 /// position (or `None` on a miss). `hull_floor_y` is the renderer-world Y of `m_vecOrigin` (hull
 /// bottom). The pelvis drops to the lower supporting foot and the higher foot is lifted through its
 /// leg chain; foot orientation is preserved.
+///
+/// Returns the pelvis offset applied to `pose.player_world` (renderer-world Y == Source Z) so the
+/// ragdoll handoff can launch from the height the last live frame was actually rendered at.
 pub fn plant_feet_on_ground(
     rig: &AnimRig,
     pose: &mut EvaluatedPlayerPose,
     hull_floor_y: f32,
     ground_height: impl Fn(Vec3) -> Option<f32>,
-) {
+) -> f32 {
     plant_feet(
         &rig.legs,
         &mut pose.world_bones,
         &mut pose.player_world,
         hull_floor_y,
         ground_height,
-    );
+    )
 }
 
 /// Rig-independent core of [`plant_feet_on_ground`] over `[left, right]` leg chains.
@@ -212,7 +215,7 @@ pub(super) fn plant_feet(
     player_world: &mut Mat4,
     hull_floor_y: f32,
     ground_height: impl Fn(Vec3) -> Option<f32>,
-) {
+) -> f32 {
     let mut offsets = [None::<f32>; 2];
     for (slot, leg) in legs.iter().enumerate() {
         let Some(leg) = leg else { continue };
@@ -226,7 +229,7 @@ pub(super) fn plant_feet(
         offsets[slot] = Some(offset);
     }
     let Some(lowest) = offsets.iter().flatten().copied().reduce(f32::min) else {
-        return;
+        return 0.0;
     };
     let pelvis = lowest.clamp(-FOOT_IK_MAX_PELVIS_DROP, FOOT_IK_MAX_PELVIS_RAISE);
     player_world.w_axis.y += pelvis;
@@ -243,4 +246,5 @@ pub(super) fn plant_feet(
         let (_, rotation, _) = ankle.to_scale_rotation_translation();
         apply_two_bone_ik(world_bones, leg, target, Some(rotation));
     }
+    pelvis
 }

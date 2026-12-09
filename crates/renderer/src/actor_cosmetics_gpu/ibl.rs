@@ -33,13 +33,13 @@ impl std::fmt::Debug for ActorIblResources {
 }
 
 impl ActorIblResources {
-    /// Creates 1脳1 fallback BRDF LUT and IBL resources so actor shaders work with no map loaded.
+    /// Creates 1x1 fallback BRDF LUT and IBL resources so actor shaders work with no map loaded.
     #[must_use]
     pub fn fallback(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
         Self::upload(device, queue, None, None, 5.0)
     }
 
-    /// Uploads a map's [`NativeLocalIbl`] and [`NativeBrdfLut`] (falling back to 1脳1 placeholders
+    /// Uploads a map's [`NativeLocalIbl`] and [`NativeBrdfLut`] (falling back to 1x1 placeholders
     /// when absent) for 1:1 split-sum BRDF + local parallax IBL shading on actors and viewmodels.
     #[must_use]
     pub fn upload(

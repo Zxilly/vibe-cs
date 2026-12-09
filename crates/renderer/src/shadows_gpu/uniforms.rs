@@ -112,7 +112,7 @@ pub struct ShadowSystemUniforms {
     pub sun_cascade_matrices: [[[f32; 4]; 4]; MAX_SUN_CASCADES],
     /// Per-cascade `[texel_world_size, texel_world_size / depth_range, active_uv_scale, resolution_px]`.
     pub sun_cascade_params: [[f32; 4]; MAX_SUN_CASCADES],
-    /// `xyz` = unit vector toward sun (Y-up), `w` = `tan(angular_diameter / 4)` PCSS penumbra slope.
+    /// `xyz` = unit vector toward sun (Y-up), `w` = `tan(angular_diameter / 2)` PCSS penumbra radius slope.
     pub sun_dir_penumbra: [f32; 4],
     /// `xyz` = light-space right basis, `w` = sun mode (`0=Off`, `1=Fast`, `2=Full`).
     pub sun_right_mode: [f32; 4],

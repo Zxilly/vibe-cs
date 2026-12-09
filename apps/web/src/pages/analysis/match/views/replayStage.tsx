@@ -13,6 +13,7 @@ import {
 } from '../../../../domain/map';
 import { ReplayCanvas, type ReplayLayerVisibility } from '../../../../domain/map/ReplayCanvas';
 import type { ReplaySlice } from '../../../../domain/map/replayModel';
+import type { ReplaySourceRef } from '../../../../domain/scene3d/nativeScene3d';
 import { Scene3DView } from '../../../../domain/scene3d/Scene3DView';
 import type { Scene3DMode } from '../../../../domain/scene3d/types';
 import type { MatchViewProps } from '../viewContract';
@@ -48,11 +49,13 @@ export interface ReplayStageProps {
   readonly onRetryReplay: () => void;
   readonly onShowFullMatch: () => void;
   readonly selectedDuel: Engagement | null;
-  readonly slice: ReplaySlice | null;
+  readonly sceneSlice: ReplaySlice | null;
+  readonly replaySource: ReplaySourceRef | null;
   readonly sceneRounds: ComponentProps<typeof Scene3DView>['rounds'];
   readonly effectiveTick: number | null;
   readonly readLiveTick: () => number;
   readonly playing: boolean;
+  readonly playbackRate: number;
   readonly seekRevision: number;
   readonly sceneMode: Scene3DMode;
   readonly onSceneModeChange: (mode: Scene3DMode) => void;
@@ -90,11 +93,13 @@ export function ReplayStage({
   onRetryReplay,
   onShowFullMatch,
   selectedDuel,
-  slice,
+  sceneSlice,
+  replaySource,
   sceneRounds,
   effectiveTick,
   readLiveTick,
   playing,
+  playbackRate,
   seekRevision,
   sceneMode,
   onSceneModeChange,
@@ -103,7 +108,7 @@ export function ReplayStage({
   sceneResetToken,
   onSceneRendererReadyChange,
 }: ReplayStageProps) {
-  const sceneReplay = slice ?? EMPTY_SCENE_REPLAY;
+  const sceneReplay = sceneSlice ?? EMPTY_SCENE_REPLAY;
 
   return (
     <>
@@ -196,16 +201,18 @@ export function ReplayStage({
               <Scene3DView
                 className="min-h-0 flex-1"
                 mapName={mapName}
+                replaySource={replaySource}
+                playbackRate={playbackRate}
                 frames={sceneReplay.frames}
                 heDetonations={sceneReplay.heDetonations}
                 bulletTraces={sceneReplay.bulletTraces}
-                dynamicProps={slice?.dynamicProps}
-                replayEvents={slice ?? undefined}
+                dynamicProps={sceneSlice?.dynamicProps}
+                replayEvents={sceneSlice ?? undefined}
                 rounds={sceneRounds}
                 tick={effectiveTick ?? 0}
                 readTick={readLiveTick}
                 playing={playing} seekRevision={seekRevision}
-                tickRate={slice?.tickRate ?? 64}
+                tickRate={sceneSlice?.tickRate ?? 64}
                 selectedPlayerId={effectivePlayerId}
                 onSelectPlayer={onTogglePlayer}
                 showPlayers={layers.players}

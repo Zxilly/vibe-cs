@@ -4,7 +4,7 @@ use super::{
     WorldDecalSystem,
     bvh::WorldCollisionBvh,
     clip_and_probes::{clip_decal_to_bvh, hash_f32, smoothstep},
-    emit_impacts::push_ring,
+    emit_impacts::{content_seed, push_ring, quantize},
     types::{
         BLOOD_TRACE_DISTANCE, ClippedDecalEntry, DECAL_NORMAL_OFFSET, MAX_BLOOD_DECALS,
         ProjectedDecal, SurfaceHit, SurfaceMaterialKind, WALL_NORMAL_Y_THRESHOLD,
@@ -79,9 +79,17 @@ impl WorldDecalSystem {
         headshot: bool,
         lethal: bool,
         birth_sec: f32,
-        seed: u32,
+        _seed: u32,
     ) -> usize {
         let dir = shot_dir_world.normalize_or_zero();
+        let seed = content_seed(
+            &[
+                quantize(hit_pos_world, 1.0),
+                quantize(dir, 64.0),
+                [damage.to_bits(), u32::from(headshot), u32::from(lethal)],
+            ]
+            .concat(),
+        );
         let count = if lethal {
             (if headshot { 3 } else { 2 }) + usize::from(hash_f32(seed) >= 0.5)
         } else if headshot || damage >= 35.0 {
@@ -107,7 +115,8 @@ impl WorldDecalSystem {
         let mut hits: Vec<Option<SurfaceHit>> = Vec::with_capacity(count);
         for index in 0..count {
             let angle = (azimuth_base + index as f32 / count as f32) * std::f32::consts::TAU;
-            let spread_deg = 4.0 + 6.0 * hash_f32(seed.wrapping_add((index as u32 + 1).wrapping_mul(0x9E37_79B9)));
+            let spread_deg = 4.0
+                + 6.0 * hash_f32(seed.wrapping_add((index as u32 + 1).wrapping_mul(0x9E37_79B9)));
             let spread = spread_deg.to_radians().tan();
             let ray = if dir.length_squared() <= 0.5 {
                 Vec3::NEG_Y
@@ -146,14 +155,14 @@ impl WorldDecalSystem {
         };
 
         let repeated = if let (Some(vid), Some(w)) = (victim_id, wall) {
-            let is_repeat = self
-                .prev_blood_wall_hits
-                .get(vid)
-                .is_some_and(|&(prev_sec, prev_pos)| {
-                    birth_sec >= prev_sec
-                        && (birth_sec - prev_sec) <= 0.45
-                        && w.point.distance_squared(prev_pos) <= 64.0 * 64.0
-                });
+            let is_repeat =
+                self.prev_blood_wall_hits
+                    .get(vid)
+                    .is_some_and(|&(prev_sec, prev_pos)| {
+                        birth_sec >= prev_sec
+                            && (birth_sec - prev_sec) <= 0.45
+                            && w.point.distance_squared(prev_pos) <= 64.0 * 64.0
+                    });
             self.prev_blood_wall_hits
                 .insert(vid.to_owned(), (birth_sec, w.point));
             is_repeat
@@ -164,7 +173,8 @@ impl WorldDecalSystem {
         let mut added = 0usize;
 
         for (index, &ray) in rays.iter().enumerate() {
-            let var_seed = seed.wrapping_add((index as u32).wrapping_mul(0x85EB_CA6B) ^ 0x4F1B_BCDC);
+            let var_seed =
+                seed.wrapping_add((index as u32).wrapping_mul(0x85EB_CA6B) ^ 0x4F1B_BCDC);
             let s = hash_f32(var_seed);
             let hit = hits[index];
             let receive = match hit {
@@ -186,7 +196,8 @@ impl WorldDecalSystem {
                     + if arterial { 14.0 } else { 0.0 }
             };
 
-            let same_as_hit = hit.is_some_and(|h| (h.point - receive.point).length_squared() < 1e-4);
+            let same_as_hit =
+                hit.is_some_and(|h| (h.point - receive.point).length_squared() < 1e-4);
             if index > 0 && !same_as_hit {
                 let mut offset = ray - dir;
                 offset -= receive.normal * offset.dot(receive.normal);
@@ -201,7 +212,8 @@ impl WorldDecalSystem {
             }
 
             let on_floor = floor.is_some();
-            let angle = (s - 0.5) * if index == 0 { 0.8 } else { 2.0 } - std::f32::consts::FRAC_PI_2;
+            let angle =
+                (s - 0.5) * if index == 0 { 0.8 } else { 2.0 } - std::f32::consts::FRAC_PI_2;
             let opacity = if lethal {
                 if index == 0 {
                     0.96
@@ -372,8 +384,8 @@ pub fn eval_blood_coverage(
         let steady = ((a - 0.86) * 6.25).clamp(0.0, 1.0);
         return steady * steady;
     }
-    let spread = (age * (25.0 / 3.0) + (a.powf(0.2) - 1.0) * 24.0 - radial_uv_dist * 2.0)
-        .clamp(0.0, 1.0);
+    let spread =
+        (age * (25.0 / 3.0) + (a.powf(0.2) - 1.0) * 24.0 - radial_uv_dist * 2.0).clamp(0.0, 1.0);
     let dry_t = ((age - 2.0) * 0.125 - a + 1.0).clamp(0.0, 1.0);
     let dry_val = smoothstep(0.0, 1.0, dry_t) * (1.0 + (1.0 - opacity.clamp(0.0, 1.0)) * 0.2);
     let wet_lo = ((a - 1.0 + spread) / (spread + 0.01)).clamp(0.0, 1.0);

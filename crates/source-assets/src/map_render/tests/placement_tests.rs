@@ -180,6 +180,40 @@ fn assembles_aggregate_fragments_with_ordered_transforms_and_per_draw_levels() {
 }
 
 #[test]
+fn coincident_coarse_lod_draws_yield_to_finer_draws_but_isolated_coarse_props_remain() {
+    let aggregate = object([
+        ("m_renderableModel", string("agg.vmdl")),
+        ("m_nLayer", int(0)),
+        (
+            "m_aggregateMeshes",
+            // A prop's LOD0 and LOD1 are different draws in one place; a lone LOD1 prop is not.
+            list([
+                fragment(0, true, 1, 0),
+                fragment(1, true, 2, 0),
+                fragment(1, true, 2, 0),
+            ]),
+        ),
+        (
+            "m_fragmentTransforms",
+            list([shift(40.0), shift(40.0), shift(500.0)]),
+        ),
+    ]);
+    let mut assets = Assets::new(node(Vec::new(), vec![aggregate]));
+    assets.models.insert(
+        "agg.vmdl".to_owned(),
+        model(vec![draw_call("a.vmat"), draw_call("b.vmat")]),
+    );
+    let render = assets.assemble();
+    let placed = render.batches.iter();
+    let placed = placed.map(|batch| (batch.material.as_str(), batch.positions[0][0]));
+    assert_eq!(
+        placed.collect::<Vec<_>>(),
+        [("a.vmat", 40.0), ("b.vmat", 500.0)]
+    );
+    assert_eq!(render.report.lod_fragments, 1);
+}
+
+#[test]
 fn applies_overrides_before_skins_and_counts_what_it_leaves_out() {
     let skinned = with(scene_object("m.vmdl", IDENTITY), "m_skin", string("red"));
     let hidden = scene_object("m.vmdl", IDENTITY);

@@ -15,11 +15,11 @@ mod lifecycle;
 mod mount_select;
 mod post_readback;
 mod render_pass;
+pub(crate) mod replay_playback;
 mod round_decals;
 mod session;
 mod smoke_fields;
 mod snapshot_ingest;
-mod snapshot_interp;
 mod shadows_viewmodel_stage;
 mod surface;
 mod targets;
@@ -48,11 +48,12 @@ use crate::{
     map_gpu::GpuMapScene,
     map_lighting_gpu::{BatchVisibilityResult, GpuMapLighting},
     pipelines::PipelineSet,
+    ragdoll::RagdollPhysicsSpec,
     scene::{cutaway_clip_plane, is_pov_mode},
     shadows_gpu::{ShadowActorRenderList, ShadowCosmeticDraw, ShadowSystem},
 };
 
-use self::{cosmetics::resolve_model_ref_parts, snapshot_interp::presentation_camera};
+use self::cosmetics::resolve_model_ref_parts;
 pub use self::{
     session::ViewportSession,
     upscale::{FsrMode, UpscalerMethod},
@@ -83,6 +84,8 @@ pub struct NativeSceneEngine {
     /// Shared immutable animation rig. `Arc` so per-frame actor evaluation can hold it while
     /// mutating `self` without deep-cloning the whole kit (clips, skeleton, weapon tables) every frame.
     pub(super) anim_rig: Option<Arc<AnimRig>>,
+    pub(super) ct_ragdoll_physics: Option<RagdollPhysicsSpec>,
+    pub(super) t_ragdoll_physics: Option<RagdollPhysicsSpec>,
     pub(super) default_ct_agent: Option<GpuCosmeticModel>,
     pub(super) default_t_agent: Option<GpuCosmeticModel>,
     pub(super) default_weapons: HashMap<String, GpuCosmeticModel>,
@@ -178,6 +181,7 @@ impl NativeSceneEngine {
         let t_frame_start = Instant::now();
         let mut stage_marks = [t_frame_start; 8];
         let _ = self.ensure_viewport(viewport_id);
+        self.refresh_replay_snapshot(viewport_id, t_frame_start, live_present);
 
         // ── 1. Step camera, compute render/output dimensions, aperture & mode ──
         let (output_w, output_h) = upscale::clamp_viewport_dims(css_width, css_height, 2);
@@ -194,18 +198,11 @@ impl NativeSceneEngine {
             elapsed_sec,
             is_pov,
             camera_mode,
-            projection,
         ) = {
-            let collision = self.map.as_ref().map(|map| &map.collision_bvh);
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             session.elapsed_sec += dt_sec;
-            let (projection, camera_dt) = if live_present {
-                session.project_snapshot(t_frame_start, dt_sec, collision)
-            } else {
-                (None, dt_sec)
-            };
-            if camera_dt > 0.0 {
-                session.camera.step_damping(camera_dt);
+            if dt_sec > 0.0 {
+                session.camera.step_damping(dt_sec);
             }
 
             let (render_w, render_h) = session.quality.render_dims(output_w, output_h);
@@ -220,8 +217,7 @@ impl NativeSceneEngine {
             session.last_aspect = aperture.scene_aspect;
             session.last_aperture = aperture.uv;
 
-            let camera_offset = projection.as_ref().map_or(glam::Vec3::ZERO, |p| p.camera_delta);
-            let mut cam = presentation_camera(&session.camera, aperture.scene_aspect, camera_offset);
+            let mut cam = session.camera.matrices(aperture.scene_aspect);
             let cam_unjit = cam;
             if session.quality.temporal_upscaler_active() {
                 let key = jitter::HistoryKey {
@@ -254,7 +250,6 @@ impl NativeSceneEngine {
                 session.elapsed_sec,
                 is_pov,
                 session.camera.mode,
-                projection,
             )
         };
 
@@ -306,7 +301,7 @@ impl NativeSceneEngine {
         let vfx = self.prepare_vfx_stage(
             viewport_id,
             &snapshot,
-            projection.as_ref().map_or(snapshot.tick, |p| p.source_tick),
+            snapshot.tick,
             &actors.player_muzzle_transforms,
             &mut actors.emitted_mag_drops,
             actors.is_new_events_window,
@@ -455,11 +450,6 @@ impl NativeSceneEngine {
             &vm.pov_overlay_state,
         );
         self.actor_prep.recycle(actors);
-        if let Some(projected) = projection {
-            drop(snapshot);
-            self.sessions.get_mut(viewport_id).expect("session exists")
-                .restore_snapshot(projected.source_tick);
-        }
         (encoder, output_w, output_h, t_frame_start, t_encode_start, stage_marks)
     }
 

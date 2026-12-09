@@ -76,6 +76,10 @@ impl NativeSceneEngine {
                 &session.anim_manager,
                 &session.camera.recorded_deaths,
                 &rig_clone,
+                [
+                    self.ct_ragdoll_physics.as_ref(),
+                    self.t_ragdoll_physics.as_ref(),
+                ],
                 surface
                     .as_ref()
                     .map(|s| s as &dyn crate::ragdoll::RagdollSurfaceQuery),
@@ -148,7 +152,7 @@ impl NativeSceneEngine {
 
                 // Foot IK: probe the visual floor under each ankle, drop the pelvis to the lower
                 // supporting foot, and lift the higher foot through its leg chain (slopes/stairs).
-                if player.on_ground
+                let pelvis_offset = if player.on_ground
                     && player.alive
                     && !player.on_ladder
                     && let Some(bvh) = self.map.as_ref().map(|m| &m.collision_bvh)
@@ -158,7 +162,16 @@ impl NativeSceneEngine {
                     plant_feet_on_ground(&rig_clone, &mut pose, hull_floor_y, |column| {
                         bvh.ground_below(column, FOOT_IK_PROBE_RANGE, FOOT_IK_PROBE_RANGE)
                             .map(|hit| hit.point.y)
-                    });
+                    })
+                } else {
+                    0.0
+                };
+                // Keep the rendered pelvis height so the ragdoll launch never pops vertically.
+                if player.alive {
+                    let session = self.sessions.get_mut(viewport_id).expect("session exists");
+                    session
+                        .anim_manager
+                        .record_live_pelvis_offset(&player.id, tick, pelvis_offset);
                 }
 
                 // Forward `WPN_DROP_MAG` clip events into `CombatFxSystem`.

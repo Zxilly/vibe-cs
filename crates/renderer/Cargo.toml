@@ -8,8 +8,10 @@ description = "Native Vulkan/DX12 wgpu 3D renderer for Vibe CS"
 
 [dependencies]
 bytemuck.workspace = true
+flate2.workspace = true
 glam.workspace = true
 png.workspace = true
+rapier3d.workspace = true
 rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true

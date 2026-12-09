@@ -324,3 +324,30 @@ fn legacy_kits_may_take_the_masks_of_their_paint() {
     // The paint's masks (red) pick colour 1 over the body's (none).
     assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0][..3], [0, 0, 255]);
 }
+
+#[test]
+fn per_colour_paint_roughness_stands_in_for_a_missing_scalar() {
+    use super::super::{
+        composite::Recipe,
+        recipe::{Params, Value},
+    };
+    // sp_tape_urban: F_ROUGHNESS_PER_COLOR 1, g_vPaintRoughness 0.6 x4 and
+    // no g_flPaintRoughness, so the base weapon roughness must not show.
+    let paint = |numbers: &[(&str, Vec<f32>)]| {
+        let mut params: Params = ["g_tColor", "g_tWear", "g_tGrunge"]
+            .into_iter()
+            .map(|name| (name.to_owned(), Value::Text(name.to_owned())))
+            .collect();
+        for (name, values) in numbers {
+            params.insert((*name).to_owned(), Value::Numbers(values.clone()));
+        }
+        Recipe::read(&params).ok().flatten().expect("a solid paint")
+    };
+    let scalar = paint(&[("g_flPaintRoughness", vec![0.6])]);
+    let per_colour = paint(&[
+        ("F_ROUGHNESS_PER_COLOR", vec![1.0]),
+        ("g_vPaintRoughness", vec![0.6; 4]),
+    ]);
+    assert_eq!(per_colour, scalar);
+    assert_ne!(paint(&[("g_vPaintRoughness", vec![0.6; 4])]), scalar);
+}

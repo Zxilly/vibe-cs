@@ -74,6 +74,10 @@ export interface PendingRenderSnapshot {
   readonly snapshot: NativeSceneFrameSnapshot;
 }
 
+export interface NativeReplayReadback {
+  readonly tick: number | null;
+}
+
 export interface UseViewportCanvasPumpParams {
   readonly api: NativeScene3DApi;
   readonly shouldRender: boolean;
@@ -81,6 +85,8 @@ export interface UseViewportCanvasPumpParams {
   readonly surfaceVisible?: boolean;
   readonly onFramePresentedRef: RefObject<((tick: number) => void) | undefined>;
   readonly takePendingSnapshotRef?: RefObject<(() => PendingRenderSnapshot | null) | undefined>;
+  readonly nativeReplay?: boolean;
+  readonly replayReadbackRef?: RefObject<NativeReplayReadback | null>;
 }
 
 export interface ViewportCanvasPumpHandle {
@@ -97,6 +103,8 @@ export function useViewportCanvasPump({
   surfaceVisible = true,
   onFramePresentedRef,
   takePendingSnapshotRef,
+  nativeReplay = false,
+  replayReadbackRef,
 }: UseViewportCanvasPumpParams): ViewportCanvasPumpHandle {
   const [viewportId] = useState(allocateViewportId);
 
@@ -104,6 +112,8 @@ export function useViewportCanvasPump({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const sizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const surfaceReadyRef = useRef<boolean>(false);
+  const surfaceAttachingRef = useRef(false);
+  const nativeReplayRef = useRef(nativeReplay);
   const lastSurfaceKeyRef = useRef<string>('');
   const surfaceRevisionRef = useRef(0);
   const pumpRef = useRef<{
@@ -128,11 +138,12 @@ export function useViewportCanvasPump({
     shouldRenderRef.current = shouldRender;
     loadingMapRef.current = loadingMap;
     surfaceVisibleRef.current = surfaceVisible;
+    nativeReplayRef.current = nativeReplay;
   });
 
   const syncNativeSurface = useCallback((force = false) => {
     const syncFn = api.syncSurface;
-    if (!api.available || syncFn === undefined || api.presentFrame === undefined) {
+    if (!api.available || syncFn === undefined || (!nativeReplayRef.current && api.presentFrame === undefined)) {
       surfaceReadyRef.current = false;
       return;
     }
@@ -142,6 +153,7 @@ export function useViewportCanvasPump({
       surfaceVisibleRef.current &&
       shouldRenderRef.current &&
       !loadingMapRef.current &&
+      (!nativeReplayRef.current || (!document.hidden && replayReadbackRef?.current != null)) &&
       el !== null &&
       dims.width >= 2 &&
       dims.height >= 2;
@@ -154,26 +166,31 @@ export function useViewportCanvasPump({
     const revision = ++surfaceRevisionRef.current;
     if (!wantVisible || rect === null) {
       surfaceReadyRef.current = false;
+      surfaceAttachingRef.current = false;
       void syncFn(viewportId, 0, 0, 0, 0, false, []).catch(() => undefined);
       return;
     }
+    surfaceAttachingRef.current = !surfaceReadyRef.current;
     void syncFn(viewportId, rect.x, rect.y, rect.width, rect.height, true, rect.occluders)
       .then((ready) => {
         if (pumpRef.current.disposed || surfaceRevisionRef.current !== revision) return;
         const wasReady = surfaceReadyRef.current;
         surfaceReadyRef.current = ready;
-        if (ready && !wasReady) {
+        surfaceAttachingRef.current = false;
+        if (nativeReplayRef.current || (ready && !wasReady)) {
           requestRenderRef.current();
         }
       })
       .catch((err) => {
         if (pumpRef.current.disposed || surfaceRevisionRef.current !== revision) return;
         surfaceReadyRef.current = false;
+        surfaceAttachingRef.current = false;
+        if (nativeReplayRef.current) requestRenderRef.current();
         if (typeof console !== 'undefined' && typeof console.warn === 'function') {
           console.warn('[scene3d] native swapchain surface sync failed; falling back to canvas readback:', err);
         }
       });
-  }, [api, viewportId]);
+  }, [api, viewportId, replayReadbackRef]);
 
   // Register and dispose this viewport session independently without unloading the shared GPU map.
   useEffect(() => {
@@ -190,6 +207,7 @@ export function useViewportCanvasPump({
       pump.retry = null;
       surfaceRevisionRef.current += 1;
       surfaceReadyRef.current = false;
+      surfaceAttachingRef.current = false;
       if (api.available) {
         void api.destroyViewport(viewportId);
       }
@@ -206,6 +224,23 @@ export function useViewportCanvasPump({
         pump.dirty = false;
         const { width, height } = sizeRef.current;
         if (!shouldRenderRef.current || loadingMapRef.current || width < 2 || height < 2) break;
+        if (nativeReplayRef.current) {
+          // Attached replay surfaces are always driven by Rust. A hidden prewarm slot can
+          // still read one already-evaluated frame to complete a Program Monitor handoff.
+          const readback = replayReadbackRef?.current;
+          if (document.hidden || surfaceReadyRef.current || surfaceAttachingRef.current || readback?.tick == null) break;
+          try {
+            const packet = await api.renderFrame(viewportId, width, height);
+            const canvas = canvasRef.current;
+            if (generation === pump.generation && replayReadbackRef?.current === readback
+              && canvas !== null && blitFramePacketToCanvas(canvas, packet)) {
+              onFramePresentedRef.current?.(readback.tick);
+            }
+          } catch {
+            // A subsequent control change or resize can request a new readback.
+          }
+          continue;
+        }
         const pending = takePendingSnapshotRef?.current?.() ?? pump.retry;
         pump.retry = pending;
         const present = api.presentFrame;
@@ -247,14 +282,15 @@ export function useViewportCanvasPump({
     } finally {
       if (generation === pump.generation) pump.inFlight = false;
     }
-  }, [api, viewportId, onFramePresentedRef, takePendingSnapshotRef]);
+  }, [api, viewportId, replayReadbackRef, onFramePresentedRef, takePendingSnapshotRef]);
 
   const requestRender = useCallback(() => {
     const pump = pumpRef.current;
+    if (nativeReplayRef.current && !pump.disposed) syncNativeSurface();
     if (!api.available || pump.disposed || !shouldRenderRef.current || loadingMapRef.current) return;
     pump.dirty = true;
     if (!pump.inFlight) void drainRender().catch(() => undefined);
-  }, [api.available, drainRender]);
+  }, [api.available, drainRender, syncNativeSurface]);
 
   useLayoutEffect(() => {
     requestRenderRef.current = requestRender;
@@ -299,6 +335,7 @@ export function useViewportCanvasPump({
       if (nextW < 2 || nextH < 2) {
         clearPendingResize();
         sizeRef.current = { width: 0, height: 0 };
+        syncNativeSurface();
         return;
       }
 
@@ -384,6 +421,7 @@ export function useViewportCanvasPump({
     const onScrollOrLayout = () => scheduleSurfaceSync();
     window.addEventListener('resize', onWindowResize);
     window.addEventListener('scroll', onScrollOrLayout, true);
+    document.addEventListener('visibilitychange', onScrollOrLayout);
     const mo =
       api.syncSurface !== undefined && typeof MutationObserver !== 'undefined' && typeof document !== 'undefined'
         ? new MutationObserver((records) => {
@@ -427,8 +465,9 @@ export function useViewportCanvasPump({
       mo?.disconnect();
       window.removeEventListener('resize', onWindowResize);
       window.removeEventListener('scroll', onScrollOrLayout, true);
+      document.removeEventListener('visibilitychange', onScrollOrLayout);
     };
-  }, [api.available, api.syncSurface, shouldRender, loadingMap, surfaceVisible, requestRender, syncNativeSurface]);
+  }, [api.available, api.syncSurface, shouldRender, loadingMap, nativeReplay, surfaceVisible, requestRender, syncNativeSurface]);
 
   return {
     viewportId,

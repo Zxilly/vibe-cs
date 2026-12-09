@@ -4,14 +4,10 @@ use std::collections::HashMap;
 use crate::{Kv3Value, Result};
 
 use super::{
+    super::{ModelSkip, WorldVisibility, model::in_lowest_level, streams::Painted},
     Assembler, AssetSource, Placement, Transform,
     assembler::{skin, transform_clusters},
     byte_tint, invalid, is_overlay, items, text, word,
-    super::{
-        ModelSkip, WorldVisibility,
-        model::in_lowest_level,
-        streams::Painted,
-    },
 };
 
 impl<S: AssetSource> Assembler<'_, S> {
@@ -132,6 +128,7 @@ impl<S: AssetSource> Assembler<'_, S> {
         }
 
         let mut transforms = items(aggregate, "m_fragmentTransforms")?.iter();
+        let mut records = Vec::with_capacity(fragments.len());
         for fragment in fragments {
             // Transforms are consumed in order, including by fragments that are
             // then not drawn.
@@ -144,13 +141,29 @@ impl<S: AssetSource> Assembler<'_, S> {
             } else {
                 Transform::IDENTITY
             };
+            let index = draw_index(fragment)?;
+            records.push(LodFragment {
+                setup: setup(fragment)?,
+                levels: mask(fragment)?,
+                bounds: mesh
+                    .draws
+                    .get(index)
+                    .filter(|_| transform.determinant() != 0.0)
+                    .and_then(|draw| world_bounds(transform, &draw.positions)),
+                transform,
+                index,
+            });
+        }
+        let superseded = superseded_levels(&records);
+        for ((fragment, record), superseded) in fragments.iter().zip(&records).zip(superseded) {
+            let (transform, index, levels) = (record.transform, record.index, record.levels);
             if transform.determinant() == 0.0 {
                 self.report.degenerate_placements += 1;
                 continue;
             }
-            let index = draw_index(fragment)?;
-            let levels = mask(fragment)?;
-            if levels != 0 && !in_lowest_level(levels, combined[&(setup(fragment)?, index)]) {
+            if levels != 0
+                && (superseded || !in_lowest_level(levels, combined[&(record.setup, index)]))
+            {
                 self.report.lod_fragments += 1;
                 continue;
             }
@@ -187,4 +200,63 @@ impl<S: AssetSource> Assembler<'_, S> {
         }
         Ok(())
     }
+}
+
+type Bounds = ([f32; 3], [f32; 3]);
+
+struct LodFragment {
+    setup: i64,
+    levels: u64,
+    transform: Transform,
+    index: usize,
+    /// World bounds of a drawable fragment; `None` for degenerate or invalid draws.
+    bounds: Option<Bounds>,
+}
+
+fn world_bounds(transform: Transform, positions: &[[f32; 3]]) -> Option<Bounds> {
+    let mut points = positions.iter().map(|&position| transform.apply(position));
+    let first = points.next()?;
+    Some(points.fold((first, first), |(min, max), point| {
+        (
+            std::array::from_fn(|axis| min[axis].min(point[axis])),
+            std::array::from_fn(|axis| max[axis].max(point[axis])),
+        )
+    }))
+}
+
+/// Coarse LOD draws of one prop are separate draw calls occupying the prop's own space.
+/// A fragment is superseded when a finer level of the same LOD setup coincides with it:
+/// on every axis the bounds overlap by at least half the smaller extent. Props without a
+/// coincident finer fragment keep their finest available level.
+fn superseded_levels(records: &[LodFragment]) -> Vec<bool> {
+    let mut by_setup = HashMap::<i64, Vec<(u32, Bounds)>>::new();
+    for record in records.iter().filter(|record| record.levels != 0) {
+        if let Some(bounds) = record.bounds {
+            by_setup
+                .entry(record.setup)
+                .or_default()
+                .push((record.levels.trailing_zeros(), bounds));
+        }
+    }
+    records
+        .iter()
+        .map(|record| {
+            let (Some(bounds), Some(group)) = (record.bounds, by_setup.get(&record.setup)) else {
+                return false;
+            };
+            let level = record.levels.trailing_zeros();
+            record.levels != 0
+                && group
+                    .iter()
+                    .any(|&(finer, other)| finer < level && coincide(bounds, other))
+        })
+        .collect()
+}
+
+fn coincide((a_min, a_max): Bounds, (b_min, b_max): Bounds) -> bool {
+    (0..3).all(|axis| {
+        let overlap = a_max[axis].min(b_max[axis]) - a_min[axis].max(b_min[axis]);
+        let extent = (a_max[axis] - a_min[axis]).min(b_max[axis] - b_min[axis]);
+        overlap + 1.0 >= 0.5 * extent
+    })
 }

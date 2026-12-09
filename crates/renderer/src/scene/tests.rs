@@ -1,6 +1,92 @@
 //! Unit tests for `scene` snapshot JSON deserialization and cosmetic wire formats.
 
 use super::*;
+use glam::Vec3;
+
+#[test]
+fn deathcam_pulls_inside_a_wall_using_the_map_segment_cast() {
+    use crate::{
+        camera::CameraMode,
+        decals_gpu::{CollisionTriangle, SurfaceMaterialKind, WorldCollisionBvh},
+        ragdoll::ViewportCamera,
+    };
+
+    let vertex = |y, z| Vec3::new(-48.0, y, z);
+    let a = vertex(-100.0, -100.0);
+    let b = vertex(100.0, -100.0);
+    let c = vertex(100.0, 100.0);
+    let d = vertex(-100.0, 100.0);
+    let wall = WorldCollisionBvh::from_triangles(vec![
+        CollisionTriangle::new(a, b, c, true, SurfaceMaterialKind::Concrete),
+        CollisionTriangle::new(a, c, d, true, SurfaceMaterialKind::Concrete),
+    ]);
+    let mut camera = ViewportCamera::default();
+    let first = SceneFrameSnapshot {
+        mode: Some(CameraMode::Pov),
+        selected_player_id: Some("victim".into()),
+        players: vec![RenderPlayerState {
+            id: "victim".into(),
+            alive: false,
+            health: 0,
+            ..Default::default()
+        }],
+        tick_rate: 64.0,
+        ..Default::default()
+    };
+    camera.apply_snapshot_with_deathcam_clip(&first, |_, _| None);
+    assert!(first.deathcam().is_some());
+    let later = SceneFrameSnapshot {
+        mode: Some(CameraMode::Pov),
+        selected_player_id: Some("victim".into()),
+        tick: 64.0,
+        tick_rate: 64.0,
+        ..Default::default()
+    };
+    camera.apply_snapshot_with_deathcam_clip(&later, |from, to| {
+        assert!(from.x > -48.0 && to.x < -48.0);
+        wall.segment_cast(from, to).map(|hit| hit.point)
+    });
+    let clipped = later.deathcam().expect("resolved death camera");
+    let unobstructed =
+        camera_logic::calc_deathcam_view(&first.players[0], None, 1.0, None, |_, _| None);
+    let hit = wall
+        .segment_cast(unobstructed.target, unobstructed.eye)
+        .unwrap();
+    assert!(clipped.eye.x > -48.0 && clipped.eye.x < -34.0);
+    assert!((clipped.eye.distance(hit.point) - 12.0).abs() < 1e-4);
+    assert!(wall.segment_cast(clipped.target, clipped.eye).is_none());
+}
+
+#[test]
+fn deathcam_eases_from_victim_eye_to_full_pullback_in_point_eight_seconds() {
+    let victim = RenderPlayerState {
+        eye_offset_z: Some(58.0),
+        ..Default::default()
+    };
+    let view = |age| {
+        camera_logic::calc_deathcam_view(&victim, Some([400.0, 0.0, 0.0]), age, None, |_, _| None)
+    };
+    let start = view(0.0);
+    assert_eq!(start.eye, follow_camera_target(&victim));
+    let distances = [0.0, 0.2, 0.4, 0.6, 0.8].map(|age| start.eye.x - view(age).eye.x);
+    for (actual, expected) in distances.into_iter().zip([0.0, 17.5, 56.0, 94.5, 112.0]) {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "pullback {actual} != {expected}"
+        );
+    }
+    assert_eq!(view(0.8).eye, view(1.2).eye);
+    assert_eq!(view(0.8).eye.y - view(0.8).target.y, 26.0);
+}
+
+#[test]
+fn deathcam_nearby_ceiling_never_pushes_the_eye_past_the_corpse() {
+    let focus = Vec3::new(3.0, 10.0, 2.0);
+    let desired_eye = focus + Vec3::Y * 32.0;
+    let eye =
+        camera_logic::resolve_deathcam_eye(focus, desired_eye, |_, _| Some(focus + Vec3::Y * 8.0));
+    assert_eq!(eye, focus);
+}
 
 #[test]
 fn kill_event_round_trips_native_ragdoll_fields_in_camel_case() {
@@ -17,10 +103,17 @@ fn kill_event_round_trips_native_ragdoll_fields_in_camel_case() {
     }
     let short: RenderCombatEvent = serde_json::from_value(serde_json::json!({
         "kind": "kill", "tick": 256.0, "victimId": "t1"
-    })).unwrap();
-    assert!(matches!(short, RenderCombatEvent::Kill {
-        force_bone: None, ragdoll_origin: None, impact_position: None, ..
-    }));
+    }))
+    .unwrap();
+    assert!(matches!(
+        short,
+        RenderCombatEvent::Kill {
+            force_bone: None,
+            ragdoll_origin: None,
+            impact_position: None,
+            ..
+        }
+    ));
 }
 
 #[test]

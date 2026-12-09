@@ -314,6 +314,49 @@ fn assembled_into_model_omits_uvs2_when_absent_and_fills_fallback_normals() {
 
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn ragdoll_physics_reads_installed_ct_and_t() {
+    let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+    let pack = store.load_native_actor_pack().unwrap();
+    for (path, physics) in [
+        (&pack.ct_agent.model_path, pack.ct_ragdoll_physics.unwrap()),
+        (&pack.t_agent.model_path, pack.t_ragdoll_physics.unwrap()),
+    ] {
+        let from_path = store.load_native_ragdoll_physics(path).unwrap();
+        assert_eq!(from_path.as_ref(), Some(&physics));
+        let (bodies, joints) = (physics.bodies.len(), physics.joints.len());
+        let pairs = physics.disabled_collision_pairs.len();
+        assert_eq!((bodies, joints, pairs), (15, 14, 14));
+        for required in ["pelvis", "spine_2", "head_0", "arm_upper_l", "leg_lower_r"] {
+            assert!(physics.bodies.iter().any(|body| body.bone_name == required));
+        }
+        let mut capsules = 0;
+        for body in &physics.bodies {
+            assert!(body.mass.is_finite() && body.mass > 0.0);
+            for capsule in &body.capsules {
+                capsules += 1;
+                assert!(capsule.radius.is_finite() && capsule.radius > 0.0);
+                let mut axes = capsule.start.into_iter().zip(capsule.end);
+                assert!(axes.any(|(a, b)| (a - b).abs() > 1e-5));
+            }
+        }
+        assert!(capsules > 0);
+        let valid_range = |[min, max]: [f32; 2]| min.is_finite() && max.is_finite() && min <= max;
+        for joint in &physics.joints {
+            assert!(joint.twist_limit_rad.is_some_and(valid_range));
+            assert!(joint.swing_limit_rad.is_none_or(valid_range));
+        }
+        let spheres: usize = physics.bodies.iter().map(|body| body.spheres.len()).sum();
+        let hulls: usize = physics.bodies.iter().map(|body| body.hull_points.len()).sum();
+        println!("{path}: {bodies} bodies, {joints} joints, {pairs} disabled pairs");
+        println!("  {capsules} capsules, {spheres} spheres, {hulls} hulls");
+    }
+    let ak = &pack.weapons["weapon_ak47"];
+    let ak_physics = store.load_native_ragdoll_physics(&ak.model_path).unwrap();
+    assert!(ak_physics.is_none());
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
     let root = std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL");
     let store = Cs2AssetStore::open(root).expect("open CS2 install");

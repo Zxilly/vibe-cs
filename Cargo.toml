@@ -46,6 +46,7 @@ dunce = "1.0.5"
 ez-ffmpeg = "0.19.3"
 # ez-ffmpeg 0.19 uses ffmpeg-sys-next 8.1; Cargo permits one native FFmpeg link.
 ffmpeg-next = "=8.1.0"
+flate2 = "1.1.10"
 futures-util = "0.3.34"
 fs4 = { version = "1.1.0", features = ["sync"] }
 getrandom = "0.4.3"
@@ -56,6 +57,7 @@ lz4_flex = "0.14.0"
 mime_guess = "2.0.5"
 notify = "8.2.0"
 png = "0.18.1"
+rapier3d = { version = "0.36.1", features = ["enhanced-determinism"] }
 rayon = "1.12.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "multipart", "query", "rustls"] }
 rig-agent = { version = "0.45.0", default-features = false }

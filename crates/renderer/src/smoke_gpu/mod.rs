@@ -5,7 +5,7 @@
 //! and 256² blue-noise ray jitter. Supports:
 //! - Direct demo `smoke_field` RLE voxel keyframes OR procedural 32³ flood-fill expansion.
 //! - CT cool-slate vs T warm-beige dye tinting, smooth bloom-in, and dissipation lifecycle.
-//! - Decompiled CS2 HE blast cavities (200/240/250u, 7s recovery) and bullet ray tunnels (~0.42s re-close).
+//! - Decompiled CS2 HE blast cavities (179/239/250u core/feather/influence, 3.85s re-close) and bullet ray tunnels (20u radius, 1.0s re-close; see `types.rs`).
 //! - Half-resolution volumetric raymarch (`smoke_ray.wgsl`) + depth-aware bilateral resolve
 //!   and premultiplied HDR composite (`smoke_resolve.wgsl`).
 //! - Shadow-caster sphere export (`active_shadow_spheres`) for `shadows_gpu`.

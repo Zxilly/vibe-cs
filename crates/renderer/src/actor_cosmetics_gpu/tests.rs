@@ -406,3 +406,37 @@ fn binds_map_brdf_lut_and_local_ibl_probes_into_actor_pipelines() {
     assert!(!pipelines.active_ibl().has_local_ibl);
     assert!(!pipelines.active_ibl().has_brdf_lut);
 }
+
+#[test]
+fn stattrak_digit_extraction_uses_exact_integer_place_values() {
+    let src = include_str!("../shaders/actor_pbr.wgsl");
+    let start = src
+        .find("FLAG_IS_STATTRAK) != 0u)")
+        .expect("StatTrak branch in fs_main");
+    let end = start
+        + src[start..]
+            .find("let base_tex")
+            .expect("albedo sample after StatTrak");
+    let branch = &src[start..end];
+    // GPU `pow(10.0, k)` = exp2(k * log2(10)) can overshoot 10^k, so floor(300 / 100.00001) = 2.
+    assert!(
+        !branch.contains("pow(10.0"),
+        "StatTrak place value must not use float pow"
+    );
+    assert!(
+        branch.contains("(mat.flags.w / denom) % 10u"),
+        "integer digit extraction"
+    );
+    assert!(
+        branch.contains("100000u, place == 5u"),
+        "6-digit counter place table"
+    );
+
+    // CPU mirror of the shader: atlas slot 0..=5 reads the counter most-significant digit first.
+    let digit = |count: u32, slot: u32| (count / 10u32.pow(5 - slot)) % 10;
+    let read = |count: u32| (0..6).map(|s| digit(count, s)).collect::<Vec<_>>();
+    assert_eq!(read(300), [0, 0, 0, 3, 0, 0]);
+    assert_eq!(read(1000), [0, 0, 1, 0, 0, 0]);
+    assert_eq!(read(999_999), [9, 9, 9, 9, 9, 9]);
+    assert_eq!(read(100_000), [1, 0, 0, 0, 0, 0]);
+}

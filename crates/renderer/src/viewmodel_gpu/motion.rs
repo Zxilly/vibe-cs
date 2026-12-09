@@ -177,8 +177,17 @@ impl ViewmodelMotionState {
     }
 }
 
+/// Fraction of the muzzle -> eye segment the POV muzzle light is pulled back along. The viewmodel
+/// sits below-right of the eye, so every camera-visible face `N` satisfies `N·(eye - p) > 0`; a
+/// light on the bore axis at the muzzle tip lies in the plane of the receiver top / flanks
+/// (`N·L <= 0`, rejected by `evaluate_dynamic_point_lights_pbr`). Pulling it 40% toward the eye
+/// puts it above and camera-side of the receiver so the flash actually reaches gun and gloves.
+pub(super) const POV_MUZZLE_LIGHT_PULLBACK: f32 = 0.4;
+/// World-up lift (Source units) of the POV muzzle light above the pulled-back bore point.
+pub(super) const POV_MUZZLE_LIGHT_LIFT: f32 = 2.0;
+
 /// Builds the warm first-person muzzle light for the POV shooter `fire_age_sec` after the shot,
-/// pulled slightly back toward the eye so the receiver and hands catch the flash.
+/// pulled back toward the eye (and lifted) so the receiver and hands catch the flash.
 #[must_use]
 pub fn pov_muzzle_flash_light(
     muzzle_world: Vec3,
@@ -187,8 +196,9 @@ pub fn pov_muzzle_flash_light(
     suppressed: bool,
     bolt_action: bool,
 ) -> Option<DynamicPointLight> {
-    let toward_eye = (eye_world - muzzle_world).normalize_or_zero();
-    let light_pos = muzzle_world + toward_eye * 0.6 + Vec3::Y * 0.8;
+    let to_eye = eye_world - muzzle_world;
+    let light_pos =
+        muzzle_world + to_eye * POV_MUZZLE_LIGHT_PULLBACK + Vec3::Y * POV_MUZZLE_LIGHT_LIFT;
     let mut light =
         DynamicPointLight::muzzle_flash(light_pos, fire_age_sec, suppressed, bolt_action)?;
     light.color = Vec3::new(1.0, 0.62, 0.24);

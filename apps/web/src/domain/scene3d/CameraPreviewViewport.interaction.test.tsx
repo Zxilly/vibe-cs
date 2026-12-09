@@ -25,9 +25,11 @@ it('uses the exact native plan and samples the owner clock without advancing it'
   let time = 0.25;
   const presented = vi.fn();
   renderInteractive(<CameraPreviewViewport preview={fixture.preview} sourceTimeSeconds={time}
-    readSourceTime={() => time} onFramePresented={presented} />);
+    readSourceTime={() => time} playbackRate={1.5} onFramePresented={presented} />);
   expect(seam.replay).toHaveBeenCalledWith(fixture.preview.replay);
   const scene = seam.scene.mock.lastCall![0] as Parameters<typeof Scene3DView>[0];
+  expect(scene.replaySource).toEqual({ kind: 'run', runId: fixture.preview.replay.producerRunId });
+  expect(scene.playbackRate).toBe(1.5);
   expect(scene.cameraSamples).toBe(fixture.preview.plan.samples);
   expect(scene.cameraDiagnostics).toBe(fixture.preview.plan.diagnostics);
   expect(scene.cameraAspectRatio).toBe(fixture.preview.aspectRatio);

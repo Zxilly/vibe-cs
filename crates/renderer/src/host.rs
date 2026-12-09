@@ -8,7 +8,7 @@ use std::{
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use serde::{Deserialize, Serialize};
@@ -19,6 +19,7 @@ use crate::{
     engine::{NativeSceneEngine, RenderQuality},
     gpu::GpuError,
     host_present::PresentMailbox,
+    replay_store::{NativeReplayStore, ReplayPlaybackControl},
     scene::SceneFrameSnapshot,
 };
 
@@ -38,11 +39,26 @@ pub struct RendererInfo {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CameraInput {
-    Orbit { dx: f32, dy: f32 },
-    Pan { dx: f32, dy: f32 },
-    Zoom { delta: f32 },
-    Move { forward: f32, right: f32, up: f32, dt: f32 },
-    SetMode { mode: CameraMode },
+    Orbit {
+        dx: f32,
+        dy: f32,
+    },
+    Pan {
+        dx: f32,
+        dy: f32,
+    },
+    Zoom {
+        delta: f32,
+    },
+    Move {
+        forward: f32,
+        right: f32,
+        up: f32,
+        dt: f32,
+    },
+    SetMode {
+        mode: CameraMode,
+    },
     Reset,
 }
 
@@ -84,7 +100,21 @@ pub(crate) enum RenderCmd {
     SetSnapshot {
         viewport_id: String,
         snapshot: Box<SceneFrameSnapshot>,
-        arrived: Instant,
+    },
+    LoadReplay {
+        viewport_id: String,
+        store: Arc<NativeReplayStore>,
+    },
+    SetReplayControl {
+        viewport_id: String,
+        control: ReplayPlaybackControl,
+    },
+    UnloadReplay {
+        viewport_id: String,
+    },
+    SetSurfaceSize {
+        viewport_id: String,
+        size: Option<(u32, u32)>,
     },
     CameraInput {
         viewport_id: String,
@@ -109,6 +139,8 @@ pub(crate) enum RenderCmd {
     /// Wakes the render thread to drain the coalesced present mailbox.
     PresentWake,
     GetInfo(Sender<RendererInfo>),
+    #[cfg(all(test, windows))]
+    ReplayTick(String, Sender<Option<f64>>),
     Shutdown,
 }
 
@@ -188,15 +220,18 @@ impl NativeViewportHost {
     }
 
     pub fn has_actors(&self) -> bool {
-        self.actors_loaded.load(std::sync::atomic::Ordering::Acquire)
+        self.actors_loaded
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn has_sprites(&self) -> bool {
-        self.sprites_loaded.load(std::sync::atomic::Ordering::Acquire)
+        self.sprites_loaded
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn has_asset_store(&self) -> bool {
-        self.asset_store_set.load(std::sync::atomic::Ordering::Acquire)
+        self.asset_store_set
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn set_asset_store(&self, store: Arc<Cs2AssetStore>) {
@@ -271,8 +306,50 @@ impl NativeViewportHost {
         let _ = self.tx.send(RenderCmd::SetSnapshot {
             viewport_id,
             snapshot: Box::new(snapshot),
-            arrived: Instant::now(),
         });
+    }
+
+    pub fn load_replay(
+        &self,
+        viewport_id: String,
+        store: Arc<NativeReplayStore>,
+    ) -> Result<(), String> {
+        self.send(RenderCmd::LoadReplay { viewport_id, store })
+    }
+
+    pub fn set_replay_control(
+        &self,
+        viewport_id: String,
+        control: ReplayPlaybackControl,
+    ) -> Result<(), String> {
+        if !control.tick.is_finite() || !control.rate.is_finite() {
+            return Err("invalid replay playback tick or rate".to_owned());
+        }
+        self.send(RenderCmd::SetReplayControl {
+            viewport_id,
+            control,
+        })
+    }
+
+    pub fn unload_replay(&self, viewport_id: String) -> Result<(), String> {
+        self.send(RenderCmd::UnloadReplay { viewport_id })
+    }
+
+    pub fn set_surface_size(&self, viewport_id: String, size: Option<(u32, u32)>) {
+        let _ = self.send(RenderCmd::SetSurfaceSize { viewport_id, size });
+    }
+
+    fn send(&self, command: RenderCmd) -> Result<(), String> {
+        self.tx
+            .send(command)
+            .map_err(|_| "render thread stopped".to_owned())
+    }
+
+    #[cfg(all(test, windows))]
+    pub(crate) fn replay_tick(&self, viewport_id: String) -> Option<f64> {
+        let (reply, rx) = mpsc::channel();
+        self.send(RenderCmd::ReplayTick(viewport_id, reply)).ok()?;
+        rx.recv_timeout(Duration::from_secs(5)).ok().flatten()
     }
 
     pub fn send_camera_input(&self, viewport_id: String, input: CameraInput) {
@@ -343,7 +420,12 @@ impl NativeViewportHost {
     ///
     /// Returns the last asynchronous present failure for this viewport, or an error when the
     /// render thread has stopped.
-    pub fn enqueue_present(&self, viewport_id: &str, width: u32, height: u32) -> Result<(), String> {
+    pub fn enqueue_present(
+        &self,
+        viewport_id: &str,
+        width: u32,
+        height: u32,
+    ) -> Result<(), String> {
         if self.presents.post(viewport_id, width, height)? {
             self.tx
                 .send(RenderCmd::PresentWake)

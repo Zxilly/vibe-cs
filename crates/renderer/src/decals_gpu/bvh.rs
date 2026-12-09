@@ -1,4 +1,6 @@
-use glam::Vec3;
+use std::{ops::ControlFlow, sync::Arc};
+
+use glam::{BVec3, Vec3};
 use vibe_cs_source_assets::{NativeAlphaMode, NativeMapScene};
 
 use super::types::{BVH_LEAF_TRIS, CollisionTriangle, SurfaceHit, SurfaceMaterialKind};
@@ -16,7 +18,10 @@ struct BvhNode {
 /// Fast lightweight BVH spatial index over static map geometry for decal projection,
 /// fire climbing/landing, and 60Hz/90Hz rigid-body physics bounces.
 #[derive(Debug, Clone, Default)]
-pub struct WorldCollisionBvh {
+pub struct WorldCollisionBvh(Arc<BvhStorage>);
+
+#[derive(Debug, Default)]
+struct BvhStorage {
     triangles: Vec<CollisionTriangle>,
     nodes: Vec<BvhNode>,
 }
@@ -75,37 +80,41 @@ impl WorldCollisionBvh {
         }
         let mut nodes = Vec::with_capacity(triangles.len() / 2 + 1);
         let len = triangles.len();
-        build_bvh_node(&mut triangles, &mut nodes, 0, len);
-        Self { triangles, nodes }
+        nodes.push(BvhNode {
+            bmin: Vec3::ZERO,
+            bmax: Vec3::ZERO,
+            start: 0,
+            count: 0,
+        });
+        build_bvh_into(&mut triangles, &mut nodes, 0, 0, len);
+        Self(Arc::new(BvhStorage { triangles, nodes }))
     }
 
     /// Number of indexed collision triangles.
     #[must_use]
     pub fn triangle_count(&self) -> usize {
-        self.triangles.len()
+        self.0.triangles.len()
     }
 
     /// Whether the BVH contains no triangles.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.triangles.is_empty()
+        self.0.triangles.is_empty()
     }
 
     /// Casts a world-space ray from `origin` along unit `dir` up to `max_dist`.
     #[must_use]
     pub fn raycast(&self, origin: Vec3, dir: Vec3, max_dist: f32) -> Option<SurfaceHit> {
-        if self.nodes.is_empty() || max_dist <= 0.0 {
+        let BvhStorage { nodes, triangles } = self.0.as_ref();
+        if nodes.is_empty() || max_dist <= 0.0 {
             return None;
         }
         let dir = dir.normalize_or_zero();
         if dir.length_squared() < 0.5 {
             return None;
         }
-        let inv_dir = Vec3::new(
-            if dir.x.abs() > 1e-8 { 1.0 / dir.x } else { 1e9 },
-            if dir.y.abs() > 1e-8 { 1.0 / dir.y } else { 1e9 },
-            if dir.z.abs() > 1e-8 { 1.0 / dir.z } else { 1e9 },
-        );
+        let parallel = dir.cmpeq(Vec3::ZERO);
+        let inv_dir = Vec3::select(parallel, Vec3::ONE, dir).recip();
 
         let mut best_t = max_dist;
         let mut best_hit: Option<SurfaceHit> = None;
@@ -118,14 +127,14 @@ impl WorldCollisionBvh {
         while sp > 0 {
             sp -= 1;
             let node_idx = stack[sp];
-            let node = &self.nodes[node_idx];
-            if !ray_aabb_hit(origin, inv_dir, node.bmin, node.bmax, best_t) {
+            let node = &nodes[node_idx];
+            if !ray_aabb_hit(origin, inv_dir, parallel, node.bmin, node.bmax, best_t) {
                 continue;
             }
             if node.count > 0 {
                 let start = node.start as usize;
                 let end = start + node.count as usize;
-                for tri in &self.triangles[start..end] {
+                for tri in &triangles[start..end] {
                     if let Some((t, normal)) = intersect_triangle(origin, dir, tri, best_t) {
                         best_t = t;
                         best_hit = Some(SurfaceHit {
@@ -157,7 +166,7 @@ impl WorldCollisionBvh {
         if len <= 1e-4 {
             return None;
         }
-        self.raycast(from, delta / len, len)
+        self.raycast(from, delta / len, len.next_up())
     }
 
     /// Probes downward (`-Y`) from `pos + Y * lift` up to `max_drop` to find walkable ground.
@@ -176,8 +185,49 @@ impl WorldCollisionBvh {
     where
         F: FnMut(&CollisionTriangle),
     {
-        if self.nodes.is_empty() {
-            return;
+        let _ = self.try_visit_triangles(min, max, |tri| {
+            f(tri);
+            ControlFlow::Continue(())
+        });
+    }
+
+    /// Returns up to 4096 structural triangles whose bounds overlap a Source Z-up AABB.
+    /// Slivers under 4 square units (trim bevels, bolts) cannot support a capsule and are
+    /// dropped; when capped, the largest triangles win, ties keeping traversal order.
+    /// Both the query bounds and returned vertices use Source coordinates.
+    #[must_use]
+    pub fn triangles_in_aabb(&self, min: [f32; 3], max: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+        const MAX_LOCAL_TRIANGLES: usize = 4096;
+        const MIN_DOUBLE_AREA: f32 = 2.0 * 4.0;
+        let mut triangles = Vec::new();
+        // Source Y becomes negative world Z, exchanging the lower and upper bounds.
+        let world_min = source_to_world([min[0], max[1], min[2]]);
+        let world_max = source_to_world([max[0], min[1], max[2]]);
+        if !world_min.cmple(world_max).all() {
+            return Vec::new();
+        }
+        self.visit_triangles(world_min, world_max, |tri| {
+            let double_area = (tri.b - tri.a).cross(tri.c - tri.a).length();
+            if double_area >= MIN_DOUBLE_AREA {
+                triangles.push((double_area, [tri.a, tri.b, tri.c].map(|v| [v.x, -v.z, v.y])));
+            }
+        });
+        if triangles.len() > MAX_LOCAL_TRIANGLES {
+            triangles.sort_by(|a, b| b.0.total_cmp(&a.0));
+            triangles.truncate(MAX_LOCAL_TRIANGLES);
+        }
+        triangles.into_iter().map(|(_, tri)| tri).collect()
+    }
+
+    fn try_visit_triangles(
+        &self,
+        min: Vec3,
+        max: Vec3,
+        mut f: impl FnMut(&CollisionTriangle) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        let BvhStorage { nodes, triangles } = self.0.as_ref();
+        if nodes.is_empty() {
+            return ControlFlow::Continue(());
         }
         let mut stack = [0usize; 64];
         let mut sp = 0usize;
@@ -186,17 +236,17 @@ impl WorldCollisionBvh {
 
         while sp > 0 {
             sp -= 1;
-            let node = &self.nodes[stack[sp]];
+            let node = &nodes[stack[sp]];
             if !aabb_intersects(node.bmin, node.bmax, min, max) {
                 continue;
             }
             if node.count > 0 {
                 let start = node.start as usize;
                 let end = start + node.count as usize;
-                for tri in &self.triangles[start..end] {
+                for tri in &triangles[start..end] {
                     let (tmin, tmax) = tri.bounds();
                     if aabb_intersects(tmin, tmax, min, max) {
-                        f(tri);
+                        f(tri)?;
                     }
                 }
             } else {
@@ -209,6 +259,7 @@ impl WorldCollisionBvh {
                 }
             }
         }
+        ControlFlow::Continue(())
     }
 }
 
@@ -220,88 +271,6 @@ fn aabb_intersects(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3) -> bool {
         && a_max.y >= b_min.y
         && a_min.z <= b_max.z
         && a_max.z >= b_min.z
-}
-
-fn build_bvh_node(
-    tris: &mut [CollisionTriangle],
-    nodes: &mut Vec<BvhNode>,
-    start: usize,
-    end: usize,
-) -> usize {
-    let mut bmin = Vec3::splat(f32::INFINITY);
-    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-    let mut cmin = Vec3::splat(f32::INFINITY);
-    let mut cmax = Vec3::splat(f32::NEG_INFINITY);
-
-    for tri in &tris[start..end] {
-        let (tmin, tmax) = tri.bounds();
-        bmin = bmin.min(tmin);
-        bmax = bmax.max(tmax);
-        let c = tri.centroid();
-        cmin = cmin.min(c);
-        cmax = cmax.max(c);
-    }
-
-    let count = end - start;
-    let my_idx = nodes.len();
-    nodes.push(BvhNode {
-        bmin,
-        bmax,
-        start: start as u32,
-        count: count as u32,
-    });
-
-    if count <= BVH_LEAF_TRIS {
-        return my_idx;
-    }
-
-    let extent = cmax - cmin;
-    let axis = if extent.x >= extent.y && extent.x >= extent.z {
-        0
-    } else if extent.y >= extent.z {
-        1
-    } else {
-        2
-    };
-    let axis_span = extent[axis];
-    if axis_span <= 1e-4 {
-        return my_idx;
-    }
-
-    let mid_val = f32::midpoint(cmin[axis], cmax[axis]);
-    let mut split = start;
-    for i in start..end {
-        if tris[i].centroid()[axis] < mid_val {
-            tris.swap(i, split);
-            split += 1;
-        }
-    }
-    if split == start || split == end {
-        split = start + count / 2;
-    }
-
-    // Reserve two contiguous child slots so `left = start`, `right = start + 1`.
-    let left_idx = nodes.len();
-    nodes.push(BvhNode {
-        bmin: Vec3::ZERO,
-        bmax: Vec3::ZERO,
-        start: 0,
-        count: 0,
-    });
-    let right_idx = nodes.len();
-    nodes.push(BvhNode {
-        bmin: Vec3::ZERO,
-        bmax: Vec3::ZERO,
-        start: 0,
-        count: 0,
-    });
-
-    nodes[my_idx].start = left_idx as u32;
-    nodes[my_idx].count = 0;
-
-    build_bvh_into(tris, nodes, left_idx, start, split);
-    build_bvh_into(tris, nodes, right_idx, split, end);
-    my_idx
 }
 
 fn build_bvh_into(
@@ -381,11 +350,21 @@ fn build_bvh_into(
     build_bvh_into(tris, nodes, right_idx, split, end);
 }
 
-fn ray_aabb_hit(origin: Vec3, inv_dir: Vec3, bmin: Vec3, bmax: Vec3, max_t: f32) -> bool {
+fn ray_aabb_hit(
+    origin: Vec3,
+    inv_dir: Vec3,
+    parallel: BVec3,
+    bmin: Vec3,
+    bmax: Vec3,
+    max_t: f32,
+) -> bool {
+    if (parallel & (origin.cmplt(bmin) | origin.cmpgt(bmax))).any() {
+        return false;
+    }
     let t0 = (bmin - origin) * inv_dir;
     let t1 = (bmax - origin) * inv_dir;
-    let tmin = t0.min(t1);
-    let tmax = t0.max(t1);
+    let tmin = Vec3::select(parallel, Vec3::splat(f32::NEG_INFINITY), t0.min(t1));
+    let tmax = Vec3::select(parallel, Vec3::splat(f32::INFINITY), t0.max(t1));
     let enter = tmin.x.max(tmin.y).max(tmin.z).max(0.0);
     let exit = tmax.x.min(tmax.y).min(tmax.z).min(max_t);
     exit >= enter
@@ -432,4 +411,60 @@ fn intersect_triangle(
         n = -n;
     }
     Some((t, n))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn segment_cast_hits_wall_endpoint_on_parallel_slab_boundary() {
+        let bvh = WorldCollisionBvh::from_triangles(vec![CollisionTriangle {
+            a: Vec3::new(0.0, -1.0, 1.0),
+            b: Vec3::new(1.0, 0.0, 1.0),
+            c: Vec3::new(0.0, 1.0, 1.0),
+            normal: Vec3::Z,
+            two_sided: true,
+            material: SurfaceMaterialKind::Concrete,
+        }]);
+        let hit = bvh.segment_cast(Vec3::ZERO, Vec3::Z).unwrap();
+        assert_eq!(hit.point, Vec3::Z);
+    }
+
+    #[test]
+    fn ragdoll_aabb_query_returns_source_triangles_and_caps_large_queries() {
+        let triangle = |x| [[x, 20.0, 30.0], [x + 2.0, 24.0, 30.0], [x, 23.0, 34.0]];
+        let bvh = WorldCollisionBvh::from_triangles(
+            (0..9_000)
+                .map(|i| {
+                    let [a, b, c] = triangle(3.0 * i as f32).map(source_to_world);
+                    CollisionTriangle {
+                        a,
+                        b,
+                        c,
+                        normal: (b - a).cross(c - a).normalize(),
+                        two_sided: true,
+                        material: SurfaceMaterialKind::Concrete,
+                    }
+                })
+                .collect(),
+        );
+
+        assert_eq!(
+            bvh.triangles_in_aabb([5.0, 22.0, 31.0], [6.0, 23.0, 32.0]),
+            [triangle(3.0), triangle(6.0)]
+        );
+        assert_eq!(
+            bvh.triangles_in_aabb([5.0, -24.0, 29.0], [6.0, -20.0, 35.0]),
+            [] as [[[f32; 3]; 3]; 0]
+        );
+        assert_eq!(
+            bvh.triangles_in_aabb([6.0, 20.0, 30.0], [5.0, 24.0, 34.0]),
+            [] as [[[f32; 3]; 3]; 0]
+        );
+        assert_eq!(
+            bvh.triangles_in_aabb([-30_000.0; 3], [30_000.0; 3]).len(),
+            4096
+        );
+    }
 }

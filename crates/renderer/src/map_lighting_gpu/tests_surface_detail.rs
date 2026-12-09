@@ -59,3 +59,69 @@ fn map_full_wgsl_uses_reference_detail_overlay() {
     let features = include_str!("material_features.rs");
     assert!(features.contains("get_tex(ci, false)"), "detail colour must bind a non-sRGB view");
 }
+
+/// `csgo_glass` Snell path exponent `1 / cos_t` with `cos_t = sqrt(1 - sin^2 / ior^2)`.
+fn glass_path_exponent(geom_nov: f32, ior: f32) -> f32 {
+    let ior = if ior >= 1.0 { ior } else { 1.5 };
+    let sin2 = 1.0 - geom_nov * geom_nov;
+    1.0 / (1.0 - sin2 / (ior * ior)).max(0.0).sqrt().max(0.01)
+}
+
+#[test]
+fn glass_path_exponent_matches_reference_default_and_tracks_ior() {
+    for nov in [1.0_f32, 0.7, 0.3, 0.05] {
+        let sin2 = 1.0 - nov * nov;
+        let reference = 1.0 / (1.0 - (4.0 / 9.0) * sin2).max(0.0).sqrt().max(0.01);
+        assert!((glass_path_exponent(nov, 1.5) - reference).abs() < 1e-5, "{nov}");
+        assert!((glass_path_exponent(nov, 0.0) - reference).abs() < 1e-5, "unset IOR falls back to 1.5");
+        assert!(glass_path_exponent(nov, 2.4) <= glass_path_exponent(nov, 1.5) + 1e-6);
+    }
+    assert!((glass_path_exponent(1.0, 1.33) - 1.0).abs() < 1e-6);
+}
+
+#[test]
+fn fancy_water_depth_cap_is_authored_in_metres() {
+    // `g_flWaterMaxDepth = 0.5` caps the measured Source-unit column at 50 units, not 1.
+    let cap = |measured: f32, max_depth_m: f32| measured.min(max_depth_m * 100.0);
+    assert!((cap(40.0, 0.5) - 40.0).abs() < 1e-6);
+    assert!((cap(400.0, 0.5) - 50.0).abs() < 1e-6);
+    let fog = |depth_units: f32, strength: f32| 1.0 - (-depth_units * strength * 0.01).exp();
+    assert!(fog(cap(400.0, 0.5), 0.5) > 0.2, "deep water must absorb");
+}
+
+#[test]
+fn flow_water_column_is_vertical_along_pixel_ray() {
+    // Eye at y=100 looking 45 degrees down; surface hit at y=0, bed 1.5x further on the ray.
+    let (eye_y, surf_y, surf_z, bed_z) = (100.0_f32, 0.0_f32, 141.42_f32, 212.13_f32);
+    let column = (surf_y - eye_y) * (1.0 - bed_z / surf_z);
+    assert!((column - 50.0).abs() < 0.05, "{column}");
+}
+
+#[test]
+fn map_full_wgsl_glass_and_water_follow_reference() {
+    for needle in [
+        "let glass_ior = select(1.5, mat.glass_ior.x, mat.glass_ior.x >= 1.0);",
+        "let cos_t = sqrt(max(1.0 - sin2 / (glass_ior * glass_ior), 0.0));",
+        "fn glass_sun_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, pane_roughness: f32) -> f32",
+        "frame.sun_color.rgb * (glass_sun_lobe(shade_n, view_dir, sun_dir, glass_r) * sun_vis)",
+        "let glass_r = clamp(mix(mat.glass_params.z, roughness, spec_w), 0.0, 1.0);",
+        "water_depth = min(measured, mat.water_column.y * 100.0);",
+        "column = (in.world_pos.y - frame.eye_pos.y) * (1.0 - bed_z / max(surf_z, 1e-4));",
+        "col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));",
+    ] {
+        assert!(SHADER.contains(needle), "map_full.wgsl missing `{needle}`");
+    }
+    for stale in ["(4.0 / 9.0) * sin2", "(ndotl * sun_vis) * g_fres", "max(mat.water_column.y, 1.0))"] {
+        assert!(!SHADER.contains(stale), "map_full.wgsl still contains `{stale}`");
+    }
+}
+
+#[test]
+fn map_full_wgsl_parses_and_validates_with_naga() {
+    use wgpu::naga;
+    let src = format!("{SHADER}\n{}", crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
+    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+        .validate(&module)
+        .unwrap_or_else(|e| panic!("{e:?}"));
+}

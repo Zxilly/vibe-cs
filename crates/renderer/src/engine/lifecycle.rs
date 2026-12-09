@@ -17,6 +17,7 @@ use crate::{
     map_gpu::{GpuMapScene, upload_fallback_textures},
     map_lighting_gpu::upload_fallback_actor_lighting,
     pipelines::{DEPTH_FORMAT, PipelineSet, PrimitiveFrameUniforms},
+    ragdoll::RagdollPhysicsSpec,
     scene::{pick_player, reset_camera_for_snapshot},
     shadows_gpu::ShadowSystem,
 };
@@ -155,6 +156,8 @@ impl NativeSceneEngine {
             utility_sprites: None,
             utility_sprites_gen: 0,
             anim_rig: None,
+            ct_ragdoll_physics: None,
+            t_ragdoll_physics: None,
             default_ct_agent: None,
             default_t_agent: None,
             default_weapons: HashMap::new(),
@@ -237,6 +240,16 @@ impl NativeSceneEngine {
     pub fn load_actor_pack(&mut self, pack: &NativeActorPack) -> f64 {
         let start = Instant::now();
         self.anim_rig = AnimRig::from_kit(pack.kit.clone()).map(Arc::new);
+        let rig = self
+            .anim_rig
+            .as_ref()
+            .and_then(|rig| rig.ragdoll_rig.as_ref());
+        let bind_physics = |native: Option<&_>| RagdollPhysicsSpec::from_native(native?, rig?);
+        self.ct_ragdoll_physics = bind_physics(pack.ct_ragdoll_physics.as_ref());
+        self.t_ragdoll_physics = bind_physics(pack.t_ragdoll_physics.as_ref());
+        for session in self.sessions.values_mut() {
+            session.camera.ragdoll_manager.clear();
+        }
         self.default_ct_agent = Some(GpuCosmeticModel::upload(
             &self.gpu,
             &self.pipelines.actor_pbr,
@@ -300,6 +313,7 @@ impl NativeSceneEngine {
         for session in self.sessions.values_mut() {
             session.post.invalidate_exposure_history();
             session.reset_transient_combat_state();
+            session.round_decals.collision = Some(gpu_map.collision_bvh.clone());
             session
                 .decals
                 .set_actor_probes(gpu_map.raw_actor_probes.as_ref());
@@ -338,6 +352,7 @@ impl NativeSceneEngine {
             session.framed_map = None;
             session.post.invalidate_exposure_history();
             session.reset_transient_combat_state();
+            session.round_decals.collision = None;
             session.decals.set_actor_probes(None);
             session.smoke_system.set_actor_probes(None);
             session.probes_map_gen = 0;
@@ -363,6 +378,7 @@ impl NativeSceneEngine {
                 probes_gen,
             );
             if let Some(map) = &self.map {
+                session.round_decals.collision = Some(map.collision_bvh.clone());
                 session.camera.frame_bounds(map.world_min, map.world_max);
                 session.framed_map.clone_from(&self.map_name);
             }

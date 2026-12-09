@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
-use super::cosmetics_spec::{NativeSphericalAnisotropy, NativeStickerFinish};
+use super::{
+    cosmetics_spec::{NativeSphericalAnisotropy, NativeStickerFinish},
+    physics::NativeRagdollPhysics,
+};
 use crate::{NativeAlphaMode, NativeTexture, map_render::pose::Motion};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -445,5 +448,7 @@ pub struct NativeActorPack {
     pub kit: NativeAnimationKit,
     pub ct_agent: NativeSkinnedModel,
     pub t_agent: NativeSkinnedModel,
+    pub ct_ragdoll_physics: Option<NativeRagdollPhysics>,
+    pub t_ragdoll_physics: Option<NativeRagdollPhysics>,
     pub weapons: HashMap<String, NativeSkinnedModel>,
 }

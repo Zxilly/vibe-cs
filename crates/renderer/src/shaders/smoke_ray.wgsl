@@ -29,7 +29,17 @@ const SMOKE_SPAN: f32 = 640.0; // 32 cells * 20 units
 const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 border on each side
 const MAX_STEPS: u32 = 128u;
 const BASE_STEP_SIZE: f32 = 6.0;
-const OPAQUE_STOP_ALPHA: f32 = 0.991;
+// Early ray termination once transmittance < 0.005 (dense CS2 core reads 100% opaque).
+const OPAQUE_STOP_ALPHA: f32 = 0.995;
+// Dual-lobe Henyey-Greenstein sun phase (forward silver lining + weak back-scatter).
+const PHASE_FORWARD_G: f32 = 0.45;
+const PHASE_BACK_G: f32 = -0.2;
+const PHASE_FORWARD_WEIGHT: f32 = 0.7;
+const PHASE_BLEND: f32 = 0.5;
+const PHASE_MAX: f32 = 3.0;
+// Dynamic combat point lights (muzzle flash / molotov fire) in-scattered inside the smoke.
+const MAX_POINT_LIGHTS: u32 = 4u;
+const POINT_SCATTER: f32 = 0.35;
 const MIN_CELL_DENSITY: f32 = 0.01;
 const RAY_EPSILON: f32 = 1e-8;
 const LUMA: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
@@ -350,6 +360,39 @@ fn eval_he_keep(world_pos: vec3<f32>, turb_hint: f32) -> f32 {
     return he_keep;
 }
 
+// Energy-normalised Henyey-Greenstein lobe (sphere average == 1).
+fn hg_lobe(cos_theta: f32, g: f32) -> f32 {
+    let g2 = g * g;
+    let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
+    return (1.0 - g2) / (denom * sqrt(denom));
+}
+
+// Dual-lobe sun phase blended half-way toward isotropic so its sphere average stays ~1 and the
+// calibrated `0.175` direct term keeps its mean brightness while back-lit rims gain a silver lining.
+fn smoke_sun_phase(cos_theta: f32) -> f32 {
+    let dual = mix(hg_lobe(cos_theta, PHASE_BACK_G), hg_lobe(cos_theta, PHASE_FORWARD_G), PHASE_FORWARD_WEIGHT);
+    return min(mix(1.0, dual, PHASE_BLEND), PHASE_MAX);
+}
+
+// Isotropic in-scatter of transient combat point lights, same radial falloff as
+// `shadow_sample.wgsl::evaluate_dynamic_point_lights_pbr` so smoke glows like lit surfaces.
+fn eval_point_glow(world_pos: vec3<f32>, count: u32) -> vec3<f32> {
+    var glow = vec3<f32>(0.0);
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let pr = frame.point_pos_radius[i];
+        let to_light = pr.xyz - world_pos;
+        let d2 = dot(to_light, to_light);
+        let r2 = pr.w * pr.w;
+        if (d2 >= r2 || r2 <= 1e-6) {
+            continue;
+        }
+        let ci = frame.point_color_intensity[i];
+        let radial = 1.0 - d2 / r2;
+        glow = glow + ci.rgb * (ci.w * radial * radial / (1.0 + d2 * 0.002));
+    }
+    return glow * POINT_SCATTER;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> RayOut {
     let half_dims = vec2<i32>(i32(max(frame.sky_color.w, 1.0)), i32(max(frame.ground_color.w, 1.0)));
@@ -446,6 +489,8 @@ fn fs_main(in: VsOut) -> RayOut {
     let src_sun = world_to_source(sun_dir);
     let has_blasts = frame.counts.y > 0u;
     let has_bullets = frame.counts.z > 0u;
+    let point_count = min(frame.point_counts.x, MAX_POINT_LIGHTS);
+    let sun_phase = smoke_sun_phase(dot(rd, sun_dir));
 
     var accum_alpha: f32 = 0.0;
     var accum_rad: vec3<f32> = vec3<f32>(0.0);
@@ -479,6 +524,7 @@ fn fs_main(in: VsOut) -> RayOut {
         }
         let step_len = max(next_t - t, 0.25);
         let pos = ro + rd * t;
+        let point_glow = eval_point_glow(pos, point_count);
 
         var total_ext: f32 = 0.0;
         var step_rad_weighted: vec3<f32> = vec3<f32>(0.0);
@@ -572,7 +618,7 @@ fn fs_main(in: VsOut) -> RayOut {
                     * turb
                     * (0.75 + facing * 0.25)
                     * (1.0 + sample_turb.light_normal.z * 0.5);
-                let direct = frame.sun_color.rgb * (facing * (1.0 - channel.w) * 0.175);
+                let direct = frame.sun_color.rgb * (facing * (1.0 - channel.w) * 0.175 * sun_phase);
                 base_light = ambient * 0.6 + direct;
 
                 // Luminance-preserving CT/T dye transfer (`smokeRayShader.ts:961-965`).
@@ -586,6 +632,8 @@ fn fs_main(in: VsOut) -> RayOut {
                 let brightness = (0.34 + turb * 0.94) * clamp(1.0 + sample_turb.shading, 0.42, 1.30);
                 base_light = c.dye_color.rgb * brightness;
             }
+
+            base_light = base_light + point_glow;
 
             let cloud_maturity = smoothstep(0.6, 2.0, c.state.x) * smoothstep(0.25, 0.75, c_op);
             total_ext = total_ext + ext;
@@ -601,6 +649,9 @@ fn fs_main(in: VsOut) -> RayOut {
             accum_rad = accum_rad + (step_rad_weighted / total_ext) * da;
             accum_maturity = accum_maturity + (step_maturity_weighted / total_ext) * da;
             if (accum_alpha > OPAQUE_STOP_ALPHA) {
+                // Snap to fully opaque and renormalise so radiance/maturity stay consistent.
+                accum_rad = accum_rad / accum_alpha;
+                accum_maturity = accum_maturity / accum_alpha;
                 accum_alpha = 1.0;
                 break;
             }

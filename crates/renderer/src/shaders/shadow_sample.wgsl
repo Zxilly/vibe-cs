@@ -9,7 +9,7 @@ struct ShadowSystemUniforms {
     sun_cascade_matrices: array<mat4x4<f32>, 4>,
     // Per-cascade: [texel_world_size, texel_world_size / depth_range, active_uv_scale, resolution_px]
     sun_cascade_params: array<vec4<f32>, 4>,
-    // xyz = unit vector toward sun (Y-up), w = tan(sun angular diameter / 4) (PCSS penumbra slope)
+    // xyz = unit vector toward sun (Y-up), w = tan(sun angular diameter / 2) (PCSS penumbra radius slope)
     sun_dir_penumbra: vec4<f32>,
     // xyz = light-space right basis, w = sun shadow mode (0 = Off, 1 = Fast, 2 = Full)
     sun_right_mode: vec4<f32>,
@@ -307,10 +307,55 @@ fn sample_viewmodel_world_sun_shadow(
     return mix(1.0, visibility, coverage);
 }
 
+// Local (spot/omni) shadow bias. The reference `playerLocalShadows.ts` applies `depthBias = 0.0015`
+// in post-projective depth `z = s - k / w`; its world-space equivalent grows with `w^2 / k`
+// (~0.02u at the near plane but ~15-40u at the far end), detaching contact shadows from feet and
+// letting light leak through thin walls at range. The bias is therefore capped to a few
+// light-space texels in linear depth, leaving the near-light result unchanged.
+const LOCAL_SHADOW_NDC_BIAS: f32 = 0.0015;
+const LOCAL_SHADOW_DEPTH_BIAS_TEXELS: f32 = 2.0;
+const LOCAL_SHADOW_MIN_DEPTH_BIAS: f32 = 0.5;
+const LOCAL_SHADOW_NORMAL_OFFSET_MIN: f32 = 1.5;
+const LOCAL_SHADOW_NORMAL_OFFSET_TEXELS: f32 = 1.5;
+
+/// World size of one local-atlas texel at light-view depth `w` (`tile_px` texels per tile).
+/// Row 0 of `CLIP_TO_TEX * proj * view` is `0.5 * f * right + 0.5 * row3`, so `0.5 * f` is recovered
+/// from the component orthogonal to the light forward row.
+fn local_shadow_texel_world(m: mat4x4<f32>, w: f32, tile_px: f32) -> f32 {
+    let row0 = vec3<f32>(m[0].x, m[1].x, m[2].x);
+    let row3 = vec3<f32>(m[0].w, m[1].w, m[2].w);
+    let half_f = max(length(row0 - 0.5 * row3), 1e-4);
+    return w / (half_f * max(tile_px, 1.0));
+}
+
+/// Reference depth for a local shadow tap: the authored post-projective bias, capped so its
+/// linear-depth equivalent never exceeds `max(texel_bias_world, LOCAL_SHADOW_MIN_DEPTH_BIAS)`.
+/// `z_clip = s * w - k` for `perspective_rh` (wgpu `[0, 1]` depth), with `s = far / (far - near)`
+/// recovered from rows 2/3 and `k = far * near / (far - near)`.
+fn local_shadow_reference_depth(m: mat4x4<f32>, clip: vec4<f32>, texel_bias_world: f32) -> f32 {
+    let row2 = vec3<f32>(m[0].z, m[1].z, m[2].z);
+    let row3 = vec3<f32>(m[0].w, m[1].w, m[2].w);
+    let s = dot(row2, row3) / max(dot(row3, row3), 1e-8);
+    let k = s * clip.w - clip.z;
+    let ndc = clip.z / clip.w;
+    let max_bias_world = max(texel_bias_world, LOCAL_SHADOW_MIN_DEPTH_BIAS);
+    let capped = s - k / max(clip.w - max_bias_world, 1e-3);
+    return max(ndc - LOCAL_SHADOW_NDC_BIAS, capped);
+}
+
 /// Evaluates 4-tap PCF dynamic shadow visibility in `[0.0, 1.0]` for a specific local atlas slot `0..3`.
 fn sample_local_shadow_slot(slot: u32, world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
-    let biased_pos = world_pos + world_normal * 1.5;
-    let clip = shadow_u.local_matrices[slot] * vec4<f32>(biased_pos, 1.0);
+    let m = shadow_u.local_matrices[slot];
+    let tile = shadow_u.local_tiles[slot];
+    let receiver_w = (m * vec4<f32>(world_pos, 1.0)).w;
+    if (receiver_w <= 1e-5) {
+        return 1.0;
+    }
+    // Perspective texel footprint grows linearly with light-view depth, so the normal offset
+    // keeps the reference 1.5u floor near the light and scales to texel size further away.
+    let texel_world = local_shadow_texel_world(m, receiver_w, tile.z * shadow_u.local_atlas_params.y);
+    let biased_pos = world_pos + world_normal * max(LOCAL_SHADOW_NORMAL_OFFSET_MIN, LOCAL_SHADOW_NORMAL_OFFSET_TEXELS * texel_world);
+    let clip = m * vec4<f32>(biased_pos, 1.0);
     if (clip.w <= 1e-5) {
         return 1.0;
     }
@@ -322,11 +367,10 @@ fn sample_local_shadow_slot(slot: u32, world_pos: vec3<f32>, world_normal: vec3<
 
     let inv_atlas: f32 = shadow_u.local_atlas_params.x;
     let half_texel = vec2<f32>(0.5 * inv_atlas);
-    let tile = shadow_u.local_tiles[slot];
     let tile_min = tile.xy + half_texel;
     let tile_max = tile.xy + tile.zw - half_texel;
     let base_uv = uvz.xy * tile.zw + tile.xy;
-    let ref_depth = clamp(uvz.z - 0.0015, 0.0, 1.0);
+    let ref_depth = clamp(local_shadow_reference_depth(m, clip, LOCAL_SHADOW_DEPTH_BIAS_TEXELS * texel_world), 0.0, 1.0);
 
     var sum: f32 = 0.0;
     for (var i: u32 = 0u; i < 4u; i = i + 1u) {

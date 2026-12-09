@@ -14,6 +14,7 @@ mod kit;
 mod loader;
 mod nametag;
 mod nm;
+mod physics;
 mod skinned;
 mod skins;
 mod stickers;
@@ -31,6 +32,10 @@ pub use cosmetics_spec::{
     StickerSlotSpec,
 };
 pub use nametag::{NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE, NametagText, rasterize_nametag};
+pub use physics::{
+    NativeRagdollBody, NativeRagdollCapsule, NativeRagdollJoint, NativeRagdollJointKind,
+    NativeRagdollPhysics, NativeRagdollSphere,
+};
 pub use types::{
     NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
     NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams,
@@ -42,7 +47,7 @@ pub use types::{
 
 #[cfg(test)]
 use loader::{agent_groups, weapon_body};
-use loader::{load_agent_from_source, load_weapon_from_source};
+use loader::{agent_model_path, load_agent_from_source, load_default_agent, load_weapon_from_source};
 pub(super) use loader::{Unpainted, read_model};
 
 use crate::{Cs2AssetStore, Result, SourceAssetError, VpkArchive, read_compiled_resource};
@@ -152,6 +157,18 @@ impl Cs2AssetStore {
         with_source(self, kit::build)
     }
 
+    /// Loads the ragdoll for a model path such as [`NativeSkinnedModel::model_path`].
+    /// Returns `None` when the model contains no ragdoll joints.
+    pub fn load_native_ragdoll_physics(
+        &self,
+        model_path: &str,
+    ) -> Result<Option<NativeRagdollPhysics>> {
+        with_source(self, |source| {
+            let bytes = source.read(model_path.strip_suffix("_c").unwrap_or(model_path))?;
+            physics::read(source, &bytes)
+        })
+    }
+
     /// Loads any CS2 agent (`m_nPawnCharacterDefIndex`) directly into memory, supporting
     /// `mesh_group_mask`, custom gloves with 4-layer `.vcompmat` paint/wear baking, and
     /// 1024px first-person viewmodel arms (`firstperson_default` / `firstperson_hide_default_gloves`).
@@ -168,7 +185,10 @@ impl Cs2AssetStore {
             } else {
                 NativeModelRole::ThirdPerson
             };
-            load_agent_from_source(source, character_def, None, mesh_group_mask, glove, role)
+            let schema = source.schema()?;
+            let path = agent_model_path(&schema, character_def, None)?;
+            let bytes = source.read(path)?;
+            load_agent_from_source(source, path, &bytes, mesh_group_mask, glove, role)
         })
     }
 
@@ -254,29 +274,11 @@ impl Cs2AssetStore {
 
             // 2. Load default CT & T third-person agent models in parallel.
             let (ct_res, t_res) = rayon::join(
-                || {
-                    load_agent_from_source(
-                        source,
-                        DEFAULT_CT_AGENT_ID,
-                        Some(FALLBACK_CT_MODEL),
-                        None,
-                        None,
-                        NativeModelRole::ThirdPerson,
-                    )
-                },
-                || {
-                    load_agent_from_source(
-                        source,
-                        DEFAULT_T_AGENT_ID,
-                        Some(FALLBACK_T_MODEL),
-                        None,
-                        None,
-                        NativeModelRole::ThirdPerson,
-                    )
-                },
+                || load_default_agent(source, &schema, DEFAULT_CT_AGENT_ID, FALLBACK_CT_MODEL),
+                || load_default_agent(source, &schema, DEFAULT_T_AGENT_ID, FALLBACK_T_MODEL),
             );
-            let ct_agent = ct_res?;
-            let t_agent = t_res?;
+            let (ct_agent, ct_ragdoll_physics) = ct_res?;
+            let (t_agent, t_ragdoll_physics) = t_res?;
 
             // 3. Load standard CS2 third-person world weapons in parallel (skipping any missing).
             let weapon_targets: Vec<(&str, u16)> = STANDARD_WEAPONS
@@ -318,6 +320,8 @@ impl Cs2AssetStore {
                 kit,
                 ct_agent,
                 t_agent,
+                ct_ragdoll_physics,
+                t_ragdoll_physics,
                 weapons,
             })
         })

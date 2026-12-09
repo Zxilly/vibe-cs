@@ -138,3 +138,61 @@ fn viewmodel_left_hand_bob_sway_scope_fov_and_flash_math_match_cs2() {
     assert!(in_eye.0 > 0.95, "in_eye full blind={in_eye:?}");
     assert!(observer.0 > 0.05 && observer.0 < 0.15, "observer={observer:?}");
 }
+
+/// Mirrors `evaluate_dynamic_point_lights_pbr` diffuse gating (N·L, radius, falloff).
+fn muzzle_diffuse(light_pos: glam::Vec3, radius: f32, p: glam::Vec3, n: glam::Vec3) -> f32 {
+    let to_light = light_pos - p;
+    let d2 = to_light.length_squared();
+    if d2 >= radius * radius {
+        return 0.0;
+    }
+    let ndotl = n.normalize().dot(to_light) / d2.max(0.01).sqrt();
+    let radial = (1.0 - d2 / (radius * radius)).max(0.0);
+    ndotl.max(0.0) * radial * radial / (1.0 + d2 * 0.002)
+}
+
+#[test]
+fn pov_muzzle_light_reaches_camera_visible_receiver_and_glove_faces() {
+    use glam::Vec3;
+    // Eye-space layout (Y-up): forward +X, right +Z; rifle muzzle ~28u ahead, 6u right, 6u down.
+    let eye = Vec3::new(0.0, 64.0, 0.0);
+    let (fwd, right, up) = (Vec3::X, Vec3::Z, Vec3::Y);
+    let muzzle = eye + fwd * 28.0 + right * 6.0 - up * 6.0;
+    let light = pov_muzzle_flash_light(muzzle, eye, 0.005, false, false).expect("fresh shot light");
+
+    // Camera-visible faces: receiver top, left flank, support-glove back.
+    let faces = [
+        (
+            "receiver_top",
+            eye + fwd * 14.0 + right * 6.0 - up * 4.6,
+            up,
+        ),
+        (
+            "receiver_flank",
+            eye + fwd * 14.0 + right * 4.8 - up * 6.0,
+            -right,
+        ),
+        (
+            "glove_back",
+            eye + fwd * 20.0 + right * 5.0 - up * 7.5,
+            up - right * 0.5,
+        ),
+    ];
+    for (name, p, n) in faces {
+        assert!(n.dot(eye - p) > 0.0, "{name} must face the camera");
+        let lit = muzzle_diffuse(light.position, light.radius, p, n);
+        assert!(
+            lit > 0.15,
+            "{name} must catch the POV muzzle flash, got {lit}"
+        );
+    }
+
+    // The previous on-axis placement (0.6u toward eye, 0.8u up) left the receiver unlit.
+    let old = muzzle + (eye - muzzle).normalize() * 0.6 + up * 0.8;
+    assert!(muzzle_diffuse(old, light.radius, faces[0].1, faces[0].2) <= 0.0);
+    assert!(muzzle_diffuse(old, light.radius, faces[1].1, faces[1].2) <= 0.0);
+
+    // Light stays between muzzle and eye (still muzzle-anchored, never behind the camera).
+    assert!(light.position.distance(eye) < muzzle.distance(eye));
+    assert!((light.position - eye).dot(fwd) > 10.0);
+}

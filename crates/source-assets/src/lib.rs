@@ -74,6 +74,10 @@ pub use map_scene::{
 pub use material::SkipReason;
 use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
 pub use native_actors::{
+    NativeRagdollBody, NativeRagdollCapsule, NativeRagdollJoint, NativeRagdollJointKind,
+    NativeRagdollPhysics, NativeRagdollSphere,
+};
+pub use native_actors::{
     CharmCacheKey, CharmSpec, GloveCacheKey, GloveSpec, NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE,
     NametagText, NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack,
     NativeAnimationKit, NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection,

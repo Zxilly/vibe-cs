@@ -152,6 +152,7 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
 
   const bounds = useMemo(() => roundBounds(analysis.data, context.round), [analysis.data, context.round]);
   const slice = useMemo(() => sliceReplay(replay.data, bounds), [replay.data, bounds]);
+  const sceneSlice = useMemo(() => show3D ? sliceReplay(replay.data, null) : null, [replay.data, show3D]);
   const sceneRounds = useMemo(() => analysis.data?.rounds.map((round) => ({
     startTick: round.start_tick, endTick: round.end_tick,
   })), [analysis.data]);
@@ -352,11 +353,13 @@ function ReplayBody({ demoId, context, updateContext, addToVideo, collapsed }: M
           onRetryReplay={() => void replay.refetch()}
           onShowFullMatch={() => updateContext({ round: null })}
           selectedDuel={selectedDuel}
-          slice={slice}
+          sceneSlice={slice === null ? null : sceneSlice}
+          replaySource={slice !== null && sceneSlice !== null && id !== null ? { kind: 'demo', demoId: id } : null}
           sceneRounds={sceneRounds}
           effectiveTick={effectiveTick}
           readLiveTick={readLiveTick}
           playing={playing}
+          playbackRate={rate}
           seekRevision={seekRevision}
           sceneMode={sceneMode}
           onSceneModeChange={setSceneMode}

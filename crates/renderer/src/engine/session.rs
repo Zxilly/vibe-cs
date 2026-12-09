@@ -20,9 +20,9 @@ use crate::{
 };
 
 use super::{
+    replay_playback::ReplayPlayback,
     round_decals::RoundDecalHistory,
     smoke_fields::SmokeFieldCache,
-    snapshot_interp::PresentationClock,
     surface::NativeViewportSurface,
     targets::OffscreenTargets,
     types::RenderQuality,
@@ -35,7 +35,8 @@ pub struct ViewportSession {
     pub(crate) temporal: super::jitter::TemporalHistory,
     pub camera: ViewportCamera,
     pub snapshot: Arc<SceneFrameSnapshot>,
-    pub(super) presentation_clock: PresentationClock,
+    pub(super) replay: Option<ReplayPlayback>,
+    pub(super) surface_size: Option<(u32, u32)>,
     pub quality: RenderQuality,
     pub(super) targets: Option<OffscreenTargets>,
     pub(super) surface: Option<NativeViewportSurface>,
@@ -144,7 +145,8 @@ impl ViewportSession {
         Self {
             camera: ViewportCamera::default(),
             snapshot: Arc::new(SceneFrameSnapshot::default()),
-            presentation_clock: PresentationClock::default(),
+            replay: None,
+            surface_size: None,
             quality: RenderQuality::default(),
             targets: None,
             surface: None,
@@ -234,7 +236,9 @@ impl ViewportSession {
     }
 
     pub(super) fn reset_transient_combat_state(&mut self) {
-        self.presentation_clock.reset();
+        if let Some(replay) = &mut self.replay {
+            replay.invalidate();
+        }
         self.camera.clear_deaths();
         Arc::make_mut(&mut self.snapshot).resolved_deaths =
             crate::scene::ResolvedDeathFrame::default();

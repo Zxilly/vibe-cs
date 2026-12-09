@@ -6,12 +6,97 @@ import { setNativeScene3DApiForTests, type NativeScene3DApi } from '../nativeSce
 import { Scene3DView } from '../Scene3DView';
 import { makeFramePacket, makeMockApi, sampleFrames, setupScene3DCanvasMocks } from './test/scene3dTestHarness';
 
+const snapshotBuilder = vi.hoisted(() => vi.fn());
+vi.mock(import('./buildFrameSnapshot'), async (importOriginal) => {
+  const original = await importOriginal();
+  return {
+    ...original,
+    buildFrameSnapshot: (...args) => {
+      snapshotBuilder(...args);
+      return original.buildFrameSnapshot(...args);
+    },
+  };
+});
+
 setupScene3DCanvasMocks();
 afterEach(() => vi.unstubAllGlobals());
 
 const replayProps = {
   mapName: 'de_inferno', frames: sampleFrames, bulletTraces: [], heDetonations: [], tickRate: 64, selectedPlayerId: null,
 };
+
+it('loads native ARPL once and sends playback controls without a snapshot pump', async () => {
+  const loadReplay = vi.fn<NonNullable<NativeScene3DApi['loadReplay']>>()
+    .mockResolvedValue({ startTick: 100, endTick: 500, tickRate: 64, frameCount: 200 });
+  const setReplayControl = vi.fn<NonNullable<NativeScene3DApi['setReplayControl']>>().mockResolvedValue(undefined);
+  const unloadReplay = vi.fn<NonNullable<NativeScene3DApi['unloadReplay']>>().mockResolvedValue(undefined);
+  const presentFrame = vi.fn<NonNullable<NativeScene3DApi['presentFrame']>>().mockResolvedValue(undefined);
+  const renderFrame = vi.fn<NativeScene3DApi['renderFrame']>().mockResolvedValue(makeFramePacket());
+  const syncSurface = vi.fn<NonNullable<NativeScene3DApi['syncSurface']>>().mockResolvedValue(true);
+  setNativeScene3DApiForTests({ ...makeMockApi(), loadReplay, setReplayControl, unloadReplay, presentFrame, renderFrame, syncSurface });
+  const rounds = [{ startTick: 100, endTick: 500 }];
+  let liveTick = 100.25;
+  const readTick = () => liveTick;
+  const tree = (props: Partial<React.ComponentProps<typeof Scene3DView>> = {}) =>
+    <Scene3DView {...replayProps} rounds={rounds} tick={100} readTick={readTick} playing
+      replaySource={{ kind: 'demo', demoId: 'demo-a' }} {...props} />;
+  const view = renderInteractive(tree());
+  await waitFor(() => expect(setReplayControl).toHaveBeenCalledTimes(1));
+  const viewportId = loadReplay.mock.calls[0]![0];
+  expect(loadReplay).toHaveBeenCalledWith(viewportId, { kind: 'demo', demoId: 'demo-a' }, { rounds });
+  expect(setReplayControl.mock.lastCall).toEqual([
+    viewportId, { tick: 100.25, playing: true, rate: 1, seekRevision: 0, view: { mode: 'free' } },
+  ]);
+
+  liveTick = 104.75;
+  view.rerender(tree({ tick: 104 }));
+  view.rerender(tree({ tick: 105 }));
+  expect(setReplayControl).toHaveBeenCalledTimes(1);
+
+  view.rerender(tree({ tick: 105, playbackRate: 2 }));
+  await waitFor(() => expect(setReplayControl.mock.lastCall?.[1]).toMatchObject({ tick: 104.75, rate: 2 }));
+  liveTick = 201.5;
+  view.rerender(tree({ tick: 201, playbackRate: 2, seekRevision: 1, mode: 'follow', selectedPlayerId: 'p1', showBomb: false }));
+  await waitFor(() => expect(setReplayControl.mock.lastCall?.[1]).toMatchObject({
+    tick: 201.5, seekRevision: 1, view: { mode: 'follow', selectedPlayerId: 'p1', layers: 3 },
+  }));
+  expect(JSON.stringify(setReplayControl.mock.lastCall?.[1]).length).toBeLessThan(200);
+
+  view.rerender(tree({ tick: 202.5, playing: false, seekRevision: 1 }));
+  await waitFor(() => expect(setReplayControl.mock.lastCall?.[1]).toMatchObject({ tick: 202.5, playing: false }));
+  expect(loadReplay).toHaveBeenCalledTimes(1);
+  expect(snapshotBuilder).not.toHaveBeenCalled();
+  expect(presentFrame).not.toHaveBeenCalled();
+  expect(renderFrame).not.toHaveBeenCalled();
+  view.unmount();
+  expect(unloadReplay).toHaveBeenCalledExactlyOnceWith(viewportId);
+});
+
+it('prewarms a hidden camera viewport with one snapshot-free readback before attaching', async () => {
+  const loadReplay = vi.fn<NonNullable<NativeScene3DApi['loadReplay']>>()
+    .mockResolvedValue({ startTick: 100, endTick: 500, tickRate: 64, frameCount: 200 });
+  const setReplayControl = vi.fn<NonNullable<NativeScene3DApi['setReplayControl']>>().mockResolvedValue(undefined);
+  const renderFrame = vi.fn<NativeScene3DApi['renderFrame']>().mockResolvedValue(makeFramePacket());
+  const presented = vi.fn();
+  setNativeScene3DApiForTests({
+    ...makeMockApi(), loadReplay, setReplayControl, renderFrame,
+    unloadReplay: vi.fn().mockResolvedValue(undefined),
+    syncSurface: vi.fn().mockResolvedValue(true),
+  });
+  const camera = (visible: boolean) => <Scene3DView {...replayProps} tick={105.5}
+    replaySource={{ kind: 'run', runId: 'producer-a' }} onFramePresented={presented}
+    playing playbackRate={1.5} presented={visible} />;
+  const view = renderInteractive(camera(false));
+  await waitFor(() => expect(presented).toHaveBeenCalledExactlyOnceWith(105.5));
+  expect(setReplayControl.mock.lastCall?.[1]).toMatchObject({ playing: false, rate: 1.5 });
+  expect(renderFrame.mock.calls).toEqual([[loadReplay.mock.calls[0]![0], 800, 600]]);
+
+  view.rerender(camera(true));
+  await waitFor(() => expect(setReplayControl.mock.lastCall?.[1]).toMatchObject({ playing: true, rate: 1.5 }));
+  expect(loadReplay).toHaveBeenCalledTimes(1);
+  expect(renderFrame).toHaveBeenCalledTimes(1);
+  expect(snapshotBuilder).not.toHaveBeenCalled();
+});
 
 it('ignores React clock publications and drains only the newest live tick after a slow frame', async () => {
   const callbacks = new Map<number, FrameRequestCallback>();

@@ -7,7 +7,10 @@ use glam::Vec3;
 use crate::{
     camera::{CameraMode, source_angles_to_forward, source_to_world},
     fire_gpu::{FireKind, GroundFireInput},
-    fx_gpu::{CombatFrameInput, FlyingGrenadeState, GrenadeKind, MagDropEvent, PlantedC4State},
+    fx_gpu::{
+        CombatFrameInput, FlyingGrenadeState, GrenadeKind, MagDropEvent, PlantedC4State,
+        TracerInput,
+    },
     scene::{RenderCombatEvent, SceneFrameSnapshot, active_pov_player},
     shadows_gpu::{DynamicPointLight as ShadowPointLight, ShadowSmokeSphere},
     viewmodel_gpu::{pov_muzzle_flash_light, solve_pov_eye_height},
@@ -138,11 +141,15 @@ impl NativeSceneEngine {
                         )
                     };
                     let age = if util.age_sec > 0.0 { util.age_sec } else { 3.5 };
+                    let clock_sec = util
+                        .smoke_clock_sec
+                        .unwrap_or_else(|| if tick > 0.0 { (tick / tick_rate) as f32 } else { age });
                     smoke_inputs.push(SmokeCloudInput {
                         id: uid,
                         origin_source: util.position,
                         radius: util.radius.max(120.0),
                         age_sec: age,
+                        clock_sec,
                         duration_sec: util.duration_sec.unwrap_or(18.0),
                         opacity: util.alpha.clamp(0.0, 1.0),
                         team,
@@ -280,6 +287,49 @@ impl NativeSceneEngine {
             &mut session.shattered_props,
         );
         combat_input.flying_grenades = flying_grenades;
+
+        // Deterministic CS2 flying bullet tracers anchored to weapon muzzles (never eye center).
+        if snapshot.show_utilities && !snapshot.tracers.is_empty() {
+            let pov_player = active_pov_player(session.camera.mode, snapshot);
+            let pov_id = pov_player.map(|p| p.id.as_str());
+            for tr in &snapshot.tracers {
+                let raw_start = source_to_world(tr.start);
+                let end_world = source_to_world(tr.end);
+                let ray_delta = end_world - raw_start;
+                let ray_len = ray_delta.length();
+                if ray_len < 1.0 {
+                    continue;
+                }
+                let ray_dir = ray_delta / ray_len;
+                let start_world = if let Some(pid) = tr.player_id.as_deref() {
+                    if pov_id == Some(pid) {
+                        session.pov_muzzle_world.unwrap_or_else(|| {
+                            let right = ray_dir.cross(Vec3::Y).normalize_or_zero();
+                            let up = right.cross(ray_dir).normalize_or_zero();
+                            let hand = if pov_player.is_some_and(|p| p.left_handed) { -1.0 } else { 1.0 };
+                            raw_start + ray_dir * ray_len.min(24.0) + right * (4.5 * hand) - up * 3.5
+                        })
+                    } else if let Some(att) = player_muzzle_transforms.get(pid) {
+                        att.muzzle.w_axis.truncate()
+                    } else {
+                        raw_start + ray_dir * ray_len.min(22.0)
+                    }
+                } else {
+                    raw_start + ray_dir * ray_len.min(22.0)
+                };
+                let age_sec = tr
+                    .age_sec
+                    .unwrap_or_else(|| (1.0 - tr.alpha.clamp(0.0, 1.0)) * 0.11);
+                combat_input.tracers.push(TracerInput {
+                    start_world,
+                    end_world,
+                    age_sec,
+                    weapon_item_def: tr.weapon_item_def,
+                    suppressed: tr.silenced,
+                    shot_index: tr.shot_index,
+                });
+            }
+        }
 
         // Update volumetric smoke clouds, ground fire (attenuated by smoke), and combat FX.
         session

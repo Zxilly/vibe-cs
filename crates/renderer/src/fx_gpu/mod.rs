@@ -26,6 +26,7 @@ mod render;
 mod spawn_events;
 mod spawn_weapon;
 mod sprite_sheet;
+mod tracers;
 mod types;
 
 #[cfg(test)]
@@ -55,12 +56,15 @@ pub use pipeline::{FxParticlePipelines, FxSpriteVertex};
 #[allow(unused_imports)]
 pub(crate) use sprite_sheet::{create_sheet_bind_group, make_soft_radial_texture};
 pub use sprite_sheet::{
-    GpuSpriteSheet, append_billboard_quad, append_oriented_quad, sample_sequence_frame,
+    GpuSpriteSheet, append_barrel_aligned_quad, append_billboard_quad, append_oriented_quad,
+    append_tapered_ribbon_quad, sample_sequence_frame,
 };
+pub use tracers::{combat_shot_has_tracer, evaluate_tracer_segment};
 pub use types::{
     BombEvent, BombEventKind, BreakableEvent, CombatFrameInput, DebrisShard, DynamicPointLight,
-    FireEvent, FlyingGrenadeState, WeaponAttachmentTransforms, FxRenderParams, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
-    ImpactEvent, KillEvent, MagDropEvent, PlantedC4State, RigidBodyProp,
+    FireEvent, FlyingGrenadeState, FxRenderParams, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
+    ImpactEvent, KillEvent, MagDropEvent, PlantedC4State, RigidBodyProp, TracerInput,
+    WeaponAttachmentTransforms,
 };
 
 /// Complete CS2 Combat FX, Particle, Ribbon, and 3D Projectile/Casing/Debris GPU System.
@@ -91,6 +95,7 @@ pub struct CombatFxSystem {
     ribbons: HashMap<u64, GrenadeRibbon>,
     flying_grenades: Vec<FlyingGrenadeState>,
     planted_c4: Option<PlantedC4State>,
+    tracers: Vec<TracerInput>,
     point_lights: Vec<DynamicPointLight>,
 
     // Prepared draw data
@@ -102,6 +107,7 @@ pub struct CombatFxSystem {
     grenade_instances: Vec<FxMeshInstance>,
     debris_instances: Vec<FxMeshInstance>,
     prepared_frame_bg: Option<wgpu::BindGroup>,
+    prepared_frame_depth: Option<wgpu::TextureView>,
     /// Frame bind group for opaque meshes: binds the fallback depth so the meshes can render
     /// inside the depth-writing opaque pass without sampling the attached scene depth.
     prepared_mesh_frame_bg: Option<wgpu::BindGroup>,
@@ -139,6 +145,8 @@ impl CombatFxSystem {
             GpuSpriteSheet::from_texture(gpu, bgl, &sprites.c4_led, "fx-c4-led"),
             GpuSpriteSheet::from_texture(gpu, bgl, &sprites.c4_cookie, "fx-c4-cookie"),
             GpuSpriteSheet::procedural(gpu, bgl, "fx-procedural"),
+            GpuSpriteSheet::from_texture_with_srgb(gpu, bgl, &sprites.tracer, false, "fx-tracer"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.muzzle_alternate, "fx-muzzle-alt"),
         ];
         Self::from_parts(gpu, pipelines, sheets, sprites.particles.clone())
     }
@@ -213,6 +221,7 @@ impl CombatFxSystem {
             ribbons: HashMap::new(),
             flying_grenades: Vec::new(),
             planted_c4: None,
+            tracers: Vec::with_capacity(32),
             point_lights: Vec::with_capacity(16),
             cpu_sprite_verts: Vec::with_capacity(2048),
             cpu_sprite_indices: Vec::with_capacity(3072),
@@ -222,6 +231,7 @@ impl CombatFxSystem {
             grenade_instances: Vec::with_capacity(32),
             debris_instances: Vec::with_capacity(192),
             prepared_frame_bg: None,
+            prepared_frame_depth: None,
             prepared_mesh_frame_bg: None,
         }
     }
@@ -234,6 +244,7 @@ impl CombatFxSystem {
         self.ribbons.clear();
         self.flying_grenades.clear();
         self.planted_c4 = None;
+        self.tracers.clear();
         self.point_lights.clear();
         self.casing_accum = 0.0;
         self.debris_accum = 0.0;
@@ -322,9 +333,10 @@ impl CombatFxSystem {
             }
         }
 
-        // 2) Update flying grenades & ribbon trails.
+        // 2) Update flying grenades, ribbon trails, and deterministic bullet tracers.
         self.flying_grenades.clone_from(&input.flying_grenades);
         self.update_grenade_ribbons(&input.flying_grenades);
+        self.tracers.clone_from(&input.tracers);
 
         // 3) Update planted C4 state & accelerating CS2 LED blink light.
         self.planted_c4 = input.planted_c4;

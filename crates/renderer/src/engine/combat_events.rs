@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 
 use crate::{
     camera::{source_angles_to_forward, source_to_world},
@@ -50,22 +50,28 @@ pub(super) fn emit_combat_events(
                 if ev_age_sec <= 0.35
                     && let Some(p) = snapshot.players.iter().find(|p| p.id == *player_id)
                 {
+                    let is_pov_shooter = pov_shooter.as_deref() == Some(player_id.as_str());
                     let attachments = player_muzzle_transforms.get(player_id).copied();
                     let eject_attachment_world = attachments.and_then(|a| a.eject);
-                    let m = attachments.map_or_else(
-                        || {
-                            let fwd = source_angles_to_forward(p.yaw, p.pitch);
-                            Mat4::from_translation(
-                                source_to_world(p.position)
-                                    + Vec3::Y * (56.0 - 14.0 * p.duck)
-                                    + fwd * 26.0,
-                            )
-                        },
-                        |a| a.muzzle,
-                    );
                     let fwd = source_angles_to_forward(p.yaw, p.pitch);
                     let right = fwd.cross(Vec3::Y).normalize_or_zero();
                     let up = right.cross(fwd).normalize_or_zero();
+                    let hand_sign = if p.left_handed { -1.0 } else { 1.0 };
+                    let muzzle_pos_world = if is_pov_shooter {
+                        session.pov_muzzle_world.unwrap_or_else(|| {
+                            source_to_world(p.position)
+                                + Vec3::Y * (60.0 - 18.0 * p.duck)
+                                + fwd * 26.0
+                                + right * (4.5 * hand_sign)
+                                - up * 3.5
+                        })
+                    } else if let Some(a) = attachments {
+                        a.muzzle.w_axis.truncate()
+                    } else {
+                        source_to_world(p.position)
+                            + Vec3::Y * (56.0 - 14.0 * p.duck)
+                            + fwd * 26.0
+                    };
                     let wname = weapon
                         .as_deref()
                         .or(p.weapon.as_deref())
@@ -88,9 +94,10 @@ pub(super) fn emit_combat_events(
                         || lower.contains("elite")
                         || lower.contains("cz75a");
                     combat_input.fire_events.push(FireEvent {
-                        world_light: pov_shooter.as_deref() != Some(player_id.as_str()),
+                        world_light: !is_pov_shooter,
+                        is_pov_shooter,
                         weapon: wname.to_owned(),
-                        muzzle_pos_world: m.w_axis.truncate(),
+                        muzzle_pos_world,
                         muzzle_forward: fwd,
                         muzzle_right: right,
                         muzzle_up: up,

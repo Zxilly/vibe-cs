@@ -79,6 +79,19 @@ pub struct FireEvent {
     /// Emits the world-model muzzle point light (off for the POV shooter, who is lit by the
     /// first-person viewmodel `muzzle_flash` light instead).
     pub world_light: bool,
+    /// True when the local POV camera belongs to this shooter (uses viewmodel-scaled flash).
+    pub is_pov_shooter: bool,
+}
+
+/// Active flying bullet tracer evaluated deterministically per frame.
+#[derive(Debug, Clone, Copy)]
+pub struct TracerInput {
+    pub start_world: Vec3,
+    pub end_world: Vec3,
+    pub age_sec: f32,
+    pub weapon_item_def: Option<u32>,
+    pub suppressed: bool,
+    pub shot_index: Option<u32>,
 }
 
 /// Bullet surface impact event.
@@ -192,6 +205,7 @@ pub struct CombatFrameInput {
     pub bomb_events: Vec<BombEvent>,
     pub flying_grenades: Vec<FlyingGrenadeState>,
     pub planted_c4: Option<PlantedC4State>,
+    pub tracers: Vec<TracerInput>,
 }
 
 /// Camera & lighting parameters for rendering FX particles and 3D projectiles/debris.
@@ -232,9 +246,11 @@ pub(super) enum SheetId {
     C4Led = 11,
     C4Cookie = 12,
     Procedural = 13,
+    Tracer = 14,
+    MuzzleAlternate = 15,
 }
 
-pub(super) const SHEET_COUNT: usize = 14;
+pub(super) const SHEET_COUNT: usize = 16;
 
 #[derive(Debug, Clone)]
 pub(super) struct ActiveParticle {
@@ -255,6 +271,39 @@ pub(super) struct ActiveParticle {
     pub(super) lit_factor: f32,
     pub(super) soft_depth: f32,
     pub(super) ground_aligned: bool,
+    /// Seed selecting one CS2 sprite-sheet sequence so multi-sequence atlases don't strobe.
+    pub(super) seq_seed: u32,
+    /// If > 0, renders as a velocity-stretched tapered spark streak of length `vel * velocity_streak`.
+    pub(super) velocity_streak: f32,
+    /// Optional world-space barrel direction for elongated `muzzleTongue` flash orientation.
+    pub(super) barrel_axis: Option<Vec3>,
+}
+
+impl Default for ActiveParticle {
+    fn default() -> Self {
+        Self {
+            pos: Vec3::ZERO,
+            vel: Vec3::ZERO,
+            gravity: 0.0,
+            drag: 0.0,
+            age: 0.0,
+            life: 0.1,
+            size_start: 1.0,
+            size_end: 1.0,
+            roll: 0.0,
+            spin: 0.0,
+            color: [1.0; 4],
+            sheet: SheetId::Procedural,
+            additive: false,
+            mode: 0.0,
+            lit_factor: 0.0,
+            soft_depth: 0.0,
+            ground_aligned: false,
+            seq_seed: 0,
+            velocity_streak: 0.0,
+            barrel_axis: None,
+        }
+    }
 }
 
 /// 60Hz rigid-body shell casing or dropped magazine.

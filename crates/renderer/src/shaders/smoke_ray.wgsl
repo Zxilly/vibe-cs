@@ -547,17 +547,16 @@ fn fs_main(in: VsOut) -> RayOut {
             }
 
             // CS2 core + fringe extinction (`smokeRayShader.ts:892-907`).
-            // Networked CS2 `SmokeDensity` bytes encode 0..50 solver units with optical saturation
-            // around 8..12 (`cell ~ 0.16..0.24`), so lift optical cell density to preserve opaque
-            // CS2 smoke occlusion across settled volumes while keeping turbulent cauliflower edges.
-            let optical_cell = select(cell, clamp(cell * 2.2, 0.0, 1.0), c.light_flags.y > 0.5);
+            // Keep raw networked `cell` density (no artificial scaling) so `core` and `amb_atten`
+            // retain full rolling cauliflower contrast sculpted by `turbulence_at`, while dense
+            // interior cells still reach full opacity (`alpha > 0.991`) in ~30-40 world units.
             let density = clamp(
-                ((optical_cell - MIN_CELL_DENSITY) / (1.0 - MIN_CELL_DENSITY)) * (2.0 - clamp(t * 0.1, 0.0, 1.0)),
+                ((cell - MIN_CELL_DENSITY) / (1.0 - MIN_CELL_DENSITY)) * (2.0 - clamp(t * 0.1, 0.0, 1.0)),
                 0.0,
                 1.0,
             );
             let core = smoothstep(0.0, 0.2, density * 2.0 - 1.0 + turb);
-            let fringe = smoothstep(0.0, 0.56, optical_cell) * mix(0.45, 1.35, turb);
+            let fringe = smoothstep(0.0, 0.56, cell) * mix(0.45, 1.35, turb);
             let c_op = c.aabb_max.w;
             let ext = 0.98 * c_op * c_op * (fringe * 0.15 + core * 0.22) * c.state.z * depth_fade * he_keep;
             if (ext <= 1e-5) {

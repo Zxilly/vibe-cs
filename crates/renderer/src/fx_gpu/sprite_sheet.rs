@@ -86,15 +86,26 @@ impl GpuSpriteSheet {
         }
     }
 
-    /// Uploads a single-frame [`NativeTexture`] (e.g. `he_flare`, `he_lens`, `c4_led`, `c4_cookie`).
+    /// Uploads a single-frame [`NativeTexture`] as sRGB (e.g. `he_flare`, `he_lens`, `c4_led`).
     pub fn from_texture(
         gpu: &GpuContext,
         sheet_bgl: &wgpu::BindGroupLayout,
         tex: &NativeTexture,
         label: &str,
     ) -> Self {
+        Self::from_texture_with_srgb(gpu, sheet_bgl, tex, true, label)
+    }
+
+    /// Uploads a single-frame [`NativeTexture`] with explicit sRGB/linear sampling (linear for CS2 `spark.vtex_c` tracers).
+    pub fn from_texture_with_srgb(
+        gpu: &GpuContext,
+        sheet_bgl: &wgpu::BindGroupLayout,
+        tex: &NativeTexture,
+        srgb: bool,
+        label: &str,
+    ) -> Self {
         let uploaded =
-            upload_native_texture_2d(&gpu.device, &gpu.queue, tex, true, gpu.has_bc_compression);
+            upload_native_texture_2d(&gpu.device, &gpu.queue, tex, srgb, gpu.has_bc_compression);
         let has_native_texture = uploaded.is_some();
         let view = uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
         let bind_group = create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label);
@@ -118,6 +129,20 @@ impl GpuSpriteSheet {
             sequences: vec![default_sprite_sequence()],
             has_native_texture: false,
         }
+    }
+
+    /// Samples the normalized UV rect `[u0, v0, u1, v1]` at normalized playback progress `t in [0, 1]`
+    /// inside a single deterministically selected sequence (preventing multi-sequence sheet strobing).
+    #[must_use]
+    pub fn uv_at_seq(&self, seq_seed: u32, t: f32) -> [f32; 4] {
+        if self.sequences.is_empty() {
+            return self.uv_at(t);
+        }
+        let seq = &self.sequences[seq_seed as usize % self.sequences.len()];
+        if seq.frames.is_empty() {
+            return self.uv_at(t);
+        }
+        sample_sequence_frame(seq, t).cropped
     }
 
     /// Samples the normalized UV rect `[u0, v0, u1, v1]` at normalized playback progress `t in [0, 1]`.
@@ -307,6 +332,105 @@ pub fn append_oriented_quad(
         (center + axis_right - axis_up, [u1, v1]),
         (center + axis_right + axis_up, [u1, v0]),
         (center - axis_right + axis_up, [u0, v0]),
+    ];
+    for (p, uv) in corners {
+        verts.push(FxSpriteVertex {
+            pos: p.to_array(),
+            uv,
+            color,
+            params,
+        });
+    }
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// Appends a camera-facing tapered ribbon quad from `tail` (`a`) to `head` (`b`) matching CS2
+/// `combatEffects.ts` (`isRibbon`: width tapers from `tail_scale * half_w` at tail to `half_w` at head).
+#[allow(clippy::too_many_arguments)]
+pub fn append_tapered_ribbon_quad(
+    verts: &mut Vec<FxSpriteVertex>,
+    indices: &mut Vec<u32>,
+    tail: Vec3,
+    head: Vec3,
+    eye_pos: Vec3,
+    half_w: f32,
+    tail_scale: f32,
+    uv_rect: [f32; 4],
+    color: [f32; 4],
+    params: [f32; 4],
+) {
+    let along = head - tail;
+    if along.length_squared() < 1e-6 {
+        return;
+    }
+    let mid = (tail + head) * 0.5;
+    let to_cam = eye_pos - mid;
+    let mut across = along.cross(to_cam);
+    if across.length_squared() < 1e-6 {
+        across = along.cross(Vec3::Y);
+    }
+    if across.length_squared() < 1e-6 {
+        across = along.cross(Vec3::X);
+    }
+    let side = across.normalize_or_zero();
+    if side.length_squared() < 0.25 {
+        return;
+    }
+    let w_tail = half_w * tail_scale;
+    let w_head = half_w;
+    let base = verts.len() as u32;
+    let [u0, v0, u1, v1] = uv_rect;
+    // Match `combatEffects.ts`: tail at `v1` (y=-1 -> corner.y=1), head at `v0` (y=+1 -> corner.y=0).
+    let corners = [
+        (tail - side * w_tail, [u0, v1]),
+        (tail + side * w_tail, [u1, v1]),
+        (head + side * w_head, [u1, v0]),
+        (head - side * w_head, [u0, v0]),
+    ];
+    for (p, uv) in corners {
+        verts.push(FxSpriteVertex {
+            pos: p.to_array(),
+            uv,
+            color,
+            params,
+        });
+    }
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// Appends a barrel-aligned muzzle tongue billboard (projects `barrel_dir` onto the camera plane
+/// and stretches `0.55 × 1.0` along the barrel axis, matching `combatEffects.ts` `MUZZLE_TONGUE`).
+#[allow(clippy::too_many_arguments)]
+pub fn append_barrel_aligned_quad(
+    verts: &mut Vec<FxSpriteVertex>,
+    indices: &mut Vec<u32>,
+    center: Vec3,
+    barrel_dir: Vec3,
+    cam_right: Vec3,
+    cam_up: Vec3,
+    half_len: f32,
+    uv_rect: [f32; 4],
+    color: [f32; 4],
+    params: [f32; 4],
+) {
+    let proj_x = barrel_dir.dot(cam_right);
+    let proj_y = barrel_dir.dot(cam_up);
+    let len_sq = proj_x * proj_x + proj_y * proj_y;
+    let (ax, ay) = if len_sq > 1e-4 {
+        let inv = len_sq.sqrt().recip();
+        (proj_x * inv, proj_y * inv)
+    } else {
+        (0.0, 1.0)
+    };
+    let axis_along = (cam_right * ax + cam_up * ay) * half_len;
+    let axis_across = (cam_right * ay - cam_up * ax) * (half_len * 0.55);
+    let base = verts.len() as u32;
+    let [u0, v0, u1, v1] = uv_rect;
+    let corners = [
+        (center - axis_across - axis_along, [u0, v1]),
+        (center + axis_across - axis_along, [u1, v1]),
+        (center + axis_across + axis_along, [u1, v0]),
+        (center - axis_across + axis_along, [u0, v0]),
     ];
     for (p, uv) in corners {
         verts.push(FxSpriteVertex {

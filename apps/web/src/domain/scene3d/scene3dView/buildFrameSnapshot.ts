@@ -26,6 +26,7 @@ import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from '../types';
 import { lerpAngleDeg, sampleCameraAtTick, SCENE3D_MODES } from './cameraMath';
 import { droppedWeaponsAtTick, type RoundDropSchedule } from './droppedWeapons';
 import {
+  buildActiveTracers,
   decodeInventoryItemCosmetics,
   isDeathEvent,
   isHurtEvent,
@@ -97,7 +98,6 @@ export function buildFrameSnapshot({
 }: BuildFrameSnapshotParams): NativeSceneFrameSnapshot {
   const players: NativePlayerState[] = [];
   const utilities: NativeUtilityState[] = [];
-  const tracers: NativeTracerState[] = [];
   const events: NativeCombatEvent[] = [];
   let bomb: NativeBombState | null = null;
   const safeTickRate = Math.max(1, tickRate);
@@ -302,6 +302,7 @@ export function buildFrameSnapshot({
           smokeField: smoke.smokeField,
           prevSmokeField: smoke.prevSmokeField,
           smokeFieldMix: smoke.smokeFieldMix,
+          smokeClockSec: smoke.smokeClockSec,
           smokeColor,
           velocity: projVelocity,
         });
@@ -344,16 +345,9 @@ export function buildFrameSnapshot({
     }
   }
 
-  const tracerWindow = safeTickRate * 0.18;
+  const tracers: NativeTracerState[] = buildActiveTracers(frames, bulletTraces, tick, safeTickRate);
   for (const tr of bulletTraces) {
     const dt = tick - tr.tick;
-    if (dt >= 0 && dt <= tracerWindow) {
-      tracers.push({
-        start: [tr.start[0], tr.start[1], tr.start[2]],
-        end: [tr.end[0], tr.end[1], tr.end[2]],
-        alpha: 1 - dt / tracerWindow,
-      });
-    }
     if (dt >= 0 && dt <= eventWindowTicks) {
       events.push({
         kind: 'impact',

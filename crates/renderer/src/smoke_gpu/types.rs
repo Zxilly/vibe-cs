@@ -135,6 +135,8 @@ pub struct SmokeCloudInput {
     pub radius: f32,
     /// Elapsed seconds since smoke bloom started.
     pub age_sec: f32,
+    /// Continuous server-time rolling turbulence clock in seconds (matches CS2 `smokeClock`).
+    pub clock_sec: f32,
     /// Total lifetime in seconds (CS2 standard is `18.0`s).
     pub duration_sec: f32,
     /// Overall opacity multiplier (`0.0..=1.0`).
@@ -159,6 +161,7 @@ impl SmokeCloudInput {
             origin_source,
             radius: 144.0,
             age_sec,
+            clock_sec: age_sec,
             duration_sec: 18.0,
             opacity: 1.0,
             team,

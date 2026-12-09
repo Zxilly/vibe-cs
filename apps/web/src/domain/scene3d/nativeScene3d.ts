@@ -136,6 +136,7 @@ export interface NativeUtilityState {
   readonly smokeField?: readonly number[] | null;
   readonly prevSmokeField?: readonly number[] | null;
   readonly smokeFieldMix?: number;
+  readonly smokeClockSec?: number | null;
   readonly smokeColor?: readonly [number, number, number] | null;
   readonly fireCells?: readonly (readonly [number, number, number])[];
   readonly velocity?: readonly [number, number, number] | null;
@@ -145,6 +146,11 @@ export interface NativeTracerState {
   readonly start: readonly [number, number, number];
   readonly end: readonly [number, number, number];
   readonly alpha: number;
+  readonly ageSec?: number | null;
+  readonly playerId?: string | null;
+  readonly weaponItemDef?: number | null;
+  readonly silenced?: boolean;
+  readonly shotIndex?: number | null;
 }
 
 export interface NativeBombState {

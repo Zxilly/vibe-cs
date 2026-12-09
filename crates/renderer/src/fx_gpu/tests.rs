@@ -1,4 +1,4 @@
-use super::*;
+use super::{types::SheetId, *};
 use crate::{
     decals_gpu::{CollisionTriangle, SurfaceMaterialKind},
     pipelines::{DEPTH_FORMAT, HDR_FORMAT},
@@ -21,6 +21,98 @@ fn floor_bvh() -> WorldCollisionBvh {
             SurfaceMaterialKind::Concrete,
         ),
     ])
+}
+
+#[test]
+fn cs2_tracers_follow_cadence_suppressors_and_flying_segment_math() {
+    // Suppressed weapons (M4A1-S=60, USP-S=61, MP5-SD=23, or silenced flag) emit no tracers.
+    assert!(!combat_shot_has_tracer(Some(60), false, Some(0)));
+    assert!(!combat_shot_has_tracer(Some(61), false, Some(0)));
+    assert!(!combat_shot_has_tracer(Some(7), true, Some(0)));
+    // Automatic rifles (AK-47=7, M4A4=16) follow CS2's 1-in-3 cadence.
+    assert!(combat_shot_has_tracer(Some(7), false, Some(0)));
+    assert!(!combat_shot_has_tracer(Some(7), false, Some(1)));
+    assert!(!combat_shot_has_tracer(Some(7), false, Some(2)));
+    assert!(combat_shot_has_tracer(Some(7), false, Some(3)));
+    // Snipers (AWP=9) and pistols (Deagle=1) show every shot.
+    assert!(combat_shot_has_tracer(Some(9), false, Some(1)));
+    assert!(combat_shot_has_tracer(Some(1), false, Some(2)));
+
+    // Flying tracer streak moves from start toward end instead of spanning full static distance.
+    let start = Vec3::new(0.0, 50.0, 0.0);
+    let end = Vec3::new(0.0, 50.0, -1000.0);
+    let (tail_early, head_early, fade_early) =
+        evaluate_tracer_segment(start, end, 0.015, 18_000.0, Some(0.02), Some(360.0))
+            .expect("early tracer visible");
+    let (tail_late, head_late, fade_late) =
+        evaluate_tracer_segment(start, end, 0.075, 18_000.0, Some(0.02), Some(360.0))
+            .expect("late tracer visible");
+    assert!(head_early.z < tail_early.z, "head leads tail along -Z");
+    assert!(head_late.z < head_early.z, "head advances toward target over time");
+    assert!(tail_late.z < tail_early.z, "tail follows behind head");
+    assert!(tail_early.distance(head_early) <= 360.5, "streak respects max trail length");
+    assert!(fade_early > fade_late && fade_late > 0.0);
+    assert!(evaluate_tracer_segment(start, end, 0.12, 18_000.0, None, None).is_none());
+
+    // End-to-end GPU batching into additive `SheetId::Tracer`.
+    let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let mut fx = CombatFxSystem::new_procedural(&gpu, 1);
+    let frame = CombatFrameInput {
+        round_index: 1,
+        tick: 200.0,
+        tick_rate: 64.0,
+        tracers: vec![
+            TracerInput {
+                start_world: start,
+                end_world: end,
+                age_sec: 0.02,
+                weapon_item_def: Some(7),
+                suppressed: false,
+                shot_index: Some(0),
+            },
+            TracerInput {
+                start_world: start,
+                end_world: end,
+                age_sec: 0.02,
+                weapon_item_def: Some(60), // M4A1-S suppressed: must be skipped
+                suppressed: true,
+                shot_index: Some(0),
+            },
+        ],
+        ..Default::default()
+    };
+    fx.step(&frame, None);
+    let eye = Vec3::new(120.0, 60.0, -300.0);
+    let vp = crate::camera::perspective_rh(60_f32.to_radians(), 16.0 / 9.0, 4.0, 4000.0)
+        * crate::camera::look_at_rh(eye, Vec3::new(0.0, 50.0, -400.0), Vec3::Y);
+    fx.prepare(
+        &gpu.device,
+        &gpu.queue,
+        &FxRenderParams {
+            view_proj: vp,
+            eye_pos: eye,
+            camera_right: Vec3::Z,
+            camera_up: Vec3::Y,
+            sun_dir: Vec3::Y,
+            sun_color: Vec3::ONE,
+            sky_color: Vec3::splat(0.4),
+            ground_color: Vec3::splat(0.2),
+            clip_plane: [0.0, -1.0, 0.0, 1e9],
+            z_near: 4.0,
+            z_far: 4000.0,
+            viewport_width: 64,
+            viewport_height: 64,
+            time_sec: 1.0,
+            soft_depth_enabled: false,
+        },
+        None,
+    );
+    let tracer_batch = fx
+        .draw_batches
+        .iter()
+        .find(|b| b.additive && b.sheet_idx == SheetId::Tracer as usize)
+        .expect("additive tracer batch present");
+    assert_eq!(tracer_batch.index_count, 6, "exactly one visible tracer quad emitted");
 }
 
 #[test]
@@ -47,6 +139,7 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
             seed: 7,
             eject_attachment_world: None,
             world_light: true,
+            is_pov_shooter: false,
         }],
         impact_events: vec![
             ImpactEvent {

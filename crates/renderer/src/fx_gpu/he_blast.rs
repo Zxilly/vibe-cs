@@ -68,27 +68,20 @@ impl CombatFxSystem {
             mode: 1.0,
             lit_factor: 0.7,
             soft_depth: 24.0,
-            ground_aligned: false,
+            ..Default::default()
         });
         // Ground-hugging dust shockwave ring trailing the bright blast ring.
         self.particles.push(ActiveParticle {
             pos: center + Vec3::Y * 3.0,
-            vel: Vec3::ZERO,
-            gravity: 0.0,
-            drag: 0.0,
-            age: 0.0,
             life: 0.7,
             size_start: 24.0,
             size_end: HE_SHOCKWAVE_DOME_RADIUS * 1.1,
-            roll: 0.0,
-            spin: 0.0,
             color: [0.40, 0.36, 0.31, 0.5],
             sheet: SheetId::Procedural,
-            additive: false,
             mode: 3.0,
             lit_factor: 0.6,
-            soft_depth: 0.0,
             ground_aligned: true,
+            ..Default::default()
         });
     }
 }

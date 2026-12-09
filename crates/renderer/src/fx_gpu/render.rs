@@ -4,7 +4,10 @@ use super::{
     CombatFxSystem,
     geometry::{c4_led_blink_pulse, smoothstep},
     pipeline::{FxFrameUniforms, FxMeshInstance, FxSpriteVertex},
-    sprite_sheet::{append_billboard_quad, append_oriented_quad},
+    sprite_sheet::{
+        append_barrel_aligned_quad, append_billboard_quad, append_oriented_quad,
+        append_tapered_ribbon_quad,
+    },
     types::{
         DrawBatch, FxRenderParams, GrenadeKind, MAX_MESH_INSTANCES, MAX_SPRITE_QUADS, SHEET_COUNT,
         SheetId, StaticMeshGpu,
@@ -65,13 +68,18 @@ impl CombatFxSystem {
             ],
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&u));
-        self.prepared_frame_bg = Some(self.pipelines.create_frame_bind_group(
-            device,
-            &self.frame_buf,
-            scene_depth_view,
-        ));
-        self.prepared_mesh_frame_bg =
-            Some(self.pipelines.create_frame_bind_group(device, &self.frame_buf, None));
+        if self.prepared_frame_bg.is_none() || self.prepared_frame_depth.as_ref() != scene_depth_view {
+            self.prepared_frame_bg = Some(self.pipelines.create_frame_bind_group(
+                device,
+                &self.frame_buf,
+                scene_depth_view,
+            ));
+            self.prepared_frame_depth = scene_depth_view.cloned();
+        }
+        if self.prepared_mesh_frame_bg.is_none() {
+            self.prepared_mesh_frame_bg =
+                Some(self.pipelines.create_frame_bind_group(device, &self.frame_buf, None));
+        }
 
         // 1) Build sprite/ribbon batches grouped by `(sheet, additive)`.
         self.cpu_sprite_verts.clear();
@@ -93,14 +101,41 @@ impl CombatFxSystem {
                     let size = p.size_start + (p.size_end - p.size_start) * t;
                     let fade = 1.0 - smoothstep(0.65, 1.0, t);
                     let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
-                    let uv = self.sheets[sheet_idx].uv_at(t);
+                    let uv = self.sheets[sheet_idx].uv_at_seq(p.seq_seed, t);
                     let extra = if (p.mode - 3.0).abs() < 0.1 {
                         0.15 + 0.72 * t
                     } else {
                         0.0
                     };
                     let vp = [p.soft_depth, p.mode, p.lit_factor, extra];
-                    if p.ground_aligned {
+                    if p.velocity_streak > 0.0 && p.vel.length_squared() > 1.0 {
+                        let tail = p.pos - p.vel * p.velocity_streak;
+                        append_tapered_ribbon_quad(
+                            &mut self.cpu_sprite_verts,
+                            &mut self.cpu_sprite_indices,
+                            tail,
+                            p.pos,
+                            params.eye_pos,
+                            size,
+                            0.22,
+                            uv,
+                            color,
+                            vp,
+                        );
+                    } else if let Some(barrel_dir) = p.barrel_axis {
+                        append_barrel_aligned_quad(
+                            &mut self.cpu_sprite_verts,
+                            &mut self.cpu_sprite_indices,
+                            p.pos,
+                            barrel_dir,
+                            params.camera_right,
+                            params.camera_up,
+                            size,
+                            uv,
+                            color,
+                            vp,
+                        );
+                    } else if p.ground_aligned {
                         append_oriented_quad(
                             &mut self.cpu_sprite_verts,
                             &mut self.cpu_sprite_indices,
@@ -128,7 +163,10 @@ impl CombatFxSystem {
                     }
                 }
 
-                // Append grenade ribbon trails & C4 LED/cookie in their matching additive sheets.
+                // Append bullet tracers, grenade ribbon trails & C4 LED/cookie in their additive sheets.
+                if additive && sheet_idx == SheetId::Tracer as usize {
+                    self.append_tracer_quads(params.eye_pos);
+                }
                 if additive && sheet_idx == SheetId::Procedural as usize {
                     self.append_ribbon_quads(params.eye_pos);
                 }

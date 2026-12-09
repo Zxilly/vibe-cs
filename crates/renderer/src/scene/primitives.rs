@@ -152,20 +152,7 @@ pub fn build_dynamic_primitives(
         }
     }
 
-    // Bullet tracer beams (lightweight emissive ribbons complementing CombatFxSystem impacts).
-    if snap.show_utilities {
-        for tracer in &snap.tracers {
-            let a = source_to_world(tracer.start);
-            let b = source_to_world(tracer.end);
-            push_beam(
-                &mut alpha,
-                a,
-                b,
-                1.1,
-                [2.2, 1.8, 0.85, tracer.alpha.clamp(0.0, 1.0)],
-            );
-        }
-    }
+    // Bullet tracers are rendered as flying additive CS2 `spark.vtex_c` ribbons in `CombatFxSystem`.
 
     if snap.show_bomb
         && let Some(bomb) = &snap.bomb

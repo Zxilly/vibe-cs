@@ -32,6 +32,8 @@ pub struct RenderUtilityState {
     #[serde(default = "default_one")]
     pub smoke_field_mix: f32,
     #[serde(default)]
+    pub smoke_clock_sec: Option<f32>,
+    #[serde(default)]
     pub smoke_color: Option<[f32; 3]>,
     #[serde(default)]
     pub fire_cells: Vec<[f32; 3]>,
@@ -45,6 +47,16 @@ pub struct RenderTracerState {
     pub start: [f32; 3],
     pub end: [f32; 3],
     pub alpha: f32,
+    #[serde(default)]
+    pub age_sec: Option<f32>,
+    #[serde(default)]
+    pub player_id: Option<String>,
+    #[serde(default)]
+    pub weapon_item_def: Option<u32>,
+    #[serde(default)]
+    pub silenced: bool,
+    #[serde(default)]
+    pub shot_index: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

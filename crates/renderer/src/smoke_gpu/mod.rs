@@ -22,6 +22,8 @@ mod types;
 mod tests;
 #[cfg(test)]
 mod tests_lighting;
+#[cfg(test)]
+mod tests_occlusion;
 
 use std::collections::{HashMap, VecDeque};
 

@@ -131,7 +131,8 @@ impl CombatFxSystem {
                 mode: 0.0,
                 lit_factor: 0.9,
                 soft_depth: 14.0,
-                ground_aligned: false,
+                seq_seed: s,
+                ..Default::default()
             });
         }
     }

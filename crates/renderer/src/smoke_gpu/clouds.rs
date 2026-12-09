@@ -93,7 +93,7 @@ impl VolumetricSmokeSystem {
             };
             let cloud = &clouds[cloud_idx];
             let origin_world = source_to_world(cloud.origin_source);
-            let field_mix = if cloud.curr_voxels.is_some() && cloud.prev_voxels.is_some() {
+            let field_mix = if cloud.curr_voxels.is_some() {
                 cloud.field_mix.clamp(0.0, 1.0)
             } else {
                 1.0
@@ -116,11 +116,14 @@ impl VolumetricSmokeSystem {
                 .is_some_and(|c| c.cloud_id == cloud.id && c.voxel_key == voxel_key);
             if !cache_hit {
                 let uploaded = if let Some((cc, ce)) = &cloud.curr_voxels {
-                    let (prev_core, prev_exp) = if let Some((pc, pe)) = &cloud.prev_voxels {
-                        (pc.as_slice(), pe.as_slice())
-                    } else {
-                        (cc.as_slice(), ce.as_slice())
-                    };
+                    // Keyframe 0 has `prev_voxels == None`: blend smoothly from empty (`&[]`)
+                    // matching CS2 `smokeField.ts` (`previous = index === 0 ? EMPTY : ...`).
+                    let (prev_core, prev_exp): (&[SmokeVoxelRun], &[SmokeVoxelRun]) =
+                        if let Some((pc, pe)) = &cloud.prev_voxels {
+                            (pc.as_slice(), pe.as_slice())
+                        } else {
+                            (&[], &[])
+                        };
                     self.upload_slot(
                         queue,
                         slot,
@@ -163,7 +166,7 @@ impl VolumetricSmokeSystem {
                 origin_slot: [origin_world.x, origin_world.y, origin_world.z, slot as f32],
                 aabb_min: [world_min.x, world_min.y, world_min.z, field_mix],
                 aabb_max: [world_max.x, world_max.y, world_max.z, opacity],
-                state: [cloud.age_sec, cloud.radius.max(32.0), 1.0, cloud.age_sec],
+                state: [cloud.age_sec, cloud.radius.max(32.0), 1.0, cloud.clock_sec],
                 dye_color: [dye[0], dye[1], dye[2], dye_strength],
                 light_flags: [
                     if has_light_probe { 1.0 } else { 0.0 },

@@ -1,0 +1,176 @@
+use glam::Vec3;
+
+use super::*;
+use crate::{
+    gpu::GpuContext,
+    pipelines::{DEPTH_FORMAT, HDR_FORMAT},
+};
+
+#[test]
+fn networked_cs2_smoke_occludes_background_and_masks_sao_without_bleed() {
+    let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
+
+    // Realistic CS2 SmokeDensity byte range (density ~ 12.5/50 => byte 64) filling a sphere.
+    let mut runs = Vec::new();
+    for z in 8..24usize {
+        for y in 8..24usize {
+            for x in 8..24usize {
+                let dx = x as f32 - 15.5;
+                let dy = y as f32 - 15.5;
+                let dz = z as f32 - 15.5;
+                if dx * dx + dy * dy + dz * dz <= 64.0 {
+                    runs.push(SmokeVoxelRun {
+                        start: (x + 32 * (y + 32 * z)) as u16,
+                        length: 1,
+                        density: 64,
+                    });
+                }
+            }
+        }
+    }
+    let make_cloud = |clock_sec: f32| SmokeCloudInput {
+        id: 77,
+        origin_source: [0.0, 0.0, 0.0],
+        radius: 144.0,
+        age_sec: 4.0,
+        clock_sec,
+        duration_sec: 18.0,
+        opacity: 1.0,
+        team: SmokeTeam::Ct,
+        custom_dye: None,
+        prev_voxels: None,
+        curr_voxels: Some((runs.clone(), runs.clone())),
+        field_mix: 1.0,
+    };
+    sys.update_clouds(&gpu.queue, &[make_cloud(4.0)]);
+
+    let (w, h) = (128u32, 64u32);
+    let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("smoke-occ-hdr"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HDR_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("smoke-occ-depth"),
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: DEPTH_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let eye = Vec3::new(0.0, 0.0, 340.0);
+    let view = crate::camera::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
+    let proj = crate::camera::perspective_rh(60_f32.to_radians(), w as f32 / h as f32, 4.0, 8000.0);
+    let render_at = |sys: &mut VolumetricSmokeSystem, t: f32| {
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("smoke-occ-enc") });
+        {
+            let _clear = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear-bg"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 8.0, g: 0.0, b: 0.0, a: 1.0 }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.995), store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+        }
+        sys.render(
+            &gpu.device,
+            &gpu.queue,
+            &mut enc,
+            &SmokeRenderParams {
+                inv_view_proj: (proj * view).inverse(),
+                eye_pos: eye,
+                sun_dir: Vec3::new(0.4, 0.8, 0.4).normalize(),
+                sun_color: Vec3::splat(1.2),
+                sky_color: Vec3::new(0.3, 0.4, 0.5),
+                ground_color: Vec3::new(0.2, 0.2, 0.2),
+                z_near: 4.0,
+                z_far: 8000.0,
+                time_sec: t,
+                full_width: w,
+                full_height: h,
+                point_pos_radius: [[0.0; 4]; MAX_SMOKE_POINT_LIGHTS],
+                point_color_intensity: [[0.0; 4]; MAX_SMOKE_POINT_LIGHTS],
+                point_light_count: 0,
+            },
+            &depth_view,
+            &hdr_view,
+        );
+        gpu.queue.submit(Some(enc.finish()));
+    };
+    let read_tex = |tex: &wgpu::Texture, bpr: u32| -> Vec<u8> {
+        let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("smoke-readback"),
+            size: u64::from(bpr) * u64::from(h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut e = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        e.copy_texture_to_buffer(
+            tex.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bpr),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        gpu.queue.submit(Some(e.finish()));
+        let s = buf.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        s.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+        let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+        rx.recv().expect("map recv").expect("map ok");
+        let bytes = s.get_mapped_range().expect("mapped buffer").to_vec();
+        buf.unmap();
+        bytes
+    };
+
+    render_at(&mut sys, 4.0);
+    let mask_view = sys.active_mask_view().expect("smoke mask active");
+    let mask_bytes = read_tex(mask_view.texture(), 256);
+    let center_mask = mask_bytes[(h as usize / 2) * 256 + (w as usize / 2)];
+    assert!(
+        center_mask >= 250,
+        "settled CS2 smoke center must be fully opaque (mask >= 250/255), got {center_mask}"
+    );
+    let hdr_t0 = read_tex(&hdr_tex, 1024);
+
+    // Advance rolling clock by 3.5s: turbulence must visibly billow/roll across the smoke surface.
+    sys.update_clouds(&gpu.queue, &[make_cloud(7.5)]);
+    render_at(&mut sys, 7.5);
+    let hdr_t1 = read_tex(&hdr_tex, 1024);
+    let diff_bytes = hdr_t0.iter().zip(hdr_t1.iter()).filter(|(a, b)| a != b).count();
+    assert!(
+        diff_bytes > 512,
+        "advancing smoke clock_sec must visibly roll volumetric smoke turbulence, got only {diff_bytes} differing bytes"
+    );
+}

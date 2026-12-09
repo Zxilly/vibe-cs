@@ -31,45 +31,57 @@ impl CombatFxSystem {
         let right = ev.muzzle_right.normalize_or_zero();
         let up = ev.muzzle_up.normalize_or_zero();
 
-        // Muzzle flash core + gas burst (dimmed for suppressed M4A1-S / USP-S).
+        // Muzzle flash barrel tongue + hot core glow + secondary gas (dimmed for suppressed M4A1-S / USP-S).
+        // POV viewmodel uses smaller radius and calmer radiance (`combatEffects.ts::rifleRadiance.viewmodel`).
+        let pov_rad_scale = if ev.is_pov_shooter { 0.78 } else { 1.0 };
+        let pov_gain = if ev.is_pov_shooter { 0.58 } else { 1.0 };
         if !ev.suppressed {
+            let tongue_r = base_r * 0.85 * pov_rad_scale;
             self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + fwd * (base_r * 0.35),
-                vel: fwd * 25.0,
-                gravity: 0.0,
-                drag: 2.0,
-                age: 0.0,
+                pos: ev.muzzle_pos_world + fwd * (tongue_r * 0.45),
+                vel: fwd * 20.0,
+                drag: 2.5,
                 life,
-                size_start: base_r * 0.9,
-                size_end: base_r * 1.45,
-                roll: hash01(ev.seed) * std::f32::consts::TAU,
-                spin: 0.0,
-                color: [2.8, 1.7, 0.65, 0.95],
+                size_start: tongue_r * 0.85,
+                size_end: tongue_r * 1.25,
+                color: [2.05 * pov_gain, 1.55 * pov_gain, 0.72 * pov_gain, 0.92],
                 sheet: SheetId::MuzzleFire,
                 additive: true,
-                mode: 0.0,
-                lit_factor: 0.0,
-                soft_depth: 6.0,
-                ground_aligned: false,
+                soft_depth: 5.0,
+                seq_seed: ev.seed,
+                barrel_axis: Some(fwd),
+                ..Default::default()
             });
             self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + fwd * (base_r * 0.65),
-                vel: fwd * 40.0,
-                gravity: 0.0,
+                pos: ev.muzzle_pos_world + fwd * (tongue_r * 0.2),
+                vel: fwd * 12.0,
                 drag: 3.0,
-                age: 0.0,
-                life: life * 0.85,
-                size_start: base_r * 0.7,
-                size_end: base_r * 1.15,
+                life: (life * 0.65).min(0.042),
+                size_start: tongue_r * 0.65,
+                size_end: tongue_r * 0.95,
                 roll: hash01(ev.seed ^ 0x22) * std::f32::consts::TAU,
-                spin: 0.0,
-                color: [3.2, 2.2, 1.1, 0.9],
-                sheet: SheetId::MuzzleFlame,
+                color: [2.4 * pov_gain, 1.75 * pov_gain, 0.85 * pov_gain, 0.88],
+                sheet: if ev.seed & 1 == 0 {
+                    SheetId::MuzzleFlame
+                } else {
+                    SheetId::MuzzleAlternate
+                },
                 additive: true,
-                mode: 0.0,
-                lit_factor: 0.0,
                 soft_depth: 4.0,
-                ground_aligned: false,
+                seq_seed: ev.seed ^ 0x22,
+                ..Default::default()
+            });
+            // Compact hot muzzle flare core (`he_flare` texture, matching `muzzleGlow` in `combatEffects.ts`).
+            self.particles.push(ActiveParticle {
+                pos: ev.muzzle_pos_world + fwd * 1.5,
+                life: 0.032,
+                size_start: tongue_r * 0.75,
+                size_end: tongue_r * 0.35,
+                color: [2.2 * pov_gain, 1.65 * pov_gain, 0.75 * pov_gain, 0.72],
+                sheet: SheetId::HeFlare,
+                additive: true,
+                soft_depth: 3.0,
+                ..Default::default()
             });
         }
 
@@ -83,47 +95,41 @@ impl CombatFxSystem {
                 vel: fwd * (42.0 + hash01(s) * 28.0) + Vec3::Y * 18.0 + right * ((hash01(s ^ 7) - 0.5) * 14.0),
                 gravity: -12.0,
                 drag: 2.8,
-                age: 0.0,
                 life: smoke_life,
-                size_start: 4.5,
-                size_end: 18.0,
+                size_start: 4.0 * pov_rad_scale,
+                size_end: 16.0 * pov_rad_scale,
                 roll: hash01(s ^ 0x0D) * std::f32::consts::TAU,
                 spin: (hash01(s ^ 0x11) - 0.5) * 2.4,
-                color: [0.78, 0.78, 0.80, if ev.suppressed { 0.24 } else { 0.36 }],
+                color: [0.78, 0.78, 0.80, if ev.suppressed { 0.20 } else { 0.30 }],
                 sheet: SheetId::MuzzleSmoke,
                 additive: false,
-                mode: 0.0,
                 lit_factor: 0.85,
                 soft_depth: 10.0,
-                ground_aligned: false,
+                seq_seed: s,
+                ..Default::default()
             });
         }
 
-        // Muzzle sparks.
-        let spark_count = if ev.suppressed { 2 } else { 5 };
+        // Velocity-stretched muzzle sparks (`COMBAT_SHAPE_KIND.spark` ribbon using CS2 `spark.vtex_c`).
+        let spark_count = if ev.suppressed { 1 } else { 4 };
         for i in 0..spark_count {
             let s = ev.seed.wrapping_add(101 + i * 19);
             let spread_r = (hash01(s) - 0.5) * 0.45;
             let spread_u = (hash01(s ^ 5) - 0.5) * 0.45;
             let dir = (fwd + right * spread_r + up * spread_u).normalize_or_zero();
             self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world,
-                vel: dir * (160.0 + hash01(s ^ 9) * 140.0),
+                pos: ev.muzzle_pos_world + dir * 2.0,
+                vel: dir * (180.0 + hash01(s ^ 9) * 160.0),
                 gravity: 220.0,
                 drag: 1.5,
-                age: 0.0,
-                life: 0.09 + hash01(s ^ 0x0B) * 0.08,
-                size_start: 2.2,
-                size_end: 0.8,
-                roll: hash01(s ^ 0x0F) * std::f32::consts::TAU,
-                spin: 0.0,
-                color: [3.6, 2.0, 0.6, 0.95],
-                sheet: SheetId::ImpactSpark,
+                life: 0.08 + hash01(s ^ 0x0B) * 0.06,
+                size_start: 0.52 * pov_rad_scale,
+                size_end: 0.22 * pov_rad_scale,
+                color: [2.5 * pov_gain, 1.14 * pov_gain, 0.34 * pov_gain, 0.75],
+                sheet: SheetId::Tracer,
                 additive: true,
-                mode: 0.0,
-                lit_factor: 0.0,
-                soft_depth: 0.0,
-                ground_aligned: false,
+                velocity_streak: 0.018,
+                ..Default::default()
             });
         }
 
@@ -177,31 +183,25 @@ impl CombatFxSystem {
                         mode: 0.0,
                         lit_factor: 0.9,
                         soft_depth: 10.0,
-                        ground_aligned: false,
+                        seq_seed: s,
+                        ..Default::default()
                     });
                 }
-                self.spawn_sparks(ev.end_world, n, t, b, 3, [2.8, 2.0, 1.0], ev.seed ^ 0x55);
+                self.spawn_sparks(ev.end_world, n, t, b, 3, [2.5, 1.6, 0.52], ev.seed ^ 0x55);
             }
             SurfaceMaterialKind::Metal => {
-                self.spawn_sparks(ev.end_world, n, t, b, 8, [3.8, 2.5, 1.1], ev.seed);
+                self.spawn_sparks(ev.end_world, n, t, b, 8, [3.2, 2.1, 0.9], ev.seed);
                 self.particles.push(ActiveParticle {
                     pos: ev.end_world + n * 1.5,
-                    vel: Vec3::ZERO,
-                    gravity: 0.0,
-                    drag: 0.0,
-                    age: 0.0,
                     life: 0.07,
-                    size_start: 7.0,
-                    size_end: 2.0,
-                    roll: 0.0,
-                    spin: 0.0,
-                    color: [4.0, 2.8, 1.4, 0.95],
+                    size_start: 6.0,
+                    size_end: 1.8,
+                    color: [3.5, 2.4, 1.1, 0.9],
                     sheet: SheetId::Procedural,
                     additive: true,
                     mode: 1.0,
-                    lit_factor: 0.0,
                     soft_depth: 4.0,
-                    ground_aligned: false,
+                    ..Default::default()
                 });
             }
             SurfaceMaterialKind::Wood => {
@@ -215,7 +215,6 @@ impl CombatFxSystem {
                         vel: dir * (70.0 + hash01(s ^ 5) * 80.0),
                         gravity: 280.0,
                         drag: 1.2,
-                        age: 0.0,
                         life: 0.35 + hash01(s ^ 7) * 0.22,
                         size_start: 2.8,
                         size_end: 1.8,
@@ -223,11 +222,10 @@ impl CombatFxSystem {
                         spin: (hash01(s ^ 0x0B) - 0.5) * 14.0,
                         color: [0.62, 0.44, 0.26, 0.92],
                         sheet: SheetId::ImpactDust,
-                        additive: false,
-                        mode: 0.0,
                         lit_factor: 0.9,
                         soft_depth: 4.0,
-                        ground_aligned: false,
+                        seq_seed: s,
+                        ..Default::default()
                     });
                 }
             }
@@ -242,7 +240,6 @@ impl CombatFxSystem {
                         vel: dir * (80.0 + hash01(s ^ 5) * 110.0),
                         gravity: 340.0,
                         drag: 0.8,
-                        age: 0.0,
                         life: 0.38 + hash01(s ^ 7) * 0.2,
                         size_start: 3.4,
                         size_end: 2.2,
@@ -251,10 +248,9 @@ impl CombatFxSystem {
                         color: [1.6, 1.8, 2.0, 0.82],
                         sheet: SheetId::ImpactSpark,
                         additive: true,
-                        mode: 0.0,
-                        lit_factor: 0.0,
                         soft_depth: 4.0,
-                        ground_aligned: false,
+                        seq_seed: s,
+                        ..Default::default()
                     });
                 }
             }
@@ -268,7 +264,6 @@ impl CombatFxSystem {
                         vel: dir * (45.0 + hash01(s ^ 5) * 55.0),
                         gravity: 240.0,
                         drag: 1.8,
-                        age: 0.0,
                         life: 0.45 + hash01(s ^ 7) * 0.25,
                         size_start: 4.5,
                         size_end: 15.0,
@@ -276,11 +271,10 @@ impl CombatFxSystem {
                         spin: (hash01(s ^ 0x0B) - 0.5) * 4.0,
                         color: [0.46, 0.36, 0.24, 0.78],
                         sheet: SheetId::ImpactDust,
-                        additive: false,
-                        mode: 0.0,
                         lit_factor: 0.9,
                         soft_depth: 8.0,
-                        ground_aligned: false,
+                        seq_seed: s,
+                        ..Default::default()
                     });
                 }
             }
@@ -297,39 +291,29 @@ impl CombatFxSystem {
                         ),
                         gravity: 340.0,
                         drag: 0.8,
-                        age: 0.0,
                         life: 0.42 + hash01(s ^ 7) * 0.18,
                         size_start: 4.0,
                         size_end: 9.0,
                         roll: hash01(s ^ 9) * std::f32::consts::TAU,
-                        spin: 0.0,
                         color: [0.82, 0.92, 1.0, 0.72],
                         sheet: SheetId::ImpactDust,
-                        additive: false,
-                        mode: 0.0,
                         lit_factor: 0.85,
                         soft_depth: 6.0,
-                        ground_aligned: false,
+                        seq_seed: s,
+                        ..Default::default()
                     });
                 }
                 self.particles.push(ActiveParticle {
                     pos: ev.end_world + Vec3::Y * 0.6,
-                    vel: Vec3::ZERO,
-                    gravity: 0.0,
-                    drag: 0.0,
-                    age: 0.0,
                     life: 0.55,
                     size_start: 4.0,
                     size_end: 26.0,
-                    roll: 0.0,
-                    spin: 0.0,
                     color: [0.85, 0.95, 1.0, 0.65],
                     sheet: SheetId::Procedural,
                     additive: true,
                     mode: 3.0,
-                    lit_factor: 0.0,
-                    soft_depth: 0.0,
                     ground_aligned: true,
+                    ..Default::default()
                 });
             }
         }
@@ -352,22 +336,17 @@ impl CombatFxSystem {
                 .normalize();
             self.particles.push(ActiveParticle {
                 pos: origin + n * 1.2,
-                vel: dir * (110.0 + hash01(s ^ 5) * 150.0),
+                vel: dir * (120.0 + hash01(s ^ 5) * 165.0),
                 gravity: 300.0,
                 drag: 1.4,
-                age: 0.0,
-                life: 0.14 + hash01(s ^ 7) * 0.14,
-                size_start: 2.8,
-                size_end: 0.9,
-                roll: hash01(s ^ 9) * std::f32::consts::TAU,
-                spin: 0.0,
-                color: [rgb[0], rgb[1], rgb[2], 0.95],
-                sheet: SheetId::ImpactSpark,
+                life: 0.11 + hash01(s ^ 7) * 0.10,
+                size_start: 0.54,
+                size_end: 0.22,
+                color: [rgb[0], rgb[1], rgb[2], 0.92],
+                sheet: SheetId::Tracer,
                 additive: true,
-                mode: 0.0,
-                lit_factor: 0.0,
-                soft_depth: 0.0,
-                ground_aligned: false,
+                velocity_streak: 0.020,
+                ..Default::default()
             });
         }
     }

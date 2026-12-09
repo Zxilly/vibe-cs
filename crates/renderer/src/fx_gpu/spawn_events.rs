@@ -39,7 +39,8 @@ impl CombatFxSystem {
                 mode: 0.0,
                 lit_factor: 0.85,
                 soft_depth: 8.0,
-                ground_aligned: false,
+                seq_seed: s,
+                ..Default::default()
             });
         }
 
@@ -50,7 +51,6 @@ impl CombatFxSystem {
                 vel: dir * 24.0 + Vec3::Y * 14.0,
                 gravity: 60.0,
                 drag: 3.0,
-                age: 0.0,
                 life: 0.36,
                 size_start: 8.0,
                 size_end: 24.0,
@@ -58,11 +58,10 @@ impl CombatFxSystem {
                 spin: 1.5,
                 color: [0.72, 0.04, 0.03, 0.86],
                 sheet: SheetId::Headshot,
-                additive: false,
-                mode: 0.0,
                 lit_factor: 0.75,
                 soft_depth: 8.0,
-                ground_aligned: false,
+                seq_seed: ev.seed ^ 0xAA,
+                ..Default::default()
             });
         }
         if ev.helmet_dink {
@@ -100,41 +99,25 @@ impl CombatFxSystem {
                 );
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 16.0,
-                    vel: Vec3::ZERO,
-                    gravity: 0.0,
-                    drag: 0.0,
-                    age: 0.0,
                     life: flare_life,
                     size_start: 75.0,
                     size_end: 185.0,
-                    roll: 0.0,
-                    spin: 0.0,
                     color: [5.5, 3.1, 1.2, 1.0],
                     sheet: SheetId::HeFlare,
                     additive: true,
-                    mode: 0.0,
-                    lit_factor: 0.0,
                     soft_depth: 18.0,
-                    ground_aligned: false,
+                    ..Default::default()
                 });
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 18.0,
-                    vel: Vec3::ZERO,
-                    gravity: 0.0,
-                    drag: 0.0,
-                    age: 0.0,
                     life: 0.24,
                     size_start: 110.0,
                     size_end: 260.0,
-                    roll: 0.0,
-                    spin: 0.0,
                     color: [4.2, 2.2, 0.85, 0.9],
                     sheet: SheetId::HeLens,
                     additive: true,
-                    mode: 0.0,
-                    lit_factor: 0.0,
                     soft_depth: 12.0,
-                    ground_aligned: false,
+                    ..Default::default()
                 });
                 // Fireball flame plumes.
                 for i in 0..5u32 {
@@ -146,7 +129,6 @@ impl CombatFxSystem {
                         vel: Vec3::new(ang.cos() * 55.0, 85.0 + hash01(s ^ 3) * 65.0, ang.sin() * 55.0),
                         gravity: 25.0,
                         drag: 2.2,
-                        age: 0.0,
                         life: 0.55 + hash01(s ^ 5) * 0.25,
                         size_start: 34.0,
                         size_end: 82.0,
@@ -155,10 +137,9 @@ impl CombatFxSystem {
                         color: [3.2, 1.35, 0.35, 0.92],
                         sheet: SheetId::HeFlame,
                         additive: true,
-                        mode: 0.0,
-                        lit_factor: 0.0,
                         soft_depth: 22.0,
-                        ground_aligned: false,
+                        seq_seed: s,
+                        ..Default::default()
                     });
                 }
                 // Dark HE blast smoke plumes.
@@ -170,7 +151,6 @@ impl CombatFxSystem {
                         vel: Vec3::new(ang.cos() * 80.0, 65.0 + hash01(s ^ 3) * 55.0, ang.sin() * 80.0),
                         gravity: -15.0,
                         drag: 1.9,
-                        age: 0.0,
                         life: 1.65 + hash01(s ^ 5) * 0.75,
                         size_start: 38.0,
                         size_end: 118.0,
@@ -178,33 +158,25 @@ impl CombatFxSystem {
                         spin: (hash01(s ^ 9) - 0.5) * 1.4,
                         color: [0.24, 0.22, 0.21, 0.78],
                         sheet: SheetId::HeSmoke,
-                        additive: false,
-                        mode: 0.0,
                         lit_factor: 0.9,
                         soft_depth: 28.0,
-                        ground_aligned: false,
+                        seq_seed: s,
+                        ..Default::default()
                     });
                 }
                 self.spawn_he_debris_and_shockwave(ev.position_world, ev.seed);
                 // Shockwave ring on the ground.
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 4.0,
-                    vel: Vec3::ZERO,
-                    gravity: 0.0,
-                    drag: 0.0,
-                    age: 0.0,
                     life: 0.35,
                     size_start: 16.0,
                     size_end: 175.0,
-                    roll: 0.0,
-                    spin: 0.0,
                     color: [2.2, 1.3, 0.65, 0.75],
                     sheet: SheetId::Procedural,
                     additive: true,
                     mode: 3.0,
-                    lit_factor: 0.0,
-                    soft_depth: 0.0,
                     ground_aligned: true,
+                    ..Default::default()
                 });
                 self.point_lights.push(DynamicPointLight {
                     center_world: ev.position_world + Vec3::Y * 20.0,
@@ -216,41 +188,25 @@ impl CombatFxSystem {
             GrenadeKind::Flashbang => {
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world,
-                    vel: Vec3::ZERO,
-                    gravity: 0.0,
-                    drag: 0.0,
-                    age: 0.0,
                     life: 0.22,
                     size_start: 48.0,
                     size_end: 190.0,
-                    roll: 0.0,
-                    spin: 0.0,
                     color: [7.5, 8.0, 9.5, 1.0],
                     sheet: SheetId::HeFlare,
                     additive: true,
-                    mode: 0.0,
-                    lit_factor: 0.0,
                     soft_depth: 16.0,
-                    ground_aligned: false,
+                    ..Default::default()
                 });
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world,
-                    vel: Vec3::ZERO,
-                    gravity: 0.0,
-                    drag: 0.0,
-                    age: 0.0,
                     life: 0.28,
                     size_start: 18.0,
                     size_end: 140.0,
-                    roll: 0.0,
-                    spin: 0.0,
                     color: [4.5, 5.2, 6.5, 0.85],
                     sheet: SheetId::Procedural,
                     additive: true,
                     mode: 3.0,
-                    lit_factor: 0.0,
-                    soft_depth: 0.0,
-                    ground_aligned: false,
+                    ..Default::default()
                 });
                 self.point_lights.push(DynamicPointLight {
                     center_world: ev.position_world,
@@ -264,21 +220,17 @@ impl CombatFxSystem {
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 4.0,
                     vel: Vec3::Y * 12.0,
-                    gravity: 0.0,
                     drag: 2.0,
-                    age: 0.0,
                     life: 0.08,
                     size_start: 12.0,
                     size_end: 22.0,
                     roll: hash01(ev.seed) * std::f32::consts::TAU,
-                    spin: 0.0,
                     color: [3.2, 1.9, 0.7, 0.95],
                     sheet: SheetId::MuzzleFire,
                     additive: true,
-                    mode: 0.0,
-                    lit_factor: 0.0,
                     soft_depth: 6.0,
-                    ground_aligned: false,
+                    seq_seed: ev.seed,
+                    ..Default::default()
                 });
                 self.spawn_sparks(
                     ev.position_world + Vec3::Y * 4.0,
@@ -297,41 +249,26 @@ impl CombatFxSystem {
     pub(super) fn spawn_c4_explosion_fx(&mut self, pos: Vec3, seed: u32) {
         self.particles.push(ActiveParticle {
             pos: pos + Vec3::Y * 24.0,
-            vel: Vec3::ZERO,
-            gravity: 0.0,
-            drag: 0.0,
-            age: 0.0,
             life: 0.65,
             size_start: 110.0,
             size_end: 360.0,
-            roll: 0.0,
-            spin: 0.0,
             color: [9.0, 4.2, 1.4, 1.0],
             sheet: SheetId::HeFlare,
             additive: true,
-            mode: 0.0,
-            lit_factor: 0.0,
             soft_depth: 24.0,
-            ground_aligned: false,
+            ..Default::default()
         });
         self.particles.push(ActiveParticle {
             pos: pos + Vec3::Y * 2.0,
-            vel: Vec3::ZERO,
-            gravity: 0.0,
-            drag: 0.0,
-            age: 0.0,
             life: 0.65,
             size_start: 56.0,
             size_end: 515.0,
-            roll: 0.0,
-            spin: 0.0,
             color: [4.0, 1.8, 0.65, 0.9],
             sheet: SheetId::Procedural,
             additive: true,
             mode: 3.0,
-            lit_factor: 0.0,
-            soft_depth: 0.0,
             ground_aligned: true,
+            ..Default::default()
         });
         for i in 0..8u32 {
             let s = seed.wrapping_add(i * 67);
@@ -341,7 +278,6 @@ impl CombatFxSystem {
                 vel: Vec3::new(ang.cos() * 140.0, 150.0 + hash01(s ^ 3) * 120.0, ang.sin() * 140.0),
                 gravity: 20.0,
                 drag: 1.5,
-                age: 0.0,
                 life: 1.4,
                 size_start: 64.0,
                 size_end: 195.0,
@@ -350,10 +286,9 @@ impl CombatFxSystem {
                 color: [3.8, 1.5, 0.38, 0.92],
                 sheet: SheetId::HeFlame,
                 additive: true,
-                mode: 0.0,
-                lit_factor: 0.0,
                 soft_depth: 32.0,
-                ground_aligned: false,
+                seq_seed: s,
+                ..Default::default()
             });
         }
         self.point_lights.push(DynamicPointLight {

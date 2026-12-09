@@ -4,7 +4,9 @@ use std::collections::HashMap;
 
 use vibe_cs_source_assets::{NativeBoneTransform, NativeKitSkeleton};
 
-use super::{CorpsePose, RagdollClock, RagdollHitZone, RagdollRig, RagdollSurfaceQuery, SettledCorpse};
+use super::{
+    CorpsePose, RagdollClock, RagdollHitZone, RagdollRig, RagdollSurfaceQuery, SettledCorpse,
+};
 /// Manages active baked ragdolls across players with deterministic scrub and round resets.
 #[derive(Debug, Default)]
 pub struct RagdollManager {
@@ -82,6 +84,7 @@ impl RagdollManager {
         native_impact: bool,
         hit_zone: RagdollHitZone,
         force_bone: Option<usize>,
+        impact_position: Option<[f32; 3]>,
         ground_z: f32,
         surface: Option<&dyn RagdollSurfaceQuery>,
     ) -> &CorpsePose {
@@ -112,6 +115,7 @@ impl RagdollManager {
                 native_impact,
                 hit_zone,
                 force_bone,
+                impact_position,
                 ground_z,
                 surface,
                 Some(RagdollClock {

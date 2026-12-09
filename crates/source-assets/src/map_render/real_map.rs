@@ -23,6 +23,7 @@ use crate::{Cs2AssetStore, extract_world_geometry};
 
 mod detail_reports;
 mod geometry;
+mod inferno_a_site;
 mod png_report;
 mod summary;
 mod surface_reports;

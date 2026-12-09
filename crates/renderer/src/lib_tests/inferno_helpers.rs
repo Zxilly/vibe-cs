@@ -245,12 +245,16 @@ pub(super) fn build_inferno_closeup_snapshot(
             attacker_id: Some("ct1".to_owned()),
             headshot: true,
             hitgroup: Some(1),
+            weapon: None,
             victim_position: Some(pos.t2),
             attacker_position: Some(pos.ct1),
             ragdoll_velocity: None,
             ragdoll_force: Some([30.0, -140.0, 40.0]),
             force_is_direction: false,
             death_yaw: Some(95.0),
+            force_bone: None,
+            ragdoll_origin: None,
+            impact_position: None,
         },
     ];
     closeup_snap

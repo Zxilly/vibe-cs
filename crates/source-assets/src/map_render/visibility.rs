@@ -279,11 +279,14 @@ impl BoxQuery<'_> {
         let [first, second] = self.visibility.nodes[at];
         let offset = (first >> 1) as usize;
         let enclosed = (second >> 8) as usize;
+        // Enclosed lists omit clusters straddling the node's boundary. Also
+        // traverse the intersecting voxels to collect those clusters.
         if self.large && enclosed != 0x00ff_ffff {
             let [start, count] = self.visibility.enclosed_lists[enclosed].map(|v| v as usize);
             self.clusters
                 .extend_from_slice(&self.visibility.enclosed_clusters[start..start + count]);
-        } else if first & 1 != 0 {
+        }
+        if first & 1 != 0 {
             let mask = cell_mask(self.min, self.max, min, max);
             for &region in &self.visibility.regions[offset..offset + (second & 255) as usize] {
                 let (cluster, index) = region_fields(region);

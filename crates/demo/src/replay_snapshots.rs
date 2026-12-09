@@ -25,6 +25,9 @@ use crate::{
 mod columns;
 #[cfg(test)]
 mod tests;
+mod ticks;
+
+pub(crate) use self::ticks::{select_dense_ticks, select_snapshot_ticks};
 
 #[cfg(test)]
 use self::columns::decode_equipment;
@@ -110,38 +113,6 @@ pub(crate) struct PlayerSnapshot {
     pub weapon_paint: Option<ReplayPaint>,
     pub motion: ReplayMotion,
     pub inventory: Option<Arc<ReplayInventory>>,
-}
-
-pub(crate) fn select_snapshot_ticks(bytes: &[u8], requested: &[u64]) -> DemoResult<Vec<u64>> {
-    let packets = demoparser::first_pass::frameparser::FrameParser::packet_ticks(bytes, 2_000_000)
-        .map_err(parser_decode_error)?;
-    let Some((start, end)) = requested.first().zip(requested.last()) else {
-        return Ok(Vec::new());
-    };
-    let available = packets
-        .into_iter()
-        .filter_map(|tick| u64::try_from(tick).ok())
-        .filter(|tick| (*start..=*end).contains(tick))
-        .collect::<Vec<_>>();
-    let mut selected = std::collections::BTreeSet::new();
-    for tick in requested {
-        let next = available.partition_point(|candidate| candidate < tick);
-        let candidate = [
-            next.checked_sub(1).and_then(|index| available.get(index)),
-            available.get(next),
-        ]
-        .into_iter()
-        .flatten()
-        .min_by_key(|candidate| candidate.abs_diff(*tick));
-        let Some(candidate) = candidate.filter(|candidate| candidate.abs_diff(*tick) <= 16) else {
-            return Err(DemoError::Unavailable {
-                capability: "replay",
-                reason: format!("no actual Demo packet within 16 ticks of sample {tick}"),
-            });
-        };
-        selected.insert(*candidate);
-    }
-    Ok(selected.into_iter().collect())
 }
 
 pub(crate) struct ReplaySnapshots {

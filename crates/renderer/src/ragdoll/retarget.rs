@@ -152,6 +152,7 @@ impl CorpsePose {
         native_impact: bool,
         hit_zone: RagdollHitZone,
         force_bone: Option<usize>,
+        impact_position: Option<[f32; 3]>,
         ground_z: f32,
         surface: Option<&dyn RagdollSurfaceQuery>,
         clock: Option<RagdollClock>,
@@ -175,7 +176,8 @@ impl CorpsePose {
             let parent_spine = skeleton.parents[idx].is_some_and(|p| in_spine[p]);
             in_spine[idx] = lower == "spine_0" || parent_spine;
             let parent_wpn = skeleton.parents[idx].is_some_and(|p| driven_mask[p]);
-            if !in_spine[idx] && (lower.starts_with("wpn") || lower.starts_with("weapon_") || parent_wpn)
+            if !in_spine[idx]
+                && (lower.starts_with("wpn") || lower.starts_with("weapon_") || parent_wpn)
             {
                 detached_weapon_bones.push(idx);
                 driven_mask[idx] = true;
@@ -203,6 +205,14 @@ impl CorpsePose {
         });
 
         let hand_r_bone = skeleton.bone("hand_r");
+        let force_bone = force_bone.and_then(|mut bone| {
+            loop {
+                if rig.nodes.iter().any(|node| node.bone == bone) {
+                    break Some(bone);
+                }
+                bone = skeleton.parents.get(bone).copied().flatten()?;
+            }
+        });
 
         let trajectory = simulate_ragdoll(
             rig,
@@ -214,6 +224,7 @@ impl CorpsePose {
                 native_impact,
                 hit_zone,
                 force_bone,
+                impact_position,
                 ground_z,
                 surface,
                 clock,
@@ -240,11 +251,7 @@ impl CorpsePose {
 
     /// Evaluates the full skeleton's model-space matrices (Source Z-up) at `age_seconds` after death.
     #[must_use]
-    pub fn evaluate_skeleton(
-        &self,
-        parents: &[Option<usize>],
-        age_seconds: f32,
-    ) -> Vec<Mat4> {
+    pub fn evaluate_skeleton(&self, parents: &[Option<usize>], age_seconds: f32) -> Vec<Mat4> {
         let bone_count = self.launch_local.len();
         let mut wt = self.launch_world_pos.clone();
         let mut wq = self.launch_world_rot.clone();
@@ -274,8 +281,7 @@ impl CorpsePose {
 
         // Carry detached weapon hand bones with `hand_r`.
         if let Some(hand_bone) = self.hand_r_bone {
-            let delta =
-                (wq[hand_bone] * self.launch_world_rot[hand_bone].conjugate()).normalize();
+            let delta = (wq[hand_bone] * self.launch_world_rot[hand_bone].conjugate()).normalize();
             let hand_pos = wt[hand_bone];
             let launch_hand_pos = self.launch_world_pos[hand_bone];
             for &bone in &self.detached_weapon_bones {

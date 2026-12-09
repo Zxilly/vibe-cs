@@ -35,6 +35,14 @@ fn hash_voxel_key<T: Hash>(value: &T) -> u64 {
     h.finish()
 }
 
+pub(crate) type SmokeVoxelRuns = (Vec<SmokeVoxelRun>, Vec<SmokeVoxelRun>);
+
+pub(crate) struct SmokeVoxelFields<'a> {
+    pub(crate) current: &'a SmokeVoxelRuns,
+    pub(crate) previous: Option<&'a SmokeVoxelRuns>,
+    pub(crate) voxel_key: u64,
+}
+
 impl VolumetricSmokeSystem {
     /// Uploads active smoke cloud 32³ voxel grids (and per-cloud 6-face light probe fields when
     /// map probes are loaded) into the GPU 3D atlases and updates occupied AABBs.
@@ -42,34 +50,49 @@ impl VolumetricSmokeSystem {
     /// Stable slot assignment + per-slot voxel content hashing guarantees unchanged clouds perform
     /// zero staging-buffer writes, zero `queue.write_texture` uploads, and zero heap allocations.
     pub fn update_clouds(&mut self, queue: &wgpu::Queue, clouds: &[SmokeCloudInput]) {
+        self.update_clouds_from(queue, clouds.iter().map(|cloud| {
+            let fields = cloud.curr_voxels.as_ref().map(|current| {
+                let previous = cloud.prev_voxels.as_ref();
+                let voxel_key = hash_voxel_key(&(current, previous));
+                SmokeVoxelFields { current, previous, voxel_key }
+            });
+            (cloud, fields)
+        }));
+    }
+
+    pub(crate) fn update_clouds_from<'a>(
+        &mut self,
+        queue: &wgpu::Queue,
+        clouds: impl IntoIterator<Item = (&'a SmokeCloudInput, Option<SmokeVoxelFields<'a>>)>,
+    ) {
         self.active_clouds.clear();
         self.gpu_clouds = [SmokeCloudGpu::zeroed(); MAX_SMOKE_CLOUDS];
         self.gpu_cloud_count = 0;
 
         // Collect visible clouds and compute effective opacity first.
-        let mut visible: Vec<(usize, f32)> = Vec::with_capacity(clouds.len().min(MAX_SMOKE_CLOUDS));
-        for (idx, cloud) in clouds.iter().enumerate() {
+        let mut visible = Vec::new();
+        for (cloud, fields) in clouds {
             if visible.len() >= MAX_SMOKE_CLOUDS {
                 break;
             }
             // Networked CS2 `smoke_field` keyframes already encode bloom/dissipation density and
             // `cloud.opacity` carries replay fade (`smokeVolume.ts`).
-            let lifecycle = if cloud.curr_voxels.is_some() {
+            let lifecycle = if fields.is_some() {
                 1.0
             } else {
                 smoke_lifecycle_opacity(cloud.age_sec, cloud.duration_sec)
             };
             let opacity = (cloud.opacity * lifecycle).clamp(0.0, 1.0);
             if opacity > 0.002 {
-                visible.push((idx, opacity));
+                visible.push((cloud, fields, opacity));
             }
         }
 
         // Preserve stable GPU atlas slots for persistent cloud IDs so unchanged clouds hit cache.
         let mut slot_taken = [false; MAX_SMOKE_CLOUDS];
-        let mut assigned_slots: Vec<Option<usize>> = vec![None; visible.len()];
-        for (vi, &(cloud_idx, _)) in visible.iter().enumerate() {
-            let cid = clouds[cloud_idx].id;
+        let mut assigned_slots = [None; MAX_SMOKE_CLOUDS];
+        for (vi, (cloud, _, _)) in visible.iter().enumerate() {
+            let cid = cloud.id;
             if let Some(existing) = self
                 .slot_voxels
                 .iter()
@@ -80,7 +103,7 @@ impl VolumetricSmokeSystem {
                 assigned_slots[vi] = Some(existing);
             }
         }
-        for slot_opt in &mut assigned_slots {
+        for slot_opt in &mut assigned_slots[..visible.len()] {
             if slot_opt.is_none()
                 && let Some(free) = slot_taken.iter().position(|&used| !used)
             {
@@ -96,26 +119,21 @@ impl VolumetricSmokeSystem {
             }
         }
 
-        for (out_idx, (&(cloud_idx, opacity), slot_opt)) in
+        for (out_idx, ((cloud, fields, opacity), slot_opt)) in
             visible.iter().zip(assigned_slots.iter()).enumerate()
         {
             let Some(slot) = *slot_opt else {
                 continue;
             };
-            let cloud = &clouds[cloud_idx];
             let origin_world = source_to_world(cloud.origin_source);
-            let field_mix = if cloud.curr_voxels.is_some() {
+            let field_mix = if fields.is_some() {
                 cloud.field_mix.clamp(0.0, 1.0)
             } else {
                 1.0
             };
 
-            let voxel_key = if let Some((cc, ce)) = &cloud.curr_voxels {
-                if let Some((pc, pe)) = &cloud.prev_voxels {
-                    hash_voxel_key(&(1u8, pc.as_slice(), pe.as_slice(), cc.as_slice(), ce.as_slice()))
-                } else {
-                    hash_voxel_key(&(2u8, cc.as_slice(), ce.as_slice()))
-                }
+            let voxel_key = if let Some(fields) = fields {
+                fields.voxel_key
             } else {
                 let bloom_q = (smoothstep(0.0, 1.15, cloud.age_sec).max(0.18) * 100.0).round() as u32;
                 let rad_q = cloud.radius.clamp(48.0, 220.0).round() as u32;
@@ -126,11 +144,12 @@ impl VolumetricSmokeSystem {
                 .as_ref()
                 .is_some_and(|c| c.cloud_id == cloud.id && c.voxel_key == voxel_key);
             if !cache_hit {
-                let uploaded = if let Some((cc, ce)) = &cloud.curr_voxels {
+                let uploaded = if let Some(fields) = fields {
+                    let (cc, ce) = fields.current;
                     // Keyframe 0 has `prev_voxels == None`: blend smoothly from empty (`&[]`)
                     // matching CS2 `smokeField.ts` (`previous = index === 0 ? EMPTY : ...`).
                     let (prev_core, prev_exp): (&[SmokeVoxelRun], &[SmokeVoxelRun]) =
-                        if let Some((pc, pe)) = &cloud.prev_voxels {
+                        if let Some((pc, pe)) = fields.previous {
                             (pc.as_slice(), pe.as_slice())
                         } else {
                             (&[], &[])
@@ -167,7 +186,7 @@ impl VolumetricSmokeSystem {
             let aabb_max = cached.aabb_max;
 
             let has_light_probe = self.upload_light_slot(queue, slot, cloud.origin_source);
-            let has_networked_field = cloud.curr_voxels.is_some();
+            let has_networked_field = fields.is_some();
             let world_min = origin_world + aabb_min;
             let world_max = origin_world + aabb_max;
             let dye = cloud.custom_dye.unwrap_or_else(|| cloud.team.dye_rgb());
@@ -175,7 +194,7 @@ impl VolumetricSmokeSystem {
             self.gpu_clouds[out_idx] = SmokeCloudGpu {
                 origin_slot: [origin_world.x, origin_world.y, origin_world.z, slot as f32],
                 aabb_min: [world_min.x, world_min.y, world_min.z, field_mix],
-                aabb_max: [world_max.x, world_max.y, world_max.z, opacity],
+                aabb_max: [world_max.x, world_max.y, world_max.z, *opacity],
                 state: [cloud.age_sec, cloud.radius.max(32.0), 1.0, cloud.clock_sec],
                 dye_color: [dye[0], dye[1], dye[2], 0.4],
                 light_flags: [
@@ -193,7 +212,7 @@ impl VolumetricSmokeSystem {
                 aabb_min: world_min,
                 aabb_max: world_max,
                 radius: cloud.radius.max(32.0),
-                opacity,
+                opacity: *opacity,
                 field_mix,
                 age_sec: cloud.age_sec,
             });

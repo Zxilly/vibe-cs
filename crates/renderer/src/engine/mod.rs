@@ -15,7 +15,11 @@ mod lifecycle;
 mod mount_select;
 mod post_readback;
 mod render_pass;
+mod round_decals;
 mod session;
+mod smoke_fields;
+mod snapshot_ingest;
+mod snapshot_interp;
 mod shadows_viewmodel_stage;
 mod surface;
 mod targets;
@@ -28,6 +32,7 @@ mod uniforms_stage;
 mod vfx_stage;
 mod viewmodel_pass;
 mod viewmodel_state;
+mod viewport_resources;
 
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
@@ -47,7 +52,7 @@ use crate::{
     shadows_gpu::{ShadowActorRenderList, ShadowCosmeticDraw, ShadowSystem},
 };
 
-use self::{cosmetics::resolve_model_ref_parts, targets::create_offscreen_targets};
+use self::{cosmetics::resolve_model_ref_parts, snapshot_interp::presentation_camera};
 pub use self::{
     session::ViewportSession,
     upscale::{FsrMode, UpscalerMethod},
@@ -159,6 +164,17 @@ impl NativeSceneEngine {
         css_height: u32,
         dt_sec: f32,
     ) -> (wgpu::CommandEncoder, u32, u32, Instant, Instant, [Instant; 8]) {
+        self.encode_frame(viewport_id, css_width, css_height, dt_sec, false)
+    }
+
+    pub(super) fn encode_frame(
+        &mut self,
+        viewport_id: &str,
+        css_width: u32,
+        css_height: u32,
+        dt_sec: f32,
+        live_present: bool,
+    ) -> (wgpu::CommandEncoder, u32, u32, Instant, Instant, [Instant; 8]) {
         let t_frame_start = Instant::now();
         let mut stage_marks = [t_frame_start; 8];
         let _ = self.ensure_viewport(viewport_id);
@@ -178,10 +194,19 @@ impl NativeSceneEngine {
             elapsed_sec,
             is_pov,
             camera_mode,
+            projection,
         ) = {
+            let collision = self.map.as_ref().map(|map| &map.collision_bvh);
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             session.elapsed_sec += dt_sec;
-            let _ = session.camera.step_damping(dt_sec);
+            let (projection, camera_dt) = if live_present {
+                session.project_snapshot(t_frame_start, dt_sec, collision)
+            } else {
+                (None, dt_sec)
+            };
+            if camera_dt > 0.0 {
+                session.camera.step_damping(camera_dt);
+            }
 
             let (render_w, render_h) = session.quality.render_dims(output_w, output_h);
             let samples = self.gpu.resolve_sample_count(session.quality.effective_msaa_samples());
@@ -195,7 +220,8 @@ impl NativeSceneEngine {
             session.last_aspect = aperture.scene_aspect;
             session.last_aperture = aperture.uv;
 
-            let mut cam = session.camera.matrices(aperture.scene_aspect);
+            let camera_offset = projection.as_ref().map_or(glam::Vec3::ZERO, |p| p.camera_delta);
+            let mut cam = presentation_camera(&session.camera, aperture.scene_aspect, camera_offset);
             let cam_unjit = cam;
             if session.quality.temporal_upscaler_active() {
                 let key = jitter::HistoryKey {
@@ -228,6 +254,7 @@ impl NativeSceneEngine {
                 session.elapsed_sec,
                 is_pov,
                 session.camera.mode,
+                projection,
             )
         };
 
@@ -279,6 +306,7 @@ impl NativeSceneEngine {
         let vfx = self.prepare_vfx_stage(
             viewport_id,
             &snapshot,
+            projection.as_ref().map_or(snapshot.tick, |p| p.source_tick),
             &actors.player_muzzle_transforms,
             &mut actors.emitted_mag_drops,
             actors.is_new_events_window,
@@ -427,70 +455,12 @@ impl NativeSceneEngine {
             &vm.pov_overlay_state,
         );
         self.actor_prep.recycle(actors);
+        if let Some(projected) = projection {
+            drop(snapshot);
+            self.sessions.get_mut(viewport_id).expect("session exists")
+                .restore_snapshot(projected.source_tick);
+        }
         (encoder, output_w, output_h, t_frame_start, t_encode_start, stage_marks)
-    }
-
-    fn sync_viewport_resources(
-        &mut self,
-        viewport_id: &str,
-        render_w: u32,
-        render_h: u32,
-        output_w: u32,
-        output_h: u32,
-        samples: u32,
-    ) {
-        let map_gen = self.map_generation;
-        let lut_ref = self
-            .map
-            .as_ref()
-            .and_then(|m| m.color_correction.as_ref());
-        let sky_cube_ref = self.map.as_ref().map(|m| &m.sky_cube_view);
-        let raw_probes_ref = self.map.as_ref().and_then(|m| m.raw_actor_probes.as_ref());
-        let probes_gen = if self.map.is_some() { map_gen } else { 0 };
-        let sprites_ref = self.utility_sprites.as_deref();
-        let sprites_gen = self.utility_sprites_gen;
-
-        let session = self.sessions.get_mut(viewport_id).expect("session exists");
-        session.ensure_vfx_resources(
-            &self.gpu,
-            samples,
-            sprites_ref,
-            sprites_gen,
-            raw_probes_ref,
-            probes_gen,
-        );
-        if session.lut_generation != map_gen {
-            session.post.upload_lut(&self.gpu, lut_ref);
-            session.lut_generation = map_gen;
-        }
-        if session.viewmodel_map_gen != map_gen {
-            session.viewmodel.set_sky_cube(
-                &self.gpu.device,
-                &self.pipelines.actor_pbr,
-                sky_cube_ref,
-            );
-            session.viewmodel_map_gen = map_gen;
-        }
-
-        let needs_alloc = session.targets.as_ref().is_none_or(|t| {
-            t.render_width != render_w
-                || t.render_height != render_h
-                || t.output_width != output_w
-                || t.output_height != output_h
-                || t.sample_count != samples
-        });
-        if needs_alloc {
-            session.targets = Some(create_offscreen_targets(
-                &self.gpu.device,
-                &self.pipelines,
-                self.output_format,
-                render_w,
-                render_h,
-                output_w,
-                output_h,
-                samples,
-            ));
-        }
     }
 
     /// Convenience wrapper rendering the default viewport session.

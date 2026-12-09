@@ -38,7 +38,7 @@
  * proves the queue is empty after unmount.
  */
 
-import { useEffect, useRef } from 'react';
+import { startTransition, useEffect, useRef } from 'react';
 
 /**
  * About 30 presentation updates per second. Dense replay samples are
@@ -91,7 +91,9 @@ export function usePlaybackClock({ playing, onAdvance, onFrame, stepMs = STEP_MS
         if (pending >= stepMs) {
           const released = pending;
           pending = 0;
-          advance.current(released / 1_000);
+          const elapsedSeconds = released / 1_000;
+          if (frame.current === undefined) advance.current(elapsedSeconds);
+          else startTransition(() => advance.current(elapsedSeconds));
         }
       }
       previous = now;

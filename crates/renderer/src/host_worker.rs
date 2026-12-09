@@ -193,8 +193,9 @@ fn apply_cmd(
         RenderCmd::SetSnapshot {
             viewport_id,
             snapshot,
+            arrived,
         } => {
-            engine.set_snapshot_for(&viewport_id, *snapshot);
+            engine.ingest_snapshot(&viewport_id, *snapshot, arrived);
         }
         RenderCmd::CameraInput { viewport_id, input } => match input {
             CameraInput::Orbit { dx, dy } => engine.session_mut(&viewport_id).camera.orbit(dx, dy),

@@ -87,7 +87,6 @@ export interface ViewportCanvasPumpHandle {
   readonly viewportId: string;
   readonly viewportRef: RefObject<HTMLDivElement | null>;
   readonly canvasRef: RefObject<HTMLCanvasElement | null>;
-  readonly pendingPresentedTickRef: RefObject<number | null>;
   readonly requestRender: () => void;
 }
 
@@ -106,11 +105,19 @@ export function useViewportCanvasPump({
   const sizeRef = useRef<{ width: number; height: number }>({ width: 0, height: 0 });
   const surfaceReadyRef = useRef<boolean>(false);
   const lastSurfaceKeyRef = useRef<string>('');
-  const pendingPresentedTickRef = useRef<number | null>(null);
-  const pumpRef = useRef<{ inFlight: boolean; dirty: boolean; disposed: boolean }>({
+  const surfaceRevisionRef = useRef(0);
+  const pumpRef = useRef<{
+    inFlight: boolean;
+    dirty: boolean;
+    disposed: boolean;
+    generation: number;
+    retry: PendingRenderSnapshot | null;
+  }>({
     inFlight: false,
     dirty: false,
     disposed: false,
+    generation: 0,
+    retry: null,
   });
 
   const shouldRenderRef = useRef(shouldRender);
@@ -144,6 +151,7 @@ export function useViewportCanvasPump({
       return;
     }
     lastSurfaceKeyRef.current = key;
+    const revision = ++surfaceRevisionRef.current;
     if (!wantVisible || rect === null) {
       surfaceReadyRef.current = false;
       void syncFn(viewportId, 0, 0, 0, 0, false, []).catch(() => undefined);
@@ -151,7 +159,7 @@ export function useViewportCanvasPump({
     }
     void syncFn(viewportId, rect.x, rect.y, rect.width, rect.height, true, rect.occluders)
       .then((ready) => {
-        if (pumpRef.current.disposed) return;
+        if (pumpRef.current.disposed || surfaceRevisionRef.current !== revision) return;
         const wasReady = surfaceReadyRef.current;
         surfaceReadyRef.current = ready;
         if (ready && !wasReady) {
@@ -159,6 +167,7 @@ export function useViewportCanvasPump({
         }
       })
       .catch((err) => {
+        if (pumpRef.current.disposed || surfaceRevisionRef.current !== revision) return;
         surfaceReadyRef.current = false;
         if (typeof console !== 'undefined' && typeof console.warn === 'function') {
           console.warn('[scene3d] native swapchain surface sync failed; falling back to canvas readback:', err);
@@ -175,98 +184,77 @@ export function useViewportCanvasPump({
     }
     return () => {
       pump.disposed = true;
+      pump.generation += 1;
+      pump.inFlight = false;
       pump.dirty = false;
+      pump.retry = null;
+      surfaceRevisionRef.current += 1;
+      surfaceReadyRef.current = false;
       if (api.available) {
         void api.destroyViewport(viewportId);
       }
     };
   }, [api, viewportId]);
 
-  // Coalesced frame pump: never stacks overlapping IPC calls. Native presents resolve as soon as
-  // the render thread's latest-request present mailbox accepts them (no GPU/present wait); the
-  // canvas fallback fires onFramePresented only after renderFrame resolves and the packet paints.
-  const requestRender = useCallback(() => {
-    if (!api.available || !shouldRenderRef.current || loadingMapRef.current) return;
+  // Drain one IPC request at a time. A dirty bit stands for all requests during a flight.
+  const drainRender = useCallback(async () => {
     const pump = pumpRef.current;
-    if (pump.disposed) return;
-    if (pump.inFlight) {
-      pump.dirty = true;
-      return;
-    }
-    const { width, height } = sizeRef.current;
-    if (width < 2 || height < 2) return;
+    const generation = pump.generation;
     pump.inFlight = true;
-    pump.dirty = false;
-
-    const drain = () => {
-      const dims = sizeRef.current;
-      if (pump.disposed || !shouldRenderRef.current || loadingMapRef.current || dims.width < 2 || dims.height < 2) {
-        pump.inFlight = false;
+    try {
+      while (pump.dirty && generation === pump.generation) {
         pump.dirty = false;
-        return;
-      }
-      const pending = takePendingSnapshotRef?.current?.() ?? null;
-      const tickForFrame = pending !== null ? pending.tick : pendingPresentedTickRef.current;
-      const finishPresent = () => {
-        if (tickForFrame !== null) {
-          if (pendingPresentedTickRef.current === tickForFrame) {
-            pendingPresentedTickRef.current = null;
+        const { width, height } = sizeRef.current;
+        if (!shouldRenderRef.current || loadingMapRef.current || width < 2 || height < 2) break;
+        const pending = takePendingSnapshotRef?.current?.() ?? pump.retry;
+        pump.retry = pending;
+        const present = api.presentFrame;
+        let painted = false;
+        if (surfaceReadyRef.current && present !== undefined) {
+          try {
+            if (pending === null) await present(viewportId, width, height);
+            else await present(viewportId, width, height, pending.snapshot);
+            painted = true;
+          } catch (err) {
+            if (generation !== pump.generation) break;
+            surfaceReadyRef.current = false;
+            surfaceRevisionRef.current += 1;
+            lastSurfaceKeyRef.current = 'hidden';
+            void api.syncSurface?.(viewportId, 0, 0, 0, 0, false, []).catch(() => undefined);
+            console.warn('[scene3d] native swapchain present failed; falling back to canvas readback:', err);
+            // Retry this snapshot on the canvas unless a newer tick is pending.
+            pump.dirty = true;
+            continue;
           }
-          onFramePresentedRef.current?.(tickForFrame);
+        } else {
+          try {
+            const packet = pending === null
+              ? await api.renderFrame(viewportId, width, height)
+              : await api.renderFrame(viewportId, width, height, pending.snapshot);
+            if (generation !== pump.generation) break;
+            const canvas = canvasRef.current;
+            painted = canvas !== null && packet instanceof ArrayBuffer && blitFramePacketToCanvas(canvas, packet);
+          } catch {
+            // Retain the latest snapshot for the next render request.
+          }
         }
-      };
-
-      const presentFn = api.presentFrame;
-      const useNativeSwapchain = surfaceReadyRef.current && presentFn !== undefined;
-      const framePromise: Promise<void> = useNativeSwapchain
-        ? (pending !== null
-            ? presentFn(viewportId, dims.width, dims.height, pending.snapshot)
-            : presentFn(viewportId, dims.width, dims.height)
-          ).then(
-            () => {
-              if (!pump.disposed) finishPresent();
-            },
-            (err) => {
-              surfaceReadyRef.current = false;
-              lastSurfaceKeyRef.current = 'hidden';
-              void api.syncSurface?.(viewportId, 0, 0, 0, 0, false, []).catch(() => undefined);
-              if (typeof console !== 'undefined' && typeof console.warn === 'function') {
-                console.warn('[scene3d] native swapchain present failed; falling back to canvas readback:', err);
-              }
-              if (!pump.disposed) {
-                pump.dirty = true;
-              }
-            },
-          )
-        : (pending !== null
-            ? api.renderFrame(viewportId, dims.width, dims.height, pending.snapshot)
-            : api.renderFrame(viewportId, dims.width, dims.height)
-          ).then((packet) => {
-            if (pump.disposed || canvasRef.current === null || !(packet instanceof ArrayBuffer)) {
-              return;
-            }
-            const painted = blitFramePacketToCanvas(canvasRef.current, packet);
-            if (painted) {
-              finishPresent();
-            }
-          });
-
-      void framePromise
-        .catch(() => {
-          // Renderer temporarily unavailable (e.g. shutting down).
-        })
-        .finally(() => {
-          if (pump.dirty && !pump.disposed && shouldRenderRef.current) {
-            pump.dirty = false;
-            drain();
-          } else {
-            pump.inFlight = false;
-          }
-        });
-    };
-
-    drain();
+        if (generation !== pump.generation) break;
+        if (painted) {
+          pump.retry = null;
+          if (pending !== null) onFramePresentedRef.current?.(pending.tick);
+        }
+      }
+    } finally {
+      if (generation === pump.generation) pump.inFlight = false;
+    }
   }, [api, viewportId, onFramePresentedRef, takePendingSnapshotRef]);
+
+  const requestRender = useCallback(() => {
+    const pump = pumpRef.current;
+    if (!api.available || pump.disposed || !shouldRenderRef.current || loadingMapRef.current) return;
+    pump.dirty = true;
+    if (!pump.inFlight) void drainRender().catch(() => undefined);
+  }, [api.available, drainRender]);
 
   useLayoutEffect(() => {
     requestRenderRef.current = requestRender;
@@ -446,7 +434,6 @@ export function useViewportCanvasPump({
     viewportId,
     viewportRef,
     canvasRef,
-    pendingPresentedTickRef,
     requestRender,
   };
 }

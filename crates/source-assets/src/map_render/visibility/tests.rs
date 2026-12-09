@@ -31,6 +31,23 @@ fn box_queries_use_voxel_occupancy_and_leave_unassigned_bounds_open() {
 }
 
 #[test]
+fn large_boxes_include_boundary_voxels_and_enclosed_clusters() {
+    let mut visibility = leaf();
+    visibility.max = [2048.0; 3];
+    visibility.grid_size = 512.0;
+    visibility.nodes[0][1] = 3;
+    visibility.enclosed_lists = vec![[0, 1]];
+    visibility.enclosed_clusters = vec![3];
+
+    // The box reaches the first voxel on its low XY boundary. The far corner
+    // voxel (cluster 2) is outside its Z range.
+    assert_eq!(
+        visibility.clusters([512.0, 512.0, 0.0], [1536.0, 1536.0, 10.0]),
+        [1, 3]
+    );
+}
+
+#[test]
 fn compiler_memberships_and_visibility_opt_out_use_source_flags() {
     fn object(items: &[(&str, u64)]) -> Kv3Value {
         Kv3Value::Object(

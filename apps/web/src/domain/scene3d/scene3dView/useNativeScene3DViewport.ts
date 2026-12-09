@@ -21,12 +21,12 @@ import { toNativeRenderQuality, type Scene3DQualitySettings } from '../scene3dQu
 import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from '../types';
 import { buildFrameSnapshot } from './buildFrameSnapshot';
 import { buildCameraPathSamples, SCENE3D_MODES } from './cameraMath';
+import { indexedTraces } from './combatEventIndex';
 import { buildDroppedWeaponSchedules } from './droppedWeapons';
 import {
   buildBombTransitions,
   buildBreakableTransitions,
   buildRoundDecalBuckets,
-  EMPTY_EVENTS,
   type RoundDecalCache,
 } from './roundEvents';
 import {
@@ -111,7 +111,6 @@ export function useNativeScene3DViewport({
 }: UseNativeScene3DViewportParams): NativeScene3DViewportHandle {
   const lastPushedTickRef = useRef<number>(Number.NaN);
   const pendingSnapshotTickRef = useRef<number | null>(null);
-  const snapshotDirtyRef = useRef<boolean>(false);
   const pressedKeysRef = useRef<Set<string>>(new Set());
   const wakeFlyLoopRef = useRef<(() => void) | null>(null);
   const onFramePresentedRef = useRef(onFramePresented);
@@ -138,7 +137,6 @@ export function useNativeScene3DViewport({
     viewportId,
     viewportRef,
     canvasRef,
-    pendingPresentedTickRef,
     requestRender,
   } = useViewportCanvasPump({
     api,
@@ -166,18 +164,17 @@ export function useNativeScene3DViewport({
     [frames, rounds],
   );
   const roundDecalBuckets = useMemo(
-    () => buildRoundDecalBuckets(rounds, bulletTraces, heDetonations, replayEvents, bombTransitions, frames),
+    () => {
+      indexedTraces(frames, bulletTraces);
+      return buildRoundDecalBuckets(rounds, bulletTraces, heDetonations, replayEvents, bombTransitions, frames);
+    },
     [rounds, bulletTraces, heDetonations, replayEvents, bombTransitions, frames],
   );
-  const roundDecalCacheRef = useRef<RoundDecalCache>({
-    roundKey: -2,
-    count: -1,
-    revision: 0,
-    events: EMPTY_EVENTS,
-    source: null,
-  });
-
-  const stateRef = useRef({
+  const roundDecalCacheRef = useRef<RoundDecalCache>({});
+  const liveClock = playing ? readTick : null;
+  const usesLiveClock = liveClock !== null;
+  const committedTick = usesLiveClock ? null : tick;
+  const snapshotInputs = useMemo(() => ({
     frames,
     bulletTraces,
     heDetonations,
@@ -192,9 +189,6 @@ export function useNativeScene3DViewport({
     cameraDiagnostics,
     cameraPath,
     cameraAspectRatio,
-    tick,
-    readTick,
-    playing,
     tickRate,
     mode,
     selectedPlayerId,
@@ -202,37 +196,20 @@ export function useNativeScene3DViewport({
     showUtilities,
     showBomb,
     cutaway,
-  });
+    seekRevision,
+  }), [
+    frames, bulletTraces, heDetonations, dynamicProps, replayEvents, rounds, droppedWeaponSchedules,
+    breakableTransitions, bombTransitions, roundDecalBuckets, cameraSamples, cameraDiagnostics, cameraPath,
+    cameraAspectRatio, tickRate, mode, selectedPlayerId, showPlayers, showUtilities, showBomb, cutaway, seekRevision,
+  ]);
+  const inputsRef = useRef(snapshotInputs);
+  const liveClockRef = useRef(liveClock);
   useLayoutEffect(() => {
     onFramePresentedRef.current = onFramePresented;
     onRendererReadyChangeRef.current = onRendererReadyChange;
-    stateRef.current = {
-      frames,
-      bulletTraces,
-      heDetonations,
-      dynamicProps,
-      replayEvents,
-      rounds,
-      droppedWeaponSchedules,
-      breakableTransitions,
-      bombTransitions,
-      roundDecalBuckets,
-      cameraSamples,
-      cameraDiagnostics,
-      cameraPath,
-      cameraAspectRatio,
-      tick,
-      readTick,
-      playing,
-      tickRate,
-      mode,
-      selectedPlayerId,
-      showPlayers,
-      showUtilities,
-      showBomb,
-      cutaway,
-    };
-  });
+    inputsRef.current = snapshotInputs;
+    liveClockRef.current = liveClock;
+  }, [onFramePresented, onRendererReadyChange, snapshotInputs, liveClock]);
 
   // Push render quality settings for this viewport session and trigger a fresh frame.
   useEffect(() => {
@@ -286,110 +263,45 @@ export function useNativeScene3DViewport({
   // Build the latest scene snapshot lazily right when the GPU frame pump starts a new frame,
   // avoiding wasted JSON serialization during playback and halving Tauri IPC round-trips.
   const takePendingSnapshot = useCallback((): PendingRenderSnapshot | null => {
-    if (!snapshotDirtyRef.current) return null;
-    snapshotDirtyRef.current = false;
-    const s = stateRef.current;
-    const live = s.readTick?.();
     const pending = pendingSnapshotTickRef.current;
-    const currentTick =
-      s.playing && live !== undefined
-        ? live
-        : (pending ?? live ?? s.tick);
+    if (pending === null) return null;
     pendingSnapshotTickRef.current = null;
+    const currentTick = liveClockRef.current?.() ?? pending;
     lastPushedTickRef.current = currentTick;
-    pendingPresentedTickRef.current = currentTick;
     const snapshot = buildFrameSnapshot({
-      frames: s.frames,
-      bulletTraces: s.bulletTraces,
-      heDetonations: s.heDetonations,
-      dynamicProps: s.dynamicProps,
-      replayEvents: s.replayEvents,
-      rounds: s.rounds,
-      droppedWeaponSchedules: s.droppedWeaponSchedules,
-      breakableTransitions: s.breakableTransitions,
-      bombTransitions: s.bombTransitions,
-      roundDecalBuckets: s.roundDecalBuckets,
+      ...inputsRef.current,
       roundDecalCache: roundDecalCacheRef.current,
-      cameraSamples: s.cameraSamples,
-      cameraDiagnostics: s.cameraDiagnostics,
-      cameraPath: s.cameraPath,
-      cameraAspectRatio: s.cameraAspectRatio,
       tick: currentTick,
-      tickRate: s.tickRate,
-      mode: s.mode,
-      selectedPlayerId: s.selectedPlayerId,
-      showPlayers: s.showPlayers,
-      showUtilities: s.showUtilities,
-      showBomb: s.showBomb,
-      cutaway: s.cutaway,
     });
     return { tick: currentTick, snapshot };
-  }, [pendingPresentedTickRef]);
+  }, []);
 
   useLayoutEffect(() => {
     takePendingSnapshotRef.current = takePendingSnapshot;
   }, [takePendingSnapshot]);
 
-  const pushFrame = useCallback(
-    (explicitTick?: number) => {
-      const s = stateRef.current;
-      const currentTick = explicitTick ?? s.readTick?.() ?? s.tick;
-      lastPushedTickRef.current = currentTick;
-      if (!api.available) {
-        onFramePresentedRef.current?.(currentTick);
-        return;
-      }
-      pendingSnapshotTickRef.current = currentTick;
-      snapshotDirtyRef.current = true;
-      requestRender();
-    },
-    [api, requestRender],
-  );
+  const pushFrame = useCallback((currentTick: number) => {
+    lastPushedTickRef.current = currentTick;
+    if (!api.available) {
+      onFramePresentedRef.current?.(currentTick);
+      return;
+    }
+    pendingSnapshotTickRef.current = currentTick;
+    requestRender();
+  }, [api, requestRender]);
 
-  // Sync non-playback tick updates (paused scrub, step, initial mount, or callers without readTick).
-  // While actively playing with a live rAF clock (`readTick`), React's 30 Hz `tick` prop lags behind
-  // `liveTick.current`; pushing that stale `tick` would jump backward 30x/sec and reset Rust
-  // `PlayerAnimManager` gait/action state on every React commit.
+  // A live clock owns animation ticks. React publications only supply ticks when
+  // paused or when this caller has no live clock. Seeks arrive via snapshotInputs.
   useEffect(() => {
     if (!active || loadingMap) return;
-    if (playing && stateRef.current.readTick !== null) return;
-    pushFrame(tick);
-  }, [active, loadingMap, playing, pushFrame, tick]);
-
-  // Sync explicit seeks and scene configuration/data changes immediately using the freshest tick.
-  useEffect(() => {
-    if (!active || loadingMap) return;
-    const s = stateRef.current;
-    const nextTick = playing && s.readTick !== null ? s.readTick() : s.tick;
-    pushFrame(nextTick);
-  }, [
-    active,
-    loadingMap,
-    playing,
-    pushFrame,
-    seekRevision,
-    frames,
-    bulletTraces,
-    heDetonations,
-    dynamicProps,
-    replayEvents,
-    rounds,
-    cameraSamples,
-    cameraDiagnostics,
-    cameraPath,
-    cameraAspectRatio,
-    mode,
-    selectedPlayerId,
-    showPlayers,
-    showUtilities,
-    showBomb,
-    cutaway,
-  ]);
+    const nextTick = liveClockRef.current?.() ?? committedTick;
+    if (nextTick !== null) pushFrame(nextTick);
+  }, [active, loadingMap, usesLiveClock, committedTick, snapshotInputs, pushFrame]);
 
   // Continuous rAF tick sync during playback (deduplicated by lastTick & paused when document.hidden)
   // and focused-viewport WASD/QE flight.
   useEffect(() => {
-    if (!active || !api.available) return;
+    if (!active || loadingMap || !api.available) return;
     const keys = pressedKeysRef.current;
     let rafId = 0;
     let lastMs = performance.now();
@@ -399,13 +311,11 @@ export function useNativeScene3DViewport({
       if (typeof document !== 'undefined' && document.hidden) return;
       const dt = Math.min(0.1, Math.max(0.001, (now - lastMs) / 1000));
       lastMs = now;
-      if (playing) {
-        const nextTick = stateRef.current.readTick?.() ?? stateRef.current.tick;
-        if (nextTick !== lastPushedTickRef.current) {
-          pushFrame(nextTick);
-        }
+      const nextTick = liveClockRef.current?.();
+      if (nextTick !== undefined && nextTick !== lastPushedTickRef.current) {
+        pushFrame(nextTick);
       }
-      if (keys.size > 0 && stateRef.current.mode === SCENE3D_MODES.free) {
+      if (keys.size > 0 && inputsRef.current.mode === SCENE3D_MODES.free) {
         const forward = (keys.has('KeyW') ? 1 : 0) - (keys.has('KeyS') ? 1 : 0);
         const right = (keys.has('KeyD') ? 1 : 0) - (keys.has('KeyA') ? 1 : 0);
         const up = (keys.has('KeyE') ? 1 : 0) - (keys.has('KeyQ') ? 1 : 0);
@@ -415,7 +325,7 @@ export function useNativeScene3DViewport({
             .then(() => requestRender());
         }
       }
-      if (playing || keys.size > 0) {
+      if (usesLiveClock || keys.size > 0) {
         rafId = requestAnimationFrame(step);
       }
     };
@@ -423,7 +333,7 @@ export function useNativeScene3DViewport({
     const wake = () => {
       if (rafId !== 0) return;
       if (typeof document !== 'undefined' && document.hidden) return;
-      if (playing || keys.size > 0) {
+      if (usesLiveClock || keys.size > 0) {
         lastMs = performance.now();
         rafId = requestAnimationFrame(step);
       }
@@ -444,7 +354,7 @@ export function useNativeScene3DViewport({
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', onVisibilityChange);
     }
-    if (playing || keys.size > 0) {
+    if (usesLiveClock || keys.size > 0) {
       wake();
     }
     return () => {
@@ -455,7 +365,7 @@ export function useNativeScene3DViewport({
       }
       keys.clear();
     };
-  }, [active, api, viewportId, playing, pushFrame, requestRender]);
+  }, [active, loadingMap, api, viewportId, usesLiveClock, pushFrame, requestRender]);
 
   const retryMapLoad = useCallback(() => {
     setRetryCounter((n) => n + 1);

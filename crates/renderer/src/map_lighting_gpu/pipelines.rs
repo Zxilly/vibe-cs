@@ -21,12 +21,29 @@ pub struct MapFullSampledPipelines {
     pub mod2x: wgpu::RenderPipeline,
     pub water: wgpu::RenderPipeline,
     pub glass: wgpu::RenderPipeline,
+    pub overlay: MapFullColorPipelines,
     pub sky_effect_translucent: wgpu::RenderPipeline,
     pub sky_effect_additive: wgpu::RenderPipeline,
     pub sky_effect_translucent_no_depth: wgpu::RenderPipeline,
     pub sky_effect_additive_no_depth: wgpu::RenderPipeline,
     pub ambient_ropes: wgpu::RenderPipeline,
     pub ambient_particles: wgpu::RenderPipeline,
+}
+
+#[derive(Debug)]
+pub struct MapFullColorPipelines {
+    pub opaque_front: wgpu::RenderPipeline,
+    pub opaque_double: wgpu::RenderPipeline,
+    pub cutout_front: wgpu::RenderPipeline,
+    pub cutout_double: wgpu::RenderPipeline,
+    pub cutout_a2c_front: wgpu::RenderPipeline,
+    pub cutout_a2c_double: wgpu::RenderPipeline,
+    pub blend: wgpu::RenderPipeline,
+    pub additive: wgpu::RenderPipeline,
+    pub multiply: wgpu::RenderPipeline,
+    pub mod2x: wgpu::RenderPipeline,
+    pub water: wgpu::RenderPipeline,
+    pub glass: wgpu::RenderPipeline,
 }
 
 /// Complete bind-group layouts and MSAA-keyed render pipelines for full Source 2 map rendering.

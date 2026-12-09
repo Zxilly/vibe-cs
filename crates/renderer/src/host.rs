@@ -8,7 +8,7 @@ use std::{
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,7 @@ pub(crate) enum RenderCmd {
     SetSnapshot {
         viewport_id: String,
         snapshot: Box<SceneFrameSnapshot>,
+        arrived: Instant,
     },
     CameraInput {
         viewport_id: String,
@@ -270,6 +271,7 @@ impl NativeViewportHost {
         let _ = self.tx.send(RenderCmd::SetSnapshot {
             viewport_id,
             snapshot: Box::new(snapshot),
+            arrived: Instant::now(),
         });
     }
 

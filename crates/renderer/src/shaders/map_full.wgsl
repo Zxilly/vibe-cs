@@ -1710,11 +1710,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
         }
     }
 
-    var clip = frame.view_proj * vec4<f32>(wp, 1.0);
-    if (mat.alpha_params.w > 0.0) {
-        clip.z = clip.z - mat.alpha_params.w * 1e-4 * clip.w;
-    }
-    out.clip_pos = clip;
+    out.clip_pos = frame.view_proj * vec4<f32>(wp, 1.0);
     out.world_pos = wp;
     out.world_normal = (mat.model * vec4<f32>(in.normal, 0.0)).xyz;
 

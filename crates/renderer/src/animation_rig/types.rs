@@ -3,7 +3,7 @@
 use glam::Mat4;
 use vibe_cs_source_assets::{NativeBoneTransform, NativeClipEvent, NativeSkinnedModel};
 
-use crate::ragdoll::CorpsePose;
+use crate::ragdoll::{CorpsePose, RagdollHitZone};
 
 /// Upper/full-body player action overlay state.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,6 +29,7 @@ pub struct PlayerActionSample {
     pub ladder_speed: f32,
     /// Accumulated ladder climb cycle phase.
     pub ladder_phase: f32,
+    pub death_hit_zone: RagdollHitZone,
 }
 
 /// Weapon-specific upper-body / weapon-rig action overlay.
@@ -140,6 +141,7 @@ pub struct PlayerAnimInput<'a> {
     pub corpse: Option<&'a CorpsePose>,
     /// Seconds since death (used when `!alive`).
     pub death_age_sec: f32,
+    pub death_hit_zone: RagdollHitZone,
 }
 
 /// Clip event emitted as playback crosses `event.start` (e.g. `WPN_DROP_MAG`, shell/muzzle events).
@@ -296,7 +298,9 @@ impl DualGripSplit {
             } else if lower.ends_with("_r") {
                 1
             } else {
-                bone.parent.and_then(|p| bone_sides.get(p).copied()).unwrap_or(0)
+                bone.parent
+                    .and_then(|p| bone_sides.get(p).copied())
+                    .unwrap_or(0)
             };
         }
         Some(Self {

@@ -13,16 +13,14 @@ use crate::{
     camera::{CameraMode, source_to_world},
     fx_gpu::MagDropEvent,
     ragdoll::death_grip_release_tick,
-    scene::{
-        RenderCombatEvent, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def,
-    },
+    scene::{RenderCombatEvent, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def},
     shadows_gpu::ShadowCasterBounds,
 };
 
 use super::{
     NativeSceneEngine,
-    actor_prep_scratch::{ActorPrepScratch, KillEventIndex, index_kill_events},
-    actors_ragdoll::{resolve_player_action_and_flinch, update_player_ragdoll},
+    actor_prep_scratch::ActorPrepScratch,
+    actors_ragdoll::{bake_player_corpses, resolve_player_action_and_flinch},
     session::ViewportSession,
     types::{BvhRagdollSurface, QueuedCosmetic, hash_u32},
 };
@@ -35,7 +33,6 @@ pub(super) struct ActorStageOutput {
     pub(super) dynamic_casters: Vec<ShadowCasterBounds>,
     pub(super) player_muzzle_transforms: HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
     pub(super) emitted_mag_drops: Vec<MagDropEvent>,
-    pub(super) kill_event_indices: Vec<usize>,
 }
 
 impl NativeSceneEngine {
@@ -57,7 +54,6 @@ impl NativeSceneEngine {
             mut dynamic_casters,
             mut player_muzzle_transforms,
             mut emitted_mag_drops,
-            mut kill_event_indices,
         } = self.actor_prep.begin_frame();
         self.actor_bones_scratch.clear();
 
@@ -66,43 +62,45 @@ impl NativeSceneEngine {
             sync_timeline_and_combat_timers(session, snapshot, tick, tick_rate, round_num)
         };
 
-        // Pre-index Kill events for ragdoll launch impulses.
-        index_kill_events(&snapshot.events, &mut kill_event_indices);
-        let kill_events_by_victim = KillEventIndex::new(&snapshot.events, &kill_event_indices);
-
         // Evaluate all players (living + ragdoll corpses) when AnimRig is loaded.
-        if snapshot.show_players && self.anim_rig.is_some() {
-            let rig_clone = Arc::clone(self.anim_rig.as_ref().expect("rig present"));
+        if snapshot.show_players
+            && let Some(rig) = self.anim_rig.as_ref()
+        {
+            let rig_clone = Arc::clone(rig);
+            let surface = self.map.as_ref().map(|m| BvhRagdollSurface {
+                bvh: &m.collision_bvh,
+            });
+            let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            bake_player_corpses(
+                &mut session.camera.ragdoll_manager,
+                &session.anim_manager,
+                &session.camera.recorded_deaths,
+                &rig_clone,
+                surface
+                    .as_ref()
+                    .map(|s| s as &dyn crate::ragdoll::RagdollSurfaceQuery),
+                tick_rate,
+            );
 
-            for player in &snapshot.players {
-                let is_local_pov = pov_player_id.as_deref() == Some(player.id.as_str());
+            for player in snapshot.render_players() {
+                let is_local_pov =
+                    player.alive && pov_player_id.as_deref() == Some(player.id.as_str());
                 let agent_ref = if is_local_pov {
                     None
                 } else {
                     self.resolve_player_agent(player, false)
                 };
 
-                let (corpse_clone, death_age_sec, death_tick_opt) = {
-                    let bvh_surface = self
-                        .map
-                        .as_ref()
-                        .map(|m| BvhRagdollSurface { bvh: &m.collision_bvh });
-                    let session = self.sessions.get_mut(viewport_id).expect("session exists");
-                    update_player_ragdoll(
-                        session,
-                        &rig_clone,
-                        snapshot,
-                        player,
-                        &kill_events_by_victim,
-                        bvh_surface.as_ref(),
-                        tick,
-                        tick_rate,
-                    )
-                };
-
                 let (weapon_action, flinch) = {
                     let session = self.sessions.get_mut(viewport_id).expect("session exists");
-                    resolve_player_action_and_flinch(session, player, tick, tick_rate)
+                    if player.alive {
+                        resolve_player_action_and_flinch(session, player, tick, tick_rate)
+                    } else {
+                        if let Some(loadout) = session.third_person_loadout.get_mut(&player.id) {
+                            loadout.2 = false;
+                        }
+                        (None, None)
+                    }
                 };
 
                 let vel_opt = (player.velocity[0].abs()
@@ -111,9 +109,10 @@ impl NativeSceneEngine {
                     > 0.01)
                     .then_some(player.velocity);
 
-                let mut pose = {
+                let (mut pose, death_tick_opt) = {
                     let session = self.sessions.get_mut(viewport_id).expect("session exists");
-                    session.anim_manager.update_player(
+                    let death = session.camera.recorded_deaths.players.get(&player.id);
+                    let pose = session.anim_manager.update_player(
                         &rig_clone,
                         &PlayerAnimInput {
                             player_id: &player.id,
@@ -135,10 +134,16 @@ impl NativeSceneEngine {
                             weapon_name: player.weapon.as_deref(),
                             weapon_action,
                             flinch,
-                            corpse: corpse_clone.as_ref(),
-                            death_age_sec,
+                            corpse: session.camera.ragdoll_manager.get(&player.id),
+                            death_age_sec: death.map_or(0.0, |d| d.age(tick, tick_rate)),
+                            death_hit_zone: death
+                                .map_or(
+                            crate::ragdoll::RagdollHitZone::Chest,
+                            crate::ragdoll::RecordedPlayerDeath::hit_zone,
+                        ),
                         },
-                    )
+                    );
+                    (pose, death.map(|d| d.tick))
                 };
 
                 // Foot IK: probe the visual floor under each ankle, drop the pelvis to the lower
@@ -232,7 +237,6 @@ impl NativeSceneEngine {
             dynamic_casters,
             player_muzzle_transforms,
             emitted_mag_drops,
-            kill_event_indices,
         }
     }
 
@@ -286,16 +290,15 @@ fn sync_timeline_and_combat_timers(
         .last_processed_tick
         .is_some_and(|prev| tick < prev - 1e-3);
     if round_changed || seeked_back {
-        session.reset_transient_combat_state();
+        session.reset_combat_render_state();
     }
     session.last_round = round_num;
     session.last_processed_tick = Some(tick);
     session.anim_manager.sync_timeline(tick, round_num);
-    session.ragdoll_manager.sync_timeline(tick, round_num);
     session.charm_inertia.sync_timeline(tick, round_num);
 
     // Feed per-player motion history into charm swing inertia tracker (P1-3).
-    for player in &snapshot.players {
+    for player in snapshot.render_players() {
         let weapon_item = player.weapon_item_def.or_else(|| {
             player
                 .weapon
@@ -417,13 +420,6 @@ fn sync_timeline_and_combat_timers(
                         .flinch_timers
                         .insert(victim_id.clone(), (*ev_tick, zone, dir));
                 }
-            }
-            RenderCombatEvent::Kill {
-                tick: ev_tick,
-                victim_id,
-                ..
-            } if *ev_tick <= tick => {
-                session.death_ticks.entry(victim_id.clone()).or_insert(*ev_tick);
             }
             _ => {}
         }

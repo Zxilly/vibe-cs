@@ -1,189 +1,151 @@
-//! Per-player ragdoll corpse baking and third-person weapon action/flinch timer resolution.
+//! Recorded death state, corpse baking, and third-person action timers.
 
+use glam::Vec3;
 
 use crate::{
     animation_rig::{
         AnimRig, FlinchSample, PlayerAnimManager, WeaponActionKind, WeaponActionSample,
         third_person_action_window_sec,
     },
-    ragdoll::{CorpsePose, RagdollHitZone, RagdollSurfaceQuery, ragdoll_impact},
-    scene::{
-        RenderCombatEvent, RenderPlayerState, SceneFrameSnapshot, weapon_name_to_item_def,
+    ragdoll::{
+        RagdollHitZone, RagdollManager, RagdollSurfaceQuery, RecordedDeaths, ragdoll_impact,
     },
+    scene::{RenderCombatEvent, RenderPlayerState, weapon_name_to_item_def},
 };
 
-use super::{actor_prep_scratch::KillEventIndex, session::ViewportSession, types::BvhRagdollSurface};
+use super::session::ViewportSession;
 
-#[allow(clippy::too_many_arguments)]
-pub(super) fn update_player_ragdoll(
-    session: &mut ViewportSession,
+pub(super) fn bake_player_corpses(
+    ragdolls: &mut RagdollManager,
+    animations: &PlayerAnimManager,
+    deaths: &RecordedDeaths,
     rig: &AnimRig,
-    snapshot: &SceneFrameSnapshot,
-    player: &RenderPlayerState,
-    kill_events_by_victim: &KillEventIndex<'_>,
-    bvh_surface: Option<&BvhRagdollSurface<'_>>,
-    tick: f64,
+    surface: Option<&dyn RagdollSurfaceQuery>,
     tick_rate: f64,
-) -> (Option<CorpsePose>, f32, Option<f64>) {
-    if player.alive {
-        session.ragdoll_manager.remove_player(&player.id);
-        session.death_ticks.remove(&player.id);
-        return (None, 0.0_f32, None);
-    }
-    let world_skel = rig.world_skeleton();
-    let death_tick = *session.death_ticks.entry(player.id.clone()).or_insert(tick);
-    let death_age = ((tick - death_tick) / tick_rate).max(0.0) as f32;
-    let corpse = if let Some(rag_rig) = &rig.ragdoll_rig {
-        let yaw_fallback = |yaw_deg: f32| -> [f32; 3] {
-            let rad = yaw_deg.to_radians();
-            [-60.0 * rad.cos(), -60.0 * rad.sin(), 0.0]
-        };
-        let (impulse, native_impact, hit_zone, death_yaw, vel) =
-            if let Some(RenderCombatEvent::Kill {
-                attacker_id,
-                headshot,
-                hitgroup,
-                victim_position,
-                attacker_position,
-                ragdoll_velocity,
-                ragdoll_force,
-                force_is_direction,
-                death_yaw,
-                ..
-            }) = kill_events_by_victim.get(player.id.as_str())
-            {
-                let is_head = *headshot || *hitgroup == Some(1);
-                let zone = if is_head {
-                    RagdollHitZone::Head
-                } else if *hitgroup == Some(3) {
-                    RagdollHitZone::Stomach
-                } else {
-                    RagdollHitZone::Chest
-                };
-                let strength = if is_head { 115.0 } else { 82.0 };
-                let resolved_yaw = death_yaw.unwrap_or(player.yaw);
-                let (imp, is_native) = if let Some(force) = ragdoll_force {
-                    if *force_is_direction {
-                        let flen =
-                            (force[0] * force[0] + force[1] * force[1] + force[2] * force[2])
-                                .sqrt();
-                        let dir = if flen > 1e-6 {
-                            [force[0] / flen, force[1] / flen, force[2] / flen]
-                        } else {
-                            *force
-                        };
-                        (ragdoll_impact(dir, true, strength), false)
-                    } else {
-                        (ragdoll_impact(*force, false, strength), true)
-                    }
-                } else {
-                    let vp = victim_position.unwrap_or(player.position);
-                    let ap_opt = attacker_position.or_else(|| {
-                        attacker_id.as_deref().and_then(|aid| {
-                            snapshot
-                                .players
-                                .iter()
-                                .find(|p| p.id == aid)
-                                .map(|p| p.position)
-                        })
-                    });
-                    if let Some(ap) = ap_opt {
-                        let dx = vp[0] - ap[0];
-                        let dy = vp[1] - ap[1];
-                        let xy_len = dx.hypot(dy);
-                        if xy_len > 1e-4 {
-                            (
-                                [
-                                    (dx / xy_len) * strength,
-                                    (dy / xy_len) * strength,
-                                    if is_head { 12.0 } else { 0.0 },
-                                ],
-                                false,
-                            )
-                        } else {
-                            (yaw_fallback(resolved_yaw), false)
-                        }
-                    } else {
-                        (yaw_fallback(resolved_yaw), false)
-                    }
-                };
-                (
-                    imp,
-                    is_native,
-                    zone,
-                    resolved_yaw,
-                    ragdoll_velocity.unwrap_or(player.velocity),
-                )
-            } else {
-                (
-                    yaw_fallback(player.yaw),
-                    false,
-                    RagdollHitZone::Chest,
-                    player.yaw,
-                    player.velocity,
-                )
-            };
-        let ground_z = bvh_surface
-            .and_then(|s| {
-                s.sample_ground(
-                    player.position[0],
-                    player.position[1],
-                    player.position[2],
-                    Some(death_tick),
-                )
-            })
-            .unwrap_or(player.position[2]);
-        let surface_dyn: Option<&dyn RagdollSurfaceQuery> =
-            bvh_surface.map(|s| s as &dyn RagdollSurfaceQuery);
-        // Launch the ragdoll from the player's actual last live skeleton pose (preserving crouch,
-        // strafe, aim, and weapon grip) instead of snapping to the standing bind A-pose.
-        let (launch_local, launch_yaw) =
-            if let Some((live_local, live_body_yaw)) = session.anim_manager.last_live_pose(&player.id)
-            {
-                (live_local.to_vec(), live_body_yaw)
-            } else {
-                let item = player
-                    .weapon_item_def
-                    .and_then(|v| u16::try_from(v).ok())
-                    .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def));
-                (
-                    PlayerAnimManager::fallback_live_pose(
-                        rig,
-                        item,
-                        player.weapon.as_deref(),
-                        player.duck,
-                        death_yaw,
-                        player.pitch,
-                    ),
-                    death_yaw,
-                )
-            };
-        Some(
-            session
-                .ragdoll_manager
-                .ensure_corpse(
-                    &player.id,
-                    rag_rig,
-                    world_skel,
-                    &launch_local,
-                    player.position,
-                    launch_yaw,
-                    death_tick,
-                    tick_rate,
-                    vel,
-                    impulse,
-                    native_impact,
-                    hit_zone,
-                    None,
-                    ground_z,
-                    surface_dyn,
-                )
-                .clone(),
-        )
-    } else {
-        None
+) {
+    let Some(ragdoll_rig) = &rig.ragdoll_rig else {
+        return;
     };
-    (corpse, death_age, Some(death_tick))
+    let skeleton = rig.world_skeleton();
+    let mut pending: Vec<_> = deaths
+        .players
+        .iter()
+        .filter(|(id, death)| {
+            ragdolls
+                .get(id)
+                .is_none_or(|corpse| corpse.death_tick != death.tick)
+        })
+        .filter_map(|(_, death)| death.player.as_ref().map(|p| (death, p)))
+        .collect();
+    pending
+        .sort_unstable_by(|(a, p), (b, q)| a.tick.total_cmp(&b.tick).then_with(|| p.id.cmp(&q.id)));
+
+    for (death, player) in pending {
+        let hit_zone = death.hit_zone();
+        let strength = if hit_zone == RagdollHitZone::Head {
+            115.0
+        } else {
+            82.0
+        };
+        let attacker_direction = death
+            .attacker_position
+            .map(|position| {
+                (Vec3::from_array(player.position) - Vec3::from_array(position))
+                    .with_z(0.0)
+                    .normalize_or_zero()
+            })
+            .filter(|direction| *direction != Vec3::ZERO);
+        let fallback_impulse = attacker_direction.map_or_else(
+            || {
+                let yaw = player.yaw.to_radians();
+                [-60.0 * yaw.cos(), -60.0 * yaw.sin(), 0.0]
+            },
+            |direction| {
+                (direction * strength
+                    + Vec3::Z
+                        * if hit_zone == RagdollHitZone::Head {
+                            12.0
+                        } else {
+                            0.0
+                        })
+                .to_array()
+            },
+        );
+        let mut impulse = fallback_impulse;
+        let mut native_impact = false;
+        let mut velocity = player.velocity;
+        let mut force_bone = None;
+        let mut impact_position = None;
+        let mut yaw = None;
+        if let Some(RenderCombatEvent::Kill {
+            ragdoll_force,
+            force_is_direction,
+            ragdoll_velocity,
+            force_bone: bone,
+            impact_position: impact,
+            death_yaw,
+            ..
+        }) = death.event.as_ref()
+        {
+            if let Some(force) = ragdoll_force {
+                native_impact = !force_is_direction;
+                impulse = if native_impact {
+                    *force
+                } else {
+                    ragdoll_impact(
+                        Vec3::from_array(*force).normalize_or_zero().to_array(),
+                        true,
+                        strength,
+                    )
+                };
+            }
+            velocity = ragdoll_velocity.unwrap_or(velocity);
+            force_bone = bone.and_then(|index| usize::try_from(index).ok());
+            impact_position = *impact;
+            yaw = *death_yaw;
+        }
+
+        let [x, y, z] = player.position;
+        let ground_z = surface
+            .and_then(|s| s.sample_ground(x, y, z, Some(death.tick)))
+            .unwrap_or(z);
+        let fallback_pose;
+        let (launch_local, launch_yaw) = if let Some(pose) = animations.last_live_pose(&player.id) {
+            pose
+        } else {
+            let item = player
+                .weapon_item_def
+                .and_then(|v| u16::try_from(v).ok())
+                .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def));
+            fallback_pose = PlayerAnimManager::fallback_live_pose(
+                rig,
+                item,
+                player.weapon.as_deref(),
+                player.duck,
+                player.yaw,
+                player.pitch,
+            );
+            (fallback_pose.as_slice(), player.yaw)
+        };
+        ragdolls.ensure_corpse(
+            &player.id,
+            ragdoll_rig,
+            skeleton,
+            launch_local,
+            player.position,
+            yaw.unwrap_or(launch_yaw),
+            death.tick,
+            tick_rate,
+            velocity,
+            impulse,
+            native_impact,
+            hit_zone,
+            force_bone,
+            impact_position,
+            ground_z,
+            surface,
+        );
+    }
 }
 
 pub(super) fn resolve_player_action_and_flinch(
@@ -214,23 +176,22 @@ pub(super) fn resolve_player_action_and_flinch(
         }
     }
     let w_act = if player.reloading {
-        let (start_t, kind) = if let Some((
-            t,
-            k @ (WeaponActionKind::Reload | WeaponActionKind::ReloadEmpty),
-        )) = session.action_timers.get(&player.id)
-        {
-            (*t, k.clone())
-        } else {
-            let k = if player.active_weapon_ammo == Some(0) {
-                WeaponActionKind::ReloadEmpty
+        let (start_t, kind) =
+            if let Some((t, k @ (WeaponActionKind::Reload | WeaponActionKind::ReloadEmpty))) =
+                session.action_timers.get(&player.id)
+            {
+                (*t, k.clone())
             } else {
-                WeaponActionKind::Reload
+                let k = if player.active_weapon_ammo == Some(0) {
+                    WeaponActionKind::ReloadEmpty
+                } else {
+                    WeaponActionKind::Reload
+                };
+                session
+                    .action_timers
+                    .insert(player.id.clone(), (tick, k.clone()));
+                (tick, k)
             };
-            session
-                .action_timers
-                .insert(player.id.clone(), (tick, k.clone()));
-            (tick, k)
-        };
         Some(WeaponActionSample {
             kind,
             age: ((tick - start_t) / tick_rate).max(0.0) as f32,

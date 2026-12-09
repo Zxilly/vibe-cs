@@ -1,7 +1,4 @@
-use std::{
-    collections::{BTreeSet, HashMap},
-    path::Path,
-};
+use std::{collections::HashMap, path::Path};
 
 use source2_demo::prelude::Parser as MetadataParser;
 use vibe_cs_domain::{
@@ -10,13 +7,13 @@ use vibe_cs_domain::{
 };
 
 use crate::{
-    DemoError, DemoResult, ParseCancellation, ValidationLimits, engine::verified_replay_metadata,
-    replay::apply_replay_state, replay_projectiles::read_projectiles,
-    replay_snapshots::read_player_snapshots, validation::read_validated_demo,
+    DemoError, DemoResult, ParseCancellation, ValidationLimits,
+    engine::verified_replay_metadata,
+    replay::apply_replay_state,
+    replay_projectiles::read_projectiles,
+    replay_snapshots::{read_player_snapshots, select_dense_ticks},
+    validation::read_validated_demo,
 };
-
-pub const REPLAY_SAMPLE_INTERVAL_TICKS: u32 = 8;
-pub const HIGHLIGHT_SAMPLE_INTERVAL_TICKS: u32 = 4;
 
 /// Extract a complete selected-tick replay directly from the immutable Demo.
 /// Statistics events contribute utility lifetimes and bomb state, never substitute
@@ -34,7 +31,6 @@ pub fn extract_replay(
     request: &ReplayRequest,
     cancellation: &ParseCancellation,
 ) -> DemoResult<ReplayArtifact> {
-    let ticks = replay_ticks(request)?;
     let fingerprint = &request.input;
     let mut identities = HashMap::new();
     for player in &request.roster {
@@ -52,14 +48,11 @@ pub fn extract_replay(
             ));
         }
     }
-    if identities.is_empty()
-        || identities.len() > 64
-        || ticks.len().saturating_mul(identities.len()) > REPLAY_MAX_PLAYER_RECORDS
-    {
+    if identities.is_empty() || identities.len() > 64 {
         return Err(DemoError::ParserResourceLimit {
-            resource: "replay_player_records".to_owned(),
-            limit: REPLAY_MAX_PLAYER_RECORDS,
-            actual: ticks.len().saturating_mul(identities.len()),
+            resource: "replay_roster".to_owned(),
+            limit: 64,
+            actual: identities.len(),
         });
     }
     let (validated, bytes) = read_validated_demo(path, ValidationLimits::default(), cancellation)?;
@@ -83,10 +76,28 @@ pub fn extract_replay(
         });
     }
     let players = identities.keys().copied().collect::<Vec<_>>();
-    let ticks = crate::replay_snapshots::select_snapshot_ticks(&bytes, &ticks)?;
+    let maximum_frames = REPLAY_MAX_FRAMES.min(REPLAY_MAX_PLAYER_RECORDS / players.len());
+    let mut events = request.utility_events.clone();
+    for [start, _] in &request.rounds {
+        events.push(crate::replay::round_boundary(*start, tick_rate)?);
+    }
+    let mut selection = select_dense_ticks(&bytes, request, maximum_frames, cancellation)?;
+    let mut evidence = loop {
+        match read_projectiles(&bytes, &selection.samples, &events, cancellation) {
+            // The decoder charges individual inferno flames, while ARPL
+            // groups them under one effect. Retry with fewer packet samples.
+            Err(DemoError::ParserResourceLimit { ref resource, .. })
+                if resource == "collected player rows" && selection.samples.len() > 1 =>
+            {
+                selection.set_maximum(&bytes, selection.samples.len() * 3 / 4, cancellation)?;
+            }
+            result => break result?,
+        }
+    };
+    let ticks = &selection.samples;
     let sample = read_player_snapshots(
         &bytes,
-        &ticks,
+        ticks,
         &players,
         cancellation,
         REPLAY_MAX_PLAYER_RECORDS,
@@ -94,7 +105,7 @@ pub fn extract_replay(
     )?;
     let mut snapshots = sample.players.into_iter().peekable();
     let mut frames = Vec::with_capacity(ticks.len());
-    for &tick in &ticks {
+    for &tick in ticks {
         let mut players = Vec::with_capacity(identities.len());
         while let Some(snapshot) = snapshots.next_if(|snapshot| snapshot.tick == tick) {
             let player = identities[&snapshot.steam_id];
@@ -137,22 +148,17 @@ pub fn extract_replay(
         sample.fires,
         &request.rounds,
         &players,
-        &ticks,
+        ticks,
         |index, fire| {
             frames[index].weapon_fires.push(fire);
         },
     )?;
-    let mut events = request.utility_events.clone();
-    for [start, _] in &request.rounds {
-        events.push(crate::replay::round_boundary(*start, tick_rate)?);
-    }
-    let mut evidence = read_projectiles(&bytes, &ticks, &events, cancellation)?;
     for frame in &mut frames {
         frame.projectiles = evidence.flights.remove(&frame.tick).unwrap_or_default();
     }
     apply_replay_state(&mut frames, &events, &evidence.flames, &evidence.smoke)?;
     cancellation.check()?;
-    Ok(ReplayArtifact {
+    let mut replay = ReplayArtifact {
         bullet_traces: sample.traces,
         hurt_events: sample.combat.hurt,
         death_events: sample.combat.death,
@@ -176,87 +182,7 @@ pub fn extract_replay(
             dynamic_props: Some(sample.dynamic_props),
         },
         frames,
-    })
-}
-
-fn replay_ticks(request: &ReplayRequest) -> DemoResult<Vec<u64>> {
-    let total = request.verified_total_ticks;
-    let mut ticks = BTreeSet::new();
-    let mut add_range = |start: u64, end: u64, step: u32| -> DemoResult<()> {
-        if start > end || end > u64::from(total) {
-            return Err(DemoError::Parse(
-                "replay selection is outside verified ticks".to_owned(),
-            ));
-        }
-        for tick in (start..=end)
-            .step_by(step as usize)
-            .chain(std::iter::once(end))
-        {
-            ticks.insert(tick);
-            if ticks.len() > REPLAY_MAX_FRAMES {
-                return Err(DemoError::ParserResourceLimit {
-                    resource: "replay_frames".to_owned(),
-                    limit: REPLAY_MAX_FRAMES,
-                    actual: ticks.len(),
-                });
-            }
-        }
-        Ok(())
     };
-    for [start, end] in &request.rounds {
-        add_range(*start, *end, REPLAY_SAMPLE_INTERVAL_TICKS)?;
-    }
-    for [start, end] in &request.highlights {
-        add_range(*start, *end, HIGHLIGHT_SAMPLE_INTERVAL_TICKS)?;
-    }
-    for tick in &request.event_ticks {
-        add_range(*tick, *tick, 1)?;
-    }
-    if ticks.is_empty() {
-        return Err(DemoError::Unavailable {
-            capability: "replay",
-            reason: "analysis has no replay ranges".to_owned(),
-        });
-    }
-    Ok(ticks.into_iter().collect())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn request() -> ReplayRequest {
-        ReplayRequest {
-            demo_id: uuid::Uuid::new_v4(),
-            input: vibe_cs_domain::AnalysisInputFingerprint {
-                sha256: "a".repeat(64),
-                size: 100,
-            },
-            tick_rate: 64.0,
-            verified_total_ticks: 64,
-            roster: Vec::new(),
-            rounds: vec![[0, 64]],
-            highlights: vec![[16, 32]],
-            event_ticks: vec![19],
-            utility_events: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn sampling_merges_base_highlight_and_exact_event_ticks_without_duplicates() {
-        assert_eq!(
-            replay_ticks(&request()).unwrap(),
-            [0, 8, 16, 19, 20, 24, 28, 32, 40, 48, 56, 64]
-        );
-        let mut invalid = request();
-        invalid.highlights = vec![[32, 65]];
-        assert!(replay_ticks(&invalid).is_err());
-        let mut large = request();
-        large.verified_total_ticks = u32::MAX;
-        large.rounds = vec![[0, u64::from(u32::MAX)]];
-        assert!(matches!(
-            replay_ticks(&large),
-            Err(DemoError::ParserResourceLimit { .. })
-        ));
-    }
+    selection.fit_worker_response(&bytes, &mut replay, cancellation)?;
+    Ok(replay)
 }

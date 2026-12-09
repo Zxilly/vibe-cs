@@ -14,6 +14,7 @@ mod tests_blast_shake;
 mod tests_camera_parity;
 mod world_types;
 
+pub(crate) use self::world_types::ResolvedDeathFrame;
 pub use self::{
     blast_shake::{HE_SHAKE_DURATION_SEC, HE_SHAKE_RADIUS, he_blast_shake_angles, he_shake_envelope},
     camera_logic::{

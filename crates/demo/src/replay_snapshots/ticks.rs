@@ -1,0 +1,418 @@
+use std::{
+    collections::{BTreeSet, HashMap},
+    io,
+};
+
+use demoparser::first_pass::frameparser::FrameParser;
+use source2_demo::prelude::{
+    Context, DemoRunner, Entity, EntityEvents, GameEvent, Interests, Observer, ObserverResult,
+    Parser,
+};
+use vibe_cs_domain::{ReplayArtifact, ReplayRequest};
+
+use crate::{
+    DemoError, DemoResult, ParseCancellation,
+    demoparser_backend::parser_decode_error,
+    entity_replay::unsigned,
+    worker_protocol::{RESPONSE_BYTES, WorkerResponse, write_message},
+};
+
+fn packet_ticks(bytes: &[u8]) -> DemoResult<Vec<u64>> {
+    Ok(FrameParser::packet_ticks(bytes, 2_000_000)
+        .map_err(parser_decode_error)?
+        .into_iter()
+        .filter_map(|tick| u64::try_from(tick).ok())
+        .collect())
+}
+
+fn in_range(available: &[u64], start: u64, end: u64) -> &[u64] {
+    &available[available.partition_point(|&tick| tick < start)
+        ..available.partition_point(|&tick| tick <= end)]
+}
+
+fn nearest_packet(available: &[u64], tick: u64) -> DemoResult<u64> {
+    let next = available.partition_point(|&candidate| candidate < tick);
+    [
+        next.checked_sub(1).and_then(|index| available.get(index)),
+        available.get(next),
+    ]
+    .into_iter()
+    .flatten()
+    .min_by_key(|candidate| candidate.abs_diff(tick))
+    .copied()
+    .filter(|candidate| candidate.abs_diff(tick) <= 16)
+    .ok_or_else(|| DemoError::Unavailable {
+        capability: "replay",
+        reason: format!("no actual Demo packet within 16 ticks of sample {tick}"),
+    })
+}
+
+pub(crate) fn select_snapshot_ticks(bytes: &[u8], requested: &[u64]) -> DemoResult<Vec<u64>> {
+    let Some((&start, &end)) = requested.first().zip(requested.last()) else {
+        return Ok(Vec::new());
+    };
+    let packets = packet_ticks(bytes)?;
+    let available = in_range(&packets, start, end);
+    let selected = requested
+        .iter()
+        .map(|&tick| nearest_packet(available, tick))
+        .collect::<DemoResult<BTreeSet<_>>>()?;
+    Ok(selected.into_iter().collect())
+}
+
+pub(crate) fn select_dense_ticks(
+    bytes: &[u8],
+    request: &ReplayRequest,
+    maximum: usize,
+    cancellation: &ParseCancellation,
+) -> DemoResult<DenseTicks> {
+    let ranges = selection_ranges(request)?;
+    let packets = packet_ticks(bytes)?;
+    let available = in_range(&packets, ranges[0][0], ranges.last().unwrap()[1]);
+    let mut selected = request
+        .rounds
+        .iter()
+        .chain(&request.highlights)
+        .flatten()
+        .map(|&boundary| nearest_packet(available, boundary))
+        .collect::<DemoResult<BTreeSet<_>>>()?;
+    let candidates: BTreeSet<_> = ranges
+        .into_iter()
+        .flat_map(|[start, end]| in_range(available, start, end).iter().copied())
+        .collect();
+    selected.extend(
+        request
+            .event_ticks
+            .iter()
+            .copied()
+            .filter(|tick| candidates.contains(tick)),
+    );
+    if candidates.is_empty() && selected.is_empty() {
+        return Err(DemoError::Unavailable {
+            capability: "replay",
+            reason: "replay ranges contain no Demo packets".to_owned(),
+        });
+    }
+    let mut selection = DenseTicks {
+        samples: Vec::new(),
+        packets: candidates.union(&selected).copied().collect(),
+        required: selected,
+        has_exact_events: false,
+    };
+    selection.set_maximum(bytes, maximum, cancellation)?;
+    Ok(selection)
+}
+
+pub(crate) struct DenseTicks {
+    pub samples: Vec<u64>,
+    packets: Vec<u64>,
+    required: BTreeSet<u64>,
+    has_exact_events: bool,
+}
+
+impl DenseTicks {
+    pub(crate) fn set_maximum(
+        &mut self,
+        bytes: &[u8],
+        maximum: usize,
+        cancellation: &ParseCancellation,
+    ) -> DemoResult<()> {
+        if self.packets.len() <= maximum {
+            self.samples.clone_from(&self.packets);
+        } else {
+            self.collect_required_ticks(bytes, cancellation)?;
+            self.samples = sample_ticks(self.packets.iter().copied(), &self.required, maximum)?;
+        }
+        Ok(())
+    }
+
+    fn collect_required_ticks(
+        &mut self,
+        bytes: &[u8],
+        cancellation: &ParseCancellation,
+    ) -> DemoResult<()> {
+        // Shots and jumps do not have corresponding Match Analysis timeline
+        // events. Discover them once if the replay must drop any packets.
+        if !self.has_exact_events {
+            collect_exact_ticks(bytes, &self.packets, &mut self.required, cancellation)?;
+            self.has_exact_events = true;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn fit_worker_response(
+        mut self,
+        bytes: &[u8],
+        replay: &mut ReplayArtifact,
+        cancellation: &ParseCancellation,
+    ) -> DemoResult<()> {
+        // Worker and cache both serialize compact frames. Leave space for the
+        // cache document's key, hashes, and generation metadata.
+        const MAX_BYTES: u64 = RESPONSE_BYTES - 1024;
+        loop {
+            cancellation.check()?;
+            let mut counter = ByteCount::default();
+            write_message(&mut counter, u64::MAX, &WorkerResponse::Success(&*replay)).map_err(
+                |error| DemoError::Parse(format!("replay worker serialization: {error}")),
+            )?;
+            if counter.0 <= MAX_BYTES {
+                return Ok(());
+            }
+            self.collect_required_ticks(bytes, cancellation)?;
+            let frames = &mut replay.frames;
+            self.required.extend(
+                frames
+                    .iter()
+                    .filter(|frame| !frame.weapon_fires.is_empty())
+                    .map(|frame| frame.tick),
+            );
+            self.required
+                .extend([replay.fidelity.start_tick, replay.fidelity.end_tick]);
+            // Some bytes belong to shared tables, so the frame count must
+            // shrink faster than the measured byte ratio when near the limit.
+            let target =
+                usize::try_from(frames.len() as u64 * MAX_BYTES / counter.0).unwrap_or(usize::MAX);
+            let maximum = target.min(frames.len() * 19 / 20).max(self.required.len());
+            if maximum >= frames.len() {
+                return Err(DemoError::ParserResourceLimit {
+                    resource: "replay_worker_bytes".to_owned(),
+                    limit: usize::try_from(MAX_BYTES).unwrap(),
+                    actual: usize::try_from(counter.0).unwrap_or(usize::MAX),
+                });
+            }
+            let candidates = frames.iter().map(|frame| frame.tick);
+            let keep =
+                evenly_sample_ticks(candidates, &self.required, maximum - self.required.len());
+            frames.retain(|frame| keep.contains(&frame.tick));
+            replay.fidelity.frame_count = frames.len() as u64;
+        }
+    }
+}
+
+#[derive(Default)]
+struct ByteCount(u64);
+
+impl io::Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.0 += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn collect_exact_ticks(
+    bytes: &[u8],
+    available: &[u64],
+    ticks: &mut BTreeSet<u64>,
+    cancellation: &ParseCancellation,
+) -> DemoResult<()> {
+    let end = u32::try_from(*available.last().expect("selected packet")).expect("packet tick");
+    // Source 2 packet decoding can exhaust the default Windows worker stack.
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("replay-exact-ticks".to_owned())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let mut parser =
+                    Parser::new(bytes).map_err(|error| DemoError::Parse(error.to_string()))?;
+                parser.add_observer(ExactTicks {
+                    available,
+                    cancellation,
+                    ticks,
+                    jumps: HashMap::new(),
+                });
+                let result = parser.run_to_tick(end + 1);
+                cancellation.check()?;
+                result.map_err(|error| DemoError::Parse(error.to_string()))
+            })
+            .map_err(|error| DemoError::Join(error.to_string()))?
+            .join()
+            .map_err(|_| DemoError::ParserPanicked)?
+    })
+}
+
+fn selection_ranges(request: &ReplayRequest) -> DemoResult<Vec<[u64; 2]>> {
+    let mut ranges: Vec<_> = request
+        .rounds
+        .iter()
+        .chain(&request.highlights)
+        .copied()
+        .collect();
+    let end = u64::from(request.verified_total_ticks);
+    if ranges
+        .iter()
+        .any(|&[start, stop]| start > stop || stop > end)
+        || request.event_ticks.iter().any(|&tick| tick > end)
+    {
+        return Err(DemoError::Parse(
+            "replay selection is outside verified ticks".to_owned(),
+        ));
+    }
+    ranges.extend(request.event_ticks.iter().map(|&tick| [tick, tick]));
+    if ranges.is_empty() {
+        return Err(DemoError::Unavailable {
+            capability: "replay",
+            reason: "analysis has no replay ranges".to_owned(),
+        });
+    }
+    ranges.sort_unstable();
+    let mut merged: Vec<[u64; 2]> = Vec::new();
+    for [start, end] in ranges {
+        if let Some(last) = merged.last_mut().filter(|last| start <= last[1] + 1) {
+            last[1] = last[1].max(end);
+        } else {
+            merged.push([start, end]);
+        }
+    }
+    Ok(merged)
+}
+
+struct ExactTicks<'a> {
+    available: &'a [u64],
+    cancellation: &'a ParseCancellation,
+    ticks: &'a mut BTreeSet<u64>,
+    jumps: HashMap<u32, u64>,
+}
+
+impl Observer for ExactTicks<'_> {
+    fn interests(&self) -> Interests {
+        Interests::BASE_GAME_EVENT
+            | Interests::TICK_END
+            | Interests::ENTITY_STATE
+            | Interests::ENTITY_EVENTS
+    }
+
+    fn on_entity(
+        &mut self,
+        context: &Context,
+        event: EntityEvents,
+        entity: &Entity,
+    ) -> ObserverResult {
+        if entity.class().name() != "CCSPlayerPawn" {
+            return Ok(());
+        }
+        let handle = entity.handle();
+        if event == EntityEvents::Deleted {
+            self.jumps.remove(&handle);
+            return Ok(());
+        }
+        // GOTV demos can omit player_jump. The pawn's last actual jump
+        // advances on takeoff and uses a different clock from the demo tick.
+        if let Some(jump) = entity
+            .get_property("m_pMovementServices.m_nLastJumpTick")
+            .ok()
+            .and_then(unsigned)
+        {
+            let previous = self.jumps.insert(handle, jump);
+            let tick = u64::from(context.tick());
+            if event == EntityEvents::Updated
+                && previous.is_some_and(|previous| jump > previous)
+                && self.available.binary_search(&tick).is_ok()
+            {
+                self.ticks.insert(tick);
+            }
+        }
+        Ok(())
+    }
+
+    fn on_game_event(&mut self, context: &Context, event: &GameEvent) -> ObserverResult {
+        let tick = u64::from(context.tick());
+        if self.available.binary_search(&tick).is_ok()
+            && context.game_events().iter().any(|(id, definition)| {
+                id == event.id()
+                    && matches!(
+                        definition.name(),
+                        "player_death"
+                            | "player_hurt"
+                            | "weapon_fire"
+                            | "player_jump"
+                            | "grenade_thrown"
+                    )
+            })
+        {
+            self.ticks.insert(tick);
+        }
+        Ok(())
+    }
+
+    fn on_tick_end(&mut self, _: &Context) -> ObserverResult {
+        self.cancellation.check()?;
+        Ok(())
+    }
+}
+
+fn sample_ticks(
+    candidates: impl Iterator<Item = u64> + Clone,
+    required: &BTreeSet<u64>,
+    maximum: usize,
+) -> DemoResult<Vec<u64>> {
+    let Some(slots) = maximum.checked_sub(required.len()) else {
+        return Err(DemoError::ParserResourceLimit {
+            resource: "replay_frames".to_owned(),
+            limit: maximum,
+            actual: required.len(),
+        });
+    };
+    let alternate = candidates
+        .clone()
+        .step_by(2)
+        .filter(|tick| !required.contains(tick));
+    if alternate.clone().count() <= slots {
+        let mut selected: Vec<_> = alternate.chain(required.iter().copied()).collect();
+        selected.sort_unstable();
+        return Ok(selected);
+    }
+    // Spread the remaining budget evenly across non-event packets on longer matches.
+    Ok(evenly_sample_ticks(candidates, required, slots)
+        .into_iter()
+        .collect())
+}
+
+fn evenly_sample_ticks(
+    candidates: impl Iterator<Item = u64>,
+    required: &BTreeSet<u64>,
+    slots: usize,
+) -> BTreeSet<u64> {
+    let mut selected = required.clone();
+    let optional: Vec<_> = candidates.filter(|tick| !required.contains(tick)).collect();
+    if slots == 0 {
+        return selected;
+    }
+    let mut fraction = optional.len() - slots;
+    for tick in optional.iter().copied() {
+        fraction += slots;
+        if fraction >= optional.len() {
+            selected.insert(tick);
+            fraction -= optional.len();
+        }
+    }
+    selected
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_two_tick_grid_keeps_off_grid_event_packets() {
+        let ticks = sample_ticks(10..=22, &BTreeSet::from([10, 13, 17, 22]), 9).unwrap();
+        assert_eq!(ticks, [10, 12, 13, 14, 16, 17, 18, 20, 22]);
+    }
+
+    #[test]
+    fn longer_selections_fit_the_budget_and_keep_all_required_packets() {
+        let required = BTreeSet::from([1, 23, 31, 89, 100]);
+        let ticks = sample_ticks(1..=100, &required, 30).unwrap();
+        assert_eq!(ticks.len(), 30);
+        assert!(
+            required
+                .iter()
+                .all(|tick| ticks.binary_search(tick).is_ok())
+        );
+        assert!(ticks.windows(2).all(|pair| pair[1] - pair[0] <= 5));
+        assert!(sample_ticks(1..=100, &required, 4).is_err());
+    }
+}

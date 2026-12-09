@@ -119,7 +119,11 @@ impl NativeViewportSurface {
         config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         config.format = format;
         config.present_mode = present_mode;
-        config.desired_maximum_frame_latency = 2;
+        config.desired_maximum_frame_latency = if present_mode == wgpu::PresentMode::Mailbox {
+            1
+        } else {
+            2
+        };
         config.alpha_mode = alpha_mode;
         surface.configure(&gpu.device, &config);
 
@@ -370,7 +374,7 @@ impl super::NativeSceneEngine {
             return Err(format!("viewport '{viewport_id}' has no attached native surface"));
         }
         let (encoder, output_w, output_h, t_frame_start, t_encode_start, stage_marks) =
-            self.encode_full_frame_for(viewport_id, css_width, css_height, dt_sec);
+            self.encode_frame(viewport_id, css_width, css_height, dt_sec, true);
         self.finish_frame_present(
             encoder,
             viewport_id,

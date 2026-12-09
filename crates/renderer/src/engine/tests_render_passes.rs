@@ -1,5 +1,7 @@
 #[path = "tests_fire_heat_haze.rs"]
 mod fire_heat_haze;
+#[path = "tests_ragdoll.rs"]
+mod ragdoll;
 
 use glam::{Mat4, Vec3};
 use vibe_cs_source_assets::{

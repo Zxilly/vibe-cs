@@ -9,6 +9,71 @@ use super::{
 };
 use crate::{camera::CameraMatrices, gpu::GpuContext};
 
+#[test]
+fn static_sun_cache_reuses_cascades_during_follow_camera_motion() {
+    use super::{ShadowFrameInput, ShadowSystem, create_shadow_sample_bgl};
+    use crate::{
+        actor_cosmetics_gpu::ActorPbrPipelines, camera::perspective_rh, engine::ShadowMode,
+        map_lighting_gpu::MapFullPipelines,
+    };
+
+    let gpu = GpuContext::new(None).expect("headless GPU context");
+    let shadow_bgl = create_shadow_sample_bgl(&gpu.device);
+    let map = MapFullPipelines::new(&gpu, &shadow_bgl);
+    let actors = ActorPbrPipelines::new(&gpu, &shadow_bgl);
+    let mut shadows = ShadowSystem::new(&gpu, &map.material_bgl, &actors.material_bgl);
+    let camera = |x| {
+        let eye = Vec3::new(x, 0.0, 0.0);
+        let fov_y_rad = std::f32::consts::FRAC_PI_2;
+        let proj = perspective_rh(fov_y_rad, 1.0, 4.0, 24_000.0);
+        let view = Mat4::from_translation(-eye);
+        CameraMatrices {
+            eye,
+            forward: Vec3::NEG_Z,
+            up: Vec3::Y,
+            fov_y_rad,
+            proj,
+            view,
+            view_proj: proj * view,
+        }
+    };
+    let prepare = |shadows: &mut ShadowSystem, x, sun_dir, clip_plane| {
+        let cam = camera(x);
+        let mut input = ShadowFrameInput::from_engine_mode(ShadowMode::Sun, &cam, sun_dir, None);
+        input.clip_plane = clip_plane;
+        shadows.prepare_frame(&gpu.queue, &input)
+    };
+    let rebuild = |shadows: &mut ShadowSystem| {
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        shadows.render_sun_cascades(&mut encoder, &[], &[], &[], None);
+        gpu.queue.submit(Some(encoder.finish()));
+    };
+
+    let clip_plane = [0.0, -1.0, 0.0, 1e9];
+    assert!(prepare(&mut shadows, 0.0, Vec3::Z, clip_plane).static_redraw_needed[0]);
+    rebuild(&mut shadows);
+    let matrices = shadows.uniforms.sun_cascade_matrices;
+    for x in [8.0, 16.0, 24.0, 32.0, 40.0, 48.0] {
+        assert_eq!(
+            prepare(&mut shadows, x, Vec3::Z, clip_plane).static_redraw_needed,
+            [false; 4],
+            "camera moved {x} units"
+        );
+        assert_eq!(shadows.uniforms.sun_cascade_matrices, matrices);
+    }
+
+    assert!(prepare(&mut shadows, 150.0, Vec3::Z, clip_plane).static_redraw_needed[0]);
+    rebuild(&mut shadows);
+    let sun_dir = Vec3::new(0.0, 0.2, 1.0);
+    assert!(prepare(&mut shadows, 150.0, sun_dir, clip_plane).static_redraw_needed[0]);
+    rebuild(&mut shadows);
+    assert!(
+        prepare(&mut shadows, 150.0, sun_dir, [1.0, 0.0, 0.0, 0.0]).static_redraw_needed[0]
+    );
+}
+
 pub(super) fn assert_full_cascade_coverage(
     uniforms: &ShadowSystemUniforms,
     camera: &CameraMatrices,

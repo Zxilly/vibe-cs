@@ -284,6 +284,7 @@ impl PlayerAnimManager {
             age: action_age,
             ladder_speed: vz,
             ladder_phase: state.ladder_phase,
+            death_hit_zone: input.death_hit_zone,
         });
 
         state.was_on_ground = input.on_ground;
@@ -357,8 +358,10 @@ impl PlayerAnimManager {
 
                 let resolved_item = input.weapon_item.or_else(|| weapon_entry.map(|w| w.item));
                 if let Some(w_act) = input.weapon_action.as_ref() {
-                    if matches!(w_act.kind, WeaponActionKind::Reload | WeaponActionKind::ReloadEmpty)
-                        && !is_staged_reload_or_revolver(resolved_item)
+                    if matches!(
+                        w_act.kind,
+                        WeaponActionKind::Reload | WeaponActionKind::ReloadEmpty
+                    ) && !is_staged_reload_or_revolver(resolved_item)
                         && !track.events.iter().any(|e| e.name == "WPN_DROP_MAG")
                     {
                         let fallback_phase =

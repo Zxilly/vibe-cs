@@ -1,3 +1,4 @@
+mod cadence;
 mod validation;
 
 use super::writer::MAX_BYTES;

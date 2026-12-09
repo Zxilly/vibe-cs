@@ -33,6 +33,7 @@ use types::{
     SMOKE_BULLET_RADIUS, SmokeCloudGpu,
 };
 
+pub(crate) use clouds::{SmokeVoxelFields, SmokeVoxelRuns};
 pub use lighting::{bake_smoke_light, f16_to_f32, f32_to_f16};
 pub use procedural::{
     generate_procedural_smoke_voxels, smoke_lifecycle_opacity,

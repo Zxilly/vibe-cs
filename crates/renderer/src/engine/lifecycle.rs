@@ -17,9 +17,7 @@ use crate::{
     map_gpu::{GpuMapScene, upload_fallback_textures},
     map_lighting_gpu::upload_fallback_actor_lighting,
     pipelines::{DEPTH_FORMAT, PipelineSet, PrimitiveFrameUniforms},
-    scene::{
-        SceneFrameSnapshot, apply_camera_for_snapshot, pick_player, reset_camera_for_snapshot,
-    },
+    scene::{pick_player, reset_camera_for_snapshot},
     shadows_gpu::ShadowSystem,
 };
 
@@ -27,10 +25,7 @@ use super::{
     NativeSceneEngine,
     session::ViewportSession,
     targets::build_actor_frame_bg,
-    types::{
-        COSMETICS_CACHE_CAPACITY, DEFAULT_VIEWPORT_ID, FrameTiming, RenderQuality,
-        ingest_round_decal_events,
-    },
+    types::{COSMETICS_CACHE_CAPACITY, FrameTiming, RenderQuality},
 };
 
 impl NativeSceneEngine {
@@ -43,7 +38,9 @@ impl NativeSceneEngine {
 
     /// Creates an engine using an initialized [`GpuContext`] and target RGBA8 format.
     pub fn from_gpu(gpu: GpuContext, output_format: wgpu::TextureFormat) -> Self {
-        let pipelines = PipelineSet::new(&gpu);
+        let mut pipelines = PipelineSet::new(&gpu);
+        pipelines.ensure_variant(&gpu, 1);
+        pipelines.ensure_variant(&gpu, RenderQuality::default().effective_msaa_samples());
         let shadows = ShadowSystem::new(
             &gpu,
             &pipelines.map_full.material_bgl,
@@ -271,6 +268,7 @@ impl NativeSceneEngine {
 
     /// Uploads an in-memory [`NativeMapScene`] directly onto the GPU and frames active viewports.
     pub fn load_map_scene(&mut self, map_name: String, scene: &NativeMapScene) -> f64 {
+        self.prewarm_pipelines(RenderQuality::default());
         self.map_generation = self.map_generation.wrapping_add(1).max(1);
         let gpu_map = GpuMapScene::upload(&self.gpu, &self.pipelines, scene, self.map_generation);
         let upload_ms = gpu_map.upload_ms;
@@ -403,45 +401,6 @@ impl NativeSceneEngine {
         self.sessions.len()
     }
 
-    pub fn set_snapshot_for(&mut self, viewport_id: &str, mut snap: SceneFrameSnapshot) {
-        let session = self.ensure_viewport(viewport_id);
-        apply_camera_for_snapshot(&mut session.camera, &snap);
-        ingest_round_decal_events(
-            &mut session.cached_round_decal_events,
-            &mut session.cached_round_decal_revision,
-            &snap,
-        );
-        // Hydrate elided smoke voxel fields from per-utility cache when frontend omits unchanged keyframes.
-        let mut active_ids = std::collections::HashSet::with_capacity(snap.utilities.len());
-        for util in &mut snap.utilities {
-            if !util.kind.to_ascii_lowercase().contains("smoke") {
-                continue;
-            }
-            let Some(id) = util.id.as_ref() else {
-                continue;
-            };
-            active_ids.insert(id.clone());
-            let has_curr = util.smoke_field.as_ref().is_some_and(|v| !v.is_empty());
-            let has_prev = util.prev_smoke_field.as_ref().is_some_and(|v| !v.is_empty());
-            if has_curr || has_prev {
-                session.cached_smoke_fields.insert(
-                    id.clone(),
-                    (util.smoke_field.clone(), util.prev_smoke_field.clone()),
-                );
-            } else if let Some((cached_curr, cached_prev)) = session.cached_smoke_fields.get(id) {
-                util.smoke_field.clone_from(cached_curr);
-                util.prev_smoke_field.clone_from(cached_prev);
-            }
-        }
-        session.cached_smoke_fields.retain(|id, _| active_ids.contains(id));
-        session.cached_smoke_runs.retain(|id, _| active_ids.contains(id));
-        session.snapshot = Arc::new(snap);
-    }
-
-    pub fn set_snapshot(&mut self, snap: SceneFrameSnapshot) {
-        self.set_snapshot_for(DEFAULT_VIEWPORT_ID, snap);
-    }
-
     /// Renders a headless frame for the default viewport and writes it to a PNG file on disk.
     pub fn render_headless_png(
         &mut self,
@@ -469,8 +428,14 @@ impl NativeSceneEngine {
     }
 
     pub fn set_quality_for(&mut self, viewport_id: &str, quality: RenderQuality) {
-        let session = self.ensure_viewport(viewport_id);
-        session.quality = quality;
+        self.prewarm_pipelines(quality);
+        self.ensure_viewport(viewport_id).quality = quality;
+    }
+
+    pub(super) fn prewarm_pipelines(&mut self, quality: RenderQuality) {
+        let samples = self.gpu.resolve_sample_count(quality.effective_msaa_samples());
+        self.pipelines.ensure_variant(&self.gpu, 1);
+        self.pipelines.ensure_variant(&self.gpu, samples);
     }
 
     pub fn reset_camera_for(&mut self, viewport_id: &str) {

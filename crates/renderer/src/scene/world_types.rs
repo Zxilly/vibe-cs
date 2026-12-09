@@ -1,12 +1,12 @@
 //! World entity, utility, combat event, camera sample, and complete frame snapshot types.
 
+use std::sync::{Arc, OnceLock};
+
 use serde::{Deserialize, Serialize};
 
-use crate::camera::CameraMode;
+use crate::camera::{CameraMode, EyeOverride};
 
-use super::player_types::{
-    RenderFlashMode, RenderPaintState, RenderPlayerState, default_one,
-};
+use super::player_types::{RenderFlashMode, RenderPaintState, RenderPlayerState, default_one};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -134,6 +134,8 @@ pub enum RenderCombatEvent {
         #[serde(default)]
         hitgroup: Option<u32>,
         #[serde(default)]
+        weapon: Option<String>,
+        #[serde(default)]
         victim_position: Option<[f32; 3]>,
         #[serde(default)]
         attacker_position: Option<[f32; 3]>,
@@ -145,6 +147,12 @@ pub enum RenderCombatEvent {
         force_is_direction: bool,
         #[serde(default)]
         death_yaw: Option<f32>,
+        #[serde(default)]
+        force_bone: Option<i32>,
+        #[serde(default)]
+        ragdoll_origin: Option<[f32; 3]>,
+        #[serde(default)]
+        impact_position: Option<[f32; 3]>,
     },
     #[serde(rename_all = "camelCase")]
     GrenadeDetonate {
@@ -236,5 +244,46 @@ pub struct SceneFrameSnapshot {
     #[serde(default)]
     pub round_decal_events: Vec<RenderCombatEvent>,
     #[serde(default)]
+    pub round_decal_append: Option<Vec<RenderCombatEvent>>,
+    #[serde(default)]
+    pub round_decal_base_count: Option<usize>,
+    #[serde(default)]
     pub round_decal_revision: Option<u64>,
+    /// Derived once at viewport ingestion, before the camera and actor passes read the frame.
+    #[serde(skip)]
+    pub resolved_deaths: ResolvedDeathFrame,
+}
+
+#[derive(Debug, Default)]
+pub struct ResolvedDeathFrame(
+    pub(super) OnceLock<(Vec<Arc<RenderPlayerState>>, Option<EyeOverride>)>,
+);
+
+impl Clone for ResolvedDeathFrame {
+    fn clone(&self) -> Self {
+        // A new snapshot must resolve deaths on its destination viewport's timeline.
+        Self::default()
+    }
+}
+
+impl SceneFrameSnapshot {
+    pub(crate) fn render_players(&self) -> impl Iterator<Item = &RenderPlayerState> {
+        let corpses = self
+            .resolved_deaths
+            .0
+            .get()
+            .map_or(&[][..], |(corpses, _)| corpses.as_slice());
+        self.players
+            .iter()
+            .filter(move |player| {
+                corpses
+                    .binary_search_by(|corpse| corpse.id.cmp(&player.id))
+                    .is_err()
+            })
+            .chain(corpses.iter().map(Arc::as_ref))
+    }
+
+    pub(crate) fn deathcam(&self) -> Option<EyeOverride> {
+        self.resolved_deaths.0.get().and_then(|(_, camera)| *camera)
+    }
 }

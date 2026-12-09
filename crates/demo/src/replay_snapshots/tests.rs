@@ -9,7 +9,10 @@ fn button_mask_matches_demoparser_buttonmap_contract() {
             .get(name)
             .unwrap_or_else(|| panic!("missing BUTTONMAP entry {name}"));
         let state = input_from_mask(bit);
-        assert!(pred(&state), "BUTTONMAP[{name}] ({bit:#x}) did not set expected field");
+        assert!(
+            pred(&state),
+            "BUTTONMAP[{name}] ({bit:#x}) did not set expected field"
+        );
     };
     check("FIRE", |s| s.fire);
     check("JUMP", |s| s.jump);
@@ -199,6 +202,29 @@ fn mirage_combat_packets_at_palace() {
         Some([29854.664, -9045.922, 557.04205])
     );
     assert_eq!(native.force_bone, Some(7));
+    assert_eq!(
+        native
+            .impact_position
+            .map(|position| position.map(f32::to_bits)),
+        Some([-510.427_f32, -1321.5416, -100.67411].map(f32::to_bits))
+    );
+    assert_eq!(
+        native
+            .ragdoll_velocity
+            .map(|velocity| velocity.map(f32::to_bits)),
+        Some([-20.484_375_f32, -65.640_625, 0.0].map(f32::to_bits))
+    );
+    assert_eq!(
+        native.death_yaw.map(f32::to_bits),
+        Some(159.96875_f32.to_bits())
+    );
+    let death = sample.combat.death.last().unwrap();
+    assert_eq!(death.hitgroup, Some(1));
+    let json = serde_json::to_vec(death).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<vibe_cs_domain::ReplayDeathEvent>(&json).unwrap(),
+        *death
+    );
 }
 
 #[test]
@@ -266,4 +292,32 @@ fn nominal_ticks_align_to_real_packets_and_large_holes_stay_explicit() {
         [10, 12]
     );
     assert!(select_snapshot_ticks(&packets(&[10, 90]), &[10, 50, 90]).is_err());
+}
+
+#[test]
+fn dense_selection_uses_every_recorded_tick_inside_overlapping_ranges() {
+    let mut request = vibe_cs_domain::ReplayRequest {
+        demo_id: uuid::Uuid::nil(),
+        input: vibe_cs_domain::AnalysisInputFingerprint {
+            sha256: "a".repeat(64),
+            size: 100,
+        },
+        tick_rate: 64.0,
+        verified_total_ticks: 25,
+        roster: Vec::new(),
+        rounds: vec![[10, 16]],
+        highlights: vec![[15, 19]],
+        event_ticks: vec![11, 13, 23],
+        utility_events: Vec::new(),
+    };
+    let bytes = packets(&[9, 10, 12, 13, 14, 15, 16, 17, 18, 19, 20, 23, 24]);
+    let cancellation = ParseCancellation::default();
+    assert_eq!(
+        select_dense_ticks(&bytes, &request, 10, &cancellation)
+            .unwrap()
+            .samples,
+        [10, 12, 13, 14, 15, 16, 17, 18, 19, 23]
+    );
+    request.highlights = vec![[20, 26]];
+    assert!(select_dense_ticks(&bytes, &request, 10, &cancellation).is_err());
 }

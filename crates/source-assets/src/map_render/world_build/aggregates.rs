@@ -111,8 +111,8 @@ impl<S: AssetSource> Assembler<'_, S> {
             )));
         }
 
-        // Levels are numbered within each LOD setup, so the most detailed one
-        // has to be found per setup.
+        // Levels are numbered within each setup, and each draw call can
+        // populate a different subset of those levels.
         let setup = |fragment: &Kv3Value| {
             fragment
                 .get("m_nLODSetupIndex")
@@ -123,9 +123,12 @@ impl<S: AssetSource> Assembler<'_, S> {
                 .get("m_nLODGroupMask")
                 .map_or(Ok(0), Kv3Value::unsigned)
         };
-        let mut combined = HashMap::<i64, u64>::new();
+        let draw_index = |fragment: &Kv3Value| fragment.field("m_nDrawCallIndex")?.index();
+        let mut combined = HashMap::<(i64, usize), u64>::new();
         for fragment in fragments {
-            *combined.entry(setup(fragment)?).or_default() |= mask(fragment)?;
+            *combined
+                .entry((setup(fragment)?, draw_index(fragment)?))
+                .or_default() |= mask(fragment)?;
         }
 
         let mut transforms = items(aggregate, "m_fragmentTransforms")?.iter();
@@ -145,14 +148,15 @@ impl<S: AssetSource> Assembler<'_, S> {
                 self.report.degenerate_placements += 1;
                 continue;
             }
+            let index = draw_index(fragment)?;
             let levels = mask(fragment)?;
-            if levels != 0 && !in_lowest_level(levels, combined[&setup(fragment)?]) {
+            if levels != 0 && !in_lowest_level(levels, combined[&(setup(fragment)?, index)]) {
                 self.report.lod_fragments += 1;
                 continue;
             }
             let draw = mesh
                 .draws
-                .get(fragment.field("m_nDrawCallIndex")?.index()?)
+                .get(index)
                 .ok_or_else(|| invalid(format!("{name}: fragment draw call index")))?;
             let clusters = if let Some(pvs) = visibility.as_deref() {
                 pvs.volume

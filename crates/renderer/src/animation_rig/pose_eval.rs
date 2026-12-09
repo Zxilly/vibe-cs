@@ -6,10 +6,12 @@ use vibe_cs_source_assets::{
     NativeWeaponEntry,
 };
 
+use crate::ragdoll::RagdollHitZone;
+
 use super::ik::{apply_left_hand_ik, capture_left_hand_grip};
 use super::layers::{apply_local_track, apply_spine_aim, apply_weapon_action};
 use super::math::{
-    PoseAccum, angle_delta_deg, compose_skeleton, running_weight, smoothstep,
+    PoseAccum, angle_delta_deg, clip_phase, compose_skeleton, running_weight, smoothstep,
 };
 use super::rig::ClassClipSet;
 use super::{
@@ -62,7 +64,11 @@ pub(super) fn evaluate_animgraph_pose(
         let phase = gait_cycles.rem_euclid(1.0);
 
         for (gait_opt, weight, is_crouch) in [
-            (class_set.walk, moving * (1.0 - duck) * (1.0 - running), false),
+            (
+                class_set.walk,
+                moving * (1.0 - duck) * (1.0 - running),
+                false,
+            ),
             (class_set.run, moving * (1.0 - duck) * running, false),
             (class_set.crouch, moving * duck, true),
         ] {
@@ -192,7 +198,10 @@ pub(super) fn evaluate_animgraph_pose(
         // except when an upper-body action (reload, deploy, throw, slash) intentionally detaches `hand_l`.
         let support_hand_busy = allow_weapon_action
             && weapon_action.is_some_and(|w| {
-                !matches!(w.kind, WeaponActionKind::Fire | WeaponActionKind::DualFire { .. })
+                !matches!(
+                    w.kind,
+                    WeaponActionKind::Fire | WeaponActionKind::DualFire { .. }
+                )
             });
         let left_grip = (pose_class == NativePoseClass::Rifle
             && weapon_entry.is_some()
@@ -223,6 +232,23 @@ pub(super) fn layer_base_action(
     };
     if matches!(act.kind, PlayerActionKind::Land | PlayerActionKind::Flashed) {
         return 0.0;
+    }
+
+    if act.kind == PlayerActionKind::Death && rig.ragdoll_rig.is_none() {
+        let preferred = match act.death_hit_zone {
+            RagdollHitZone::Head => "death_poses_head",
+            _ if duck >= CROUCH_THRESHOLD => "death_poses_crouch_body",
+            RagdollHitZone::Stomach => "death_gut_a",
+            RagdollHitZone::Chest => "death_chest_a",
+        };
+        if let Some(track) = [preferred, "death_chest_a", "death_chest_b"]
+            .into_iter()
+            .filter_map(|name| rig.kit.action_clips.get(name))
+            .find(|track| !track.frames.is_empty())
+        {
+            acc.accumulate_frames(&track.frames, clip_phase(track.duration, act.age), 1.0);
+            return 1.0;
+        }
     }
 
     if act.kind == PlayerActionKind::Ladder {
@@ -362,4 +388,3 @@ pub(super) fn apply_weapon_delta(
         local[i].rotation = (cur * weighted).normalize().to_array();
     }
 }
-

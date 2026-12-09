@@ -12,9 +12,9 @@ use crate::{
 };
 
 use super::{
-    mount_select::{DEFUSER_ITEM_NAME, MountedItem, select_secondary_mounts},
     NativeSceneEngine,
     cosmetics::evaluate_cosmetic_weapon_skin,
+    mount_select::{DEFUSER_ITEM_NAME, MountedItem, select_secondary_mounts},
     types::{ModelRef, QueuedCosmetic, hash_u64},
 };
 
@@ -44,8 +44,7 @@ impl NativeSceneEngine {
             .iter()
             .map(|n| rig.bone_index.get(&n.to_ascii_lowercase()).copied())
             .collect();
-        let (mw, palette) =
-            rig.build_agent_skin_palette(pose, &parents, &binds, &skel_map, &invs);
+        let (mw, palette) = rig.build_agent_skin_palette(pose, &parents, &binds, &skel_map, &invs);
 
         // Update raytraced eyeballs on the GPU model if applicable.
         match &a_ref {
@@ -76,7 +75,14 @@ impl NativeSceneEngine {
             entity_key: hash_u64(&("agent", &player.id)),
         });
         dynamic_casters.push(ShadowCasterBounds {
-            center: source_to_world(player.position) + Vec3::Y * 36.0,
+            center: rig.bone_index.get("pelvis").map_or_else(
+                || source_to_world(player.position) + Vec3::Y * 36.0,
+                |&index| {
+                    (pose.player_world * pose.world_bones[index])
+                        .w_axis
+                        .truncate()
+                },
+            ),
             radius: 40.0,
         });
         (Some(mw), Some(bone_names))
@@ -92,10 +98,9 @@ impl NativeSceneEngine {
         queued_draws: &mut Vec<QueuedCosmetic>,
         player_muzzle_transforms: &mut HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
     ) {
-        let charm_accel = self
-            .sessions
-            .get(viewport_id)
-            .map_or(Vec3::ZERO, |s| s.charm_inertia.accumulated_impulse(&player.id));
+        let charm_accel = self.sessions.get(viewport_id).map_or(Vec3::ZERO, |s| {
+            s.charm_inertia.accumulated_impulse(&player.id)
+        });
         if let Some(w_ref) = self.resolve_weapon_model(
             player.weapon.as_deref(),
             player.weapon_item_def,
@@ -118,12 +123,8 @@ impl NativeSceneEngine {
                     Mat4::IDENTITY,
                     charm_accel,
                 );
-                let sides = rig.dual_grip_side_matrices(
-                    pose,
-                    split,
-                    weapon_world,
-                    &wpn.inverse_binds,
-                );
+                let sides =
+                    rig.dual_grip_side_matrices(pose, split, weapon_world, &wpn.inverse_binds);
                 let pal: Vec<[[f32; 4]; 4]> = local_pal
                     .into_iter()
                     .enumerate()
@@ -147,13 +148,18 @@ impl NativeSceneEngine {
 
             let eject = wpn
                 .world_attachment_matrix("weapon_eject", &wpn_world_bones, muzzle_base)
-                .or_else(|| wpn.world_attachment_matrix("shell_eject", &wpn_world_bones, muzzle_base));
+                .or_else(|| {
+                    wpn.world_attachment_matrix("shell_eject", &wpn_world_bones, muzzle_base)
+                });
             if let Some(muzzle_m) =
                 wpn.world_attachment_matrix("muzzle_flash", &wpn_world_bones, muzzle_base)
             {
                 player_muzzle_transforms.insert(
                     player.id.clone(),
-                    crate::fx_gpu::WeaponAttachmentTransforms { muzzle: muzzle_m, eject },
+                    crate::fx_gpu::WeaponAttachmentTransforms {
+                        muzzle: muzzle_m,
+                        eject,
+                    },
                 );
             } else {
                 // Fallback muzzle slightly forward of hand_r if model lacks MDAT attachment.
@@ -195,8 +201,11 @@ impl NativeSceneEngine {
             .weapon_item_def
             .and_then(|v| u16::try_from(v).ok())
             .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def));
-        let inventory: Vec<(u32, bool)> =
-            player.inventory.iter().map(|inv| (inv.item_def, inv.active)).collect();
+        let inventory: Vec<(u32, bool)> = player
+            .inventory
+            .iter()
+            .map(|inv| (inv.item_def, inv.active))
+            .collect();
         let mounts = select_secondary_mounts(
             &inventory,
             active_item_def,
@@ -242,7 +251,9 @@ impl NativeSceneEngine {
                 ),
             };
             let Some(model_ref) = model_ref else { continue };
-            let Some(model) = self.resolve_model_ref(&model_ref) else { continue };
+            let Some(model) = self.resolve_model_ref(&model_ref) else {
+                continue;
+            };
             let mount_mat = rig.secondary_mount_world_matrix(
                 pose,
                 slot,
@@ -369,16 +380,17 @@ impl NativeSceneEngine {
                     let angles = util.velocity.map_or([0.0, 0.0, 0.0], |v| {
                         let horiz = v[0].hypot(v[1]);
                         if horiz > 1.0 || v[2].abs() > 1.0 {
-                            [(-v[2]).atan2(horiz).to_degrees(), v[1].atan2(v[0]).to_degrees(), 0.0]
+                            [
+                                (-v[2]).atan2(horiz).to_degrees(),
+                                v[1].atan2(v[0]).to_degrees(),
+                                0.0,
+                            ]
                         } else {
                             [0.0, 0.0, 0.0]
                         }
                     });
-                    let mat = dropped_weapon_world_matrix(
-                        util.position,
-                        angles,
-                        g_model.attach_inv_bind,
-                    );
+                    let mat =
+                        dropped_weapon_world_matrix(util.position, angles, g_model.attach_inv_bind);
                     let bone_count = g_model.bone_names.len().max(1);
                     let base_slot = self.actor_bones_scratch.len() as u32;
                     for _ in 0..bone_count {

@@ -3,8 +3,8 @@
 use glam::{Mat4, Quat, Vec3};
 use vibe_cs_source_assets::{NativeBoneTransform, NativeDirection, NativePoseTrack};
 
-use super::rig::ClassClipSet;
 use super::Vec4;
+use super::rig::ClassClipSet;
 pub(super) struct PoseAccum {
     t: Vec<[f32; 3]>,
     q: Vec<[f32; 4]>,
@@ -35,10 +35,36 @@ impl PoseAccum {
         let f = phase.clamp(0.0, 1.0) * max_f as f32;
         let low = (f.floor() as usize).min(max_f);
         let high = (low + 1).min(max_f);
-        let frac = if high == low { 0.0 } else { (f - low as f32).clamp(0.0, 1.0) };
-        self.accumulate_slice(&frames[low], weight * (1.0 - frac));
-        if high != low {
-            self.accumulate_slice(&frames[high], weight * frac);
+        let frac = if high == low {
+            0.0
+        } else {
+            (f - low as f32).clamp(0.0, 1.0)
+        };
+        if frac == 0.0 {
+            self.accumulate_slice(&frames[low], weight);
+            return;
+        }
+        self.total_weight += weight;
+        for (i, (&a, &b)) in frames[low]
+            .iter()
+            .zip(&frames[high])
+            .take(self.t.len())
+            .enumerate()
+        {
+            let rotation = Quat::from_array(a.rotation)
+                .normalize()
+                .slerp(Quat::from_array(b.rotation).normalize(), frac);
+            self.accumulate_bone(
+                i,
+                NativeBoneTransform {
+                    rotation: rotation.to_array(),
+                    translation: std::array::from_fn(|axis| {
+                        a.translation[axis] + (b.translation[axis] - a.translation[axis]) * frac
+                    }),
+                    scale: a.scale + (b.scale - a.scale) * frac,
+                },
+                weight,
+            );
         }
     }
 
@@ -49,20 +75,20 @@ impl PoseAccum {
         self.total_weight += weight;
         let n = self.t.len().min(frame.len());
         for (i, &m) in frame.iter().enumerate().take(n) {
-            self.t[i][0] += m.translation[0] * weight;
-            self.t[i][1] += m.translation[1] * weight;
-            self.t[i][2] += m.translation[2] * weight;
-            let dot = self.q[i][0] * m.rotation[0]
-                + self.q[i][1] * m.rotation[1]
-                + self.q[i][2] * m.rotation[2]
-                + self.q[i][3] * m.rotation[3];
-            let signed = if dot < 0.0 { -weight } else { weight };
-            self.q[i][0] += m.rotation[0] * signed;
-            self.q[i][1] += m.rotation[1] * signed;
-            self.q[i][2] += m.rotation[2] * signed;
-            self.q[i][3] += m.rotation[3] * signed;
-            self.s[i] += m.scale * weight;
+            self.accumulate_bone(i, m, weight);
         }
+    }
+
+    fn accumulate_bone(&mut self, i: usize, bone: NativeBoneTransform, weight: f32) {
+        for (sum, value) in self.t[i].iter_mut().zip(bone.translation) {
+            *sum += value * weight;
+        }
+        let dot = Quat::from_array(self.q[i]).dot(Quat::from_array(bone.rotation));
+        let signed = if dot < 0.0 { -weight } else { weight };
+        for (sum, value) in self.q[i].iter_mut().zip(bone.rotation) {
+            *sum += value * signed;
+        }
+        self.s[i] += bone.scale * weight;
     }
 
     pub(super) fn finalize(self) -> Vec<NativeBoneTransform> {
@@ -93,7 +119,11 @@ impl PoseAccum {
                         self.t[i][1] * inv_w,
                         self.t[i][2] * inv_w,
                     ],
-                    scale: if additive { raw_scale } else { raw_scale.max(1e-3) },
+                    scale: if additive {
+                        raw_scale
+                    } else {
+                        raw_scale.max(1e-3)
+                    },
                 }
             })
             .collect()
@@ -122,7 +152,10 @@ pub(super) fn gait_stride(clips: &ClassClipSet, speed: f32, duck: f32) -> f32 {
     stand_stride + (crouch_stride - stand_stride) * duck
 }
 
-pub(super) fn find_secondary_track(track: &NativePoseTrack, rig_id: usize) -> Option<&NativePoseTrack> {
+pub(super) fn find_secondary_track(
+    track: &NativePoseTrack,
+    rig_id: usize,
+) -> Option<&NativePoseTrack> {
     if track.skeleton_id == rig_id {
         return Some(track);
     }
@@ -180,7 +213,10 @@ pub(super) fn motion_to_mat4(m: NativeBoneTransform) -> Mat4 {
     Mat4::from_scale_rotation_translation(Vec3::splat(s), q, Vec3::from_array(m.translation))
 }
 
-pub(super) fn compose_skeleton(parents: &[Option<usize>], local: &[NativeBoneTransform]) -> Vec<Mat4> {
+pub(super) fn compose_skeleton(
+    parents: &[Option<usize>],
+    local: &[NativeBoneTransform],
+) -> Vec<Mat4> {
     let mut out = vec![Mat4::IDENTITY; local.len()];
     for i in 0..local.len() {
         let m = motion_to_mat4(local[i]);
@@ -200,12 +236,19 @@ pub(super) fn rows3x4_to_mat4(rows: [[f32; 4]; 3]) -> Mat4 {
 
 /// Computes the 8-way direction blend indices `(first, second, frac)` clockwise from `body_yaw_deg`.
 #[must_use]
-pub fn decompose_8way_direction(vx: f32, vy: f32, body_yaw_deg: f32) -> (NativeDirection, NativeDirection, f32) {
+pub fn decompose_8way_direction(
+    vx: f32,
+    vy: f32,
+    body_yaw_deg: f32,
+) -> (NativeDirection, NativeDirection, f32) {
     let relative_rad = vy.atan2(vx) - body_yaw_deg.to_radians();
     let eighths = (-relative_rad / std::f32::consts::FRAC_PI_4).rem_euclid(8.0);
     let first = (eighths.floor() as usize) % 8;
     let second = (first + 1) % 8;
     let frac = eighths - eighths.floor();
-    (NativeDirection::ALL[first], NativeDirection::ALL[second], frac)
+    (
+        NativeDirection::ALL[first],
+        NativeDirection::ALL[second],
+        frac,
+    )
 }
-

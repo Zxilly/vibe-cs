@@ -99,8 +99,17 @@ impl ShadowSystem {
                 cascade.needs_static_redraw = false;
                 static_redraw_needed[c] = false;
             } else {
-                let fitted =
-                    fit_texel_snapped_cascade(cascade.size, recv_min, recv_max, right, up, sun_dir);
+                // Reserve another quarter of the receiver span inside the fitted
+                // cascade so the cached depth covers follow-camera movement.
+                let margin = (recv_max - recv_min) * 0.125;
+                let fitted = fit_texel_snapped_cascade(
+                    cascade.size,
+                    recv_min - margin,
+                    recv_max + margin,
+                    right,
+                    up,
+                    sun_dir,
+                );
                 cascade.static_valid = false;
                 cascade.dynamic_cleared = false;
                 cascade.needs_static_redraw = true;

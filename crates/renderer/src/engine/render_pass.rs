@@ -329,7 +329,7 @@ pub(super) fn draw_extended_batch_list<'a>(
     visibility: Option<&'a [BatchVisibilityResult]>,
     filter: BatchFilter,
 ) {
-    let mut current_bucket: Option<ExtendedDrawBucket> = None;
+    let mut current_pipeline = None;
     for batch in batches {
         let bucket = batch.material.bucket;
         let include = match filter {
@@ -354,7 +354,8 @@ pub(super) fn draw_extended_batch_list<'a>(
             continue;
         }
 
-        if current_bucket != Some(bucket) {
+        let pipeline_key = (bucket, batch.overlay && filter != BatchFilter::OpaqueDepthPrepass);
+        if current_pipeline != Some(pipeline_key) {
             let pipeline = if filter == BatchFilter::OpaqueDepthPrepass {
                 match bucket {
                     ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => {
@@ -363,34 +364,35 @@ pub(super) fn draw_extended_batch_list<'a>(
                     _ => &pipelines.depth_prepass_front,
                 }
             } else {
-                match bucket {
+                let (world, overlay) = match bucket {
                     ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront) => {
-                        &pipelines.opaque_front
+                        (&pipelines.opaque_front, &pipelines.overlay.opaque_front)
                     }
                     ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => {
-                        &pipelines.opaque_double
+                        (&pipelines.opaque_double, &pipelines.overlay.opaque_double)
                     }
                     ExtendedDrawBucket::Standard(DrawBucket::CutoutFront) => {
-                        &pipelines.cutout_front
+                        (&pipelines.cutout_front, &pipelines.overlay.cutout_front)
                     }
                     ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble) => {
-                        &pipelines.cutout_double
+                        (&pipelines.cutout_double, &pipelines.overlay.cutout_double)
                     }
-                    ExtendedDrawBucket::CutoutA2CFront => &pipelines.cutout_a2c_front,
-                    ExtendedDrawBucket::CutoutA2CDouble => &pipelines.cutout_a2c_double,
-                    ExtendedDrawBucket::Water => &pipelines.water,
-                    ExtendedDrawBucket::Glass => &pipelines.glass,
-                    ExtendedDrawBucket::Standard(DrawBucket::Blend) => &pipelines.blend,
-                    ExtendedDrawBucket::Standard(DrawBucket::Additive) => &pipelines.additive,
-                    ExtendedDrawBucket::Standard(DrawBucket::Multiply) => &pipelines.multiply,
-                    ExtendedDrawBucket::Standard(DrawBucket::Mod2x) => &pipelines.mod2x,
-                }
+                    ExtendedDrawBucket::CutoutA2CFront => (&pipelines.cutout_a2c_front, &pipelines.overlay.cutout_a2c_front),
+                    ExtendedDrawBucket::CutoutA2CDouble => (&pipelines.cutout_a2c_double, &pipelines.overlay.cutout_a2c_double),
+                    ExtendedDrawBucket::Water => (&pipelines.water, &pipelines.overlay.water),
+                    ExtendedDrawBucket::Glass => (&pipelines.glass, &pipelines.overlay.glass),
+                    ExtendedDrawBucket::Standard(DrawBucket::Blend) => (&pipelines.blend, &pipelines.overlay.blend),
+                    ExtendedDrawBucket::Standard(DrawBucket::Additive) => (&pipelines.additive, &pipelines.overlay.additive),
+                    ExtendedDrawBucket::Standard(DrawBucket::Multiply) => (&pipelines.multiply, &pipelines.overlay.multiply),
+                    ExtendedDrawBucket::Standard(DrawBucket::Mod2x) => (&pipelines.mod2x, &pipelines.overlay.mod2x),
+                };
+                if batch.overlay { overlay } else { world }
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_bind_group(2, lighting_bg, &[]);
             pass.set_bind_group(3, shadow_bg, &[]);
-            current_bucket = Some(bucket);
+            current_pipeline = Some(pipeline_key);
         }
 
         pass.set_bind_group(1, &batch.material.bind_group, &[]);

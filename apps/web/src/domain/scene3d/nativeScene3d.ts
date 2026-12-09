@@ -212,6 +212,8 @@ export type NativeCombatEvent =
     readonly tick: number;
     readonly victimId: string;
     readonly attackerId?: string | null;
+    readonly weapon?: string | null;
+    readonly weaponItemDef?: number | null;
     readonly headshot?: boolean;
     readonly hitgroup?: number | null;
     readonly victimPosition?: readonly [number, number, number] | null;
@@ -220,6 +222,9 @@ export type NativeCombatEvent =
     readonly ragdollForce?: readonly [number, number, number] | null;
     readonly forceIsDirection?: boolean;
     readonly deathYaw?: number | null;
+    readonly forceBone?: number | null;
+    readonly ragdollOrigin?: readonly [number, number, number] | null;
+    readonly impactPosition?: readonly [number, number, number] | null;
   }
   | {
     readonly kind: 'grenadeDetonate';
@@ -284,6 +289,11 @@ export interface NativeSceneFrameSnapshot {
   readonly droppedWeapons?: readonly NativeDroppedWeapon[];
   readonly events?: readonly NativeCombatEvent[];
   readonly roundDecalEvents?: readonly NativeCombatEvent[];
+  /** Suffix for the current round, in tick order. Mutually exclusive with roundDecalEvents. */
+  readonly roundDecalAppend?: readonly NativeCombatEvent[];
+  /** Count the receiver must already hold before applying roundDecalAppend. */
+  readonly roundDecalBaseCount?: number;
+  /** Revision of the complete history after replacing or appending events. */
   readonly roundDecalRevision?: number;
 }
 
@@ -368,12 +378,7 @@ export function getNativeScene3DApi(): NativeScene3DApi {
   if (cachedTauriApi !== null && cachedTauriApi.internals === internals) {
     return cachedTauriApi.api;
   }
-  // Round decal event lists can be large; only ship them over IPC when the revision changes.
-  // The native host caches the list at `scene3d_set_frame` ingestion (not at render time), and
-  // the list is only elided once the host has acknowledged (resolved) a frame carrying that
-  // revision, so coalesced / reordered setFrame calls can never drop decals. Only the latest
-  // full-sent list is tracked (same revision *and* same array identity), so switching to a
-  // different list before its ack — or a revision counter reset — always ships the full list.
+  // Enable append dispatch when the native host applies suffixes at ordered snapshot ingestion.
   const tracker = createSnapshotElisionTracker();
   const tauri = internals;
   function prepareAndDispatch<T>(

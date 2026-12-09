@@ -19,28 +19,29 @@ import type {
   NativePropState,
   NativeSceneFrameSnapshot,
   NativeStickerState,
-  NativeTracerState,
   NativeUtilityState,
 } from '../nativeScene3d';
 import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from '../types';
-import { centeredVelocity, lerpAngleDeg, sampleCameraAtTick, SCENE3D_MODES } from './cameraMath';
+import { sampleCameraAtTick, SCENE3D_MODES } from './cameraMath';
+import { indexedDeaths, indexedFires, indexedHeDetonations, indexedHurts, indexedImpacts, indexedTraces } from './combatEventIndex';
 import { droppedWeaponsAtTick, type RoundDropSchedule } from './droppedWeapons';
 import {
   buildActiveTracers,
   decodeInventoryItemCosmetics,
-  isDeathEvent,
-  isHurtEvent,
   sampleSmokeKeyframes,
 } from './replayCosmetics';
+import { playerInterpolator } from './playerInterpolation';
 import {
+  attachRoundDecalHistory,
   latestBombPlantTick,
   queryRoundDecalHistory,
-  resolveRoundNumber,
+  resolveRoundIndex,
   type BombTransition,
   type BreakableTransition,
   type RoundDecalBucket,
   type RoundDecalCache,
 } from './roundEvents';
+import { visitTickRange } from './tickRange';
 
 const DEFAULT_FLASH_MODE: NativeFlashMode = 'observer';
 const C4_TIMER_SECONDS = 40;
@@ -57,6 +58,7 @@ export interface BuildFrameSnapshotParams {
   readonly bombTransitions: readonly BombTransition[];
   readonly roundDecalBuckets: readonly RoundDecalBucket[];
   readonly roundDecalCache: RoundDecalCache;
+  readonly seekRevision?: number;
   readonly cameraSamples: readonly CameraSample[] | null;
   readonly cameraDiagnostics: readonly CameraPoseDiagnostic[] | null;
   readonly cameraPath: readonly NativeCameraSample[];
@@ -83,6 +85,7 @@ export function buildFrameSnapshot({
   bombTransitions,
   roundDecalBuckets,
   roundDecalCache,
+  seekRevision = 0,
   cameraSamples,
   cameraDiagnostics,
   cameraPath,
@@ -101,56 +104,31 @@ export function buildFrameSnapshot({
   const events: NativeCombatEvent[] = [];
   let bomb: NativeBombState | null = null;
   const safeTickRate = Math.max(1, tickRate);
-  const eventWindowTicks = safeTickRate * 0.25;
+  const eventStart = tick - safeTickRate * 0.25;
+  const roundIndex = resolveRoundIndex(rounds, tick);
+  const firingPlayers = new Set<string>();
+  visitTickRange(indexedFires(frames), eventStart, tick, (fire) => {
+    firingPlayers.add(fire.playerId);
+    events.push(fire);
+  });
 
   if (frames.length > 0) {
     const idx = Math.max(0, frameIndexAtTick(frames, tick));
-    const framePrev = idx > 0 ? frames[idx - 1]! : null;
     const frameA = frames[idx]!;
     const frameB = frames[Math.min(frames.length - 1, idx + 1)]!;
     const span = frameB.tick - frameA.tick;
     const alpha = span > 0 ? Math.max(0, Math.min(1, (tick - frameA.tick) / span)) : 0;
     const dtSec = span > 0 ? span / safeTickRate : 0;
-    const prevPlayersById = framePrev !== null ? new Map(framePrev.players.map((p) => [p.id, p])) : null;
+    const interpolatePlayer = playerInterpolator(
+      frames[idx - 1], frameA, frameB, frames[idx + 2], rounds, safeTickRate, alpha,
+    );
     const nextPlayersById = new Map(frameB.players.map((p) => [p.id, p]));
-    const firingPlayers = new Set<string>();
     const playerTeams = new Map<string, string>();
-
-    // Scan `[framePrev, frameA, frameB]` so fires occurring between `frameA.tick` and `frameB.tick`
-    // (stored on `frameB.weapon_fires`) emit on their exact demo tick instead of lagging up to 8 ticks.
-    const fireFrames = [framePrev, frameA, frameB !== frameA ? frameB : null];
-    for (const ff of fireFrames) {
-      if (ff?.weapon_fires === undefined) continue;
-      for (const wf of ff.weapon_fires) {
-        if (tick - wf.tick >= 0 && tick - wf.tick <= eventWindowTicks) {
-          firingPlayers.add(wf.player_id);
-          events.push({
-            kind: 'fire',
-            tick: wf.tick,
-            playerId: wf.player_id,
-            weaponItemDef: wf.weapon_item,
-            silenced: wf.silenced,
-          });
-        }
-      }
-    }
 
     for (const p of frameA.players) {
       const next = nextPlayersById.get(p.id);
-      const interp = next !== undefined && next.alive === p.alive && alpha > 0;
       const team = p.side === 'CT' || p.side === 'T' ? p.side : '';
       playerTeams.set(p.id, team);
-
-      // Centered two-segment velocity avoids piecewise jumps every 8 ticks.
-      const prev = prevPlayersById?.get(p.id);
-      const prevDt = framePrev !== null ? (frameA.tick - framePrev.tick) / safeTickRate : 0;
-      const velocity = centeredVelocity(
-        p.position,
-        prev !== undefined && prev.alive === p.alive ? prev.position : null,
-        next !== undefined && next.alive === p.alive ? next.position : null,
-        prevDt,
-        dtSec,
-      );
 
       const motion = p.motion;
       const inv = p.inventory;
@@ -206,26 +184,12 @@ export function buildFrameSnapshot({
         id: p.id,
         team,
         alive: p.alive,
-        position: interp
-          ? [
-            p.position[0] + (next.position[0] - p.position[0]) * alpha,
-            p.position[1] + (next.position[1] - p.position[1]) * alpha,
-            p.position[2] + (next.position[2] - p.position[2]) * alpha,
-          ]
-          : [p.position[0], p.position[1], p.position[2]],
-        yaw: interp ? lerpAngleDeg(p.yaw, next.yaw, alpha) : p.yaw,
-        pitch: interp ? p.pitch + (next.pitch - p.pitch) * alpha : p.pitch,
-        duck: interp ? p.duck + (next.duck - p.duck) * alpha : p.duck,
+        ...interpolatePlayer(p, next),
         health: p.health,
         weapon: p.weapon || null,
         hasC4: frameA.bomb?.carrier_id === p.id,
         hasDefuser,
-        velocity,
-        onGround: motion?.airborne !== true,
         onLadder: motion?.on_ladder ?? false,
-        eyeOffsetZ: motion?.eye_offset_z ?? null,
-        aimPunch: motion !== undefined ? [motion.aim_punch_pitch, motion.aim_punch_yaw] : [0, 0],
-        viewPunch: motion?.view_punch ?? [0, 0, 0],
         zoomLevel: motion?.zoom_level ?? (motion?.scoped === true ? 1 : 0),
         flashAlpha: flashMaxAlpha,
         flashMaxAlpha,
@@ -352,111 +316,37 @@ export function buildFrameSnapshot({
   }
 
   const heWindow = safeTickRate * 0.45;
-  for (const he of heDetonations) {
+  visitTickRange(indexedHeDetonations(heDetonations), tick - heWindow, tick, (he) => {
     const dt = tick - he.tick;
-    if (dt >= 0 && dt <= heWindow) {
-      const progress = dt / heWindow;
-      utilities.push({
-        kind: 'hegrenade',
-        position: [he.position[0], he.position[1], he.position[2]],
-        radius: 35 + progress * 140,
-        alpha: 1 - progress,
-        flying: false,
-        ageSec: dt / safeTickRate,
-      });
-    }
-    if (dt >= 0 && dt <= eventWindowTicks) {
-      events.push({
-        kind: 'grenadeDetonate',
-        tick: he.tick,
-        grenade: 'hegrenade',
-        position: [he.position[0], he.position[1], he.position[2]],
-      });
-    }
+    const progress = dt / heWindow;
+    utilities.push({
+      kind: 'hegrenade',
+      position: he.position,
+      radius: 35 + progress * 140,
+      alpha: 1 - progress,
+      flying: false,
+      ageSec: dt / safeTickRate,
+    });
+    if (he.tick >= eventStart) events.push(he);
+  });
+
+  const tracers = buildActiveTracers(indexedTraces(frames, bulletTraces), tick, safeTickRate);
+  visitTickRange(indexedImpacts(bulletTraces), eventStart, tick, (impact) => events.push(impact));
+  visitTickRange(indexedHurts(replayEvents?.hurtEvents), eventStart, tick, (hurt) => events.push(hurt));
+  if (roundIndex >= 0) {
+    const roundStart = rounds?.[roundIndex]?.startTick ?? -Infinity;
+    visitTickRange(indexedDeaths(replayEvents?.deathEvents), roundStart, tick, (death) => events.push(death));
   }
 
-  const tracers: NativeTracerState[] = buildActiveTracers(frames, bulletTraces, tick, safeTickRate);
-  for (const tr of bulletTraces) {
-    const dt = tick - tr.tick;
-    if (dt >= 0 && dt <= eventWindowTicks) {
-      events.push({
-        kind: 'impact',
-        tick: tr.tick,
-        start: [tr.start[0], tr.start[1], tr.start[2]],
-        end: [tr.end[0], tr.end[1], tr.end[2]],
-      });
-    }
-  }
-
-  if (replayEvents?.hurtEvents !== undefined) {
-    for (const raw of replayEvents.hurtEvents) {
-      if (!isHurtEvent(raw)) continue;
-      const dt = tick - raw.tick;
-      if (dt >= 0 && dt <= eventWindowTicks) {
-        events.push({
-          kind: 'hurt',
-          tick: raw.tick,
-          victimId: raw.victim_player_id,
-          attackerId: raw.attacker_player_id,
-          damage: raw.damage,
-          hitgroup: raw.hitgroup,
-          headshot: raw.headshot,
-          armorDamage: raw.armor_damage,
-        });
-      }
-    }
-  }
-
-  if (replayEvents?.deathEvents !== undefined) {
-    for (const raw of replayEvents.deathEvents) {
-      if (!isDeathEvent(raw)) continue;
-      const dt = tick - raw.tick;
-      if (dt >= 0 && dt <= eventWindowTicks) {
-        const rag = raw.ragdoll ?? null;
-        events.push({
-          kind: 'kill',
-          tick: raw.tick,
-          victimId: raw.victim_player_id,
-          attackerId: raw.attacker_player_id,
-          headshot: raw.headshot,
-          hitgroup: raw.hitgroup,
-          victimPosition: rag?.victim_position ?? null,
-          attackerPosition: rag?.attacker_position ?? null,
-          ragdollVelocity: rag?.ragdoll_velocity ?? null,
-          ragdollForce: rag?.ragdoll_force ?? null,
-          forceIsDirection: rag?.force_is_direction ?? false,
-          deathYaw: rag?.death_yaw ?? null,
-        });
-      }
-    }
-  }
-
-  for (const bt of breakableTransitions) {
-    const dt = tick - bt.tick;
-    if (dt >= 0 && dt <= eventWindowTicks) {
-      events.push({
-        kind: 'breakable',
-        tick: bt.tick,
-        entityIndex: bt.entityIndex,
-        position: bt.position,
-      });
-    }
-  }
-
-  for (const bombEv of bombTransitions) {
-    const dt = tick - bombEv.tick;
-    if (dt >= 0 && dt <= eventWindowTicks) {
-      events.push({
-        kind: 'bomb',
-        tick: bombEv.tick,
-        event: bombEv.event,
-        position: bombEv.position,
-      });
-    }
-  }
+  visitTickRange(breakableTransitions, eventStart, tick, ({ tick, entityIndex, position }) => {
+    events.push({ kind: 'breakable', tick, entityIndex, position });
+  });
+  visitTickRange(bombTransitions, eventStart, tick, ({ tick, event, position }) => {
+    events.push({ kind: 'bomb', tick, event, position });
+  });
 
   const droppedWeapons = droppedWeaponsAtTick(droppedWeaponSchedules, rounds, tick);
-  const roundDecals = queryRoundDecalHistory(roundDecalBuckets, rounds, tick, roundDecalCache);
+  const roundDecals = queryRoundDecalHistory(roundDecalBuckets, roundIndex, tick, roundDecalCache, seekRevision);
 
   const propStates: NativePropState[] = [];
   if (dynamicProps !== undefined) {
@@ -473,10 +363,10 @@ export function buildFrameSnapshot({
     }
   }
 
-  return {
+  return attachRoundDecalHistory({
     tick,
     tickRate,
-    roundNumber: resolveRoundNumber(rounds, tick),
+    roundNumber: rounds?.length && roundIndex >= 0 ? roundIndex + 1 : null,
     flashMode: DEFAULT_FLASH_MODE,
     mode,
     selectedPlayerId,
@@ -494,7 +384,6 @@ export function buildFrameSnapshot({
     dynamicProps: propStates,
     droppedWeapons,
     events,
-    roundDecalEvents: roundDecals.events,
     roundDecalRevision: roundDecals.revision,
-  };
+  }, roundDecals);
 }

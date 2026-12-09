@@ -7,6 +7,7 @@ use crate::{
         CameraMode, CameraRig, EyeOverride, source_angles_to_forward,
         source_horizontal_to_vertical_fov_deg, source_quat_to_forward_up, source_to_world,
     },
+    ragdoll::ViewportCamera,
     viewmodel_gpu::{
         POV_UNZOOMED_FOV, pov_zoom_fov, solve_pov_camera_angles, solve_pov_eye_height,
     },
@@ -22,12 +23,46 @@ use super::{
 /// (`CameraMode::Pov`, or `CameraMode::Camera` with no authored camera pose).
 #[must_use]
 pub fn is_pov_mode(mode: CameraMode, snap: &SceneFrameSnapshot) -> bool {
-    mode == CameraMode::Pov || (mode == CameraMode::Camera && snap.camera_pose.is_none())
+    snap.deathcam().is_none()
+        && (mode == CameraMode::Pov || (mode == CameraMode::Camera && snap.camera_pose.is_none()))
+}
+
+fn deathcam_view(
+    victim: &RenderPlayerState,
+    attacker_position: Option<[f32; 3]>,
+    age: f32,
+    corpse: Option<&crate::ragdoll::CorpsePose>,
+) -> EyeOverride {
+    let origin = source_to_world(victim.position);
+    let toward_attacker = attacker_position
+        .map(|position| {
+            (source_to_world(position) - origin)
+                .with_y(0.0)
+                .normalize_or_zero()
+        })
+        .filter(|direction| *direction != Vec3::ZERO)
+        .unwrap_or_else(|| source_angles_to_forward(victim.yaw, 0.0));
+    let side = toward_attacker.cross(Vec3::Y);
+    let pullback = (age / 0.45).clamp(0.0, 1.0);
+    let eye = origin + side * (65.0 + 40.0 * pullback) - toward_attacker * 65.0 + Vec3::Y * 65.0;
+    let target = corpse.map_or_else(
+        || origin + Vec3::Y * ((43.0 - 16.0 * victim.duck) - 28.0 * (age / 0.6).clamp(0.0, 1.0)),
+        |body| source_to_world(body.trajectory.sample(age)[crate::ragdoll::node::CHEST]),
+    );
+    EyeOverride {
+        eye,
+        target,
+        up: Vec3::Y,
+        fov_y_deg: source_horizontal_to_vertical_fov_deg(POV_UNZOOMED_FOV),
+    }
 }
 
 /// Resolves the active POV player when in POV mode.
 #[must_use]
-pub fn active_pov_player(mode: CameraMode, snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
+pub fn active_pov_player(
+    mode: CameraMode,
+    snap: &SceneFrameSnapshot,
+) -> Option<&RenderPlayerState> {
     if !is_pov_mode(mode, snap) {
         return None;
     }
@@ -52,7 +87,11 @@ pub fn resolve_camera_sample(pose: &RenderCameraSample) -> CameraView {
     } else {
         (source_angles_to_forward(pose.yaw, pose.pitch), Vec3::Y)
     };
-    let source_fov = if pose.fov > 5.0 { pose.fov } else { POV_UNZOOMED_FOV };
+    let source_fov = if pose.fov > 5.0 {
+        pose.fov
+    } else {
+        POV_UNZOOMED_FOV
+    };
     let fov_y_deg = source_horizontal_to_vertical_fov_deg(source_fov);
     CameraView {
         eye,
@@ -66,14 +105,20 @@ pub fn resolve_camera_sample(pose: &RenderCameraSample) -> CameraView {
 /// follow orbits the head / upper torso both standing and crouched.
 #[must_use]
 pub fn follow_camera_target(player: &RenderPlayerState) -> Vec3 {
-    source_to_world(player.position) + Vec3::Y * solve_pov_eye_height(player.duck, player.eye_offset_z)
+    source_to_world(player.position)
+        + Vec3::Y * solve_pov_eye_height(player.duck, player.eye_offset_z)
 }
 
 fn build_pov_eye_override(player: &RenderPlayerState) -> EyeOverride {
     let foot = source_to_world(player.position);
     let eye_h = solve_pov_eye_height(player.duck, player.eye_offset_z);
     let eye = foot + Vec3::Y * eye_h;
-    let (yaw, pitch, roll) = solve_pov_camera_angles(player.yaw, player.pitch, player.aim_punch, player.view_punch);
+    let (yaw, pitch, roll) = solve_pov_camera_angles(
+        player.yaw,
+        player.pitch,
+        player.aim_punch,
+        player.view_punch,
+    );
     let fwd = source_angles_to_forward(yaw, pitch);
     let up = if roll.abs() > 1e-4 {
         Quat::from_axis_angle(fwd, roll.to_radians()) * Vec3::Y
@@ -96,7 +141,42 @@ fn build_pov_eye_override(player: &RenderPlayerState) -> EyeOverride {
 }
 
 /// Resolves the camera rig's effective pose from the active mode, selected player, or authored camera pose.
-pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot) {
+pub fn apply_camera_for_snapshot(camera: &mut ViewportCamera, snap: &SceneFrameSnapshot) {
+    let players = camera
+        .recorded_deaths
+        .apply(snap, &mut camera.ragdoll_manager);
+    let mode = snap.mode.unwrap_or(camera.rig.mode);
+    let watched = snap
+        .selected_player_id
+        .as_deref()
+        .or(camera.watched_player_id.as_deref());
+    let deathcam = watched
+        .filter(|_| matches!(mode, CameraMode::Pov | CameraMode::Follow))
+        .and_then(|id| {
+            let death = camera.recorded_deaths.players.get(id)?;
+            let victim = death.player.as_ref()?;
+            let age = death.age(snap.tick, snap.tick_rate);
+            let corpse = camera
+                .ragdoll_manager
+                .get(id)
+                .filter(|c| c.death_tick == death.tick);
+            (age < 2.5).then(|| deathcam_view(victim, death.attacker_position, age, corpse))
+        });
+    if !players.is_empty() {
+        let _ = snap.resolved_deaths.0.set((players, deathcam));
+    }
+
+    apply_resolved_camera(&mut camera.rig, snap);
+    if deathcam.is_none() {
+        camera.watched_player_id = if mode == CameraMode::Follow {
+            camera.rig.followed_player_id.clone()
+        } else {
+            active_pov_player(mode, snap).map(|player| player.id.clone())
+        };
+    }
+}
+
+fn apply_resolved_camera(rig: &mut CameraRig, snap: &SceneFrameSnapshot) {
     let prev_mode = rig.mode;
     if let Some(mode) = snap.mode {
         rig.mode = mode;
@@ -112,6 +192,19 @@ pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot)
     }
     rig.eye_override = None;
 
+    if let Some(view) = snap.deathcam()
+        && matches!(rig.mode, CameraMode::Pov | CameraMode::Follow)
+    {
+        rig.eye_override = Some(view);
+    } else {
+        apply_live_camera(rig, snap);
+    }
+    // HE blast screen-shake applies to every camera mode.
+    let eye = rig.matrices(1.0).eye;
+    rig.blast_shake = he_blast_shake_angles(eye, &snap.events, snap.tick, snap.tick_rate);
+}
+
+fn apply_live_camera(rig: &mut CameraRig, snap: &SceneFrameSnapshot) {
     match rig.mode {
         CameraMode::Free => {}
         CameraMode::Follow => {
@@ -157,9 +250,6 @@ pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot)
             }
         }
     }
-    // HE blast screen-shake applies to every camera mode (POV, follow and free-cam).
-    let eye = rig.matrices(1.0).eye;
-    rig.blast_shake = he_blast_shake_angles(eye, &snap.events, snap.tick, snap.tick_rate);
 }
 
 /// Maps common CS2 weapon names to their canonical econ item definition IDs.
@@ -238,7 +328,10 @@ pub fn reset_camera_for_snapshot(
 /// Computes the cutaway clip plane `[nx, ny, nz, d]` in renderer Y-up space.
 /// NEVER enables cutaway in [`CameraMode::Camera`] or [`CameraMode::Pov`].
 pub fn cutaway_clip_plane(snap: &SceneFrameSnapshot, mode: CameraMode) -> [f32; 4] {
-    if !snap.cutaway || matches!(mode, CameraMode::Camera | CameraMode::Pov) {
+    if !snap.cutaway
+        || snap.deathcam().is_some()
+        || matches!(mode, CameraMode::Camera | CameraMode::Pov)
+    {
         return [0.0, -1.0, 0.0, 1e9];
     }
     if let Some(player) = selected_or_first_alive(snap) {
@@ -251,11 +344,11 @@ pub fn cutaway_clip_plane(snap: &SceneFrameSnapshot, mode: CameraMode) -> [f32; 
 
 fn selected_player_alive(snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
     let id = snap.selected_player_id.as_deref()?;
-    snap.players.iter().find(|p| p.id == id && p.alive)
+    snap.render_players().find(|p| p.id == id && p.alive)
 }
 
 fn selected_or_first_alive(snap: &SceneFrameSnapshot) -> Option<&RenderPlayerState> {
-    selected_player_alive(snap).or_else(|| snap.players.iter().find(|p| p.alive))
+    selected_player_alive(snap).or_else(|| snap.render_players().find(|p| p.alive))
 }
 
 /// Ray-cylinder hit-test against living players so clicking in the native viewport selects a player.
@@ -264,7 +357,7 @@ pub fn pick_player(snap: &SceneFrameSnapshot, ray_origin: Vec3, ray_dir: Vec3) -
         return None;
     }
     let mut best: Option<(f32, &str)> = None;
-    for player in &snap.players {
+    for player in snap.render_players() {
         if !player.alive {
             continue;
         }

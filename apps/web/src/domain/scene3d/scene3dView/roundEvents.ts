@@ -4,9 +4,10 @@ import type {
   ReplayHeDetonation,
 } from '../../../shared/desktop/dto';
 import type { TickRange } from '../../map/replayModel';
-import type { NativeCombatEvent } from '../nativeScene3d';
+import type { NativeCombatEvent, NativeSceneFrameSnapshot } from '../nativeScene3d';
 import type { PlayerReplayEvents, Scene3DState } from '../types';
-import { isDeathEvent, isHurtEvent } from './replayCosmetics';
+import { indexedDeaths, indexedHeDetonations, indexedHurts, indexedImpacts } from './combatEventIndex';
+import { partitionPoint } from './tickRange';
 
 export function normalizeBombPhase(state: string): 'planted' | 'exploded' | 'defused' | null {
   const lower = state.toLowerCase();
@@ -25,12 +26,6 @@ export function resolveRoundIndex(rounds: readonly TickRange[] | undefined, tick
     }
   }
   return -1;
-}
-
-export function resolveRoundNumber(rounds: readonly TickRange[] | undefined, tick: number): number | null {
-  if (rounds === undefined || rounds.length === 0) return null;
-  const idx = resolveRoundIndex(rounds, tick);
-  return idx >= 0 ? idx + 1 : null;
 }
 
 export interface BreakableTransition {
@@ -107,9 +102,9 @@ export function latestBombPlantTick(
     rounds !== undefined && rounds.length > 0 && roundIdx >= 0
       ? rounds[roundIdx]!.startTick
       : -Infinity;
-  for (let i = transitions.length - 1; i >= 0; i -= 1) {
+  const end = partitionPoint(transitions, (tr) => tr.tick <= tick);
+  for (let i = end - 1; i >= 0; i -= 1) {
     const tr = transitions[i]!;
-    if (tr.tick > tick) continue;
     if (tr.tick < roundStart) break;
     if (tr.event === 'planted') return tr.tick;
   }
@@ -121,15 +116,37 @@ export interface RoundDecalBucket {
   readonly events: readonly NativeCombatEvent[];
 }
 
-export interface RoundDecalCache {
-  roundKey: number;
-  count: number;
-  revision: number;
-  events: readonly NativeCombatEvent[];
-  source: readonly RoundDecalBucket[] | null;
+export interface RoundDecalCursor {
+  readonly events: readonly NativeCombatEvent[];
+  readonly count: number;
+  readonly revision: number;
+  readonly stream: object;
+  readonly fullPrefix: readonly NativeCombatEvent[];
 }
 
-export const EMPTY_EVENTS: readonly NativeCombatEvent[] = [];
+export interface RoundDecalCache {
+  cursor?: RoundDecalCursor;
+  source?: readonly RoundDecalBucket[];
+  roundKey?: number;
+  seekRevision?: number;
+  lastTick?: number;
+}
+
+const EMPTY_EVENTS: readonly NativeCombatEvent[] = [];
+const snapshotDecals = new WeakMap<NativeSceneFrameSnapshot, RoundDecalCursor>();
+
+export function attachRoundDecalHistory(
+  snapshot: NativeSceneFrameSnapshot, cursor: RoundDecalCursor,
+): NativeSceneFrameSnapshot {
+  snapshotDecals.set(snapshot, cursor);
+  // Direct readers can inspect the full history. IPC prepares this field explicitly.
+  Object.defineProperty(snapshot, 'roundDecalEvents', { get: () => cursor.fullPrefix });
+  return snapshot;
+}
+
+export function roundDecalHistory(snapshot: NativeSceneFrameSnapshot): RoundDecalCursor | undefined {
+  return snapshotDecals.get(snapshot);
+}
 
 export function buildRoundDecalBuckets(
   rounds: readonly TickRange[] | undefined,
@@ -148,71 +165,19 @@ export function buildRoundDecalBuckets(
     return idx >= 0 ? (perRound[idx] ?? null) : null;
   };
 
-  for (const tr of bulletTraces) {
-    const list = targetForTick(tr.tick);
-    if (list !== null) {
-      list.push({
-        kind: 'impact',
-        tick: tr.tick,
-        start: [tr.start[0], tr.start[1], tr.start[2]],
-        end: [tr.end[0], tr.end[1], tr.end[2]],
-      });
-    }
+  for (const impact of indexedImpacts(bulletTraces)) {
+    targetForTick(impact.tick)?.push(impact);
   }
 
-  for (const he of heDetonations) {
-    const list = targetForTick(he.tick);
-    if (list !== null) {
-      list.push({
-        kind: 'grenadeDetonate',
-        tick: he.tick,
-        grenade: 'hegrenade',
-        position: [he.position[0], he.position[1], he.position[2]],
-      });
-    }
+  for (const he of indexedHeDetonations(heDetonations)) {
+    targetForTick(he.tick)?.push(he);
   }
 
-  if (replayEvents?.hurtEvents !== undefined) {
-    for (const raw of replayEvents.hurtEvents) {
-      if (!isHurtEvent(raw)) continue;
-      const list = targetForTick(raw.tick);
-      if (list !== null) {
-        list.push({
-          kind: 'hurt',
-          tick: raw.tick,
-          victimId: raw.victim_player_id,
-          attackerId: raw.attacker_player_id,
-          damage: raw.damage,
-          hitgroup: raw.hitgroup,
-          headshot: raw.headshot,
-          armorDamage: raw.armor_damage,
-        });
-      }
-    }
+  for (const hurt of indexedHurts(replayEvents?.hurtEvents)) {
+    targetForTick(hurt.tick)?.push(hurt);
   }
-
-  if (replayEvents?.deathEvents !== undefined) {
-    for (const raw of replayEvents.deathEvents) {
-      if (!isDeathEvent(raw)) continue;
-      const list = targetForTick(raw.tick);
-      if (list !== null) {
-        const rag = raw.ragdoll ?? null;
-        list.push({
-          kind: 'kill',
-          tick: raw.tick,
-          victimId: raw.victim_player_id,
-          attackerId: raw.attacker_player_id,
-          headshot: raw.headshot,
-          hitgroup: raw.hitgroup,
-          victimPosition: rag?.victim_position ?? null,
-          attackerPosition: rag?.attacker_position ?? null,
-          ragdollVelocity: rag?.ragdoll_velocity ?? null,
-          ragdollForce: rag?.ragdoll_force ?? null,
-          forceIsDirection: rag?.force_is_direction ?? false,
-          deathYaw: rag?.death_yaw ?? null,
-        });
-      }
-    }
+  for (const death of indexedDeaths(replayEvents?.deathEvents)) {
+    targetForTick(death.tick)?.push(death);
   }
 
   for (const bt of bombTransitions) {
@@ -297,41 +262,35 @@ export function buildRoundDecalBuckets(
 
 export function queryRoundDecalHistory(
   buckets: readonly RoundDecalBucket[],
-  rounds: readonly TickRange[] | undefined,
+  roundIndex: number,
   tick: number,
   cache: RoundDecalCache,
-): { readonly events: readonly NativeCombatEvent[]; readonly revision: number } {
-  const roundIdx = resolveRoundIndex(rounds, tick);
-  const bucket = roundIdx >= 0 ? buckets[roundIdx] : undefined;
+  seekRevision: number,
+): RoundDecalCursor {
+  const bucket = buckets[roundIndex];
   const roundKey = bucket?.roundKey ?? -1;
+  const events = bucket?.events ?? EMPTY_EVENTS;
+  const count = partitionPoint(events, (event) => event.tick <= tick);
+  const previous = cache.cursor;
+  const sameStream = previous !== undefined && cache.source === buckets && cache.roundKey === roundKey
+    && cache.seekRevision === seekRevision && tick >= (cache.lastTick ?? tick);
+  cache.lastTick = tick;
 
-  let count = 0;
-  if (bucket !== undefined && bucket.events.length > 0) {
-    // Upper bound binary search: number of events with ev.tick <= tick.
-    let lo = 0;
-    let hi = bucket.events.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (bucket.events[mid]!.tick <= tick) lo = mid + 1;
-      else hi = mid;
-    }
-    count = lo;
-  }
+  if (sameStream && previous.count === count) return previous;
 
-  if (cache.source === buckets && cache.roundKey === roundKey && cache.count === count) {
-    return { events: cache.events, revision: cache.revision };
-  }
-
-  const nextEvents =
-    bucket === undefined || count === 0
-      ? EMPTY_EVENTS
-      : count === bucket.events.length
-        ? bucket.events
-        : bucket.events.slice(0, count);
+  let prefix: readonly NativeCombatEvent[] | undefined;
+  const cursor: RoundDecalCursor = {
+    events,
+    count,
+    revision: (previous?.revision ?? 0) + 1,
+    stream: sameStream ? previous.stream : {},
+    get fullPrefix() {
+      return prefix ??= count === 0 ? EMPTY_EVENTS : count === events.length ? events : events.slice(0, count);
+    },
+  };
   cache.source = buckets;
   cache.roundKey = roundKey;
-  cache.count = count;
-  cache.revision += 1;
-  cache.events = nextEvents;
-  return { events: nextEvents, revision: cache.revision };
+  cache.seekRevision = seekRevision;
+  cache.cursor = cursor;
+  return cursor;
 }

@@ -88,18 +88,48 @@ fn shift(x: f32) -> Kv3Value {
 }
 
 #[test]
-fn assembles_aggregate_fragments_with_ordered_transforms_and_per_setup_levels() {
+fn reverses_aggregate_fragment_winding_under_mirroring() {
+    let aggregate = object([
+        ("m_renderableModel", string("agg.vmdl")),
+        ("m_nLayer", int(0)),
+        ("m_aggregateMeshes", list([fragment(0, true, 0, -1)])),
+        (
+            "m_fragmentTransforms",
+            list([floats([
+                -1.0, 0.0, 0.0, 10.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            ])]),
+        ),
+    ]);
+    let mut assets = Assets::new(node(Vec::new(), vec![aggregate]));
+    assets
+        .models
+        .insert("agg.vmdl".to_owned(), model(vec![draw_call("a.vmat")]));
+    let render = assets.assemble();
+    let batch = &render.batches[0];
+    near(
+        &batch.positions,
+        [[10.0, 0.0, 0.0], [9.0, 0.0, 0.0], [10.0, 1.0, 0.0]],
+    );
+    assert_eq!(batch.triangles, [[0, 2, 1]]);
+    assert!(facing(batch, 0) > 0.0);
+    assert_eq!(render.report.mirrored_draws, 1);
+}
+
+#[test]
+fn assembles_aggregate_fragments_with_ordered_transforms_and_per_draw_levels() {
     let aggregate = object([
         ("m_renderableModel", string("agg.vmdl")),
         ("m_nLayer", int(0)),
         (
             "m_aggregateMeshes",
             list([
-                // Setup 0 holds levels 0 and 1; setup 1 starts at level 1.
+                // Draw 1 has levels 0 and 1 only in setup 0.
                 fragment(1, true, 2, 0),
+                fragment(1, true, 1, 0),
+                // Draw 0 starts at level 1 even though setup 0 includes level 0.
                 // A fourth tint byte is ignored.
                 with(
-                    fragment(0, true, 1, 0),
+                    fragment(0, true, 2, 0),
                     "m_vTintColor",
                     list([int(255), int(51), int(0), int(7)]),
                 ),
@@ -115,7 +145,7 @@ fn assembles_aggregate_fragments_with_ordered_transforms_and_per_setup_levels() 
         ),
         (
             "m_fragmentTransforms",
-            list([shift(10.0), shift(20.0), shift(30.0)]),
+            list([shift(10.0), shift(15.0), shift(20.0), shift(30.0)]),
         ),
     ]);
     let mut assets = Assets::new(node(Vec::new(), vec![aggregate]));
@@ -143,7 +173,7 @@ fn assembles_aggregate_fragments_with_ordered_transforms_and_per_setup_levels() 
     };
     // The level skipped fragment still consumed the first transform.
     assert_eq!(first_x(0), [20.0, 0.0]);
-    assert_eq!(first_x(1), [30.0]);
+    assert_eq!(first_x(1), [15.0, 30.0]);
     assert_eq!(first_x(2), [0.0, 0.0]);
     assert_eq!(render.batches[0].tints[0], [255, 51, 0, 255]);
     assert_eq!(render.report.lod_fragments, 1);

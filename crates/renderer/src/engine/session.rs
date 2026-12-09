@@ -7,42 +7,35 @@ use vibe_cs_source_assets::{NativeActorProbes, NativeUtilitySprites};
 use crate::{
     actor_cosmetics_gpu::CharmInertiaTracker,
     animation_rig::{FlinchDirection, FlinchZone, PlayerAnimManager, WeaponActionKind},
-    camera::CameraRig,
     decals_gpu::WorldDecalSystem,
     fire_gpu::GroundFireSystem,
     fx_gpu::CombatFxSystem,
     gpu::GpuContext,
     pipelines::PipelineSet,
     post_gpu::PostProcessStack,
-    ragdoll::RagdollManager,
-    scene::{RenderCombatEvent, SceneFrameSnapshot},
-    smoke_gpu::{SmokeVoxelRun, VolumetricSmokeSystem},
+    ragdoll::ViewportCamera,
+    scene::SceneFrameSnapshot,
+    smoke_gpu::VolumetricSmokeSystem,
     viewmodel_gpu::{PovOverlayRenderer, ViewmodelMotionState, ViewmodelRenderer},
 };
 
 use super::{
+    round_decals::RoundDecalHistory,
+    smoke_fields::SmokeFieldCache,
+    snapshot_interp::PresentationClock,
     surface::NativeViewportSurface,
     targets::OffscreenTargets,
     types::RenderQuality,
     viewmodel_state::{ViewmodelActionState, ViewmodelClock},
 };
 
-pub(super) type CachedSmokeFieldPair = (Option<Vec<u8>>, Option<Vec<u8>>);
-pub(super) type DecodedVoxelRuns = (Vec<SmokeVoxelRun>, Vec<SmokeVoxelRun>);
-
-pub(super) struct CachedDecodedSmokeRuns {
-    pub(super) curr_hash: u64,
-    pub(super) curr: Option<DecodedVoxelRuns>,
-    pub(super) prev_hash: u64,
-    pub(super) prev: Option<DecodedVoxelRuns>,
-}
-
 /// Independent per-viewport rendering session with isolated transient GPU/VFX/post/animation state.
 pub struct ViewportSession {
     /// FSR 3 temporal jitter / history state.
     pub(crate) temporal: super::jitter::TemporalHistory,
-    pub camera: CameraRig,
+    pub camera: ViewportCamera,
     pub snapshot: Arc<SceneFrameSnapshot>,
+    pub(super) presentation_clock: PresentationClock,
     pub quality: RenderQuality,
     pub(super) targets: Option<OffscreenTargets>,
     pub(super) surface: Option<NativeViewportSurface>,
@@ -57,7 +50,6 @@ pub struct ViewportSession {
     pub(super) post: PostProcessStack,
     pub(super) lut_generation: u64,
     pub(super) anim_manager: PlayerAnimManager,
-    pub(super) ragdoll_manager: RagdollManager,
     pub(super) charm_inertia: CharmInertiaTracker,
     pub(super) smoke_system: VolumetricSmokeSystem,
     pub(super) fire_system: GroundFireSystem,
@@ -91,21 +83,12 @@ pub struct ViewportSession {
     /// Per-player Dual Berettas shot parity (`true` = next shot uses left pistol).
     pub(super) dual_shot_parity: HashMap<String, bool>,
     pub(super) flinch_timers: HashMap<String, (f64, FlinchZone, FlinchDirection)>,
-    pub(super) death_ticks: HashMap<String, f64>,
     /// Tracks which event ticks have already been fed into decals/holes/combat_fx so static frames don't re-emit.
     pub(super) last_emitted_event_tick: f64,
-    /// Tracks the last replayed `round_decal_revision` for deterministic round decal rebuilds on seek.
-    pub(super) last_round_decal_revision: Option<u64>,
-    /// Last full round-decal event list received from the frontend, keyed by revision.
-    /// The frontend only re-sends the (potentially large) list when the revision changes.
+    pub(super) round_decals: RoundDecalHistory,
     /// Previous-frame skinned bone palettes per 3P entity key for temporal motion vectors.
     pub(super) prev_actor_bones: HashMap<u64, Vec<[[f32; 4]; 4]>>,
-    pub(super) cached_round_decal_events: Vec<RenderCombatEvent>,
-    pub(super) cached_round_decal_revision: Option<u64>,
-    /// Cached per-utility smoke voxel fields so unchanged keyframes can be elided from IPC JSON.
-    pub(super) cached_smoke_fields: HashMap<String, CachedSmokeFieldPair>,
-    /// Cached decoded RLE runs keyed by utility ID & payload hash so unchanged smoke frames skip decode.
-    pub(super) cached_smoke_runs: HashMap<String, CachedDecodedSmokeRuns>,
+    pub(super) smoke_fields: SmokeFieldCache,
     /// Cached water frame bind group `(map_generation, opaque_color_view, opaque_depth_view, bg)`.
     pub(super) water_frame_bg_cache:
         Option<(u64, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
@@ -159,8 +142,9 @@ impl ViewportSession {
         }
 
         Self {
-            camera: CameraRig::default(),
+            camera: ViewportCamera::default(),
             snapshot: Arc::new(SceneFrameSnapshot::default()),
+            presentation_clock: PresentationClock::default(),
             quality: RenderQuality::default(),
             targets: None,
             surface: None,
@@ -173,7 +157,6 @@ impl ViewportSession {
             temporal: super::jitter::TemporalHistory::default(),
             lut_generation: 0,
             anim_manager: PlayerAnimManager::new(),
-            ragdoll_manager: RagdollManager::new(),
             charm_inertia: CharmInertiaTracker::new(),
             smoke_system,
             fire_system,
@@ -197,14 +180,10 @@ impl ViewportSession {
             action_timers: HashMap::new(),
             dual_shot_parity: HashMap::new(),
             flinch_timers: HashMap::new(),
-            death_ticks: HashMap::new(),
             last_emitted_event_tick: f64::NEG_INFINITY,
-            last_round_decal_revision: None,
+            round_decals: RoundDecalHistory::default(),
             prev_actor_bones: HashMap::new(),
-            cached_round_decal_events: Vec::new(),
-            cached_round_decal_revision: None,
-            cached_smoke_fields: HashMap::new(),
-            cached_smoke_runs: HashMap::new(),
+            smoke_fields: SmokeFieldCache::default(),
             water_frame_bg_cache: None,
         }
     }
@@ -244,7 +223,7 @@ impl ViewportSession {
                 Some(s) => WorldDecalSystem::new(gpu, s, samples),
                 None => WorldDecalSystem::new_procedural(gpu, samples),
             };
-            self.last_round_decal_revision = None;
+            self.round_decals.invalidate_drawn();
             self.vfx_sample_count = samples;
         }
         if sprites_changed || samples_changed || probes_changed {
@@ -255,6 +234,15 @@ impl ViewportSession {
     }
 
     pub(super) fn reset_transient_combat_state(&mut self) {
+        self.presentation_clock.reset();
+        self.camera.clear_deaths();
+        Arc::make_mut(&mut self.snapshot).resolved_deaths =
+            crate::scene::ResolvedDeathFrame::default();
+        self.anim_manager.clear();
+        self.reset_combat_render_state();
+    }
+
+    pub(super) fn reset_combat_render_state(&mut self) {
         // Timeline seek / round change / map switch: snap FSR 3 history (no stale ghost frames).
         self.temporal.request_reset();
         self.post.request_fsr3_reset();
@@ -266,11 +254,7 @@ impl ViewportSession {
         self.third_person_loadout.clear();
         self.dual_shot_parity.clear();
         self.flinch_timers.clear();
-        self.death_ticks.clear();
         self.last_emitted_event_tick = f64::NEG_INFINITY;
-        self.last_round_decal_revision = None;
-        // Keep `cached_smoke_fields` & `cached_smoke_runs` intact across backward seeks so
-        // frontend IPC elision for active smoke clouds continues to hydrate cleanly; dead IDs
-        // are pruned automatically in `set_snapshot_for`.
+        self.round_decals.invalidate_drawn();
     }
 }

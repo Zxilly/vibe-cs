@@ -1,8 +1,7 @@
 //! Deterministic Verlet / PBD ragdoll trajectory baking and scrubbing.
 
 use super::constraints::{
-    apply_friction, collide_node, constrain_distance, constrain_hinges, dist_nodes,
-    separate_corpse,
+    apply_friction, collide_node, constrain_distance, constrain_hinges, dist_nodes, separate_corpse,
 };
 use super::{
     BASE_DT, CORPSE_OVERLAP_BUFFER_SECONDS, CORPSE_SEPARATE_AFTER_SECONDS, FALLBACK_LIMB_SPREAD,
@@ -14,6 +13,7 @@ use super::{
     RagdollHitZone, RagdollRig, RagdollSurfaceQuery, SLEEP_MAX_SLIDE_PER_STEP,
     SLEEP_MIN_AGE_SECONDS, SLEEP_REQUIRED_QUIET_FRAMES, SOLVER_ITERATIONS,
     SUPPORT_EDGE_STEP_TOLERANCE, SUPPORT_STEP_HEIGHT, TIP_FACTOR, TORSO_CLEARANCE, node,
+    ragdoll_impact,
 };
 /// Static resting corpse obstacle used to prevent overlapping piles of dead players.
 #[derive(Debug, Clone)]
@@ -28,12 +28,13 @@ pub struct RagdollLaunch<'a> {
     pub positions: [[f32; 3]; RAGDOLL_NODE_COUNT],
     pub yaw_deg: f32,
     pub velocity: [f32; 3],
-    /// Velocity impulse applied to the struck bone in Source units/s.
+    /// Recorded CS2 force for native impacts, otherwise a synthesized velocity impulse.
     pub impulse: [f32; 3],
     pub native_impact: bool,
     pub hit_zone: RagdollHitZone,
     /// Optional explicit bone index in the skeleton receiving the primary impulse.
     pub force_bone: Option<usize>,
+    pub impact_position: Option<[f32; 3]>,
     pub ground_z: f32,
     pub surface: Option<&'a dyn RagdollSurfaceQuery>,
     pub clock: Option<RagdollClock>,
@@ -183,11 +184,12 @@ pub fn simulate_ragdoll(rig: &RagdollRig, launch: &RagdollLaunch<'_>) -> Ragdoll
 
     let yaw = f64::from(launch.yaw_deg).to_radians();
     let (iy, ix) = yaw.sin_cos();
-    let imp = [
-        f64::from(launch.impulse[0]),
-        f64::from(launch.impulse[1]),
-        f64::from(launch.impulse[2]),
-    ];
+    let imp = if launch.native_impact {
+        ragdoll_impact(launch.impulse, false, 0.0)
+    } else {
+        launch.impulse
+    }
+    .map(f64::from);
     let vel = [
         f64::from(launch.velocity[0]),
         f64::from(launch.velocity[1]),
@@ -206,7 +208,19 @@ pub fn simulate_ragdoll(rig: &RagdollRig, launch: &RagdollLaunch<'_>) -> Ragdoll
             0.0
         };
 
-    for i in 0..RAGDOLL_NODE_COUNT {
+    let impact_center = glam::DVec3::from_array(p[impact_node]);
+    let spin = launch.impact_position.map_or(glam::DVec3::ZERO, |point| {
+        // Approximate the extra rotation from an impact offset from the receiving joint.
+        (glam::Vec3::from_array(point).as_dvec3() - impact_center)
+            .clamp_length_max(24.0)
+            .cross(glam::DVec3::from_array(imp))
+            / 576.0
+    });
+    for (i, point) in p.iter().enumerate() {
+        let tangential = spin
+            .cross(glam::DVec3::from_array(*point) - impact_center)
+            .clamp_length_max(35.0)
+            .to_array();
         let is_torso = matches!(i, node::CHEST | node::PELVIS | node::NECK);
         let spread = if i == impact_node {
             1.0
@@ -223,9 +237,13 @@ pub fn simulate_ragdoll(rig: &RagdollRig, launch: &RagdollLaunch<'_>) -> Ragdoll
         };
         let tip = (p[i][2] - pelvis_z) * TIP_FACTOR;
         let half_dt = BASE_DT * 0.5;
-        previous[i][0] = p[i][0] - (vel[0] - opposed * fx + spread * imp[0] - tip * ix) * half_dt;
-        previous[i][1] = p[i][1] - (vel[1] - opposed * fy + spread * imp[1] - tip * iy) * half_dt;
-        previous[i][2] = p[i][2] - (vel[2] + spread * imp[2]) * half_dt;
+        previous[i][0] = p[i][0]
+            - (vel[0] - opposed * fx + spread * imp[0] - tip * ix + tangential[0]) * half_dt;
+        previous[i][1] = p[i][1]
+            - (vel[1] - opposed * fy + spread * imp[1] - tip * iy + tangential[1]) * half_dt;
+        previous[i][2] = p[i][2] - (vel[2] + spread * imp[2] + tangential[2]) * half_dt;
+    }
+    for i in 0..RAGDOLL_NODE_COUNT {
         collide_node(
             &mut p,
             &mut contact,
@@ -253,7 +271,11 @@ pub fn simulate_ragdoll(rig: &RagdollRig, launch: &RagdollLaunch<'_>) -> Ragdoll
         if step != 0 {
             let impact_phase = step <= IMPACT_STEPS * 2;
             let dt = if impact_phase { BASE_DT * 0.5 } else { BASE_DT };
-            let step_scale = if step == IMPACT_STEPS * 2 + 1 { 2.0 } else { 1.0 };
+            let step_scale = if step == IMPACT_STEPS * 2 + 1 {
+                2.0
+            } else {
+                1.0
+            };
             let damping = if impact_phase {
                 LINEAR_DAMPING.sqrt()
             } else {

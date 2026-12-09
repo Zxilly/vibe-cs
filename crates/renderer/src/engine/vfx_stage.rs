@@ -15,7 +15,7 @@ use crate::{
     shadows_gpu::{DynamicPointLight as ShadowPointLight, ShadowSmokeSphere},
     viewmodel_gpu::{pov_muzzle_flash_light, solve_pov_eye_height},
     smoke_gpu::{
-        SmokeBlastHole, SmokeBulletTunnel, SmokeCloudInput, SmokeTeam, decode_smoke_field_cells,
+        SmokeBlastHole, SmokeBulletTunnel, SmokeCloudInput, SmokeTeam,
     },
 };
 
@@ -23,8 +23,9 @@ use super::{
     NativeSceneEngine,
     combat_events::emit_combat_events,
     decals_stage::replay_decal_events,
-    session::CachedDecodedSmokeRuns,
-    types::{hash_u32, hash_u64},
+    round_decals::DecalUpdate,
+    smoke_fields::utility_id,
+    types::hash_u32,
 };
 
 pub(super) struct VfxStageOutput {
@@ -41,6 +42,7 @@ impl NativeSceneEngine {
         &mut self,
         viewport_id: &str,
         snapshot: &SceneFrameSnapshot,
+        tick: f64,
         player_muzzle_transforms: &HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
         emitted_mag_drops: &mut Vec<MagDropEvent>,
         is_new_events_window: bool,
@@ -49,7 +51,6 @@ impl NativeSceneEngine {
         elapsed_sec: f32,
         dt_sec: f32,
     ) -> VfxStageOutput {
-        let tick = snapshot.tick;
         let tick_rate = snapshot.tick_rate.max(1.0);
         let round_num = snapshot.round_number;
         let decal_time_sec = if tick > 0.0 {
@@ -83,10 +84,7 @@ impl NativeSceneEngine {
 
         if snapshot.show_utilities {
             for (u_idx, util) in snapshot.utilities.iter().enumerate() {
-                let uid = util
-                    .id
-                    .as_deref()
-                    .map_or(u_idx as u64 + 1, hash_u64);
+                let uid = utility_id(util, u_idx);
                 let kind_lower = util.kind.to_ascii_lowercase();
                 if util.flying {
                     let vel_world = util
@@ -111,35 +109,6 @@ impl NativeSceneEngine {
                         Some(t) if t.eq_ignore_ascii_case("t") => SmokeTeam::T,
                         _ => SmokeTeam::Neutral,
                     };
-                    let curr_bytes = util.smoke_field.as_deref().filter(|b| !b.is_empty());
-                    let prev_bytes = util.prev_smoke_field.as_deref().filter(|b| !b.is_empty());
-                    let (curr_voxels, prev_voxels) = if let Some(util_id) = util.id.as_ref() {
-                        let ch = curr_bytes.map_or(0, hash_u64);
-                        let ph = prev_bytes.map_or(0, hash_u64);
-                        let entry = session
-                            .cached_smoke_runs
-                            .entry(util_id.clone())
-                            .or_insert_with(|| CachedDecodedSmokeRuns {
-                                curr_hash: u64::MAX,
-                                curr: None,
-                                prev_hash: u64::MAX,
-                                prev: None,
-                            });
-                        if entry.curr_hash != ch {
-                            entry.curr = curr_bytes.map(decode_smoke_field_cells);
-                            entry.curr_hash = ch;
-                        }
-                        if entry.prev_hash != ph {
-                            entry.prev = prev_bytes.map(decode_smoke_field_cells);
-                            entry.prev_hash = ph;
-                        }
-                        (entry.curr.clone(), entry.prev.clone())
-                    } else {
-                        (
-                            curr_bytes.map(decode_smoke_field_cells),
-                            prev_bytes.map(decode_smoke_field_cells),
-                        )
-                    };
                     let age = if util.age_sec > 0.0 { util.age_sec } else { 3.5 };
                     let clock_sec = util
                         .smoke_clock_sec
@@ -154,8 +123,8 @@ impl NativeSceneEngine {
                         opacity: util.alpha.clamp(0.0, 1.0),
                         team,
                         custom_dye: util.smoke_color,
-                        prev_voxels,
-                        curr_voxels,
+                        prev_voxels: None,
+                        curr_voxels: None,
                         field_mix: util.smoke_field_mix.clamp(0.0, 1.0),
                     });
                 } else if kind_lower.contains("molotov") || kind_lower.contains("inc") {
@@ -225,47 +194,23 @@ impl NativeSceneEngine {
             });
         }
 
-        // P0-12 + P1-11: Deterministic round decal rebuild on round change, backward seek,
-        // or advancing `round_decal_revision`.
-        let has_round_decal_stream =
-            !snapshot.round_decal_events.is_empty() || snapshot.round_decal_revision.is_some();
-        if !snapshot.round_decal_events.is_empty()
-            && (snapshot.round_decal_revision != session.cached_round_decal_revision
-                || session.cached_round_decal_events.is_empty())
-        {
-            session
-                .cached_round_decal_events
-                .clone_from(&snapshot.round_decal_events);
-            session.cached_round_decal_revision = snapshot.round_decal_revision;
-        }
-        if has_round_decal_stream {
-            let use_cached_events = snapshot.round_decal_events.is_empty()
-                && snapshot.round_decal_revision.is_some()
-                && snapshot.round_decal_revision == session.cached_round_decal_revision;
-            let needs_rebuild = round_changed
-                || seeked_back
-                || snapshot.round_decal_revision != session.last_round_decal_revision;
-            if needs_rebuild {
-                if let Some(b) = bvh {
+        let has_round_decal_stream = session.round_decals.active();
+        if let Some(bvh) = bvh {
+            session.round_decals.apply(|update| {
+                let (events, rebuild) = match update {
+                    DecalUpdate::Rebuild(events) => (events, true),
+                    DecalUpdate::Append(events) => (events, false),
+                };
+                if rebuild {
                     session.decals.begin_round_rebuild();
-                    let round_events = if use_cached_events {
-                        &session.cached_round_decal_events
-                    } else {
-                        &snapshot.round_decal_events
-                    };
-                    replay_decal_events(
-                        &mut session.decals,
-                        b,
-                        round_events,
-                        snapshot,
-                        tick,
-                        tick_rate,
-                        decal_time_sec,
-                    );
+                }
+                replay_decal_events(
+                    &mut session.decals, bvh, events, snapshot, tick, tick_rate, decal_time_sec,
+                );
+                if rebuild {
                     session.decals.end_round_rebuild();
                 }
-                session.last_round_decal_revision = snapshot.round_decal_revision;
-            }
+            });
         }
 
         if is_new_events_window {
@@ -341,7 +286,10 @@ impl NativeSceneEngine {
         // Update volumetric smoke clouds, ground fire (attenuated by smoke), and combat FX.
         session
             .smoke_system
-            .update_clouds(&self.gpu.queue, &smoke_inputs);
+            .update_clouds_from(
+                &self.gpu.queue,
+                smoke_inputs.iter().map(|cloud| (cloud, session.smoke_fields.get(cloud.id))),
+            );
         let bloom_smoke_slots = session.smoke_system.smoke_slots_for_fire_bloom();
         session
             .fire_system

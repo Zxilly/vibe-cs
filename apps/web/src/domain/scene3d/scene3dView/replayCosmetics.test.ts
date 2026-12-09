@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 
-import { decodeInventoryItemCosmetics } from './replayCosmetics';
+import type { ReplayBulletTrace, ReplayFrameRecord } from '../../../shared/desktop/dto';
+import { indexedTraces } from './combatEventIndex';
+import { buildActiveTracers, decodeInventoryItemCosmetics } from './replayCosmetics';
+import { sampleFrames } from './test/scene3dTestHarness';
 
 function f32Bits(value: number): number {
   const buf = new ArrayBuffer(4);
@@ -66,4 +69,29 @@ describe('decodeInventoryItemCosmetics contract', () => {
       offset: [1.5, -2.5, 3.25],
     });
   });
+});
+
+it('indexes unordered impacts and precomputes cadence for nearby discharges on their recorded ticks', () => {
+  const frames: ReplayFrameRecord[] = Array.from({ length: 41 }, (_, i) => {
+    const frame = sampleFrames[0]!;
+    const tick = i * 8;
+    return {
+      ...frame, tick,
+      weapon_fires: i === 0 ? [] : Array.from({ length: i === 40 ? 2 : 1 }, () => ({
+        tick: tick - 1, player_id: 'p1', weapon_item: 7, silenced: i === 40, weapon_entity: null,
+      })),
+    };
+  });
+  const trace = (tick: number): ReplayBulletTrace => ({ tick, start: [100, 200, 74], end: [120, 200, 74] });
+  const traces = [trace(327), trace(319), trace(311)];
+  const indexed = indexedTraces(frames, traces);
+  expect(indexedTraces(frames, traces)).toBe(indexed);
+  expect(traces.map(({ tick }) => tick)).toEqual([327, 319, 311]);
+  expect(buildActiveTracers(indexed, 320, 64)).toMatchObject([
+    { ageSec: 1 / 64, playerId: 'p1', weaponItemDef: 7, silenced: true, shotIndex: 33 },
+  ]);
+  expect(buildActiveTracers(indexed, 319, 64)).toHaveLength(1);
+  expect(buildActiveTracers(indexed, 327, 64)).toMatchObject([
+    { ageSec: 0, playerId: null, weaponItemDef: null, shotIndex: null },
+  ]);
 });

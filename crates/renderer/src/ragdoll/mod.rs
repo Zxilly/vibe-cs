@@ -5,6 +5,7 @@
 //! allowing O(1) forward/backward scrubbing and exact Source 2 corpse pose skinning.
 
 mod constraints;
+mod deaths;
 mod manager;
 mod retarget;
 mod rig;
@@ -12,6 +13,8 @@ mod solver;
 #[cfg(test)]
 mod tests;
 
+pub(crate) use self::deaths::{RecordedDeaths, RecordedPlayerDeath};
+pub use self::deaths::ViewportCamera;
 pub use self::manager::RagdollManager;
 pub use self::retarget::CorpsePose;
 pub use self::rig::{RagdollRig, ragdoll_impact};
@@ -295,4 +298,3 @@ pub(super) struct DistanceConstraint {
     pub(super) max: f64,
     pub(super) weight: f64,
 }
-

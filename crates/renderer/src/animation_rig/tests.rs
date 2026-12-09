@@ -1,3 +1,6 @@
+#[path = "tests_death.rs"]
+mod death;
+
 use std::collections::BTreeMap;
 
 use vibe_cs_source_assets::{
@@ -213,6 +216,7 @@ fn animgraph2_8way_direction_stride_body_yaw_and_clip_events() {
             flinch: None,
             corpse: None,
             death_age_sec: 0.0,
+            death_hit_zone: crate::ragdoll::RagdollHitZone::Chest,
         },
     );
     assert_eq!(p0.emitted_events.len(), 0);
@@ -246,6 +250,7 @@ fn animgraph2_8way_direction_stride_body_yaw_and_clip_events() {
             flinch: None,
             corpse: None,
             death_age_sec: 0.0,
+            death_hit_zone: crate::ragdoll::RagdollHitZone::Chest,
         },
     );
     assert_eq!(p1.emitted_events.len(), 1);
@@ -370,6 +375,7 @@ fn animgraph2_reload_and_bolt_fallback_phases_match_cs2_baseline() {
         flinch: None,
         corpse: None,
         death_age_sec: 0.0,
+        death_hit_zone: crate::ragdoll::RagdollHitZone::Chest,
     };
 
     // Pistol fallback drop phase = 0.16 (0.32s on 2.0s clip), magazine lifetime = 10.0s.
@@ -466,6 +472,7 @@ fn stair_climb_stays_grounded_live_pose_persists_and_flinch_direction_resolves()
             flinch: None,
             corpse: None,
             death_age_sec: 0.0,
+            death_hit_zone: crate::ragdoll::RagdollHitZone::Chest,
         },
     );
     assert_ne!(pose.active_action, Some(PlayerActionKind::Jump));

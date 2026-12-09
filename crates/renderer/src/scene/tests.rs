@@ -3,6 +3,27 @@
 use super::*;
 
 #[test]
+fn kill_event_round_trips_native_ragdoll_fields_in_camel_case() {
+    let json = serde_json::json!({
+        "kind": "kill", "tick": 256.0, "victimId": "t1", "weapon": "ak47",
+        "headshot": true, "hitgroup": 1, "deathYaw": 90.0, "forceBone": 7,
+        "ragdollOrigin": [10.0, 20.0, 30.0], "impactPosition": [10.0, 20.0, 98.0],
+        "ragdollForce": [0.0, -25000.0, 0.0], "ragdollVelocity": [0.0, 40.0, 0.0]
+    });
+    let event: RenderCombatEvent = serde_json::from_value(json.clone()).unwrap();
+    let output = serde_json::to_value(&event).unwrap();
+    for (key, value) in json.as_object().unwrap() {
+        assert_eq!(&output[key], value, "{key}");
+    }
+    let short: RenderCombatEvent = serde_json::from_value(serde_json::json!({
+        "kind": "kill", "tick": 256.0, "victimId": "t1"
+    })).unwrap();
+    assert!(matches!(short, RenderCombatEvent::Kill {
+        force_bone: None, ragdoll_origin: None, impact_position: None, ..
+    }));
+}
+
+#[test]
 fn deserializes_ts_native_scene_frame_snapshot_with_charm_glove_drops_events_flash_and_decals() {
     let json = r#"{
         "tick": 1280,

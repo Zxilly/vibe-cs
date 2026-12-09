@@ -81,10 +81,9 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
 
     let ct_fresh = GroundFireInput::new(1, FireKind::Incendiary, [0.0, 0.0, 4.0], 0.15);
     fire_sys.update(&[ct_fresh], Some(&bvh), None, 0.15);
-    let ct_light = fire_sys.dynamic_point_lights()[0];
     assert!(
-        ct_light.color[2] > 0.5,
-        "fresh CT fire light should carry blue-white component"
+        fire_sys.dynamic_point_lights().is_empty(),
+        "fire should not invent fake flickering dynamic point lights"
     );
 
     // 2) T Molotov at t=2.0s produces warm core + blue-purple outline trails + projected inferno field.
@@ -108,15 +107,8 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
         1,
         "T molotov should populate projected GroundFireField"
     );
-    let t_light = fire_sys.dynamic_point_lights()[0];
-    assert!(
-        t_light.color[0] > t_light.color[2] * 3.0,
-        "T molotov light should be warm orange: {:?}",
-        t_light.color
-    );
-    let unsmoked_count = fire_sys.particles().len();
 
-    // 3) Smoke cloud directly over the fire attenuates/extinguishes flames!
+    // 3) Active smoke populates `bloom_smoke_slots` for `fireBloomSmoke.ts` optical attenuation.
     let mut smoke_sys = VolumetricSmokeSystem::new_procedural(&gpu);
     smoke_sys.update_clouds(
         &gpu.queue,
@@ -128,10 +120,10 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
         )],
     );
     fire_sys.update(&[t_fire], Some(&bvh), Some(&smoke_sys), 2.0);
-    assert!(
-        fire_sys.particles().len() < unsmoked_count / 2,
-        "active smoke should extinguish/attenuate ground fire: before={unsmoked_count} after={}",
-        fire_sys.particles().len()
+    assert_eq!(
+        fire_sys.bloom_smoke_slots.len(),
+        1,
+        "active smoke must populate bloom_smoke_slots for fire bloom transmission"
     );
 
     // 4) Render ground fire (field + additive core + alpha outline) onto headless Vulkan HDR target.
@@ -175,19 +167,6 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
     let view = crate::camera::look_at_rh(eye, Vec3::new(0.0, 15.0, 0.0), Vec3::Y);
     let proj = crate::camera::perspective_rh(60_f32.to_radians(), 1.0, 2.0, 2000.0);
     let vp = proj * view;
-    let opaque_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("test-fire-opaque-copy"),
-        size: hdr_tex.size(),
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: HDR_FORMAT,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    let opaque_view = opaque_tex.create_view(&wgpu::TextureViewDescriptor::default());
-    assert!(fire_sys.has_heat_haze(), "burning inferno must drive the heat-haze column");
     fire_sys.prepare_with_smoke(
         &gpu.device,
         &gpu.queue,
@@ -213,7 +192,6 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
         None,
         Some(smoke_sys.noise_3d_view()),
         Some(smoke_sys.atlas_view()),
-        Some(&opaque_view),
     );
 
     let mut enc = gpu
@@ -291,7 +269,6 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
         None,
         Some(smoke_sys.noise_3d_view()),
         Some(smoke_sys.atlas_view()),
-        None,
     );
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {

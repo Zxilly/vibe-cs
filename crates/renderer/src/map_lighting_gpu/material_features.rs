@@ -317,6 +317,12 @@ pub(super) fn apply_surface_and_water_features(
                 NativeWaterShader::Fancy(f) => {
                     state.u.water_rough[2] = f.cube_intensity;
                     state.u.water_rough[3] = f.environment_brightness;
+                    state.u.water_flow0 = [
+                        wat.frequency_weights[0],
+                        wat.frequency_weights[1],
+                        wat.frequency_weights[2],
+                        0.0,
+                    ];
                     if f.triplanar_caustics { state.flags1 |= 1024; }
                     if let Some(ssr) = f.ssr {
                         state.flags1 |= 256;
@@ -360,7 +366,8 @@ pub(super) fn apply_surface_and_water_features(
                 let inv_x = 1.0 / (sf.max[0] - sf.min[0]).max(1e-3);
                 let inv_y = 1.0 / (sf.max[1] - sf.min[1]).max(1e-3);
                 state.u.water_fade = [sf.min[0], sf.min[1], inv_x, inv_y];
-                state.u.water_rough[3] = sf.range.max(1e-4);
+                // Store skybox fade range in `water_debris_ext.w` so `water_rough.w` (`env_brightness`) is never overwritten.
+                state.u.water_debris_ext[3] = sf.range.max(1e-4);
             }
         }
 }

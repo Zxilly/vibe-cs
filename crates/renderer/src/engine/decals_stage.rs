@@ -85,7 +85,7 @@ pub(super) fn resolve_blood_impact_and_dir(
 ) -> Option<(Vec3, Vec3)> {
     const EYE_MATCH_RADIUS_SQ: f32 = 24.0 * 24.0;
     const IMPACT_MATCH_RADIUS_SQ: f32 = 22.0 * 22.0;
-    const TRACE_OVERSHOOT: f32 = 24.0;
+    const TRACE_OVERSHOOT: f32 = 12.0;
 
     let victim_player = snapshot.players.iter().find(|p| p.id == victim_id);
     let victim_feet = victim_position.or_else(|| victim_player.map(|p| p.position))?;
@@ -147,12 +147,12 @@ pub(super) fn resolve_blood_impact_and_dir(
                 start,
                 end,
             } = ev
-                && (*imp_tick - ev_tick).abs() <= 1.0
+                && (*imp_tick - ev_tick).abs() < 0.5
             {
                 consider_trace(*start, *end);
             }
         }
-        if (ev_tick - current_tick).abs() <= 1.0 {
+        if (ev_tick - current_tick).abs() < 0.5 {
             for tr in &snapshot.tracers {
                 consider_trace(tr.start, tr.end);
             }
@@ -271,8 +271,9 @@ pub(super) fn replay_decal_events(
                     let birth_sec =
                         event_birth_sec(*ev_tick, current_tick, tick_rate, decal_time_sec);
                     let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
-                    decals.add_blood_splatter_at_time(
+                    decals.add_blood_splatter_for_victim(
                         bvh,
+                        Some(victim_id),
                         v_pos,
                         shot_dir,
                         *damage,
@@ -308,8 +309,9 @@ pub(super) fn replay_decal_events(
                     let birth_sec =
                         event_birth_sec(*ev_tick, current_tick, tick_rate, decal_time_sec);
                     let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
-                    decals.add_blood_splatter_at_time(
+                    decals.add_blood_splatter_for_victim(
                         bvh,
+                        Some(victim_id),
                         v_pos,
                         shot_dir,
                         100.0,
@@ -324,6 +326,7 @@ pub(super) fn replay_decal_events(
                 tick: ev_tick,
                 grenade,
                 position,
+                extinguished_tick,
                 ..
             } if *ev_tick <= current_tick => {
                 let pos_w = source_to_world(*position);
@@ -334,13 +337,10 @@ pub(super) fn replay_decal_events(
                 } else if matches!(kind, GrenadeKind::Molotov | GrenadeKind::Incendiary) {
                     let birth_sec =
                         event_birth_sec(*ev_tick, current_tick, tick_rate, decal_time_sec);
-                    decals.add_molotov_burn_cell(
-                        bvh,
-                        pos_w,
-                        birth_sec,
-                        Some(birth_sec + 7.0),
-                        seed,
-                    );
+                    let ext_sec = extinguished_tick.map_or(birth_sec + 7.0, |et| {
+                        event_birth_sec(et, current_tick, tick_rate, decal_time_sec)
+                    });
+                    decals.add_molotov_burn_cell(bvh, pos_w, birth_sec, Some(ext_sec), seed);
                 }
             }
             RenderCombatEvent::Bomb {

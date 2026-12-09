@@ -6,7 +6,6 @@ pub(super) const MAX_SPRITE_QUADS: usize = 4096;
 pub(super) const MAX_MESH_INSTANCES: usize = 512;
 pub(super) const CASING_SIM_HZ: f32 = 60.0;
 pub(super) const DEBRIS_SIM_HZ: f32 = 90.0;
-pub(super) const MAX_RIBBON_POINTS: usize = 20;
 
 /// Dynamic point light emitted by muzzle flashes, HE/C4 blasts, C4 LED, or ground fires
 /// for Wave 3 integration into `shadows_gpu`.
@@ -46,17 +45,6 @@ impl GrenadeKind {
             Self::Incendiary
         } else {
             Self::Decoy
-        }
-    }
-
-    pub(super) const fn mesh_color(self) -> [f32; 4] {
-        match self {
-            Self::Smoke => [0.55, 0.58, 0.56, 1.0],
-            Self::HeGrenade => [0.34, 0.42, 0.28, 1.0],
-            Self::Flashbang => [0.68, 0.72, 0.76, 1.0],
-            Self::Molotov => [0.62, 0.34, 0.14, 1.0],
-            Self::Incendiary => [0.35, 0.45, 0.58, 1.0],
-            Self::Decoy => [0.46, 0.46, 0.52, 1.0],
         }
     }
 }
@@ -245,7 +233,7 @@ pub(super) enum SheetId {
     HeFlame = 10,
     C4Led = 11,
     C4Cookie = 12,
-    Procedural = 13,
+    FlashSprite = 13,
     Tracer = 14,
     MuzzleAlternate = 15,
 }
@@ -293,7 +281,7 @@ impl Default for ActiveParticle {
             roll: 0.0,
             spin: 0.0,
             color: [1.0; 4],
-            sheet: SheetId::Procedural,
+            sheet: SheetId::HeFlare,
             additive: false,
             mode: 0.0,
             lit_factor: 0.0,
@@ -339,14 +327,6 @@ pub struct DebrisShard {
     pub color: [f32; 4],
     pub metalness: f32,
     pub roughness: f32,
-}
-
-#[derive(Debug, Clone)]
-pub(super) struct GrenadeRibbon {
-    pub(super) kind: GrenadeKind,
-    pub(super) team_ct: bool,
-    pub(super) points: Vec<(Vec3, f32)>,
-    pub(super) last_seen_age: f32,
 }
 
 pub(super) struct StaticMeshGpu {

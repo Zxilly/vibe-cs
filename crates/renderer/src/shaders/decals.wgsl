@@ -1,7 +1,8 @@
-// Persistent World Decals shader — 1:1 port of `968dc392:worldDecals.ts`:
-// - Scorch & Molotov burn (`slot 3, 4`): 2x modulate (`Dst*Src + Src*Dst`), neutral gray 0.5, 34s burn fade
-// - Concrete/Wood/Dirt bullets (`slot 0, 1, 7`): multiply (`Dst*Src`), 6-step crater POM, neutral gray 128/255
-// - Metal/Glass bullets (`slot 2, 6`): alpha-blended 6-step crater POM with radial rim normal
+// Persistent World Decals shader — 1:1 port of `08e0becc:worldDecals.ts`:
+// - HE scorch (`slot 3`): normal alpha (`opacity = 0.65`)
+// - Molotov burn (`slot 4`): 2x modulate (`Dst*Src + Src*Dst`), neutral gray 0.5, 34s burn fade
+// - Concrete/Wood bullets (`slot 0, 1`): multiply (`Dst*Src`), 6-step crater POM, neutral gray 128/255
+// - Metal bullets (`slot 2`): alpha-blended 6-step crater POM (`ink.rgb * pom_shadow, alpha`)
 // - Blood splatters (`slot 5`): CS2 coverage threshold (`(a - 0.86) * 6.25`), aging/spread/drying curve,
 //   octahedral normal decode, directional probe lighting, and CS2 GGX specular (`0.008`)
 
@@ -36,7 +37,7 @@ struct DecalVertex {
     @location(1) normal: vec3<f32>,
     @location(2) tangent: vec3<f32>,
     @location(3) uv: vec2<f32>,
-    // x = texture slot (0=concrete,1=wood,2=metal,3=he_scorch,4=molo_burn,5=blood,6=glass,7=dirt)
+    // x = texture slot (0=concrete,1=wood,2=metal,3=he_scorch,4=molo_burn,5=blood)
     // y = opacity (blood style.x, bullet/scorch/burn opacity)
     // z = blood birth_sec | bullet pom_depth_scale
     // w = variant / blood density
@@ -80,60 +81,7 @@ fn sample_bullet_tex(slot: u32, uv: vec2<f32>) -> vec4<f32> {
     if (slot == 2u) {
         return textureSample(tex_metal, decal_sampler, uv);
     }
-    if (slot == 6u) {
-        return glass_star_crack(uv);
-    }
-    if (slot == 7u) {
-        return dirt_soil_crater(uv);
-    }
     return textureSample(tex_concrete, decal_sampler, uv);
-}
-
-fn decal_hash11(x: f32) -> f32 {
-    return fract(sin(x * 127.1 + 311.7) * 43758.5453);
-}
-
-// Glass bullet impact (`decals/glass/shot*`): punched core, star-burst radial cracks and two
-// concentric stress rings, alpha-blended pale over the pane (slot 6, alpha pass).
-fn glass_star_crack(uv: vec2<f32>) -> vec4<f32> {
-    let d = (uv - vec2<f32>(0.5)) * 2.0;
-    let r = length(d);
-    if (r > 1.0) {
-        return vec4<f32>(0.0);
-    }
-    let ang = atan2(d.y, d.x) / 6.2831853 + 0.5;
-    let spokes = 11.0;
-    let cell = floor(ang * spokes);
-    let jitter = decal_hash11(cell) * 0.35 - 0.175;
-    let spoke_pos = fract(ang * spokes) - 0.5 - jitter;
-    let reach = 0.55 + 0.45 * decal_hash11(cell + 17.0);
-    let width = 0.035 + 0.05 * (1.0 - r);
-    let spoke = (1.0 - smoothstep(0.0, width, abs(spoke_pos))) * (1.0 - smoothstep(reach * 0.8, reach, r));
-    let ring1 = 1.0 - smoothstep(0.0, 0.025, abs(r - 0.32 - 0.04 * decal_hash11(cell + 5.0)));
-    let ring2 = (1.0 - smoothstep(0.0, 0.02, abs(r - 0.62))) * step(0.45, decal_hash11(cell + 9.0));
-    let core = 1.0 - smoothstep(0.06, 0.13, r);
-    let frost = (1.0 - smoothstep(0.1, 0.28, r)) * 0.55;
-    let crack = clamp(max(max(spoke, ring1 * 0.85), ring2 * 0.7), 0.0, 1.0);
-    let a = clamp(max(max(crack * 0.9, frost), core), 0.0, 1.0);
-    let rgb = mix(vec3<f32>(0.86, 0.9, 0.92), vec3<f32>(0.04, 0.045, 0.05), core);
-    return vec4<f32>(rgb, a);
-}
-
-// Dirt / sand bullet impact: dark churned soil crater in neutral-gray modulate space (slot 7).
-// `ink.rgb * MODULATE_NEUTRAL_GRAY_SCALE == 1` leaves the ground unchanged.
-fn dirt_soil_crater(uv: vec2<f32>) -> vec4<f32> {
-    let d = (uv - vec2<f32>(0.5)) * 2.0;
-    let r = length(d);
-    let ang = atan2(d.y, d.x);
-    let lobe = 0.08 * sin(ang * 5.0 + 1.3) + 0.05 * sin(ang * 9.0 + 0.4);
-    let edge = 0.78 + lobe;
-    let pit = 1.0 - smoothstep(0.05, 0.42, r);
-    let spray = 1.0 - smoothstep(edge * 0.55, edge, r);
-    let soil = vec3<f32>(0.42, 0.33, 0.24);
-    let darkness = clamp(spray * 0.55 + pit * 0.4, 0.0, 0.92);
-    let neutral = vec3<f32>(1.0 / MODULATE_NEUTRAL_GRAY_SCALE);
-    let rgb = mix(neutral, neutral * soil * (1.0 - pit * 0.6), darkness);
-    return vec4<f32>(rgb, spray);
 }
 
 // Source 2 octahedral normal decode (`968dc392:tslCommon.ts::tslOctahedralNormal`).
@@ -209,21 +157,6 @@ fn eval_bullet_crater_pom(
     return vec3<f32>(out_uv, self_shadow);
 }
 
-// Analytical crater rim normal tilt from the radial smoothstep profile (0.08..0.72).
-fn crater_rim_normal(uv: vec2<f32>, t: vec3<f32>, b: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
-    let delta = (uv - vec2<f32>(0.5)) * 2.0;
-    let r = length(delta);
-    if (r <= 0.08 || r >= 0.72) {
-        return n;
-    }
-    let u = clamp((r - 0.08) / (0.72 - 0.08), 0.0, 1.0);
-    // Derivative of smoothstep(0, 1, u) is 6 * u * (1 - u).
-    let slope = 6.0 * u * (1.0 - u) * 0.42;
-    let dir = delta / max(r, 1e-4);
-    // Crater slopes inward toward center (`-dir.x * t + dir.y * b` since v points along `-b`).
-    return normalize(n + (-t * dir.x + b * dir.y) * slope);
-}
-
 @fragment
 fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     // Respect cutaway clip plane.
@@ -238,7 +171,6 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     let sun_dir = normalize(frame.sun_dir.xyz);
     let slot = u32(in.params.x + 0.5);
     let opacity = clamp(in.params.y, 0.0, 1.0);
-    let hemi = mix(frame.ground_color.rgb, frame.sky_color.rgb, n.y * 0.5 + 0.5);
 
     // ── Blood splatter (`968dc392:worldDecals.ts::createBloodDecalMaterial`) ──
     if (slot == 5u) {
@@ -310,16 +242,16 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         let shade_n = normalize(mix(n, mapped_normal, clamp((coverage - 0.75) * 4.0, 0.0, 1.0)));
         let roughness = mix(authored_normal.b, 0.6, dried);
 
-        // Directional probe lighting (or hemisphere fallback when map probes are absent).
+        // Directional probe lighting (or neutral 0.5 fallback matching `08e0becc:worldDecals.ts`).
         let has_probe = in.probe_light.w >= 0.0;
-        let probe_rgb = select(hemi * 0.65, in.probe_light.rgb, has_probe);
+        let probe_rgb = select(vec3<f32>(0.5), in.probe_light.rgb, has_probe);
         let probe_sun = select(1.0, clamp(in.probe_light.w, 0.0, 1.0), has_probe);
 
         let nl = max(dot(shade_n, sun_dir), 0.0);
         let direct = frame.sun_color.rgb * (nl * probe_sun);
         var specular = vec3<f32>(0.0);
         if (nl > 0.0) {
-            let h = normalize(sun_dir + normalize(frame.eye_pos.xyz - in.world_pos));
+            let h = normalize(sun_dir + normalize(frame.eye_pos.xyz - in.world_pos - mapped_normal));
             let nh = dot(shade_n, h);
             let lh = max(0.0, dot(sun_dir, h));
             let r2 = roughness * roughness;
@@ -334,15 +266,19 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         return vec4<f32>(lit, coverage);
     }
 
-    // ── HE Scorch & Molotov Burn (2x modulate: `Dst * Src + Src * Dst`, neutral gray = 0.5) ──
-    if (slot == 3u || slot == 4u) {
-        let texel = select(
-            textureSample(tex_molotov_scorch, decal_sampler, in.uv),
-            textureSample(tex_he_scorch, decal_sampler, in.uv),
-            slot == 3u,
-        );
+    // ── HE Scorch (`slot 3`, normal alpha) & Molotov Burn (`slot 4`, 2x modulate) ──
+    if (slot == 3u) {
+        let texel = textureSample(tex_he_scorch, decal_sampler, in.uv);
+        let alpha = clamp(opacity * texel.a, 0.0, 1.0);
+        if (alpha < ALPHA_DISCARD_THRESHOLD) {
+            discard;
+        }
+        return vec4<f32>(texel.rgb, alpha);
+    }
+    if (slot == 4u) {
+        let texel = textureSample(tex_molotov_scorch, decal_sampler, in.uv);
         var fade: f32 = 1.0;
-        if (slot == 4u && in.proj_aux.x >= 0.0) {
+        if (in.proj_aux.x >= 0.0) {
             let fade_sec = max(in.proj_aux.y, 1e-4);
             let since_ext = frame.sun_dir.w - in.proj_aux.x;
             fade = 1.0 - smoothstep(0.0, fade_sec, since_ext);
@@ -355,7 +291,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         return vec4<f32>(mix(vec3<f32>(0.5), texel.rgb, alpha), 1.0);
     }
 
-    // ── Bullet Holes with 6-step Crater POM (`968dc392:worldDecals.ts`) ──
+    // ── Bullet Holes with 6-step Crater POM (`08e0becc:worldDecals.ts`) ──
     let pom_res = eval_bullet_crater_pom(
         in.uv,
         in.world_pos,
@@ -368,14 +304,13 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     let pom_shadow = pom_res.z;
     let ink = sample_bullet_tex(slot, sample_uv);
 
-    // Modulated bullet holes (concrete = 0, wood = 1, dirt = 7): multiply blend (`src = Dst, dst = Zero`).
-    let is_modulated = (slot == 0u) || (slot == 1u) || (slot == 7u);
+    // Modulated bullet holes (concrete = 0, wood = 1): multiply blend (`src = Dst, dst = Zero`).
+    let is_modulated = (slot == 0u) || (slot == 1u);
     if (is_modulated) {
         if (opacity < ALPHA_DISCARD_THRESHOLD) {
             discard;
         }
         // Concrete and wood csgo_decalmodulate materials author neutral gray at byte 128 in linear space.
-        // Dirt (7) authors its own dark soil albedo in `dirt_soil_crater`, so no tint is applied.
         let modulated_rgb = mix(
             vec3<f32>(1.0),
             ink.rgb * MODULATE_NEUTRAL_GRAY_SCALE * pom_shadow,
@@ -384,18 +319,10 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         return vec4<f32>(modulated_rgb, 1.0);
     }
 
-    // Alpha-blended bullet holes (metal = 2, glass = 6) with crater rim normal shading.
+    // Alpha-blended metal bullet hole (`slot 2`, `08e0becc:worldDecals.ts` — unlit ink * pom_shadow).
     let alpha = clamp(ink.a * opacity, 0.0, 1.0);
     if (alpha < ALPHA_DISCARD_THRESHOLD) {
         discard;
     }
-    let rim_n = crater_rim_normal(sample_uv, t, b, n);
-    let view_dir = normalize(frame.eye_pos.xyz - in.world_pos);
-    let ndotl = max(dot(rim_n, sun_dir), 0.0);
-    let half_v = normalize(sun_dir + view_dir);
-    let spec_boost = select(0.18, 0.32, slot == 6u);
-    let spec = pow(max(dot(rim_n, half_v), 0.0), 36.0) * spec_boost;
-    let lit = ink.rgb * pom_shadow * (hemi * 0.55 + frame.sun_color.rgb * (ndotl * 0.65 + 0.15))
-        + frame.sun_color.rgb * spec;
-    return vec4<f32>(lit, alpha);
+    return vec4<f32>(ink.rgb * pom_shadow, alpha);
 }

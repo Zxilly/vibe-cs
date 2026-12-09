@@ -26,22 +26,22 @@ fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
     let before = sys.density_at_world(center_world);
     assert!(before > 0.5, "expected dense smoke core, got {before}");
 
-    // 2) Carve an HE blast hole through the center and verify density drops then re-closes.
+    // 2) Carve an HE blast hole through the center and verify density drops then re-closes (`smokeBlast.ts`: 3.85s).
     sys.add_he_blast_hole(center_world);
-    sys.step_holes(0.10);
+    sys.step_holes(0.20);
     let carved_he = sys.density_at_world(center_world);
     assert!(
         carved_he < before * 0.2,
         "HE blast should carve smoke core: before={before} carved={carved_he}"
     );
-    sys.step_holes(6.95);
-    assert!(sys.blast_holes().is_empty(), "HE blast transient must be gone at 7s");
+    sys.step_holes(3.75);
+    assert!(sys.blast_holes().is_empty(), "HE blast transient must be gone at 3.85s");
     assert!(sys.density_at_world(center_world) > 0.5);
 
-    // 3) Carve a bullet ray tunnel and verify cylindrical hole & ~0.42s re-close.
+    // 3) Carve a bullet ray tunnel and verify cylindrical hole & 1.0s re-close (`smokeBulletChannels.ts`).
     let ray_start = center_world - Vec3::X * 200.0;
     let ray_end = center_world + Vec3::X * 200.0;
-    sys.add_bullet_tunnel(ray_start, ray_end, 20.0, 0.42);
+    sys.add_bullet_tunnel(ray_start, ray_end, 20.0, 1.0);
     sys.step_holes(0.05);
     let carved_bullet = sys.density_at_world(center_world);
     assert!(
@@ -239,32 +239,28 @@ fn smoke_probe_bake_and_128_procedural_noise() {
 #[test]
 fn he_cavity_follows_decompiled_cs2_law() {
     assert_eq!(MAX_SMOKE_BLAST_HOLES, 5);
-    assert!((DEFAULT_HE_RECLOSE_SEC - 7.0).abs() < 1e-6);
+    assert!((DEFAULT_HE_RECLOSE_SEC - 3.85).abs() < 1e-6);
     let mut hole = SmokeBlastHole::new(Vec3::ZERO);
     assert_eq!(hole.carve_strength(), 0.0);
-    for (age, expected) in [(0.06_f32, 1.0_f32), (0.5, 1.0), (5.0, 0.0), (6.5, 0.0)] {
+    for (age, expected) in [(0.05_f32, 0.0_f32), (0.20, 1.0), (2.60, 1.0), (3.60, 0.0)] {
         hole.age_sec = age;
         assert!((hole.carve_strength() - expected).abs() < 1e-5, "age {age}");
     }
-    for age in [1.0_f32, 2.75, 4.0] {
-        hole.age_sec = age;
-        let u = ((age - 0.5) / 4.5).clamp(0.0, 1.0);
-        let expected = 1.0 - (u * u * (3.0 - 2.0 * u)).powf(1.8);
-        assert!((hole.carve_strength() - expected).abs() < 1e-5, "age {age}");
-    }
-    hole.age_sec = 7.0;
+    hole.age_sec = 3.10;
+    assert!((hole.carve_strength() - 0.5).abs() < 1e-3, "refill midpoint");
+    hole.age_sec = 3.85;
     assert!(!hole.is_active());
 
-    // Fixed 200u core, 200->240u feather, 250u influence, 2% residual density.
+    // Reference `08e0becc:smokeBlast.ts`: 179u core, 179->239u feather, 250u influence, 0% residual.
     assert!((he_cavity_keep(0.0, 1.0) - SMOKE_HE_RESIDUAL_DENSITY).abs() < 1e-6);
-    assert!((he_cavity_keep(SMOKE_HE_CORE_RADIUS, 1.0) - 0.02).abs() < 1e-6);
-    let mid = he_cavity_keep(220.0, 1.0);
-    assert!((mid - 0.51).abs() < 1e-4, "feather midpoint {mid}");
+    assert!((he_cavity_keep(SMOKE_HE_CORE_RADIUS, 1.0) - 0.0).abs() < 1e-6);
+    let mid = he_cavity_keep(209.0, 1.0);
+    assert!((mid - 0.5).abs() < 1e-4, "feather midpoint {mid}");
     assert!((he_cavity_keep(SMOKE_HE_FEATHER_RADIUS, 1.0) - 1.0).abs() < 1e-6);
     assert_eq!(he_cavity_keep(SMOKE_HE_INFLUENCE_RADIUS, 1.0), 1.0);
-    assert!((he_cavity_keep(100.0, 0.5) - 0.51).abs() < 1e-5);
+    assert!((he_cavity_keep(100.0, 0.5) - 0.5).abs() < 1e-5);
 
-    // 5-slot trail drops the oldest blast; transient is pruned by 7s.
+    // 5-slot trail drops the oldest blast; transient is pruned at 3.85s (`smokeBlast.ts`).
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
     for i in 0..7 {
@@ -272,7 +268,7 @@ fn he_cavity_follows_decompiled_cs2_law() {
     }
     assert_eq!(sys.blast_holes().len(), 5);
     assert_eq!(sys.blast_holes()[0].position_world, Vec3::X * 2.0);
-    sys.step_holes(6.99);
+    sys.step_holes(3.84);
     assert_eq!(sys.blast_holes().len(), 5);
     sys.step_holes(0.02);
     assert!(sys.blast_holes().is_empty());

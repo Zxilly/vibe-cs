@@ -110,22 +110,24 @@ impl WorldDecalSystem {
         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
 
-        if self.scorch_range.count > 0 || self.burn_range.count > 0 {
+        // 1) HE scorch (alpha), 2) Molotov burn (2x modulate), 3) Modulated bullets (multiply),
+        // 4) Metal bullets (alpha), 5) Blood splatters (alpha).
+        if self.scorch_range.count > 0 {
+            pass.set_pipeline(&self.pipeline_alpha);
+            pass.draw_indexed(
+                self.scorch_range.start..(self.scorch_range.start + self.scorch_range.count),
+                0,
+                0..1,
+            );
+        }
+
+        if self.burn_range.count > 0 {
             pass.set_pipeline(&self.pipeline_scorch_modulate2x);
-            if self.scorch_range.count > 0 {
-                pass.draw_indexed(
-                    self.scorch_range.start..(self.scorch_range.start + self.scorch_range.count),
-                    0,
-                    0..1,
-                );
-            }
-            if self.burn_range.count > 0 {
-                pass.draw_indexed(
-                    self.burn_range.start..(self.burn_range.start + self.burn_range.count),
-                    0,
-                    0..1,
-                );
-            }
+            pass.draw_indexed(
+                self.burn_range.start..(self.burn_range.start + self.burn_range.count),
+                0,
+                0..1,
+            );
         }
 
         if self.mod_bullet_range.count > 0 {
@@ -161,7 +163,7 @@ impl WorldDecalSystem {
 
 fn is_modulated_bullet_slot(slot: f32) -> bool {
     let s = (slot + 0.5) as u32;
-    s == 0 || s == 1 || s == 7
+    s == 0 || s == 1
 }
 
 fn append_ring_entries<'a>(

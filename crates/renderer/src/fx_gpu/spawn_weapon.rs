@@ -125,7 +125,7 @@ impl CombatFxSystem {
                 life: 0.08 + hash01(s ^ 0x0B) * 0.06,
                 size_start: 0.52 * pov_rad_scale,
                 size_end: 0.22 * pov_rad_scale,
-                color: [2.5 * pov_gain, 1.14 * pov_gain, 0.34 * pov_gain, 0.75],
+                color: [2.5 * pov_gain, 1.14 * pov_gain, 0.34 * pov_gain, 0.70],
                 sheet: SheetId::Tracer,
                 additive: true,
                 velocity_streak: 0.018,
@@ -161,7 +161,18 @@ impl CombatFxSystem {
 
         match ev.material {
             SurfaceMaterialKind::Concrete => {
-                // Dust cloud + stone chips + tiny impact flash.
+                // Concrete dust & sparks driven by `impactConcrete` profile + `COMBAT_FX_CONFIG.impact`.
+                let concrete_prof = self.profiles.get("impactConcrete");
+                let dust_life = range_sample(
+                    concrete_prof.and_then(|p| p.life),
+                    [0.34, 0.46],
+                    ev.seed ^ 0x19,
+                );
+                let dust_r = range_sample(
+                    concrete_prof.and_then(|p| p.radius),
+                    [5.0, 9.0],
+                    ev.seed ^ 0x2B,
+                );
                 for i in 0..3u32 {
                     let s = ev.seed.wrapping_add(i * 23);
                     self.particles.push(ActiveParticle {
@@ -169,12 +180,12 @@ impl CombatFxSystem {
                         vel: n * (32.0 + hash01(s) * 24.0)
                             + t * ((hash01(s ^ 3) - 0.5) * 28.0)
                             + b * ((hash01(s ^ 5) - 0.5) * 28.0),
-                        gravity: 40.0,
+                        gravity: 145.0,
                         drag: 2.5,
                         age: 0.0,
-                        life: 0.42 + hash01(s ^ 7) * 0.25,
-                        size_start: 5.0,
-                        size_end: 19.0,
+                        life: dust_life,
+                        size_start: dust_r,
+                        size_end: dust_r * 2.6,
                         roll: hash01(s ^ 9) * std::f32::consts::TAU,
                         spin: (hash01(s ^ 0x0B) - 0.5) * 3.0,
                         color: [0.76, 0.74, 0.70, 0.62],
@@ -187,7 +198,7 @@ impl CombatFxSystem {
                         ..Default::default()
                     });
                 }
-                self.spawn_sparks(ev.end_world, n, t, b, 3, [2.5, 1.6, 0.52], ev.seed ^ 0x55);
+                self.spawn_sparks(ev.end_world, n, t, b, 8, [2.5, 1.60, 0.52], ev.seed ^ 0x55);
             }
             SurfaceMaterialKind::Metal => {
                 self.spawn_sparks(ev.end_world, n, t, b, 8, [3.2, 2.1, 0.9], ev.seed);
@@ -197,9 +208,8 @@ impl CombatFxSystem {
                     size_start: 6.0,
                     size_end: 1.8,
                     color: [3.5, 2.4, 1.1, 0.9],
-                    sheet: SheetId::Procedural,
+                    sheet: SheetId::HeFlare,
                     additive: true,
-                    mode: 1.0,
                     soft_depth: 4.0,
                     ..Default::default()
                 });
@@ -305,14 +315,15 @@ impl CombatFxSystem {
                 }
                 self.particles.push(ActiveParticle {
                     pos: ev.end_world + Vec3::Y * 0.6,
-                    life: 0.55,
+                    life: 0.45,
                     size_start: 4.0,
-                    size_end: 26.0,
-                    color: [0.85, 0.95, 1.0, 0.65],
-                    sheet: SheetId::Procedural,
-                    additive: true,
-                    mode: 3.0,
+                    size_end: 24.0,
+                    color: [0.85, 0.95, 1.0, 0.45],
+                    sheet: SheetId::ImpactDust,
+                    additive: false,
+                    lit_factor: 0.85,
                     ground_aligned: true,
+                    seq_seed: ev.seed ^ 0x77,
                     ..Default::default()
                 });
             }

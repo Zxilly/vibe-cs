@@ -73,7 +73,10 @@ fn fs_main(in: VsOut) -> ResolveOut {
     let base = vec2<i32>(floor(half_pos));
     let f = clamp(half_pos - vec2<f32>(base), vec2<f32>(0.0), vec2<f32>(1.0));
 
-    let sigma = max(resolve.depth.z, 0.0004);
+    // Matches `08e0becc:smokeResolveShader.ts`: `sigmaBase = 0.0009`, `sigmaNearStart = 0.9`,
+    // `sigmaNearSpan = 0.1`, `sigmaNearDrop = 0.00084`.
+    let near_t = clamp((dst_metric - 0.9) / 0.1, 0.0, 1.0);
+    let sigma = max(0.0009 - near_t * 0.00084, 0.00006);
     let inv_2sigma2 = 1.0 / (2.0 * sigma * sigma);
 
     var accum_color: vec4<f32> = vec4<f32>(0.0);

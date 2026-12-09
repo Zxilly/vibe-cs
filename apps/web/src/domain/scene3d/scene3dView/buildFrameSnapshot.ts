@@ -257,6 +257,14 @@ export function buildFrameSnapshot({
       const kindLower = proj.kind.toLowerCase();
       const ownerTeam = proj.owner_id !== null ? (playerTeams.get(proj.owner_id) ?? null) : null;
       const nextProj = nextProjById.get(proj.id);
+      const interpProj = flying && nextProj !== undefined && alpha > 0;
+      const projPosition: readonly [number, number, number] = interpProj
+        ? [
+          proj.position[0] + (nextProj.position[0] - proj.position[0]) * alpha,
+          proj.position[1] + (nextProj.position[1] - proj.position[1]) * alpha,
+          proj.position[2] + (nextProj.position[2] - proj.position[2]) * alpha,
+        ]
+        : [proj.position[0], proj.position[1], proj.position[2]];
       const projVelocity: readonly [number, number, number] | null =
         flying && nextProj !== undefined && dtSec > 1e-4
           ? [
@@ -293,7 +301,7 @@ export function buildFrameSnapshot({
           id: proj.id,
           team: ownerTeam,
           kind: kindLower,
-          position: [proj.position[0], proj.position[1], proj.position[2]],
+          position: projPosition,
           radius: proj.radius ?? (kindLower === 'smoke' ? 144 : 72),
           alpha: fadeAlpha,
           flying,
@@ -311,8 +319,17 @@ export function buildFrameSnapshot({
 
     if (frameA.bomb !== null) {
       const plantedAtTick = latestBombPlantTick(bombTransitions, rounds, tick);
+      const nextBomb = frameB.bomb;
+      const interpBomb = nextBomb !== null && nextBomb.state === frameA.bomb.state && alpha > 0;
+      const bombPos: readonly [number, number, number] = interpBomb
+        ? [
+          frameA.bomb.position[0] + (nextBomb.position[0] - frameA.bomb.position[0]) * alpha,
+          frameA.bomb.position[1] + (nextBomb.position[1] - frameA.bomb.position[1]) * alpha,
+          frameA.bomb.position[2] + (nextBomb.position[2] - frameA.bomb.position[2]) * alpha,
+        ]
+        : [frameA.bomb.position[0], frameA.bomb.position[1], frameA.bomb.position[2]];
       bomb = {
-        position: [frameA.bomb.position[0], frameA.bomb.position[1], frameA.bomb.position[2]],
+        position: bombPos,
         phase: frameA.bomb.state,
         plantedAtTick,
         explodeAtTick: plantedAtTick !== null ? plantedAtTick + C4_TIMER_SECONDS * safeTickRate : null,

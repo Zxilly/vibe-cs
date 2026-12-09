@@ -5,7 +5,6 @@ use crate::{
 };
 
 pub(super) struct FirePipelines {
-    pub(super) heat_haze: super::haze::HeatHazePass,
     pub(super) field_pipeline: wgpu::RenderPipeline,
     pub(super) sprite_core_additive: wgpu::RenderPipeline,
     pub(super) sprite_outline_alpha: wgpu::RenderPipeline,
@@ -321,7 +320,6 @@ impl FirePipelines {
             create_fallback_views(device, queue);
 
         Self {
-            heat_haze: super::haze::HeatHazePass::new(gpu, resolved_samples),
             field_pipeline,
             sprite_core_additive,
             sprite_outline_alpha,

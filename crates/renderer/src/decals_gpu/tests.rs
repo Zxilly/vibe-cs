@@ -3,7 +3,7 @@ use glam::Vec3;
 use super::{
     *,
     clip_and_probes::clip_decal_to_bvh,
-    textures::make_blood_fallback_rgba,
+    textures::PLACEHOLDER_DECAL_RGBA,
     types::DECAL_NORMAL_OFFSET,
 };
 use crate::{
@@ -92,12 +92,14 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
         .expect("projected HE scorch");
     assert!(scorch.normal.y > 0.99);
 
-    // Verify bounded ring buffer cap for bullet holes (256).
+    // Verify bounded ring buffer cap for bullet holes (256) with distinct quantized wall cells.
     for i in 0..300u32 {
+        let x = -150.0 + (i % 30) as f32 * 4.0;
+        let y = 20.0 + (i / 30) as f32 * 4.0;
         decals.add_bullet_impact(
             &bvh,
-            Vec3::new(0.0, 50.0, 20.0),
-            Vec3::new((i % 20) as f32, 50.0, -100.0),
+            Vec3::new(x, y, 20.0),
+            Vec3::new(x, y, -100.0),
             None,
             i,
         );
@@ -306,15 +308,8 @@ fn blood_coverage_threshold_aging_and_decal_sizing_match_baseline() {
         "fresh blood should spread outward from center: center={center_early} rim={rim_early}"
     );
 
-    // Procedural blood fallback uses `1 - sqrt(r)` so outer pixels stay well below 0.86.
-    let fb = make_blood_fallback_rgba(32, [110, 12, 10]);
-    let corner_alpha = f32::from(fb[3]) / 255.0;
-    assert!(corner_alpha < 0.1, "corner fallback alpha should be ~0, got {corner_alpha}");
-    let mid_alpha = f32::from(fb[(16 * 32 + 24) * 4 + 3]) / 255.0;
-    assert!(
-        mid_alpha < 0.45,
-        "mid-radius fallback alpha should stay below 0.86 threshold, got {mid_alpha}"
-    );
+    // Unloaded decal placeholder is neutral 1x1 transparent (`[128, 128, 128, 0]`).
+    assert_eq!(PLACEHOLDER_DECAL_RGBA, [128, 128, 128, 0]);
 
     // Bullet hole sizes and molotov 15u grid cell deduplication.
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");

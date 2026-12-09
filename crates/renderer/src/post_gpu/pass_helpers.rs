@@ -156,6 +156,7 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
                 },
                 sampler_entry(5),
                 tex2d(6, true),
+                depth_entry(7, false),
             ],
         });
 

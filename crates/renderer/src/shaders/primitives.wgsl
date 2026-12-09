@@ -1,4 +1,4 @@
-// Shaded dynamic actors, weapons, grenades, C4, tracers, and soft volumetric smoke/fire puffs.
+// Shaded debug/selection overlays (player rings, camera path, no-VPK actor stand-ins).
 
 struct PrimitiveFrame {
     view_proj: mat4x4<f32>,
@@ -16,8 +16,8 @@ struct PrimVertex {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
-    // x = mode (0=shaded solid, 1=unlit emissive/ring/tracer, 2=soft spherical puff)
-    // y = puff edge softness
+    // x = mode (0=shaded solid, 1=unlit emissive/ring/path)
+    // y = unused
     @location(3) extra: vec2<f32>,
 };
 
@@ -52,14 +52,6 @@ fn fs_main(in: PrimOut) -> @location(0) vec4<f32> {
     let view_dir = normalize(frame.eye_pos.xyz - in.world_pos);
     let ndotl = max(dot(n, sun), 0.0);
     let hemi = mix(frame.ground_color.rgb, frame.sky_color.rgb, n.y * 0.5 + 0.5);
-
-    if (mode == 2u) {
-        // Volumetric-feel soft sphere puff (smoke / fire glow): soft Fresnel edge fade.
-        let rim = pow(clamp(abs(dot(n, view_dir)), 0.0, 1.0), max(in.extra.y, 0.8));
-        let wrap_sun = clamp(dot(n, sun) * 0.5 + 0.5, 0.0, 1.0);
-        let lit = in.color.rgb * (hemi * 0.72 + frame.sun_color.rgb * (wrap_sun * 0.48));
-        return vec4<f32>(lit, in.color.a * rim);
-    }
 
     let half_v = normalize(sun + view_dir);
     let spec = pow(max(dot(n, half_v), 0.0), 24.0) * 0.18;

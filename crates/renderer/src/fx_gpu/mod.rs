@@ -34,8 +34,6 @@ mod tests;
 #[cfg(test)]
 mod tests_casings;
 
-use std::collections::HashMap;
-
 use glam::Vec3;
 use vibe_cs_source_assets::{NativeUtilitySprites, ParticleProfiles};
 
@@ -44,8 +42,7 @@ use crate::{decals_gpu::WorldCollisionBvh, gpu::GpuContext};
 use geometry::{build_box_mesh, build_cylinder_mesh};
 use pipeline::FxMeshInstance;
 use types::{
-    ActiveParticle, DrawBatch, GrenadeRibbon, MAX_MESH_INSTANCES, MAX_SPRITE_QUADS, SHEET_COUNT,
-    StaticMeshGpu,
+    ActiveParticle, DrawBatch, MAX_MESH_INSTANCES, MAX_SPRITE_QUADS, SHEET_COUNT, StaticMeshGpu,
 };
 
 pub use casings::{MAX_ROUND_CASINGS, brass_eject_origin};
@@ -80,7 +77,6 @@ pub struct CombatFxSystem {
 
     casing_mesh: StaticMeshGpu,
     mag_mesh: StaticMeshGpu,
-    grenade_mesh: StaticMeshGpu,
     debris_mesh: StaticMeshGpu,
 
     // Simulation state
@@ -89,10 +85,10 @@ pub struct CombatFxSystem {
     sim_time_sec: f32,
     casing_accum: f32,
     debris_accum: f32,
+    trail_accum: f32,
     particles: Vec<ActiveParticle>,
     casings_and_mags: Vec<RigidBodyProp>,
     debris_shards: Vec<DebrisShard>,
-    ribbons: HashMap<u64, GrenadeRibbon>,
     flying_grenades: Vec<FlyingGrenadeState>,
     planted_c4: Option<PlantedC4State>,
     tracers: Vec<TracerInput>,
@@ -104,7 +100,6 @@ pub struct CombatFxSystem {
     draw_batches: Vec<DrawBatch>,
     casing_instances: Vec<FxMeshInstance>,
     mag_instances: Vec<FxMeshInstance>,
-    grenade_instances: Vec<FxMeshInstance>,
     debris_instances: Vec<FxMeshInstance>,
     prepared_frame_bg: Option<wgpu::BindGroup>,
     prepared_frame_depth: Option<wgpu::TextureView>,
@@ -144,7 +139,10 @@ impl CombatFxSystem {
             GpuSpriteSheet::from_native(gpu, bgl, &sprites.he_fireball_flame, "fx-he-flame"),
             GpuSpriteSheet::from_texture(gpu, bgl, &sprites.c4_led, "fx-c4-led"),
             GpuSpriteSheet::from_texture(gpu, bgl, &sprites.c4_cookie, "fx-c4-cookie"),
-            GpuSpriteSheet::procedural(gpu, bgl, "fx-procedural"),
+            sprites.flash_sprite.as_ref().map_or_else(
+                || GpuSpriteSheet::from_texture(gpu, bgl, &sprites.he_flare, "fx-flash-fallback"),
+                |tex| GpuSpriteSheet::from_texture(gpu, bgl, tex, "fx-flash-sprite"),
+            ),
             GpuSpriteSheet::from_texture_with_srgb(gpu, bgl, &sprites.tracer, false, "fx-tracer"),
             GpuSpriteSheet::from_native(gpu, bgl, &sprites.muzzle_alternate, "fx-muzzle-alt"),
         ];
@@ -195,7 +193,6 @@ impl CombatFxSystem {
 
         let casing_mesh = build_cylinder_mesh(device, 7, 0.25, 0.21, 1.16);
         let mag_mesh = build_box_mesh(device, Vec3::new(0.95, 3.1, 0.48));
-        let grenade_mesh = build_cylinder_mesh(device, 10, 1.85, 1.65, 4.6);
         let debris_mesh = build_box_mesh(device, Vec3::new(1.0, 0.35, 0.85));
 
         Self {
@@ -208,17 +205,16 @@ impl CombatFxSystem {
             instance_buf,
             casing_mesh,
             mag_mesh,
-            grenade_mesh,
             debris_mesh,
             last_round: u32::MAX,
             last_tick: f64::NEG_INFINITY,
             sim_time_sec: 0.0,
             casing_accum: 0.0,
             debris_accum: 0.0,
+            trail_accum: 0.0,
             particles: Vec::with_capacity(512),
             casings_and_mags: Vec::with_capacity(128),
             debris_shards: Vec::with_capacity(192),
-            ribbons: HashMap::new(),
             flying_grenades: Vec::new(),
             planted_c4: None,
             tracers: Vec::with_capacity(32),
@@ -228,7 +224,6 @@ impl CombatFxSystem {
             draw_batches: Vec::with_capacity(32),
             casing_instances: Vec::with_capacity(96),
             mag_instances: Vec::with_capacity(32),
-            grenade_instances: Vec::with_capacity(32),
             debris_instances: Vec::with_capacity(192),
             prepared_frame_bg: None,
             prepared_frame_depth: None,
@@ -236,18 +231,18 @@ impl CombatFxSystem {
         }
     }
 
-    /// Clears all transient particles, 60Hz casings/mags, 90Hz debris, ribbons, and point lights.
+    /// Clears all transient particles, 60Hz casings/mags, 90Hz debris, and point lights.
     pub fn reset(&mut self) {
         self.particles.clear();
         self.casings_and_mags.clear();
         self.debris_shards.clear();
-        self.ribbons.clear();
         self.flying_grenades.clear();
         self.planted_c4 = None;
         self.tracers.clear();
         self.point_lights.clear();
         self.casing_accum = 0.0;
         self.debris_accum = 0.0;
+        self.trail_accum = 0.0;
         self.sim_time_sec = 0.0;
     }
 
@@ -333,9 +328,9 @@ impl CombatFxSystem {
             }
         }
 
-        // 2) Update flying grenades, ribbon trails, and deterministic bullet tracers.
+        // 2) Update flying grenades, fire-grenade ember trails, and deterministic bullet tracers.
         self.flying_grenades.clone_from(&input.flying_grenades);
-        self.update_grenade_ribbons(&input.flying_grenades);
+        self.emit_grenade_trail_embers(&input.flying_grenades, dt);
         self.tracers.clone_from(&input.tracers);
 
         // 3) Update planted C4 state & accelerating CS2 LED blink light.

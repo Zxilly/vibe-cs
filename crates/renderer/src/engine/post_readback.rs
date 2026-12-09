@@ -344,6 +344,8 @@ impl NativeSceneEngine {
                 reactive_fire_view: has_fire_reactive.then_some(&targets.fire_bloom_view),
                 reactive_smoke_view: session.smoke_system.active_color_view(),
                 smoke_mask_view: session.smoke_system.active_mask_view(),
+                vm_depth_view: (is_pov && session.viewmodel.visible)
+                    .then_some(&targets.vm_depth_view),
             };
             let temporal_frame = session.temporal.current;
             let vm_motion = session.viewmodel.motion_state();

@@ -25,8 +25,9 @@ mod tests;
 #[cfg(test)]
 mod tests_routing;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
+use glam::Vec3;
 use vibe_cs_source_assets::NativeActorProbes;
 
 use types::{ClippedDecalEntry, DecalVertex, DrawRange};
@@ -52,7 +53,9 @@ pub struct WorldDecalSystem {
     has_blood_normal: bool,
 
     bullet_ring: VecDeque<ClippedDecalEntry>,
+    bullet_keys: HashSet<([i32; 3], [i32; 3])>,
     blood_ring: VecDeque<ClippedDecalEntry>,
+    prev_blood_wall_hits: HashMap<String, (f32, Vec3)>,
     scorch_ring: VecDeque<ClippedDecalEntry>,
     burn_ring: VecDeque<ClippedDecalEntry>,
     burn_cells: HashSet<(i32, i32, i32)>,
@@ -109,7 +112,9 @@ impl WorldDecalSystem {
     /// Clears all persistent decals cleanly on round change or backward replay seek.
     pub fn reset_round(&mut self) {
         self.bullet_ring.clear();
+        self.bullet_keys.clear();
         self.blood_ring.clear();
+        self.prev_blood_wall_hits.clear();
         self.scorch_ring.clear();
         self.burn_ring.clear();
         self.burn_cells.clear();

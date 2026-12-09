@@ -65,9 +65,9 @@ impl CombatFxSystem {
             life: f32::INFINITY,
             bounces: 0,
             settled: false,
-            color: [0.88, 0.68, 0.24, 1.0],
+            color: [0.254_298, 0.204_679, 0.103_154, 1.0],
             metalness: 0.92,
-            roughness: 0.24,
+            roughness: 114.0 / 255.0,
             is_mag: false,
         });
     }

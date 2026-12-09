@@ -254,6 +254,7 @@ pub(super) fn emit_combat_events(
                 grenade,
                 position,
                 team,
+                ..
             } if *ev_tick > session.last_emitted_event_tick && *ev_tick <= tick => {
                 max_ev_tick = max_ev_tick.max(*ev_tick);
                 let pos_w = source_to_world(*position);

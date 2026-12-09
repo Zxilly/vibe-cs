@@ -238,11 +238,7 @@ fn eval_fire_bloom_smoke_transmission(world_pos: vec3<f32>) -> f32 {
                     let expanded = mix(history.x, history.y, phase);
                     let contact = smoothstep(10.0, 40.0, span - (fi + 0.5) * step_len);
                     let density = min(1.0, mix(core, max(core, expanded), contact) * SMOKE_OPTICAL_GAIN);
-                    let core_e = smoothstep(0.0, 0.2, density * 2.0 - 0.5);
-                    let fringe_e = smoothstep(0.0, 0.56, density) * 0.9;
-                    let ext = SMOKE_EXTINCTION_SCALE * opacity * opacity
-                        * (fringe_e * SMOKE_FRINGE_EXTINCTION + core_e * SMOKE_CORE_EXTINCTION);
-                    optical_depth = optical_depth + ext * step_len;
+                    optical_depth = optical_depth + density * step_len * 0.22 * opacity * opacity;
                     if (optical_depth >= BLOOM_SMOKE_OPAQUE_DEPTH) {
                         blocked = true;
                         break;
@@ -423,19 +419,7 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
     var out_str: f32 = 0.0;
     var clamp_weighted: bool = false;
 
-    if (kind == KIND_SOOT) {
-        // Rising soot never blooms; it darkens the scene through the premultiplied alpha pass.
-        if (bloom) {
-            discard;
-        }
-        let d = (in.uv - vec2<f32>(0.5)) * 2.0;
-        let noise_uvw = vec3<f32>(in.uv * 0.8 + vec2<f32>(extra * 7.0, frame.eye_pos.w * 0.04), extra);
-        let n = textureSampleLevel(smoke_noise_3d, linear_repeat, noise_uvw, 0.0).r;
-        let puff = 1.0 - smoothstep(0.3, 1.0, length(d) + (n - 0.5) * 0.5);
-        out_col = particle_tint * (0.75 + 0.5 * n);
-        out_str = puff * puff * dfade;
-        clamp_weighted = true;
-    } else if (kind == KIND_CT_IGNITION_BURST) {
+    if (kind == KIND_CT_IGNITION_BURST) {
         let burst_alpha = select(texel.a, dot(texel.rgb, RGB_ALPHA_LUMA), bloom);
         if (burst_alpha <= 0.0) {
             discard;

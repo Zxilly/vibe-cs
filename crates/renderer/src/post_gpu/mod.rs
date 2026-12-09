@@ -175,6 +175,9 @@ pub struct PostProcessOptions<'a> {
     pub reactive_smoke_view: Option<&'a wgpu::TextureView>,
     /// Optional full-res depth-resolved smoke opacity mask (`R8Unorm`) for SAO bleed suppression.
     pub smoke_mask_view: Option<&'a wgpu::TextureView>,
+    /// Optional 1x POV viewmodel depth texture (`Depth32Float`) so world SAO and temporal
+    /// background reprojection never bleed onto the first-person weapon & hands.
+    pub vm_depth_view: Option<&'a wgpu::TextureView>,
 }
 
 impl Default for PostProcessOptions<'_> {
@@ -185,6 +188,7 @@ impl Default for PostProcessOptions<'_> {
             reactive_fire_view: None,
             reactive_smoke_view: None,
             smoke_mask_view: None,
+            vm_depth_view: None,
         }
     }
 }
@@ -221,6 +225,7 @@ pub struct PostProcessStack {
     fallback_black_hdr: TexturePair,
     fallback_sao_white: TexturePair,
     fallback_smoke_zero: TexturePair,
+    fallback_vm_depth_one: TexturePair,
     expo_history: [TexturePair; 2],
     expo_history_index: usize,
     expo_initialized: bool,
@@ -366,6 +371,7 @@ impl PostProcessStack {
             reactive_fire_view: fire_bloom_view,
             reactive_smoke_view: None,
             smoke_mask_view: None,
+            vm_depth_view: None,
         };
         self.execute_with_options(encoder, queue, inputs, &options, output_view);
     }

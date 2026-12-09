@@ -1,7 +1,7 @@
 // Half-resolution CS2 32^3 Voxel Volumetric Smoke Raymarch pass.
 //
-// 1:1 port of `968dc392:apps/web/src/domain/scene3d/smokeRayShader.ts`:
-// - Decompiled CS2 HE cavity law (5 slots, 200/240/250u, 2% residual) + combat point lights.
+// 1:1 port of `08e0becc:apps/web/src/domain/scene3d/smokeRayShader.ts` + `smokeBulletChannels.ts`:
+// - CS2 HE cavity law (5 slots, 179/239/250u, 0% residual) and 16 bullet channels (r=20u, 1s).
 // - Up to 8 concurrent 32^3 voxel smoke clouds packed in a padded 3D atlas (34x34x(34*8)).
 // - Per-cloud 6-face light probe irradiance + sun visibility field (`smoke_light_atlas_3d`,
 //   RGBA16F 34x34x(34*8)) sampled at domain-warped `light_uv`.
@@ -11,19 +11,20 @@
 //   coarse & fine slopes (`light_normal`, `light_uv`) and voxel-density `surface_normal`.
 // - Opaque CS2 core/fringe extinction (`0.98 * opacity^2 * (fringe * 0.15 + core * 0.22)`)
 //   integrated via `exp2(-total_ext * step_len)` with early opaque cutoff (`alpha > 0.991`).
-// - HE blast cavities, bullet ray tunnels, and luminance-preserving CT/T dye transfer.
+// - HE blast cavities, bullet ray channels, maturity edge calibration, and luminance-preserving CT/T dye transfer.
 
 const MAX_CLOUDS: u32 = 8u;
 const MAX_BLAST_HOLES: u32 = 5u;
-// Decompiled CS2 client HE-in-smoke law: 200u core, smoothstep(200, 240) feather, 250u influence, 2% residual.
-const HE_CORE_RADIUS: f32 = 200.0;
-const HE_FEATHER_RADIUS: f32 = 240.0;
+const HE_CORE_RADIUS: f32 = 179.0;
+const HE_FEATHER_RADIUS: f32 = 239.0;
 const HE_INFLUENCE_RADIUS: f32 = 250.0;
-const HE_RESIDUAL_DENSITY: f32 = 0.02;
-const MAX_POINT_LIGHTS: u32 = 4u;
-// Forward-biased Henyey-Greenstein anisotropy for combat point lights scattering inside smoke.
-const COMBAT_LIGHT_HG_G: f32 = 0.45;
-const MAX_BULLET_TUNNELS: u32 = 32u;
+const HE_RESIDUAL_DENSITY: f32 = 0.0;
+const MAX_BULLET_TUNNELS: u32 = 16u;
+const BULLET_RADIUS: f32 = 20.0;
+const BULLET_RADIUS_SQ: f32 = 400.0;
+const BULLET_IMPACT_TAPER: f32 = 0.01;
+const BULLET_SHIFT_DIST: f32 = 20.0;
+const MIN_ENTRY_DISTANCE: f32 = 4.0;
 const SMOKE_SPAN: f32 = 640.0; // 32 cells * 20 units
 const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 border on each side
 const MAX_STEPS: u32 = 128u;
@@ -97,15 +98,15 @@ struct SmokeBlastHoleGpu {
 };
 
 struct SmokeBulletTunnelGpu {
-    start_radius: vec4<f32>,   // xyz = world start, w = radius
-    end_strength: vec4<f32>,   // xyz = world end, w = carve_strength (0..1)
-    params: vec4<f32>,         // x = fresh (1 = not yet in the networked occupancy field)
+    start_radius: vec4<f32>,   // xyz = world start, w = age_fraction (0..1)
+    end_strength: vec4<f32>,   // xyz = world delta (end - start), w = 1 / length_sq(delta)
+    params: vec4<f32>,         // x = fresh (1 = not yet in networked occupancy), y = radius
 };
 
 struct SmokeSceneBuffer {
     clouds: array<SmokeCloudGpu, 8>,
     blasts: array<SmokeBlastHoleGpu, 5>,
-    bullets: array<SmokeBulletTunnelGpu, 32>,
+    bullets: array<SmokeBulletTunnelGpu, 16>,
 };
 
 @group(0) @binding(0) var<uniform> frame: SmokeFrameUniforms;
@@ -296,12 +297,42 @@ fn turbulence_at(
     return TurbulenceSample(height, shading, light_uv, light_normal);
 }
 
-fn eval_holes(world_pos: vec3<f32>, turb_hint: f32, networked: bool) -> vec3<f32> {
-    // Returns (he_keep extinction multiplier with 2% floor, tunnel_keep 0..1, blast_glow 0..1).
-    var he_keep: f32 = 1.0;
-    var tunnel_keep: f32 = 1.0;
-    var blast_glow: f32 = 0.0;
+/// CS2 finite-segment bullet channel displacement + carve (`08e0becc:smokeBulletChannels.ts`).
+/// Returns `vec4(world_shift, hole)` where `world_shift` pushes the density sample along the shot
+/// direction (`20 * hole^3`) and `hole` mixes density toward `-0.05` and scales direct sun by `1 - hole`.
+fn eval_bullet_channel(world_pos: vec3<f32>, networked: bool) -> vec4<f32> {
+    let bullet_count = min(frame.counts.z, MAX_BULLET_TUNNELS);
+    var hole: f32 = 0.0;
+    var axis: vec3<f32> = vec3<f32>(0.0);
+    for (var k: u32 = 0u; k < bullet_count; k = k + 1u) {
+        let tun = scene.bullets[k];
+        let age_frac = tun.start_radius.w;
+        if (age_frac >= 1.0 || (networked && tun.params.x < 0.5)) {
+            continue;
+        }
+        let dir = tun.end_strength;
+        let from_start = world_pos - tun.start_radius.xyz;
+        let radial = from_start - dir.xyz * clamp(dot(from_start, dir.xyz) * dir.w, 0.0, 1.0);
+        let r2 = dot(radial, radial);
+        if (r2 < BULLET_RADIUS_SQ) {
+            let at_impact = 1.0 - clamp(length(from_start - dir.xyz) * BULLET_IMPACT_TAPER, 0.0, 1.0);
+            let fill = age_frac + sqrt(r2) / BULLET_RADIUS + at_impact;
+            let h = 1.0 - smoothstep(0.0, 1.0, fill);
+            hole = max(hole, h);
+            axis = mix(axis, -dir.xyz * sqrt(dir.w), hole);
+        }
+    }
+    let axis_len_sq = dot(axis, axis);
+    let shift = select(
+        vec3<f32>(0.0),
+        normalize(axis) * (BULLET_SHIFT_DIST * hole * hole * hole),
+        axis_len_sq > 1e-8,
+    );
+    return vec4<f32>(shift, hole);
+}
 
+fn eval_he_keep(world_pos: vec3<f32>, turb_hint: f32) -> f32 {
+    var he_keep: f32 = 1.0;
     let blast_count = min(frame.counts.y, MAX_BLAST_HOLES);
     for (var b: u32 = 0u; b < blast_count; b = b + 1u) {
         let hole = scene.blasts[b];
@@ -313,61 +344,8 @@ fn eval_holes(world_pos: vec3<f32>, turb_hint: f32, networked: bool) -> vec3<f32
         let eff_dist = dist + (turb_hint - 0.5) * HE_CORE_RADIUS * 0.16;
         let cavity = 1.0 - smoothstep(HE_CORE_RADIUS, HE_FEATHER_RADIUS, eff_dist);
         he_keep = he_keep * mix(1.0, HE_RESIDUAL_DENSITY, cavity * strength);
-
-        let r = HE_CORE_RADIUS;
-        let rim = smoothstep(r * 0.55, r * 0.92, eff_dist) * (1.0 - smoothstep(r * 0.92, r * 1.25, eff_dist));
-        blast_glow = max(blast_glow, rim * hole.params.y);
     }
-
-    let bullet_count = min(frame.counts.z, MAX_BULLET_TUNNELS);
-    for (var k: u32 = 0u; k < bullet_count; k = k + 1u) {
-        let tun = scene.bullets[k];
-        let strength = tun.end_strength.w;
-        // Networked 32^3 occupancy already carries settled bullet edits: only carve fresh tunnels there.
-        if (strength <= 0.001 || (networked && tun.params.x < 0.5)) {
-            continue;
-        }
-        let r = max(tun.start_radius.w, 1.0);
-        let d_sq = dist_sq_point_segment(world_pos, tun.start_radius.xyz, tun.end_strength.xyz);
-        let r_max = r * 1.35;
-        if (d_sq < r_max * r_max) {
-            let d = sqrt(d_sq) + (turb_hint - 0.5) * r * 0.30;
-            let cavity = 1.0 - smoothstep(r * 0.35, r * 1.15, d);
-            tunnel_keep = tunnel_keep * (1.0 - cavity * strength);
-        }
-    }
-
-    return vec3<f32>(he_keep, clamp(tunnel_keep, 0.0, 1.0), blast_glow);
-}
-
-/// Normalized Henyey-Greenstein phase (isotropic = 1).
-fn hg_phase_normalized(cos_theta: f32, g: f32) -> f32 {
-    let g2 = g * g;
-    let denom = max(1.0 + g2 - 2.0 * g * cos_theta, 1e-4);
-    return (1.0 - g2) / (denom * sqrt(denom));
-}
-
-/// In-scattered radiance from up to 4 transient combat point lights (muzzle flash, flashbang, HE,
-/// molotov) using the `shadow_sample.wgsl` range falloff and a forward-biased HG phase.
-fn eval_combat_lights(pos: vec3<f32>, rd: vec3<f32>) -> vec3<f32> {
-    let count = min(frame.point_counts.x, MAX_POINT_LIGHTS);
-    var acc = vec3<f32>(0.0);
-    for (var i: u32 = 0u; i < count; i = i + 1u) {
-        let pr = frame.point_pos_radius[i];
-        let to_light = pr.xyz - pos;
-        let d2 = dot(to_light, to_light);
-        let r2 = pr.w * pr.w;
-        if (d2 >= r2 || r2 <= 1e-6) {
-            continue;
-        }
-        let ci = frame.point_color_intensity[i];
-        let radial = max(0.0, 1.0 - d2 / r2);
-        let atten = ci.w * radial * radial / (1.0 + d2 * 0.002);
-        // Light propagates light->pos then scatters toward the eye (-rd): cos = dot(l_dir, rd).
-        let l_dir = to_light * inverseSqrt(max(d2, 0.01));
-        acc = acc + ci.rgb * atten * hg_phase_normalized(dot(l_dir, rd), COMBAT_LIGHT_HG_G);
-    }
-    return acc;
+    return he_keep;
 }
 
 @fragment
@@ -438,8 +416,7 @@ fn fs_main(in: VsOut) -> RayOut {
             continue;
         }
         let hit = intersect_aabb(ro, inv_rd, c.aabb_min.xyz, c.aabb_max.xyz);
-        // Start inside-smoke integration directly at `z_near` (no 4-unit shell pop when entering smoke).
-        let c_first = max(hit.x, z_near);
+        let c_first = max(hit.x, max(z_near, MIN_ENTRY_DISTANCE));
         let c_last = min(hit.y, opaque_t);
         if (c_last > c_first + 0.25) {
             cloud_enter[i] = c_first;
@@ -465,10 +442,12 @@ fn fs_main(in: VsOut) -> RayOut {
 
     let sun_dir = normalize(frame.sun_dir.xyz);
     let src_sun = world_to_source(sun_dir);
-    let has_holes = frame.counts.y > 0u || frame.counts.z > 0u;
+    let has_blasts = frame.counts.y > 0u;
+    let has_bullets = frame.counts.z > 0u;
 
     var accum_alpha: f32 = 0.0;
     var accum_rad: vec3<f32> = vec3<f32>(0.0);
+    var accum_maturity: f32 = 0.0;
     var first_hit_t: f32 = 1e9;
     var last_hit_t: f32 = 0.0;
 
@@ -498,10 +477,10 @@ fn fs_main(in: VsOut) -> RayOut {
         }
         let step_len = max(next_t - t, 0.25);
         let pos = ro + rd * t;
-        let depth_fade = clamp((opaque_t - t) / 3.0, 0.0, 1.0);
 
         var total_ext: f32 = 0.0;
         var step_rad_weighted: vec3<f32> = vec3<f32>(0.0);
+        var step_maturity_weighted: f32 = 0.0;
 
         for (var i: u32 = 0u; i < cloud_count; i = i + 1u) {
             if (t < cloud_enter[i] || t >= cloud_exit[i]) {
@@ -509,9 +488,22 @@ fn fs_main(in: VsOut) -> RayOut {
             }
             let c = scene.clouds[i];
             let rel = pos - c.origin_slot.xyz;
-            let uvw = world_to_source(rel) / SMOKE_SPAN + vec3<f32>(0.5);
-            let edge_weight = smoothstep(10.0, 40.0, max(cloud_exit[i] - t, 0.0));
-            var cell = field_density(c, uvw, edge_weight);
+            let base_uvw = world_to_source(rel) / SMOKE_SPAN + vec3<f32>(0.5);
+            var channel = vec4<f32>(0.0);
+            if (has_bullets) {
+                channel = eval_bullet_channel(pos, c.light_flags.y > 0.5);
+            }
+            let uvw = base_uvw + world_to_source(channel.xyz) / SMOKE_SPAN;
+            let edge_weight = smoothstep(
+                10.0,
+                40.0,
+                length(rd * max(cloud_exit[i] - t, 0.0) - channel.xyz),
+            );
+            let cell = clamp(
+                mix(field_density(c, uvw, edge_weight), -0.05, channel.w),
+                0.0,
+                1.0,
+            );
             if (cell <= MIN_CELL_DENSITY) {
                 continue;
             }
@@ -535,21 +527,11 @@ fn fs_main(in: VsOut) -> RayOut {
             let turb = sample_turb.height;
 
             var he_keep: f32 = 1.0;
-            var blast_glow: f32 = 0.0;
-            if (has_holes) {
-                let hole = eval_holes(pos, turb, c.light_flags.y > 0.5);
-                he_keep = hole.x;
-                blast_glow = hole.z;
-                cell = clamp(mix(-0.05, cell, hole.y), 0.0, 1.0);
-                if (cell <= MIN_CELL_DENSITY) {
-                    continue;
-                }
+            if (has_blasts) {
+                he_keep = eval_he_keep(pos, turb);
             }
 
             // CS2 core + fringe extinction (`smokeRayShader.ts:892-907`).
-            // Keep raw networked `cell` density (no artificial scaling) so `core` and `amb_atten`
-            // retain full rolling cauliflower contrast sculpted by `turbulence_at`, while dense
-            // interior cells still reach full opacity (`alpha > 0.991`) in ~30-40 world units.
             let density = clamp(
                 ((cell - MIN_CELL_DENSITY) / (1.0 - MIN_CELL_DENSITY)) * (2.0 - clamp(t * 0.1, 0.0, 1.0)),
                 0.0,
@@ -558,7 +540,7 @@ fn fs_main(in: VsOut) -> RayOut {
             let core = smoothstep(0.0, 0.2, density * 2.0 - 1.0 + turb);
             let fringe = smoothstep(0.0, 0.56, cell) * mix(0.45, 1.35, turb);
             let c_op = c.aabb_max.w;
-            let ext = 0.98 * c_op * c_op * (fringe * 0.15 + core * 0.22) * c.state.z * depth_fade * he_keep;
+            let ext = 0.98 * c_op * c_op * (fringe * 0.15 + core * 0.22) * c.state.z * he_keep;
             if (ext <= 1e-5) {
                 continue;
             }
@@ -588,35 +570,25 @@ fn fs_main(in: VsOut) -> RayOut {
                     * turb
                     * (0.75 + facing * 0.25)
                     * (1.0 + sample_turb.light_normal.z * 0.5);
-                let direct = frame.sun_color.rgb * (facing * 0.175);
+                let direct = frame.sun_color.rgb * (facing * (1.0 - channel.w) * 0.175);
                 base_light = ambient * 0.6 + direct;
+
+                // Luminance-preserving CT/T dye transfer (`smokeRayShader.ts:961-965`).
+                let dye_mix = 0.5 * (1.0 - smoothstep(4.0, 18.0, c.state.x));
+                let dyed = base_light * c.dye_color.rgb;
+                let luma_scale = dot(base_light, LUMA) / max(dot(dyed, LUMA), 0.001);
+                let dye_transfer = mix(vec3<f32>(1.0), c.dye_color.rgb * luma_scale, dye_mix);
+                base_light = base_light * dye_transfer;
             } else {
-                // Fallback hemisphere + directional puff lighting when no map probes are loaded.
+                // Reference no-probe fallback (`08e0becc:smokeRayShader.ts:909-914`).
                 let brightness = (0.34 + turb * 0.94) * clamp(1.0 + sample_turb.shading, 0.42, 1.30);
-                let radial = normalize(uvw - vec3<f32>(0.5) + vec3<f32>(RAY_EPSILON));
-                let incidence = dot(mix(radial, sample_turb.light_normal, 0.5), src_sun);
-                let broad = pow(clamp(incidence * 0.8 + 0.2, 0.0, 1.0), 1.5);
-                let narrow = clamp(incidence * 1.4 - 0.5, 0.0, 1.0);
-                let hemi = mix(
-                    frame.ground_color.rgb,
-                    frame.sky_color.rgb,
-                    clamp(sample_turb.light_normal.z * 0.5 + 0.5, 0.0, 1.0),
-                );
-                let direct = frame.sun_color.rgb * ((broad + narrow * narrow * narrow) * 0.175);
-                base_light = hemi * brightness * 0.65 + direct;
+                base_light = c.dye_color.rgb * brightness;
             }
 
-            let blast_emit = vec3<f32>(1.45, 0.52, 0.14) * blast_glow * 1.8;
-
-            // Luminance-preserving CT/T dye transfer (`smokeRayShader.ts:961-965`).
-            let dye_mix = 0.5 * (1.0 - smoothstep(4.0, 18.0, c.state.x));
-            let dyed = base_light * c.dye_color.rgb;
-            let luma_scale = dot(base_light, LUMA) / max(dot(dyed, LUMA), 0.001);
-            let dye_transfer = mix(vec3<f32>(1.0), c.dye_color.rgb * luma_scale, dye_mix);
-            let lit = base_light * dye_transfer + blast_emit + eval_combat_lights(pos, rd) * c.dye_color.rgb;
-
+            let cloud_maturity = smoothstep(0.6, 2.0, c.state.x) * smoothstep(0.25, 0.75, c_op);
             total_ext = total_ext + ext;
-            step_rad_weighted = step_rad_weighted + lit * ext;
+            step_rad_weighted = step_rad_weighted + base_light * ext;
+            step_maturity_weighted = step_maturity_weighted + cloud_maturity * ext;
         }
 
         if (total_ext > 0.0) {
@@ -625,6 +597,7 @@ fn fs_main(in: VsOut) -> RayOut {
             let da = (1.0 - accum_alpha) * (1.0 - exp2(-total_ext * step_len));
             accum_alpha = accum_alpha + da;
             accum_rad = accum_rad + (step_rad_weighted / total_ext) * da;
+            accum_maturity = accum_maturity + (step_maturity_weighted / total_ext) * da;
             if (accum_alpha > OPAQUE_STOP_ALPHA) {
                 accum_alpha = 1.0;
                 break;
@@ -634,11 +607,14 @@ fn fs_main(in: VsOut) -> RayOut {
         t = max(next_t, t + 0.25);
     }
 
-    let alpha = clamp(accum_alpha, 0.0, 1.0);
+    let raw_alpha = clamp(accum_alpha, 0.0, 1.0);
+    let mat_ratio = select(0.0, clamp(accum_maturity / raw_alpha, 0.0, 1.0), raw_alpha > 1e-5);
+    let alpha = mix(raw_alpha, raw_alpha * raw_alpha, mat_ratio);
+    let rad_scale = select(0.0, alpha / raw_alpha, raw_alpha > 1e-5);
     let enter_z = select(linear_z, first_hit_t * along_z, first_hit_t < 1e8);
     let exit_z = select(linear_z, last_hit_t * along_z, last_hit_t > 0.0);
     return RayOut(
-        vec4<f32>(accum_rad, alpha),
+        vec4<f32>(accum_rad * rad_scale, alpha),
         vec4<f32>(linear_z, exit_z, enter_z, alpha),
     );
 }

@@ -33,7 +33,7 @@ impl WorldCollisionBvh {
             let Some(mat) = scene.materials.get(batch.material) else {
                 continue;
             };
-            if mat.alpha != NativeAlphaMode::Opaque && mat.glass.is_none() {
+            if mat.alpha != NativeAlphaMode::Opaque || mat.is_water || mat.water.is_some() {
                 continue;
             }
             let surf_mat = SurfaceMaterialKind::from_native_material(mat);
@@ -163,7 +163,7 @@ impl WorldCollisionBvh {
     pub fn ground_below(&self, pos: Vec3, lift: f32, max_drop: f32) -> Option<SurfaceHit> {
         let origin = pos + Vec3::Y * lift;
         let hit = self.raycast(origin, Vec3::NEG_Y, lift + max_drop)?;
-        (hit.normal.y >= 0.45).then_some(hit)
+        (hit.normal.y >= 0.65).then_some(hit)
     }
 
     /// Visits every indexed collision triangle whose AABB overlaps `[min, max]`.

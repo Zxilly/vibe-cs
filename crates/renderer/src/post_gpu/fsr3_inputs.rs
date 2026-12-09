@@ -46,6 +46,7 @@ pub(super) fn build_pipeline(device: &wgpu::Device) -> (wgpu::BindGroupLayout, w
                 count: None,
             },
             tex(4, wgpu::TextureSampleType::Float { filterable: true }),
+            tex(5, wgpu::TextureSampleType::Depth),
         ],
     });
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -95,6 +96,7 @@ pub(super) struct InputsPassViews<'a> {
     pub depth: &'a wgpu::TextureView,
     pub reactive_src: &'a wgpu::TextureView,
     pub smoke_src: &'a wgpu::TextureView,
+    pub vm_depth: &'a wgpu::TextureView,
     pub sampler: &'a wgpu::Sampler,
     pub motion_out: &'a wgpu::TextureView,
     pub reactive_out: &'a wgpu::TextureView,
@@ -107,11 +109,18 @@ pub(super) fn run_inputs_pass(
     bgl: &wgpu::BindGroupLayout,
     pipe: &wgpu::RenderPipeline,
     v: &InputsPassViews<'_>,
-    cache: &mut Option<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
+    cache: &mut Option<(
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::BindGroup,
+    )>,
 ) {
     let need_rebuild = !matches!(
         cache,
-        Some((d, r, s, _)) if d == v.depth && r == v.reactive_src && s == v.smoke_src
+        Some((d, r, s, vm, _))
+            if d == v.depth && r == v.reactive_src && s == v.smoke_src && vm == v.vm_depth
     );
     if need_rebuild {
         let tv = wgpu::BindingResource::TextureView;
@@ -124,11 +133,18 @@ pub(super) fn run_inputs_pass(
                 wgpu::BindGroupEntry { binding: 2, resource: tv(v.reactive_src) },
                 wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(v.sampler) },
                 wgpu::BindGroupEntry { binding: 4, resource: tv(v.smoke_src) },
+                wgpu::BindGroupEntry { binding: 5, resource: tv(v.vm_depth) },
             ],
         });
-        *cache = Some((v.depth.clone(), v.reactive_src.clone(), v.smoke_src.clone(), bg));
+        *cache = Some((
+            v.depth.clone(),
+            v.reactive_src.clone(),
+            v.smoke_src.clone(),
+            v.vm_depth.clone(),
+            bg,
+        ));
     }
-    let bg = &cache.as_ref().expect("fsr3 inputs bg cached").3;
+    let bg = &cache.as_ref().expect("fsr3 inputs bg cached").4;
     let att = |view| {
         Some(wgpu::RenderPassColorAttachment {
             view,

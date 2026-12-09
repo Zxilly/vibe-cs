@@ -215,6 +215,7 @@ export type NativeCombatEvent =
     readonly grenade: string;
     readonly position: readonly [number, number, number];
     readonly team?: string | null;
+    readonly extinguishedTick?: number | null;
   }
   | {
     readonly kind: 'breakable';

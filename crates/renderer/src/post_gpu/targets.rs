@@ -73,10 +73,13 @@ pub(super) struct PostTargets {
     pub(super) bloom_thresh_bg_cache: [Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>; 2],
     pub(super) fire_bloom_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) comp_g0_bg_cache: Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>,
-    pub(super) comp_g1_bg_cache: [Option<(bool, bool, wgpu::TextureView, wgpu::BindGroup)>; 2],
+    #[allow(clippy::type_complexity)]
+    pub(super) comp_g1_bg_cache: [Option<(bool, bool, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>; 2],
     pub(super) fsr1_easu_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) fsr1_rcas_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
-    pub(super) fsr3_inputs_bg_cache: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
+    #[allow(clippy::type_complexity)]
+    pub(super) fsr3_inputs_bg_cache:
+        Option<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     /// FSR 3 render-res motion vectors (`Rg16Float`), allocated lazily when temporal is active.
     pub(super) fsr3_motion: Option<TexturePair>,
     /// FSR 3 render-res reactive mask (`R8Unorm`), allocated lazily when temporal is active.
@@ -365,6 +368,54 @@ pub(super) fn create_init_rg32f(
         },
     );
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    TexturePair {
+        width: 1,
+        height: 1,
+        tex,
+        view,
+    }
+}
+
+pub(super) fn create_init_depth_one(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+) -> TexturePair {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("post-fallback-vm-depth-init"),
+    });
+    drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("post-fallback-vm-depth-clear"),
+        color_attachments: &[],
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: &view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
+    }));
+    queue.submit([enc.finish()]);
     TexturePair {
         width: 1,
         height: 1,

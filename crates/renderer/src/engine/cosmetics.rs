@@ -305,29 +305,110 @@ pub(super) fn evaluate_cosmetic_weapon_skin(
         .as_deref()
         .and_then(|path| rig.kit.skeleton_by_path(path))
     {
-        let sec = tracks
-            .first_clip
-            .as_deref()
-            .and_then(|name| rig.kit.action_clips.get(name))
-            .and_then(|root| root.secondary.iter().find(|s| s.skeleton_id == rig_id));
-        if let Some(sec_track) = sec
-            && !sec_track.frames.is_empty()
-        {
-            let max_f = sec_track.frames.len() - 1;
-            let idx = ((tracks.first_phase.clamp(0.0, 1.0) * max_f as f32).round() as usize)
-                .min(max_f);
-            let sampled = &sec_track.frames[idx];
-            for (i, bname) in wpn.bone_names.iter().enumerate() {
-                if let Some(r_idx) = rig_skel.bone(bname)
-                    && let (Some(&sb), Some(&sp)) = (rig_skel.bind.get(r_idx), sampled.get(r_idx))
-                {
-                    for axis in 0..3 {
-                        local[i].translation[axis] += sp.translation[axis] - sb.translation[axis];
+        let find_sec = |clip_name: Option<&str>| -> Option<&vibe_cs_source_assets::NativePoseTrack> {
+            fn walk(
+                track: &vibe_cs_source_assets::NativePoseTrack,
+                target_rig: usize,
+            ) -> Option<&vibe_cs_source_assets::NativePoseTrack> {
+                if track.skeleton_id == target_rig {
+                    return Some(track);
+                }
+                track.secondary.iter().find_map(|c| walk(c, target_rig))
+            }
+            rig.kit.action_clips.get(clip_name?).and_then(|root| walk(root, rig_id))
+        };
+        let sec1 = find_sec(tracks.first_clip.as_deref()).filter(|t| !t.frames.is_empty());
+        let sec2 = find_sec(tracks.second_clip.as_deref()).filter(|t| !t.frames.is_empty());
+
+        let sample_pair = |frames: &[Vec<vibe_cs_source_assets::NativeBoneTransform>],
+                           phase: f32,
+                           bone_idx: usize|
+         -> Option<vibe_cs_source_assets::NativeBoneTransform> {
+            let max_f = frames.len() - 1;
+            let f = phase.clamp(0.0, 1.0) * max_f as f32;
+            let low = (f.floor() as usize).min(max_f);
+            let high = (low + 1).min(max_f);
+            let frac = if high == low { 0.0 } else { (f - low as f32).clamp(0.0, 1.0) };
+            let a = *frames[low].get(bone_idx)?;
+            if high == low {
+                return Some(a);
+            }
+            let b = *frames[high].get(bone_idx)?;
+            let qa = Quat::from_array(a.rotation).normalize();
+            let mut qb = Quat::from_array(b.rotation).normalize();
+            if qa.dot(qb) < 0.0 {
+                qb = -qb;
+            }
+            Some(vibe_cs_source_assets::NativeBoneTransform {
+                rotation: qa.slerp(qb, frac).to_array(),
+                translation: [
+                    a.translation[0] + (b.translation[0] - a.translation[0]) * frac,
+                    a.translation[1] + (b.translation[1] - a.translation[1]) * frac,
+                    a.translation[2] + (b.translation[2] - a.translation[2]) * frac,
+                ],
+                scale: a.scale + (b.scale - a.scale) * frac,
+            })
+        };
+
+        if sec1.is_some() || sec2.is_some() {
+            let w1 = if sec1.is_some() { tracks.first_weight.clamp(0.0, 1.0) } else { 0.0 };
+            let w2 = if sec2.is_some() { tracks.second_weight.clamp(0.0, 1.0) } else { 0.0 };
+            let total_w = (w1 + w2).clamp(0.0, 1.0);
+            if total_w > 1e-4 {
+                for (i, bname) in wpn.bone_names.iter().enumerate() {
+                    if let Some(r_idx) = rig_skel.bone(bname)
+                        && let Some(&sb) = rig_skel.bind.get(r_idx)
+                    {
+                        let mut t = [0.0f32; 3];
+                        let mut q = [0.0f32; 4];
+                        let mut s = 0.0f32;
+                        let mut accum = |tr: vibe_cs_source_assets::NativeBoneTransform, w: f32| {
+                            if w <= 1e-6 {
+                                return;
+                            }
+                            t[0] += tr.translation[0] * w;
+                            t[1] += tr.translation[1] * w;
+                            t[2] += tr.translation[2] * w;
+                            let dot = q[0] * tr.rotation[0]
+                                + q[1] * tr.rotation[1]
+                                + q[2] * tr.rotation[2]
+                                + q[3] * tr.rotation[3];
+                            let sw = if dot < 0.0 { -w } else { w };
+                            q[0] += tr.rotation[0] * sw;
+                            q[1] += tr.rotation[1] * sw;
+                            q[2] += tr.rotation[2] * sw;
+                            q[3] += tr.rotation[3] * sw;
+                            s += tr.scale * w;
+                        };
+                        if let Some(t1) = sec1
+                            && let Some(p1) = sample_pair(&t1.frames, tracks.first_phase, r_idx)
+                        {
+                            accum(p1, w1);
+                        }
+                        if let Some(t2) = sec2
+                            && let Some(p2) = sample_pair(&t2.frames, tracks.second_phase, r_idx)
+                        {
+                            accum(p2, w2);
+                        }
+                        if total_w < 0.999 {
+                            accum(sb, 1.0 - total_w);
+                        }
+                        let inv_w = 1.0 / (total_w.max(1.0));
+                        let raw_q = Quat::from_array(q);
+                        let sp_rot = if raw_q.length_squared() > 1e-8 {
+                            raw_q.normalize()
+                        } else {
+                            Quat::IDENTITY
+                        };
+                        for (axis, &val) in t.iter().enumerate() {
+                            local[i].translation[axis] += val * inv_w - sb.translation[axis];
+                        }
+                        let q_dst = Quat::from_array(wpn.bone_bind[i].rotation).normalize();
+                        let q_sb = Quat::from_array(sb.rotation).normalize();
+                        local[i].rotation = ((q_dst * q_sb.conjugate()) * sp_rot).normalize().to_array();
+                        let s_bind = sb.scale.max(1e-4);
+                        local[i].scale = wpn.bone_bind[i].scale * (s * inv_w).max(1e-3) / s_bind;
                     }
-                    let q_dst = Quat::from_array(wpn.bone_bind[i].rotation).normalize();
-                    let q_sb = Quat::from_array(sb.rotation).normalize();
-                    let q_sp = Quat::from_array(sp.rotation).normalize();
-                    local[i].rotation = ((q_dst * q_sb.conjugate()) * q_sp).normalize().to_array();
                 }
             }
         }

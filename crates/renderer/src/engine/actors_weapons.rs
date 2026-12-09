@@ -333,5 +333,66 @@ impl NativeSceneEngine {
                 entity_key: hash_u64(&("world-c4", &bomb.phase)),
             });
         }
+
+        // Queue flying grenades using their real CS2 VPK world models (opaque PBR + CSM shadow +
+        // per-object motion vectors in `actor-motion-3p`) instead of a procedural cylinder.
+        if snapshot.show_utilities {
+            for (u_idx, util) in snapshot.utilities.iter().enumerate() {
+                if !util.flying {
+                    continue;
+                }
+                let kind_lower = util.kind.to_ascii_lowercase();
+                let (w_name, item_def) = if kind_lower.contains("smoke") {
+                    ("weapon_smokegrenade", 45u32)
+                } else if kind_lower.contains("flash") {
+                    ("weapon_flashbang", 43u32)
+                } else if kind_lower.contains("molo") {
+                    ("weapon_molotov", 46u32)
+                } else if kind_lower.contains("inc") {
+                    ("weapon_incgrenade", 48u32)
+                } else if kind_lower.contains("decoy") {
+                    ("weapon_decoy", 47u32)
+                } else {
+                    ("weapon_hegrenade", 44u32)
+                };
+                if let Some(g_ref) = self.resolve_weapon_model(
+                    Some(w_name),
+                    Some(item_def),
+                    None,
+                    &[],
+                    None,
+                    None,
+                    None,
+                    false,
+                ) && let Some(g_model) = self.resolve_model_ref(&g_ref)
+                {
+                    let angles = util.velocity.map_or([0.0, 0.0, 0.0], |v| {
+                        let horiz = v[0].hypot(v[1]);
+                        if horiz > 1.0 || v[2].abs() > 1.0 {
+                            [(-v[2]).atan2(horiz).to_degrees(), v[1].atan2(v[0]).to_degrees(), 0.0]
+                        } else {
+                            [0.0, 0.0, 0.0]
+                        }
+                    });
+                    let mat = dropped_weapon_world_matrix(
+                        util.position,
+                        angles,
+                        g_model.attach_inv_bind,
+                    );
+                    let bone_count = g_model.bone_names.len().max(1);
+                    let base_slot = self.actor_bones_scratch.len() as u32;
+                    for _ in 0..bone_count {
+                        self.actor_bones_scratch.push(mat.to_cols_array_2d());
+                    }
+                    let uid = util.id.as_deref().map_or(u_idx as u64 + 1, hash_u64);
+                    queued_draws.push(QueuedCosmetic {
+                        model: g_ref,
+                        base_slot,
+                        bone_count: bone_count as u32,
+                        entity_key: hash_u64(&("flying-grenade", uid)),
+                    });
+                }
+            }
+        }
     }
 }

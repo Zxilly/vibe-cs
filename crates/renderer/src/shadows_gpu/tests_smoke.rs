@@ -103,8 +103,8 @@ fn voxel_smoke_sun_shadow_16_casters_cavity_carve_and_single_occlusion_verify() 
         start_world: center_w - Vec3::Y * 220.0,
         end_world: center_w + Vec3::Y * 220.0,
         radius: 75.0,
-        age_sec: 0.05,
-        duration_sec: 0.42,
+        age_sec: 0.02,
+        duration_sec: 1.0,
     };
     let (_proj_tunnel, tile_tunnel) = project_smoke_voxels_to_tile(
         origin_src,
@@ -124,7 +124,7 @@ fn voxel_smoke_sun_shadow_16_casters_cavity_carve_and_single_occlusion_verify() 
 
     let blast = SmokeBlastHole {
         position_world: center_w,
-        age_sec: 0.12,
+        age_sec: 0.25,
     };
     let (_proj_carved, tile_carved) = project_smoke_voxels_to_tile(
         origin_src,

@@ -46,7 +46,7 @@ impl GroundFireSystem {
             let Some(hit) = bvh.raycast(probe_origin, dir, CLIMB_REACH) else {
                 continue;
             };
-            if hit.normal.y.abs() > 0.45 {
+            if hit.normal.y.abs() > 0.45 || (-hit.normal).dot(dir) < 0.8 {
                 continue;
             }
             let s = seed.wrapping_add(ray_i as u32 * 41);
@@ -126,15 +126,19 @@ impl GroundFireSystem {
         for (i, &(pos, strength)) in sites.iter().enumerate() {
             let mut covered_mask = 0u8;
             for (j, &(other, _)) in sites.iter().enumerate() {
-                if i == j || (other.y - pos.y).abs() > 14.0 {
+                if i == j || (other.y - pos.y).abs() > 1.0 {
                     continue;
                 }
                 // Source horizontal plane: dx = other.x - pos.x, dy_src = -(other.z - pos.z)
                 let dx = other.x - pos.x;
                 let dy = -(other.z - pos.z);
                 let dist_sq = dx * dx + dy * dy;
-                if dist_sq > diam_sq || dist_sq < 1e-4 {
+                if dist_sq > diam_sq {
                     continue;
+                }
+                if dist_sq < 1e-4 {
+                    covered_mask = (1u8 << OUTLINE_SECTORS) - 1;
+                    break;
                 }
                 for s in 0..OUTLINE_SECTORS {
                     let heading = s as f32 * (std::f32::consts::TAU / OUTLINE_SECTORS as f32);

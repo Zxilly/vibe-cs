@@ -311,7 +311,7 @@ impl NativeSceneEngine {
             session.combat_fx.render_opaque_meshes(&mut pass);
         }
 
-        let needs_opaque_copy = has_water || session.fire_system.has_heat_haze();
+        let needs_opaque_copy = has_water;
         if needs_opaque_copy {
             targets.resolve_msaa_hdr(encoder);
         }

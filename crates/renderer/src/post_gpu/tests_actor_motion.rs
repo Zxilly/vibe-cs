@@ -205,6 +205,7 @@ fn actor_motion_pass_writes_per_object_mv_and_reactive_captures_smoke_and_fire()
     fsr3_inputs::run_inputs_pass(&mut enc, &gpu.device, &in_bgl, &in_pipe, &InputsPassViews {
         uniforms: &ubo,
         depth: &dv,
+        vm_depth: &dv,
         reactive_src: &fv,
         smoke_src: &sv,
         sampler: &sampler,

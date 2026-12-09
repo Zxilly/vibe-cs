@@ -509,7 +509,10 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f
         return vec4<f32>(g.rgb * g.rgb * 4.0, g.a);
     }
 
-    return vec4<f32>(0.5, 0.5, 0.5, 1.0);
+    return vec4<f32>(
+        mix(frame.ground_color.rgb, frame.sky_color.rgb, world_normal.y * 0.5 + 0.5),
+        1.0,
+    );
 }
 
 // Source 2 `HemiOctAnisoRoughness`: RG stores the hemi-octahedral encoding of `(rough_u, rough_v, 1)`,
@@ -519,14 +522,14 @@ fn decode_hemi_oct_aniso_roughness(rg: vec2<f32>) -> vec2<f32> {
     return clamp(abs(v.xy) / max(v.z, 1e-3), vec2<f32>(0.0), vec2<f32>(1.0));
 }
 
-// `csgo_weapon` `g_flPearlescentScale`: rotates the specular f0 hue around the grey axis as the view
-// grazes (Printstream / Fade / Doppler finishes). The rotation preserves f0 luminance.
-fn pearlescent_f0(f0: vec3<f32>, ndotv: f32, scale: f32) -> vec3<f32> {
-    let angle = (1.0 - ndotv) * scale * 6.2831853;
+// `csgo_weapon` `g_flPearlescentScale`: shifts albedo hue along `(1 - NdotV) * scale`
+// (matching CS2/VRF `ShiftCharacterHue` in `csgo_weapon.frag`).
+fn pearlescent_albedo(rgb: vec3<f32>, ndotv: f32, scale: f32) -> vec3<f32> {
+    let angle = (1.0 - ndotv) * scale;
     let k = vec3<f32>(0.57735027);
     let c = cos(angle);
     let s = sin(angle);
-    return max(f0 * c + cross(k, f0) * s + k * dot(k, f0) * (1.0 - c), vec3<f32>(0.0));
+    return max(rgb * c + cross(k, rgb) * s + k * dot(k, rgb) * (1.0 - c), vec3<f32>(0.0));
 }
 
 // Kajiya-Kay strand lobe along a tangent shifted toward the normal by `shift`.
@@ -961,8 +964,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         mat_opacity = cover * mat.metal_and_opacity.w;
     }
 
+    let is_opaque_actor = (flags & (FLAG_IS_CUTOUT | FLAG_IS_BLEND | FLAG_IS_ADDITIVE)) == 0u;
     let metal_from_alpha = (flags & FLAG_METAL_FROM_ALPHA) != 0u;
-    let out_alpha = select(base_tex.a * mat_opacity, mat_opacity, metal_from_alpha);
+    let out_alpha = select(
+        select(base_tex.a * mat_opacity, mat_opacity, metal_from_alpha),
+        1.0,
+        is_opaque_actor,
+    );
 
     if ((flags & FLAG_IS_CUTOUT) != 0u && out_alpha < mat.surface_params.x) {
         discard;
@@ -1195,6 +1203,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let ndotv = clamp(dot(shade_n, view_dir), 0.0, 1.0);
     let is_weapon = (flags & FLAG_IS_WEAPON) != 0u;
 
+    if (is_weapon && mat.material_extras.x != 0.0) {
+        albedo = pearlescent_albedo(albedo, ndotv, mat.material_extras.x);
+    }
+
     var base_diffuse: vec3<f32>;
     var dielectric: vec3<f32>;
     if (is_weapon) {
@@ -1209,10 +1221,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         );
         dielectric = mix(vec3<f32>(0.04), sheen, cloth);
     }
-    var f0 = mix(dielectric, albedo, metalness);
-    if (is_weapon && mat.material_extras.x > 0.0) {
-        f0 = pearlescent_f0(f0, ndotv, mat.material_extras.x);
-    }
+    let f0 = mix(dielectric, albedo, metalness);
 
     // Split-sum BRDF LUT + multiscatter + cloth energy lobe (matching 968dc392 playerMaterials.ts).
     var indirect_fresnel: vec3<f32>;
@@ -1279,9 +1288,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var visibility = probe.a;
     if (is_viewmodel) {
         let geom_ndotl = clamp(dot(geom_n, sun_dir), 0.0, 1.0);
-        visibility = min(visibility, sample_sun_shadow_csm(world_pos, geom_n, in.clip_pos.xy));
         visibility = visibility * sample_viewmodel_sun_shadow(in.vm_sun_clip, geom_ndotl, in.clip_pos.xy, d_vm_dx, d_vm_dy);
-        visibility = visibility * evaluate_smoke_sun_occlusion(world_pos);
     } else {
         visibility = min(visibility, sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy));
         visibility = visibility * evaluate_smoke_sun_occlusion(in.world_pos);
@@ -1344,10 +1351,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
         let sun_energy = frame.sun_color.rgb * visibility;
         if (is_weapon) {
-            let r_sum = roughness_axes.x + roughness_axes.y;
-            let r_sum2 = r_sum * r_sum;
-            let comp = vec3<f32>(1.0) + f0 * (r_sum2 * r_sum2 * ndotv * 0.125);
-            direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl * comp * ao) * sun_energy;
+            direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl * ao) * sun_energy;
         } else if (is_viewmodel && (flags & FLAG_HAS_SKIN_SSS) != 0u) {
             direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;
         } else {
@@ -1398,12 +1402,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
     }
 
-    if ((flags & FLAG_IS_STATTRAK) != 0u) {
-        // Only boost emissive LED digit texels so dark StatTrak housing stays unlifted.
-        let led_peak = max(albedo.r, max(albedo.g, albedo.b));
-        let led_mask = smoothstep(0.12, 0.35, led_peak);
-        outgoing = max(outgoing, albedo * (1.35 * led_mask));
-    }
     if (!is_viewmodel) {
         outgoing = apply_actor_map_fog(outgoing, world_pos, frame.eye_pos.xyz);
     }

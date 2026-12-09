@@ -41,10 +41,10 @@ impl VolumetricSmokeSystem {
             if visible.len() >= MAX_SMOKE_CLOUDS {
                 break;
             }
-            // Networked CS2 `smoke_field` keyframes already encode dissipation density and
-            // `cloud.opacity` carries replay fade; avoid double-fading 2.2s early.
+            // Networked CS2 `smoke_field` keyframes already encode bloom/dissipation density and
+            // `cloud.opacity` carries replay fade (`smokeVolume.ts`).
             let lifecycle = if cloud.curr_voxels.is_some() {
-                smoothstep(0.0, 0.25, cloud.age_sec)
+                1.0
             } else {
                 smoke_lifecycle_opacity(cloud.age_sec, cloud.duration_sec)
             };
@@ -160,14 +160,13 @@ impl VolumetricSmokeSystem {
             let world_min = origin_world + aabb_min;
             let world_max = origin_world + aabb_max;
             let dye = cloud.custom_dye.unwrap_or_else(|| cloud.team.dye_rgb());
-            let dye_strength = 0.50 * smoothstep(0.0, 2.5, cloud.age_sec).max(0.25);
 
             self.gpu_clouds[out_idx] = SmokeCloudGpu {
                 origin_slot: [origin_world.x, origin_world.y, origin_world.z, slot as f32],
                 aabb_min: [world_min.x, world_min.y, world_min.z, field_mix],
                 aabb_max: [world_max.x, world_max.y, world_max.z, opacity],
                 state: [cloud.age_sec, cloud.radius.max(32.0), 1.0, cloud.clock_sec],
-                dye_color: [dye[0], dye[1], dye[2], dye_strength],
+                dye_color: [dye[0], dye[1], dye[2], 0.4],
                 light_flags: [
                     if has_light_probe { 1.0 } else { 0.0 },
                     if has_networked_field { 1.0 } else { 0.0 },

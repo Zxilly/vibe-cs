@@ -21,8 +21,6 @@ mod types;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod tests_lighting;
-#[cfg(test)]
 mod tests_occlusion;
 
 use std::collections::{HashMap, VecDeque};
@@ -31,7 +29,8 @@ use glam::Vec3;
 use vibe_cs_source_assets::NativeActorProbes;
 
 use types::{
-    CachedSlotVoxels, CpuCloudSlot, DEFAULT_BULLET_RECLOSE_SEC, HalfResTargets, SmokeCloudGpu,
+    CachedSlotVoxels, CpuCloudSlot, DEFAULT_BULLET_RECLOSE_SEC, HalfResTargets,
+    SMOKE_BULLET_RADIUS, SmokeCloudGpu,
 };
 
 pub use lighting::{bake_smoke_light, f16_to_f32, f32_to_f16};
@@ -195,7 +194,7 @@ impl VolumetricSmokeSystem {
         self.bullet_tunnels.push(SmokeBulletTunnel {
             start_world,
             end_world,
-            radius: radius.max(6.0),
+            radius: if radius > 0.0 { radius } else { SMOKE_BULLET_RADIUS },
             age_sec: 0.0,
             duration_sec: if duration_sec > 0.0 {
                 duration_sec

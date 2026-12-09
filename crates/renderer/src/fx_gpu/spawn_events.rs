@@ -15,8 +15,8 @@ impl CombatFxSystem {
         let dir = if dir.length_squared() > 0.5 { dir } else { Vec3::Y };
         let (t, b) = ortho_basis(dir);
 
-        // Blood spray plumes.
-        let count = if ev.headshot { 4 } else { 3 };
+        // Blood spray drops (`COMBAT_FX_CONFIG.hit`: bloodDropCount 7, headMistDurationSeconds 0.15, dinkSparkCount 7).
+        let count = 7u32;
         for i in 0..count {
             let s = ev.seed.wrapping_add(i * 37);
             let vel = dir * (48.0 + hash01(s) * 62.0)
@@ -28,9 +28,9 @@ impl CombatFxSystem {
                 gravity: 220.0,
                 drag: 2.2,
                 age: 0.0,
-                life: 0.28 + hash01(s ^ 7) * 0.18,
-                size_start: 5.0 + (ev.damage / 50.0).clamp(0.0, 3.0),
-                size_end: 14.0 + (ev.damage / 20.0).clamp(0.0, 6.0),
+                life: 0.24 + hash01(s ^ 7) * 0.14,
+                size_start: 4.0 + (ev.damage / 50.0).clamp(0.0, 2.5),
+                size_end: 11.0 + (ev.damage / 25.0).clamp(0.0, 5.0),
                 roll: hash01(s ^ 9) * std::f32::consts::TAU,
                 spin: (hash01(s ^ 0x0B) - 0.5) * 4.0,
                 color: [0.58, 0.03, 0.025, 0.88],
@@ -51,9 +51,9 @@ impl CombatFxSystem {
                 vel: dir * 24.0 + Vec3::Y * 14.0,
                 gravity: 60.0,
                 drag: 3.0,
-                life: 0.36,
+                life: 0.15,
                 size_start: 8.0,
-                size_end: 24.0,
+                size_end: 22.0,
                 roll: hash01(ev.seed ^ 0xAA) * std::f32::consts::TAU,
                 spin: 1.5,
                 color: [0.72, 0.04, 0.03, 0.86],
@@ -70,7 +70,7 @@ impl CombatFxSystem {
                 -dir,
                 t,
                 b,
-                9,
+                7,
                 [4.2, 3.2, 1.5],
                 ev.seed ^ 0xD14C,
             );
@@ -91,34 +91,54 @@ impl CombatFxSystem {
     pub(super) fn spawn_grenade_detonate_fx(&mut self, ev: &GrenadeDetonateEvent) {
         match ev.kind {
             GrenadeKind::HeGrenade => {
-                // Bright core flare + anamorphic lens streak + fireball flame + dark smoke shockwave.
-                let flare_life = range_sample(
-                    self.profiles.get("heFlare").and_then(|p| p.life),
-                    [0.20, 0.30],
-                    ev.seed,
-                );
+                // Drive HE flare, brief core, lens streak, ground burst, and fireball from parsed
+                // `.vpcf_c` ParticleProfiles + VPK sheets (`heFlare`, `heBriefFlare`, `heLens`, `heCore`, `heGround`).
+                let flare_p = self.profiles.get("heFlare");
+                let flare_life = range_sample(flare_p.and_then(|p| p.life), [0.20, 0.30], ev.seed);
+                let flare_r = range_sample(flare_p.and_then(|p| p.radius), [75.0, 120.0], ev.seed ^ 0x11);
+                let flare_gain = flare_p.and_then(|p| p.overbright).unwrap_or(4.0);
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 16.0,
                     life: flare_life,
-                    size_start: 75.0,
-                    size_end: 185.0,
-                    color: [5.5, 3.1, 1.2, 1.0],
+                    size_start: flare_r,
+                    size_end: flare_r * 2.2,
+                    color: [flare_gain, flare_gain * 0.56, flare_gain * 0.22, 1.0],
                     sheet: SheetId::HeFlare,
                     additive: true,
                     soft_depth: 18.0,
                     ..Default::default()
                 });
+                let brief_p = self.profiles.get("heBriefFlare");
+                let brief_life = range_sample(brief_p.and_then(|p| p.life), [0.06, 0.10], ev.seed ^ 0x13);
+                let brief_r = range_sample(brief_p.and_then(|p| p.radius), [55.0, 85.0], ev.seed ^ 0x17);
+                self.particles.push(ActiveParticle {
+                    pos: ev.position_world + Vec3::Y * 16.0,
+                    life: brief_life,
+                    size_start: brief_r,
+                    size_end: brief_r * 1.5,
+                    color: [6.0, 3.8, 1.6, 1.0],
+                    sheet: SheetId::HeFlare,
+                    additive: true,
+                    soft_depth: 12.0,
+                    ..Default::default()
+                });
+                let lens_p = self.profiles.get("heLens");
+                let lens_life = range_sample(lens_p.and_then(|p| p.life), [0.18, 0.26], ev.seed ^ 0x19);
+                let lens_r = range_sample(lens_p.and_then(|p| p.radius), [110.0, 180.0], ev.seed ^ 0x1D);
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 18.0,
-                    life: 0.24,
-                    size_start: 110.0,
-                    size_end: 260.0,
+                    life: lens_life,
+                    size_start: lens_r,
+                    size_end: lens_r * 2.1,
                     color: [4.2, 2.2, 0.85, 0.9],
                     sheet: SheetId::HeLens,
                     additive: true,
                     soft_depth: 12.0,
                     ..Default::default()
                 });
+                let core_p = self.profiles.get("heCore");
+                let core_life = range_sample(core_p.and_then(|p| p.life), [0.45, 0.70], ev.seed ^ 0x21);
+                let core_r = range_sample(core_p.and_then(|p| p.radius), [34.0, 52.0], ev.seed ^ 0x25);
                 // Fireball flame plumes.
                 for i in 0..5u32 {
                     let s = ev.seed.wrapping_add(i * 53);
@@ -129,9 +149,9 @@ impl CombatFxSystem {
                         vel: Vec3::new(ang.cos() * 55.0, 85.0 + hash01(s ^ 3) * 65.0, ang.sin() * 55.0),
                         gravity: 25.0,
                         drag: 2.2,
-                        life: 0.55 + hash01(s ^ 5) * 0.25,
-                        size_start: 34.0,
-                        size_end: 82.0,
+                        life: core_life * (0.85 + hash01(s ^ 5) * 0.3),
+                        size_start: core_r,
+                        size_end: core_r * 2.3,
                         roll: hash01(s ^ 7) * std::f32::consts::TAU,
                         spin: (hash01(s ^ 9) - 0.5) * 2.5,
                         color: [3.2, 1.35, 0.35, 0.92],
@@ -142,7 +162,9 @@ impl CombatFxSystem {
                         ..Default::default()
                     });
                 }
-                // Dark HE blast smoke plumes.
+                // Dark HE blast smoke plumes & ground dust burst (`heGround`).
+                let ground_p = self.profiles.get("heGround");
+                let ground_life = range_sample(ground_p.and_then(|p| p.life), [1.4, 2.2], ev.seed ^ 0x29);
                 for i in 0..7u32 {
                     let s = ev.seed.wrapping_add(200 + i * 31);
                     let ang = hash01(s) * std::f32::consts::TAU;
@@ -151,7 +173,7 @@ impl CombatFxSystem {
                         vel: Vec3::new(ang.cos() * 80.0, 65.0 + hash01(s ^ 3) * 55.0, ang.sin() * 80.0),
                         gravity: -15.0,
                         drag: 1.9,
-                        life: 1.65 + hash01(s ^ 5) * 0.75,
+                        life: ground_life * (0.85 + hash01(s ^ 5) * 0.3),
                         size_start: 38.0,
                         size_end: 118.0,
                         roll: hash01(s ^ 7) * std::f32::consts::TAU,
@@ -165,19 +187,6 @@ impl CombatFxSystem {
                     });
                 }
                 self.spawn_he_debris_and_shockwave(ev.position_world, ev.seed);
-                // Shockwave ring on the ground.
-                self.particles.push(ActiveParticle {
-                    pos: ev.position_world + Vec3::Y * 4.0,
-                    life: 0.35,
-                    size_start: 16.0,
-                    size_end: 175.0,
-                    color: [2.2, 1.3, 0.65, 0.75],
-                    sheet: SheetId::Procedural,
-                    additive: true,
-                    mode: 3.0,
-                    ground_aligned: true,
-                    ..Default::default()
-                });
                 self.point_lights.push(DynamicPointLight {
                     center_world: ev.position_world + Vec3::Y * 20.0,
                     color: [1.0, 0.48, 0.15],
@@ -186,26 +195,29 @@ impl CombatFxSystem {
                 });
             }
             GrenadeKind::Flashbang => {
+                let flash_p = self.profiles.get("flash");
+                let flash_life = range_sample(flash_p.and_then(|p| p.life), [0.18, 0.26], ev.seed);
+                let flash_r = range_sample(flash_p.and_then(|p| p.radius), [48.0, 96.0], ev.seed ^ 0x15);
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world,
-                    life: 0.22,
-                    size_start: 48.0,
-                    size_end: 190.0,
+                    life: flash_life,
+                    size_start: flash_r,
+                    size_end: flash_r * 3.0,
                     color: [7.5, 8.0, 9.5, 1.0],
-                    sheet: SheetId::HeFlare,
+                    sheet: SheetId::FlashSprite,
                     additive: true,
                     soft_depth: 16.0,
                     ..Default::default()
                 });
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world,
-                    life: 0.28,
-                    size_start: 18.0,
-                    size_end: 140.0,
+                    life: flash_life * 0.85,
+                    size_start: flash_r * 1.4,
+                    size_end: flash_r * 3.6,
                     color: [4.5, 5.2, 6.5, 0.85],
-                    sheet: SheetId::Procedural,
+                    sheet: SheetId::HeLens,
                     additive: true,
-                    mode: 3.0,
+                    soft_depth: 12.0,
                     ..Default::default()
                 });
                 self.point_lights.push(DynamicPointLight {
@@ -247,11 +259,13 @@ impl CombatFxSystem {
     }
 
     pub(super) fn spawn_c4_explosion_fx(&mut self, pos: Vec3, seed: u32) {
+        // Matches `08e0becc:worldDynamics.ts::C4_CONFIG.detonation` (`flashBaseSize: 94`,
+        // `flashGrowth: 130`, `groundBaseSize: 56`, `groundGrowth: 515`, `detonationSeconds: 0.65`).
         self.particles.push(ActiveParticle {
             pos: pos + Vec3::Y * 24.0,
             life: 0.65,
-            size_start: 110.0,
-            size_end: 360.0,
+            size_start: 94.0,
+            size_end: 224.0,
             color: [9.0, 4.2, 1.4, 1.0],
             sheet: SheetId::HeFlare,
             additive: true,
@@ -262,11 +276,10 @@ impl CombatFxSystem {
             pos: pos + Vec3::Y * 2.0,
             life: 0.65,
             size_start: 56.0,
-            size_end: 515.0,
+            size_end: 571.0,
             color: [4.0, 1.8, 0.65, 0.9],
-            sheet: SheetId::Procedural,
+            sheet: SheetId::HeLens,
             additive: true,
-            mode: 3.0,
             ground_aligned: true,
             ..Default::default()
         });

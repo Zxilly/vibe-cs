@@ -25,12 +25,14 @@ fn he_blast_shake_angles_only_shake_nearby_recent_he_detonations() {
         grenade: "hegrenade".to_owned(),
         position: [0.0, 0.0, 0.0],
         team: None,
+        extinguished_tick: None,
     };
     let smoke = RenderCombatEvent::GrenadeDetonate {
         tick: 1000.0,
         grenade: "smokegrenade".to_owned(),
         position: [0.0, 0.0, 0.0],
         team: None,
+        extinguished_tick: None,
     };
     let eye = Vec3::new(0.0, 64.0, 0.0);
     let shaking = he_blast_shake_angles(eye, std::slice::from_ref(&he), 1003.0, 64.0);

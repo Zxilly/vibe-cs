@@ -166,8 +166,8 @@ export function useNativeScene3DViewport({
     [frames, rounds],
   );
   const roundDecalBuckets = useMemo(
-    () => buildRoundDecalBuckets(rounds, bulletTraces, heDetonations, replayEvents, bombTransitions),
-    [rounds, bulletTraces, heDetonations, replayEvents, bombTransitions],
+    () => buildRoundDecalBuckets(rounds, bulletTraces, heDetonations, replayEvents, bombTransitions, frames),
+    [rounds, bulletTraces, heDetonations, replayEvents, bombTransitions, frames],
   );
   const roundDecalCacheRef = useRef<RoundDecalCache>({
     roundKey: -2,
@@ -194,6 +194,7 @@ export function useNativeScene3DViewport({
     cameraAspectRatio,
     tick,
     readTick,
+    playing,
     tickRate,
     mode,
     selectedPlayerId,
@@ -222,6 +223,7 @@ export function useNativeScene3DViewport({
       cameraAspectRatio,
       tick,
       readTick,
+      playing,
       tickRate,
       mode,
       selectedPlayerId,
@@ -287,7 +289,12 @@ export function useNativeScene3DViewport({
     if (!snapshotDirtyRef.current) return null;
     snapshotDirtyRef.current = false;
     const s = stateRef.current;
-    const currentTick = pendingSnapshotTickRef.current ?? s.readTick?.() ?? s.tick;
+    const live = s.readTick?.();
+    const pending = pendingSnapshotTickRef.current;
+    const currentTick =
+      s.playing && live !== undefined
+        ? live
+        : (pending ?? live ?? s.tick);
     pendingSnapshotTickRef.current = null;
     lastPushedTickRef.current = currentTick;
     pendingPresentedTickRef.current = currentTick;
@@ -339,14 +346,27 @@ export function useNativeScene3DViewport({
     [api, requestRender],
   );
 
+  // Sync non-playback tick updates (paused scrub, step, initial mount, or callers without readTick).
+  // While actively playing with a live rAF clock (`readTick`), React's 30 Hz `tick` prop lags behind
+  // `liveTick.current`; pushing that stale `tick` would jump backward 30x/sec and reset Rust
+  // `PlayerAnimManager` gait/action state on every React commit.
   useEffect(() => {
     if (!active || loadingMap) return;
+    if (playing && stateRef.current.readTick !== null) return;
     pushFrame(tick);
+  }, [active, loadingMap, playing, pushFrame, tick]);
+
+  // Sync explicit seeks and scene configuration/data changes immediately using the freshest tick.
+  useEffect(() => {
+    if (!active || loadingMap) return;
+    const s = stateRef.current;
+    const nextTick = playing && s.readTick !== null ? s.readTick() : s.tick;
+    pushFrame(nextTick);
   }, [
     active,
     loadingMap,
+    playing,
     pushFrame,
-    tick,
     seekRevision,
     frames,
     bulletTraces,

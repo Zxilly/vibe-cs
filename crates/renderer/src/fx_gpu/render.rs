@@ -1,16 +1,16 @@
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Vec3};
 
 use super::{
     CombatFxSystem,
     geometry::{c4_led_blink_pulse, smoothstep},
-    pipeline::{FxFrameUniforms, FxMeshInstance, FxSpriteVertex},
+    pipeline::{FxFrameUniforms, FxMeshInstance},
     sprite_sheet::{
         append_barrel_aligned_quad, append_billboard_quad, append_oriented_quad,
         append_tapered_ribbon_quad,
     },
     types::{
-        DrawBatch, FxRenderParams, GrenadeKind, MAX_MESH_INSTANCES, MAX_SPRITE_QUADS, SHEET_COUNT,
-        SheetId, StaticMeshGpu,
+        DrawBatch, FxRenderParams, MAX_MESH_INSTANCES, MAX_SPRITE_QUADS, SHEET_COUNT, SheetId,
+        StaticMeshGpu,
     },
 };
 
@@ -102,12 +102,7 @@ impl CombatFxSystem {
                     let fade = 1.0 - smoothstep(0.65, 1.0, t);
                     let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
                     let uv = self.sheets[sheet_idx].uv_at_seq(p.seq_seed, t);
-                    let extra = if (p.mode - 3.0).abs() < 0.1 {
-                        0.15 + 0.72 * t
-                    } else {
-                        0.0
-                    };
-                    let vp = [p.soft_depth, p.mode, p.lit_factor, extra];
+                    let vp = [p.soft_depth, p.mode, p.lit_factor, 0.0];
                     if p.velocity_streak > 0.0 && p.vel.length_squared() > 1.0 {
                         let tail = p.pos - p.vel * p.velocity_streak;
                         append_tapered_ribbon_quad(
@@ -163,12 +158,9 @@ impl CombatFxSystem {
                     }
                 }
 
-                // Append bullet tracers, grenade ribbon trails & C4 LED/cookie in their additive sheets.
+                // Append bullet tracers & C4 LED/cookie in their additive sheets.
                 if additive && sheet_idx == SheetId::Tracer as usize {
                     self.append_tracer_quads(params.eye_pos);
-                }
-                if additive && sheet_idx == SheetId::Procedural as usize {
-                    self.append_ribbon_quads(params.eye_pos);
                 }
                 if additive && sheet_idx == SheetId::C4Led as usize {
                     self.append_c4_led_quad(params.camera_right, params.camera_up);
@@ -202,10 +194,9 @@ impl CombatFxSystem {
             );
         }
 
-        // 2) Pack instanced 3D mesh transforms (casings, mags, flying grenades, debris).
+        // 2) Pack instanced 3D mesh transforms (casings, mags, debris; flying grenades use VPK world models).
         self.casing_instances.clear();
         self.mag_instances.clear();
-        self.grenade_instances.clear();
         self.debris_instances.clear();
 
         for b in &self.casings_and_mags {
@@ -223,21 +214,6 @@ impl CombatFxSystem {
             }
         }
 
-        for g in &self.flying_grenades {
-            let spin = Quat::from_euler(
-                glam::EulerRot::XYZ,
-                g.age_sec * 9.5,
-                g.age_sec * 6.2,
-                g.age_sec * 4.1,
-            );
-            let mat = Mat4::from_scale_rotation_translation(Vec3::ONE, spin, g.position_world);
-            self.grenade_instances.push(FxMeshInstance {
-                model: mat.to_cols_array_2d(),
-                color: g.kind.mesh_color(),
-                material: [0.55, 0.38, 0.05, 0.0],
-            });
-        }
-
         for d in &self.debris_shards {
             let fade = 1.0 - smoothstep((d.life - 0.5).max(0.0), d.life, d.age);
             let mat = Mat4::from_scale_rotation_translation(d.scale, d.rot, d.pos);
@@ -249,87 +225,15 @@ impl CombatFxSystem {
         }
 
         let mut all_instances = Vec::with_capacity(
-            self.casing_instances.len()
-                + self.mag_instances.len()
-                + self.grenade_instances.len()
-                + self.debris_instances.len(),
+            self.casing_instances.len() + self.mag_instances.len() + self.debris_instances.len(),
         );
         all_instances.extend_from_slice(&self.casing_instances);
         all_instances.extend_from_slice(&self.mag_instances);
-        all_instances.extend_from_slice(&self.grenade_instances);
         all_instances.extend_from_slice(&self.debris_instances);
         all_instances.truncate(MAX_MESH_INSTANCES);
 
         if !all_instances.is_empty() {
             queue.write_buffer(&self.instance_buf, 0, bytemuck::cast_slice(&all_instances));
-        }
-    }
-
-    fn append_ribbon_quads(&mut self, eye_pos: Vec3) {
-        for ribbon in self.ribbons.values() {
-            let n = ribbon.points.len();
-            if n < 2 {
-                continue;
-            }
-            let base_rgb = match ribbon.kind {
-                GrenadeKind::Molotov | GrenadeKind::Incendiary => [2.2, 0.68, 0.14],
-                _ if ribbon.team_ct => [0.42, 0.78, 1.35],
-                _ => [1.35, 0.86, 0.36],
-            };
-            for i in 0..(n - 1) {
-                if self.cpu_sprite_indices.len() / 6 >= MAX_SPRITE_QUADS {
-                    break;
-                }
-                let p0 = ribbon.points[i].0;
-                let p1 = ribbon.points[i + 1].0;
-                let seg = p1 - p0;
-                if seg.length_squared() < 1e-3 {
-                    continue;
-                }
-                let mid = (p0 + p1) * 0.5;
-                let to_cam = (eye_pos - mid).normalize_or_zero();
-                let side = seg.cross(to_cam).normalize_or_zero();
-                if side.length_squared() < 0.25 {
-                    continue;
-                }
-                let t0 = i as f32 / (n - 1) as f32;
-                let t1 = (i + 1) as f32 / (n - 1) as f32;
-                let w0 = 0.8 + 2.4 * t0;
-                let w1 = 0.8 + 2.4 * t1;
-                let a0 = t0 * 0.52;
-                let a1 = t1 * 0.52;
-
-                let base = self.cpu_sprite_verts.len() as u32;
-                let params = [0.0, 2.0, 0.0, 0.0];
-                let c0 = [base_rgb[0], base_rgb[1], base_rgb[2], a0];
-                let c1 = [base_rgb[0], base_rgb[1], base_rgb[2], a1];
-                self.cpu_sprite_verts.push(FxSpriteVertex {
-                    pos: (p0 - side * w0).to_array(),
-                    uv: [t0, 0.0],
-                    color: c0,
-                    params,
-                });
-                self.cpu_sprite_verts.push(FxSpriteVertex {
-                    pos: (p0 + side * w0).to_array(),
-                    uv: [t0, 1.0],
-                    color: c0,
-                    params,
-                });
-                self.cpu_sprite_verts.push(FxSpriteVertex {
-                    pos: (p1 + side * w1).to_array(),
-                    uv: [t1, 1.0],
-                    color: c1,
-                    params,
-                });
-                self.cpu_sprite_verts.push(FxSpriteVertex {
-                    pos: (p1 - side * w1).to_array(),
-                    uv: [t1, 0.0],
-                    color: c1,
-                    params,
-                });
-                self.cpu_sprite_indices
-                    .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-            }
         }
     }
 
@@ -386,10 +290,9 @@ impl CombatFxSystem {
             return;
         };
         let mut inst_cursor = 0u32;
-        let mesh_groups: [(&StaticMeshGpu, usize); 4] = [
+        let mesh_groups: [(&StaticMeshGpu, usize); 3] = [
             (&self.casing_mesh, self.casing_instances.len()),
             (&self.mag_mesh, self.mag_instances.len()),
-            (&self.grenade_mesh, self.grenade_instances.len()),
             (&self.debris_mesh, self.debris_instances.len()),
         ];
         let any_mesh = mesh_groups.iter().any(|(_, c)| *c > 0);

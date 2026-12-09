@@ -1,10 +1,9 @@
-// Unified CS2 Combat FX, Ground Fire, Ribbon Trails, and Instanced 3D Projectile/Debris shader.
+// Unified CS2 Combat FX, Ground Fire, and Instanced 3D Casing/Debris shader.
 //
 // Entry points:
-// - `vs_sprite` / `fs_sprite`: soft-depth animated sprite-sheet billboards, additive/alpha fire
-//   & combat particles, procedural flares/rings, and grenade ribbon trails.
-// - `vs_mesh` / `fs_mesh`: shaded 3D instanced brass shell casings, dropped magazines,
-//   spinning flying grenades, and 90Hz breakable prop debris shards.
+// - `vs_sprite` / `fs_sprite`: soft-depth animated VPK sprite-sheet billboards & additive tracers.
+// - `vs_mesh` / `fs_mesh`: shaded opaque 3D instanced brass shell casings, dropped magazines,
+//   and 90Hz breakable prop debris shards.
 
 struct FxFrameUniforms {
     view_proj: mat4x4<f32>,
@@ -29,9 +28,9 @@ struct SpriteVertex {
     @location(1) uv: vec2<f32>,
     @location(2) color: vec4<f32>,
     // x = soft_depth_range (0 disables soft fade)
-    // y = mode (0 = textured sprite, 1 = procedural radial glow, 2 = ribbon trail, 3 = shockwave ring)
+    // y = mode (0 = VPK sprite texture, 1 = procedural fallback radial glow when VPK absent)
     // z = lit_factor (0 = emissive/unlit, 1 = hemisphere+sun lit smoke/dust/blood)
-    // w = radial_feather / extra
+    // w = reserved
     @location(3) params: vec4<f32>,
 };
 
@@ -72,24 +71,12 @@ fn fs_sprite(in: SpriteOut) -> @location(0) vec4<f32> {
     var tex_rgba: vec4<f32>;
 
     if (mode == 1u) {
-        // Procedural radial hot core + soft halo (flares, C4 LED, sparks, muzzle core).
+        // Fallback radial glow when VPK sprite sheets are absent in headless tests.
         let d = length(in.uv - vec2<f32>(0.5)) * 2.0;
         let core = exp(-d * d * 7.5);
         let halo = exp(-d * d * 2.2) * 0.45;
         let intensity = clamp(core + halo, 0.0, 1.0) * (1.0 - smoothstep(0.75, 1.0, d));
         tex_rgba = vec4<f32>(vec3<f32>(1.0), intensity);
-    } else if (mode == 2u) {
-        // Tapered grenade/tracer ribbon trail (u = along trail, v = across ribbon).
-        let across = abs(in.uv.y - 0.5) * 2.0;
-        let edge = 1.0 - smoothstep(0.25, 1.0, across);
-        let core = exp(-across * across * 5.0);
-        tex_rgba = vec4<f32>(vec3<f32>(0.75 + 0.25 * core), edge);
-    } else if (mode == 3u) {
-        // Expanding thin shockwave / water ripple ring.
-        let d = length(in.uv - vec2<f32>(0.5)) * 2.0;
-        let ring_r = clamp(in.params.w, 0.1, 0.92);
-        let ring = exp(-pow((d - ring_r) * 10.0, 2.0)) * (1.0 - smoothstep(0.92, 1.0, d));
-        tex_rgba = vec4<f32>(vec3<f32>(1.0), ring);
     } else {
         tex_rgba = textureSample(sprite_tex, fx_sampler, in.uv);
     }
@@ -188,5 +175,5 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let diffuse = diff_color * (hemi * 0.65 + frame.sun_color.rgb * (ndotl * 0.85));
     let specular = spec_color * (frame.sun_color.rgb * spec_term * 1.4 + hemi * fresnel * 0.6);
     let lit = diffuse + specular + in.color.rgb * emissive;
-    return vec4<f32>(lit, in.color.a);
+    return vec4<f32>(lit, 1.0);
 }

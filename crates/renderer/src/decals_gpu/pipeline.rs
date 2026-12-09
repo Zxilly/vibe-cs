@@ -1,12 +1,11 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use vibe_cs_source_assets::NativeUtilitySprites;
 
 use super::{
     WorldDecalSystem,
     textures::{
-        FallbackDecalTex, make_blood_fallback_rgba, make_modulate_bullet_rgba,
-        make_modulate_scorch_rgba, make_radial_rgba, tex_2d_entry, upload_decal_tex,
+        PLACEHOLDER_DECAL_RGBA, PLACEHOLDER_NORMAL_RGBA, tex_2d_entry, upload_decal_tex,
         upload_native_texture_2d, upload_rgba_2d,
     },
     types::{
@@ -25,54 +24,12 @@ impl WorldDecalSystem {
         let device = &gpu.device;
         let queue = &gpu.queue;
         // Concrete and wood `csgo_decalmodulate` textures author neutral gray at linear byte 128.
-        let concrete = upload_decal_tex(
-            device,
-            queue,
-            &sprites.concrete_decal,
-            false,
-            gpu.has_bc_compression,
-            FallbackDecalTex::ModulateBullet,
-        );
-        let wood = upload_decal_tex(
-            device,
-            queue,
-            &sprites.wood_decal,
-            false,
-            gpu.has_bc_compression,
-            FallbackDecalTex::ModulateBullet,
-        );
-        let metal = upload_decal_tex(
-            device,
-            queue,
-            &sprites.metal_decal,
-            true,
-            gpu.has_bc_compression,
-            FallbackDecalTex::AlphaBullet,
-        );
-        let he_scorch = upload_decal_tex(
-            device,
-            queue,
-            &sprites.he_scorch,
-            true,
-            gpu.has_bc_compression,
-            FallbackDecalTex::ModulateScorch,
-        );
-        let molo_scorch = upload_decal_tex(
-            device,
-            queue,
-            &sprites.molotov_scorch,
-            true,
-            gpu.has_bc_compression,
-            FallbackDecalTex::ModulateScorch,
-        );
-        let blood_albedo = upload_decal_tex(
-            device,
-            queue,
-            &sprites.blood_decal_albedo,
-            true,
-            gpu.has_bc_compression,
-            FallbackDecalTex::BloodAlbedo,
-        );
+        let concrete = upload_decal_tex(device, queue, &sprites.concrete_decal, false, gpu.has_bc_compression);
+        let wood = upload_decal_tex(device, queue, &sprites.wood_decal, false, gpu.has_bc_compression);
+        let metal = upload_decal_tex(device, queue, &sprites.metal_decal, true, gpu.has_bc_compression);
+        let he_scorch = upload_decal_tex(device, queue, &sprites.he_scorch, true, gpu.has_bc_compression);
+        let molo_scorch = upload_decal_tex(device, queue, &sprites.molotov_scorch, true, gpu.has_bc_compression);
+        let blood_albedo = upload_decal_tex(device, queue, &sprites.blood_decal_albedo, true, gpu.has_bc_compression);
         let (blood_normal, has_blood_normal) = match upload_native_texture_2d(
             device,
             queue,
@@ -82,14 +39,7 @@ impl WorldDecalSystem {
         ) {
             Some(view) => (view, true),
             None => (
-                upload_rgba_2d(
-                    device,
-                    queue,
-                    16,
-                    16,
-                    &[128u8, 128, 38, 255].repeat(16 * 16),
-                    false,
-                ),
+                upload_rgba_2d(device, queue, 1, 1, &PLACEHOLDER_NORMAL_RGBA, false),
                 false,
             ),
         };
@@ -110,23 +60,18 @@ impl WorldDecalSystem {
         )
     }
 
-    /// Creates a decal renderer with procedural fallback textures (for headless tests or no-VPK fallback).
+    /// Creates a decal renderer with 1x1 neutral transparent placeholders matching
+    /// `08e0becc:worldDecals.ts::createDecalPlaceholders` (used before VPK decal sprites load).
     pub fn new_procedural(gpu: &GpuContext, sample_count: u32) -> Self {
         let device = &gpu.device;
         let queue = &gpu.queue;
-        let mod_bullet_rgba = make_modulate_bullet_rgba(32);
-        let alpha_bullet_rgba = make_radial_rgba(32, [58, 60, 64], 225);
-        let scorch_rgba = make_modulate_scorch_rgba(32);
-        let blood_rgba = make_blood_fallback_rgba(32, [110, 12, 10]);
-        let flat_oct_norm = [128u8, 128, 38, 255].repeat(32 * 32);
-
-        let concrete = upload_rgba_2d(device, queue, 32, 32, &mod_bullet_rgba, false);
-        let wood = upload_rgba_2d(device, queue, 32, 32, &mod_bullet_rgba, false);
-        let metal = upload_rgba_2d(device, queue, 32, 32, &alpha_bullet_rgba, true);
-        let he_scorch = upload_rgba_2d(device, queue, 32, 32, &scorch_rgba, true);
-        let molo_scorch = upload_rgba_2d(device, queue, 32, 32, &scorch_rgba, true);
-        let blood_albedo = upload_rgba_2d(device, queue, 32, 32, &blood_rgba, true);
-        let blood_normal = upload_rgba_2d(device, queue, 32, 32, &flat_oct_norm, false);
+        let concrete = upload_rgba_2d(device, queue, 1, 1, &PLACEHOLDER_DECAL_RGBA, false);
+        let wood = upload_rgba_2d(device, queue, 1, 1, &PLACEHOLDER_DECAL_RGBA, false);
+        let metal = upload_rgba_2d(device, queue, 1, 1, &PLACEHOLDER_DECAL_RGBA, false);
+        let he_scorch = upload_rgba_2d(device, queue, 1, 1, &PLACEHOLDER_DECAL_RGBA, false);
+        let molo_scorch = upload_rgba_2d(device, queue, 1, 1, &PLACEHOLDER_DECAL_RGBA, false);
+        let blood_albedo = upload_rgba_2d(device, queue, 1, 1, &PLACEHOLDER_DECAL_RGBA, false);
+        let blood_normal = upload_rgba_2d(device, queue, 1, 1, &PLACEHOLDER_NORMAL_RGBA, false);
 
         Self::from_views(
             gpu,
@@ -361,7 +306,9 @@ impl WorldDecalSystem {
             index_buf,
             has_blood_normal,
             bullet_ring: VecDeque::with_capacity(MAX_BULLET_DECALS),
+            bullet_keys: HashSet::new(),
             blood_ring: VecDeque::with_capacity(MAX_BLOOD_DECALS),
+            prev_blood_wall_hits: HashMap::new(),
             scorch_ring: VecDeque::with_capacity(MAX_SCORCH_DECALS),
             burn_ring: VecDeque::with_capacity(MAX_BURN_DECALS),
             burn_cells: HashSet::new(),

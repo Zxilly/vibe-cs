@@ -36,7 +36,7 @@ impl PostProcessStack {
         let has_fire_bloom = options.fire_bloom_view.is_some();
         let has_map_bloom = inputs.bloom.is_some();
         let bloom_settings = inputs.bloom.unwrap_or(NativeBloom {
-            add_strength: if has_fire_bloom { 1.0 } else { 0.25 },
+            add_strength: if has_fire_bloom { 1.0 } else { 0.0 },
             screen_strength: 0.0,
             blur_strength: 0.0,
             threshold: 1.05,
@@ -49,7 +49,7 @@ impl PostProcessStack {
         });
         let (add_s, screen_s, blur_s) = bloom_strengths(&bloom_settings);
         let strongest_bloom = add_s.max(screen_s).max(blur_s);
-        let scene_bloom_strength = if inputs.quality.bloom_enabled && (has_map_bloom || !has_fire_bloom) {
+        let scene_bloom_strength = if inputs.quality.bloom_enabled && has_map_bloom {
             strongest_bloom
         } else {
             0.0

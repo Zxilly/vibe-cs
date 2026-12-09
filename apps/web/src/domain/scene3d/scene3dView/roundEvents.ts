@@ -137,6 +137,7 @@ export function buildRoundDecalBuckets(
   heDetonations: readonly ReplayHeDetonation[],
   replayEvents: PlayerReplayEvents | undefined,
   bombTransitions: readonly BombTransition[],
+  frames: readonly ReplayFrameRecord[] = [],
 ): readonly RoundDecalBucket[] {
   const bucketCount = rounds !== undefined && rounds.length > 0 ? rounds.length : 1;
   const perRound: NativeCombatEvent[][] = Array.from({ length: bucketCount }, () => []);
@@ -224,6 +225,67 @@ export function buildRoundDecalBuckets(
         event: bt.event,
         position: bt.position,
       });
+    }
+  }
+
+  // Record molotov/incendiary flame cells into round decal buckets (`08e0becc:worldDecals.ts::infernoFootprints`)
+  // so seek/rebuild preserves extinguished molotov burns during their 34s fade window.
+  const infernoSites = new Map<
+    string,
+    {
+      endTick: number;
+      grenade: string;
+      cells: Map<string, { tick: number; position: readonly [number, number, number] }>;
+    }
+  >();
+  for (const frame of frames) {
+    for (const proj of frame.projectiles) {
+      if (proj.phase !== 'effect') continue;
+      const lower = proj.kind.toLowerCase();
+      if (!lower.includes('molotov') && !lower.includes('incendiary') && !lower.includes('inferno')) {
+        continue;
+      }
+      const siteId = proj.id || `${frame.tick}:${Math.round(proj.position[0])}`;
+      let site = infernoSites.get(siteId);
+      if (site === undefined) {
+        site = {
+          endTick: proj.end_tick ?? frame.tick,
+          grenade: lower.includes('incendiary') ? 'incendiary' : 'molotov',
+          cells: new Map(),
+        };
+        infernoSites.set(siteId, site);
+      }
+      if (proj.end_tick !== undefined) {
+        site.endTick = Math.max(site.endTick, proj.end_tick);
+      } else {
+        site.endTick = Math.max(site.endTick, frame.tick);
+      }
+      const flameList =
+        proj.flames !== undefined && proj.flames.length > 0 ? proj.flames : [proj.position];
+      for (const flame of flameList) {
+        const cellKey = `${Math.round(flame[0] / 15)},${Math.round(flame[1] / 15)},${Math.round(flame[2] / 15)}`;
+        if (!site.cells.has(cellKey)) {
+          site.cells.set(cellKey, {
+            tick: frame.tick,
+            position: [flame[0], flame[1], flame[2]],
+          });
+        }
+      }
+    }
+  }
+  for (const site of infernoSites.values()) {
+    const extTick = site.endTick + 1;
+    for (const cell of site.cells.values()) {
+      const list = targetForTick(cell.tick);
+      if (list !== null) {
+        list.push({
+          kind: 'grenadeDetonate',
+          tick: cell.tick,
+          grenade: site.grenade,
+          position: cell.position,
+          extinguishedTick: extTick,
+        });
+      }
     }
   }
 

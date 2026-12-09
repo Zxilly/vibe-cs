@@ -85,6 +85,7 @@ struct CompositeUniforms {
 @group(1) @binding(4) var lut_tex: texture_3d<f32>;
 @group(1) @binding(5) var lut_sampler: sampler;
 @group(1) @binding(6) var smoke_mask_tex: texture_2d<f32>;
+@group(1) @binding(7) var vm_depth_tex: texture_depth_2d;
 
 fn linear_to_srgb(linear_col: vec3<f32>) -> vec3<f32> {
     let clamped = max(linear_col, vec3<f32>(0.0));
@@ -141,36 +142,8 @@ fn bilateral_ao_visibility(uv_coord: vec2<f32>, exposed_hdr: vec3<f32>) -> f32 {
     );
     let weights = bilinear * dw;
     let sao_darkness = dot(weights, vec4<f32>(1.0) - vec4<f32>(a.r, b.r, c.r, d.r)) / max(0.03, dot(weights, vec4<f32>(1.0)));
-
-    // Full-res opposite-pair contact AO for tight foot/wall grounding (zero on flat planes, zero far-wall halo).
-    var contact_darkness: f32 = 0.0;
-    if (view_z > 8.0 && view_z < 520.0) {
-        let step_px = i32(clamp(round(220.0 / view_z), 1.0, 5.0));
-        let max_d = depth_size - vec2<i32>(1);
-        let offsets = array<vec2<i32>, 2>(vec2<i32>(step_px, step_px), vec2<i32>(step_px, -step_px));
-        var occ_sum: f32 = 0.0;
-        for (var i: i32 = 0; i < 2; i = i + 1) {
-            let off = offsets[i];
-            let ra = load_depth(clamp(depth_pix + off, vec2<i32>(0), max_d));
-            let rb = load_depth(clamp(depth_pix - off, vec2<i32>(0), max_d));
-            let za = comp.ao_info.x / max(1.0 - comp.ao_info.y * ra, 1e-6);
-            let zb = comp.ao_info.x / max(1.0 - comp.ao_info.y * rb, 1e-6);
-            let dz_a = view_z - za;
-            let dz_b = view_z - zb;
-            let max_close = max(dz_a, dz_b);
-            let concavity = view_z - 0.5 * (za + zb);
-            if (concavity > 0.35 && max_close < 22.0) {
-                let range_w = 1.0 - smoothstep(6.0, 22.0, max_close);
-                occ_sum = occ_sum + clamp((concavity - 0.35) / 5.5, 0.0, 1.0) * range_w;
-            }
-        }
-        let dist_fade = 1.0 - smoothstep(320.0, 520.0, view_z);
-        contact_darkness = clamp(occ_sum * 0.42 * dist_fade, 0.0, 0.65);
-    }
-
-    let darkness = max(sao_darkness, contact_darkness);
     let highlight_fade = 1.0 - smoothstep(1.25, 2.5, peak);
-    return clamp(1.0 - darkness * strength * highlight_fade, 0.0, 1.0);
+    return clamp(1.0 - sao_darkness * strength * highlight_fade, 0.0, 1.0);
 }
 
 fn lut_texel(c: vec3<i32>) -> vec3<f32> {
@@ -262,10 +235,17 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     );
     let frame_exposure = auto_exp * comp.exposure_info.y;
     scene = scene * frame_exposure;
-    // Attenuate scene-depth SAO and contact AO under resolved volumetric smoke so doorways, boxes,
-    // and players behind opaque smoke never bleed their dark AO silhouettes through the cloud.
+    // Skip world-depth SAO on POV viewmodel pixels and attenuate under resolved volumetric smoke
+    // so walls, crates, and players behind the weapon or smoke never stamp dark silhouettes onto them.
+    let vm_size = max(vec2<i32>(textureDimensions(vm_depth_tex, 0)), vec2<i32>(1));
+    let vm_pix = clamp(vec2<i32>(in.uv * vec2<f32>(vm_size)), vec2<i32>(0), vm_size - vec2<i32>(1));
+    let is_vm_pixel = textureLoad(vm_depth_tex, vm_pix, 0) < 0.9999;
     let smoke_cov = textureSampleLevel(smoke_mask_tex, hdr_sampler, in.uv, 0.0).r;
-    let ao_vis = mix(bilateral_ao_visibility(in.uv, scene), 1.0, smoothstep(0.05, 0.85, smoke_cov));
+    let ao_vis = select(
+        mix(bilateral_ao_visibility(in.uv, scene), 1.0, smoothstep(0.05, 0.85, smoke_cov)),
+        1.0,
+        is_vm_pixel,
+    );
     scene = scene * ao_vis;
 
     var exposed = scene * (1.0 - comp.bloom_weights.w);

@@ -561,12 +561,30 @@ fn parallax_shift(view_ts: vec2<f32>, no_v: f32) -> vec2<f32> {
     return view_ts * pow(clamp(no_v, 0.025, 1.0), -0.3);
 }
 
-fn parallax_interior(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>, view_dir: vec3<f32>, outside: vec3<f32>) -> ParallaxResult {
+fn parallax_interior(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>, view_dir: vec3<f32>, outside: vec3<f32>, has_normal0: bool) -> ParallaxResult {
     let tbn_p = build_tbn(world_pos, base_n, uv);
     let no_v = clamp(dot(view_dir, base_n), 0.025, 1.0);
     let shift = parallax_shift((transpose(tbn_p) * view_dir).xy, no_v);
-    let a = textureSampleBias(tex_layer1, samp_repeat, uv + shift * mat.parallax_l0.x, mat.parallax_l0.z + frame.wind_dir_extra.z);
-    let b = textureSampleBias(tex_layer2, samp_repeat, uv + shift * mat.parallax_l1.x, mat.parallax_l1.z + frame.wind_dir_extra.z).rgb;
+    var refraction = vec2<f32>(0.0);
+    var rough: f32 = 0.0;
+    if (has_normal0) {
+        let n_tex = textureSampleBias(tex_normal0, samp_repeat, uv, frame.wind_dir_extra.z).rgb;
+        let hemi = vec2<f32>(n_tex.x + n_tex.y - 1.00392163, n_tex.x - n_tex.y);
+        refraction = normalize(vec3<f32>(hemi, 1.0 - abs(hemi.x) - abs(hemi.y))).xy;
+        rough = n_tex.b;
+    }
+    let a = textureSampleBias(
+        tex_layer1,
+        samp_repeat,
+        uv + shift * mat.parallax_l0.x + refraction * mat.parallax_l0.y,
+        mix(mat.parallax_l0.z, mat.parallax_l0.w, rough) + frame.wind_dir_extra.z,
+    );
+    let b = textureSampleBias(
+        tex_layer2,
+        samp_repeat,
+        uv + shift * mat.parallax_l1.x + refraction * mat.parallax_l1.y,
+        mix(mat.parallax_l1.z, mat.parallax_l1.w, rough) + frame.wind_dir_extra.z,
+    ).rgb;
     let mask = textureSampleBias(tex_height2, samp_repeat, uv, frame.wind_dir_extra.z).r;
     var r: ParallaxResult;
     r.emission = mix(
@@ -1382,18 +1400,18 @@ fn shade_water(
     let t = frame.eye_pos.w;
     let src_xy = vec2<f32>(in.world_pos.x, -in.world_pos.z);
 
-    // Skybox edge dither fade
+    // Skybox edge dither fade (fade range stored in `water_debris_ext.w` so `water_rough.w` stays `env_brightness`).
     if ((flags1 & 512u) != 0u) {
         let auth_uv = (src_xy - mat.water_fade.xy) * mat.water_fade.zw;
         let extent = abs(auth_uv * 2.0 - vec2<f32>(1.0));
-        let fade = clamp((1.0 - max(extent.x, extent.y)) / max(mat.water_rough.w, 1e-5), 0.0, 1.0);
+        let fade = clamp((1.0 - max(extent.x, extent.y)) / max(mat.water_debris_ext.w, 1e-5), 0.0, 1.0);
         let dither = fract(52.9829189 * fract(dot(in.clip_pos.xy, vec2<f32>(0.06711056, 0.00583715))));
         if (fade < dither) { discard; }
     }
 
     var water_n = base_n;
     var wave_height: f32 = 0.0;
-    var roughness = clamp(mix(mat.water_rough.x, mat.water_rough.y, 0.5), 0.02, 0.95);
+    var roughness = clamp(mix(mat.water_rough.x, mat.water_rough.y, in.paint.r), 0.02, 0.95);
 
     if (is_flow) {
         // Dual-phase flow-map water (`csgo_water 19-4`, 1:1 with `968dc392:mapWaterShader.ts` WATER_CONFIG.flow)
@@ -1437,8 +1455,7 @@ fn shade_water(
 
         var refracted = vec3<f32>(0.0);
         if (has_opaque) {
-            let flow_scale = 0.04 / max(surf_z * 0.01, 0.35);
-            let flow_off = clamp(ts_n.xy * (mat.water_flow2.z * water_depth) * flow_scale, vec2<f32>(-0.045), vec2<f32>(0.045));
+            let flow_off = ts_n.xy * (mat.water_flow2.z * water_depth);
             var offset_uv = clamp(
                 screen_uv - flow_off,
                 vec2<f32>(0.001),
@@ -1480,28 +1497,40 @@ fn shade_water(
         let out_alpha = select(water_depth, 1.0, has_opaque);
         return vec4<f32>(max(col, vec3<f32>(0.0)), out_alpha);
     } else {
-        // Multi-octave fancy wave height + slope feedback (`csgo_water_fancy 5c-2`)
+        // Multi-octave fancy wave height + slope feedback (`08e0becc:mapWaterShader.ts` + `mapSceneMath.ts::waveOctaves`).
         let iters = clamp(i32(round(mat.water_waves1.x)), 1, 4);
-        let dir_rad = mat.water_waves0.z;
-        let drift_dir = vec2<f32>(cos(dir_rad), sin(dir_rad));
+        let phase_shrink = max(mat.water_waves1.w, 0.05);
+        let freq_low = mat.water_flow0.x;
+        let freq_med = mat.water_flow0.y;
+        let freq_high = mat.water_flow0.z;
+        let travelled = t * mat.water_waves0.w * 0.05;
         let base = src_xy / 30.0;
+        var angle = mat.water_waves0.z;
         var slope = vec2<f32>(0.0);
         var phase = vec2<f32>(0.0);
         var h_acc: f32 = 0.0;
         for (var oct: i32 = 0; oct < 4; oct = oct + 1) {
             if (oct >= iters) { break; }
-            let mult = pow(0.55, f32(oct));
-            let scale = max(mat.water_waves0.xy * mult, vec2<f32>(0.05));
-            let offset = drift_dir * (t * mat.water_waves0.w * (0.15 + 0.08 * f32(oct)));
+            let shrink = pow(phase_shrink, f32(oct));
+            let scale = max(mat.water_waves0.xy * shrink, vec2<f32>(0.05));
+            let progress = select(0.0, f32(oct) / f32(iters - 1), iters > 1);
+            let first = clamp(progress * 2.0, 0.0, 1.0);
+            let second = clamp(progress * 2.0 - 1.0, 0.0, 1.0);
+            let w_wt = mix(mix(freq_low, freq_med, first), freq_high * roughness, second);
+            let offset = fract(vec2<f32>(
+                sin(angle) * travelled / sqrt(scale.x),
+                cos(angle) * travelled / sqrt(scale.y),
+            ));
+            angle = angle + 3.5 / f32(oct + 1);
             let wuv = (base + phase) / scale + offset;
             let s = textureSampleBias(tex_height0, samp_repeat, wuv, frame.wind_dir_extra.z).rgb - vec3<f32>(0.5);
-            let w_wt = pow(0.65, f32(oct));
             h_acc = h_acc + s.b * w_wt * length(scale) * 0.01;
-            let oct_slope = s.rg * 2.0 * (w_wt * 0.1 * mat.water_waves1.z);
-            phase = phase + oct_slope * mat.water_waves1.y * scale * mat.water_waves1.w;
+            let aniso = min(vec2<f32>(1.0), vec2<f32>(scale.y, scale.x) / scale);
+            let oct_slope = s.rg * 2.0 * aniso * (w_wt * 0.1 * mat.water_waves1.z);
+            phase = phase + oct_slope * mat.water_waves1.y * scale * phase_shrink;
             slope = slope + oct_slope;
         }
-        wave_height = h_acc * 60.0;
+        wave_height = h_acc * roughness * 60.0;
         water_n = normalize(vec3<f32>(slope.x, 1.0, -slope.y));
     }
 
@@ -1538,20 +1567,41 @@ fn shade_water(
         let decay = exp(-water_depth * mat.water_column.w * 0.01 * (vec3<f32>(1.0) - mat.water_decay.rgb));
         refracted = mix(scene_col * decay, mat.water_fog.rgb * baked_irr, clamp(fog_t, 0.0, 1.0));
 
-        // Subtle underwater caustics
+        // 3-octave underwater chromatic caustics (`08e0becc:mapWaterShader.ts::tslWaterCaustics`)
         if ((flags1 & 128u) != 0u && mat.water_caustic.y > 0.0) {
-            let c_uv = src_xy * (mat.water_caustic.x * 0.01) + water_n.xz * 0.15 + vec2<f32>(t * 0.04, -t * 0.03);
-            let c1 = textureSampleBias(tex_height0, samp_repeat, c_uv, frame.wind_dir_extra.z).r;
-            let c2 = textureSampleBias(tex_height0, samp_repeat, c_uv * 1.37 - vec2<f32>(t * 0.05, t * 0.02), frame.wind_dir_extra.z).r;
-            let caust = pow(clamp((c1 + c2) * 0.5, 0.0, 1.0), max(mat.water_caustic.z * 3.0, 1.0));
-            let c_fade = exp(-water_depth * mat.water_caustic.w * 0.01);
-            refracted = refracted + frame.sun_color.rgb * (caust * mat.water_caustic.y * 0.35 * c_fade * sun_vis);
+            var c_dir = sun_dir;
+            if ((flags1 & 1024u) != 0u) {
+                let an = abs(base_n);
+                let axis = select(
+                    select(vec3<f32>(1.0, 1.0, 0.0), vec3<f32>(0.0, 1.0, -1.0), an.z < an.x),
+                    vec3<f32>(0.0, 1.0, 0.0),
+                    an.y > max(an.x, an.z),
+                );
+                c_dir = mix(c_dir, axis, 0.65);
+            }
+            let c_base = (src_xy + vec2<f32>(c_dir.x, -c_dir.z) * (water_depth * max(c_dir.y, 0.1))) * (mat.water_caustic.x / 30.0);
+            var c_sum = 0.0;
+            var c_angle = mat.water_waves0.z;
+            let c_travel = t * mat.water_waves0.w * 0.05;
+            for (var coct: i32 = 0; coct < 3; coct = coct + 1) {
+                let c_shrink = pow(max(mat.water_waves1.w, 0.05), f32(coct));
+                let c_scale = max(mat.water_waves0.xy * c_shrink, vec2<f32>(0.05));
+                let c_off = fract(vec2<f32>(sin(c_angle) * c_travel / sqrt(c_scale.x), cos(c_angle) * c_travel / sqrt(c_scale.y)));
+                c_angle = c_angle + 3.5 / f32(coct + 1);
+                let c_wt = mix(0.4, 0.1, f32(coct) * 0.5);
+                c_sum = c_sum + textureSampleBias(tex_height0, samp_repeat, c_base / c_scale + c_off, frame.wind_dir_extra.z).b * c_wt;
+            }
+            let caust_pow = pow(clamp(c_sum, 0.0, 1.0), max(mat.water_caustic.z * 5.0, 1.0));
+            let c_fade = exp(-water_depth * mat.water_caustic.w * 0.05);
+            let chroma = vec3<f32>(1.0) + vec3<f32>(1.25, -0.25, -1.0) * (clamp(caust_pow * 0.15, 0.0, 0.35));
+            refracted = refracted + frame.sun_color.rgb * chroma * (caust_pow * mat.water_caustic.y * 0.1 * 8.0 * c_fade * sun_vis);
         }
     }
 
     // Reflection: Local IBL + Sky + optional Screen-Space Reflections (SSR)
     let refl_dir = reflect(-view_dir, water_n);
-    var reflected = sample_local_ibl_detailed(in.world_pos, refl_dir, roughness, true).color * max(mat.water_rough.z, 0.25);
+    var reflected = sample_local_ibl_detailed(in.world_pos, refl_dir, roughness, true).color
+        * (mat.water_rough.z * mat.water_rough.w);
 
     if ((flags1 & 256u) != 0u && has_opaque) {
         // Short 8-step march keeps water within the 300+ FPS budget; misses fall back to the
@@ -1598,36 +1648,46 @@ fn shade_water(
         }
         let d_light = baked_irr + frame.sun_color.rgb * (max(dot(d_n, sun_dir), 0.0) * sun_vis);
         debris_col = d_tex.rgb * mat.water_debris_tint.rgb * d_light + reflected * (mat.water_debris_tint.w * fresnel);
-        // Thin-film interference: the oil fringe hugs the debris and shifts hue with view angle.
-        let oil = mat.water_debris_ext.x * smoothstep(0.0, max(d_lo, 0.05) + 0.2, d_tex.a) * (1.0 - debris_amt);
-        let film = 6.2831853 * (2.0 * ndotv + d_tex.a * 3.0 + wave_height * 0.05);
-        let irid = vec3<f32>(0.5) + 0.5 * cos(vec3<f32>(film) + vec3<f32>(0.0, 2.0943951, 4.1887902));
-        reflected = reflected * mix(vec3<f32>(1.0), irid * 1.8, clamp(oil, 0.0, 1.0));
+        // CS2 oil sheen (`08e0becc:mapWaterShader.ts` HSV hue ramp with saturation 0.75).
+        let oil_fres = pow(1.0 - ndotv, max(mat.water_glint.y, 1.0));
+        let oil_hue = fract(oil_fres * 20.0 + (d_tex.a - 0.5) * 8.0 + t * 0.1);
+        let oil_rgb = clamp(abs(fract(vec3<f32>(oil_hue) + vec3<f32>(0.0, 2.0 / 3.0, 1.0 / 3.0)) * 6.0 - 3.0) - 1.0, vec3<f32>(0.0), vec3<f32>(1.0)) * 0.75;
+        let dist_eye = length(in.world_pos - frame.eye_pos.xyz);
+        let submerged = smoothstep(0.0, max(d_lo, 0.05) + 0.2, d_tex.a) * (1.0 - debris_amt);
+        let oil_film = clamp(submerged * 20.0, 0.0, 1.0) * mat.water_debris_ext.x
+            / (1.0 + dist_eye * 0.005)
+            * clamp(1.0 - water_depth * 0.01 * 5.0, 0.0, 1.0);
+        reflected = mix(reflected, reflected * oil_rgb, clamp(oil_film, 0.0, 1.0));
     }
 
     // Sun specular glint
     let align = clamp(dot(refl_dir, sun_dir), 0.0, 1.0);
     let spec_pow = max(mat.water_glint.z, 16.0);
-    let glint = pow(align, spec_pow) * 0.15 + pow(align, spec_pow * 6.0);
+    let glint = pow(align, spec_pow) * 0.1 + pow(align, spec_pow * 10.0);
     var col = mix(refracted, reflected, fresnel) + frame.sun_color.rgb * (glint * sun_vis * fresnel);
     col = mix(col, debris_col, debris_amt);
 
-    // Shore foam
+    // Shore foam (dual tap at `foamSecondaryScale = 0.731` matching `08e0becc:mapWaterShader.ts`)
     if ((flags1 & 64u) != 0u && mat.water_foam.w > 0.0) {
-        // `smoothstep(g_flFoamMin, g_flFoamMax, saturate(1 - column * g_flEdgeHardness))`, tiled by
-        // `g_flFoamScale` and wobbled by the wave normal (`g_flFoamWobble`).
         let foam_edge = clamp(1.0 - water_depth / max(mat.water_foam.w, 1.0), 0.0, 1.0);
         let foam_mask = smoothstep(mat.water_foam_ext.y, max(mat.water_foam_ext.z, mat.water_foam_ext.y + 1e-3), foam_edge);
         let foam_uv = src_xy * (0.02 * max(mat.water_foam_ext.x, 1e-3)) + water_n.xz * (mat.water_foam_ext.w * 0.05)
             + vec2<f32>(t * 0.02, wave_height * 0.01);
-        let foam_tex = textureSampleBias(tex_height1, samp_repeat, foam_uv, frame.wind_dir_extra.z).r;
-        let foam_amt = smoothstep(0.35, 0.85, foam_mask * foam_tex);
-        col = mix(col, mat.water_foam.rgb * (baked_irr + frame.sun_color.rgb * sun_vis), foam_amt);
+        let foam_a = textureSampleBias(tex_height1, samp_repeat, foam_uv, frame.wind_dir_extra.z).b;
+        let foam_b = textureSampleBias(tex_height1, samp_repeat, foam_uv.yx * 0.731, frame.wind_dir_extra.z).b;
+        let foam_tex = clamp(max(foam_a, foam_b), 0.0, 1.0);
+        let foam_amt = clamp(foam_mask * foam_tex * 0.25 + clamp(foam_mask - (1.0 - foam_tex), 0.0, 1.0) * 0.75, 0.0, 1.0);
+        col = mix(col, mat.water_foam.rgb * (1.0 + foam_amt * 0.5) * (baked_irr + frame.sun_color.rgb * sun_vis), foam_amt);
     }
 
     let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
     col = col * fog.a + fog.rgb;
-    let out_alpha = select(clamp(0.45 + fresnel * 0.55, 0.0, 1.0), 1.0, has_opaque);
+    let keep_fallback = clamp(
+        exp(-water_depth * mat.water_column.z * 0.01) * (1.0 - fresnel),
+        0.0,
+        1.0,
+    );
+    let out_alpha = select(clamp(1.0 - keep_fallback, 0.0, 1.0), 1.0, has_opaque);
     return vec4<f32>(max(col, vec3<f32>(0.0)), out_alpha);
 }
 
@@ -1740,7 +1800,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     // Water fast-branch
     if (is_water) {
-        var irr = mix(frame.ground_color.rgb, frame.sky_color.rgb, base_n.y * 0.5 + 0.5) * 0.55;
+        var irr = mix(frame.ground_color.rgb, frame.sky_color.rgb, base_n.y * 0.5 + 0.5);
         var s_vis: f32 = 1.0;
         if (use_lm) {
             irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv).rgb;
@@ -2178,43 +2238,42 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         roughness = roughness * (1.0 - wet_edge * 0.35);
         reflectance = mix(reflectance, 0.035, puddle);
 
-        // Rain ripples on horizontal puddles
+        // Wind-driven flow ripples on horizontal puddles (`08e0becc:mapWetness.ts::WETNESS_CONFIG.ripples`)
         var wet_n = mix(shade_n, base_n, puddle * 0.85);
-        let rain_active = puddle > 0.05 && lighting.wet_weather.w * mat.wet_rain.y > 0.01;
-        if (rain_active && (flags1 & 33554432u) != 0u) {
-            // `g_tWetnessWaves`: two counter-scrolling ripple-normal samples in Source XY.
-            let wsp = world_to_source(in.world_pos).xy * 0.01;
-            let tw = frame.eye_pos.w * 0.05;
-            let w1 = textureSampleBias(tex_aux, samp_repeat, wsp + vec2<f32>(tw, tw * 0.7), frame.wind_dir_extra.z).rg;
-            let w2 = textureSampleBias(tex_aux, samp_repeat, wsp * 1.37 - vec2<f32>(tw * 0.6, tw), frame.wind_dir_extra.z).rg;
-            let ripple = (w1 + w2) - vec2<f32>(2.0);
-            let r_str = puddle * lighting.wet_weather.w * mat.wet_rain.y * 0.5;
-            wet_n = normalize(wet_n + vec3<f32>(ripple.x, 0.0, -ripple.y) * r_str);
-        } else if (rain_active) {
-            let t_r = frame.eye_pos.w * 6.5;
-            let sp = world_to_source(in.world_pos).xy * 0.12;
-            let cell = floor(sp);
-            let f_p = fract(sp) - vec2<f32>(0.5);
-            let h_c = fract(sin(dot(cell, vec2<f32>(12.9898, 78.233))) * 43758.5453);
-            let ring_r = fract(t_r * 0.18 + h_c);
-            let d_r = length(f_p);
-            let wave = sin((d_r - ring_r * 0.45) * 40.0) * exp(-abs(d_r - ring_r * 0.45) * 14.0) * (1.0 - ring_r);
-            let r_str = puddle * lighting.wet_weather.w * mat.wet_rain.y * 0.12;
-            wet_n = normalize(wet_n + vec3<f32>(f_p.x, 0.0, f_p.y) * (wave * r_str));
+        let ripple_strength = lighting.wet_weather.w * mat.wet_rain.y;
+        if (puddle > 0.0 && ripple_strength > 0.01 && (flags1 & 33554432u) != 0u) {
+            let src_pos = world_to_source(in.world_pos);
+            let src_face = world_to_source(base_n);
+            let flow = normalize(vec2<f32>(-1.0, 0.2));
+            let side = -cross(vec3<f32>(flow, 0.0), src_face);
+            let across = dot(src_pos, side);
+            let dry = 1.0 - puddle;
+            let phase_base = dot(src_pos.xy, flow) - dry * dry * 80.0;
+            let phase_c = phase_base + across * 0.1 + src_pos.z * 8.0;
+            let phase_f = phase_base - across * 0.1 + src_pos.z * 5.0;
+            let coarse_uv = vec2<f32>(phase_c, across) * vec2<f32>(0.02, 0.011);
+            let coarse_tex = textureSampleBias(tex_aux, samp_repeat, coarse_uv + vec2<f32>(frame.eye_pos.w * 0.2, 0.0), frame.wind_dir_extra.z).rgb;
+            let coarse = coarse_tex.xy * 2.0 - vec2<f32>(1.0);
+            let coarse_blur = clamp(length(fwidth(coarse_uv)) * 10.0, 0.0, 1.0);
+            let fine_uv = vec2<f32>(phase_f, across) * vec2<f32>(0.036, 0.0162) + coarse * 0.05;
+            let fine_tex = textureSampleBias(tex_aux, samp_repeat, fine_uv + vec2<f32>(frame.eye_pos.w * 0.15, 0.0), frame.wind_dir_extra.z).rgb;
+            let fine = fine_tex.xy * 2.0 - vec2<f32>(1.0);
+            let fine_blur = clamp(length(fwidth(fine_uv)) * 10.0, 0.0, 1.0);
+            let offset = coarse * vec2<f32>(0.1, 0.05) * mix(1.0, 0.3, coarse_blur)
+                + fine * vec2<f32>(0.052, 0.026) * mix(1.0, 0.3, fine_blur);
+            let ripple_xy = vec2<f32>(dot(flow, offset), dot(side.xy, offset)) * (puddle * ripple_strength * up_align);
+            wet_n = normalize(wet_n + vec3<f32>(ripple_xy.x, 0.0, -ripple_xy.y));
+            roughness = clamp(roughness + ripple_strength * 0.04 * (coarse_blur + fine_blur), 0.03, 1.0);
         }
         shade_n = wet_n;
-        puddle_scatter = puddle * 0.25;
+        puddle_scatter = puddle * 0.20;
         wet_amount = wet_edge;
     }
 
     // 7. Interior Parallax Windows (`csgo_simple_3layer_parallax`)
-    // Port of 968dc392 mapSurfaceResponse.ts::tslMapParallax: shift = viewTangent.xy *
-    // noV^-0.3, layer uv = mapUv + shift * shape.x, mask = maskTexture.r (bound to
-    // tex_height2), albedo = mix(mix(b, a.rgb, a.a), outside, mask) and
-    // emission = mix(b * tint1 * noV^fresnel, a.rgb * tint0, a.a) * (1 - mask).
     var parallax_emissive = vec3<f32>(0.0);
     if (has_parallax) {
-        let p = parallax_interior(in.world_pos, base_n, in.uv, view_dir, albedo);
+        let p = parallax_interior(in.world_pos, base_n, in.uv, view_dir, albedo, has_normal0);
         albedo = p.color;
         parallax_emissive = p.emission;
     }
@@ -2409,16 +2468,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     color = color + parallax_emissive;
 
-    // 11. Physical Glass (`csgo_glass` Snell transmission + GGX sun reflection + local IBL)
+    // 11. Physical Glass (`08e0becc:mapGlassShader.ts` path-length transmission + GGX sun + local IBL)
     if (is_glass) {
         let facing_op = clamp(mix(mat.glass_params.x, mat.glass_params.y, alpha), 0.0, 1.0);
         let glass_r = clamp(mat.glass_params.z, 0.04, 1.0);
         let geom_nov = max(dot(view_dir, base_n), 0.0);
         let sin2 = 1.0 - geom_nov * geom_nov;
-        // Snell transmission with `g_flIndexOfRefraction` (1.5 when the material omits it).
-        let ior = select(1.5, mat.glass_ior.x, mat.glass_ior.x > 1.0);
-        let eta = 1.0 / ior;
-        let cos_t = sqrt(max(1.0 - eta * eta * sin2, 0.0));
+        // CS2 `invIorSquared = 4 / 9` (`(1 / 1.5)^2`) Snell-path thickness without screen-space offset.
+        let cos_t = sqrt(max(1.0 - (4.0 / 9.0) * sin2, 0.0));
         let path_exp = 1.0 / max(0.01, cos_t);
         let g_fres = mix(0.04, 1.0, pow(1.0 - ndotv, 5.0));
         let g_tint = textureSampleBias(tex_layer1, samp_repeat, in.uv, frame.wind_dir_extra.z).rgb * in.tint.rgb;
@@ -2432,19 +2489,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         var g_col = glass_base_color * facing_op + sun_spec_raw * frame.sun_color.rgb * (ndotl * sun_vis) * g_fres + dust_add + g_refl * g_fres;
 
         let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
-        if (frame.opaque_flags.x > 0.5) {
-            let screen_uv = in.clip_pos.xy / max(frame.opaque_info.xy, vec2<f32>(1.0));
-            // View-space Snell offset: project the bent and the straight ray a pane-depth behind
-            // the surface and shift the background lookup by their screen-space difference.
-            let pane = 4.0;
-            let bent = frame.view_proj * vec4<f32>(in.world_pos + refract(-view_dir, shade_n, eta) * pane, 1.0);
-            let straight = frame.view_proj * vec4<f32>(in.world_pos - view_dir * pane, 1.0);
-            let ndc_off = bent.xy / max(bent.w, 1e-3) - straight.xy / max(straight.w, 1e-3);
-            let refr_uv = clamp(screen_uv + ndc_off * vec2<f32>(0.5, -0.5), vec2<f32>(0.001), vec2<f32>(0.999));
-            let bg = textureSampleLevel(opaque_color, samp_clamp, refr_uv, 0.0).rgb;
-            let final_glass = (bg * trans_rgb + g_col) * fog.a + fog.rgb;
-            return vec4<f32>(max(final_glass, vec3<f32>(0.0)), 1.0);
-        }
         let g_alpha = clamp(1.0 - trans_luma, 0.02, 1.0);
         g_col = g_col * fog.a + fog.rgb * g_alpha;
         return vec4<f32>(max(g_col / g_alpha, vec3<f32>(0.0)), g_alpha);

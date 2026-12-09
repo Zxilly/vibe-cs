@@ -12,8 +12,8 @@ use crate::upscaler_vk::{
 };
 
 const OUTPUT_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-/// Nominal frame delta handed to FFX (ms); the renderer is driven by replay time, not wall time.
-const FRAME_TIME_MS: f32 = 1000.0 / 60.0;
+/// Fallback frame delta (ms) when replay time is paused (`dt_seconds <= 0`).
+const DEFAULT_FRAME_TIME_MS: f32 = 1000.0 / 64.0;
 
 /// Per-frame temporal description produced by the engine jitter stage.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -339,6 +339,14 @@ impl PostProcessStack {
             .or(options.fire_bloom_view)
             .unwrap_or(&state.dummy_reactive);
         let smoke_reactive = options.reactive_smoke_view.unwrap_or(&state.dummy_reactive);
+        let vm_depth = options
+            .vm_depth_view
+            .unwrap_or(&self.fallback_vm_depth_one.view);
+        let frame_time_ms = if inputs.dt_seconds.is_finite() && inputs.dt_seconds > 1e-4 {
+            (inputs.dt_seconds * 1000.0).clamp(1.0, 100.0)
+        } else {
+            DEFAULT_FRAME_TIME_MS
+        };
         super::fsr3_inputs::run_inputs_pass(
             encoder,
             &self.device,
@@ -349,6 +357,7 @@ impl PostProcessStack {
                 depth: inputs.depth_view,
                 reactive_src: fire_reactive,
                 smoke_src: smoke_reactive,
+                vm_depth,
                 sampler: &state.sampler,
                 motion_out: &motion.view,
                 reactive_out: &reactive.view,
@@ -366,7 +375,7 @@ impl PostProcessStack {
                 jitter_px: frame.jitter_px,
                 motion_vector_scale: [inputs.render_width as f32, inputs.render_height as f32],
                 render_size: (inputs.render_width, inputs.render_height),
-                frame_time_ms: FRAME_TIME_MS,
+                frame_time_ms,
                 reset: state.reset,
             };
             let mut dlss = state
@@ -404,7 +413,7 @@ impl PostProcessStack {
             motion_vector_scale: [inputs.render_width as f32, inputs.render_height as f32],
             render_size: (inputs.render_width, inputs.render_height),
             sharpness: inputs.quality.fsr_sharpness.clamp(0.0, 1.0),
-            frame_time_ms: FRAME_TIME_MS,
+            frame_time_ms,
             reset: state.reset,
             camera_near: near,
             camera_far: far,

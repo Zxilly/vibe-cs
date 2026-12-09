@@ -8,14 +8,13 @@ use super::{
     clip_and_probes::{clip_decal_to_bvh, hash_f32, rotated_surface_tangent},
     types::{
         ClippedDecalEntry, DECAL_NORMAL_OFFSET, INFERNO_CELL_SIZE, INFERNO_FADE_SECONDS,
-        MAX_BULLET_DECALS, MAX_BURN_DECALS, MAX_SCORCH_DECALS, ProjectedDecal, SurfaceHit,
-        SurfaceMaterialKind,
+        MAX_BULLET_DECALS, MAX_BURN_DECALS, MAX_SCORCH_DECALS, ProjectedDecal, SurfaceMaterialKind,
     },
 };
 
 impl WorldDecalSystem {
     /// Projects a triangle-clipped POM bullet-hole decal onto map geometry along
-    /// `start_world -> end_world` matching `968dc392:worldDecals.ts::bulletMarks`.
+    /// `start_world -> end_world` matching `08e0becc:worldDecals.ts::bulletMarks`.
     pub fn add_bullet_impact(
         &mut self,
         bvh: &WorldCollisionBvh,
@@ -30,18 +29,36 @@ impl WorldDecalSystem {
             return None;
         }
         let dir = delta / len;
-        let probe_start = end_world - dir * len.min(10.0);
-        let probe_end = end_world + dir * 6.0;
+        let probe_start = end_world - dir * len.min(4.0);
+        let probe_end = end_world + dir * 2.0;
         let hit = bvh.segment_cast(probe_start, probe_end)?;
         let mat = material_hint.unwrap_or(hit.material);
         if mat == SurfaceMaterialKind::Water {
             return None;
         }
 
+        // Supersede repeated hits on the exact same quantized `(position/1, normal/0.5)` cell
+        // (`08e0becc:worldDecals.ts::bulletMarks`).
+        let supersede_key = (
+            [
+                hit.point.x.round() as i32,
+                hit.point.y.round() as i32,
+                hit.point.z.round() as i32,
+            ],
+            [
+                (hit.normal.x * 2.0).round() as i32,
+                (hit.normal.y * 2.0).round() as i32,
+                (hit.normal.z * 2.0).round() as i32,
+            ],
+        );
+        if !self.bullet_keys.insert(supersede_key) {
+            return None;
+        }
+
         let j = hash_f32(seed ^ 0x55);
         let angle = hash_f32(seed) * std::f32::consts::TAU;
         let tangent = rotated_surface_tangent(hit.normal, angle);
-        // Exact `968dc392:worldDecals.ts::DECAL_CONFIG.bulletSize`:
+        // Exact `08e0becc:worldDecals.ts::DECAL_CONFIG.bulletSize`:
         // full width = (wood ? 5.6 : 3.5) + j * 1.8, full height = 3.1 + j * 1.6, opacity = 0.88.
         let base_w = if mat == SurfaceMaterialKind::Wood {
             5.6
@@ -91,31 +108,23 @@ impl WorldDecalSystem {
         Some(decal)
     }
 
-    /// Projects a triangle-clipped HE grenade explosion scorch mark onto nearby floor or wall
-    /// geometry matching `968dc392:worldDecals.ts::DECAL_CONFIG.scorchSize`.
+    /// Projects a triangle-clipped HE grenade explosion scorch mark onto the floor below the blast
+    /// (`08e0becc:worldDecals.ts::DECAL_CONFIG.scorchSize`, `scorchMaxFloorDrop = 36`).
     pub fn add_he_scorch(
         &mut self,
         bvh: &WorldCollisionBvh,
         blast_pos_world: Vec3,
-        radius: f32,
+        _radius: f32,
         seed: u32,
     ) -> Option<ProjectedDecal> {
-        let hit = bvh
-            .ground_below(blast_pos_world, 24.0, 128.0)
-            .or_else(|| nearest_cardinal_hit(bvh, blast_pos_world, 96.0))?;
+        let hit = bvh.ground_below(blast_pos_world, 3.0, 36.0)?;
         if hit.material == SurfaceMaterialKind::Water {
             return None;
         }
         let j = hash_f32(seed ^ 0x33);
         // Exact `DECAL_CONFIG.scorchSize`: full `(58 + 18j) x (55 + 15j)`, opacity `0.65`.
-        // Scale gently if caller passes a larger C4 blast radius (> 80).
-        let blast_scale = if radius > 80.0 {
-            (radius / 64.0).clamp(1.0, 1.5)
-        } else {
-            1.0
-        };
-        let half_width = f32::midpoint(58.0, 18.0 * j) * blast_scale;
-        let half_height = f32::midpoint(55.0, 15.0 * j) * blast_scale;
+        let half_width = f32::midpoint(58.0, 18.0 * j);
+        let half_height = f32::midpoint(55.0, 15.0 * j);
         let tangent = rotated_surface_tangent(hit.normal, hash_f32(seed) * std::f32::consts::TAU);
         let decal = ProjectedDecal {
             center: hit.point + hit.normal * DECAL_NORMAL_OFFSET,
@@ -159,7 +168,8 @@ impl WorldDecalSystem {
     }
 
     /// Projects a triangle-clipped per-cell Molotov/Incendiary burn mark snapped to CS2's 15u
-    /// grid (`half = 0.5*(37+14j) x 0.5*(38+12j)`, opacity `0.36`, 34s fade after extinguish).
+    /// grid (`half = 0.5*(37+14j) x 0.5*(38+12j)`, opacity `0.36`, 34s fade after extinguish,
+    /// `infernoMaxFloorDrop = 20`).
     pub fn add_molotov_burn_cell(
         &mut self,
         bvh: &WorldCollisionBvh,
@@ -177,7 +187,7 @@ impl WorldDecalSystem {
             return None;
         }
 
-        let hit = bvh.ground_below(pos_world, 16.0, 72.0)?;
+        let hit = bvh.ground_below(pos_world, 3.0, 20.0)?;
         if hit.material == SurfaceMaterialKind::Water {
             return None;
         }
@@ -245,24 +255,4 @@ pub(super) fn push_ring<T>(ring: &mut VecDeque<T>, capacity: usize, item: T) {
         ring.pop_front();
     }
     ring.push_back(item);
-}
-
-fn nearest_cardinal_hit(bvh: &WorldCollisionBvh, origin: Vec3, radius: f32) -> Option<SurfaceHit> {
-    let dirs = [
-        Vec3::NEG_Y,
-        Vec3::X,
-        Vec3::NEG_X,
-        Vec3::Z,
-        Vec3::NEG_Z,
-        Vec3::Y,
-    ];
-    let mut best: Option<SurfaceHit> = None;
-    for dir in dirs {
-        if let Some(hit) = bvh.raycast(origin, dir, radius)
-            && best.is_none_or(|b| hit.t < b.t)
-        {
-            best = Some(hit);
-        }
-    }
-    best
 }

@@ -83,8 +83,8 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
             for (i, parent) in vm_skel.parents.iter().enumerate() {
                 if parent.is_none() {
                     vm_local[i].translation[0] += shift[0] * input.ironsight;
-                    vm_local[i].translation[1] += (shift[1] + 2.5) * input.ironsight;
-                    vm_local[i].translation[2] += (shift[2] + 1.5) * input.ironsight;
+                    vm_local[i].translation[1] += shift[1] * input.ironsight;
+                    vm_local[i].translation[2] += shift[2] * input.ironsight;
                 }
             }
         }

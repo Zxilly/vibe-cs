@@ -153,6 +153,8 @@ pub enum RenderCombatEvent {
         position: [f32; 3],
         #[serde(default)]
         team: Option<String>,
+        #[serde(default)]
+        extinguished_tick: Option<f64>,
     },
     #[serde(rename_all = "camelCase")]
     Breakable {

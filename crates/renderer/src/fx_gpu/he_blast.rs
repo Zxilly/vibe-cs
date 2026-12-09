@@ -50,37 +50,19 @@ impl CombatFxSystem {
                 roughness: 0.9,
             });
         }
-        // Fast-expanding translucent dust dome (camera-facing soft radial shell).
+        // Ground-hugging HE dust shockwave using the VPK `he_fireball_smoke` sheet (no procedural ring).
         self.particles.push(ActiveParticle {
-            pos: center + Vec3::Y * 24.0,
-            vel: Vec3::ZERO,
-            gravity: 0.0,
-            drag: 0.0,
-            age: 0.0,
-            life: 0.55,
-            size_start: 30.0,
-            size_end: HE_SHOCKWAVE_DOME_RADIUS,
-            roll: hash01(seed ^ 0x41) * std::f32::consts::TAU,
-            spin: 0.0,
-            color: [0.46, 0.42, 0.37, 0.34],
-            sheet: SheetId::Procedural,
-            additive: false,
-            mode: 1.0,
-            lit_factor: 0.7,
-            soft_depth: 24.0,
-            ..Default::default()
-        });
-        // Ground-hugging dust shockwave ring trailing the bright blast ring.
-        self.particles.push(ActiveParticle {
-            pos: center + Vec3::Y * 3.0,
+            pos: center + Vec3::Y * 8.0,
             life: 0.7,
-            size_start: 24.0,
-            size_end: HE_SHOCKWAVE_DOME_RADIUS * 1.1,
-            color: [0.40, 0.36, 0.31, 0.5],
-            sheet: SheetId::Procedural,
-            mode: 3.0,
-            lit_factor: 0.6,
+            size_start: 28.0,
+            size_end: HE_SHOCKWAVE_DOME_RADIUS * 0.85,
+            roll: hash01(seed ^ 0x41) * std::f32::consts::TAU,
+            color: [0.42, 0.38, 0.34, 0.45],
+            sheet: SheetId::HeSmoke,
+            lit_factor: 0.75,
+            soft_depth: 24.0,
             ground_aligned: true,
+            seq_seed: seed ^ 0x41,
             ..Default::default()
         });
     }

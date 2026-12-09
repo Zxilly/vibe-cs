@@ -79,7 +79,7 @@ fn fs_main(in: VsOut) -> @location(0) vec2<f32> {
     let prev_uv = ndc_to_uv(in.prev_clip.xy / max(abs(in.prev_clip.w), 1e-6) * sign(in.prev_clip.w));
     var mv = prev_uv - cur_uv;
     if (!all(mv == mv) || any(abs(mv) > vec2<f32>(4.0))) {
-        mv = vec2<f32>(4.0);
+        mv = vec2<f32>(0.0);
     }
     return mv;
 }

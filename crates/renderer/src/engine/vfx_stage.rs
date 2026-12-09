@@ -212,11 +212,15 @@ impl NativeSceneEngine {
                 (Some(pt), Some(et)) if et > pt => ((et - pt) / tick_rate) as f32,
                 _ => 40.0,
             };
+            let detonated_age_sec = (bomb.phase == "exploded").then(|| {
+                bomb.explode_at_tick
+                    .map_or(0.0, |et| ((tick - et) / tick_rate).max(0.0) as f32)
+            });
             combat_input.planted_c4 = Some(PlantedC4State {
                 position_world: source_to_world(bomb.position),
                 planted_age_sec: planted_age,
                 timer_sec,
-                detonated_age_sec: (bomb.phase == "exploded").then_some(0.15),
+                detonated_age_sec,
                 defused: bomb.phase == "defused",
             });
         }

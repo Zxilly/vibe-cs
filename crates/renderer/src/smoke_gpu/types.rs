@@ -17,23 +17,24 @@ pub const MAX_SMOKE_CLOUDS: usize = 8;
 pub const MAX_SMOKE_BLAST_HOLES: usize = 5;
 /// Transient combat point lights evaluated inside volumetric smoke.
 pub const MAX_SMOKE_POINT_LIGHTS: usize = 4;
-/// Maximum concurrent bullet ray tunnels carved through smoke.
-pub const MAX_SMOKE_BULLET_TUNNELS: usize = 32;
+/// Maximum concurrent bullet ray tunnels carved through smoke (`SMOKE_BULLET_CONFIG.limit = 16`).
+pub const MAX_SMOKE_BULLET_TUNNELS: usize = 16;
 
-/// Transient lifetime of a CS2 HE smoke cavity (recovery curve reaches zero well before 7 s).
-pub const DEFAULT_HE_RECLOSE_SEC: f32 = 7.0;
-pub(super) const DEFAULT_BULLET_RECLOSE_SEC: f32 = 0.42;
-/// CS2 HE cavity fully carved core radius in world units (decompiled client smoke shader).
-pub const SMOKE_HE_CORE_RADIUS: f32 = 200.0;
-/// CS2 HE cavity outer feather radius (`smoothstep(200, 240, dist)`).
-pub const SMOKE_HE_FEATHER_RADIUS: f32 = 240.0;
-/// CS2 HE cavity hard influence cutoff; blasts farther than this never touch a voxel.
+/// Lifetime of a CS2 HE smoke cavity (`SMOKE_BLAST_TIMING.durationSeconds = 3.85`).
+pub const DEFAULT_HE_RECLOSE_SEC: f32 = 3.85;
+/// Lifetime of a CS2 bullet smoke channel (`SMOKE_BULLET_CONFIG.lifetimeSeconds = 1.0`).
+pub(super) const DEFAULT_BULLET_RECLOSE_SEC: f32 = 1.0;
+/// CS2 bullet channel radius (`SMOKE_BULLET_CONFIG.radius = 20.0`).
+pub(super) const SMOKE_BULLET_RADIUS: f32 = 20.0;
+/// CS2 HE open-air cavity radius (`SMOKE_BLAST_GEOMETRY.openAirRadius = 179.0`).
+pub const SMOKE_HE_CORE_RADIUS: f32 = 179.0;
+/// CS2 HE cavity outer feather radius (`openAirRadius + radialFeather = 239.0`).
+pub const SMOKE_HE_FEATHER_RADIUS: f32 = 239.0;
+/// CS2 HE cavity hard influence cutoff (`SMOKE_BLAST_GEOMETRY.sideReach = 250.0`).
 pub const SMOKE_HE_INFLUENCE_RADIUS: f32 = 250.0;
-/// Residual smoke density retained inside a fully open HE cavity (2%).
-pub const SMOKE_HE_RESIDUAL_DENSITY: f32 = 0.02;
-/// Age below which a bullet tunnel is treated as fresh: the networked 32^3 occupancy field has not
-/// yet been re-keyed with the bullet edit, so the analytic tunnel is still carved on networked clouds.
-/// Engineering choice (no published client constant); older tunnels are owned by the networked field.
+/// Covered-strength reduction scale (`SMOKE_BLAST_STRENGTH.coveredCoreReduction = 0.02`).
+pub const SMOKE_HE_RESIDUAL_DENSITY: f32 = 0.0;
+/// Age below which a bullet tunnel is treated as fresh on networked clouds.
 pub const SMOKE_FIELD_TUNNEL_SYNC_SEC: f32 = 0.25;
 
 pub(super) const SMOKE_LIGHT_MAX_CACHED_FIELDS: usize = 32;
@@ -49,13 +50,13 @@ pub enum SmokeTeam {
 }
 
 impl SmokeTeam {
-    /// Linear RGB dye color matching CS2 CT/T smoke tinting.
+    /// Linear RGB dye color matching `08e0becc:smokeVolume.ts` (`defaultTint` / `neutralTint`).
     #[must_use]
     pub const fn dye_rgb(self) -> [f32; 3] {
         match self {
-            Self::Ct => [0.80, 0.89, 1.00],
-            Self::T => [1.00, 0.90, 0.76],
-            Self::Neutral => [0.94, 0.95, 0.96],
+            Self::Ct => [0.79, 0.85, 0.94],
+            Self::T => [0.79, 0.75, 0.68],
+            Self::Neutral => [1.0, 1.0, 1.0],
         }
     }
 }
@@ -207,15 +208,15 @@ impl SmokeBlastHole {
         (0.0..DEFAULT_HE_RECLOSE_SEC).contains(&self.age_sec)
     }
 
-    /// CS2 recovery curve `smoothstep(0, 0.06, age) * (1 - pow(smoothstep(0.5, 5.0, age), 1.8))`.
+    /// CS2 `smokeBlast.ts` opening & refill curve (`opening 0.082..0.145s`, `refill 2.65..3.55s`).
     #[must_use]
     pub fn carve_strength(&self) -> f32 {
         if !self.is_active() {
             return 0.0;
         }
-        let open = smoothstep(0.0, 0.06, self.age_sec);
-        let recovery = smoothstep(0.5, 5.0, self.age_sec).powf(1.8);
-        (open * (1.0 - recovery)).clamp(0.0, 1.0)
+        let open = smoothstep(0.082, 0.145, self.age_sec);
+        let refill = smoothstep(2.65, 3.55, self.age_sec);
+        (open * (1.0 - refill)).clamp(0.0, 1.0)
     }
 
     /// Smoke density multiplier at world position `pos_world`.
@@ -223,20 +224,9 @@ impl SmokeBlastHole {
     pub fn density_keep(&self, pos_world: Vec3) -> f32 {
         he_cavity_keep(pos_world.distance(self.position_world), self.carve_strength())
     }
-
-    /// Warm orange blast rim glow intensity during the first ~0.35s of detonation.
-    #[must_use]
-    pub fn glow_strength(&self) -> f32 {
-        if self.age_sec < 0.0 || self.age_sec >= 0.45 {
-            return 0.0;
-        }
-        let rise = smoothstep(0.0, 0.04, self.age_sec);
-        let fade = 1.0 - smoothstep(0.06, 0.45, self.age_sec);
-        (rise * fade).clamp(0.0, 1.0)
-    }
 }
 
-/// Active cylindrical bullet tunnel carved through volumetric smoke.
+/// Active CS2 bullet channel through volumetric smoke (`SMOKE_BULLET_CONFIG`: radius 20, 1.0s).
 #[derive(Debug, Clone, Copy)]
 pub struct SmokeBulletTunnel {
     pub start_world: Vec3,
@@ -247,15 +237,22 @@ pub struct SmokeBulletTunnel {
 }
 
 impl SmokeBulletTunnel {
-    /// Current cylindrical carve strength in `[0.0, 1.0]` (re-closes over `duration_sec`, ~0.42s).
+    /// Normalized channel age `age / lifetime` in `[0.0, 1.0]` (`smokeBulletChannels.ts` `start.w`).
+    #[must_use]
+    pub fn age_fraction(&self) -> f32 {
+        if self.duration_sec <= 1e-4 {
+            return 1.0;
+        }
+        (self.age_sec / self.duration_sec).clamp(0.0, 1.0)
+    }
+
+    /// Current channel carve strength in `[0.0, 1.0]`.
     #[must_use]
     pub fn carve_strength(&self) -> f32 {
         if self.age_sec < 0.0 || self.age_sec >= self.duration_sec || self.duration_sec <= 1e-4 {
             return 0.0;
         }
-        let open = smoothstep(0.0, 0.025, self.age_sec);
-        let close = 1.0 - smoothstep(self.duration_sec * 0.18, self.duration_sec, self.age_sec);
-        (open * close).clamp(0.0, 1.0)
+        1.0 - smoothstep(0.0, 1.0, self.age_fraction())
     }
 
     /// Whether the networked 32^3 occupancy field may not yet contain this tunnel's edit.

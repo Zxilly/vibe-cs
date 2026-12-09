@@ -36,7 +36,8 @@ pub enum SurfaceMaterialKind {
 }
 
 impl SurfaceMaterialKind {
-    /// Classifies a Source 2 [`NativeMaterial`] into a combat/decal surface material.
+    /// Classifies a Source 2 [`NativeMaterial`] into a combat/decal surface material
+    /// using only authentic parsed VPK properties (no shader-name substring guessing).
     #[must_use]
     pub fn from_native_material(mat: &NativeMaterial) -> Self {
         if mat.is_water || mat.water.is_some() {
@@ -45,37 +46,14 @@ impl SurfaceMaterialKind {
         if mat.glass.is_some() {
             return Self::Glass;
         }
-        let lower = mat.shader.to_ascii_lowercase();
-        if lower.contains("glass") {
-            return Self::Glass;
-        }
-        if lower.contains("water") {
-            return Self::Water;
-        }
-        if mat.metalness >= 0.45 || lower.contains("metal") {
-            return Self::Metal;
-        }
-        if lower.contains("wood") || lower.contains("plank") || lower.contains("crate") {
-            return Self::Wood;
-        }
-        if lower.contains("dirt")
-            || lower.contains("sand")
-            || lower.contains("mud")
-            || lower.contains("grass")
-            || lower.contains("foliage")
-        {
-            return Self::Dirt;
-        }
         Self::Concrete
     }
 
     pub(super) const fn decal_slot(self) -> f32 {
         match self {
-            Self::Concrete | Self::Water => 0.0,
             Self::Wood => 1.0,
             Self::Metal => 2.0,
-            Self::Glass => 6.0,
-            Self::Dirt => 7.0,
+            Self::Concrete | Self::Glass | Self::Dirt | Self::Water => 0.0,
         }
     }
 }

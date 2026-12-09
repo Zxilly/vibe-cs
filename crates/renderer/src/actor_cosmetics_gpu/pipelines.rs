@@ -433,7 +433,7 @@ impl ActorPbrPipelines {
                 None,
                 true,
                 None,
-                true,
+                false,
             ),
             opaque_left_hand: make(
                 "actor-pbr-opaque-lh",

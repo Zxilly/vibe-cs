@@ -15,10 +15,10 @@ const BLOCKER_STEP: f32 = 1.5;
 const BLOCKER_DEPTH_BIAS: f32 = 0.25; // 5 / 20
 const DENSITY_GAIN: f32 = 6.0;
 const TILE_EDGE: i32 = 48;
-const HE_CORE_RADIUS: f32 = 200.0;
-const HE_FEATHER_RADIUS: f32 = 240.0;
+const HE_CORE_RADIUS: f32 = 179.0;
+const HE_FEATHER_RADIUS: f32 = 239.0;
 const HE_INFLUENCE_RADIUS: f32 = 250.0;
-const HE_RESIDUAL_DENSITY: f32 = 0.02;
+const HE_RESIDUAL_DENSITY: f32 = 0.0;
 const INF: f32 = 1e30;
 
 struct LayerUniforms {

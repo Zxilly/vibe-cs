@@ -5,8 +5,8 @@ use super::{
     geometry::{c4_led_blink_pulse, hash01},
     types::{
         ActiveParticle, BreakableEvent, CASING_SIM_HZ, DEBRIS_SIM_HZ, DebrisShard,
-        DynamicPointLight, FlyingGrenadeState, GrenadeRibbon, MAX_RIBBON_POINTS, MagDropEvent,
-        PlantedC4State, RigidBodyProp, SheetId,
+        DynamicPointLight, FlyingGrenadeState, GrenadeKind, MagDropEvent, PlantedC4State,
+        RigidBodyProp, SheetId,
     },
 };
 use crate::decals_gpu::{SurfaceMaterialKind, WorldCollisionBvh};
@@ -137,31 +137,43 @@ impl CombatFxSystem {
         }
     }
 
-    pub(super) fn update_grenade_ribbons(&mut self, flying: &[FlyingGrenadeState]) {
-        for g in flying {
-            let entry = self.ribbons.entry(g.id).or_insert_with(|| GrenadeRibbon {
-                kind: g.kind,
-                team_ct: g.team_ct,
-                points: Vec::with_capacity(MAX_RIBBON_POINTS),
-                last_seen_age: self.sim_time_sec,
-            });
-            entry.last_seen_age = self.sim_time_sec;
-            let should_push = entry
-                .points
-                .last()
-                .is_none_or(|(p, _)| p.distance_squared(g.position_world) > 16.0);
-            if should_push {
-                if entry.points.len() >= MAX_RIBBON_POINTS {
-                    entry.points.remove(0);
+    /// Emits authentic CS2 fire-grenade ember/smoke trail particles (`GRENADE_TRAIL_CONFIG`:
+    /// 48 Hz, life 0.25s, min speed 16 u/s) instead of an invented team-colored ribbon strip.
+    pub(super) fn emit_grenade_trail_embers(&mut self, flying: &[FlyingGrenadeState], dt: f32) {
+        const TRAIL_STEP: f32 = 1.0 / 48.0;
+        if dt <= 0.0 {
+            return;
+        }
+        self.trail_accum = (self.trail_accum + dt).min(0.12);
+        while self.trail_accum >= TRAIL_STEP {
+            self.trail_accum -= TRAIL_STEP;
+            for g in flying {
+                if !matches!(g.kind, GrenadeKind::Molotov | GrenadeKind::Incendiary) {
+                    continue;
                 }
-                entry.points.push((g.position_world, self.sim_time_sec));
+                if g.velocity_world.length_squared() < 16.0 * 16.0 {
+                    continue;
+                }
+                let s = (g.id as u32) ^ ((self.sim_time_sec * 1000.0) as u32);
+                self.particles.push(ActiveParticle {
+                    pos: g.position_world,
+                    vel: -g.velocity_world * 0.08 + Vec3::Y * (12.0 + hash01(s) * 10.0),
+                    gravity: -8.0,
+                    drag: 3.0,
+                    life: 0.25,
+                    size_start: 3.5,
+                    size_end: 8.0,
+                    roll: hash01(s ^ 3) * std::f32::consts::TAU,
+                    spin: (hash01(s ^ 5) - 0.5) * 4.0,
+                    color: [2.4, 0.95, 0.25, 0.78],
+                    sheet: SheetId::HeFlame,
+                    additive: true,
+                    soft_depth: 6.0,
+                    seq_seed: s,
+                    ..Default::default()
+                });
             }
         }
-        let now = self.sim_time_sec;
-        self.ribbons.retain(|_, r| {
-            r.points.retain(|(_, t)| now - *t < 0.45);
-            now - r.last_seen_age < 0.45 && r.points.len() >= 2
-        });
     }
 
     pub(super) fn emit_c4_lights(&mut self, c4: &PlantedC4State) {

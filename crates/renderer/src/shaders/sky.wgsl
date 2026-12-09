@@ -99,7 +99,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     if (sky.params.x < 0.5) {
         let t = clamp(dir.y * 0.5 + 0.5, 0.0, 1.0);
-        let col = mix(sky.ground_fallback.rgb, sky.sky_fallback.rgb, pow(t, 0.65));
+        let col = mix(sky.ground_fallback.rgb, sky.sky_fallback.rgb, t);
         return vec4<f32>(apply_horizon_fog(col, dir), 1.0);
     }
 
@@ -315,9 +315,8 @@ fn vs_rope(in: RopeVertIn) -> RopeVertOut {
         vec3<f32>(-in.span.z, 0.0, in.span.x) / max(horiz, 0.001),
         horiz > 0.001,
     );
-    // Sway along the env_wind vector; the component along the chord cannot move the cable.
-    let chord = in.span / max(length(in.span), 0.001);
-    let wind_push = rope.wind_dir_spd.xyz - chord * dot(rope.wind_dir_spd.xyz, chord);
+    // Horizontal lateral wind sway (`08e0becc:mapAmbientEffects.ts`): project wind onto horizontal `across`.
+    let wind_push = across * dot(across, rope.wind_dir_spd.xyz);
     let gust = in.cable.z * clamp(rope.wind_dir_spd.w * 0.025, 0.0, 2.0);
     let sway = gust * (0.60 + sin(rope.eye_time.w * 1.52 + in.cable.w) * 0.40);
     p = p + wind_push * (sway * 4.0 * t * (1.0 - t));

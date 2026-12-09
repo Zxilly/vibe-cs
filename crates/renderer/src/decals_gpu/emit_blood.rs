@@ -53,6 +53,34 @@ impl WorldDecalSystem {
         birth_sec: f32,
         seed: u32,
     ) -> usize {
+        self.add_blood_splatter_for_victim(
+            bvh,
+            None,
+            hit_pos_world,
+            shot_dir_world,
+            damage,
+            headshot,
+            lethal,
+            birth_sec,
+            seed,
+        )
+    }
+
+    /// Projects directional triangle-clipped blood splatters with CS2's per-victim repeat-burst
+    /// arterial upgrade (`burstSeconds = 0.45`, `burstRadiusSq = 64^2`, `08e0becc:worldDecals.ts`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_blood_splatter_for_victim(
+        &mut self,
+        bvh: &WorldCollisionBvh,
+        victim_id: Option<&str>,
+        hit_pos_world: Vec3,
+        shot_dir_world: Vec3,
+        damage: f32,
+        headshot: bool,
+        lethal: bool,
+        birth_sec: f32,
+        seed: u32,
+    ) -> usize {
         let dir = shot_dir_world.normalize_or_zero();
         let count = if lethal {
             (if headshot { 3 } else { 2 }) + usize::from(hash_f32(seed) >= 0.5)
@@ -117,7 +145,22 @@ impl WorldDecalSystem {
             None
         };
 
-        let arterial = wall.is_some() && (lethal || headshot || damage >= 35.0);
+        let repeated = if let (Some(vid), Some(w)) = (victim_id, wall) {
+            let is_repeat = self
+                .prev_blood_wall_hits
+                .get(vid)
+                .is_some_and(|&(prev_sec, prev_pos)| {
+                    birth_sec >= prev_sec
+                        && (birth_sec - prev_sec) <= 0.45
+                        && w.point.distance_squared(prev_pos) <= 64.0 * 64.0
+                });
+            self.prev_blood_wall_hits
+                .insert(vid.to_owned(), (birth_sec, w.point));
+            is_repeat
+        } else {
+            false
+        };
+        let arterial = wall.is_some() && (lethal || headshot || damage >= 35.0 || repeated);
         let mut added = 0usize;
 
         for (index, &ray) in rays.iter().enumerate() {

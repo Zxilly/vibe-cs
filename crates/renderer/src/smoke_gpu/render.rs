@@ -48,7 +48,7 @@ impl VolumetricSmokeSystem {
                     hole.position_world.z,
                     SMOKE_HE_CORE_RADIUS,
                 ],
-                params: [carve, hole.glow_strength(), 0.0, 0.0],
+                params: [carve, 0.0, 0.0, 0.0],
             };
             blast_count += 1;
         }
@@ -59,8 +59,13 @@ impl VolumetricSmokeSystem {
             if bullet_count >= MAX_SMOKE_BULLET_TUNNELS {
                 break;
             }
-            let carve = tun.carve_strength();
-            if carve <= 0.001 {
+            let age_frac = tun.age_fraction();
+            if age_frac >= 1.0 {
+                continue;
+            }
+            let delta = tun.end_world - tun.start_world;
+            let len_sq = delta.length_squared();
+            if len_sq < 1e-4 {
                 continue;
             }
             bullets[bullet_count] = SmokeBulletTunnelGpu {
@@ -68,10 +73,10 @@ impl VolumetricSmokeSystem {
                     tun.start_world.x,
                     tun.start_world.y,
                     tun.start_world.z,
-                    tun.radius,
+                    age_frac,
                 ],
-                end_strength: [tun.end_world.x, tun.end_world.y, tun.end_world.z, carve],
-                params: [if tun.is_fresh() { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
+                end_strength: [delta.x, delta.y, delta.z, 1.0 / len_sq],
+                params: [if tun.is_fresh() { 1.0 } else { 0.0 }, tun.radius, 0.0, 0.0],
             };
             bullet_count += 1;
         }

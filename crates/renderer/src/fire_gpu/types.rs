@@ -10,7 +10,7 @@ pub(super) const MAX_BLOOM_SMOKE_SLOTS: usize = MAX_SMOKE_CLOUDS;
 pub(super) const FALLBACK_FLAME_COUNT: usize = 11;
 pub(super) const OUTLINE_SECTORS: usize = 6;
 pub(super) const OUTLINE_RADIUS: f32 = 30.0;
-pub(super) const CLIMB_PROBE_RAYS: usize = 8;
+pub(super) const CLIMB_PROBE_RAYS: usize = 24;
 pub(super) const CLIMB_REACH: f32 = 36.0;
 pub(super) const FIRE_MOTION_STEP: f32 = 1.0 / 64.0;
 pub(super) const DAMPING_REF_HZ: f32 = 30.0;
@@ -132,17 +132,12 @@ pub enum FireShaderKind {
     IncendiaryGas = 8,
     CtIgnitionBurst = 9,
     CtIgnitionSpray = 10,
-    /// Rising dark soot column above the inferno (premultiplied alpha pass, no bloom).
-    Soot = 11,
 }
 
 impl FireShaderKind {
     #[must_use]
     pub const fn is_outline_alpha_pass(self) -> bool {
-        matches!(
-            self,
-            Self::MolotovOutline | Self::IncendiaryOutline | Self::Soot
-        )
+        matches!(self, Self::MolotovOutline | Self::IncendiaryOutline)
     }
 
     #[must_use]
@@ -154,7 +149,6 @@ impl FireShaderKind {
             Self::MolotovGas | Self::IncendiaryGas => 20.0,
             Self::CtIgnitionBurst => 22.0,
             Self::MolotovWarm | Self::IncendiaryFlame => 30.0,
-            Self::Soot => 40.0,
         }
     }
 
@@ -162,7 +156,6 @@ impl FireShaderKind {
     pub const fn cover(self) -> f32 {
         match self {
             Self::MolotovOutline | Self::IncendiaryOutline => 0.45,
-            Self::Soot => 1.0,
             _ => 0.0,
         }
     }

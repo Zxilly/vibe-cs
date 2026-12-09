@@ -17,7 +17,10 @@ use windows::{
 
 use crate::{
     NativeSceneEngine, NativeViewportHost, RenderQuality,
-    win32_surface::{ChildSurfaceBounds, create_child_hwnd, destroy_child_hwnd},
+    win32_surface::{
+        ChildSurfaceBounds, create_child_hwnd, destroy_child_hwnd, reposition_child_hwnd,
+        update_child_hwnd,
+    },
 };
 
 struct TestChildHwnd {
@@ -100,9 +103,18 @@ fn native_win32_child_hwnd_presents_1x_and_4x_frames_and_resizes_cleanly() {
             .render_frame_to_surface_for("vp-surf", 320, 180, 0.016)
             .expect("present 1x frame to native Win32 child HWND");
     }
+    let resized = ChildSurfaceBounds {
+        x: 16,
+        y: 24,
+        width: 480,
+        height: 270,
+        visible: true,
+    };
+    update_child_hwnd(hwnd.parent.0 as isize, hwnd.child, resized, &[[10, 10, 40, 20]]);
+    reposition_child_hwnd(hwnd.parent.0 as isize, hwnd.child, resized);
     engine
         .render_frame_to_surface_for("vp-surf", 480, 270, 0.016)
-        .expect("present resized 1x frame to native Win32 child HWND");
+        .expect("present resized 1x frame to native Win32 owned overlay HWND");
 
     // 4x MSAA path on the same attached surface.
     engine.set_quality_for(

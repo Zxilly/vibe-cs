@@ -1,7 +1,10 @@
-//! Isolated Win32 child `HWND` helpers for zero-readback native `wgpu` swapchain surfaces.
+//! Isolated Win32 owned overlay `HWND` helpers for zero-readback native `wgpu` swapchain surfaces.
 //!
-//! Keeps `apps/desktop/src-tauri` 100% safe (`unsafe_code = "forbid"`) while hosting all Win32
-//! `CreateWindowExW` / `SetWindowPos` / `SetWindowRgn` / `DestroyWindow` calls in one module.
+//! Uses an owned top-level click-through `WS_POPUP` window (`WS_EX_LAYERED | WS_EX_TRANSPARENT |
+//! WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW`) instead of a sibling `WS_CHILD` window so Windows 11 DWM
+//! composites the Vulkan swapchain strictly ABOVE WebView2's DirectComposition visual tree while
+//! remaining owned by (and Z-ordered with) the main desktop window, click-through to WebView2, and
+//! punched with `SetWindowRgn` cutouts for overlapping DOM popovers/menus/dialogs.
 #![allow(unsafe_code)]
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -19,20 +22,26 @@ mod imp {
 
     use windows::{
         Win32::{
-            Foundation::{HWND, LPARAM, LRESULT, WPARAM},
-            Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn},
+            Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, WPARAM},
+            Graphics::Gdi::{
+                ClientToScreen, CombineRgn, CreateRectRgn, DeleteObject, RGN_DIFF, SetWindowRgn,
+            },
             System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::{
-                CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, HWND_TOP,
-                RegisterClassExW, SW_HIDE, SWP_HIDEWINDOW, SWP_NOACTIVATE, SWP_SHOWWINDOW,
-                SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_NCHITTEST, WNDCLASSEXW, WS_CHILD,
-                WS_CLIPSIBLINGS, WS_EX_NOACTIVATE, WS_EX_NOPARENTNOTIFY,
+                CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, IsIconic,
+                IsWindowVisible, LWA_ALPHA, RegisterClassExW, SW_HIDE, SWP_HIDEWINDOW,
+                SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+                SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
+                WNDCLASSEXW, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+                WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
         core::PCWSTR,
     };
 
     use super::ChildSurfaceBounds;
+
+    const MA_NOACTIVATEANDEAT: isize = 4;
 
     static CLASS_REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
 
@@ -51,6 +60,7 @@ mod imp {
     ) -> LRESULT {
         match msg {
             WM_NCHITTEST => LRESULT(HTTRANSPARENT as isize),
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATEANDEAT),
             WM_ERASEBKGND => LRESULT(1),
             _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
         }
@@ -82,7 +92,21 @@ mod imp {
         unsafe { GetModuleHandleW(None).ok().map(|h| h.0 as isize) }
     }
 
-    /// Creates a click-through `WS_CHILD` window under `parent_raw` on the parent's UI thread.
+    unsafe fn client_to_screen_pos(owner: HWND, bounds: ChildSurfaceBounds) -> (i32, i32) {
+        let mut pt = POINT {
+            x: bounds.x,
+            y: bounds.y,
+        };
+        let _ = unsafe { ClientToScreen(owner, &raw mut pt) };
+        (pt.x, pt.y)
+    }
+
+    unsafe fn owner_can_show_overlay(owner: HWND) -> bool {
+        unsafe { IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool() }
+    }
+
+    /// Creates a click-through owned `WS_POPUP` overlay window tracked to `parent_raw`'s client
+    /// coordinates on the owner's UI thread.
     pub fn create_child_hwnd(
         parent_raw: isize,
         bounds: ChildSurfaceBounds,
@@ -92,67 +116,109 @@ mod imp {
         unsafe {
             let hmodule =
                 GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
-            let parent = HWND(parent_raw as *mut c_void);
+            let owner = HWND(parent_raw as *mut c_void);
+            let (sx, sy) = client_to_screen_pos(owner, bounds);
+            let w = bounds.width.max(2);
+            let h = bounds.height.max(2);
             let hwnd = CreateWindowExW(
-                WS_EX_NOACTIVATE | WS_EX_NOPARENTNOTIFY,
+                WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                 PCWSTR(CLASS_NAME_UTF16.as_ptr()),
                 PCWSTR::null(),
-                WS_CHILD | WS_CLIPSIBLINGS,
-                bounds.x,
-                bounds.y,
-                bounds.width.max(2),
-                bounds.height.max(2),
-                Some(parent),
+                WS_POPUP | WS_CLIPSIBLINGS,
+                sx,
+                sy,
+                w,
+                h,
+                Some(owner),
                 None,
                 Some(hmodule.into()),
                 None,
             )
             .map_err(|e| format!("CreateWindowExW failed: {e}"))?;
 
-            apply_occluders(hwnd, bounds.width.max(2), bounds.height.max(2), occluders);
-            let flags = SWP_NOACTIVATE
-                | if bounds.visible {
+            // Required once on `WS_EX_LAYERED` windows so DWM presents at full opacity (255)
+            // while honoring `WS_EX_TRANSPARENT` cross-process click-through to WebView2.
+            SetLayeredWindowAttributes(hwnd, COLORREF(0), 255, LWA_ALPHA)
+                .map_err(|e| format!("SetLayeredWindowAttributes failed: {e}"))?;
+
+            apply_occluders(hwnd, w, h, occluders);
+            let show = bounds.visible && owner_can_show_overlay(owner);
+            let flags = SWP_NOZORDER
+                | SWP_NOACTIVATE
+                | if show {
                     SWP_SHOWWINDOW
                 } else {
                     SWP_HIDEWINDOW
                 };
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOP),
-                bounds.x,
-                bounds.y,
-                bounds.width.max(2),
-                bounds.height.max(2),
-                flags,
-            );
+            let _ = SetWindowPos(hwnd, None, sx, sy, w, h, flags);
             Ok(hwnd.0 as isize)
         }
     }
 
-    /// Updates bounds, visibility, and dynamic Win32 `SetWindowRgn` occluder cutouts.
-    pub fn update_child_hwnd(raw_hwnd: isize, bounds: ChildSurfaceBounds, occluders: &[[i32; 4]]) {
+    /// Updates screen-mapped bounds, visibility, and dynamic Win32 `SetWindowRgn` occluder cutouts.
+    pub fn update_child_hwnd(
+        parent_raw: isize,
+        raw_hwnd: isize,
+        bounds: ChildSurfaceBounds,
+        occluders: &[[i32; 4]],
+    ) {
         unsafe {
+            let owner = HWND(parent_raw as *mut c_void);
             let hwnd = HWND(raw_hwnd as *mut c_void);
-            if !bounds.visible || bounds.width < 2 || bounds.height < 2 {
+            if !bounds.visible
+                || bounds.width < 2
+                || bounds.height < 2
+                || !owner_can_show_overlay(owner)
+            {
                 let _ = ShowWindow(hwnd, SW_HIDE);
                 return;
             }
+            let (sx, sy) = client_to_screen_pos(owner, bounds);
             let w = bounds.width.max(2);
             let h = bounds.height.max(2);
             apply_occluders(hwnd, w, h, occluders);
             let _ = SetWindowPos(
                 hwnd,
-                Some(HWND_TOP),
-                bounds.x,
-                bounds.y,
+                None,
+                sx,
+                sy,
                 w,
                 h,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
             );
         }
     }
 
-    /// Destroys a previously created child `HWND` AFTER any `wgpu::Surface` referencing it is dropped.
+    /// Re-syncs the overlay screen position synchronously when the owner window moves, resizes, or
+    /// minimizes/restores (must be called on the owner's UI thread).
+    pub fn reposition_child_hwnd(parent_raw: isize, raw_hwnd: isize, bounds: ChildSurfaceBounds) {
+        unsafe {
+            let owner = HWND(parent_raw as *mut c_void);
+            let hwnd = HWND(raw_hwnd as *mut c_void);
+            if !bounds.visible
+                || bounds.width < 2
+                || bounds.height < 2
+                || !owner_can_show_overlay(owner)
+            {
+                let _ = ShowWindow(hwnd, SW_HIDE);
+                return;
+            }
+            let (sx, sy) = client_to_screen_pos(owner, bounds);
+            let w = bounds.width.max(2);
+            let h = bounds.height.max(2);
+            let _ = SetWindowPos(
+                hwnd,
+                None,
+                sx,
+                sy,
+                w,
+                h,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+        }
+    }
+
+    /// Destroys a previously created overlay `HWND` AFTER any `wgpu::Surface` referencing it is dropped.
     pub fn destroy_child_hwnd(raw_hwnd: isize) {
         unsafe {
             let hwnd = HWND(raw_hwnd as *mut c_void);
@@ -191,15 +257,18 @@ mod imp {
         _bounds: ChildSurfaceBounds,
         _occluders: &[[i32; 4]],
     ) -> Result<isize, String> {
-        Err("native child HWND surface is only supported on Windows".to_owned())
+        Err("native overlay HWND surface is only supported on Windows".to_owned())
     }
 
     pub fn update_child_hwnd(
+        _parent_raw: isize,
         _raw_hwnd: isize,
         _bounds: ChildSurfaceBounds,
         _occluders: &[[i32; 4]],
     ) {
     }
+
+    pub fn reposition_child_hwnd(_parent_raw: isize, _raw_hwnd: isize, _bounds: ChildSurfaceBounds) {}
 
     pub fn current_module_hinstance() -> Option<isize> {
         None
@@ -208,4 +277,7 @@ mod imp {
     pub fn destroy_child_hwnd(_raw_hwnd: isize) {}
 }
 
-pub use imp::{create_child_hwnd, current_module_hinstance, destroy_child_hwnd, update_child_hwnd};
+pub use imp::{
+    create_child_hwnd, current_module_hinstance, destroy_child_hwnd, reposition_child_hwnd,
+    update_child_hwnd,
+};

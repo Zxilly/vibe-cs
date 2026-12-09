@@ -1,7 +1,7 @@
 //! Dedicated render-thread command pump and coalesced frame/surface execution loop.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     sync::mpsc::{Receiver, Sender},
     time::Instant,
 };
@@ -32,6 +32,7 @@ pub(crate) fn run_worker_loop(
     presents: &PresentMailbox,
 ) {
     let mut last_frame_times: HashMap<String, Instant> = HashMap::new();
+    let mut logged_first_present: HashSet<String> = HashSet::new();
     let mut last_upload_ms: Option<f64> = None;
     let mut posted: Vec<(String, u32, u32)> = Vec::new();
 
@@ -90,14 +91,27 @@ pub(crate) fn run_worker_loop(
                     PendingRender::Present { width, height } => {
                         let res =
                             engine.render_frame_to_surface_for(&viewport_id, width, height, dt);
-                        if let Err(err) = &res {
-                            tracing::warn!(
-                                viewport_id = %viewport_id,
-                                width,
-                                height,
-                                error = %err,
-                                "native swapchain present failed"
-                            );
+                        match &res {
+                            Ok(()) => {
+                                if logged_first_present.insert(viewport_id.clone()) {
+                                    tracing::info!(
+                                        viewport_id = %viewport_id,
+                                        width,
+                                        height,
+                                        "presented first native swapchain frame"
+                                    );
+                                }
+                            }
+                            Err(err) => {
+                                logged_first_present.remove(&viewport_id);
+                                tracing::warn!(
+                                    viewport_id = %viewport_id,
+                                    width,
+                                    height,
+                                    error = %err,
+                                    "native swapchain present failed"
+                                );
+                            }
                         }
                         presents.report(&viewport_id, res);
                     }

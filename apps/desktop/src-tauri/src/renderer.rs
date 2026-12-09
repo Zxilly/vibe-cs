@@ -58,6 +58,10 @@ impl NativeRendererState {
         Ok(())
     }
 
+    pub(crate) fn reposition_surfaces(&self) {
+        self.surfaces.reposition_all_on_ui_thread();
+    }
+
     pub(crate) fn shutdown(&self) {
         let viewport_ids = self.surfaces.take_all_viewport_ids();
         if let Ok(guard) = self.host.lock()

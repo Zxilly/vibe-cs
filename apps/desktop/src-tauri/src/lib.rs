@@ -182,10 +182,15 @@ fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
     let window = builder.build()?;
     let app_handle = app.handle().clone();
     window.on_window_event(move |event| {
-        if matches!(event, tauri::WindowEvent::Destroyed)
-            && let Some(state) = app_handle.try_state::<renderer::NativeRendererState>()
-        {
-            state.shutdown();
+        if let Some(state) = app_handle.try_state::<renderer::NativeRendererState>() {
+            match event {
+                tauri::WindowEvent::Destroyed => state.shutdown(),
+                tauri::WindowEvent::Moved(_)
+                | tauri::WindowEvent::Resized(_)
+                | tauri::WindowEvent::Focused(_)
+                | tauri::WindowEvent::ScaleFactorChanged { .. } => state.reposition_surfaces(),
+                _ => {}
+            }
         }
     });
     Ok(())

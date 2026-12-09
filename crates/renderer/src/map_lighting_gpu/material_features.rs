@@ -192,9 +192,9 @@ pub(super) fn apply_surface_and_water_features(
         if let Some(si) = mat.self_illum {
             state.flags0 |= 8_388_608;
             if si.use_secondary_uv { state.flags1 |= 32768; }
-            // Self-illum mask is linear data (not sRGB).
+            // Self-illum mask is linear data on dedicated binding 19 (`tex_self_illum`).
             if let Some(mi) = si.mask_texture && let Some(v) = get_tex(mi, false) {
-                state.tex_ao1 = v;
+                state.tex_self_illum = v;
             }
             state.u.self_illum_tint = [si.tint[0], si.tint[1], si.tint[2], si.brightness];
             state.u.self_illum_params = [si.albedo_factor, si.scale, si.scroll_speed[0], si.scroll_speed[1]];
@@ -275,11 +275,9 @@ pub(super) fn apply_surface_and_water_features(
                 state.tex_height0 = v;
                 state.flags1 |= 131_072;
             }
-            if state.flags0 & 524_288 == 0
-                && let Some(v) = get_tex(wet.waves, false)
-            {
-                state.tex_aux = v;
-                // `g_tWetnessWaves` ripple normals are bound (shader bit 25 of flags1).
+            if let Some(v) = get_tex(wet.waves, false) {
+                state.tex_wet_waves = v;
+                // `g_tWetnessWaves` ripple normals are bound on dedicated binding 20 (flags1 bit 25).
                 state.flags1 |= 33_554_432;
             }
             state.u.wet_darkening = [wet.darkening[0], wet.darkening[1], wet.darkening[2], wet.puddle_height];

@@ -148,7 +148,7 @@ pub(super) fn material_of(
         linear_tint,
         ironsight_opacity,
         label,
-        sticker_finish_mask: None,
+        sticker_finishes: Vec::new(),
     };
 
     let decals = if surface.shader == "csgo_weapon" && alpha_mode == NativeAlphaMode::Opaque {
@@ -194,18 +194,56 @@ pub(super) fn material_of(
             [decals.colour, decals.normal, decals.surface]
                 .map(|bake| native_texture(Encoding::Rgba8, baked_levels(bake))),
         );
-        let sticker_finish_mask = (!decals.finishes.is_empty()).then(|| {
-            let mask_index = textures.len();
-            textures.extend(
-                decals
-                    .finishes
-                    .into_iter()
-                    .map(|levels| native_texture(Encoding::Rgba8, levels)),
-            );
-            mask_index
-        });
+        let mut sticker_finishes = Vec::with_capacity(decals.finishes.len());
+        for finish in decals.finishes {
+            let projection_texture = textures.len();
+            textures.push(native_texture(Encoding::Rgba8, finish.projection_mips));
+            let kind = match finish.kind {
+                stickers::BakedFinishKind::Holo {
+                    spectrum_mip,
+                    levels,
+                    boost_factor,
+                    clamp_spectrum,
+                } => {
+                    let spectrum_texture = textures.len();
+                    textures.push(native_texture(Encoding::Rgba8, vec![spectrum_mip]));
+                    crate::native_actors::NativeStickerFinishKind::Holo {
+                        spectrum_texture,
+                        levels,
+                        boost_factor,
+                        clamp_spectrum,
+                    }
+                }
+                stickers::BakedFinishKind::Glitter {
+                    flake_normal_mip,
+                    color_mip,
+                    albedo_levels,
+                    glitter_scale,
+                    automatic_pbr,
+                } => {
+                    let flake_normal_texture = textures.len();
+                    textures.push(native_texture(Encoding::Rgba8, vec![flake_normal_mip]));
+                    let color_texture = textures.len();
+                    textures.push(native_texture(Encoding::Rgba8, vec![color_mip]));
+                    crate::native_actors::NativeStickerFinishKind::Glitter {
+                        flake_normal_texture,
+                        color_texture,
+                        albedo_levels,
+                        glitter_scale,
+                        automatic_pbr,
+                    }
+                }
+            };
+            sticker_finishes.push(crate::native_actors::NativeStickerFinish {
+                projection_texture,
+                sfx_boost: finish.sfx_boost,
+                kind,
+            });
+        }
+        let extras =
+            resolve_character_extras(source, &surface.shader, &params, edge, indices, textures)?;
         let pearlescent_scale = if bake_pearlescent == 0.0 {
-            params.vector("g_flPearlescentScale", [0.0])[0]
+            extras.pearlescent_scale
         } else {
             bake_pearlescent
         };
@@ -218,8 +256,11 @@ pub(super) fn material_of(
                 ao_channel: 2,
                 metalness_range: [0.0, 1.0],
                 metalness_transition_bias,
+                anisotropic_gloss: extras.anisotropic_gloss,
+                spherical_anisotropy: extras.spherical_anisotropy,
+                skin_sss: extras.skin_sss,
                 pearlescent_scale,
-                sticker_finish_mask,
+                sticker_finishes,
                 ..base_material
             },
             uv,

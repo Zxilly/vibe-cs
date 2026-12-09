@@ -166,7 +166,14 @@ fn deserializes_ts_native_scene_frame_snapshot_with_charm_glove_drops_events_fla
 
     let glove = p.glove.as_ref().expect("glove deserialized");
     assert_eq!(glove.item_def, 5030);
-    assert_eq!(glove.resolved_paint(), (10037, 42, 0.12));
+    assert_eq!(
+        glove.resolved_paint(),
+        vibe_cs_source_assets::PaintSpec {
+            kit: 10037,
+            seed: 42,
+            wear: 0.12,
+        }
+    );
     assert_eq!(glove.paint_kit, 10037);
     assert_eq!(glove.seed, 42);
     assert!((glove.wear - 0.12).abs() < 1e-6);
@@ -195,10 +202,40 @@ fn deserializes_ts_native_scene_frame_snapshot_with_charm_glove_drops_events_fla
     let flat_glove: RenderGloveState =
         serde_json::from_str(r#"{"itemDef": 5031, "paintKit": 10040, "seed": 5, "wear": 0.25}"#)
             .expect("flat glove");
-    assert_eq!(flat_glove.resolved_paint(), (10040, 5, 0.25));
+    assert_eq!(
+        flat_glove.resolved_paint(),
+        vibe_cs_source_assets::PaintSpec {
+            kit: 10040,
+            seed: 5,
+            wear: 0.25,
+        }
+    );
 
     let in_eye: RenderFlashMode = serde_json::from_str(r#""inEye""#).expect("inEye");
     assert_eq!(in_eye, RenderFlashMode::InEye);
     let in_eye_kebab: RenderFlashMode = serde_json::from_str(r#""in-eye""#).expect("in-eye");
     assert_eq!(in_eye_kebab, RenderFlashMode::InEye);
+
+    // Contract: aimPunch, viewPunch, hex meshGroupMask ("10" == 0x10), and smoke RLE bytes.
+    let extra_player: RenderPlayerState = serde_json::from_str(
+        r#"{
+            "id": "p2",
+            "team": "CT",
+            "alive": true,
+            "position": [0.0, 0.0, 0.0],
+            "yaw": 0.0,
+            "pitch": 0.0,
+            "duck": 0.0,
+            "health": 100,
+            "weapon": "weapon_ak47",
+            "hasC4": false,
+            "meshGroupMask": "10",
+            "aimPunch": [1.5, -2.25],
+            "viewPunch": [3.0, 4.0, -0.5]
+        }"#,
+    )
+    .expect("extra player");
+    assert_eq!(extra_player.mesh_group_mask, Some(16));
+    assert_eq!(extra_player.aim_punch, [1.5, -2.25]);
+    assert_eq!(extra_player.view_punch, [3.0, 4.0, -0.5]);
 }

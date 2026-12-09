@@ -74,13 +74,15 @@ pub use map_scene::{
 pub use material::SkipReason;
 use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};
 pub use native_actors::{
-    NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE, NametagText, rasterize_nametag,
-    NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
-    NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams,
-    NativeIronsightOpacity, NativeKitSkeleton, NativeModelAttachment, NativeModelRole,
-    NativeMotion, NativePoseClass, NativePoseClip, NativePoseTrack, NativeSkinScattering,
-    NativeSkinnedModel, NativeWeaponDelta, NativeWeaponEntry, NativeWeaponLabel,
-    NativeWeaponReload,
+    CharmCacheKey, CharmSpec, GloveCacheKey, GloveSpec, NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE,
+    NametagText, NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack,
+    NativeAnimationKit, NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection,
+    NativeEyeballParams, NativeIronsightOpacity, NativeKitSkeleton, NativeModelAttachment,
+    NativeModelRole, NativeMotion, NativePoseClass, NativePoseClip, NativePoseTrack,
+    NativeSkinScattering, NativeSkinnedModel, NativeSphericalAnisotropy, NativeStickerFinish,
+    NativeStickerFinishKind, NativeWeaponDelta, NativeWeaponEntry, NativeWeaponLabel,
+    NativeWeaponReload, PaintCacheKey, PaintSpec, StickerSlotKey, StickerSlotSpec,
+    rasterize_nametag,
 };
 pub use native_sprites::{
     DistanceAlpha, NativeFireTemplate, NativeNoiseTexture2d, NativeNoiseVolume3d,

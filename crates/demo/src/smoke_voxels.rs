@@ -69,6 +69,36 @@ fn word(bytes: &mut &[u8]) -> Result<u16, &'static str> {
     Ok(u16::from_le_bytes(take(bytes, 2)?.try_into().unwrap()))
 }
 
+/// Decoded 8-byte `m_VoxelFrameData` seed record: `[x, y, z, state0, age_f32_le]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SmokeSeedRecord {
+    x: u8,
+    y: u8,
+    z: u8,
+    state0: u8,
+    age: f32,
+}
+
+impl SmokeSeedRecord {
+    fn decode(raw: [u8; 8]) -> Result<Self, &'static str> {
+        let record = Self {
+            x: raw[0],
+            y: raw[1],
+            z: raw[2],
+            state0: raw[3],
+            age: f32::from_le_bytes([raw[4], raw[5], raw[6], raw[7]]),
+        };
+        if [record.x, record.y, record.z]
+            .into_iter()
+            .any(|axis| axis >= 32)
+            || !record.age.is_finite()
+        {
+            return Err("invalid smoke seed");
+        }
+        Ok(record)
+    }
+}
+
 fn read_frames(mut bytes: &[u8], first_sequence: usize) -> Result<Vec<JournalFrame>, &'static str> {
     let mut frames = Vec::new();
     while !bytes.is_empty() {
@@ -86,13 +116,12 @@ fn read_frames(mut bytes: &[u8], first_sequence: usize) -> Result<Vec<JournalFra
         let seeds = if flags & 1 != 0 {
             let count = usize::from(take(&mut payload, 1)?[0]);
             let mut seeds = Vec::with_capacity(count);
-            for raw in take(&mut payload, count * 8)?.as_chunks::<8>().0 {
-                let position: [u8; 3] = raw[..3].try_into().unwrap();
-                let age = f32::from_le_bytes(raw[4..8].try_into().unwrap());
-                if position.into_iter().any(|axis| axis >= 32) || !age.is_finite() {
-                    return Err("invalid smoke seed");
-                }
-                seeds.push(Seed { position, age });
+            for &raw in take(&mut payload, count * 8)?.as_chunks::<8>().0 {
+                let record = SmokeSeedRecord::decode(raw)?;
+                seeds.push(Seed {
+                    position: [record.x, record.y, record.z],
+                    age: record.age,
+                });
             }
             Some(seeds)
         } else {
@@ -143,5 +172,15 @@ mod tests {
             Some(b)
         );
         assert!(journal.update(0, &full).unwrap().is_none());
+    }
+
+    #[test]
+    fn smoke_seed_record_decodes_age_from_bytes_4_to_8_ignoring_state0() {
+        let age = 0.75_f32;
+        let age_b = age.to_le_bytes();
+        let raw = [12, 18, 5, 0xFF, age_b[0], age_b[1], age_b[2], age_b[3]];
+        let rec = SmokeSeedRecord::decode(raw).expect("valid seed");
+        assert_eq!((rec.x, rec.y, rec.z, rec.state0), (12, 18, 5, 0xFF));
+        assert!((rec.age - 0.75).abs() < 1e-6);
     }
 }

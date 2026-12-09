@@ -68,6 +68,7 @@ pub(super) fn build_catalog(
         .child("paint_kits")
         .and_then(KvValue::object)
         .ok_or_else(|| catalog_error(0, "items_game.paint_kits is missing"))?;
+    let default_wear = paint_kit_default_wear(paint_nodes);
     let mut paint_kits = BTreeMap::<u32, CosmeticPaintKit>::new();
     let mut paint_names = BTreeMap::<String, u32>::new();
     for (raw_id, paint) in paint_nodes {
@@ -88,8 +89,8 @@ pub(super) fn build_catalog(
             )
         })
         .unwrap_or_else(|| humanize(internal_name));
-        let wear_min = parsed_float(paint, "wear_remap_min", 0.0);
-        let wear_max = parsed_float(paint, "wear_remap_max", 1.0);
+        let wear_min = parsed_float(paint, "wear_remap_min", default_wear.min);
+        let wear_max = parsed_float(paint, "wear_remap_max", default_wear.max);
         paint_names.insert(internal_name.to_owned(), id);
         paint_kits.insert(
             id,
@@ -183,13 +184,7 @@ pub(super) fn item_schema(schema: &KvValue) -> Result<ItemSchema> {
         );
     }
     let kits = section("paint_kits")?;
-    let default = kits.get("0");
-    let fallback =
-        |key: &str, value: f32| default.map_or(value, |kit| parsed_float(kit, key, value));
-    let (default_min, default_max) = (
-        fallback("wear_remap_min", 0.0),
-        fallback("wear_remap_max", 1.0),
-    );
+    let default_wear = paint_kit_default_wear(kits);
     let mut paint_kits = BTreeMap::new();
     for (raw_id, kit) in kits {
         let (Ok(id), Some(name)) = (
@@ -209,8 +204,8 @@ pub(super) fn item_schema(schema: &KvValue) -> Result<ItemSchema> {
                     .and_then(KvValue::text)
                     .filter(|path| !path.is_empty())
                     .map(str::to_owned),
-                wear_remap_min: parsed_float(kit, "wear_remap_min", default_min),
-                wear_remap_max: parsed_float(kit, "wear_remap_max", default_max),
+                wear_remap_min: parsed_float(kit, "wear_remap_min", default_wear.min),
+                wear_remap_max: parsed_float(kit, "wear_remap_max", default_wear.max),
             },
         );
     }
@@ -302,6 +297,22 @@ fn category_for(
         CosmeticCatalogCategory::Weapon
     } else {
         CosmeticCatalogCategory::Equipment
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct PaintKitWear {
+    pub(super) min: f32,
+    pub(super) max: f32,
+}
+
+pub(super) fn paint_kit_default_wear(kits: &BTreeMap<String, KvValue>) -> PaintKitWear {
+    let default = kits.get("0");
+    let fallback =
+        |key: &str, value: f32| default.map_or(value, |kit| parsed_float(kit, key, value));
+    PaintKitWear {
+        min: fallback("wear_remap_min", 0.0),
+        max: fallback("wear_remap_max", 1.0),
     }
 }
 

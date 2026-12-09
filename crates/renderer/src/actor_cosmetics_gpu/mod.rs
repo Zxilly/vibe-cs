@@ -58,7 +58,6 @@ pub const FLAG_IS_HAIR: u32 = 1 << 20;
 pub const HAIR_KAJIYA_KAY: [f32; 3] = [0.08, -0.12, 80.0];
 
 pub(super) const MAX_STICKER_FINISHES: usize = 8;
-pub(super) const STICKER_DESCRIPTOR_WIDTH: u32 = 8;
 
 /// Full skinned vertex layout including welded smooth normal, tangent + handedness, and UV2.
 #[repr(C)]
@@ -138,8 +137,9 @@ pub struct ActorPbrFrameUniforms {
     pub sun_color: [f32; 4],
     /// `[sky_r, sky_g, sky_b, has_sky_cube (0 or 1)]`.
     pub sky_color: [f32; 4],
-    /// `[ground_r, ground_g, ground_b, 0.0]`.
-    pub ground_color: [f32; 4],
+    /// `[ground_r, ground_g, ground_b]` (12 bytes) + `mip_bias` (4 bytes) matching `actor_pbr.wgsl`.
+    pub ground_color: [f32; 3],
+    pub mip_bias: f32,
     /// `[intensity_r, intensity_g, intensity_b, backdrop_yaw_rad]`.
     pub backdrop_intensity: [f32; 4],
     /// `[anchor_x, anchor_y, anchor_z, ironsight (0..1)]`.
@@ -158,7 +158,8 @@ impl Default for ActorPbrFrameUniforms {
             sun_dir: [0.4, 0.85, 0.33, 0.0],
             sun_color: [1.8, 1.7, 1.5, 0.001],
             sky_color: [0.45, 0.55, 0.72, 0.0],
-            ground_color: [0.22, 0.20, 0.18, 0.0],
+            ground_color: [0.22, 0.20, 0.18],
+            mip_bias: 0.0,
             backdrop_intensity: [1.0, 1.0, 1.0, 0.0],
             viewmodel_anchor: [0.0, 0.0, 0.0, 0.0],
             clip_plane: [0.0, -1.0, 0.0, 1e9],

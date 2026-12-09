@@ -6,19 +6,39 @@ fn real_fire_serpent_projects_five_recorded_stickers() {
     let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
     let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
     let slots = [
-        [7294, 0, 3_188_486_988, 1_037_723_512, 0, 3_242_196_992, 0],
-        [8261, 3, 1_047_686_024, 1_015_807_328, 0, 3_225_419_776, 0],
-        [9654, 2, 1_042_716_654, 1_014_425_120, 0, 0, 1_060_991_140],
-        [9658, 3, 1_043_149_394, 1_010_747_424, 0, 0, 0],
-        [
+        StickerSlotSpec::from_raw_bits(
+            7294,
+            0,
+            [3_188_486_988, 1_037_723_512],
+            0,
+            3_242_196_992,
+            0,
+        ),
+        StickerSlotSpec::from_raw_bits(
+            8261,
+            3,
+            [1_047_686_024, 1_015_807_328],
+            0,
+            3_225_419_776,
+            0,
+        ),
+        StickerSlotSpec::from_raw_bits(
+            9654,
+            2,
+            [1_042_716_654, 1_014_425_120],
+            0,
+            0,
+            1_060_991_140,
+        ),
+        StickerSlotSpec::from_raw_bits(9658, 3, [1_043_149_394, 1_010_747_424], 0, 0, 0),
+        StickerSlotSpec::from_raw_bits(
             7595,
             3,
-            1_039_489_928,
-            1_021_232_256,
+            [1_039_489_928, 1_021_232_256],
             0,
             1_106_247_680,
             1_054_615_798,
-        ],
+        ),
     ]
     .map(Some);
     super::super::with_source(&store, |source| {
@@ -50,11 +70,19 @@ fn real_fire_serpent_projects_five_recorded_stickers() {
     let model = store
         .load_native_weapon(
             7,
-            Some((180, 572, 0.117_184_475)),
+            Some(crate::PaintSpec {
+                kit: 180,
+                seed: 572,
+                wear: 0.117_184_475,
+            }),
             slots,
             false,
             Some(crate::NametagText::new("FalleN")),
-            Some((10, Some(anchor))),
+            Some(crate::CharmSpec {
+                id: 10,
+                seed: 0,
+                anchor: Some(anchor),
+            }),
             true,
         )
         .expect("FalleN's Fire Serpent");
@@ -62,7 +90,7 @@ fn real_fire_serpent_projects_five_recorded_stickers() {
         model
             .materials
             .iter()
-            .all(|m| m.sticker_finish_mask.is_none())
+            .all(|m| m.sticker_finishes.is_empty())
     );
 }
 
@@ -86,12 +114,16 @@ fn real_ak47_emits_holo_glitter_and_foil_mask() {
             .iter()
             .find_map(|(&id, path)| (path == name).then_some(id))
             .unwrap_or_else(|| panic!("missing installed sticker {name}"));
-        slots[slot] = Some([id, 0, 0, 0, 0, 0, 0]);
+        slots[slot] = Some(StickerSlotSpec::from_raw_bits(id, 0, [0, 0], 0, 0, 0));
     }
     let model = store
         .load_native_weapon(
             7,
-            Some((180, 572, 0.1172)),
+            Some(crate::PaintSpec {
+                kit: 180,
+                seed: 572,
+                wear: 0.1172,
+            }),
             slots,
             false,
             None,
@@ -99,24 +131,28 @@ fn real_ak47_emits_holo_glitter_and_foil_mask() {
             true,
         )
         .unwrap();
-    let masked: Vec<(usize, usize)> = model
+    let masked: Vec<(usize, &[crate::NativeStickerFinish])> = model
         .materials
         .iter()
         .enumerate()
-        .filter_map(|(idx, m)| Some((idx, m.sticker_finish_mask?)))
+        .filter(|(_, m)| !m.sticker_finishes.is_empty())
+        .map(|(idx, m)| (idx, m.sticker_finishes.as_slice()))
         .collect();
-    let &[(mat_idx, tex_idx)] = masked.as_slice() else {
-        panic!("expected one decorated material with a finish mask");
+    let &[(mat_idx, finishes)] = masked.as_slice() else {
+        panic!("expected one decorated material with sticker finishes");
     };
     assert!(model.draws.iter().any(|draw| draw.material == mat_idx));
-    let texture = &model.textures[tex_idx];
-    assert_eq!(texture.encoding, crate::Encoding::Rgba8);
-    assert_eq!((texture.mips[0].width, texture.mips[0].height), (8, 2));
-    let descriptions = &texture.mips[0].data;
-    assert_eq!(&descriptions[..4], &0.0_f32.to_le_bytes());
-    assert_eq!(&descriptions[32..36], &1.0_f32.to_le_bytes());
-    for layer in [tex_idx + 1, tex_idx + 3] {
-        let level = &model.textures[layer].mips[0].data;
+    assert_eq!(finishes.len(), 2);
+    assert!(matches!(
+        finishes[0].kind,
+        crate::NativeStickerFinishKind::Holo { .. }
+    ));
+    assert!(matches!(
+        finishes[1].kind,
+        crate::NativeStickerFinishKind::Glitter { .. }
+    ));
+    for finish in finishes {
+        let level = &model.textures[finish.projection_texture].mips[0].data;
         let pixels = level.as_chunks::<4>().0;
         let covered = pixels.iter().filter(|pixel| pixel[0] != 0).count();
         assert!(covered > 0 && covered < pixels.len());
@@ -129,12 +165,16 @@ fn real_ak47_emits_holo_glitter_and_foil_mask() {
 fn real_ak47_projects_native_sticker_finishes_and_scratches() {
     let install = std::env::var_os("VIBE_CS2_INSTALL").expect("set VIBE_CS2_INSTALL");
     let store = crate::Cs2AssetStore::open(install).expect("CS2 install");
-    let args = (180, 572, 0.1172);
+    let args = crate::PaintSpec {
+        kit: 180,
+        seed: 572,
+        wear: 0.1172,
+    };
     let plain = store
         .load_native_weapon(7, Some(args), [None; 5], false, None, None, true)
         .unwrap();
     let mut slots = [None; 5];
-    slots[0] = Some([5342, 0, 0, 0, 0, 0, 0]);
+    slots[0] = Some(StickerSlotSpec::from_raw_bits(5342, 0, [0, 0], 0, 0, 0));
     let marked = store
         .load_native_weapon(7, Some(args), slots, false, None, None, true)
         .unwrap();

@@ -92,9 +92,11 @@ impl NativeSceneEngine {
                     DEFAULT_T_AGENT_DEF
                 });
             let glove = player.glove.as_ref().and_then(|g| {
-                u16::try_from(g.item_def).ok().map(|item| {
-                    let (paint_kit, seed, wear) = g.resolved_paint();
-                    (item, paint_kit, seed, wear)
+                u16::try_from(g.item_def).ok().map(|item_def| {
+                    vibe_cs_source_assets::GloveSpec {
+                        item_def,
+                        paint: g.resolved_paint(),
+                    }
                 })
             });
             let key = AgentCacheKey::new(char_def, player.mesh_group_mask, glove, first_person);
@@ -153,9 +155,17 @@ impl NativeSceneEngine {
             && let Some(item) = resolved_item
             && let Some(store) = self.asset_store.clone()
         {
-            let paint_arg = paint.map(|p| (p.kit, p.seed, p.wear));
+            let paint_arg = paint.map(|p| vibe_cs_source_assets::PaintSpec {
+                kit: p.kit,
+                seed: p.seed,
+                wear: p.wear,
+            });
             let sticker_arr = pack_stickers(stickers);
-            let charm_arg = charm.map(|c| (c.id, c.anchor));
+            let charm_arg = charm.map(|c| vibe_cs_source_assets::CharmSpec {
+                id: c.id,
+                seed: c.seed,
+                anchor: c.anchor,
+            });
             let key = WeaponCacheKey::new(
                 item,
                 paint_arg,

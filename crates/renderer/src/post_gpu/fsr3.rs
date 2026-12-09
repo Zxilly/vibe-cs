@@ -214,7 +214,8 @@ impl PostProcessStack {
             state.size = (out_w, out_h);
             realloc = true;
         }
-        let (_, _, inverted) = upscaler_vk::depth_range_from_projection(&frame.proj);
+        let depth_range = upscaler_vk::depth_range_from_projection(&frame.proj);
+        let inverted = depth_range.inverted;
         let prev_active = state.active;
         state.active = ActiveBackend::None;
 
@@ -402,7 +403,9 @@ impl PostProcessStack {
                 }
             }
         }
-        let (near, far, _) = upscaler_vk::depth_range_from_projection(&frame.proj);
+        let depth_range = upscaler_vk::depth_range_from_projection(&frame.proj);
+        let near = depth_range.near;
+        let far = depth_range.far;
         let dispatch = FfxDispatchInputs {
             color: inputs.hdr_view.texture(),
             depth: inputs.depth_view.texture(),

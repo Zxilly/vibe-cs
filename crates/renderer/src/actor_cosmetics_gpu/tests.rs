@@ -115,7 +115,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
             linear_tint: [1.0, 1.0, 1.0],
             ironsight_opacity: Some(NativeIronsightOpacity::IronsightPower { exponent: 2.0 }),
             label: Some(NativeWeaponLabel::StatTrak),
-            sticker_finish_mask: None,
+            sticker_finishes: Vec::new(),
         }],
         textures: Vec::new(),
         attach_inv_bind: identity_3x4,
@@ -139,6 +139,98 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
     assert!(cache.get_weapon(evicted).is_none());
     let retained = WeaponCacheKey::new(9, None, [None; 5], false, None, None, true);
     assert!(cache.get_weapon(retained).is_some());
+
+    // Charm seeds must distinguish cache keys even when anchor is absent.
+    let charm_a = WeaponCacheKey::new(
+        7,
+        None,
+        [None; 5],
+        false,
+        None,
+        Some(vibe_cs_source_assets::CharmSpec {
+            id: 24,
+            seed: 101,
+            anchor: None,
+        }),
+        true,
+    );
+    let charm_b = WeaponCacheKey::new(
+        7,
+        None,
+        [None; 5],
+        false,
+        None,
+        Some(vibe_cs_source_assets::CharmSpec {
+            id: 24,
+            seed: 202,
+            anchor: None,
+        }),
+        true,
+    );
+    assert_ne!(charm_a, charm_b);
+}
+
+#[test]
+fn actor_uniform_layouts_and_sticker_finish_gpu_packing_match_wgsl_contract() {
+    use std::mem::{offset_of, size_of};
+    use vibe_cs_source_assets::{NativeModelRole, NativeStickerFinish, NativeStickerFinishKind};
+
+    assert_eq!(size_of::<ActorPbrFrameUniforms>(), 320);
+    assert_eq!(
+        offset_of!(ActorPbrFrameUniforms, mip_bias),
+        offset_of!(ActorPbrFrameUniforms, ground_color) + 12
+    );
+    assert_eq!(size_of::<ActorPbrMaterialUniforms>() % 16, 0);
+    assert_eq!(offset_of!(ActorPbrMaterialUniforms, flags), 0);
+    assert_eq!(offset_of!(ActorPbrMaterialUniforms, surface_params), 16);
+    assert_eq!(offset_of!(ActorPbrMaterialUniforms, material_extras), 352);
+    assert_eq!(offset_of!(ActorPbrMaterialUniforms, sticker_levels), 368);
+    assert_eq!(offset_of!(ActorPbrMaterialUniforms, sticker_meta), 496);
+    assert_eq!(offset_of!(ActorPbrMaterialUniforms, sticker_extra), 624);
+
+    let holo = NativeStickerFinish {
+        projection_texture: 10,
+        sfx_boost: 2.5,
+        kind: NativeStickerFinishKind::Holo {
+            spectrum_texture: 11,
+            levels: [0.1, 1.2, 0.9],
+            boost_factor: 63.0,
+            clamp_spectrum: true,
+        },
+    };
+    let holo_row = super::textures::pack_sticker_finish_gpu(
+        &holo,
+        NativeModelRole::FirstPerson,
+        [256, 64],
+        [256, 64],
+        0,
+    );
+    assert_eq!(holo_row.levels, [0.1, 1.2, 0.9, 2.5]);
+    assert!((holo_row.meta[2] - (1.0 / 63.0)).abs() < 1e-6);
+    assert_eq!(holo_row.meta[3], 1.0);
+    assert_eq!(holo_row.extra, [0.0, 0.0, 256.0, 64.0]);
+
+    let glitter = NativeStickerFinish {
+        projection_texture: 12,
+        sfx_boost: 1.8,
+        kind: NativeStickerFinishKind::Glitter {
+            flake_normal_texture: 13,
+            color_texture: 14,
+            albedo_levels: [0.05, 1.1, 0.95],
+            glitter_scale: 8.0,
+            automatic_pbr: true,
+        },
+    };
+    let tp_row = super::textures::pack_sticker_finish_gpu(
+        &glitter,
+        NativeModelRole::ThirdPerson,
+        [128, 128],
+        [512, 512],
+        3,
+    );
+    assert_eq!(tp_row.levels, [0.05, 1.1, 0.95, 1.8]);
+    assert_eq!(tp_row.meta, [128.0, 128.0, 4.0, 1.0]);
+    assert_eq!(tp_row.extra, [1.0, 3.0, 512.0, 512.0]);
 }
 
 #[test]

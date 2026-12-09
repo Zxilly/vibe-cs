@@ -138,7 +138,7 @@ export function buildFrameSnapshot({
     for (const p of frameA.players) {
       const next = nextPlayersById.get(p.id);
       const interp = next !== undefined && next.alive === p.alive && alpha > 0;
-      const team = p.side === 'CT' || p.side === 'T' ? p.side : p.team;
+      const team = p.side === 'CT' || p.side === 'T' ? p.side : '';
       playerTeams.set(p.id, team);
 
       // Centered two-segment velocity avoids piecewise jumps every 8 ticks.

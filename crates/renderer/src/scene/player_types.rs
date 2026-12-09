@@ -92,13 +92,21 @@ impl From<RenderGloveStateWire> for RenderGloveState {
 }
 
 impl RenderGloveState {
-    /// Resolves `(paint_kit, seed, wear)` from nested `paint` (`NativeGloveState`) or flat fields.
+    /// Resolves typed [`vibe_cs_source_assets::PaintSpec`] from nested `paint` or flat fields.
     #[must_use]
-    pub fn resolved_paint(&self) -> (u32, u32, f32) {
+    pub fn resolved_paint(&self) -> vibe_cs_source_assets::PaintSpec {
         if let Some(p) = &self.paint {
-            (p.kit, p.seed, p.wear)
+            vibe_cs_source_assets::PaintSpec {
+                kit: p.kit,
+                seed: p.seed,
+                wear: p.wear,
+            }
         } else {
-            (self.paint_kit, self.seed, self.wear)
+            vibe_cs_source_assets::PaintSpec {
+                kit: self.paint_kit,
+                seed: self.seed,
+                wear: self.wear,
+            }
         }
     }
 }

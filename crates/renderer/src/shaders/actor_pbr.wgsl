@@ -588,11 +588,6 @@ fn sticker_fit(rgb: vec3<f32>, levels: vec3<f32>, boost: f32, boost_factor: f32)
     return mix(vec3<f32>(levels.x), fitted, sqrt(smoothstep(0.0003, max(levels.x, 0.0004), luma)));
 }
 
-fn sticker_flake_normal(rg: vec2<f32>) -> vec3<f32> {
-    let xy = vec2<f32>(rg.x + rg.y - 1.0039216, rg.x - rg.y);
-    return normalize(vec3<f32>(xy, max(1.0 - abs(xy.x) - abs(xy.y), 0.001)));
-}
-
 fn sticker_glint(view: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     let wave = sin(reflect(view, n) * 12.0);
     let peak = max(vec3<f32>(0.0), wave - vec3<f32>(0.99)) * 100.0;
@@ -1143,9 +1138,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                     let t_ortho = normalize(wt - geom_n * dot(wt, geom_n));
                     let b_ortho = cross(geom_n, t_ortho) * in.world_tangent.w;
                     let tbn = mat3x3<f32>(t_ortho, b_ortho, geom_n);
-                    let n1 = sticker_flake_normal(first.rg);
+                    let n1 = decode_hemi_oct_normal(first.rg);
                     let glint_a = sticker_glint(view_dir, normalize(tbn * (n1 * n1.z))) * first.a;
-                    let glint_b = sticker_glint(view_dir, normalize(tbn * sticker_flake_normal(second.rg))) * second.a;
+                    let glint_b = sticker_glint(view_dir, normalize(tbn * decode_hemi_oct_normal(second.rg))) * second.a;
                     if (st_meta.w > 0.0) {
                         raw_rgb = sticker_fit(raw_rgb, levels_boost.xyz, 1.0, 0.0);
                     }

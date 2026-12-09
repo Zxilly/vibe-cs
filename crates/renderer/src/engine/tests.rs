@@ -300,12 +300,14 @@ mod round_decal_ingest_tests {
 }
 
 mod sticker_pack_tests {
+    use vibe_cs_source_assets::StickerSlotSpec;
+
     use crate::scene::RenderStickerState;
 
     use super::super::types::pack_stickers;
 
     #[test]
-    fn pack_stickers_matches_source_assets_slot_layout() {
+    fn pack_stickers_preserves_named_fields_and_cache_key_roundtrip() {
         let packed = pack_stickers(&[
             RenderStickerState {
                 slot: 0,
@@ -328,31 +330,34 @@ mod sticker_pack_tests {
                 offset_y: -0.0558,
             },
         ]);
-        // Expected layout: `[id, schema_slot, offset_x, offset_y, scale, rotation, wear]`.
+        let slot0 = packed[0].expect("slot 0");
         assert_eq!(
-            packed[0],
-            Some([
-                1194,
-                0,
-                0.0_f32.to_bits(),
-                0.0_f32.to_bits(),
-                1.0_f32.to_bits(),
-                15.0_f32.to_bits(),
-                0.125_f32.to_bits(),
-            ])
+            slot0,
+            StickerSlotSpec {
+                id: 1194,
+                schema_slot: 0,
+                offset_x: 0.0,
+                offset_y: 0.0,
+                scale: 1.0,
+                rotation: 15.0,
+                wear: 0.125,
+            }
         );
+        assert_eq!(slot0.to_key().to_spec(), slot0);
         assert_eq!(packed[1], None);
+        let slot4 = packed[4].expect("slot 4");
         assert_eq!(
-            packed[4],
-            Some([
-                260,
-                3,
-                0.1463_f32.to_bits(),
-                (-0.0558_f32).to_bits(),
-                0.85_f32.to_bits(),
-                (-30.0_f32).to_bits(),
-                0.25_f32.to_bits(),
-            ])
+            slot4,
+            StickerSlotSpec {
+                id: 260,
+                schema_slot: 3,
+                offset_x: 0.1463,
+                offset_y: -0.0558,
+                scale: 0.85,
+                rotation: -30.0,
+                wear: 0.25,
+            }
         );
+        assert_eq!(slot4.to_key().to_spec(), slot4);
     }
 }

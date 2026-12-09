@@ -235,6 +235,9 @@ struct MapMaterialUniforms {
 @group(1) @binding(15) var tex_overlay: texture_2d<f32>;
 @group(1) @binding(16) var tex_detail_normal: texture_2d<f32>;
 @group(1) @binding(17) var tex_detail_color: texture_2d<f32>;
+@group(1) @binding(18) var tex_metalness: texture_2d<f32>;
+@group(1) @binding(19) var tex_self_illum: texture_2d<f32>;
+@group(1) @binding(20) var tex_wet_waves: texture_2d<f32>;
 
 // ── Group 2: Local IBL, Baked Local Lights, Fog & Wet Weather ────────────────────────────
 
@@ -2068,7 +2071,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         albedo = c0.rgb;
         alpha = c0.a;
         if (has_metalness_tex) {
-            metalness = clamp(textureSampleBias(tex_ao0, samp_repeat, in.uv, frame.wind_dir_extra.z).a, 0.0, 1.0);
+            metalness = clamp(textureSampleBias(tex_metalness, samp_repeat, in.uv, frame.wind_dir_extra.z).a, 0.0, 1.0);
         }
         if (has_normal0) {
             let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos, base_n);
@@ -2252,11 +2255,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let phase_c = phase_base + across * 0.1 + src_pos.z * 8.0;
             let phase_f = phase_base - across * 0.1 + src_pos.z * 5.0;
             let coarse_uv = vec2<f32>(phase_c, across) * vec2<f32>(0.02, 0.011);
-            let coarse_tex = textureSampleBias(tex_aux, samp_repeat, coarse_uv + vec2<f32>(frame.eye_pos.w * 0.2, 0.0), frame.wind_dir_extra.z).rgb;
+            let coarse_tex = textureSampleBias(tex_wet_waves, samp_repeat, coarse_uv + vec2<f32>(frame.eye_pos.w * 0.2, 0.0), frame.wind_dir_extra.z).rgb;
             let coarse = coarse_tex.xy * 2.0 - vec2<f32>(1.0);
             let coarse_blur = clamp(length(fwidth(coarse_uv)) * 10.0, 0.0, 1.0);
             let fine_uv = vec2<f32>(phase_f, across) * vec2<f32>(0.036, 0.0162) + coarse * 0.05;
-            let fine_tex = textureSampleBias(tex_aux, samp_repeat, fine_uv + vec2<f32>(frame.eye_pos.w * 0.15, 0.0), frame.wind_dir_extra.z).rgb;
+            let fine_tex = textureSampleBias(tex_wet_waves, samp_repeat, fine_uv + vec2<f32>(frame.eye_pos.w * 0.15, 0.0), frame.wind_dir_extra.z).rgb;
             let fine = fine_tex.xy * 2.0 - vec2<f32>(1.0);
             let fine_blur = clamp(length(fwidth(fine_uv)) * 10.0, 0.0, 1.0);
             let offset = coarse * vec2<f32>(0.1, 0.05) * mix(1.0, 0.3, coarse_blur)
@@ -2460,7 +2463,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     if (has_self_illum) {
         let si_base_uv = select(in.uv, in.uv2, (flags1 & 32768u) != 0u);
         let si_uv = si_base_uv + mat.self_illum_params.zw * frame.eye_pos.w;
-        let si_mask = textureSampleBias(tex_ao1, samp_repeat, si_uv, frame.wind_dir_extra.z).rgb;
+        let si_mask = textureSampleBias(tex_self_illum, samp_repeat, si_uv, frame.wind_dir_extra.z).rgb;
         let si_albedo = mix(vec3<f32>(1.0), albedo, clamp(mat.self_illum_params.x, 0.0, 1.0));
         let si_gain = mat.self_illum_params.y * exp2(mat.self_illum_tint.w);
         color = color + si_mask * si_albedo * mat.self_illum_tint.rgb * si_gain;

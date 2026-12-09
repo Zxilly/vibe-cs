@@ -29,8 +29,15 @@ unsafe extern "C" fn ffx_message(msg_type: u32, message: *const u16) {
 
 /// Near / far plane distances and whether depth is reversed (`near -> 1`), derived from a
 /// right-handed `[0, 1]`-clip projection matrix. `far` is `f32::INFINITY` for infinite projections.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DepthRange {
+    pub near: f32,
+    pub far: f32,
+    pub inverted: bool,
+}
+
 #[must_use]
-pub fn depth_range_from_projection(proj: &Mat4) -> (f32, f32, bool) {
+pub fn depth_range_from_projection(proj: &Mat4) -> DepthRange {
     // ndc_z(d) = -A + B / d for a view-space distance d > 0.
     let (a, b) = (proj.z_axis.z, proj.w_axis.z);
     let d_at = |ndc: f32| {
@@ -42,9 +49,17 @@ pub fn depth_range_from_projection(proj: &Mat4) -> (f32, f32, bool) {
     };
     let (d0, d1) = (d_at(0.0), d_at(1.0));
     if d0.abs() <= d1.abs() {
-        (d0.abs(), d1.abs(), false)
+        DepthRange {
+            near: d0.abs(),
+            far: d1.abs(),
+            inverted: false,
+        }
     } else {
-        (d1.abs(), d0.abs(), true)
+        DepthRange {
+            near: d1.abs(),
+            far: d0.abs(),
+            inverted: true,
+        }
     }
 }
 

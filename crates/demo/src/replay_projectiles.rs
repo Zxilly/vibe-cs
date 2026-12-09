@@ -149,8 +149,22 @@ pub(crate) struct InfernoSample {
     pub positions: Vec<[f64; 3]>,
 }
 
-/// Burning `CInferno` samples keyed by (tick, entity index).
-pub(crate) type InfernoFlames = BTreeMap<(u64, u64), InfernoSample>;
+/// Ordered key `(tick, entity)` for per-tick inferno and smoke-color maps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(crate) struct TickEntity {
+    pub tick: u64,
+    pub entity: u64,
+}
+
+/// Ordered key `(entity, serial)` identifying a single projectile entity lifetime.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub(super) struct EntitySerial {
+    pub entity: u64,
+    pub serial: u64,
+}
+
+/// Burning `CInferno` samples keyed by [`TickEntity`].
+pub(crate) type InfernoFlames = BTreeMap<TickEntity, InfernoSample>;
 
 #[derive(Debug)]
 pub(crate) struct SmokeVolume {
@@ -172,8 +186,8 @@ struct DecodedSmoke {
 #[derive(Debug, Default)]
 pub(crate) struct SmokeEvidence {
     pub volumes: SmokeVolumes,
-    /// Native colors keyed by (sample tick, active smoke entity index).
-    pub colors: HashMap<(u64, u64), [u8; 3]>,
+    /// Native colors keyed by [`TickEntity`].
+    pub colors: HashMap<TickEntity, [u8; 3]>,
 }
 
 #[allow(
@@ -271,11 +285,14 @@ fn collect_samples(
     let mut samples = Vec::new();
     let mut flames = InfernoFlames::new();
     let mut smoke = SmokeEvidence::default();
-    let mut journals = HashMap::<(u64, u64), Vec<SmokeJournalUpdate>>::new();
+    let mut journals = HashMap::<EntitySerial, Vec<SmokeJournalUpdate>>::new();
     for update in output.smoke_updates {
-        if let Ok(id) = u64::try_from(update.entity) {
+        if let Ok(entity) = u64::try_from(update.entity) {
             journals
-                .entry((id, u64::from(update.serial)))
+                .entry(EntitySerial {
+                    entity,
+                    serial: u64::from(update.serial),
+                })
                 .or_default()
                 .push(update);
         }
@@ -294,7 +311,7 @@ fn collect_samples(
             Some(VarVec::Bool(values)) => Some(values),
             _ => None,
         });
-    let mut smoke_rows = BTreeMap::<(u64, u64), Vec<usize>>::new();
+    let mut smoke_rows = BTreeMap::<EntitySerial, Vec<usize>>::new();
     for index in 0..observed_ticks.len() {
         let Some(tick) =
             unsigned_at(output.df.get(&TICK_ID), index).filter(|tick| requested.contains(tick))
@@ -326,7 +343,7 @@ fn collect_samples(
             .flatten();
         if class == "CInferno" {
             let burning = flames
-                .entry((tick, entity))
+                .entry(TickEntity { tick, entity })
                 .or_insert_with(|| InfernoSample {
                     serial,
                     incendiary,
@@ -355,11 +372,11 @@ fn collect_samples(
             .flatten()
             .and_then(smoke_rgb)
         {
-            smoke.colors.insert((tick, entity), color);
+            smoke.colors.insert(TickEntity { tick, entity }, color);
         }
         if class == "CSmokeGrenadeProjectile" {
             smoke_rows
-                .entry((entity, serial))
+                .entry(EntitySerial { entity, serial })
                 .or_default()
                 .push(samples.len());
         }
@@ -379,7 +396,7 @@ fn collect_samples(
         .filter_map(|(key, indices)| {
             journals
                 .remove(&key)
-                .map(|updates| (key.0, indices, updates))
+                .map(|updates| (key.entity, indices, updates))
         })
         .collect();
     apply_native_inferno_boundaries(&mut flames, &output.game_events);

@@ -26,7 +26,10 @@ mod columns;
 #[cfg(test)]
 mod tests;
 
-use self::columns::{bool_at, decode_equipment, duck_at, float_at, paint_at, read_motion};
+use self::columns::{
+    MotionColumns, PlayerSnapshotColumns, bool_at, decode_equipment, duck_at, float_at, paint_at,
+    read_motion,
+};
 pub(crate) use self::columns::{finite_at, input_from_mask, integer_at, string_at, unsigned_at};
 
 const PROPERTIES: [&str; 21] = [
@@ -220,14 +223,10 @@ pub(crate) fn read_player_snapshots(
         .iter()
         .map(|info| (info.prop_friendly_name.as_str(), info.id))
         .collect::<AHashMap<_, _>>();
-    let mut ids = Vec::with_capacity(PROPERTIES.len());
     for name in PROPERTIES {
-        ids.push(
-            property_ids
-                .get(name)
-                .copied()
-                .ok_or_else(|| DemoError::Parse(format!("replay property {name} is absent")))?,
-        );
+        if !property_ids.contains_key(name) {
+            return Err(DemoError::Parse(format!("replay property {name} is absent")));
+        }
     }
     let requested = ticks.iter().copied().collect::<HashSet<_>>();
     let flashes = crate::replay_flash::collect(&output.game_events, tick_rate);
@@ -242,11 +241,9 @@ pub(crate) fn read_player_snapshots(
         else {
             return Err(DemoError::Parse("replay tick column is absent".to_owned()));
         };
-        let selected: [Option<&PropColumn>; PROPERTIES.len()] =
-            std::array::from_fn(|index| columns.get(&ids[index]));
-        let column = |property: usize| selected[property];
         let optional_column = |name: &str| property_ids.get(name).and_then(|id| columns.get(id));
-        let motion_columns = MOTION_PROPERTIES.map(optional_column);
+        let cols = PlayerSnapshotColumns::resolve(&property_ids, columns);
+        let motion_columns = MotionColumns::resolve(&property_ids, columns);
         let player_flashes = flashes.get(steam_id).map_or(&[][..], Vec::as_slice);
         let flash_duration = optional_column("flash_duration");
         let equipment_rows =
@@ -262,21 +259,22 @@ pub(crate) fn read_player_snapshots(
             if !requested.contains(&tick) {
                 continue;
             }
-            let Some(side) = integer_at(column(8), index).and_then(ReplaySide::from_team_num)
+            let Some(side) = integer_at(cols.team_num, index).and_then(ReplaySide::from_team_num)
             else {
                 continue;
             };
-            let number = |property: usize| {
-                finite_at(column(property), index).map_err(|_| {
-                    DemoError::Parse(format!(
-                        "{} is absent for {steam_id} at tick {tick}",
-                        PROPERTIES[property]
-                    ))
+            let number = |col: Option<&PropColumn>, label: &str| {
+                finite_at(col, index).map_err(|_| {
+                    DemoError::Parse(format!("{label} is absent for {steam_id} at tick {tick}"))
                 })
             };
-            let position = [number(0)?, number(1)?, number(2)?];
-            let yaw = number(3)?;
-            let pitch = number(4)?;
+            let position = [
+                number(cols.x, "X")?,
+                number(cols.y, "Y")?,
+                number(cols.z, "Z")?,
+            ];
+            let yaw = number(cols.yaw, "yaw")?;
+            let pitch = number(cols.pitch, "pitch")?;
             if position.iter().any(|value| value.abs() > 1_000_000.0)
                 || yaw.abs() > 360.0
                 || pitch.abs() > 360.0
@@ -285,18 +283,17 @@ pub(crate) fn read_player_snapshots(
                     "replay snapshot is outside spatial bounds".to_owned(),
                 ));
             }
-            let bounded = |property, maximum| {
-                integer_at(column(property), index)
+            let bounded = |col: Option<&PropColumn>, label: &str, maximum: u32| {
+                integer_at(col, index)
                     .and_then(|value| u32::try_from(value).ok())
                     .filter(|value| *value <= maximum)
                     .ok_or_else(|| {
                         DemoError::Parse(format!(
-                            "{} is absent or invalid for {steam_id} at tick {tick}",
-                            PROPERTIES[property]
+                            "{label} is absent or invalid for {steam_id} at tick {tick}"
                         ))
                     })
             };
-            let active_weapon_name = string_at(column(13), index)
+            let active_weapon_name = string_at(cols.active_weapon_name, index)
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
                 .map(str::to_owned);
@@ -322,8 +319,15 @@ pub(crate) fn read_player_snapshots(
                 .as_ref()
                 .and_then(|equipment| equipment.weapons.iter().find(|weapon| weapon.active))
                 .and_then(ReplayInventoryItem::paint)
-                .or_else(|| paint_at(column(18), column(19), column(20), index));
-            let mut motion = read_motion(motion_columns, index);
+                .or_else(|| {
+                    paint_at(
+                        cols.weapon_skin_id,
+                        cols.weapon_paint_seed,
+                        cols.weapon_float,
+                        index,
+                    )
+                });
+            let mut motion = read_motion(&motion_columns, index);
             if float_at(flash_duration, index).is_some_and(|duration| duration > 0.0) {
                 let end = player_flashes.partition_point(|(start, _)| *start <= tick);
                 if let Some(epoch) = player_flashes[..end].last().and_then(|&(_, epoch)| epoch) {
@@ -342,24 +346,32 @@ pub(crate) fn read_player_snapshots(
                 position,
                 yaw,
                 pitch,
-                health: bounded(5, 200)?,
-                armor: bounded(6, 200)?,
-                life_state: bounded(7, 255)?,
-                money: bounded(9, 100_000)?,
-                current_equipment_value: bounded(10, 100_000)?,
-                round_start_equipment_value: bounded(11, 100_000)?,
-                has_helmet: bool_at(column(12), index)?,
+                health: bounded(cols.health, "health", 200)?,
+                armor: bounded(cols.armor, "armor", 200)?,
+                life_state: bounded(cols.life_state, "life_state", 255)?,
+                money: bounded(cols.balance, "balance", 100_000)?,
+                current_equipment_value: bounded(
+                    cols.current_equip_value,
+                    "current_equip_value",
+                    100_000,
+                )?,
+                round_start_equipment_value: bounded(
+                    cols.round_start_equip_value,
+                    "round_start_equip_value",
+                    100_000,
+                )?,
+                has_helmet: bool_at(cols.has_helmet, index)?,
                 active_weapon_name,
-                input: unsigned_at(column(14), index).map(input_from_mask),
-                character: unsigned_at(column(15), index)
+                input: unsigned_at(cols.buttons, index).map(input_from_mask),
+                character: unsigned_at(cols.character_def, index)
                     .filter(|character| !matches!(character, 0 | 65_535))
                     .and_then(|character| u16::try_from(character).ok()),
-                duck: duck_at(column(16), index).ok_or_else(|| {
+                duck: duck_at(cols.duck_amount, index).ok_or_else(|| {
                     DemoError::Parse(format!(
                         "duck amount is absent or outside 0..=1 for {steam_id} at tick {tick}"
                     ))
                 })?,
-                weapon_item: unsigned_at(column(17), index)
+                weapon_item: unsigned_at(cols.item_def_idx, index)
                     .and_then(|item| u16::try_from(item).ok()),
                 weapon_paint,
                 motion,

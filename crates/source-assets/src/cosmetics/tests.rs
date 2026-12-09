@@ -115,3 +115,40 @@ fn parser_rejects_maliciously_deep_objects() {
     let error = parse_key_values(&input).expect_err("deep nesting must be rejected");
     assert!(error.to_string().contains("nesting limit"));
 }
+
+#[test]
+fn cosmetic_catalog_inherits_paint_kit_zero_wear_bounds_like_item_schema() {
+    let parsed = parse_key_values(
+        r#""items_game" {
+            "prefabs" {}
+            "items" {
+                "7" {
+                    "name" "weapon_ak47"
+                    "model_player" "weapons/models/ak47/weapon_rif_ak47.vmdl"
+                }
+            }
+            "paint_kits" {
+                "0" {
+                    "name" "default"
+                    "wear_remap_min" "0.06"
+                    "wear_remap_max" "0.8"
+                }
+                "180" {
+                    "name" "cu_fireserpent_ak47_bravo"
+                    "wear_remap_max" "0.76"
+                }
+            }
+        }"#,
+    )
+    .expect("parse");
+    let schema = item_schema(&parsed).expect("schema");
+    let kits = parsed
+        .child("items_game")
+        .and_then(|root| root.child("paint_kits"))
+        .and_then(KvValue::object)
+        .expect("paint_kits");
+    let default_wear = catalog::paint_kit_default_wear(kits);
+    assert_eq!(default_wear.min, 0.06);
+    assert_eq!(default_wear.max, 0.8);
+    assert_eq!(schema.paint_kits[&180].wear_remap_min, default_wear.min);
+}

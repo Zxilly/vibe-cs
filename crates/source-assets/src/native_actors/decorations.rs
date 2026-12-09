@@ -6,7 +6,9 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{
-    Source, Unpainted, model_invalid, read_model,
+    Source, Unpainted,
+    cosmetics_spec::{CharmSpec, NativeStickerFinishKind},
+    model_invalid, read_model,
     skinned::{Assembled, assemble},
     types::NativeModelAttachment,
 };
@@ -26,7 +28,7 @@ pub(super) const CHARM_SWING: &str = "vibe_charm_swing";
 pub(super) struct Accessories {
     pub(super) stattrak: bool,
     pub(super) name_tag: bool,
-    pub(super) charm: Option<(u32, Option<[f32; 3]>)>,
+    pub(super) charm: Option<CharmSpec>,
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -236,13 +238,15 @@ pub(super) fn assemble_weapon_accessories(
     if accessories.name_tag {
         build(Accessory::NameTag, "nametag", Some(NAMETAG), None)?;
     }
-    if let Some((id, offset)) = accessories.charm {
+    if let Some(charm) = accessories.charm {
         let schema = source.schema()?;
         build(
-            Accessory::Charm(id),
+            Accessory::Charm(charm.id),
             "keychain",
-            schema.charms.get(&id).map(String::as_str),
-            offset.filter(|values| values.iter().all(|axis| axis.abs() <= 256.0)),
+            schema.charms.get(&charm.id).map(String::as_str),
+            charm
+                .anchor
+                .filter(|values| values.iter().all(|axis| axis.abs() <= 256.0)),
         )?;
     }
     Ok(diagnostics)
@@ -365,12 +369,27 @@ fn append_accessory(
                 &mut material.ao,
                 &mut material.roughness_metalness,
                 &mut material.anisotropic_gloss,
-                &mut material.sticker_finish_mask,
             ]
             .into_iter()
             .flatten()
             {
                 *texture += tex_base;
+            }
+            for finish in &mut material.sticker_finishes {
+                finish.projection_texture += tex_base;
+                match &mut finish.kind {
+                    NativeStickerFinishKind::Holo {
+                        spectrum_texture, ..
+                    } => *spectrum_texture += tex_base,
+                    NativeStickerFinishKind::Glitter {
+                        flake_normal_texture,
+                        color_texture,
+                        ..
+                    } => {
+                        *flake_normal_texture += tex_base;
+                        *color_texture += tex_base;
+                    }
+                }
             }
             if let Some(skin) = &mut material.skin_sss {
                 skin.mask += tex_base;

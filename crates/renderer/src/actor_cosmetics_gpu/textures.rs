@@ -1,10 +1,11 @@
 //! GPU texture upload helpers for split-sum BRDF LUT and weapon sticker texture arrays.
 
 use vibe_cs_source_assets::{
-    Encoding, NativeBrdfLut, NativeModelRole, NativeSkinnedModel, NativeTexture,
+    Encoding, NativeBrdfLut, NativeModelRole, NativeSkinnedModel, NativeStickerFinish,
+    NativeStickerFinishKind, NativeTexture,
 };
 
-use super::{MAX_STICKER_FINISHES, STICKER_DESCRIPTOR_WIDTH};
+use super::MAX_STICKER_FINISHES;
 pub(super) fn upload_actor_brdf_lut(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -94,33 +95,91 @@ pub(super) struct StickerArrayUpload {
     pub(super) extra: [[f32; 4]; MAX_STICKER_FINISHES],
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct StickerFinishGpuRow {
+    pub(super) levels: [f32; 4],
+    pub(super) meta: [f32; 4],
+    pub(super) extra: [f32; 4],
+}
+
+/// Packs one typed [`NativeStickerFinish`] into the exact `actor_pbr.wgsl` uniform lanes.
+pub(super) fn pack_sticker_finish_gpu(
+    finish: &NativeStickerFinish,
+    role: NativeModelRole,
+    primary_size: [u32; 2],
+    color_size: [u32; 2],
+    flake_layer: usize,
+) -> StickerFinishGpuRow {
+    match finish.kind {
+        NativeStickerFinishKind::Holo {
+            levels,
+            boost_factor,
+            clamp_spectrum,
+            ..
+        } => {
+            let inv_bf = if boost_factor.abs() > 1e-6 {
+                1.0 / boost_factor
+            } else {
+                0.0
+            };
+            StickerFinishGpuRow {
+                levels: [levels[0], levels[1], levels[2], finish.sfx_boost],
+                meta: [
+                    primary_size[0] as f32,
+                    primary_size[1] as f32,
+                    inv_bf,
+                    f32::from(u8::from(clamp_spectrum)),
+                ],
+                extra: [0.0, 0.0, primary_size[0] as f32, primary_size[1] as f32],
+            }
+        }
+        NativeStickerFinishKind::Glitter {
+            albedo_levels,
+            glitter_scale,
+            automatic_pbr,
+            ..
+        } => {
+            let role_scale = if role == NativeModelRole::FirstPerson {
+                1.0
+            } else {
+                0.5
+            };
+            StickerFinishGpuRow {
+                levels: [
+                    albedo_levels[0],
+                    albedo_levels[1],
+                    albedo_levels[2],
+                    finish.sfx_boost,
+                ],
+                meta: [
+                    primary_size[0] as f32,
+                    primary_size[1] as f32,
+                    role_scale * glitter_scale,
+                    f32::from(u8::from(automatic_pbr)),
+                ],
+                extra: [
+                    1.0,
+                    flake_layer as f32,
+                    color_size[0] as f32,
+                    color_size[1] as f32,
+                ],
+            }
+        }
+    }
+}
+
 pub(super) fn upload_sticker_arrays(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     model: &NativeSkinnedModel,
-    descriptor_idx: usize,
+    finishes: &[NativeStickerFinish],
 ) -> Option<StickerArrayUpload> {
-    let desc_tex = model.textures.get(descriptor_idx)?;
-    let desc_mip = desc_tex.mips.first()?;
-    if desc_mip.width != STICKER_DESCRIPTOR_WIDTH || desc_mip.height == 0 {
+    if finishes.is_empty() {
         return None;
     }
-    let finish_count = (desc_mip.height as usize).min(MAX_STICKER_FINISHES);
-    let bytes = &desc_mip.data;
-
-    let read_f32 = |row: usize, lane: usize| -> f32 {
-        let off = (row * (STICKER_DESCRIPTOR_WIDTH as usize) + lane) * 4;
-        if off + 4 <= bytes.len() {
-            f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
-        } else {
-            0.0
-        }
-    };
-
-    let mut next_idx = descriptor_idx + 1;
-    let mut next_rgba = || -> Option<&NativeTexture> {
-        let t = model.textures.get(next_idx)?;
-        next_idx += 1;
+    let finish_count = finishes.len().min(MAX_STICKER_FINISHES);
+    let get_rgba = |idx: usize| -> Option<&NativeTexture> {
+        let t = model.textures.get(idx)?;
         (t.encoding == Encoding::Rgba8 && !t.mips.is_empty()).then_some(t)
     };
 
@@ -132,50 +191,48 @@ pub(super) fn upload_sticker_arrays(
     let mut meta = [[0.0f32; 4]; MAX_STICKER_FINISHES];
     let mut extra = [[0.0f32; 4]; MAX_STICKER_FINISHES];
 
-    for row in 0..finish_count {
-        let kind = read_f32(row, 0);
-        let boost = read_f32(row, 1);
-        let lo = read_f32(row, 2);
-        let exp = read_f32(row, 3);
-        let hi = read_f32(row, 4);
-        levels[row] = [lo, exp, hi, boost];
-
-        let proj = next_rgba()?;
+    for (row, finish) in finishes.iter().take(finish_count).enumerate() {
+        let proj = get_rgba(finish.projection_texture)?;
         projections.push(proj);
-        let authored = next_rgba()?;
-        let a_mip = &authored.mips[0];
-
-        if kind < 0.5 {
-            // Holo sticker finish.
-            colors.push(authored);
-            let boost_factor = read_f32(row, 5);
-            let inv_bf = if boost_factor.abs() > 1e-6 {
-                1.0 / boost_factor
-            } else {
-                0.0
-            };
-            meta[row] = [a_mip.width as f32, a_mip.height as f32, inv_bf, read_f32(row, 6)];
-            extra[row] = [0.0, 0.0, a_mip.width as f32, a_mip.height as f32];
-        } else {
-            // Glitter sticker finish.
-            let color = next_rgba()?;
-            let c_mip = &color.mips[0];
-            let flake_layer = finish_count + flakes.len();
-            flakes.push(authored);
-            colors.push(color);
-            let glitter_scale = if model.role == NativeModelRole::FirstPerson {
-                1.0
-            } else {
-                0.5
-            };
-            meta[row] = [
-                a_mip.width as f32,
-                a_mip.height as f32,
-                glitter_scale * read_f32(row, 6),
-                read_f32(row, 7),
-            ];
-            extra[row] = [1.0, flake_layer as f32, c_mip.width as f32, c_mip.height as f32];
-        }
+        let packed = match finish.kind {
+            NativeStickerFinishKind::Holo {
+                spectrum_texture, ..
+            } => {
+                let spectrum = get_rgba(spectrum_texture)?;
+                let s_mip = &spectrum.mips[0];
+                colors.push(spectrum);
+                pack_sticker_finish_gpu(
+                    finish,
+                    model.role,
+                    [s_mip.width, s_mip.height],
+                    [s_mip.width, s_mip.height],
+                    0,
+                )
+            }
+            NativeStickerFinishKind::Glitter {
+                flake_normal_texture,
+                color_texture,
+                ..
+            } => {
+                let flake = get_rgba(flake_normal_texture)?;
+                let color = get_rgba(color_texture)?;
+                let f_mip = &flake.mips[0];
+                let c_mip = &color.mips[0];
+                let flake_layer = finish_count + flakes.len();
+                flakes.push(flake);
+                colors.push(color);
+                pack_sticker_finish_gpu(
+                    finish,
+                    model.role,
+                    [f_mip.width, f_mip.height],
+                    [c_mip.width, c_mip.height],
+                    flake_layer,
+                )
+            }
+        };
+        levels[row] = packed.levels;
+        meta[row] = packed.meta;
+        extra[row] = packed.extra;
     }
 
     let proj_size = [projections[0].mips[0].width, projections[0].mips[0].height];

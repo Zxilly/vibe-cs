@@ -314,9 +314,11 @@ fn eval_bullet_channel(world_pos: vec3<f32>, networked: bool) -> vec4<f32> {
         let from_start = world_pos - tun.start_radius.xyz;
         let radial = from_start - dir.xyz * clamp(dot(from_start, dir.xyz) * dir.w, 0.0, 1.0);
         let r2 = dot(radial, radial);
-        if (r2 < BULLET_RADIUS_SQ) {
+        let radius = select(BULLET_RADIUS, tun.params.y, tun.params.y > 0.0);
+        let radius_sq = radius * radius;
+        if (r2 < radius_sq) {
             let at_impact = 1.0 - clamp(length(from_start - dir.xyz) * BULLET_IMPACT_TAPER, 0.0, 1.0);
-            let fill = age_frac + sqrt(r2) / BULLET_RADIUS + at_impact;
+            let fill = age_frac + sqrt(r2) / radius + at_impact;
             let h = 1.0 - smoothstep(0.0, 1.0, fill);
             hole = max(hole, h);
             axis = mix(axis, -dir.xyz * sqrt(dir.w), hole);

@@ -215,7 +215,7 @@ pub(super) fn resolve_eyeballs(
 
 pub(super) struct CharacterExtras {
     pub(super) anisotropic_gloss: Option<usize>,
-    pub(super) spherical_anisotropy: Option<[f32; 4]>,
+    pub(super) spherical_anisotropy: Option<crate::native_actors::NativeSphericalAnisotropy>,
     pub(super) skin_sss: Option<NativeSkinScattering>,
     pub(super) hair: bool,
     pub(super) pearlescent_scale: f32,
@@ -246,13 +246,11 @@ pub(super) fn resolve_character_extras(
             if anisotropic_gloss.is_some()
                 && params.enabled("F_SPHERICAL_PROJECTED_ANISOTROPIC_TANGENTS")
             {
-                let [x, y, z] = params.vector("g_vSphericalAnisotropyPole", [0.0, 0.0, 1.0]);
-                spherical_anisotropy = Some([
-                    x,
-                    y,
-                    z,
-                    params.vector("g_vSphericalAnisotropyAngle", [0.0])[0],
-                ]);
+                let pole = params.vector("g_vSphericalAnisotropyPole", [0.0, 0.0, 1.0]);
+                spherical_anisotropy = Some(crate::native_actors::NativeSphericalAnisotropy {
+                    pole,
+                    angle: params.vector("g_vSphericalAnisotropyAngle", [0.0])[0],
+                });
             }
         }
         if params.enabled("F_SUBSURFACE_SCATTERING")

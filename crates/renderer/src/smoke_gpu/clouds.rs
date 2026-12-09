@@ -18,6 +18,17 @@ use super::{
 };
 use crate::camera::source_to_world;
 
+/// Contract with `smoke_ray.wgsl` (`mix(texel.r, texel.g, field_mix)` / `mix(texel.b, texel.a, field_mix)`):
+/// R(0)=prev_expanded, G(1)=curr_expanded, B(2)=prev_core, A(3)=curr_core.
+#[repr(usize)]
+#[derive(Clone, Copy)]
+enum SmokeAtlasChannel {
+    PrevExpanded = 0,
+    CurrExpanded = 1,
+    PrevCore = 2,
+    CurrCore = 3,
+}
+
 fn hash_voxel_key<T: Hash>(value: &T) -> u64 {
     let mut h = DefaultHasher::new();
     value.hash(&mut h);
@@ -298,14 +309,15 @@ impl VolumetricSmokeSystem {
         let mut max_z = 0usize;
         let mut any_vox = false;
 
-        let channels: [(usize, &[SmokeVoxelRun]); 4] = [
-            (0, prev_exp),
-            (1, curr_exp),
-            (2, prev_core),
-            (3, curr_core),
+        let channels: [(SmokeAtlasChannel, &[SmokeVoxelRun]); 4] = [
+            (SmokeAtlasChannel::PrevExpanded, prev_exp),
+            (SmokeAtlasChannel::CurrExpanded, curr_exp),
+            (SmokeAtlasChannel::PrevCore, prev_core),
+            (SmokeAtlasChannel::CurrCore, curr_core),
         ];
 
-        for (ch, runs) in channels {
+        for (channel, runs) in channels {
+            let ch = channel as usize;
             for run in runs {
                 let start = usize::from(run.start);
                 let end = (start + usize::from(run.length))

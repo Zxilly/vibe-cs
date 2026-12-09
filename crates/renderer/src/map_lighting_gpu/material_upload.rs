@@ -43,8 +43,13 @@ pub(super) struct MaterialUploadState {
     pub(super) tex_overlay: wgpu::TextureView,
     /// Dedicated micro-detail normal map (binding 16) so base normals never clobber detail normals.
     pub(super) tex_detail_normal: wgpu::TextureView,
-    /// Dedicated micro-detail color map (binding 17) so layer-2 AO never clobbers detail color.
     pub(super) tex_detail_color: wgpu::TextureView,
+    /// Dedicated metalness texture (binding 18) so layer-0 AO (`tex_ao0`) never clobbers it.
+    pub(super) tex_metalness: wgpu::TextureView,
+    /// Dedicated self-illum mask (binding 19) so layer-1 AO (`tex_ao1`) never collides with it.
+    pub(super) tex_self_illum: wgpu::TextureView,
+    /// Dedicated wetness-wave normal map (binding 20) so detail/tint mask (`tex_aux`) never collides.
+    pub(super) tex_wet_waves: wgpu::TextureView,
 }
 
 // 鈹€鈹€ Extended Source 2 Material Uploader (`GpuMapMaterialExtended`) 鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€鈹€
@@ -131,7 +136,7 @@ impl GpuMapMaterialExtended {
         let tex_normal0 = fallbacks.flat_normal_view.clone();
         let tex_normal1 = fallbacks.flat_normal_view.clone();
         let tex_normal2 = fallbacks.flat_normal_view.clone();
-        let mut tex_ao0 = fallbacks.white_view.clone();
+        let tex_ao0 = fallbacks.white_view.clone();
         let tex_ao1 = fallbacks.white_view.clone();
         let tex_ao2 = fallbacks.white_view.clone();
         let mut tex_aux = fallbacks.white_view.clone();
@@ -139,6 +144,9 @@ impl GpuMapMaterialExtended {
         let tex_overlay = fallbacks.white_view.clone();
         let tex_detail_normal = fallbacks.flat_normal_view.clone();
         let tex_detail_color = fallbacks.white_view.clone();
+        let mut tex_metalness = fallbacks.white_view.clone();
+        let tex_self_illum = fallbacks.white_view.clone();
+        let tex_wet_waves = fallbacks.flat_normal_view.clone();
 
         let mut flags0: u32 = 0;
         let mut flags1: u32 = 0;
@@ -260,38 +268,19 @@ impl GpuMapMaterialExtended {
             flags0 |= 524_288;
         }
 
-        // Metalness texture
+        // Metalness texture (dedicated binding 18 so layer-0 AO never overwrites it)
         if let Some(mt) = mat.metalness_texture
             && let Some(v) = get_tex(mt, false)
         {
-            tex_ao0 = v;
+            tex_metalness = v;
             flags0 |= 1_048_576;
         }
-
-
         let mut state = MaterialUploadState {
-            u,
-            flags0,
-            flags1,
-            blend_kind,
-            detail_mode,
-            tex_base,
-            tex_layer1,
-            tex_layer2,
-            tex_height0,
-            tex_height1,
-            tex_height2,
-            tex_normal0,
-            tex_normal1,
-            tex_normal2,
-            tex_ao0,
-            tex_ao1,
-            tex_ao2,
-            tex_aux,
-            tex_foliage_vol,
-            tex_overlay,
-            tex_detail_normal,
-            tex_detail_color,
+            u, flags0, flags1, blend_kind, detail_mode,
+            tex_base, tex_layer1, tex_layer2, tex_height0, tex_height1, tex_height2,
+            tex_normal0, tex_normal1, tex_normal2, tex_ao0, tex_ao1, tex_ao2,
+            tex_aux, tex_foliage_vol, tex_overlay, tex_detail_normal, tex_detail_color,
+            tex_metalness, tex_self_illum, tex_wet_waves,
         };
 
         apply_blend_modes(mat, &mut state, &mut get_tex);
@@ -350,73 +339,41 @@ impl GpuMapMaterialExtended {
 
         apply_surface_and_water_features(mat, &mut state, &mut get_tex, &mut get_vol);
 
-        let MaterialUploadState {
-            mut u,
-            flags0,
-            flags1,
-            blend_kind,
-            detail_mode,
-            tex_base,
-            tex_layer1,
-            tex_layer2,
-            tex_height0,
-            tex_height1,
-            tex_height2,
-            tex_normal0,
-            tex_normal1,
-            tex_normal2,
-            tex_ao0,
-            tex_ao1,
-            tex_ao2,
-            tex_aux,
-            tex_foliage_vol,
-            tex_overlay,
-            tex_detail_normal,
-            tex_detail_color,
-        } = state;
-
-        u.flags = [flags0, flags1, blend_kind, detail_mode];
-
+        state.u.flags = [state.flags0, state.flags1, state.blend_kind, state.detail_mode];
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("map-mat-ext-ubo"),
-            contents: bytemuck::bytes_of(&u),
+            contents: bytemuck::bytes_of(&state.u),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
-
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("map-mat-ext-bg"),
             layout: &pipelines.material_bgl,
             entries: &[
                 wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&tex_base) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&tex_layer1) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&tex_layer2) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&tex_height0) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&tex_height1) },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&tex_height2) },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&tex_normal0) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&tex_normal1) },
-                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&tex_normal2) },
-                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&tex_ao0) },
-                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&tex_ao1) },
-                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&tex_ao2) },
-                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&tex_aux) },
-                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&tex_foliage_vol) },
-                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&tex_overlay) },
-                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&tex_detail_normal) },
-                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&tex_detail_color) },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&state.tex_base) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&state.tex_layer1) },
+                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&state.tex_layer2) },
+                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&state.tex_height0) },
+                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&state.tex_height1) },
+                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&state.tex_height2) },
+                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&state.tex_normal0) },
+                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&state.tex_normal1) },
+                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&state.tex_normal2) },
+                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&state.tex_ao0) },
+                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&state.tex_ao1) },
+                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&state.tex_ao2) },
+                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&state.tex_aux) },
+                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&state.tex_foliage_vol) },
+                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&state.tex_overlay) },
+                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&state.tex_detail_normal) },
+                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&state.tex_detail_color) },
+                wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&state.tex_metalness) },
+                wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&state.tex_self_illum) },
+                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&state.tex_wet_waves) },
             ],
         });
-
-
         let bucket = resolve_draw_bucket(mat);
-
-        Self {
-            bucket,
-            uniform_buf,
-            bind_group,
-            uniforms: u,
-        }
+        Self { bucket, uniform_buf, bind_group, uniforms: state.u }
     }
 
     /// Updates dynamic distance-fade opacity (from [`MapVisibilityCuller`]) via a 4-byte partial write.

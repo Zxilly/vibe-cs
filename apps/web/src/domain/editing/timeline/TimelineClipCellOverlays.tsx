@@ -133,7 +133,7 @@ export function TimelineClipStatusBadges({
   readonly rateStretching: boolean;
   readonly slideDelta: number;
   readonly displayKeyframes: boolean;
-  readonly keyframeGroups: readonly (readonly [number, number])[];
+  readonly keyframeGroups: readonly { readonly timeSeconds: number; readonly propertyCount: number }[];
   readonly clipMarkers: readonly { readonly marker: EditorMarker; readonly start: number; readonly duration: number }[];
   readonly repeatedFrames: boolean;
   readonly onRestoreSync: () => void;
@@ -186,14 +186,14 @@ export function TimelineClipStatusBadges({
           {formatSignedTimelineDelta(slideDelta)} · {formatMillisecondTimecode(visualClip.placement.start)}
         </span>
       )}
-      {displayKeyframes ? keyframeGroups.map(([time, count]) => (
+      {displayKeyframes ? keyframeGroups.map(({ timeSeconds, propertyCount }) => (
         <span
-          key={`keyframe:${time}`}
+          key={`keyframe:${timeSeconds}`}
           role="button"
           tabIndex={0}
           className="absolute bottom-4 z-40 size-2 -translate-x-1/2 rotate-45 border border-accent-700 bg-accent-100 outline-none focus-visible:ring-1 focus-visible:ring-accent-500"
-          style={{ left: timeToPx(scale, time) }}
-          aria-label={t`关键帧 ${formatMillisecondTimecode(time)} ${count} 个属性`}
+          style={{ left: timeToPx(scale, timeSeconds) }}
+          aria-label={t`关键帧 ${formatMillisecondTimecode(timeSeconds)} ${propertyCount} 个属性`}
           onPointerDown={(event) => {
             event.preventDefault();
             event.stopPropagation();
@@ -201,13 +201,13 @@ export function TimelineClipStatusBadges({
           onClick={(event) => {
             event.preventDefault();
             event.stopPropagation();
-            onSeek(clip.placement.start + time);
+            onSeek(clip.placement.start + timeSeconds);
           }}
           onKeyDown={(event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return;
             event.preventDefault();
             event.stopPropagation();
-            onSeek(clip.placement.start + time);
+            onSeek(clip.placement.start + timeSeconds);
           }}
         />
       )) : null}

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use serde::{Deserialize, Serialize};
 
+use super::cosmetics_spec::{NativeSphericalAnisotropy, NativeStickerFinish};
 use crate::{NativeAlphaMode, NativeTexture, map_render::pose::Motion};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -128,8 +129,8 @@ pub struct NativeActorMaterial {
     pub cloth_sheen: Option<[f32; 4]>,
     pub skin_sss: Option<NativeSkinScattering>,
     pub anisotropic_gloss: Option<usize>,
-    /// Pole XYZ in `.0..3` and angle in `.3` when spherical anisotropic tangents are enabled.
-    pub spherical_anisotropy: Option<[f32; 4]>,
+    /// Pole XYZ and rotation angle when spherical anisotropic tangents are enabled.
+    pub spherical_anisotropy: Option<NativeSphericalAnisotropy>,
     /// Agent hair card material (`F_HAIR` / hair shader): enables the Kajiya-Kay strand lobe.
     pub hair: bool,
     /// `csgo_weapon` `g_flPearlescentScale`: view-angle specular hue shift (0 disables).
@@ -151,10 +152,8 @@ pub struct NativeActorMaterial {
     pub linear_tint: [f32; 3],
     pub ironsight_opacity: Option<NativeIronsightOpacity>,
     pub label: Option<NativeWeaponLabel>,
-    /// Index of the RGBA8 sticker finish descriptor texture (`8 x N` f32 parameter rows),
-    /// followed sequentially in `model.textures` by each live holo/glitter effect's projected
-    /// coverage texture and authored spectrum/flake/albedo textures.
-    pub sticker_finish_mask: Option<usize>,
+    /// Live holo/glitter sticker finish descriptors referencing explicit texture indices.
+    pub sticker_finishes: Vec<NativeStickerFinish>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

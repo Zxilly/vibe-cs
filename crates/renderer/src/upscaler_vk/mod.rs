@@ -15,7 +15,7 @@ pub use dlss_ngx::{
     DlssDispatchInputs, DlssProbe, DlssUpscaler, dlss_available, dlss_dispatch_stats,
     last_dlss_info, probe as probe_dlss,
 };
-pub use fsr3_ffx::{FfxDispatchInputs, FfxUpscaler, depth_range_from_projection};
+pub use fsr3_ffx::{DepthRange, FfxDispatchInputs, FfxUpscaler, depth_range_from_projection};
 
 /// True when the official AMD FSR 3.1 backend is usable (alias of [`official_fsr_available`]).
 #[must_use]

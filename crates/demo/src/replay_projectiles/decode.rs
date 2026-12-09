@@ -9,7 +9,19 @@ use demoparser::{
 };
 use vibe_cs_domain::{ReplayProjectile, ReplayProjectilePhase, ReplaySmokeKeyframe, TimelineEvent};
 
-use super::{DecodedSmoke, InfernoFlames, Sample, SmokeVolume};
+use super::{DecodedSmoke, EntitySerial, InfernoFlames, Sample, SmokeVolume, TickEntity};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct EntityTick {
+    entity: u64,
+    tick: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TickRange {
+    start: u64,
+    end: u64,
+}
 use crate::{DemoError, DemoResult, ParseCancellation, smoke_voxels::SmokeJournal};
 
 #[derive(Default)]
@@ -22,7 +34,7 @@ struct InfernoBoundary {
 /// Simultaneous expiry and reuse drop the ambiguous tick, retaining the new
 /// ignition for later samples.
 pub(super) fn apply_native_inferno_boundaries(samples: &mut InfernoFlames, events: &[GameEvent]) {
-    let mut boundaries = BTreeMap::<(u64, u64), InfernoBoundary>::new();
+    let mut boundaries = BTreeMap::<EntityTick, InfernoBoundary>::new();
     for event in events {
         let starts = match event.name.as_str() {
             "inferno_startburn" => true,
@@ -39,7 +51,7 @@ pub(super) fn apply_native_inferno_boundaries(samples: &mut InfernoFlames, event
                 _ => None,
             });
         if let (Some(entity), Ok(tick)) = (entity, u64::try_from(event.tick)) {
-            let boundary = boundaries.entry((entity, tick)).or_default();
+            let boundary = boundaries.entry(EntityTick { entity, tick }).or_default();
             if starts {
                 boundary.start = true;
             } else {
@@ -47,14 +59,15 @@ pub(super) fn apply_native_inferno_boundaries(samples: &mut InfernoFlames, event
             }
         }
     }
-    samples.retain(|&(tick, entity), sample| {
-        let Some((&(_, boundary_tick), boundary)) =
-            boundaries.range((entity, 0)..=(entity, tick)).next_back()
+    samples.retain(|&TickEntity { tick, entity }, sample| {
+        let Some((&boundary_key, boundary)) = boundaries
+            .range(EntityTick { entity, tick: 0 }..=EntityTick { entity, tick })
+            .next_back()
         else {
             return true;
         };
-        if boundary.start && !(boundary.expire && boundary_tick == tick) {
-            sample.start_tick = Some(boundary_tick);
+        if boundary.start && !(boundary.expire && boundary_key.tick == tick) {
+            sample.start_tick = Some(boundary_key.tick);
             true
         } else {
             false
@@ -197,31 +210,40 @@ pub(super) fn materialize(
             detonations.entry(entity).or_default().push(event.tick);
         }
     }
-    let mut lifetimes = HashMap::<(u64, u64), (u64, u64)>::new();
+    let mut lifetimes = HashMap::<EntitySerial, TickRange>::new();
     let mut unique = HashSet::new();
     for sample in &samples {
         if !unique.insert((sample.entity, sample.serial, sample.tick)) {
             return Err(DemoError::Parse("duplicate projectile snapshot".to_owned()));
         }
-        let entry = lifetimes
-            .entry((sample.entity, sample.serial))
-            .or_insert((sample.tick, sample.tick));
-        entry.0 = entry.0.min(sample.tick);
-        entry.1 = entry.1.max(sample.tick);
+        let key = EntitySerial {
+            entity: sample.entity,
+            serial: sample.serial,
+        };
+        let entry = lifetimes.entry(key).or_insert(TickRange {
+            start: sample.tick,
+            end: sample.tick,
+        });
+        entry.start = entry.start.min(sample.tick);
+        entry.end = entry.end.max(sample.tick);
     }
-    for ((entity, _), (start, end)) in &mut lifetimes {
-        if let Some(tick) = detonations.get(entity).and_then(|ticks| {
+    for (key, range) in &mut lifetimes {
+        if let Some(tick) = detonations.get(&key.entity).and_then(|ticks| {
             ticks
                 .iter()
-                .filter(|tick| **tick >= *start && **tick <= *end)
+                .filter(|tick| **tick >= range.start && **tick <= range.end)
                 .min()
         }) {
-            *end = tick.saturating_sub(1);
+            range.end = tick.saturating_sub(1);
         }
     }
     let mut frames = BTreeMap::<u64, Vec<ReplayProjectile>>::new();
     for sample in samples {
-        let (start_tick, end_tick) = lifetimes[&(sample.entity, sample.serial)];
+        let range = lifetimes[&EntitySerial {
+            entity: sample.entity,
+            serial: sample.serial,
+        }];
+        let (start_tick, end_tick) = (range.start, range.end);
         if sample.tick > end_tick {
             continue;
         }

@@ -321,12 +321,14 @@ mod gpu {
                 "jitter {i}: ffx {official:?} vs engine {ours:?}"
             );
         }
-        let (near, far, inverted) = crate::upscaler_vk::depth_range_from_projection(
+        let depth_range = crate::upscaler_vk::depth_range_from_projection(
             &crate::camera::perspective_rh(1.2, 1.0, 4.0, 24_000.0),
         );
         assert!(
-            !inverted && (near - 4.0).abs() < 1e-2 && (far / 24_000.0 - 1.0).abs() < 1e-2,
-            "{near} {far} {inverted}"
+            !depth_range.inverted
+                && (depth_range.near - 4.0).abs() < 1e-2
+                && (depth_range.far / 24_000.0 - 1.0).abs() < 1e-2,
+            "{depth_range:?}"
         );
     }
 }

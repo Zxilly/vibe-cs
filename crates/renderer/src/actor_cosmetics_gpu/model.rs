@@ -170,9 +170,8 @@ impl GpuCosmeticModel {
                     (fallbacks.white_view.clone(), fallbacks.black_view.clone(), false)
                 };
 
-            let sticker_upload = mat
-                .sticker_finish_mask
-                .and_then(|desc| upload_sticker_arrays(device, queue, model, desc));
+            let sticker_upload =
+                upload_sticker_arrays(device, queue, model, &mat.sticker_finishes);
 
             let mut uniforms = ActorPbrMaterialUniforms::default();
             let mut flags = 0u32;
@@ -211,7 +210,7 @@ impl GpuCosmeticModel {
                 flags |= FLAG_HAS_ANISO;
                 if let Some(sph) = mat.spherical_anisotropy {
                     flags |= FLAG_HAS_SPHERICAL_ANISO;
-                    uniforms.spherical_aniso = sph;
+                    uniforms.spherical_aniso = [sph.pole[0], sph.pole[1], sph.pole[2], sph.angle];
                 }
             }
             if has_eyes && let (Some(eyes), Some(rig)) = (mat.eyeballs, eye_rig) {

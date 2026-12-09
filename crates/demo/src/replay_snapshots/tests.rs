@@ -1,6 +1,76 @@
 use super::*;
 
 #[test]
+fn button_mask_matches_demoparser_buttonmap_contract() {
+    use demoparser::maps::BUTTONMAP;
+
+    let check = |name: &str, pred: fn(&vibe_cs_domain::ReplayInputState) -> bool| {
+        let bit = *BUTTONMAP
+            .get(name)
+            .unwrap_or_else(|| panic!("missing BUTTONMAP entry {name}"));
+        let state = input_from_mask(bit);
+        assert!(pred(&state), "BUTTONMAP[{name}] ({bit:#x}) did not set expected field");
+    };
+    check("FIRE", |s| s.fire);
+    check("JUMP", |s| s.jump);
+    check("DUCK", |s| s.crouch);
+    check("FORWARD", |s| s.forward);
+    check("BACK", |s| s.backward);
+    check("LEFT", |s| s.left);
+    check("RIGHT", |s| s.right);
+    check("RIGHTCLICK", |s| s.secondary_fire);
+    check("RELOAD", |s| s.reload);
+    check("WALK", |s| s.walk);
+
+    // Bits 17 (IN_JOYAUTOSPRINT) and 18 must NOT set `walk`.
+    assert!(!input_from_mask(1 << 17).walk);
+    assert!(!input_from_mask(1 << 18).walk);
+}
+
+#[test]
+fn decode_equipment_matches_demoparser_word_stream_contract() {
+    let kit_bits = 1440.0_f32.to_bits();
+    let seed_bits = 572.0_f32.to_bits();
+    let wear_bits = 0.125_f32.to_bits();
+    let name_bytes: Vec<u32> = b"NiKo".iter().map(|&b| u32::from(b)).collect();
+    // Header: [present=1, mask_lo=0x22, mask_hi=0x01] -> mesh_group_mask = 0x100000022
+    // Item 1: AK-47 (item=7, flags=1 active, 3 attrs, 4-byte name)
+    // Item 2: Glove (item=5030, flags=2 glove, 1 attr, 0-byte name)
+    let mut words = vec![
+        1,
+        0x22,
+        0x01,
+        7,
+        1,
+        3,
+        u32::try_from(name_bytes.len()).unwrap(),
+        6,
+        kit_bits,
+        7,
+        seed_bits,
+        8,
+        wear_bits,
+    ];
+    words.extend(name_bytes);
+    words.extend([5030, 2, 1, 0, 6, 10037.0_f32.to_bits()]);
+
+    let inv = decode_equipment(&words).expect("decoded equipment");
+    assert_eq!(inv.mesh_group_mask.as_deref(), Some("100000022"));
+    assert_eq!(inv.weapons.len(), 1);
+    let ak = &inv.weapons[0];
+    assert_eq!(ak.item, 7);
+    assert!(ak.active);
+    assert_eq!(ak.name.as_deref(), Some("NiKo"));
+    let paint = ak.paint().expect("AK paint");
+    assert_eq!(paint.kit, 1440);
+    assert_eq!(paint.seed, 572);
+    assert!((paint.wear - 0.125).abs() < 1e-6);
+    let glove = inv.glove.as_ref().expect("glove");
+    assert_eq!(glove.item, 5030);
+    assert_eq!(glove.attributes, vec![[6, 10037.0_f32.to_bits()]]);
+}
+
+#[test]
 #[ignore = "requires VIBE_CS_REAL_DEMO_DIR and the Cologne final Mirage demo"]
 fn mirage_combat_packets_at_palace() {
     const VISIBLE: [(u64, &str); 4] = [

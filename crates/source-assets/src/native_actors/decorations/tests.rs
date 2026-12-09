@@ -104,7 +104,11 @@ fn fallen_charm_stays_on_the_legacy_ak_handguard() {
             &Accessories {
                 stattrak: false,
                 name_tag: false,
-                charm: Some((10, Some(anchor))),
+                charm: Some(crate::CharmSpec {
+                    id: 10,
+                    seed: 0,
+                    anchor: Some(anchor),
+                }),
             },
             128,
             &mut weapon,
@@ -189,7 +193,16 @@ fn assembles_real_weapon_attachments() {
         for (stattrak, nametag, charm, label) in [
             (true, false, None, "StatTrak"),
             (false, true, None, "name tag"),
-            (false, false, Some((24, Some([4.0, 0.5, 1.5]))), "charm 24"),
+            (
+                false,
+                false,
+                Some(crate::CharmSpec {
+                    id: 24,
+                    seed: 0,
+                    anchor: Some([4.0, 0.5, 1.5]),
+                }),
+                "charm 24",
+            ),
         ] {
             let mut weapon = assemble(source, &model, &modern, true, WEAPON_EDGE, &Unpainted)?;
             weapon.attachments = selected_attachments(&resource, &modern, &weapon.bones)?;

@@ -375,15 +375,23 @@ fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
         .iter()
         .find_map(|(&id, kit)| (kit.name == "sporty_purple").then_some(id))
         .unwrap_or(10037);
+    let glove_spec = crate::GloveSpec {
+        item_def: glove_item,
+        paint: crate::PaintSpec {
+            kit: glove_kit,
+            seed: 123,
+            wear: 0.12,
+        },
+    };
     let tp_agent = store
-        .load_native_agent(5037, None, Some((glove_item, glove_kit, 123, 0.12)), false)
+        .load_native_agent(5037, None, Some(glove_spec), false)
         .expect("third-person agent with custom gloves");
     assert_eq!(tp_agent.role, NativeModelRole::ThirdPerson);
     assert_eq!(tp_agent.rig.as_deref(), Some(SKELETON));
     assert!(tp_agent.indices.len() >= 3);
 
     let fp_arms = store
-        .load_native_agent(5037, None, Some((glove_item, glove_kit, 123, 0.12)), true)
+        .load_native_agent(5037, None, Some(glove_spec), true)
         .expect("first-person 1024px arms with custom gloves");
     assert_eq!(fp_arms.role, NativeModelRole::FirstPerson);
     assert_eq!(fp_arms.rig.as_deref(), Some(VIEWMODEL));
@@ -398,11 +406,19 @@ fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
     let ak_model = store
         .load_native_weapon(
             7,
-            Some((180, 572, 0.12)),
+            Some(crate::PaintSpec {
+                kit: 180,
+                seed: 572,
+                wear: 0.12,
+            }),
             [None; 5],
             true,
             Some(crate::NametagText::new("vibe")),
-            Some((10, None)),
+            Some(crate::CharmSpec {
+                id: 10,
+                seed: 0,
+                anchor: None,
+            }),
             true,
         )
         .expect("painted AK-47 with accessories");

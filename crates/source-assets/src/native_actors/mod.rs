@@ -7,6 +7,7 @@
 //! MDAT attachments, and full Animgraph2 skeletons/clips directly from `pak01_dir.vpk`
 //! into Rust structs with zero intermediate `.vskm`/`.vpkt` container serialization.
 
+mod cosmetics_spec;
 mod decorations;
 mod items;
 mod kit;
@@ -24,6 +25,11 @@ use std::collections::HashMap;
 
 use rayon::prelude::*;
 
+pub use cosmetics_spec::{
+    CharmCacheKey, CharmSpec, GloveCacheKey, GloveSpec, NativeSphericalAnisotropy,
+    NativeStickerFinish, NativeStickerFinishKind, PaintCacheKey, PaintSpec, StickerSlotKey,
+    StickerSlotSpec,
+};
 pub use nametag::{NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE, NametagText, rasterize_nametag};
 pub use types::{
     NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
@@ -153,7 +159,7 @@ impl Cs2AssetStore {
         &self,
         character_def: u16,
         mesh_group_mask: Option<u64>,
-        glove: Option<(u16, u32, u32, f32)>,
+        glove: Option<GloveSpec>,
         first_person: bool,
     ) -> Result<NativeSkinnedModel> {
         with_source(self, |source| {
@@ -177,11 +183,11 @@ impl Cs2AssetStore {
     pub fn load_native_weapon(
         &self,
         item_def: u16,
-        paint: Option<(u32, u32, f32)>,
-        stickers: [Option<[u32; 7]>; 5],
+        paint: Option<PaintSpec>,
+        stickers: [Option<StickerSlotSpec>; 5],
         stattrak: bool,
         nametag: Option<NametagText>,
-        charm: Option<(u32, Option<[f32; 3]>)>,
+        charm: Option<CharmSpec>,
         first_person: bool,
     ) -> Result<NativeSkinnedModel> {
         with_source(self, |source| {

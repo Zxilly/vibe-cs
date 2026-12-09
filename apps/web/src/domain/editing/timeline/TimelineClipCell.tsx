@@ -151,7 +151,9 @@ export const TimelineClipCell = memo(function TimelineClipCell({
   const keyframeGroups = useMemo(() => {
     const groups = new Map<number, number>();
     for (const keyframe of clip.keyframes) groups.set(keyframe.time, (groups.get(keyframe.time) ?? 0) + 1);
-    return [...groups.entries()].toSorted((left, right) => left[0] - right[0]);
+    return [...groups.entries()]
+      .map(([timeSeconds, propertyCount]) => ({ timeSeconds, propertyCount }))
+      .toSorted((left, right) => left.timeSeconds - right.timeSeconds);
   }, [clip.keyframes]);
   const clipMarkers = sourceMarkers.flatMap((marker) => {
     const markerEnd = marker.time + marker.duration;

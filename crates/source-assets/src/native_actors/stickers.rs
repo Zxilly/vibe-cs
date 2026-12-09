@@ -8,12 +8,13 @@ mod tests;
 
 use std::sync::Arc;
 
-pub(super) use bake::bake;
+pub(super) use bake::{BakedFinishKind, bake};
 pub(super) use sample::{decode_normal, encode_normal, normalize};
 
 use markup::stickermarkup;
 use super::{
     Source,
+    cosmetics_spec::StickerSlotSpec,
     skins::{
         SurfaceParams, read_vtex_archive_level,
         texture::{Image, srgb_to_linear},
@@ -113,7 +114,7 @@ impl Sticker {
         source: &Source<'_>,
         model_bytes: &[u8],
         visible_meshes: &[&Mesh],
-        slots: [Option<[u32; 7]>; 5],
+        slots: [Option<StickerSlotSpec>; 5],
         edge: u32,
     ) -> Result<Vec<Self>> {
         if slots.iter().all(Option::is_none) {
@@ -143,18 +144,22 @@ impl Sticker {
         let schema = source.schema()?;
         let mut stickers = Vec::new();
         for (slot, spec) in slots.into_iter().enumerate() {
-            let Some([id, schema_slot, offset_x, offset_y, scale, rotation, wear]) = spec else {
+            let Some(spec) = spec else {
                 continue;
             };
-            let Some(path) = schema.stickers.get(&id) else {
+            let Some(path) = schema.stickers.get(&spec.id) else {
                 continue;
             };
-            let dynamic = [f32::from_bits(offset_x), f32::from_bits(offset_y)];
-            let custom = (offset_x != 0 || offset_y != 0)
+            let dynamic = [spec.offset_x, spec.offset_y];
+            let custom = (spec.offset_x.to_bits() != 0 || spec.offset_y.to_bits() != 0)
                 && dynamic.iter().all(|value| (-0.65..=0.65).contains(value));
             // A moved sticker uses the economy schema's authored anchor.
             // This also gives the fifth sticker a home on the four-anchor AK.
-            let anchor = if custom { schema_slot as usize } else { slot };
+            let anchor = if custom {
+                spec.schema_slot as usize
+            } else {
+                slot
+            };
             let Some(layout) = active_layouts.clone().find(|layout| layout.slot == anchor) else {
                 continue;
             };
@@ -165,25 +170,22 @@ impl Sticker {
             };
             let authored_scale = layout.scale;
             let authored_rotation = layout.rotation;
-            let scale = f32::from_bits(scale);
             let scale = authored_scale
-                * if (0.25..=4.0).contains(&scale) {
-                    scale.recip()
+                * if (0.25..=4.0).contains(&spec.scale) {
+                    spec.scale.recip()
                 } else {
                     1.0
                 };
-            let rotation = f32::from_bits(rotation);
             let angle = (authored_rotation
-                + if rotation.is_finite() {
-                    rotation.rem_euclid(360.0)
+                + if spec.rotation.is_finite() {
+                    spec.rotation.rem_euclid(360.0)
                 } else {
                     0.0
                 })
             .to_radians()
             .sin_cos();
-            let wear = f32::from_bits(wear);
-            let wear = if wear.is_finite() {
-                wear.clamp(0.0, 1.0)
+            let wear = if spec.wear.is_finite() {
+                spec.wear.clamp(0.0, 1.0)
             } else {
                 0.0
             };

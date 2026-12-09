@@ -1,8 +1,10 @@
 //! Agent and weapon model assembly helpers, mesh-group selection, and paint adapters.
 
 use super::{
-    AGENT_EDGE, Source, VIEWMODEL_EDGE, WEAPON_EDGE, WEAPON_FINISH_EDGE, decorations, kit,
-    model_invalid, nametag::{self, NametagText},
+    AGENT_EDGE, Source, VIEWMODEL_EDGE, WEAPON_EDGE, WEAPON_FINISH_EDGE,
+    cosmetics_spec::{CharmSpec, GloveSpec, PaintSpec, StickerSlotSpec},
+    decorations, kit, model_invalid,
+    nametag::{self, NametagText},
     skinned::{self, Colour, assemble, assemble_parts, inverse_bind_world_rows},
     skins::{PaintBake, PaintKit, bake_glove_paint, bake_paint},
     stickers,
@@ -22,7 +24,7 @@ pub(super) fn load_agent_from_source(
     character: u16,
     fallback_path: Option<&str>,
     mesh_group_mask: Option<u64>,
-    glove: Option<(u16, u32, u32, f32)>,
+    glove: Option<GloveSpec>,
     role: NativeModelRole,
 ) -> Result<NativeSkinnedModel> {
     let schema = source.schema()?;
@@ -35,10 +37,10 @@ pub(super) fn load_agent_from_source(
         .ok_or_else(|| model_invalid(format!("item {character} is not an agent")))?;
     let model_bytes = source.read(model_path)?;
     let model = parse_model_bytes(&model_bytes, model_path)?;
-    let glove_item = glove.and_then(|(item, ..)| {
+    let glove_item = glove.and_then(|g| {
         schema
             .items
-            .get(&item)?
+            .get(&g.item_def)?
             .model_player
             .as_deref()
             .filter(|path| path.starts_with("agents/models/shared/arms/"))
@@ -58,8 +60,12 @@ pub(super) fn load_agent_from_source(
         agent_groups(&model, mesh_group_mask, glove_model.is_some())
     };
     let meshes = group_meshes(&model, groups);
-    let paint = glove.and_then(|(_, kit, seed, wear)| {
-        Some((schema.paint_kits.get(&kit)?.name.as_str(), seed, wear))
+    let paint = glove.and_then(|g| {
+        Some((
+            schema.paint_kits.get(&g.paint.kit)?.name.as_str(),
+            g.paint.seed,
+            g.paint.wear,
+        ))
     });
     let colour = GlovePaint {
         package: source.package,
@@ -107,11 +113,11 @@ pub(super) fn load_agent_from_source(
 pub(super) fn load_weapon_from_source(
     source: &Source,
     item: u16,
-    paint: Option<(u32, u32, f32)>,
-    sticker_slots: [Option<[u32; 7]>; 5],
+    paint: Option<PaintSpec>,
+    sticker_slots: [Option<StickerSlotSpec>; 5],
     stattrak: bool,
     name_tag: Option<NametagText>,
-    charm: Option<(u32, Option<[f32; 3]>)>,
+    charm: Option<CharmSpec>,
     role: NativeModelRole,
 ) -> Result<NativeSkinnedModel> {
     let schema = source.schema()?;
@@ -121,22 +127,20 @@ pub(super) fn load_weapon_from_source(
         .and_then(|item| item.model_player.as_deref())
         .filter(|model| model.starts_with("weapons/models/"))
         .ok_or_else(|| model_invalid(format!("item {item} is not a weapon")))?;
-    let painted = paint
-        .filter(|&(kit, ..)| kit != 0)
-        .and_then(|(id, seed, wear)| {
-            let kit = schema.paint_kits.get(&id)?;
-            Some((
-                PaintKit {
-                    name: &kit.name,
-                    composite_material_path: kit.composite_material_path.as_deref(),
-                    wear_remap_min: kit.wear_remap_min,
-                    wear_remap_max: kit.wear_remap_max,
-                },
-                kit.use_legacy_model,
-                seed,
-                (wear * 100.0).round() / 100.0,
-            ))
-        });
+    let painted = paint.filter(|p| p.kit != 0).and_then(|p| {
+        let kit = schema.paint_kits.get(&p.kit)?;
+        Some((
+            PaintKit {
+                name: &kit.name,
+                composite_material_path: kit.composite_material_path.as_deref(),
+                wear_remap_min: kit.wear_remap_min,
+                wear_remap_max: kit.wear_remap_max,
+            },
+            kit.use_legacy_model,
+            p.seed,
+            (p.wear * 100.0).round() / 100.0,
+        ))
+    });
     let model_bytes = source.read(model_path)?;
     let model = parse_model_bytes(&model_bytes, model_path)?;
     let meshes = weapon_body(&model, painted.as_ref().map(|&(_, legacy, ..)| legacy));

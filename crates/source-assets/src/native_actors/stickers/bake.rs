@@ -21,17 +21,53 @@ pub(in crate::native_actors) struct Baked {
     pub(in crate::native_actors) colour: PaintBake,
     pub(in crate::native_actors) normal: PaintBake,
     pub(in crate::native_actors) surface: PaintBake,
-    /// VSKM sticker finish slot points at a descriptor followed by each
-    /// effect's projected UV data and its authored texture levels.
-    pub(in crate::native_actors) finishes: Vec<Vec<VtexMip>>,
+    /// Typed live holo/glitter sticker finish projections and authored maps.
+    pub(in crate::native_actors) finishes: Vec<BakedFinish>,
+}
+
+pub(in crate::native_actors) struct BakedFinish {
+    pub(in crate::native_actors) projection_mips: Vec<VtexMip>,
+    pub(in crate::native_actors) sfx_boost: f32,
+    pub(in crate::native_actors) kind: BakedFinishKind,
+}
+
+pub(in crate::native_actors) enum BakedFinishKind {
+    Holo {
+        spectrum_mip: VtexMip,
+        levels: [f32; 3],
+        boost_factor: f32,
+        clamp_spectrum: bool,
+    },
+    Glitter {
+        flake_normal_mip: VtexMip,
+        color_mip: VtexMip,
+        albedo_levels: [f32; 3],
+        glitter_scale: f32,
+        automatic_pbr: bool,
+    },
+}
+
+enum LiveFinishKind<'a> {
+    Holo {
+        spectrum: &'a Image,
+        levels: [f32; 3],
+        boost_factor: f32,
+        clamp_spectrum: bool,
+    },
+    Glitter {
+        flake_normal: &'a Image,
+        colour: &'a Image,
+        albedo_levels: [f32; 3],
+        glitter_scale: f32,
+        automatic_pbr: bool,
+    },
 }
 
 struct LiveFinish<'a> {
     sticker: usize,
     channel: usize,
-    source: &'a Image,
-    parameters: [f32; 8],
-    colour: Option<&'a Image>,
+    sfx_boost: f32,
+    kind: LiveFinishKind<'a>,
 }
 
 #[allow(clippy::cast_precision_loss, reason = "bounded texture coordinates")]
@@ -69,40 +105,33 @@ pub(in crate::native_actors) fn bake(
         .iter()
         .enumerate()
         .flat_map(|(index, sticker)| {
-            let [lo, exponent, hi] = sticker.holo_levels;
             [
-                sticker.spectrum.as_ref().map(|source| LiveFinish {
+                sticker.spectrum.as_ref().map(|spectrum| LiveFinish {
                     sticker: index,
                     channel: 0,
-                    source,
-                    parameters: [
-                        0.0,
-                        sticker.sfx_boost,
-                        lo,
-                        exponent,
-                        hi,
-                        sticker.boost_factor,
-                        f32::from(u8::from(sticker.clamp_spectrum)),
-                        0.0,
-                    ],
-                    colour: None,
+                    sfx_boost: sticker.sfx_boost,
+                    kind: LiveFinishKind::Holo {
+                        spectrum,
+                        levels: sticker.holo_levels,
+                        boost_factor: sticker.boost_factor,
+                        clamp_spectrum: sticker.clamp_spectrum,
+                    },
                 }),
-                sticker.glitter_normal.as_ref().map(|source| LiveFinish {
-                    sticker: index,
-                    channel: 1,
-                    source,
-                    parameters: [
-                        1.0,
-                        sticker.sfx_boost,
-                        sticker.albedo_levels[0],
-                        sticker.albedo_levels[1],
-                        sticker.albedo_levels[2],
-                        0.0,
-                        sticker.glitter_scale,
-                        f32::from(u8::from(sticker.automatic_pbr)),
-                    ],
-                    colour: Some(&sticker.colour),
-                }),
+                sticker
+                    .glitter_normal
+                    .as_ref()
+                    .map(|flake_normal| LiveFinish {
+                        sticker: index,
+                        channel: 1,
+                        sfx_boost: sticker.sfx_boost,
+                        kind: LiveFinishKind::Glitter {
+                            flake_normal,
+                            colour: &sticker.colour,
+                            albedo_levels: sticker.albedo_levels,
+                            glitter_scale: sticker.glitter_scale,
+                            automatic_pbr: sticker.automatic_pbr,
+                        },
+                    }),
             ]
             .into_iter()
             .flatten()
@@ -190,7 +219,6 @@ pub(in crate::native_actors) fn bake(
                 }
             }
         });
-    let mut descriptions = Vec::new();
     let mut finishes = Vec::new();
     for (slot, live) in live.into_iter().enumerate() {
         let offset = slot * 4;
@@ -201,28 +229,41 @@ pub(in crate::native_actors) fn bake(
         if !pixels.as_chunks::<4>().0.iter().any(|pixel| pixel[0] != 0) {
             continue;
         }
-        descriptions.extend(live.parameters.into_iter().flat_map(f32::to_le_bytes));
-        finishes.push(
-            skinned::baked_levels(surface_mips(edge, pixels))
-                .into_iter()
-                .filter(|mip| mip.width <= 1024)
-                .collect(),
-        );
-        finishes.push(vec![live.source.rgba8_level()]);
-        if let Some(colour) = live.colour {
-            finishes.push(vec![colour.rgba8_level()]);
-        }
-    }
-    if !descriptions.is_empty() {
-        finishes.insert(
-            0,
-            vec![VtexMip {
-                width: 8,
-                height: u32::try_from(descriptions.len() / 32)
-                    .expect("at most ten sticker effects"),
-                data: descriptions,
-            }],
-        );
+        let projection_mips = skinned::baked_levels(surface_mips(edge, pixels))
+            .into_iter()
+            .filter(|mip| mip.width <= 1024)
+            .collect();
+        let kind = match live.kind {
+            LiveFinishKind::Holo {
+                spectrum,
+                levels,
+                boost_factor,
+                clamp_spectrum,
+            } => BakedFinishKind::Holo {
+                spectrum_mip: spectrum.rgba8_level(),
+                levels,
+                boost_factor,
+                clamp_spectrum,
+            },
+            LiveFinishKind::Glitter {
+                flake_normal,
+                colour,
+                albedo_levels,
+                glitter_scale,
+                automatic_pbr,
+            } => BakedFinishKind::Glitter {
+                flake_normal_mip: flake_normal.rgba8_level(),
+                color_mip: colour.rgba8_level(),
+                albedo_levels,
+                glitter_scale,
+                automatic_pbr,
+            },
+        };
+        finishes.push(BakedFinish {
+            projection_mips,
+            sfx_boost: live.sfx_boost,
+            kind,
+        });
     }
     Ok(Baked {
         colour: PaintBake::with_mips(edge, albedo),

@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     replay::{apply_replay_state, he_detonations, round_boundary},
-    replay_projectiles::{InfernoFlames, InfernoSample, SmokeEvidence, SmokeVolume},
+    replay_projectiles::{InfernoFlames, InfernoSample, SmokeEvidence, SmokeVolume, TickEntity},
 };
 
 #[test]
@@ -46,7 +46,10 @@ fn smoke_color_is_retained_independently_of_voxel_evidence() {
         bomb: None,
     });
     let smoke = SmokeEvidence {
-        colors: HashMap::from([((16, 42), [180, 129, 50]), ((24, 55), [75, 127, 155])]),
+        colors: HashMap::from([
+            (TickEntity { tick: 16, entity: 42 }, [180, 129, 50]),
+            (TickEntity { tick: 24, entity: 55 }, [75, 127, 155]),
+        ]),
         ..SmokeEvidence::default()
     };
     apply_replay_state(&mut frames, &[start, end], &InfernoFlames::new(), &smoke).unwrap();
@@ -146,12 +149,24 @@ fn explicit_effect_lifecycles_span_only_evidenced_frames() {
 #[test]
 fn network_inferno_carries_only_observed_burning_samples_across_round_boundaries() {
     let burning = InfernoFlames::from([
-        ((10, 352), inferno_sample(9, 8, vec![[0.0, 3.0, 0.0]])),
-        ((18, 352), inferno_sample(9, 8, vec![[1.0, 3.0, 0.0]])),
-        ((34, 352), inferno_sample(9, 8, vec![[2.0, 3.0, 0.0]])),
-        ((42, 352), inferno_sample(10, 40, vec![[5.0, 0.0, 0.0]])),
         (
-            (50, 352),
+            TickEntity { tick: 10, entity: 352 },
+            inferno_sample(9, 8, vec![[0.0, 3.0, 0.0]]),
+        ),
+        (
+            TickEntity { tick: 18, entity: 352 },
+            inferno_sample(9, 8, vec![[1.0, 3.0, 0.0]]),
+        ),
+        (
+            TickEntity { tick: 34, entity: 352 },
+            inferno_sample(9, 8, vec![[2.0, 3.0, 0.0]]),
+        ),
+        (
+            TickEntity { tick: 42, entity: 352 },
+            inferno_sample(10, 40, vec![[5.0, 0.0, 0.0]]),
+        ),
+        (
+            TickEntity { tick: 50, entity: 352 },
             inferno_sample(10, 40, vec![[5.0, 0.0, 0.0], [6.0, 2.0, 2.0]]),
         ),
     ]);
@@ -186,9 +201,12 @@ fn inferno_network_fallback_retains_metadata_from_the_observed_start_event() {
     start.actor = Some("76561197960265729".to_owned());
     start.detail = json!({"entityid": 352, "radius": 124});
     let burning = InfernoFlames::from([
-        ((10, 352), inferno_sample(42, 10, vec![[1.0, 2.0, 3.0]])),
         (
-            (18, 352),
+            TickEntity { tick: 10, entity: 352 },
+            inferno_sample(42, 10, vec![[1.0, 2.0, 3.0]]),
+        ),
+        (
+            TickEntity { tick: 18, entity: 352 },
             inferno_sample(42, 10, vec![[1.0, 2.0, 3.0], [4.0, 4.0, 3.0]]),
         ),
     ]);
@@ -212,9 +230,18 @@ fn paired_inferno_expiry_prevents_disjoint_samples_from_reopening_the_effect() {
     let mut expire = named_grenade("inferno_expire", 24, position);
     expire.detail = json!({"entityid": 352});
     let burning = InfernoFlames::from([
-        ((10, 352), inferno_sample(42, 10, vec![position])),
-        ((18, 352), inferno_sample(42, 10, vec![position])),
-        ((34, 352), inferno_sample(42, 10, vec![position])),
+        (
+            TickEntity { tick: 10, entity: 352 },
+            inferno_sample(42, 10, vec![position]),
+        ),
+        (
+            TickEntity { tick: 18, entity: 352 },
+            inferno_sample(42, 10, vec![position]),
+        ),
+        (
+            TickEntity { tick: 34, entity: 352 },
+            inferno_sample(42, 10, vec![position]),
+        ),
     ]);
     let mut frames = frames_at(&[10, 18, 26, 34]);
     apply_replay_state(
@@ -235,7 +262,7 @@ fn inferno_effects_project_the_networked_weapon_and_keep_unknown_types_generic()
     let mut burning = InfernoFlames::new();
     for (entity, incendiary) in [(41, Some(false)), (42, Some(true)), (43, None)] {
         burning.insert(
-            (10, entity),
+            TickEntity { tick: 10, entity },
             InfernoSample {
                 incendiary,
                 ..inferno_sample(1, 10, vec![[0.0; 3]])
@@ -262,12 +289,18 @@ fn inferno_effects_carry_the_burning_flames_of_their_entity_at_each_frame_tick()
     let mut smoke = named_grenade("smokegrenade_detonate", 20, position);
     smoke.detail = json!({"entityid": 109});
     let burning = InfernoFlames::from([
-        ((10, 109), inferno_sample(1, 10, vec![[1.0, 2.0, 3.0]])),
         (
-            (20, 109),
+            TickEntity { tick: 10, entity: 109 },
+            inferno_sample(1, 10, vec![[1.0, 2.0, 3.0]]),
+        ),
+        (
+            TickEntity { tick: 20, entity: 109 },
             inferno_sample(1, 10, vec![[1.0, 2.0, 3.0], [9.0, 8.0, 7.0]]),
         ),
-        ((20, 110), inferno_sample(2, 20, vec![[0.0; 3]])),
+        (
+            TickEntity { tick: 20, entity: 110 },
+            inferno_sample(2, 20, vec![[0.0; 3]]),
+        ),
     ]);
     let frames = utility_frames_with_flames(&[start, smoke, expire], &burning).unwrap();
     let inferno = |frame: &ReplayFrame| {

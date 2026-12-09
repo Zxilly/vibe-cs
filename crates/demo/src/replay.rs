@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use vibe_cs_domain::{ReplayFrame, ReplayProjectile, TimelineEvent};
 
-use crate::replay_projectiles::{InfernoFlames, SmokeEvidence, SmokeVolumes};
+use crate::replay_projectiles::{InfernoFlames, SmokeEvidence, SmokeVolumes, TickEntity};
 use crate::{DemoError, DemoResult};
 
 mod effects;
@@ -113,7 +113,7 @@ fn apply_projectile_lifecycles(
             let inferno = effect
                 .entity
                 .filter(|_| effect.kind == "inferno")
-                .and_then(|entity| inferno_flames.get(&(tick, entity)));
+                .and_then(|entity| inferno_flames.get(&TickEntity { tick, entity }));
             if effect.inferno_serial.is_some_and(|serial| {
                 inferno.is_none_or(|sample| {
                     sample.serial != serial
@@ -146,7 +146,7 @@ fn apply_projectile_lifecycles(
                 flames: inferno.map_or_else(Vec::new, |sample| sample.positions.clone()),
                 smoke_field: smoke.and_then(|volume| volume.field.clone()),
                 smoke_color: smoke_entity
-                    .and_then(|entity| smoke_evidence.colors.get(&(tick, entity)))
+                    .and_then(|entity| smoke_evidence.colors.get(&TickEntity { tick, entity }))
                     .copied(),
             })
         }));
@@ -236,7 +236,12 @@ fn retain_network_inferno(
     let mut observed = BTreeMap::new();
     for (sample_index, frame) in frames.iter().enumerate() {
         let tick = frame.tick;
-        for (&(_, entity), fire) in burning_samples.range((tick, 0)..=(tick, u64::MAX)) {
+        for (&TickEntity { entity, .. }, fire) in burning_samples.range(
+            TickEntity { tick, entity: 0 }..=TickEntity {
+                tick,
+                entity: u64::MAX,
+            },
+        ) {
             let run = observed
                 .entry((entity, fire.serial, fire.start_tick))
                 .or_insert_with(|| ObservedInferno {

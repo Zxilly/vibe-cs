@@ -22,6 +22,10 @@ use super::{ActorCosmeticsCache, ActorPbrPipelines, AgentCacheKey, GpuCosmeticMo
 /// bursts spread smoothly across adjacent frames instead of producing a single-frame upload spike.
 pub const MAX_COSMETIC_UPLOADS_PER_FRAME: usize = 2;
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Copy key avoids heap allocation per frame lookup in HashSet/HashMap"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum CosmeticRequestKey {
     Agent(AgentCacheKey),
@@ -183,33 +187,26 @@ fn run_cosmetic_worker(rx: &Receiver<WorkerCmd>, tx: &Sender<WorkerResult>) {
             WorkerCmd::Load { store, key } => {
                 let key = *key;
                 let model = match key {
-                    CosmeticRequestKey::Agent(ak) => {
-                        let glove = ak.glove.map(|(item, kit, seed, wear_bits)| {
-                            (item, kit, seed, f32::from_bits(wear_bits))
-                        });
-                        store
-                            .load_native_agent(ak.character_def, ak.mesh_group_mask, glove, ak.first_person)
-                            .ok()
-                    }
-                    CosmeticRequestKey::Weapon(wk) => {
-                        let paint = wk.paint.map(|(kit, seed, wear_bits)| {
-                            (kit, seed, f32::from_bits(wear_bits))
-                        });
-                        let charm = wk
-                            .charm
-                            .map(|(id, anchor)| (id, anchor.map(|a| a.map(f32::from_bits))));
-                        store
-                            .load_native_weapon(
-                                wk.item_def,
-                                paint,
-                                wk.stickers,
-                                wk.stattrak,
-                                wk.nametag,
-                                charm,
-                                wk.first_person,
-                            )
-                            .ok()
-                    }
+                    CosmeticRequestKey::Agent(ak) => store
+                        .load_native_agent(
+                            ak.character_def,
+                            ak.mesh_group_mask,
+                            ak.glove.map(vibe_cs_source_assets::GloveCacheKey::to_spec),
+                            ak.first_person,
+                        )
+                        .ok(),
+                    CosmeticRequestKey::Weapon(wk) => store
+                        .load_native_weapon(
+                            wk.item_def,
+                            wk.paint.map(vibe_cs_source_assets::PaintCacheKey::to_spec),
+                            wk.stickers
+                                .map(|s| s.map(vibe_cs_source_assets::StickerSlotKey::to_spec)),
+                            wk.stattrak,
+                            wk.nametag,
+                            wk.charm.map(vibe_cs_source_assets::CharmCacheKey::to_spec),
+                            wk.first_person,
+                        )
+                        .ok(),
                 };
                 if tx.send(WorkerResult { key, model }).is_err() {
                     break;

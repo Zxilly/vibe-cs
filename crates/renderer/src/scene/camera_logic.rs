@@ -34,18 +34,32 @@ pub fn active_pov_player(mode: CameraMode, snap: &SceneFrameSnapshot) -> Option<
     selected_or_first_alive(snap)
 }
 
-/// Resolves a [`RenderCameraSample`] into `(eye, forward, up, fov_y_deg)` preserving roll & exact
+/// Resolved camera pose in renderer Y-up world space with CS2/HLAE vertical FOV.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CameraView {
+    pub eye: Vec3,
+    pub forward: Vec3,
+    pub up: Vec3,
+    pub fov_y_deg: f32,
+}
+
+/// Resolves a [`RenderCameraSample`] into a [`CameraView`] preserving roll & exact
 /// CS2/HLAE 4:3 horizontal-to-vertical FOV conversion.
-pub fn resolve_camera_sample(pose: &RenderCameraSample) -> (Vec3, Vec3, Vec3, f32) {
+pub fn resolve_camera_sample(pose: &RenderCameraSample) -> CameraView {
     let eye = source_to_world(pose.position);
-    let (fwd, up) = if let Some(q) = pose.quaternion {
+    let (forward, up) = if let Some(q) = pose.quaternion {
         source_quat_to_forward_up(q)
     } else {
         (source_angles_to_forward(pose.yaw, pose.pitch), Vec3::Y)
     };
     let source_fov = if pose.fov > 5.0 { pose.fov } else { POV_UNZOOMED_FOV };
     let fov_y_deg = source_horizontal_to_vertical_fov_deg(source_fov);
-    (eye, fwd, up, fov_y_deg)
+    CameraView {
+        eye,
+        forward,
+        up,
+        fov_y_deg,
+    }
 }
 
 /// CS2 follow-camera orbit target: the player's eased eye height above the origin, so third-person
@@ -126,12 +140,12 @@ pub fn apply_camera_for_snapshot(rig: &mut CameraRig, snap: &SceneFrameSnapshot)
         }
         CameraMode::Camera => {
             if let Some(pose) = &snap.camera_pose {
-                let (eye, fwd, up, fov_y_deg) = resolve_camera_sample(pose);
+                let view = resolve_camera_sample(pose);
                 rig.eye_override = Some(EyeOverride {
-                    eye,
-                    target: eye + fwd * 256.0,
-                    up,
-                    fov_y_deg,
+                    eye: view.eye,
+                    target: view.eye + view.forward * 256.0,
+                    up: view.up,
+                    fov_y_deg: view.fov_y_deg,
                 });
             } else if let Some(player) = selected_or_first_alive(snap) {
                 rig.eye_override = Some(build_pov_eye_override(player));

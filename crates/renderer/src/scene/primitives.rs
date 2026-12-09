@@ -138,7 +138,7 @@ pub fn build_dynamic_primitives(
         }
 
         if let Some(pose) = snap.camera_pose.as_ref().or_else(|| snap.camera_path.first()) {
-            let (eye, fwd, up, fov_y_deg) = resolve_camera_sample(pose);
+            let view = resolve_camera_sample(pose);
             let aspect = snap
                 .camera_aspect_ratio
                 .filter(|a| *a > 0.1)
@@ -148,7 +148,15 @@ pub fn build_dynamic_primitives(
             } else {
                 PATH_OK_COLOR
             };
-            push_camera_frustum(&mut alpha, eye, fwd, up, fov_y_deg, aspect, frustum_color);
+            push_camera_frustum(
+                &mut alpha,
+                view.eye,
+                view.forward,
+                view.up,
+                view.fov_y_deg,
+                aspect,
+                frustum_color,
+            );
         }
     }
 

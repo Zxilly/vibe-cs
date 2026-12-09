@@ -288,8 +288,8 @@ impl NativeSceneEngine {
                 lighting.ground_color.x,
                 lighting.ground_color.y,
                 lighting.ground_color.z,
-                mip_bias,
             ],
+            mip_bias,
             backdrop_intensity: [
                 lighting.backdrop_intensity[0],
                 lighting.backdrop_intensity[1],

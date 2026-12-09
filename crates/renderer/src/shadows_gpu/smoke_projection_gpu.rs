@@ -19,15 +19,23 @@ const MAX_GPU_SMOKE_TUNNELS: usize = 32;
 const VOXELS: usize = SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
 const SMOKE_PROJ_VERTICAL_SUN_DOT_THRESHOLD: f32 = 0.99;
 
-/// Builds the orthonormal `(u, v)` Source-space basis perpendicular to unit `sun_src`
+/// Orthonormal Source-space `(u, v)` projection basis perpendicular to the sun direction.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SmokeShadowBasis {
+    pub u: Vec3,
+    pub v: Vec3,
+}
+
+/// Builds the orthonormal Source-space basis perpendicular to unit `sun_src`
 /// matching `968dc392:smokeSunShadows.ts::SmokeSunShadows::setSun`.
-pub fn build_smoke_shadow_basis(sun_src: Vec3) -> (Vec3, Vec3) {
+#[must_use]
+pub fn build_smoke_shadow_basis(sun_src: Vec3) -> SmokeShadowBasis {
     let sun = sun_src.normalize_or_zero();
     let vertical = sun.z.abs() > SMOKE_PROJ_VERTICAL_SUN_DOT_THRESHOLD;
     let ref_axis = if vertical { Vec3::X } else { Vec3::Z };
     let u = ref_axis.cross(sun).normalize();
     let v = sun.cross(u).normalize();
-    (u, v)
+    SmokeShadowBasis { u, v }
 }
 
 #[repr(C)]

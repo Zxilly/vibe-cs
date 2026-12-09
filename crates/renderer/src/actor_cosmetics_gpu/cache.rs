@@ -2,7 +2,10 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use vibe_cs_source_assets::{Cs2AssetStore, NametagText, Result as AssetResult};
+use vibe_cs_source_assets::{
+    CharmCacheKey, CharmSpec, Cs2AssetStore, GloveCacheKey, GloveSpec, NametagText, PaintCacheKey,
+    PaintSpec, Result as AssetResult, StickerSlotKey, StickerSlotSpec,
+};
 
 use crate::gpu::GpuContext;
 
@@ -16,8 +19,7 @@ use super::{ActorPbrPipelines, GpuCosmeticModel};
 pub struct AgentCacheKey {
     pub character_def: u16,
     pub mesh_group_mask: Option<u64>,
-    /// `(glove_item_def, paint_kit, seed, wear_bits)` 鈥?wear quantized to `f32::to_bits` at 0.01 precision.
-    pub glove: Option<(u16, u32, u32, u32)>,
+    pub glove: Option<GloveCacheKey>,
     pub first_person: bool,
 }
 
@@ -26,17 +28,13 @@ impl AgentCacheKey {
     pub fn new(
         character_def: u16,
         mesh_group_mask: Option<u64>,
-        glove: Option<(u16, u32, u32, f32)>,
+        glove: Option<GloveSpec>,
         first_person: bool,
     ) -> Self {
-        let quantized = glove.map(|(item, kit, seed, wear)| {
-            let q = ((wear.clamp(0.0, 1.0) * 100.0).round() / 100.0).to_bits();
-            (item, kit, seed, q)
-        });
         Self {
             character_def,
             mesh_group_mask,
-            glove: quantized,
+            glove: glove.map(GloveSpec::quantized_key),
             first_person,
         }
     }
@@ -46,12 +44,11 @@ impl AgentCacheKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct WeaponCacheKey {
     pub item_def: u16,
-    /// `(paint_kit, seed, quantized_wear_bits)`.
-    pub paint: Option<(u32, u32, u32)>,
-    pub stickers: [Option<[u32; 7]>; 5],
+    pub paint: Option<PaintCacheKey>,
+    pub stickers: [Option<StickerSlotKey>; 5],
     pub stattrak: bool,
     pub nametag: Option<NametagText>,
-    pub charm: Option<(u32, Option<[u32; 3]>)>,
+    pub charm: Option<CharmCacheKey>,
     pub first_person: bool,
 }
 
@@ -60,30 +57,29 @@ impl WeaponCacheKey {
     #[must_use]
     pub fn new(
         item_def: u16,
-        paint: Option<(u32, u32, f32)>,
-        stickers: [Option<[u32; 7]>; 5],
+        paint: Option<PaintSpec>,
+        stickers: [Option<StickerSlotSpec>; 5],
         stattrak: bool,
         nametag: Option<&str>,
-        charm: Option<(u32, Option<[f32; 3]>)>,
+        charm: Option<CharmSpec>,
         first_person: bool,
     ) -> Self {
-        let q_paint = paint.map(|(kit, seed, wear)| {
-            let q = ((wear.clamp(0.0, 1.0) * 100.0).round() / 100.0).to_bits();
-            (kit, seed, q)
-        });
-        let q_charm = charm.map(|(id, anchor)| (id, anchor.map(|a| a.map(f32::to_bits))));
         Self {
             item_def,
-            paint: q_paint,
-            stickers,
+            paint: paint.map(PaintSpec::quantized_key),
+            stickers: stickers.map(|slot| slot.map(StickerSlotSpec::to_key)),
             stattrak,
             nametag: nametag.map(NametagText::new),
-            charm: q_charm,
+            charm: charm.map(CharmSpec::to_key),
             first_person,
         }
     }
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Copy key avoids heap allocation per frame lookup in LRU HashMap"
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 enum CosmeticKey {
     Agent(AgentCacheKey),
@@ -210,9 +206,7 @@ impl ActorCosmeticsCache {
         if self.entries.contains_key(&ck) {
             self.touch(ck);
         } else {
-            let glove = key
-                .glove
-                .map(|(item, kit, seed, wear_bits)| (item, kit, seed, f32::from_bits(wear_bits)));
+            let glove = key.glove.map(GloveCacheKey::to_spec);
             let native = store.load_native_agent(
                 key.character_def,
                 key.mesh_group_mask,
@@ -238,19 +232,13 @@ impl ActorCosmeticsCache {
         if self.entries.contains_key(&ck) {
             self.touch(ck);
         } else {
-            let paint = key
-                .paint
-                .map(|(kit, seed, wear_bits)| (kit, seed, f32::from_bits(wear_bits)));
-            let charm = key
-                .charm
-                .map(|(id, anchor)| (id, anchor.map(|a| a.map(f32::from_bits))));
             let native = store.load_native_weapon(
                 key.item_def,
-                paint,
-                key.stickers,
+                key.paint.map(PaintCacheKey::to_spec),
+                key.stickers.map(|slot| slot.map(StickerSlotKey::to_spec)),
                 key.stattrak,
                 key.nametag,
-                charm,
+                key.charm.map(CharmCacheKey::to_spec),
                 key.first_person,
             )?;
             let uploaded = GpuCosmeticModel::upload(gpu, pipelines, &native, true);

@@ -321,3 +321,21 @@ fn dirty_tracked_smoke_atlas_skips_redundant_uploads() {
         "changed smoke keyframe must trigger exactly one new 3D atlas upload"
     );
 }
+
+#[test]
+fn smoke_gpu_uniform_layouts_and_bullet_radius_contract() {
+    use std::mem::{offset_of, size_of};
+    use super::types::{SmokeBulletTunnelGpu, SmokeFrameUniforms};
+
+    assert_eq!(size_of::<SmokeCloudGpu>() % 16, 0);
+    assert_eq!(size_of::<SmokeBulletTunnelGpu>(), 48);
+    assert_eq!(offset_of!(SmokeBulletTunnelGpu, start_radius), 0);
+    assert_eq!(offset_of!(SmokeBulletTunnelGpu, end_strength), 16);
+    assert_eq!(offset_of!(SmokeBulletTunnelGpu, params), 32);
+    assert_eq!(size_of::<SmokeFrameUniforms>() % 16, 0);
+    let wgsl = include_str!("../shaders/smoke_ray.wgsl");
+    assert!(
+        wgsl.contains("tun.params.y"),
+        "smoke_ray.wgsl must read packed bullet-tunnel radius from tun.params.y"
+    );
+}

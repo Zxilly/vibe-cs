@@ -1,18 +1,137 @@
+use ahash::AHashMap;
 use demoparser::second_pass::variants::{PropColumn, VarVec};
 use vibe_cs_domain::{
     ReplayInputState, ReplayInventory, ReplayInventoryItem, ReplayMotion, ReplayPaint,
 };
 
-use super::MOTION_PROPERTIES;
 use crate::{DemoError, DemoResult};
 
 const MOVETYPE_LADDER: i64 = 9;
 
-pub(super) fn read_motion(
-    columns: [Option<&PropColumn>; MOTION_PROPERTIES.len()],
-    index: usize,
-) -> ReplayMotion {
-    let [
+/// Named required snapshot columns (replaces integer-indexed `PROPERTIES[0..21]`).
+#[derive(Clone, Copy)]
+pub(super) struct PlayerSnapshotColumns<'a> {
+    pub x: Option<&'a PropColumn>,
+    pub y: Option<&'a PropColumn>,
+    pub z: Option<&'a PropColumn>,
+    pub yaw: Option<&'a PropColumn>,
+    pub pitch: Option<&'a PropColumn>,
+    pub health: Option<&'a PropColumn>,
+    pub armor: Option<&'a PropColumn>,
+    pub life_state: Option<&'a PropColumn>,
+    pub team_num: Option<&'a PropColumn>,
+    pub balance: Option<&'a PropColumn>,
+    pub current_equip_value: Option<&'a PropColumn>,
+    pub round_start_equip_value: Option<&'a PropColumn>,
+    pub has_helmet: Option<&'a PropColumn>,
+    pub active_weapon_name: Option<&'a PropColumn>,
+    pub buttons: Option<&'a PropColumn>,
+    pub character_def: Option<&'a PropColumn>,
+    pub duck_amount: Option<&'a PropColumn>,
+    pub item_def_idx: Option<&'a PropColumn>,
+    pub weapon_skin_id: Option<&'a PropColumn>,
+    pub weapon_paint_seed: Option<&'a PropColumn>,
+    pub weapon_float: Option<&'a PropColumn>,
+}
+
+impl<'a> PlayerSnapshotColumns<'a> {
+    pub(super) fn resolve(
+        property_ids: &AHashMap<&str, u32>,
+        columns: &'a AHashMap<u32, PropColumn>,
+    ) -> Self {
+        let get = |name: &str| property_ids.get(name).and_then(|id| columns.get(id));
+        Self {
+            x: get("X"),
+            y: get("Y"),
+            z: get("Z"),
+            yaw: get("yaw"),
+            pitch: get("pitch"),
+            health: get("health"),
+            armor: get("armor"),
+            life_state: get("life_state"),
+            team_num: get("team_num"),
+            balance: get("balance"),
+            current_equip_value: get("current_equip_value"),
+            round_start_equip_value: get("round_start_equip_value"),
+            has_helmet: get("has_helmet"),
+            active_weapon_name: get("active_weapon_name"),
+            buttons: get("buttons"),
+            character_def: get("CCSPlayerController.m_nPawnCharacterDefIndex"),
+            duck_amount: get("duck_amount"),
+            item_def_idx: get("item_def_idx"),
+            weapon_skin_id: get("weapon_skin_id"),
+            weapon_paint_seed: get("weapon_paint_seed"),
+            weapon_float: get("weapon_float"),
+        }
+    }
+}
+
+/// Named optional motion columns (replaces 24-slot positional array destructuring).
+#[derive(Clone, Copy)]
+pub(super) struct MotionColumns<'a> {
+    pub airborne: Option<&'a PropColumn>,
+    pub defusing: Option<&'a PropColumn>,
+    pub planting: Option<&'a PropColumn>,
+    pub reloading: Option<&'a PropColumn>,
+    pub scope: Option<&'a PropColumn>,
+    pub zoom: Option<&'a PropColumn>,
+    pub camera_fov: Option<&'a PropColumn>,
+    pub base_fov: Option<&'a PropColumn>,
+    pub move_type: Option<&'a PropColumn>,
+    pub silencer: Option<&'a PropColumn>,
+    pub bolt: Option<&'a PropColumn>,
+    pub pin: Option<&'a PropColumn>,
+    pub strength: Option<&'a PropColumn>,
+    pub ammo: Option<&'a PropColumn>,
+    pub weapon_handle: Option<&'a PropColumn>,
+    pub predictable: Option<&'a PropColumn>,
+    pub unpredictable: Option<&'a PropColumn>,
+    pub legacy: Option<&'a PropColumn>,
+    pub camera_punch: Option<&'a PropColumn>,
+    pub duck_view: Option<&'a PropColumn>,
+    pub view_offset: Option<&'a PropColumn>,
+    pub handedness: Option<&'a PropColumn>,
+    pub viewmodel_fov: Option<&'a PropColumn>,
+    pub pawn_handle: Option<&'a PropColumn>,
+}
+
+impl<'a> MotionColumns<'a> {
+    pub(super) fn resolve(
+        property_ids: &AHashMap<&str, u32>,
+        columns: &'a AHashMap<u32, PropColumn>,
+    ) -> Self {
+        let get = |name: &str| property_ids.get(name).and_then(|id| columns.get(id));
+        Self {
+            airborne: get("is_airborne"),
+            defusing: get("is_defusing"),
+            planting: get("replay_planting"),
+            reloading: get("is_in_reload"),
+            scope: get("is_scoped"),
+            zoom: get("zoom_lvl"),
+            camera_fov: get("CCSPlayerPawn.CCSPlayer_CameraServices.m_iFOV"),
+            base_fov: get("fov"),
+            move_type: get("move_type"),
+            silencer: get("is_silencer_on"),
+            bolt: get("needs_bolt_action"),
+            pin: get("m_bPinPulled"),
+            strength: get("m_flThrowStrength"),
+            ammo: get("active_weapon_ammo"),
+            weapon_handle: get("active_weapon"),
+            predictable: get("CCSPlayerPawn.CCSPlayer_AimPunchServices.m_predictableBaseAngle"),
+            unpredictable: get("CCSPlayerPawn.CCSPlayer_AimPunchServices.m_unpredictableBaseAngle"),
+            legacy: get("aim_punch_angle"),
+            camera_punch: get("CCSPlayerPawn.CCSPlayer_CameraServices.m_vecCsViewPunchAngle"),
+            duck_view: get("CCSPlayerPawn.CCSPlayer_MovementServices.m_flDuckViewOffset"),
+            view_offset: get("CCSPlayerPawn.m_vecViewOffset"),
+            handedness: get("CCSPlayerPawn.m_bLeftHanded"),
+            viewmodel_fov: get("CCSPlayerPawn.m_flViewmodelFOV"),
+            pawn_handle: get("CCSPlayerController.m_hPlayerPawn"),
+        }
+    }
+}
+
+pub(super) fn read_motion(columns: &MotionColumns<'_>, index: usize) -> ReplayMotion {
+    let MotionColumns {
         airborne,
         defusing,
         planting,
@@ -37,7 +156,7 @@ pub(super) fn read_motion(
         handedness,
         viewmodel_fov,
         pawn_handle,
-    ] = columns;
+    } = *columns;
 
     let fov = |column| {
         unsigned_at(column, index)
@@ -190,7 +309,8 @@ pub(crate) fn input_from_mask(mask: u64) -> ReplayInputState {
         right: bit(10),
         jump: bit(1),
         crouch: bit(2),
-        walk: bit(17) || bit(18),
+        // CS2 `BUTTONMAP["WALK"] == 1 << 16` (`IN_WALK`).
+        walk: bit(16),
         reload: bit(13),
         fire: bit(0),
         secondary_fire: bit(11),

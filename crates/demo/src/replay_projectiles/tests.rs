@@ -35,9 +35,9 @@ fn native_inferno_expiry_bounds_even_round_trimmed_samples() {
         (38, 352),
     ]
     .into_iter()
-    .map(|key| {
+    .map(|(tick, entity)| {
         (
-            key,
+            TickEntity { tick, entity },
             InfernoSample {
                 serial: 42,
                 incendiary: None,
@@ -59,12 +59,17 @@ fn native_inferno_expiry_bounds_even_round_trimmed_samples() {
     );
     assert_eq!(
         samples.keys().copied().collect::<Vec<_>>(),
-        [(23, 352), (25, 352), (26, 353), (38, 352)]
+        [
+            TickEntity { tick: 23, entity: 352 },
+            TickEntity { tick: 25, entity: 352 },
+            TickEntity { tick: 26, entity: 353 },
+            TickEntity { tick: 38, entity: 352 },
+        ]
     );
-    assert_eq!(samples[&(23, 352)].start_tick, Some(10));
-    assert_eq!(samples[&(25, 352)].start_tick, Some(24));
-    assert_eq!(samples[&(26, 353)].start_tick, None);
-    assert_eq!(samples[&(38, 352)].start_tick, Some(38));
+    assert_eq!(samples[&TickEntity { tick: 23, entity: 352 }].start_tick, Some(10));
+    assert_eq!(samples[&TickEntity { tick: 25, entity: 352 }].start_tick, Some(24));
+    assert_eq!(samples[&TickEntity { tick: 26, entity: 353 }].start_tick, None);
+    assert_eq!(samples[&TickEntity { tick: 38, entity: 352 }].start_tick, Some(38));
 }
 
 #[test]
@@ -93,9 +98,15 @@ fn real_mirage_samples_preserve_ground_fire_identity() {
         collect_samples(&bytes, &ticks, &ParseCancellation::default(), 100_000).unwrap();
     // The corresponding grenade_thrown events identify TeSeS's incendiary at 82063
     // and FalleN's Molotov at 82238. Both ground effects coexist at tick 82400.
-    assert_eq!(flames[&(82_400, 333)].incendiary, Some(true));
+    assert_eq!(
+        flames[&TickEntity { tick: 82_400, entity: 333 }].incendiary,
+        Some(true)
+    );
     for tick in ticks {
-        assert_eq!(flames[&(tick, 201)].incendiary, Some(false));
+        assert_eq!(
+            flames[&TickEntity { tick, entity: 201 }].incendiary,
+            Some(false)
+        );
     }
 }
 

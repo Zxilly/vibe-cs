@@ -164,6 +164,10 @@ pub struct FrameTiming {
     pub prep_stage_ms: [f64; 7],
 }
 
+#[allow(
+    clippy::large_enum_variant,
+    reason = "inline WeaponCacheKey avoids per-frame heap allocation in draw queue"
+)]
 #[derive(Debug, Clone)]
 pub(super) enum ModelRef {
     DefaultCt,
@@ -222,23 +226,22 @@ impl RagdollSurfaceQuery for BvhRagdollSurface<'_> {
     }
 }
 
-pub(super) fn pack_stickers(stickers: &[RenderStickerState]) -> [Option<[u32; 7]>; 5] {
+pub(super) fn pack_stickers(
+    stickers: &[RenderStickerState],
+) -> [Option<vibe_cs_source_assets::StickerSlotSpec>; 5] {
     let mut out = [None; 5];
     for s in stickers {
         let idx = usize::from(s.slot);
         if idx < 5 && s.sticker_id > 0 {
-            // Matches `vibe_cs_source_assets::native_actors::stickers::Sticker::read` layout:
-            // `[id, schema_slot, offset_x, offset_y, scale, rotation, wear]`.
-            let schema_slot = s.schema_slot.unwrap_or(u32::from(s.slot));
-            out[idx] = Some([
-                s.sticker_id,
-                schema_slot,
-                s.offset_x.to_bits(),
-                s.offset_y.to_bits(),
-                s.scale.to_bits(),
-                s.rotation.to_bits(),
-                s.wear.to_bits(),
-            ]);
+            out[idx] = Some(vibe_cs_source_assets::StickerSlotSpec {
+                id: s.sticker_id,
+                schema_slot: s.schema_slot.unwrap_or(u32::from(s.slot)),
+                offset_x: s.offset_x,
+                offset_y: s.offset_y,
+                scale: s.scale,
+                rotation: s.rotation,
+                wear: s.wear,
+            });
         }
     }
     out

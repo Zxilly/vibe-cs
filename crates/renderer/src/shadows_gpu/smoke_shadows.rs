@@ -50,10 +50,10 @@ impl ShadowSystem {
         let sun_src = Vec3::new(sun_w.x, -sun_w.z, sun_w.y).normalize();
         if self.smoke_voxel_sun_src.distance_squared(sun_src) > 1e-8 {
             self.smoke_tiles = [None; MAX_SMOKE_SHADOW_CASTERS];
-            let (u, v) = build_smoke_shadow_basis(sun_src);
+            let basis = build_smoke_shadow_basis(sun_src);
             self.smoke_voxel_sun_src = sun_src;
-            self.smoke_voxel_u = u;
-            self.smoke_voxel_v = v;
+            self.smoke_voxel_u = basis.u;
+            self.smoke_voxel_v = basis.v;
         }
         let basis = [self.smoke_voxel_u, self.smoke_voxel_v, self.smoke_voxel_sun_src];
 

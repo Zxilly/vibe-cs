@@ -8,7 +8,14 @@ use vibe_cs_renderer::win32_surface::{
 };
 
 pub(crate) type SurfaceBounds = ChildSurfaceBounds;
-type SurfaceEntry = (isize, isize, SurfaceBounds, Vec<[i32; 4]>);
+
+#[derive(Debug, Clone)]
+struct SurfaceEntry {
+    child_hwnd: isize,
+    parent_hwnd: isize,
+    bounds: SurfaceBounds,
+    occluders: Vec<[i32; 4]>,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct SurfaceHwndRegistry {
@@ -25,23 +32,19 @@ impl SurfaceHwndRegistry {
             .lock()
             .ok()?
             .get(viewport_id)
-            .map(|(hwnd, _, _, _)| *hwnd)
+            .map(|entry| entry.child_hwnd)
     }
 
     /// Synchronously repositions all tracked overlay HWNDs on the Win32 main UI thread when the
     /// owner window moves, resizes, or changes scale factor.
     pub(crate) fn reposition_all_on_ui_thread(&self) {
-        let entries: Vec<(isize, isize, SurfaceBounds)> = self
+        let entries: Vec<SurfaceEntry> = self
             .handles
             .lock()
-            .map(|g| {
-                g.values()
-                    .map(|(hwnd, parent, bounds, _)| (*hwnd, *parent, *bounds))
-                    .collect()
-            })
+            .map(|g| g.values().cloned().collect())
             .unwrap_or_default();
-        for (raw_hwnd, parent_raw, bounds) in entries {
-            reposition_child_hwnd(parent_raw, raw_hwnd, bounds);
+        for entry in entries {
+            reposition_child_hwnd(entry.parent_hwnd, entry.child_hwnd, entry.bounds);
         }
     }
 
@@ -71,19 +74,21 @@ impl SurfaceHwndRegistry {
             .get(viewport_id)
             .cloned();
 
-        if let Some((raw_hwnd, parent_raw, prev_bounds, prev_occluders)) = existing {
-            if prev_bounds == bounds && prev_occluders == occluders {
-                return Ok(Some((raw_hwnd, false)));
+        if let Some(prev) = existing {
+            if prev.bounds == bounds && prev.occluders == occluders {
+                return Ok(Some((prev.child_hwnd, false)));
             }
             let occluders_for_ui = occluders.clone();
+            let raw_hwnd = prev.child_hwnd;
+            let parent_raw = prev.parent_hwnd;
             run_on_ui_thread(window, move || {
                 update_child_hwnd(parent_raw, raw_hwnd, bounds, &occluders_for_ui);
             })?;
             if let Ok(mut guard) = self.handles.lock()
                 && let Some(entry) = guard.get_mut(viewport_id)
             {
-                entry.2 = bounds;
-                entry.3 = occluders;
+                entry.bounds = bounds;
+                entry.occluders = occluders;
             }
             return Ok(Some((raw_hwnd, false)));
         }
@@ -109,7 +114,12 @@ impl SurfaceHwndRegistry {
         if let Ok(mut guard) = self.handles.lock() {
             guard.insert(
                 viewport_id.to_owned(),
-                (raw_hwnd, parent_raw, bounds, occluders),
+                SurfaceEntry {
+                    child_hwnd: raw_hwnd,
+                    parent_hwnd: parent_raw,
+                    bounds,
+                    occluders,
+                },
             );
         }
         Ok(Some((raw_hwnd, true)))
@@ -138,7 +148,8 @@ impl SurfaceHwndRegistry {
             .lock()
             .ok()
             .and_then(|mut g| g.remove(viewport_id));
-        if let Some((raw_hwnd, _, _, _)) = removed {
+        if let Some(entry) = removed {
+            let raw_hwnd = entry.child_hwnd;
             if let Some(win) = window {
                 let _ = run_on_ui_thread(win, move || {
                     destroy_child_hwnd(raw_hwnd);

@@ -61,7 +61,7 @@ export function buildPlayerTracks(
         track = [];
         samples.set(player.id, track);
         order.push(player.id);
-        identity.set(player.id, { name: player.name, side: normaliseSide(player.team) });
+        identity.set(player.id, { name: player.name, side: normaliseSide(player.side ?? player.team) });
       }
       track.push({ ...point, tick: frame.tick });
     }
@@ -130,7 +130,7 @@ export function playerMarkers(frame: ReplayFrameRecord | null): readonly PlayerM
       x: point.x,
       y: point.y,
       z: player.position[2],
-      side: normaliseSide(player.team),
+      side: normaliseSide(player.side ?? player.team),
       team: player.team === 'A' ? 'A' : 'B',
       health: player.health,
       weapon: player.weapon,
@@ -202,8 +202,8 @@ export function buildEngagements(
       continue;
     }
 
-    const attackerSide = normaliseSide(attacker.team);
-    const victimSide = normaliseSide(victim.team);
+    const attackerSide = normaliseSide(attacker.side ?? attacker.team);
+    const victimSide = normaliseSide(victim.side ?? victim.team);
 
     engagements.push({
       id: event.event.id,

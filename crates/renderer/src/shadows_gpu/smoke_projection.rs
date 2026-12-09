@@ -40,7 +40,7 @@ pub(super) fn project_smoke_voxels_to_tile(
     }
     let sun_w = sun_dir_world / sun_len_sq.sqrt();
     let sun_src = Vec3::new(sun_w.x, -sun_w.z, sun_w.y).normalize();
-    let (u, v) = build_smoke_shadow_basis(sun_src);
+    let basis = build_smoke_shadow_basis(sun_src);
     let voxels = SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
     let mut core_grid = vec![0.0_f32; voxels];
     let mut expanded_grid = vec![0.0_f32; voxels];
@@ -49,7 +49,7 @@ pub(super) fn project_smoke_voxels_to_tile(
         origin_source,
         core_runs,
         expanded_runs,
-        [u, v, sun_src],
+        [basis.u, basis.v, sun_src],
         blast_holes,
         bullet_tunnels,
         &mut core_grid,

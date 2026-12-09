@@ -228,4 +228,30 @@ describe('useViewportCanvasPump adaptive sizing and debounce', () => {
     expect(api.renderFrame).toHaveBeenCalledTimes(2);
     expect(api.renderFrame).toHaveBeenLastCalledWith(expect.any(String), 1000, 750);
   });
+
+  it('hides the native child HWND and falls back to canvas readback if presentFrame rejects', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const syncSurface = vi.fn().mockResolvedValue(true);
+    const presentFrame = vi.fn().mockRejectedValue(new Error('swapchain lost'));
+    const api = {
+      ...makeMockApi(),
+      syncSurface,
+      presentFrame,
+    };
+
+    render(<PumpHarness api={api} />);
+
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(presentFrame).toHaveBeenCalledTimes(1);
+    expect(syncSurface).toHaveBeenLastCalledWith(expect.any(String), 0, 0, 0, 0, false, []);
+    // Initial mount render (before syncSurface resolved) + fallback render after presentFrame rejected.
+    expect(api.renderFrame).toHaveBeenCalledTimes(2);
+    warnSpy.mockRestore();
+  });
 });

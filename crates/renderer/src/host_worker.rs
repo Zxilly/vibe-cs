@@ -48,32 +48,28 @@ pub(crate) fn run_worker_loop(
         ) {
             break;
         }
-        // Drain queued state updates so per-viewport camera drags, snapshots, and quality tweaks
-        // coalesce to the latest state, fold the coalesced present mailbox, then drain again: a
-        // snapshot sent before its mailbox post is always applied before that present renders.
-        if !drain_queued(
-            rx,
-            &mut engine,
-            &mut last_upload_ms,
-            &mut last_frame_times,
-            &mut pending_renders,
-            &mut render_order,
-        ) {
-            return;
-        }
-        presents.take_all(&mut posted);
-        for (viewport_id, width, height) in posted.drain(..) {
-            queue_present(&mut pending_renders, &mut render_order, viewport_id, width, height);
-        }
-        if !drain_queued(
-            rx,
-            &mut engine,
-            &mut last_upload_ms,
-            &mut last_frame_times,
-            &mut pending_renders,
-            &mut render_order,
-        ) {
-            return;
+        // Drain queued state updates and fold the coalesced present mailbox until BOTH are empty.
+        // Looping guarantees a `PresentWake` consumed by `drain_queued` after `take_all` can never
+        // strand an entry inside `presents` with no future wake, while snapshots sent before a
+        // mailbox post are always applied before that present renders.
+        loop {
+            if !drain_queued(
+                rx,
+                &mut engine,
+                &mut last_upload_ms,
+                &mut last_frame_times,
+                &mut pending_renders,
+                &mut render_order,
+            ) {
+                return;
+            }
+            presents.take_all(&mut posted);
+            if posted.is_empty() {
+                break;
+            }
+            for (viewport_id, width, height) in posted.drain(..) {
+                queue_present(&mut pending_renders, &mut render_order, viewport_id, width, height);
+            }
         }
         for viewport_id in render_order {
             if let Some(req) = pending_renders.remove(&viewport_id) {
@@ -94,6 +90,15 @@ pub(crate) fn run_worker_loop(
                     PendingRender::Present { width, height } => {
                         let res =
                             engine.render_frame_to_surface_for(&viewport_id, width, height, dt);
+                        if let Err(err) = &res {
+                            tracing::warn!(
+                                viewport_id = %viewport_id,
+                                width,
+                                height,
+                                error = %err,
+                                "native swapchain present failed"
+                            );
+                        }
                         presents.report(&viewport_id, res);
                     }
                 }

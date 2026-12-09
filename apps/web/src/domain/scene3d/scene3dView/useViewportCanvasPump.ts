@@ -226,9 +226,16 @@ export function useViewportCanvasPump({
             () => {
               if (!pump.disposed) finishPresent();
             },
-            () => {
+            (err) => {
               surfaceReadyRef.current = false;
-              lastSurfaceKeyRef.current = '';
+              lastSurfaceKeyRef.current = 'hidden';
+              void api.syncSurface?.(viewportId, 0, 0, 0, 0, false, []).catch(() => undefined);
+              if (typeof console !== 'undefined' && typeof console.warn === 'function') {
+                console.warn('[scene3d] native swapchain present failed; falling back to canvas readback:', err);
+              }
+              if (!pump.disposed) {
+                pump.dirty = true;
+              }
             },
           )
         : (pending !== null

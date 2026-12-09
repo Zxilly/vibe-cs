@@ -185,7 +185,9 @@ pub(crate) fn scene3d_present_frame(
     }
     // Coalesced latest-request mailbox: returns once the render thread is woken, never waiting
     // for GPU submission or swapchain presentation (snapshots stay on the ordered channel).
-    host.enqueue_present(&viewport_id, width, height)
+    host.enqueue_present(&viewport_id, width, height).inspect_err(|err| {
+        tracing::warn!(viewport_id = %viewport_id, width, height, error = %err, "scene3d_present_frame failed");
+    })
 }
 
 #[tauri::command]

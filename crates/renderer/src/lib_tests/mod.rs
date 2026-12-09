@@ -5,6 +5,8 @@ mod inferno_forensics;
 mod inferno_fsr3;
 mod inferno_helpers;
 mod overlay_contrast;
+#[cfg(windows)]
+mod surface_present;
 
 use std::{path::PathBuf, time::Instant};
 
@@ -80,6 +82,14 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
     engine.set_snapshot(overview_snap.clone());
 
     // 1) Inferno A-site overview with Local IBL + CSM shadows + SAO + Bloom + LUT + smoke + fire + C4 + operators.
+    // Exercise 1x MSAA (the live desktop default with read-only Pass-3 depth sharing) before 4x captures.
+    engine.set_quality_for(
+        DEFAULT_VIEWPORT_ID,
+        RenderQuality {
+            msaa_samples: 1,
+            ..RenderQuality::default()
+        },
+    );
     let a_eye = camera::source_to_world([2230.0, 35.0, 385.0]);
     let a_target = camera::source_to_world([2015.0, 240.0, 185.0]);
     engine.session_mut(DEFAULT_VIEWPORT_ID).camera.eye_override = Some(EyeOverride {
@@ -88,6 +98,10 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
         up: Vec3::Y,
         fov_y_deg: 68.0,
     });
+    let pkt_1x = engine.render_frame_packet(1280, 720, 0.016);
+    assert_eq!(pkt_1x.len(), 8 + 1280 * 720 * 4, "1x MSAA Inferno overview frame");
+    engine.set_quality_for(DEFAULT_VIEWPORT_ID, RenderQuality::default());
+
     let overview_png = out_dir.join("verify_inferno_overview.png");
     // Warm 2 frames so auto-exposure & temporal animations settle cleanly.
     let _ = engine.render_frame_packet(1280, 720, 0.016);

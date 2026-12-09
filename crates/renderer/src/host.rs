@@ -159,7 +159,16 @@ impl NativeViewportHost {
                     dlss_available: crate::upscaler_vk::dlss_available(),
                 };
                 let _ = init_tx.send(Ok(init_info));
-                crate::host_worker::run_worker_loop(engine, &rx, &worker_presents);
+                if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    crate::host_worker::run_worker_loop(engine, &rx, &worker_presents);
+                })) {
+                    let msg = payload
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                        .unwrap_or("non-string panic payload");
+                    tracing::error!(panic = %msg, "native wgpu render thread panicked");
+                }
             })
             .map_err(|e| GpuError::RenderThread(e.to_string()))?;
 

@@ -265,6 +265,7 @@ pub(super) fn create_offscreen_targets(
         dimension: wgpu::TextureDimension::D2,
         format: output_format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],

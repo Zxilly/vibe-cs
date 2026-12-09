@@ -41,6 +41,7 @@ pub(super) struct NativeViewportSurface {
     blit_pipeline: wgpu::RenderPipeline,
     blit_sampler: wgpu::Sampler,
     cached_blit_bg: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    needs_reconfigure: bool,
 }
 
 impl std::fmt::Debug for NativeViewportSurface {
@@ -209,6 +210,7 @@ impl NativeViewportSurface {
             blit_pipeline,
             blit_sampler,
             cached_blit_bg: None,
+            needs_reconfigure: false,
         })
     }
 
@@ -234,16 +236,18 @@ impl NativeViewportSurface {
     ) -> Result<(), String> {
         let w = width.max(2);
         let h = height.max(2);
-        if self.config.width != w || self.config.height != h {
+        if self.needs_reconfigure || self.config.width != w || self.config.height != h {
             self.config.width = w;
             self.config.height = h;
             self.surface.configure(device, &self.config);
+            self.needs_reconfigure = false;
         }
 
         let frame = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(tex) => tex,
             wgpu::CurrentSurfaceTexture::Suboptimal(tex) => {
-                // Present this frame cleanly, then reconfigure on the next acquire if needed.
+                // Present this frame cleanly, then reconfigure before the next acquire.
+                self.needs_reconfigure = true;
                 tex
             }
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {

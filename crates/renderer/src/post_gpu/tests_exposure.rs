@@ -1,6 +1,8 @@
-//! 256-bin histogram auto-exposure: the 50th-percentile meter must ignore bright outliers.
+//! 256-bin histogram auto-exposure matching CS2 `histogram_cs_pc_50_cs`:
+//! unbounded frames meter the weighted log-mean bin, while bounded VPOST metering rejects bright
+//! sky/fire outliers.
 
-use vibe_cs_source_assets::NativeExposure;
+use vibe_cs_source_assets::{NativeExposure, NativeExposureMetering};
 
 use super::{tests::sample_tonemap, *};
 use crate::pipelines::{DEPTH_FORMAT, HDR_FORMAT};
@@ -95,12 +97,41 @@ fn histogram_median_exposure_ignores_bright_sky_and_fire_outliers() {
     gpu.queue.submit(Some(enc.finish()));
     let exposure = stack.read_adapted_exposure(&gpu);
 
-    // The old bin-mean meter: the outlier rows drag the mean bin (and so the exposure) way down.
+    // Unbounded metering matches CS2 `histogram_cs_pc_50_cs` weighted log-mean bin.
     let bin_of = |l: f32| (((l.max(0.005).log2() + 8.0) / 13.0).clamp(0.0, 1.0) * 255.0).floor();
     let gray_frac = MID_GRAY_ROWS as f32 / SIZE as f32;
     let mean_bin = gray_frac * bin_of(0.18) + (1.0 - gray_frac) * bin_of(1000.0);
     let mean_exposure = 0.18 / (mean_bin * 13.0 / 255.0 - 8.0).exp2();
+    assert!(
+        (exposure - mean_exposure).abs() / mean_exposure < 0.05,
+        "unbounded exposure {exposure} should match CS2 weighted log-mean {mean_exposure}"
+    );
 
-    assert!((0.9..1.15).contains(&exposure), "median exposure {exposure} should meter the 0.18 mid-gray majority");
-    assert!(exposure > mean_exposure * 3.0, "median {exposure} must not be pulled down like the mean {mean_exposure}");
+    // Bounded VPOST metering rejects the 1000-nit sky/fire rows and meters the 0.18 majority.
+    let bounded_inputs = PostProcessInputs {
+        exposure: NativeExposure {
+            metering: Some(NativeExposureMetering {
+                min_shadow_lum: 0.0,
+                max_shadow_lum: 0.02,
+                min_highlight_lum: 2.0,
+                max_highlight_lum: 8.0,
+                exposure_bias_shadows: 0.0,
+                exposure_bias_highlights: 0.0,
+            }),
+            ..inputs.exposure
+        },
+        ..inputs
+    };
+    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    stack.execute(&mut enc, &gpu.queue, &bounded_inputs, &out_view);
+    gpu.queue.submit(Some(enc.finish()));
+    let bounded_exposure = stack.read_adapted_exposure(&gpu);
+    assert!(
+        (0.9..1.15).contains(&bounded_exposure),
+        "bounded exposure {bounded_exposure} should meter the 0.18 mid-gray majority"
+    );
+    assert!(
+        bounded_exposure > mean_exposure * 3.0,
+        "bounded {bounded_exposure} must reject bright outliers unlike unbounded mean {mean_exposure}"
+    );
 }

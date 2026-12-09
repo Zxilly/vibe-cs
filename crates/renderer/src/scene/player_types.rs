@@ -119,6 +119,8 @@ pub struct RenderStickerState {
     pub slot: u8,
     pub sticker_id: u32,
     #[serde(default)]
+    pub schema_slot: Option<u32>,
+    #[serde(default)]
     pub wear: f32,
     #[serde(default = "default_one")]
     pub scale: f32,

@@ -57,6 +57,7 @@ pub(in crate::native_actors) fn surface_mips(edge: u32, surface: Vec<u8>) -> Pai
         mips: composite::mip_chain(surface, edge, false),
         surface: None,
         normal: None,
+        pearlescent_scale: 0.0,
     }
 }
 

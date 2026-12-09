@@ -161,6 +161,7 @@ pub(super) fn material_of(
     } else {
         edge
     };
+    let bake_pearlescent = bake.as_ref().map_or(0.0, |paint| paint.pearlescent_scale);
     let paint_edge = bake.as_ref().map_or(edge, |paint| paint.edge);
     if !decals.is_empty() {
         let layer = surface.surface_layers.first();
@@ -203,6 +204,11 @@ pub(super) fn material_of(
             );
             mask_index
         });
+        let pearlescent_scale = if bake_pearlescent == 0.0 {
+            params.vector("g_flPearlescentScale", [0.0])[0]
+        } else {
+            bake_pearlescent
+        };
         return Ok((
             NativeActorMaterial {
                 albedo: Some(index),
@@ -212,6 +218,7 @@ pub(super) fn material_of(
                 ao_channel: 2,
                 metalness_range: [0.0, 1.0],
                 metalness_transition_bias,
+                pearlescent_scale,
                 sticker_finish_mask,
                 ..base_material
             },
@@ -354,7 +361,11 @@ pub(super) fn material_of(
             anisotropic_gloss: extras.anisotropic_gloss,
             spherical_anisotropy: extras.spherical_anisotropy,
             hair: extras.hair,
-            pearlescent_scale: extras.pearlescent_scale,
+            pearlescent_scale: if bake_pearlescent == 0.0 {
+                extras.pearlescent_scale
+            } else {
+                bake_pearlescent
+            },
             skin_sss: extras.skin_sss,
             eyeballs,
             ..base_material

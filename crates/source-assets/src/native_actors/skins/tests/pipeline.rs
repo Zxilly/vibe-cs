@@ -325,3 +325,17 @@ fn airbrushed_paint_runs_along_the_weapon_and_clamps_where_asked() {
     assert!(reds[0] < 100 && reds[1] > 200, "{reds:?}");
     assert_eq!(bake.mips[0][3], 255);
 }
+
+#[test]
+fn paint_bake_propagates_pearlescent_scale() {
+    let fixture = fixture(
+        &[("F_PAINT_STYLE", 6)],
+        vec![loose(
+            "g_flPearlescentScale",
+            "FLOAT1",
+            vec![("m_flValueFloatX", float(2.5))],
+        )],
+    );
+    let bake = baked(&fixture, &KIT, 0, 0.0, 1);
+    assert!((bake.pearlescent_scale - 2.5).abs() < 1e-6);
+}

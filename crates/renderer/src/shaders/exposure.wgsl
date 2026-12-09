@@ -87,12 +87,16 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
     return out;
 }
 
-// Pass 2: 50th-percentile bin -> target exposure -> exponential EV adaptation (1x1 R32Float).
+// Pass 2: weighted mean log-luminance bin -> target exposure -> exponential EV adaptation (1x1 R32Float).
+// Matches CS2 `histogram_cs_pc_50_cs` & `08e0becc:sourceExposure.ts`.
 @fragment
 fn fs_adapt(in: VsOut) -> @location(0) vec4<f32> {
-    var total = 0u;
+    var total_weight = 0.0;
+    var weighted_bin_sum = 0.0;
     for (var i = 0u; i < BIN_COUNT; i = i + 1u) {
-        total = total + hist_bins[i];
+        let w = f32(hist_bins[i]);
+        total_weight = total_weight + w;
+        weighted_bin_sum = weighted_bin_sum + w * f32(i);
     }
 
     let reset = expo.metering_flags.w > 0.5;
@@ -102,21 +106,12 @@ fn fs_adapt(in: VsOut) -> @location(0) vec4<f32> {
     let prev = textureLoad(prev_tex, vec2<i32>(0, 0), 0).r;
 
     // Every pixel was rejected by the metering tails: hold the previous exposure.
-    if (total == 0u) {
+    if (total_weight <= 0.0) {
         return vec4<f32>(select(prev, clamp(1.0, min_exp, max_exp) * comp, reset), 0.0, 0.0, 1.0);
     }
 
-    let target_count = f32(total) * PERCENTILE;
-    var cumulative = 0.0;
-    var median_bin = f32(BIN_COUNT - 1u);
-    for (var i = 0u; i < BIN_COUNT; i = i + 1u) {
-        cumulative = cumulative + f32(hist_bins[i]);
-        if (cumulative >= target_count) {
-            median_bin = f32(i);
-            break;
-        }
-    }
-    let luminance = exp2(median_bin * (LOG_RANGE / 255.0) + LOG_MIN);
+    let mean_bin = weighted_bin_sum / total_weight;
+    let luminance = exp2(mean_bin * (LOG_RANGE / 255.0) + LOG_MIN);
 
     var out_exposure = clamp(0.18 / max(luminance, 1e-6), min_exp, max_exp) * comp;
     if (!reset && expo.adapt_params.z > 0.0) {

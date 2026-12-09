@@ -522,14 +522,16 @@ fn decode_hemi_oct_aniso_roughness(rg: vec2<f32>) -> vec2<f32> {
     return clamp(abs(v.xy) / max(v.z, 1e-3), vec2<f32>(0.0), vec2<f32>(1.0));
 }
 
-// `csgo_weapon` `g_flPearlescentScale`: shifts albedo hue along `(1 - NdotV) * scale`
-// (matching CS2/VRF `ShiftCharacterHue` in `csgo_weapon.frag`).
+// `csgo_weapon` `g_flPearlescentScale`: shifts paint albedo hue across view incidence in sRGB space
+// so saturated finishes (e.g. AK-47 Nightwish, Printstream) transition across the hue wheel cleanly.
 fn pearlescent_albedo(rgb: vec3<f32>, ndotv: f32, scale: f32) -> vec3<f32> {
-    let angle = (1.0 - ndotv) * scale;
+    let srgb = pow(max(rgb, vec3<f32>(0.0)), vec3<f32>(1.0 / 2.2));
+    let angle = (1.0 - ndotv) * scale * 1.35;
     let k = vec3<f32>(0.57735027);
     let c = cos(angle);
     let s = sin(angle);
-    return max(rgb * c + cross(k, rgb) * s + k * dot(k, rgb) * (1.0 - c), vec3<f32>(0.0));
+    let rotated = clamp(srgb * c + cross(k, srgb) * s + k * dot(k, srgb) * (1.0 - c), vec3<f32>(0.0), vec3<f32>(1.0));
+    return pow(rotated, vec3<f32>(2.2));
 }
 
 // Kajiya-Kay strand lobe along a tangent shifted toward the normal by `shift`.
@@ -1037,6 +1039,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var metalness: f32 = select(mat.surface_params.y, clamp(base_tex.a, 0.0, 1.0), metal_from_alpha);
     var ao: f32 = 1.0;
     var cloth: f32 = 0.0;
+    var sticker_cov: f32 = 0.0;
+    let is_weapon = (flags & FLAG_IS_WEAPON) != 0u;
 
     if ((flags & FLAG_HAS_AO) != 0u && (flags & FLAG_PACKED_SURFACE) == 0u) {
         let ao_s = textureSampleBias(tex_ao, samp_repeat, in.uv, frame.mip_bias);
@@ -1050,7 +1054,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
         if ((flags & FLAG_PACKED_SURFACE) != 0u) {
             ao = clamp(rm.b, 0.15, 1.0);
-            cloth = rm.a;
+            if (is_weapon) {
+                sticker_cov = rm.a;
+            } else {
+                cloth = rm.a;
+            }
         }
     }
     if ((flags & FLAG_HAS_NORMAL) != 0u) {
@@ -1243,17 +1251,18 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     let ndotl = clamp(dot(shade_n, sun_dir), 0.0, 1.0);
     let ndotv = clamp(dot(shade_n, view_dir), 0.0, 1.0);
-    let is_weapon = (flags & FLAG_IS_WEAPON) != 0u;
 
     if (is_weapon && mat.material_extras.x != 0.0) {
-        albedo = pearlescent_albedo(albedo, ndotv, mat.material_extras.x);
+        // Mask out baked stickers (`sticker_cov` in `rm.a`) so decals keep their authored colors.
+        albedo = mix(pearlescent_albedo(albedo, ndotv, mat.material_extras.x), albedo, sticker_cov);
     }
 
     var base_diffuse: vec3<f32>;
     var dielectric: vec3<f32>;
     if (is_weapon) {
         base_diffuse = albedo * pow(max(1.0 - metalness, 0.0), max(mat.surface_params.w, 0.01));
-        dielectric = vec3<f32>(clamp(mat.surface_params.z, 0.02, 0.16));
+        // CS2 `csgo_weapon` uses fixed dielectric F0 = 0.02 (matches `08e0becc:playerMaterials.ts`).
+        dielectric = vec3<f32>(0.02);
     } else {
         base_diffuse = albedo * (1.0 - metalness);
         let sheen = select(
@@ -1419,7 +1428,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var dyn_pt_spec = evaluate_dynamic_point_lights_spec(world_pos, shade_n, view_dir, roughness, f0, cloth);
     if (is_viewmodel && is_weapon) {
         dyn_pt_light = dyn_pt_light * ao;
-        dyn_pt_spec = dyn_pt_spec * ao;
+        dyn_pt_spec = dyn_pt_spec * ao * 0.45;
     } else if (is_viewmodel) {
         // Arms/gloves are fabric & leather: keep warm diffuse muzzle bounce without metallic glare.
         dyn_pt_spec = dyn_pt_spec * 0.18;

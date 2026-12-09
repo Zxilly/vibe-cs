@@ -54,6 +54,7 @@ export interface NativeGloveState {
 export interface NativeStickerState {
   readonly slot: number;
   readonly stickerId: number;
+  readonly schemaSlot?: number;
   readonly wear?: number;
   readonly scale?: number;
   readonly rotation?: number;

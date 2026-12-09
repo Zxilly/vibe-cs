@@ -279,7 +279,7 @@ pub(super) fn resolve_character_extras(
         skin_sss,
         hair: shader.contains("hair") || (shader == "csgo_character" && params.enabled("F_HAIR")),
         pearlescent_scale: if shader == "csgo_weapon" {
-            params.vector("g_flPearlescentScale", [0.0])[0].max(0.0)
+            params.vector("g_flPearlescentScale", [0.0])[0]
         } else {
             0.0
         },

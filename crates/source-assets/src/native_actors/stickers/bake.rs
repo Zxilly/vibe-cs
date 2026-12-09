@@ -133,11 +133,12 @@ pub(in crate::native_actors) fn bake(
                 let [r, g, ..] = sample_linear(image, u, v, [false; 2]);
                 [r, g]
             });
-            let [mut roughness, raw_metal, mut ao, cloth] =
+            let [mut roughness, raw_metal, mut ao, _cloth] =
                 base_surface.as_ref().map_or([0.5, 0.0, 1.0, 0.0], |image| {
                     sample_linear(image, u, v, [false; 2])
                 });
             let mut metalness = lerp(metalness_range[0], metalness_range[1], raw_metal);
+            let mut sticker_cov: f32 = 0.0;
             let mut finish = [[0.0; 4]; 10];
             if let Some(position) = projection[index] {
                 for (slot, sticker) in stickers.iter().enumerate() {
@@ -148,6 +149,7 @@ pub(in crate::native_actors) fn bake(
                     if decal.alpha == 0.0 {
                         continue;
                     }
+                    sticker_cov = 1.0 - (1.0 - sticker_cov) * (1.0 - decal.alpha);
                     rgb = blend(rgb, decal.colour.map(|c| c.clamp(0.0, 1.0)), decal.alpha);
                     roughness = lerp(roughness, decal.roughness, decal.alpha);
                     metalness = lerp(metalness, decal.metalness, decal.alpha);
@@ -181,7 +183,7 @@ pub(in crate::native_actors) fn bake(
             let [red, green, blue] = rgb.map(|channel| byte(linear_to_srgb(channel)));
             albedo.copy_from_slice(&[red, green, blue, byte(alpha)]);
             normal.copy_from_slice(&[byte(encoded[0]), byte(encoded[1]), 0, 255]);
-            surface.copy_from_slice(&[roughness, metalness, ao, cloth].map(byte));
+            surface.copy_from_slice(&[roughness, metalness, ao, sticker_cov].map(byte));
             if let Some(pixel) = finish_pixel {
                 for (dst, effect) in pixel.as_chunks_mut::<4>().0.iter_mut().zip(finish) {
                     dst.copy_from_slice(&effect.map(byte));

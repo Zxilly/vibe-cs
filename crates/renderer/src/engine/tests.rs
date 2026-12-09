@@ -298,3 +298,61 @@ mod round_decal_ingest_tests {
         assert!(!resolves_to_cached(&unknown, cached_rev));
     }
 }
+
+mod sticker_pack_tests {
+    use crate::scene::RenderStickerState;
+
+    use super::super::types::pack_stickers;
+
+    #[test]
+    fn pack_stickers_matches_source_assets_slot_layout() {
+        let packed = pack_stickers(&[
+            RenderStickerState {
+                slot: 0,
+                sticker_id: 1194,
+                schema_slot: None,
+                wear: 0.125,
+                scale: 1.0,
+                rotation: 15.0,
+                offset_x: 0.0,
+                offset_y: 0.0,
+            },
+            RenderStickerState {
+                slot: 4,
+                sticker_id: 260,
+                schema_slot: Some(3),
+                wear: 0.25,
+                scale: 0.85,
+                rotation: -30.0,
+                offset_x: 0.1463,
+                offset_y: -0.0558,
+            },
+        ]);
+        // Expected layout: `[id, schema_slot, offset_x, offset_y, scale, rotation, wear]`.
+        assert_eq!(
+            packed[0],
+            Some([
+                1194,
+                0,
+                0.0_f32.to_bits(),
+                0.0_f32.to_bits(),
+                1.0_f32.to_bits(),
+                15.0_f32.to_bits(),
+                0.125_f32.to_bits(),
+            ])
+        );
+        assert_eq!(packed[1], None);
+        assert_eq!(
+            packed[4],
+            Some([
+                260,
+                3,
+                0.1463_f32.to_bits(),
+                (-0.0558_f32).to_bits(),
+                0.85_f32.to_bits(),
+                (-30.0_f32).to_bits(),
+                0.25_f32.to_bits(),
+            ])
+        );
+    }
+}

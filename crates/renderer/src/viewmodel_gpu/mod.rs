@@ -68,6 +68,14 @@ pub struct ViewmodelProfile {
     pub offset_z: f32,
 }
 
+/// CS2 Desktop default viewmodel profile (`viewmodel_presetpos 1`: `fov 60`, `offset 1, 1, -1`).
+pub const DESKTOP_VIEWMODEL_PROFILE: ViewmodelProfile = ViewmodelProfile {
+    fov: 60.0,
+    offset_x: 1.0,
+    offset_y: 1.0,
+    offset_z: -1.0,
+};
+
 pub const CLASSIC_VIEWMODEL_PROFILE: ViewmodelProfile = ViewmodelProfile {
     fov: 68.0,
     offset_x: 2.5,

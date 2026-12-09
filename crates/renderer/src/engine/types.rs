@@ -227,14 +227,17 @@ pub(super) fn pack_stickers(stickers: &[RenderStickerState]) -> [Option<[u32; 7]
     for s in stickers {
         let idx = usize::from(s.slot);
         if idx < 5 && s.sticker_id > 0 {
+            // Matches `vibe_cs_source_assets::native_actors::stickers::Sticker::read` layout:
+            // `[id, schema_slot, offset_x, offset_y, scale, rotation, wear]`.
+            let schema_slot = s.schema_slot.unwrap_or(u32::from(s.slot));
             out[idx] = Some([
                 s.sticker_id,
-                s.wear.to_bits(),
-                s.scale.to_bits(),
-                s.rotation.to_bits(),
+                schema_slot,
                 s.offset_x.to_bits(),
                 s.offset_y.to_bits(),
-                0,
+                s.scale.to_bits(),
+                s.rotation.to_bits(),
+                s.wear.to_bits(),
             ]);
         }
     }

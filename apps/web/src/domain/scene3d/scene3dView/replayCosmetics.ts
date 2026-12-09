@@ -33,6 +33,7 @@ export function decodeInventoryItemCosmetics(item: ReplayInventoryItem): Decoded
   let stattrak: number | null = null;
   const stickerMap = new Map<number, {
     stickerId: number;
+    schemaSlot?: number;
     wear: number;
     scale: number;
     rotation: number;
@@ -79,6 +80,10 @@ export function decodeInventoryItemCosmetics(item: ReplayInventoryItem): Decoded
       const st = ensureSticker(slot);
       if ((defIdx - 278) % 2 === 0) st.offsetX = rawU32ToF32(raw);
       else st.offsetY = rawU32ToF32(raw);
+    } else if (defIdx >= 290 && defIdx <= 294) {
+      const slot = defIdx - 290;
+      const st = ensureSticker(slot);
+      st.schemaSlot = raw >>> 0;
     } else if (defIdx === 299) {
       charmId = raw >>> 0;
     } else if (defIdx === 300) {
@@ -98,6 +103,7 @@ export function decodeInventoryItemCosmetics(item: ReplayInventoryItem): Decoded
       stickers.push({
         slot,
         stickerId: st.stickerId,
+        schemaSlot: st.schemaSlot ?? slot,
         wear: st.wear,
         scale: st.scale > 0 ? st.scale : 1,
         rotation: st.rotation,

@@ -105,7 +105,7 @@ impl VolumetricSmokeSystem {
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
                     Some(wgpu::ColorTargetState {
-                        format: wgpu::TextureFormat::Rgba16Float,
+                        format: wgpu::TextureFormat::Rgba32Float,
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALL,
                     }),
@@ -131,11 +131,18 @@ impl VolumetricSmokeSystem {
                 module: &resolve_shader,
                 entry_point: Some("fs_main"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
+                targets: &[
+                    Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    }),
+                    Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::R8Unorm,
+                        blend: None,
+                        write_mask: wgpu::ColorWrites::RED,
+                    }),
+                ],
             }),
             multiview_mask: None,
             cache,
@@ -261,6 +268,8 @@ impl VolumetricSmokeSystem {
             light_field_cache: HashMap::new(),
             light_field_order: VecDeque::new(),
             uploaded_light_keys: [None; MAX_SMOKE_CLOUDS],
+            slot_voxels: std::array::from_fn(|_| None),
+            atlas_upload_count: 0,
             gpu_clouds: [SmokeCloudGpu::zeroed(); MAX_SMOKE_CLOUDS],
             gpu_cloud_count: 0,
         }

@@ -137,9 +137,12 @@ function toByteArray(cells: Uint8Array | number[]): readonly number[] {
   return converted;
 }
 
+const SMOKE_JOURNAL_HZ = 10;
+
 export function sampleSmokeKeyframes(
   keyframes: readonly ReplaySmokeKeyframe[] | undefined,
   tick: number,
+  tickRate = 64,
 ): {
   readonly smokeField: readonly number[] | null;
   readonly prevSmokeField: readonly number[] | null;
@@ -158,8 +161,9 @@ export function sampleSmokeKeyframes(
     return { smokeField: toByteArray(curr.cells), prevSmokeField: null, smokeFieldMix: 1 };
   }
   const prev = keyframes[currIdx - 1]!;
-  const span = Math.max(1e-4, curr.tick - prev.tick);
-  const mix = Math.max(0, Math.min(1, (tick - prev.tick) / span));
+  const safeRate = Math.max(1, tickRate);
+  // Matches `smokeField.ts`: CS2 smoke journal keyframes advance at 10 Hz from `curr.tick`.
+  const mix = Math.max(0, Math.min(1, ((tick - curr.tick) * SMOKE_JOURNAL_HZ) / safeRate));
   return {
     smokeField: toByteArray(curr.cells),
     prevSmokeField: toByteArray(prev.cells),

@@ -14,13 +14,12 @@ use crate::{
     decals_gpu::WorldCollisionBvh,
     ragdoll::{RagdollContact, RagdollSurfaceQuery},
     scene::{RenderCombatEvent, RenderStickerState, SceneFrameSnapshot},
-    smoke_gpu::SmokeVoxelRun,
 };
 
 pub const DEFAULT_VIEWPORT_ID: &str = "default";
 pub(super) const DEFAULT_CT_AGENT_DEF: u16 = 5037;
 pub(super) const DEFAULT_T_AGENT_DEF: u16 = 5036;
-pub(super) const COSMETICS_CACHE_CAPACITY: usize = 64;
+pub(super) const COSMETICS_CACHE_CAPACITY: usize = 128;
 
 /// Default foliage wind strength when a map has no authored `env_wind` (web parity).
 pub(super) const DEFAULT_FOLIAGE_WIND_STRENGTH: f32 = 0.5;
@@ -181,15 +180,6 @@ pub(super) struct QueuedCosmetic {
     pub(super) entity_key: u64,
 }
 
-pub(super) struct OwnedSmokeVoxelCaster {
-    pub(super) id: u64,
-    pub(super) origin_source: [f32; 3],
-    pub(super) opacity: f32,
-    pub(super) core_runs: Vec<SmokeVoxelRun>,
-    pub(super) expanded_runs: Vec<SmokeVoxelRun>,
-    pub(super) revision: u64,
-}
-
 pub(super) struct BvhRagdollSurface<'a> {
     pub(super) bvh: &'a WorldCollisionBvh,
 }
@@ -230,29 +220,6 @@ impl RagdollSurfaceQuery for BvhRagdollSurface<'_> {
             depth,
         })
     }
-}
-
-pub(super) fn encode_dense_voxels_to_runs(grid: &[u8]) -> Vec<SmokeVoxelRun> {
-    let mut runs = Vec::new();
-    let len = grid.len().min(u16::MAX as usize);
-    let mut i = 0usize;
-    while i < len {
-        let d = grid[i];
-        if d == 0 {
-            i += 1;
-            continue;
-        }
-        let start = i;
-        while i < len && grid[i] == d && (i - start) < u16::MAX as usize {
-            i += 1;
-        }
-        runs.push(SmokeVoxelRun {
-            start: start as u16,
-            length: (i - start) as u16,
-            density: d,
-        });
-    }
-    runs
 }
 
 pub(super) fn pack_stickers(stickers: &[RenderStickerState]) -> [Option<[u32; 7]>; 5] {

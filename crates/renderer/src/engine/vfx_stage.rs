@@ -20,12 +20,12 @@ use super::{
     NativeSceneEngine,
     combat_events::emit_combat_events,
     decals_stage::replay_decal_events,
-    types::{OwnedSmokeVoxelCaster, encode_dense_voxels_to_runs, hash_u32, hash_u64},
+    session::CachedDecodedSmokeRuns,
+    types::{hash_u32, hash_u64},
 };
 
 pub(super) struct VfxStageOutput {
     pub(super) smoke_shadow_spheres: Vec<ShadowSmokeSphere>,
-    pub(super) owned_voxel_casters: Vec<OwnedSmokeVoxelCaster>,
     pub(super) blast_holes: Vec<SmokeBlastHole>,
     pub(super) bullet_tunnels: Vec<SmokeBulletTunnel>,
     pub(super) combined_point_lights: Vec<ShadowPointLight>,
@@ -108,16 +108,35 @@ impl NativeSceneEngine {
                         Some(t) if t.eq_ignore_ascii_case("t") => SmokeTeam::T,
                         _ => SmokeTeam::Neutral,
                     };
-                    let curr_voxels = util
-                        .smoke_field
-                        .as_deref()
-                        .filter(|b| !b.is_empty())
-                        .map(decode_smoke_field_cells);
-                    let prev_voxels = util
-                        .prev_smoke_field
-                        .as_deref()
-                        .filter(|b| !b.is_empty())
-                        .map(decode_smoke_field_cells);
+                    let curr_bytes = util.smoke_field.as_deref().filter(|b| !b.is_empty());
+                    let prev_bytes = util.prev_smoke_field.as_deref().filter(|b| !b.is_empty());
+                    let (curr_voxels, prev_voxels) = if let Some(util_id) = util.id.as_ref() {
+                        let ch = curr_bytes.map_or(0, hash_u64);
+                        let ph = prev_bytes.map_or(0, hash_u64);
+                        let entry = session
+                            .cached_smoke_runs
+                            .entry(util_id.clone())
+                            .or_insert_with(|| CachedDecodedSmokeRuns {
+                                curr_hash: u64::MAX,
+                                curr: None,
+                                prev_hash: u64::MAX,
+                                prev: None,
+                            });
+                        if entry.curr_hash != ch {
+                            entry.curr = curr_bytes.map(decode_smoke_field_cells);
+                            entry.curr_hash = ch;
+                        }
+                        if entry.prev_hash != ph {
+                            entry.prev = prev_bytes.map(decode_smoke_field_cells);
+                            entry.prev_hash = ph;
+                        }
+                        (entry.curr.clone(), entry.prev.clone())
+                    } else {
+                        (
+                            curr_bytes.map(decode_smoke_field_cells),
+                            prev_bytes.map(decode_smoke_field_cells),
+                        )
+                    };
                     let age = if util.age_sec > 0.0 { util.age_sec } else { 3.5 };
                     smoke_inputs.push(SmokeCloudInput {
                         id: uid,
@@ -276,41 +295,6 @@ impl NativeSceneEngine {
         session.combat_fx.step(&combat_input, bvh);
         *emitted_mag_drops = std::mem::take(&mut combat_input.mag_drops);
 
-        // Extract real 32³ smoke voxel snapshots & cavities for 16-caster smoke sun shadows (P1-2).
-        let voxel_snapshots = session.smoke_system.voxel_grid_snapshot();
-        let owned_voxel_casters: Vec<OwnedSmokeVoxelCaster> = voxel_snapshots
-            .iter()
-            .filter_map(|snap| {
-                let (id, origin_source) = smoke_inputs
-                    .get(snap.slot as usize)
-                    .map_or_else(
-                        || {
-                            (
-                                u64::from(snap.slot) + 1,
-                                [snap.origin_world.x, -snap.origin_world.z, snap.origin_world.y],
-                            )
-                        },
-                        |inp| (inp.id, inp.origin_source),
-                    );
-                let expanded_runs = encode_dense_voxels_to_runs(&snap.density_grid);
-                let mut core_runs = encode_dense_voxels_to_runs(&snap.core_grid);
-                if core_runs.is_empty() {
-                    core_runs.clone_from(&expanded_runs);
-                }
-                if core_runs.is_empty() {
-                    return None;
-                }
-                let revision = hash_u64(&(id, &snap.core_grid, &snap.density_grid));
-                Some(OwnedSmokeVoxelCaster {
-                    id,
-                    origin_source,
-                    opacity: snap.opacity,
-                    core_runs,
-                    expanded_runs,
-                    revision,
-                })
-            })
-            .collect();
         let blast_holes = session.smoke_system.blast_holes().to_vec();
         let bullet_tunnels = session.smoke_system.bullet_tunnels().to_vec();
 
@@ -349,7 +333,6 @@ impl NativeSceneEngine {
 
         VfxStageOutput {
             smoke_shadow_spheres,
-            owned_voxel_casters,
             blast_holes,
             bullet_tunnels,
             combined_point_lights,

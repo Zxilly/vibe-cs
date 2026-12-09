@@ -3,7 +3,6 @@
 use glam::Mat4;
 
 use crate::map_gpu::sky_camera::sky_camera_view;
-use wgpu::util::DeviceExt;
 
 use crate::{
     actor_cosmetics_gpu::ActorPbrFrameUniforms,
@@ -25,11 +24,9 @@ use super::{
 };
 
 pub(super) struct FrameDrawPrep {
-    pub(super) opaque_vb: Option<wgpu::Buffer>,
     pub(super) opaque_vert_count: u32,
-    pub(super) alpha_vb: Option<wgpu::Buffer>,
     pub(super) alpha_vert_count: u32,
-    pub(super) water_frame_bg: Option<wgpu::BindGroup>,
+    pub(super) has_water_bg: bool,
 }
 
 impl NativeSceneEngine {
@@ -336,30 +333,45 @@ impl NativeSceneEngine {
             .queue
             .write_buffer(&self.prim_uniform_buf, 0, bytemuck::bytes_of(&prim_u));
 
-        // Build overlay primitives (selection rings, camera diagnostic path/frustum, tracers).
+        // Build overlay primitives (selection rings, camera diagnostic path/frustum, tracers)
+        // into persistent growing vertex buffers (zero per-frame VkBuffer allocations).
         let has_actor_models = self.has_actor_models() && self.map.is_some();
         let (opaque_prims, alpha_prims) =
             build_dynamic_primitives(snapshot, camera_mode, has_actor_models);
         let opaque_vert_count = opaque_prims.len() as u32;
         let alpha_vert_count = alpha_prims.len() as u32;
-        let opaque_vb = (!opaque_prims.is_empty()).then(|| {
-            self.gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        if !opaque_prims.is_empty() {
+            let bytes = bytemuck::cast_slice(&opaque_prims);
+            if bytes.len() > self.prim_opaque_cap {
+                let new_cap = bytes.len().next_power_of_two().max(4096);
+                self.prim_opaque_vb = Some(self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("prim-opaque-vb"),
-                    contents: bytemuck::cast_slice(&opaque_prims),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
-        let alpha_vb = (!alpha_prims.is_empty()).then(|| {
-            self.gpu
-                .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    size: new_cap as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+                self.prim_opaque_cap = new_cap;
+            }
+            if let Some(vb) = &self.prim_opaque_vb {
+                self.gpu.queue.write_buffer(vb, 0, bytes);
+            }
+        }
+        if !alpha_prims.is_empty() {
+            let bytes = bytemuck::cast_slice(&alpha_prims);
+            if bytes.len() > self.prim_alpha_cap {
+                let new_cap = bytes.len().next_power_of_two().max(4096);
+                self.prim_alpha_vb = Some(self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("prim-alpha-vb"),
-                    contents: bytemuck::cast_slice(&alpha_prims),
-                    usage: wgpu::BufferUsages::VERTEX,
-                })
-        });
+                    size: new_cap as u64,
+                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }));
+                self.prim_alpha_cap = new_cap;
+            }
+            if let Some(vb) = &self.prim_alpha_vb {
+                self.gpu.queue.write_buffer(vb, 0, bytes);
+            }
+        }
 
         // Prepare decals, ground fire, and combat FX GPU buffers.
         let cam_right = cam.forward.cross(cam.up).normalize_or_zero();
@@ -433,29 +445,43 @@ impl NativeSceneEngine {
             );
         }
 
-        // Create water frame bind group if this map has water.
-        let water_frame_bg = self.map.as_ref().and_then(|map| {
-            if !map.has_water {
-                return None;
+        // Cache water frame bind group on the viewport session (rebuilt only on resize or map load).
+        let mut has_water_bg = false;
+        if let Some(map) = &self.map
+            && map.has_water
+        {
+            let map_gen = self.map_generation;
+            let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            if let Some(targets) = session.targets.as_ref() {
+                let need_water_bg = !matches!(
+                    &session.water_frame_bg_cache,
+                    Some((g, cv, dv, _))
+                        if *g == map_gen
+                            && cv == &targets.opaque_color_view
+                            && dv == &targets.opaque_depth_view
+                );
+                if need_water_bg {
+                    let bg = map.create_water_frame_bg(
+                        &self.gpu.device,
+                        &self.pipelines.map_full.frame_bgl,
+                        &targets.opaque_color_view,
+                        &targets.opaque_depth_view,
+                    );
+                    session.water_frame_bg_cache = Some((
+                        map_gen,
+                        targets.opaque_color_view.clone(),
+                        targets.opaque_depth_view.clone(),
+                        bg,
+                    ));
+                }
+                has_water_bg = session.water_frame_bg_cache.is_some();
             }
-            let targets = self
-                .sessions
-                .get(viewport_id)
-                .and_then(|s| s.targets.as_ref())?;
-            Some(map.create_water_frame_bg(
-                &self.gpu.device,
-                &self.pipelines.map_full.frame_bgl,
-                &targets.opaque_color_view,
-                &targets.opaque_depth_view,
-            ))
-        });
+        }
 
         FrameDrawPrep {
-            opaque_vb,
             opaque_vert_count,
-            alpha_vb,
             alpha_vert_count,
-            water_frame_bg,
+            has_water_bg,
         }
     }
 }

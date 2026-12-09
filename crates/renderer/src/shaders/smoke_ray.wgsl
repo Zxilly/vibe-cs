@@ -26,7 +26,7 @@ const COMBAT_LIGHT_HG_G: f32 = 0.45;
 const MAX_BULLET_TUNNELS: u32 = 32u;
 const SMOKE_SPAN: f32 = 640.0; // 32 cells * 20 units
 const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 border on each side
-const MAX_STEPS: u32 = 96u;
+const MAX_STEPS: u32 = 128u;
 const BASE_STEP_SIZE: f32 = 6.0;
 const OPAQUE_STOP_ALPHA: f32 = 0.991;
 const MIN_CELL_DENSITY: f32 = 0.01;
@@ -125,7 +125,7 @@ struct VsOut {
 
 struct RayOut {
     @location(0) color_alpha: vec4<f32>,   // rgb = premultiplied HDR radiance, a = opacity (1 - T)
-    @location(1) depth_moments: vec4<f32>, // x = linear scene depth, y = mean smoke depth, z = tau, w = coverage
+    @location(1) depth_moments: vec4<f32>, // x = max 2x2 scene linear_z, y = smoke exit_z, z = smoke enter_z, w = alpha
 };
 
 struct TurbulenceSample {
@@ -376,15 +376,23 @@ fn fs_main(in: VsOut) -> RayOut {
     let half_pix = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), half_dims - vec2<i32>(1));
 
     let full_dims_i = vec2<i32>(i32(max(frame.full_dims.x, 1.0)), i32(max(frame.full_dims.y, 1.0)));
-    let full_pix = clamp(half_pix * 2, vec2<i32>(0), full_dims_i - vec2<i32>(1));
-    let raw_d = textureLoad(scene_depth, full_pix, 0);
+    let max_full = full_dims_i - vec2<i32>(1);
+    let p00 = clamp(half_pix * 2, vec2<i32>(0), max_full);
+    let p11 = clamp(half_pix * 2 + vec2<i32>(1, 1), vec2<i32>(0), max_full);
+    // 2x2 max depth reduction (farthest depth in the quad) matching `smokeResolveShader.ts` so a
+    // foreground silhouette on one sub-pixel never truncates smoke for the other 3 background pixels.
+    let d00 = textureLoad(scene_depth, p00, 0);
+    let d10 = textureLoad(scene_depth, vec2<i32>(p11.x, p00.y), 0);
+    let d01 = textureLoad(scene_depth, vec2<i32>(p00.x, p11.y), 0);
+    let d11 = textureLoad(scene_depth, p11, 0);
+    let raw_d = max(max(d00, d10), max(d01, d11));
     let z_near = max(frame.sun_dir.w, 0.5);
     let z_far = max(frame.sun_color.w, z_near + 10.0);
     let linear_z = linearize_depth(raw_d, z_near, z_far);
 
     let cloud_count = min(frame.counts.x, MAX_CLOUDS);
     if (cloud_count == 0u) {
-        return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, 0.0, 0.0));
+        return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, linear_z, 0.0));
     }
 
     // Reconstruct world ray and camera orthonormal basis from inv_view_proj.
@@ -409,7 +417,7 @@ fn fs_main(in: VsOut) -> RayOut {
     let src_back = world_to_source(cam_back);
 
     let along_z = max(dot(rd, cam_fwd), 0.05);
-    let opaque_t = select(linear_z / along_z + 2.0, z_far, raw_d >= 0.9999);
+    let opaque_t = select(max(linear_z / along_z - 2.0, z_near), z_far, raw_d >= 0.9999);
 
     let inv_rd = vec3<f32>(
         select(1e6, 1.0 / rd.x, abs(rd.x) > 1e-6),
@@ -442,7 +450,7 @@ fn fs_main(in: VsOut) -> RayOut {
     }
 
     if (t_end <= t_start + 0.25) {
-        return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, 0.0, 0.0));
+        return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, linear_z, 0.0));
     }
 
     // CS2 blue-noise spatiotemporal ray jitter (`SMOKE_RAY_CONFIG.jitter`).
@@ -453,9 +461,7 @@ fn fs_main(in: VsOut) -> RayOut {
     let blue = fract(blue_raw + f32(frame.counts.w) * 0.618034);
     let jitter_offset = blue * 4.8 * (0.1 + clamp((t_start + 150.0) * 0.05, 0.0, 1.0) * 0.7);
 
-    let span = t_end - t_start;
-    let step_len = max(BASE_STEP_SIZE, span / f32(MAX_STEPS));
-    var t: f32 = t_start + min(jitter_offset, step_len);
+    var t: f32 = t_start + min(jitter_offset, BASE_STEP_SIZE);
 
     let sun_dir = normalize(frame.sun_dir.xyz);
     let src_sun = world_to_source(sun_dir);
@@ -463,14 +469,34 @@ fn fs_main(in: VsOut) -> RayOut {
 
     var accum_alpha: f32 = 0.0;
     var accum_rad: vec3<f32> = vec3<f32>(0.0);
-    var weighted_depth: f32 = 0.0;
-    var depth_weight: f32 = 0.0;
-    var total_tau: f32 = 0.0;
+    var first_hit_t: f32 = 1e9;
+    var last_hit_t: f32 = 0.0;
 
     for (var s: u32 = 0u; s < MAX_STEPS; s = s + 1u) {
         if (t >= t_end || accum_alpha > OPAQUE_STOP_ALPHA) {
             break;
         }
+
+        // Fixed-step interval marching across active clouds: jump directly over empty air gaps
+        // between distant clouds so step size never balloons when multiple smokes line up.
+        var next_t: f32 = t_end;
+        var any_inside: bool = false;
+        for (var i: u32 = 0u; i < cloud_count; i = i + 1u) {
+            if (cloud_enter[i] > t) {
+                next_t = min(next_t, cloud_enter[i]);
+            } else if (cloud_exit[i] > t) {
+                any_inside = true;
+                next_t = min(next_t, min(cloud_exit[i], t + BASE_STEP_SIZE));
+            }
+        }
+        if (!any_inside) {
+            if (next_t <= t + 0.05) {
+                break;
+            }
+            t = next_t + min(jitter_offset, BASE_STEP_SIZE * 0.5);
+            continue;
+        }
+        let step_len = max(next_t - t, 0.25);
         let pos = ro + rd * t;
         let depth_fade = clamp((opaque_t - t) / 3.0, 0.0, 1.0);
 
@@ -521,13 +547,17 @@ fn fs_main(in: VsOut) -> RayOut {
             }
 
             // CS2 core + fringe extinction (`smokeRayShader.ts:892-907`).
+            // Networked CS2 `SmokeDensity` bytes encode 0..50 solver units with optical saturation
+            // around 8..12 (`cell ~ 0.16..0.24`), so lift optical cell density to preserve opaque
+            // CS2 smoke occlusion across settled volumes while keeping turbulent cauliflower edges.
+            let optical_cell = select(cell, clamp(cell * 2.2, 0.0, 1.0), c.light_flags.y > 0.5);
             let density = clamp(
-                ((cell - MIN_CELL_DENSITY) / (1.0 - MIN_CELL_DENSITY)) * (2.0 - clamp(t * 0.1, 0.0, 1.0)),
+                ((optical_cell - MIN_CELL_DENSITY) / (1.0 - MIN_CELL_DENSITY)) * (2.0 - clamp(t * 0.1, 0.0, 1.0)),
                 0.0,
                 1.0,
             );
             let core = smoothstep(0.0, 0.2, density * 2.0 - 1.0 + turb);
-            let fringe = smoothstep(0.0, 0.56, cell) * mix(0.45, 1.35, turb);
+            let fringe = smoothstep(0.0, 0.56, optical_cell) * mix(0.45, 1.35, turb);
             let c_op = c.aabb_max.w;
             let ext = 0.98 * c_op * c_op * (fringe * 0.15 + core * 0.22) * c.state.z * depth_fade * he_keep;
             if (ext <= 1e-5) {
@@ -591,25 +621,25 @@ fn fs_main(in: VsOut) -> RayOut {
         }
 
         if (total_ext > 0.0) {
+            first_hit_t = min(first_hit_t, t);
+            last_hit_t = max(last_hit_t, next_t);
             let da = (1.0 - accum_alpha) * (1.0 - exp2(-total_ext * step_len));
             accum_alpha = accum_alpha + da;
             accum_rad = accum_rad + (step_rad_weighted / total_ext) * da;
-            total_tau = total_tau + total_ext * step_len * 0.69314718;
-            weighted_depth = weighted_depth + da * (t * along_z);
-            depth_weight = depth_weight + da;
             if (accum_alpha > OPAQUE_STOP_ALPHA) {
                 accum_alpha = 1.0;
                 break;
             }
         }
 
-        t = t + step_len;
+        t = max(next_t, t + 0.25);
     }
 
     let alpha = clamp(accum_alpha, 0.0, 1.0);
-    let mean_z = select(linear_z, weighted_depth / max(depth_weight, 1e-5), depth_weight > 1e-4);
+    let enter_z = select(linear_z, first_hit_t * along_z, first_hit_t < 1e8);
+    let exit_z = select(linear_z, last_hit_t * along_z, last_hit_t > 0.0);
     return RayOut(
         vec4<f32>(accum_rad, alpha),
-        vec4<f32>(linear_z, mean_z, total_tau, alpha),
+        vec4<f32>(linear_z, exit_z, enter_z, alpha),
     );
 }

@@ -1,6 +1,6 @@
 //! Per-viewport isolated rendering session holding transient GPU, VFX, animation, and post state.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use vibe_cs_source_assets::{NativeActorProbes, NativeUtilitySprites};
 
@@ -16,7 +16,7 @@ use crate::{
     post_gpu::PostProcessStack,
     ragdoll::RagdollManager,
     scene::{RenderCombatEvent, SceneFrameSnapshot},
-    smoke_gpu::VolumetricSmokeSystem,
+    smoke_gpu::{SmokeVoxelRun, VolumetricSmokeSystem},
     viewmodel_gpu::{PovOverlayRenderer, ViewmodelMotionState, ViewmodelRenderer},
 };
 
@@ -28,13 +28,21 @@ use super::{
 };
 
 pub(super) type CachedSmokeFieldPair = (Option<Vec<u8>>, Option<Vec<u8>>);
+pub(super) type DecodedVoxelRuns = (Vec<SmokeVoxelRun>, Vec<SmokeVoxelRun>);
+
+pub(super) struct CachedDecodedSmokeRuns {
+    pub(super) curr_hash: u64,
+    pub(super) curr: Option<DecodedVoxelRuns>,
+    pub(super) prev_hash: u64,
+    pub(super) prev: Option<DecodedVoxelRuns>,
+}
 
 /// Independent per-viewport rendering session with isolated transient GPU/VFX/post/animation state.
 pub struct ViewportSession {
     /// FSR 3 temporal jitter / history state.
     pub(crate) temporal: super::jitter::TemporalHistory,
     pub camera: CameraRig,
-    pub snapshot: SceneFrameSnapshot,
+    pub snapshot: Arc<SceneFrameSnapshot>,
     pub quality: RenderQuality,
     pub(super) targets: Option<OffscreenTargets>,
     pub(super) surface: Option<NativeViewportSurface>,
@@ -88,6 +96,11 @@ pub struct ViewportSession {
     pub(super) cached_round_decal_revision: Option<u64>,
     /// Cached per-utility smoke voxel fields so unchanged keyframes can be elided from IPC JSON.
     pub(super) cached_smoke_fields: HashMap<String, CachedSmokeFieldPair>,
+    /// Cached decoded RLE runs keyed by utility ID & payload hash so unchanged smoke frames skip decode.
+    pub(super) cached_smoke_runs: HashMap<String, CachedDecodedSmokeRuns>,
+    /// Cached water frame bind group `(map_generation, opaque_color_view, opaque_depth_view, bg)`.
+    pub(super) water_frame_bg_cache:
+        Option<(u64, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
 }
 
 impl std::fmt::Debug for ViewportSession {
@@ -139,7 +152,7 @@ impl ViewportSession {
 
         Self {
             camera: CameraRig::default(),
-            snapshot: SceneFrameSnapshot::default(),
+            snapshot: Arc::new(SceneFrameSnapshot::default()),
             quality: RenderQuality::default(),
             targets: None,
             surface: None,
@@ -180,6 +193,8 @@ impl ViewportSession {
             cached_round_decal_events: Vec::new(),
             cached_round_decal_revision: None,
             cached_smoke_fields: HashMap::new(),
+            cached_smoke_runs: HashMap::new(),
+            water_frame_bg_cache: None,
         }
     }
 
@@ -242,6 +257,8 @@ impl ViewportSession {
         self.death_ticks.clear();
         self.last_emitted_event_tick = f64::NEG_INFINITY;
         self.last_round_decal_revision = None;
-        self.cached_smoke_fields.clear();
+        // Keep `cached_smoke_fields` & `cached_smoke_runs` intact across backward seeks so
+        // frontend IPC elision for active smoke clouds continues to hydrate cleanly; dead IDs
+        // are pruned automatically in `set_snapshot_for`.
     }
 }

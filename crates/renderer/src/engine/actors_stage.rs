@@ -244,22 +244,32 @@ impl NativeSceneEngine {
         if session.temporal.current.is_some_and(|f| f.reset_history) {
             session.prev_actor_bones.clear();
         }
-        let mut next_prev = HashMap::with_capacity(queued_draws.len());
+        // Update `prev_actor_bones` in-place (reusing inner Vec allocations) so steady frames
+        // allocate zero heap memory for previous-frame motion vector bone palettes.
         for q in queued_draws {
             let start = q.base_slot as usize;
             let end = start + q.bone_count as usize;
             let Some(cur_slice) = self.actor_bones_scratch.get(start..end) else {
                 continue;
             };
-            let prev_slice = session
+            let entry = session
                 .prev_actor_bones
-                .get(&q.entity_key)
-                .filter(|p| p.len() == cur_slice.len())
-                .map_or(cur_slice, Vec::as_slice);
-            self.prev_actor_bones_scratch[start..end].copy_from_slice(prev_slice);
-            next_prev.insert(q.entity_key, cur_slice.to_vec());
+                .entry(q.entity_key)
+                .or_insert_with(|| Vec::with_capacity(cur_slice.len()));
+            if entry.len() == cur_slice.len() {
+                self.prev_actor_bones_scratch[start..end].copy_from_slice(entry);
+                entry.copy_from_slice(cur_slice);
+            } else {
+                self.prev_actor_bones_scratch[start..end].copy_from_slice(cur_slice);
+                entry.clear();
+                entry.extend_from_slice(cur_slice);
+            }
         }
-        session.prev_actor_bones = next_prev;
+        if session.prev_actor_bones.len() > queued_draws.len().saturating_add(16) {
+            session
+                .prev_actor_bones
+                .retain(|k, _| queued_draws.iter().any(|q| q.entity_key == *k));
+        }
     }
 }
 

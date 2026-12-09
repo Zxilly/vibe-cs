@@ -16,7 +16,7 @@ use super::{
         PostBindGroupLayouts, create_fs_pipeline, create_post_bind_group_layouts,
         prepend_depth_helpers,
     },
-    targets::{TexturePair, create_init_r32f, create_init_rg32f},
+    targets::{TexturePair, create_init_r8_zero, create_init_r32f, create_init_rg32f},
 };
 
 impl PostProcessStack {
@@ -39,6 +39,7 @@ impl PostProcessStack {
 
         let fallback_black_hdr = TexturePair::new(device, "post-fallback-black", 1, 1, HDR_FORMAT);
         let fallback_sao_white = create_init_rg32f(device, queue, "post-fallback-sao-white", [1.0, 0.0]);
+        let fallback_smoke_zero = create_init_r8_zero(device, queue, "post-fallback-smoke-zero");
         let expo_history = [
             create_init_r32f(device, queue, "post-expo-hist-0", 1.0),
             create_init_r32f(device, queue, "post-expo-hist-1", 1.0),
@@ -350,6 +351,7 @@ impl PostProcessStack {
             linear_clamp,
             fallback_black_hdr,
             fallback_sao_white,
+            fallback_smoke_zero,
             expo_history,
             expo_history_index: 0,
             expo_initialized: false,

@@ -88,7 +88,9 @@ impl NativeSceneEngine {
             pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
             if let Some(map) = &self.map {
-                if let Some(wbg) = &draw_prep.water_frame_bg {
+                if draw_prep.has_water_bg
+                    && let Some((_, _, _, wbg)) = &session.water_frame_bg_cache
+                {
                     draw_extended_batch_list(
                         &mut pass,
                         map_variant,
@@ -147,7 +149,9 @@ impl NativeSceneEngine {
             session.fire_system.render(&mut pass);
             session.combat_fx.render_translucent(&mut pass);
 
-            if let Some(vb) = &draw_prep.alpha_vb {
+            if draw_prep.alpha_vert_count > 0
+                && let Some(vb) = &self.prim_alpha_vb
+            {
                 pass.set_pipeline(&prim_variant.prim_alpha);
                 pass.set_bind_group(0, &self.prim_bg, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
@@ -339,6 +343,7 @@ impl NativeSceneEngine {
                 fire_bloom_view: has_fire_bloom.then_some(&targets.fire_bloom_view),
                 reactive_fire_view: has_fire_reactive.then_some(&targets.fire_bloom_view),
                 reactive_smoke_view: session.smoke_system.active_color_view(),
+                smoke_mask_view: session.smoke_system.active_mask_view(),
             };
             let temporal_frame = session.temporal.current;
             let vm_motion = session.viewmodel.motion_state();

@@ -145,11 +145,12 @@ pub(super) fn run_inferno_benchmarks(
     let steady_avg_ms = t_steady.elapsed().as_secs_f64() * 1000.0 / 10.0;
     assert_eq!(last_packet_len, 8 + 1280 * 720 * 4);
 
-    // 5b) Moving / orbiting camera benchmark (20 frames orbiting the overview target).
+    // 5b) Moving / orbiting camera benchmark (30 frames orbiting the overview target) with P50/P95/P99.
     let orbit_off = a_eye - a_target;
     let mut moving_breakdown = [0.0f64; 4];
+    let mut moving_frame_ms = Vec::with_capacity(30);
     let t_moving = Instant::now();
-    for i in 0..20 {
+    for i in 0..30 {
         let ang = (i as f32) * 0.08;
         let (s, c) = ang.sin_cos();
         let off = Vec3::new(
@@ -163,7 +164,9 @@ pub(super) fn run_inferno_benchmarks(
             up: Vec3::Y,
             fov_y_deg: 68.0,
         });
+        let f0 = Instant::now();
         let _ = engine.render_frame_packet(1280, 720, 0.016);
+        moving_frame_ms.push(f0.elapsed().as_secs_f64() * 1000.0);
         let t = engine.last_frame_timing;
         for (acc, v) in moving_breakdown.iter_mut().zip([
             t.cpu_prep_ms,
@@ -171,12 +174,17 @@ pub(super) fn run_inferno_benchmarks(
             t.gpu_wait_ms,
             t.readback_copy_ms,
         ]) {
-            *acc += v / 20.0;
+            *acc += v / 30.0;
         }
     }
-    let moving_avg_ms = t_moving.elapsed().as_secs_f64() * 1000.0 / 20.0;
+    let moving_avg_ms = t_moving.elapsed().as_secs_f64() * 1000.0 / 30.0;
+    moving_frame_ms.sort_by(f64::total_cmp);
+    let pct_ms = |q: f64| {
+        let idx = ((moving_frame_ms.len() - 1) as f64 * q).round() as usize;
+        moving_frame_ms[idx]
+    };
     eprintln!(
-        "[INFERNO PERF] steady_avg={steady_avg_ms:.2}ms (prep={:.2} encode+submit={:.2} gpu_wait={:.2} readback_copy={:.2}) moving_avg={moving_avg_ms:.2}ms (prep={:.2} encode+submit={:.2} gpu_wait={:.2} readback_copy={:.2})",
+        "[INFERNO PERF] steady_avg={steady_avg_ms:.2}ms (prep={:.2} encode+submit={:.2} gpu_wait={:.2} readback_copy={:.2}) moving_avg={moving_avg_ms:.2}ms (prep={:.2} encode+submit={:.2} gpu_wait={:.2} readback_copy={:.2}) moving_p50={:.2}ms p95={:.2}ms p99={:.2}ms max={:.2}ms",
         steady_breakdown[0],
         steady_breakdown[1],
         steady_breakdown[2],
@@ -185,6 +193,10 @@ pub(super) fn run_inferno_benchmarks(
         moving_breakdown[1],
         moving_breakdown[2],
         moving_breakdown[3],
+        pct_ms(0.50),
+        pct_ms(0.95),
+        pct_ms(0.99),
+        moving_frame_ms.last().copied().unwrap_or(0.0),
     );
     eprintln!(
         "[INFERNO PERF PREP] camera={:.2} map_vis={:.2} actors_anim={:.2} smoke_fire_fx_decals={:.2} shadows_prep={:.2} viewmodel={:.2} uniforms={:.2}",

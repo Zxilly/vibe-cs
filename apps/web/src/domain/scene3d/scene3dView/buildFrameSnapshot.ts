@@ -280,7 +280,7 @@ export function buildFrameSnapshot({
           fireCells: proj.flames,
         });
       } else {
-        const smoke = sampleSmokeKeyframes(proj.smoke_field, tick);
+        const smoke = sampleSmokeKeyframes(proj.smoke_field, tick, safeTickRate);
         const smokeColor: readonly [number, number, number] | null =
           proj.smoke_color !== undefined
             ? [

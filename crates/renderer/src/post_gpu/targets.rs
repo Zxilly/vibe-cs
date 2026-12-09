@@ -73,7 +73,9 @@ pub(super) struct PostTargets {
     pub(super) bloom_thresh_bg_cache: [Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>; 2],
     pub(super) fire_bloom_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) comp_g0_bg_cache: Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>,
-    pub(super) comp_g1_bg_cache: [Option<(bool, bool, wgpu::BindGroup)>; 2],
+    pub(super) comp_g1_bg_cache: [Option<(bool, bool, wgpu::TextureView, wgpu::BindGroup)>; 2],
+    pub(super) fsr1_easu_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    pub(super) fsr1_rcas_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) fsr3_inputs_bg_cache: Option<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
     /// FSR 3 render-res motion vectors (`Rg16Float`), allocated lazily when temporal is active.
     pub(super) fsr3_motion: Option<TexturePair>,
@@ -231,10 +233,55 @@ impl PostProcessStack {
             fire_bloom_bg_cache: None,
             comp_g0_bg_cache: None,
             comp_g1_bg_cache: [None, None],
+            fsr1_easu_bg_cache: None,
+            fsr1_rcas_bg_cache: None,
             fsr3_inputs_bg_cache: None,
             fsr3_motion: None,
             fsr3_reactive: None,
         });
+    }
+}
+
+pub(super) fn create_init_r8_zero(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+) -> TexturePair {
+    let tex = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(label),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::R8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        tex.as_image_copy(),
+        &[0u8],
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(1),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+    );
+    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+    TexturePair {
+        width: 1,
+        height: 1,
+        tex,
+        view,
     }
 }
 

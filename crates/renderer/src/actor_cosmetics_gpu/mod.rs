@@ -2,6 +2,7 @@
 //! bounded LRU cache (ActorCosmeticsCache), MDAT attachment queries, and ibe_charm_swing
 //! spring physics solver.
 
+mod async_loader;
 mod cache;
 mod charm;
 mod charm_solver;
@@ -17,6 +18,7 @@ mod textures;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
 
+pub use self::async_loader::{AsyncCosmeticsLoader, MAX_COSMETIC_UPLOADS_PER_FRAME};
 pub use self::cache::{ActorCosmeticsCache, AgentCacheKey, WeaponCacheKey};
 pub use self::charm::{
     CHARM_INERTIA_ACCEL_CLAMP, CHARM_INERTIA_ACCEL_GAIN, CHARM_INERTIA_FORWARD_GAIN,

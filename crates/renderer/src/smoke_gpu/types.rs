@@ -61,7 +61,7 @@ impl SmokeTeam {
 }
 
 /// Sparse run of consecutive 32³ smoke voxels (index `x + 32*(y + 32*z)` in Source Z-up space).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct SmokeVoxelRun {
     pub start: u16,
     pub length: u16,
@@ -384,8 +384,26 @@ pub(super) struct ResolveUniforms {
 }
 
 #[derive(Debug, Clone)]
+pub(super) struct CachedSlotVoxels {
+    pub(super) cloud_id: u64,
+    pub(super) voxel_key: u64,
+    pub(super) aabb_min: Vec3,
+    pub(super) aabb_max: Vec3,
+    /// Flat 32³ current expanded density bytes for fast CPU queries (`density_at_world`).
+    pub(super) density_grid: Vec<u8>,
+    /// Flat 32³ current core density bytes for shadow atlas & fire bloom queries.
+    pub(super) core_grid: Vec<u8>,
+    /// Current core/expanded sparse runs kept ready for `shadows_gpu` with zero per-frame re-encoding.
+    pub(super) core_runs: Vec<SmokeVoxelRun>,
+    pub(super) expanded_runs: Vec<SmokeVoxelRun>,
+    pub(super) runs_revision: u64,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(super) struct CpuCloudSlot {
+    pub(super) id: u64,
     pub(super) slot: u32,
+    pub(super) origin_source: [f32; 3],
     pub(super) origin_world: Vec3,
     pub(super) aabb_min: Vec3,
     pub(super) aabb_max: Vec3,
@@ -393,10 +411,6 @@ pub(super) struct CpuCloudSlot {
     pub(super) opacity: f32,
     pub(super) field_mix: f32,
     pub(super) age_sec: f32,
-    /// Flat 32³ current expanded density bytes for fast CPU queries (`density_at_world`).
-    pub(super) density_grid: Vec<u8>,
-    /// Flat 32³ current core density bytes for shadow atlas & fire bloom queries.
-    pub(super) core_grid: Vec<u8>,
 }
 
 pub(super) struct HalfResTargets {
@@ -408,6 +422,10 @@ pub(super) struct HalfResTargets {
     pub(super) color_view: wgpu::TextureView,
     pub(super) _moments_tex: wgpu::Texture,
     pub(super) moments_view: wgpu::TextureView,
+    /// Full-resolution depth-resolved smoke opacity mask (`R8Unorm`) used to attenuate post-pass
+    /// SAO & contact AO behind opaque smoke so occluded players/doorways never bleed through.
+    pub(super) _mask_tex: wgpu::Texture,
+    pub(super) mask_view: wgpu::TextureView,
     pub(super) cached_depth_view: Option<wgpu::TextureView>,
     pub(super) cached_ray_bg: Option<wgpu::BindGroup>,
     pub(super) cached_resolve_bg: Option<wgpu::BindGroup>,

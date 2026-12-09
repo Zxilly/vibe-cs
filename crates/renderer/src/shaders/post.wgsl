@@ -84,6 +84,7 @@ struct CompositeUniforms {
 @group(1) @binding(3) var exposure_tex: texture_2d<f32>;
 @group(1) @binding(4) var lut_tex: texture_3d<f32>;
 @group(1) @binding(5) var lut_sampler: sampler;
+@group(1) @binding(6) var smoke_mask_tex: texture_2d<f32>;
 
 fn linear_to_srgb(linear_col: vec3<f32>) -> vec3<f32> {
     let clamped = max(linear_col, vec3<f32>(0.0));
@@ -261,7 +262,11 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     );
     let frame_exposure = auto_exp * comp.exposure_info.y;
     scene = scene * frame_exposure;
-    scene = scene * bilateral_ao_visibility(in.uv, scene);
+    // Attenuate scene-depth SAO and contact AO under resolved volumetric smoke so doorways, boxes,
+    // and players behind opaque smoke never bleed their dark AO silhouettes through the cloud.
+    let smoke_cov = textureSampleLevel(smoke_mask_tex, hdr_sampler, in.uv, 0.0).r;
+    let ao_vis = mix(bilateral_ao_visibility(in.uv, scene), 1.0, smoothstep(0.05, 0.85, smoke_cov));
+    scene = scene * ao_vis;
 
     var exposed = scene * (1.0 - comp.bloom_weights.w);
     var screen_bloom = vec3<f32>(0.0);

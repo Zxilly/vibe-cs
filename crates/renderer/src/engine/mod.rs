@@ -1,21 +1,6 @@
-//! Unified native Vulkan/DX12 `wgpu` rendering engine wiring ALL Source 2 subsystems end-to-end:
-//! - Full Source 2 map lighting, extended materials, VXVS PVS + frustum culling, 3D skybox effects,
-//!   and catenary ambient ropes (`map_lighting_gpu`, `map_gpu`)
-//! - Dual-cascade sun CSM + 2x2 512px local shadow atlas + smoke sun shadows + 4-slot dynamic
-//!   combat point lights (`shadows_gpu`)
-//! - Animgraph2 skeletal locomotion, Verlet ragdolls, 6-direction actor light probes, custom
-//!   agents/gloves/skins/stickers/StatTrak/NameTag/Charm PBR, and first-person POV viewmodel +
-//!   optics/flash overlay (`animation_rig`, `ragdoll`, `actor_probes_gpu`, `actor_cosmetics_gpu`,
-//!   `viewmodel_gpu`)
-//! - Volumetric 32^3 raymarched smoke (with HE blast holes & bullet tunnels), CT/T molotov ground
-//!   fire, combat FX (muzzle flash, casings/mags, blood, impacts, spinning grenades, C4 LED,
-//!   breakable debris), and persistent POM world decals (`smoke_gpu`, `fire_gpu`, `fx_gpu`,
-//!   `decals_gpu`)
-//! - Multi-pass SAO + auto-exposure + 4-mip Jimenez bloom + CS2 filmic tonemap + 3D LUT + Spatial
-//!   FSR 1 EASU/RCAS post-processing stack (`post_gpu`).
-//!
-//! Serves multiple independent [`ViewportSession`]s keyed by `viewport_id` sharing one GPU
-//! [`GpuMapScene`] and cosmetic model cache with strict per-viewport isolation.
+//! Unified native Vulkan/DX12 `wgpu` rendering engine wiring Source 2 map lighting, shadows,
+//! Animgraph2/cosmetics PBR actors, volumetric smoke/fire/FX/decals, and CS2 post-processing.
+//! Serves multiple independent [`ViewportSession`]s over one shared GPU scene and cosmetic cache.
 
 mod actor_prep_scratch;
 mod actors_ragdoll;
@@ -47,7 +32,10 @@ use std::{collections::HashMap, sync::Arc, time::Instant};
 use vibe_cs_source_assets::{Cs2AssetStore, NativeUtilitySprites};
 
 use crate::{
-    actor_cosmetics_gpu::{ActorCosmeticsCache, GpuCosmeticModel},
+    actor_cosmetics_gpu::{
+        ActorCosmeticsCache, AsyncCosmeticsLoader, GpuCosmeticModel,
+        MAX_COSMETIC_UPLOADS_PER_FRAME,
+    },
     animation_rig::AnimRig,
     gpu::GpuContext,
     map_gpu::GpuMapScene,
@@ -92,6 +80,8 @@ pub struct NativeSceneEngine {
     pub(super) default_t_agent: Option<GpuCosmeticModel>,
     pub(super) default_weapons: HashMap<String, GpuCosmeticModel>,
     pub(super) cosmetics_cache: ActorCosmeticsCache,
+    pub(super) async_cosmetics: AsyncCosmeticsLoader,
+    pub(super) sync_cosmetic_loads: bool,
     pub(super) fallback_actor_lighting: GpuMapLighting,
     pub(super) actor_frame_uniform_buf: wgpu::Buffer,
     pub(super) actor_bones_buf: wgpu::Buffer,
@@ -115,6 +105,10 @@ pub struct NativeSceneEngine {
     // Lightweight overlay primitives (selection rings, camera diagnostics, tracer beams)
     pub(super) prim_uniform_buf: wgpu::Buffer,
     pub(super) prim_bg: wgpu::BindGroup,
+    pub(super) prim_opaque_vb: Option<wgpu::Buffer>,
+    pub(super) prim_opaque_cap: usize,
+    pub(super) prim_alpha_vb: Option<wgpu::Buffer>,
+    pub(super) prim_alpha_cap: usize,
 
     pub(super) sessions: HashMap<String, ViewportSession>,
     pub(super) output_format: wgpu::TextureFormat,
@@ -239,16 +233,20 @@ impl NativeSceneEngine {
         self.pipelines.ensure_variant(&self.gpu, samples);
         self.pipelines.ensure_variant(&self.gpu, 1);
 
+        // Drain up to 2 background-loaded cosmetics per frame (zero render-thread VPK stalls).
+        self.drain_ready_cosmetics(MAX_COSMETIC_UPLOADS_PER_FRAME);
+
         // Sync per-viewport offscreen targets, VFX sprite resources, 3D LUT, and viewmodel sky cube.
         self.sync_viewport_resources(viewport_id, render_w, render_h, output_w, output_h, samples);
 
-        // Clone snapshot out (lightweight per-frame struct) so we can freely borrow engine & session.
-        let snapshot = self
-            .sessions
-            .get(viewport_id)
-            .expect("session exists")
-            .snapshot
-            .clone();
+        // O(1) Arc handle clone (zero per-frame heap copies of players/events/smoke fields).
+        let snapshot = Arc::clone(
+            &self
+                .sessions
+                .get(viewport_id)
+                .expect("session exists")
+                .snapshot,
+        );
 
         stage_marks[1] = Instant::now();
 
@@ -289,10 +287,10 @@ impl NativeSceneEngine {
         );
 
         stage_marks[4] = Instant::now();
-        // ── 5. Prepare Dynamic Shadows (Dual-Cascade CSM + 2x2 Local Atlas + Smoke + 4 Point Lights) ──
+        // Stage 5: dynamic shadows (CSM + local atlas + smoke + point lights).
         let lighting = self.extract_map_lighting();
-        // Shadows/CSM fit use the unjittered camera so FSR 3 jitter never shimmers shadow texels.
         self.prepare_shadows_stage(
+            viewport_id,
             &cam_unjit,
             &lighting,
             quality,

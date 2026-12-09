@@ -173,6 +173,8 @@ pub struct PostProcessOptions<'a> {
     pub reactive_fire_view: Option<&'a wgpu::TextureView>,
     /// Optional half-res premultiplied volumetric smoke color+alpha view for temporal reactivity.
     pub reactive_smoke_view: Option<&'a wgpu::TextureView>,
+    /// Optional full-res depth-resolved smoke opacity mask (`R8Unorm`) for SAO bleed suppression.
+    pub smoke_mask_view: Option<&'a wgpu::TextureView>,
 }
 
 impl Default for PostProcessOptions<'_> {
@@ -182,6 +184,7 @@ impl Default for PostProcessOptions<'_> {
             fire_bloom_view: None,
             reactive_fire_view: None,
             reactive_smoke_view: None,
+            smoke_mask_view: None,
         }
     }
 }
@@ -217,6 +220,7 @@ pub struct PostProcessStack {
     // Fallbacks & persistent 1x1 exposure ping-pong
     fallback_black_hdr: TexturePair,
     fallback_sao_white: TexturePair,
+    fallback_smoke_zero: TexturePair,
     expo_history: [TexturePair; 2],
     expo_history_index: usize,
     expo_initialized: bool,
@@ -361,6 +365,7 @@ impl PostProcessStack {
             fire_bloom_view,
             reactive_fire_view: fire_bloom_view,
             reactive_smoke_view: None,
+            smoke_mask_view: None,
         };
         self.execute_with_options(encoder, queue, inputs, &options, output_view);
     }
@@ -418,9 +423,8 @@ impl PostProcessStack {
 
         let present_hdr_view = if self.prepare_fsr3(queue, inputs) {
             self.run_fsr3_pass(encoder, queue, inputs, options, draw_dynamic_motion)
-                .clone()
         } else {
-            self.run_fsr1_pass(encoder, queue, inputs).clone()
+            self.run_fsr1_pass(encoder, queue, inputs)
         };
 
         let cmaa2 = inputs.quality.cmaa2_active();

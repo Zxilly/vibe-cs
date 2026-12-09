@@ -155,6 +155,7 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
                     count: None,
                 },
                 sampler_entry(5),
+                tex2d(6, true),
             ],
         });
 

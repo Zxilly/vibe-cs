@@ -9,7 +9,9 @@ use vibe_cs_source_assets::{
 use wgpu::util::DeviceExt;
 
 use crate::{
-    actor_cosmetics_gpu::{ActorCosmeticsCache, ActorPbrFrameUniforms, GpuCosmeticModel},
+    actor_cosmetics_gpu::{
+        ActorCosmeticsCache, ActorPbrFrameUniforms, AsyncCosmeticsLoader, GpuCosmeticModel,
+    },
     animation_rig::AnimRig,
     gpu::{GpuContext, GpuError},
     map_gpu::{GpuMapScene, upload_fallback_textures},
@@ -52,11 +54,7 @@ impl NativeSceneEngine {
         let fallbacks = upload_fallback_textures(&gpu.device, &gpu.queue);
         let dummy_depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("actor-dummy-depth"),
-            size: wgpu::Extent3d {
-                width: 1,
-                height: 1,
-                depth_or_array_layers: 1,
-            },
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -80,9 +78,6 @@ impl NativeSceneEngine {
         });
         let actor_samp_clamp = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("actor-samp-clamp"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
@@ -90,9 +85,6 @@ impl NativeSceneEngine {
         });
         let actor_samp_shadow = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("actor-samp-shadow"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             compare: Some(wgpu::CompareFunction::LessEqual),
@@ -108,18 +100,15 @@ impl NativeSceneEngine {
                 });
 
         let initial_bone_cap = 2048usize;
-        let actor_bones_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("actor-skin-bones"),
-            size: (initial_bone_cap * std::mem::size_of::<[[f32; 4]; 4]>()) as u64,
+        let bone_bytes = (initial_bone_cap * std::mem::size_of::<[[f32; 4]; 4]>()) as u64;
+        let bone_desc = |label| wgpu::BufferDescriptor {
+            label: Some(label),
+            size: bone_bytes,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
-        });
-        let prev_actor_bones_buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("actor-prev-skin-bones"),
-            size: (initial_bone_cap * std::mem::size_of::<[[f32; 4]; 4]>()) as u64,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        };
+        let actor_bones_buf = gpu.device.create_buffer(&bone_desc("actor-skin-bones"));
+        let prev_actor_bones_buf = gpu.device.create_buffer(&bone_desc("actor-prev-skin-bones"));
         let actor_motion = crate::post_gpu::ActorMotionPass::new(&gpu.device);
 
         let actor_frame_bg = build_actor_frame_bg(
@@ -136,10 +125,7 @@ impl NativeSceneEngine {
         let actor_shadow_skin_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("actor-shadow-skin-bg"),
             layout: shadows.actor_skin_bgl(),
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: actor_bones_buf.as_entire_binding(),
-            }],
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: actor_bones_buf.as_entire_binding() }],
         });
 
         let prim_uniform_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -158,10 +144,7 @@ impl NativeSceneEngine {
         let prim_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("prim-bg"),
             layout: &pipelines.prim_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: prim_uniform_buf.as_entire_binding(),
-            }],
+            entries: &[wgpu::BindGroupEntry { binding: 0, resource: prim_uniform_buf.as_entire_binding() }],
         });
 
         Self {
@@ -179,6 +162,8 @@ impl NativeSceneEngine {
             default_t_agent: None,
             default_weapons: HashMap::new(),
             cosmetics_cache: ActorCosmeticsCache::new(COSMETICS_CACHE_CAPACITY),
+            async_cosmetics: AsyncCosmeticsLoader::new(),
+            sync_cosmetic_loads: false,
             fallback_actor_lighting,
             actor_frame_uniform_buf,
             actor_bones_buf,
@@ -198,6 +183,10 @@ impl NativeSceneEngine {
             shadows,
             prim_uniform_buf,
             prim_bg,
+            prim_opaque_vb: None,
+            prim_opaque_cap: 0,
+            prim_alpha_vb: None,
+            prim_alpha_cap: 0,
             sessions: HashMap::new(),
             output_format,
         }
@@ -230,6 +219,14 @@ impl NativeSceneEngine {
     /// first-person viewmodels directly from local VPK archives on cache miss.
     pub fn set_asset_store(&mut self, store: Arc<Cs2AssetStore>) {
         self.asset_store = Some(store);
+        self.async_cosmetics.clear_failed();
+    }
+
+    /// Controls whether custom cosmetic VPK misses load synchronously on the render thread
+    /// (`true`, used by deterministic offline PNG captures) or asynchronously on the background
+    /// worker thread (`false`, default for hitch-free interactive playback).
+    pub fn set_sync_cosmetic_loads(&mut self, sync: bool) {
+        self.sync_cosmetic_loads = sync;
     }
 
     /// Loads CS2 compiled utility sprite sheets, noise volumes, particle profiles, and HUD scope
@@ -436,10 +433,9 @@ impl NativeSceneEngine {
                 util.prev_smoke_field.clone_from(cached_prev);
             }
         }
-        session
-            .cached_smoke_fields
-            .retain(|id, _| active_ids.contains(id));
-        session.snapshot = snap;
+        session.cached_smoke_fields.retain(|id, _| active_ids.contains(id));
+        session.cached_smoke_runs.retain(|id, _| active_ids.contains(id));
+        session.snapshot = Arc::new(snap);
     }
 
     pub fn set_snapshot(&mut self, snap: SceneFrameSnapshot) {
@@ -453,7 +449,10 @@ impl NativeSceneEngine {
         height: u32,
         path: &Path,
     ) -> std::io::Result<()> {
+        let prev_sync = self.sync_cosmetic_loads;
+        self.sync_cosmetic_loads = true;
         let packet = self.render_frame_packet(width, height, 0.016);
+        self.sync_cosmetic_loads = prev_sync;
         let actual_w = u32::from_le_bytes([packet[0], packet[1], packet[2], packet[3]]);
         let actual_h = u32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);
         if let Some(parent) = path.parent() {

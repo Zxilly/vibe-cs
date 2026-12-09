@@ -168,9 +168,12 @@ impl PostProcessStack {
                 Some((present_hdr_view.clone(), inputs.depth_view.clone(), inputs.depth_multisampled, bg));
         }
 
+        let smoke_mask_view = options
+            .smoke_mask_view
+            .unwrap_or(&self.fallback_smoke_zero.view);
         let need_g1 = !matches!(
             &targets.comp_g1_bg_cache[active_expo_idx],
-            Some((s, b, _)) if *s == run_sao && *b == run_bloom
+            Some((s, b, sm, _)) if *s == run_sao && *b == run_bloom && sm == smoke_mask_view
         );
         if need_g1 {
             let sao_view = if run_sao {
@@ -193,12 +196,14 @@ impl PostProcessStack {
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.lut.view) },
                     wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(smoke_mask_view) },
                 ],
             });
-            targets.comp_g1_bg_cache[active_expo_idx] = Some((run_sao, run_bloom, bg));
+            targets.comp_g1_bg_cache[active_expo_idx] =
+                Some((run_sao, run_bloom, smoke_mask_view.clone(), bg));
         }
         let comp_g0_bg = &targets.comp_g0_bg_cache.as_ref().expect("comp g0 cached").3;
-        let comp_g1_bg = &targets.comp_g1_bg_cache[active_expo_idx].as_ref().expect("comp g1 cached").2;
+        let comp_g1_bg = &targets.comp_g1_bg_cache[active_expo_idx].as_ref().expect("comp g1 cached").3;
 
         run_fs_pass(
             encoder,

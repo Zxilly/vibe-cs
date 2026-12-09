@@ -14,6 +14,7 @@ mod clouds;
 mod lighting;
 mod pipeline;
 mod procedural;
+mod queries;
 mod render;
 mod types;
 
@@ -28,7 +29,7 @@ use glam::Vec3;
 use vibe_cs_source_assets::NativeActorProbes;
 
 use types::{
-    CpuCloudSlot, DEFAULT_BULLET_RECLOSE_SEC, HalfResTargets, SmokeCloudGpu,
+    CachedSlotVoxels, CpuCloudSlot, DEFAULT_BULLET_RECLOSE_SEC, HalfResTargets, SmokeCloudGpu,
 };
 
 pub use lighting::{bake_smoke_light, f16_to_f32, f32_to_f16};
@@ -84,6 +85,10 @@ pub struct VolumetricSmokeSystem {
     light_field_order: VecDeque<[i32; 3]>,
     /// Last uploaded light-field center key per atlas slot to avoid redundant GPU uploads.
     uploaded_light_keys: [Option<[i32; 3]>; MAX_SMOKE_CLOUDS],
+    /// Dirty-tracked per-slot voxel grids & sparse runs keyed by `(cloud_id, voxel_key)`.
+    slot_voxels: [Option<CachedSlotVoxels>; MAX_SMOKE_CLOUDS],
+    /// Diagnostic count of actual 3D voxel atlas GPU uploads performed.
+    atlas_upload_count: u64,
     /// Cached GPU cloud records updated on `update_clouds`.
     gpu_clouds: [SmokeCloudGpu; MAX_SMOKE_CLOUDS],
     gpu_cloud_count: u32,
@@ -111,6 +116,16 @@ impl VolumetricSmokeSystem {
         self.targets.as_ref().map(|t| &t.color_view)
     }
 
+    /// Full-resolution depth-resolved smoke coverage mask (`R8Unorm`) used to attenuate post-pass
+    /// SAO & contact AO behind opaque smoke, `None` when no smoke clouds are active this frame.
+    #[must_use]
+    pub fn active_mask_view(&self) -> Option<&wgpu::TextureView> {
+        if self.gpu_cloud_count == 0 {
+            return None;
+        }
+        self.targets.as_ref().map(|t| &t.mask_view)
+    }
+
     /// Shared 128³ Worley-Perlin 3D noise texture view (also sampled by CS2 ground fire field).
     #[must_use]
     pub fn noise_3d_view(&self) -> &wgpu::TextureView {
@@ -122,6 +137,12 @@ impl VolumetricSmokeSystem {
     #[must_use]
     pub fn atlas_view(&self) -> &wgpu::TextureView {
         &self.atlas_view
+    }
+
+    /// Total number of 3D voxel atlas GPU texture uploads performed since creation (diagnostics/tests).
+    #[must_use]
+    pub const fn atlas_upload_count(&self) -> u64 {
+        self.atlas_upload_count
     }
 
     /// Dimensions of the active 3D Worley-Perlin turbulence noise volume (`[w, h, d]`).

@@ -22,6 +22,16 @@ use super::{
 };
 
 impl NativeSceneEngine {
+    /// Uploads up to `max_uploads` background-decoded cosmetic models into the GPU cache.
+    pub(super) fn drain_ready_cosmetics(&mut self, max_uploads: usize) -> usize {
+        self.async_cosmetics.drain_ready(
+            &mut self.cosmetics_cache,
+            &self.gpu,
+            &self.pipelines.actor_pbr,
+            max_uploads,
+        )
+    }
+
     pub(super) fn rebind_all_actor_ibl(&mut self) {
         if let Some(m) = self.default_ct_agent.as_mut() {
             m.rebind_ibl(&self.gpu.device, &self.pipelines.actor_pbr);
@@ -88,12 +98,19 @@ impl NativeSceneEngine {
                 })
             });
             let key = AgentCacheKey::new(char_def, player.mesh_group_mask, glove, first_person);
-            if self
-                .cosmetics_cache
-                .get_or_load_agent(&self.gpu, &self.pipelines.actor_pbr, &store, key)
-                .is_ok()
-            {
+            if self.cosmetics_cache.get_agent(key).is_some() {
                 return Some(ModelRef::CachedAgent(key));
+            }
+            if self.sync_cosmetic_loads {
+                if self
+                    .cosmetics_cache
+                    .get_or_load_agent(&self.gpu, &self.pipelines.actor_pbr, &store, key)
+                    .is_ok()
+                {
+                    return Some(ModelRef::CachedAgent(key));
+                }
+            } else {
+                self.async_cosmetics.enqueue_agent(store, key);
             }
         }
 
@@ -148,16 +165,26 @@ impl NativeSceneEngine {
                 charm_arg,
                 first_person,
             );
-            if let Ok(model) = self.cosmetics_cache.get_or_load_weapon(
-                &self.gpu,
-                &self.pipelines.actor_pbr,
-                &store,
-                key,
-            ) {
+            if let Some(model) = self.cosmetics_cache.get_weapon_mut(key) {
                 if let Some(kills) = stattrak {
                     model.update_stattrak(&self.gpu.queue, kills);
                 }
                 return Some(ModelRef::CachedWeapon(key));
+            }
+            if self.sync_cosmetic_loads {
+                if let Ok(model) = self.cosmetics_cache.get_or_load_weapon(
+                    &self.gpu,
+                    &self.pipelines.actor_pbr,
+                    &store,
+                    key,
+                ) {
+                    if let Some(kills) = stattrak {
+                        model.update_stattrak(&self.gpu.queue, kills);
+                    }
+                    return Some(ModelRef::CachedWeapon(key));
+                }
+            } else {
+                self.async_cosmetics.enqueue_weapon(store, key);
             }
         }
 

@@ -315,14 +315,14 @@ impl PostProcessStack {
 
     /// Builds motion / reactive inputs, invokes `draw_dynamic_motion` to stamp per-object actor &
     /// viewmodel motion vectors, and runs the active temporal upscaler (NVIDIA DLSS 4 or AMD FSR 3.1).
-    pub(super) fn run_fsr3_pass<'a, F>(
-        &'a mut self,
+    pub(super) fn run_fsr3_pass<F>(
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
-        inputs: &PostProcessInputs<'a>,
-        options: &PostProcessOptions<'a>,
+        inputs: &PostProcessInputs<'_>,
+        options: &PostProcessOptions<'_>,
         draw_dynamic_motion: F,
-    ) -> &'a wgpu::TextureView
+    ) -> wgpu::TextureView
     where
         F: FnOnce(&mut wgpu::CommandEncoder, &wgpu::TextureView),
     {
@@ -377,12 +377,13 @@ impl PostProcessStack {
                 d.dispatch(queue, encoder, &dlss_in)
             });
             drop(dlss);
+            let dlss_out = out_view.clone();
             match res {
                 Ok(()) => {
                     return self.run_rcas_only(
                         encoder,
                         queue,
-                        out_view,
+                        &dlss_out,
                         inputs.quality.fsr_sharpness,
                     );
                 }
@@ -416,11 +417,12 @@ impl PostProcessStack {
         let result = ffx.as_mut().map_or(Err("ffx context missing".into()), |f| {
             f.dispatch(queue, encoder, &dispatch)
         });
+        let ffx_out = out_view.clone();
+        drop(ffx);
         match result {
-            Ok(()) => out_view,
+            Ok(()) => ffx_out,
             Err(e) => {
                 tracing::error!(error = %e, "official AMD FSR dispatch failed; FSR 1 this frame");
-                drop(ffx);
                 self.run_fsr1_pass(encoder, queue, inputs)
             }
         }

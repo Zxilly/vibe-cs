@@ -8,9 +8,7 @@ use crate::{
     scene::{
         RenderCombatEvent, RenderFlashMode, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def,
     },
-    shadows_gpu::{
-        ShadowCasterBounds, ShadowFrameInput, ShadowQuality, ShadowSmokeVoxelCaster,
-    },
+    shadows_gpu::{ShadowCasterBounds, ShadowFrameInput, ShadowQuality},
     viewmodel_gpu::{
         CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, POV_DAMAGE_INDICATOR_SEC, PovDamageHit,
         PovFlashMode, PovOverlayState, PovScreenState,
@@ -97,8 +95,10 @@ impl NativeSceneEngine {
     }
 
     /// Runs Stage 5: dual-cascade CSM, 2x2 local atlas, smoke voxel shadows, and 4 combat point lights.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_shadows_stage(
         &mut self,
+        viewport_id: &str,
         cam: &CameraMatrices,
         lighting: &MapLightingSummary,
         quality: RenderQuality,
@@ -106,26 +106,18 @@ impl NativeSceneEngine {
         dynamic_casters: &[ShadowCasterBounds],
         vfx: &VfxStageOutput,
     ) {
-        let voxel_casters: Vec<ShadowSmokeVoxelCaster<'_>> = vfx
-            .owned_voxel_casters
-            .iter()
-            .map(|c| ShadowSmokeVoxelCaster {
-                id: c.id,
-                origin_source: c.origin_source,
-                opacity: c.opacity,
-                core_runs: &c.core_runs,
-                expanded_runs: &c.expanded_runs,
-                revision: c.revision,
-            })
-            .collect();
-        let active_voxel_shadows = self.shadows.update_smoke_voxel_casters(
-            &self.gpu.queue,
-            lighting.sun_dir,
-            Some(cam),
-            &voxel_casters,
-            &vfx.blast_holes,
-            &vfx.bullet_tunnels,
-        );
+        let active_voxel_shadows = {
+            let session = self.sessions.get(viewport_id).expect("session exists");
+            let voxel_casters = session.smoke_system.shadow_voxel_casters();
+            self.shadows.update_smoke_voxel_casters(
+                &self.gpu.queue,
+                lighting.sun_dir,
+                Some(cam),
+                &voxel_casters,
+                &vfx.blast_holes,
+                &vfx.bullet_tunnels,
+            )
+        };
 
         let (sun_shadow, local_lights, map_gen) = self.map.as_ref().map_or(
             (None, &[][..], 0u64),

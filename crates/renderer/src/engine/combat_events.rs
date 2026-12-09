@@ -52,7 +52,11 @@ pub(super) fn emit_combat_events(
                 {
                     let is_pov_shooter = pov_shooter.as_deref() == Some(player_id.as_str());
                     let attachments = player_muzzle_transforms.get(player_id).copied();
-                    let eject_attachment_world = attachments.and_then(|a| a.eject);
+                    let eject_attachment_world = if is_pov_shooter {
+                        session.pov_eject_world
+                    } else {
+                        attachments.and_then(|a| a.eject)
+                    };
                     let fwd = source_angles_to_forward(p.yaw, p.pitch);
                     let right = fwd.cross(Vec3::Y).normalize_or_zero();
                     let up = right.cross(fwd).normalize_or_zero();

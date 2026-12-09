@@ -17,21 +17,40 @@ pub(super) fn apply_weapon_action(
     out_tracks: &mut ActiveWeaponTracks,
 ) {
     match &action.kind {
-        WeaponActionKind::Reload => {
-            let Some(reload) = &weapon.reload else {
+        WeaponActionKind::Reload | WeaponActionKind::ReloadEmpty => {
+            let empty = matches!(action.kind, WeaponActionKind::ReloadEmpty);
+            let stand_name = if empty {
+                weapon
+                    .world_actions
+                    .get("reload_empty")
+                    .or_else(|| weapon.reload.as_ref().map(|r| &r.stand))
+            } else {
+                weapon.reload.as_ref().map(|r| &r.stand)
+            };
+            let crouch_name = if empty {
+                weapon
+                    .world_actions
+                    .get("reload_empty_crouch")
+                    .or_else(|| weapon.reload.as_ref().map(|r| &r.crouch))
+                    .or(stand_name)
+            } else {
+                weapon.reload.as_ref().map(|r| &r.crouch).or(stand_name)
+            };
+            let (Some(s_name), Some(c_name)) = (stand_name, crouch_name) else {
                 return;
             };
-            let stand = rig.kit.action_clips.get(&reload.stand);
-            let crouch = rig.kit.action_clips.get(&reload.crouch);
-            let (Some(s_clip), Some(c_clip)) = (stand, crouch) else {
+            let (Some(s_clip), Some(c_clip)) = (
+                rig.kit.action_clips.get(s_name),
+                rig.kit.action_clips.get(c_name),
+            ) else {
                 return;
             };
             let s_phase = clip_phase(s_clip.duration, action.age);
             let c_phase = clip_phase(c_clip.duration, action.age);
             let s_weight = (1.0 - duck) * clip_mix(s_clip, action.age, action.remaining, false);
             let c_weight = duck * clip_mix(c_clip, action.age, action.remaining, false);
-            out_tracks.first_clip = Some(reload.stand.clone());
-            out_tracks.second_clip = Some(reload.crouch.clone());
+            out_tracks.first_clip = Some(s_name.clone());
+            out_tracks.second_clip = Some(c_name.clone());
             out_tracks.first_phase = s_phase;
             out_tracks.second_phase = c_phase;
             out_tracks.first_weight = s_weight;
@@ -47,11 +66,20 @@ pub(super) fn apply_weapon_action(
             let layer = acc.finalize();
             merge_pose(local, &layer, total, false, Some(&rig.upper_mask));
         }
-        WeaponActionKind::Fire => {
-            let clip_name = weapon
-                .fire
-                .as_ref()
-                .or_else(|| weapon.world_actions.get("shoot"));
+        WeaponActionKind::Fire | WeaponActionKind::DualFire { .. } => {
+            let clip_name = if let WeaponActionKind::DualFire { left } = action.kind {
+                let branch = if left { "shoot_left" } else { "shoot_right" };
+                weapon
+                    .world_actions
+                    .get(branch)
+                    .or(weapon.fire.as_ref())
+                    .or_else(|| weapon.world_actions.get("shoot"))
+            } else {
+                weapon
+                    .fire
+                    .as_ref()
+                    .or_else(|| weapon.world_actions.get("shoot"))
+            };
             let Some(name) = clip_name else {
                 return;
             };
@@ -68,7 +96,7 @@ pub(super) fn apply_weapon_action(
             if clip.skeleton_id == 0 {
                 let mut acc = PoseAccum::new(local.len());
                 acc.accumulate_frames(&clip.frames, phase, 1.0);
-                let layer = acc.finalize();
+                let layer = acc.finalize_pose(clip.additive);
                 merge_pose(local, &layer, 1.0, clip.additive, Some(&rig.upper_mask));
             }
         }
@@ -80,6 +108,19 @@ pub(super) fn apply_weapon_action(
                 "draw"
             };
             apply_named_world_weapon_action(rig, local, weapon, branch, action, out_tracks);
+        }
+        WeaponActionKind::GrenadePullpin => {
+            let branch = if duck > CROUCH_THRESHOLD && weapon.world_actions.contains_key("pullpin_crouch")
+            {
+                "pullpin_crouch"
+            } else {
+                "pullpin"
+            };
+            let held = WeaponActionSample {
+                hold: true,
+                ..action.clone()
+            };
+            apply_named_world_weapon_action(rig, local, weapon, branch, &held, out_tracks);
         }
         WeaponActionKind::GrenadeThrow { underhand } => {
             let branch = if duck > CROUCH_THRESHOLD {
@@ -149,7 +190,7 @@ pub(super) fn apply_named_world_weapon_action(
     if clip.skeleton_id == 0 {
         let mut acc = PoseAccum::new(local.len());
         acc.accumulate_frames(&clip.frames, phase, weight);
-        let layer = acc.finalize();
+        let layer = acc.finalize_pose(clip.additive);
         merge_pose(local, &layer, weight, clip.additive, Some(&rig.upper_mask));
     }
 }
@@ -170,7 +211,7 @@ pub(super) fn apply_local_track(
     let phase = clip_phase(track.duration, age);
     let mut acc = PoseAccum::new(local.len());
     acc.accumulate_frames(&track.frames, phase, weight);
-    let layer = acc.finalize();
+    let layer = acc.finalize_pose(track.additive);
     merge_pose(local, &layer, weight, track.additive, mask);
 }
 

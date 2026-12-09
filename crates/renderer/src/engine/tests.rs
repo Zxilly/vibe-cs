@@ -8,13 +8,16 @@ mod viewmodel_action_tests {
     fn dur(branch: &str) -> Option<f32> {
         match branch {
             "draw" => Some(1.0),
-            "shoot" => Some(0.3),
-            "reload" => Some(2.0),
+            "shoot" | "shoot_left" | "shoot_right" | "shoot_leftlast" | "shoot_rightlast" => {
+                Some(0.3)
+            }
+            "reload" | "reload_silent" => Some(2.0),
             "reload_empty" => Some(2.5),
-            "idle" => Some(4.0),
-            "light_miss" => Some(0.5),
-            "pullpin" => Some(0.4),
-            "throw_overhand" => Some(0.6),
+            "reload_start" | "reload_end" | "pullpin" => Some(0.4),
+            "reload_loop" | "light_miss" | "heavy_miss" => Some(0.5),
+            "idle" | "idle_slide_back" => Some(4.0),
+            "throwcharge_low" | "throwcharge_mid" | "throwcharge_high" | "throw_overhand"
+            | "throw_underhand" => Some(0.6),
             _ => None,
         }
     }
@@ -23,20 +26,23 @@ mod viewmodel_action_tests {
         ViewmodelActionInput {
             item: Some(item),
             alive: true,
+            tick: now * 64.0,
+            tick_rate: 64.0,
             now_sec: now,
             ..Default::default()
         }
     }
 
     #[test]
-    fn draw_advances_then_returns_to_idle() {
+    fn cold_start_enters_idle_and_weapon_switch_plays_draw() {
         let mut st = ViewmodelActionState::default();
-        assert_eq!(st.advance(&at(7, 10.0), dur), ("draw", 0.0));
-        let (b, age) = st.advance(&at(7, 10.5), dur);
+        assert_eq!(st.advance(&at(7, 10.0), dur), ("idle", 0.0));
+        // Real in-play weapon switch triggers `draw` -> `idle`.
+        assert_eq!(st.advance(&at(1, 12.0), dur), ("draw", 0.0));
+        let (b, age) = st.advance(&at(1, 12.5), dur);
         assert_eq!(b, "draw");
         assert!((age - 0.5).abs() < 1e-4);
-        assert_eq!(st.advance(&at(7, 11.2), dur).0, "idle");
-        assert_eq!(st.advance(&at(1, 12.0), dur), ("draw", 0.0));
+        assert_eq!(st.advance(&at(1, 13.2), dur).0, "idle");
     }
 
     #[test]
@@ -67,7 +73,7 @@ mod viewmodel_action_tests {
     }
 
     #[test]
-    fn respawn_round_change_teleport_and_backward_seek_redraw() {
+    fn respawn_draws_while_seek_round_change_and_teleport_enter_live_state() {
         let mut st = ViewmodelActionState::default();
         st.advance(&at(7, 0.0), dur);
         assert_eq!(st.advance(&at(7, 5.0), dur).0, "idle");
@@ -85,19 +91,82 @@ mod viewmodel_action_tests {
             ..at(7, now)
         };
         st.advance(&r(3, 0.0, 9.0), dur);
-        assert_eq!(st.advance(&r(4, 0.0, 10.0), dur), ("draw", 0.0));
-        assert_eq!(st.advance(&r(4, 2000.0, 12.0), dur), ("draw", 0.0));
+        assert_eq!(st.advance(&r(4, 0.0, 10.0), dur), ("idle", 0.0));
+        assert_eq!(st.advance(&r(4, 2000.0, 12.0), dur), ("idle", 0.0));
         let a1 = st.advance(&r(4, 2000.0, 12.4), dur);
         assert_eq!(
             a1,
             st.advance(&r(4, 2000.0, 12.4), dur),
             "pause keeps the age frozen"
         );
+        // Backward seek into a recent shot poses directly at that shot's age (no fake `draw`).
+        let seek_shot = ViewmodelActionInput {
+            last_fire_tick: Some(8.0 * 64.0 - 4.0),
+            ..r(4, 2000.0, 8.0)
+        };
+        let (b, age) = st.advance(&seek_shot, dur);
+        assert_eq!(b, "shoot");
+        assert!((age - 4.0 / 64.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn full_auto_spray_retriggers_per_fire_tick_and_dualies_alternate() {
+        let mut st = ViewmodelActionState::default();
+        st.advance(&at(16, 1.0), dur);
+        let shot1 = ViewmodelActionInput {
+            firing: true,
+            last_fire_tick: Some(64.0 * 2.0),
+            ..at(16, 2.0)
+        };
+        assert_eq!(st.advance(&shot1, dur), ("shoot", 0.0));
+        // 0.09s later (still inside 0.3s shoot clip!), next full-auto bullet must restart shoot.
+        let shot2 = ViewmodelActionInput {
+            firing: true,
+            last_fire_tick: Some(64.0 * 2.09),
+            ..at(16, 2.10)
+        };
+        let (b2, age2) = st.advance(&shot2, dur);
+        assert_eq!(b2, "shoot");
+        assert!((age2 - 0.01).abs() < 1e-3);
+
+        // Dual Berettas alternate shoot_left / shoot_right on consecutive shots.
+        let mut dual = ViewmodelActionState::default();
+        dual.advance(&at(2, 1.0), dur);
         assert_eq!(
-            st.advance(&r(4, 2000.0, 8.0), dur),
-            ("draw", 0.0),
-            "backward seek re-deploys"
+            dual.advance(
+                &ViewmodelActionInput {
+                    last_fire_tick: Some(128.0),
+                    ..at(2, 2.0)
+                },
+                dur
+            ),
+            ("shoot_left", 0.0)
         );
+        assert_eq!(
+            dual.advance(
+                &ViewmodelActionInput {
+                    last_fire_tick: Some(136.0),
+                    ..at(2, 2.125)
+                },
+                dur
+            ),
+            ("shoot_right", 0.0)
+        );
+    }
+
+    #[test]
+    fn staged_shotgun_reload_and_grenade_charge_work() {
+        let mut sg = ViewmodelActionState::default();
+        sg.advance(&at(35, 1.0), dur);
+        let rel = |now, ammo| ViewmodelActionInput {
+            reloading: true,
+            ammo: Some(ammo),
+            ..at(35, now)
+        };
+        assert_eq!(sg.advance(&rel(2.0, 2), dur), ("reload_start", 0.0));
+        assert_eq!(sg.advance(&rel(2.5, 2), dur).0, "reload_loop");
+        assert_eq!(sg.advance(&rel(2.7, 3), dur), ("reload_loop", 0.0));
+        assert_eq!(sg.advance(&at(35, 2.9), dur), ("reload_end", 0.0));
     }
 
     #[test]
@@ -117,7 +186,7 @@ mod viewmodel_action_tests {
             ..at(44, now)
         };
         assert_eq!(st.advance(&pin(2.0), dur), ("pullpin", 0.0));
-        assert_eq!(st.advance(&pin(3.0), dur), ("pullpin", 0.4));
+        assert_eq!(st.advance(&pin(3.0), dur).0, "throwcharge_high");
         assert_eq!(st.advance(&at(44, 3.5), dur), ("throw_overhand", 0.0));
 
         let mut st = ViewmodelActionState::default();

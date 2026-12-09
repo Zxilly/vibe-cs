@@ -107,6 +107,16 @@ export interface NativePlayerState {
   readonly firing?: boolean;
   /** Rounds left in the active clip (`m_iClip1`); selects `reload_empty` / `shoot_empty`. */
   readonly activeWeaponAmmo?: number | null;
+  /** Entity handle of the currently held weapon (`m_hActiveWeapon`); disambiguates same-item switches. */
+  readonly activeWeaponEntity?: number | null;
+  /** Suppressor currently attached (`m_bSilencerOn` for M4A1-S / USP-S). */
+  readonly silencerOn?: boolean | null;
+  /** Grenade throw strength `[0, 1]` (`0` underhand, `0.5` mid, `1` overhand). */
+  readonly throwStrength?: number | null;
+  /** Bolt-action cycle pending (`m_bNeedsBoltAction` for AWP / SSG 08). */
+  readonly needsBoltAction?: boolean;
+  /** Secondary fire input held (knife heavy stab, R8 fan, silencer toggle). */
+  readonly secondaryFire?: boolean;
   /** Grenade pin pulled (`m_bPinPulled`); drives the viewmodel `pullpin` -> `throw` sequence. */
   readonly pinPulled?: boolean;
   readonly planting?: boolean;

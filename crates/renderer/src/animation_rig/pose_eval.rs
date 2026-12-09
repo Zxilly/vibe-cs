@@ -13,10 +13,10 @@ use super::math::{
 };
 use super::rig::ClassClipSet;
 use super::{
-    ActiveWeaponTracks, AnimRig, CROUCH_THRESHOLD, FlinchSample, FlinchZone, JUMP_HOLD_PHASE,
-    LADDER_ENTER_END, LADDER_ENTER_START, LADDER_FAST_SPEED, MOVE_FULL_SPEED, MOVE_START_SPEED,
-    Mat4, PlayerActionKind, PlayerActionSample, STANCE_ENTER_END, STANCE_ENTER_START,
-    WeaponActionSample,
+    ActiveWeaponTracks, AnimRig, CROUCH_THRESHOLD, FlinchDirection, FlinchSample, FlinchZone,
+    JUMP_HOLD_PHASE, LADDER_ENTER_END, LADDER_ENTER_START, LADDER_FAST_SPEED, MOVE_FULL_SPEED,
+    MOVE_START_SPEED, Mat4, PlayerActionKind, PlayerActionSample, STANCE_ENTER_END,
+    STANCE_ENTER_START, WeaponActionKind, WeaponActionSample,
 };
 
 #[allow(clippy::too_many_arguments)]
@@ -46,7 +46,7 @@ pub(super) fn evaluate_animgraph_pose(
     let running = running_weight(class_set, speed);
 
     // 1. Full-body stance / ladder / death action base layer.
-    let action_cover = layer_base_action(rig, &mut acc, pose_class, action, duck);
+    let action_cover = layer_base_action(rig, class_set, &mut acc, pose_class, action, duck);
     let base_weight = (1.0 - action_cover).max(0.0);
 
     // 2. 8-direction Walk / Run / Crouch locomotion blend + Idle / IdleCrouch.
@@ -98,30 +98,46 @@ pub(super) fn evaluate_animgraph_pose(
     };
 
     // 3. Per-weapon additive grip delta (stand & crouch).
-    if action_cover == 0.0
+    // Keep weapon grip delta active during Jump/Turn/Land/Flashed so jumping players still hold
+    // their exact rifle/AWP/SMG grip instead of reverting to the generic `_default_rifle` hand pose.
+    let action_keeps_weapon_grip = !matches!(
+        action.map(|a| a.kind),
+        Some(
+            PlayerActionKind::Plant
+                | PlayerActionKind::Defuse
+                | PlayerActionKind::Ladder
+                | PlayerActionKind::Death
+        )
+    );
+    if (action_cover == 0.0 || action_keeps_weapon_grip)
         && let Some(delta_name) = weapon_entry.and_then(|w| w.delta.as_deref())
         && let Some(&delta_idx) = rig.deltas_by_name.get(delta_name)
         && let Some(delta) = rig.kit.deltas.get(delta_idx)
     {
-        apply_weapon_delta(&mut local, delta, &rig.upper_mask, duck, moving);
+        let delta_moving = if action.map(|a| a.kind) == Some(PlayerActionKind::Jump) {
+            1.0
+        } else {
+            moving
+        };
+        apply_weapon_delta(&mut local, delta, &rig.upper_mask, duck, delta_moving);
     }
 
-    // 4. Jump takeoff / land additive impulses.
+    // 4. Per-class jump takeoff / land additive impulses.
     if let Some(act) = action {
         if act.kind == PlayerActionKind::Jump
-            && let Some(name) = &rig.takeoff_clip
+            && let Some(name) = &class_set.takeoff_clip
             && let Some(track) = rig.kit.action_clips.get(name)
         {
             apply_local_track(&mut local, track, act.age, None);
         } else if act.kind == PlayerActionKind::Land
-            && let Some(name) = &rig.land_clip
+            && let Some(name) = &class_set.land_clip
             && let Some(track) = rig.kit.action_clips.get(name)
         {
             apply_local_track(&mut local, track, act.age, None);
         }
     }
 
-    // 5. Upper-body masked weapon action (fire, reload, deploy, grenade throw, knife slash).
+    // 5. Upper-body masked weapon action (fire, reload, deploy, grenade pullpin/throw, knife slash).
     let allow_weapon_action = matches!(
         action.map(|a| a.kind),
         None | Some(
@@ -139,17 +155,23 @@ pub(super) fn evaluate_animgraph_pose(
         apply_weapon_action(rig, &mut local, w_entry, w_act, duck, weapon_tracks);
     }
 
-    // 6. Damage flinch overlay (head/neck when armed, upper body when unarmed).
+    // 6. Directional damage flinch overlay (head/neck when armed, upper body when unarmed).
     if action.map(|a| a.kind) != Some(PlayerActionKind::Death)
         && let Some(fl) = flinch
         && fl.age <= 1.0
     {
-        let idx = match fl.zone {
+        let zone_idx = match fl.zone {
             FlinchZone::Head => 0,
             FlinchZone::Chest => 1,
             FlinchZone::Stomach => 2,
         };
-        if let Some(clip_name) = &rig.flinch_clips[idx]
+        let dir_idx = match fl.direction {
+            FlinchDirection::Front => 0,
+            FlinchDirection::Rear => 1,
+            FlinchDirection::Left => 2,
+            FlinchDirection::Right => 3,
+        };
+        if let Some(clip_name) = &rig.flinch_clips[zone_idx][dir_idx]
             && let Some(track) = rig.kit.action_clips.get(clip_name)
         {
             let mask = if weapon_entry.is_some() {
@@ -166,8 +188,16 @@ pub(super) fn evaluate_animgraph_pose(
     if action.map(|a| a.kind) != Some(PlayerActionKind::Ladder)
         && action.map(|a| a.kind) != Some(PlayerActionKind::Death)
     {
-        // Two-handed long guns keep the support hand on the weapon through the aim matrix.
-        let left_grip = (pose_class == NativePoseClass::Rifle && weapon_entry.is_some())
+        // Two-handed long guns keep the support hand on the weapon through the aim matrix,
+        // except when an upper-body action (reload, deploy, throw, slash) intentionally detaches `hand_l`.
+        let support_hand_busy = allow_weapon_action
+            && weapon_action.is_some_and(|w| {
+                !matches!(w.kind, WeaponActionKind::Fire | WeaponActionKind::DualFire { .. })
+            });
+        let left_grip = (pose_class == NativePoseClass::Rifle
+            && weapon_entry.is_some()
+            && action_keeps_weapon_grip
+            && !support_hand_busy)
             .then(|| capture_left_hand_grip(rig, &world))
             .flatten();
         let aim_yaw_delta = angle_delta_deg(body_yaw_deg, aim_yaw_deg);
@@ -182,6 +212,7 @@ pub(super) fn evaluate_animgraph_pose(
 
 pub(super) fn layer_base_action(
     rig: &AnimRig,
+    class_set: &ClassClipSet,
     acc: &mut PoseAccum,
     pose_class: NativePoseClass,
     action: Option<PlayerActionSample>,
@@ -201,10 +232,10 @@ pub(super) fn layer_base_action(
             usize::from(act.ladder_speed.abs() > LADDER_FAST_SPEED)
         };
         let back_offset = usize::from(act.ladder_speed < 0.0) * 3;
-        let clip_name = rig.ladder_clips[branch + back_offset]
+        let clip_name = class_set.ladder_clips[branch + back_offset]
             .as_ref()
-            .or(rig.ladder_clips[branch].as_ref())
-            .or(rig.ladder_clips[0].as_ref());
+            .or(class_set.ladder_clips[branch].as_ref())
+            .or(class_set.ladder_clips[0].as_ref());
         let Some(name) = clip_name else {
             return 0.0;
         };

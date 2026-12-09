@@ -7,8 +7,8 @@ use glam::Vec3;
 use crate::{
     actor_cosmetics_gpu::{CharmFireSample, CharmMotionSample},
     animation_rig::{
-        FOOT_IK_PROBE_RANGE, FlinchZone, PlayerAnimInput, plant_feet_on_ground,
-        third_person_fire_action,
+        FOOT_IK_PROBE_RANGE, FlinchDirection, FlinchZone, PlayerAnimInput, WeaponActionKind,
+        is_grenade_weapon, plant_feet_on_ground, third_person_fire_action,
     },
     camera::{CameraMode, source_to_world},
     fx_gpu::MagDropEvent,
@@ -330,18 +330,40 @@ fn sync_timeline_and_combat_timers(
                 let ev_item = (*weapon_item_def)
                     .and_then(|v| u16::try_from(v).ok())
                     .or_else(|| weapon.as_deref().and_then(weapon_name_to_item_def));
+                let shooter_opt = snapshot.players.iter().find(|p| p.id == *player_id);
                 // Events are replayed every frame: only a newer trigger may replace the
                 // current timer, otherwise an old shot would clobber a later deploy/reload.
+                let is_strictly_newer = session
+                    .action_timers
+                    .get(player_id)
+                    .is_none_or(|(t, _)| *t < *ev_tick - 1e-4);
                 if session
                     .action_timers
                     .get(player_id)
                     .is_none_or(|(t, _)| *t <= *ev_tick)
                 {
+                    let kind = if ev_item == Some(2) {
+                        let parity = session
+                            .dual_shot_parity
+                            .entry(player_id.clone())
+                            .or_insert(false);
+                        if is_strictly_newer {
+                            *parity = !*parity;
+                        }
+                        WeaponActionKind::DualFire { left: *parity }
+                    } else if is_grenade_weapon(ev_item) {
+                        let underhand = shooter_opt
+                            .and_then(|s| s.throw_strength)
+                            .is_some_and(|st| st < 0.35);
+                        WeaponActionKind::GrenadeThrow { underhand }
+                    } else {
+                        third_person_fire_action(ev_item)
+                    };
                     session
                         .action_timers
-                        .insert(player_id.clone(), (*ev_tick, third_person_fire_action(ev_item)));
+                        .insert(player_id.clone(), (*ev_tick, kind));
                 }
-                if let Some(shooter) = snapshot.players.iter().find(|p| p.id == *player_id) {
+                if let Some(shooter) = shooter_opt {
                     let w_item = (*weapon_item_def).or_else(|| {
                         weapon
                             .as_deref()
@@ -363,6 +385,7 @@ fn sync_timeline_and_combat_timers(
             RenderCombatEvent::Hurt {
                 tick: ev_tick,
                 victim_id,
+                attacker_id,
                 hitgroup,
                 headshot,
                 ..
@@ -374,9 +397,26 @@ fn sync_timeline_and_combat_timers(
                 } else {
                     FlinchZone::Chest
                 };
-                session
+                if session
                     .flinch_timers
-                    .insert(victim_id.clone(), (*ev_tick, zone));
+                    .get(victim_id)
+                    .is_none_or(|(t, _, _)| *t <= *ev_tick)
+                {
+                    let dir = attacker_id
+                        .as_deref()
+                        .and_then(|aid| snapshot.players.iter().find(|p| p.id == aid))
+                        .zip(snapshot.players.iter().find(|p| p.id == *victim_id))
+                        .map_or(FlinchDirection::Front, |(attacker, victim)| {
+                            let bearing_deg = (attacker.position[1] - victim.position[1])
+                                .atan2(attacker.position[0] - victim.position[0])
+                                .to_degrees();
+                            let rel = (bearing_deg - victim.yaw + 540.0).rem_euclid(360.0) - 180.0;
+                            FlinchDirection::from_relative_angle_deg(rel)
+                        });
+                    session
+                        .flinch_timers
+                        .insert(victim_id.clone(), (*ev_tick, zone, dir));
+                }
             }
             RenderCombatEvent::Kill {
                 tick: ev_tick,

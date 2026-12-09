@@ -226,6 +226,21 @@ pub struct RenderPlayerState {
     /// Rounds left in the active weapon's clip (`m_iClip1`), used to pick `reload_empty`.
     #[serde(default)]
     pub active_weapon_ammo: Option<u32>,
+    /// Entity handle of the held weapon (`m_hActiveWeapon`), disambiguating same-item swaps.
+    #[serde(default)]
+    pub active_weapon_entity: Option<u64>,
+    /// Suppressor state (`m_bSilencerOn`) for M4A1-S / USP-S silencer animations.
+    #[serde(default)]
+    pub silencer_on: Option<bool>,
+    /// Grenade throw strength `[0, 1]` (`0` underhand, `0.5` mid, `1` overhand).
+    #[serde(default)]
+    pub throw_strength: Option<f32>,
+    /// Bolt-action cycle pending (`m_bNeedsBoltAction` for AWP / SSG 08).
+    #[serde(default)]
+    pub needs_bolt_action: bool,
+    /// Secondary fire input held (knife heavy stab, R8 fan).
+    #[serde(default)]
+    pub secondary_fire: bool,
     /// Grenade pin pulled (`m_bPinPulled`): drives the viewmodel `pullpin` -> `throw` sequence.
     #[serde(default)]
     pub pin_pulled: bool,
@@ -286,6 +301,11 @@ impl Default for RenderPlayerState {
             viewmodel_fov: None,
             reloading: false,
             active_weapon_ammo: None,
+            active_weapon_entity: None,
+            silencer_on: None,
+            throw_strength: None,
+            needs_bolt_action: false,
+            secondary_fire: false,
             pin_pulled: false,
             firing: false,
             planting: false,

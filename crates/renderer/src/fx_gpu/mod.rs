@@ -191,7 +191,7 @@ impl CombatFxSystem {
             mapped_at_creation: false,
         });
 
-        let casing_mesh = build_cylinder_mesh(device, 7, 0.25, 0.21, 1.16);
+        let casing_mesh = build_cylinder_mesh(device, 7, 0.14, 0.11, 0.68);
         let mag_mesh = build_box_mesh(device, Vec3::new(0.95, 3.1, 0.48));
         let debris_mesh = build_box_mesh(device, Vec3::new(1.0, 0.35, 0.85));
 

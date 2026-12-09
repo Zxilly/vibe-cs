@@ -35,8 +35,13 @@ pub struct PlayerActionSample {
 #[derive(Debug, Clone, PartialEq)]
 pub enum WeaponActionKind {
     Fire,
+    DualFire {
+        left: bool,
+    },
     Reload,
+    ReloadEmpty,
     Deploy,
+    GrenadePullpin,
     GrenadeThrow {
         underhand: bool,
     },
@@ -69,10 +74,38 @@ pub enum FlinchZone {
     Stomach,
 }
 
+/// Incoming hit direction relative to the victim's facing yaw (`08e0becc:playerPose.ts`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FlinchDirection {
+    #[default]
+    Front,
+    Rear,
+    Left,
+    Right,
+}
+
+impl FlinchDirection {
+    /// Classifies attacker azimuth relative to `victim_yaw_deg` into Front/Rear/Left/Right.
+    #[must_use]
+    pub fn from_relative_angle_deg(rel_deg: f32) -> Self {
+        let a = (rel_deg + 180.0).rem_euclid(360.0) - 180.0;
+        if a.abs() <= 45.0 {
+            Self::Front
+        } else if a.abs() >= 135.0 {
+            Self::Rear
+        } else if a > 0.0 {
+            Self::Left
+        } else {
+            Self::Right
+        }
+    }
+}
+
 /// Active damage flinch sample.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FlinchSample {
     pub zone: FlinchZone,
+    pub direction: FlinchDirection,
     pub age: f32,
 }
 

@@ -6,7 +6,7 @@ use vibe_cs_source_assets::{NativeActorProbes, NativeUtilitySprites};
 
 use crate::{
     actor_cosmetics_gpu::CharmInertiaTracker,
-    animation_rig::{FlinchZone, PlayerAnimManager, WeaponActionKind},
+    animation_rig::{FlinchDirection, FlinchZone, PlayerAnimManager, WeaponActionKind},
     camera::CameraRig,
     decals_gpu::WorldDecalSystem,
     fire_gpu::GroundFireSystem,
@@ -77,12 +77,16 @@ pub struct ViewportSession {
     pub(super) vm_motion: ViewmodelMotionState,
     /// Previous frame's first-person `muzzle_flash` attachment in world space (POV muzzle light).
     pub(super) pov_muzzle_world: Option<glam::Vec3>,
+    /// Previous frame's first-person `weapon_eject` / `shell_eject` attachment in world space.
+    pub(super) pov_eject_world: Option<glam::Mat4>,
     pub(super) vm_action: ViewmodelActionState,
     pub(super) vm_clock: ViewmodelClock,
-    /// Last seen `(active item, alive)` per third-person player, used to emit `Deploy`.
-    pub(super) third_person_loadout: HashMap<String, (Option<u16>, bool)>,
+    /// Last seen `(active item, active weapon entity, alive)` per third-person player for `Deploy`.
+    pub(super) third_person_loadout: HashMap<String, (Option<u16>, Option<u64>, bool)>,
     pub(super) action_timers: HashMap<String, (f64, WeaponActionKind)>,
-    pub(super) flinch_timers: HashMap<String, (f64, FlinchZone)>,
+    /// Per-player Dual Berettas shot parity (`true` = next shot uses left pistol).
+    pub(super) dual_shot_parity: HashMap<String, bool>,
+    pub(super) flinch_timers: HashMap<String, (f64, FlinchZone, FlinchDirection)>,
     pub(super) death_ticks: HashMap<String, f64>,
     /// Tracks which event ticks have already been fed into decals/holes/combat_fx so static frames don't re-emit.
     pub(super) last_emitted_event_tick: f64,
@@ -181,10 +185,12 @@ impl ViewportSession {
             last_processed_tick: None,
             vm_motion: ViewmodelMotionState::default(),
             pov_muzzle_world: None,
+            pov_eject_world: None,
             vm_action: ViewmodelActionState::default(),
             vm_clock: ViewmodelClock::default(),
             third_person_loadout: HashMap::new(),
             action_timers: HashMap::new(),
+            dual_shot_parity: HashMap::new(),
             flinch_timers: HashMap::new(),
             death_ticks: HashMap::new(),
             last_emitted_event_tick: f64::NEG_INFINITY,
@@ -253,6 +259,7 @@ impl ViewportSession {
         self.charm_inertia.clear();
         self.action_timers.clear();
         self.third_person_loadout.clear();
+        self.dual_shot_parity.clear();
         self.flinch_timers.clear();
         self.death_ticks.clear();
         self.last_emitted_event_tick = f64::NEG_INFINITY;

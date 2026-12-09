@@ -168,6 +168,7 @@ impl NativeSceneEngine {
         let round_num = snapshot.round_number;
         if let Some(session) = self.sessions.get_mut(viewport_id) {
             session.pov_muzzle_world = None;
+            session.pov_eject_world = None;
             if !is_pov {
                 session.vm_motion.reset();
             }
@@ -257,6 +258,58 @@ impl NativeSceneEngine {
             };
 
             if !hide_vm && self.anim_rig.is_some() {
+                // Always step the viewmodel action state machine even while FP arms/weapon models
+                // finish loading asynchronously so late cosmetic readiness never triggers a fake
+                // `draw` or drops fire events.
+                let last_fire_tick = snapshot
+                    .events
+                    .iter()
+                    .filter_map(|ev| match ev {
+                        RenderCombatEvent::Fire {
+                            tick: ev_tick,
+                            player_id,
+                            ..
+                        } if player_id == &pov_p.id && *ev_tick <= tick => Some(*ev_tick),
+                        _ => None,
+                    })
+                    .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |a| a.max(t))));
+                let (vm_now_sec, action_branch, action_age_sec) = {
+                    let rig = self.anim_rig.as_ref().expect("rig present");
+                    let session = self.sessions.get_mut(viewport_id).expect("session exists");
+                    let clip_duration = |branch: &str| -> Option<f32> {
+                        item_def
+                            .and_then(|id| rig.kit.weapon_by_item(id))
+                            .and_then(|w| w.viewmodel_actions.get(branch))
+                            .and_then(|name| rig.kit.action_clip(name))
+                            .map(|t| t.duration)
+                    };
+                    let vm_now_sec = session.vm_clock.now_sec(tick, tick_rate, elapsed_sec);
+                    let (branch, age) = session.vm_action.advance(
+                        &ViewmodelActionInput {
+                            item: item_def,
+                            weapon_entity: pov_p.active_weapon_entity,
+                            alive: pov_p.alive,
+                            firing: pov_p.firing,
+                            secondary_fire: pov_p.secondary_fire,
+                            reloading: pov_p.reloading,
+                            pin_pulled: pov_p.pin_pulled,
+                            planting: pov_p.planting,
+                            silencer_on: pov_p.silencer_on,
+                            throw_strength: pov_p.throw_strength,
+                            needs_bolt_action: pov_p.needs_bolt_action,
+                            ammo: pov_p.active_weapon_ammo,
+                            round: round_num,
+                            position: pov_p.position,
+                            tick,
+                            tick_rate,
+                            last_fire_tick,
+                            now_sec: vm_now_sec,
+                        },
+                        clip_duration,
+                    );
+                    (vm_now_sec, branch, age)
+                };
+
                 pov_arms_ref = self.resolve_player_agent(pov_p, true);
                 pov_wpn_ref = self.resolve_weapon_model(
                     pov_p.weapon.as_deref(),
@@ -294,30 +347,6 @@ impl NativeSceneEngine {
                                 .unwrap_or(CLASSIC_VIEWMODEL_PROFILE.fov),
                             ..CLASSIC_VIEWMODEL_PROFILE
                         };
-                        let clip_duration = |branch: &str| -> Option<f32> {
-                            item_def
-                                .and_then(|id| rig.kit.weapon_by_item(id))
-                                .and_then(|w| w.viewmodel_actions.get(branch))
-                                .and_then(|name| rig.kit.action_clip(name))
-                                .map(|t| t.duration)
-                        };
-                        // Demo-tick clock: (tick - start_tick) / tick_rate, frozen while paused and
-                        // rewound on backward seeks; wall clock only while the tick is static/unavailable.
-                        let vm_now_sec = session.vm_clock.now_sec(tick, tick_rate, elapsed_sec);
-                        let (action_branch, action_age_sec) = session.vm_action.advance(
-                            &ViewmodelActionInput {
-                                item: item_def,
-                                alive: pov_p.alive,
-                                firing: pov_p.firing,
-                                reloading: pov_p.reloading,
-                                pin_pulled: pov_p.pin_pulled,
-                                ammo: pov_p.active_weapon_ammo,
-                                round: round_num,
-                                position: pov_p.position,
-                                now_sec: vm_now_sec,
-                            },
-                            clip_duration,
-                        );
                         let camera_to_world = cam.view.inverse();
                         let charm_impulses = session.charm_inertia.impulses_for_player(&pov_p.id);
                         let vm_in = ViewmodelFrameInput {
@@ -359,6 +388,11 @@ impl NativeSceneEngine {
                             .muzzle_attachment_eye
                             .filter(|_| visible)
                             .map(|m| camera_to_world.transform_point3(m.w_axis.truncate()));
+                        session.pov_eject_world = session
+                            .viewmodel
+                            .shell_eject_attachment_eye
+                            .filter(|_| visible)
+                            .map(|m| camera_to_world * m);
                     }
                 }
             }

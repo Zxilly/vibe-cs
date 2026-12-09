@@ -58,36 +58,61 @@ impl ViewmodelWeaponFamily {
     }
 }
 
+const fn is_staged_shotgun(item: Option<u16>) -> bool {
+    matches!(item, Some(25 | 29 | 35))
+}
+
+fn is_idle_branch(branch: &str) -> bool {
+    matches!(branch, "idle" | "idle_slide_back")
+}
+
 /// Per-frame POV inputs for [`ViewmodelActionState::advance`].
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ViewmodelActionInput {
     pub(super) item: Option<u16>,
+    pub(super) weapon_entity: Option<u64>,
     pub(super) alive: bool,
     pub(super) firing: bool,
+    pub(super) secondary_fire: bool,
     pub(super) reloading: bool,
     pub(super) pin_pulled: bool,
+    pub(super) planting: bool,
+    pub(super) silencer_on: Option<bool>,
+    pub(super) throw_strength: Option<f32>,
+    pub(super) needs_bolt_action: bool,
     pub(super) ammo: Option<u32>,
     pub(super) round: Option<u32>,
     pub(super) position: [f32; 3],
+    pub(super) tick: f64,
+    pub(super) tick_rate: f64,
+    /// Latest `RenderCombatEvent::Fire` tick (`<= tick`) for the POV player, driving exact
+    /// per-shot retriggering during full-auto sprays and direct timeline scrubs.
+    pub(super) last_fire_tick: Option<f64>,
     pub(super) now_sec: f64,
 }
 
-/// Per-viewport first-person viewmodel action state machine (port of the web
-/// `viewmodelMotionAt` / `prepareViewmodelActions` scheduling). Plays `draw` on weapon switch,
-/// respawn, round change, teleport and backward seek; `reload`/`reload_empty` on reload edges;
-/// `shoot`/`shoot_empty` (guns, bolt-action without mid-cycle retrigger), `light_miss` (knives),
-/// `pullpin` -> `throw_overhand` (grenades) on fire/pin edges; then loops `idle`.
+/// Per-viewport first-person viewmodel action state machine aligned with CS2 `viewmodel_*.vnmgraph`.
+/// Plays `draw` only on real in-play weapon switches or respawns (never on cold start or scrub),
+/// retriggers `shoot` / Dual Berettas alternation on every `Fire` event tick during full-auto
+/// sprays, handles staged shotgun reloads, silencer attach/detach, grenade pullpin/charge/throw,
+/// C4 plant, knife primary/secondary swings, and empty slide-back idle.
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct ViewmodelActionState {
     initialized: bool,
     item: Option<u16>,
+    weapon_entity: Option<u64>,
     branch: &'static str,
     start_sec: f64,
     last_sec: f64,
+    last_fire_tick: Option<f64>,
     was_firing: bool,
     was_reloading: bool,
     was_pin_pulled: bool,
+    was_planting: bool,
     was_alive: bool,
+    was_silencer_on: Option<bool>,
+    last_ammo: Option<u32>,
+    dual_left: bool,
     round: Option<u32>,
     position: [f32; 3],
 }
@@ -112,9 +137,120 @@ impl ViewmodelActionState {
             .unwrap_or(candidates[candidates.len() - 1])
     }
 
-    fn start(&mut self, branch: &'static str, now: f64) {
+    fn pick_idle(
+        input: &ViewmodelActionInput,
+        clip_duration: &impl Fn(&str) -> Option<f32>,
+    ) -> &'static str {
+        if input.ammo == Some(0) && clip_duration("idle_slide_back").is_some() {
+            "idle_slide_back"
+        } else {
+            "idle"
+        }
+    }
+
+    fn pick_charge(
+        throw_strength: Option<f32>,
+        clip_duration: &impl Fn(&str) -> Option<f32>,
+    ) -> &'static str {
+        match throw_strength {
+            Some(s) if s < 0.35 => Self::pick(clip_duration, &["throwcharge_low", "pullpin"]),
+            Some(s) if s < 0.72 => Self::pick(clip_duration, &["throwcharge_mid", "pullpin"]),
+            _ => Self::pick(clip_duration, &["throwcharge_high", "pullpin"]),
+        }
+    }
+
+    fn pick_reload(
+        input: &ViewmodelActionInput,
+        clip_duration: &impl Fn(&str) -> Option<f32>,
+    ) -> &'static str {
+        if is_staged_shotgun(input.item) {
+            return Self::pick(clip_duration, &["reload_start", "reload"]);
+        }
+        if input.silencer_on == Some(true) && clip_duration("reload_silent").is_some() {
+            return "reload_silent";
+        }
+        if input.ammo == Some(0) {
+            return Self::pick(clip_duration, &["reload_empty", "reload"]);
+        }
+        "reload"
+    }
+
+    fn pick_shoot(
+        input: &ViewmodelActionInput,
+        dual_left: bool,
+        clip_duration: &impl Fn(&str) -> Option<f32>,
+    ) -> &'static str {
+        match ViewmodelWeaponFamily::of(input.item) {
+            ViewmodelWeaponFamily::Grenade => {
+                if input.throw_strength.is_some_and(|s| s < 0.35) {
+                    Self::pick(clip_duration, &["throw_underhand", "throw_overhand", "throw"])
+                } else {
+                    Self::pick(clip_duration, &["throw_overhand", "throw_underhand", "throw"])
+                }
+            }
+            ViewmodelWeaponFamily::Knife => {
+                if input.secondary_fire {
+                    Self::pick(clip_duration, &["heavy_miss", "heavy_hit", "light_miss", "shoot"])
+                } else {
+                    Self::pick(clip_duration, &["light_miss", "light_hit", "shoot"])
+                }
+            }
+            ViewmodelWeaponFamily::Gun | ViewmodelWeaponFamily::BoltAction => {
+                if input.item == Some(2) {
+                    if input.ammo == Some(0) {
+                        if dual_left {
+                            Self::pick(clip_duration, &["shoot_leftlast", "shoot_left", "shoot"])
+                        } else {
+                            Self::pick(clip_duration, &["shoot_rightlast", "shoot_right", "shoot"])
+                        }
+                    } else if dual_left {
+                        Self::pick(clip_duration, &["shoot_left", "shoot"])
+                    } else {
+                        Self::pick(clip_duration, &["shoot_right", "shoot"])
+                    }
+                } else if input.ammo == Some(0) {
+                    Self::pick(clip_duration, &["shoot_empty", "shoot"])
+                } else {
+                    "shoot"
+                }
+            }
+        }
+    }
+
+    fn start(&mut self, branch: &'static str, at_sec: f64) {
         self.branch = branch;
-        self.start_sec = now;
+        self.start_sec = at_sec;
+    }
+
+    fn fire_age_sec(input: &ViewmodelActionInput, fire_tick: f64) -> f64 {
+        let rate = if input.tick_rate.is_finite() && input.tick_rate > 0.0 {
+            input.tick_rate
+        } else {
+            64.0
+        };
+        ((input.tick - fire_tick) / rate).max(0.0)
+    }
+
+    fn set_baseline(&mut self, input: &ViewmodelActionInput, branch: &'static str, start_sec: f64) {
+        *self = Self {
+            initialized: true,
+            item: input.item,
+            weapon_entity: input.weapon_entity,
+            branch,
+            start_sec,
+            last_sec: input.now_sec,
+            last_fire_tick: input.last_fire_tick,
+            was_firing: input.firing,
+            was_reloading: input.reloading,
+            was_pin_pulled: input.pin_pulled,
+            was_planting: input.planting,
+            was_alive: input.alive,
+            was_silencer_on: input.silencer_on,
+            last_ammo: input.ammo,
+            dual_left: false,
+            round: input.round,
+            position: input.position,
+        };
     }
 
     pub(super) fn advance(
@@ -128,123 +264,234 @@ impl ViewmodelActionState {
             input.position[1] - self.position[1],
             input.position[2] - self.position[2],
         ];
-        let teleported =
-            (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > Self::TELEPORT_DISTANCE;
-        let redeploy = !self.initialized
-            || self.item != input.item
+        let teleported = self.initialized
+            && (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() > Self::TELEPORT_DISTANCE;
+        let reset_to_live = !self.initialized
             || now + Self::SEEK_BACK_TOLERANCE_SEC < self.last_sec
-            || (input.alive && !self.was_alive)
             || (input.round.is_some() && self.round.is_some() && input.round != self.round)
             || teleported;
-        if redeploy {
-            *self = Self {
-                initialized: true,
-                item: input.item,
-                branch: "draw",
-                start_sec: now,
-                last_sec: now,
-                was_firing: input.firing,
-                was_reloading: input.reloading,
-                was_pin_pulled: input.pin_pulled,
-                was_alive: input.alive,
-                round: input.round,
-                position: input.position,
-            };
+        let entity_switched = input.weapon_entity.is_some()
+            && self.weapon_entity.is_some()
+            && self.weapon_entity != input.weapon_entity;
+        let redeploy = !reset_to_live
+            && ((input.alive && !self.was_alive)
+                || self.item != input.item
+                || entity_switched);
+
+        if reset_to_live {
+            self.reset_into_live_state(input, &clip_duration);
+        } else if redeploy {
+            self.set_baseline(input, "draw", now);
         } else {
             self.trigger(input, &clip_duration);
         }
+
         self.was_firing = input.firing;
         self.was_reloading = input.reloading;
         self.was_pin_pulled = input.pin_pulled;
+        self.was_planting = input.planting;
         self.was_alive = input.alive;
+        self.was_silencer_on = input.silencer_on;
+        self.last_ammo = input.ammo;
         self.round = input.round;
         self.position = input.position;
         self.last_sec = now;
 
-        let age = (now - self.start_sec).max(0.0) as f32;
-        if self.branch != "idle" {
-            let dur = clip_duration(self.branch).unwrap_or(Self::FALLBACK_ACTION_SEC);
-            if age >= dur {
-                if self.branch == "pullpin" && input.pin_pulled {
-                    // Hold the cocked grenade on the last pullpin frame until release.
-                    return ("pullpin", dur);
-                }
-                self.branch = "idle";
-            }
-        }
-        if self.branch == "idle" {
-            let idle_dur = f64::from(clip_duration("idle").unwrap_or(0.0));
-            let idle_age = if idle_dur > 1e-3 {
-                now.rem_euclid(idle_dur)
-            } else {
-                now.max(0.0)
-            };
-            return ("idle", idle_age as f32);
-        }
-        (self.branch, age)
+        self.resolve_output(input, &clip_duration)
     }
 
-    /// Starts one-shot branches on reload / fire / pin edges.
+    /// Initializes cleanly on cold start, backward seek, round change, or teleport directly into
+    /// the live pose (active shot/reload/pullpin/plant or idle) without playing a fake `draw`.
+    fn reset_into_live_state(
+        &mut self,
+        input: &ViewmodelActionInput,
+        clip_duration: &impl Fn(&str) -> Option<f32>,
+    ) {
+        let now = input.now_sec;
+        let mut branch = Self::pick_idle(input, clip_duration);
+        let mut start_sec = now;
+
+        if input.reloading {
+            branch = Self::pick_reload(input, clip_duration);
+        } else if input.planting && input.item == Some(49) {
+            branch = Self::pick(clip_duration, &["plant", "idle"]);
+        } else if input.pin_pulled
+            && ViewmodelWeaponFamily::of(input.item) == ViewmodelWeaponFamily::Grenade
+        {
+            branch = Self::pick_charge(input.throw_strength, clip_duration);
+            if branch == "pullpin" {
+                start_sec =
+                    now - f64::from(clip_duration("pullpin").unwrap_or(Self::FALLBACK_ACTION_SEC));
+            }
+        } else if let Some(ft) = input.last_fire_tick {
+            let fire_age = Self::fire_age_sec(input, ft);
+            let shoot = Self::pick_shoot(input, false, clip_duration);
+            let dur = f64::from(clip_duration(shoot).unwrap_or(Self::FALLBACK_ACTION_SEC));
+            if fire_age < dur {
+                branch = shoot;
+                start_sec = now - fire_age;
+            }
+        }
+
+        self.set_baseline(input, branch, start_sec);
+    }
+
+    /// Starts or advances one-shot branches on fire events, reload, silencer, plant, or pin edges.
     fn trigger(
         &mut self,
         input: &ViewmodelActionInput,
         clip_duration: &impl Fn(&str) -> Option<f32>,
     ) {
         let now = input.now_sec;
-        let age = (now - self.start_sec) as f32;
-        let finished = self.branch == "idle"
+        let age = (now - self.start_sec).max(0.0) as f32;
+        let finished = is_idle_branch(self.branch)
             || age >= clip_duration(self.branch).unwrap_or(Self::FALLBACK_ACTION_SEC);
-        let fire_edge = input.firing && !self.was_firing;
+
+        // Silencer attach / detach edge on the same weapon (M4A1-S, USP-S).
+        if let (Some(prev_sil), Some(cur_sil)) = (self.was_silencer_on, input.silencer_on)
+            && prev_sil != cur_sil
+        {
+            let branch = if cur_sil { "silencer_attach" } else { "silencer_detach" };
+            if clip_duration(branch).is_some() {
+                self.start(branch, now);
+                return;
+            }
+        }
+
+        // Reload start & staged shotgun shell-by-shell loop / exit.
         if input.reloading && !self.was_reloading {
-            let branch = if input.ammo == Some(0) {
-                Self::pick(clip_duration, &["reload_empty", "reload"])
-            } else {
-                "reload"
-            };
-            self.start(branch, now);
+            self.start(Self::pick_reload(input, clip_duration), now);
             return;
         }
+        if is_staged_shotgun(input.item) {
+            if input.reloading
+                && self.branch == "reload_loop"
+                && input.ammo.zip(self.last_ammo).is_some_and(|(cur, prev)| cur > prev)
+            {
+                self.start("reload_loop", now);
+                return;
+            }
+            if !input.reloading
+                && self.was_reloading
+                && matches!(self.branch, "reload_start" | "reload_loop")
+            {
+                self.start(Self::pick(clip_duration, &["reload_end", "idle"]), now);
+                return;
+            }
+        }
+
+        // C4 planting animation.
+        if input.item == Some(49) && input.planting && !self.was_planting {
+            self.start(Self::pick(clip_duration, &["plant", "idle"]), now);
+            return;
+        }
+
+        // Authoritative Fire event: retriggers every shot of a full-auto spray at exact tick age.
+        if let Some(ft) = input.last_fire_tick
+            && self.last_fire_tick.is_none_or(|prev| ft > prev + 1e-4)
+        {
+            self.last_fire_tick = Some(ft);
+            if input.item == Some(2) {
+                self.dual_left = !self.dual_left;
+            }
+            let fire_start = now - Self::fire_age_sec(input, ft);
+            let branch = Self::pick_shoot(input, self.dual_left, clip_duration);
+            self.start(branch, fire_start);
+            return;
+        }
+
+        let fire_edge = input.firing && !self.was_firing;
         let reload_busy = self.branch.starts_with("reload") && !finished;
         match ViewmodelWeaponFamily::of(input.item) {
             ViewmodelWeaponFamily::Grenade => {
-                let throwing = self.branch.starts_with("throw") && !finished;
+                let throwing = self.branch.starts_with("throw_") && !finished;
                 if input.pin_pulled && !self.was_pin_pulled {
                     self.start("pullpin", now);
-                } else if !throwing
-                    && ((!input.pin_pulled && self.was_pin_pulled) || fire_edge)
-                {
-                    self.start(
-                        Self::pick(clip_duration, &["throw_overhand", "throw"]),
-                        now,
-                    );
+                } else if !throwing && ((!input.pin_pulled && self.was_pin_pulled) || fire_edge) {
+                    let branch = Self::pick_shoot(input, false, clip_duration);
+                    self.start(branch, now);
                 }
             }
             ViewmodelWeaponFamily::Knife => {
                 if fire_edge || (input.firing && finished) {
-                    self.start(
-                        Self::pick(clip_duration, &["light_miss", "light_hit", "shoot"]),
-                        now,
-                    );
+                    let branch = Self::pick_shoot(input, false, clip_duration);
+                    self.start(branch, now);
                 }
             }
             family @ (ViewmodelWeaponFamily::Gun | ViewmodelWeaponFamily::BoltAction) => {
+                if input.last_fire_tick.is_some() {
+                    return;
+                }
                 let shooting = self.branch.starts_with("shoot");
-                // Bolt-action shoot clips include the bolt cycle: never restart them mid-cycle.
-                let bolt_blocked =
-                    family == ViewmodelWeaponFamily::BoltAction && shooting && !finished;
+                let bolt_blocked = family == ViewmodelWeaponFamily::BoltAction
+                    && ((shooting && !finished) || input.needs_bolt_action);
                 if input.firing
                     && !reload_busy
                     && !bolt_blocked
                     && (fire_edge || (shooting && finished))
                 {
-                    let branch = if input.ammo == Some(0) {
-                        Self::pick(clip_duration, &["shoot_empty", "shoot"])
-                    } else {
-                        "shoot"
-                    };
+                    if input.item == Some(2) {
+                        self.dual_left = !self.dual_left;
+                    }
+                    let branch = Self::pick_shoot(input, self.dual_left, clip_duration);
                     self.start(branch, now);
                 }
             }
         }
+    }
+
+    fn resolve_output(
+        &mut self,
+        input: &ViewmodelActionInput,
+        clip_duration: &impl Fn(&str) -> Option<f32>,
+    ) -> (&'static str, f32) {
+        let now = input.now_sec;
+        let age = (now - self.start_sec).max(0.0) as f32;
+        if !is_idle_branch(self.branch) {
+            let dur = clip_duration(self.branch).unwrap_or(Self::FALLBACK_ACTION_SEC);
+            if self.branch.starts_with("throwcharge_") {
+                if input.pin_pulled {
+                    let charge = Self::pick_charge(input.throw_strength, clip_duration);
+                    if charge != self.branch {
+                        self.start(charge, now);
+                        return (self.branch, 0.0);
+                    }
+                    return (self.branch, age.min(dur));
+                }
+                self.start(Self::pick_idle(input, clip_duration), now);
+            } else if age >= dur {
+                if self.branch == "pullpin" && input.pin_pulled {
+                    let charge = Self::pick_charge(input.throw_strength, clip_duration);
+                    if charge != "pullpin" {
+                        self.start(charge, now);
+                        return (self.branch, 0.0);
+                    }
+                    return ("pullpin", dur);
+                }
+                if self.branch == "reload_start" && input.reloading && is_staged_shotgun(input.item) {
+                    self.start(Self::pick(clip_duration, &["reload_loop", "reload"]), now);
+                    return (self.branch, 0.0);
+                }
+                if self.branch == "plant" && input.planting {
+                    return ("plant", dur);
+                }
+                self.start(Self::pick_idle(input, clip_duration), now);
+            }
+        }
+        if is_idle_branch(self.branch) {
+            let idle_branch = Self::pick_idle(input, clip_duration);
+            if idle_branch != self.branch {
+                self.start(idle_branch, now);
+            }
+            let idle_dur = f64::from(clip_duration(self.branch).unwrap_or(0.0));
+            let elapsed = (now - self.start_sec).max(0.0);
+            let idle_age = if idle_dur > 1e-3 {
+                elapsed.rem_euclid(idle_dur)
+            } else {
+                elapsed
+            };
+            return (self.branch, idle_age as f32);
+        }
+        (self.branch, age)
     }
 }

@@ -33,6 +33,9 @@ pub(super) struct ClassClipSet {
     pub(super) run_stride: Option<f32>,
     pub(super) crouch_stride: Option<f32>,
     pub(super) actions: HashMap<NativeMotion, usize>,
+    pub(super) takeoff_clip: Option<String>,
+    pub(super) land_clip: Option<String>,
+    pub(super) ladder_clips: [Option<String>; 6],
 }
 
 /// Prepared immutable Animgraph2 rig built once from a [`NativeAnimationKit`].
@@ -65,10 +68,8 @@ pub struct AnimRig {
     pub(super) deltas_by_name: HashMap<String, usize>,
     pub(super) weapons_by_item: HashMap<u16, usize>,
     pub(super) weapons_by_name: HashMap<String, usize>,
-    pub(super) takeoff_clip: Option<String>,
-    pub(super) land_clip: Option<String>,
-    pub(super) ladder_clips: [Option<String>; 6],
-    pub(super) flinch_clips: [Option<String>; 3],
+    /// Directional flinch clips: `[Head, Chest, Stomach][Front, Rear, Left, Right]`.
+    pub(super) flinch_clips: [[Option<String>; 4]; 3],
 }
 
 impl AnimRig {
@@ -124,8 +125,29 @@ impl AnimRig {
             })
             .collect();
 
+        let find_action_exact_or_prefix = |exact: &str, fallback_prefix: &str| -> Option<String> {
+            kit.action_clips
+                .keys()
+                .find(|k| k.eq_ignore_ascii_case(exact))
+                .or_else(|| {
+                    kit.action_clips
+                        .keys()
+                        .find(|k| k.starts_with(fallback_prefix))
+                })
+                .cloned()
+        };
+        let ladder_branches = [
+            "ladder_facing_slow",
+            "ladder_facing_fast",
+            "ladder_facing_crouch",
+            "ladder_back_slow",
+            "ladder_back_fast",
+            "ladder_back_crouch",
+        ];
+
         let mut classes = HashMap::new();
         for class in NativePoseClass::ALL {
+            let class_name = class.name();
             let find_clip = |motion: NativeMotion, dir: Option<NativeDirection>| -> Option<usize> {
                 kit.class_clips
                     .iter()
@@ -182,6 +204,21 @@ impl AnimRig {
                 }
             }
 
+            let takeoff_clip = find_action_exact_or_prefix(
+                &format!("jump_additive_start_{class_name}"),
+                "jump_additive_start",
+            );
+            let land_clip = find_action_exact_or_prefix(
+                &format!("jump_additive_land_{class_name}"),
+                "jump_additive_land",
+            );
+            let ladder_clips = std::array::from_fn(|i| {
+                find_action_exact_or_prefix(
+                    &format!("{}_{class_name}", ladder_branches[i]),
+                    ladder_branches[i],
+                )
+            });
+
             classes.insert(
                 class,
                 ClassClipSet {
@@ -196,6 +233,9 @@ impl AnimRig {
                     run_stride: gait_stride(run),
                     crouch_stride: gait_stride(crouch),
                     actions,
+                    takeoff_clip,
+                    land_clip,
+                    ladder_clips,
                 },
             );
         }
@@ -219,29 +259,15 @@ impl AnimRig {
             .map(|(i, w)| (w.name.to_ascii_lowercase(), i))
             .collect();
 
-        let find_action = |prefix: &str| -> Option<String> {
-            kit.action_clips
-                .keys()
-                .find(|k| k.eq_ignore_ascii_case(prefix) || k.starts_with(prefix))
-                .cloned()
-        };
-
-        let takeoff_clip = find_action("jump_additive_start");
-        let land_clip = find_action("jump_additive_land");
-        let ladder_branches = [
-            "ladder_facing_slow",
-            "ladder_facing_fast",
-            "ladder_facing_crouch",
-            "ladder_back_slow",
-            "ladder_back_fast",
-            "ladder_back_crouch",
-        ];
-        let ladder_clips = std::array::from_fn(|i| find_action(ladder_branches[i]));
-        let flinch_clips = [
-            find_action("flinch_head"),
-            find_action("flinch_chest"),
-            find_action("flinch_stomach"),
-        ];
+        let flinch_zones = ["flinch_head", "flinch_chest", "flinch_stomach"];
+        let flinch_suffixes = ["", "_rear", "_left", "_right"];
+        let flinch_clips = std::array::from_fn(|z| {
+            let base = flinch_zones[z];
+            std::array::from_fn(|d| {
+                let exact = format!("{base}{}", flinch_suffixes[d]);
+                find_action_exact_or_prefix(&exact, base)
+            })
+        });
 
         let mut foot_bones = Vec::new();
         for name in ["ball_l", "ball_r", "toe_l", "toe_r"] {
@@ -305,9 +331,6 @@ impl AnimRig {
             deltas_by_name,
             weapons_by_item,
             weapons_by_name,
-            takeoff_clip,
-            land_clip,
-            ladder_clips,
             flinch_clips,
         };
         rig.calibrate_dual_grips();

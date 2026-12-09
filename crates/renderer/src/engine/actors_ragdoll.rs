@@ -3,7 +3,7 @@
 
 use crate::{
     animation_rig::{
-        AnimRig, FlinchSample, WeaponActionKind, WeaponActionSample,
+        AnimRig, FlinchSample, PlayerAnimManager, WeaponActionKind, WeaponActionSample,
         third_person_action_window_sec,
     },
     ragdoll::{CorpsePose, RagdollHitZone, RagdollSurfaceQuery, ragdoll_impact},
@@ -135,6 +135,29 @@ pub(super) fn update_player_ragdoll(
             .unwrap_or(player.position[2]);
         let surface_dyn: Option<&dyn RagdollSurfaceQuery> =
             bvh_surface.map(|s| s as &dyn RagdollSurfaceQuery);
+        // Launch the ragdoll from the player's actual last live skeleton pose (preserving crouch,
+        // strafe, aim, and weapon grip) instead of snapping to the standing bind A-pose.
+        let (launch_local, launch_yaw) =
+            if let Some((live_local, live_body_yaw)) = session.anim_manager.last_live_pose(&player.id)
+            {
+                (live_local.to_vec(), live_body_yaw)
+            } else {
+                let item = player
+                    .weapon_item_def
+                    .and_then(|v| u16::try_from(v).ok())
+                    .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def));
+                (
+                    PlayerAnimManager::fallback_live_pose(
+                        rig,
+                        item,
+                        player.weapon.as_deref(),
+                        player.duck,
+                        death_yaw,
+                        player.pitch,
+                    ),
+                    death_yaw,
+                )
+            };
         Some(
             session
                 .ragdoll_manager
@@ -142,9 +165,9 @@ pub(super) fn update_player_ragdoll(
                     &player.id,
                     rag_rig,
                     world_skel,
-                    &world_skel.bind,
+                    &launch_local,
                     player.position,
-                    death_yaw,
+                    launch_yaw,
                     death_tick,
                     tick_rate,
                     vel,
@@ -174,12 +197,16 @@ pub(super) fn resolve_player_action_and_flinch(
         .weapon_item_def
         .and_then(|v| u16::try_from(v).ok())
         .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def));
-    if let Some((prev_item, prev_alive)) = session
+    let entity_now = player.active_weapon_entity;
+    if let Some((prev_item, prev_entity, prev_alive)) = session
         .third_person_loadout
-        .insert(player.id.clone(), (item_now, player.alive))
+        .insert(player.id.clone(), (item_now, entity_now, player.alive))
     {
         let respawned = player.alive && !prev_alive;
-        let switched = player.alive && item_now.is_some() && prev_item != item_now;
+        let entity_changed =
+            entity_now.is_some() && prev_entity.is_some() && prev_entity != entity_now;
+        let switched =
+            player.alive && item_now.is_some() && (prev_item != item_now || entity_changed);
         if respawned || switched {
             session
                 .action_timers
@@ -187,30 +214,56 @@ pub(super) fn resolve_player_action_and_flinch(
         }
     }
     let w_act = if player.reloading {
-        // Reload edge: restart the clock unless a reload timer is already running
-        // (an older fire/deploy timer must not become the reload start tick).
-        let start_t = if let Some((t, WeaponActionKind::Reload)) =
+        let (start_t, kind) = if let Some((
+            t,
+            k @ (WeaponActionKind::Reload | WeaponActionKind::ReloadEmpty),
+        )) = session.action_timers.get(&player.id)
+        {
+            (*t, k.clone())
+        } else {
+            let k = if player.active_weapon_ammo == Some(0) {
+                WeaponActionKind::ReloadEmpty
+            } else {
+                WeaponActionKind::Reload
+            };
+            session
+                .action_timers
+                .insert(player.id.clone(), (tick, k.clone()));
+            (tick, k)
+        };
+        Some(WeaponActionSample {
+            kind,
+            age: ((tick - start_t) / tick_rate).max(0.0) as f32,
+            remaining: f32::INFINITY,
+            hold: false,
+        })
+    } else if player.pin_pulled {
+        let start_t = if let Some((t, WeaponActionKind::GrenadePullpin)) =
             session.action_timers.get(&player.id)
         {
             *t
         } else {
             session
                 .action_timers
-                .insert(player.id.clone(), (tick, WeaponActionKind::Reload));
+                .insert(player.id.clone(), (tick, WeaponActionKind::GrenadePullpin));
             tick
         };
         Some(WeaponActionSample {
-            kind: WeaponActionKind::Reload,
+            kind: WeaponActionKind::GrenadePullpin,
             age: ((tick - start_t) / tick_rate).max(0.0) as f32,
             remaining: f32::INFINITY,
-            hold: false,
+            hold: true,
         })
     } else {
         if matches!(
             session.action_timers.get(&player.id),
-            Some((_, WeaponActionKind::Reload))
+            Some((
+                _,
+                WeaponActionKind::Reload
+                    | WeaponActionKind::ReloadEmpty
+                    | WeaponActionKind::GrenadePullpin
+            ))
         ) {
-            // Reload finished/cancelled: the next reload edge must start a fresh clock.
             session.action_timers.remove(&player.id);
         }
         let timed = session
@@ -226,9 +279,15 @@ pub(super) fn resolve_player_action_and_flinch(
                 })
             });
         timed.or_else(|| {
-            player.firing.then_some(WeaponActionSample {
+            if !player.firing {
+                return None;
+            }
+            session
+                .action_timers
+                .insert(player.id.clone(), (tick, WeaponActionKind::Fire));
+            Some(WeaponActionSample {
                 kind: WeaponActionKind::Fire,
-                age: 0.02,
+                age: 0.0,
                 remaining: f32::INFINITY,
                 hold: false,
             })
@@ -237,9 +296,13 @@ pub(super) fn resolve_player_action_and_flinch(
     let fl = session
         .flinch_timers
         .get(&player.id)
-        .and_then(|(ev_t, zone)| {
+        .and_then(|(ev_t, zone, direction)| {
             let age = ((tick - *ev_t) / tick_rate).max(0.0) as f32;
-            (age < 0.45).then_some(FlinchSample { zone: *zone, age })
+            (age < 0.45).then_some(FlinchSample {
+                zone: *zone,
+                direction: *direction,
+                age,
+            })
         });
     (w_act, fl)
 }

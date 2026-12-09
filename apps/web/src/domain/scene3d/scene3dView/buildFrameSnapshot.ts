@@ -23,7 +23,7 @@ import type {
   NativeUtilityState,
 } from '../nativeScene3d';
 import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from '../types';
-import { lerpAngleDeg, sampleCameraAtTick, SCENE3D_MODES } from './cameraMath';
+import { centeredVelocity, lerpAngleDeg, sampleCameraAtTick, SCENE3D_MODES } from './cameraMath';
 import { droppedWeaponsAtTick, type RoundDropSchedule } from './droppedWeapons';
 import {
   buildActiveTracers,
@@ -105,11 +105,13 @@ export function buildFrameSnapshot({
 
   if (frames.length > 0) {
     const idx = Math.max(0, frameIndexAtTick(frames, tick));
+    const framePrev = idx > 0 ? frames[idx - 1]! : null;
     const frameA = frames[idx]!;
     const frameB = frames[Math.min(frames.length - 1, idx + 1)]!;
     const span = frameB.tick - frameA.tick;
     const alpha = span > 0 ? Math.max(0, Math.min(1, (tick - frameA.tick) / span)) : 0;
     const dtSec = span > 0 ? span / safeTickRate : 0;
+    const prevPlayersById = framePrev !== null ? new Map(framePrev.players.map((p) => [p.id, p])) : null;
     const nextPlayersById = new Map(frameB.players.map((p) => [p.id, p]));
     const firingPlayers = new Set<string>();
     const playerTeams = new Map<string, string>();
@@ -135,14 +137,16 @@ export function buildFrameSnapshot({
       const team = p.side === 'CT' || p.side === 'T' ? p.side : p.team;
       playerTeams.set(p.id, team);
 
-      const velocity: readonly [number, number, number] =
-        next !== undefined && next.alive === p.alive && dtSec > 1e-4
-          ? [
-            (next.position[0] - p.position[0]) / dtSec,
-            (next.position[1] - p.position[1]) / dtSec,
-            (next.position[2] - p.position[2]) / dtSec,
-          ]
-          : [0, 0, 0];
+      // Centered two-segment velocity avoids piecewise jumps every 8 ticks.
+      const prev = prevPlayersById?.get(p.id);
+      const prevDt = framePrev !== null ? (frameA.tick - framePrev.tick) / safeTickRate : 0;
+      const velocity = centeredVelocity(
+        p.position,
+        prev !== undefined && prev.alive === p.alive ? prev.position : null,
+        next !== undefined && next.alive === p.alive ? next.position : null,
+        prevDt,
+        dtSec,
+      );
 
       const motion = p.motion;
       const inv = p.inventory;
@@ -230,6 +234,11 @@ export function buildFrameSnapshot({
         reloading: motion?.reloading ?? false,
         firing: firingPlayers.has(p.id),
         activeWeaponAmmo: motion?.active_weapon_ammo ?? null,
+        activeWeaponEntity: motion?.active_weapon_entity ?? null,
+        silencerOn: motion?.silencer_on ?? null,
+        throwStrength: motion?.throw_strength ?? null,
+        needsBoltAction: motion?.needs_bolt_action ?? false,
+        secondaryFire: p.input?.secondary_fire ?? false,
         pinPulled: motion?.pin_pulled ?? false,
         planting: motion?.planting ?? false,
         defusing: motion?.defusing ?? false,

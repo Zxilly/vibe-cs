@@ -66,6 +66,10 @@ impl PoseAccum {
     }
 
     pub(super) fn finalize(self) -> Vec<NativeBoneTransform> {
+        self.finalize_pose(false)
+    }
+
+    pub(super) fn finalize_pose(self, additive: bool) -> Vec<NativeBoneTransform> {
         let inv_w = if self.total_weight > 1e-5 {
             1.0 / self.total_weight
         } else {
@@ -81,6 +85,7 @@ impl PoseAccum {
                 } else {
                     [0.0, 0.0, 0.0, 1.0]
                 };
+                let raw_scale = self.s[i] * inv_w;
                 NativeBoneTransform {
                     rotation: rot,
                     translation: [
@@ -88,7 +93,7 @@ impl PoseAccum {
                         self.t[i][1] * inv_w,
                         self.t[i][2] * inv_w,
                     ],
-                    scale: (self.s[i] * inv_w).max(1e-3),
+                    scale: if additive { raw_scale } else { raw_scale.max(1e-3) },
                 }
             })
             .collect()

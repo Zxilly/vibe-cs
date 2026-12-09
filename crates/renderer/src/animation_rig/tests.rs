@@ -436,3 +436,45 @@ fn held_weapon_mount_prefers_secondary_mount_or_wpn_over_weapon_hand_r() {
         Some(alt_mount_idx)
     );
 }
+
+#[test]
+fn stair_climb_stays_grounded_live_pose_persists_and_flinch_direction_resolves() {
+    let rig = AnimRig::from_kit(synthetic_kit()).expect("build rig");
+    let mut mgr = PlayerAnimManager::new();
+    // Running up stairs/ramps can have upward vz > 140 while still grounded; must NOT trigger Jump.
+    let pose = mgr.update_player(
+        &rig,
+        &PlayerAnimInput {
+            player_id: "p1",
+            tick: 100.0,
+            tick_rate: 64.0,
+            round_id: Some(1),
+            alive: true,
+            position: [0.0, 0.0, 12.0],
+            velocity: Some([180.0, 0.0, 165.0]),
+            yaw: 45.0,
+            pitch: -10.0,
+            duck: 0.0,
+            on_ground: true,
+            on_ladder: false,
+            planting: false,
+            defusing: false,
+            flashed: false,
+            weapon_item: Some(7),
+            weapon_name: Some("weapon_ak47"),
+            weapon_action: None,
+            flinch: None,
+            corpse: None,
+            death_age_sec: 0.0,
+        },
+    );
+    assert_ne!(pose.active_action, Some(PlayerActionKind::Jump));
+    let (live_local, live_yaw) = mgr.last_live_pose("p1").expect("live pose cached");
+    assert_eq!(live_local.len(), pose.local_bones.len());
+    assert!((live_yaw - pose.body_yaw_deg).abs() < 1e-4);
+
+    assert_eq!(FlinchDirection::from_relative_angle_deg(0.0), FlinchDirection::Front);
+    assert_eq!(FlinchDirection::from_relative_angle_deg(170.0), FlinchDirection::Rear);
+    assert_eq!(FlinchDirection::from_relative_angle_deg(90.0), FlinchDirection::Left);
+    assert_eq!(FlinchDirection::from_relative_angle_deg(-90.0), FlinchDirection::Right);
+}

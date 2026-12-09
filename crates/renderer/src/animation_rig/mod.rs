@@ -26,9 +26,9 @@ pub use self::math::decompose_8way_direction;
 pub use self::rig::AnimRig;
 pub use self::skinning::dropped_weapon_world_matrix;
 pub use self::types::{
-    ActiveWeaponTracks, DualGripSplit, EmittedClipEvent, EvaluatedPlayerPose, FlinchSample,
-    FlinchZone, PlayerActionKind, PlayerActionSample, PlayerAnimInput, SecondaryMountSlot,
-    WeaponActionKind, WeaponActionSample,
+    ActiveWeaponTracks, DualGripSplit, EmittedClipEvent, EvaluatedPlayerPose, FlinchDirection,
+    FlinchSample, FlinchZone, PlayerActionKind, PlayerActionSample, PlayerAnimInput,
+    SecondaryMountSlot, WeaponActionKind, WeaponActionSample,
 };
 /// Right-handed rotation mapping Source 2 Z-up `(x, y, z)` to renderer Y-up `(x, z, -y)`.
 pub const SOURCE_TO_WORLD_MAT: Mat4 = Mat4::from_cols(
@@ -42,7 +42,6 @@ pub(super) const MOVE_START_SPEED: f32 = 10.0;
 pub(super) const MOVE_FULL_SPEED: f32 = 50.0;
 pub(super) const MAX_STEP_TELEPORT: f32 = 512.0;
 pub(super) const CROUCH_THRESHOLD: f32 = 0.5;
-pub(super) const AIRBORNE_RISE_THRESHOLD: f32 = 140.0;
 
 // Body yaw lag & turn-in-place constants matching CS2 Animgraph2.
 pub(super) const BODY_YAW_STANDING_DEADZONE_DEG: f32 = 2.0;
@@ -114,8 +113,10 @@ pub const fn third_person_fire_action(item: Option<u16>) -> WeaponActionKind {
 #[must_use]
 pub const fn third_person_action_window_sec(kind: &WeaponActionKind) -> f32 {
     match kind {
-        WeaponActionKind::Fire => 0.45,
-        WeaponActionKind::Reload => f32::INFINITY,
+        WeaponActionKind::Fire | WeaponActionKind::DualFire { .. } => 0.45,
+        WeaponActionKind::Reload
+        | WeaponActionKind::ReloadEmpty
+        | WeaponActionKind::GrenadePullpin => f32::INFINITY,
         WeaponActionKind::Deploy
         | WeaponActionKind::GrenadeThrow { .. }
         | WeaponActionKind::KnifeSlash { .. }
@@ -163,14 +164,16 @@ pub fn bolt_offset_seconds(track: &NativePoseTrack) -> f32 {
     track.duration * phase
 }
 
-// Spine aim distribution constants.
+// Spine aim distribution constants matching CS2 (`08e0becc:playerPose.ts` `AIM_CHAIN_SPEC`).
+// `spine_0..3` yaw sums to 1.00 so torso & arms track `detached_weapon_bones` (1.00 * turn)
+// without weapon/hand separation; `neck_0` + `head_0` add subtle head lead.
 pub(super) const AIM_MAX_PITCH_DEG: f32 = 70.0;
 pub(super) const AIM_GRIP_PITCH_SCALE: f32 = 0.82;
 pub(super) const AIM_CHAIN_SPEC: [(&str, f32, f32); 6] = [
-    ("spine_0", 0.30, 0.34),
-    ("spine_1", 0.22, 0.22),
-    ("spine_2", 0.18, 0.18),
-    ("spine_3", 0.12, 0.13),
+    ("spine_0", 0.30, 0.40),
+    ("spine_1", 0.22, 0.25),
+    ("spine_2", 0.18, 0.20),
+    ("spine_3", 0.12, 0.15),
     ("neck_0", 0.10, 0.08),
-    ("head_0", 0.08, 0.05),
+    ("head_0", 0.08, 0.06),
 ];

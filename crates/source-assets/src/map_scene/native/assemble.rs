@@ -212,42 +212,7 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
         data,
     });
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        reason = "GPU uniforms store single-precision filmic curve coefficients"
-    )]
-    let tonemap = {
-        let tm = input.lighting.tonemap;
-        let shoulder = f64::from(tm.shoulder);
-        let lin_str = f64::from(tm.linear_strength);
-        let lin_ang = f64::from(tm.linear_angle);
-        let toe_str = f64::from(tm.toe_strength);
-        let toe_num = f64::from(tm.toe_num);
-        let toe_den = f64::from(tm.toe_den);
-        let white = f64::from(tm.white).max(0.01);
-        let num_a = shoulder * (toe_den - toe_num);
-        let num_b = lin_str * (lin_ang * toe_den - toe_num);
-        let den_a = toe_den * shoulder;
-        let den_b = toe_den * lin_str;
-        let den_c = toe_den * toe_den * toe_str;
-        let at_white =
-            white * (num_a * white + num_b) / (white * (den_a * white + den_b) + den_c).max(1e-9);
-        let gain = if at_white.is_finite() && at_white > 1e-6 {
-            1.0 / at_white
-        } else {
-            1.0
-        };
-        NativeTonemap {
-            p: num_a as f32,
-            q: num_b as f32,
-            r: den_a as f32,
-            s: den_b as f32,
-            u: den_c as f32,
-            scale: tm.scale.max(0.05),
-            white: white as f32,
-            gain: gain as f32,
-        }
-    };
+    let tonemap = build_native_tonemap(input.lighting.tonemap);
 
     let exposure = input.lighting.exposure.compensation.clamp(0.25, 4.0)
         * (input.lighting.tonemap.scale / 2.8).clamp(0.35, 3.0);
@@ -316,5 +281,67 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
         backdrop,
         ambient: convert_ambient(input.ambient),
         report: input.report,
+    }
+}
+
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "GPU uniforms store single-precision filmic curve coefficients"
+)]
+fn build_native_tonemap(tm: super::super::shading::Tonemap) -> NativeTonemap {
+    let shoulder = f64::from(tm.shoulder);
+    let lin_str = f64::from(tm.linear_strength);
+    let lin_ang = f64::from(tm.linear_angle);
+    let toe_str = f64::from(tm.toe_strength);
+    let toe_num = f64::from(tm.toe_num);
+    let toe_den = f64::from(tm.toe_den);
+    let white = f64::from(tm.white).max(0.01);
+    let num_a = shoulder * (toe_den - toe_num);
+    let num_b = lin_str * (lin_ang * toe_den - toe_num);
+    let den_a = toe_den * shoulder;
+    let den_b = toe_den * lin_str;
+    let den_c = toe_den * toe_den * toe_str;
+    let at_white =
+        white * (num_a * white + num_b) / (white * (den_a * white + den_b) + den_c).max(1e-9);
+    let gain = if at_white.is_finite() && at_white.abs() > 1e-6 {
+        1.0 / at_white
+    } else {
+        1.0
+    };
+    NativeTonemap {
+        p: num_a as f32,
+        q: num_b as f32,
+        r: den_a as f32,
+        s: den_b as f32,
+        u: den_c as f32,
+        scale: tm.scale.max(0.05),
+        white: white as f32,
+        gain: gain as f32,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_native_tonemap;
+    use super::super::super::shading::Tonemap;
+
+    #[test]
+    fn negative_at_white_tonemap_preserves_signed_gain_like_mirage() {
+        // de_mirage VPOST curve has shoulder=0, linear_strength=0.001, linear_angle=0.001,
+        // toe_strength=1, toe_num=1, toe_den=1 -> num_b=-0.000999, at_white=-0.002818.
+        let tm = build_native_tonemap(Tonemap {
+            shoulder: 0.0,
+            linear_strength: 0.001,
+            linear_angle: 0.001,
+            toe_strength: 1.0,
+            toe_num: 1.0,
+            toe_den: 1.0,
+            scale: 2.24,
+            white: 2.828_427,
+        });
+        assert!(tm.gain < -300.0, "expected negative gain ~-354.9, got {}", tm.gain);
+        let w = tm.white;
+        let eval_white = (w * (tm.p * w + tm.q) / (w * (tm.r * w + tm.s) + tm.u)) * tm.gain;
+        assert!((eval_white - 1.0).abs() < 1e-3, "white point must map to 1.0, got {eval_white}");
     }
 }

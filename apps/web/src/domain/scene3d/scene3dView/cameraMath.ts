@@ -18,6 +18,30 @@ export function lerpAngleDeg(a: number, b: number, alpha: number): number {
   return a + delta * alpha;
 }
 
+type Vec3Tuple = readonly [number, number, number];
+
+function segVel(a: Vec3Tuple, b: Vec3Tuple, dt: number): Vec3Tuple | null {
+  if (dt <= 1e-4 || dt > 1.0) return null;
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2];
+  return Math.hypot(dx, dy, dz) <= 512 ? [dx / dt, dy / dt, dz / dt] : null;
+}
+
+/** Centered two-segment velocity avoids piecewise jumps across 8-tick demo samples. */
+export function centeredVelocity(
+  pos: Vec3Tuple,
+  prevPos: Vec3Tuple | null,
+  nextPos: Vec3Tuple | null,
+  prevDt: number,
+  nextDt: number,
+): Vec3Tuple {
+  const v0 = prevPos !== null ? segVel(prevPos, pos, prevDt) : null;
+  const v1 = nextPos !== null ? segVel(pos, nextPos, nextDt) : null;
+  if (v0 !== null && v1 !== null) {
+    return [0.5 * (v0[0] + v1[0]), 0.5 * (v0[1] + v1[1]), 0.5 * (v0[2] + v1[2])];
+  }
+  return v1 ?? v0 ?? [0, 0, 0];
+}
+
 export function slerpQuaternion(
   a: readonly [number, number, number, number],
   b: readonly [number, number, number, number],

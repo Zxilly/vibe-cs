@@ -3,20 +3,20 @@
 use std::collections::{BTreeMap, HashMap};
 
 use glam::Mat4;
-use vibe_cs_source_assets::NativePoseClass;
+use vibe_cs_source_assets::{NativeBoneTransform, NativePoseClass};
 
 use crate::camera::source_to_world;
 
 use super::math::{angle_delta_deg, gait_stride, smoothstep, wrap_deg};
 use super::pose_eval::evaluate_animgraph_pose;
 use super::{
-    AIRBORNE_RISE_THRESHOLD, ActiveWeaponTracks, AnimRig, BODY_YAW_MAX_LEAD_DEG,
-    BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC, BODY_YAW_STANDING_DEADZONE_DEG,
-    BODY_YAW_STANDING_FOLLOW_DEG_PER_SEC, BODY_YAW_STANDING_TURN_THRESHOLD_DEG,
-    DEFAULT_BOLT_OFFSET_PHASE, EmittedClipEvent, EvaluatedPlayerPose, LADDER_CYCLE_DISTANCE,
-    MAGAZINE_LIFETIME_SEC, MAX_STEP_TELEPORT, MOVE_FULL_SPEED, MOVE_START_SPEED, NativeClipEvent,
-    PlayerActionKind, PlayerActionSample, PlayerAnimInput, SOURCE_TO_WORLD_MAT, WeaponActionKind,
-    is_bolt_action_weapon, is_shell_event, is_staged_reload_or_revolver, reload_mag_drop_phase,
+    ActiveWeaponTracks, AnimRig, BODY_YAW_MAX_LEAD_DEG, BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC,
+    BODY_YAW_STANDING_DEADZONE_DEG, BODY_YAW_STANDING_FOLLOW_DEG_PER_SEC,
+    BODY_YAW_STANDING_TURN_THRESHOLD_DEG, DEFAULT_BOLT_OFFSET_PHASE, EmittedClipEvent,
+    EvaluatedPlayerPose, LADDER_CYCLE_DISTANCE, MAGAZINE_LIFETIME_SEC, MAX_STEP_TELEPORT,
+    MOVE_START_SPEED, NativeClipEvent, PlayerActionKind, PlayerActionSample, PlayerAnimInput,
+    SOURCE_TO_WORLD_MAT, WeaponActionKind, is_bolt_action_weapon, is_shell_event,
+    is_staged_reload_or_revolver, reload_mag_drop_phase,
 };
 
 /// Persistent per-player Animgraph2 state across ticks (scrub-safe).
@@ -33,6 +33,10 @@ pub struct PlayerAnimState {
     pub action_start_tick: f64,
     pub last_weapon_clip: Option<String>,
     pub last_weapon_phase: f32,
+    /// Last evaluated living local skeleton pose, used to launch ragdolls from the actual pose
+    /// instead of snapping to the standing bind A-pose on death.
+    pub last_live_local: Option<Vec<NativeBoneTransform>>,
+    pub last_live_body_yaw: f32,
 }
 
 impl PlayerAnimState {
@@ -49,6 +53,8 @@ impl PlayerAnimState {
             action_start_tick: input.tick,
             last_weapon_clip: None,
             last_weapon_phase: 0.0,
+            last_live_local: None,
+            last_live_body_yaw: input.yaw,
         }
     }
 }
@@ -93,6 +99,54 @@ impl PlayerAnimManager {
     #[must_use]
     pub fn state(&self, player_id: &str) -> Option<&PlayerAnimState> {
         self.states.get(player_id)
+    }
+
+    /// Last living local bone pose and body yaw for launching a ragdoll without an A-pose snap.
+    #[must_use]
+    pub fn last_live_pose(&self, player_id: &str) -> Option<(&[NativeBoneTransform], f32)> {
+        let st = self.states.get(player_id)?;
+        let local = st.last_live_local.as_deref()?;
+        Some((local, st.last_live_body_yaw))
+    }
+
+    /// Evaluates a single-frame fallback live pose (stand/crouch idle + weapon delta + aim) when a
+    /// player is first seen already dead after a direct timeline seek.
+    #[must_use]
+    pub fn fallback_live_pose(
+        rig: &AnimRig,
+        weapon_item: Option<u16>,
+        weapon_name: Option<&str>,
+        duck: f32,
+        yaw: f32,
+        pitch: f32,
+    ) -> Vec<NativeBoneTransform> {
+        let weapon_entry = rig.resolve_weapon_entry(weapon_item, weapon_name);
+        let pose_class = weapon_entry.map_or(NativePoseClass::Knife, |w| w.pose_class);
+        let class_set = rig
+            .classes
+            .get(&pose_class)
+            .or_else(|| rig.classes.get(&NativePoseClass::Rifle))
+            .or_else(|| rig.classes.values().next())
+            .expect("AnimRig has at least one pose class");
+        let mut tracks = ActiveWeaponTracks::default();
+        let (local, _) = evaluate_animgraph_pose(
+            rig,
+            class_set,
+            pose_class,
+            weapon_entry,
+            0.0,
+            0.0,
+            smoothstep(0.0, 1.0, duck.clamp(0.0, 1.0)),
+            yaw,
+            yaw,
+            pitch,
+            0.0,
+            None,
+            None,
+            None,
+            &mut tracks,
+        );
+        local
     }
 
     /// Advances state and evaluates the complete Animgraph2 pose for one player.
@@ -152,11 +206,10 @@ impl PlayerAnimManager {
         }
 
         // Update body_yaw lag and detect TurnLeft/TurnRight when standing.
-        let moving = smoothstep(MOVE_START_SPEED, MOVE_FULL_SPEED, horiz_speed);
         let yaw_diff = angle_delta_deg(state.body_yaw_deg, input.yaw);
         let mut turn_action: Option<PlayerActionKind> = None;
 
-        if moving > 0.1 {
+        if horiz_speed >= MOVE_START_SPEED {
             let max_step = BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC * dt_clamped;
             let step = yaw_diff.clamp(-max_step, max_step);
             state.body_yaw_deg = wrap_deg(state.body_yaw_deg + step);
@@ -184,23 +237,33 @@ impl PlayerAnimManager {
             state.body_yaw_deg = wrap_deg(input.yaw - lead.signum() * BODY_YAW_MAX_LEAD_DEG);
         }
 
-        // Determine active stance/locomotion action.
+        // Determine active stance/locomotion action (mirrors CS2 Animgraph2 priority:
+        // Death > Ladder > Plant/Defuse > Jump (!on_ground) > Land > Flashed > Turn).
+        // Never override explicit `on_ground = true` with vertical speed so running up stairs or
+        // ramps never curls the player into a mid-air jump ball.
+        let land_duration_sec = f64::from(
+            class_set
+                .land_clip
+                .as_deref()
+                .and_then(|name| rig.kit.action_clips.get(name))
+                .map_or(0.35, |t| t.duration.max(0.15)),
+        );
         let desired_action = if !input.alive {
             Some(PlayerActionKind::Death)
         } else if input.on_ladder {
             Some(PlayerActionKind::Ladder)
-        } else if !input.on_ground || vz > AIRBORNE_RISE_THRESHOLD {
-            Some(PlayerActionKind::Jump)
-        } else if !state.was_on_ground && input.on_ground {
-            Some(PlayerActionKind::Land)
         } else if input.planting {
             Some(PlayerActionKind::Plant)
         } else if input.defusing {
             Some(PlayerActionKind::Defuse)
+        } else if !input.on_ground {
+            Some(PlayerActionKind::Jump)
+        } else if !state.was_on_ground && input.on_ground {
+            Some(PlayerActionKind::Land)
         } else if input.flashed {
             Some(PlayerActionKind::Flashed)
         } else if state.active_action == Some(PlayerActionKind::Land)
-            && ((input.tick - state.action_start_tick) / safe_rate) < 0.35
+            && ((input.tick - state.action_start_tick) / safe_rate) < land_duration_sec
         {
             Some(PlayerActionKind::Land)
         } else {
@@ -294,7 +357,7 @@ impl PlayerAnimManager {
 
                 let resolved_item = input.weapon_item.or_else(|| weapon_entry.map(|w| w.item));
                 if let Some(w_act) = input.weapon_action.as_ref() {
-                    if matches!(w_act.kind, WeaponActionKind::Reload)
+                    if matches!(w_act.kind, WeaponActionKind::Reload | WeaponActionKind::ReloadEmpty)
                         && !is_staged_reload_or_revolver(resolved_item)
                         && !track.events.iter().any(|e| e.name == "WPN_DROP_MAG")
                     {
@@ -366,6 +429,11 @@ impl PlayerAnimManager {
         let player_world = Mat4::from_translation(foot)
             * Mat4::from_rotation_y(state.body_yaw_deg.to_radians())
             * SOURCE_TO_WORLD_MAT;
+
+        if input.alive {
+            state.last_live_local = Some(local_bones.clone());
+            state.last_live_body_yaw = state.body_yaw_deg;
+        }
 
         EvaluatedPlayerPose {
             world_bones,

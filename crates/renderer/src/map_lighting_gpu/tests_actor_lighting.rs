@@ -30,6 +30,7 @@ fn actor_pbr_wgsl_declares_map_lighting_group_and_reference_paths() {
     // Local lights evaluated at worldPosition, fog only for world actors (playerMaterials.ts).
     assert!(ACTOR_WGSL.contains("eval_actor_local_lights(\n        world_pos, shade_n, view_dir"));
     assert!(ACTOR_WGSL.contains("evaluate_dynamic_point_lights(world_pos, shade_n)"));
+    assert!(ACTOR_WGSL.contains("evaluate_dynamic_point_lights_spec(world_pos, shade_n, view_dir"));
     assert!(ACTOR_WGSL.contains("if (!is_viewmodel) {\n        outgoing = apply_actor_map_fog("));
     assert!(ACTOR_WGSL.contains("is_viewmodel && (flags & FLAG_HAS_SKIN_SSS) != 0u"));
     // The GpuLocalLight / LightingUniforms layouts must stay identical to map_full.wgsl.

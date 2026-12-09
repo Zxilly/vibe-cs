@@ -86,97 +86,106 @@ impl CombatFxSystem {
         self.cpu_sprite_indices.clear();
         self.draw_batches.clear();
 
-        // Alpha-blended particles first, then additive particles/ribbons/C4 LED.
-        for &additive in &[false, true] {
-            for sheet_idx in 0..SHEET_COUNT {
-                let idx_start = self.cpu_sprite_indices.len() as u32;
-                for p in &self.particles {
-                    if p.additive != additive || (p.sheet as usize) != sheet_idx {
-                        continue;
-                    }
-                    if self.cpu_sprite_indices.len() / 6 >= MAX_SPRITE_QUADS {
-                        break;
-                    }
-                    let t = (p.age / p.life.max(1e-4)).clamp(0.0, 1.0);
-                    let size = p.size_start + (p.size_end - p.size_start) * t;
-                    let fade = 1.0 - smoothstep(0.65, 1.0, t);
-                    let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
-                    let uv = self.sheets[sheet_idx].uv_at_seq(p.seq_seed, t);
-                    let vp = [p.soft_depth, p.mode, p.lit_factor, 0.0];
-                    if p.velocity_streak > 0.0 && p.vel.length_squared() > 1.0 {
-                        let tail = p.pos - p.vel * p.velocity_streak;
-                        append_tapered_ribbon_quad(
-                            &mut self.cpu_sprite_verts,
-                            &mut self.cpu_sprite_indices,
-                            tail,
-                            p.pos,
-                            params.eye_pos,
-                            size,
-                            0.22,
-                            uv,
-                            color,
-                            vp,
-                        );
-                    } else if let Some(barrel_dir) = p.barrel_axis {
-                        append_barrel_aligned_quad(
-                            &mut self.cpu_sprite_verts,
-                            &mut self.cpu_sprite_indices,
-                            p.pos,
-                            barrel_dir,
-                            params.camera_right,
-                            params.camera_up,
-                            size,
-                            uv,
-                            color,
-                            vp,
-                        );
-                    } else if p.ground_aligned {
-                        append_oriented_quad(
-                            &mut self.cpu_sprite_verts,
-                            &mut self.cpu_sprite_indices,
-                            p.pos,
-                            Vec3::X * size,
-                            Vec3::Z * size,
-                            uv,
-                            color,
-                            vp,
-                        );
-                    } else {
-                        append_billboard_quad(
-                            &mut self.cpu_sprite_verts,
-                            &mut self.cpu_sprite_indices,
-                            p.pos,
-                            params.camera_right,
-                            params.camera_up,
-                            size,
-                            size,
-                            p.roll,
-                            uv,
-                            color,
-                            vp,
-                        );
-                    }
+        // World pass batches (`pov_overlay = false`), then POV muzzle overlay batches (`pov_overlay = true`).
+        for &pov_overlay in &[false, true] {
+            for &additive in &[false, true] {
+                if pov_overlay && !additive {
+                    continue;
                 }
+                for sheet_idx in 0..SHEET_COUNT {
+                    let idx_start = self.cpu_sprite_indices.len() as u32;
+                    for p in &self.particles {
+                        if p.pov_overlay != pov_overlay
+                            || p.additive != additive
+                            || (p.sheet as usize) != sheet_idx
+                        {
+                            continue;
+                        }
+                        if self.cpu_sprite_indices.len() / 6 >= MAX_SPRITE_QUADS {
+                            break;
+                        }
+                        let t = (p.age / p.life.max(1e-4)).clamp(0.0, 1.0);
+                        let size = p.size_start + (p.size_end - p.size_start) * t;
+                        let fade = 1.0 - smoothstep(0.65, 1.0, t);
+                        let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
+                        let uv = self.sheets[sheet_idx].uv_at_seq(p.seq_seed, t);
+                        let vp = [p.soft_depth, p.mode, p.lit_factor, 0.0];
+                        if p.velocity_streak > 0.0 && p.vel.length_squared() > 1.0 {
+                            let tail = p.pos - p.vel * p.velocity_streak;
+                            append_tapered_ribbon_quad(
+                                &mut self.cpu_sprite_verts,
+                                &mut self.cpu_sprite_indices,
+                                tail,
+                                p.pos,
+                                params.eye_pos,
+                                size,
+                                0.22,
+                                uv,
+                                color,
+                                vp,
+                            );
+                        } else if let Some(barrel_dir) = p.barrel_axis {
+                            append_barrel_aligned_quad(
+                                &mut self.cpu_sprite_verts,
+                                &mut self.cpu_sprite_indices,
+                                p.pos,
+                                barrel_dir,
+                                params.camera_right,
+                                params.camera_up,
+                                size,
+                                uv,
+                                color,
+                                vp,
+                            );
+                        } else if p.ground_aligned {
+                            append_oriented_quad(
+                                &mut self.cpu_sprite_verts,
+                                &mut self.cpu_sprite_indices,
+                                p.pos,
+                                Vec3::X * size,
+                                Vec3::Z * size,
+                                uv,
+                                color,
+                                vp,
+                            );
+                        } else {
+                            append_billboard_quad(
+                                &mut self.cpu_sprite_verts,
+                                &mut self.cpu_sprite_indices,
+                                p.pos,
+                                params.camera_right,
+                                params.camera_up,
+                                size,
+                                size,
+                                p.roll,
+                                uv,
+                                color,
+                                vp,
+                            );
+                        }
+                    }
 
-                // Append bullet tracers & C4 LED/cookie in their additive sheets.
-                if additive && sheet_idx == SheetId::Tracer as usize {
-                    self.append_tracer_quads(params.eye_pos);
-                }
-                if additive && sheet_idx == SheetId::C4Led as usize {
-                    self.append_c4_led_quad(params.camera_right, params.camera_up);
-                }
-                if additive && sheet_idx == SheetId::C4Cookie as usize {
-                    self.append_c4_cookie_quad();
-                }
+                    // Append bullet tracers & C4 LED/cookie in their world additive sheets.
+                    if !pov_overlay && additive && sheet_idx == SheetId::Tracer as usize {
+                        self.append_tracer_quads(params.eye_pos);
+                    }
+                    if !pov_overlay && additive && sheet_idx == SheetId::C4Led as usize {
+                        self.append_c4_led_quad(params.camera_right, params.camera_up);
+                    }
+                    if !pov_overlay && additive && sheet_idx == SheetId::C4Cookie as usize {
+                        self.append_c4_cookie_quad();
+                    }
 
-                let idx_count = self.cpu_sprite_indices.len() as u32 - idx_start;
-                if idx_count > 0 {
-                    self.draw_batches.push(DrawBatch {
-                        sheet_idx,
-                        additive,
-                        index_start: idx_start,
-                        index_count: idx_count,
-                    });
+                    let idx_count = self.cpu_sprite_indices.len() as u32 - idx_start;
+                    if idx_count > 0 {
+                        self.draw_batches.push(DrawBatch {
+                            sheet_idx,
+                            additive,
+                            pov_overlay,
+                            index_start: idx_start,
+                            index_count: idx_count,
+                        });
+                    }
                 }
             }
         }
@@ -318,23 +327,46 @@ impl CombatFxSystem {
         let Some(frame_bg) = &self.prepared_frame_bg else {
             return;
         };
-        if !self.draw_batches.is_empty() {
-            pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
-            pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
-            for batch in &self.draw_batches {
-                if batch.additive {
-                    pass.set_pipeline(&self.pipelines.sprite_additive);
-                } else {
-                    pass.set_pipeline(&self.pipelines.sprite_alpha);
-                }
-                pass.set_bind_group(0, frame_bg, &[]);
-                pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
-                pass.draw_indexed(
-                    batch.index_start..(batch.index_start + batch.index_count),
-                    0,
-                    0..1,
-                );
+        let mut bound = false;
+        for batch in self.draw_batches.iter().filter(|b| !b.pov_overlay) {
+            if !bound {
+                pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
+                pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
+                bound = true;
             }
+            pass.set_pipeline(if batch.additive {
+                &self.pipelines.sprite_additive
+            } else {
+                &self.pipelines.sprite_alpha
+            });
+            pass.set_bind_group(0, frame_bg, &[]);
+            pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
+            pass.draw_indexed(batch.index_start..(batch.index_start + batch.index_count), 0, 0..1);
+        }
+    }
+
+    /// True when POV muzzle flash batches are ready for Pass 4c (after smoke & viewmodel).
+    #[must_use]
+    pub fn has_pov_overlay(&self) -> bool {
+        self.draw_batches.iter().any(|b| b.pov_overlay)
+    }
+
+    /// Renders POV muzzle flash sprites over smoke and viewmodel on 1x `resolve_hdr_view` (Pass 4c).
+    pub fn render_pov_overlay<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some(frame_bg) = &self.prepared_mesh_frame_bg else {
+            return;
+        };
+        let mut bound = false;
+        for batch in self.draw_batches.iter().filter(|b| b.pov_overlay) {
+            if !bound {
+                pass.set_pipeline(&self.pipelines.sprite_additive_pov);
+                pass.set_bind_group(0, frame_bg, &[]);
+                pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
+                pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
+                bound = true;
+            }
+            pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
+            pass.draw_indexed(batch.index_start..(batch.index_start + batch.index_count), 0, 0..1);
         }
     }
 }

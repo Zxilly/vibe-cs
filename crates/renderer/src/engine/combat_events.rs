@@ -62,13 +62,16 @@ pub(super) fn emit_combat_events(
                     let up = right.cross(fwd).normalize_or_zero();
                     let hand_sign = if p.left_handed { -1.0 } else { 1.0 };
                     let muzzle_pos_world = if is_pov_shooter {
-                        session.pov_muzzle_world.unwrap_or_else(|| {
-                            source_to_world(p.position)
-                                + Vec3::Y * (60.0 - 18.0 * p.duck)
-                                + fwd * 26.0
-                                + right * (4.5 * hand_sign)
-                                - up * 3.5
-                        })
+                        session
+                            .pov_muzzle_fx_world
+                            .or(session.pov_muzzle_world)
+                            .unwrap_or_else(|| {
+                                source_to_world(p.position)
+                                    + Vec3::Y * (60.0 - 18.0 * p.duck)
+                                    + fwd * 26.0
+                                    + right * (4.5 * hand_sign)
+                                    - up * 3.5
+                            })
                     } else if let Some(a) = attachments {
                         a.muzzle.w_axis.truncate()
                     } else {

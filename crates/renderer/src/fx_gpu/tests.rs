@@ -256,26 +256,27 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     let eye = Vec3::new(0.0, 55.0, 110.0);
     let view = crate::camera::look_at_rh(eye, Vec3::new(0.0, 25.0, -50.0), Vec3::Y);
     let proj = crate::camera::perspective_rh(60_f32.to_radians(), 1.0, 2.0, 2000.0);
+    let params = FxRenderParams {
+        view_proj: proj * view,
+        eye_pos: eye,
+        camera_right: Vec3::X,
+        camera_up: Vec3::Y,
+        sun_dir: Vec3::new(0.3, 0.8, 0.4).normalize(),
+        sun_color: Vec3::splat(1.8),
+        sky_color: Vec3::new(0.4, 0.55, 0.8),
+        ground_color: Vec3::new(0.2, 0.18, 0.16),
+        clip_plane: [0.0, -1.0, 0.0, 1e9],
+        z_near: 2.0,
+        z_far: 2000.0,
+        viewport_width: w,
+        viewport_height: h,
+        time_sec: 1.5,
+        soft_depth_enabled: true,
+    };
     fx.prepare(
         &gpu.device,
         &gpu.queue,
-        &FxRenderParams {
-            view_proj: proj * view,
-            eye_pos: eye,
-            camera_right: Vec3::X,
-            camera_up: Vec3::Y,
-            sun_dir: Vec3::new(0.3, 0.8, 0.4).normalize(),
-            sun_color: Vec3::splat(1.8),
-            sky_color: Vec3::new(0.4, 0.55, 0.8),
-            ground_color: Vec3::new(0.2, 0.18, 0.16),
-            clip_plane: [0.0, -1.0, 0.0, 1e9],
-            z_near: 2.0,
-            z_far: 2000.0,
-            viewport_width: w,
-            viewport_height: h,
-            time_sec: 1.5,
-            soft_depth_enabled: true,
-        },
+        &params,
         // 1x engine path: sprites soft-depth sample the scene depth that Pass 3 attaches.
         Some(&depth_view),
     );
@@ -335,7 +336,52 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     let err = crate::gpu::pollster_block_on(scope.pop());
     assert!(err.is_none(), "read-only depth attachment + depth sampling hazard: {err:?}");
 
-    // 5) Deterministic backward-seek guard resets transient FX cleanly.
+    // 5) POV shooter fires route muzzle flash sprites into Pass 4c overlay (post-smoke/viewmodel).
+    let pov_frame = CombatFrameInput {
+        round_index: 1,
+        tick: 178.0,
+        tick_rate: 64.0,
+        fire_events: vec![FireEvent {
+            world_light: false,
+            is_pov_shooter: true,
+            weapon: "weapon_m4a1".to_owned(),
+            muzzle_pos_world: Vec3::new(0.0, 62.0, -24.0),
+            muzzle_forward: Vec3::NEG_Z,
+            muzzle_right: Vec3::X,
+            muzzle_up: Vec3::Y,
+            suppressed: false,
+            is_sniper: false,
+            is_pistol: false,
+            is_bolt_action: false,
+            seed: 99,
+            eject_attachment_world: None,
+        }],
+        ..Default::default()
+    };
+    fx.step(&pov_frame, Some(&bvh));
+    fx.prepare(&gpu.device, &gpu.queue, &params, Some(&depth_view));
+    assert!(fx.has_pov_overlay(), "POV shot must emit Pass 4c muzzle overlay batch");
+    let pov_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let mut pov_enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    {
+        let mut pass = pov_enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("test-fx-pov-overlay-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &hdr_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            })],
+            ..Default::default()
+        });
+        fx.render_pov_overlay(&mut pass);
+    }
+    gpu.queue.submit(Some(pov_enc.finish()));
+    let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+    let pov_err = crate::gpu::pollster_block_on(pov_scope.pop());
+    assert!(pov_err.is_none(), "POV muzzle overlay validation error: {pov_err:?}");
+
+    // 6) Deterministic backward-seek guard resets transient FX cleanly.
     frame.tick = 50.0;
     fx.step(&frame, Some(&bvh));
     assert!(fx.casings_and_mags().is_empty());

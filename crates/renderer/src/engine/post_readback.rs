@@ -259,27 +259,32 @@ impl NativeSceneEngine {
             && let Some(a_ref) = pov_arms_ref
             && let Some(arms_m) = self.resolve_model_ref(a_ref)
         {
-            let probes = self
-                .map
-                .as_ref()
-                .map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
+            let probes = self.map.as_ref().map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
             let shadow_bg = self.shadows.bind_group();
             let wpn_m = pov_wpn_ref.and_then(|r| self.resolve_model_ref(r));
             let session = self.sessions.get(viewport_id).expect("session exists");
             let targets = session.targets.as_ref().expect("targets initialized");
+            let vp_rect = (aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
             session.viewmodel.render_color(
-                &mut encoder,
-                &targets.resolve_hdr_view,
-                None,
-                &targets.vm_depth_view,
-                &self.pipelines.actor_pbr,
-                probes,
-                shadow_bg,
-                arms_m,
-                wpn_m,
-                1,
-                Some((aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h)),
+                &mut encoder, &targets.resolve_hdr_view, None, &targets.vm_depth_view,
+                &self.pipelines.actor_pbr, probes, shadow_bg, arms_m, wpn_m, 1, Some(vp_rect),
             );
+            // Pass 4c: POV muzzle flash sprites over smoke & viewmodel (before HDR bloom).
+            if session.combat_fx.has_pov_overlay() {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("hdr-pov-muzzle-fx-pass"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &targets.resolve_hdr_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    })],
+                    ..Default::default()
+                });
+                pass.set_viewport(vp_rect.0 as f32, vp_rect.1 as f32, vp_rect.2 as f32, vp_rect.3 as f32, 0.0, 1.0);
+                pass.set_scissor_rect(vp_rect.0, vp_rect.1, vp_rect.2, vp_rect.3);
+                session.combat_fx.render_pov_overlay(&mut pass);
+            }
         }
 
         // Pass 5: Full Multi-Pass Post-Processing Stack + per-object actor/viewmodel motion vectors.

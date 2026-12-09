@@ -75,9 +75,13 @@ pub struct ViewportSession {
     pub(super) last_processed_tick: Option<f64>,
     /// CS2 `cl_bob*` phase and exponential look-lag facing of the POV viewmodel.
     pub(super) vm_motion: ViewmodelMotionState,
-    /// Previous frame's first-person `muzzle_flash` attachment in world space (POV muzzle light).
+    /// Previous frame's first-person `muzzle_flash` attachment in world space (unscaled eye-space
+    /// anchor for POV muzzle light shading on the viewmodel).
     pub(super) pov_muzzle_world: Option<glam::Vec3>,
-    /// Previous frame's first-person `weapon_eject` / `shell_eject` attachment in world space.
+    /// Previous frame's first-person `muzzle_flash` attachment projected into world-camera FOV for
+    /// screen-aligned muzzle flash sprites and tracers.
+    pub(super) pov_muzzle_fx_world: Option<glam::Vec3>,
+    /// Previous frame's first-person `weapon_eject` / `shell_eject` attachment in FOV-matched world space.
     pub(super) pov_eject_world: Option<glam::Mat4>,
     pub(super) vm_action: ViewmodelActionState,
     pub(super) vm_clock: ViewmodelClock,
@@ -185,6 +189,7 @@ impl ViewportSession {
             last_processed_tick: None,
             vm_motion: ViewmodelMotionState::default(),
             pov_muzzle_world: None,
+            pov_muzzle_fx_world: None,
             pov_eject_world: None,
             vm_action: ViewmodelActionState::default(),
             vm_clock: ViewmodelClock::default(),

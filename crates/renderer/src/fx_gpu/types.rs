@@ -265,6 +265,8 @@ pub(super) struct ActiveParticle {
     pub(super) velocity_streak: f32,
     /// Optional world-space barrel direction for elongated `muzzleTongue` flash orientation.
     pub(super) barrel_axis: Option<Vec3>,
+    /// True for POV viewmodel muzzle flash particles drawn after smoke & viewmodel (Pass 4c).
+    pub(super) pov_overlay: bool,
 }
 
 impl Default for ActiveParticle {
@@ -290,6 +292,7 @@ impl Default for ActiveParticle {
             seq_seed: 0,
             velocity_streak: 0.0,
             barrel_axis: None,
+            pov_overlay: false,
         }
     }
 }
@@ -338,6 +341,7 @@ pub(super) struct StaticMeshGpu {
 pub(super) struct DrawBatch {
     pub(super) sheet_idx: usize,
     pub(super) additive: bool,
+    pub(super) pov_overlay: bool,
     pub(super) index_start: u32,
     pub(super) index_count: u32,
 }

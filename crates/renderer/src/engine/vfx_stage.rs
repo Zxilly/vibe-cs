@@ -307,12 +307,15 @@ impl NativeSceneEngine {
                 let ray_dir = ray_delta / ray_len;
                 let start_world = if let Some(pid) = tr.player_id.as_deref() {
                     if pov_id == Some(pid) {
-                        session.pov_muzzle_world.unwrap_or_else(|| {
-                            let right = ray_dir.cross(Vec3::Y).normalize_or_zero();
-                            let up = right.cross(ray_dir).normalize_or_zero();
-                            let hand = if pov_player.is_some_and(|p| p.left_handed) { -1.0 } else { 1.0 };
-                            raw_start + ray_dir * ray_len.min(24.0) + right * (4.5 * hand) - up * 3.5
-                        })
+                        session
+                            .pov_muzzle_fx_world
+                            .or(session.pov_muzzle_world)
+                            .unwrap_or_else(|| {
+                                let right = ray_dir.cross(Vec3::Y).normalize_or_zero();
+                                let up = right.cross(ray_dir).normalize_or_zero();
+                                let hand = if pov_player.is_some_and(|p| p.left_handed) { -1.0 } else { 1.0 };
+                                raw_start + ray_dir * ray_len.min(24.0) + right * (4.5 * hand) - up * 3.5
+                            })
                     } else if let Some(att) = player_muzzle_transforms.get(pid) {
                         att.muzzle.w_axis.truncate()
                     } else {

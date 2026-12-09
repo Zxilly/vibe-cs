@@ -119,11 +119,11 @@ impl DynamicPointLight {
         suppressed: bool,
         bolt_action: bool,
     ) -> Option<Self> {
-        const MAX_AGE_SEC: f32 = 0.065;
+        const MAX_AGE_SEC: f32 = 0.075;
         if !(0.0..MAX_AGE_SEC).contains(&age_sec) {
             return None;
         }
-        let fade = (1.0 - age_sec / MAX_AGE_SEC).powi(2);
+        let fade = (1.0 - age_sec / MAX_AGE_SEC).powf(1.35);
         let (radius, base_intensity) = if suppressed {
             (43.0, 0.55)
         } else if bolt_action {

@@ -17,7 +17,8 @@ impl CombatFxSystem {
             "muzzleRifle"
         };
         let profile = self.profiles.get(profile_id);
-        let life = range_sample(profile.and_then(|p| p.life), [0.045, 0.065], ev.seed);
+        let life = range_sample(profile.and_then(|p| p.life), [0.060, 0.075], ev.seed)
+            .max(if ev.is_pov_shooter { 0.060 } else { 0.045 });
         let base_r = range_sample(profile.and_then(|p| p.radius), [8.0, 14.0], ev.seed ^ 0x11)
             * if ev.suppressed {
                 0.42
@@ -32,55 +33,59 @@ impl CombatFxSystem {
         let up = ev.muzzle_up.normalize_or_zero();
 
         // Muzzle flash barrel tongue + hot core glow + secondary gas (dimmed for suppressed M4A1-S / USP-S).
-        // POV viewmodel uses smaller radius and calmer radiance (`combatEffects.ts::rifleRadiance.viewmodel`).
-        let pov_rad_scale = if ev.is_pov_shooter { 0.78 } else { 1.0 };
-        let pov_gain = if ev.is_pov_shooter { 0.58 } else { 1.0 };
+        // POV muzzle flashes render in Pass 4c (after smoke & viewmodel) with FOV-locked muzzle position.
+        let pov_rad_scale = if ev.is_pov_shooter { 1.15 } else { 1.0 };
+        let pov_gain = if ev.is_pov_shooter { 1.35 } else { 1.0 };
+        let pov_soft = if ev.is_pov_shooter { 0.0 } else { 5.0 };
         if !ev.suppressed {
-            let tongue_r = base_r * 0.85 * pov_rad_scale;
+            let tongue_r = base_r * 0.90 * pov_rad_scale;
             self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + fwd * (tongue_r * 0.45),
+                pos: ev.muzzle_pos_world + fwd * (tongue_r * 0.42),
                 vel: fwd * 20.0,
                 drag: 2.5,
                 life,
-                size_start: tongue_r * 0.85,
-                size_end: tongue_r * 1.25,
-                color: [2.05 * pov_gain, 1.55 * pov_gain, 0.72 * pov_gain, 0.92],
+                size_start: tongue_r * 0.95,
+                size_end: tongue_r * 1.40,
+                color: [2.4 * pov_gain, 1.80 * pov_gain, 0.72 * pov_gain, 0.95],
                 sheet: SheetId::MuzzleFire,
                 additive: true,
-                soft_depth: 5.0,
+                soft_depth: pov_soft,
                 seq_seed: ev.seed,
                 barrel_axis: Some(fwd),
+                pov_overlay: ev.is_pov_shooter,
                 ..Default::default()
             });
             self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + fwd * (tongue_r * 0.2),
+                pos: ev.muzzle_pos_world + fwd * (tongue_r * 0.18),
                 vel: fwd * 12.0,
                 drag: 3.0,
-                life: (life * 0.65).min(0.042),
-                size_start: tongue_r * 0.65,
-                size_end: tongue_r * 0.95,
+                life: (life * 0.90).max(0.058),
+                size_start: tongue_r * 0.88,
+                size_end: tongue_r * 1.20,
                 roll: hash01(ev.seed ^ 0x22) * std::f32::consts::TAU,
-                color: [2.4 * pov_gain, 1.75 * pov_gain, 0.85 * pov_gain, 0.88],
+                color: [2.8 * pov_gain, 2.05 * pov_gain, 0.80 * pov_gain, 0.92],
                 sheet: if ev.seed & 1 == 0 {
                     SheetId::MuzzleFlame
                 } else {
                     SheetId::MuzzleAlternate
                 },
                 additive: true,
-                soft_depth: 4.0,
+                soft_depth: pov_soft,
                 seq_seed: ev.seed ^ 0x22,
+                pov_overlay: ev.is_pov_shooter,
                 ..Default::default()
             });
-            // Compact hot muzzle flare core (`he_flare` texture, matching `muzzleGlow` in `combatEffects.ts`).
+            // Hot golden muzzle flare core (`he_flare` texture, triggers authentic CS2 muzzle bloom).
             self.particles.push(ActiveParticle {
                 pos: ev.muzzle_pos_world + fwd * 1.5,
-                life: 0.032,
-                size_start: tongue_r * 0.75,
-                size_end: tongue_r * 0.35,
-                color: [2.2 * pov_gain, 1.65 * pov_gain, 0.75 * pov_gain, 0.72],
+                life: 0.060,
+                size_start: tongue_r * 1.10,
+                size_end: tongue_r * 0.65,
+                color: [2.6 * pov_gain, 1.95 * pov_gain, 0.72 * pov_gain, 0.88],
                 sheet: SheetId::HeFlare,
                 additive: true,
-                soft_depth: 3.0,
+                soft_depth: pov_soft,
+                pov_overlay: ev.is_pov_shooter,
                 ..Default::default()
             });
         }

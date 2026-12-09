@@ -136,6 +136,8 @@ impl FxMeshInstance {
 pub struct FxParticlePipelines {
     pub sprite_alpha: wgpu::RenderPipeline,
     pub sprite_additive: wgpu::RenderPipeline,
+    /// 1x depth-less additive pipeline for POV muzzle flash drawn after smoke & viewmodel (Pass 4c).
+    pub sprite_additive_pov: wgpu::RenderPipeline,
     pub mesh_opaque: wgpu::RenderPipeline,
     pub frame_bgl: wgpu::BindGroupLayout,
     pub sheet_bgl: wgpu::BindGroupLayout,
@@ -277,6 +279,36 @@ impl FxParticlePipelines {
 
         let sprite_alpha = make_sprite("fx-sprite-alpha", wgpu::BlendState::ALPHA_BLENDING);
         let sprite_additive = make_sprite("fx-sprite-additive", additive_blend);
+        let sprite_additive_pov =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("fx-sprite-additive-pov"),
+                layout: Some(&sprite_pl),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_sprite"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(FxSpriteVertex::LAYOUT)],
+                },
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some("fs_sprite"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(additive_blend),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache,
+            });
 
         let mesh_opaque = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fx-mesh-opaque"),
@@ -352,6 +384,7 @@ impl FxParticlePipelines {
         Self {
             sprite_alpha,
             sprite_additive,
+            sprite_additive_pov,
             mesh_opaque,
             frame_bgl,
             sheet_bgl,

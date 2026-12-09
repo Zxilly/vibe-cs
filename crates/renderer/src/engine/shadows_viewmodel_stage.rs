@@ -168,6 +168,7 @@ impl NativeSceneEngine {
         let round_num = snapshot.round_number;
         if let Some(session) = self.sessions.get_mut(viewport_id) {
             session.pov_muzzle_world = None;
+            session.pov_muzzle_fx_world = None;
             session.pov_eject_world = None;
             if !is_pov {
                 session.vm_motion.reset();
@@ -383,16 +384,35 @@ impl NativeSceneEngine {
                             aperture.scene_aspect,
                             &vm_in,
                         );
-                        session.pov_muzzle_world = session
-                            .viewmodel
-                            .muzzle_attachment_eye
-                            .filter(|_| visible)
-                            .map(|m| camera_to_world.transform_point3(m.w_axis.truncate()));
+                        // Map 68-deg viewmodel eye coordinates into 90-deg world camera FOV so
+                        // world-rendered muzzle flash sprites, tracers, and ejected casings align
+                        // pixel-for-pixel with the viewmodel barrel tip and ejection port.
+                        let vm_vfov = crate::camera::source_horizontal_to_vertical_fov_deg(profile.fov)
+                            .to_radians();
+                        let tan_vm = (vm_vfov * 0.5).tan().max(1e-4);
+                        let tan_world = 1.0 / cam.proj.y_axis.y.abs().max(1e-4);
+                        let fov_scale = (tan_world / tan_vm).clamp(0.5, 2.5);
+                        let match_eye_to_world = |p_eye: Vec3| -> Vec3 {
+                            camera_to_world.transform_point3(Vec3::new(
+                                p_eye.x * fov_scale,
+                                p_eye.y * fov_scale,
+                                p_eye.z,
+                            ))
+                        };
+                        let muzzle_eye = session.viewmodel.muzzle_attachment_eye.filter(|_| visible);
+                        session.pov_muzzle_world =
+                            muzzle_eye.map(|m| camera_to_world.transform_point3(m.w_axis.truncate()));
+                        session.pov_muzzle_fx_world =
+                            muzzle_eye.map(|m| match_eye_to_world(m.w_axis.truncate()));
                         session.pov_eject_world = session
                             .viewmodel
                             .shell_eject_attachment_eye
                             .filter(|_| visible)
-                            .map(|m| camera_to_world * m);
+                            .map(|m| {
+                                let mut wm = camera_to_world * m;
+                                wm.w_axis = match_eye_to_world(m.w_axis.truncate()).extend(1.0);
+                                wm
+                            });
                     }
                 }
             }

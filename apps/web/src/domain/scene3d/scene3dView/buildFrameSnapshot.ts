@@ -116,8 +116,12 @@ export function buildFrameSnapshot({
     const firingPlayers = new Set<string>();
     const playerTeams = new Map<string, string>();
 
-    if (frameA.weapon_fires !== undefined) {
-      for (const wf of frameA.weapon_fires) {
+    // Scan `[framePrev, frameA, frameB]` so fires occurring between `frameA.tick` and `frameB.tick`
+    // (stored on `frameB.weapon_fires`) emit on their exact demo tick instead of lagging up to 8 ticks.
+    const fireFrames = [framePrev, frameA, frameB !== frameA ? frameB : null];
+    for (const ff of fireFrames) {
+      if (ff?.weapon_fires === undefined) continue;
+      for (const wf of ff.weapon_fires) {
         if (tick - wf.tick >= 0 && tick - wf.tick <= eventWindowTicks) {
           firingPlayers.add(wf.player_id);
           events.push({

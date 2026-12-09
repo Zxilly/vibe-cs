@@ -917,6 +917,48 @@ fn vs_depth_only(in: VertexInput, @builtin(instance_index) base_slot: u32) -> @b
     return frame.view_proj * vec4<f32>(wp, 1.0);
 }
 
+// GGX specular contribution from transient combat point lights (muzzle flash, C4 LED, molotov, HE).
+// Mirrors `evaluate_dynamic_point_lights` attenuation so metallic gun receivers and rails reflect muzzle fire.
+fn evaluate_dynamic_point_lights_spec(
+    world_pos: vec3<f32>,
+    world_normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    roughness: f32,
+    f0: vec3<f32>,
+    cloth: f32,
+) -> vec3<f32> {
+    let count = min(u32(shadow_u.sun_crossfade_counts.z + 0.5), 4u);
+    let ndotv = clamp(dot(world_normal, view_dir), 0.001, 1.0);
+    let spec_rough = max(roughness, 0.24);
+    let cloth_damp = 1.0 - clamp(cloth, 0.0, 1.0) * 0.88;
+    var spec = vec3<f32>(0.0);
+    for (var i: u32 = 0u; i < count; i = i + 1u) {
+        let pr = shadow_u.point_pos_radius[i];
+        let to_light = pr.xyz - world_pos;
+        let d2 = dot(to_light, to_light);
+        let r2 = pr.w * pr.w;
+        if (d2 >= r2 || r2 <= 1e-6) {
+            continue;
+        }
+        let ci = shadow_u.point_color_intensity[i];
+        let inv_d = inverseSqrt(max(d2, 0.01));
+        let l_dir = to_light * inv_d;
+        let ndotl = max(0.0, dot(world_normal, l_dir));
+        if (ndotl <= 0.0) {
+            continue;
+        }
+        let radial = max(0.0, 1.0 - d2 / max(r2, 1e-6));
+        let atten = ci.w * radial * radial / (1.0 + d2 * 0.002);
+        let h_vec = normalize(l_dir + view_dir);
+        let ndoth = clamp(dot(world_normal, h_vec), 0.0, 1.0);
+        let vdoth = clamp(dot(view_dir, h_vec), 0.0, 1.0);
+        let fresnel = fresnel_schlick(f0, vdoth);
+        let ndf_vis = ggx_distribution(ndoth, spec_rough) * ggx_visibility(ndotl, ndotv, spec_rough);
+        spec = spec + ci.rgb * fresnel * (ndf_vis * ndotl * atten);
+    }
+    return spec * cloth_damp;
+}
+
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let flags = mat.flags.x;
@@ -1374,13 +1416,18 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     // Dynamic point lights + baked local lights at `worldPosition` (viewmodel: eye + rotated offset).
     var dyn_pt_light = evaluate_dynamic_point_lights(world_pos, shade_n);
+    var dyn_pt_spec = evaluate_dynamic_point_lights_spec(world_pos, shade_n, view_dir, roughness, f0, cloth);
     if (is_viewmodel && is_weapon) {
         dyn_pt_light = dyn_pt_light * ao;
+        dyn_pt_spec = dyn_pt_spec * ao;
+    } else if (is_viewmodel) {
+        // Arms/gloves are fabric & leather: keep warm diffuse muzzle bounce without metallic glare.
+        dyn_pt_spec = dyn_pt_spec * 0.18;
     }
     let local_lighting = eval_actor_local_lights(
         world_pos, shade_n, view_dir, roughness, f0, base_diffuse, select(1.0, ao, is_weapon), !is_viewmodel,
     );
-    var outgoing = indirect + direct + base_diffuse * dyn_pt_light + local_lighting + sticker_self_illum;
+    var outgoing = indirect + direct + base_diffuse * dyn_pt_light + dyn_pt_spec + local_lighting + sticker_self_illum;
 
     // Character distance contrast boost (400..1400 Source units, third-person world actors only).
     if (!is_viewmodel && (flags & FLAG_HAS_DISTANCE_CONTRAST) != 0u) {

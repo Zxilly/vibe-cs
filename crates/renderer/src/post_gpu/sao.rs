@@ -1,75 +1,183 @@
-use crate::engine::QualityLevel;
+use bytemuck::{Pod, Zeroable};
+use glam::Mat4;
 
-use super::{
-    PostProcessInputs, PostProcessStack, SAO_BIAS, SAO_DEPTH_KEY_SCALE, SAO_RADIUS, SAO_SKY_DEPTH,
-    SaoUniforms, pass_helpers::run_fs_pass,
-};
+use crate::shadows_gpu::ShadowSystem;
+
+use super::{PostProcessStack, pass_helpers::run_fs_pass, targets::TexturePair};
+
+const SAO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16Float;
+
+#[derive(Clone, Copy)]
+pub(crate) enum SaoLayer {
+    World,
+    Viewmodel,
+}
+
+pub(crate) struct SaoInputs<'a> {
+    pub depth: &'a wgpu::TextureView,
+    pub projection: Mat4,
+    pub z_near: f32,
+    pub z_far: f32,
+    /// Framebuffer-space viewport [x, y, width, height].
+    pub viewport: [u32; 4],
+    pub strength: f32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct SaoUniforms {
+    depth_proj: [f32; 4],
+    view_ray: [f32; 4],
+    viewport: [f32; 4],
+    params: [f32; 4],
+}
+
+#[derive(Default)]
+pub(super) struct SaoSlot {
+    active: bool,
+    targets: Option<SaoTargets>,
+}
+
+struct SaoTargets {
+    depth: wgpu::TextureView,
+    vis: TexturePair,
+    scratch: TexturePair,
+    uniforms: wgpu::Buffer,
+    estimate_bg: wgpu::BindGroup,
+    blur_h_bg: wgpu::BindGroup,
+    blur_v_bg: wgpu::BindGroup,
+    lighting_bg: wgpu::BindGroup,
+}
 
 impl PostProcessStack {
-    pub(super) fn run_sao_pass(
+    pub(crate) fn prepare_sao(
         &mut self,
-        encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
-        inputs: &PostProcessInputs<'_>,
-        z_near: f32,
-        one_minus_n_over_f: f32,
-    ) -> (bool, f32) {
-        let targets = self.targets.as_mut().expect("targets initialized");
-        let device = &self.device;
-
-        // 鈹€鈹€ 1. Half-resolution SAO + Bilateral Depth-Aware Blur 鈹€鈹€
-        let ao_strength = inputs.quality.ao_level.ao_strength();
-        let run_sao = inputs.quality.ao_level != QualityLevel::Off && ao_strength > 0.001;
-        if run_sao {
-            let cols = inputs.proj_matrix.to_cols_array_2d();
-            let p00 = if cols[0][0].abs() > 1e-6 { cols[0][0] } else { 1.0 };
-            let p11 = if cols[1][1].abs() > 1e-6 { cols[1][1] } else { 1.0 };
-            let view_ray = [1.0 / p00, 1.0 / p11, cols[2][0] / p00, cols[2][1] / p11];
-            let base_sao = SaoUniforms {
-                depth_proj: [z_near, one_minus_n_over_f, SAO_RADIUS, SAO_BIAS],
-                view_ray,
-                size_params: [
-                    targets.sao_vis.width as f32,
-                    targets.sao_vis.height as f32,
-                    1.0,
-                    SAO_SKY_DEPTH,
-                ],
-                blur_params: [1.0, 0.0, SAO_DEPTH_KEY_SCALE, 0.0],
-            };
-            queue.write_buffer(&self.sao_est_buf, 0, bytemuck::bytes_of(&base_sao));
-            queue.write_buffer(&self.sao_blur_h_buf, 0, bytemuck::bytes_of(&base_sao));
-            let blur_v_u = SaoUniforms {
-                blur_params: [0.0, 1.0, SAO_DEPTH_KEY_SCALE, 0.0],
-                ..base_sao
-            };
-            queue.write_buffer(&self.sao_blur_v_buf, 0, bytemuck::bytes_of(&blur_v_u));
-
-            let (est_bgl, est_pipe) = if inputs.depth_multisampled {
-                (&self.sao_est_msaa_bgl, &self.sao_est_msaa_pipe)
+        shadows: &ShadowSystem,
+        layer: SaoLayer,
+        inputs: Option<SaoInputs<'_>>,
+    ) {
+        let slot = &mut self.sao_targets[layer as usize];
+        slot.active = inputs.is_some();
+        let Some(inputs) = inputs else { return };
+        if slot
+            .targets
+            .as_ref()
+            .is_none_or(|t| &t.depth != inputs.depth)
+        {
+            let device = &self.device;
+            let size = inputs.depth.texture().size();
+            let half_w = size.width.div_ceil(2);
+            let half_h = size.height.div_ceil(2);
+            let vis = TexturePair::new(device, "sao-visibility", half_w, half_h, SAO_FORMAT);
+            let scratch = TexturePair::new(device, "sao-scratch", half_w, half_h, SAO_FORMAT);
+            let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("sao-uniforms"),
+                size: size_of::<SaoUniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let estimate_layout = if inputs.depth.texture().sample_count() > 1 {
+                &self.sao_est_msaa_bgl
             } else {
-                (&self.sao_est_single_bgl, &self.sao_est_single_pipe)
+                &self.sao_est_single_bgl
             };
-            let need_rebuild = !matches!(
-                &targets.sao_est_bg_cache,
-                Some((v, msaa, _)) if v == inputs.depth_view && *msaa == inputs.depth_multisampled
-            );
-            if need_rebuild {
-                let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("sao-est-bg"),
-                    layout: est_bgl,
+            let bind_input = |label, layout, binding, view: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some(label),
+                    layout,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: self.sao_est_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: uniforms.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding,
+                            resource: wgpu::BindingResource::TextureView(view),
+                        },
                     ],
-                });
-                targets.sao_est_bg_cache = Some((inputs.depth_view.clone(), inputs.depth_multisampled, bg));
-            }
-            let est_bg = &targets.sao_est_bg_cache.as_ref().expect("sao bg cached").2;
-            run_fs_pass(encoder, "sao-estimate", &targets.sao_vis.view, est_pipe, &[est_bg]);
-            run_fs_pass(encoder, "sao-blur-h", &targets.sao_scratch.view, &self.sao_blur_pipe, &[&targets.sao_blur_h_bg]);
-            run_fs_pass(encoder, "sao-blur-v", &targets.sao_vis.view, &self.sao_blur_pipe, &[&targets.sao_blur_v_bg]);
+                })
+            };
+            let estimate_bg = bind_input("sao-estimate-bg", estimate_layout, 1, inputs.depth);
+            let blur_h_bg = bind_input("sao-blur-h-bg", &self.sao_blur_bgl, 2, &vis.view);
+            let blur_v_bg = bind_input("sao-blur-v-bg", &self.sao_blur_bgl, 2, &scratch.view);
+            let lighting_bg =
+                shadows.bind_group_with_sao(device, &vis.view, [size.width, size.height]);
+            slot.targets = Some(SaoTargets {
+                depth: inputs.depth.clone(),
+                vis,
+                scratch,
+                uniforms,
+                estimate_bg,
+                blur_h_bg,
+                blur_v_bg,
+                lighting_bg,
+            });
         }
 
-        (run_sao, ao_strength)
+        let targets = slot.targets.as_ref().expect("SAO targets prepared");
+        let p = inputs.projection.to_cols_array_2d();
+        let (radius, bias, depth_key_scale, blur_stride) = match layer {
+            SaoLayer::World => (24.0, 0.55, 2000.0, 2.0),
+            SaoLayer::Viewmodel => (3.5, 0.05, 8000.0, 1.0),
+        };
+        let uniforms = SaoUniforms {
+            depth_proj: [
+                inputs.z_near,
+                1.0 - inputs.z_near / inputs.z_far,
+                radius,
+                bias,
+            ],
+            view_ray: [
+                1.0 / p[0][0],
+                1.0 / p[1][1],
+                p[2][0] / p[0][0],
+                p[2][1] / p[1][1],
+            ],
+            viewport: inputs.viewport.map(|value| value as f32),
+            params: [inputs.strength, depth_key_scale, blur_stride, 0.0],
+        };
+        queue.write_buffer(&targets.uniforms, 0, bytemuck::bytes_of(&uniforms));
+    }
+
+    /// Encodes SAO directly after the matching depth prepass. The returned lighting group
+    /// binds the current half-resolution visibility texture.
+    pub(crate) fn run_sao(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        layer: SaoLayer,
+    ) -> Option<&wgpu::BindGroup> {
+        let slot = &self.sao_targets[layer as usize];
+        if !slot.active {
+            return None;
+        }
+        let targets = slot.targets.as_ref().expect("SAO targets prepared");
+        let estimate = if targets.depth.texture().sample_count() > 1 {
+            &self.sao_est_msaa_pipe
+        } else {
+            &self.sao_est_single_pipe
+        };
+        run_fs_pass(
+            encoder,
+            "sao-estimate",
+            &targets.vis.view,
+            estimate,
+            &[&targets.estimate_bg],
+        );
+        run_fs_pass(
+            encoder,
+            "sao-blur-h",
+            &targets.scratch.view,
+            &self.sao_blur_h_pipe,
+            &[&targets.blur_h_bg],
+        );
+        run_fs_pass(
+            encoder,
+            "sao-blur-v",
+            &targets.vis.view,
+            &self.sao_blur_v_pipe,
+            &[&targets.blur_v_bg],
+        );
+        Some(&targets.lighting_bg)
     }
 }

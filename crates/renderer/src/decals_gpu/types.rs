@@ -46,6 +46,9 @@ impl SurfaceMaterialKind {
         if mat.glass.is_some() {
             return Self::Glass;
         }
+        if mat.metalness >= 0.45 {
+            return Self::Metal;
+        }
         Self::Concrete
     }
 
@@ -53,7 +56,8 @@ impl SurfaceMaterialKind {
         match self {
             Self::Wood => 1.0,
             Self::Metal => 2.0,
-            Self::Concrete | Self::Glass | Self::Dirt | Self::Water => 0.0,
+            Self::Glass => 6.0,
+            Self::Concrete | Self::Dirt | Self::Water => 0.0,
         }
     }
 }
@@ -131,6 +135,7 @@ pub(super) struct DecalVertex {
     pub(super) normal: [f32; 3],
     pub(super) tangent: [f32; 3],
     pub(super) uv: [f32; 2],
+    // Slot, opacity, blood birth time, then blood density or impact/scorch variation.
     pub(super) params: [f32; 4],
     pub(super) proj_aux: [f32; 4],
     pub(super) probe_light: [f32; 4],
@@ -190,7 +195,6 @@ pub struct ProjectedDecal {
     pub half_height: f32,
     pub slot: f32,
     pub opacity: f32,
-    pub pom_or_wet: f32,
     pub variant: f32,
 }
 

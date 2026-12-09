@@ -117,16 +117,6 @@ impl VolumetricSmokeSystem {
         self.targets.as_ref().map(|t| &t.color_view)
     }
 
-    /// Full-resolution depth-resolved smoke coverage mask (`R8Unorm`) used to attenuate post-pass
-    /// SAO & contact AO behind opaque smoke, `None` when no smoke clouds are active this frame.
-    #[must_use]
-    pub fn active_mask_view(&self) -> Option<&wgpu::TextureView> {
-        if self.gpu_cloud_count == 0 {
-            return None;
-        }
-        self.targets.as_ref().map(|t| &t.mask_view)
-    }
-
     /// Shared 128³ Worley-Perlin 3D noise texture view (also sampled by CS2 ground fire field).
     #[must_use]
     pub fn noise_3d_view(&self) -> &wgpu::TextureView {

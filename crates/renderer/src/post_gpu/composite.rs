@@ -2,7 +2,7 @@ use crate::pipelines::PostUniforms;
 
 use super::{
     BLOOM_BASE_DIVISOR, CompositeUniforms, DEFAULT_FULL_SCREEN_GAMMA, ENGINE_EXPOSURE_FACTOR,
-    PostProcessInputs, PostProcessOptions, PostProcessStack, REFERENCE_GAMMA, SAO_DEPTH_KEY_SCALE,
+    PostProcessInputs, PostProcessOptions, PostProcessStack, REFERENCE_GAMMA,
     bloom::BloomPassResult,
     exposure::ExposurePassResult,
     pass_helpers::run_fs_pass,
@@ -18,11 +18,6 @@ impl PostProcessStack {
         options: &PostProcessOptions<'_>,
         output_view: &wgpu::TextureView,
         present_hdr_view: &wgpu::TextureView,
-        z_near: f32,
-        z_far: f32,
-        one_minus_n_over_f: f32,
-        run_sao: bool,
-        ao_strength: f32,
         expo: &ExposurePassResult,
         bloom: &BloomPassResult,
     ) {
@@ -57,14 +52,7 @@ impl PostProcessStack {
                 inputs.tonemap.gain,
             ],
             aperture: inputs.aperture,
-            post_flags: [
-                if inputs.letterbox_enabled { 1.0 } else { 0.0 },
-                z_near,
-                z_far,
-                0.0,
-            ],
-            proj_info: [targets.out_w as f32, targets.out_h as f32, 1.0, 1.0],
-            effect_params: [0.0; 4],
+            post_flags: [u32::from(inputs.letterbox_enabled) as f32, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.post_g0_buf, 0, bytemuck::bytes_of(&post_g0));
 
@@ -121,12 +109,6 @@ impl PostProcessStack {
                 inputs.color_correction_default_weight.clamp(0.0, 1.0),
                 if self.lut.has_lut { 1.0 } else { 0.0 },
             ],
-            ao_info: [
-                z_near,
-                one_minus_n_over_f,
-                if run_sao { ao_strength } else { 0.0 },
-                SAO_DEPTH_KEY_SCALE,
-            ],
             misc: [rw_f, rh_f, gamma_ratio, inputs.fade_mode],
             fade_color: inputs.fade_color,
             vignette: [
@@ -144,47 +126,29 @@ impl PostProcessStack {
         };
         queue.write_buffer(&self.comp_g1_buf, 0, bytemuck::bytes_of(&comp_g1));
 
-        let (g0_bgl, comp_pipe) = if inputs.depth_multisampled {
-            (&self.comp_g0_msaa_bgl, &self.comp_msaa_pipe)
-        } else {
-            (&self.comp_g0_single_bgl, &self.comp_single_pipe)
-        };
         let need_g0 = !matches!(
             &targets.comp_g0_bg_cache,
-            Some((pv, dv, msaa, _)) if pv == present_hdr_view && dv == inputs.depth_view && *msaa == inputs.depth_multisampled
+            Some((view, _)) if view == present_hdr_view
         );
         if need_g0 {
             let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("post-comp-g0-bg"),
-                layout: g0_bgl,
+                layout: &self.comp_g0_bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.post_g0_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(present_hdr_view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
                 ],
             });
             targets.comp_g0_bg_cache =
-                Some((present_hdr_view.clone(), inputs.depth_view.clone(), inputs.depth_multisampled, bg));
+                Some((present_hdr_view.clone(), bg));
         }
 
-        let smoke_mask_view = options
-            .smoke_mask_view
-            .unwrap_or(&self.fallback_smoke_zero.view);
-        let vm_depth_view = options
-            .vm_depth_view
-            .unwrap_or(&self.fallback_vm_depth_one.view);
         let need_g1 = !matches!(
             &targets.comp_g1_bg_cache[active_expo_idx],
-            Some((s, b, sm, vm, _))
-                if *s == run_sao && *b == run_bloom && sm == smoke_mask_view && vm == vm_depth_view
+            Some((bloom_enabled, _)) if *bloom_enabled == run_bloom
         );
         if need_g1 {
-            let sao_view = if run_sao {
-                &targets.sao_vis.view
-            } else {
-                &self.fallback_sao_white.view
-            };
             let bloom_view = if run_bloom {
                 &targets.bloom_mips[0].scratch.view
             } else {
@@ -195,26 +159,23 @@ impl PostProcessStack {
                 layout: &self.comp_g1_bgl,
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.comp_g1_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(sao_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(bloom_view) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&self.lut.view) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(smoke_mask_view) },
-                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(vm_depth_view) },
+                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(bloom_view) },
+                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
+                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.lut.view) },
+                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
                 ],
             });
             targets.comp_g1_bg_cache[active_expo_idx] =
-                Some((run_sao, run_bloom, smoke_mask_view.clone(), vm_depth_view.clone(), bg));
+                Some((run_bloom, bg));
         }
-        let comp_g0_bg = &targets.comp_g0_bg_cache.as_ref().expect("comp g0 cached").3;
-        let comp_g1_bg = &targets.comp_g1_bg_cache[active_expo_idx].as_ref().expect("comp g1 cached").4;
+        let comp_g0_bg = &targets.comp_g0_bg_cache.as_ref().expect("comp g0 cached").1;
+        let comp_g1_bg = &targets.comp_g1_bg_cache[active_expo_idx].as_ref().expect("comp g1 cached").1;
 
         run_fs_pass(
             encoder,
             "post-composite",
             output_view,
-            comp_pipe,
+            &self.comp_pipe,
             &[comp_g0_bg, comp_g1_bg],
         );
     }

@@ -41,10 +41,10 @@ pub use material_types::{
     NativeWaterSkyboxFade, NativeWaterSsr,
 };
 pub use scene_types::{
-    DynamicPropKind, NativeAmbient, NativeBackdrop, NativeMapScene, NativeParticleEmitter,
-    NativeParticleKind, NativeRopeSegment, NativeSky, NativeSkyEffectAddress, NativeSkyEffectBlend,
-    NativeSkyEffectFade, NativeSkyEffectFeather, NativeSkyEffectLayer, NativeSkyEffectMask,
-    NativeSkyEffectParams, NativeSkyEffects, NativeWind, SkyCamera,
+    DynamicPropKind, NativeAmbient, NativeBackdrop, NativeCableMaterial, NativeMapScene,
+    NativeParticleEmitter, NativeParticleKind, NativeRopeSegment, NativeSky, NativeSkyEffectAddress,
+    NativeSkyEffectBlend, NativeSkyEffectFade, NativeSkyEffectFeather, NativeSkyEffectLayer,
+    NativeSkyEffectMask, NativeSkyEffectParams, NativeSkyEffects, NativeWind, SkyCamera,
 };
 pub(crate) use scene_types::{
     DynamicProp, DynamicPropIdentity, LightmapImage, SceneBackdrop, bounds,

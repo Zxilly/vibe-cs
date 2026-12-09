@@ -6,7 +6,7 @@ use super::{
     LOCAL_ATLAS_TILES, LOCAL_SHADOW_ATLAS_SIZE, MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS,
     MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, SUN_DIR_LEN_SQ_EPS,
     ShadowActorRenderList, ShadowFrameInput, ShadowFrameReport, ShadowPassUniforms, ShadowQuality,
-    ShadowSystem, ShadowSystemUniforms,
+    ShadowSystem, ShadowSystemUniforms, VIEWMODEL_STATIC_LAYER,
     frustum::{
         SUN_CASCADE_CROSSFADE, SUN_DEFAULT_ANGULAR_DIAMETER_DEG, aabb_contains, build_light_basis,
         fit_receiver_bounds, fit_texel_snapped_cascade, sun_cascade_split_distances,
@@ -70,9 +70,14 @@ impl ShadowSystem {
         let mut static_redraw_needed = [false; MAX_SUN_CASCADES];
 
         for c in 0..active_cascades {
+            let receiver_near = if c == 0 {
+                input.camera_near.min(crate::viewmodel_gpu::VIEWMODEL_NEAR)
+            } else {
+                input.camera_near
+            };
             let (recv_min, recv_max) = fit_receiver_bounds(
                 input.camera,
-                input.camera_near,
+                receiver_near,
                 cascade_distances[c],
                 right,
                 up,
@@ -287,11 +292,12 @@ impl ShadowSystem {
     }
 
     /// Renders active sun cascades using the static-world depth cache plus dynamic props,
-    /// skinned actors, and volumetric smoke casters.
+    /// and skinned actors. Viewmodel-only static casters use the same near projection.
     pub fn render_sun_cascades(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         static_batches: &[GpuBatch],
+        viewmodel_static_batches: &[GpuBatch],
         dynamic_props: &[GpuDynamicProp],
         actors: Option<ShadowActorRenderList<'_>>,
     ) {
@@ -315,32 +321,13 @@ impl ShadowSystem {
 
             // 1. Redraw static-world depth cache only when invalidated.
             if redraw_static {
-                {
-                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                        label: Some(if c == 0 {
-                            "shadow-sun-static-cascade0"
-                        } else {
-                            "shadow-sun-static-cascade1"
-                        }),
-                        color_attachments: &[],
-                        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                            view: &self.static_sun_depth_layer_views[c],
-                            depth_ops: Some(wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(1.0),
-                                store: wgpu::StoreOp::Store,
-                            }),
-                            stencil_ops: None,
-                        }),
-                        ..Default::default()
-                    });
-                    pass.set_viewport(0.0, 0.0, size as f32, size as f32, 0.0, 1.0);
-                    pass.set_scissor_rect(0, 0, size, size);
-                    draw_map_shadow_batches(
-                        &mut pass,
-                        &self.map_opaque_pipeline,
-                        &self.map_cutout_pipeline,
-                        &self.sun_pass_bgs[c],
-                        static_batches,
+                self.render_static_sun_depth(encoder, c, c, static_batches);
+                if c == 0 {
+                    self.render_static_sun_depth(
+                        encoder,
+                        c,
+                        VIEWMODEL_STATIC_LAYER,
+                        viewmodel_static_batches,
                     );
                 }
                 self.cascades[c].static_valid = true;
@@ -352,11 +339,7 @@ impl ShadowSystem {
             //    The layer is cleared once more after the last dynamic caster leaves.
             if has_dynamic || !dynamic_cleared {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some(if c == 0 {
-                        "shadow-sun-dynamic-cascade0"
-                    } else {
-                        "shadow-sun-dynamic-cascade1"
-                    }),
+                    label: Some("shadow-sun-dynamic-cascade"),
                     color_attachments: &[],
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &self.sun_depth_layer_views[c],
@@ -393,5 +376,37 @@ impl ShadowSystem {
             }
             self.cascades[c].dynamic_cleared = !has_dynamic;
         }
+    }
+
+    fn render_static_sun_depth(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        cascade: usize,
+        layer: usize,
+        batches: &[GpuBatch],
+    ) {
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("shadow-sun-static-cascade"),
+            color_attachments: &[],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &self.static_sun_depth_layer_views[layer],
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        let size = self.cascades[cascade].size;
+        pass.set_viewport(0.0, 0.0, size as f32, size as f32, 0.0, 1.0);
+        pass.set_scissor_rect(0, 0, size, size);
+        draw_map_shadow_batches(
+            &mut pass,
+            &self.map_opaque_pipeline,
+            &self.map_cutout_pipeline,
+            &self.sun_pass_bgs[cascade],
+            batches,
+        );
     }
 }

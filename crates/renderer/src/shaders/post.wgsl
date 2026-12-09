@@ -1,7 +1,4 @@
 // Fullscreen CS2 Multi-Pass Post-Process Composite + Isolated Fire Bloom Injection.
-// Note: Binding 3 (`depth_tex`) and `load_depth(pix)` are prepended by `post_gpu.rs`
-// to match either `texture_depth_multisampled_2d` (MSAA 2x/4x) or `texture_depth_2d` (1x).
-
 struct PostUniforms {
     // [p, q, r, s] of the authored CS2 VPOST filmic curve
     tone_curve: vec4<f32>,
@@ -9,12 +6,7 @@ struct PostUniforms {
     tone_range: vec4<f32>,
     // [aperture_x0, aperture_y0, aperture_x1, aperture_y1] in normalized [0, 1] UV
     aperture: vec4<f32>,
-    // [letterbox_enabled, z_near, z_far, 0.0]
     post_flags: vec4<f32>,
-    // [width, height, tan_half_fov_x, tan_half_fov_y]
-    proj_info: vec4<f32>,
-    // Reserved
-    effect_params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> post: PostUniforms;
@@ -55,7 +47,7 @@ fn fs_add_fire_bloom(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(min(fire_rad, vec3<f32>(65504.0)), 1.0);
 }
 
-// ── Full Multi-Pass Post-Process Composite (SAO + SourceBloom + Auto-Exposure + Filmic Tonemap + 3D LUT + Letterbox) ──
+// ── Full Multi-Pass Post-Process Composite (SourceBloom + Auto-Exposure + Filmic Tonemap + 3D LUT + Letterbox) ──
 
 struct CompositeUniforms {
     // [bloom_uv_scale_x, bloom_uv_scale_y, bloom_uv_clamp_x, bloom_uv_clamp_y]
@@ -66,8 +58,6 @@ struct CompositeUniforms {
     exposure_info: vec4<f32>,
     // [lut_scale, lut_offset, lut_default_weight, has_lut]
     lut_info: vec4<f32>,
-    // [ao_near, ao_one_minus_near_over_far, ao_strength, depth_key_scale]
-    ao_info: vec4<f32>,
     // [render_w, render_h, gamma_ratio, fade_mode]
     misc: vec4<f32>,
     // [fade_r, fade_g, fade_b, fade_a]
@@ -79,71 +69,16 @@ struct CompositeUniforms {
 };
 
 @group(1) @binding(0) var<uniform> comp: CompositeUniforms;
-@group(1) @binding(1) var sao_tex: texture_2d<f32>;
-@group(1) @binding(2) var bloom_tex: texture_2d<f32>;
-@group(1) @binding(3) var exposure_tex: texture_2d<f32>;
-@group(1) @binding(4) var lut_tex: texture_3d<f32>;
-@group(1) @binding(5) var lut_sampler: sampler;
-@group(1) @binding(6) var smoke_mask_tex: texture_2d<f32>;
-@group(1) @binding(7) var vm_depth_tex: texture_depth_2d;
+@group(1) @binding(1) var bloom_tex: texture_2d<f32>;
+@group(1) @binding(2) var exposure_tex: texture_2d<f32>;
+@group(1) @binding(3) var lut_tex: texture_3d<f32>;
+@group(1) @binding(4) var lut_sampler: sampler;
 
 fn linear_to_srgb(linear_col: vec3<f32>) -> vec3<f32> {
     let clamped = max(linear_col, vec3<f32>(0.0));
     let hi = pow(clamped, vec3<f32>(1.0 / 2.4)) * 1.055 - vec3<f32>(0.055);
     let lo = clamped * 12.92;
     return select(hi, lo, clamped <= vec3<f32>(0.0031308));
-}
-
-fn bilateral_ao_visibility(uv_coord: vec2<f32>, exposed_hdr: vec3<f32>) -> f32 {
-    let strength = comp.ao_info.z;
-    if (strength <= 0.0) {
-        return 1.0;
-    }
-    let peak = max(exposed_hdr.r, max(exposed_hdr.g, exposed_hdr.b));
-    if (peak >= 2.5) {
-        return 1.0;
-    }
-    let depth_size = max(vec2<i32>(i32(comp.misc.x), i32(comp.misc.y)), vec2<i32>(1));
-    let depth_pix = clamp(
-        vec2<i32>(uv_coord * vec2<f32>(depth_size)),
-        vec2<i32>(0),
-        depth_size - vec2<i32>(1),
-    );
-    let raw = load_depth(depth_pix);
-    if (raw >= 0.9999) {
-        return 1.0;
-    }
-    let view_z = comp.ao_info.x / max(1.0 - comp.ao_info.y * raw, 1e-6);
-    let center_key = clamp(abs(view_z) * 0.0002, 0.0, 1.0);
-    let key_scale = comp.ao_info.w;
-
-    let size = vec2<i32>(textureDimensions(sao_tex, 0));
-    let max_coord = max(size - vec2<i32>(1), vec2<i32>(0));
-    let coord = uv_coord * vec2<f32>(size) - vec2<f32>(0.5);
-    let base = vec2<i32>(floor(coord));
-    let f = fract(coord);
-
-    let a = textureLoad(sao_tex, clamp(base, vec2<i32>(0), max_coord), 0).rg;
-    let b = textureLoad(sao_tex, clamp(base + vec2<i32>(1, 0), vec2<i32>(0), max_coord), 0).rg;
-    let c = textureLoad(sao_tex, clamp(base + vec2<i32>(0, 1), vec2<i32>(0), max_coord), 0).rg;
-    let d = textureLoad(sao_tex, clamp(base + vec2<i32>(1, 1), vec2<i32>(0), max_coord), 0).rg;
-
-    let bilinear = vec4<f32>(
-        (1.0 - f.x) * (1.0 - f.y),
-        f.x * (1.0 - f.y),
-        (1.0 - f.x) * f.y,
-        f.x * f.y,
-    );
-    let dw = vec4<f32>(
-        max(0.0, 1.0 - abs(a.g - center_key) * key_scale),
-        max(0.0, 1.0 - abs(b.g - center_key) * key_scale),
-        max(0.0, 1.0 - abs(c.g - center_key) * key_scale),
-        max(0.0, 1.0 - abs(d.g - center_key) * key_scale),
-    );
-    let weights = bilinear * dw;
-    let sao_darkness = dot(weights, vec4<f32>(1.0) - vec4<f32>(a.r, b.r, c.r, d.r)) / max(0.03, dot(weights, vec4<f32>(1.0)));
-    let highlight_fade = 1.0 - smoothstep(1.25, 2.5, peak);
-    return clamp(1.0 - sao_darkness * strength * highlight_fade, 0.0, 1.0);
 }
 
 fn lut_texel(c: vec3<i32>) -> vec3<f32> {
@@ -194,6 +129,35 @@ fn scene_luma(rgb: vec3<f32>) -> f32 {
     return dot(rgb, vec3<f32>(0.2125, 0.7154, 0.0721));
 }
 
+fn log_luma(rgb: vec3<f32>) -> f32 {
+    return log2(max(scene_luma(max(rgb, vec3<f32>(0.0))), 1e-4));
+}
+
+fn local_contrast_log_blur(uv: vec2<f32>, center: f32) -> f32 {
+    // Radial quadrature of a broad Gaussian mixture, over unthresholded scene HDR.
+    let directions = array<vec2<f32>, 8>(
+        vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
+        vec2<f32>(0.707107, 0.707107), vec2<f32>(-0.707107, 0.707107),
+        vec2<f32>(0.707107, -0.707107), vec2<f32>(-0.707107, -0.707107),
+    );
+    let radii = array<f32, 3>(4.0, 12.0, 28.0);
+    let weights = array<f32, 3>(0.2, 0.3, 0.4);
+    let texel = 1.0 / vec2<f32>(textureDimensions(hdr_tex, 0));
+    let inset = min(texel * 0.5, (post.aperture.zw - post.aperture.xy) * 0.5);
+    let uv_min = post.aperture.xy + inset;
+    let uv_max = post.aperture.zw - inset;
+    var blur = center * 0.1;
+    for (var ring = 0u; ring < 3u; ring += 1u) {
+        var sum = 0.0;
+        for (var d = 0u; d < 8u; d += 1u) {
+            let tap_uv = clamp(uv + directions[d] * radii[ring] * texel, uv_min, uv_max);
+            sum += log_luma(textureSampleLevel(hdr_tex, hdr_sampler, tap_uv, 0.0).rgb);
+        }
+        blur += sum * (weights[ring] / 8.0);
+    }
+    return blur;
+}
+
 // Animated hash grain in [-0.5, 0.5].
 fn grain_noise(pix: vec2<f32>, t: f32) -> f32 {
     let h = fract(sin(dot(vec3<f32>(pix, floor(t * 60.0)), vec3<f32>(12.9898, 78.233, 37.719))) * 43758.5453);
@@ -216,16 +180,10 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
         hdr.b = textureSampleLevel(hdr_tex, hdr_sampler, in.uv + shift, 0.0).b;
     }
     var scene = max(hdr, vec3<f32>(0.0));
-    // VPOST local contrast: luminance unsharp mask against a 2-texel cross blur.
     if (comp.effects.x > 0.0) {
-        let tap = 2.0 / vec2<f32>(textureDimensions(hdr_tex, 0));
-        let blur = 0.25 * (
-            scene_luma(textureSampleLevel(hdr_tex, hdr_sampler, in.uv + vec2<f32>(tap.x, 0.0), 0.0).rgb)
-            + scene_luma(textureSampleLevel(hdr_tex, hdr_sampler, in.uv - vec2<f32>(tap.x, 0.0), 0.0).rgb)
-            + scene_luma(textureSampleLevel(hdr_tex, hdr_sampler, in.uv + vec2<f32>(0.0, tap.y), 0.0).rgb)
-            + scene_luma(textureSampleLevel(hdr_tex, hdr_sampler, in.uv - vec2<f32>(0.0, tap.y), 0.0).rgb));
-        let detail = (scene_luma(scene) - blur) / max(blur, 1e-4);
-        scene = scene * clamp(1.0 + comp.effects.x * detail, 0.25, 4.0);
+        let center = log_luma(scene);
+        let detail = center - local_contrast_log_blur(in.uv, center);
+        scene *= exp2(clamp(comp.effects.x * detail, -2.0, 2.0));
     }
 
     let auto_exp = select(
@@ -235,19 +193,6 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     );
     let frame_exposure = auto_exp * comp.exposure_info.y;
     scene = scene * frame_exposure;
-    // Skip world-depth SAO on POV viewmodel pixels and attenuate under resolved volumetric smoke
-    // so walls, crates, and players behind the weapon or smoke never stamp dark silhouettes onto them.
-    let vm_size = max(vec2<i32>(textureDimensions(vm_depth_tex, 0)), vec2<i32>(1));
-    let vm_pix = clamp(vec2<i32>(in.uv * vec2<f32>(vm_size)), vec2<i32>(0), vm_size - vec2<i32>(1));
-    let is_vm_pixel = textureLoad(vm_depth_tex, vm_pix, 0) < 0.9999;
-    let smoke_cov = textureSampleLevel(smoke_mask_tex, hdr_sampler, in.uv, 0.0).r;
-    let ao_vis = select(
-        mix(bilateral_ao_visibility(in.uv, scene), 1.0, smoothstep(0.05, 0.85, smoke_cov)),
-        1.0,
-        is_vm_pixel,
-    );
-    scene = scene * ao_vis;
-
     var exposed = scene * (1.0 - comp.bloom_weights.w);
     var screen_bloom = vec3<f32>(0.0);
     if (comp.exposure_info.w > 0.5) {

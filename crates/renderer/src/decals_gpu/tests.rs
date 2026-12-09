@@ -85,6 +85,9 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
         11,
     );
     assert!(blood_count >= 2, "expected wall + floor blood decals, got {blood_count}");
+    for density in [0.55, 1.0] {
+        assert!(decals.blood_ring.iter().flat_map(|entry| &entry.vertices).any(|v| v.params[3] == density));
+    }
 
     // Project HE scorch onto concrete floor.
     let scorch = decals
@@ -105,6 +108,18 @@ fn bvh_raycast_and_decal_ring_buffers_project_and_render_on_vulkan() {
         );
     }
     assert_eq!(decals.counts().0, MAX_BULLET_DECALS);
+
+    let glass = decals
+        .add_bullet_impact(
+            &bvh,
+            Vec3::new(8.0, 50.0, 20.0),
+            Vec3::new(8.0, 50.0, -100.0),
+            Some(SurfaceMaterialKind::Glass),
+            19,
+        )
+        .expect("projected glass chip");
+    let glass_vertices = &decals.bullet_ring.back().unwrap().vertices;
+    assert!(glass_vertices.iter().all(|v| v.params == [6.0, glass.opacity, 0.0, glass.variant]));
 
     // Render decals onto headless Vulkan HDR + depth target.
     let (w, h) = (128u32, 128u32);
@@ -288,25 +303,29 @@ fn bvh_triangle_decal_clipping_never_overhangs_stair_risers() {
 
 #[test]
 fn blood_coverage_threshold_aging_and_decal_sizing_match_baseline() {
-    // Steady-state (> 10s, opacity >= 0.98): alpha <= 0.86 must produce 0 coverage; 1.0 -> 1.0.
-    assert_eq!(eval_blood_coverage(0.50, 15.0, 0.99, 0.0), 0.0);
-    assert_eq!(eval_blood_coverage(0.86, 15.0, 0.99, 0.0), 0.0);
-    let mid = eval_blood_coverage(0.94, 15.0, 0.99, 0.0);
+    // Steady-state (> 10s, opacity >= 0.98) preserves the 0.86 threshold at density zero.
+    assert_eq!(eval_blood_coverage(0.50, 15.0, 0.99, 0.0, 0.0), 0.0);
+    assert_eq!(eval_blood_coverage(0.86, 15.0, 0.99, 0.0, 0.0), 0.0);
+    let mid = eval_blood_coverage(0.94, 15.0, 0.99, 0.0, 0.0);
     assert!((mid - 0.25).abs() < 1e-4, "expected (0.08*6.25)^2 = 0.25, got {mid}");
     // At alpha = 1.0: ((1.0 - 0.86) * 6.25)^2 = 0.875^2 = 0.765625.
-    let peak = eval_blood_coverage(1.0, 15.0, 0.99, 0.0);
+    let peak = eval_blood_coverage(1.0, 15.0, 0.99, 0.0, 0.0);
     assert!(
         (peak - 0.875_f32.powi(2)).abs() < 1e-4,
         "expected 0.875^2 = 0.765625, got {peak}"
     );
 
     // Fresh aging blood (< 0.15s) grows from the center (radial_dist = 0) before the outer rim.
-    let center_early = eval_blood_coverage(0.92, 0.08, 0.96, 0.0);
-    let rim_early = eval_blood_coverage(0.92, 0.08, 0.96, 0.45);
+    let center_early = eval_blood_coverage(0.92, 0.08, 0.96, 0.0, 0.0);
+    let rim_early = eval_blood_coverage(0.92, 0.08, 0.96, 0.45, 0.0);
     assert!(
         center_early > rim_early,
         "fresh blood should spread outward from center: center={center_early} rim={rim_early}"
     );
+
+    let spray = eval_blood_coverage(0.86, 15.0, 0.99, 0.0, 0.55);
+    let overprint = eval_blood_coverage(0.86, 15.0, 0.99, 0.0, 1.0);
+    assert!(overprint > spray && spray > 0.0);
 
     // Unloaded decal placeholder is neutral 1x1 transparent (`[128, 128, 128, 0]`).
     assert_eq!(PLACEHOLDER_DECAL_RGBA, [128, 128, 128, 0]);

@@ -47,7 +47,7 @@ impl GpuMapScene {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 8,
+            anisotropy_clamp: 16,
             ..Default::default()
         });
         let samp_clamp = device.create_sampler(&wgpu::SamplerDescriptor {

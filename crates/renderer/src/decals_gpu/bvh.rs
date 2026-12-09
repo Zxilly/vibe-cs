@@ -33,10 +33,12 @@ impl WorldCollisionBvh {
             let Some(mat) = scene.materials.get(batch.material) else {
                 continue;
             };
-            if mat.alpha != NativeAlphaMode::Opaque || mat.is_water || mat.water.is_some() {
+            let surf_mat = SurfaceMaterialKind::from_native_material(mat);
+            if surf_mat == SurfaceMaterialKind::Water
+                || (mat.alpha != NativeAlphaMode::Opaque && surf_mat != SurfaceMaterialKind::Glass)
+            {
                 continue;
             }
-            let surf_mat = SurfaceMaterialKind::from_native_material(mat);
             for tri in batch.indices.as_chunks::<3>().0 {
                 let (Some(&pa), Some(&pb), Some(&pc)) = (
                     batch.positions.get(tri[0] as usize),

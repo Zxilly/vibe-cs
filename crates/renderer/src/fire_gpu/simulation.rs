@@ -32,6 +32,7 @@ impl GroundFireSystem {
         self.particles.clear();
         self.point_lights.clear();
         self.active_fields.clear();
+        self.heat_haze.clear_instances();
         self.bloom_smoke_slots =
             smoke.map_or_else(Vec::new, VolumetricSmokeSystem::smoke_slots_for_fire_bloom);
 
@@ -70,7 +71,7 @@ impl GroundFireSystem {
                 self.active_fields.push(ActiveFireField {
                     sites: field_sites,
                     fire_age: age,
-                    strength: fade.clamp(0.25, 1.0),
+                    strength: fade,
                     is_incendiary: is_ct,
                     box_min: bmin - pad,
                     box_max: bmax + pad,

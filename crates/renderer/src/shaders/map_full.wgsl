@@ -2425,9 +2425,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         (brdf.single + brdf.multi) * env_refl,
         has_wetness && puddle_scatter > 0.0,
     );
-    let spec_ao = clamp(pow(ndotv + ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+    var screen_sao = 1.0;
+    if (!is_sky && frame.render_params.z < 0.5 && !is_glass) {
+        screen_sao = sample_screen_sao(in.clip_pos.xy);
+    }
+    let indirect_ao = ao * screen_sao;
+    let spec_ao = clamp(pow(ndotv + indirect_ao, exp2(-16.0 * roughness - 1.0)) - 1.0 + indirect_ao, 0.0, 1.0);
     let energy_keep = max(vec3<f32>(1.0) - brdf.single - brdf.multi, vec3<f32>(0.0));
-    var color = diffuse_albedo * indirect_light * ao * energy_keep
+    var color = diffuse_albedo * indirect_light * indirect_ao * energy_keep
         + ibl_spec * spec_ao
         + (diffuse_albedo + sun_spec) * frame.sun_color.rgb * (ndotl * sun_vis);
 
@@ -2444,7 +2449,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     );
     color = color + diffuse_albedo * local_out.diffuse + local_out.specular;
     if (!is_sky) {
-        color = color + diffuse_albedo * evaluate_dynamic_point_lights(in.world_pos, shade_n);
+        let dyn_pt = evaluate_dynamic_point_lights_pbr(in.world_pos, shade_n, view_dir, roughness, f0, spec_w);
+        color = color + diffuse_albedo * dyn_pt.diffuse + dyn_pt.specular;
     }
 
     // Back-lit foliage/material transmission (`csgo_foliage` / `csgo_complex`)

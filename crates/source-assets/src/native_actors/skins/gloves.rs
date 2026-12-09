@@ -238,7 +238,7 @@ impl Glove {
             };
             metal = self.pattern_metal;
         }
-        let [curvature, cavity, wear_mask, damage] = self
+        let [curvature, cavity_ao, wear_mask, damage] = self
             .surface
             .as_ref()
             .map_or([0.75, 1.0, 0.0, 0.0], |image| image.sample(u, v));
@@ -358,7 +358,8 @@ impl Glove {
         ]));
         (
             [colour[0], colour[1], colour[2], metal].map(byte),
-            [roughness, metal, cavity, cloth].map(byte),
+            // The actor shader applies g_tSurface.g cavity as AO from packed surface B.
+            [roughness, metal, cavity_ao, cloth].map(byte),
             normal,
         )
     }
@@ -413,4 +414,44 @@ fn smoothstep(lo: f32, hi: f32, value: f32) -> f32 {
 )]
 fn byte(channel: f32) -> u8 {
     (channel.clamp(0.0, 1.0) * 255.0).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct GloveTextures;
+
+    impl Source for GloveTextures {
+        fn data(&self, _: &str) -> Result<Option<crate::Kv3Value>> {
+            Ok(None)
+        }
+
+        fn texture(&self, name: &str, _: u32) -> Result<Image> {
+            let texels = match name {
+                "layers" => [0; 8],
+                "surface" => [255, 64, 0, 255, 255, 255, 0, 255],
+                _ => panic!("unexpected glove texture {name}"),
+            };
+            Ok(Image::rgba8(2, 1, texels.to_vec()))
+        }
+    }
+
+    #[test]
+    fn glove_cavity_changes_only_packed_occlusion() {
+        let params = Params::from([
+            ("g_tLayerMask".into(), Value::Text("layers".into())),
+            ("g_tSurface".into(), Value::Text("surface".into())),
+            ("g_vColorTint1".into(), Value::Numbers(vec![0.6, 0.4, 0.2])),
+        ]);
+        for (wear, expected_albedo, roughness) in
+            [(0.0, [153, 102, 51, 0], 92), (0.5, [130, 87, 43, 0], 110)]
+        {
+            let glove = Glove::read(&GloveTextures, &params, wear, 2).unwrap();
+            let (albedo, surface, normal) = glove.render(2);
+            assert_eq!(albedo, expected_albedo.repeat(4));
+            assert_eq!(surface, [roughness, 0, 64, 0, roughness, 0, 255, 0].repeat(2));
+            assert_eq!(&normal[..4], &normal[4..8]);
+        }
+    }
 }

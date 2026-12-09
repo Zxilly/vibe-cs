@@ -117,16 +117,21 @@ impl GpuContext {
         let pipeline_cache = supports_pipeline_cache
             .then(|| load_pipeline_cache(&device, cache_path.as_deref()));
 
-        let hdr_flags = adapter
-            .get_texture_format_features(crate::pipelines::HDR_FORMAT)
-            .flags;
-        let depth_flags = adapter
-            .get_texture_format_features(crate::pipelines::DEPTH_FORMAT)
-            .flags;
-        let supports_2x = hdr_flags.sample_count_supported(2)
-            && depth_flags.sample_count_supported(2);
-        let supports_4x = hdr_flags.sample_count_supported(4)
-            && depth_flags.sample_count_supported(4);
+        let supports_samples = |samples| {
+            [crate::pipelines::HDR_FORMAT, crate::pipelines::DEPTH_FORMAT]
+                .into_iter()
+                .all(|format| {
+                    let adapter_support = adapter
+                        .get_texture_format_features(format)
+                        .flags
+                        .sample_count_supported(samples);
+                    adapter_support
+                        && (enabled.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+                            || format.guaranteed_format_features(enabled).flags.sample_count_supported(samples))
+                })
+        };
+        let supports_2x = supports_samples(2);
+        let supports_4x = supports_samples(4);
         let supported_sample_counts = [false, true, supports_2x, false, supports_4x];
         let default_samples = if supports_4x {
             4
@@ -268,10 +273,13 @@ fn pick_best_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, GpuErro
     .map_err(|_| GpuError::NoAdapter)
 }
 
-/// Features requested on every backend (BC compression + persistent pipeline cache when available).
+/// Optional device features shared by portable and Vulkan interop initialization.
 fn base_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     let supported = adapter.features();
-    supported & (wgpu::Features::TEXTURE_COMPRESSION_BC | wgpu::Features::PIPELINE_CACHE)
+    supported
+        & (wgpu::Features::TEXTURE_COMPRESSION_BC
+            | wgpu::Features::PIPELINE_CACHE
+            | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
 }
 
 /// Renderer device limits clamped to the adapter.

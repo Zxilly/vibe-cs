@@ -88,7 +88,7 @@ fn fsr_policy_render_dims_and_msaa() {
 // ── Real Vulkan GPU tests for the FSR 3 temporal compute accumulator ──
 
 mod gpu {
-    use glam::{Mat4, Vec3};
+    use glam::Vec3;
 
     use super::super::{
         Fsr3Frame, PostProcessInputs, PostProcessOptions, PostProcessStack,
@@ -223,9 +223,6 @@ mod gpu {
                 render_height: RH,
                 output_width: OW,
                 output_height: OH,
-                z_near: 4.0,
-                z_far: 24_000.0,
-                proj_matrix: Mat4::IDENTITY,
                 tonemap: sample_tonemap(),
                 exposure: sample_exposure(false),
                 bloom: None,

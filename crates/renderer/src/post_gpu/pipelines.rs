@@ -10,16 +10,13 @@ use crate::{
 
 use super::{
     BloomUniforms, CompositeUniforms, DEFAULT_FULL_SCREEN_GAMMA, ExposureUniforms, Fsr1Uniforms,
-    PostProcessStack, SaoUniforms,
+    PostProcessStack,
     lut::create_identity_lut,
     pass_helpers::{
         PostBindGroupLayouts, create_fs_pipeline, create_post_bind_group_layouts,
         prepend_depth_helpers,
     },
-    targets::{
-        TexturePair, create_init_depth_one, create_init_r8_zero, create_init_r32f,
-        create_init_rg32f,
-    },
+    targets::{TexturePair, create_init_depth_one, create_init_r32f},
 };
 
 impl PostProcessStack {
@@ -41,8 +38,6 @@ impl PostProcessStack {
         });
 
         let fallback_black_hdr = TexturePair::new(device, "post-fallback-black", 1, 1, HDR_FORMAT);
-        let fallback_sao_white = create_init_rg32f(device, queue, "post-fallback-sao-white", [1.0, 0.0]);
-        let fallback_smoke_zero = create_init_r8_zero(device, queue, "post-fallback-smoke-zero");
         let fallback_vm_depth_one = create_init_depth_one(device, queue, "post-fallback-vm-depth-one");
         let expo_history = [
             create_init_r32f(device, queue, "post-expo-hist-0", 1.0),
@@ -80,26 +75,10 @@ impl PostProcessStack {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/fsr1.wgsl").into()),
         });
 
-        let post_body = include_str!("../shaders/post.wgsl");
-        let post_single_src = format!(
-            "@group(0) @binding(3) var depth_tex: texture_depth_2d;\n\
-             fn load_depth(pix: vec2<i32>) -> f32 {{ return textureLoad(depth_tex, pix, 0); }}\n\
-             {post_body}"
-        );
-        let post_msaa_src = format!(
-            "@group(0) @binding(3) var depth_tex: texture_depth_multisampled_2d;\n\
-             fn load_depth(pix: vec2<i32>) -> f32 {{ return textureLoad(depth_tex, pix, 0); }}\n\
-             {post_body}"
-        );
-        let post_single_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("post-comp-single-shader"),
-            source: wgpu::ShaderSource::Wgsl(post_single_src.into()),
+        let post_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("post-comp-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/post.wgsl").into()),
         });
-        let post_msaa_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("post-comp-msaa-shader"),
-            source: wgpu::ShaderSource::Wgsl(post_msaa_src.into()),
-        });
-
 
         let PostBindGroupLayouts {
             sao_est_single_bgl,
@@ -112,8 +91,7 @@ impl PostProcessStack {
             expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
-            comp_g0_single_bgl,
-            comp_g0_msaa_bgl,
+            comp_g0_bgl,
             comp_g1_bgl,
         } = create_post_bind_group_layouts(device);
 
@@ -136,13 +114,23 @@ impl PostProcessStack {
             "fs_estimate",
             wgpu::TextureFormat::Rg16Float,
         );
-        let sao_blur_pipe = create_fs_pipeline(
+        let sao_blur_h_pipe = create_fs_pipeline(
             device,
             cache,
-            "sao-blur-pipe",
+            "sao-blur-h-pipe",
             &[Some(&sao_blur_bgl)],
             &sao_single_mod,
-            "fs_blur",
+            "fs_blur_h",
+            wgpu::TextureFormat::Rg16Float,
+        );
+
+        let sao_blur_v_pipe = create_fs_pipeline(
+            device,
+            cache,
+            "sao-blur-v-pipe",
+            &[Some(&sao_blur_bgl)],
+            &sao_single_mod,
+            "fs_blur_v",
             wgpu::TextureFormat::Rg16Float,
         );
 
@@ -210,13 +198,13 @@ impl PostProcessStack {
                 label: Some("fire-bloom-add-pipe"),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &post_single_mod,
+                    module: &post_mod,
                     entry_point: Some("vs_main"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[],
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &post_single_mod,
+                    module: &post_mod,
                     entry_point: Some("fs_add_fire_bloom"),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -286,25 +274,15 @@ impl PostProcessStack {
             HDR_FORMAT,
         );
 
-        let comp_single_pipe = create_fs_pipeline(
+        let comp_pipe = create_fs_pipeline(
             device,
             cache,
-            "post-comp-single-pipe",
-            &[Some(&comp_g0_single_bgl), Some(&comp_g1_bgl)],
-            &post_single_mod,
+            "post-comp-pipe",
+            &[Some(&comp_g0_bgl), Some(&comp_g1_bgl)],
+            &post_mod,
             "fs_composite",
             output_format,
         );
-        let comp_msaa_pipe = create_fs_pipeline(
-            device,
-            cache,
-            "post-comp-msaa-pipe",
-            &[Some(&comp_g0_msaa_bgl), Some(&comp_g1_bgl)],
-            &post_msaa_mod,
-            "fs_composite",
-            output_format,
-        );
-
         // Allocate dedicated per-pass uniform buffers
         let make_ubo = |label: &str, bytes: &[u8]| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -313,16 +291,12 @@ impl PostProcessStack {
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             })
         };
-        let zero_sao = SaoUniforms::zeroed();
         let zero_bloom = BloomUniforms::zeroed();
         let zero_expo = ExposureUniforms::zeroed();
         let zero_fsr = Fsr1Uniforms::zeroed();
         let zero_post = PostUniforms::zeroed();
         let zero_comp = CompositeUniforms::zeroed();
 
-        let sao_est_buf = make_ubo("sao-est-ubo", bytemuck::bytes_of(&zero_sao));
-        let sao_blur_h_buf = make_ubo("sao-blur-h-ubo", bytemuck::bytes_of(&zero_sao));
-        let sao_blur_v_buf = make_ubo("sao-blur-v-ubo", bytemuck::bytes_of(&zero_sao));
         let bloom_thresh_buf = make_ubo("bloom-thresh-ubo", bytemuck::bytes_of(&zero_bloom));
         let bloom_down_bufs = std::array::from_fn(|i| {
             make_ubo(&format!("bloom-down-ubo-{i}"), bytemuck::bytes_of(&zero_bloom))
@@ -354,8 +328,6 @@ impl PostProcessStack {
             output_format,
             linear_clamp,
             fallback_black_hdr,
-            fallback_sao_white,
-            fallback_smoke_zero,
             fallback_vm_depth_one,
             expo_history,
             expo_history_index: 0,
@@ -371,12 +343,12 @@ impl PostProcessStack {
             expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
-            comp_g0_single_bgl,
-            comp_g0_msaa_bgl,
+            comp_g0_bgl,
             comp_g1_bgl,
             sao_est_single_pipe,
             sao_est_msaa_pipe,
-            sao_blur_pipe,
+            sao_blur_h_pipe,
+            sao_blur_v_pipe,
             bloom_thresh_single_pipe,
             bloom_thresh_msaa_pipe,
             bloom_down_pipe,
@@ -388,12 +360,8 @@ impl PostProcessStack {
             expo_adapt_pipe,
             fsr1_easu_pipe,
             fsr1_rcas_pipe,
-            comp_single_pipe,
-            comp_msaa_pipe,
+            comp_pipe,
             full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
-            sao_est_buf,
-            sao_blur_h_buf,
-            sao_blur_v_buf,
             bloom_thresh_buf,
             bloom_down_bufs,
             bloom_blur_h_bufs,
@@ -409,6 +377,7 @@ impl PostProcessStack {
             comp_g1_buf,
             grain_time: 0.0,
             cmaa2: super::cmaa2::Cmaa2Pass::new(device, output_format),
+            sao_targets: Default::default(),
             targets: None,
         }
     }

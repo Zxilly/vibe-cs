@@ -108,6 +108,7 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
             },
         ],
         ropes: Vec::new(),
+        gradient_fog: None,
         wind: Some(NativeWind {
             direction: [1.0, 0.0, 0.0],
             min_speed: 12.0,

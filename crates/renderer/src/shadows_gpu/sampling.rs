@@ -1,0 +1,116 @@
+use wgpu::util::DeviceExt;
+
+use super::ShadowSystem;
+
+pub(super) struct ShadowSampleTextures {
+    pub(super) sun: wgpu::TextureView,
+    pub(super) local: wgpu::TextureView,
+    pub(super) comparison: wgpu::Sampler,
+    pub(super) smoke: wgpu::TextureView,
+    pub(super) linear_clamp: wgpu::Sampler,
+    pub(super) static_sun: wgpu::TextureView,
+}
+
+impl ShadowSampleTextures {
+    pub(super) fn bind_group(
+        &self,
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        uniforms: &wgpu::Buffer,
+        sao: &wgpu::TextureView,
+        [width, height]: [u32; 2],
+    ) -> wgpu::BindGroup {
+        let screen_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("screen-sao-params"),
+            contents: bytemuck::bytes_of(&[1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0]),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("shadow-sample-bg"),
+            layout,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.sun),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&self.local),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.comparison),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&self.smoke),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&self.static_sun),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(sao),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: screen_params.as_entire_binding(),
+                },
+            ],
+        })
+    }
+}
+
+impl ShadowSystem {
+    pub(crate) fn bind_group_with_sao(
+        &self,
+        device: &wgpu::Device,
+        sao: &wgpu::TextureView,
+        render_size: [u32; 2],
+    ) -> wgpu::BindGroup {
+        self.sample_textures.bind_group(
+            device,
+            &self.sample_bgl,
+            &self.sample_uniform_buf,
+            sao,
+            render_size,
+        )
+    }
+}
+
+pub(super) fn create_white_sao_view(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> wgpu::TextureView {
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("screen-sao-white"),
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    queue.write_texture(
+        texture.as_image_copy(),
+        &[255; 4],
+        wgpu::TexelCopyBufferLayout::default(),
+        texture.size(),
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
+}

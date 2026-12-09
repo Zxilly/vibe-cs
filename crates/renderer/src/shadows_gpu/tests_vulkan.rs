@@ -5,9 +5,12 @@ use wgpu::util::DeviceExt;
 
 use super::{
     DynamicPointLight, LOCAL_SHADOW_ATLAS_SIZE, LOCAL_SHADOW_TILE_SIZE, SHADOW_SAMPLE_WGSL,
-    SUN_CASCADE_0_SIZE, ShadowCasterBounds, ShadowFrameInput, ShadowQuality, ShadowSmokeSphere,
-    ShadowSystem, create_shadow_sample_bgl,
-    tests::{make_local_light, readback_depth_slice},
+    SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES, ShadowCasterBounds, ShadowFrameInput, ShadowQuality,
+    ShadowSmokeSphere, ShadowSystem, VIEWMODEL_STATIC_LAYER, create_shadow_sample_bgl,
+    tests::{
+        assert_full_cascade_coverage, assert_sun_layer_written, make_local_light,
+        readback_depth_slice,
+    },
 };
 use crate::{
     actor_cosmetics_gpu::ActorPbrPipelines,
@@ -45,10 +48,11 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
              let wp = vec3<f32>(0.0, 10.0, 0.0);\n\
              let wn = vec3<f32>(0.0, 1.0, 0.0);\n\
              let sun_vis = sample_sun_shadow_csm(wp, wn, pos.xy);\n\
+             let vm_vis = sample_viewmodel_world_sun_shadow(wp, wn, pos.xy);\n\
              let local_vis = sample_local_shadow_atlas(0, wp, wn);\n\
-             let pts = evaluate_dynamic_point_lights(wp, wn);\n\
+             let pbr = evaluate_dynamic_point_lights_pbr(wp, wn, wn, 0.4, vec3<f32>(0.04), 1.0);\n\
              let smoke = evaluate_smoke_sun_occlusion(wp);\n\
-             return vec4<f32>(pts + vec3<f32>(sun_vis * local_vis * smoke), 1.0);\n\
+             return vec4<f32>(pbr.diffuse + pbr.specular + vec3<f32>(sun_vis * vm_vis * local_vis * smoke), 1.0);\n\
          }}"
     );
     let consumer_shader = gpu
@@ -332,7 +336,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         opacity: 0.85,
     }];
 
-    // Frame 1: cold static cache -> both cascades redraw static geometry + smoke + local atlas.
+    // Frame 1: populate the four world layers and the near viewmodel cache.
     let mut input = ShadowFrameInput::from_engine_mode(
         ShadowMode::All,
         &cam,
@@ -355,29 +359,27 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     assert_eq!(report1.local_light_indices[0], 0);
     assert_eq!(report1.point_light_count, 2);
     assert_eq!(report1.smoke_sphere_count, 1);
+    assert_full_cascade_coverage(&shadows.uniforms, &cam);
 
     let mut enc1 = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("shadow-test-frame1"),
         });
-    shadows.render_sun_cascades(&mut enc1, std::slice::from_ref(&static_batch), &[], None);
+    let batches = std::slice::from_ref(&static_batch);
+    shadows.render_sun_cascades(&mut enc1, batches, batches, &[], None);
     shadows.render_local_atlas(&mut enc1, std::slice::from_ref(&static_batch), &[], None);
     gpu.queue.submit(Some(enc1.finish()));
 
-    // Read back the static Cascade 0 cache and verify our caster quad wrote depth strictly < 1.0!
-    let sun_depths = readback_depth_slice(
+    let static_depth = shadows.static_sun_depth_texture();
+    for (layer, viewport) in SUN_CASCADE_SIZES.into_iter().enumerate() {
+        assert_sun_layer_written(&gpu, static_depth, layer, viewport);
+    }
+    assert_sun_layer_written(
         &gpu,
-        shadows.static_sun_depth_texture(),
+        static_depth,
+        VIEWMODEL_STATIC_LAYER,
         SUN_CASCADE_0_SIZE,
-        SUN_CASCADE_0_SIZE,
-        0,
-    );
-    let min_sun_depth = sun_depths.iter().copied().fold(1.0_f32, f32::min);
-    let written_sun_texels = sun_depths.iter().filter(|&&d| d < 0.999).count();
-    assert!(
-        min_sun_depth < 0.99 && written_sun_texels > 100,
-        "expected caster depth < 1.0 in cascade 0, got min={min_sun_depth} count={written_sun_texels}"
     );
 
     // Read back local 2x2 atlas (full 1024x1024 Depth32Float) and verify quadrant 0 has depth < 1.0!

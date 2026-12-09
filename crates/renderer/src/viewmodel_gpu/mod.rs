@@ -10,6 +10,7 @@ mod optics;
 mod pov_overlay;
 mod pov_overlay_pass;
 mod render_pass;
+mod depth_prepass;
 mod renderer;
 mod screen_fx;
 #[cfg(test)]
@@ -40,8 +41,8 @@ pub const POV_UNZOOMED_FOV: f32 = 90.0;
 /// Resolution of the dedicated viewmodel self-shadow depth map.
 pub const VIEWMODEL_SHADOW_EDGE: u32 = 2048;
 
-pub(super) const VIEWMODEL_NEAR: f32 = 0.5;
-pub(super) const VIEWMODEL_FAR: f32 = 128.0;
+pub(crate) const VIEWMODEL_NEAR: f32 = 0.5;
+pub(crate) const VIEWMODEL_FAR: f32 = 128.0;
 
 // CS2 weapon item definition IDs with POV optics.
 pub const ITEM_AUG: u16 = 8;

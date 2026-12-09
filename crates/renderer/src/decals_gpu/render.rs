@@ -50,9 +50,9 @@ impl WorldDecalSystem {
         self.cpu_indices.clear();
 
         // Pack in exact CS2 render order:
-        // 1) HE scorches (2x modulate)
+        // 1) HE scorches (alpha)
         // 2) Molotov per-cell burns (2x modulate)
-        // 3) Modulated concrete/wood/dirt bullets (multiply)
+        // 3) Modulated concrete/wood bullets (multiply)
         // 4) Alpha-blended metal/glass bullets (alpha)
         // 5) Blood splatters (alpha)
         self.scorch_range = append_ring_entries(
@@ -111,7 +111,7 @@ impl WorldDecalSystem {
         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
 
         // 1) HE scorch (alpha), 2) Molotov burn (2x modulate), 3) Modulated bullets (multiply),
-        // 4) Metal bullets (alpha), 5) Blood splatters (alpha).
+        // 4) Metal and glass bullets (alpha), 5) Blood splatters (alpha).
         if self.scorch_range.count > 0 {
             pass.set_pipeline(&self.pipeline_alpha);
             pass.draw_indexed(

@@ -5,6 +5,7 @@ use crate::{
 };
 
 pub(super) struct FirePipelines {
+    pub(super) samples: u32,
     pub(super) field_pipeline: wgpu::RenderPipeline,
     pub(super) sprite_core_additive: wgpu::RenderPipeline,
     pub(super) sprite_outline_alpha: wgpu::RenderPipeline,
@@ -320,6 +321,7 @@ impl FirePipelines {
             create_fallback_views(device, queue);
 
         Self {
+            samples: resolved_samples,
             field_pipeline,
             sprite_core_additive,
             sprite_outline_alpha,

@@ -7,8 +7,9 @@ use vibe_cs_domain::{
 use crate::{DemoError, DemoResult};
 
 const MOVETYPE_LADDER: i64 = 9;
+const DEFUSE_KIT_ITEM: u16 = 55;
 
-/// Named required snapshot columns (replaces integer-indexed `PROPERTIES[0..21]`).
+/// Named columns for player snapshots.
 #[derive(Clone, Copy)]
 pub(super) struct PlayerSnapshotColumns<'a> {
     pub x: Option<&'a PropColumn>,
@@ -24,6 +25,7 @@ pub(super) struct PlayerSnapshotColumns<'a> {
     pub current_equip_value: Option<&'a PropColumn>,
     pub round_start_equip_value: Option<&'a PropColumn>,
     pub has_helmet: Option<&'a PropColumn>,
+    pub has_defuser: Option<&'a PropColumn>,
     pub active_weapon_name: Option<&'a PropColumn>,
     pub buttons: Option<&'a PropColumn>,
     pub character_def: Option<&'a PropColumn>,
@@ -54,6 +56,7 @@ impl<'a> PlayerSnapshotColumns<'a> {
             current_equip_value: get("current_equip_value"),
             round_start_equip_value: get("round_start_equip_value"),
             has_helmet: get("has_helmet"),
+            has_defuser: get("has_defuser"),
             active_weapon_name: get("active_weapon_name"),
             buttons: get("buttons"),
             character_def: get("CCSPlayerController.m_nPawnCharacterDefIndex"),
@@ -223,6 +226,44 @@ pub(super) fn read_motion(columns: &MotionColumns<'_>, index: usize) -> ReplayMo
     }
 }
 
+pub(super) fn read_equipment(
+    words: Option<&[u32]>,
+    has_defuser: Option<bool>,
+) -> Option<ReplayInventory> {
+    let mut equipment = words.and_then(decode_equipment);
+    // Item services tracks the kit separately from the weapon handles in these rows.
+    match has_defuser {
+        Some(true) => {
+            let equipment = equipment.get_or_insert_with(|| ReplayInventory {
+                weapons: Vec::new(),
+                glove: None,
+                mesh_group_mask: None,
+            });
+            if !equipment
+                .weapons
+                .iter()
+                .any(|item| item.item == DEFUSE_KIT_ITEM)
+            {
+                equipment.weapons.push(ReplayInventoryItem {
+                    item: DEFUSE_KIT_ITEM,
+                    active: false,
+                    attributes: Vec::new(),
+                    name: None,
+                });
+            }
+        }
+        Some(false) => {
+            if let Some(equipment) = &mut equipment {
+                equipment
+                    .weapons
+                    .retain(|item| item.item != DEFUSE_KIT_ITEM);
+            }
+        }
+        None => {}
+    }
+    equipment
+}
+
 pub(super) fn decode_equipment(words: &[u32]) -> Option<ReplayInventory> {
     let (header, mut words) = words.split_first_chunk::<3>()?;
     let mesh_group_mask = (header[0] == 1)
@@ -360,14 +401,57 @@ pub(crate) fn string_at(column: Option<&PropColumn>, index: usize) -> Option<&st
 }
 
 pub(super) fn bool_at(column: Option<&PropColumn>, index: usize) -> DemoResult<bool> {
-    match column.and_then(|column| column.data.as_ref()) {
-        Some(VarVec::Bool(values)) => values
-            .get(index)
-            .copied()
-            .flatten()
-            .ok_or_else(|| DemoError::Parse("required replay boolean is absent".to_owned())),
-        _ => Err(DemoError::Parse(
-            "required replay boolean is absent".to_owned(),
-        )),
+    optional_bool_at(column, index)
+        .ok_or_else(|| DemoError::Parse("required replay boolean is absent".to_owned()))
+}
+
+pub(super) fn optional_bool_at(column: Option<&PropColumn>, index: usize) -> Option<bool> {
+    let Some(VarVec::Bool(values)) = column?.data.as_ref() else {
+        return None;
+    };
+    values.get(index).copied().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use demoparser::first_pass::parser_settings::rm_user_friendly_names;
+
+    #[test]
+    fn item_services_defuser_resolves_into_replay_inventory() {
+        let properties = rm_user_friendly_names(&vec!["has_defuser".to_owned()]).unwrap();
+        assert_eq!(
+            properties,
+            ["CCSPlayerPawn.CCSPlayer_ItemServices.m_bHasDefuser"]
+        );
+        let ids = AHashMap::from_iter([("has_defuser", 1)]);
+        let columns = AHashMap::from_iter([(
+            1,
+            PropColumn {
+                data: Some(VarVec::Bool(vec![
+                    Some(true),
+                    Some(false),
+                    None,
+                    Some(true),
+                ])),
+                num_nones: 1,
+            },
+        )]);
+        let cols = PlayerSnapshotColumns::resolve(&ids, &columns);
+        let rifle = [0, 0, 0, 16, 1, 0, 0];
+        let recorded_kit = [0, 0, 0, DEFUSE_KIT_ITEM.into(), 0, 0, 0];
+        let inventory =
+            |words, index| read_equipment(words, optional_bool_at(cols.has_defuser, index));
+
+        let equipped = inventory(Some(&rifle[..]), 0).unwrap();
+        assert_eq!(equipped.weapons[0].item, 16);
+        assert!(equipped.weapons[0].active);
+        assert_eq!(equipped.weapons[1].item, DEFUSE_KIT_ITEM);
+        assert!(!equipped.weapons[1].active);
+        assert_eq!(inventory(Some(&recorded_kit), 1).unwrap().weapons, []);
+        assert_eq!(inventory(Some(&recorded_kit), 2).unwrap().weapons.len(), 1);
+        assert_eq!(inventory(Some(&recorded_kit), 3).unwrap().weapons.len(), 1);
+        assert_eq!(inventory(None, 0).unwrap().weapons[0].item, DEFUSE_KIT_ITEM);
+        assert!(inventory(None, 2).is_none());
     }
 }

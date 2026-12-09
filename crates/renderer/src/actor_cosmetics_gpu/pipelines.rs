@@ -7,7 +7,7 @@ use vibe_cs_source_assets::{NativeAlphaMode, NativeBrdfLut, NativeLocalIbl};
 use crate::{
     actor_probes_gpu::create_actor_probes_bgl,
     gpu::GpuContext,
-    pipelines::{DEPTH_FORMAT, HDR_FORMAT},
+    pipelines::DEPTH_FORMAT,
 };
 
 use super::{ActorIblResources, ActorPbrVariant, ActorVertexFull, GpuCosmeticDraw};
@@ -20,8 +20,9 @@ pub struct ActorPbrPipelines {
     pub material_bgl: wgpu::BindGroupLayout,
     pub shadow_depth_double: wgpu::RenderPipeline,
     active_ibl: ActorIblResources,
-    shader: wgpu::ShaderModule,
-    pipeline_layout: wgpu::PipelineLayout,
+    pub(super) shader: wgpu::ShaderModule,
+    pub(super) pipeline_layout: wgpu::PipelineLayout,
+    pub(super) depth_pl: wgpu::PipelineLayout,
     variants: HashMap<u32, ActorPbrVariant>,
 }
 
@@ -268,6 +269,7 @@ impl ActorPbrPipelines {
             active_ibl,
             shader,
             pipeline_layout,
+            depth_pl,
             variants: HashMap::new(),
         };
         set.ensure_variant(gpu, gpu.sample_count);
@@ -351,146 +353,6 @@ impl ActorPbrPipelines {
             &v.opaque_left_hand
         } else {
             &v.opaque_front
-        }
-    }
-
-    fn compile_variant(&self, gpu: &GpuContext, samples: u32) -> ActorPbrVariant {
-        let device = &gpu.device;
-        let cache = gpu.pipeline_cache.as_ref();
-
-        let make = |label: &str,
-                    front_face: wgpu::FrontFace,
-                    cull_mode: Option<wgpu::Face>,
-                    depth_write: bool,
-                    blend: Option<wgpu::BlendState>,
-                    a2c: bool| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&self.pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &self.shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(ActorVertexFull::LAYOUT)],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &self.shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    strip_index_format: None,
-                    front_face,
-                    cull_mode,
-                    unclipped_depth: false,
-                    polygon_mode: wgpu::PolygonMode::Fill,
-                    conservative: false,
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    mask: !0,
-                    alpha_to_coverage_enabled: a2c && samples > 1,
-                },
-                multiview_mask: None,
-                cache,
-            })
-        };
-
-        let add_blend = Some(wgpu::BlendState {
-            color: wgpu::BlendComponent {
-                src_factor: wgpu::BlendFactor::SrcAlpha,
-                dst_factor: wgpu::BlendFactor::One,
-                operation: wgpu::BlendOperation::Add,
-            },
-            alpha: wgpu::BlendComponent::OVER,
-        });
-
-        ActorPbrVariant {
-            opaque_front: make(
-                "actor-pbr-opaque-front",
-                wgpu::FrontFace::Ccw,
-                Some(wgpu::Face::Back),
-                true,
-                None,
-                false,
-            ),
-            opaque_double: make(
-                "actor-pbr-opaque-double",
-                wgpu::FrontFace::Ccw,
-                None,
-                true,
-                None,
-                false,
-            ),
-            opaque_left_hand: make(
-                "actor-pbr-opaque-lh",
-                wgpu::FrontFace::Cw,
-                Some(wgpu::Face::Back),
-                true,
-                None,
-                false,
-            ),
-            blend_front: make(
-                "actor-pbr-blend-front",
-                wgpu::FrontFace::Ccw,
-                Some(wgpu::Face::Back),
-                false,
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-                false,
-            ),
-            blend_double: make(
-                "actor-pbr-blend-double",
-                wgpu::FrontFace::Ccw,
-                None,
-                false,
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-                false,
-            ),
-            blend_left_hand: make(
-                "actor-pbr-blend-lh",
-                wgpu::FrontFace::Cw,
-                Some(wgpu::Face::Back),
-                false,
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-                false,
-            ),
-            additive_front: make(
-                "actor-pbr-add-front",
-                wgpu::FrontFace::Ccw,
-                Some(wgpu::Face::Back),
-                false,
-                add_blend,
-                false,
-            ),
-            additive_double: make(
-                "actor-pbr-add-double",
-                wgpu::FrontFace::Ccw,
-                None,
-                false,
-                add_blend,
-                false,
-            ),
-            additive_left_hand: make(
-                "actor-pbr-add-lh",
-                wgpu::FrontFace::Cw,
-                Some(wgpu::Face::Back),
-                false,
-                add_blend,
-                false,
-            ),
         }
     }
 }

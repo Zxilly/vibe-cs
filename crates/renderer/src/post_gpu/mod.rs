@@ -1,18 +1,7 @@
 //! Multi-pass native CS2 post-processing stack (wgpu / Vulkan + DX12).
 //!
-//! Executes the full Source 2 post-processing pipeline in a single CommandEncoder:
-//! 1. **SAO** (sao.wgsl): Half-resolution 11-tap Scalable Ambient Obscurance + 2-pass bilateral
-//!    depth-aware blur (Rg32Float).
-//! 2. **Auto-Exposure** (exposure.wgsl): 256-bin log-luminance compute histogram, 50th-percentile
-//!    metering with bounded shadow/highlight tails and exponential EV adaptation (R32Float ping-pong).
-//! 3. **SourceBloom** (loom.wgsl): 4-mip pyramid with Jimenez 13-tap 1/4-res downsample +
-//!    threshold, separable symmetric 5-tap Gaussian blur per mip, and 9-tap tent / 4-corner upsample.
-//! 4. **Spatial FSR 1** (sr1.wgsl): Edge-Adaptive Spatial Upsampling (EASU, 12-tap Lanczos2) +
-//!    Robust Contrast-Adaptive Sharpening (RCAS) in reversible compressed HDR space.
-//! 5. **Composite** (post.wgsl s_composite): Full-res bilateral SAO upsample, auto-exposure,
-//!    add/screen/blur bloom composition, CS2 VPOST filmic tonemapping, 3D LUT tetrahedral color
-//!    correction, view fade, and camera aperture letterboxing.
-//! 6. **CMAA2** (cmaa2.wgsl): post-tonemap edge-aware AA on the 1x non-temporal path.
+//! Encodes pre-shading SAO, auto-exposure, SourceBloom, spatial or temporal upscaling,
+//! filmic composite with VPOST effects and color correction, and CMAA2.
 
 mod actor_motion;
 mod bloom;
@@ -32,6 +21,7 @@ mod tests_fsr3;
 mod tests_upscaler_signs;
 pub use actor_motion::{ActorMotionPass, DynamicMotionPass};
 pub use fsr3::Fsr3Frame;
+pub(crate) use sao::{SaoInputs, SaoLayer};
 mod lut;
 mod pass_helpers;
 mod pipelines;
@@ -42,12 +32,13 @@ mod tests;
 #[cfg(test)]
 mod tests_gamma_bloom;
 #[cfg(test)]
+mod tests_sao;
+#[cfg(test)]
 mod tests_vpost_effects;
 
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use glam::Mat4;
 use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativePostEffects, NativeTonemap};
 
 use crate::{
@@ -65,20 +56,6 @@ pub(super) const ENGINE_EXPOSURE_FACTOR: f32 = 2.8;
 /// Default display gamma matching 968dc392:scenePostProcess.ts::POST_PROCESS_CONFIG.defaultFullScreenGamma.
 pub const DEFAULT_FULL_SCREEN_GAMMA: f32 = 2.2;
 pub(super) const REFERENCE_GAMMA: f32 = 2.2;
-pub(super) const SAO_RADIUS: f32 = 24.0;
-pub(super) const SAO_BIAS: f32 = 0.55;
-pub(super) const SAO_SKY_DEPTH: f32 = 0.9999;
-pub(super) const SAO_DEPTH_KEY_SCALE: f32 = 2000.0;
-
-#[repr(C)]
-#[derive(Debug, Clone, Copy, Pod, Zeroable)]
-pub(super) struct SaoUniforms {
-    pub(super) depth_proj: [f32; 4],
-    pub(super) view_ray: [f32; 4],
-    pub(super) size_params: [f32; 4],
-    pub(super) blur_params: [f32; 4],
-}
-
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(super) struct BloomUniforms {
@@ -111,7 +88,6 @@ pub(super) struct CompositeUniforms {
     pub(super) bloom_weights: [f32; 4],
     pub(super) exposure_info: [f32; 4],
     pub(super) lut_info: [f32; 4],
-    pub(super) ao_info: [f32; 4],
     pub(super) misc: [f32; 4],
     pub(super) fade_color: [f32; 4],
     /// `[vignette_start, vignette_end, vignette_strength, grain_strength]`
@@ -132,10 +108,6 @@ pub struct PostProcessInputs<'a> {
     pub render_height: u32,
     pub output_width: u32,
     pub output_height: u32,
-    pub z_near: f32,
-    pub z_far: f32,
-    /// Perspective projection matrix used to reconstruct view-space positions for SAO.
-    pub proj_matrix: Mat4,
     pub tonemap: NativeTonemap,
     pub exposure: NativeExposure,
     pub bloom: Option<NativeBloom>,
@@ -173,10 +145,7 @@ pub struct PostProcessOptions<'a> {
     pub reactive_fire_view: Option<&'a wgpu::TextureView>,
     /// Optional half-res premultiplied volumetric smoke color+alpha view for temporal reactivity.
     pub reactive_smoke_view: Option<&'a wgpu::TextureView>,
-    /// Optional full-res depth-resolved smoke opacity mask (`R8Unorm`) for SAO bleed suppression.
-    pub smoke_mask_view: Option<&'a wgpu::TextureView>,
-    /// Optional 1x POV viewmodel depth texture (`Depth32Float`) so world SAO and temporal
-    /// background reprojection never bleed onto the first-person weapon & hands.
+    /// Optional 1x POV depth for temporal background reprojection.
     pub vm_depth_view: Option<&'a wgpu::TextureView>,
 }
 
@@ -187,7 +156,6 @@ impl Default for PostProcessOptions<'_> {
             fire_bloom_view: None,
             reactive_fire_view: None,
             reactive_smoke_view: None,
-            smoke_mask_view: None,
             vm_depth_view: None,
         }
     }
@@ -223,8 +191,6 @@ pub struct PostProcessStack {
 
     // Fallbacks & persistent 1x1 exposure ping-pong
     fallback_black_hdr: TexturePair,
-    fallback_sao_white: TexturePair,
-    fallback_smoke_zero: TexturePair,
     fallback_vm_depth_one: TexturePair,
     expo_history: [TexturePair; 2],
     expo_history_index: usize,
@@ -242,14 +208,14 @@ pub struct PostProcessStack {
     expo_hist_bgl: wgpu::BindGroupLayout,
     expo_adapt_bgl: wgpu::BindGroupLayout,
     fsr1_bgl: wgpu::BindGroupLayout,
-    comp_g0_single_bgl: wgpu::BindGroupLayout,
-    comp_g0_msaa_bgl: wgpu::BindGroupLayout,
+    comp_g0_bgl: wgpu::BindGroupLayout,
     comp_g1_bgl: wgpu::BindGroupLayout,
 
     // Pipelines
     sao_est_single_pipe: wgpu::RenderPipeline,
     sao_est_msaa_pipe: wgpu::RenderPipeline,
-    sao_blur_pipe: wgpu::RenderPipeline,
+    sao_blur_h_pipe: wgpu::RenderPipeline,
+    sao_blur_v_pipe: wgpu::RenderPipeline,
     bloom_thresh_single_pipe: wgpu::RenderPipeline,
     bloom_thresh_msaa_pipe: wgpu::RenderPipeline,
     bloom_down_pipe: wgpu::RenderPipeline,
@@ -261,16 +227,12 @@ pub struct PostProcessStack {
     expo_adapt_pipe: wgpu::RenderPipeline,
     fsr1_easu_pipe: wgpu::RenderPipeline,
     fsr1_rcas_pipe: wgpu::RenderPipeline,
-    comp_single_pipe: wgpu::RenderPipeline,
-    comp_msaa_pipe: wgpu::RenderPipeline,
+    comp_pipe: wgpu::RenderPipeline,
 
     // Persistent view setting (`968dc392:scenePostProcess.ts::setView`)
     full_screen_gamma: f32,
 
     // Per-pass uniform buffers (isolated so single CommandEncoder has zero write_buffer races)
-    sao_est_buf: wgpu::Buffer,
-    sao_blur_h_buf: wgpu::Buffer,
-    sao_blur_v_buf: wgpu::Buffer,
     bloom_thresh_buf: wgpu::Buffer,
     bloom_down_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT - 1],
     bloom_blur_h_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT],
@@ -288,6 +250,8 @@ pub struct PostProcessStack {
     comp_g1_buf: wgpu::Buffer,
     /// Seconds of animated film grain, wrapped to keep the hash precise.
     grain_time: f32,
+
+    sao_targets: [sao::SaoSlot; 2],
 
     // Resolution-dependent offscreen targets
     targets: Option<PostTargets>,
@@ -370,7 +334,6 @@ impl PostProcessStack {
             fire_bloom_view,
             reactive_fire_view: fire_bloom_view,
             reactive_smoke_view: None,
-            smoke_mask_view: None,
             vm_depth_view: None,
         };
         self.execute_with_options(encoder, queue, inputs, &options, output_view);
@@ -416,13 +379,6 @@ impl PostProcessStack {
             inputs.output_height,
         );
 
-        let z_near = inputs.z_near.max(0.01);
-        let z_far = inputs.z_far.max(z_near + 1.0);
-        let one_minus_n_over_f = 1.0 - z_near / z_far;
-
-        let (run_sao, ao_strength) =
-            self.run_sao_pass(encoder, queue, inputs, z_near, one_minus_n_over_f);
-
         let expo = self.run_exposure_pass(encoder, queue, inputs);
 
         let bloom = self.run_bloom_pass(encoder, queue, inputs, options, &expo);
@@ -445,11 +401,6 @@ impl PostProcessStack {
             options,
             &composite_view,
             &present_hdr_view,
-            z_near,
-            z_far,
-            one_minus_n_over_f,
-            run_sao,
-            ao_strength,
             &expo,
             &bloom,
         );

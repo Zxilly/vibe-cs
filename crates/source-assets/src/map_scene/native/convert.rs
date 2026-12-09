@@ -12,14 +12,14 @@ use super::material_types::{
     NativeMip, NativeSoftness, NativeTexture, NativeWaterSkyboxFade,
 };
 use super::scene_types::{
-    NativeAmbient, NativeBackdrop, NativeParticleEmitter, NativeParticleKind, NativeRopeSegment,
+    NativeAmbient, NativeBackdrop, NativeParticleEmitter, NativeParticleKind,
     NativeSkyEffectAddress, NativeSkyEffectBlend, NativeSkyEffectFade, NativeSkyEffectFeather,
     NativeWind, SceneBackdrop,
 };
 use crate::{
     MapRenderBatch,
     map_render::{
-        ambient::{MapAmbientBundle, MapParticleEmitter, MapParticleKind, MapRopeSegment, MapWind},
+        ambient::{MapAmbientBundle, MapParticleEmitter, MapParticleKind, MapWind},
         sky::effects::{SkyEffectAddress, SkyEffectBlend, SkyEffectFade, SkyEffectFeather},
     },
     material::{FoliageNoise, FoliageWind, LayerBorder, LayerOcclusion, srgb_to_linear},
@@ -246,21 +246,8 @@ pub(super) fn convert_ambient(bundle: MapAmbientBundle) -> NativeAmbient {
                 snapshot: e.snapshot,
             })
             .collect(),
-        ropes: bundle
-            .ropes
-            .into_iter()
-            .map(|r: MapRopeSegment| NativeRopeSegment {
-                start: r.start,
-                end: r.end,
-                slack: r.slack,
-                width: r.width,
-                radius_scales: r.radius_scales,
-                color: r.color,
-                node_colors: r.node_colors,
-                material: r.material,
-                subdivisions: r.subdivisions,
-            })
-            .collect(),
+        ropes: bundle.ropes,
+        gradient_fog: bundle.gradient_fog.as_ref().map(convert_fog_layer),
         wind: bundle.wind.map(|w: MapWind| NativeWind {
             direction: w.direction,
             min_speed: w.min_speed,

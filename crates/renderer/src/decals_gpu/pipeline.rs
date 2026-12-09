@@ -236,7 +236,7 @@ impl WorldDecalSystem {
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            anisotropy_clamp: 4,
+            anisotropy_clamp: 16,
             ..Default::default()
         });
 

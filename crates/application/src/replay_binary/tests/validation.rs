@@ -115,6 +115,38 @@ fn v14_contains_one_versioned_compressed_envelope() {
 }
 
 #[test]
+fn ct_defuse_kit_is_encoded_in_the_shared_inventory_palette() {
+    use std::io::Read;
+
+    let mut replay = fixture();
+    let ct = &mut replay.frames[0].players[1];
+    assert_eq!(ct.side, Some(ReplaySide::Ct));
+    let inventory = ReplayInventory {
+        weapons: vec![ReplayInventoryItem {
+            item: 55,
+            active: false,
+            attributes: Vec::new(),
+            name: None,
+        }],
+        glove: None,
+        mesh_group_mask: None,
+    };
+    let encoded_inventory = serde_json::to_vec(&inventory).unwrap();
+    ct.inventory = Some(inventory.into());
+
+    let wire = encode_binary_replay(&replay).unwrap();
+    let mut payload = Vec::new();
+    flate2::read::ZlibDecoder::new(&wire[16..])
+        .read_to_end(&mut payload)
+        .unwrap();
+    assert!(
+        payload
+            .windows(encoded_inventory.len())
+            .any(|bytes| bytes == encoded_inventory)
+    );
+}
+
+#[test]
 fn rejects_untrusted_pose_and_identity_changes() {
     let mut replay = fixture();
     replay.frames[1].players[0].pitch = f64::NAN;

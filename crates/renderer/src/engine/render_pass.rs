@@ -4,11 +4,13 @@ use crate::{
     actor_cosmetics_gpu::ActorPbrPipelines,
     map_gpu::{DrawBucket, GpuBatch, is_opaque_or_cutout_bucket},
     map_lighting_gpu::{BatchVisibilityResult, ExtendedDrawBucket, MapFullSampledPipelines},
+    post_gpu::SaoLayer,
     shadows_gpu::ShadowCosmeticDraw,
 };
 
 use super::{
     NativeSceneEngine,
+    targets::resolve_msaa_depth,
     types::{ApertureRect, ModelRef},
     uniforms_stage::FrameDrawPrep,
 };
@@ -35,6 +37,7 @@ impl NativeSceneEngine {
         render_h: u32,
         samples: u32,
         is_pov: bool,
+        run_depth_prepass: bool,
         pov_arms_ref: Option<&ModelRef>,
         pov_wpn_ref: Option<&ModelRef>,
         world_vis_ranges: &'a [BatchVisibilityResult],
@@ -154,60 +157,12 @@ impl NativeSceneEngine {
             }
         }
 
-        // Pass 1.5: Depth-Only Opaque World Prepass (restores Hardware Early-Z / Hi-Z rejection
-        // before heavy `map_full.wgsl` shading when cutaway clip_plane is inactive).
-        let run_depth_prepass = self.map.is_some()
-            && crate::scene::cutaway_clip_plane(&session.snapshot, session.camera.mode)[3] > 1e8;
         if run_depth_prepass {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hdr-opaque-depth-prepass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &targets.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_viewport(
-                aperture.vp_x as f32,
-                aperture.vp_y as f32,
-                aperture.vp_w as f32,
-                aperture.vp_h as f32,
-                0.0,
-                1.0,
+            self.encode_opaque_depth(
+                encoder, targets, aperture, samples, world_vis_ranges, shadow_cosmetic_draws,
             );
-            pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
-            if let Some(map) = &self.map {
-                draw_extended_batch_list(
-                    &mut pass,
-                    map_variant,
-                    &map.frame_bg,
-                    &map.lighting.lighting_bg,
-                    shadow_bg,
-                    &map.world_batches,
-                    Some(world_vis_ranges),
-                    BatchFilter::OpaqueDepthPrepass,
-                );
-                for prop in &map.dynamic_props {
-                    if prop.visible {
-                        draw_extended_batch_list(
-                            &mut pass,
-                            map_variant,
-                            &map.frame_bg,
-                            &map.lighting.lighting_bg,
-                            shadow_bg,
-                            &prop.batches,
-                            None,
-                            BatchFilter::OpaqueDepthPrepass,
-                        );
-                    }
-                }
-            }
         }
+        let opaque_lighting_bg = session.post.run_sao(encoder, SaoLayer::World).unwrap_or(shadow_bg);
 
         // Pass 2: Opaque/Cutout Main World + Dynamic Props + Ropes + Decals + Opaque Actors.
         {
@@ -252,7 +207,7 @@ impl NativeSceneEngine {
                     map_variant,
                     &map.frame_bg,
                     &map.lighting.lighting_bg,
-                    shadow_bg,
+                    opaque_lighting_bg,
                     &map.world_batches,
                     Some(world_vis_ranges),
                     BatchFilter::OpaqueAndCutout,
@@ -264,7 +219,7 @@ impl NativeSceneEngine {
                             map_variant,
                             &map.frame_bg,
                             &map.lighting.lighting_bg,
-                            shadow_bg,
+                            opaque_lighting_bg,
                             &prop.batches,
                             None,
                             BatchFilter::OpaqueAndCutout,
@@ -290,7 +245,7 @@ impl NativeSceneEngine {
                     &self.pipelines.actor_pbr,
                     &self.actor_frame_bg,
                     probes,
-                    shadow_bg,
+                    opaque_lighting_bg,
                     shadow_cosmetic_draws,
                     samples,
                     false,
@@ -311,34 +266,22 @@ impl NativeSceneEngine {
             session.combat_fx.render_opaque_meshes(&mut pass);
         }
 
-        let needs_opaque_copy = has_water;
-        if needs_opaque_copy {
-            targets.resolve_msaa_hdr(encoder);
-        }
-
         // Pass 2b: MSAA depth resolve (for smoke/fire/FX soft depth) + opaque water copies.
         // At 1x those passes sample `depth_view` directly; no full-res depth copy.
         if let Some(resolved_depth_view) = &targets.resolved_depth_view {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("depth-resolve-msaa-pass"),
-                color_attachments: &[],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: resolved_depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_pipeline(&self.pipelines.depth_resolve_msaa);
-            pass.set_bind_group(0, &targets.depth_copy_bg, &[]);
-            pass.draw(0..3, 0..1);
+            resolve_msaa_depth(
+                encoder,
+                &self.pipelines,
+                &targets.depth_copy_bg,
+                resolved_depth_view,
+                "depth-resolve-msaa-pass",
+            );
         }
 
         // Water refraction and inferno heat haze both sample the opaque scene copy.
+        let needs_opaque_copy = has_water || session.fire_system.has_heat_haze();
         if needs_opaque_copy {
+            targets.resolve_msaa_hdr(encoder);
             encoder.copy_texture_to_texture(
                 targets.resolve_hdr_tex.as_image_copy(),
                 targets.opaque_color_tex.as_image_copy(),
@@ -348,6 +291,8 @@ impl NativeSceneEngine {
                     depth_or_array_layers: 1,
                 },
             );
+        }
+        if has_water {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("water-opaque-depth-copy-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

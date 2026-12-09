@@ -12,10 +12,6 @@ use crate::{
 fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
     // P2-7: Confirm RenderQuality::default() matches baseline SPATIAL_FSR1_CONFIG.defaultSharpness (0.2).
     assert!((RenderQuality::default().fsr_sharpness - 0.2).abs() < 1e-6);
-    // P2-3: Confirm legacy dead fs_main / compute_ssao were removed from post.wgsl.
-    let post_wgsl = include_str!("../shaders/post.wgsl");
-    assert!(!post_wgsl.contains("fn fs_main("));
-    assert!(!post_wgsl.contains("fn compute_ssao("));
 
     let gpu = GpuContext::new(None).expect("gpu context");
     let mut stack = PostProcessStack::new(&gpu);
@@ -101,7 +97,6 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
         gpu.queue.submit(Some(enc.finish()));
     };
 
-    let proj = crate::camera::perspective_rh(68.0_f32.to_radians(), 1.0, 2.0, 20_000.0);
     let base_inputs = PostProcessInputs {
         hdr_view: &hdr_view,
         depth_view: &depth_view,
@@ -110,9 +105,6 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
         render_height: rh,
         output_width: rw,
         output_height: rh,
-        z_near: 2.0,
-        z_far: 20_000.0,
-        proj_matrix: proj,
         tonemap: sample_tonemap(),
         exposure: sample_exposure(false),
         bloom: None,

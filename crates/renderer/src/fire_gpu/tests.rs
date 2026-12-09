@@ -43,6 +43,130 @@ fn floor_and_wall_bvh() -> WorldCollisionBvh {
 }
 
 #[test]
+fn heat_haze_draws_active_sites_with_read_only_depth() {
+    let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let mut molotov = GroundFireInput::new(1, FireKind::Molotov, [0.0; 3], 2.0);
+    molotov.flames_source = vec![[0.0, 0.0, 0.0], [15.0, 3.0, 5.0]];
+    let mut incendiary = GroundFireInput::new(2, FireKind::Incendiary, [-20.0, 4.0, 0.0], 6.7);
+    incendiary.flames_source = vec![incendiary.origin_source];
+    let expired = GroundFireInput::new(3, FireKind::Molotov, [0.0; 3], 7.0);
+    let future = GroundFireInput::new(4, FireKind::Incendiary, [0.0; 3], -1.0);
+    let fires = [molotov, incendiary, expired, future];
+
+    let edge = 128;
+    let make_view = |format, sample_count, usage| {
+        gpu.device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("test-haze-target"),
+                size: wgpu::Extent3d {
+                    width: edge,
+                    height: edge,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default())
+    };
+    let opaque = make_view(HDR_FORMAT, 1, wgpu::TextureUsages::TEXTURE_BINDING);
+    let eye = Vec3::new(0.0, 75.0, 180.0);
+    let view = crate::camera::look_at_rh(eye, Vec3::new(0.0, 30.0, 0.0), Vec3::Y);
+    let vp = crate::camera::perspective_rh(60_f32.to_radians(), 1.0, 4.0, 2000.0) * view;
+    let params = FxRenderParams {
+        view_proj: vp,
+        eye_pos: eye,
+        camera_right: Vec3::X,
+        camera_up: Vec3::Y,
+        sun_dir: Vec3::Y,
+        sun_color: Vec3::ONE,
+        sky_color: Vec3::ONE,
+        ground_color: Vec3::ONE,
+        clip_plane: [0.0, -1.0, 0.0, 1e9],
+        z_near: 4.0,
+        z_far: 2000.0,
+        viewport_width: edge,
+        viewport_height: edge,
+        time_sec: 2.0,
+        soft_depth_enabled: false,
+    };
+
+    for requested_samples in [1, 2, 4] {
+        let samples = gpu.resolve_sample_count(requested_samples);
+        let mut fire = GroundFireSystem::new_procedural(&gpu, requested_samples);
+        let hdr = make_view(HDR_FORMAT, samples, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = make_view(
+            DEPTH_FORMAT,
+            samples,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        fire.update(&fires, None, None, 2.0);
+        assert!(fire.has_heat_haze());
+        fire.prepare(
+            &gpu.device,
+            &gpu.queue,
+            &params,
+            vp.inverse(),
+            [0.0, 0.0, edge as f32, edge as f32],
+            None,
+            None,
+        );
+        fire.prepare_heat_haze(&gpu.device, &gpu.queue, &opaque, &depth);
+        let instances = &fire.heat_haze.instances;
+        assert_eq!(instances.len(), 3);
+        assert_eq!(instances[0].origin, [0.0; 3]);
+        assert_eq!(instances[1].origin, [15.0, 5.0, -3.0]);
+        assert_eq!(instances[2].origin, [-20.0, 0.0, -4.0]);
+        assert_eq!(instances[0].strength, 1.0);
+        assert!((0.0..0.25).contains(&instances[2].strength));
+
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        }));
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &hdr,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: None,
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            fire.render_heat_haze(&mut pass);
+        }
+        gpu.queue.submit(Some(encoder.finish()));
+        fire.update(&fires[2..], None, None, 2.0);
+        assert!(!fire.has_heat_haze());
+        assert!(fire.heat_haze.instances.is_empty());
+    }
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
+}
+
+#[test]
 fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let bvh = floor_and_wall_bvh();

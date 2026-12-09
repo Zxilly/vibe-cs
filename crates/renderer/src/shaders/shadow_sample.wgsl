@@ -58,8 +58,18 @@ struct ShadowSystemUniforms {
 @group(3) @binding(3) var shadow_cmp_sampler: sampler_comparison;
 @group(3) @binding(4) var shadow_smoke_atlas: texture_2d_array<f32>;
 @group(3) @binding(5) var shadow_smoke_sampler: sampler;
-// Static world depth cache; `shadow_sun_depth` holds only dynamic casters.
+// Static world depth cache. Layer 4 holds near world casters for viewmodels on baked maps.
 @group(3) @binding(6) var shadow_sun_static_depth: texture_depth_2d_array;
+@group(3) @binding(7) var screen_sao_tex: texture_2d<f32>;
+@group(3) @binding(8) var<uniform> screen_sao_params: vec4<f32>;
+
+fn sample_screen_sao(framebuffer_xy: vec2<f32>) -> f32 {
+    let uv = framebuffer_xy * screen_sao_params.xy;
+    return textureSampleLevel(screen_sao_tex, shadow_smoke_sampler, uv, 0.0).r;
+}
+
+
+const VIEWMODEL_STATIC_LAYER: i32 = 4;
 
 // Vogel disk offsets ordered so the first 4 taps probe all four quadrants before
 // refining continuous penumbrae with all 12 taps (matches CS2 playerSunShadows.ts).
@@ -103,13 +113,20 @@ fn shadow_tap_sun_cascade(
     active_uv_scale: f32,
     resolution_px: f32,
     offset_texels: vec2<f32>,
+    viewmodel: bool,
 ) -> f32 {
     let pixel = clamp(uvz.xy * resolution_px + offset_texels, vec2<f32>(0.5), vec2<f32>(resolution_px - 0.5));
     let sample_uv = (pixel / resolution_px) * active_uv_scale;
     let ref_depth = clamp(uvz.z + dot(slope, offset_texels) - bias, 0.0, 1.0);
     let dynamic_lit = textureSampleCompareLevel(shadow_sun_depth, shadow_cmp_sampler, sample_uv, layer, ref_depth);
     let static_lit = textureSampleCompareLevel(shadow_sun_static_depth, shadow_cmp_sampler, sample_uv, layer, ref_depth);
-    return min(dynamic_lit, static_lit);
+    var lit = min(dynamic_lit, static_lit);
+    if (viewmodel) {
+        lit = min(lit, textureSampleCompareLevel(
+            shadow_sun_static_depth, shadow_cmp_sampler, sample_uv, VIEWMODEL_STATIC_LAYER, ref_depth,
+        ));
+    }
+    return lit;
 }
 
 const SUN_PCSS_BLOCKER_TAPS: u32 = 8u;
@@ -124,6 +141,7 @@ fn shadow_sun_blocker_search(
     layer: i32,
     resolution_px: f32,
     disk: mat2x2<f32>,
+    viewmodel: bool,
 ) -> vec2<f32> {
     var depth_sum: f32 = 0.0;
     var count: f32 = 0.0;
@@ -131,10 +149,13 @@ fn shadow_sun_blocker_search(
         let off = disk * SHADOW_VOGEL_OFFSETS[i];
         let pixel = clamp(uvz.xy * resolution_px + off, vec2<f32>(0.0), vec2<f32>(resolution_px - 1.0));
         let coord = vec2<i32>(pixel);
-        let blocker = min(
+        var blocker = min(
             textureLoad(shadow_sun_depth, coord, layer, 0),
             textureLoad(shadow_sun_static_depth, coord, layer, 0),
         );
+        if (viewmodel) {
+            blocker = min(blocker, textureLoad(shadow_sun_static_depth, coord, VIEWMODEL_STATIC_LAYER, 0));
+        }
         if (blocker < uvz.z + dot(slope, off) - bias) {
             depth_sum = depth_sum + blocker;
             count = count + 1.0;
@@ -152,6 +173,7 @@ fn shadow_filter_sun_cascade(
     rotation: vec2<f32>,
     layer: i32,
     full_quality: bool,
+    viewmodel: bool,
 ) -> f32 {
     let depth_scale = max(params.y, 1e-9);
     let active_uv_scale = params.z;
@@ -168,7 +190,7 @@ fn shadow_filter_sun_cascade(
     var radius = min_kernel;
     var taps = 4u;
     if (full_quality) {
-        let blockers = shadow_sun_blocker_search(uvz, slope, bias, layer, resolution_px, basis * max_kernel);
+        let blockers = shadow_sun_blocker_search(uvz, slope, bias, layer, resolution_px, basis * max_kernel, viewmodel);
         if (blockers.y < 0.5) {
             return 1.0;
         }
@@ -185,9 +207,21 @@ fn shadow_filter_sun_cascade(
     var sum: f32 = 0.0;
     for (var i: u32 = 0u; i < taps; i = i + 1u) {
         let tap_off = disk * SHADOW_VOGEL_OFFSETS[i];
-        sum = sum + shadow_tap_sun_cascade(uvz, slope, bias, layer, active_uv_scale, resolution_px, tap_off);
+        sum = sum + shadow_tap_sun_cascade(uvz, slope, bias, layer, active_uv_scale, resolution_px, tap_off, viewmodel);
     }
     return sum / f32(taps);
+}
+
+fn shadow_sun_receiver_slope(world_normal: vec3<f32>, ndotl: f32) -> vec2<f32> {
+    // +u = +right, +v = -up in Vulkan/wgpu.
+    return clamp(
+        vec2<f32>(
+            dot(world_normal, shadow_u.sun_right_mode.xyz),
+            -dot(world_normal, shadow_u.sun_up_local_count.xyz),
+        ) / ndotl,
+        vec2<f32>(-4.0),
+        vec2<f32>(4.0),
+    );
 }
 
 /// Evaluates up-to-4-cascade sun shadow visibility in `[0.0, 1.0]` (`1.0` = lit, `0.0` = shadowed).
@@ -207,15 +241,7 @@ fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coo
         return 1.0;
     }
 
-    // Receiver-plane slope in shadow texture space (+u = +right, +v = -up in Vulkan/wgpu).
-    let receiver_slope = clamp(
-        vec2<f32>(
-            dot(world_normal, shadow_u.sun_right_mode.xyz),
-            -dot(world_normal, shadow_u.sun_up_local_count.xyz),
-        ) / ndotl,
-        vec2<f32>(-4.0),
-        vec2<f32>(4.0),
-    );
+    let receiver_slope = shadow_sun_receiver_slope(world_normal, ndotl);
     // Normal-offset bias in cascade texels, strongest at grazing angles.
     let normal_offset = world_normal * shadow_u.sun_pcss.w * mix(1.0, 0.2, ndotl);
 
@@ -242,7 +268,7 @@ fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coo
             weight = weight * (1.0 - smoothstep(split - crossfade, split, view_depth));
         }
         if (weight > 0.0) {
-            let cascade_vis = shadow_filter_sun_cascade(uvz, params, receiver_slope, rotation, c, full_quality);
+            let cascade_vis = shadow_filter_sun_cascade(uvz, params, receiver_slope, rotation, c, full_quality, false);
             visibility = visibility + remaining * weight * cascade_vis;
             remaining = remaining * (1.0 - weight);
         }
@@ -251,6 +277,34 @@ fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coo
         }
     }
     return visibility + remaining;
+}
+
+/// Samples the near world cascade at the viewmodel's world-space position.
+/// Use the geometric world normal and combine this with the separate viewmodel self-shadow.
+fn sample_viewmodel_world_sun_shadow(
+    world_pos: vec3<f32>,
+    world_normal: vec3<f32>,
+    frag_coord_xy: vec2<f32>,
+) -> f32 {
+    let mode = u32(shadow_u.sun_right_mode.w + 0.5);
+    let ndotl = clamp(dot(world_normal, shadow_u.sun_dir_penumbra.xyz), 0.0, 1.0);
+    if (mode == 0u || ndotl <= 0.0) {
+        return 1.0;
+    }
+
+    let params = shadow_u.sun_cascade_params[0];
+    // Viewmodel geometry is absent from the world caster list, so it needs less normal offset.
+    let offset = 0.5 * shadow_u.sun_pcss.w * params.x * mix(1.0, 0.2, ndotl);
+    let uvz = (shadow_u.sun_cascade_matrices[0] * vec4<f32>(world_pos + world_normal * offset, 1.0)).xyz;
+    let coverage = shadow_coverage_fade(uvz);
+    if (coverage <= 0.0) {
+        return 1.0;
+    }
+    let angle = shadow_ign_angle(frag_coord_xy);
+    let rotation = vec2<f32>(cos(angle), sin(angle));
+    let slope = shadow_sun_receiver_slope(world_normal, ndotl);
+    let visibility = shadow_filter_sun_cascade(uvz, params, slope, rotation, 0, mode >= 2u, true);
+    return mix(1.0, visibility, coverage);
 }
 
 /// Evaluates 4-tap PCF dynamic shadow visibility in `[0.0, 1.0]` for a specific local atlas slot `0..3`.
@@ -317,11 +371,25 @@ fn sample_local_shadow_indirect_occlusion(world_pos: vec3<f32>, world_normal: ve
     return vis;
 }
 
-/// Evaluates up to 4 transient combat point lights (muzzle flash, C4 LED, molotov glow, HE flash)
-/// with smooth quadratic radial falloff and inverse-square distance attenuation.
-fn evaluate_dynamic_point_lights(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec3<f32> {
+struct DynamicPointLightOutput {
+    diffuse: vec3<f32>,
+    specular: vec3<f32>,
+};
+
+/// Evaluates up to four transient combat lights. Apply diffuse albedo to the diffuse lane.
+fn evaluate_dynamic_point_lights_pbr(
+    world_pos: vec3<f32>,
+    world_normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    roughness: f32,
+    f0: vec3<f32>,
+    spec_weight: f32,
+) -> DynamicPointLightOutput {
     let count = min(u32(shadow_u.sun_crossfade_counts.z + 0.5), 4u);
-    var light = vec3<f32>(0.0);
+    let ndotv = dot(world_normal, view_dir);
+    let alpha_r = max(roughness * roughness, 1e-4);
+    let smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+    var light = DynamicPointLightOutput(vec3<f32>(0.0), vec3<f32>(0.0));
     for (var i: u32 = 0u; i < count; i = i + 1u) {
         let pr = shadow_u.point_pos_radius[i];
         let to_light = pr.xyz - world_pos;
@@ -330,11 +398,29 @@ fn evaluate_dynamic_point_lights(world_pos: vec3<f32>, world_normal: vec3<f32>) 
         if (d2 >= r2 || r2 <= 1e-6) {
             continue;
         }
+        let ndotl = max(0.0, dot(world_normal, to_light) * inverseSqrt(max(d2, 0.01)));
+        if (ndotl <= 0.0) {
+            continue;
+        }
         let ci = shadow_u.point_color_intensity[i];
         let radial = max(0.0, 1.0 - d2 / max(r2, 1e-6));
-        let facing = max(0.0, dot(world_normal, to_light) * inverseSqrt(max(d2, 0.01)));
-        let atten = ci.w * facing * radial * radial / (1.0 + d2 * 0.002);
-        light = light + ci.rgb * atten;
+        let irradiance = ci.rgb * (ci.w * ndotl * radial * radial / (1.0 + d2 * 0.002));
+        light.diffuse = light.diffuse + irradiance;
+
+        if (spec_weight > 0.0 && ndotv > 0.0) {
+            let light_dir = to_light * inverseSqrt(max(d2, 1e-8));
+            let h = light_dir + view_dir;
+            let half_vec = h * inverseSqrt(max(dot(h, h), 1e-8));
+            let ndoth = clamp(dot(world_normal, half_vec), 0.0, 1.0);
+            let vdoth = clamp(dot(view_dir, half_vec), 0.0, 1.0);
+            // Match the map direct-sun GGX normalization and peak clamp.
+            let proj = ndoth * alpha_r;
+            let denom = (1.0 - ndoth * ndoth) + proj * proj;
+            let dist_g = min(alpha_r / max(denom, 1e-6), 453.5);
+            let visibility = 0.25 / max(mix(ndotl, 1.0, smith) * mix(max(ndotv, 0.001), 1.0, smith), 1e-4);
+            let fresnel = mix(f0, vec3<f32>(1.0), pow(1.0 - vdoth, 5.0));
+            light.specular = light.specular + irradiance * fresnel * (dist_g * dist_g * visibility * spec_weight);
+        }
     }
     return light;
 }

@@ -7,7 +7,7 @@ use super::{
     types::SmokeVoxelShadowProjection,
 };
 
-/// Creates the shared `@group(3)` bind group layout for [`SHADOW_SAMPLE_WGSL`] consumed by
+/// Creates the shared lighting and occlusion `@group(3)` bind group layout for [`SHADOW_SAMPLE_WGSL`] consumed by
 /// `map_full.wgsl` and `actor_pbr.wgsl`.
 pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
     device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -72,6 +72,26 @@ pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout 
                     sample_type: wgpu::TextureSampleType::Depth,
                     view_dimension: wgpu::TextureViewDimension::D2Array,
                     multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 8,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
                 count: None,
             },

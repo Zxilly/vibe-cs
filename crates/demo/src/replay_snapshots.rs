@@ -26,9 +26,11 @@ mod columns;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+use self::columns::decode_equipment;
 use self::columns::{
-    MotionColumns, PlayerSnapshotColumns, bool_at, decode_equipment, duck_at, float_at, paint_at,
-    read_motion,
+    MotionColumns, PlayerSnapshotColumns, bool_at, duck_at, float_at, optional_bool_at, paint_at,
+    read_equipment, read_motion,
 };
 pub(crate) use self::columns::{finite_at, input_from_mask, integer_at, string_at, unsigned_at};
 
@@ -162,7 +164,12 @@ pub(crate) fn read_player_snapshots(
     let friendly = PROPERTIES
         .into_iter()
         .chain(MOTION_PROPERTIES)
-        .chain(["replay_equipment", "flash_duration", "flash_max_alpha"])
+        .chain([
+            "has_defuser",
+            "replay_equipment",
+            "flash_duration",
+            "flash_max_alpha",
+        ])
         .map(str::to_owned)
         .collect();
     let properties = rm_user_friendly_names(&friendly)
@@ -225,7 +232,9 @@ pub(crate) fn read_player_snapshots(
         .collect::<AHashMap<_, _>>();
     for name in PROPERTIES {
         if !property_ids.contains_key(name) {
-            return Err(DemoError::Parse(format!("replay property {name} is absent")));
+            return Err(DemoError::Parse(format!(
+                "replay property {name} is absent"
+            )));
         }
     }
     let requested = ticks.iter().copied().collect::<HashSet<_>>();
@@ -303,18 +312,25 @@ pub(crate) fn read_player_snapshots(
             {
                 return Err(DemoError::Parse("invalid replay weapon name".to_owned()));
             }
-            let inventory = equipment_rows
+            let has_defuser = if side == ReplaySide::Ct {
+                optional_bool_at(cols.has_defuser, index)
+            } else {
+                Some(false)
+            };
+            let words = equipment_rows
                 .and_then(|rows| rows.get(index))
-                .and_then(|words| {
-                    if let Some((previous, inventory)) = &previous_equipment
-                        && previous == &words.as_slice()
-                    {
-                        return Option::clone(inventory);
-                    }
-                    let inventory = decode_equipment(words).map(Arc::new);
-                    previous_equipment = Some((words.as_slice(), inventory.clone()));
+                .map(Vec::as_slice);
+            let equipment_key = (words, has_defuser);
+            let inventory = match &previous_equipment {
+                Some((previous, inventory)) if *previous == equipment_key => {
+                    Option::clone(inventory)
+                }
+                _ => {
+                    let inventory = read_equipment(words, has_defuser).map(Arc::new);
+                    previous_equipment = Some((equipment_key, inventory.clone()));
                     inventory
-                });
+                }
+            };
             let weapon_paint = inventory
                 .as_ref()
                 .and_then(|equipment| equipment.weapons.iter().find(|weapon| weapon.active))

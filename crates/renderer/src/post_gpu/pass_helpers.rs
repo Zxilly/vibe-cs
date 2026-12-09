@@ -9,8 +9,7 @@ pub(super) struct PostBindGroupLayouts {
     pub(super) expo_hist_bgl: wgpu::BindGroupLayout,
     pub(super) expo_adapt_bgl: wgpu::BindGroupLayout,
     pub(super) fsr1_bgl: wgpu::BindGroupLayout,
-    pub(super) comp_g0_single_bgl: wgpu::BindGroupLayout,
-    pub(super) comp_g0_msaa_bgl: wgpu::BindGroupLayout,
+    pub(super) comp_g0_bgl: wgpu::BindGroupLayout,
     pub(super) comp_g1_bgl: wgpu::BindGroupLayout,
 }
 
@@ -129,23 +128,18 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             entries: &[ubo(0), tex2d(1, false)],
         });
 
-        let comp_g0_single_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post-comp-g0-single-bgl"),
-            entries: &[ubo(0), tex2d(1, true), sampler_entry(2), depth_entry(3, false)],
-        });
-        let comp_g0_msaa_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post-comp-g0-msaa-bgl"),
-            entries: &[ubo(0), tex2d(1, true), sampler_entry(2), depth_entry(3, true)],
+        let comp_g0_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("post-comp-g0-bgl"),
+            entries: &[ubo(0), tex2d(1, true), sampler_entry(2)],
         });
         let comp_g1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post-comp-g1-bgl"),
             entries: &[
                 ubo(0),
-                tex2d(1, false),
-                tex2d(2, true),
-                tex2d(3, false),
+                tex2d(1, true),
+                tex2d(2, false),
                 wgpu::BindGroupLayoutEntry {
-                    binding: 4,
+                    binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Texture {
                         sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -154,9 +148,7 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
                     },
                     count: None,
                 },
-                sampler_entry(5),
-                tex2d(6, true),
-                depth_entry(7, false),
+                sampler_entry(4),
             ],
         });
 
@@ -171,8 +163,7 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
-            comp_g0_single_bgl,
-            comp_g0_msaa_bgl,
+            comp_g0_bgl,
             comp_g1_bgl,
         }
 }

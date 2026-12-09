@@ -1,5 +1,8 @@
 //! Unit tests for `engine` viewmodel action scheduling and round-decal cache ingestion.
 
+#[path = "tests_render_passes.rs"]
+mod render_passes;
+
 mod viewmodel_action_tests {
     use super::super::viewmodel_state::{
         ViewmodelActionInput, ViewmodelActionState, ViewmodelClock,

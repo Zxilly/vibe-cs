@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 use vibe_cs_source_assets::{
-    NativeAlphaMode, NativeAmbient, NativeBatch, NativeMapScene, NativeMaterial,
+    NativeAlphaMode, NativeAmbient, NativeBatch, NativeCableMaterial, NativeMapScene, NativeMaterial,
     NativeRopeSegment, NativeSkyEffectAddress, NativeSkyEffectBlend, NativeSkyEffectFade,
     NativeSkyEffectLayer, NativeSkyEffectMask, NativeSkyEffectParams, NativeSkyEffects,
     NativeWind,
@@ -52,8 +52,16 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
             color: [0.15, 0.15, 0.15],
             node_colors: [[1.0; 3], [1.0; 3]],
             material: None,
+            cable_material: Some(NativeCableMaterial {
+                albedo_tint: [0.3, 0.15, 0.1],
+                metalness: 0.25,
+                roughness: 0.7,
+                ambient_occlusion: 0.65,
+                ..NativeCableMaterial::default()
+            }),
             subdivisions: 8,
         }],
+        gradient_fog: None,
         wind: Some(NativeWind {
             direction: [1.0, 0.0, 0.0],
             min_speed: 10.0,

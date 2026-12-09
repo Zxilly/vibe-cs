@@ -12,10 +12,10 @@ struct SaoUniforms {
     depth_proj: vec4<f32>,
     // [1 / P00, 1 / P11, P20 / P00, P21 / P11]
     view_ray: vec4<f32>,
-    // [half_w, half_h, strength, sky_depth]
-    size_params: vec4<f32>,
-    // [blur_axis_x, blur_axis_y, depth_key_scale, 0.0]
-    blur_params: vec4<f32>,
+    // Framebuffer-space [x, y, width, height] of the projected viewport.
+    viewport: vec4<f32>,
+    // [strength, depth_key_scale, blur_stride, 0.0]
+    params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> sao: SaoUniforms;
@@ -49,12 +49,11 @@ fn depth_key(z: f32) -> f32 {
 }
 
 fn depth_weight(tap_key: f32, center_key: f32) -> f32 {
-    return max(0.0, 1.0 - abs(tap_key - center_key) * sao.blur_params.z);
+    return max(0.0, 1.0 - abs(tap_key - center_key) * sao.params.y);
 }
 
 fn position_at(coord: vec2<f32>, z: f32) -> vec3<f32> {
-    let half_size = max(sao.size_params.xy, vec2<f32>(1.0));
-    let uv_norm = coord / half_size;
+    let uv_norm = (coord - sao.viewport.xy) / sao.viewport.zw;
     let ndc = vec2<f32>(uv_norm.x * 2.0 - 1.0, 1.0 - uv_norm.y * 2.0);
     let ray = ndc * sao.view_ray.xy + sao.view_ray.zw;
     return vec3<f32>(ray, -1.0) * z;
@@ -80,35 +79,38 @@ fn depth_mip_texel(tap: vec2<i32>, level: i32, half_size_int: vec2<i32>) -> vec2
 fn fetch_half_depth(p: vec2<i32>, full_size: vec2<i32>, stride: vec2<f32>) -> f32 {
     let mapped = vec2<i32>((vec2<f32>(p) + vec2<f32>(0.5)) * stride);
     let clamped = clamp(mapped, vec2<i32>(0), full_size - vec2<i32>(1));
+    let center = vec2<f32>(clamped) + vec2<f32>(0.5);
+    let relative = center - sao.viewport.xy;
+    if (any(relative < vec2<f32>(0.0)) || any(relative >= sao.viewport.zw)) {
+        return 1.0;
+    }
     return load_depth_texel(clamped);
 }
 
 @fragment
 fn fs_estimate(in: VsOut) -> @location(0) vec4<f32> {
     let full_size = depth_dims();
-    let half_size = max(sao.size_params.xy, vec2<f32>(1.0));
-    let half_size_int = max(vec2<i32>(half_size), vec2<i32>(1));
-    let stride = vec2<f32>(full_size) / half_size;
+    let half_size_int = (full_size + vec2<i32>(1)) / 2;
+    let stride = vec2<f32>(full_size) / vec2<f32>(half_size_int);
     let frag_coord = in.pos.xy;
     let pixel = vec2<i32>(frag_coord);
 
     let radius = sao.depth_proj.z;
     let bias = sao.depth_proj.w;
-    let strength = sao.size_params.z;
-    let sky_depth = sao.size_params.w;
+    let strength = sao.params.x;
 
     let raw = fetch_half_depth(pixel, full_size, stride);
     let z = view_depth(raw);
-    let center = position_at(frag_coord, z);
+    let center = position_at(frag_coord * stride, z);
     // WGSL framebuffer Y points down, so dpdy(center) walks toward -Y in view space.
     // cross(dpdy, dpdx) yields the camera-facing (+Z view) normal SAO expects.
     let normal_vec = cross(dpdy(center), dpdx(center));
     let normal_len2 = dot(normal_vec, normal_vec);
-    let pixel_radius = abs(radius * (half_size.y * 0.5 / max(abs(sao.view_ray.y), 1e-5)) / max(z, 1e-4));
-    let center_key = depth_key(z);
+    let pixel_radius = abs(radius * (sao.viewport.w * 0.5 / (stride.y * abs(sao.view_ray.y))) / max(z, 1e-4));
+    let center_key = select(1.0, depth_key(z), raw < 1.0);
     var visibility: f32 = 1.0;
 
-    if (raw < sky_depth && pixel_radius > 1.0 && normal_len2 > 0.0) {
+    if (raw < 1.0 && pixel_radius > 1.0 && normal_len2 > 0.0) {
         let normal = normal_vec * inverseSqrt(normal_len2);
         let pixel_hash = f32((pixel.x * 3i) ^ (pixel.y + pixel.x * pixel.y)) * 8.0;
         let inv_r2 = 1.0 / max(radius * radius, 1e-4);
@@ -124,7 +126,8 @@ fn fs_estimate(in: VsOut) -> @location(0) vec4<f32> {
             let level = clamp(i32(floor(log2(max(sample_radius, 1.0)))) - 3i, 0i, 5i);
             let mip_tap = depth_mip_texel(tap, level, half_size_int);
             let tap_z = view_depth(fetch_half_depth(mip_tap, full_size, stride));
-            let v = position_at(vec2<f32>(tap) + vec2<f32>(0.5), tap_z) - center;
+            let tap_coord = (vec2<f32>(mip_tap) + vec2<f32>(0.5)) * stride;
+            let v = position_at(tap_coord, tap_z) - center;
             let vv = dot(v, v);
             let falloff = max(1.0 - vv * inv_r2, 0.0);
             // Distance-normalized horizon elevation (`sin(theta)`), matching McGuire/CS2 SAO
@@ -138,24 +141,29 @@ fn fs_estimate(in: VsOut) -> @location(0) vec4<f32> {
     return vec4<f32>(visibility, center_key, 0.0, 1.0);
 }
 
-@fragment
-fn fs_blur(in: VsOut) -> @location(0) vec4<f32> {
+fn blur(in: VsOut, axis: vec2<i32>) -> vec4<f32> {
     let tap_weights = array<f32, 4>(0.444893, 0.422649, 0.392902, 0.362970);
     let size = vec2<i32>(textureDimensions(sao_input, 0));
     let max_coord = max(size - vec2<i32>(1), vec2<i32>(0));
     let pixel = clamp(vec2<i32>(in.pos.xy), vec2<i32>(0), max_coord);
     let center = textureLoad(sao_input, pixel, 0).rg;
-    let axis = vec2<i32>(i32(round(sao.blur_params.x)), i32(round(sao.blur_params.y)));
+    if (center.g == 1.0) {
+        return vec4<f32>(1.0, center.g, 0.0, 1.0);
+    }
 
     var total: f32 = 0.153170;
     var sum: f32 = center.r * 0.153170;
 
     for (var i: i32 = -4; i <= 4; i = i + 1) {
         if (i != 0) {
-            let tap_pixel = pixel + axis * (i * 2i);
-            let in_bounds = tap_pixel.x >= 0 && tap_pixel.y >= 0 && tap_pixel.x < size.x && tap_pixel.y < size.y;
-            let clamped = clamp(tap_pixel, vec2<i32>(0), max_coord);
-            let tap = select(vec2<f32>(0.0), textureLoad(sao_input, clamped, 0).rg, in_bounds);
+            let tap_pixel = pixel + axis * (i * i32(sao.params.z));
+            if (any(tap_pixel < vec2<i32>(0)) || any(tap_pixel >= size)) {
+                continue;
+            }
+            let tap = textureLoad(sao_input, tap_pixel, 0).rg;
+            if (tap.g == 1.0) {
+                continue;
+            }
             let w_idx = abs(i) - 1;
             let w = tap_weights[w_idx] * depth_weight(tap.g, center.g);
             sum = sum + w * tap.r;
@@ -163,5 +171,15 @@ fn fs_blur(in: VsOut) -> @location(0) vec4<f32> {
         }
     }
 
-    return vec4<f32>(sum / (total + 0.0001), center.g, 0.0, 1.0);
+    return vec4<f32>(sum / total, center.g, 0.0, 1.0);
+}
+
+@fragment
+fn fs_blur_h(in: VsOut) -> @location(0) vec4<f32> {
+    return blur(in, vec2<i32>(1, 0));
+}
+
+@fragment
+fn fs_blur_v(in: VsOut) -> @location(0) vec4<f32> {
+    return blur(in, vec2<i32>(0, 1));
 }

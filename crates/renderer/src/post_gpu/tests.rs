@@ -178,7 +178,6 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
         });
     }
 
-    let proj = crate::camera::perspective_rh(68.0_f32.to_radians(), 16.0 / 9.0, 2.0, 20_000.0);
     let inputs = PostProcessInputs {
         hdr_view: &hdr_view,
         depth_view: &depth_view,
@@ -187,9 +186,6 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
         render_height: rh,
         output_width: ow,
         output_height: oh,
-        z_near: 2.0,
-        z_far: 20_000.0,
-        proj_matrix: proj,
         tonemap: sample_tonemap(),
         exposure: sample_exposure(true),
         bloom: Some(NativeBloom {

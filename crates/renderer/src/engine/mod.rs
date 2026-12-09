@@ -9,6 +9,7 @@ mod actors_weapons;
 mod combat_events;
 mod cosmetics;
 mod decals_stage;
+mod depth_prepass;
 mod karis_resolve;
 mod lifecycle;
 mod mount_select;
@@ -25,6 +26,7 @@ mod upscale;
 pub(crate) mod jitter;
 mod uniforms_stage;
 mod vfx_stage;
+mod viewmodel_pass;
 mod viewmodel_state;
 
 use std::{collections::HashMap, sync::Arc, time::Instant};
@@ -330,8 +332,8 @@ impl NativeSceneEngine {
             samples,
             elapsed_sec,
         );
-
-        // ── 8. Encode Full Native Vulkan Frame into Single CommandEncoder ──
+        self.prepare_fire_heat_haze(viewport_id);
+        let run_depth_prepass = self.prepare_frame_sao(viewport_id, cam.proj, clip_plane, aperture, quality);
         let t_encode_start = Instant::now();
         stage_marks[7] = t_encode_start;
         let mut encoder = self
@@ -342,7 +344,6 @@ impl NativeSceneEngine {
             });
 
         {
-            // Resolve borrowed cosmetic draw list once for shadow & color passes (disjoint from self.shadows).
             let shadow_cosmetic_draws: Vec<ShadowCosmeticDraw<'_>> = actors
                 .queued_draws
                 .iter()
@@ -383,6 +384,7 @@ impl NativeSceneEngine {
                 render_h,
                 samples,
                 is_pov,
+                run_depth_prepass,
                 vm.pov_arms_ref.as_ref(),
                 vm.pov_wpn_ref.as_ref(),
                 world_vis_ranges,

@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Entity, MapAmbientBundle, MapParticleEmitter, MapParticleKind, MapRopeSegment, MapWind, Point,
+    Entity, MapAmbientBundle, MapParticleEmitter, MapParticleKind, NativeRopeSegment, MapWind, Point,
     basis,
     effect::{ControlPoint, Effect},
     vpcf::unit_color,
@@ -275,7 +275,7 @@ fn ropes(
     named: &NamedEntities<'_>,
     effects: &BTreeMap<String, Effect>,
     materials: &BTreeSet<String>,
-    out: &mut Vec<MapRopeSegment>,
+    out: &mut Vec<NativeRopeSegment>,
 ) {
     let mut nodes = rope_nodes(entity).unwrap_or_default();
     if nodes.len() < 2 {
@@ -340,7 +340,7 @@ fn ropes(
             reason = "clamped segment count"
         )]
         let subdivisions = (length / spacing).ceil().clamp(6.0, 64.0) as u8;
-        out.push(MapRopeSegment {
+        out.push(NativeRopeSegment {
             start,
             end,
             slack,
@@ -349,6 +349,7 @@ fn ropes(
             color,
             node_colors: [node_color(index), node_color(end_index)],
             material: material.clone(),
+            cable_material: None,
             subdivisions,
         });
     }

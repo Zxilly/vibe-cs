@@ -2,8 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::super::{AssetSource, MapParticleKind, effect::load_effect, lump_entities, read, vpcf::string};
 use crate::{
-    Cs2AssetStore, SkyPackage, VpkArchive,
+    Cs2AssetStore, NativeCableMaterial, SkyPackage, VpkArchive,
     map_render::{Packages, sky},
+    material::srgb_to_linear,
 };
 
 #[test]
@@ -65,9 +66,23 @@ fn ambient_real_install() {
             .filter_map(|rope| rope.material.as_deref())
             .collect();
         if map == "de_mirage" {
-            assert!(cable_materials.iter().any(|path| {
-                path.starts_with("materials/cable/csgo_placeholder_cable.vmat#cables=")
-            }));
+            let cable = ambient
+                .ropes
+                .iter()
+                .find(|rope| {
+                    rope.material.as_deref() == Some("materials/cable/csgo_placeholder_cable.vmat")
+                })
+                .and_then(|rope| rope.cable_material)
+                .expect("typed placeholder cable material");
+            assert_eq!(
+                cable,
+                NativeCableMaterial {
+                    albedo_tint: [srgb_to_linear(129.0 / 255.0); 3],
+                    roughness: 1.0,
+                    ..NativeCableMaterial::default()
+                }
+            );
+            eprintln!("{map} placeholder cable: {cable:?}");
         }
         if !cable_materials.is_empty() {
             eprintln!("{map} cable materials: {cable_materials:?}");

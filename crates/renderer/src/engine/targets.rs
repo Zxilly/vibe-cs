@@ -5,7 +5,15 @@ use crate::{
     post_gpu::PostProcessStack,
 };
 
-use super::karis_resolve::KarisResolve;
+use super::{karis_resolve::KarisResolve, viewmodel_pass::ViewmodelComposite};
+
+pub(super) struct ViewmodelMsaaTargets {
+    pub(super) hdr_view: wgpu::TextureView,
+    pub(super) resolve_hdr_view: wgpu::TextureView,
+    pub(super) depth_view: wgpu::TextureView,
+    pub(super) depth_copy_bg: wgpu::BindGroup,
+    pub(super) composite: ViewmodelComposite,
+}
 
 pub(super) struct OffscreenTargets {
     pub(super) render_width: u32,
@@ -26,6 +34,7 @@ pub(super) struct OffscreenTargets {
     /// Single-sample depth resolve (MSAA only); see [`OffscreenTargets::sampled_depth_view`].
     pub(super) resolved_depth_view: Option<wgpu::TextureView>,
     pub(super) vm_depth_view: wgpu::TextureView,
+    pub(super) vm_msaa: Option<ViewmodelMsaaTargets>,
     pub(super) fire_bloom_width: u32,
     pub(super) fire_bloom_height: u32,
     pub(super) fire_bloom_view: wgpu::TextureView,
@@ -42,12 +51,40 @@ impl OffscreenTargets {
         self.resolved_depth_view.as_ref().unwrap_or(&self.depth_view)
     }
 
+    pub(super) fn viewmodel_depth_attachment(&self) -> &wgpu::TextureView {
+        self.vm_msaa.as_ref().map_or(&self.vm_depth_view, |msaa| &msaa.depth_view)
+    }
+
     /// Karis-resolves the multisampled HDR color into `resolve_hdr_view`; no-op at 1x.
     pub(super) fn resolve_msaa_hdr(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(karis) = &self.karis_resolve {
             karis.encode(encoder, &self.resolve_hdr_view);
         }
     }
+}
+
+pub(super) fn resolve_msaa_depth(
+    encoder: &mut wgpu::CommandEncoder,
+    pipelines: &PipelineSet,
+    source_bg: &wgpu::BindGroup,
+    destination: &wgpu::TextureView,
+    label: &str,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+            view: destination,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+    pass.set_pipeline(&pipelines.depth_resolve_msaa);
+    pass.set_bind_group(0, source_bg, &[]);
+    pass.draw(0..3, 0..1);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -156,7 +193,7 @@ pub(super) fn create_offscreen_targets(
     let resolve_hdr_view = resolve_hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     let opaque_color_tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("water-opaque-color"),
+        label: Some("scene-opaque-color"),
         size: render_size,
         mip_level_count: 1,
         sample_count: 1,
@@ -225,6 +262,37 @@ pub(super) fn create_offscreen_targets(
         texture_binding_view_dimension: None,
     });
     let vm_depth_view = vm_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let vm_msaa = (sample_count > 1).then(|| {
+        let make_view = |label, format, sample_count| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size: render_size,
+                    mip_level_count: 1,
+                    sample_count,
+                    dimension: wgpu::TextureDimension::D2,
+                    format,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let hdr_view = make_view("viewmodel-hdr-msaa", HDR_FORMAT, sample_count);
+        let resolve_hdr_view = make_view("viewmodel-hdr-resolved", HDR_FORMAT, 1);
+        let depth_view = make_view("viewmodel-depth-msaa", DEPTH_FORMAT, sample_count);
+        let depth_copy_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("viewmodel-depth-copy-bg"),
+            layout: &pipelines.depth_copy_msaa_bgl,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&depth_view),
+            }],
+        });
+        let composite = ViewmodelComposite::new(device, &resolve_hdr_view);
+        ViewmodelMsaaTargets { hdr_view, resolve_hdr_view, depth_view, depth_copy_bg, composite }
+    });
 
     let (fire_bloom_width, fire_bloom_height) = PostProcessStack::fire_bloom_target_size(rw, rh);
     let fire_bloom_tex = device.create_texture(&wgpu::TextureDescriptor {
@@ -300,6 +368,7 @@ pub(super) fn create_offscreen_targets(
         depth_view,
         resolved_depth_view,
         vm_depth_view,
+        vm_msaa,
         fire_bloom_width,
         fire_bloom_height,
         fire_bloom_view,

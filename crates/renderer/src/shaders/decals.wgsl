@@ -1,10 +1,9 @@
-// Persistent World Decals shader — 1:1 port of `08e0becc:worldDecals.ts`:
+// Persistent world decals based on `968dc392:worldDecals.ts`:
 // - HE scorch (`slot 3`): normal alpha (`opacity = 0.65`)
 // - Molotov burn (`slot 4`): 2x modulate (`Dst*Src + Src*Dst`), neutral gray 0.5, 34s burn fade
 // - Concrete/Wood bullets (`slot 0, 1`): multiply (`Dst*Src`), 6-step crater POM, neutral gray 128/255
-// - Metal bullets (`slot 2`): alpha-blended 6-step crater POM (`ink.rgb * pom_shadow, alpha`)
-// - Blood splatters (`slot 5`): CS2 coverage threshold (`(a - 0.86) * 6.25`), aging/spread/drying curve,
-//   octahedral normal decode, directional probe lighting, and CS2 GGX specular (`0.008`)
+// - Metal/glass bullets (`slot 2, 6`): alpha-blended crater chips with material-specific rim lighting
+// - Blood splatters (`slot 5`): coverage threshold, age-dependent spread and drying, and probe-lit GGX
 
 const BLOOD_HALF_TEXEL: f32 = 0.5 / 512.0;
 const BULLET_POM_HALF_TEXEL: f32 = 0.5 / 256.0;
@@ -37,10 +36,8 @@ struct DecalVertex {
     @location(1) normal: vec3<f32>,
     @location(2) tangent: vec3<f32>,
     @location(3) uv: vec2<f32>,
-    // x = texture slot (0=concrete,1=wood,2=metal,3=he_scorch,4=molo_burn,5=blood)
-    // y = opacity (blood style.x, bullet/scorch/burn opacity)
-    // z = blood birth_sec | bullet pom_depth_scale
-    // w = variant / blood density
+    // x = slot (0=concrete,1=wood,2=metal,3=he_scorch,4=molo_burn,5=blood,6=glass)
+    // y = opacity, z = blood birth_sec, w = blood density or impact/scorch variation
     @location(4) params: vec4<f32>,
     // Blood: (-tangent_up/w, bitangent_up/h, 0.5 + local_z/10, mirror_sign)
     // Burn:  (extinguished_sec, fade_sec, 0, 0) where extinguished_sec < 0 means active
@@ -55,7 +52,7 @@ struct DecalOut {
     @location(1) normal: vec3<f32>,
     @location(2) tangent: vec3<f32>,
     @location(3) uv: vec2<f32>,
-    @location(4) params: vec4<f32>,
+    @location(4) @interpolate(flat) params: vec4<f32>,
     @location(5) proj_aux: vec4<f32>,
     @location(6) probe_light: vec4<f32>,
 };
@@ -74,14 +71,14 @@ fn vs_main(in: DecalVertex) -> DecalOut {
     return out;
 }
 
-fn sample_bullet_tex(slot: u32, uv: vec2<f32>) -> vec4<f32> {
+fn sample_bullet_tex(slot: u32, uv: vec2<f32>, dx: vec2<f32>, dy: vec2<f32>) -> vec4<f32> {
     if (slot == 1u) {
-        return textureSample(tex_wood, decal_sampler, uv);
+        return textureSampleGrad(tex_wood, decal_sampler, uv, dx, dy);
     }
-    if (slot == 2u) {
-        return textureSample(tex_metal, decal_sampler, uv);
+    if (slot == 2u || slot == 6u) {
+        return textureSampleGrad(tex_metal, decal_sampler, uv, dx, dy);
     }
-    return textureSample(tex_concrete, decal_sampler, uv);
+    return textureSampleGrad(tex_concrete, decal_sampler, uv, dx, dy);
 }
 
 // Source 2 octahedral normal decode (`968dc392:tslCommon.ts::tslOctahedralNormal`).
@@ -94,9 +91,21 @@ fn oct_decode_normal(encoded: vec2<f32>) -> vec3<f32> {
     return normalize(vec3<f32>(xy, z));
 }
 
-fn radial_crater_depth(uv: vec2<f32>) -> f32 {
-    let radial = length((uv - vec2<f32>(0.5)) * 2.0);
-    return 1.0 - smoothstep(0.08, 0.72, radial);
+struct ImpactProfile {
+    depth: f32,
+    radius: f32,
+    roughness: f32,
+    rim: f32,
+};
+
+// Surface response for the authored chips. Glass shares the metal chip's alpha mask.
+fn impact_profile(slot: u32) -> ImpactProfile {
+    switch slot {
+        case 1u: { return ImpactProfile(0.72, 0.64, 0.78, 0.08); }
+        case 2u: { return ImpactProfile(0.54, 0.56, 0.30, 0.23); }
+        case 6u: { return ImpactProfile(0.24, 0.46, 0.16, 0.35); }
+        default: { return ImpactProfile(1.0, 0.72, 0.90, 0.14); }
+    }
 }
 
 // 6-step radial crater POM matching `968dc392:worldDecals.ts::tslBulletCraterPom`.
@@ -107,6 +116,7 @@ fn eval_bullet_crater_pom(
     axis_b: vec3<f32>,
     axis_n: vec3<f32>,
     pom_strength: f32,
+    crater_radius: f32,
 ) -> vec3<f32> {
     var out_uv = base_uv;
     var self_shadow: f32 = 1.0;
@@ -133,7 +143,8 @@ fn eval_bullet_crater_pom(
             var hit_depth: f32 = 0.0;
 
             for (var step: i32 = 0; step < BULLET_POM_STEPS; step = step + 1) {
-                let crater_depth = radial_crater_depth(cur_uv);
+                let radial = length((cur_uv - vec2<f32>(0.5)) * 2.0);
+                let crater_depth = 1.0 - smoothstep(0.08, crater_radius, radial);
                 let diff = cur_layer - crater_depth;
                 if (diff >= 0.0) {
                     let denom = max(diff - prev_diff, 1e-5);
@@ -159,6 +170,9 @@ fn eval_bullet_crater_pom(
 
 @fragment
 fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
+    // Sample the chip at the parallax UV with the original footprint for anisotropic filtering.
+    let uv_dx = dpdx(in.uv);
+    let uv_dy = dpdy(in.uv);
     // Respect cutaway clip plane.
     if (dot(in.world_pos, frame.clip_plane.xyz) + frame.clip_plane.w < 0.0) {
         discard;
@@ -174,6 +188,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
 
     // ── Blood splatter (`968dc392:worldDecals.ts::createBloodDecalMaterial`) ──
     if (slot == 5u) {
+        let density = clamp(in.params.w, 0.0, 1.0);
         let base_uv = in.uv;
         let age = max(0.0, frame.sun_dir.w - in.params.z);
         let proj = in.proj_aux;
@@ -186,13 +201,15 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         if (facing < 0.0) {
             discard;
         }
-        let a = ink.a * clamp(facing, 0.0, 1.0);
-        if (a < ALPHA_DISCARD_THRESHOLD) {
+        let alpha = ink.a * clamp(facing, 0.0, 1.0);
+        if (alpha < ALPHA_DISCARD_THRESHOLD) {
             discard;
         }
+        // Use the coverage exponent from `b9f4bf55:worldDecals.ts` with the later coverage curve.
+        let a = pow(alpha, mix(1.0, 0.60, density));
 
         let aging = (age < 10.0) || (opacity < 0.98);
-        let weight = clamp(ink.r * a, 0.0, 1.0) * (1.0 - length(local - vec3<f32>(0.5)));
+        let weight = clamp(ink.r * alpha, 0.0, 1.0) * (1.0 - length(local - vec3<f32>(0.5)));
         let age_term = select(1.0, clamp(sqrt(age * 0.1), 0.0, 1.0) - 0.5, aging);
         let shift = weight * age_term * -60.0;
         let aged_local = (local + vec3<f32>(proj.x, proj.y, 0.0) * shift - vec3<f32>(0.5))
@@ -240,7 +257,9 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         let normal_ts = oct_decode_normal(authored_normal.rg);
         let mapped_normal = normalize(t * normal_ts.x + b * normal_ts.y + n * normal_ts.z);
         let shade_n = normalize(mix(n, mapped_normal, clamp((coverage - 0.75) * 4.0, 0.0, 1.0)));
-        let roughness = mix(authored_normal.b, 0.6, dried);
+        let wet_edge = density * (1.0 - clamp(dried, 0.0, 1.0))
+            * smoothstep(0.05, 0.35, coverage) * (1.0 - smoothstep(0.55, 0.95, coverage));
+        let roughness = mix(authored_normal.b * (1.0 - 0.35 * wet_edge), 0.6, dried);
 
         // Directional probe lighting (or neutral 0.5 fallback matching `08e0becc:worldDecals.ts`).
         let has_probe = in.probe_light.w >= 0.0;
@@ -258,18 +277,21 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             let r4 = r2 * r2;
             let d = nh * nh * (r4 - 1.0) + 1.0;
             let denom = max(1e-6, d * d * lh * lh * (roughness * 4.0 + 2.0));
-            specular = direct * (r4 * 0.008 / denom);
+            specular = direct * (r4 * 0.008 * (1.0 + wet_edge) / denom);
         }
 
-        let lit = ink.rgb * (probe_rgb + direct + vec3<f32>(0.1)) + specular;
+        let pigment = ink.rgb * mix(vec3<f32>(0.70, 0.54, 0.60), vec3<f32>(1.22, 0.90, 0.82), density);
+        let lit = pigment * (probe_rgb + direct + vec3<f32>(0.1)) + specular;
         // Output coverage directly as alpha (no edge_fade, no opacity multiplier).
         return vec4<f32>(lit, coverage);
     }
 
     // ── HE Scorch (`slot 3`, normal alpha) & Molotov Burn (`slot 4`, 2x modulate) ──
+    let variant = clamp(in.params.w, 0.0, 1.0);
+    let scorch_strength = mix(0.90, 1.10, variant);
     if (slot == 3u) {
         let texel = textureSample(tex_he_scorch, decal_sampler, in.uv);
-        let alpha = clamp(opacity * texel.a, 0.0, 1.0);
+        let alpha = clamp(opacity * scorch_strength * texel.a, 0.0, 1.0);
         if (alpha < ALPHA_DISCARD_THRESHOLD) {
             discard;
         }
@@ -283,7 +305,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             let since_ext = frame.sun_dir.w - in.proj_aux.x;
             fade = 1.0 - smoothstep(0.0, fade_sec, since_ext);
         }
-        let alpha = clamp(opacity * fade * texel.a, 0.0, 1.0);
+        let alpha = clamp(opacity * scorch_strength * fade * texel.a, 0.0, 1.0);
         if (alpha < ALPHA_DISCARD_THRESHOLD) {
             discard;
         }
@@ -291,18 +313,35 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         return vec4<f32>(mix(vec3<f32>(0.5), texel.rgb, alpha), 1.0);
     }
 
-    // ── Bullet Holes with 6-step Crater POM (`08e0becc:worldDecals.ts`) ──
+    // ── Bullet holes with 6-step crater POM and a surface-specific rim ──
+    let impact = impact_profile(slot);
+    let depth = impact.depth * mix(0.84, 1.0, variant);
     let pom_res = eval_bullet_crater_pom(
         in.uv,
         in.world_pos,
         t,
         b,
         n,
-        frame.eye_pos.w * clamp(in.params.z, 0.0, 1.0),
+        frame.eye_pos.w * depth,
+        impact.radius,
     );
     let sample_uv = pom_res.xy;
     let pom_shadow = pom_res.z;
-    let ink = sample_bullet_tex(slot, sample_uv);
+    let ink = sample_bullet_tex(slot, sample_uv, uv_dx, uv_dy);
+    let from_center = (sample_uv - vec2<f32>(0.5)) * 2.0;
+    let radius = length(from_center);
+    let rim_pos = clamp((radius - 0.08) / (impact.radius - 0.08), 0.0, 1.0);
+    let rim = 4.0 * rim_pos * (1.0 - rim_pos);
+    let radial_dir = from_center / max(radius, 1e-4);
+    let rim_n = normalize(n + (-t * radial_dir.x + b * radial_dir.y) * (0.5 * depth * rim));
+    let half_dir = normalize(sun_dir + normalize(frame.eye_pos.xyz - in.world_pos));
+    let diffuse = max(dot(rim_n, sun_dir), 0.0);
+    let sparkle = pow(max(dot(rim_n, half_dir), 0.0), mix(96.0, 8.0, impact.roughness));
+    let ambient = mix(frame.ground_color.rgb, frame.sky_color.rgb, n.y * 0.5 + 0.5);
+    let rim_light = impact.rim * rim * (
+        impact.roughness * (ambient + frame.sun_color.rgb * diffuse) * 0.3
+        + (1.0 - impact.roughness) * frame.sun_color.rgb * diffuse * sparkle
+    );
 
     // Modulated bullet holes (concrete = 0, wood = 1): multiply blend (`src = Dst, dst = Zero`).
     let is_modulated = (slot == 0u) || (slot == 1u);
@@ -311,18 +350,26 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             discard;
         }
         // Concrete and wood csgo_decalmodulate materials author neutral gray at byte 128 in linear space.
+        let modulation = ink.rgb * MODULATE_NEUTRAL_GRAY_SCALE;
+        let contrast = abs(modulation - vec3<f32>(1.0));
+        let chip = clamp(3.0 * max(max(contrast.r, contrast.g), contrast.b), 0.0, 1.0);
         let modulated_rgb = mix(
             vec3<f32>(1.0),
-            ink.rgb * MODULATE_NEUTRAL_GRAY_SCALE * pom_shadow,
+            modulation * mix(1.0, pom_shadow, chip) + rim_light * chip,
             opacity,
         );
         return vec4<f32>(modulated_rgb, 1.0);
     }
 
-    // Alpha-blended metal bullet hole (`slot 2`, `08e0becc:worldDecals.ts` — unlit ink * pom_shadow).
+    // The glass chip uses the same authored mask with a pale, translucent fracture rim.
     let alpha = clamp(ink.a * opacity, 0.0, 1.0);
     if (alpha < ALPHA_DISCARD_THRESHOLD) {
         discard;
     }
-    return vec4<f32>(ink.rgb * pom_shadow, alpha);
+    let glass = slot == 6u;
+    let glass_ink = mix(ink.rgb, vec3<f32>(0.62, 0.78, 0.85), 0.68 * rim);
+    return vec4<f32>(
+        select(ink.rgb, glass_ink, glass) * pom_shadow + rim_light,
+        select(alpha, alpha * 0.65, glass),
+    );
 }

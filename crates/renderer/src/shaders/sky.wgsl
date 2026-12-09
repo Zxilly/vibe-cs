@@ -276,6 +276,9 @@ struct RopeUniforms {
     sun_dir_vp_w: vec4<f32>, // xyz = sun dir, w = viewport_width
     sun_col_vp_h: vec4<f32>, // rgb = sun color, w = viewport_height
     ambient_col: vec4<f32>,  // rgb = hemisphere ambient, w = 0
+    fog_distance: vec4<f32>,  // x=-start/span, y=1/span, z=max_opacity, w=exponent
+    fog_height: vec4<f32>,    // xyz=[end/span, -1/span, exponent]
+    fog_color: vec4<f32>,     // rgb = linear fog color
 };
 
 @group(2) @binding(0) var<uniform> rope: RopeUniforms;
@@ -285,14 +288,17 @@ struct RopeVertIn {
     @location(1) span: vec3<f32>,    // end - start
     @location(2) curve: vec4<f32>,   // x = t (0..1), y = catenary q, z = offset, w = scale
     @location(3) cable: vec4<f32>,   // x = radius_side, y = radius_up, z = sway_amp, w = phase_seed
-    @location(4) color: vec4<f32>,   // rgb = linear color, a = ribbon_side (-1 or +1)
+    @location(4) packed_material: vec4<f32>, // XYZ: 12-bit albedo + 12-bit PBR. W: signed normal/AO word + 1.
 };
 
 struct RopeVertOut {
     @builtin(position) clip_pos: vec4<f32>,
-    @location(0) color: vec3<f32>,
-    @location(1) ribbon_u: f32,
+    @location(0) albedo: vec3<f32>,
+    @location(1) @interpolate(linear) ribbon: vec2<f32>, // pixel offset and radius
     @location(2) world_tangent: vec3<f32>,
+    @location(3) world_center: vec3<f32>,
+    @location(4) @interpolate(flat) surface: vec3<f32>, // roughness, reflectance, metalness
+    @location(5) @interpolate(flat) normal_ao: vec3<f32>,
 };
 
 @vertex
@@ -322,7 +328,7 @@ fn vs_rope(in: RopeVertIn) -> RopeVertOut {
     p = p + wind_push * (sway * 4.0 * t * (1.0 - t));
     tangent = tangent + wind_push * (sway * 4.0 * (1.0 - t * 2.0));
 
-    let along = normalize(tangent + vec3<f32>(1e-5, 0.0, 0.0));
+    let along = normalize(tangent);
     let view_pos = rope.view * vec4<f32>(p, 1.0);
     var centre = rope.proj * view_pos;
     let mv_along = (rope.view * vec4<f32>(along, 0.0)).xyz;
@@ -333,35 +339,88 @@ fn vs_rope(in: RopeVertIn) -> RopeVertOut {
 
     // Elliptical section: support width of the (radius_side, radius_up) ellipse
     // across the silhouette direction, perpendicular to the cable and the view ray.
-    let up_axis = normalize(cross(across, along) + vec3<f32>(0.0, 1e-5, 0.0));
-    let silhouette = normalize(cross(along, p - rope.eye_time.xyz) + vec3<f32>(1e-5, 0.0, 0.0));
-    let half_w = length(vec2<f32>(in.cable.x * dot(across, silhouette), in.cable.y * dot(up_axis, silhouette)));
-    let raw_r_px = half_w * rope.proj[1][1] * 0.5 * vp_size.y / max(centre.w, 0.01);
-    let radius_px = max(raw_r_px, 0.65);
-    let ndc_off = (perp * (radius_px * in.color.a) / vp_size) * 2.0;
+    let up_axis = normalize(cross(across, along));
+    let section_side = cross(along, up_axis);
+    let silhouette_axis = cross(along, p - rope.eye_time.xyz);
+    let silhouette = silhouette_axis * inverseSqrt(max(dot(silhouette_axis, silhouette_axis), 1e-10));
+    let half_w = length(vec2<f32>(in.cable.x * dot(section_side, silhouette), in.cable.y * dot(up_axis, silhouette)));
+    let radius_px = half_w * rope.proj[1][1] * 0.5 * vp_size.y / max(centre.w, 0.01);
+    let offset_px = (radius_px + 0.5) * sign(in.packed_material.w);
+    let ndc_off = perp * (offset_px * 2.0) / vp_size;
     centre.x = centre.x + ndc_off.x * centre.w;
     centre.y = centre.y + ndc_off.y * centre.w;
 
     var out: RopeVertOut;
     out.clip_pos = centre;
-    out.color = in.color.rgb;
-    out.ribbon_u = in.color.a;
+    let packed = vec3<u32>(in.packed_material.xyz);
+    let normal_ao = u32(abs(in.packed_material.w)) - 1u;
+    out.albedo = vec3<f32>(packed & vec3<u32>(4095u)) / 4095.0;
+    out.surface = vec3<f32>(packed >> vec3<u32>(12u)) / 4095.0;
+    out.normal_ao = unpack4x8unorm(normal_ao).xyz;
+    out.ribbon = vec2<f32>(offset_px, radius_px);
     out.world_tangent = along;
+    out.world_center = p;
     return out;
 }
 
 @fragment
 fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
-    let cyl_x = clamp(in.ribbon_u, -1.0, 1.0);
-    let cyl_z = sqrt(max(1.0 - cyl_x * cyl_x, 0.01));
-    let up = vec3<f32>(0.0, 1.0, 0.0);
-    let side = normalize(cross(in.world_tangent, up) + vec3<f32>(1e-5, 0.0, 0.0));
-    let n = normalize(side * cyl_x + up * cyl_z);
-    let ndotl = max(dot(n, normalize(rope.sun_dir_vp_w.xyz)), 0.0);
-    let lit = in.color * (rope.ambient_col.rgb + rope.sun_col_vp_h.rgb * ndotl * 0.75);
-    let edge_aa = clamp(1.0 - smoothstep(0.72, 1.0, abs(in.ribbon_u)), 0.0, 1.0);
-    if (edge_aa < 0.002) { discard; }
-    return vec4<f32>(max(lit, vec3<f32>(0.0)), edge_aa);
+    let x = in.ribbon.x;
+    let radius = in.ribbon.y;
+    let coverage = clamp(radius - x + 0.5, 0.0, 1.0) - clamp(-radius - x + 0.5, 0.0, 1.0);
+
+    let to_eye = rope.eye_time.xyz - in.world_center;
+    let v = normalize(to_eye);
+    let tangent = normalize(in.world_tangent);
+    let side = normalize(cross(v, tangent));
+    let front = cross(tangent, side);
+    let u = clamp(x / max(radius, 1e-6), -1.0, 1.0);
+    let cylinder = side * u + front * sqrt(max(1.0 - u * u, 0.0));
+    let normal_rg = in.normal_ao.xy;
+    let normal_xy = vec2<f32>(normal_rg.x + normal_rg.y - 256.0 / 255.0, normal_rg.x - normal_rg.y);
+    let normal_z = max(1.0 - abs(normal_xy.x) - abs(normal_xy.y), 0.001);
+    let n = normalize(tangent * normal_xy.x + cross(tangent, cylinder) * normal_xy.y + cylinder * normal_z);
+
+    // Filter the GGX lobe with the view-facing basis change along the ribbon.
+    let dx = dpdx(front);
+    let dy = dpdy(front);
+    let variance = clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0);
+    let roughness = max(max(in.surface.x, pow(variance, 1.0 / 3.0)), 0.045);
+    if (coverage < 0.002) { discard; }
+
+    let metalness = in.surface.z;
+    let ao = in.normal_ao.z;
+    let f0 = mix(vec3<f32>(in.surface.y), in.albedo, metalness);
+    let diffuse = in.albedo * (1.0 - metalness);
+    let l = rope.sun_dir_vp_w.xyz;
+    let ndotl = clamp(dot(n, l), 0.0, 1.0);
+    let ndotv = clamp(dot(n, v), 0.0, 1.0);
+    var direct = vec3<f32>(0.0);
+    if (ndotl > 0.0) {
+        let half_sum = l + v;
+        let h = half_sum * inverseSqrt(max(dot(half_sum, half_sum), 1e-6));
+        let ndoth = clamp(dot(n, h), 0.0, 1.0);
+        let alpha = roughness * roughness;
+        let a = ndoth * alpha;
+        let d = alpha / max(1.0 - ndoth * ndoth + a * a, 1e-6);
+        let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
+        let visibility = 0.25 / (mix(ndotl, 1.0, k) * mix(ndotv, 1.0, k));
+        let fresnel = mix(f0, vec3<f32>(1.0), pow(1.0 - clamp(dot(v, h), 0.0, 1.0), 5.0));
+        direct = rope.sun_col_vp_h.rgb * ndotl * (diffuse + fresnel * (d * d * visibility));
+    }
+
+    // The rope pass receives the map's mean sky/ground irradiance.
+    let reflected = reflect(-v, n);
+    let diffuse_irradiance = rope.ambient_col.rgb * (1.0 + 0.5 * n.y);
+    let specular_irradiance = rope.ambient_col.rgb * (1.0 + 0.5 * reflected.y * (1.0 - roughness));
+    let env_fresnel = mix(f0, max(f0, vec3<f32>(1.0 - roughness)), pow(1.0 - ndotv, 5.0));
+    let specular_ao = clamp(pow(max(ndotv + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+    let lit = direct + diffuse * diffuse_irradiance * ao + env_fresnel * specular_irradiance * specular_ao;
+
+    let fog_t = clamp(rope.fog_distance.x + rope.fog_distance.y * length(to_eye), 0.0, 1.0);
+    let fog = pow(fog_t, max(rope.fog_distance.w, 1e-5)) * rope.fog_distance.z
+        * sky_fog_height_amount(rope.fog_height.xyz, in.world_center.y);
+    return vec4<f32>(max(mix(lit, rope.fog_color.rgb, fog), vec3<f32>(0.0)), coverage);
 }
 
 // ── Ambient Map Particle Emitters (`GpuAmbientParticles`) ────────────────────────────────

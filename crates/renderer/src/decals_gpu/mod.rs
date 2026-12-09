@@ -2,11 +2,11 @@
 //! (`WorldCollisionBvh`).
 //!
 //! Features:
-//! - Lightweight SAH/midpoint BVH built directly from `NativeMapScene` static opaque triangles
+//! - Lightweight SAH/midpoint BVH built from `NativeMapScene` static opaque and glass triangles
 //!   in milliseconds for fast raycast surface-normal & material queries (also shared with
 //!   `GroundFireSystem` and `CombatFxSystem` physics!).
 //! - Bounded ring-buffers per decal category:
-//!   - 256 POM bullet holes (per material: concrete, wood, metal, glass, dirt)
+//!   - 256 POM bullet holes (concrete, wood, metal, and glass profiles)
 //!   - 128 normal-mapped blood splatters (floor pools + directional wall sprays behind hit target)
 //!   - 32 HE explosion & molotov scorch marks
 //! - Clean round reset (`reset_round`) and polygon-offset depth bias to prevent z-fighting.

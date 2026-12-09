@@ -332,7 +332,9 @@ export function readInventory(value: unknown): ReplayInventory | undefined {
       && attributes.every((pair) => Array.isArray(pair) && pair.length === 2
         && pair.every((digit) => Number.isInteger(digit) && digit >= 0 && digit <= 0xffff_ffff));
   };
-  if (!Array.isArray(weapons) || weapons.length > 24 || !weapons.every(item)
+  // Item services may supply a kit in addition to the 24 weapon handles.
+  if (!Array.isArray(weapons) || weapons.length > 25 || !weapons.every(item)
+    || (weapons.length === 25 && !weapons.some((entry) => entry.item === 55))
     || glove === undefined || (glove !== null && !item(glove))
     || (mesh_group_mask !== null && (typeof mesh_group_mask !== 'string' || !/^[a-f0-9]{1,16}$/.test(mesh_group_mask)))) invalid();
   return { weapons, glove, mesh_group_mask };

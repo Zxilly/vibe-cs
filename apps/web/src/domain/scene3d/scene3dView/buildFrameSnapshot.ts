@@ -44,7 +44,7 @@ import {
 
 const DEFAULT_FLASH_MODE: NativeFlashMode = 'observer';
 const C4_TIMER_SECONDS = 40;
-
+const DEFUSE_KIT_ITEM = 55;
 export interface BuildFrameSnapshotParams {
   readonly frames: readonly ReplayFrameRecord[];
   readonly bulletTraces: readonly ReplayBulletTrace[];
@@ -154,12 +154,12 @@ export function buildFrameSnapshot({
 
       const motion = p.motion;
       const inv = p.inventory;
+      const hasDefuser = team === 'CT' && inv?.weapons.some(({ item }) => item === DEFUSE_KIT_ITEM) === true;
       let glove: NativeGloveState | null = null;
       if (inv?.glove !== null && inv?.glove !== undefined) {
         const dec = decodeInventoryItemCosmetics(inv.glove);
         glove = { itemDef: inv.glove.item, paint: dec.paint };
       }
-
       const inventoryWeapons: NativeInventoryWeapon[] = [];
       let activeStickers: readonly NativeStickerState[] = [];
       let activeStattrak: number | null = null;
@@ -169,9 +169,9 @@ export function buildFrameSnapshot({
         p.weapon_paint !== null
           ? { kit: p.weapon_paint.kit, seed: p.weapon_paint.seed, wear: p.weapon_paint.wear }
           : null;
-
       if (inv !== undefined) {
         for (const item of inv.weapons) {
+          if (item.item === DEFUSE_KIT_ITEM) continue;
           const dec = decodeInventoryItemCosmetics(item);
           inventoryWeapons.push({
             itemDef: item.item,
@@ -191,7 +191,6 @@ export function buildFrameSnapshot({
           }
         }
       }
-
       const flashRemaining = motion?.flash_remaining ?? 0;
       const flashMaxAlpha = motion?.flash_max_alpha ?? 0;
       const flashOnsetTick = motion?.flash_onset_tick ?? null;
@@ -220,6 +219,7 @@ export function buildFrameSnapshot({
         health: p.health,
         weapon: p.weapon || null,
         hasC4: frameA.bomb?.carrier_id === p.id,
+        hasDefuser,
         velocity,
         onGround: motion?.airborne !== true,
         onLadder: motion?.on_ladder ?? false,

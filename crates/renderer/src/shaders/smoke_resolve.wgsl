@@ -47,13 +47,8 @@ fn bilateral_metric(z: f32, z_near: f32, z_far: f32) -> f32 {
     return clamp((inv_near - 1.0 / max(z, z_near)) / span, 0.0, 1.0);
 }
 
-struct ResolveOut {
-    @location(0) hdr_color: vec4<f32>,
-    @location(1) smoke_mask: vec4<f32>,
-};
-
 @fragment
-fn fs_main(in: VsOut) -> ResolveOut {
+fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (resolve.depth.w < 0.5) {
         discard;
     }
@@ -132,7 +127,7 @@ fn fs_main(in: VsOut) -> ResolveOut {
         if (resolved.a <= 0.0005) {
             discard;
         }
-        return ResolveOut(resolved, vec4<f32>(clamp(resolved.a, 0.0, 1.0), 0.0, 0.0, 1.0));
+        return resolved;
     }
 
     var nearest_compat: vec4<f32> = vec4<f32>(0.0);
@@ -209,5 +204,5 @@ fn fs_main(in: VsOut) -> ResolveOut {
     if (resolved.a <= 0.0005) {
         discard;
     }
-    return ResolveOut(resolved, vec4<f32>(clamp(resolved.a, 0.0, 1.0), 0.0, 0.0, 1.0));
+    return resolved;
 }

@@ -145,7 +145,7 @@ impl GroundFireSystem {
                 params: [
                     field.sites.len() as f32,
                     field.fire_age,
-                    field.strength,
+                    field.strength.max(0.25),
                     if field.is_incendiary { 1.0 } else { 0.0 },
                 ],
                 tint,

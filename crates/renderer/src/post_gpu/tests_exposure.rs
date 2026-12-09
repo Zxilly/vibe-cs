@@ -67,9 +67,6 @@ fn histogram_median_exposure_ignores_bright_sky_and_fire_outliers() {
         render_height: SIZE,
         output_width: SIZE,
         output_height: SIZE,
-        z_near: 2.0,
-        z_far: 20_000.0,
-        proj_matrix: crate::camera::perspective_rh(68.0_f32.to_radians(), 1.0, 2.0, 20_000.0),
         tonemap: sample_tonemap(),
         exposure: NativeExposure {
             enabled: true,

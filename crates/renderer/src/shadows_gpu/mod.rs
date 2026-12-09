@@ -1,10 +1,9 @@
 //! Native Vulkan/DX12 wgpu dynamic shadow & combat point-light system.
 //!
 //! Implements the complete Source 2 / CS2 dynamic shadowing and transient combat light pipeline:
-//! - **Up-to-4-Cascade Sun Shadow Map (CSM)**: Cascade 0 (near, 2048×2048) + Cascade 1 (far,
-//!   1024×1024) in a 2-layer Depth32Float Texture2DArray with hardware comparison sampling
-//!   (LessEqual), texel-snapped orthographic frustums, and a hardware-copied static-world depth
-//!   cache so only dynamic props, skinned actors, and smoke clouds render every frame.
+//! - **Up-to-4-Cascade Sun Shadow Map (CSM)**: a 2048×2048 near cascade and three 1024×1024
+//!   cascades with texel-snapped frustums, separate cached static-world and dynamic depth,
+//!   and hardware comparison sampling.
 //! - **2×2 512px Local Dynamic Shadow Atlas**: 1024×1024 Depth32Float atlas split into four
 //!   512×512 quadrants for the up to 4 nearest / highest-priority shadow-casting Source 2 local
 //!   lights (Barn, Omni, Rect, Spot).
@@ -23,6 +22,7 @@
 
 mod frustum;
 mod local_shadows;
+mod sampling;
 mod pipelines;
 mod smoke_cavities;
 #[cfg(test)]
@@ -70,6 +70,8 @@ pub const SUN_CASCADE_0_SIZE: u32 = 2048;
 pub const SUN_CASCADE_1_SIZE: u32 = 1024;
 /// Maximum sun cascades (CS2 Low/Fast=1, Medium=2, High=3, Very High/Ultra=4).
 pub const MAX_SUN_CASCADES: usize = 4;
+const VIEWMODEL_STATIC_LAYER: usize = MAX_SUN_CASCADES;
+const STATIC_SUN_LAYERS: usize = MAX_SUN_CASCADES + 1;
 /// Per-cascade resolution: one 2048 near map, then 1024 sub-viewports in the shared depth array.
 pub const SUN_CASCADE_SIZES: [u32; MAX_SUN_CASCADES] = [
     SUN_CASCADE_0_SIZE,
@@ -127,21 +129,22 @@ pub struct ShadowSystem {
     // Publicly consumed `@group(3)` sampling bind group layout & bind group.
     sample_bgl: wgpu::BindGroupLayout,
     sample_bg: wgpu::BindGroup,
+    sample_textures: sampling::ShadowSampleTextures,
     sample_uniform_buf: wgpu::Buffer,
     uniforms: ShadowSystemUniforms,
     actor_skin_bgl: wgpu::BindGroupLayout,
 
-    // Sun dual-cascade depth array (active + cached static depth).
+    // Dynamic and cached static sun depth. The static cache includes a near viewmodel layer.
     sun_depth_tex: wgpu::Texture,
     sun_depth_layer_views: [wgpu::TextureView; MAX_SUN_CASCADES],
     static_sun_depth_tex: wgpu::Texture,
-    static_sun_depth_layer_views: [wgpu::TextureView; MAX_SUN_CASCADES],
+    static_sun_depth_layer_views: [wgpu::TextureView; STATIC_SUN_LAYERS],
 
     // 2x2 512px local light dynamic shadow atlas (1024x1024 Depth32Float).
     local_depth_tex: wgpu::Texture,
     local_depth_view: wgpu::TextureView,
 
-    // Pre-allocated per-pass uniform buffers & bind groups (2 sun cascades + 4 local quadrants).
+    // Pre-allocated per-pass uniform buffers & bind groups for sun cascades and local quadrants.
     sun_pass_uniform_bufs: [wgpu::Buffer; MAX_SUN_CASCADES],
     sun_pass_bgs: [wgpu::BindGroup; MAX_SUN_CASCADES],
     local_pass_uniform_bufs: [wgpu::Buffer; MAX_LOCAL_SHADOW_SLOTS],
@@ -197,7 +200,7 @@ impl ShadowSystem {
         &self.actor_skin_bgl
     }
 
-    /// Forces both sun cascades to redraw static world geometry on the next frame.
+    /// Forces active cascades to redraw cached static world geometry on the next frame.
     pub fn invalidate_static_cache(&mut self) {
         for cascade in &mut self.cascades {
             cascade.invalidate();
@@ -267,13 +270,19 @@ impl ShadowSystem {
         actors: Option<ShadowActorRenderList<'_>>,
     ) {
         let dynamic_props = map.map_or(&[][..], |m| m.dynamic_props.as_slice());
-        // Static world sun occlusion is baked into lm_shadows (direct_light_shadows.vtex), so like
-        // 968dc392 playerSunShadows.ts only dynamic props, actors and smoke cast into the CSM.
-        // Maps without baked direct-light shadows keep the static world in the cascades.
-        let static_world = map
-            .filter(|m| !m.has_lm_shadows)
-            .map_or(&[][..], |m| m.world_batches.as_slice());
-        self.render_sun_cascades(encoder, static_world, dynamic_props, actors);
+        // Baked direct-light shadows cover the map, while viewmodels need nearby world casters.
+        let (static_world, viewmodel_world) = match map {
+            Some(m) if m.has_lm_shadows => (&[][..], m.world_batches.as_slice()),
+            Some(m) => (m.world_batches.as_slice(), &[][..]),
+            None => (&[][..], &[][..]),
+        };
+        self.render_sun_cascades(
+            encoder,
+            static_world,
+            viewmodel_world,
+            dynamic_props,
+            actors,
+        );
         // Local lights in Source 2 already have baked static shadows in the map lightmap, so
         // dynamic props + posed actors cast into the 2x2 local atlas without redrawing static world.
         self.render_local_atlas(encoder, &[], dynamic_props, actors);

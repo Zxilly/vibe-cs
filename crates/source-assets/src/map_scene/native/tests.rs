@@ -315,6 +315,7 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
             ambient: MapAmbientBundle {
                 emitters: Vec::new(),
                 ropes: Vec::new(),
+                gradient_fog: None,
                 wind: Some(MapWind {
                     direction: [1.0, 0.0, 0.0],
                     min_speed: 10.0,

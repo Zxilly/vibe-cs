@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::super::shading::{ActorLighting, Atmosphere, Lighting};
-use super::lighting_types::{NativeAtmosphere, NativeLighting};
+use super::lighting_types::{NativeAtmosphere, NativeFogLayer, NativeLighting};
 use super::material_effects_types::{
     NativeBatch, NativeDynamicProp, NativeFoliageVolume, NativeMaterial, NativeVisibility,
 };
@@ -120,16 +120,47 @@ pub struct NativeParticleEmitter {
     pub snapshot: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct NativeCableMaterial {
+    /// Linear RGB from the color texture's smallest stored mip.
+    pub albedo_tint: [f32; 3],
+    pub metalness: f32,
+    /// Source 2 hemi-octahedral normal in the packed texture's RG channels.
+    pub normal_octahedral: [f32; 2],
+    pub roughness: f32,
+    /// Dielectric Fresnel reflectance at normal incidence.
+    pub reflectance: f32,
+    pub ambient_occlusion: f32,
+}
+
+impl Default for NativeCableMaterial {
+    fn default() -> Self {
+        Self {
+            albedo_tint: [1.0; 3],
+            metalness: 0.0,
+            normal_octahedral: [128.0 / 255.0; 2],
+            roughness: 0.5,
+            reflectance: 0.04,
+            ambient_occlusion: 1.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeRopeSegment {
     pub start: [f32; 3],
     pub end: [f32; 3],
+    /// Authored separation multiplier. Zero denotes a taut span.
     pub slack: f32,
+    /// Base diameter in Source units.
     pub width: f32,
+    /// Per-endpoint horizontal and vertical radius multipliers.
     pub radius_scales: [[f32; 2]; 2],
+    /// Authored sRGB tint.
     pub color: [f32; 3],
     pub node_colors: [[f32; 3]; 2],
     pub material: Option<String>,
+    pub cable_material: Option<NativeCableMaterial>,
     pub subdivisions: u8,
 }
 
@@ -148,6 +179,7 @@ pub struct NativeAmbient {
     pub emitters: Vec<NativeParticleEmitter>,
     pub ropes: Vec<NativeRopeSegment>,
     pub wind: Option<NativeWind>,
+    pub gradient_fog: Option<NativeFogLayer>,
 }
 
 #[derive(Debug, Clone)]

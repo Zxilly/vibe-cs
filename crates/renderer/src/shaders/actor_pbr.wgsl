@@ -278,7 +278,7 @@ struct VertexInput {
 };
 
 struct VertexOutput {
-    @builtin(position) clip_pos: vec4<f32>,
+    @builtin(position) @invariant clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) world_tangent: vec4<f32>,
@@ -861,8 +861,7 @@ fn apply_actor_map_fog(radiance: vec3<f32>, world_pos: vec3<f32>, eye_pos: vec3<
     return radiance * trans + scatter;
 }
 
-@vertex
-fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOutput {
+fn actor_skin(in: VertexInput, base_slot: u32) -> mat4x4<f32> {
     let raw_w_sum = in.weights.x + in.weights.y + in.weights.z + in.weights.w;
     var skin: mat4x4<f32>;
     if (raw_w_sum <= 1e-5) {
@@ -874,7 +873,12 @@ fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOu
              + skin_bones[base_slot + in.joints.z] * w.z
              + skin_bones[base_slot + in.joints.w] * w.w;
     }
+    return skin;
+}
 
+@vertex
+fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOutput {
+    let skin = actor_skin(in, base_slot);
     let wp = (skin * vec4<f32>(in.pos, 1.0)).xyz;
     let wn = normalize((skin * vec4<f32>(in.normal, 0.0)).xyz + vec3<f32>(0.0, 1e-5, 0.0));
     let wt = normalize((skin * vec4<f32>(in.tangent.xyz, 0.0)).xyz + vec3<f32>(1e-5, 0.0, 0.0));
@@ -903,57 +907,9 @@ fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOu
 }
 
 @vertex
-fn vs_depth_only(in: VertexInput, @builtin(instance_index) base_slot: u32) -> @builtin(position) vec4<f32> {
-    let w_sum = max(in.weights.x + in.weights.y + in.weights.z + in.weights.w, 1e-5);
-    let w = in.weights / w_sum;
-    let skin = skin_bones[base_slot + in.joints.x] * w.x
-             + skin_bones[base_slot + in.joints.y] * w.y
-             + skin_bones[base_slot + in.joints.z] * w.z
-             + skin_bones[base_slot + in.joints.w] * w.w;
-    let wp = (skin * vec4<f32>(in.pos, 1.0)).xyz;
+fn vs_depth_only(in: VertexInput, @builtin(instance_index) base_slot: u32) -> @builtin(position) @invariant vec4<f32> {
+    let wp = (actor_skin(in, base_slot) * vec4<f32>(in.pos, 1.0)).xyz;
     return frame.view_proj * vec4<f32>(wp, 1.0);
-}
-
-// GGX specular contribution from transient combat point lights (muzzle flash, C4 LED, molotov, HE).
-// Mirrors `evaluate_dynamic_point_lights` attenuation so metallic gun receivers and rails reflect muzzle fire.
-fn evaluate_dynamic_point_lights_spec(
-    world_pos: vec3<f32>,
-    world_normal: vec3<f32>,
-    view_dir: vec3<f32>,
-    roughness: f32,
-    f0: vec3<f32>,
-    cloth: f32,
-) -> vec3<f32> {
-    let count = min(u32(shadow_u.sun_crossfade_counts.z + 0.5), 4u);
-    let ndotv = clamp(dot(world_normal, view_dir), 0.001, 1.0);
-    let spec_rough = max(roughness, 0.24);
-    let cloth_damp = 1.0 - clamp(cloth, 0.0, 1.0) * 0.88;
-    var spec = vec3<f32>(0.0);
-    for (var i: u32 = 0u; i < count; i = i + 1u) {
-        let pr = shadow_u.point_pos_radius[i];
-        let to_light = pr.xyz - world_pos;
-        let d2 = dot(to_light, to_light);
-        let r2 = pr.w * pr.w;
-        if (d2 >= r2 || r2 <= 1e-6) {
-            continue;
-        }
-        let ci = shadow_u.point_color_intensity[i];
-        let inv_d = inverseSqrt(max(d2, 0.01));
-        let l_dir = to_light * inv_d;
-        let ndotl = max(0.0, dot(world_normal, l_dir));
-        if (ndotl <= 0.0) {
-            continue;
-        }
-        let radial = max(0.0, 1.0 - d2 / max(r2, 1e-6));
-        let atten = ci.w * radial * radial / (1.0 + d2 * 0.002);
-        let h_vec = normalize(l_dir + view_dir);
-        let ndoth = clamp(dot(world_normal, h_vec), 0.0, 1.0);
-        let vdoth = clamp(dot(view_dir, h_vec), 0.0, 1.0);
-        let fresnel = fresnel_schlick(f0, vdoth);
-        let ndf_vis = ggx_distribution(ndoth, spec_rough) * ggx_visibility(ndotl, ndotv, spec_rough);
-        spec = spec + ci.rgb * fresnel * (ndf_vis * ndotl * atten);
-    }
-    return spec * cloth_damp;
 }
 
 @fragment
@@ -1003,17 +959,14 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         mat_opacity = cover * mat.metal_and_opacity.w;
     }
 
-    let is_opaque_actor = (flags & (FLAG_IS_CUTOUT | FLAG_IS_BLEND | FLAG_IS_ADDITIVE)) == 0u;
     let metal_from_alpha = (flags & FLAG_METAL_FROM_ALPHA) != 0u;
-    let out_alpha = select(
-        select(base_tex.a * mat_opacity, mat_opacity, metal_from_alpha),
-        1.0,
-        is_opaque_actor,
-    );
+    let material_alpha = select(base_tex.a * mat_opacity, mat_opacity, metal_from_alpha);
 
-    if ((flags & FLAG_IS_CUTOUT) != 0u && out_alpha < mat.surface_params.x) {
+    if ((flags & FLAG_IS_CUTOUT) != 0u && material_alpha < mat.surface_params.x) {
         discard;
     }
+    // Surviving cutout samples have full coverage, just like opaque samples.
+    let out_alpha = select(1.0, material_alpha, (flags & (FLAG_IS_BLEND | FLAG_IS_ADDITIVE)) != 0u);
 
     var albedo = base_tex.rgb * mat.linear_tint.rgb;
     if ((flags & FLAG_IS_UNLIT) != 0u) {
@@ -1300,7 +1253,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     }
 
     // Indirect diffuse (from 6-direction probe) + local parallax IBL / sky specular.
-    var indirect = base_diffuse * diffuse_weight * probe.rgb * ao;
+    let indirect_ao = ao * sample_screen_sao(in.clip_pos.xy);
+    var indirect = base_diffuse * diffuse_weight * probe.rgb * indirect_ao;
     if (ibl_params.ibl_flags.x > 0.5 || frame.sky_color.w > 0.5) {
         let sqrt_rough = sqrt(roughness);
         if (is_weapon) {
@@ -1312,7 +1266,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 let max_gain = mix(1.0, 3.0, clamp((roughness - 0.2) / 0.8, 0.0, 1.0));
                 radiance = radiance * min(directional / max(captured, 0.01), max_gain);
             }
-            indirect = indirect + indirect_fresnel * radiance * ao;
+            indirect = indirect + indirect_fresnel * radiance * indirect_ao;
         } else {
             let ray = specular_direction(shade_n, view_dir, roughness);
             var reflected = sample_actor_local_ibl(world_pos, ray, sqrt_rough);
@@ -1324,17 +1278,18 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 let gain = clamp(directional / max(captured, 0.01), 0.12, 2.5);
                 reflected = reflected * gain;
             }
-            indirect = indirect + indirect_fresnel * reflected * compute_specular_ao(ndotv, ao, roughness);
+            indirect = indirect + indirect_fresnel * reflected * compute_specular_ao(ndotv, indirect_ao, roughness);
         }
     }
 
     // Direct sun lighting + anisotropic GGX + skin SSS + CSM / viewmodel self-shadow.
-    // Combine probe sun visibility with CSM via min() so indoor actors are not double-darkened,
-    // and do not apply duplicate analytic smoke occlusion (smoke casters are already in the CSM depth).
     var visibility = probe.a;
     if (is_viewmodel) {
         let geom_ndotl = clamp(dot(geom_n, sun_dir), 0.0, 1.0);
-        visibility = visibility * sample_viewmodel_sun_shadow(in.vm_sun_clip, geom_ndotl, in.clip_pos.xy, d_vm_dx, d_vm_dy);
+        let world_csm = sample_viewmodel_world_sun_shadow(world_pos, geom_n, in.clip_pos.xy);
+        let smoke_occ = evaluate_smoke_sun_occlusion(world_pos);
+        let vm_self = sample_viewmodel_sun_shadow(in.vm_sun_clip, geom_ndotl, in.clip_pos.xy, d_vm_dx, d_vm_dy);
+        visibility = min(visibility, world_csm) * vm_self * smoke_occ;
     } else {
         visibility = min(visibility, sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy));
         visibility = visibility * evaluate_smoke_sun_occlusion(in.world_pos);
@@ -1419,8 +1374,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     }
 
     // Dynamic point lights + baked local lights at `worldPosition` (viewmodel: eye + rotated offset).
-    var dyn_pt_light = evaluate_dynamic_point_lights(world_pos, shade_n);
-    var dyn_pt_spec = evaluate_dynamic_point_lights_spec(world_pos, shade_n, view_dir, roughness, f0, cloth);
+    let point_spec_weight = 1.0 - clamp(cloth, 0.0, 1.0) * 0.88;
+    let dyn_pt = evaluate_dynamic_point_lights_pbr(world_pos, shade_n, view_dir, max(roughness, 0.24), f0, point_spec_weight);
+    var dyn_pt_light = dyn_pt.diffuse;
+    var dyn_pt_spec = dyn_pt.specular;
     if (is_viewmodel && is_weapon) {
         dyn_pt_light = dyn_pt_light * ao;
         dyn_pt_spec = dyn_pt_spec * ao * 0.45;

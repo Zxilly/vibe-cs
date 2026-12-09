@@ -7,6 +7,7 @@ use super::{
 };
 use crate::Kv3Value;
 
+mod cable;
 mod real_install;
 
 fn entity(class: &str, fields: &[(&str, &str)]) -> Entity {

@@ -37,7 +37,7 @@ fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
     let gpu = GpuContext::new(None).expect("gpu context");
     let mut stack = PostProcessStack::new(&gpu);
     let target = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
-    let hdr = texture(&gpu, HDR_FORMAT, target);
+    let hdr = texture(&gpu, HDR_FORMAT, target | wgpu::TextureUsages::COPY_DST);
     let depth = texture(&gpu, DEPTH_FORMAT, target);
     let out = texture(
         &gpu,
@@ -78,9 +78,6 @@ fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
         render_height: SIZE,
         output_width: SIZE,
         output_height: SIZE,
-        z_near: 2.0,
-        z_far: 20_000.0,
-        proj_matrix: crate::camera::perspective_rh(68.0_f32.to_radians(), 1.0, 2.0, 20_000.0),
         tonemap: sample_tonemap(),
         exposure: sample_exposure(false),
         bloom: None,
@@ -155,4 +152,38 @@ fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
     assert!(after[0].abs_diff(before[0]) <= 2, "tetrahedral neutral axis: {after:?} vs {before:?}");
     assert!((f32::from(after[0]) - trilinear).abs() > 20.0, "must not be trilinear ({trilinear})");
     assert!(after[0].abs_diff(after[1]) <= 1 && after[1].abs_diff(after[2]) <= 1);
+
+    // The source stays below any bloom threshold. Contrast should reach deep into both
+    // sides of the edge, beyond the old sharpening filter's two-texel footprint.
+    let mut step = Vec::new();
+    for _y in 0..SIZE {
+        for x in 0..SIZE {
+            let luma = if x < mid { 0.035 } else { 0.12 };
+            for value in [luma, luma, luma, 1.0] {
+                step.extend_from_slice(&crate::smoke_gpu::f32_to_f16(value).to_le_bytes());
+            }
+        }
+    }
+    gpu.queue.write_texture(
+        hdr.as_image_copy(),
+        &step,
+        wgpu::TexelCopyBufferLayout {
+            bytes_per_row: Some(SIZE * 8),
+            rows_per_image: Some(SIZE),
+            ..Default::default()
+        },
+        hdr.size(),
+    );
+    let plain_step = render(&mut stack, &base);
+    let contrast_step = render(&mut stack, &PostProcessInputs {
+        effects: NativePostEffects { local_contrast: 1.0, ..NativePostEffects::default() },
+        ..base
+    });
+    for offset in [8, 18] {
+        let dark_x = mid - offset;
+        let light_x = mid + offset;
+        assert!(pixel(&contrast_step, dark_x, mid)[0] < pixel(&plain_step, dark_x, mid)[0]);
+        assert!(pixel(&contrast_step, light_x, mid)[0] > pixel(&plain_step, light_x, mid)[0]);
+    }
+
 }

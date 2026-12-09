@@ -75,7 +75,6 @@ impl WorldDecalSystem {
             half_height,
             slot: mat.decal_slot(),
             opacity: 0.88,
-            pom_or_wet: 1.0,
             variant: hash_f32(seed ^ 0xA5A5),
         };
         let (vertices, indices) = clip_decal_to_bvh(
@@ -86,7 +85,7 @@ impl WorldDecalSystem {
             half_width,
             half_height,
             false,
-            [decal.slot, decal.opacity, decal.pom_or_wet, decal.variant],
+            [decal.slot, decal.opacity, 0.0, decal.variant],
             [0.0; 4],
             None,
         );
@@ -134,7 +133,6 @@ impl WorldDecalSystem {
             half_height,
             slot: 3.0,
             opacity: 0.65,
-            pom_or_wet: 0.0,
             variant: j,
         };
         let (vertices, indices) = clip_decal_to_bvh(
@@ -204,7 +202,6 @@ impl WorldDecalSystem {
             half_height,
             slot: 4.0,
             opacity: 0.36,
-            pom_or_wet: 0.0,
             variant: j,
         };
         let (vertices, indices) = clip_decal_to_bvh(

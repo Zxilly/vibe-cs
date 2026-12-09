@@ -5,17 +5,21 @@ use super::{
     vpcf::{array, string},
 };
 use crate::{
-    Result, VtexEncoding, decode_vtex_mask_chain, decode_vtex_mip_chain,
+    NativeCableMaterial, Result, VtexEncoding, decode_vtex_mask_chain, decode_vtex_mip_chain,
+    material::srgb_to_linear,
     vtex::{decode_vtex_linear_chain, read_vtex_level},
 };
 
-pub(super) fn cable_material(source: &mut impl AssetSource, path: &str) -> Result<Option<[f32; 9]>> {
+pub(super) fn cable_material(
+    source: &mut impl AssetSource,
+    path: &str,
+) -> Result<Option<NativeCableMaterial>> {
     let Some(material) = optional_asset(source.data(path.trim_end_matches("_c")))? else {
         return Ok(None);
     };
     if !matches!(
         string(&material, "m_shaderName"),
-        Some("cables.vfx" | "cables")
+        Some("cables.vfx" | "cables" | "csgo_cables.vfx" | "csgo_cables")
     ) {
         return Ok(None);
     }
@@ -31,20 +35,22 @@ pub(super) fn cable_material(source: &mut impl AssetSource, path: &str) -> Resul
             .transpose()
             .map(Option::flatten)
     };
-    let channels = |chain: crate::VtexMipChain| {
-        let data = &chain.mips[0].data;
-        [data[0], data[1], data[2], data[3]].map(|byte| f32::from(byte) / 255.0)
-    };
-    // Subpixel cables use the final VTEX mip. The compiled placeholder
-    // material already has constant color, neutral normal and unit AO.
-    let color = cable_bc7_mip(load("g_tColor")?)?.unwrap_or([1.0, 1.0, 1.0, 0.0]);
-    let normal =
-        cable_bc7_mip(load("g_tNormal")?)?.unwrap_or([128.0 / 255.0, 128.0 / 255.0, 0.5, 1.0]);
-    let ao = load("g_tAmbientOcclusion")?.map_or(1.0, |bytes| {
+    let mut cable = NativeCableMaterial::default();
+    // Subpixel cables use the smallest stored mip for each material input.
+    if let Some([r, g, b, metalness]) = cable_mip(load("g_tColor")?)? {
+        cable.albedo_tint = [r, g, b].map(srgb_to_linear);
+        cable.metalness = metalness;
+    }
+    if let Some([x, y, roughness, _]) = cable_mip(load("g_tNormal")?)? {
+        cable.normal_octahedral = [x, y];
+        cable.roughness = roughness;
+    }
+    cable.ambient_occlusion = load("g_tAmbientOcclusion")?.map_or(1.0, |bytes| {
         if let Ok(mips) = decode_vtex_mask_chain(&bytes, 1) {
             return f32::from(mips[0].data[0]) / 255.0;
         }
-        decode_vtex_linear_chain(&bytes, 1).map_or(1.0, |chain| channels(chain)[0])
+        decode_vtex_linear_chain(&bytes, 1)
+            .map_or(1.0, |chain| f32::from(chain.mips[0].data[0]) / 255.0)
     });
     #[expect(
         clippy::cast_possible_truncation,
@@ -52,47 +58,46 @@ pub(super) fn cable_material(source: &mut impl AssetSource, path: &str) -> Resul
     )]
     let reflectance = param("m_floatParams", "g_flReflectance")
         .and_then(|value| value.get("m_flValue")?.float().ok())
-        .unwrap_or(0.04) as f32;
-    Ok(Some([
-        color[0],
-        color[1],
-        color[2],
-        color[3],
-        normal[0],
-        normal[1],
-        normal[2],
-        reflectance,
-        ao,
-    ]))
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(0.0, 1.0) as f32);
+    if let Some(reflectance) = reflectance {
+        cable.reflectance = reflectance;
+    }
+    Ok(Some(cable))
 }
 
-fn cable_bc7_mip(bytes: Option<Vec<u8>>) -> Result<Option<[f32; 4]>> {
+fn cable_mip(bytes: Option<Vec<u8>>) -> Result<Option<[f32; 4]>> {
     let Some(bytes) = bytes else { return Ok(None) };
     let level = read_vtex_level(&bytes, 1)?;
-    if level.format != 20 || level.width > 4 || level.height > 4 {
-        return Ok(None);
-    }
-    // Both color and HemiOctAnisoRoughness carry raw BC7 blocks.
-    let mut texels = [0_u32; 16];
-    texture2ddecoder::decode_bc7(
-        &level.data,
-        level.width as usize,
-        level.height as usize,
-        &mut texels,
-    )
-    .map_err(|error| crate::SourceAssetError::TextureDecompression(error.into()))?;
-    let mut sum = [0_u16; 4];
-    let count =
-        u8::try_from(level.width * level.height).expect("one BC7 block has at most 16 texels");
-    for texel in &texels[..usize::from(count)] {
-        let [b, g, r, a] = texel.to_le_bytes();
-        for (sum, byte) in sum.iter_mut().zip([r, g, b, a]) {
-            *sum += u16::from(byte);
+    let pixels = (level.width * level.height) as usize;
+    // Read raw channels so the normal's blue roughness survives decoding.
+    let mut sum = [0_u64; 4];
+    let mut add = |rgba: [u8; 4]| {
+        for (sum, byte) in sum.iter_mut().zip(rgba) {
+            *sum += u64::from(byte);
         }
+    };
+    match level.format {
+        4 => level.data.as_chunks::<4>().0.iter().copied().for_each(add),
+        20 => {
+            let mut texels = vec![0; pixels];
+            texture2ddecoder::decode_bc7(
+                &level.data,
+                level.width as usize,
+                level.height as usize,
+                &mut texels,
+            )
+            .map_err(|error| crate::SourceAssetError::TextureDecompression(error.into()))?;
+            for texel in texels {
+                let [b, g, r, a] = texel.to_le_bytes();
+                add([r, g, b, a]);
+            }
+        }
+        _ => return Ok(None),
     }
-    Ok(Some(sum.map(|value| {
-        f32::from(value) / (255.0 * f32::from(count))
-    })))
+    #[allow(clippy::cast_precision_loss, reason = "averaging the stored mip into f32 channels")]
+    let rgba = sum.map(|value| value as f32 / (255.0 * pixels as f32));
+    Ok(Some(rgba))
 }
 
 /// Reduce standalone `VTex` sprites to a small coverage mask. Sprite sheets need

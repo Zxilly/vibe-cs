@@ -257,7 +257,7 @@ impl WorldDecalSystem {
             {
                 added += 1;
             }
-            if index == 0 && lethal {
+            if index == 0 && (lethal || repeated) {
                 let mut imprint_centre = centre;
                 if headshot && travel < 0.35 {
                     let mut on_wall = hit_pos_world - centre;
@@ -336,7 +336,6 @@ impl WorldDecalSystem {
             half_height,
             slot: 5.0,
             opacity,
-            pom_or_wet: birth_sec,
             variant: density,
         };
         push_ring(
@@ -352,14 +351,21 @@ impl WorldDecalSystem {
     }
 }
 
-/// Evaluates the exact CS2 blood coverage threshold & aging/spread/drying curve matching
-/// `968dc392:worldDecals.ts::createBloodDecalMaterial` and `shaders/decals.wgsl`.
+/// Evaluates the reference blood coverage and drying curves with the density response
+/// used by `shaders/decals.wgsl`.
 #[must_use]
-pub fn eval_blood_coverage(alpha: f32, age_sec: f32, opacity: f32, radial_uv_dist: f32) -> f32 {
+pub fn eval_blood_coverage(
+    alpha: f32,
+    age_sec: f32,
+    opacity: f32,
+    radial_uv_dist: f32,
+    density: f32,
+) -> f32 {
     let a = alpha.clamp(0.0, 1.0);
     if a < 1.0 / 255.0 {
         return 0.0;
     }
+    let a = a.powf(1.0 - 0.4 * density.clamp(0.0, 1.0));
     let age = age_sec.max(0.0);
     let aging = age < 10.0 || opacity < 0.98;
     if !aging {

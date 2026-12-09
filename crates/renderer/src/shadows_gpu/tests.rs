@@ -1,12 +1,78 @@
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 use vibe_cs_source_assets::{NativeLocalLight, NativeLocalLightKind, NativeLocalLightShape};
 
 use super::{
-    SUN_CASCADE_0_SIZE, ShadowCasterBounds, ShadowPassUniforms, ShadowSystemUniforms,
-    frustum::{build_light_basis, fit_texel_snapped_cascade},
+    SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES, ShadowCasterBounds, ShadowPassUniforms,
+    ShadowSystemUniforms,
+    frustum::{SUN_CASCADE_CROSSFADE, build_light_basis, fit_texel_snapped_cascade},
     local_shadows::select_local_shadow_lights,
 };
-use crate::gpu::GpuContext;
+use crate::{camera::CameraMatrices, gpu::GpuContext};
+
+pub(super) fn assert_full_cascade_coverage(
+    uniforms: &ShadowSystemUniforms,
+    camera: &CameraMatrices,
+) {
+    let split = uniforms.sun_cascade_splits;
+    assert_eq!(split, [144.0, (144.0_f32 * 700.0).sqrt(), 700.0, 1750.0]);
+    let view_to_world = camera.view.inverse();
+    let cascade_near = Mat4::from_cols_array_2d(&uniforms.sun_cascade_matrices[0]);
+    let depth_row = glam::Vec4::from_array(uniforms.sun_view_depth);
+    for z in [crate::viewmodel_gpu::VIEWMODEL_NEAR, 5.0, 20.0, 40.0] {
+        for xy in [(-10.0, -16.0), (0.0, 0.0), (10.0, 8.0)] {
+            let world = view_to_world.transform_point3(Vec3::new(xy.0, xy.1, -z));
+            let view_depth = world.extend(1.0).dot(depth_row);
+            assert!((view_depth - z).abs() < 1e-3 && view_depth < split[0]);
+            let uvz = cascade_near.project_point3(world);
+            assert!(
+                (0.035..0.965).contains(&uvz.x)
+                    && (0.035..0.965).contains(&uvz.y)
+                    && (0.02..0.98).contains(&uvz.z),
+                "cascade 0 fades at near receiver {world:?}: {uvz:?}"
+            );
+        }
+    }
+    for (c, &size) in SUN_CASCADE_SIZES.iter().enumerate() {
+        let params = uniforms.sun_cascade_params[c];
+        assert_eq!(params[2], size as f32 / SUN_CASCADE_0_SIZE as f32);
+        assert_eq!(params[3], size as f32);
+        let matrix = Mat4::from_cols_array_2d(&uniforms.sun_cascade_matrices[c]);
+        // The nominal segment starts inside this map's fitted bounds, even where
+        // it overlaps the previous map's crossfade band.
+        let start = if c == 0 {
+            5.0
+        } else {
+            split[c - 1] - SUN_CASCADE_CROSSFADE
+        };
+        for depth in [start, split[c]] {
+            let uvz = matrix.project_point3(camera.eye + camera.forward * depth);
+            assert!(uvz.cmpge(Vec3::splat(0.02)).all() && uvz.cmple(Vec3::splat(0.98)).all());
+        }
+    }
+}
+
+pub(super) fn assert_sun_layer_written(
+    gpu: &GpuContext,
+    depth_texture: &wgpu::Texture,
+    layer: usize,
+    viewport: u32,
+) {
+    let edge = SUN_CASCADE_0_SIZE;
+    let depths = readback_depth_slice(gpu, depth_texture, edge, edge, layer as u32);
+    let mut written = 0;
+    for (idx, &depth) in depths.iter().enumerate() {
+        if depth < 0.999 {
+            let x = idx as u32 % edge;
+            let y = idx as u32 / edge;
+            assert!(
+                x < viewport && y < viewport,
+                "caster outside layer {layer} viewport"
+            );
+            written += 1;
+        }
+    }
+    assert!(written > 0, "no caster depth written to layer {layer}");
+}
 
 pub(super) fn make_local_light(
     kind: NativeLocalLightKind,

@@ -21,6 +21,20 @@ use super::{
 };
 
 impl NativeSceneEngine {
+    pub(super) fn prepare_fire_heat_haze(&mut self, viewport_id: &str) {
+        let session = self.sessions.get_mut(viewport_id).expect("session exists");
+        if session.fire_system.has_heat_haze() {
+            let targets = session.targets.as_ref().expect("targets initialized");
+            // Pass 3 attaches this depth read-only. Haze samples it at the native sample count.
+            session.fire_system.prepare_heat_haze(
+                &self.gpu.device,
+                &self.gpu.queue,
+                &targets.opaque_color_view,
+                &targets.depth_view,
+            );
+        }
+    }
+
     /// Encodes Pass 3 (water, transparent world, transparent actor lenses, ground fire, combat FX, alpha prims)
     /// and Pass 3b (isolated quarter-res smoke-occluded fire bloom target).
     #[allow(clippy::too_many_arguments)]
@@ -68,8 +82,8 @@ impl NativeSceneEngine {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
-                // Read-only depth: every Pass 3 pipeline depth-tests without writing, so at 1x
-                // fire / combat FX sample this same `depth_view` with no copy or layout hazard.
+                // Haze samples the read-only depth attachment at any sample count.
+                // Fire sprites and combat FX also sample it directly at 1x.
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &targets.depth_view,
                     depth_ops: None,
@@ -146,6 +160,7 @@ impl NativeSceneEngine {
             }
 
             // Ground Fire (CT Incendiary + T Molotov) & Combat FX (muzzle flash, casings, blood, grenades, C4 LED).
+            session.fire_system.render_heat_haze(&mut pass);
             session.fire_system.render(&mut pass);
             session.combat_fx.render_translucent(&mut pass);
 
@@ -253,38 +268,10 @@ impl NativeSceneEngine {
             );
         }
 
-        // Pass 4b: POV First-Person Viewmodel Color Pass (independent depth clear on 1x `resolve_hdr_view`
-        // so world depth stays intact for SAO and the gun renders cleanly over world smoke & walls!).
-        if is_pov
-            && let Some(a_ref) = pov_arms_ref
-            && let Some(arms_m) = self.resolve_model_ref(a_ref)
-        {
-            let probes = self.map.as_ref().map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
-            let shadow_bg = self.shadows.bind_group();
-            let wpn_m = pov_wpn_ref.and_then(|r| self.resolve_model_ref(r));
-            let session = self.sessions.get(viewport_id).expect("session exists");
-            let targets = session.targets.as_ref().expect("targets initialized");
-            let vp_rect = (aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
-            session.viewmodel.render_color(
-                &mut encoder, &targets.resolve_hdr_view, None, &targets.vm_depth_view,
-                &self.pipelines.actor_pbr, probes, shadow_bg, arms_m, wpn_m, 1, Some(vp_rect),
+        if is_pov {
+            self.encode_viewmodel_and_muzzle(
+                &mut encoder, viewport_id, aperture, pov_arms_ref, pov_wpn_ref,
             );
-            // Pass 4c: POV muzzle flash sprites over smoke & viewmodel (before HDR bloom).
-            if session.combat_fx.has_pov_overlay() {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("hdr-pov-muzzle-fx-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.resolve_hdr_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
-                    })],
-                    ..Default::default()
-                });
-                pass.set_viewport(vp_rect.0 as f32, vp_rect.1 as f32, vp_rect.2 as f32, vp_rect.3 as f32, 0.0, 1.0);
-                pass.set_scissor_rect(vp_rect.0, vp_rect.1, vp_rect.2, vp_rect.3);
-                session.combat_fx.render_pov_overlay(&mut pass);
-            }
         }
 
         // Pass 5: Full Multi-Pass Post-Processing Stack + per-object actor/viewmodel motion vectors.
@@ -327,9 +314,6 @@ impl NativeSceneEngine {
                 render_height: render_h,
                 output_width: output_w,
                 output_height: output_h,
-                z_near: 4.0,
-                z_far: 24_000.0,
-                proj_matrix: cam.proj,
                 tonemap: lighting.tonemap,
                 exposure: lighting.exposure_params,
                 bloom: lighting.bloom,
@@ -348,7 +332,6 @@ impl NativeSceneEngine {
                 fire_bloom_view: has_fire_bloom.then_some(&targets.fire_bloom_view),
                 reactive_fire_view: has_fire_reactive.then_some(&targets.fire_bloom_view),
                 reactive_smoke_view: session.smoke_system.active_color_view(),
-                smoke_mask_view: session.smoke_system.active_mask_view(),
                 vm_depth_view: (is_pov && session.viewmodel.visible)
                     .then_some(&targets.vm_depth_view),
             };

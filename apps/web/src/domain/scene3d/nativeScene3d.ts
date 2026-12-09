@@ -89,6 +89,7 @@ export interface NativePlayerState {
   readonly health: number;
   readonly weapon: string | null;
   readonly hasC4: boolean;
+  readonly hasDefuser: boolean;
   readonly velocity?: readonly [number, number, number];
   readonly onGround?: boolean;
   readonly onLadder?: boolean;

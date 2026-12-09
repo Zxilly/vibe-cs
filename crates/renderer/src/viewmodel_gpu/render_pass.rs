@@ -324,8 +324,7 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
         }
     }
 
-    /// Renders the viewmodel into the HDR target with an independent depth clear so the weapon
-    /// never clips into world walls while preserving the rendered world color.
+    /// Renders the viewmodel into the HDR target using the independent viewmodel depth prepass.
     #[allow(clippy::too_many_arguments)]
     pub fn render_color(
         &self,
@@ -336,6 +335,7 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
         pipelines: &ActorPbrPipelines,
         probes: &wgpu::BindGroup,
         shadow_bg: &wgpu::BindGroup,
+        contact_ao_bg: &wgpu::BindGroup,
         arms: &GpuCosmeticModel,
         weapon: Option<&GpuCosmeticModel>,
         samples: u32,
@@ -351,14 +351,22 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
                 depth_slice: None,
                 resolve_target,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Load,
-                    store: wgpu::StoreOp::Store,
+                    load: if resolve_target.is_some() {
+                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: if resolve_target.is_some() {
+                        wgpu::StoreOp::Discard
+                    } else {
+                        wgpu::StoreOp::Store
+                    },
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth_view,
                 depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
+                    load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
                 }),
                 stencil_ops: None,
@@ -373,10 +381,11 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
         }
         pass.set_bind_group(0, &self.frame_bg, &[]);
         pass.set_bind_group(1, probes, &[]);
-        pass.set_bind_group(3, shadow_bg, &[]);
 
         // Draw opaque passes first, then blended/additive glass scopes & lenses.
         for transparent_pass in [false, true] {
+            let lighting_bg = if transparent_pass { shadow_bg } else { contact_ao_bg };
+            pass.set_bind_group(3, lighting_bg, &[]);
             draw_model_color(
                 &mut pass,
                 pipelines,

@@ -160,10 +160,6 @@ pub struct PostUniforms {
     pub tone_range: [f32; 4],
     /// `[aperture_x0, aperture_y0, aperture_x1, aperture_y1]`.
     pub aperture: [f32; 4],
-    /// `[letterbox_enabled, z_near, z_far, ssao_strength]`.
+    /// `[letterbox_enabled, 0.0, 0.0, 0.0]`.
     pub post_flags: [f32; 4],
-    /// `[width, height, tan_half_fov_x, tan_half_fov_y]`.
-    pub proj_info: [f32; 4],
-    /// `[bloom_enabled, fsr_sharpness, 0.0, 0.0]`.
-    pub effect_params: [f32; 4],
 }

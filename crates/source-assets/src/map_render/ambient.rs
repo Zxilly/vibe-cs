@@ -5,8 +5,12 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::{AssetSource, entities::Entity, lighting::basis};
-use crate::Result;
+use super::{
+    AssetSource,
+    entities::Entity,
+    lighting::{basis, fog_entity},
+};
+use crate::{NativeRopeSegment, Result, map_scene::FogLayer};
 #[cfg(test)]
 use {super::items, crate::SourceAssetError};
 
@@ -27,8 +31,9 @@ type Point = [f32; 3];
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct MapAmbientBundle {
     pub emitters: Vec<MapParticleEmitter>,
-    pub ropes: Vec<MapRopeSegment>,
+    pub ropes: Vec<NativeRopeSegment>,
     pub wind: Option<MapWind>,
+    pub gradient_fog: Option<FogLayer>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,23 +63,6 @@ pub(crate) struct MapParticleEmitter {
     pub velocity: Option<Point>,
     pub texture: Option<String>,
     pub snapshot: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct MapRopeSegment {
-    pub start: Point,
-    pub end: Point,
-    /// Authored separation multiplier. Zero denotes a taut span.
-    pub slack: f32,
-    /// Base diameter in Source units.
-    pub width: f32,
-    /// Per-endpoint horizontal and vertical radius multipliers.
-    pub radius_scales: [[f32; 2]; 2],
-    /// sRGB, in 0..=1.
-    pub color: Point,
-    pub node_colors: [Point; 2],
-    pub material: Option<String>,
-    pub subdivisions: u8,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -135,7 +123,10 @@ pub(super) fn read_entities(
         }
     }
     let named = named_entities(entities);
-    let mut bundle = MapAmbientBundle::default();
+    let mut bundle = MapAmbientBundle {
+        gradient_fog: fog_entity(entities, "env_gradient_fog", false).map(|(_, layer)| layer),
+        ..MapAmbientBundle::default()
+    };
     let mut sprites = BTreeMap::new();
     for entity in entities {
         if entity.class() != "info_particle_system" {
@@ -196,19 +187,13 @@ pub(super) fn read_entities(
     }
     let mut cable_materials = BTreeMap::new();
     for rope in &mut bundle.ropes {
-        let Some(path) = &mut rope.material else {
+        let Some(path) = &rope.material else {
             continue;
         };
         if !cable_materials.contains_key(path) {
             cable_materials.insert(path.clone(), cable_material(source, path)?);
         }
-        if let Some(channels) = cable_materials[path] {
-            // Like the VPCF fragment above, keep the authored path before the
-            // data fragment so this fits the existing VMSC material string.
-            path.push_str("#cables=");
-            let values = channels.map(|channel| channel.to_string());
-            path.push_str(&values.join(","));
-        }
+        rope.cable_material = cable_materials[path];
     }
     Ok(bundle)
 }

@@ -202,7 +202,7 @@ fn voxel_smoke_sun_shadow_16_casters_cavity_carve_and_single_occlusion_verify() 
     let mut enc = gpu
         .device
         .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-    shadows.render_sun_cascades(&mut enc, &[], &[], None);
+    shadows.render_sun_cascades(&mut enc, &[], &[], &[], None);
     gpu.queue.submit(Some(enc.finish()));
 
     let sun_depths = readback_depth_slice(

@@ -167,6 +167,7 @@ impl NativeSceneEngine {
         let tick_rate = snapshot.tick_rate.max(1.0);
         let round_num = snapshot.round_number;
         if let Some(session) = self.sessions.get_mut(viewport_id) {
+            session.viewmodel.visible = false;
             session.pov_muzzle_world = None;
             session.pov_muzzle_fx_world = None;
             session.pov_eject_world = None;

@@ -11,6 +11,7 @@ mod ibl;
 mod model;
 mod model_runtime;
 mod pipelines;
+mod variants;
 #[cfg(test)]
 mod tests;
 mod textures;
@@ -234,6 +235,9 @@ impl Default for ActorPbrMaterialUniforms {
 /// Precompiled render pipelines for a specific MSAA sample count for full Source 2 actor PBR.
 #[derive(Debug)]
 pub struct ActorPbrVariant {
+    pub(super) depth_front: wgpu::RenderPipeline,
+    pub(super) depth_double: wgpu::RenderPipeline,
+    pub(super) depth_left_hand: wgpu::RenderPipeline,
     pub opaque_front: wgpu::RenderPipeline,
     pub opaque_double: wgpu::RenderPipeline,
     pub opaque_left_hand: wgpu::RenderPipeline,

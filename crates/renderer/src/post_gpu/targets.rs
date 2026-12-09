@@ -54,27 +54,21 @@ pub(super) struct PostTargets {
     pub(super) render_h: u32,
     pub(super) out_w: u32,
     pub(super) out_h: u32,
-    pub(super) sao_vis: TexturePair,
-    pub(super) sao_scratch: TexturePair,
     pub(super) bloom_mips: [BloomMipTargets; BLOOM_MIP_COUNT],
     pub(super) fsr_easu: TexturePair,
     pub(super) fsr_rcas: TexturePair,
     /// Cached internal bind groups rebuilt only on viewport resize (avoids 19 VkDescriptorSet allocs/frame).
-    pub(super) sao_blur_h_bg: wgpu::BindGroup,
-    pub(super) sao_blur_v_bg: wgpu::BindGroup,
     pub(super) expo_adapt_bgs: [wgpu::BindGroup; 2],
     pub(super) bloom_down_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
     pub(super) bloom_blur_h_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT],
     pub(super) bloom_blur_v_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT],
     pub(super) bloom_up_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
     /// Cached external-view bind groups (rebuilt only when referenced TextureViews or flags change).
-    pub(super) sao_est_bg_cache: Option<(wgpu::TextureView, bool, wgpu::BindGroup)>,
     pub(super) expo_hist_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) bloom_thresh_bg_cache: [Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>; 2],
     pub(super) fire_bloom_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
-    pub(super) comp_g0_bg_cache: Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>,
-    #[allow(clippy::type_complexity)]
-    pub(super) comp_g1_bg_cache: [Option<(bool, bool, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>; 2],
+    pub(super) comp_g0_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    pub(super) comp_g1_bg_cache: [Option<(bool, wgpu::BindGroup)>; 2],
     pub(super) fsr1_easu_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) fsr1_rcas_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     #[allow(clippy::type_complexity)]
@@ -87,7 +81,7 @@ pub(super) struct PostTargets {
 }
 
 impl PostProcessStack {
-    /// Allocates or resizes intermediate SAO, Bloom, Exposure, and FSR 1 offscreen targets.
+    /// Allocates or resizes intermediate Bloom, Exposure, and FSR 1 offscreen targets.
     pub fn ensure_targets(
         &mut self,
         _gpu: &GpuContext,
@@ -113,11 +107,6 @@ impl PostProcessStack {
             return;
         }
         let device = &self.device;
-        let half_w = rw.div_ceil(2);
-        let half_h = rh.div_ceil(2);
-        let sao_vis = TexturePair::new(device, "post-sao-vis", half_w, half_h, wgpu::TextureFormat::Rg16Float);
-        let sao_scratch = TexturePair::new(device, "post-sao-scratch", half_w, half_h, wgpu::TextureFormat::Rg16Float);
-
         let bloom_mips = std::array::from_fn(|level| {
             let div = BLOOM_BASE_DIVISOR << level;
             let mw = (rw / div).max(1);
@@ -131,22 +120,6 @@ impl PostProcessStack {
         let fsr_easu = TexturePair::new(device, "post-fsr-easu", ow, oh, HDR_FORMAT);
         let fsr_rcas = TexturePair::new(device, "post-fsr-rcas", ow, oh, HDR_FORMAT);
 
-        let sao_blur_h_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sao-blur-h-bg"),
-            layout: &self.sao_blur_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.sao_blur_h_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&sao_vis.view) },
-            ],
-        });
-        let sao_blur_v_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sao-blur-v-bg"),
-            layout: &self.sao_blur_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.sao_blur_v_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&sao_scratch.view) },
-            ],
-        });
         let expo_adapt_bgs = std::array::from_fn(|src_idx| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("expo-adapt-bg"),
@@ -218,19 +191,14 @@ impl PostProcessStack {
             render_h: rh,
             out_w: ow,
             out_h: oh,
-            sao_vis,
-            sao_scratch,
             bloom_mips,
             fsr_easu,
             fsr_rcas,
-            sao_blur_h_bg,
-            sao_blur_v_bg,
             expo_adapt_bgs,
             bloom_down_bgs,
             bloom_blur_h_bgs,
             bloom_blur_v_bgs,
             bloom_up_bgs,
-            sao_est_bg_cache: None,
             expo_hist_bg_cache: None,
             bloom_thresh_bg_cache: [None, None],
             fire_bloom_bg_cache: None,
@@ -242,49 +210,6 @@ impl PostProcessStack {
             fsr3_motion: None,
             fsr3_reactive: None,
         });
-    }
-}
-
-pub(super) fn create_init_r8_zero(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-) -> TexturePair {
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    queue.write_texture(
-        tex.as_image_copy(),
-        &[0u8],
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(1),
-            rows_per_image: Some(1),
-        },
-        wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-    );
-    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    TexturePair {
-        width: 1,
-        height: 1,
-        tex,
-        view,
     }
 }
 
@@ -313,52 +238,6 @@ pub(super) fn create_init_r32f(device: &wgpu::Device, queue: &wgpu::Queue, label
         wgpu::TexelCopyBufferLayout {
             offset: 0,
             bytes_per_row: Some(4),
-            rows_per_image: Some(1),
-        },
-        wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-    );
-    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    TexturePair {
-        width: 1,
-        height: 1,
-        tex,
-        view,
-    }
-}
-
-pub(super) fn create_init_rg32f(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    label: &str,
-    value: [f32; 2],
-) -> TexturePair {
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some(label),
-        size: wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rg32Float,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING
-            | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    queue.write_texture(
-        tex.as_image_copy(),
-        bytemuck::bytes_of(&value),
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(8),
             rows_per_image: Some(1),
         },
         wgpu::Extent3d {

@@ -7,7 +7,7 @@ use crate::{
 };
 
 #[test]
-fn networked_cs2_smoke_occludes_background_and_masks_sao_without_bleed() {
+fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
 
@@ -74,7 +74,7 @@ fn networked_cs2_smoke_occludes_background_and_masks_sao_without_bleed() {
     let eye = Vec3::new(0.0, 0.0, 340.0);
     let view = crate::camera::look_at_rh(eye, Vec3::ZERO, Vec3::Y);
     let proj = crate::camera::perspective_rh(60_f32.to_radians(), w as f32 / h as f32, 4.0, 8000.0);
-    let render_at = |sys: &mut VolumetricSmokeSystem, t: f32| {
+    let render_at = |sys: &mut VolumetricSmokeSystem, t: f32, red: f64| {
         let mut enc = gpu
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("smoke-occ-enc") });
@@ -86,7 +86,7 @@ fn networked_cs2_smoke_occludes_background_and_masks_sao_without_bleed() {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 8.0, g: 0.0, b: 0.0, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color { r: red, g: 0.0, b: 0.0, a: 1.0 }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -154,19 +154,21 @@ fn networked_cs2_smoke_occludes_background_and_masks_sao_without_bleed() {
         bytes
     };
 
-    render_at(&mut sys, 4.0);
-    let mask_view = sys.active_mask_view().expect("smoke mask active");
-    let mask_bytes = read_tex(mask_view.texture(), 256);
-    let center_mask = mask_bytes[(h as usize / 2) * 256 + (w as usize / 2)];
-    assert!(
-        center_mask >= 250,
-        "settled CS2 smoke center must be fully opaque (mask >= 250/255), got {center_mask}"
-    );
+    render_at(&mut sys, 4.0, 8.0);
     let hdr_t0 = read_tex(&hdr_tex, 1024);
+    render_at(&mut sys, 4.0, 0.0);
+    let black_bg = read_tex(&hdr_tex, 1024);
+    let center = (h as usize / 2) * 1024 + (w as usize / 2) * 8;
+    let red_at = |image: &[u8]| lighting::f16_to_f32(u16::from_le_bytes([image[center], image[center + 1]]));
+    let background_leak = (red_at(&hdr_t0) - red_at(&black_bg)).abs();
+    assert!(
+        background_leak < 0.18,
+        "settled smoke center leaks {background_leak} HDR red from the 8.0 background"
+    );
 
     // Advance rolling clock by 3.5s: turbulence must visibly billow/roll across the smoke surface.
     sys.update_clouds(&gpu.queue, &[make_cloud(7.5)]);
-    render_at(&mut sys, 7.5);
+    render_at(&mut sys, 7.5, 8.0);
     let hdr_t1 = read_tex(&hdr_tex, 1024);
     let diff_bytes = hdr_t0.iter().zip(hdr_t1.iter()).filter(|(a, b)| a != b).count();
     assert!(

@@ -21,6 +21,7 @@ mod emit_incendiary;
 mod emit_molotov;
 mod emit_perimeter;
 mod gpu_types;
+mod heat_haze;
 mod math;
 mod pipeline;
 mod render;
@@ -41,6 +42,7 @@ use crate::{
 use gpu_types::{
     FireBatch, FireBloomSmokeUniforms, FireFrameUniforms, FireSpriteVertex, InfernoFieldUniforms,
 };
+use heat_haze::FireHeatHaze;
 use pipeline::FirePipelines;
 use types::{
     ActiveFireField, FIRE_SHEET_COUNT, FireSequencePool, MAX_ACTIVE_FIRE_FIELDS,
@@ -54,6 +56,7 @@ pub use types::{
 /// Complete CS2 Molotov & Incendiary Ground Fire GPU System (`shaders/fire.wgsl`).
 pub struct GroundFireSystem {
     pipelines: FirePipelines,
+    heat_haze: FireHeatHaze,
     sheet_bgs: Vec<wgpu::BindGroup>,
     seq_pool: FireSequencePool,
     edge_template: Option<NativeFireTemplate>,
@@ -292,6 +295,7 @@ impl GroundFireSystem {
         });
 
         Self {
+            heat_haze: FireHeatHaze::new(gpu, pipelines.samples),
             pipelines,
             sheet_bgs,
             seq_pool,

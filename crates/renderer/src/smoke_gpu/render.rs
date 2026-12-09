@@ -262,30 +262,18 @@ impl VolumetricSmokeSystem {
         }
 
         // Pass 2: Full-resolution depth-aware bilateral resolve & premultiplied HDR composite
-        // plus exact depth-resolved R8 smoke coverage mask for post-process SAO occlusion.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("smoke-resolve-pass"),
-                color_attachments: &[
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: hdr_target_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                    Some(wgpu::RenderPassColorAttachment {
-                        view: &targets.mask_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    }),
-                ],
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: hdr_target_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
@@ -341,25 +329,6 @@ impl VolumetricSmokeSystem {
         });
         let moments_view = moments_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mask_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("smoke-full-mask"),
-            size: wgpu::Extent3d {
-                width: full_w,
-                height: full_h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                | wgpu::TextureUsages::TEXTURE_BINDING
-                | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let mask_view = mask_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
         self.targets = Some(HalfResTargets {
             full_width: full_w,
             full_height: full_h,
@@ -369,8 +338,6 @@ impl VolumetricSmokeSystem {
             color_view,
             _moments_tex: moments_tex,
             moments_view,
-            _mask_tex: mask_tex,
-            mask_view,
             cached_depth_view: None,
             cached_ray_bg: None,
             cached_resolve_bg: None,

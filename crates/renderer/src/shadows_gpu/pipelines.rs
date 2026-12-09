@@ -9,9 +9,9 @@ use crate::{
 
 use super::{
     LOCAL_SHADOW_ATLAS_SIZE, MAX_LOCAL_SHADOW_SLOTS, MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES,
-    SHADOW_CASTER_WGSL, SMOKE_SHADOW_TILE_EDGE, SUN_CASCADE_0_SIZE,
-    SUN_CASCADE_SIZES, ShadowPassUniforms, ShadowSystem, ShadowSystemUniforms,
-    create_shadow_sample_bgl,
+    SHADOW_CASTER_WGSL, SMOKE_SHADOW_TILE_EDGE, STATIC_SUN_LAYERS, SUN_CASCADE_0_SIZE,
+    SUN_CASCADE_SIZES, ShadowPassUniforms, ShadowSystem, ShadowSystemUniforms, create_shadow_sample_bgl,
+    sampling::{ShadowSampleTextures, create_white_sao_view},
     uniforms::{CascadeState, LocalShadowSlotState},
 };
 
@@ -26,7 +26,7 @@ impl ShadowSystem {
         let device = &gpu.device;
         let cache = gpu.pipeline_cache.as_ref();
 
-        // 1. Sun 2-layer 2048x2048 Depth32Float active & static-cache textures.
+        // 1. Sun Depth32Float arrays with a dedicated static layer for near viewmodel receivers.
         let sun_size = wgpu::Extent3d {
             width: SUN_CASCADE_0_SIZE,
             height: SUN_CASCADE_0_SIZE,
@@ -65,7 +65,10 @@ impl ShadowSystem {
 
         let static_sun_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("shadow-sun-static-cache-depth"),
-            size: sun_size,
+            size: wgpu::Extent3d {
+                depth_or_array_layers: STATIC_SUN_LAYERS as u32,
+                ..sun_size
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -81,10 +84,10 @@ impl ShadowSystem {
                 label: Some("shadow-sun-static-array-view"),
                 dimension: Some(wgpu::TextureViewDimension::D2Array),
                 base_array_layer: 0,
-                array_layer_count: Some(MAX_SUN_CASCADES as u32),
+                array_layer_count: Some(STATIC_SUN_LAYERS as u32),
                 ..Default::default()
             });
-        let static_sun_depth_layer_views: [wgpu::TextureView; MAX_SUN_CASCADES] =
+        let static_sun_depth_layer_views: [wgpu::TextureView; STATIC_SUN_LAYERS] =
             std::array::from_fn(|layer| {
                 static_sun_depth_tex.create_view(&wgpu::TextureViewDescriptor {
                     label: Some("shadow-sun-static-csm-layer"),
@@ -188,40 +191,22 @@ impl ShadowSystem {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
         let sample_bgl = create_shadow_sample_bgl(device);
-        let sample_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("shadow-sample-bg"),
-            layout: &sample_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: sample_uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&sun_depth_array_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&local_depth_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&cmp_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(&smoke_atlas_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::Sampler(&smoke_atlas_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::TextureView(&static_sun_depth_array_view),
-                },
-            ],
-        });
+        let sample_textures = ShadowSampleTextures {
+            sun: sun_depth_array_view,
+            local: local_depth_view.clone(),
+            comparison: cmp_sampler,
+            smoke: smoke_atlas_view,
+            linear_clamp: smoke_atlas_sampler,
+            static_sun: static_sun_depth_array_view,
+        };
+        let white_sao = create_white_sao_view(device, &gpu.queue);
+        let sample_bg = sample_textures.bind_group(
+            device,
+            &sample_bgl,
+            &sample_uniform_buf,
+            &white_sao,
+            [1, 1],
+        );
 
         // 5. Depth-only caster bind group layouts (structurally matching `PipelineSet`).
         let pass_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -432,6 +417,7 @@ impl ShadowSystem {
         Self {
             sample_bgl,
             sample_bg,
+            sample_textures,
             sample_uniform_buf,
             uniforms,
             actor_skin_bgl,

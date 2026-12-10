@@ -300,3 +300,85 @@ fn vpost(has_tonemap: bool) -> Kv3Value {
         ),
     ])
 }
+
+/// The class names a map's entity lumps hold (child lumps included), each with
+/// the key values of its entities; entities without `keyValues3Data` count as
+/// `<legacy>`.
+fn lump_classes(
+    source: &mut impl AssetSource,
+    lump: &str,
+    out: &mut BTreeMap<String, Vec<BTreeMap<String, Kv3Value>>>,
+) {
+    let Ok(Some(data)) = source.data(&lump.replace(char::from(92), "/")) else {
+        out.entry("<unreadable lump>".to_owned()).or_default();
+        return;
+    };
+    for entity in data.get("m_entityKeyValues").and_then(|v| v.array().ok()).unwrap_or_default() {
+        let values = entity.get("keyValues3Data").and_then(|data| data.get("values"));
+        let Some(Ok(values)) = values.map(Kv3Value::object) else {
+            out.entry("<legacy>".to_owned()).or_default().push(BTreeMap::new());
+            continue;
+        };
+        let class = values.get("classname").and_then(|v| v.string().ok()).unwrap_or("?");
+        out.entry(class.to_owned()).or_default().push(values.clone());
+    }
+    for child in data.get("m_childLumps").and_then(|v| v.array().ok()).unwrap_or_default() {
+        if let Ok(child) = child.string() {
+            lump_classes(source, child, out);
+        }
+    }
+}
+
+/// Survey of every installed `game/csgo/maps/*.vpk` (54 packages, 2026-12-10): no
+/// `env_volumetric_fog_controller`, `env_volumetric_fog_volume`, or `fog_volume`
+/// entity in any lump; the only fog classes are `env_cubemap_fog` (41 maps) and
+/// `env_gradient_fog` (21 maps), so no volumetric fog is parsed.
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn audits_volumetric_fog_entities_across_installed_maps() {
+    use super::super::Packages;
+    use crate::VpkArchive;
+    let root =
+        std::path::PathBuf::from(std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"));
+    let dir = root.join("game/csgo/maps");
+    let mut maps = std::fs::read_dir(&dir)
+        .expect("maps")
+        .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+        .filter_map(|name| name.strip_suffix(".vpk").map(str::to_owned))
+        .collect::<Vec<_>>();
+    maps.sort();
+    let mut totals = BTreeMap::<String, usize>::new();
+    for map in &maps {
+        let vpk = VpkArchive::open(dir.join(format!("{map}.vpk"))).expect("package");
+        let packages = [&vpk];
+        let mut source = Packages(&packages);
+        let Ok(Some(world)) = source.data(&format!("maps/{map}/world.vwrld")) else {
+            println!("{map}: no world");
+            continue;
+        };
+        let mut classes = BTreeMap::new();
+        for lump in world.get("m_entityLumps").and_then(|v| v.array().ok()).unwrap_or_default() {
+            lump_classes(&mut source, lump.string().expect("lump name"), &mut classes);
+        }
+        let all = classes.values().map(Vec::len).sum::<usize>();
+        let fog = classes
+            .iter()
+            .filter(|(class, _)| class.contains("fog") || class.starts_with('<'))
+            .map(|(class, list)| format!("{class}={}", list.len()))
+            .collect::<Vec<_>>();
+        println!("{map}: {all} entities; {}", fog.join(" "));
+        for (class, list) in &classes {
+            *totals.entry(class.clone()).or_default() += list.len();
+            if class.contains("volumetric") || class == "fog_volume" {
+                for values in list {
+                    println!("  {class}: {values:?}");
+                }
+            }
+        }
+    }
+    let fog = totals
+        .iter()
+        .filter(|(class, _)| class.contains("fog") || class.starts_with('<'))
+        .collect::<Vec<_>>();
+    println!("{} maps; totals {fog:?}", maps.len());
+}

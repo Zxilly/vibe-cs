@@ -75,6 +75,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
         inverse_binds: vec![identity_3x4],
         positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
         normals: vec![[0.0, 0.0, 1.0]; 3],
+        tangents: Vec::new(),
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
         uvs2: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
         joints: vec![[0; 4]; 3],

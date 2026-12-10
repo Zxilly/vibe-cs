@@ -21,6 +21,7 @@ mod casings;
 mod geometry;
 mod grenade_fx;
 mod he_blast;
+mod he_blast_children;
 mod physics;
 mod pipeline;
 mod render;

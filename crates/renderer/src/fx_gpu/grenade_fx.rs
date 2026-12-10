@@ -330,6 +330,7 @@ impl CombatFxSystem {
                 color: [0.42, 0.54, 0.34, 0.82],
                 metalness: 0.12,
                 roughness: 0.10,
+                gravity: super::types::CASING_GRAVITY,
             });
         }
         let (fl0, fl1) = profile_size_pair(flash_p, [26.0, 34.0], 2.2, ev.seed ^ 0x11);

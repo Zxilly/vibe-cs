@@ -118,6 +118,16 @@ pub(super) fn assemble_parts(
             assembled
                 .normals
                 .extend((0..draw.positions.len()).map(|vertex| draw.normals.get(vertex).copied()));
+            // Positions and normals are copied untransformed, so authored tangents (model
+            // space, bitangent sign in `w`) are too.
+            if draw.tangents.len() == draw.positions.len() {
+                assembled.has_tangents = true;
+                assembled.tangents.extend(&draw.tangents);
+            } else {
+                assembled
+                    .tangents
+                    .extend(std::iter::repeat_n([0.0; 4], draw.positions.len()));
+            }
             if draw.second_uvs.len() == draw.positions.len() {
                 assembled.has_uvs2 = true;
                 assembled.uvs2.extend(&draw.second_uvs);

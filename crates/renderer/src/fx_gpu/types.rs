@@ -335,6 +335,9 @@ pub struct DebrisShard {
     pub color: [f32; 4],
     pub metalness: f32,
     pub roughness: f32,
+    /// Downward renderer-Y acceleration (u/s^2): world `sv_gravity` for prop shards, or the
+    /// authored `C_OP_BasicMovement::m_Gravity` for `.vpcf_c`-driven debris (HE brief debris).
+    pub gravity: f32,
 }
 
 pub(super) struct StaticMeshGpu {

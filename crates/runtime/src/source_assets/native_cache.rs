@@ -20,7 +20,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"VCSNTV01";
-const CACHE_VERSION: u32 = 3;
+const CACHE_VERSION: u32 = 4;
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_CACHED_MAP_FILES: usize = 3;
 

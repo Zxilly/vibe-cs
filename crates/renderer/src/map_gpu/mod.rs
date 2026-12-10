@@ -10,6 +10,8 @@ mod textures;
 mod mega_buffers;
 mod upload;
 mod vertices;
+#[cfg(test)]
+mod tests_tangent;
 
 use glam::Vec3;
 use vibe_cs_source_assets::{

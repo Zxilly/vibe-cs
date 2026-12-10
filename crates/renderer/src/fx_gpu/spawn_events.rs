@@ -2,7 +2,11 @@ use glam::Vec3;
 
 use super::{
     CombatFxSystem,
-    geometry::{hash01, ortho_basis, profile_light, range_sample},
+    geometry::{
+        hash01, ortho_basis, profile_drag, profile_gravity_y, profile_light, profile_rgb,
+        range_sample, vpcf_drag, vpcf_rgb_to_linear,
+    },
+    he_blast::{blood_vpcf, burst},
     types::{
         ActiveParticle, DynamicPointLight, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
         KillEvent, SheetId,
@@ -15,25 +19,33 @@ impl CombatFxSystem {
         let dir = if dir.length_squared() > 0.5 { dir } else { Vec3::Y };
         let (t, b) = ortho_basis(dir);
 
-        // Blood spray drops (`COMBAT_FX_CONFIG.hit`: bloodDropCount 7, headMistDurationSeconds 0.15, dinkSparkCount 7).
-        let count = 7u32;
-        for i in 0..count {
+        // Blood drops driven by `particles/blood_impact/blood_impact_drops1.vpcf_c` (count, life,
+        // radius x `m_flRadiusScale`, alpha, color, gravity, drag). The graph authors no velocity,
+        // so the shot-direction cone speeds below stay renderer-chosen.
+        let blood = self.profiles.get("bloodDrops");
+        let radius_scale = blood.and_then(|p| p.radius_scale).unwrap_or(blood_vpcf::RADIUS_SCALE);
+        let fallback_rgb = vpcf_rgb_to_linear(blood_vpcf::COLOR);
+        for i in 0..burst(blood, blood_vpcf::COUNT) {
             let s = ev.seed.wrapping_add(i * 37);
             let vel = dir * (48.0 + hash01(s) * 62.0)
                 + t * ((hash01(s ^ 3) - 0.5) * 34.0)
                 + b * ((hash01(s ^ 5) - 0.5) * 34.0);
+            let size =
+                range_sample(blood.and_then(|p| p.radius), blood_vpcf::RADIUS, s ^ 0x0D) * radius_scale;
+            let rgb = profile_rgb(blood, fallback_rgb, s ^ 0x0F);
+            let alpha = range_sample(blood.and_then(|p| p.alpha), blood_vpcf::ALPHA, s ^ 0x11);
             self.particles.push(ActiveParticle {
                 pos: ev.victim_pos_world,
                 vel,
-                gravity: 220.0,
-                drag: 2.2,
+                gravity: profile_gravity_y(blood, -blood_vpcf::GRAVITY_Z),
+                drag: profile_drag(blood, vpcf_drag(blood_vpcf::DRAG)),
                 age: 0.0,
-                life: 0.24 + hash01(s ^ 7) * 0.14,
-                size_start: 4.0 + (ev.damage / 50.0).clamp(0.0, 2.5),
-                size_end: 11.0 + (ev.damage / 25.0).clamp(0.0, 5.0),
+                life: range_sample(blood.and_then(|p| p.life), blood_vpcf::LIFE, s ^ 7),
+                size_start: size,
+                size_end: size,
                 roll: hash01(s ^ 9) * std::f32::consts::TAU,
                 spin: (hash01(s ^ 0x0B) - 0.5) * 4.0,
-                color: [0.58, 0.03, 0.025, 0.88],
+                color: [rgb[0], rgb[1], rgb[2], alpha],
                 sheet: SheetId::BloodSpray,
                 additive: false,
                 mode: 0.0,

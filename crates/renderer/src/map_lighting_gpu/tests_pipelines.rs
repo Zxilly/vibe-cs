@@ -261,6 +261,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         distance_fade: None,
         positions: vec![[-32.0, 0.0, 0.0], [32.0, 0.0, 0.0], [0.0, 0.0, 48.0]],
         normals: vec![[0.0, -1.0, 0.0]; 3],
+        tangents: Vec::new(),
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
         uvs2: Vec::new(),
         lightmap_uvs: Vec::new(),
@@ -289,9 +290,9 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         &mut vol_cache,
     );
     let map_verts = [
-        MapVertex { pos: [-32.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4] },
-        MapVertex { pos: [32.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4] },
-        MapVertex { pos: [0.0, 48.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.5, 1.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4] },
+        MapVertex { pos: [-32.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4], tangent: [0; 4] },
+        MapVertex { pos: [32.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4], tangent: [0; 4] },
+        MapVertex { pos: [0.0, 48.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.5, 1.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4], tangent: [0; 4] },
     ];
     let map_vb = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("test-map-vb"),

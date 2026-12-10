@@ -288,6 +288,11 @@ pub struct NativeBatch {
     pub positions: Vec<[f32; 3]>,
     #[serde(with = "crate::fast_serde::pod_vec")]
     pub normals: Vec<[f32; 3]>,
+    /// Authored tangents in Source world space with the bitangent sign in `w` (VRF
+    /// `GetBitangent`: `cross(N, T) * w`), parallel to `positions`; zero where a vertex has
+    /// none and empty when no draw in the batch carried a tangent stream.
+    #[serde(default, with = "crate::fast_serde::pod_vec")]
+    pub tangents: Vec<[f32; 4]>,
     #[serde(with = "crate::fast_serde::pod_vec")]
     pub uvs: Vec<[f32; 2]>,
     #[serde(with = "crate::fast_serde::pod_vec")]

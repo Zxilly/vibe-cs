@@ -32,6 +32,9 @@ pub(in crate::native_actors) struct Assembled {
     pub(in crate::native_actors) inverse_binds: Vec<[[f32; 4]; 3]>,
     pub(in crate::native_actors) positions: Vec<[f32; 3]>,
     pub(in crate::native_actors) normals: Vec<Option<[f32; 3]>>,
+    /// Authored tangents (bitangent sign in `w`), zero where a draw had none.
+    pub(in crate::native_actors) tangents: Vec<[f32; 4]>,
+    pub(in crate::native_actors) has_tangents: bool,
     pub(in crate::native_actors) uvs: Vec<[f32; 2]>,
     pub(in crate::native_actors) uvs2: Vec<[f32; 2]>,
     pub(in crate::native_actors) has_uvs2: bool,
@@ -55,6 +58,8 @@ impl Default for Assembled {
             inverse_binds: Vec::new(),
             positions: Vec::new(),
             normals: Vec::new(),
+            tangents: Vec::new(),
+            has_tangents: false,
             uvs: Vec::new(),
             uvs2: Vec::new(),
             has_uvs2: false,
@@ -101,6 +106,15 @@ impl Assembled {
             indices.push(c);
         }
         let uvs2 = if self.has_uvs2 { self.uvs2 } else { Vec::new() };
+        let tangents = if self.has_tangents {
+            // Vertices appended without an authored stream (accessory parts) keep a zero
+            // tangent, which the renderer reads as "derive the frame from UVs".
+            let mut tangents = self.tangents;
+            tangents.resize(vertices, [0.0; 4]);
+            tangents
+        } else {
+            Vec::new()
+        };
         NativeSkinnedModel {
             role: self.role,
             model_path: self.model_path,
@@ -110,6 +124,7 @@ impl Assembled {
             inverse_binds: self.inverse_binds,
             positions: self.positions,
             normals,
+            tangents,
             uvs: self.uvs,
             uvs2,
             joints: self.joints,
@@ -204,5 +219,42 @@ pub(super) fn native_texture(encoding: Encoding, mips: Vec<VtexMip>) -> NativeTe
                 data: m.data,
             })
             .collect(),
+    }
+}
+
+#[cfg(test)]
+mod tangent_tests {
+    use super::Assembled;
+
+    fn triangle() -> Assembled {
+        Assembled {
+            positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+            normals: vec![Some([0.0, 0.0, 1.0]); 3],
+            uvs: vec![[0.0, 0.0]; 3],
+            joints: vec![[0; 4]; 3],
+            weights: vec![[255, 0, 0, 0]; 3],
+            triangles: vec![[0, 1, 2]],
+            ..Assembled::default()
+        }
+    }
+
+    #[test]
+    fn authored_tangents_reach_the_model_and_appended_vertices_stay_zero() {
+        let mut assembled = triangle();
+        assembled.has_tangents = true;
+        // Two drawn vertices carried tangents; the third was appended without a stream.
+        assembled.tangents = vec![[0.0, 1.0, 0.0, -1.0], [1.0, 0.0, 0.0, 1.0]];
+        let model = assembled.into_model();
+        assert_eq!(
+            model.tangents,
+            vec![[0.0, 1.0, 0.0, -1.0], [1.0, 0.0, 0.0, 1.0], [0.0; 4]]
+        );
+    }
+
+    #[test]
+    fn models_without_an_authored_stream_have_no_tangents() {
+        let mut assembled = triangle();
+        assembled.tangents = vec![[0.0; 4]; 3];
+        assert_eq!(assembled.into_model().tangents, Vec::<[f32; 4]>::new());
     }
 }

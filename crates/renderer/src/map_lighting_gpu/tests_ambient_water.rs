@@ -363,6 +363,7 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
         distance_fade: None,
         positions: Vec::new(),
         normals: Vec::new(),
+        tangents: Vec::new(),
         uvs: Vec::new(),
         uvs2: Vec::new(),
         lightmap_uvs: Vec::new(),

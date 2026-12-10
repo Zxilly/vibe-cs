@@ -222,6 +222,7 @@ fn visibility_culler_executes_vxvs_pvs_frustum_and_distance_fade() {
             [0.0, 10.0, 20.0],
         ],
         normals: vec![[0.0, 0.0, 1.0]; 6],
+        tangents: Vec::new(),
         uvs: vec![[0.0, 0.0]; 6],
         uvs2: Vec::new(),
         lightmap_uvs: Vec::new(),

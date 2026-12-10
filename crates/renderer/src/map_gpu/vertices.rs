@@ -3,7 +3,7 @@ use rayon::prelude::*;
 use vibe_cs_source_assets::{NativeBatch, NativeMapScene};
 
 use crate::{
-    camera::source_to_world,
+    camera::{source_dir_to_world, source_to_world},
     decals_gpu::WorldCollisionBvh,
     map_lighting_gpu::{ExtendedDrawBucket, MapVisibilityCuller},
     pipelines::MapVertex,
@@ -43,6 +43,25 @@ pub(super) const fn extended_bucket_sort_key(bucket: ExtendedDrawBucket) -> u8 {
     }
 }
 
+/// Packs an authored Source-space tangent (bitangent sign in `w`) into the `Snorm8x4`
+/// `MapVertex::tangent`. `source_dir_to_world` is the proper rotation `(x, y, z) -> (x, z, -y)`
+/// (determinant +1), so `cross(N, T)` maps to `cross(RN, RT)` and the sign carries over
+/// unchanged. A zero tangent stays all-zero: the shader's "derive from UVs" marker.
+pub(crate) fn pack_tangent(tangent: [f32; 4]) -> [i8; 4] {
+    let dir = source_dir_to_world([tangent[0], tangent[1], tangent[2]]);
+    if dir == Vec3::ZERO {
+        return [0; 4];
+    }
+    let full_scale = f32::from(i8::MAX);
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a unit component times i8::MAX rounds into -127..=127"
+    )]
+    let snorm = |value: f32| (value * full_scale).round().clamp(-full_scale, full_scale) as i8;
+    let sign = if tangent[3] < 0.0 { -i8::MAX } else { i8::MAX };
+    [snorm(dir.x), snorm(dir.y), snorm(dir.z), sign]
+}
+
 pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3, Vec3) {
     let vc = batch.positions.len();
     let mut verts = Vec::with_capacity(vc);
@@ -65,6 +84,7 @@ pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3,
         let vlight = batch.vlight.get(i).copied().unwrap_or([128, 128, 128, 255]);
         let paint = batch.paint.get(i).copied().unwrap_or([0, 0, 0, 255]);
         let vcolor = batch.colors.get(i).copied().unwrap_or([255, 255, 255, 255]);
+        let tangent = batch.tangents.get(i).copied().map_or([0; 4], pack_tangent);
 
         verts.push(MapVertex {
             pos: wp.to_array(),
@@ -76,6 +96,7 @@ pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3,
             vlight,
             paint,
             vcolor,
+            tangent,
         });
     }
 

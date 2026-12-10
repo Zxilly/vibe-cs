@@ -2,6 +2,44 @@
 //! Barn / Rect / Tube representative-point specular parity with `map_full.wgsl`.
 
 use super::geometry::compute_vertex_tangents;
+use super::geometry::resolve_vertex_tangents;
+
+#[test]
+fn authored_skinned_tangents_reach_the_vertex_stream_unchanged() {
+    // UVs put dP/du along +X; the authored tangent says +Y with a negative bitangent sign.
+    let positions = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]];
+    let normals = [[0.0, 0.0, 1.0]; 3];
+    let uvs = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]];
+    let indices = [0, 1, 2];
+    let authored = [[0.0, 1.0, 0.0, -1.0]; 3];
+    let resolved = resolve_vertex_tangents(&positions, &normals, &uvs, &indices, &authored);
+    assert_eq!(resolved, authored.to_vec(), "UV derivation must not overwrite authored tangents");
+    // A vertex without an authored tangent (zero) is the only one filled from UVs.
+    let mixed = [[0.0, 1.0, 0.0, -1.0], [0.0; 4], [0.0, 1.0, 0.0, -1.0]];
+    let resolved = resolve_vertex_tangents(&positions, &normals, &uvs, &indices, &mixed);
+    assert_eq!(resolved[0], mixed[0]);
+    assert_eq!(resolved[2], mixed[2]);
+    assert_eq!(resolved[1], [1.0, 0.0, 0.0, 1.0]);
+    // No authored stream at all: plain UV derivation.
+    let derived = resolve_vertex_tangents(&positions, &normals, &uvs, &indices, &[]);
+    assert_eq!(derived, compute_vertex_tangents(&positions, &normals, &uvs, &indices));
+}
+
+#[test]
+fn map_full_authored_tangent_takes_priority_over_cotangent_frame() {
+    let tbn = section(MAP_FULL, "fn build_tbn(", "fn remap_environment_ao(");
+    let authored = tbn.find("if (dot(tangent.xyz, tangent.xyz) > 0.01)").expect("authored branch");
+    let cotangent = tbn.find("let dp1 = dpdx(world_pos);").expect("cotangent fallback");
+    assert!(authored < cotangent, "cotangent frame must only be the fallback");
+    assert!(tbn.contains("let authored_t = tangent.xyz - base_n * dot(tangent.xyz, base_n);"));
+    assert!(tbn.contains("let ab = cross(base_n, at) * select(1.0, -1.0, tangent.w < 0.0);"));
+    assert!(MAP_FULL.contains("@location(9) tangent: vec4<f32>,"));
+    assert!(MAP_FULL.contains("out.tangent = vec4<f32>(model_basis * in.tangent.xyz,"));
+    // Every TBN in the fragment stage is fed the authored tangent.
+    let calls = MAP_FULL.matches("build_tbn(").count() - 1;
+    let fed = MAP_FULL.matches("authored_tangent)").count() + MAP_FULL.matches(", tangent);").count();
+    assert!(fed >= calls, "{fed} of {calls} build_tbn calls carry the authored tangent");
+}
 
 const ACTOR_PBR: &str = include_str!("../shaders/actor_pbr.wgsl");
 const MAP_FULL: &str = include_str!("../shaders/map_full.wgsl");

@@ -364,6 +364,7 @@ fn viewmodel_fixture(h_fov: f32, size: u32) -> NativeSkinnedModel {
         attach_inv_bind: identity,
         positions,
         normals: vec![[0.0, 0.0, 1.0]; 12],
+        tangents: Vec::new(),
         uvs: [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]].repeat(4),
         uvs2: vec![[0.0; 2]; 12],
         joints: vec![[0; 4]; 12],

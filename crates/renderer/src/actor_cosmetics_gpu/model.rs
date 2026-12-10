@@ -16,7 +16,7 @@ use crate::{
 };
 
 use super::geometry::{
-    compute_vertex_tangents, compute_welded_smooth_normals, detect_eye_rig, rows3x4_to_mat4,
+    compute_welded_smooth_normals, detect_eye_rig, resolve_vertex_tangents, rows3x4_to_mat4,
 };
 use super::model_runtime::{ActorMaterialTextureViews, create_actor_material_bind_group};
 use super::surface_features::apply_surface_features;
@@ -352,8 +352,13 @@ impl GpuCosmeticModel {
         }
 
         let smooth_normals = compute_welded_smooth_normals(&model.positions, &model.indices);
-        let tangents =
-            compute_vertex_tangents(&model.positions, &model.normals, &model.uvs, &model.indices);
+        let tangents = resolve_vertex_tangents(
+            &model.positions,
+            &model.normals,
+            &model.uvs,
+            &model.indices,
+            &model.tangents,
+        );
 
         let mut bmin = Vec3::splat(f32::INFINITY);
         let mut bmax = Vec3::splat(f32::NEG_INFINITY);

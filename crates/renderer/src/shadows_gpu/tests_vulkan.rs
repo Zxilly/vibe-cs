@@ -125,6 +125,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             vlight: [255; 4],
             paint: [0; 4],
             vcolor: [255; 4],
+            tangent: [0; 4],
         },
         MapVertex {
             pos: [40.0, 20.0, -40.0],
@@ -136,6 +137,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             vlight: [255; 4],
             paint: [0; 4],
             vcolor: [255; 4],
+            tangent: [0; 4],
         },
         MapVertex {
             pos: [40.0, 20.0, 40.0],
@@ -147,6 +149,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             vlight: [255; 4],
             paint: [0; 4],
             vcolor: [255; 4],
+            tangent: [0; 4],
         },
         MapVertex {
             pos: [-40.0, 20.0, 40.0],
@@ -158,6 +161,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
             vlight: [255; 4],
             paint: [0; 4],
             vcolor: [255; 4],
+            tangent: [0; 4],
         },
     ];
     let quad_indices: [u32; 6] = [0, 1, 2, 0, 2, 3];

@@ -294,6 +294,7 @@ impl SceneBuilder {
             distance_fade: batch.distance_fade,
             positions: batch.positions,
             normals: batch.normals,
+            tangents: batch.tangents,
             uvs: batch.uvs,
             uvs2: batch.uvs2,
             lightmap_uvs,

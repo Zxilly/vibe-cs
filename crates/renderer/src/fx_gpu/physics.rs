@@ -103,6 +103,8 @@ impl CombatFxSystem {
                 color,
                 metalness,
                 roughness,
+                // Source `sv_gravity = 800` u/s² (same world gravity as casings & ragdolls).
+                gravity: CASING_GRAVITY,
             });
         }
 
@@ -235,8 +237,8 @@ impl CombatFxSystem {
             self.debris_accum -= fixed_dt;
             for shard in &mut self.debris_shards {
                 shard.age += fixed_dt;
-                // Source `sv_gravity = 800` u/s² (same world gravity as casings & ragdolls).
-                shard.vel.y -= CASING_GRAVITY * fixed_dt;
+                // Per-shard gravity: world `sv_gravity` (props) or authored `.vpcf_c` `m_Gravity`.
+                shard.vel.y -= shard.gravity * fixed_dt;
                 let next_pos = shard.pos + shard.vel * fixed_dt;
                 let radius = shard.scale.y.max(0.8);
 

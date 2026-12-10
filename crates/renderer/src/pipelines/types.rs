@@ -18,6 +18,9 @@ pub struct MapVertex {
     pub vlight: [u8; 4],
     pub paint: [u8; 4],
     pub vcolor: [u8; 4],
+    /// Authored tangent in renderer Y-up space as `Snorm8x4` `[tx, ty, tz, sign]`
+    /// (bitangent `cross(N, T) * sign`); all zero when the vertex has no authored tangent.
+    pub tangent: [i8; 4],
 }
 
 impl MapVertex {
@@ -69,6 +72,11 @@ impl MapVertex {
                 format: wgpu::VertexFormat::Unorm8x4,
                 offset: 60,
                 shader_location: 8,
+            },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Snorm8x4,
+                offset: 64,
+                shader_location: 9,
             },
         ],
     };

@@ -447,6 +447,7 @@ struct VertexInput {
     @location(6) vlight: vec4<f32>,
     @location(7) paint: vec4<f32>,
     @location(8) vcolor: vec4<f32>,
+    @location(9) tangent: vec4<f32>,
 };
 
 struct VertexOutput {
@@ -460,6 +461,7 @@ struct VertexOutput {
     @location(6) vlight: vec4<f32>,
     @location(7) paint: vec4<f32>,
     @location(8) vcolor: vec4<f32>,
+    @location(9) tangent: vec4<f32>,
 };
 
 // ── Math & Space Helpers ─────────────────────────────────────────────────────────────────
@@ -508,13 +510,31 @@ fn eval_affine(row_u: vec4<f32>, row_v: vec4<f32>, uv1: vec2<f32>, uv2: vec2<f32
     );
 }
 
+// The authored tangent belongs to mesh UV0: layers sampling UV2 or the world-planar projection
+// (the other `eval_affine` sources) fall back to the screen-derivative frame.
+fn layer_tangent(row_u: vec4<f32>, tangent: vec4<f32>) -> vec4<f32> {
+    return select(vec4<f32>(0.0), tangent, row_u.w >= 0.5 && row_u.w <= 1.5);
+}
+
 fn decode_hemi_oct_normal(rg: vec2<f32>) -> vec3<f32> {
     let xy = vec2<f32>(rg.x + rg.y - 256.0 / 255.0, rg.y - rg.x);
     let z = 1.0 - abs(xy.x) - abs(xy.y);
     return normalize(vec3<f32>(xy, max(z, 0.001)));
 }
 
-fn build_tbn(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>) -> mat3x3<f32> {
+fn build_tbn(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>, tangent: vec4<f32>) -> mat3x3<f32> {
+    // Authored vertex tangent first: Gram-Schmidt against the shading normal with the bitangent
+    // `cross(N, T) * sign(w)` (VRF `GetBitangent`). The screen-derivative cotangent frame below
+    // is only the fallback for vertices that carry no authored tangent.
+    if (dot(tangent.xyz, tangent.xyz) > 0.01) {
+        let authored_t = tangent.xyz - base_n * dot(tangent.xyz, base_n);
+        let authored_len_sq = dot(authored_t, authored_t);
+        if (authored_len_sq > 1e-12) {
+            let at = authored_t * inverseSqrt(authored_len_sq);
+            let ab = cross(base_n, at) * select(1.0, -1.0, tangent.w < 0.0);
+            return mat3x3<f32>(at, ab, base_n);
+        }
+    }
     // Matches `968dc392:mapSurfaceResponse.ts::tslMappedSurfaceNormal` / `tslTangentFrame` directly
     // in WGSL screen derivatives without flipping bitangent handedness.
     let dp1 = dpdx(world_pos);
@@ -578,8 +598,8 @@ fn parallax_shift(view_ts: vec2<f32>, no_v: f32) -> vec2<f32> {
     return view_ts * pow(clamp(no_v, 0.025, 1.0), -0.3);
 }
 
-fn parallax_interior(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>, view_dir: vec3<f32>, outside: vec3<f32>, has_normal0: bool) -> ParallaxResult {
-    let tbn_p = build_tbn(world_pos, base_n, uv);
+fn parallax_interior(world_pos: vec3<f32>, base_n: vec3<f32>, uv: vec2<f32>, view_dir: vec3<f32>, outside: vec3<f32>, has_normal0: bool, tangent: vec4<f32>) -> ParallaxResult {
+    let tbn_p = build_tbn(world_pos, base_n, uv, tangent);
     let no_v = clamp(dot(view_dir, base_n), 0.025, 1.0);
     let shift = parallax_shift((transpose(tbn_p) * view_dir).xy, no_v);
     var refraction = vec2<f32>(0.0);
@@ -1380,6 +1400,7 @@ fn eval_steep_pom(
     layer_idx: u32,
     height_scale: f32,
     uv_set: f32,
+    tangent: vec4<f32>,
 ) -> vec2<f32> {
     let pom_level = frame.render_params.x;
     if (pom_level < 0.5 || uv_set > 1.5) {
@@ -1394,7 +1415,7 @@ fn eval_steep_pom(
     if (fade <= 0.001) {
         return uv0;
     }
-    let tbn = build_tbn(world_pos, base_n, uv0);
+    let tbn = build_tbn(world_pos, base_n, uv0, tangent);
     let view_world = normalize(frame.eye_pos.xyz - world_pos);
     let view_ts = normalize(transpose(tbn) * view_world);
     let ndotv = max(abs(view_ts.z), 0.22);
@@ -1787,6 +1808,10 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.clip_pos = frame.view_proj * vec4<f32>(wp, 1.0);
     out.world_pos = wp;
     out.world_normal = (mat.model * vec4<f32>(in.normal, 0.0)).xyz;
+    // The authored tangent rotates with the normal and stays unnormalized so an absent (zero)
+    // tangent remains zero; a mirroring model matrix flips the bitangent sign.
+    let model_basis = mat3x3<f32>(mat.model[0].xyz, mat.model[1].xyz, mat.model[2].xyz);
+    out.tangent = vec4<f32>(model_basis * in.tangent.xyz, select(in.tangent.w, -in.tangent.w, determinant(model_basis) < 0.0));
 
     // Base UV + scroll + optional sprite-sheet animation
     var base_uv = in.uv * mat.uv_xform.xy + mat.uv_xform.zw + mat.scroll_anim.xy * frame.eye_pos.w;
@@ -1885,9 +1910,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // the interpolated vertex normal is flipped on back faces only when it is NOT set.
     let has_vertex_n = dot(in.world_normal, in.world_normal) > 0.01;
     var base_n = select(face_n, normalize(in.world_normal), has_vertex_n);
-    if (!front_facing && (keep_backface_n != has_vertex_n)) {
+    let backface_flip = !front_facing && (keep_backface_n != has_vertex_n);
+    if (backface_flip) {
         base_n = -base_n;
     }
+    // Flipping N for a back face flips the authored bitangent sign too, so
+    // `cross(N, T) * sign(w)` keeps following the mesh's +V direction.
+    let authored_tangent = vec4<f32>(in.tangent.xyz, select(in.tangent.w, -in.tangent.w, backface_flip));
 
     let view_dir = normalize(frame.eye_pos.xyz - in.world_pos);
     let sun_dir = normalize(frame.sun_dir.xyz);
@@ -1933,7 +1962,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
         // Multi-layer Height Blend (1, 2, or 3 layers)
         let uv0_raw = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos, base_n);
-        let uv0 = eval_steep_pom(uv0_raw, in.world_pos, base_n, 0u, mat.hband0.x, mat.l0_u.w);
+        let uv0 = eval_steep_pom(uv0_raw, in.world_pos, base_n, 0u, mat.hband0.x, mat.l0_u.w, layer_tangent(mat.l0_u, authored_tangent));
         pom_delta = uv0 - uv0_raw;
 
         let c0_raw = textureSampleBias(tex_base, samp_repeat, uv0, frame.wind_dir_extra.z);
@@ -1961,7 +1990,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let uv1_raw = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos, base_n);
             var uv1 = uv1_raw;
             if (in.paint.r > 0.01 || mat.facing1.w > 0.0) {
-                uv1 = eval_steep_pom(uv1_raw, in.world_pos, base_n, 1u, mat.hband1.x, mat.l1_u.w);
+                uv1 = eval_steep_pom(uv1_raw, in.world_pos, base_n, 1u, mat.hband1.x, mat.l1_u.w, layer_tangent(mat.l1_u, authored_tangent));
                 pom_delta1 = uv1 - uv1_raw;
             }
             let c1_raw = textureSampleBias(tex_layer1, samp_repeat, uv1, frame.wind_dir_extra.z);
@@ -2000,7 +2029,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let uv2_raw = eval_affine(mat.l2_u, mat.l2_v, in.uv, in.uv2, in.world_pos, base_n);
             var uv2 = uv2_raw;
             if (in.paint.g > 0.01 || mat.facing2.w > 0.0) {
-                uv2 = eval_steep_pom(uv2_raw, in.world_pos, base_n, 2u, mat.hband2.x, mat.l2_u.w);
+                uv2 = eval_steep_pom(uv2_raw, in.world_pos, base_n, 2u, mat.hband2.x, mat.l2_u.w, layer_tangent(mat.l2_u, authored_tangent));
                 pom_delta2 = uv2 - uv2_raw;
             }
             let c2_raw = textureSampleBias(tex_layer2, samp_repeat, uv2, frame.wind_dir_extra.z);
@@ -2073,7 +2102,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                     n0_uv = n0_uv + pom_delta;
                 }
                 let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
-                let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv) * decode_hemi_oct_normal(nr0.rg));
+                let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv, layer_tangent(mat.n0_u, authored_tangent)) * decode_hemi_oct_normal(nr0.rg));
                 let r0 = select(0.75, nr0.b, mat.n0_v.w > 0.5);
                 mapped_n = mapped_n + share1 * (n0_w - base_n);
                 r_acc = r_acc + share1 * (r0 - 1.0);
@@ -2084,7 +2113,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                     n1_uv = n1_uv + pom_delta1;
                 }
                 let nr1 = textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z);
-                let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv) * decode_hemi_oct_normal(nr1.rg));
+                let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv, layer_tangent(mat.n1_u, authored_tangent)) * decode_hemi_oct_normal(nr1.rg));
                 let r1 = select(0.75, nr1.b, mat.n1_v.w > 0.5);
                 mapped_n = mapped_n + share2 * (n1_w - base_n);
                 r_acc = r_acc + share2 * (r1 - 1.0);
@@ -2095,7 +2124,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                     n2_uv = n2_uv + pom_delta2;
                 }
                 let nr2 = textureSampleBias(tex_normal2, samp_repeat, n2_uv, frame.wind_dir_extra.z);
-                let n2_w = normalize(build_tbn(in.world_pos, base_n, n2_uv) * decode_hemi_oct_normal(nr2.rg));
+                let n2_w = normalize(build_tbn(in.world_pos, base_n, n2_uv, layer_tangent(mat.n2_u, authored_tangent)) * decode_hemi_oct_normal(nr2.rg));
                 let r2 = select(0.75, nr2.b, mat.n2_v.w > 0.5);
                 mapped_n = mapped_n + w2 * (n2_w - base_n);
                 r_acc = r_acc + w2 * (r2 - 1.0);
@@ -2139,7 +2168,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             if (has_normal0) {
                 let n0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos, base_n);
                 let nr0 = textureSampleBias(tex_normal0, samp_repeat, n0_uv, frame.wind_dir_extra.z);
-                let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv) * decode_hemi_oct_normal(nr0.rg));
+                let n0_w = normalize(build_tbn(in.world_pos, base_n, n0_uv, layer_tangent(mat.n0_u, authored_tangent)) * decode_hemi_oct_normal(nr0.rg));
                 let r0 = select(0.75, nr0.b, mat.n0_v.w > 0.5);
                 mapped_n = mapped_n + (1.0 - w) * (n0_w - base_n);
                 r_acc = r_acc + (1.0 - w) * (r0 - 1.0);
@@ -2147,7 +2176,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             if (has_normal1 && w > 0.001) {
                 let n1_uv = eval_affine(mat.n1_u, mat.n1_v, in.uv, in.uv2, in.world_pos, base_n);
                 let nr1 = textureSampleBias(tex_normal1, samp_repeat, n1_uv, frame.wind_dir_extra.z);
-                let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv) * decode_hemi_oct_normal(nr1.rg));
+                let n1_w = normalize(build_tbn(in.world_pos, base_n, n1_uv, layer_tangent(mat.n1_u, authored_tangent)) * decode_hemi_oct_normal(nr1.rg));
                 let r1 = select(0.75, nr1.b, mat.n1_v.w > 0.5);
                 mapped_n = mapped_n + w * (n1_w - base_n);
                 r_acc = r_acc + w * (r1 - 1.0);
@@ -2188,7 +2217,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             if (is_foliage) {
                 ts_n = normalize(vec3<f32>(ts_n.xy * mat.foliage_surface.x, ts_n.z));
             }
-            let tbn = build_tbn(in.world_pos, base_n, n0_uv);
+            let tbn = build_tbn(in.world_pos, base_n, n0_uv, layer_tangent(mat.n0_u, authored_tangent));
             shade_n = normalize(tbn * ts_n);
             roughness = clamp(select(0.75, nr0.b, mat.n0_v.w > 0.5), 0.04, 1.0);
         }
@@ -2263,11 +2292,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let dn_s = textureSampleBias(tex_detail_normal, samp_repeat, d_uv, frame.wind_dir_extra.z);
             let dn_ts = decode_hemi_oct_normal(dn_s.rg);
             if (d_mode == 4u) {
-                let detail_dir = normalize(build_tbn(in.world_pos, base_n, d_uv) * dn_ts);
+                let detail_dir = normalize(build_tbn(in.world_pos, base_n, d_uv, authored_tangent) * dn_ts);
                 let detail_world = normalize(mix(base_n, detail_dir, clamp(mat.detail_params.x, 0.0, 1.0)));
                 shade_n = normalize(shade_n + detail_world - base_n);
             } else {
-                let tbn_d = build_tbn(in.world_pos, base_n, in.uv);
+                let tbn_d = build_tbn(in.world_pos, base_n, in.uv, authored_tangent);
                 let base_ts = transpose(tbn_d) * shade_n;
                 let bump = mix(vec3<f32>(0.0, 0.0, 1.0), dn_ts, clamp(d_amount * mat.detail_params.x, 0.0, 1.0));
                 let combined_ts = base_ts + vec3<f32>(bump.xy * base_ts.z, 0.0);
@@ -2387,7 +2416,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // 7. Interior Parallax Windows (`csgo_simple_3layer_parallax`)
     var parallax_emissive = vec3<f32>(0.0);
     if (has_parallax) {
-        let p = parallax_interior(in.world_pos, base_n, in.uv, view_dir, albedo, has_normal0);
+        let p = parallax_interior(in.world_pos, base_n, in.uv, view_dir, albedo, has_normal0, authored_tangent);
         albedo = p.color;
         parallax_emissive = p.emission;
     }
@@ -2421,7 +2450,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let lm_irr = textureSample(lm_irradiance, samp_clamp, in.lm_uv).rgb;
         var dir_scale: f32 = 1.0;
         if (frame.sun_color.w > 0.5) {
-            let dir_tbn = build_tbn(in.world_pos, base_n, in.uv);
+            let dir_tbn = build_tbn(in.world_pos, base_n, in.uv, authored_tangent);
             let tangent_n = normalize(transpose(dir_tbn) * shade_n);
             let lm_dir = textureSample(lm_directional, samp_clamp, in.lm_uv).rgb;
             dir_scale = eval_directional_lightmap(lm_dir, tangent_n);

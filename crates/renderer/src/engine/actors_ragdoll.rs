@@ -175,6 +175,7 @@ pub(super) fn resolve_player_action_and_flinch(
         .and_then(|v| u16::try_from(v).ok())
         .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def));
     let entity_now = player.active_weapon_entity;
+    let mut switched = false;
     if let Some((prev_item, prev_entity, prev_alive)) = session
         .third_person_loadout
         .insert(player.id.clone(), (item_now, entity_now, player.alive))
@@ -182,9 +183,16 @@ pub(super) fn resolve_player_action_and_flinch(
         let respawned = player.alive && !prev_alive;
         let entity_changed =
             entity_now.is_some() && prev_entity.is_some() && prev_entity != entity_now;
-        let switched =
+        switched =
             player.alive && item_now.is_some() && (prev_item != item_now || entity_changed);
-        if respawned || switched {
+        // Protect an active grenade throw follow-through (`< 0.28s`) from being immediately
+        // clobbered by the auto-switch `Deploy` onto the primary weapon.
+        let active_throw_follow_through = matches!(
+            session.action_timers.get(&player.id),
+            Some((t, WeaponActionKind::GrenadeThrow { .. }))
+                if ((tick - *t) / tick_rate) < 0.28
+        );
+        if respawned || (switched && !active_throw_follow_through) {
             session
                 .action_timers
                 .insert(player.id.clone(), (tick, WeaponActionKind::Deploy));
@@ -231,14 +239,23 @@ pub(super) fn resolve_player_action_and_flinch(
             hold: true,
         })
     } else {
+        // Falling edge of `pin_pulled` (without a weapon-switch cancel) triggers 3P GrenadeThrow.
         if matches!(
             session.action_timers.get(&player.id),
-            Some((
-                _,
-                WeaponActionKind::Reload
-                    | WeaponActionKind::ReloadEmpty
-                    | WeaponActionKind::GrenadePullpin
-            ))
+            Some((_, WeaponActionKind::GrenadePullpin))
+        ) {
+            if !switched || player.firing {
+                let underhand = player.throw_strength.is_some_and(|s| s < 0.35);
+                session.action_timers.insert(
+                    player.id.clone(),
+                    (tick, WeaponActionKind::GrenadeThrow { underhand }),
+                );
+            } else {
+                session.action_timers.remove(&player.id);
+            }
+        } else if matches!(
+            session.action_timers.get(&player.id),
+            Some((_, WeaponActionKind::Reload | WeaponActionKind::ReloadEmpty))
         ) {
             session.action_timers.remove(&player.id);
         }
@@ -432,5 +449,35 @@ mod tests {
         assert_eq!(angle, Some([-0.5, 1.25]));
         native.joints[0].child_body = 15;
         assert!(RagdollPhysicsSpec::from_native(&native, &rig).is_none());
+    }
+
+    #[test]
+    fn grenade_release_triggers_3p_throw_and_survives_auto_switch_deploy() {
+        use super::{ViewportSession, WeaponActionKind, resolve_player_action_and_flinch};
+        use crate::{gpu::GpuContext, pipelines::PipelineSet, scene::RenderPlayerState};
+
+        let gpu = GpuContext::new(None).expect("headless GPU");
+        let pipelines = PipelineSet::new(&gpu);
+        let mut session = ViewportSession::new(&gpu, &pipelines, wgpu::TextureFormat::Rgba8UnormSrgb, None, 0, None, 0);
+        let mut player = RenderPlayerState {
+            id: "p1".to_owned(),
+            alive: true,
+            weapon_item_def: Some(45),
+            pin_pulled: true,
+            throw_strength: Some(0.2),
+            ..Default::default()
+        };
+        let (a1, _) = resolve_player_action_and_flinch(&mut session, &player, 100.0, 64.0);
+        assert_eq!(a1.unwrap().kind, WeaponActionKind::GrenadePullpin);
+
+        // Release pin on next tick -> transitions to underhand GrenadeThrow.
+        player.pin_pulled = false;
+        let (a2, _) = resolve_player_action_and_flinch(&mut session, &player, 102.0, 64.0);
+        assert_eq!(a2.unwrap().kind, WeaponActionKind::GrenadeThrow { underhand: true });
+
+        // Auto-switch to AK-47 2 ticks later (< 0.28s) must NOT clobber the active throw with Deploy.
+        player.weapon_item_def = Some(7);
+        let (a3, _) = resolve_player_action_and_flinch(&mut session, &player, 104.0, 64.0);
+        assert_eq!(a3.unwrap().kind, WeaponActionKind::GrenadeThrow { underhand: true });
     }
 }

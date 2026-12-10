@@ -171,6 +171,8 @@ impl NativeSceneEngine {
             session.pov_muzzle_world = None;
             session.pov_muzzle_fx_world = None;
             session.pov_eject_world = None;
+            session.pov_molotov_wick_world = None;
+            session.pov_molotov_wick_fx_world = None;
             if !is_pov {
                 session.vm_motion.reset();
             }
@@ -414,6 +416,14 @@ impl NativeSceneEngine {
                                 wm.w_axis = match_eye_to_world(m.w_axis.truncate()).extend(1.0);
                                 wm
                             });
+                        let wick_eye = session
+                            .viewmodel
+                            .molotov_wick_attachment_eye
+                            .filter(|_| visible);
+                        session.pov_molotov_wick_world =
+                            wick_eye.map(|m| camera_to_world.transform_point3(m.w_axis.truncate()));
+                        session.pov_molotov_wick_fx_world =
+                            wick_eye.map(|m| match_eye_to_world(m.w_axis.truncate()));
                     }
                 }
             }

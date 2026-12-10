@@ -195,6 +195,111 @@ pub(super) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Frame-rate-independent exponential damping toward `target`.
+pub(super) fn damp_exp(current: f32, target: f32, rate_per_sec: f32, dt: f32) -> f32 {
+    let alpha = 1.0 - (-rate_per_sec * dt.max(0.0)).exp();
+    current + (target - current) * alpha
+}
+
+/// Short-window local-bone SLERP/LERP crossfade state for eliminating 1-frame stance/action pops.
+#[derive(Debug, Clone, Default)]
+pub struct PoseBlendState {
+    from_local: Option<Vec<NativeBoneTransform>>,
+    elapsed_sec: f32,
+    duration_sec: f32,
+}
+
+impl PoseBlendState {
+    pub(super) fn start(&mut self, from: Option<&[NativeBoneTransform]>, duration_sec: f32) {
+        if let Some(pose) = from
+            && !pose.is_empty()
+            && duration_sec > 1e-3
+        {
+            self.from_local = Some(pose.to_vec());
+            self.elapsed_sec = 0.0;
+            self.duration_sec = duration_sec;
+        }
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.from_local = None;
+        self.elapsed_sec = 0.0;
+        self.duration_sec = 0.0;
+    }
+
+    /// Blends `local` from the captured previous pose when a crossfade is active.
+    /// Returns `true` if `local` was modified and world bones should be recomposed.
+    pub(super) fn apply(&mut self, dt: f32, local: &mut [NativeBoneTransform]) -> bool {
+        let Some(from) = self.from_local.as_deref() else {
+            return false;
+        };
+        if from.len() != local.len() || self.duration_sec <= 1e-3 {
+            self.clear();
+            return false;
+        }
+        self.elapsed_sec += dt.max(0.0);
+        let raw_t = self.elapsed_sec / self.duration_sec;
+        if raw_t >= 1.0 {
+            self.clear();
+            return false;
+        }
+        let weight_to = smoothstep(0.0, 1.0, raw_t);
+        for (dst, src) in local.iter_mut().zip(from) {
+            let q0 = Quat::from_array(src.rotation).normalize();
+            let mut q1 = Quat::from_array(dst.rotation).normalize();
+            if q0.dot(q1) < 0.0 {
+                q1 = -q1;
+            }
+            dst.rotation = q0.slerp(q1, weight_to).to_array();
+            for axis in 0..3 {
+                dst.translation[axis] =
+                    src.translation[axis] + (dst.translation[axis] - src.translation[axis]) * weight_to;
+            }
+            dst.scale = src.scale + (dst.scale - src.scale) * weight_to;
+        }
+        true
+    }
+}
+
+pub(super) fn update_action_and_blend(
+    state: &mut super::PlayerAnimState,
+    desired_action: Option<super::PlayerActionKind>,
+    weapon_kind: Option<&super::WeaponActionKind>,
+    alive: bool,
+    tick: f64,
+) {
+    let (weapon_tag, weapon_blend_sec) = weapon_action_blend_tag(weapon_kind);
+    if desired_action != state.active_action {
+        if alive {
+            let dur = match desired_action {
+                Some(super::PlayerActionKind::Jump | super::PlayerActionKind::Land) => 0.09,
+                _ => 0.14,
+            };
+            state.pose_blend.start(state.last_live_local.as_deref(), dur);
+        } else {
+            state.pose_blend.clear();
+        }
+        state.active_action = desired_action;
+        state.action_start_tick = tick;
+    } else if alive && weapon_tag != state.last_weapon_action_tag {
+        state.pose_blend.start(state.last_live_local.as_deref(), weapon_blend_sec);
+    }
+    state.last_weapon_action_tag = weapon_tag;
+}
+
+fn weapon_action_blend_tag(kind: Option<&super::WeaponActionKind>) -> (u8, f32) {
+    match kind {
+        None => (0, 0.12),
+        Some(super::WeaponActionKind::Fire | super::WeaponActionKind::DualFire { .. }) => (1, 0.07),
+        Some(super::WeaponActionKind::Reload | super::WeaponActionKind::ReloadEmpty) => (2, 0.12),
+        Some(super::WeaponActionKind::Deploy) => (3, 0.12),
+        Some(super::WeaponActionKind::GrenadePullpin) => (4, 0.10),
+        Some(super::WeaponActionKind::GrenadeThrow { .. }) => (5, 0.08),
+        Some(super::WeaponActionKind::KnifeSlash { .. }) => (6, 0.07),
+        Some(super::WeaponActionKind::Named(_)) => (7, 0.10),
+    }
+}
+
 pub(super) fn wrap_deg(angle: f32) -> f32 {
     (angle + 180.0).rem_euclid(360.0) - 180.0
 }
@@ -251,4 +356,30 @@ pub fn decompose_8way_direction(
         NativeDirection::ALL[second],
         frac,
     )
+}
+
+#[cfg(test)]
+mod blend_tests {
+    use super::*;
+
+    #[test]
+    fn pose_blend_and_duck_damping_smooth_transitions() {
+        let d1 = damp_exp(0.0, 1.0, 14.0, 1.0 / 64.0);
+        assert!(d1 > 0.15 && d1 < 0.30, "expected smooth single-tick duck step, got {d1}");
+        let mut blend = PoseBlendState::default();
+        let from = vec![NativeBoneTransform {
+            translation: [0.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+        }];
+        let mut cur = vec![NativeBoneTransform {
+            translation: [10.0, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+        }];
+        blend.start(Some(&from), 0.12);
+        assert!(blend.apply(0.06, &mut cur));
+        assert!((cur[0].translation[0] - 5.0).abs() < 0.2);
+        assert!(!blend.apply(0.08, &mut cur), "crossfade should complete cleanly");
+    }
 }

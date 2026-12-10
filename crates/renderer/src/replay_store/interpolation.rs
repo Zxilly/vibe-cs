@@ -117,6 +117,63 @@ impl<'a> Bracket<'a> {
             }
         }
     }
+
+    pub(super) fn projectile_ballistic(
+        &self,
+        cur: &super::frames::Projectile,
+        next: &super::frames::Projectile,
+    ) -> ([f32; 3], Option<[f32; 3]>) {
+        // CS2 grenade gravity is 0.4 * sv_gravity (320 u/s^2 in Source Z-up). Apply exact
+        // quadratic midpoint arc only during smooth airborne flight (zero endpoint error,
+        // disabled across wall/floor bounce discontinuities).
+        const GRENADE_GRAVITY_Z: f64 = 320.0;
+        let mut pos = lerp_vec(cur.position, next.position, self.alpha);
+        if self.seconds <= 1e-4 {
+            return (pos, None);
+        }
+        let mut vel = std::array::from_fn(|axis| {
+            ((f64::from(next.position[axis]) - f64::from(cur.position[axis])) / self.seconds)
+                as f32
+        });
+        if cur.flying && next.flying && self.seconds <= 0.16 {
+            let horiz_speed = vel[0].hypot(vel[1]);
+            let mut smooth = horiz_speed > 20.0;
+            let mut has_vertical_motion = vel[2].abs() > 5.0;
+            if smooth
+                && let Some((prev_frame, prev_dt)) = self.before
+                && prev_dt > 1e-4
+                && let Some(prev) = prev_frame.projectiles.iter().find(|p| p.id == cur.id)
+            {
+                let prev_vz = (f64::from(cur.position[2]) - f64::from(prev.position[2])) / prev_dt;
+                if prev_vz.abs() > 5.0 {
+                    has_vertical_motion = true;
+                }
+                if (f64::from(vel[2]) - prev_vz).abs() > 140.0 {
+                    smooth = false;
+                }
+            }
+            if smooth
+                && let Some((after_frame, after_dt)) = self.after
+                && after_dt > 1e-4
+                && let Some(after) = after_frame.projectiles.iter().find(|p| p.id == cur.id)
+            {
+                let next_vz = (f64::from(after.position[2]) - f64::from(next.position[2])) / after_dt;
+                if next_vz.abs() > 5.0 {
+                    has_vertical_motion = true;
+                }
+                if (next_vz - f64::from(vel[2])).abs() > 140.0 {
+                    smooth = false;
+                }
+            }
+            if smooth && has_vertical_motion {
+                let dt = self.seconds;
+                let a = self.alpha;
+                pos[2] = (f64::from(pos[2]) + 0.5 * GRENADE_GRAVITY_Z * dt * dt * a * (1.0 - a)) as f32;
+                vel[2] = (f64::from(vel[2]) + 0.5 * GRENADE_GRAVITY_Z * dt * (1.0 - 2.0 * a)) as f32;
+            }
+        }
+        (pos, Some(vel))
+    }
 }
 
 fn chord(a: &Player, b: &Player, seconds: f64) -> Option<[f64; 3]> {

@@ -60,6 +60,7 @@ pub struct ViewmodelRenderer {
     pub weapon_base_slot: u32,
     pub muzzle_attachment_eye: Option<Mat4>,
     pub shell_eject_attachment_eye: Option<Mat4>,
+    pub molotov_wick_attachment_eye: Option<Mat4>,
 
     pub(super) shadow_tex: wgpu::Texture,
     pub(super) shadow_view: wgpu::TextureView,
@@ -86,6 +87,7 @@ pub struct ViewmodelRenderer {
     pub(super) prev_weapon_item: Option<u16>,
     pub(super) prev_left_handed: bool,
     pub(super) motion_reset_pending: bool,
+    pub(super) pose_blend: super::helpers::ViewmodelPoseBlend,
     pub(super) frame_uniforms: ActorPbrFrameUniforms,
     pub(super) shadow_uniforms: ActorPbrFrameUniforms,
 }
@@ -259,6 +261,7 @@ impl ViewmodelRenderer {
             weapon_base_slot: 0,
             muzzle_attachment_eye: None,
             shell_eject_attachment_eye: None,
+            molotov_wick_attachment_eye: None,
             shadow_tex,
             shadow_view,
             _dummy_shadow_tex: dummy_shadow_tex,
@@ -283,6 +286,7 @@ impl ViewmodelRenderer {
             prev_weapon_item: None,
             prev_left_handed: false,
             motion_reset_pending: true,
+            pose_blend: super::helpers::ViewmodelPoseBlend::default(),
             frame_uniforms,
             shadow_uniforms,
         }
@@ -291,6 +295,7 @@ impl ViewmodelRenderer {
     /// Resets previous-frame viewmodel bones/projection on camera cut or temporal reset.
     pub fn reset_motion_history(&mut self) {
         self.motion_reset_pending = true;
+        self.pose_blend.reset();
     }
 
     /// Returns `(cur_bones, prev_bones, cur_proj, prev_proj)` when the viewmodel rendered this frame.

@@ -7,7 +7,10 @@ use vibe_cs_source_assets::{NativeBoneTransform, NativePoseClass};
 
 use crate::camera::source_to_world;
 
-use super::math::{angle_delta_deg, gait_stride, smoothstep, wrap_deg};
+use super::math::{
+    PoseBlendState, angle_delta_deg, compose_skeleton, damp_exp, gait_stride, smoothstep,
+    update_action_and_blend, wrap_deg,
+};
 use super::pose_eval::evaluate_animgraph_pose;
 use super::{
     ActiveWeaponTracks, AnimRig, BODY_YAW_MAX_LEAD_DEG, BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC,
@@ -45,6 +48,8 @@ pub struct PlayerAnimState {
     pub last_live_pelvis_offset: f32,
     /// Replay tick at which `last_live_pelvis_offset` was rendered.
     pub last_live_pelvis_tick: f64,
+    pub pose_blend: PoseBlendState,
+    pub last_weapon_action_tag: u8,
 }
 
 impl PlayerAnimState {
@@ -65,6 +70,8 @@ impl PlayerAnimState {
             last_live_body_yaw: input.yaw,
             last_live_pelvis_offset: 0.0,
             last_live_pelvis_tick: f64::NEG_INFINITY,
+            pose_blend: PoseBlendState::default(),
+            last_weapon_action_tag: 0,
         }
     }
 }
@@ -213,10 +220,10 @@ impl PlayerAnimManager {
         } else {
             (0.0, 0.0, 0.0)
         };
-
         let horiz_speed = vx.hypot(vy);
-        let duck = smoothstep(0.0, 1.0, input.duck.clamp(0.0, 1.0));
-        state.smoothed_duck = duck;
+        let raw_duck = input.duck.clamp(0.0, 1.0);
+        state.smoothed_duck = if dt_clamped > 0.0 { damp_exp(state.smoothed_duck, raw_duck, 14.0, dt_clamped) } else { raw_duck };
+        let duck = smoothstep(0.0, 1.0, state.smoothed_duck);
 
         let weapon_entry = rig.resolve_weapon_entry(input.weapon_item, input.weapon_name);
         let pose_class = weapon_entry.map_or(NativePoseClass::Knife, |w| w.pose_class);
@@ -302,10 +309,13 @@ impl PlayerAnimManager {
             turn_action
         };
 
-        if desired_action != state.active_action {
-            state.active_action = desired_action;
-            state.action_start_tick = input.tick;
-        }
+        update_action_and_blend(
+            state,
+            desired_action,
+            input.weapon_action.as_ref().map(|w| &w.kind),
+            input.alive,
+            input.tick,
+        );
         let action_age = if input.alive {
             ((input.tick - state.action_start_tick) / safe_rate).max(0.0) as f32
         } else {
@@ -347,7 +357,7 @@ impl PlayerAnimManager {
         // Solve full Animgraph2 locomotion + stance + additive delta + weapon action + aim.
         let mut weapon_tracks = ActiveWeaponTracks::default();
         let mut emitted_events = Vec::new();
-        let (local_bones, world_bones) = evaluate_animgraph_pose(
+        let (mut local_bones, mut world_bones) = evaluate_animgraph_pose(
             rig,
             class_set,
             pose_class,
@@ -364,6 +374,9 @@ impl PlayerAnimManager {
             input.flinch,
             &mut weapon_tracks,
         );
+        if input.alive && state.pose_blend.apply(dt_clamped, &mut local_bones) {
+            world_bones = compose_skeleton(&rig.world_skeleton().parents, &local_bones);
+        }
 
         // Emit clip events when weapon action phase advances across event timestamps,
         // including CS2 fallback magazine-drop (0.16 pistol / 0.24 rifle) and bolt-cycle (0.375)

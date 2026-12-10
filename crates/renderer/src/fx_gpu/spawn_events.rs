@@ -254,7 +254,9 @@ impl CombatFxSystem {
                     ev.seed,
                 );
             }
-            GrenadeKind::Smoke | GrenadeKind::Molotov | GrenadeKind::Incendiary => {}
+            GrenadeKind::Molotov => self.spawn_molotov_detonate_fx(ev),
+            GrenadeKind::Incendiary => self.spawn_incendiary_detonate_fx(ev),
+            GrenadeKind::Smoke => self.spawn_smoke_detonate_fx(ev),
         }
     }
 

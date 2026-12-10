@@ -208,3 +208,22 @@ pub fn pov_muzzle_flash_light(
     }
     Some(light)
 }
+
+/// Builds the warm flickering POV point light for a held Molotov's burning cloth wick, pulled
+/// camera-side of the bottle neck so the player's gloves and bottle catch warm firelight.
+#[must_use]
+pub fn pov_molotov_wick_light(
+    wick_world: Vec3,
+    eye_world: Vec3,
+    time_sec: f32,
+) -> DynamicPointLight {
+    let light_pos = wick_world + (eye_world - wick_world) * 0.35 + Vec3::Y * 1.5;
+    let flicker =
+        0.84 + 0.16 * ((time_sec * 19.0).sin() * 0.6 + (time_sec * 37.0).cos() * 0.4);
+    DynamicPointLight {
+        position: light_pos,
+        radius: 68.0,
+        color: Vec3::new(1.0, 0.54, 0.16),
+        intensity: 2.3 * flicker,
+    }
+}

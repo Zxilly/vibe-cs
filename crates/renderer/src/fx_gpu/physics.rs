@@ -5,8 +5,7 @@ use super::{
     geometry::{c4_led_blink_pulse, hash01},
     types::{
         ActiveParticle, BreakableEvent, CASING_GRAVITY, CASING_SIM_HZ, DEBRIS_SIM_HZ, DebrisShard,
-        DynamicPointLight, FlyingGrenadeState, GrenadeKind, MagDropEvent, PlantedC4State,
-        RigidBodyProp, SheetId,
+        DynamicPointLight, MagDropEvent, PlantedC4State, RigidBodyProp, SheetId,
     },
 };
 use crate::decals_gpu::{SurfaceMaterialKind, WorldCollisionBvh};
@@ -134,45 +133,6 @@ impl CombatFxSystem {
                 seq_seed: s,
                 ..Default::default()
             });
-        }
-    }
-
-    /// Emits authentic CS2 fire-grenade ember/smoke trail particles (`GRENADE_TRAIL_CONFIG`:
-    /// 48 Hz, life 0.25s, min speed 16 u/s) instead of an invented team-colored ribbon strip.
-    pub(super) fn emit_grenade_trail_embers(&mut self, flying: &[FlyingGrenadeState], dt: f32) {
-        const TRAIL_STEP: f32 = 1.0 / 48.0;
-        if dt <= 0.0 {
-            return;
-        }
-        self.trail_accum = (self.trail_accum + dt).min(0.12);
-        while self.trail_accum >= TRAIL_STEP {
-            self.trail_accum -= TRAIL_STEP;
-            for g in flying {
-                if !matches!(g.kind, GrenadeKind::Molotov | GrenadeKind::Incendiary) {
-                    continue;
-                }
-                if g.velocity_world.length_squared() < 16.0 * 16.0 {
-                    continue;
-                }
-                let s = (g.id as u32) ^ ((self.sim_time_sec * 1000.0) as u32);
-                self.particles.push(ActiveParticle {
-                    pos: g.position_world,
-                    vel: -g.velocity_world * 0.08 + Vec3::Y * (12.0 + hash01(s) * 10.0),
-                    gravity: -8.0,
-                    drag: 3.0,
-                    life: 0.25,
-                    size_start: 3.5,
-                    size_end: 8.0,
-                    roll: hash01(s ^ 3) * std::f32::consts::TAU,
-                    spin: (hash01(s ^ 5) - 0.5) * 4.0,
-                    color: [2.4, 0.95, 0.25, 0.78],
-                    sheet: SheetId::HeFlame,
-                    additive: true,
-                    soft_depth: 6.0,
-                    seq_seed: s,
-                    ..Default::default()
-                });
-            }
         }
     }
 

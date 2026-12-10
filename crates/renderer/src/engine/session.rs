@@ -76,6 +76,9 @@ pub struct ViewportSession {
     pub(super) pov_muzzle_fx_world: Option<glam::Vec3>,
     /// Previous frame's first-person `weapon_eject` / `shell_eject` attachment in FOV-matched world space.
     pub(super) pov_eject_world: Option<glam::Mat4>,
+    /// Previous frame's held Molotov wick position in world space (light) and FOV-matched FX space (flame).
+    pub(super) pov_molotov_wick_world: Option<glam::Vec3>,
+    pub(super) pov_molotov_wick_fx_world: Option<glam::Vec3>,
     pub(super) vm_action: ViewmodelActionState,
     pub(super) vm_clock: ViewmodelClock,
     /// Last seen `(active item, active weapon entity, alive)` per third-person player for `Deploy`.
@@ -176,6 +179,8 @@ impl ViewportSession {
             pov_muzzle_world: None,
             pov_muzzle_fx_world: None,
             pov_eject_world: None,
+            pov_molotov_wick_world: None,
+            pov_molotov_wick_fx_world: None,
             vm_action: ViewmodelActionState::default(),
             vm_clock: ViewmodelClock::default(),
             third_person_loadout: HashMap::new(),

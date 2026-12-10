@@ -23,7 +23,7 @@ use glam::{Mat4, Vec4};
 pub use self::motion::{
     CL_BOBAMT_LAT, CL_BOBAMT_VERT, CL_BOBCYCLE, CL_BOBUP, CS2_EYE_HEIGHT_DUCKED, CS2_EYE_HEIGHT_STANDING,
     ViewmodelMotionInput, ViewmodelMotionState, WEAPON_RECOIL_SCALE, cs2_bob_phase, cs2_duck_eye_height,
-    cs2_viewmodel_bob, pov_muzzle_flash_light,
+    cs2_viewmodel_bob, pov_molotov_wick_light, pov_muzzle_flash_light,
 };
 pub use self::optics::{
     PovFlashMode, PovOverlayState, PovWeaponOptics, PovZoomTransition, ViewmodelBobAndSway,
@@ -51,6 +51,7 @@ pub const ITEM_G3SG1: u16 = 11;
 pub const ITEM_SCAR20: u16 = 38;
 pub const ITEM_SG553: u16 = 39;
 pub const ITEM_SSG08: u16 = 40;
+pub const ITEM_MOLOTOV: u16 = 46;
 
 /// Maps Source 2 viewmodel space (+X forward, +Y left, +Z up) into camera eye space (-Z, -X, +Y).
 pub const SOURCE_TO_EYE_MAT: Mat4 = Mat4::from_cols(

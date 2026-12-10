@@ -19,6 +19,7 @@
 
 mod casings;
 mod geometry;
+mod grenade_fx;
 mod he_blast;
 mod physics;
 mod pipeline;
@@ -33,6 +34,10 @@ mod types;
 mod tests;
 #[cfg(test)]
 mod tests_casings;
+#[cfg(test)]
+mod tests_grenades;
+
+use std::collections::HashMap;
 
 use glam::Vec3;
 use vibe_cs_source_assets::{NativeUtilitySprites, ParticleProfiles};
@@ -86,10 +91,13 @@ pub struct CombatFxSystem {
     casing_accum: f32,
     debris_accum: f32,
     trail_accum: f32,
+    molotov_wick_accum: f32,
     particles: Vec<ActiveParticle>,
     casings_and_mags: Vec<RigidBodyProp>,
     debris_shards: Vec<DebrisShard>,
     flying_grenades: Vec<FlyingGrenadeState>,
+    prev_grenade_vel: HashMap<u64, Vec3>,
+    last_bounce_time: HashMap<u64, f32>,
     planted_c4: Option<PlantedC4State>,
     tracers: Vec<TracerInput>,
     point_lights: Vec<DynamicPointLight>,
@@ -212,10 +220,13 @@ impl CombatFxSystem {
             casing_accum: 0.0,
             debris_accum: 0.0,
             trail_accum: 0.0,
+            molotov_wick_accum: 0.0,
             particles: Vec::with_capacity(512),
             casings_and_mags: Vec::with_capacity(128),
             debris_shards: Vec::with_capacity(192),
             flying_grenades: Vec::new(),
+            prev_grenade_vel: HashMap::new(),
+            last_bounce_time: HashMap::new(),
             planted_c4: None,
             tracers: Vec::with_capacity(32),
             point_lights: Vec::with_capacity(16),
@@ -237,12 +248,15 @@ impl CombatFxSystem {
         self.casings_and_mags.clear();
         self.debris_shards.clear();
         self.flying_grenades.clear();
+        self.prev_grenade_vel.clear();
+        self.last_bounce_time.clear();
         self.planted_c4 = None;
         self.tracers.clear();
         self.point_lights.clear();
         self.casing_accum = 0.0;
         self.debris_accum = 0.0;
         self.trail_accum = 0.0;
+        self.molotov_wick_accum = 0.0;
         self.sim_time_sec = 0.0;
     }
 
@@ -328,9 +342,11 @@ impl CombatFxSystem {
             }
         }
 
-        // 2) Update flying grenades, fire-grenade ember trails, and deterministic bullet tracers.
+        // 2) Update flying grenades, bounce sparks, fire-grenade trails/lights, POV wick flame & tracers.
+        self.detect_grenade_bounces(&input.flying_grenades, bvh);
         self.flying_grenades.clone_from(&input.flying_grenades);
         self.emit_grenade_trail_embers(&input.flying_grenades, dt);
+        self.emit_pov_molotov_wick_flame(input.pov_molotov_wick_world, dt);
         self.tracers.clone_from(&input.tracers);
 
         // 3) Update planted C4 state & accelerating CS2 LED blink light.

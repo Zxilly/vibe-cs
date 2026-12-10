@@ -126,3 +126,38 @@ fn pov_muzzle_flash_light_is_short_lived_warm_and_pulled_toward_eye() {
     assert!(pov_muzzle_flash_light(muzzle, eye, 0.2, false, false).is_none());
     assert!(pov_muzzle_flash_light(muzzle, eye, -0.01, false, false).is_none());
 }
+
+#[test]
+fn pov_molotov_wick_light_and_viewmodel_branch_crossfade() {
+    use super::helpers::ViewmodelPoseBlend;
+    use super::pov_molotov_wick_light;
+    use vibe_cs_source_assets::NativeBoneTransform;
+
+    let eye = Vec3::new(0.0, 64.0, 0.0);
+    let wick = Vec3::new(14.0, 58.0, -18.0);
+    let light = pov_molotov_wick_light(wick, eye, 0.5);
+    assert!(light.color.x > light.color.z && light.intensity > 1.0);
+    assert!((light.position - wick).dot(eye - wick) > 0.0);
+
+    let mut blend = ViewmodelPoseBlend::default();
+    let mut cur = vec![NativeBoneTransform {
+        translation: [0.0, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: 1.0,
+    }];
+    blend.apply(Some(46), "pullpin", 1.0, &mut cur);
+    let mut target = vec![NativeBoneTransform {
+        translation: [10.0, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: 1.0,
+    }];
+    blend.apply(Some(46), "throw_overhand", 1.03, &mut target);
+    assert!(target[0].translation[0] > 0.5 && target[0].translation[0] < 9.5);
+    let mut switched = vec![NativeBoneTransform {
+        translation: [20.0, 0.0, 0.0],
+        rotation: [0.0, 0.0, 0.0, 1.0],
+        scale: 1.0,
+    }];
+    blend.apply(Some(7), "draw", 1.04, &mut switched);
+    assert!((switched[0].translation[0] - 20.0).abs() < 1e-4);
+}

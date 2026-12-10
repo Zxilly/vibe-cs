@@ -268,13 +268,9 @@ fn sample_utility(
     if projectile.flying
         && let Some(next) = following
     {
-        state.position = lerp_vec(projectile.position, next.position, bracket.alpha);
-        if bracket.seconds > 1e-4 {
-            state.velocity = Some(std::array::from_fn(|axis| {
-                ((f64::from(next.position[axis]) - f64::from(projectile.position[axis]))
-                    / bracket.seconds) as f32
-            }));
-        }
+        let (pos, vel) = bracket.projectile_ballistic(projectile, next);
+        state.position = pos;
+        state.velocity = vel;
     }
     if let Some(field) = projectile
         .smoke

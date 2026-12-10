@@ -11,9 +11,11 @@ use crate::{
         CombatFrameInput, FlyingGrenadeState, GrenadeKind, MagDropEvent, PlantedC4State,
         TracerInput,
     },
-    scene::{RenderCombatEvent, SceneFrameSnapshot, active_pov_player},
+    scene::{RenderCombatEvent, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def},
     shadows_gpu::{DynamicPointLight as ShadowPointLight, ShadowSmokeSphere},
-    viewmodel_gpu::{pov_muzzle_flash_light, solve_pov_eye_height},
+    viewmodel_gpu::{
+        ITEM_MOLOTOV, pov_molotov_wick_light, pov_muzzle_flash_light, solve_pov_eye_height,
+    },
     smoke_gpu::{
         SmokeBlastHole, SmokeBulletTunnel, SmokeCloudInput, SmokeTeam,
     },
@@ -236,6 +238,13 @@ impl NativeSceneEngine {
             &mut session.shattered_props,
         );
         combat_input.flying_grenades = flying_grenades;
+        let pov_molotov = pov_held_molotov_wick(
+            session.camera.mode,
+            snapshot,
+            session.pov_molotov_wick_world,
+            session.pov_molotov_wick_fx_world,
+        );
+        combat_input.pov_molotov_wick_world = pov_molotov.map(|(_, fx_pos, _)| fx_pos);
 
         // Deterministic CS2 flying bullet tracers anchored to weapon muzzles (never eye center).
         if snapshot.show_utilities && !snapshot.tracers.is_empty() {
@@ -335,6 +344,9 @@ impl NativeSceneEngine {
         if let Some(light) = pov_muzzle_light(session.camera.mode, snapshot, session.pov_muzzle_world) {
             combined_point_lights.push(light);
         }
+        if let Some((wick_world, _, eye_world)) = pov_molotov {
+            combined_point_lights.push(pov_molotov_wick_light(wick_world, eye_world, elapsed_sec));
+        }
 
         VfxStageOutput {
             smoke_shadow_spheres,
@@ -380,4 +392,34 @@ fn pov_muzzle_light(
     let suppressed = silenced || name.contains("silencer") || name.contains("mp5sd");
     let bolt_action = name.contains("awp") || name.contains("ssg08");
     pov_muzzle_flash_light(muzzle, eye, age_sec, suppressed, bolt_action)
+}
+
+/// Returns `(wick_world, wick_fx_world, eye_world)` when the active POV player is alive and
+/// holding a T Molotov (`ITEM_MOLOTOV`), so its burning cloth wick emits flame & firelight.
+fn pov_held_molotov_wick(
+    mode: CameraMode,
+    snapshot: &SceneFrameSnapshot,
+    wick_world: Option<Vec3>,
+    wick_fx_world: Option<Vec3>,
+) -> Option<(Vec3, Vec3, Vec3)> {
+    let pov = active_pov_player(mode, snapshot)?;
+    if !pov.alive {
+        return None;
+    }
+    let item = pov
+        .weapon_item_def
+        .and_then(|v| u16::try_from(v).ok())
+        .or_else(|| pov.weapon.as_deref().and_then(weapon_name_to_item_def));
+    if item != Some(ITEM_MOLOTOV) {
+        return None;
+    }
+    let eye = source_to_world(pov.position) + Vec3::Y * solve_pov_eye_height(pov.duck, pov.eye_offset_z);
+    let fwd = source_angles_to_forward(pov.yaw, pov.pitch);
+    let right = fwd.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(fwd).normalize_or_zero();
+    let hand = if pov.left_handed { -1.0 } else { 1.0 };
+    let fallback = eye + fwd * 18.0 + right * (6.0 * hand) - up * 4.5;
+    let light_pos = wick_world.unwrap_or(fallback);
+    let fx_pos = wick_fx_world.unwrap_or(fallback);
+    Some((light_pos, fx_pos, eye))
 }

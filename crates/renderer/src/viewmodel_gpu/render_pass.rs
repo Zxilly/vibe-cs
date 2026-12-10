@@ -13,11 +13,11 @@ use crate::{
 
 use super::helpers::{
     compose_skeleton, draw_model_color, draw_model_depth, find_secondary, map_model_bones,
-    ortho_rh, rifle_sight_shift, sample_track_frame, sample_viewmodel_skeleton,
-    transform_aabb_min_max,
+    ortho_rh, resolve_molotov_wick_eye, rifle_sight_shift, sample_track_frame,
+    sample_viewmodel_skeleton, transform_aabb_min_max,
 };
 use super::{
-    CLASSIC_VIEWMODEL_PROFILE, SOURCE_TO_EYE_MAT, VIEWMODEL_FAR, VIEWMODEL_NEAR,
+    CLASSIC_VIEWMODEL_PROFILE, ITEM_MOLOTOV, SOURCE_TO_EYE_MAT, VIEWMODEL_FAR, VIEWMODEL_NEAR,
     VIEWMODEL_SHADOW_EDGE, Vec4, ViewmodelBobAndSway, ViewmodelFrameInput, ViewmodelProfile,
     ViewmodelRenderer,
 };
@@ -38,7 +38,9 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
         self.visible = false;
         self.muzzle_attachment_eye = None;
         self.shell_eject_attachment_eye = None;
+        self.molotov_wick_attachment_eye = None;
         if input.hide_viewmodel {
+            self.pose_blend.reset();
             return false;
         }
         let Some(vm_skel) = kit.viewmodel_skeleton() else {
@@ -75,19 +77,20 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
             input.idle_age_sec,
         );
 
-        // Apply AUG/SG553 ironsight shift when aiming down sight.
+        // Apply AUG/SG553 ironsight shift and short branch crossfade (eliminates 1-frame pops).
         if input.ironsight > 0.01
-            && let Some(item) = input.weapon_item
-            && let Some(shift) = rifle_sight_shift(item)
+            && let Some(shift) = input.weapon_item.and_then(rifle_sight_shift)
         {
             for (i, parent) in vm_skel.parents.iter().enumerate() {
                 if parent.is_none() {
-                    vm_local[i].translation[0] += shift[0] * input.ironsight;
-                    vm_local[i].translation[1] += shift[1] * input.ironsight;
-                    vm_local[i].translation[2] += shift[2] * input.ironsight;
+                    for (dst, s) in vm_local[i].translation.iter_mut().zip(shift) {
+                        *dst += s * input.ironsight;
+                    }
                 }
             }
         }
+        self.pose_blend
+            .apply(input.weapon_item, input.action_branch, input.idle_age_sec, &mut vm_local);
 
         let vm_world = compose_skeleton(&vm_skel.parents, &vm_local);
 
@@ -172,6 +175,10 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
             self.shell_eject_attachment_eye = wpn
                 .world_attachment_matrix("weapon_eject", &wpn_world, wpn_root_eye)
                 .or_else(|| wpn.world_attachment_matrix("shell_eject", &wpn_world, wpn_root_eye));
+            if input.weapon_item == Some(ITEM_MOLOTOV) {
+                self.molotov_wick_attachment_eye =
+                    Some(resolve_molotov_wick_eye(wpn, &wpn_world, wpn_root_eye));
+            }
 
             for (mw, inv) in wpn_world.iter().zip(&wpn.inverse_binds) {
                 self.bone_scratch
@@ -206,11 +213,7 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
             .write_buffer(&self.skin_buf, 0, bytemuck::cast_slice(&self.bone_scratch));
 
         // Compute viewmodel perspective projection and texel-snapped 2048x2048 sun shadow projection.
-        let h_fov = if input.profile.fov > 1.0 && input.profile.fov < 179.0 {
-            input.profile.fov
-        } else {
-            CLASSIC_VIEWMODEL_PROFILE.fov
-        };
+        let h_fov = if (1.0..179.0).contains(&input.profile.fov) { input.profile.fov } else { CLASSIC_VIEWMODEL_PROFILE.fov };
         let v_fov_rad = source_horizontal_to_vertical_fov_deg(h_fov).to_radians();
         let proj = perspective_rh(v_fov_rad, aspect.max(0.05), VIEWMODEL_NEAR, VIEWMODEL_FAR);
 
@@ -219,11 +222,7 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
             || self.prev_weapon_item != input.weapon_item
             || self.prev_left_handed != input.left_handed;
         self.motion_reset_pending = false;
-        let prev_slice: &[[[f32; 4]; 4]] = if reset_vm {
-            &self.bone_scratch
-        } else {
-            &self.prev_bones
-        };
+        let prev_slice: &[[[f32; 4]; 4]] = if reset_vm { &self.bone_scratch } else { &self.prev_bones };
         gpu.queue
             .write_buffer(&self.prev_skin_buf, 0, bytemuck::cast_slice(prev_slice));
         self.cur_proj = proj;
@@ -449,11 +448,7 @@ pub fn compute_viewmodel_sun_shadow_matrix(
 ) -> (Mat4, f32) {
     let cam_rot = Mat3::from_mat4(camera_to_world);
     let sun_eye = (cam_rot.transpose() * sun_dir_world).normalize_or_zero();
-    let up_ref = if sun_eye.y.abs() > 0.99 {
-        Vec3::X
-    } else {
-        Vec3::Y
-    };
+    let up_ref = if sun_eye.y.abs() > 0.99 { Vec3::X } else { Vec3::Y };
     let right = up_ref.cross(sun_eye).normalize_or_zero();
     let up = sun_eye.cross(right).normalize_or_zero();
     let light_to_eye = Mat3::from_cols(right, up, sun_eye);

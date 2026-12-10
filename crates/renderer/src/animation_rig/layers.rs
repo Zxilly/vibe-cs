@@ -123,17 +123,22 @@ pub(super) fn apply_weapon_action(
             apply_named_world_weapon_action(rig, local, weapon, branch, &held, out_tracks);
         }
         WeaponActionKind::GrenadeThrow { underhand } => {
-            let branch = if duck > CROUCH_THRESHOLD {
+            let candidates: &[&str] = if duck > CROUCH_THRESHOLD {
                 if *underhand {
-                    "crouch_throw_near"
+                    &["crouch_throw_near", "throw_underhand", "throw"]
                 } else {
-                    "crouch_throw_far"
+                    &["crouch_throw_far", "throw_overhand", "throw"]
                 }
             } else if *underhand {
-                "throw_underhand"
+                &["throw_underhand", "throw"]
             } else {
-                "throw_overhand"
+                &["throw_overhand", "throw"]
             };
+            let branch = candidates
+                .iter()
+                .copied()
+                .find(|name| weapon.world_actions.contains_key(*name))
+                .unwrap_or(candidates[0]);
             apply_named_world_weapon_action(rig, local, weapon, branch, action, out_tracks);
         }
         WeaponActionKind::KnifeSlash {

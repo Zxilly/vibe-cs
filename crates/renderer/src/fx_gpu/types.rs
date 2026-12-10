@@ -197,6 +197,8 @@ pub struct CombatFrameInput {
     pub flying_grenades: Vec<FlyingGrenadeState>,
     pub planted_c4: Option<PlantedC4State>,
     pub tracers: Vec<TracerInput>,
+    /// FOV-matched world position of the POV player's held Molotov bottle-neck wick (when active).
+    pub pov_molotov_wick_world: Option<Vec3>,
 }
 
 /// Camera & lighting parameters for rendering FX particles and 3D projectiles/debris.

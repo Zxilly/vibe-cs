@@ -345,23 +345,26 @@ impl NativeSceneEngine {
             });
         }
 
-        // Queue flying grenades using their real CS2 VPK world models (opaque PBR + CSM shadow +
-        // per-object motion vectors in `actor-motion-3p`) instead of a procedural cylinder.
+        // Queue flying grenades AND resting active canisters (smoke/decoy) using their real CS2
+        // VPK world models (opaque PBR + CSM shadow + per-object motion vectors in `actor-motion-3p`).
         if snapshot.show_utilities {
             for (u_idx, util) in snapshot.utilities.iter().enumerate() {
-                if !util.flying {
+                let kind_lower = util.kind.to_ascii_lowercase();
+                let is_smoke = kind_lower.contains("smoke");
+                let is_decoy = kind_lower.contains("decoy");
+                let is_molotov = kind_lower.contains("molo");
+                if !util.flying && (!(is_smoke || is_decoy) || util.alpha <= 0.02) {
                     continue;
                 }
-                let kind_lower = util.kind.to_ascii_lowercase();
-                let (w_name, item_def) = if kind_lower.contains("smoke") {
+                let (w_name, item_def) = if is_smoke {
                     ("weapon_smokegrenade", 45u32)
                 } else if kind_lower.contains("flash") {
                     ("weapon_flashbang", 43u32)
-                } else if kind_lower.contains("molo") {
+                } else if is_molotov {
                     ("weapon_molotov", 46u32)
                 } else if kind_lower.contains("inc") {
                     ("weapon_incgrenade", 48u32)
-                } else if kind_lower.contains("decoy") {
+                } else if is_decoy {
                     ("weapon_decoy", 47u32)
                 } else {
                     ("weapon_hegrenade", 44u32)
@@ -377,34 +380,100 @@ impl NativeSceneEngine {
                     false,
                 ) && let Some(g_model) = self.resolve_model_ref(&g_ref)
                 {
-                    let angles = util.velocity.map_or([0.0, 0.0, 0.0], |v| {
-                        let horiz = v[0].hypot(v[1]);
-                        if horiz > 1.0 || v[2].abs() > 1.0 {
-                            [
-                                (-v[2]).atan2(horiz).to_degrees(),
-                                v[1].atan2(v[0]).to_degrees(),
-                                0.0,
-                            ]
-                        } else {
-                            [0.0, 0.0, 0.0]
-                        }
-                    });
-                    let mat =
-                        dropped_weapon_world_matrix(util.position, angles, g_model.attach_inv_bind);
+                    let uid = util.id.as_deref().map_or(u_idx as u64 + 1, hash_u64);
+                    let angles = grenade_tumble_angles_deg(
+                        util.velocity,
+                        util.age_sec,
+                        uid,
+                        util.flying,
+                        is_molotov,
+                    );
+                    let pos = if util.flying {
+                        util.position
+                    } else {
+                        [util.position[0], util.position[1], util.position[2] + 1.6]
+                    };
+                    let mat = dropped_weapon_world_matrix(pos, angles, g_model.attach_inv_bind);
                     let bone_count = g_model.bone_names.len().max(1);
                     let base_slot = self.actor_bones_scratch.len() as u32;
                     for _ in 0..bone_count {
                         self.actor_bones_scratch.push(mat.to_cols_array_2d());
                     }
-                    let uid = util.id.as_deref().map_or(u_idx as u64 + 1, hash_u64);
                     queued_draws.push(QueuedCosmetic {
                         model: g_ref,
                         base_slot,
                         bone_count: bone_count as u32,
-                        entity_key: hash_u64(&("flying-grenade", uid)),
+                        entity_key: hash_u64(&("world-grenade", uid)),
                     });
                 }
             }
         }
+    }
+}
+
+/// Computes deterministic CS2-style grenade tumble orientation `[pitch, yaw, roll]` in Source
+/// degrees for flying throws and resting floor canisters (never snapping upright `[0, 0, 0]`).
+pub(super) fn grenade_tumble_angles_deg(
+    velocity: Option<[f32; 3]>,
+    age_sec: f32,
+    uid: u64,
+    flying: bool,
+    is_bottle: bool,
+) -> [f32; 3] {
+    let h1 = ((uid.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) as f32) / (u32::MAX as f32);
+    let h2 = ((uid.wrapping_mul(0xBF58_476D_1CE4_E5B9) >> 32) as f32) / (u32::MAX as f32);
+    let h3 = ((uid.wrapping_mul(0x94D0_49BB_1331_11EB) >> 32) as f32) / (u32::MAX as f32);
+    let seed_yaw = h1 * 360.0 - 180.0;
+    if !flying {
+        // Deployed smoke / active decoy canisters lie horizontally on their side on the floor.
+        return [88.0 + (h2 - 0.5) * 6.0, seed_yaw, (h3 - 0.5) * 18.0];
+    }
+    let vel = velocity.unwrap_or([0.0; 3]);
+    let horiz = vel[0].hypot(vel[1]);
+    let speed = horiz.hypot(vel[2]);
+    let heading_yaw = if horiz > 12.0 {
+        vel[1].atan2(vel[0]).to_degrees()
+    } else {
+        seed_yaw
+    };
+    let t = age_sec.max(0.0);
+    // Damped spin rate so fast throws tumble dynamically and slow rolling grenades settle down.
+    let spin_scale = (speed / 240.0).clamp(0.18, 1.15);
+    let pitch_rate = if is_bottle {
+        310.0 + h2 * 160.0
+    } else {
+        410.0 + h2 * 220.0
+    };
+    let yaw_rate = (h1 - 0.5) * if is_bottle { 260.0 } else { 420.0 };
+    let roll_rate = if is_bottle {
+        170.0 + h3 * 130.0
+    } else {
+        290.0 + h3 * 200.0
+    };
+    let pitch_base = if speed > 12.0 {
+        (-vel[2]).atan2(horiz.max(1.0)).to_degrees() * 0.35
+    } else {
+        76.0
+    };
+    [
+        (pitch_base + t * pitch_rate * spin_scale).rem_euclid(360.0),
+        (heading_yaw + t * yaw_rate * spin_scale).rem_euclid(360.0) - 180.0,
+        (h3 * 120.0 + t * roll_rate * spin_scale).rem_euclid(360.0),
+    ]
+}
+
+#[cfg(test)]
+mod grenade_tumble_tests {
+    use super::grenade_tumble_angles_deg;
+
+    #[test]
+    fn flying_grenades_tumble_and_resting_canisters_lie_horizontal() {
+        let a0 = grenade_tumble_angles_deg(Some([320.0, 40.0, 80.0]), 0.10, 42, true, false);
+        let a1 = grenade_tumble_angles_deg(Some([320.0, 40.0, 80.0]), 0.35, 42, true, false);
+        assert!((a1[0] - a0[0]).abs() > 15.0 && (a1[2] - a0[2]).abs() > 15.0);
+        let slow = grenade_tumble_angles_deg(Some([2.0, 1.0, 0.0]), 0.50, 42, true, false);
+        assert!(slow[0].abs() > 1.0 || slow[2].abs() > 1.0, "must not snap upright");
+        let rest = grenade_tumble_angles_deg(None, 2.0, 42, false, false);
+        assert!((rest[0] - 88.0).abs() <= 4.0, "resting canister lies horizontally");
     }
 }

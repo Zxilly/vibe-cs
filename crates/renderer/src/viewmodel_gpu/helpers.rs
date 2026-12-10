@@ -249,6 +249,120 @@ pub(super) fn smoothstep01(t: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+/// Short local-bone SLERP/LERP crossfade for first-person viewmodel branch transitions
+/// (`draw` -> `idle`, `shoot` -> `idle`, `pullpin` -> `throwcharge` -> `throw_*`).
+#[derive(Debug, Default)]
+pub(super) struct ViewmodelPoseBlend {
+    last_weapon: Option<u16>,
+    last_branch: String,
+    last_clock_sec: f32,
+    last_local: Vec<NativeBoneTransform>,
+    from_local: Option<Vec<NativeBoneTransform>>,
+    elapsed_sec: f32,
+    duration_sec: f32,
+}
+
+impl ViewmodelPoseBlend {
+    pub(super) fn reset(&mut self) {
+        self.last_weapon = None;
+        self.last_branch.clear();
+        self.last_local.clear();
+        self.from_local = None;
+        self.elapsed_sec = 0.0;
+        self.duration_sec = 0.0;
+    }
+
+    pub(super) fn apply(
+        &mut self,
+        weapon_item: Option<u16>,
+        branch: &str,
+        clock_sec: f32,
+        local: &mut [NativeBoneTransform],
+    ) {
+        let dt = clock_sec - self.last_clock_sec;
+        let hard_cut = self.last_weapon != weapon_item
+            || self.last_local.len() != local.len()
+            || !dt.is_finite()
+            || dt < -0.02
+            || dt > 0.5;
+        if hard_cut {
+            self.from_local = None;
+            self.elapsed_sec = 0.0;
+            self.duration_sec = 0.0;
+        } else if self.last_branch != branch {
+            let dur = if branch.starts_with("shoot")
+                || branch.starts_with("throw_")
+                || branch.contains("slash")
+                || branch.contains("stab")
+            {
+                0.065
+            } else {
+                0.085
+            };
+            self.from_local = Some(self.last_local.clone());
+            self.elapsed_sec = 0.0;
+            self.duration_sec = dur;
+        }
+
+        if let Some(from) = self.from_local.as_deref()
+            && from.len() == local.len()
+            && self.duration_sec > 1e-3
+        {
+            self.elapsed_sec += dt.max(0.0);
+            let raw_t = self.elapsed_sec / self.duration_sec;
+            if raw_t >= 1.0 {
+                self.from_local = None;
+            } else {
+                let w = smoothstep01(raw_t.clamp(0.0, 1.0));
+                for (dst, src) in local.iter_mut().zip(from) {
+                    let q0 = Quat::from_array(src.rotation).normalize();
+                    let mut q1 = Quat::from_array(dst.rotation).normalize();
+                    if q0.dot(q1) < 0.0 {
+                        q1 = -q1;
+                    }
+                    dst.rotation = q0.slerp(q1, w).to_array();
+                    for axis in 0..3 {
+                        dst.translation[axis] =
+                            src.translation[axis] + (dst.translation[axis] - src.translation[axis]) * w;
+                    }
+                    dst.scale = src.scale + (dst.scale - src.scale) * w;
+                }
+            }
+        }
+
+        self.last_weapon = weapon_item;
+        if self.last_branch != branch {
+            self.last_branch.clear();
+            self.last_branch.push_str(branch);
+        }
+        self.last_clock_sec = clock_sec;
+        self.last_local.clear();
+        self.last_local.extend_from_slice(local);
+    }
+}
+
+/// Resolves the eye-space transform of a held Molotov's lit bottle-neck wick attachment, falling
+/// back to the top-center of the weapon's local bounding box when no named attachment is authored.
+pub(super) fn resolve_molotov_wick_eye(
+    wpn: &GpuCosmeticModel,
+    wpn_world: &[Mat4],
+    wpn_root_eye: Mat4,
+) -> Mat4 {
+    for name in ["wick", "flame", "fire", "molotov_fire", "lighter", "muzzle_flash"] {
+        if let Some(mat) = wpn.world_attachment_matrix(name, wpn_world, wpn_root_eye) {
+            return mat;
+        }
+    }
+    let tip_local = Vec3::new(
+        f32::midpoint(wpn.local_bounds_min.x, wpn.local_bounds_max.x),
+        f32::midpoint(wpn.local_bounds_min.y, wpn.local_bounds_max.y),
+        wpn.local_bounds_max.z,
+    );
+    let root = wpn_root_eye * wpn_world.first().copied().unwrap_or(Mat4::IDENTITY);
+    let tip_eye = root.transform_point3(tip_local);
+    Mat4::from_translation(tip_eye)
+}
+
 pub(super) fn create_1x1_rgba(device: &wgpu::Device, queue: &wgpu::Queue, px: [u8; 4]) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("pov-fallback-1x1"),

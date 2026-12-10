@@ -2,7 +2,7 @@ use glam::Vec3;
 
 use super::{
     CombatFxSystem,
-    geometry::{hash01, ortho_basis, range_sample},
+    geometry::{hash01, ortho_basis, profile_drag, profile_gravity_y, range_sample, vpcf_drag},
     types::{ActiveParticle, DynamicPointLight, FireEvent, ImpactEvent, SheetId},
 };
 use crate::decals_gpu::SurfaceMaterialKind;
@@ -245,7 +245,12 @@ impl CombatFxSystem {
                 }
             }
             SurfaceMaterialKind::Glass => {
-                // Sparkling glass shards + crisp white glint.
+                // Sparkling glass shards + crisp white glint. Motion/lifetime follow
+                // `particles/impact_fx/impact_glass_child_bits.vpcf_c` (`C_OP_BasicMovement`
+                // `m_Gravity` z=-400 / `m_fDrag` 0.05, `C_INIT_InitFloat` life 0.5 s).
+                let glass = self.profiles.get("impactGlassBits");
+                let glass_gravity = profile_gravity_y(glass, 400.0);
+                let glass_drag = profile_drag(glass, vpcf_drag(0.05));
                 for i in 0..6u32 {
                     let s = ev.seed.wrapping_add(i * 37);
                     let dir = (n + t * ((hash01(s) - 0.5) * 1.4) + b * ((hash01(s ^ 3) - 0.5) * 1.4))
@@ -253,9 +258,9 @@ impl CombatFxSystem {
                     self.particles.push(ActiveParticle {
                         pos: ev.end_world + n * 1.5,
                         vel: dir * (80.0 + hash01(s ^ 5) * 110.0),
-                        gravity: 340.0,
-                        drag: 0.8,
-                        life: 0.38 + hash01(s ^ 7) * 0.2,
+                        gravity: glass_gravity,
+                        drag: glass_drag,
+                        life: range_sample(glass.and_then(|p| p.life), [0.5, 0.5], s ^ 7),
                         size_start: 3.4,
                         size_end: 2.2,
                         roll: hash01(s ^ 9) * std::f32::consts::TAU,

@@ -36,6 +36,8 @@ mod tests;
 mod tests_casings;
 #[cfg(test)]
 mod tests_grenades;
+#[cfg(test)]
+mod tests_he_vpcf;
 
 use std::collections::HashMap;
 

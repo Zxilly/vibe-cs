@@ -177,4 +177,39 @@ fn loads_installed_native_utility_sprites() {
             .distance_alpha
             .is_some()
     );
+
+    // Wave 4B child systems: exact authored values consumed by renderer fallbacks.
+    let profile = |id: &str| sprites.particles.get(id).unwrap();
+    // explosion_hegrenade_brief_debris: InitFloat life/radius, RandomColor, VelocityRandom, BasicMovement.
+    let debris = profile("heBriefDebris");
+    assert_eq!(debris.max_particles, Some(9));
+    assert_eq!(debris.life, Some([0.25, 0.5]));
+    assert_eq!(debris.radius, Some([2.0, 3.0]));
+    assert_eq!(debris.color, Some([[160.0; 3], [96.0; 3]]));
+    assert_eq!(debris.gravity, Some([0.0, 0.0, -500.0]));
+    assert_eq!(debris.velocity, Some([[-300.0, -300.0, 100.0], [300.0, 300.0, 600.0]]));
+    // explosion_hegrenade_brief_smoke_ground: RingWave speed, InterpolateRadius, BasicMovement drag.
+    let ground = profile("heBriefSmokeGround");
+    assert_eq!(ground.max_particles, Some(4));
+    assert_eq!(ground.life, Some([0.75, 3.0]));
+    assert_eq!(ground.radius, Some([56.25, 112.5]));
+    assert_eq!(ground.alpha, Some([0.811_765, 0.874_51]));
+    assert_eq!(ground.color, Some([[223.0; 3], [223.0; 3]]));
+    assert_eq!(ground.growth, Some([0.333, 1.0, 0.8125]));
+    assert_eq!(ground.speed, Some([25.0, 200.0]));
+    assert_eq!(ground.drag, Some(0.1));
+    let embers = profile("heBriefEmbers");
+    assert_eq!((embers.max_particles, embers.gravity), (Some(16), Some([0.0, 0.0, -250.0])));
+    let blasts = profile("heBriefSmokeBlasts");
+    assert_eq!((blasts.max_particles, blasts.radius), (Some(1), Some([30.0, 60.0])));
+    let molotov_embers = profile("molotovEmbers");
+    assert_eq!(molotov_embers.max_particles, Some(200));
+    assert_eq!(molotov_embers.life, Some([1.5, 2.0]));
+    assert_eq!(molotov_embers.gravity, Some([0.0, 0.0, 35.0]));
+    assert_eq!(profile("molotovBase").radius, Some([25.0, 25.0]));
+    assert_eq!(profile("molotovEndSmoke").max_particles, Some(65));
+    assert_eq!(profile("incendiaryNapalm").max_particles, Some(900));
+    assert_eq!(profile("impactGlassBits").gravity, Some([0.0, 0.0, -400.0]));
+    assert_eq!(profile("impactConcreteBase").max_particles, Some(2));
+    assert_eq!(profile("bloodDrops").color, Some([[147.0, 2.0, 2.0], [97.0, 1.0, 1.0]]));
 }

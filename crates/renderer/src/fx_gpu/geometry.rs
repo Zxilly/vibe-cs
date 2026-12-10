@@ -32,7 +32,8 @@ pub(super) fn range_sample(range: Option<[f32; 2]>, fallback: [f32; 2], seed: u3
     lo + (hi - lo) * hash01(seed)
 }
 
-fn vpcf_rgb_to_linear(raw: [f32; 3]) -> [f32; 3] {
+/// Converts authored `.vpcf_c` 0..255 sRGB (or 0..1 linear) colors to linear RGB.
+pub(super) fn vpcf_rgb_to_linear(raw: [f32; 3]) -> [f32; 3] {
     let is_byte = raw[0] > 1.5 || raw[1] > 1.5 || raw[2] > 1.5;
     std::array::from_fn(|c| {
         let v = if is_byte { (raw[c] / 255.0).clamp(0.0, 1.0) } else { raw[c].max(0.0) };
@@ -95,7 +96,12 @@ pub(super) fn profile_drag(profile: Option<&ParticleProfile>, fallback: f32) -> 
     profile
         .and_then(|p| p.drag)
         .filter(|d| d.is_finite() && *d >= 0.0)
-        .map_or(fallback, |d| if d < 0.5 { d * 30.0 } else { d })
+        .map_or(fallback, vpcf_drag)
+}
+
+/// Maps authored `C_OP_BasicMovement::m_fDrag` onto the renderer's per-second linear drag.
+pub(super) fn vpcf_drag(d: f32) -> f32 {
+    if d < 0.5 { d * 30.0 } else { d }
 }
 
 /// Samples `(color_rgb, radius, intensity)` from a `.vpcf_c` deferred/omni2 light profile.

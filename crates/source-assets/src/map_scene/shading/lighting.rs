@@ -23,7 +23,7 @@ pub(crate) struct LocalIbl<T> {
     pub(crate) probes: Vec<ReflectionProbe>,
 }
 
-pub(crate) const REFLECTION_EDGE: usize = 64;
+pub(crate) const REFLECTION_EDGE: usize = 128;
 pub(crate) const REFLECTION_MIPS: usize = 4;
 pub(crate) const REFLECTION_MAX_SLICES: u16 = 256;
 pub(crate) const REFLECTION_MAX_PROBES: usize = 1024;

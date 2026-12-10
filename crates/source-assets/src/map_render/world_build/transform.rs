@@ -99,6 +99,20 @@ impl Transform {
         [cofactor(b, c), cofactor(c, a), cofactor(a, b)]
     }
 
+    /// An authored tangent through the linear part (a surface direction, unlike the
+    /// normal), renormalised. A mirroring placement negates the bitangent sign so
+    /// `cross(N, T) * w` (VRF `GetBitangent`) keeps following the mirrored V axis.
+    pub(in crate::map_render) fn place_tangent(&self, tangent: [f32; 4], mirrored: bool) -> [f32; 4] {
+        let turned: [f32; 3] =
+            self.0.map(|row| row[0] * tangent[0] + row[1] * tangent[1] + row[2] * tangent[2]);
+        let length = turned.iter().map(|value| value * value).sum::<f32>().sqrt();
+        if length <= 0.0 || !length.is_finite() {
+            return [0.0; 4];
+        }
+        let sign = if mirrored { -tangent[3] } else { tangent[3] };
+        [turned[0] / length, turned[1] / length, turned[2] / length, sign]
+    }
+
     /// `inner` first, then `self`.
     pub(in crate::map_render) fn after(&self, inner: &Self) -> Self {
         Self(std::array::from_fn(|row| {
@@ -151,4 +165,28 @@ pub(in crate::map_render) fn byte_tint(color: &Kv3Value) -> Result<[f32; 4]> {
         *slot = channel / 255.0;
     }
     Ok(tint)
+}
+
+#[cfg(test)]
+mod tangent_tests {
+    use super::Transform;
+
+    fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+        [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+    }
+
+    #[test]
+    fn mirrored_placement_flips_the_bitangent_sign() {
+        let mirror = Transform([[-2.0, 0.0, 0.0, 5.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        let mirrored = mirror.determinant() < 0.0;
+        assert!(mirrored);
+        // Before: N = +Z, T = +X, w = +1, so B = cross(N, T) * w = +Y.
+        let placed = mirror.place_tangent([1.0, 0.0, 0.0, 1.0], mirrored);
+        assert_eq!(placed, [-1.0, 0.0, 0.0, -1.0]);
+        // The mirror leaves N and B alone; the rebuilt bitangent must still be +Y.
+        let rebuilt = cross([0.0, 0.0, 1.0], [placed[0], placed[1], placed[2]]).map(|v| v * placed[3]);
+        assert_eq!(rebuilt, [0.0, 1.0, 0.0]);
+        let turn = Transform([[0.0, -1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]]);
+        assert_eq!(turn.place_tangent([1.0, 0.0, 0.0, -1.0], false), [0.0, 1.0, 0.0, -1.0]);
+    }
 }

@@ -6,11 +6,13 @@ use crate::{Kv3Value, Result, bc6h::half_to_f32};
 use super::{
     Draw, Skinning,
     buffers::{Buffer, Input, Stored, binding, load},
+    tangent_frame,
     flag,
     super::{invalid, text},
 };
 
 // DXGI formats observed for these semantics in the shipped maps.
+const R32G32B32A32_FLOAT: u64 = 2;
 const R32G32B32_FLOAT: u64 = 6;
 const R32G32_FLOAT: u64 = 16;
 const R32_UINT: u64 = 42;
@@ -114,6 +116,27 @@ impl AttributeReader<'_, '_> {
         Ok(uv.map(|value| if value.is_finite() { value } else { 0.0 }))
     }
 
+    /// The authored tangent with its bitangent sign in `w`: an explicit `TANGENT`
+    /// stream, else the frame packed into a compressed NORMAL (VRF
+    /// `GetNormalTangentArray`). `None` for full float normals, which carry none.
+    fn tangent(self, vertex: usize) -> Result<Option<[f32; 4]>> {
+        Ok(match self.format {
+            R32G32B32A32_FLOAT => {
+                let bytes: [u8; 16] = self.buffer.element(vertex, self.offset)?;
+                let tangent: [f32; 4] = std::array::from_fn(|axis| {
+                    f32::from_le_bytes(bytes[axis * 4..][..4].try_into().expect("four bytes"))
+                });
+                tangent.iter().all(|value| value.is_finite()).then_some(tangent)
+            }
+            R32_UINT => {
+                let packed = u32::from_le_bytes(self.bytes4(vertex)?);
+                Some(tangent_frame::r32_uint_frame(packed).1)
+            }
+            R8G8B8A8_UNORM => Some(tangent_frame::rgba8_tangent(self.bytes4(vertex)?)),
+            _ => None,
+        })
+    }
+
     fn bytes4(self, vertex: usize) -> Result<[u8; 4]> {
         self.buffer.element(vertex, self.offset)
     }
@@ -134,6 +157,7 @@ struct Attributes {
     color: Option<Attribute>,
     joints: Option<Attribute>,
     weights: Option<Attribute>,
+    tangent: Option<Attribute>,
 }
 
 /// Whether an input layout field is the painted blend weights or the painted
@@ -180,6 +204,7 @@ impl<'a> Buffers<'a> {
         let mut color = None;
         let mut joints = None;
         let mut weights = None;
+        let mut tangent = None;
         for stream in call.field("m_vertexBuffers")?.array()? {
             let handle = binding(stream)?;
             // Decoded here, which also checks that the record exists.
@@ -210,6 +235,8 @@ impl<'a> Buffers<'a> {
                     &mut joints
                 } else if index == 0 && semantic.eq_ignore_ascii_case("BLENDWEIGHT") {
                     &mut weights
+                } else if index == 0 && semantic.eq_ignore_ascii_case("TANGENT") {
+                    &mut tangent
                 } else {
                     continue;
                 };
@@ -254,6 +281,7 @@ impl<'a> Buffers<'a> {
             color,
             joints,
             weights,
+            tangent: tangent.filter(|attribute| attribute.format == R32G32B32A32_FLOAT),
         })
     }
 
@@ -289,6 +317,7 @@ impl<'a> Buffers<'a> {
             color,
             joints,
             weights,
+            tangent,
         } = self.attributes(call)?;
         let (joints, weights) = match skinning {
             Skinning::Read => {
@@ -337,6 +366,9 @@ impl<'a> Buffers<'a> {
         };
         let position = reader(position);
         let normal = normal.map(reader);
+        let tangent = tangent
+            .map(reader)
+            .or_else(|| normal.filter(|normal| normal.format != R32G32B32_FLOAT));
         let [uv, second_uv, lightmap_uv, paint, color, joints, weights] =
             [uv, second_uv, lightmap_uv, paint, color, joints, weights]
                 .map(|attr| attr.map(reader));
@@ -357,6 +389,7 @@ impl<'a> Buffers<'a> {
             tint,
             positions: Vec::new(),
             normals: Vec::new(),
+            tangents: Vec::new(),
             uvs: Vec::new(),
             has_uv: uv.is_some(),
             second_uvs: Vec::new(),
@@ -382,6 +415,9 @@ impl<'a> Buffers<'a> {
                 draw.positions.push(position.position(vertex)?);
                 if let Some(normal) = normal {
                     draw.normals.push(normal.normal(vertex)?);
+                }
+                if let Some(tangent) = tangent {
+                    draw.tangents.push(tangent.tangent(vertex)?.unwrap_or_default());
                 }
                 let coordinate = uv.map(|uv| uv.uv(vertex)).transpose()?;
                 draw.uvs.push(coordinate.unwrap_or_default());

@@ -113,6 +113,9 @@ pub(crate) struct MapRenderBatch {
     pub(crate) positions: Vec<[f32; 3]>,
     /// Authored foliage normals in placement space. Zero denotes missing data.
     pub(crate) normals: Vec<[f32; 3]>,
+    /// Authored tangents in placement space, bitangent sign in `w`; parallel to
+    /// `positions` or empty, zero where a vertex has none.
+    pub(crate) tangents: Vec<[f32; 4]>,
     /// The coordinate set the material's colour texture is laid out on, as
     /// stored, with the origin at the texture's top left.
     pub(crate) uvs: Vec<[f32; 2]>,

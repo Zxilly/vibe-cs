@@ -269,6 +269,7 @@ fn overlay_batch(
         response: MapMaterialResponse::default(),
         positions: Vec::new(),
         normals: Vec::new(),
+        tangents: Vec::new(),
         uvs: Vec::new(),
         uvs2: Vec::new(),
         tints: Vec::new(),

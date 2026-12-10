@@ -219,6 +219,7 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
         overlay_order: 0,
         positions: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [0.0, 10.0, 0.0]],
         normals: Vec::new(),
+        tangents: Vec::new(),
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
         tints: vec![[255; 4]; 3],
         uvs2: Vec::new(),

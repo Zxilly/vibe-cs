@@ -19,6 +19,7 @@ use crate::{Kv3Value, Resource, Result, decode_kv3};
 
 mod buffers;
 mod decode;
+mod tangent_frame;
 
 pub(super) use buffers::{Input, Packing, Stored};
 use buffers::described;
@@ -102,6 +103,9 @@ pub(crate) struct Draw {
     pub(crate) positions: Vec<[f32; 3]>,
     /// Authored Source 2 normals in model space, or empty.
     pub(crate) normals: Vec<[f32; 3]>,
+    /// Authored tangents in model space with the bitangent sign in `w`, parallel
+    /// to `positions` or empty; zero where a vertex has none.
+    pub(crate) tangents: Vec<[f32; 4]>,
     /// Parallel to `positions`; zero when the draw binds no base coordinate.
     pub(crate) uvs: Vec<[f32; 2]>,
     pub(crate) has_uv: bool,

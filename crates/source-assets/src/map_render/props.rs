@@ -210,6 +210,11 @@ impl<S: AssetSource> Assembler<'_, S> {
                 for normal in &mut batch.normals {
                     *normal = axes.map(|axis| (0..3).map(|i| normal[i] * axis[i]).sum());
                 }
+                for tangent in &mut batch.tangents {
+                    let turned: [f32; 3] =
+                        axes.map(|axis| (0..3).map(|i| tangent[i] * axis[i]).sum());
+                    tangent[..3].copy_from_slice(&turned);
+                }
             }
             props.push(DynamicProp {
                 identity: DynamicPropIdentity {

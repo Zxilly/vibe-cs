@@ -45,6 +45,18 @@ pub(crate) const PARTICLE_GRAPHS: &[(&str, &str)] = &[
     ("c4Light", "particles/explosions_fx/explosion_c4_light"),
     ("molotovLight", "particles/inferno_fx/molotov_groundfire_lighting"),
     ("incendiaryLight", "particles/inferno_fx/incendiary_groundfire_lighting"),
+    // Wave 4B: `explosion_hegrenade_brief` / groundfire / impact / blood child systems.
+    ("heBriefDebris", "particles/explosions_fx/explosion_hegrenade_brief_debris"),
+    ("heBriefEmbers", "particles/explosions_fx/explosion_hegrenade_brief_embers"),
+    ("heBriefSmokeBlasts", "particles/explosions_fx/explosion_hegrenade_brief_smoke_blasts"),
+    ("heBriefSmokeGround", "particles/explosions_fx/explosion_hegrenade_brief_smoke_ground"),
+    ("molotovEmbers", "particles/inferno_fx/molotov_groundfire_child_embers"),
+    ("molotovBase", "particles/inferno_fx/molotov_groundfire_child_base"),
+    ("molotovEndSmoke", "particles/inferno_fx/molotov_groundfire_endcap_groundsmoke"),
+    ("incendiaryNapalm", "particles/inferno_fx/incendiary_groundfire_filler_napalm"),
+    ("impactGlassBits", "particles/impact_fx/impact_glass_child_bits"),
+    ("impactConcreteBase", "particles/impact_fx/impact_concrete_child_base"),
+    ("bloodDrops", "particles/blood_impact/blood_impact_drops1"),
 ];
 
 /// `[min, max]` scalar range extracted from a `.vpcf_c` operator.
@@ -101,6 +113,9 @@ pub struct ParticleProfile {
     pub light_color: Option<ParticleVector>,
     /// Deferred/omni2 particle light brightness (`m_flBrightness` / `m_flAlphaScale`).
     pub light_intensity: Option<f32>,
+    /// Particle budget / burst size (`m_nMaxParticles`).
+    #[serde(default)]
+    pub max_particles: Option<u32>,
 }
 
 impl ParticleProfiles {
@@ -326,6 +341,10 @@ impl ParticleProfile {
             light_intensity: light_renderer.and_then(|op| {
                 number(op, "m_flBrightness").or_else(|| number(op, "m_flAlphaScale"))
             }),
+            max_particles: graph
+                .get("m_nMaxParticles")
+                .and_then(|v| v.integer().ok())
+                .and_then(|n| u32::try_from(n).ok()),
         }
     }
 }

@@ -171,3 +171,11 @@ fn extracts_he_lens_distance_alpha_curve() {
     assert_eq!(da.output, [0.0, 1.0]);
     assert_eq!(da.curve, vec![[0.0, 1.0, 0.0, 0.0], [1.0, 0.0, 0.0, 0.0]]);
 }
+
+#[test]
+fn extracts_max_particles_budget_from_kv3() {
+    let graph = obj(vec![("m_nMaxParticles", Kv3Value::Integer(9))]);
+    assert_eq!(ParticleProfile::from_kv3("heBriefDebris", &graph).max_particles, Some(9));
+    let empty = obj(vec![]);
+    assert_eq!(ParticleProfile::from_kv3("heBriefDebris", &empty).max_particles, None);
+}

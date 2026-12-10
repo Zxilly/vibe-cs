@@ -103,6 +103,7 @@ impl<S: AssetSource> Assembler<'_, S> {
                 overlay_order: placement.overlay_order,
                 positions: Vec::new(),
                 normals: Vec::new(),
+                tangents: Vec::new(),
                 uvs: Vec::new(),
                 tints: Vec::new(),
                 uvs2: Vec::new(),
@@ -138,6 +139,17 @@ impl<S: AssetSource> Assembler<'_, S> {
                     matrix.map(|row| row.iter().zip(normal).map(|(a, b)| a * b).sum())
                 }),
             );
+        }
+        if !draw.tangents.is_empty() || !batch.tangents.is_empty() {
+            // Earlier draws of the batch that had none read as zero.
+            batch.tangents.resize(first as usize, [0.0; 4]);
+            if draw.tangents.is_empty() {
+                batch.tangents.extend(std::iter::repeat_n([0.0; 4], draw.positions.len()));
+            } else {
+                batch.tangents.extend(
+                    draw.tangents.iter().map(|&tangent| transform.place_tangent(tangent, mirrored)),
+                );
+            }
         }
         for &position in &draw.positions {
             let mut placed = transform.apply(position);

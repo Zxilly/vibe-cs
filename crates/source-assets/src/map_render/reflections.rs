@@ -311,3 +311,26 @@ mod tests {
         assert_eq!(from_oct(1.125, 0.25), from_oct(0.875, -0.25));
     }
 }
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    /// `wgpu::Limits::downlevel_defaults().max_texture_dimension_2d`, the
+    /// smallest 2D texture edge the renderer can be handed.
+    const DOWNLEVEL_MAX_TEXTURE_EDGE: usize = 2048;
+
+    #[test]
+    fn octahedral_atlas_holds_every_slice_within_gpu_limits() {
+        for slices in 1..=MAX_SLICES {
+            let columns = reflection_columns(slices);
+            assert!(columns * columns >= usize::from(slices), "{slices} slices");
+            assert!(columns * REFLECTION_EDGE <= DOWNLEVEL_MAX_TEXTURE_EDGE);
+        }
+        // The densest shipped array, de_inferno's 116 cubes of 256-texel faces:
+        // 11 columns of 128-texel tiles, 1408 texels a side.
+        assert_eq!(reflection_columns(116) * REFLECTION_EDGE, 1408);
+        // Every stored mip keeps at least a 4-texel BC-sized tile.
+        const { assert!(REFLECTION_EDGE >> (REFLECTION_MIPS - 1) >= 4) };
+    }
+}

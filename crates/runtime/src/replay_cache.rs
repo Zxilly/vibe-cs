@@ -184,19 +184,16 @@ impl ReplayCache {
             let content_sha256 = content_sha256.clone();
             let analysis_sha256 = analysis_sha256.clone();
             move || {
-                let result = Self::read_cached(
-                    &directory,
-                    &name,
-                    &key,
-                    &content_sha256,
-                    &analysis_sha256,
-                )?;
+                let result =
+                    Self::read_cached(&directory, &name, &key, &content_sha256, &analysis_sha256)?;
                 ensure_cache_directory_mapping(&directory, &root)?;
                 Ok::<_, DomainError>(result)
             }
         })
         .await
-        .map_err(|error| DomainError::Internal(format!("replay cache read task failed: {error}")))??;
+        .map_err(|error| {
+            DomainError::Internal(format!("replay cache read task failed: {error}"))
+        })??;
         if let Some(cached) = cached {
             return Ok(ReplayPayload {
                 he_detonations: cached.document.he_detonations,
@@ -254,7 +251,9 @@ impl ReplayCache {
             }
         })
         .await
-        .map_err(|error| DomainError::Internal(format!("replay cache write task failed: {error}")))??;
+        .map_err(|error| {
+            DomainError::Internal(format!("replay cache write task failed: {error}"))
+        })??;
         Ok(ReplayPayload {
             he_detonations: document.he_detonations,
             bullet_traces: document.bullet_traces,

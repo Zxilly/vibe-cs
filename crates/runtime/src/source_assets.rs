@@ -7,8 +7,7 @@ use std::{
 use async_trait::async_trait;
 use tokio::sync::{Mutex, RwLock};
 use vibe_cs_application::{
-    MapGeometryCacheSummary, RadarImageData, RadarOverviewData, RadarTransformData,
-    SourceAssetPort,
+    MapGeometryCacheSummary, RadarImageData, RadarOverviewData, RadarTransformData, SourceAssetPort,
 };
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::discover_paths;

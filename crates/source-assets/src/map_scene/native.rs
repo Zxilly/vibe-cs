@@ -625,7 +625,10 @@ pub(super) fn assemble_native_scene(input: NativeInput, textures: Textures) -> N
         yaw: bd.yaw,
     });
 
-    #[allow(clippy::cast_possible_truncation, reason = "GPU uniforms store single-precision filmic curve coefficients")]
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "GPU uniforms store single-precision filmic curve coefficients"
+    )]
     let tonemap = {
         let tm = input.lighting.tonemap;
         let shoulder = f64::from(tm.shoulder);
@@ -640,7 +643,8 @@ pub(super) fn assemble_native_scene(input: NativeInput, textures: Textures) -> N
         let den_a = toe_den * shoulder;
         let den_b = toe_den * lin_str;
         let den_c = toe_den * toe_den * toe_str;
-        let at_white = white * (num_a * white + num_b) / (white * (den_a * white + den_b) + den_c).max(1e-9);
+        let at_white =
+            white * (num_a * white + num_b) / (white * (den_a * white + den_b) + den_c).max(1e-9);
         let gain = if at_white.is_finite() && at_white > 1e-6 {
             1.0 / at_white
         } else {

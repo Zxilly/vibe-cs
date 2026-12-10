@@ -166,7 +166,8 @@ pub fn pick_player(snap: &SceneFrameSnapshot, ray_origin: Vec3, ray_dir: Vec3) -
         let dx = closest.x - center.x;
         let dz = closest.z - center.z;
         let dy = (closest.y - center.y).abs();
-        if dx * dx + dz * dz <= radius * radius && dy <= h * 0.55
+        if dx * dx + dz * dz <= radius * radius
+            && dy <= h * 0.55
             && best.is_none_or(|(best_t, _)| t < best_t)
         {
             best = Some((t, player.id.as_str()));
@@ -374,7 +375,13 @@ pub fn build_dynamic_primitives(
         for tracer in &snap.tracers {
             let a = source_to_world(tracer.start);
             let b = source_to_world(tracer.end);
-            push_beam(&mut alpha, a, b, 1.35, [2.2, 1.8, 0.85, tracer.alpha.clamp(0.0, 1.0)]);
+            push_beam(
+                &mut alpha,
+                a,
+                b,
+                1.35,
+                [2.2, 1.8, 0.85, tracer.alpha.clamp(0.0, 1.0)],
+            );
         }
     }
 
@@ -401,7 +408,14 @@ pub fn build_dynamic_primitives(
             );
         }
         if camera_mode != CameraMode::Camera {
-            push_ring(&mut alpha, pos + Vec3::Y * 2.0, 18.0, 25.0, 24, [col[0], col[1], col[2], 0.85]);
+            push_ring(
+                &mut alpha,
+                pos + Vec3::Y * 2.0,
+                18.0,
+                25.0,
+                24,
+                [col[0], col[1], col[2], 0.85],
+            );
         }
     }
 
@@ -418,9 +432,24 @@ fn push_tri(
     extra: [f32; 2],
 ) {
     let n = normal.to_array();
-    out.push(PrimVertex { pos: a.to_array(), normal: n, color, extra });
-    out.push(PrimVertex { pos: b.to_array(), normal: n, color, extra });
-    out.push(PrimVertex { pos: c.to_array(), normal: n, color, extra });
+    out.push(PrimVertex {
+        pos: a.to_array(),
+        normal: n,
+        color,
+        extra,
+    });
+    out.push(PrimVertex {
+        pos: b.to_array(),
+        normal: n,
+        color,
+        extra,
+    });
+    out.push(PrimVertex {
+        pos: c.to_array(),
+        normal: n,
+        color,
+        extra,
+    });
 }
 
 fn push_box(
@@ -476,17 +505,54 @@ fn push_sphere(
             let (p10, n10) = pt(r + 1, s);
             let (p11, n11) = pt(r + 1, s + 1);
             let (p01, n01) = pt(r, s + 1);
-            out.push(PrimVertex { pos: p00.to_array(), normal: n00.to_array(), color, extra });
-            out.push(PrimVertex { pos: p10.to_array(), normal: n10.to_array(), color, extra });
-            out.push(PrimVertex { pos: p11.to_array(), normal: n11.to_array(), color, extra });
-            out.push(PrimVertex { pos: p00.to_array(), normal: n00.to_array(), color, extra });
-            out.push(PrimVertex { pos: p11.to_array(), normal: n11.to_array(), color, extra });
-            out.push(PrimVertex { pos: p01.to_array(), normal: n01.to_array(), color, extra });
+            out.push(PrimVertex {
+                pos: p00.to_array(),
+                normal: n00.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p10.to_array(),
+                normal: n10.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p11.to_array(),
+                normal: n11.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p00.to_array(),
+                normal: n00.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p11.to_array(),
+                normal: n11.to_array(),
+                color,
+                extra,
+            });
+            out.push(PrimVertex {
+                pos: p01.to_array(),
+                normal: n01.to_array(),
+                color,
+                extra,
+            });
         }
     }
 }
 
-fn push_ring(out: &mut Vec<PrimVertex>, center: Vec3, inner: f32, outer: f32, segs: u32, color: [f32; 4]) {
+fn push_ring(
+    out: &mut Vec<PrimVertex>,
+    center: Vec3,
+    inner: f32,
+    outer: f32,
+    segs: u32,
+    color: [f32; 4],
+) {
     for i in 0..segs {
         let a0 = std::f32::consts::TAU * (i as f32 / segs as f32);
         let a1 = std::f32::consts::TAU * ((i + 1) as f32 / segs as f32);

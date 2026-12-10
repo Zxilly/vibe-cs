@@ -444,8 +444,11 @@ pub const REPLAY_WIRE_HEADER: &[u8; 8] = b"ARPL\x0e\0\x01\0";
 /// # Errors
 /// Returns [`vibe_cs_domain::DomainError::Internal`] when the payload violates wire bounds
 /// or compression fails.
-pub fn encode_replay_binary(payload: &ReplayPayload) -> Result<Vec<u8>, vibe_cs_domain::DomainError> {
-    encode_binary_replay(payload).map_err(|error| vibe_cs_domain::DomainError::Internal(error.to_string()))
+pub fn encode_replay_binary(
+    payload: &ReplayPayload,
+) -> Result<Vec<u8>, vibe_cs_domain::DomainError> {
+    encode_binary_replay(payload)
+        .map_err(|error| vibe_cs_domain::DomainError::Internal(error.to_string()))
 }
 
 fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {

@@ -75,7 +75,8 @@ fn audits_active_duty_entity_meshes_and_native_scenes() {
             );
         }
         let models = audit_entity_mesh_references(&mut source, &packages[0]);
-        let scene = load_native_map_scene(&sources).unwrap_or_else(|error| panic!("{map}: {error}"));
+        let scene =
+            load_native_map_scene(&sources).unwrap_or_else(|error| panic!("{map}: {error}"));
         if let Some(brush) = W06_BRUSHES.iter().find(|brush| brush.map == map) {
             check_installed_brush(&mut source, brush);
             assert_eq!(

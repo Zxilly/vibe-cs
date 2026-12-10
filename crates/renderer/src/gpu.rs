@@ -71,11 +71,9 @@ impl GpuContext {
         let mut limits = wgpu::Limits::default();
         let adapter_limits = adapter.limits();
         limits.max_texture_dimension_2d = adapter_limits.max_texture_dimension_2d.min(8192);
-        limits.max_sampled_textures_per_shader_stage = adapter_limits
-            .max_sampled_textures_per_shader_stage
-            .min(32);
-        limits.max_samplers_per_shader_stage =
-            adapter_limits.max_samplers_per_shader_stage.min(16);
+        limits.max_sampled_textures_per_shader_stage =
+            adapter_limits.max_sampled_textures_per_shader_stage.min(32);
+        limits.max_samplers_per_shader_stage = adapter_limits.max_samplers_per_shader_stage.min(16);
         limits.max_bind_groups = adapter_limits.max_bind_groups.min(4);
 
         let (device, queue) = pollster_block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -90,8 +88,8 @@ impl GpuContext {
         .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
 
         let cache_path = cache_dir.map(|dir| dir.join(PIPELINE_CACHE_FILE));
-        let pipeline_cache = supports_pipeline_cache
-            .then(|| load_pipeline_cache(&device, cache_path.as_deref()));
+        let pipeline_cache =
+            supports_pipeline_cache.then(|| load_pipeline_cache(&device, cache_path.as_deref()));
 
         tracing::info!(
             adapter = %info.name,
@@ -146,7 +144,11 @@ impl GpuContext {
 fn pick_best_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, GpuError> {
     // Prefer discrete Vulkan GPU first because Vulkan provides persistent PipelineCache on Windows.
     let mut best: Option<(i32, wgpu::Adapter)> = None;
-    for adapter in pollster_block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL)) {
+    for adapter in
+        pollster_block_on(instance.enumerate_adapters(
+            wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL,
+        ))
+    {
         let info = adapter.get_info();
         let mut score = match info.device_type {
             wgpu::DeviceType::DiscreteGpu => 1000,
@@ -160,13 +162,19 @@ fn pick_best_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, GpuErro
         } else if info.backend == wgpu::Backend::Dx12 {
             score += 100;
         }
-        if adapter.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+        if adapter
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        {
             score += 200;
         }
         if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
             score += 150;
         }
-        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
             best = Some((score, adapter));
         }
     }

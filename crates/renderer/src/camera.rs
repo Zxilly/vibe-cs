@@ -132,7 +132,8 @@ impl CameraRig {
         )
         .normalize_or_zero();
         let right_vec = look.cross(Vec3::Y).normalize_or_zero();
-        self.target += look * (forward * speed) + right_vec * (right * speed) + Vec3::Y * (up * speed);
+        self.target +=
+            look * (forward * speed) + right_vec * (right * speed) + Vec3::Y * (up * speed);
     }
 
     pub fn matrices(&self, aspect: f32) -> CameraMatrices {

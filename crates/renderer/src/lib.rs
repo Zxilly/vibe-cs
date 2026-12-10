@@ -51,7 +51,12 @@ mod tests {
                 r"Games\Steam\steamapps\common\Counter-Strike Global Offensive",
             ] {
                 let candidate = PathBuf::from(format!("{drive}:\\{suffix}"));
-                if candidate.join("game").join("csgo").join("pak01_dir.vpk").is_file() {
+                if candidate
+                    .join("game")
+                    .join("csgo")
+                    .join("pak01_dir.vpk")
+                    .is_file()
+                {
                     return Some(candidate);
                 }
             }
@@ -87,11 +92,14 @@ mod tests {
             return;
         };
         let store = Cs2AssetStore::open(&cs2_root).expect("open CS2 store");
-        let sources = store.map_scene_sources("de_inferno").expect("inferno sources");
+        let sources = store
+            .map_scene_sources("de_inferno")
+            .expect("inferno sources");
 
         let cache_dir = std::env::temp_dir().join("vibe-cs-renderer-inferno-cache");
         let t0 = Instant::now();
-        let mut engine = NativeSceneEngine::new_headless(Some(&cache_dir)).expect("headless engine");
+        let mut engine =
+            NativeSceneEngine::new_headless(Some(&cache_dir)).expect("headless engine");
         let t_vpk = Instant::now();
         let scene = load_native_map_scene(&sources).expect("load_native_map_scene de_inferno");
         let vpk_ms = t_vpk.elapsed().as_secs_f64() * 1000.0;
@@ -190,7 +198,12 @@ mod tests {
         engine
             .render_headless_png(1280, 720, &default_png)
             .expect("render default camera png");
-        assert!(std::fs::metadata(&default_png).expect("default png meta").len() > 20_000);
+        assert!(
+            std::fs::metadata(&default_png)
+                .expect("default png meta")
+                .len()
+                > 20_000
+        );
 
         // 2) Render Inferno A-site overview with real CS2 agents & weapons (matching user's view!).
         let a_eye = camera::source_to_world([2230.0, 60.0, 385.0]);

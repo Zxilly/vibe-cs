@@ -224,12 +224,18 @@ pub(super) fn select_local_shadow_lights(
         is_directional: bool,
         min_distance_sq: f32,
         priority: i32,
+        shadow_map_size: u32,
         centroid: Vec3,
     }
 
     let mut candidates = Vec::new();
     for (idx, light) in lights.iter().enumerate() {
         if !light.range.is_finite() || light.range <= 1.0 {
+            continue;
+        }
+        // Only authored `castshadows == 1` lights render runtime shadow maps; baked-only (`2`)
+        // and unshadowed (`0`) lights never claim an atlas slot.
+        if !light.dynamic_shadows {
             continue;
         }
         let position = source_to_world(light.position);
@@ -310,6 +316,7 @@ pub(super) fn select_local_shadow_lights(
             is_directional,
             min_distance_sq,
             priority: light.priority.unwrap_or(0),
+            shadow_map_size: light.shadow_map_size.unwrap_or(0),
             centroid,
         });
     }
@@ -318,6 +325,7 @@ pub(super) fn select_local_shadow_lights(
         a.min_distance_sq
             .total_cmp(&b.min_distance_sq)
             .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| b.shadow_map_size.cmp(&a.shadow_map_size))
             .then_with(|| b.has_baked_shadow.cmp(&a.has_baked_shadow))
             .then_with(|| b.is_directional.cmp(&a.is_directional))
             .then_with(|| a.light_index.cmp(&b.light_index))

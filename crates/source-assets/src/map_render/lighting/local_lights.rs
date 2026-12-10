@@ -55,6 +55,16 @@ pub(crate) struct BakedLocalLight {
     pub(crate) distance_fade: Option<[f32; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) priority: Option<i32>,
+    /// `castshadows == 1`: renders a runtime dynamic shadow map. Shipped CS2 lights author
+    /// `castshadows` as `0` (none), `1` (dynamic) or `2` (baked-only, lightmap visibility only),
+    /// as text or integer: `de_overpass`/`de_train` stationary (`directlight 3`) barns and omni2s
+    /// with `2` carry only a baked shadow index, while every `1` light is a runtime caster.
+    #[serde(default)]
+    pub(crate) dynamic_shadows: bool,
+    /// Authored `shadowmapsize` in texels. Shipped lights default to `-1` (engine default,
+    /// `None`); `de_train`/`de_nuke`/`de_dust2`/`de_anubis` barns author 1024, 1536, 2048 and 2560.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) shadow_map_size: Option<u32>,
     pub(crate) render_diffuse: bool,
     pub(crate) render_specular: bool,
     /// Rows of the world-to-illumination-box transform, with translation in W.
@@ -278,6 +288,16 @@ pub(super) fn baked_local_light(entity: &Entity) -> Option<BakedLocalLight> {
         reason = "priority is an authored integer"
     )]
     let priority = entity.number("priority").map(|value| value as i32);
+    let dynamic_shadows = entity.number("castshadows") == Some(1.0);
+    #[allow(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "shadowmapsize is an authored positive texel count; -1 means engine default"
+    )]
+    let shadow_map_size = entity
+        .number("shadowmapsize")
+        .filter(|&size| size > 0.0)
+        .map(|size| size as u32);
     Some(BakedLocalLight {
         kind,
         position,
@@ -295,6 +315,8 @@ pub(super) fn baked_local_light(entity: &Entity) -> Option<BakedLocalLight> {
         min_roughness: entity.scalar("minroughness", 0.0).clamp(0.0, 1.0),
         distance_fade,
         priority,
+        dynamic_shadows,
+        shadow_map_size,
         render_diffuse: !entity.has("renderdiffuse") || entity.flag("renderdiffuse"),
         render_specular: matches!(entity.number("renderspecular"), None | Some(1.0)),
         illumination: illumination_box(entity),

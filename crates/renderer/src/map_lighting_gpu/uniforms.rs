@@ -141,6 +141,11 @@ pub struct MapMaterialUniforms {
     pub water_foam_ext: [f32; 4],
     /// `csgo_glass` `[index_of_refraction, 0, 0, 0]`.
     pub glass_ior: [f32; 4],
+    /// `csgo_water_fancy` SSR extras: x=`g_flSSRSampleJitter`, y=`g_flSSRBoostThreshold`, z=`g_flSSRBoost`.
+    pub water_ssr_ext: [f32; 4],
+    /// `F_WETNESS` height-map affine UV rows (`NativeWetHeight::uv`); `u.w` = uv set.
+    pub wet_height_u: [f32; 4],
+    pub wet_height_v: [f32; 4],
 }
 
 #[repr(C)]

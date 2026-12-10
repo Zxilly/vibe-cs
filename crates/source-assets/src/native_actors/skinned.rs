@@ -5,6 +5,11 @@
 mod material;
 mod material_params;
 mod mesh;
+mod surface_features;
+#[cfg(test)]
+mod surface_features_tests;
+#[cfg(test)]
+mod survey;
 
 use std::collections::HashMap;
 

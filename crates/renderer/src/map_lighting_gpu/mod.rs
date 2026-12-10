@@ -45,6 +45,8 @@ mod tests_pipelines;
 mod tests_pixel_probes;
 #[cfg(test)]
 mod tests_surface_detail;
+#[cfg(test)]
+mod tests_water_ssr;
 mod uniforms;
 mod visibility;
 

@@ -37,6 +37,7 @@ pub use physics::{
     NativeRagdollPhysics, NativeRagdollSphere,
 };
 pub use types::{
+    NativeActorDetailTexture, NativeActorSelfIllum,
     NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
     NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams,
     NativeIronsightOpacity, NativeKitSkeleton, NativeModelAttachment, NativeModelRole,

@@ -174,6 +174,8 @@ pub(super) fn make_local_light(
         min_roughness: 0.05,
         distance_fade: None,
         priority: Some(0),
+        dynamic_shadows: true,
+        shadow_map_size: None,
         render_diffuse: true,
         render_specular: true,
         illumination: None,
@@ -385,4 +387,21 @@ fn local_atlas_selects_top_4_by_distance_priority_and_culls_invalid() {
     assert_eq!(selected.len(), 4);
     let indices: Vec<i32> = selected.iter().map(|s| s.light_index).collect();
     assert_eq!(indices, vec![3, 1, 4, 2]);
+}
+
+#[test]
+fn non_dynamic_shadow_lights_never_claim_local_atlas_slots() {
+    let down = [0.0, 0.0, -1.0];
+    let mut baked_only = make_local_light(NativeLocalLightKind::Omni, [0.0, 0.0, 64.0], down, 512.0, Some(1));
+    baked_only.dynamic_shadows = false;
+    let mut small = make_local_light(NativeLocalLightKind::Omni, [256.0, 0.0, 64.0], down, 512.0, None);
+    small.shadow_map_size = Some(1024);
+    let mut large = make_local_light(NativeLocalLightKind::Omni, [-256.0, 0.0, 64.0], down, 512.0, None);
+    large.shadow_map_size = Some(2048);
+    let lights = [baked_only, small, large];
+    let eye = crate::camera::source_to_world([0.0, 0.0, 64.0]);
+    let slots = super::local_shadows::select_local_shadow_lights(&lights, eye, &[]);
+    // Equidistant casters rank by authored shadowmapsize; the baked-only light is skipped.
+    let picked: Vec<i32> = slots.iter().map(|slot| slot.light_index).collect();
+    assert_eq!(picked, [2, 1]);
 }

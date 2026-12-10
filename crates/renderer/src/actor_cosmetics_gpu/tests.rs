@@ -103,6 +103,8 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
             pearlescent_scale: 0.0,
             eyeballs: None,
             distance_contrast: Some([0.4, 0.4, 0.4, 1.0]),
+            self_illum: None,
+            detail: None,
             alpha_mode: NativeAlphaMode::Opaque,
             alpha_cutout: false,
             alpha_cutoff: 0.5,

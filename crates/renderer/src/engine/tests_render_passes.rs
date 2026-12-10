@@ -403,6 +403,8 @@ fn viewmodel_fixture(h_fov: f32, size: u32) -> NativeSkinnedModel {
                 pearlescent_scale: 0.0,
                 eyeballs: None,
                 distance_contrast: None,
+                self_illum: None,
+                detail: None,
                 alpha_mode,
                 alpha_cutout: alpha_mode == NativeAlphaMode::Cutout,
                 alpha_cutoff: 0.5,

@@ -215,7 +215,13 @@ struct MapMaterialUniforms {
     water_debris_ext: vec4<f32>,  // x=oilyness, y=debris_wobble, z=debris_normal_strength
     water_foam_ext: vec4<f32>,    // x=foam_scale, y=foam_min, z=foam_max, w=foam_wobble
     glass_ior: vec4<f32>,         // x=g_flIndexOfRefraction (<= 1 means the 1.5 default)
+    water_ssr_ext: vec4<f32>,     // x=g_flSSRSampleJitter, y=g_flSSRBoostThreshold, z=g_flSSRBoost
+    wet_height_u: vec4<f32>, wet_height_v: vec4<f32>, // NativeWetHeight affine uv (u.w = uv set)
 };
+
+// `csgo_water_fancy` `g_nSSRMaxForwardSteps` default (crates/source-assets material/water.rs, VRF
+// param default 20): the forward-march budget; per-material values are clamped to it.
+const WATER_SSR_MAX_FORWARD_STEPS: i32 = 20;
 
 @group(1) @binding(0) var<uniform> mat: MapMaterialUniforms;
 @group(1) @binding(1) var tex_base: texture_2d<f32>;
@@ -1631,13 +1637,15 @@ fn shade_water(
         * (mat.water_rough.z * mat.water_rough.w);
 
     if ((flags1 & 256u) != 0u && has_opaque) {
-        // Short 8-step march keeps water within the 300+ FPS budget; misses fall back to the
-        // local IBL / env cube reflection computed above.
-        let steps = clamp(i32(round(mat.water_ssr.x)), 4, 8);
+        // `g_nSSRMaxForwardSteps` forward march (CS2 default 20); misses fall back to the local
+        // IBL / env cube reflection computed above. The ray start is jittered per pixel by
+        // interleaved gradient noise scaled by `g_flSSRSampleJitter` to hide step banding.
+        let steps = clamp(i32(round(mat.water_ssr.x)), 1, WATER_SSR_MAX_FORWARD_STEPS);
         let step_world = max(mat.water_ssr.y, 4.0);
         let thickness = max(mat.water_ssr.z, 8.0);
-        var march_pos = in.world_pos + refl_dir * step_world;
-        for (var s: i32 = 0; s < 8; s = s + 1) {
+        let ssr_ign = fract(52.9829189 * fract(dot(in.clip_pos.xy, vec2<f32>(0.06711056, 0.00583715))));
+        var march_pos = in.world_pos + refl_dir * (step_world * (1.0 + ssr_ign * mat.water_ssr_ext.x));
+        for (var s: i32 = 0; s < WATER_SSR_MAX_FORWARD_STEPS; s = s + 1) {
             if (s >= steps) { break; }
             let clip_p = frame.view_proj * vec4<f32>(march_pos, 1.0);
             if (clip_p.w <= 0.01) { break; }
@@ -1648,7 +1656,10 @@ fn shade_water(
             let scene_z = linearize_opaque_depth(textureSampleLevel(opaque_depth, samp_clamp, uv_s, 0.0).r);
             let diff = ray_z - scene_z;
             if (diff > 0.0 && diff < thickness) {
-                let ssr_col = textureSampleLevel(opaque_color, samp_clamp, uv_s, 0.0).rgb * mat.water_ssr.w;
+                var ssr_col = textureSampleLevel(opaque_color, samp_clamp, uv_s, 0.0).rgb * mat.water_ssr.w;
+                // `g_flSSRBoost`: hits brighter than `g_flSSRBoostThreshold` (Rec.709 luma) are amplified.
+                let ssr_luma = dot(ssr_col, vec3<f32>(0.2126, 0.7152, 0.0722));
+                ssr_col = ssr_col * (1.0 + mat.water_ssr_ext.z * step(mat.water_ssr_ext.y, ssr_luma));
                 let edge_fade = clamp(min(min(uv_s.x, 1.0 - uv_s.x), min(uv_s.y, 1.0 - uv_s.y)) * 8.0, 0.0, 1.0);
                 reflected = mix(reflected, ssr_col, edge_fade * 0.75);
                 break;
@@ -2275,7 +2286,9 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let up_align = select(clamp((base_n.y - (1.0 - mat.wet_rain.z)) * 20.0, 0.0, 1.0), 1.0, (flags1 & 65536u) != 0u);
         var surf_h: f32 = 0.5;
         if ((flags1 & 131072u) != 0u) {
-            surf_h = textureSampleBias(tex_height0, samp_repeat, in.uv, frame.wind_dir_extra.z).r;
+            // `NativeWetHeight::uv` affine transform + uv set (previously sampled at raw uv0).
+            let wet_uv = eval_affine(mat.wet_height_u, mat.wet_height_v, in.uv, in.uv2, in.world_pos, base_n);
+            surf_h = textureSampleBias(tex_height0, samp_repeat, wet_uv, frame.wind_dir_extra.z).r;
         }
         let puddle_lvl = mat.wet_darkening.w * lighting.wet_weather.x - lighting.wet_weather.y * 0.5;
         let puddle = clamp((puddle_lvl - surf_h) / max(mat.wet_puddle.y, 0.01), 0.0, 1.0) * mat.wet_puddle.x * up_align;

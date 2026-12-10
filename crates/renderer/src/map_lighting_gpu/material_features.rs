@@ -274,6 +274,8 @@ pub(super) fn apply_surface_and_water_features(
             if let Some(wh) = wet.height && let Some(v) = get_tex(wh.texture, false) {
                 state.tex_height0 = v;
                 state.flags1 |= 131_072;
+                state.u.wet_height_u = [wh.uv[0], wh.uv[1], wh.uv[2], f32::from(wh.uv_set)];
+                state.u.wet_height_v = [wh.uv[3], wh.uv[4], wh.uv[5], 0.0];
             }
             if let Some(v) = get_tex(wet.waves, false) {
                 state.tex_wet_waves = v;
@@ -325,6 +327,7 @@ pub(super) fn apply_surface_and_water_features(
                     if let Some(ssr) = f.ssr {
                         state.flags1 |= 256;
                         state.u.water_ssr = [f32::from(ssr.steps), ssr.step_size, ssr.thickness, ssr.brightness];
+                        state.u.water_ssr_ext = [ssr.jitter, ssr.boost_threshold, ssr.boost, 0.0];
                     }
                 }
                 NativeWaterShader::Flow(fl) => {

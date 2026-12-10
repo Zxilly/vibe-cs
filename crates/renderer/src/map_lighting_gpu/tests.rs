@@ -100,6 +100,8 @@ pub(super) fn synthetic_lighting() -> NativeLighting {
                 min_roughness: 0.08,
                 distance_fade: Some([2000.0, 3000.0]),
                 priority: Some(1),
+                dynamic_shadows: false,
+                shadow_map_size: None,
                 render_diffuse: true,
                 render_specular: true,
                 illumination: Some([
@@ -142,6 +144,8 @@ pub(super) fn synthetic_lighting() -> NativeLighting {
                 min_roughness: 0.05,
                 distance_fade: None,
                 priority: None,
+                dynamic_shadows: false,
+                shadow_map_size: None,
                 render_diffuse: true,
                 render_specular: true,
                 illumination: None,

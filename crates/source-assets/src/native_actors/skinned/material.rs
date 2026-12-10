@@ -8,6 +8,7 @@ use super::{
         resolve_character_extras, resolve_eyeballs, weapon_roughness_metalness,
     },
     mesh::{baked_levels, native_texture},
+    surface_features,
 };
 use crate::{
     AlphaMode, Encoding, NativeAlphaMode, NativeTexture, Result, decode_vtex_mip_chain,
@@ -118,6 +119,8 @@ pub(super) fn material_of(
         _ => None,
     };
 
+    let (self_illum, detail) =
+        surface_features::resolve(source, &params, edge, indices, textures)?;
     let base_material = NativeActorMaterial {
         albedo: None,
         normal: None,
@@ -136,6 +139,8 @@ pub(super) fn material_of(
         pearlescent_scale: 0.0,
         eyeballs: None,
         distance_contrast,
+        self_illum,
+        detail,
         alpha_mode,
         alpha_cutout,
         alpha_cutoff,

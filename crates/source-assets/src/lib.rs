@@ -78,6 +78,7 @@ pub use native_actors::{
     NativeRagdollBody, NativeRagdollCapsule, NativeRagdollJoint, NativeRagdollJointKind,
     NativeRagdollPhysics, NativeRagdollSphere,
 };
+pub use native_actors::{NativeActorDetailTexture, NativeActorSelfIllum};
 pub use native_actors::{
     CharmCacheKey, CharmSpec, GloveCacheKey, GloveSpec, NAMETAG_MAX_CHARS, NAMETAG_TEXTURE_SIZE,
     NametagText, NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack,

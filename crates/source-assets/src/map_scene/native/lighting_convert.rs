@@ -231,6 +231,8 @@ pub(super) fn convert_local_light(light: BakedLocalLight) -> NativeLocalLight {
         min_roughness: light.min_roughness,
         distance_fade: light.distance_fade,
         priority: light.priority,
+        dynamic_shadows: light.dynamic_shadows,
+        shadow_map_size: light.shadow_map_size,
         render_diffuse: light.render_diffuse,
         render_specular: light.render_specular,
         illumination: light.illumination,

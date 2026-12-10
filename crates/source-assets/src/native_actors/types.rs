@@ -10,6 +10,9 @@ use super::{
 };
 use crate::{NativeAlphaMode, NativeTexture, map_render::pose::Motion};
 
+mod surface;
+pub use surface::{NativeActorDetailTexture, NativeActorSelfIllum};
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeBoneTransform {
     pub rotation: [f32; 4],
@@ -141,6 +144,8 @@ pub struct NativeActorMaterial {
     pub eyeballs: Option<NativeEyeballParams>,
     /// `[avg_albedo_r, avg_albedo_g, avg_albedo_b, exposure]` for `F_DISTANCE_CONTRAST_ADJUSTMENT`.
     pub distance_contrast: Option<[f32; 4]>,
+    pub self_illum: Option<NativeActorSelfIllum>,
+    pub detail: Option<NativeActorDetailTexture>,
     pub alpha_mode: NativeAlphaMode,
     pub alpha_cutout: bool,
     pub alpha_cutoff: f32,

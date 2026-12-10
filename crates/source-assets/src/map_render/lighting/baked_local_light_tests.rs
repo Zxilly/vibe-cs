@@ -218,3 +218,67 @@ fn installed_baked_local_lights_and_shadow_channels() {
         );
     }
 }
+
+#[test]
+fn parses_castshadows_and_shadowmapsize_in_text_and_integer_forms() {
+    use Kv3Value::{Integer, String as Text};
+    // Shipped lumps store both keys as text in some maps and as integers in others.
+    let cases = [
+        (Integer(0), Integer(-1), false, None),
+        (Integer(1), Integer(1536), true, Some(1536)),
+        (Integer(2), Integer(1024), false, Some(1024)),
+        (Text("1".to_owned()), Text("-1".to_owned()), true, None),
+        (Text("2".to_owned()), Text("2560".to_owned()), false, Some(2560)),
+    ];
+    for (cast, size, dynamic, expected_size) in cases {
+        let entity = light_with(
+            "light_barn",
+            &[
+                ("directlight", Integer(3)),
+                ("bakedshadowindex", Integer(1)),
+                ("castshadows", cast),
+                ("shadowmapsize", size),
+            ],
+        );
+        let light = baked_local_light(&entity).unwrap();
+        assert_eq!((light.dynamic_shadows, light.shadow_map_size), (dynamic, expected_size));
+    }
+    let absent = baked_local_light(&light_with("light_omni2", &[("directlight", Integer(2))])).unwrap();
+    assert_eq!((absent.dynamic_shadows, absent.shadow_map_size), (false, None));
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
+fn installed_local_light_dynamic_shadow_flags() {
+    let store = Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+    // (map, castshadows == 1 lights, castshadows == 2 stationary lights, authored shadowmapsize set)
+    for (map, dynamic, baked_only, sizes) in [
+        ("de_train", 33, 1, &[1024, 1536, 2048, 2560][..]),
+        ("de_nuke", 15, 0, &[1024, 1536][..]),
+        ("de_overpass", 5, 15, &[1024][..]),
+        ("de_inferno", 6, 0, &[][..]),
+        ("de_ancient", 6, 0, &[][..]),
+        ("de_dust2", 2, 0, &[1024][..]),
+        ("de_anubis", 1, 0, &[1024][..]),
+        ("de_mirage", 0, 0, &[][..]),
+    ] {
+        let package = VpkArchive::open(store.map_package_path(map).unwrap()).unwrap();
+        let mut source = super::super::Packages(&[&package]);
+        let world = source
+            .data(&format!("maps/{map}/world.vwrld"))
+            .unwrap()
+            .unwrap();
+        let mut report = MapRenderReport::default();
+        let entities = super::super::entities::read(&mut source, &world, &mut report).unwrap();
+        let lights = baked_local_lights(&entities);
+        let casters = lights.iter().filter(|light| light.dynamic_shadows).count();
+        let mut authored: Vec<u32> = lights.iter().filter_map(|light| light.shadow_map_size).collect();
+        authored.sort_unstable();
+        authored.dedup();
+        assert_eq!(
+            (casters, lights.len() - casters, authored.as_slice()),
+            (dynamic, baked_only, sizes),
+            "{map}"
+        );
+    }
+}

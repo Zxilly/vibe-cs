@@ -187,6 +187,12 @@ pub struct NativeLocalLight {
     pub min_roughness: f32,
     pub distance_fade: Option<[f32; 2]>,
     pub priority: Option<i32>,
+    /// Authored `castshadows == 1` (runtime dynamic shadow map); `2` is baked-only.
+    #[serde(default)]
+    pub dynamic_shadows: bool,
+    /// Authored `shadowmapsize` texels (`None` for the shipped `-1` engine default).
+    #[serde(default)]
+    pub shadow_map_size: Option<u32>,
     pub render_diffuse: bool,
     pub render_specular: bool,
     /// Rows of the world-to-illumination-box clip transform, with translation in W.

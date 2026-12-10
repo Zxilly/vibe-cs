@@ -4,18 +4,23 @@
 //! particle attribute arrays in a block-compressed `SNAP` payload.
 //! Format reference: Source 2 Viewer 21.2, `ParticleSnapshot` and `BlockCompress`.
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Kv3Value, Resource, Result, SourceAssetError, decode_kv3};
 
 const MAX_PARTICLES: usize = 4096;
 
 /// Parsed CS2 `SNAP` fire particle site layout (`fire_edge.vsnap_c` or `fire_filler.vsnap_c`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeFireTemplate {
     /// Particle positions in Source world units relative to the inferno origin.
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub positions: Vec<[f32; 3]>,
     /// Particle surface normals in Source space.
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub normals: Vec<[f32; 3]>,
     /// Particle radii in Source world units.
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub radii: Vec<f32>,
     /// Optional per-particle opacity (`0.0..=1.0`, present on `fire_filler`).
     pub opacity: Option<Vec<f32>>,

@@ -24,6 +24,8 @@
 //! the lightmap unlit, as it does for surfaces no player sees.
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     Result, SkipReason, VpkArchive,
     map_scene::{Lighting, LightmapImage, MapMaterialResponse, SceneBackdrop},
@@ -152,7 +154,7 @@ pub(crate) enum BatchLight {
 }
 
 /// How the vertices were lit, and what stood in for missing lighting data.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LightingReport {
     pub lightmapped_vertices: u64,
     pub probe_lit_vertices: u64,
@@ -170,7 +172,7 @@ pub struct LightingReport {
 }
 
 /// A part of a map's lighting and what is drawn when it cannot be read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum LightingFallback {
     /// An entity lump cannot be read, and what it holds is missing: its sun,
     /// tone mapping volume, light probes, entity models or skies.
@@ -195,7 +197,7 @@ pub enum LightingFallback {
 }
 
 /// What was assembled, and what was left out and why.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MapRenderReport {
     pub world_nodes: usize,
     pub projected_overlay_triangles: usize,
@@ -248,13 +250,13 @@ pub struct MapRenderReport {
     pub skipped_models: BTreeMap<String, SkippedModel>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedMaterial {
     pub reason: SkipReason,
     pub triangles: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ModelSkip {
     NotInstalled,
     /// An entity's model that cannot be read or decoded.
@@ -263,7 +265,7 @@ pub enum ModelSkip {
     NoEmbeddedMeshes,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SkippedModel {
     pub reason: ModelSkip,
     /// Scene objects, aggregate fragments, clutter instances and entities

@@ -1,5 +1,6 @@
 mod cache;
 mod geometry;
+mod native_cache;
 mod radar;
 #[cfg(test)]
 mod tests;
@@ -16,7 +17,8 @@ use vibe_cs_application::{MapGeometryCacheSummary, RadarOverviewData, SourceAsse
 use vibe_cs_domain::DomainError;
 use vibe_cs_integrations::discover_paths;
 use vibe_cs_source_assets::{
-    Cs2AssetStore, NativeActorPack, NativeMapScene, NativeUtilitySprites, load_native_map_scene,
+    Cs2AssetStore, NativeActorPack, NativeMapScene, NativeUtilitySprites,
+    load_native_map_scene_with_store,
 };
 
 use radar::{extract_radar_overview, installation_root_from_executable, map_source_asset_error};
@@ -96,17 +98,28 @@ impl RuntimeSourceAssetPort {
         }
         let load_store = Arc::clone(&store);
         let name = map_name.to_owned();
-        let scene = tokio::task::spawn_blocking(move || {
+        let cache_root = self.map_cache_root.clone();
+        let (scene, miss_persist) = tokio::task::spawn_blocking(move || {
             let sources = load_store
                 .map_scene_sources(&name)
                 .map_err(map_source_asset_error)?;
-            load_native_map_scene(&sources).map_err(map_source_asset_error)
+            let cache_path = native_cache::map_cache_path(&cache_root, &sources.map_name);
+            let fingerprints = native_cache::fingerprint_files(sources.files());
+            native_cache::load_or_build_with_cache(
+                cache_path,
+                fingerprints,
+                &sources.map_name,
+                || load_native_map_scene_with_store(&load_store, &sources).map_err(map_source_asset_error),
+            )
         })
         .await
         .map_err(|error| {
             DomainError::Internal(format!("native map scene task failed: {error}"))
         })??;
         let scene = Arc::new(scene);
+        if let Some((cache_path, fp)) = miss_persist {
+            native_cache::spawn_save_cached(cache_path, fp, Arc::clone(&scene), "map");
+        }
         self.cache_native_map(cache_key, &store, Arc::clone(&scene))
             .await;
         Ok(scene)
@@ -128,16 +141,25 @@ impl RuntimeSourceAssetPort {
             return Ok(cached);
         }
         let load_store = Arc::clone(&store);
-        let pack = tokio::task::spawn_blocking(move || {
-            load_store
-                .load_native_actor_pack()
-                .map_err(map_source_asset_error)
+        let cache_root = self.map_cache_root.clone();
+        let (pack, miss_persist) = tokio::task::spawn_blocking(move || {
+            let pak_path = load_store.content_root().join("pak01_dir.vpk");
+            let cache_path = native_cache::actor_pack_cache_path(&cache_root);
+            let fingerprints = native_cache::fingerprint_files([pak_path.as_path()]);
+            native_cache::load_or_build_with_cache(cache_path, fingerprints, "actor-pack", || {
+                load_store
+                    .load_native_actor_pack()
+                    .map_err(map_source_asset_error)
+            })
         })
         .await
         .map_err(|error| {
             DomainError::Internal(format!("native actor pack task failed: {error}"))
         })??;
         let pack = Arc::new(pack);
+        if let Some((cache_path, fp)) = miss_persist {
+            native_cache::spawn_save_cached(cache_path, fp, Arc::clone(&pack), "actors");
+        }
         self.cache_native_actor_pack(&store, Arc::clone(&pack))
             .await;
         Ok(pack)
@@ -161,16 +183,35 @@ impl RuntimeSourceAssetPort {
             return Ok(cached);
         }
         let load_store = Arc::clone(&store);
-        let sprites = tokio::task::spawn_blocking(move || {
-            load_store
-                .load_native_utility_sprites()
-                .map_err(map_source_asset_error)
+        let cache_root = self.map_cache_root.clone();
+        let (sprites, miss_persist) = tokio::task::spawn_blocking(move || {
+            let pak_path = load_store.content_root().join("pak01_dir.vpk");
+            let core_path = load_store.engine_package_path().ok().flatten();
+            let mut files = vec![pak_path.as_path()];
+            if let Some(ref core) = core_path {
+                files.push(core.as_path());
+            }
+            let cache_path = native_cache::utility_sprites_cache_path(&cache_root);
+            let fingerprints = native_cache::fingerprint_files(files);
+            native_cache::load_or_build_with_cache(
+                cache_path,
+                fingerprints,
+                "utility-sprites",
+                || {
+                    load_store
+                        .load_native_utility_sprites()
+                        .map_err(map_source_asset_error)
+                },
+            )
         })
         .await
         .map_err(|error| {
             DomainError::Internal(format!("native utility sprites task failed: {error}"))
         })??;
         let sprites = Arc::new(sprites);
+        if let Some((cache_path, fp)) = miss_persist {
+            native_cache::spawn_save_cached(cache_path, fp, Arc::clone(&sprites), "sprites");
+        }
         self.cache_native_utility_sprites(&store, Arc::clone(&sprites))
             .await;
         Ok(sprites)

@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{Kv3Value, Resource, Result, SourceAssetError, VpkArchive, decode_kv3};
 
 #[cfg(test)]
@@ -95,11 +97,11 @@ pub type ParticleVector = [f32; 3];
 pub type ParticleCurve = Vec<[f32; 4]>;
 
 /// Collection of authored CS2 `.vpcf_c` particle profiles keyed by effect id.
-#[derive(Debug, Default, Clone, PartialEq)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParticleProfiles(pub BTreeMap<String, ParticleProfile>);
 
 /// Distance-based alpha attenuation parameters extracted from `heLens`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DistanceAlpha {
     pub input: ParticleRange,
     pub output: ParticleRange,
@@ -107,7 +109,7 @@ pub struct DistanceAlpha {
 }
 
 /// Authored particle parameters sampled by the renderer's utility and combat effect layers.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ParticleProfile {
     pub life: Option<ParticleRange>,
     pub radius: Option<ParticleRange>,

@@ -120,7 +120,7 @@ pub(crate) enum AlphaMode {
 }
 
 /// Why a material's surfaces are left out of the picture.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SkipReason {
     /// Editor helpers such as nodraw, clip and light blockers.
     Tool,

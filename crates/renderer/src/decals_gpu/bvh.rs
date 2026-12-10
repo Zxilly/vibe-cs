@@ -1,6 +1,7 @@
 use std::{ops::ControlFlow, sync::Arc};
 
 use glam::{BVec3, Vec3};
+use rayon::prelude::*;
 use vibe_cs_source_assets::{NativeAlphaMode, NativeMapScene};
 
 use super::types::{BVH_LEAF_TRIS, CollisionTriangle, SurfaceHit, SurfaceMaterialKind};
@@ -30,45 +31,50 @@ impl WorldCollisionBvh {
     /// Builds a collision BVH directly from [`NativeMapScene`] static solid triangles.
     #[must_use]
     pub fn from_map_scene(scene: &NativeMapScene) -> Self {
-        let mut tris = Vec::new();
-        for batch in &scene.batches {
-            if batch.overlay {
-                continue;
-            }
-            let Some(mat) = scene.materials.get(batch.material) else {
-                continue;
-            };
-            let surf_mat = SurfaceMaterialKind::from_native_material(mat);
-            if surf_mat == SurfaceMaterialKind::Water
-                || (mat.alpha != NativeAlphaMode::Opaque && surf_mat != SurfaceMaterialKind::Glass)
-            {
-                continue;
-            }
-            for tri in batch.indices.as_chunks::<3>().0 {
-                let (Some(&pa), Some(&pb), Some(&pc)) = (
-                    batch.positions.get(tri[0] as usize),
-                    batch.positions.get(tri[1] as usize),
-                    batch.positions.get(tri[2] as usize),
-                ) else {
-                    continue;
-                };
-                let a = source_to_world(pa);
-                let b = source_to_world(pb);
-                let c = source_to_world(pc);
-                let cross = (b - a).cross(c - a);
-                if cross.length_squared() <= 1e-4 {
-                    continue;
+        let tris: Vec<CollisionTriangle> = scene
+            .batches
+            .par_iter()
+            .flat_map(|batch| {
+                if batch.overlay {
+                    return Vec::new();
                 }
-                tris.push(CollisionTriangle {
-                    a,
-                    b,
-                    c,
-                    normal: cross.normalize(),
-                    two_sided: mat.two_sided,
-                    material: surf_mat,
-                });
-            }
-        }
+                let Some(mat) = scene.materials.get(batch.material) else {
+                    return Vec::new();
+                };
+                let surf_mat = SurfaceMaterialKind::from_native_material(mat);
+                if surf_mat == SurfaceMaterialKind::Water
+                    || (mat.alpha != NativeAlphaMode::Opaque
+                        && surf_mat != SurfaceMaterialKind::Glass)
+                {
+                    return Vec::new();
+                }
+                let chunks = batch.indices.as_chunks::<3>().0;
+                let mut local = Vec::with_capacity(chunks.len());
+                for tri in chunks {
+                    let (Some(&pa), Some(&pb), Some(&pc)) = (
+                        batch.positions.get(tri[0] as usize),
+                        batch.positions.get(tri[1] as usize),
+                        batch.positions.get(tri[2] as usize),
+                    ) else {
+                        continue;
+                    };
+                    let (a, b, c) = (source_to_world(pa), source_to_world(pb), source_to_world(pc));
+                    let cross = (b - a).cross(c - a);
+                    if cross.length_squared() <= 1e-4 {
+                        continue;
+                    }
+                    local.push(CollisionTriangle {
+                        a,
+                        b,
+                        c,
+                        normal: cross.normalize(),
+                        two_sided: mat.two_sided,
+                        material: surf_mat,
+                    });
+                }
+                local
+            })
+            .collect();
         Self::from_triangles(tris)
     }
 
@@ -78,15 +84,7 @@ impl WorldCollisionBvh {
         if triangles.is_empty() {
             return Self::default();
         }
-        let mut nodes = Vec::with_capacity(triangles.len() / 2 + 1);
-        let len = triangles.len();
-        nodes.push(BvhNode {
-            bmin: Vec3::ZERO,
-            bmax: Vec3::ZERO,
-            start: 0,
-            count: 0,
-        });
-        build_bvh_into(&mut triangles, &mut nodes, 0, 0, len);
+        let nodes = build_bvh_parallel(&mut triangles, 0, 0);
         Self(Arc::new(BvhStorage { triangles, nodes }))
     }
 
@@ -265,12 +263,86 @@ impl WorldCollisionBvh {
 
 #[inline]
 fn aabb_intersects(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3) -> bool {
-    a_min.x <= b_max.x
-        && a_max.x >= b_min.x
-        && a_min.y <= b_max.y
-        && a_max.y >= b_min.y
-        && a_min.z <= b_max.z
-        && a_max.z >= b_min.z
+    a_min.x <= b_max.x && a_max.x >= b_min.x
+        && a_min.y <= b_max.y && a_max.y >= b_min.y
+        && a_min.z <= b_max.z && a_max.z >= b_min.z
+}
+
+const BVH_PARALLEL_DEPTH: u32 = 4;
+const BVH_PARALLEL_MIN_TRIS: usize = 4096;
+
+fn build_bvh_parallel(
+    tris: &mut [CollisionTriangle],
+    tri_offset: usize,
+    depth: u32,
+) -> Vec<BvhNode> {
+    if depth >= BVH_PARALLEL_DEPTH || tris.len() < BVH_PARALLEL_MIN_TRIS {
+        let mut nodes = Vec::with_capacity(tris.len() / 2 + 1);
+        nodes.push(BvhNode { bmin: Vec3::ZERO, bmax: Vec3::ZERO, start: 0, count: 0 });
+        build_bvh_into(tris, &mut nodes, 0, 0, tris.len(), tri_offset);
+        return nodes;
+    }
+    let (bmin, bmax, cmin, cmax) = bounds_and_centroids(tris);
+    let extent = cmax - cmin;
+    let axis = longest_axis(extent);
+    if tris.len() <= BVH_LEAF_TRIS || extent[axis] <= 1e-4 {
+        return vec![BvhNode { bmin, bmax, start: tri_offset as u32, count: tris.len() as u32 }];
+    }
+    let split = partition_tris(tris, axis, f32::midpoint(cmin[axis], cmax[axis]));
+    let (left_tris, right_tris) = tris.split_at_mut(split);
+    let (mut left_nodes, mut right_nodes) = rayon::join(
+        || build_bvh_parallel(left_tris, tri_offset, depth + 1),
+        || build_bvh_parallel(right_tris, tri_offset + split, depth + 1),
+    );
+    let left_delta = 2u32;
+    let right_delta = (2 + left_nodes.len() - 1) as u32;
+    for n in &mut left_nodes {
+        if n.count == 0 {
+            n.start += left_delta;
+        }
+    }
+    for n in &mut right_nodes {
+        if n.count == 0 {
+            n.start += right_delta;
+        }
+    }
+    let mut nodes = Vec::with_capacity(1 + left_nodes.len() + right_nodes.len());
+    nodes.push(BvhNode { bmin, bmax, start: 1, count: 0 });
+    nodes.push(left_nodes[0].clone());
+    nodes.push(right_nodes[0].clone());
+    nodes.extend(left_nodes.into_iter().skip(1));
+    nodes.extend(right_nodes.into_iter().skip(1));
+    nodes
+}
+
+fn bounds_and_centroids(tris: &[CollisionTriangle]) -> (Vec3, Vec3, Vec3, Vec3) {
+    let (mut bmin, mut bmax) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    let (mut cmin, mut cmax) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    for tri in tris {
+        let (tmin, tmax) = tri.bounds();
+        bmin = bmin.min(tmin);
+        bmax = bmax.max(tmax);
+        let c = tri.centroid();
+        cmin = cmin.min(c);
+        cmax = cmax.max(c);
+    }
+    (bmin, bmax, cmin, cmax)
+}
+
+#[inline]
+fn longest_axis(extent: Vec3) -> usize {
+    if extent.x >= extent.y && extent.x >= extent.z { 0 } else if extent.y >= extent.z { 1 } else { 2 }
+}
+
+fn partition_tris(tris: &mut [CollisionTriangle], axis: usize, mid_val: f32) -> usize {
+    let mut split = 0;
+    for i in 0..tris.len() {
+        if tris[i].centroid()[axis] < mid_val {
+            tris.swap(i, split);
+            split += 1;
+        }
+    }
+    if split == 0 || split == tris.len() { tris.len() / 2 } else { split }
 }
 
 fn build_bvh_into(
@@ -279,75 +351,33 @@ fn build_bvh_into(
     node_idx: usize,
     start: usize,
     end: usize,
+    tri_offset: usize,
 ) {
-    let mut bmin = Vec3::splat(f32::INFINITY);
-    let mut bmax = Vec3::splat(f32::NEG_INFINITY);
-    let mut cmin = Vec3::splat(f32::INFINITY);
-    let mut cmax = Vec3::splat(f32::NEG_INFINITY);
-
-    for tri in &tris[start..end] {
-        let (tmin, tmax) = tri.bounds();
-        bmin = bmin.min(tmin);
-        bmax = bmax.max(tmax);
-        let c = tri.centroid();
-        cmin = cmin.min(c);
-        cmax = cmax.max(c);
-    }
-
+    let (bmin, bmax, cmin, cmax) = bounds_and_centroids(&tris[start..end]);
     let count = end - start;
     nodes[node_idx] = BvhNode {
         bmin,
         bmax,
-        start: start as u32,
+        start: (tri_offset + start) as u32,
         count: count as u32,
     };
     if count <= BVH_LEAF_TRIS {
         return;
     }
-
     let extent = cmax - cmin;
-    let axis = if extent.x >= extent.y && extent.x >= extent.z {
-        0
-    } else if extent.y >= extent.z {
-        1
-    } else {
-        2
-    };
+    let axis = longest_axis(extent);
     if extent[axis] <= 1e-4 {
         return;
     }
-
-    let mid_val = f32::midpoint(cmin[axis], cmax[axis]);
-    let mut split = start;
-    for i in start..end {
-        if tris[i].centroid()[axis] < mid_val {
-            tris.swap(i, split);
-            split += 1;
-        }
-    }
-    if split == start || split == end {
-        split = start + count / 2;
-    }
-
+    let split = start + partition_tris(&mut tris[start..end], axis, f32::midpoint(cmin[axis], cmax[axis]));
     let left_idx = nodes.len();
-    nodes.push(BvhNode {
-        bmin: Vec3::ZERO,
-        bmax: Vec3::ZERO,
-        start: 0,
-        count: 0,
-    });
+    nodes.push(BvhNode { bmin: Vec3::ZERO, bmax: Vec3::ZERO, start: 0, count: 0 });
     let right_idx = nodes.len();
-    nodes.push(BvhNode {
-        bmin: Vec3::ZERO,
-        bmax: Vec3::ZERO,
-        start: 0,
-        count: 0,
-    });
+    nodes.push(BvhNode { bmin: Vec3::ZERO, bmax: Vec3::ZERO, start: 0, count: 0 });
     nodes[node_idx].start = left_idx as u32;
     nodes[node_idx].count = 0;
-
-    build_bvh_into(tris, nodes, left_idx, start, split);
-    build_bvh_into(tris, nodes, right_idx, split, end);
+    build_bvh_into(tris, nodes, left_idx, start, split, tri_offset);
+    build_bvh_into(tris, nodes, right_idx, split, end, tri_offset);
 }
 
 fn ray_aabb_hit(

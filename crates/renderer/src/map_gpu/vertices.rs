@@ -1,9 +1,11 @@
 use glam::Vec3;
-use vibe_cs_source_assets::NativeBatch;
+use rayon::prelude::*;
+use vibe_cs_source_assets::{NativeBatch, NativeMapScene};
 
 use crate::{
     camera::source_to_world,
-    map_lighting_gpu::ExtendedDrawBucket,
+    decals_gpu::WorldCollisionBvh,
+    map_lighting_gpu::{ExtendedDrawBucket, MapVisibilityCuller},
     pipelines::MapVertex,
 };
 
@@ -78,4 +80,39 @@ pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3,
     }
 
     (verts, bmin, bmax)
+}
+
+pub(super) struct CpuScenePrep {
+    pub(super) visibility: MapVisibilityCuller,
+    pub(super) collision_bvh: WorldCollisionBvh,
+    pub(super) packed_world: Vec<(Vec<MapVertex>, Vec3, Vec3)>,
+    pub(super) packed_sky: Vec<(Vec<MapVertex>, Vec3, Vec3)>,
+}
+
+/// Builds the VXVS PVS culler, parallel collision BVH, and packed world/sky vertex streams
+/// concurrently across CPU cores so GPU lightmap/IBL/lighting uploads overlap with CPU work.
+pub(super) fn prepare_cpu_scene(scene: &NativeMapScene) -> CpuScenePrep {
+    let (visibility, (collision_bvh, (packed_world, packed_sky))) = rayon::join(
+        || MapVisibilityCuller::new(scene.visibility.clone(), &scene.batches),
+        || {
+            rayon::join(
+                || WorldCollisionBvh::from_map_scene(scene),
+                || {
+                    let packed_world = scene.batches.par_iter().map(pack_batch_vertices).collect();
+                    let packed_sky = scene
+                        .sky
+                        .as_ref()
+                        .map(|sky| sky.batches.par_iter().map(pack_batch_vertices).collect())
+                        .unwrap_or_default();
+                    (packed_world, packed_sky)
+                },
+            )
+        },
+    );
+    CpuScenePrep {
+        visibility,
+        collision_bvh,
+        packed_world,
+        packed_sky,
+    }
 }

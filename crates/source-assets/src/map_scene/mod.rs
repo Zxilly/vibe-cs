@@ -1,10 +1,13 @@
 //! Direct in-memory Source 2 map scene assembly for the native Rust `wgpu` renderer.
 
-use std::{num::NonZeroUsize, sync::OnceLock};
+use std::{num::NonZeroUsize, path::PathBuf, sync::OnceLock};
+
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 
 use crate::{
-    MapRender, MapRenderReport, MapSceneSources, Resource, Result, SkyPackage, SourceAssetError,
-    VpkArchive, VtexMip, VtexMipChain, map_render,
+    Cs2AssetStore, MapRender, MapRenderReport, MapSceneSources, Resource, Result, SkyPackage,
+    SourceAssetError, VpkArchive, VtexMip, VtexMipChain, map_render,
     material::decode_compiled_texture,
     read_compiled_resource,
     vtex::{TextureUse, mask_chain, material_chain},
@@ -47,10 +50,10 @@ pub(crate) use shading::{
 };
 
 const MISSING_SHARE: u64 = 20;
-const BUILD_THREADS: usize = 8;
+const BUILD_THREADS: usize = 16;
 pub(crate) const BRDF_EDGE: usize = 64;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct MapSceneReport {
     pub world: MapRenderReport,
     pub dynamic_prop_models: MapRenderReport,
@@ -64,8 +67,27 @@ pub struct MapSceneReport {
 /// Assembles a map directly from its CS2 VPK archives into an in-memory [`NativeMapScene`]
 /// with zero binary serialization or quantization.
 pub fn load_native_map_scene(sources: &MapSceneSources) -> Result<NativeMapScene> {
+    load_native_map_scene_inner(sources, None)
+}
+
+/// Assembles a map while reusing the already-open `pak01_dir.vpk` index from [`Cs2AssetStore`]
+/// so the 250k-entry base package directory is never re-parsed on every map load.
+pub fn load_native_map_scene_with_store(
+    store: &Cs2AssetStore,
+    sources: &MapSceneSources,
+) -> Result<NativeMapScene> {
+    let base = store
+        .package()
+        .map(|archive| (store.content_root().join("pak01_dir.vpk"), archive));
+    load_native_map_scene_inner(sources, base.as_ref())
+}
+
+fn load_native_map_scene_inner(
+    sources: &MapSceneSources,
+    base_package: Option<&(PathBuf, VpkArchive)>,
+) -> Result<NativeMapScene> {
     threads().install(|| {
-        let opened = Opened::new(sources)?;
+        let opened = Opened::new(sources, base_package)?;
         let (packages, sky_packages) = opened.search_orders();
         let mut render =
             map_render::assemble_packages(&packages, &sky_packages, &sources.map_name)?;
@@ -153,11 +175,22 @@ struct Opened {
 }
 
 impl Opened {
-    fn new(sources: &MapSceneSources) -> Result<Self> {
+    fn new(
+        sources: &MapSceneSources,
+        base_package: Option<&(PathBuf, VpkArchive)>,
+    ) -> Result<Self> {
         let packages = sources
             .packages
-            .iter()
-            .map(VpkArchive::open)
+            .par_iter()
+            .map(|path| {
+                if let Some((base_path, base_archive)) = base_package
+                    && (base_path == path
+                        || same_file::is_same_file(base_path, path).unwrap_or(false))
+                {
+                    return Ok(base_archive.clone());
+                }
+                VpkArchive::open(path)
+            })
             .collect::<Result<Vec<_>>>()?;
         let sky = match &sources.sky {
             None => None,

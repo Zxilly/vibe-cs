@@ -28,12 +28,13 @@ mod imp {
             },
             System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::{
-                CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, HTTRANSPARENT, IsIconic,
+                CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE,
+                GetWindow, GetWindowLongW, HWND_NOTOPMOST, HWND_TOP, HTTRANSPARENT, IsIconic,
                 IsWindowVisible, LWA_ALPHA, RegisterClassExW, SW_HIDE, SWP_HIDEWINDOW,
-                SWP_NOACTIVATE, SWP_NOZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
+                SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
                 SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
                 WNDCLASSEXW, WS_CLIPSIBLINGS, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-                WS_EX_TRANSPARENT, WS_POPUP,
+                WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
             },
         },
         core::PCWSTR,
@@ -105,6 +106,34 @@ mod imp {
         unsafe { IsWindowVisible(owner).as_bool() && !IsIconic(owner).as_bool() }
     }
 
+    /// Returns the Z-order predecessor immediately above `owner` (skipping `hwnd` itself),
+    /// or `HWND_NOTOPMOST`/`HWND_TOP` when no non-topmost window sits above `owner`. Passing this
+    /// handle to `SetWindowPos` with `SWP_NOOWNERZORDER` keeps the overlay strictly above `owner`
+    /// (above WebView2 DComp) while staying strictly below any other application window covering
+    /// `owner`.
+    unsafe fn insert_after_for_owner(owner: HWND, hwnd: HWND) -> HWND {
+        let owner_topmost =
+            (unsafe { GetWindowLongW(owner, GWL_EXSTYLE) } & WS_EX_TOPMOST.0 as i32) != 0;
+        let mut prev = unsafe { GetWindow(owner, GW_HWNDPREV) }.ok();
+        while let Some(candidate) = prev {
+            if candidate != hwnd {
+                let cand_topmost = (unsafe { GetWindowLongW(candidate, GWL_EXSTYLE) }
+                    & WS_EX_TOPMOST.0 as i32)
+                    != 0;
+                if cand_topmost && !owner_topmost {
+                    return HWND_NOTOPMOST;
+                }
+                return candidate;
+            }
+            prev = unsafe { GetWindow(candidate, GW_HWNDPREV) }.ok();
+        }
+        if owner_topmost {
+            HWND_TOP
+        } else {
+            HWND_NOTOPMOST
+        }
+    }
+
     /// Creates a click-through owned `WS_POPUP` overlay window tracked to `parent_raw`'s client
     /// coordinates on the owner's UI thread.
     pub fn create_child_hwnd(
@@ -143,14 +172,15 @@ mod imp {
 
             apply_occluders(hwnd, w, h, occluders);
             let show = bounds.visible && owner_can_show_overlay(owner);
-            let flags = SWP_NOZORDER
-                | SWP_NOACTIVATE
+            let flags = SWP_NOACTIVATE
+                | SWP_NOOWNERZORDER
                 | if show {
                     SWP_SHOWWINDOW
                 } else {
                     SWP_HIDEWINDOW
                 };
-            let _ = SetWindowPos(hwnd, None, sx, sy, w, h, flags);
+            let insert_after = insert_after_for_owner(owner, hwnd);
+            let _ = SetWindowPos(hwnd, Some(insert_after), sx, sy, w, h, flags);
             Ok(hwnd.0 as isize)
         }
     }
@@ -177,14 +207,15 @@ mod imp {
             let w = bounds.width.max(2);
             let h = bounds.height.max(2);
             apply_occluders(hwnd, w, h, occluders);
+            let insert_after = insert_after_for_owner(owner, hwnd);
             let _ = SetWindowPos(
                 hwnd,
-                None,
+                Some(insert_after),
                 sx,
                 sy,
                 w,
                 h,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
             );
         }
     }
@@ -206,14 +237,15 @@ mod imp {
             let (sx, sy) = client_to_screen_pos(owner, bounds);
             let w = bounds.width.max(2);
             let h = bounds.height.max(2);
+            let insert_after = insert_after_for_owner(owner, hwnd);
             let _ = SetWindowPos(
                 hwnd,
-                None,
+                Some(insert_after),
                 sx,
                 sy,
                 w,
                 h,
-                SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SWP_NOACTIVATE | SWP_NOOWNERZORDER | SWP_SHOWWINDOW,
             );
         }
     }
@@ -281,3 +313,116 @@ pub use imp::{
     create_child_hwnd, current_module_hinstance, destroy_child_hwnd, reposition_child_hwnd,
     update_child_hwnd,
 };
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::ffi::c_void;
+
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            System::LibraryLoader::GetModuleHandleW,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, GW_HWNDNEXT, GetWindow, HWND_TOP, SWP_NOACTIVATE,
+                SWP_SHOWWINDOW, SetWindowPos, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+                WS_VISIBLE,
+            },
+        },
+        core::PCWSTR,
+    };
+
+    use super::*;
+
+    fn z_rank(top: HWND, target: HWND) -> Option<usize> {
+        let mut cur = Some(top);
+        let mut idx = 0usize;
+        while let Some(h) = cur {
+            if h == target {
+                return Some(idx);
+            }
+            cur = unsafe { GetWindow(h, GW_HWNDNEXT) }.ok();
+            idx += 1;
+            if idx > 4096 {
+                break;
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn overlay_stays_above_owner_and_below_covering_window() {
+        unsafe {
+            let hmod = GetModuleHandleW(None).unwrap();
+            let class: Vec<u16> = "STATIC\0".encode_utf16().collect();
+            let owner = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                PCWSTR(class.as_ptr()),
+                PCWSTR::null(),
+                WS_POPUP | WS_VISIBLE,
+                100,
+                100,
+                400,
+                300,
+                None,
+                None,
+                Some(hmod.into()),
+                None,
+            )
+            .unwrap();
+            let cover = CreateWindowExW(
+                WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+                PCWSTR(class.as_ptr()),
+                PCWSTR::null(),
+                WS_POPUP | WS_VISIBLE,
+                120,
+                120,
+                400,
+                300,
+                None,
+                None,
+                Some(hmod.into()),
+                None,
+            )
+            .unwrap();
+
+            // Place `cover` strictly above `owner` (simulating Terminal covering Vibe CS).
+            let _ = SetWindowPos(cover, Some(HWND_TOP), 120, 120, 400, 300, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(owner, Some(cover), 100, 100, 400, 300, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+
+            let bounds = ChildSurfaceBounds {
+                x: 20,
+                y: 20,
+                width: 200,
+                height: 150,
+                visible: true,
+            };
+            let overlay_raw = create_child_hwnd(owner.0 as isize, bounds, &[]).unwrap();
+            let overlay = HWND(overlay_raw as *mut c_void);
+
+            let assert_sandwiched = |phase: &str| {
+                let overlay_rank = z_rank(cover, overlay).unwrap_or_else(|| {
+                    panic!("{phase}: overlay must appear BELOW cover in Z-order")
+                });
+                let owner_rank = z_rank(cover, owner).unwrap_or_else(|| {
+                    panic!("{phase}: owner must appear BELOW cover in Z-order")
+                });
+                assert!(
+                    overlay_rank > 0 && overlay_rank < owner_rank,
+                    "{phase}: expected cover (0) < overlay ({overlay_rank}) < owner ({owner_rank})"
+                );
+            };
+
+            assert_sandwiched("create_child_hwnd");
+
+            update_child_hwnd(owner.0 as isize, overlay_raw, bounds, &[]);
+            assert_sandwiched("update_child_hwnd");
+
+            reposition_child_hwnd(owner.0 as isize, overlay_raw, bounds);
+            assert_sandwiched("reposition_child_hwnd");
+
+            destroy_child_hwnd(overlay_raw);
+            let _ = DestroyWindow(owner);
+            let _ = DestroyWindow(cover);
+        }
+    }
+}

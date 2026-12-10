@@ -1,19 +1,23 @@
 //! World resource loading, assembly orchestration, and asset source trait.
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashMap},
+    rc::Rc,
+};
 
 use rayon::prelude::*;
 
 use crate::{
-    Kv3Value, Resource, Result, SourceAssetError, VpkArchive, decode_kv3,
-    material::{decode_compiled_texture, read_compiled_resource},
+    Kv3Value, Resource, Result, SkipReason, SourceAssetError, VpkArchive, decode_kv3,
+    map_scene::MapMaterialResponse,
+    material::{self as base_material, ResolvedMaterial, decode_compiled_texture, read_compiled_resource},
     vtex::{VtexBlocks, read_vtex_lightmap},
 };
 
 use super::{
-    BatchKey, BatchLight, LightingFallback, MAX_TRIANGLES, MapRender, MapRenderReport,
+    BASE_LAYER, BatchKey, BatchLight, LightingFallback, MAX_TRIANGLES, MapRender, MapRenderReport,
     OVERLAY_FLAG, OVERLAY_NAME, WorldVisibility, ambient, entities,
     entities::Entity,
-    lighting,
+    lighting, material,
     model::{Model, Skinning},
     probes::Blocks,
     sky, visibility, water_depth,
@@ -28,6 +32,9 @@ pub(in crate::map_render) use assembler::{Assembler, skin};
 pub(in crate::map_render) use placement::Placement;
 pub(in crate::map_render) use transform::{Transform, byte_tint, is_overlay, word};
 
+pub(in crate::map_render) type PrefetchedMaterials =
+    Vec<(String, Result<(ResolvedMaterial, MapMaterialResponse<String>)>)>;
+
 /// The installed resources assembly asks for, by source name.
 pub(in crate::map_render) trait AssetSource {
     /// The `DATA` tree of a compiled resource, `None` when not installed.
@@ -41,6 +48,14 @@ pub(in crate::map_render) trait AssetSource {
         self.compiled(name)?
             .map(|bytes| read_vtex_lightmap(&bytes, max_edge))
             .transpose()
+    }
+    /// Optional parallel prefetch of compiled models (`Packages` overrides with `rayon`).
+    fn prefetch_models(&mut self, _names: &[String]) -> Option<Vec<(String, Result<Option<Model>>)>> {
+        None
+    }
+    /// Optional parallel prefetch of compiled material KV3 trees (`Packages` overrides with `rayon`).
+    fn prefetch_materials(&mut self, _names: &[String]) -> Option<PrefetchedMaterials> {
+        None
     }
 }
 
@@ -84,6 +99,70 @@ impl AssetSource for Packages<'_> {
                     .map_err(|error| invalid(format!("{name}: {error}")))
             })
             .transpose()
+    }
+
+    fn prefetch_models(&mut self, names: &[String]) -> Option<Vec<(String, Result<Option<Model>>)>> {
+        let packages = self.0;
+        let decoded = names
+            .par_iter()
+            .map(|name| {
+                let res = match read_compiled_resource(packages, name) {
+                    Ok(bytes) => Model::parse(&bytes, Skinning::Ignored)
+                        .map(Some)
+                        .map_err(|error| invalid(format!("{name}: {error}"))),
+                    Err(SourceAssetError::EntryNotFound(_)) => Ok(None),
+                    Err(error) => Err(error),
+                };
+                (name.clone(), res)
+            })
+            .collect();
+        Some(decoded)
+    }
+
+    fn prefetch_materials(&mut self, names: &[String]) -> Option<PrefetchedMaterials> {
+        let packages = self.0;
+        let decoded = names
+            .par_iter()
+            .map(|name| {
+                let res = match read_compiled_resource(packages, name) {
+                    Ok(bytes) => {
+                        let parsed = Resource::parse(&bytes)
+                            .and_then(|r| r.required(*b"DATA"))
+                            .and_then(|b| decode_kv3(b.data));
+                        match parsed {
+                            Ok(data) => {
+                                let resolved = base_material::resolve(name, Some(&data))
+                                    .unwrap_or(ResolvedMaterial::Skip(SkipReason::Unsupported));
+                                let response = match &resolved {
+                                    ResolvedMaterial::Surface(surface) => {
+                                        material::response(&data, surface)
+                                    }
+                                    ResolvedMaterial::Skip(_) => MapMaterialResponse::default(),
+                                };
+                                Ok((resolved, response))
+                            }
+                            Err(error) if error.is_package_fault() => Err(error),
+                            Err(_) => Ok((
+                                ResolvedMaterial::Skip(SkipReason::Unreadable),
+                                MapMaterialResponse::default(),
+                            )),
+                        }
+                    }
+                    Err(SourceAssetError::EntryNotFound(_)) => {
+                        let resolved = base_material::resolve(name, None)
+                            .unwrap_or(ResolvedMaterial::Skip(SkipReason::Unsupported));
+                        Ok((resolved, MapMaterialResponse::default()))
+                    }
+                    Err(error) if error.is_package_fault() => Err(error),
+                    Err(_) => Ok((
+                        ResolvedMaterial::Skip(SkipReason::Unreadable),
+                        MapMaterialResponse::default(),
+                    )),
+                };
+                (name.clone(), res)
+            })
+            .collect();
+        Some(decoded)
     }
 }
 
@@ -176,6 +255,7 @@ pub(in crate::map_render) fn world(
         sky,
         report,
     };
+    prefetch_node_assets(&mut assembler, &nodes)?;
     for node in &nodes {
         assembler.node_with_visibility(node, visibility.as_mut())?;
     }
@@ -243,4 +323,95 @@ pub(in crate::map_render) fn world(
         report,
     };
     Ok((render, entities))
+}
+
+/// Decodes all unique models and materials referenced by visible world-node objects in parallel
+/// before deterministic `Assembler` placement so multi-core CPUs saturate VPK/meshopt/KV3 parsing.
+fn prefetch_node_assets<S: AssetSource>(
+    assembler: &mut Assembler<'_, S>,
+    nodes: &[Kv3Value],
+) -> Result<()> {
+    let mut model_names = BTreeSet::<String>::new();
+    let mut material_names = BTreeSet::<String>::new();
+    for node in nodes {
+        let layers = items(node, "m_layerNames")?
+            .iter()
+            .map(Kv3Value::string)
+            .collect::<Result<Vec<_>>>()?;
+        let is_hidden = |layer: Option<&Kv3Value>| -> bool {
+            layer
+                .and_then(|v| v.index().ok())
+                .and_then(|idx| layers.get(idx))
+                .is_some_and(|name| *name != BASE_LAYER)
+        };
+        let object_layers = items(node, "m_sceneObjectLayerIndices")?;
+        for (ordinal, object) in items(node, "m_sceneObjects")?.iter().enumerate() {
+            if is_hidden(object_layers.get(ordinal)) {
+                continue;
+            }
+            if let Ok(name) = text(object, "m_renderableModel")
+                && !name.is_empty()
+            {
+                model_names.insert(name.to_owned());
+            }
+        }
+        for aggregate in items(node, "m_aggregateSceneObjects")? {
+            if is_hidden(aggregate.get("m_nLayer")) {
+                continue;
+            }
+            if let Ok(name) = text(aggregate, "m_renderableModel")
+                && !name.is_empty()
+            {
+                model_names.insert(name.to_owned());
+            }
+        }
+        for clutter in items(node, "m_clutterSceneObjects")? {
+            if is_hidden(clutter.get("m_nLayer")) {
+                continue;
+            }
+            if let Ok(name) = text(clutter, "m_renderableModel")
+                && !name.is_empty()
+            {
+                model_names.insert(name.to_owned());
+            }
+        }
+        for replacement in items(node, "m_materialOverrides")? {
+            if let Ok(name) = text(replacement, "m_pMaterial")
+                && !name.is_empty()
+            {
+                material_names.insert(name.to_owned());
+            }
+        }
+    }
+    let model_list: Vec<String> = model_names.into_iter().collect();
+    if let Some(decoded_models) = assembler.source.prefetch_models(&model_list) {
+        for (name, res) in decoded_models {
+            let model = res?.map(Rc::new);
+            if let Some(m) = &model {
+                for mesh in m.meshes.iter().filter(|mesh| mesh.shown) {
+                    for draw in &mesh.draws {
+                        if !draw.material.is_empty() {
+                            material_names.insert(draw.material.clone());
+                        }
+                    }
+                }
+                for (_, group) in &m.material_groups {
+                    for mat in group {
+                        if !mat.is_empty() {
+                            material_names.insert(mat.clone());
+                        }
+                    }
+                }
+            }
+            assembler.models.insert(name, model);
+        }
+    }
+    let mat_list: Vec<String> = material_names.into_iter().collect();
+    if let Some(decoded_mats) = assembler.source.prefetch_materials(&mat_list) {
+        for (name, res) in decoded_mats {
+            let mat = res?;
+            assembler.materials.insert(name, Rc::new(mat));
+        }
+    }
+    Ok(())
 }

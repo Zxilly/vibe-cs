@@ -18,40 +18,40 @@ use crate::{
 };
 // ── Skybox effects & ambient entities ───────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeSkyEffectAddress {
     Repeat,
     Mirror,
     Clamp,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeSkyEffectBlend {
     Translucent,
     Additive,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeSkyEffectMask {
     pub texture: Option<usize>,
     pub pan_speed: [f32; 2],
     pub scale: [f32; 2],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeSkyEffectFade {
     pub min: f32,
     pub max: f32,
     pub falloff: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeSkyEffectFeather {
     pub distance: f32,
     pub falloff: f32,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent sky effect shader switches"
@@ -77,24 +77,29 @@ pub struct NativeSkyEffectParams {
     pub depth_feather: Option<NativeSkyEffectFeather>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeSkyEffectLayer {
     pub material: String,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub positions: Vec<[f32; 3]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub normals: Vec<[f32; 3]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub uvs: Vec<[f32; 2]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub tints: Vec<[u8; 4]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub indices: Vec<u32>,
     pub render_order: i32,
     pub params: NativeSkyEffectParams,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct NativeSkyEffects {
     pub layers: Vec<NativeSkyEffectLayer>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeParticleKind {
     Rain,
     Waterfall,
@@ -105,7 +110,7 @@ pub enum NativeParticleKind {
     Other,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeParticleEmitter {
     pub position: [f32; 3],
     pub angles: [f32; 3],
@@ -164,7 +169,7 @@ pub struct NativeRopeSegment {
     pub subdivisions: u8,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeWind {
     pub direction: [f32; 3],
     pub min_speed: f32,
@@ -174,7 +179,7 @@ pub struct NativeWind {
     pub gust_duration: f32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NativeAmbient {
     pub emitters: Vec<NativeParticleEmitter>,
     pub ropes: Vec<NativeRopeSegment>,
@@ -182,7 +187,7 @@ pub struct NativeAmbient {
     pub gradient_fog: Option<NativeFogLayer>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeSky {
     pub reference: [f32; 3],
     pub camera: SkyCamera,
@@ -195,9 +200,10 @@ pub struct NativeSky {
     pub ambient: NativeAmbient,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeBackdrop {
     pub size: u32,
+    #[serde(with = "crate::fast_serde::bytes_vec")]
     pub levels: Vec<Vec<u8>>,
     pub intensity: [f32; 3],
     pub shader: Option<[f32; 3]>,
@@ -205,7 +211,7 @@ pub struct NativeBackdrop {
 }
 
 /// Complete in-memory Source 2 map scene ready for direct GPU upload by `vibe-cs-renderer`.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct NativeMapScene {
     pub textures: Vec<NativeTexture>,
     pub foliage_volumes: Vec<NativeFoliageVolume>,

@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use super::super::shading::DetailMode;
 use super::material_types::{
     NativeAlphaMode, NativeAnimation, NativeBlend, NativeBlendMask, NativeColorOverlay,
@@ -5,7 +7,7 @@ use super::material_types::{
 };
 use super::scene_types::DynamicPropKind;
 /// `csgo_glass` transmission and roughness parameters.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeGlass {
     pub tint: Option<usize>,
     pub opacity_range: [f32; 2],
@@ -14,7 +16,7 @@ pub struct NativeGlass {
     pub index_of_refraction: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeParallaxLayer {
     pub color: usize,
     pub offset: f32,
@@ -24,14 +26,14 @@ pub struct NativeParallaxLayer {
 }
 
 /// `csgo_simple_3layer_parallax` interior/window parallax parameters.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeParallax {
     pub mask: usize,
     pub layers: [NativeParallaxLayer; 2],
     pub emissive_fresnel: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeDetailMode {
     Mod2x,
     Overlay,
@@ -55,7 +57,7 @@ impl From<DetailMode> for NativeDetailMode {
 }
 
 /// Detail texture/normal layer attached to a material.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeDetail {
     pub layer: u8,
     pub color: Option<usize>,
@@ -73,7 +75,7 @@ pub struct NativeDetail {
 }
 
 /// Self-illumination parameters (`csgo_complex` / `csgo_vertexlitgeneric`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeSelfIllum {
     pub mask_texture: Option<usize>,
     pub tint: [f32; 3],
@@ -85,7 +87,7 @@ pub struct NativeSelfIllum {
 }
 
 /// Backface light transmission parameters (`csgo_foliage` / `csgo_complex`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeTransmissive {
     pub texture: Option<usize>,
     pub use_albedo: bool,
@@ -93,13 +95,13 @@ pub struct NativeTransmissive {
 }
 
 /// Foliage normal/roughness and vertex lighting overrides.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeFoliageSurface {
     pub normal_roughness: [f32; 3],
     pub vertex_lighting: Option<[f32; 4]>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeFoliageNoise {
     pub scale: [f32; 3],
     pub speed: [f32; 3],
@@ -107,7 +109,7 @@ pub struct NativeFoliageNoise {
     pub falloff: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum NativeFoliageWind {
     Sway {
         sway: [f32; 4],
@@ -120,14 +122,15 @@ pub enum NativeFoliageWind {
 }
 
 /// 3D RGBA8 foliage wind noise volume referenced by [`NativeFoliage::noise_volume`].
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeFoliageVolume {
     pub dimensions: [u32; 3],
+    #[serde(with = "crate::fast_serde::bytes")]
     pub data: Vec<u8>,
 }
 
 /// Complete foliage shader data (`csgo_foliage`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeFoliage {
     pub surface: Option<NativeFoliageSurface>,
     /// Index into [`NativeMapScene::foliage_volumes`].
@@ -138,7 +141,7 @@ pub struct NativeFoliage {
     pub transmissive: Option<NativeTransmissive>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeWetHeight {
     pub texture: usize,
     pub uv: [f32; 6],
@@ -148,7 +151,7 @@ pub struct NativeWetHeight {
 }
 
 /// Environment wetness / puddle parameters (`F_WETNESS`).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeWetness {
     pub waves: usize,
     pub height: Option<NativeWetHeight>,
@@ -172,7 +175,7 @@ pub struct NativeWetness {
     pub adjust_height: bool,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_excessive_bools,
     reason = "independent Source 2 material switches"
@@ -233,7 +236,7 @@ pub struct NativeMaterial {
 // ── Geometry, visibility & dynamic prop types ───────────────────────────────────────────
 
 /// Tighter world-space culling bounds for a consecutive index range within a batch.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeBatchSection {
     pub index_count: usize,
     pub min: [f32; 3],
@@ -241,7 +244,7 @@ pub struct NativeBatchSection {
 }
 
 /// Consecutive index range sharing a set of PVS visibility clusters.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeVisibilityRun {
     pub end_index: u32,
     pub membership_offset: u32,
@@ -249,7 +252,7 @@ pub struct NativeVisibilityRun {
 }
 
 /// Source 2 voxel visibility octree (`world_visibility.vvis` VXVS) and cluster membership arena.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeVisibility {
     pub min: [f32; 3],
     pub max: [f32; 3],
@@ -259,30 +262,47 @@ pub struct NativeVisibility {
     pub row_count: usize,
     pub sky_cluster: usize,
     pub sun_cluster: usize,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub nodes: Vec<[u32; 2]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub regions: Vec<[u32; 2]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub masks: Vec<u64>,
+    #[serde(with = "crate::fast_serde::bytes")]
     pub rows: Vec<u8>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub enclosed_lists: Vec<[u32; 2]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub enclosed_clusters: Vec<u16>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub memberships: Vec<u16>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeBatch {
     pub material: usize,
     pub overlay: bool,
     pub order: i32,
     pub distance_fade: Option<[f32; 5]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub positions: Vec<[f32; 3]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub normals: Vec<[f32; 3]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub uvs: Vec<[f32; 2]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub uvs2: Vec<[f32; 2]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub lightmap_uvs: Vec<[f32; 2]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub tints: Vec<[u8; 4]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub vlight: Vec<[u8; 4]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub paint: Vec<[u8; 4]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub colors: Vec<[u8; 4]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub indices: Vec<u32>,
     pub sections: Vec<NativeBatchSection>,
     pub visibility_runs: Vec<NativeVisibilityRun>,
@@ -290,7 +310,7 @@ pub struct NativeBatch {
     pub has_vertex_light: bool,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeDynamicProp {
     pub entity_index: usize,
     pub hammer_unique_id: Option<String>,

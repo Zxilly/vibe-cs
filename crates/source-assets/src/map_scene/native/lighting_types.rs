@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 use super::scene_types::NativeBackdrop;
 use crate::map_light_probes::NativeActorProbes;
 // ── Lighting, IBL, post-processing, fog & sky types ─────────────────────────────────────
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeLightmap {
     pub irradiance: usize,
     pub directional: Option<usize>,
@@ -11,7 +13,7 @@ pub struct NativeLightmap {
     pub uv_scale: [f32; 2],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeTonemap {
     pub p: f32,
     pub q: f32,
@@ -23,13 +25,13 @@ pub struct NativeTonemap {
     pub gain: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeSunShadow {
     pub cast_shadows: bool,
     pub angular_diameter: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeExposureMetering {
     pub min_shadow_lum: f32,
     pub max_shadow_lum: f32,
@@ -39,7 +41,7 @@ pub struct NativeExposureMetering {
     pub exposure_bias_highlights: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeExposure {
     pub enabled: bool,
     pub min: f32,
@@ -51,7 +53,7 @@ pub struct NativeExposure {
     pub metering: Option<NativeExposureMetering>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeBloom {
     pub add_strength: f32,
     pub screen_strength: f32,
@@ -66,32 +68,35 @@ pub struct NativeBloom {
 }
 
 /// Tightly packed RGBA8888 3D color-grading LUT. X (red) varies fastest, then Y (green), then Z (blue).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeColorLut {
     pub size: usize,
+    #[serde(with = "crate::fast_serde::bytes")]
     pub data: Vec<u8>,
 }
 
 /// Source 2 split-sum GGX environment BRDF lookup table (`textures/dev/brdf_lut.vtex`),
 /// `edge x edge` tightly packed `RG16F` (4 bytes per texel).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeBrdfLut {
     pub edge: u32,
+    #[serde(with = "crate::fast_serde::bytes")]
     pub data: Vec<u8>,
 }
 
 /// One mip level of the prefiltered HDR octahedral reflection probe atlas (`RGB9_E5`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeIblMip {
     pub width: u32,
     pub height: u32,
     pub tile_edge: u32,
     /// Little-endian packed `RGB9_E5` texels (`width * height * 4` bytes).
+    #[serde(with = "crate::fast_serde::bytes")]
     pub data: Vec<u8>,
 }
 
 /// One oriented parallax-corrected local reflection probe box.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeReflectionProbe {
     pub slice: u16,
     pub origin: [f32; 3],
@@ -107,19 +112,21 @@ pub struct NativeReflectionProbe {
 }
 
 /// Spatial acceleration grid mapping 3D Source-space cells to sorted reflection probe indices.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeIblLookupGrid {
     pub origin: [f32; 3],
     pub cell_size: f32,
     pub dimensions: [u32; 3],
     /// Per-cell `[offset, count]` into [`Self::probe_indices`], indexed as `x + dx * (y + dy * z)`.
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub cells: Vec<[u32; 2]>,
     /// Deduplicated flat list of indices into [`NativeLocalIbl::probes`].
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub probe_indices: Vec<u16>,
 }
 
 /// Complete local IBL reflection atlas, probe OBBs, spatial lookup grid, and environment BRDF LUT.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeLocalIbl {
     pub slices: u16,
     pub columns: u32,
@@ -130,7 +137,7 @@ pub struct NativeLocalIbl {
     pub environment_brdf: Option<NativeBrdfLut>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeLocalLightKind {
     Barn,
     Omni,
@@ -138,7 +145,7 @@ pub enum NativeLocalLightKind {
     Spot,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeLocalLightShape {
     pub width: f32,
     pub height: f32,
@@ -155,15 +162,16 @@ pub struct NativeLocalLightShape {
 }
 
 /// Decoded RGBA8 projection cookie texture for a barn/rect local light.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeLightCookie {
     pub width: u32,
     pub height: u32,
+    #[serde(with = "crate::fast_serde::bytes")]
     pub rgba8: Vec<u8>,
 }
 
 /// Stationary or dynamic Source 2 local light (`light_barn`, `light_omni2`, `light_rect`, `light_spot`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeLocalLight {
     pub kind: NativeLocalLightKind,
     pub position: [f32; 3],
@@ -187,7 +195,7 @@ pub struct NativeLocalLight {
     pub cookie_texture: Option<NativeLightCookie>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeFogLayer {
     pub enabled: bool,
     pub start: f32,
@@ -199,14 +207,14 @@ pub struct NativeFogLayer {
     pub lod: f32,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NativeAtmosphere {
     pub gradient: Option<NativeFogLayer>,
     pub cubemap: Option<NativeFogLayer>,
     pub fog_backdrop: Option<NativeBackdrop>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeWetWeather {
     pub coverage: f32,
     pub drying: f32,
@@ -215,7 +223,7 @@ pub struct NativeWetWeather {
     pub direction: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeLighting {
     pub sun_direction: [f32; 3],
     pub sun_color: [f32; 3],

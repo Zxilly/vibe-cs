@@ -6,14 +6,17 @@
 //! 256² R8). Deterministic tileable procedural generators are also provided as
 //! zero-dependency fallbacks and for headless testing.
 
+use serde::{Deserialize, Serialize};
+
 /// Packed linear 3D noise volume (`dims = [width, height, depth]`, 2 bytes per texel: RG8).
 ///
 /// Channel R stores low-frequency Worley-Perlin shape noise and channel G stores
 /// higher-frequency Worley detail noise, matching CS2's `worley_perlin_z0000` layout.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeNoiseVolume3d {
     pub dims: [u32; 3],
     /// Tightly packed RG8 texels (`2 * width * height * depth` bytes) in Z-major order.
+    #[serde(with = "crate::fast_serde::bytes")]
     pub data: Vec<u8>,
 }
 
@@ -33,10 +36,11 @@ impl NativeNoiseVolume3d {
 }
 
 /// Packed linear 2D single-channel noise texture (`dims = [width, height]`, 1 byte per texel: R8).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeNoiseTexture2d {
     pub dims: [u32; 2],
     /// Tightly packed R8 texels (`width * height` bytes) in row-major order.
+    #[serde(with = "crate::fast_serde::bytes")]
     pub data: Vec<u8>,
 }
 

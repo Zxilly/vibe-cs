@@ -27,6 +27,8 @@ pub use particles::{
 };
 pub use snapshot::NativeFireTemplate;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{
     Cs2AssetStore, Encoding, NativeTexture, Result, SourceAssetError, VpkArchive, VtexEncoding,
     decode_vtex_mip_chain, vtex::decode_vtex_atlas_chain,
@@ -90,7 +92,7 @@ const SQUARE_ATLAS_EDGE: u32 = 1024;
 const ATLAS_EDGE: u32 = 2048;
 
 /// One timed frame inside a [`NativeSpriteSequence`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeSpriteFrame {
     /// Relative display time of this frame within its sequence.
     pub duration: f32,
@@ -101,7 +103,7 @@ pub struct NativeSpriteFrame {
 }
 
 /// One authored animation sequence inside a [`NativeSpriteSheet`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeSpriteSequence {
     pub id: u32,
     pub clamp: bool,
@@ -110,7 +112,7 @@ pub struct NativeSpriteSequence {
 }
 
 /// Animated CS2 particle sprite sheet with its GPU-ready texture and compiled `SHEET` sequences.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeSpriteSheet {
     pub texture: NativeTexture,
     pub sequences: Vec<NativeSpriteSequence>,
@@ -140,7 +142,7 @@ impl NativeSpriteSheet {
 
 /// Complete in-memory CS2 utility, combat, decal, HUD, noise, and particle-profile pack
 /// for `vibe-cs-renderer`.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeUtilitySprites {
     // Inferno / Molotov / Incendiary animated sprite sheets.
     pub fire: NativeSpriteSheet,

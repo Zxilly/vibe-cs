@@ -4,6 +4,8 @@
 //! same-typed `(kit, seed, wear)` / `(item, kit, seed, wear)` tuples across the
 //! `vibe-cs-renderer` ↔ `vibe-cs-source-assets` boundary.
 
+use serde::{Deserialize, Serialize};
+
 /// Paint finish parameters (`paint_kit`, `paint_seed`, `paint_wear`) for a weapon or glove.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PaintSpec {
@@ -196,14 +198,14 @@ impl CharmCacheKey {
 }
 
 /// Spherical anisotropy pole and rotation angle for `csgo_character` / `csgo_weapon`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeSphericalAnisotropy {
     pub pole: [f32; 3],
     pub angle: f32,
 }
 
 /// Typed live sticker finish (holo spectrum or glitter flake) replacing `[f32; 8]` rows.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeStickerFinish {
     /// Index into `NativeSkinnedModel.textures` for the projected RGBA coverage/UV map.
     pub projection_texture: usize,
@@ -212,7 +214,7 @@ pub struct NativeStickerFinish {
 }
 
 /// Variant-specific textures and shader parameters for a [`NativeStickerFinish`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum NativeStickerFinishKind {
     Holo {
         spectrum_texture: usize,

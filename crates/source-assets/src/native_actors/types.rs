@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{NativeAlphaMode, NativeTexture, map_render::pose::Motion};
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeBoneTransform {
     pub rotation: [f32; 4],
     pub translation: [f32; 3],
@@ -51,7 +51,7 @@ impl From<NativeBoneTransform> for Motion {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeActorBone {
     pub name: String,
     pub parent: Option<usize>,
@@ -66,7 +66,7 @@ pub enum NativeModelRole {
     FirstPerson,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeModelAttachment {
     pub name: String,
     pub bone_index: usize,
@@ -90,7 +90,7 @@ pub enum NativeIronsightOpacity {
     IronsightScale { scale: f32 },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeSkinScattering {
     pub mask: usize,
     pub diffuse_falloff: usize,
@@ -98,7 +98,7 @@ pub struct NativeSkinScattering {
     pub normal_softness: [f32; 3],
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeEyeballParams {
     pub albedo: usize,
     pub mask: usize,
@@ -115,7 +115,7 @@ pub struct NativeEyeballParams {
     clippy::struct_excessive_bools,
     reason = "independent Source 2 material render flags"
 )]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeActorMaterial {
     pub albedo: Option<usize>,
     pub normal: Option<usize>,
@@ -159,7 +159,7 @@ pub struct NativeActorMaterial {
     pub sticker_finishes: Vec<NativeStickerFinish>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeActorDraw {
     pub first_index: u32,
     pub index_count: u32,
@@ -167,7 +167,7 @@ pub struct NativeActorDraw {
 }
 
 /// Complete in-memory CS2 skinned (or weapon) model with GPU-ready BC/RGBA textures.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeSkinnedModel {
     pub role: NativeModelRole,
     pub model_path: String,
@@ -175,14 +175,22 @@ pub struct NativeSkinnedModel {
     pub attachments: Vec<NativeModelAttachment>,
     pub bones: Vec<NativeActorBone>,
     /// Per-bone inverse bind matrix in Source space (row-major 3x4).
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub inverse_binds: Vec<[[f32; 4]; 3]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub positions: Vec<[f32; 3]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub normals: Vec<[f32; 3]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub uvs: Vec<[f32; 2]>,
     /// Second UV channel (sticker/decal layout) aligned 1:1 with `positions` when present.
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub uvs2: Vec<[f32; 2]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub joints: Vec<[u8; 4]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub weights: Vec<[u8; 4]>,
+    #[serde(with = "crate::fast_serde::pod_vec")]
     pub indices: Vec<u32>,
     pub draws: Vec<NativeActorDraw>,
     pub materials: Vec<NativeActorMaterial>,
@@ -191,7 +199,7 @@ pub struct NativeSkinnedModel {
     pub attach_inv_bind: [[f32; 4]; 3],
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativePoseClip {
     pub duration: f32,
     /// `frames[frame_idx][skeleton_bone_idx]` in parent-local Source coordinates.
@@ -297,7 +305,7 @@ pub struct NativeClipEvent {
 
 /// One animation rig in [`NativeAnimationKit`]. Index `0` is `worldmodel.vnmskel`,
 /// index `1` is `viewmodel.vnmskel`, and indices `2..` are weapon rigs.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeKitSkeleton {
     pub path: String,
     pub names: Vec<String>,
@@ -318,7 +326,7 @@ impl NativeKitSkeleton {
 
 /// Decoded animation track over one rig in [`NativeAnimationKit`], with optional
 /// secondary tracks (e.g. weapon slide/magazine bones) and authored clip events.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativePoseTrack {
     pub skeleton_id: usize,
     pub duration: f32,
@@ -330,7 +338,7 @@ pub struct NativePoseTrack {
 }
 
 /// One class-level locomotion, stance, or action clip over `worldmodel.vnmskel`.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeClassClip {
     pub name: String,
     pub class: NativePoseClass,
@@ -346,21 +354,21 @@ pub struct NativeClassClip {
 }
 
 /// Per-weapon additive grip/stance delta (one standing frame and one crouched frame).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeWeaponDelta {
     pub name: String,
     pub stand: Vec<NativeBoneTransform>,
     pub crouch: Vec<NativeBoneTransform>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeWeaponReload {
     pub stand: String,
     pub crouch: String,
 }
 
 /// Weapon animation & model table entry keyed by CS2 item definition index.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeWeaponEntry {
     pub item: u16,
     pub name: String,
@@ -377,7 +385,7 @@ pub struct NativeWeaponEntry {
 /// skeletons; all 3 pose classes × 8-direction gaits + stances + actions with planted-foot
 /// stride speeds; per-weapon additive stand/crouch deltas; world/viewmodel action clips
 /// with clip events; and the item-definition weapon table.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeAnimationKit {
     pub skeletons: Vec<NativeKitSkeleton>,
     pub class_clips: Vec<NativeClassClip>,
@@ -439,7 +447,7 @@ impl NativeAnimationKit {
 }
 
 /// Ready-to-upload CS2 agents, weapons, and full animation kit loaded directly from `pak01_dir.vpk`.
-#[derive(Debug)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct NativeActorPack {
     pub skeleton_names: Vec<String>,
     pub skeleton_parents: Vec<Option<usize>>,

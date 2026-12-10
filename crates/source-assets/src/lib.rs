@@ -17,6 +17,7 @@ mod closed_mesh;
 mod cosmetics;
 mod cs2;
 mod error;
+pub(crate) mod fast_serde;
 mod geometry_binary;
 mod hud_icons;
 mod kv3;
@@ -69,7 +70,7 @@ pub use map_scene::{
     NativeTransmissive, NativeTwoTexture, NativeVisibility, NativeVisibilityRun, NativeWater,
     NativeWaterFoamCaustics, NativeWaterShader, NativeWaterSkyboxFade, NativeWaterSsr,
     NativeWetHeight, NativeWetWeather, NativeWetness, NativeWind, SkyCamera,
-    load_native_map_scene,
+    load_native_map_scene, load_native_map_scene_with_store,
 };
 pub use material::SkipReason;
 use material::{AlphaMode, SurfaceMaterial, read_compiled_resource};

@@ -7857,6 +7857,7 @@ dependencies = [
  "hex",
  "notify",
  "parry3d",
+ "rmp-serde",
  "rusqlite",
  "same-file",
  "serde",
@@ -7888,6 +7889,7 @@ dependencies = [
 name = "vibe-cs-source-assets"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "crc32fast",
  "flate2",
  "lz4_flex",

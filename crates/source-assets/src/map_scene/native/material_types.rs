@@ -29,7 +29,7 @@ impl Encoding {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeAlphaMode {
     Opaque,
     Cutout,
@@ -52,14 +52,15 @@ impl From<AlphaMode> for NativeAlphaMode {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeMip {
     pub width: u32,
     pub height: u32,
+    #[serde(with = "crate::fast_serde::bytes")]
     pub data: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeTexture {
     pub encoding: Encoding,
     /// Colour flagged `CREATE_LINEAR_API_TEXTURE`: never sampled through an sRGB view.
@@ -69,7 +70,7 @@ pub struct NativeTexture {
 
 // ── Material & shader types ─────────────────────────────────────────────────────────────
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum NativeOcclusionChannel {
     R,
     B,
@@ -99,7 +100,7 @@ impl From<OcclusionChannel> for NativeOcclusionChannel {
 
 /// Linear shading inputs for one material layer (0..=2).
 /// Normal RG is a hemi-octahedral tangent normal; B is roughness.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeSurfaceLayer {
     pub normal_roughness: Option<usize>,
     pub normal_uv: [f32; 6],
@@ -111,7 +112,7 @@ pub struct NativeSurfaceLayer {
 }
 
 /// Direction mask limiting a height blend layer to surfaces facing a direction (Source space).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeFacing {
     pub direction: [f32; 3],
     pub spread: f32,
@@ -119,7 +120,7 @@ pub struct NativeFacing {
 }
 
 /// Border color tint and blend mode along a height-layer transition.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeBorderColor {
     pub tint: [f32; 3],
@@ -127,7 +128,7 @@ pub struct NativeBorderColor {
 }
 
 /// Roughness and color effects along a height-layer boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeLayerBorder {
     pub spread: f32,
@@ -142,7 +143,7 @@ pub struct NativeLayerBorder {
 }
 
 /// Bevel normal/height effect on a height-layer transition.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeLayerBevel {
     pub spread: f32,
@@ -154,7 +155,7 @@ pub struct NativeLayerBevel {
 }
 
 /// Normal/roughness composition and optional bevel evaluated alongside layer AO.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeLayerSurface {
     /// Normal combine/replace, then roughness combine/replace.
@@ -164,7 +165,7 @@ pub struct NativeLayerSurface {
 }
 
 /// Per-layer environment AO levels, combine/replace weights, and surface/bevel settings.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeLayerOcclusion {
     pub levels: [f32; 3],
     pub combine: f32,
@@ -174,7 +175,7 @@ pub struct NativeLayerOcclusion {
 }
 
 /// Shared color variation overlay across height-blend layers.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeColorOverlay {
     pub texture: usize,
     pub uv_set: u8,
@@ -186,7 +187,7 @@ pub struct NativeColorOverlay {
 }
 
 /// How wide the transition between two mask-blended layers is.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum NativeSoftness {
     Constant { value: f32 },
     MaskRed,
@@ -194,7 +195,7 @@ pub enum NativeSoftness {
 }
 
 /// Linear border tint along a mask-blend transition (layer 1).
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeBorder {
     pub offset: f32,
     pub softness: f32,
@@ -203,7 +204,7 @@ pub struct NativeBorder {
 }
 
 /// Complete mask modulation parameters for [`NativeBlend::Mask`].
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeBlendMask {
     pub texture: usize,
     /// `0 = R`, `1 = G`, `3 = A`.
@@ -213,7 +214,7 @@ pub struct NativeBlendMask {
     pub border: Option<NativeBorder>,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeHeightLayer {
     pub texture: usize,
     pub height: usize,
@@ -246,7 +247,7 @@ pub struct NativeHeightLayer {
 /// height-blend shared [`NativeColorOverlay`] are carried on
 /// [`NativeMaterial::blend_mask`] and [`NativeMaterial::blend_color_overlay`]
 /// so existing exhaustive matches on `NativeBlend` remain intact.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum NativeBlend {
     Height {
         new_blending: bool,
@@ -270,7 +271,7 @@ pub enum NativeBlend {
 }
 
 /// Secondary scrolling texture for `csgo_unlitgeneric` `F_TWOTEXTURE`.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeTwoTexture {
     pub texture: usize,
     pub primary_uv: [f32; 6],
@@ -279,7 +280,7 @@ pub struct NativeTwoTexture {
 }
 
 /// Sprite atlas animation parameters.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeAnimation {
     pub grid: [u32; 2],
     pub frames: u32,
@@ -287,7 +288,7 @@ pub struct NativeAnimation {
     pub offset_seconds: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeWaterSsr {
     pub steps: u16,
     pub step_size: f32,
@@ -298,7 +299,7 @@ pub struct NativeWaterSsr {
     pub boost: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeFancyWater {
     pub waves_height_offset: f32,
     pub waves_normal_jitter: f32,
@@ -317,7 +318,7 @@ pub struct NativeFancyWater {
     pub ssr: Option<NativeWaterSsr>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeFlowWater {
     pub flow_map: usize,
     pub noise_map: usize,
@@ -341,20 +342,20 @@ pub struct NativeFlowWater {
     pub reflection_power: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum NativeWaterShader {
     Fancy(NativeFancyWater),
     Flow(NativeFlowWater),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeWaterSkyboxFade {
     pub min: [f32; 2],
     pub max: [f32; 2],
     pub range: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeWaterFoamCaustics {
     pub foam_texture: Option<usize>,
     pub debris_normal_texture: Option<usize>,
@@ -375,7 +376,7 @@ pub struct NativeWaterFoamCaustics {
 }
 
 /// Complete Source 2 water surface shading parameters (`csgo_water_fancy` / `csgo_water`).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeWater {
     pub waves: usize,
     pub shader: NativeWaterShader,

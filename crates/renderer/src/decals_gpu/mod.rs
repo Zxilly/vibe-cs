@@ -47,6 +47,7 @@ pub struct WorldDecalSystem {
     pipeline_bullet_multiply: wgpu::RenderPipeline,
     pipeline_scorch_modulate2x: wgpu::RenderPipeline,
     frame_buf: wgpu::Buffer,
+    map_fog: [[f32; 4]; 3],
     bind_group: wgpu::BindGroup,
     vertex_buf: wgpu::Buffer,
     index_buf: wgpu::Buffer,
@@ -93,6 +94,12 @@ impl WorldDecalSystem {
     }
 
     /// Sets the round-relative decal clock (in seconds) driving blood drying/spread and burn fade.
+    /// Active map gradient fog packed as `[grad_fog, grad_fog_height, grad_fog_color]` from the map's
+    /// `LightingUniforms` (all zero = no fog).
+    pub fn set_map_fog(&mut self, fog: [[f32; 4]; 3]) {
+        self.map_fog = fog;
+    }
+
     pub fn set_decal_time(&mut self, time_sec: f32) {
         self.decal_time_sec = Some(time_sec.max(0.0));
     }

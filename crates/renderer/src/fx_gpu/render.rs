@@ -94,6 +94,9 @@ impl CombatFxSystem {
                 params.viewport_height as f32,
             ],
             clip_plane: params.clip_plane,
+            fog_grad: self.map_fog[0],
+            fog_height: self.map_fog[1],
+            fog_color: self.map_fog[2],
             flags: [
                 if params.soft_depth_enabled && scene_depth_view.is_some() {
                     1.0

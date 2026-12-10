@@ -226,7 +226,14 @@ fn resolve_fog_backdrop(
     let Some((fog, _)) = super::lighting::fog_entity(entities, "env_cubemap_fog", true) else {
         return Ok(None);
     };
+    // `cubemapfogsource`: 0 samples `cubemapfogtexture` directly, 1 the
+    // `env_sky` named by `cubemapfogskyentity`, 2 `cubemapfogskymaterial`.
     let backdrop = match fog.number("cubemapfogsource") {
+        Some(0.0) => Some(texture_backdrop(
+            source,
+            &fog.path("cubemapfogtexture"),
+            fog,
+        )),
         Some(1.0) => entities
             .iter()
             .rfind(|entity| {
@@ -252,6 +259,40 @@ fn resolve_fog_backdrop(
     }
 }
 
+/// A fog cube read straight from a texture, with no sky material between: the
+/// texture is the radiance, scaled only by the entity's own brightness.
+fn texture_backdrop(
+    source: &mut impl AssetSource,
+    texture: &str,
+    entity: &Entity,
+) -> Result<SceneBackdrop> {
+    if texture.is_empty() {
+        return Err(super::invalid("cubemap fog names no texture"));
+    }
+    let cube = read_vtex_cube(
+        &source
+            .compiled(texture)?
+            .ok_or_else(|| SourceAssetError::EntryNotFound(format!("{texture}_c")))?,
+        MAX_BACKDROP_EDGE,
+    )?;
+    Ok(SceneBackdrop {
+        size: cube.size,
+        levels: cube.levels,
+        intensity: [brightness(entity); 3],
+        shader: None,
+        yaw: entity.vector::<3>("angles").map_or(0.0, |[_, yaw, _]| yaw),
+    })
+}
+
+/// An entity's `brightnessscale`, 1 when absent or not positive.
+#[allow(clippy::cast_possible_truncation, reason = "a brightness")]
+fn brightness(entity: &Entity) -> f32 {
+    entity
+        .number("brightnessscale")
+        .filter(|&scale| scale > 0.0)
+        .unwrap_or(1.0) as f32
+}
+
 #[expect(
     clippy::float_cmp,
     reason = "only the exact neutral gain omits shader parameters"
@@ -275,12 +316,7 @@ fn sky_backdrop(
         MAX_BACKDROP_EDGE,
     )?;
     let shader = effects::BackdropMaterial::read(&material)?;
-    #[allow(clippy::cast_possible_truncation, reason = "a brightness")]
-    let brightness = entity
-        .number("brightnessscale")
-        .filter(|&scale| scale > 0.0)
-        .unwrap_or(1.0) as f32;
-    let scale = shader.brightness * brightness;
+    let scale = shader.brightness * brightness(entity);
     let tint = if display {
         entity.vector::<3>("tint_color").unwrap_or([255.0; 3])
     } else {

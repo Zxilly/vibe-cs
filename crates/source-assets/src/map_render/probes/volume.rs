@@ -20,6 +20,11 @@ pub(super) struct Volume {
     pub(super) level: f64,
     pub(super) irradiance: usize,
     pub(super) shadow: Option<usize>,
+    /// How far in from each pair of faces, in world units along the volume's
+    /// own axes, the volume fades out: `edge_fade_dists`, the key the same
+    /// `env_combined_light_probe_volume` entities carry for their cubemap
+    /// (see `reflections.rs`). Zero keeps that axis a hard edge.
+    pub(super) edge_fade: [f32; 3],
 }
 
 impl Volume {
@@ -80,6 +85,10 @@ impl Volume {
             level: entity.number("indoor_outdoor_level").unwrap_or(0.0),
             irradiance: 0,
             shadow: None,
+            edge_fade: entity
+                .vector::<3>("edge_fade_dists")
+                .unwrap_or([0.0; 3])
+                .map(|edge| if edge.is_finite() { edge.max(0.0) } else { 0.0 }),
         })
     }
 
@@ -109,6 +118,24 @@ impl Volume {
                 (outside * (self.maxs[i] - self.mins[i]) * self.scales[i]).powi(2)
             })
             .sum()
+    }
+
+    /// How much of the volume shows at `point`: 1 deeper than the fade
+    /// distance from every face, falling linearly to 0 at a face, the product
+    /// over the three axes.
+    pub(super) fn fade(&self, point: [f32; 3]) -> f32 {
+        let local = self.local(point);
+        (0..3)
+            .map(|i| {
+                let fade = self.edge_fade[i];
+                if fade <= 0.0 {
+                    return 1.0;
+                }
+                let extent = (self.maxs[i] - self.mins[i]) * self.scales[i].abs();
+                let inside = local[i].min(1.0 - local[i]).max(0.0) * extent;
+                (inside / fade).min(1.0)
+            })
+            .product()
     }
 
     pub(super) fn volume(&self) -> f32 {

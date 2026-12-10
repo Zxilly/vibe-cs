@@ -131,9 +131,9 @@ pub(super) fn compute_vertex_tangents(
                 };
                 [tu.x, tu.y, tu.z, hand]
             } else {
-                let up = if norm.z.abs() > 0.9 { Vec3::X } else { Vec3::Z };
-                let fallback = up.cross(norm).normalize_or_zero();
-                [fallback.x, fallback.y, fallback.z, 1.0]
+                // No UV-derived tangent: a zero tangent tells `actor_pbr.wgsl` to fall back to
+                // its screen-space cotangent frame instead of an arbitrary axis.
+                [0.0, 0.0, 0.0, 1.0]
             }
         })
         .collect()

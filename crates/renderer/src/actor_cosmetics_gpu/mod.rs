@@ -14,6 +14,8 @@ mod pipelines;
 mod variants;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_shader_contract;
 mod textures;
 
 use bytemuck::{Pod, Zeroable};

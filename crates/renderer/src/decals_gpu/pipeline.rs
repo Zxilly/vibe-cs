@@ -301,6 +301,7 @@ impl WorldDecalSystem {
             pipeline_bullet_multiply,
             pipeline_scorch_modulate2x,
             frame_buf,
+            map_fog: [[0.0; 4]; 3],
             bind_group,
             vertex_buf,
             index_buf,

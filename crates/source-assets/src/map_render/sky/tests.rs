@@ -313,3 +313,34 @@ fn fails_the_map_on_a_package_fault_in_its_skybox() {
         Err(SourceAssetError::Io { .. })
     ));
 }
+
+#[test]
+fn fogs_with_the_cubemap_texture_it_names_directly() {
+    let fog = |texture: &str| {
+        values(
+            "env_cubemap_fog",
+            &[
+                ("cubemapfogsource", Kv3Value::Integer(0)),
+                ("cubemapfogtexture", string(texture)),
+                ("cubemapfogenddistance", Kv3Value::Float(1000.0)),
+                ("brightnessscale", Kv3Value::Float(2.0)),
+            ],
+        )
+    };
+    let mut files = Assets::default();
+    files.files.insert("sky/cube.vtex".to_owned(), cube());
+    let mut assets = Assets::new(node(Vec::new(), Vec::new()));
+    assets.place_entities("de_test", vec![fog("sky/cube.vtex")]);
+    let render = assemble(&mut assets, &mut files, "de_test").unwrap();
+    let backdrop = render.fog_backdrop.expect("a fog cube");
+    assert_eq!(backdrop.intensity, [2.0; 3]);
+    assert!(backdrop.shader.is_none());
+    assert!(render.lighting.fog.cubemap.expect("a cubemap fog").enabled);
+
+    // A texture that is not there turns the fog layer off.
+    let mut assets = Assets::new(node(Vec::new(), Vec::new()));
+    assets.place_entities("de_test", vec![fog("sky/gone.vtex")]);
+    let render = assemble(&mut assets, &mut files, "de_test").unwrap();
+    assert!(render.fog_backdrop.is_none());
+    assert!(!render.lighting.fog.cubemap.expect("a cubemap fog").enabled);
+}

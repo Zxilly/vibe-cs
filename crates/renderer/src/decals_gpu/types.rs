@@ -126,6 +126,10 @@ pub(super) struct DecalFrameUniforms {
     pub(super) sky_color: [f32; 4],
     pub(super) ground_color: [f32; 4],
     pub(super) clip_plane: [f32; 4],
+    /// Active map gradient fog (`LightingUniforms::{grad_fog, grad_fog_height, grad_fog_color}`).
+    pub(super) fog_grad: [f32; 4],
+    pub(super) fog_height: [f32; 4],
+    pub(super) fog_color: [f32; 4],
 }
 
 #[repr(C)]

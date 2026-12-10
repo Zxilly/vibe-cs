@@ -1,4 +1,4 @@
-// 4-Mip Jimenez 13-Tap Downsample + Separable Gaussian Blur + Tent Upsample SourceBloom.
+// 5-Mip Jimenez 13-Tap Downsample + Separable Gaussian Blur + Tent Upsample SourceBloom.
 // Matches CS2 1.42.0.1 `downsample_bloomthreshold`, `gaussian_bloom_blur`, and ValveResourceFormat BloomRenderer.
 //
 // Note: `post_gpu.rs` prepends:
@@ -13,7 +13,7 @@ struct BloomUniforms {
     exposure_params: vec4<f32>,
     // [axis_x, axis_y, out_w, out_h]
     pass_params: vec4<f32>,
-    // [src_tint.rgb, 0.0]
+    // [src_tint.rgb, 0.0]; threshold pass: w = m_flBloomStartValue (0 = disabled)
     src_tint: vec4<f32>,
     // [cur_tint.rgb, 0.0]
     cur_tint: vec4<f32>,
@@ -62,6 +62,20 @@ fn read_tonemap_scalar() -> f32 {
     );
 }
 
+// Threshold ramp. Without m_flBloomStartValue: clamp((x - threshold) / width). With a start value
+// below the threshold the ramp knee opens at start_value and still saturates at threshold + width,
+// i.e. a soft knee around start_value that reduces to the plain ramp when start_value == threshold.
+// NOTE: no shipped CS2 shader source for m_flBloomStartValue is available; this form adds no constants.
+fn bloom_threshold_weight(x: f32) -> f32 {
+    let threshold = bloom.thresh_params.x;
+    let width = max(bloom.thresh_params.y, 0.0001);
+    let start = bloom.src_tint.w;
+    if (start > 0.0 && start < threshold) {
+        return clamp((x - start) / (threshold + width - start), 0.0, 1.0);
+    }
+    return clamp((x - threshold) / width, 0.0, 1.0);
+}
+
 fn sample_threshold_tap(
     tap_uv: vec2<f32>,
     depth_size: vec2<i32>,
@@ -86,11 +100,7 @@ fn sample_threshold_tap(
     // (x, y) = (-threshold / width, 1 / width) (BloomRenderer.cs:173-174).
     let exposed = col * exposure_scale;
     let luma = dot(exposed, vec3<f32>(0.3, 0.59, 0.11));
-    let w = clamp(
-        (luma * read_tonemap_scalar() - bloom.thresh_params.x) / max(bloom.thresh_params.y, 0.0001),
-        0.0,
-        1.0,
-    );
+    let w = bloom_threshold_weight(luma * read_tonemap_scalar());
     return exposed * (w * tap_weight);
 }
 

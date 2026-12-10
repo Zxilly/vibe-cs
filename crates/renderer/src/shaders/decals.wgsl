@@ -19,6 +19,9 @@ struct DecalFrameUniforms {
     sky_color: vec4<f32>,    // rgb = linear sky ambient, w = 0
     ground_color: vec4<f32>, // rgb = linear ground ambient, w = 0
     clip_plane: vec4<f32>,   // cutaway clip plane (dot(pos, n) + d < 0 => discard)
+    fog_grad: vec4<f32>,     // map gradient fog: -start/span, 1/span, max_opacity, exponent
+    fog_height: vec4<f32>,   // height band: end/span, -1/span, exponent, w = world scale
+    fog_color: vec4<f32>,    // rgb = linear fog color, w = world origin altitude
 };
 
 @group(0) @binding(0) var<uniform> frame: DecalFrameUniforms;
@@ -168,8 +171,35 @@ fn eval_bullet_crater_pom(
     return vec3<f32>(out_uv, self_shadow);
 }
 
+// Map gradient (distance + height) fog: the gradient branch of `map_full.wgsl::eval_map_fog`
+// verbatim, fed from the active map's `LightingUniforms.grad_fog*` (CS2 `buildFogUniforms` packing:
+// x/y = -start/span, 1/span; z = max_opacity; w = exponent; height band = end/span, -1/span, exp;
+// fog_height.w = world scale, fog_color.w = world origin altitude). Returns (in-scatter, transmittance).
+// Cubemap fog is not applied here (needs the map's fog cube binding).
+fn fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
+    if (h_band.z <= 0.0) { return 1.0; }
+    let base = max(h_band.x + h_band.y * altitude, 0.0);
+    return clamp(pow(base, max(h_band.z, 1e-6)), 0.0, 1.0);
+}
+
+fn eval_map_gradient_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
+    let ray = world_pos - eye_pos;
+    let world_scale = frame.fog_height.w;
+    let dist = length(ray) * world_scale;
+    let altitude = world_pos.y * world_scale + frame.fog_color.w;
+    var gradient: f32 = 0.0;
+    if (frame.fog_grad.z > 0.0) {
+        let t = clamp(frame.fog_grad.x + frame.fog_grad.y * dist, 0.0, 1.0);
+        gradient = pow(t, max(frame.fog_grad.w, 1e-6))
+            * fog_height_amount(frame.fog_height.xyz, altitude)
+            * frame.fog_grad.z;
+    }
+    return vec4<f32>(frame.fog_color.rgb * gradient, 1.0 - gradient);
+}
+
 @fragment
 fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
+    let fog = eval_map_gradient_fog(in.world_pos, frame.eye_pos.xyz);
     // Sample the chip at the parallax UV with the original footprint for anisotropic filtering.
     let uv_dx = dpdx(in.uv);
     let uv_dy = dpdy(in.uv);
@@ -283,7 +313,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         let pigment = ink.rgb * mix(vec3<f32>(0.70, 0.54, 0.60), vec3<f32>(1.22, 0.90, 0.82), density);
         let lit = pigment * (probe_rgb + direct + vec3<f32>(0.1)) + specular;
         // Output coverage directly as alpha (no edge_fade, no opacity multiplier).
-        return vec4<f32>(lit, coverage);
+        return vec4<f32>(lit * fog.a + fog.rgb, coverage);
     }
 
     // ── HE Scorch (`slot 3`, normal alpha) & Molotov Burn (`slot 4`, 2x modulate) ──
@@ -295,7 +325,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
         if (alpha < ALPHA_DISCARD_THRESHOLD) {
             discard;
         }
-        return vec4<f32>(texel.rgb, alpha);
+        return vec4<f32>(texel.rgb * fog.a + fog.rgb, alpha);
     }
     if (slot == 4u) {
         let texel = textureSample(tex_molotov_scorch, decal_sampler, in.uv);
@@ -310,7 +340,8 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             discard;
         }
         // In 2x modulate blending (`src = Dst, dst = Src`), `0.5` leaves dst unchanged.
-        return vec4<f32>(mix(vec3<f32>(0.5), texel.rgb, alpha), 1.0);
+        // 2x modulate: fog pulls the modulation back toward neutral 0.5 (no-op) with distance.
+        return vec4<f32>(mix(vec3<f32>(0.5), mix(vec3<f32>(0.5), texel.rgb, alpha), fog.a), 1.0);
     }
 
     // ── Bullet holes with 6-step crater POM and a surface-specific rim ──
@@ -358,7 +389,8 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
             modulation * mix(1.0, pom_shadow, chip) + rim_light * chip,
             opacity,
         );
-        return vec4<f32>(modulated_rgb, 1.0);
+        // Multiply blend: fog pulls the modulation back toward neutral 1.0 (no-op) with distance.
+        return vec4<f32>(mix(vec3<f32>(1.0), modulated_rgb, fog.a), 1.0);
     }
 
     // The glass chip uses the same authored mask with a pale, translucent fracture rim.
@@ -369,7 +401,7 @@ fn fs_main(in: DecalOut) -> @location(0) vec4<f32> {
     let glass = slot == 6u;
     let glass_ink = mix(ink.rgb, vec3<f32>(0.62, 0.78, 0.85), 0.68 * rim);
     return vec4<f32>(
-        select(ink.rgb, glass_ink, glass) * pom_shadow + rim_light,
+        (select(ink.rgb, glass_ink, glass) * pom_shadow + rim_light) * fog.a + fog.rgb,
         select(alpha, alpha * 0.65, glass),
     );
 }

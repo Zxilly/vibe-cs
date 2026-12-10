@@ -39,6 +39,9 @@ impl WorldDecalSystem {
                 0.0,
             ],
             clip_plane: params.clip_plane,
+            fog_grad: self.map_fog[0],
+            fog_height: self.map_fog[1],
+            fog_color: self.map_fog[2],
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&u));
 

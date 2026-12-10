@@ -284,8 +284,74 @@ fn cs2_bloom_thresholds_the_exposed_scene_and_blurs_at_unit_exposure() {
     assert_eq!(weight(0.5, 1.0, 1.0), 0.0);
     let bloom = include_str!("../shaders/bloom.wgsl");
     assert!(bloom.contains("dot(exposed, vec3<f32>(0.3, 0.59, 0.11))"));
-    assert!(bloom.contains("luma * read_tonemap_scalar() - bloom.thresh_params.x"));
+    assert!(bloom.contains("bloom_threshold_weight(luma * read_tonemap_scalar())"));
+    assert!(bloom.contains("return clamp((x - threshold) / width, 0.0, 1.0);"));
     let post = include_str!("../shaders/post.wgsl");
     assert!(post.contains("exposed = exposed + bl * comp.bloom_weights.z;"));
     assert!(post.contains("let bloom_screen_col = bl * frame_exposure;"));
+}
+
+fn five_level_bloom(start_value: Option<f32>) -> vibe_cs_source_assets::NativeBloom {
+    vibe_cs_source_assets::NativeBloom {
+        start_value,
+        weights: [0.1, 0.2, 0.3, 0.4, 0.5],
+        tints: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0]],
+        ..map_blur_bloom()
+    }
+}
+
+/// Every one of the 5 CS2 blur levels (`m_flBlurWeight[i]`, `m_vBlurTint[i]`) gets exactly its own
+/// weight * tint once while walking the up-sample chain mip 4 -> 0.
+#[test]
+fn five_mip_pyramid_applies_each_blur_weight_and_tint_exactly_once() {
+    use super::BLOOM_MIP_COUNT;
+    use super::bloom::{upsample_tints, weighted_tint};
+    assert_eq!(BLOOM_MIP_COUNT, 5);
+    let b = five_level_bloom(None);
+    // Simulate the chain with one unit "signal" per level; track per-level accumulated tint.
+    let mut chain: Vec<[f32; 3]> = Vec::new();
+    for level in (0..BLOOM_MIP_COUNT - 1).rev() {
+        let (src, cur) = upsample_tints(&b, level);
+        if level == BLOOM_MIP_COUNT - 2 {
+            chain.push([src[0], src[1], src[2]]);
+        } else {
+            for c in &mut chain {
+                *c = [c[0] * src[0], c[1] * src[1], c[2] * src[2]];
+            }
+        }
+        chain.push([cur[0], cur[1], cur[2]]);
+    }
+    // chain[0] = mip 4 contribution ... chain[4] = mip 0 contribution.
+    for (i, got) in chain.iter().enumerate() {
+        let level = BLOOM_MIP_COUNT - 1 - i;
+        let want = weighted_tint(&b, level);
+        assert_eq!(*got, [want[0], want[1], want[2]], "level {level}");
+    }
+    let total: [f32; 3] = chain.iter().fold([0.0; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
+    assert!((total[0] - (0.1 + 0.4)).abs() < 1e-6 && (total[1] - (0.2 + 0.4 + 0.5)).abs() < 1e-6);
+    assert!((total[2] - (0.3 + 0.5)).abs() < 1e-6, "{total:?}");
+}
+
+/// `m_flBloomStartValue`: None/0 is the exact legacy ramp; a start below the threshold opens the knee early.
+#[test]
+fn bloom_start_value_soft_knee_and_none_preserves_plain_threshold() {
+    use super::bloom::bloom_start_value;
+    let ramp = |x: f32, t: f32, w: f32, s: f32| -> f32 {
+        if s > 0.0 && s < t { ((x - s) / (t + w - s)).clamp(0.0, 1.0) } else { ((x - t) / w).clamp(0.0, 1.0) }
+    };
+    let (t, w) = (1.05_f32, 1.661_f32);
+    assert_eq!(bloom_start_value(&five_level_bloom(None)), 0.0);
+    assert_eq!(bloom_start_value(&five_level_bloom(Some(0.0))), 0.0);
+    assert_eq!(bloom_start_value(&five_level_bloom(Some(0.8))), 0.8);
+    for x in [0.0_f32, 0.5, 1.05, 1.5, 2.0, 2.711, 5.0] {
+        assert_eq!(ramp(x, t, w, 0.0), ((x - t) / w).clamp(0.0, 1.0));
+    }
+    // Knee: below threshold but above start now blooms; saturation point (t + w) is unchanged.
+    assert_eq!(ramp(0.9, t, w, 0.0), 0.0);
+    assert!(ramp(0.9, t, w, 0.8) > 0.0);
+    assert_eq!(ramp(0.8, t, w, 0.8), 0.0);
+    assert_eq!(ramp(t + w, t, w, 0.8), 1.0);
+    let wgsl = include_str!("../shaders/bloom.wgsl");
+    assert!(wgsl.contains("let start = bloom.src_tint.w;"));
+    assert!(wgsl.contains("return clamp((x - start) / (threshold + width - start), 0.0, 1.0);"));
 }

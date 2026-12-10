@@ -248,3 +248,38 @@ fn stores_irradiance_as_its_square_root_over_four() {
     assert_eq!(light([0.0, 1.0, 4.0], 1.0), [0, 128, 255, 255]);
     assert_eq!(light([0.25, 9.0, -1.0], 0.5), [64, 255, 0, 128]);
 }
+
+#[test]
+fn fades_an_inner_volume_into_the_one_around_it_across_its_edge_fade() {
+    let colours = [[495, 0, 0], [0, 495, 0]];
+    let mut source = source(atlas(2, |x, _| colours[usize::from(x)]));
+    let outer = with(
+        volume([0.0; 3], [0, 0, 0], [4, 4, 1]),
+        "box_maxs",
+        numbers([40.0, 8.0, 8.0]),
+    );
+    // Spans 16 to 32 along x, fading over its outer 4 units there only.
+    let mut inner = with(
+        volume([24.0, 0.0, 0.0], [4, 0, 0], [4, 4, 1]),
+        "indoor_outdoor_level",
+        Kv3Value::Integer(2),
+    );
+    inner.push(("edge_fade_dists", numbers([4.0, 0.0, 0.0])));
+    let probes = load(&mut source, &[outer, inner], None);
+    let at = |x: f32| {
+        let (sample, inside) = probes.sample(&mut Blocks::new(), [x, 0.0, 0.0], [0.0, 0.0, 1.0]);
+        assert!(inside);
+        sample.irradiance
+    };
+    let (outer, inner) = (colour(colours[0]), colour(colours[1]));
+    // At the inner face only the outer volume shows; past the fade only the
+    // inner; halfway through the fade an even mix.
+    assert_eq!(at(16.0), outer);
+    assert_eq!(at(24.0), inner);
+    assert_eq!(at(20.0), inner);
+    let half = at(18.0);
+    for i in 0..3 {
+        let expected = f32::midpoint(outer[i], inner[i]);
+        assert!((half[i] - expected).abs() < 1e-4, "{half:?}");
+    }
+}

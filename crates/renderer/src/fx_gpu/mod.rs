@@ -76,6 +76,7 @@ pub struct CombatFxSystem {
     profiles: ParticleProfiles,
 
     frame_buf: wgpu::Buffer,
+    map_fog: [[f32; 4]; 3],
     sprite_vb: wgpu::Buffer,
     sprite_ib: wgpu::Buffer,
     instance_buf: wgpu::Buffer,
@@ -208,6 +209,7 @@ impl CombatFxSystem {
             sheets,
             profiles,
             frame_buf,
+            map_fog: [[0.0; 4]; 3],
             sprite_vb,
             sprite_ib,
             instance_buf,
@@ -243,6 +245,12 @@ impl CombatFxSystem {
     }
 
     /// Clears all transient particles, 60Hz casings/mags, 90Hz debris, and point lights.
+    /// Active map gradient fog packed as `[grad_fog, grad_fog_height, grad_fog_color]` from the map's
+    /// `LightingUniforms` (all zero = no fog).
+    pub fn set_map_fog(&mut self, fog: [[f32; 4]; 3]) {
+        self.map_fog = fog;
+    }
+
     pub fn reset(&mut self) {
         self.particles.clear();
         self.casings_and_mags.clear();

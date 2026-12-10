@@ -51,9 +51,12 @@ use crate::{
 use lut::LutGpu;
 use targets::{PostTargets, TexturePair};
 
-pub(super) const BLOOM_MIP_COUNT: usize = 4;
+/// CS2 SourceBloom pyramid depth: one level per `m_flBlurWeight[0..4]` / `m_vBlurTint[0..4]` (.vpost_c).
+pub(super) const BLOOM_MIP_COUNT: usize = 5;
 pub(super) const BLOOM_BASE_DIVISOR: u32 = 4;
 pub(super) const BLOOM_MIN_EXTENT: u32 = 16;
+// Bloom only runs when mip 0 >= BLOOM_MIN_EXTENT, so every one of the 5 halvings stays >= 1px.
+const _: () = assert!(BLOOM_MIN_EXTENT >= 1 << (BLOOM_MIP_COUNT - 1));
 pub(super) const ENGINE_EXPOSURE_FACTOR: f32 = 2.8;
 /// Default display gamma matching 968dc392:scenePostProcess.ts::POST_PROCESS_CONFIG.defaultFullScreenGamma.
 pub const DEFAULT_FULL_SCREEN_GAMMA: f32 = 2.2;

@@ -457,3 +457,22 @@ fn mesh_instance_upload_ranges_match_draw_order_and_clamp() {
     assert_eq!(r, [(0, 160), (160, MAX_MESH_INSTANCES - 160), (MAX_MESH_INSTANCES, 0)]);
     assert!(r.iter().all(|&(first, n)| first + n <= MAX_MESH_INSTANCES));
 }
+
+/// Combat FX sprites/meshes apply the map's gradient fog (copied from `map_full.wgsl::eval_map_fog`):
+/// lit media get in-scatter, emissive sprites only transmittance; uniform layout stays vec4-aligned.
+#[test]
+fn fx_particles_apply_map_gradient_fog_and_scene_lighting() {
+    use super::pipeline::FxFrameUniforms;
+    assert_eq!(std::mem::size_of::<FxFrameUniforms>() % 16, 0);
+    assert_eq!(std::mem::size_of::<FxFrameUniforms>(), 64 + 16 * 10);
+    let wgsl = include_str!("../shaders/fx_particles.wgsl");
+    let map = include_str!("../shaders/map_full.wgsl");
+    for line in ["let t = clamp(lighting.grad_fog.x + lighting.grad_fog.y * dist, 0.0, 1.0);",
+        "let altitude = world_pos.y * world_scale + lighting.grad_fog_color.w;"] {
+        assert!(map.contains(line), "map fog drifted: {line}");
+        assert!(wgsl.contains(&line.replace("lighting.grad_fog_color", "frame.fog_color").replace("lighting.grad_fog", "frame.fog_grad")));
+    }
+    assert!(wgsl.contains("return vec4<f32>(final_rgb * fog.a + fog.rgb * lit_factor, final_a);"));
+    assert!(wgsl.contains("return vec4<f32>(lit * fog.a + fog.rgb, 1.0);"));
+    assert!(!wgsl.contains("* 0.72 + frame.sun_color.rgb * 0.35"));
+}

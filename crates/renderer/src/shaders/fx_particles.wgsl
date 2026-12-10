@@ -14,6 +14,9 @@ struct FxFrameUniforms {
     ground_color: vec4<f32>, // rgb = linear ground ambient, w = viewport_height
     clip_plane: vec4<f32>,   // cutaway clip plane
     flags: vec4<f32>,        // x = soft_depth_enabled (0 or 1), yzw = reserved
+    fog_grad: vec4<f32>,     // map gradient fog: -start/span, 1/span, max_opacity, exponent
+    fog_height: vec4<f32>,   // height band: end/span, -1/span, exponent, w = world scale
+    fog_color: vec4<f32>,    // rgb = linear fog color, w = world origin altitude
 };
 
 @group(0) @binding(0) var<uniform> frame: FxFrameUniforms;
@@ -42,6 +45,32 @@ struct SpriteOut {
     @location(3) params: vec4<f32>,
     @location(4) view_depth: f32,
 };
+
+// Map gradient (distance + height) fog: the gradient branch of `map_full.wgsl::eval_map_fog`
+// verbatim, fed from the active map's `LightingUniforms.grad_fog*` (CS2 `buildFogUniforms` packing:
+// x/y = -start/span, 1/span; z = max_opacity; w = exponent; height band = end/span, -1/span, exp;
+// fog_height.w = world scale, fog_color.w = world origin altitude). Returns (in-scatter, transmittance).
+// Cubemap fog is not applied here (needs the map's fog cube binding).
+fn fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
+    if (h_band.z <= 0.0) { return 1.0; }
+    let base = max(h_band.x + h_band.y * altitude, 0.0);
+    return clamp(pow(base, max(h_band.z, 1e-6)), 0.0, 1.0);
+}
+
+fn eval_map_gradient_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
+    let ray = world_pos - eye_pos;
+    let world_scale = frame.fog_height.w;
+    let dist = length(ray) * world_scale;
+    let altitude = world_pos.y * world_scale + frame.fog_color.w;
+    var gradient: f32 = 0.0;
+    if (frame.fog_grad.z > 0.0) {
+        let t = clamp(frame.fog_grad.x + frame.fog_grad.y * dist, 0.0, 1.0);
+        gradient = pow(t, max(frame.fog_grad.w, 1e-6))
+            * fog_height_amount(frame.fog_height.xyz, altitude)
+            * frame.fog_grad.z;
+    }
+    return vec4<f32>(frame.fog_color.rgb * gradient, 1.0 - gradient);
+}
 
 fn linearize_depth(raw_d: f32, z_near: f32, z_far: f32) -> f32 {
     let denom = max(z_far - raw_d * (z_far - z_near), 1e-4);
@@ -97,7 +126,13 @@ fn fs_sprite(in: SpriteOut) -> @location(0) vec4<f32> {
     }
 
     let lit_factor = clamp(in.params.z, 0.0, 1.0);
-    let ambient = mix(frame.ground_color.rgb, frame.sky_color.rgb, 0.6) * 0.72 + frame.sun_color.rgb * 0.35;
+    // Lit media (dust/smoke/debris puffs/blood mist): the map's linear HDR hemisphere ambient plus sun
+    // with Valve's squared half-Lambert wrap; the billboard normal faces the eye. Emissive sprites
+    // (lit_factor = 0: sparks, muzzle flash, fire glow, tracers) stay self-lit.
+    let bb_n = normalize(frame.eye_pos.xyz - in.world_pos + vec3<f32>(0.0, 1e-5, 0.0));
+    let half_lambert = dot(bb_n, frame.sun_dir.xyz) * 0.5 + 0.5;
+    let ambient = mix(frame.ground_color.rgb, frame.sky_color.rgb, bb_n.y * 0.5 + 0.5)
+        + frame.sun_color.rgb * (half_lambert * half_lambert);
     let shade = mix(vec3<f32>(1.0), ambient, lit_factor);
 
     let final_rgb = tex_rgba.rgb * in.color.rgb * shade;
@@ -105,7 +140,10 @@ fn fs_sprite(in: SpriteOut) -> @location(0) vec4<f32> {
     if (final_a <= 0.002) {
         discard;
     }
-    return vec4<f32>(final_rgb, final_a);
+    // Alpha-blended lit media receive full map fog in-scatter; additive/emissive sprites are only
+    // attenuated by fog transmittance so distant flashes fade naturally in dense fog.
+    let fog = eval_map_gradient_fog(in.world_pos, frame.eye_pos.xyz);
+    return vec4<f32>(final_rgb * fog.a + fog.rgb * lit_factor, final_a);
 }
 
 // ── Instanced 3D Rigid-Body Meshes (Shell Casings, Magazines, Grenades, Breakable Debris) ──
@@ -175,5 +213,6 @@ fn fs_mesh(in: MeshOut) -> @location(0) vec4<f32> {
     let diffuse = diff_color * (hemi * 0.65 + frame.sun_color.rgb * (ndotl * 0.85));
     let specular = spec_color * (frame.sun_color.rgb * spec_term * 1.4 + hemi * fresnel * 0.6);
     let lit = diffuse + specular + in.color.rgb * emissive;
-    return vec4<f32>(lit, 1.0);
+    let fog = eval_map_gradient_fog(in.world_pos, frame.eye_pos.xyz);
+    return vec4<f32>(lit * fog.a + fog.rgb, 1.0);
 }

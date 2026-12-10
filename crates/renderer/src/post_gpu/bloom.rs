@@ -32,7 +32,7 @@ impl PostProcessStack {
         let fixed_exposure = expo.fixed_exposure;
         let active_expo_idx = expo.active_expo_idx;
 
-        // 鈹€鈹€ 3. 4-Mip SourceBloom Pyramid (+ optional isolated smoke-occluded fire bloom) 鈹€鈹€
+        // 鈹€鈹€ 3. 5-Mip SourceBloom Pyramid (+ optional isolated smoke-occluded fire bloom) 鈹€鈹€
         let has_fire_bloom = options.fire_bloom_view.is_some();
         let has_map_bloom = inputs.bloom.is_some();
         let bloom_settings = inputs.bloom.unwrap_or(NativeBloom {
@@ -80,7 +80,8 @@ impl PostProcessStack {
                     if (sky_s - 1.0).abs() > 1e-4 { 1.0 } else { 0.0 },
                 ],
                 pass_params: [0.0, 0.0, first_mip_w as f32, first_mip_h as f32],
-                src_tint: [1.0; 4],
+                // src_tint.w carries m_flBloomStartValue (0 = disabled) into fs_threshold.
+                src_tint: [1.0, 1.0, 1.0, bloom_start_value(&bloom_settings)],
                 cur_tint: [1.0; 4],
             };
             queue.write_buffer(&self.bloom_thresh_buf, 0, bytemuck::bytes_of(&thresh_u));
@@ -113,7 +114,7 @@ impl PostProcessStack {
             run_fs_pass(encoder, "bloom-threshold", &targets.bloom_mips[0].image.view, b_pipe, &[thresh_bg]);
 
             // Composite isolated smoke-occluded fire/HE bloom radiance additively into mip 0
-            // before the 4-mip Gaussian blur & tent upsample chain (`968dc392:sourceBloom.ts`).
+            // before the 5-mip Gaussian blur & tent upsample chain (`968dc392:sourceBloom.ts`).
             if let Some(fire_view) = options.fire_bloom_view {
                 let need_fire = !matches!(
                     &targets.fire_bloom_bg_cache,
@@ -181,22 +182,10 @@ impl PostProcessStack {
             }
 
             // Tent upsample pyramid: level 2 -> 1 -> 0 (final 4-corner)
-            let top_mip = BLOOM_MIP_COUNT - 1;
-            let first_up = top_mip - 1;
+            let first_up = BLOOM_MIP_COUNT - 2;
             for level in (0..=first_up).rev() {
                 let mip = &targets.bloom_mips[level];
-                let src_tint = if level == first_up {
-                    weighted_tint(&bloom_settings, BLOOM_MIP_COUNT)
-                } else {
-                    [1.0, 1.0, 1.0, 0.0]
-                };
-                let mut cur_tint = weighted_tint(&bloom_settings, level + 1);
-                if level == 0 {
-                    let t0 = weighted_tint(&bloom_settings, 0);
-                    cur_tint[0] += t0[0];
-                    cur_tint[1] += t0[1];
-                    cur_tint[2] += t0[2];
-                }
+                let (src_tint, cur_tint) = upsample_tints(&bloom_settings, level);
                 let up_u = BloomUniforms {
                     pass_params: [0.0, 0.0, mip.image.width as f32, mip.image.height as f32],
                     src_tint,
@@ -245,9 +234,26 @@ pub(super) fn effective_bloom_strengths(bloom: &NativeBloom, scene_bloom: bool, 
     }
 }
 
-fn weighted_tint(bloom: &NativeBloom, idx: usize) -> [f32; 4] {
-    let i = idx.min(4);
-    let w = bloom.weights[i];
-    let t = bloom.tints[i];
+pub(super) fn weighted_tint(bloom: &NativeBloom, idx: usize) -> [f32; 4] {
+    let w = bloom.weights[idx];
+    let t = bloom.tints[idx];
     [t[0] * w, t[1] * w, t[2] * w, 0.0]
+}
+
+/// `(src_tint, cur_tint)` for the up-pass writing `level`: each of the 5 pyramid levels is scaled by
+/// exactly its own `m_flBlurWeight[i] * m_vBlurTint[i]` once (top mip as `src` of the first up-pass,
+/// every other level as `cur`); already-tinted upsampled chains pass through at unit tint.
+pub(super) fn upsample_tints(bloom: &NativeBloom, level: usize) -> ([f32; 4], [f32; 4]) {
+    let top_mip = BLOOM_MIP_COUNT - 1;
+    let src = if level + 1 == top_mip {
+        weighted_tint(bloom, top_mip)
+    } else {
+        [1.0, 1.0, 1.0, 0.0]
+    };
+    (src, weighted_tint(bloom, level))
+}
+
+/// `m_flBloomStartValue`; `None`/non-positive keeps the plain threshold ramp.
+pub(super) fn bloom_start_value(bloom: &NativeBloom) -> f32 {
+    bloom.start_value.unwrap_or(0.0).max(0.0)
 }

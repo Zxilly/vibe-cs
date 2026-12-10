@@ -341,7 +341,7 @@ impl GpuCosmeticModel {
                     pos: p,
                     normal: model.normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]),
                     smooth_normal: smooth_normals.get(i).copied().unwrap_or([0.0, 0.0, 1.0]),
-                    tangent: tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]),
+                    tangent: tangents.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]),
                     uv: model.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
                     uv2: model.uvs2.get(i).copied().unwrap_or([0.0, 0.0]),
                     joints: model.joints.get(i).copied().unwrap_or([0; 4]),

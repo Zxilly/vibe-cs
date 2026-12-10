@@ -68,9 +68,16 @@ impl NativeSceneEngine {
             .map(|m| std::mem::take(&mut m.pending_shatters))
             .unwrap_or_default();
         let bvh = self.map.as_ref().map(|m| &m.collision_bvh);
+        // Active map gradient fog for combat FX / decal fog parity with `map_full.wgsl::eval_map_fog`.
+        let map_fog = self.map.as_ref().map_or([[0.0; 4]; 3], |m| {
+            let lu = &m.lighting.uniforms;
+            [lu.grad_fog, lu.grad_fog_height, lu.grad_fog_color]
+        });
         let session = self.sessions.get_mut(viewport_id).expect("session exists");
 
         session.decals.set_decal_time(decal_time_sec);
+        session.decals.set_map_fog(map_fog);
+        session.combat_fx.set_map_fog(map_fog);
         session.smoke_system.step_holes(dt_sec);
 
         let mut smoke_inputs: Vec<SmokeCloudInput> = Vec::new();

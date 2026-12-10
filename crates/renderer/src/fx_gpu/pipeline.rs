@@ -19,6 +19,10 @@ pub(crate) struct FxFrameUniforms {
     pub ground_color: [f32; 4],
     pub clip_plane: [f32; 4],
     pub flags: [f32; 4],
+    /// Active map gradient fog (`LightingUniforms::{grad_fog, grad_fog_height, grad_fog_color}`).
+    pub fog_grad: [f32; 4],
+    pub fog_height: [f32; 4],
+    pub fog_color: [f32; 4],
 }
 
 #[repr(C)]

@@ -818,24 +818,61 @@ fn eval_actor_local_lights(
             }
         }
         if (vis <= 0.0) { continue; }
-        let incident = lt.color_shadow.rgb * cookie * (atten * ndotl * weight * vis);
+        let rad = lt.color_shadow.rgb * cookie * (atten * weight * vis);
         if ((gates & 1) != 0) {
-            total_diffuse = total_diffuse + incident;
+            total_diffuse = total_diffuse + rad * ndotl;
         }
         if ((gates & 2) != 0) {
-            let half_sum = light_dir + view_dir;
+            // Representative-point specular for Barn / Rect / Tube local lights, identical to
+            // `map_full.wgsl::eval_baked_local_lights` (VRF `lighting_barn.slang` / Karis 2013):
+            // closest point of the light shape to the reflection ray, plus the area-widened
+            // roughness energy normalization (a / a')^2 for barn/rect rectangles.
+            var spec_dir = light_dir;
+            var spec_norm: f32 = 1.0;
+            let refl = reflect(-view_dir, normal);
+            if ((kind == 0 || kind == 2) && lt.right_half_w.w > 0.0 && lt.up_half_h.w > 0.0) {
+                let l_center = -delta;
+                let denom_p = dot(refl, lt.dir_kind.xyz);
+                let t_hit = select(length(l_center), dot(l_center, lt.dir_kind.xyz) / denom_p, abs(denom_p) > 1e-4);
+                let hit_pt = select(l_center, refl * max(t_hit, 0.0) - l_center, t_hit > 0.0);
+                let rx = clamp(dot(hit_pt, lt.right_half_w.xyz), -lt.right_half_w.w, lt.right_half_w.w);
+                let ry = clamp(dot(hit_pt, lt.up_half_h.xyz), -lt.up_half_h.w, lt.up_half_h.w);
+                let rep = l_center + lt.right_half_w.xyz * rx + lt.up_half_h.xyz * ry;
+                let rep_len2 = dot(rep, rep);
+                if (rep_len2 > 1e-6) {
+                    spec_dir = rep * inverseSqrt(rep_len2);
+                }
+                let area_r = sqrt(lt.right_half_w.w * lt.up_half_h.w);
+                let a_base = max(roughness, lt.cone_rough.w);
+                let a_prime = clamp(a_base + area_r / max(2.0 * sqrt(max(rep_len2, 1.0)), 1.0), 0.04, 1.0);
+                spec_norm = (a_base / a_prime) * (a_base / a_prime);
+            } else if (lt.proj_seg.w > 0.0) {
+                // Tube / linear segment representative point.
+                let seg_a = lt.right_half_w.xyz * lt.proj_seg.w;
+                let l0 = -delta - seg_a;
+                let ld = seg_a * 2.0;
+                let r_dot_ld = dot(refl, ld);
+                let t_seg = clamp((dot(refl, l0) * r_dot_ld - dot(l0, ld)) / max(dot(ld, ld) - r_dot_ld * r_dot_ld, 1e-5), 0.0, 1.0);
+                let rep = l0 + ld * t_seg;
+                let rep_len2 = dot(rep, rep);
+                if (rep_len2 > 1e-6) {
+                    spec_dir = rep * inverseSqrt(rep_len2);
+                }
+            }
+            let spec_ndotl = clamp(dot(normal, spec_dir), 0.0, 1.0);
+            let half_sum = spec_dir + view_dir;
             let h = half_sum * inverseSqrt(max(dot(half_sum, half_sum), 1e-8));
             let ndoth = clamp(dot(normal, h), 0.0, 1.0);
             let vdoth = clamp(dot(view_dir, h), 0.0, 1.0);
             let perc = clamp(max(roughness, lt.cone_rough.w), 0.04, 1.0);
             let a = perc * perc;
-            let k = min(a / ((1.0 - ndoth * ndoth) + a * a * ndoth * ndoth), 453.5);
+            let k = min(a / max((1.0 - ndoth * ndoth) + a * a * ndoth * ndoth, 1e-6), 453.5);
             let g = (perc + 1.0) * (perc + 1.0) * 0.125;
-            let smith = 0.25 / max(mix(g, 1.0, ndotl) * mix(g, 1.0, ndotv), 1e-4);
+            let smith = 0.25 / max(mix(g, 1.0, spec_ndotl) * mix(g, 1.0, ndotv), 1e-4);
             let edge = 1.0 - vdoth;
             let e2 = edge * edge;
             let fres = f0 + (vec3<f32>(1.0) - f0) * (e2 * e2 * edge);
-            total_specular = total_specular + incident * fres * (k * k * smith);
+            total_specular = total_specular + rad * spec_ndotl * fres * (k * k * smith * spec_norm);
         }
     }
     return base_diffuse * total_diffuse + total_specular * spec_scale;
@@ -903,7 +940,9 @@ fn vs_main(in: VertexInput, @builtin(instance_index) base_slot: u32) -> VertexOu
     let skin = actor_skin(in, base_slot);
     let wp = (skin * vec4<f32>(in.pos, 1.0)).xyz;
     let wn = normalize((skin * vec4<f32>(in.normal, 0.0)).xyz + vec3<f32>(0.0, 1e-5, 0.0));
-    let wt = normalize((skin * vec4<f32>(in.tangent.xyz, 0.0)).xyz + vec3<f32>(1e-5, 0.0, 0.0));
+    // Authored tangent stays unnormalized: a zero tangent marks "no authored tangent" for the
+    // fragment stage, which then falls back to the screen-space cotangent frame.
+    let wt = (skin * vec4<f32>(in.tangent.xyz, 0.0)).xyz;
 
     var sph_t = vec3<f32>(0.0);
     if ((mat.flags.x & FLAG_HAS_SPHERICAL_ANISO) != 0u) {
@@ -1013,6 +1052,32 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let dn_dx = dpdx(geom_n);
     let dn_dy = dpdy(geom_n);
 
+    // Tangent frame: Gram-Schmidt orthogonalized authored vertex tangent with bitangent sign
+    // `cross(N, T) * tangent.w` whenever one is supplied (|T|^2 > 0.01); the screen-space
+    // cotangent frame (dp/duv derivatives) is only the fallback when no authored tangent exists.
+    let authored_t = select(in.world_tangent.xyz, (frame.viewmodel_to_world * vec4<f32>(in.world_tangent.xyz, 0.0)).xyz, is_viewmodel);
+    let authored_proj = authored_t - geom_n * dot(authored_t, geom_n);
+    let tangent_sign = select(1.0, -1.0, in.world_tangent.w < 0.0);
+    let has_authored_tangent = dot(in.world_tangent.xyz, in.world_tangent.xyz) > 0.01 && dot(authored_proj, authored_proj) > 1e-8;
+    var frame_t = authored_t;
+    var frame_b = cross(geom_n, authored_t) * tangent_sign;
+    var has_frame = false;
+    if (has_authored_tangent) {
+        frame_t = normalize(authored_proj);
+        frame_b = cross(geom_n, frame_t) * tangent_sign;
+        has_frame = true;
+    } else {
+        let cot_det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
+        let cot_raw = dp_dx * duv_dy.y - dp_dy * duv_dx.y;
+        let cot_len2 = dot(cot_raw, cot_raw);
+        if (abs(cot_det) > 1e-10 && cot_len2 > 1e-12) {
+            let hand = sign(cot_det);
+            frame_t = cot_raw * (hand * inverseSqrt(cot_len2));
+            frame_b = cross(geom_n, frame_t) * hand;
+            has_frame = true;
+        }
+    }
+
     var shade_n = geom_n;
     var roughness: f32 = 0.75;
     var metalness: f32 = select(mat.surface_params.y, clamp(base_tex.a, 0.0, 1.0), metal_from_alpha);
@@ -1046,19 +1111,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             roughness = nr.b;
         }
         let ts_n = decode_hemi_oct_normal(nr.rg);
-        let det = duv_dx.x * duv_dy.y - duv_dx.y * duv_dy.x;
-        let raw_t = dp_dx * duv_dy.y - dp_dy * duv_dx.y;
-        let len2 = dot(raw_t, raw_t);
-        if (abs(det) > 1e-10 && len2 > 1e-12) {
-            let hand = sign(det);
-            let t_ortho = raw_t * (hand * inverseSqrt(len2));
-            let b_ortho = cross(geom_n, t_ortho) * hand;
-            shade_n = normalize(t_ortho * ts_n.x + b_ortho * ts_n.y + geom_n * ts_n.z);
-        } else {
-            let wt = normalize(select(in.world_tangent.xyz, (frame.viewmodel_to_world * vec4<f32>(in.world_tangent.xyz, 0.0)).xyz, is_viewmodel));
-            let t_ortho = normalize(wt - geom_n * dot(wt, geom_n));
-            let b_ortho = cross(geom_n, t_ortho) * in.world_tangent.w;
-            shade_n = normalize(t_ortho * ts_n.x + b_ortho * ts_n.y + geom_n * ts_n.z);
+        if (has_frame) {
+            shade_n = normalize(frame_t * ts_n.x + frame_b * ts_n.y + geom_n * ts_n.z);
         }
     }
 
@@ -1118,10 +1172,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 let color_uv = sticker_uv * max(extra.zw, vec2<f32>(1.0)) / color_dims;
                 var raw_rgb = textureSampleLevel(tex_sticker_color, samp_repeat, color_uv, layer, 0.0).rgb;
                 if (filtered_mask.r > 0.0) {
-                    let wt = normalize(select(in.world_tangent.xyz, (frame.viewmodel_to_world * vec4<f32>(in.world_tangent.xyz, 0.0)).xyz, is_viewmodel));
-                    let t_ortho = normalize(wt - geom_n * dot(wt, geom_n));
-                    let b_ortho = cross(geom_n, t_ortho) * in.world_tangent.w;
-                    let tbn = mat3x3<f32>(t_ortho, b_ortho, geom_n);
+                    let tbn = mat3x3<f32>(frame_t, frame_b, geom_n);
                     let n1 = decode_hemi_oct_normal(first.rg);
                     let glint_a = sticker_glint(view_dir, normalize(tbn * (n1 * n1.z))) * first.a;
                     let glint_b = sticker_glint(view_dir, normalize(tbn * decode_hemi_oct_normal(second.rg))) * second.a;
@@ -1378,8 +1429,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // Agent hair cards: shifted-tangent Kajiya-Kay primary (light-coloured) and secondary
     // (albedo-tinted) highlights along the strand (card bitangent) direction.
     if ((flags & FLAG_IS_HAIR) != 0u && visibility > 0.0) {
-        let hair_t = select(in.world_tangent.xyz, (frame.viewmodel_to_world * vec4<f32>(in.world_tangent.xyz, 0.0)).xyz, is_viewmodel);
-        let strand = normalize(cross(shade_n, hair_t) * select(1.0, -1.0, in.world_tangent.w < 0.0) + vec3<f32>(1e-5, 0.0, 0.0));
+        let strand = normalize(cross(shade_n, frame_t) * tangent_sign + vec3<f32>(1e-5, 0.0, 0.0));
         let gloss = max(mat.material_extras.w, 1.0);
         let primary = kajiya_kay_strand(strand, shade_n, half_vec, mat.material_extras.y, gloss);
         let secondary = kajiya_kay_strand(strand, shade_n, half_vec, mat.material_extras.z, gloss * 0.25);

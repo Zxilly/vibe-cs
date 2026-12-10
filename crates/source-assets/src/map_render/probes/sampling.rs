@@ -93,29 +93,72 @@ impl Probes {
     }
 
     /// The light at `point` on a surface facing `normal`, and whether a volume
-    /// contains the point. Outside all of them the nearest one answers; volumes
-    /// are not blended at their edges.
+    /// contains the point. Outside all of them the nearest one answers.
+    ///
+    /// The volumes holding the point are taken in priority order, each
+    /// weighted by its edge fade (`Volume::fade`) out of what the ones before
+    /// it left, so an inner volume fades into the one around it across its
+    /// `edge_fade_dists` instead of snapping at its faces. The last holds the
+    /// rest, so the light never fades toward unprobed.
     pub(in crate::map_render) fn sample(
         &self,
         blocks: &mut Blocks,
         point: [f32; 3],
         normal: [f32; 3],
     ) -> (Sample, bool) {
-        let found = self.volumes.iter().find(|volume| volume.contains(point));
-        let inside = found.is_some();
-        let Some(volume) = found.or_else(|| {
-            self.volumes
+        let holding = self
+            .volumes
+            .iter()
+            .filter(|volume| volume.contains(point))
+            .count();
+        if holding == 0 {
+            let Some(volume) = self
+                .volumes
                 .iter()
                 .min_by(|a, b| a.distance(point).total_cmp(&b.distance(point)))
-        }) else {
-            return (
-                Sample {
+            else {
+                let sample = Sample {
                     irradiance: [UNPROBED_IRRADIANCE; 3],
                     sun: 1.0,
-                },
-                false,
-            );
-        };
+                };
+                return (sample, false);
+            };
+            return (self.sample_volume(blocks, volume, point, normal), false);
+        }
+        let mut irradiance = [0.0; 3];
+        let mut sun = 0.0;
+        let mut left = 1.0_f32;
+        let holding_volumes = self.volumes.iter().filter(|volume| volume.contains(point));
+        for (index, volume) in holding_volumes.enumerate() {
+            let share = if index + 1 == holding {
+                left
+            } else {
+                left * volume.fade(point)
+            };
+            if share <= 0.0 {
+                continue;
+            }
+            let sample = self.sample_volume(blocks, volume, point, normal);
+            for (sum, value) in irradiance.iter_mut().zip(sample.irradiance) {
+                *sum += share * value;
+            }
+            sun += share * sample.sun;
+            left -= share;
+            if left <= 0.0 {
+                break;
+            }
+        }
+        (Sample { irradiance, sun }, true)
+    }
+
+    /// The ambient cube of one volume at `point`, filtered between its probes.
+    fn sample_volume(
+        &self,
+        blocks: &mut Blocks,
+        volume: &Volume,
+        point: [f32; 3],
+        normal: [f32; 3],
+    ) -> Sample {
 
         // Atlas texel coordinates, held half a texel inside the volume so that
         // filtering never reaches a neighbour's probes.
@@ -175,11 +218,10 @@ impl Probes {
                 shadowed += weight * f32::from(value) / 255.0;
             }
         }
-        let sample = Sample {
+        Sample {
             irradiance,
             sun: 1.0 - shadowed,
-        };
-        (sample, inside)
+        }
     }
 
     /// Fill the per-vertex light of a lit batch, and say how many of its

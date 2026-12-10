@@ -239,21 +239,25 @@ where
         model,
         cancellation,
         AGENT_INACTIVITY_TIMEOUT,
+        tokio::time::sleep,
         emit,
     )
     .await
 }
 
-async fn run_agent_with_model_and_inactivity_timeout<M, F>(
+async fn run_agent_with_model_and_inactivity_timeout<M, F, W, D>(
     request: AgentRequest,
     model: M,
     cancellation: &Cancellation,
     inactivity_timeout: Duration,
+    mut wait_for_inactivity: W,
     mut emit: F,
 ) -> Result<AgentResponse, AgentError>
 where
     M: Into<DynModel<Completion>>,
     F: FnMut(AgentStreamEvent),
+    W: FnMut(Duration) -> D,
+    D: std::future::Future<Output = ()>,
 {
     let prompt = current_turn_prompt(&request.message, &request.context);
     let (state, mut tool_events) = tools::ToolState::new(request.tool_host, &request.request_id);
@@ -298,7 +302,7 @@ where
                 while let Ok(event) = tool_events.try_recv() { emit_tool_lifecycle(event, &mut emit); }
                 return Err(AgentError::Cancelled);
             },
-            () = tokio::time::sleep(inactivity_timeout) => {
+            () = wait_for_inactivity(inactivity_timeout) => {
                 while let Ok(event) = tool_events.try_recv() { emit_tool_lifecycle(event, &mut emit); }
                 return Err(AgentError::Stalled {
                     timeout_seconds: inactivity_timeout.as_secs(),
@@ -947,6 +951,7 @@ mod tests {
             .await
             .expect("bind provider");
         let address = listener.local_addr().expect("provider address");
+        let (stalled_tx, stalled_rx) = tokio::sync::watch::channel(false);
         let provider = tokio::spawn(async move {
             let (mut first, _) = listener.accept().await.expect("first provider request");
             let _ = read_http_json(&mut first).await;
@@ -968,7 +973,20 @@ mod tests {
             .await;
 
             let (mut stalled, _) = listener.accept().await.expect("continuation request");
-            let _ = read_http_json(&mut stalled).await;
+            let continuation = read_http_json(&mut stalled).await;
+            assert!(
+                continuation["messages"]
+                    .as_array()
+                    .expect("continuation messages")
+                    .iter()
+                    .any(|message| {
+                        message["role"] == "tool" && message["tool_call_id"] == "call-context"
+                    })
+            );
+            // Keep the socket open and release the test deadline only after
+            // seeing the actual tool result. A watch value survives a select
+            // round that chooses another ready branch.
+            stalled_tx.send_replace(true);
             std::future::pending::<()>().await;
         });
         let client = openai::OpenAIConfig::new("rig-e2e-secret")
@@ -977,7 +995,8 @@ mod tests {
                 provider_http_client().expect("provider client"),
             ));
         let mut events = Vec::new();
-        let result = run_agent_with_model_and_inactivity_timeout(
+        let cancellation = Cancellation::new();
+        let run = run_agent_with_model_and_inactivity_timeout(
             AgentRequest {
                 request_id: "watchdog-tool-result".into(),
                 message: "Read the workspace, then finish.".into(),
@@ -998,14 +1017,31 @@ mod tests {
                 tool_host: Arc::new(TestToolHost::default()),
             },
             client.chat("rig-e2e-model"),
-            &Cancellation::new(),
-            std::time::Duration::from_millis(100),
+            &cancellation,
+            AGENT_INACTIVITY_TIMEOUT,
+            |_| {
+                let mut stalled = stalled_rx.clone();
+                async move {
+                    stalled
+                        .wait_for(|ready| *ready)
+                        .await
+                        .expect("provider ended before receiving the tool result");
+                }
+            },
             |event| events.push(event),
-        )
-        .await;
+        );
+        let result = tokio::time::timeout(Duration::from_secs(20), run).await;
         provider.abort();
+        if let Err(error) = provider.await {
+            assert!(error.is_cancelled(), "{error}");
+        }
+        let result = result.expect("mock provider did not reach a stalled continuation");
 
-        assert!(matches!(result, Err(AgentError::Stalled { .. })));
+        assert!(matches!(
+            result,
+            Err(AgentError::Stalled { timeout_seconds })
+                if timeout_seconds == AGENT_INACTIVITY_TIMEOUT.as_secs()
+        ));
         let finished = events
             .iter()
             .filter_map(|event| match event {

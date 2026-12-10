@@ -158,8 +158,8 @@ impl VolumetricSmokeSystem {
         self.uploaded_light_keys = [None; MAX_SMOKE_CLOUDS];
     }
 
-    /// Adds a CS2 HE blast cavity at `position_world` (fixed 200u core / 240u feather / 250u
-    /// influence, 2% residual, 7 s recovery). The trail keeps the 5 most recent blasts.
+    /// Adds a CS2 HE blast cavity at `position_world` (179u core / 239u feather / 250u
+    /// influence, 0% open-air residual, 3.85 s recovery). The trail keeps the 5 most recent blasts.
     pub fn add_he_blast_hole(&mut self, position_world: Vec3) {
         if self.blast_holes.len() >= MAX_SMOKE_BLAST_HOLES {
             self.blast_holes.remove(0);
@@ -167,8 +167,8 @@ impl VolumetricSmokeSystem {
         self.blast_holes.push(SmokeBlastHole::new(position_world));
     }
 
-    /// Adds a temporary cylindrical bullet ray tunnel through volumetric smoke (re-closes over
-    /// `duration_sec`, defaulting to `~0.42s` if `duration_sec <= 0.0`).
+    /// Adds a temporary cylindrical bullet ray tunnel through volumetric smoke (defaults to
+    /// CS2 `SMOKE_BULLET_RADIUS = 20.0` and `DEFAULT_BULLET_RECLOSE_SEC = 1.0` when `<= 0.0`).
     pub fn add_bullet_tunnel(
         &mut self,
         start_world: Vec3,

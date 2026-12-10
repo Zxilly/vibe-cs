@@ -8,7 +8,7 @@ use vibe_cs_source_assets::{NativeBoneTransform, NativePoseClass};
 use crate::camera::source_to_world;
 
 use super::math::{
-    PoseBlendState, angle_delta_deg, compose_skeleton, damp_exp, gait_stride, smoothstep,
+    PoseBlendState, angle_delta_deg, compose_skeleton, gait_stride, smoothstep,
     update_action_and_blend, wrap_deg,
 };
 use super::pose_eval::evaluate_animgraph_pose;
@@ -221,9 +221,10 @@ impl PlayerAnimManager {
             (0.0, 0.0, 0.0)
         };
         let horiz_speed = vx.hypot(vy);
-        let raw_duck = input.duck.clamp(0.0, 1.0);
-        state.smoothed_duck = if dt_clamped > 0.0 { damp_exp(state.smoothed_duck, raw_duck, 14.0, dt_clamped) } else { raw_duck };
-        let duck = smoothstep(0.0, 1.0, state.smoothed_duck);
+        // CS2 demos already record `m_flDuckAmount` smoothed by `CCSPlayer_MovementServices::Duck`
+        // and linearly interpolated across brackets; avoid adding extra artificial crouch lag.
+        let duck = smoothstep(0.0, 1.0, input.duck.clamp(0.0, 1.0));
+        state.smoothed_duck = duck;
 
         let weapon_entry = rig.resolve_weapon_entry(input.weapon_item, input.weapon_name);
         let pose_class = weapon_entry.map_or(NativePoseClass::Knife, |w| w.pose_class);

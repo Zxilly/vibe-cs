@@ -42,7 +42,8 @@ impl CombatFxSystem {
             radius: 2.2,
             scale,
             age: 0.0,
-            life: 6.5,
+            // Unified with `animation_rig::MAGAZINE_LIFETIME_SEC` (10.0 s).
+            life: crate::animation_rig::MAGAZINE_LIFETIME_SEC,
             bounces: 0,
             settled: false,
             color: [0.16, 0.17, 0.19, 1.0],
@@ -153,12 +154,15 @@ impl CombatFxSystem {
             return;
         }
         let pulse = c4_led_blink_pulse(c4.planted_age_sec, c4.timer_sec.max(5.0));
-        if pulse > 0.01 {
+        if let Some(led) = crate::shadows_gpu::DynamicPointLight::c4_led(
+            c4.position_world + Vec3::new(3.5, 6.2, 1.75),
+            pulse,
+        ) {
             self.point_lights.push(DynamicPointLight {
-                center_world: c4.position_world + Vec3::new(3.5, 6.2, 1.75),
-                color: [1.0, 0.02, 0.01],
-                radius: 112.0,
-                intensity: 2.2 * pulse,
+                center_world: led.position,
+                color: led.color.to_array(),
+                radius: led.radius,
+                intensity: led.intensity,
             });
         }
     }
@@ -231,7 +235,8 @@ impl CombatFxSystem {
             self.debris_accum -= fixed_dt;
             for shard in &mut self.debris_shards {
                 shard.age += fixed_dt;
-                shard.vel.y -= 540.0 * fixed_dt;
+                // Source `sv_gravity = 800` u/s² (same world gravity as casings & ragdolls).
+                shard.vel.y -= CASING_GRAVITY * fixed_dt;
                 let next_pos = shard.pos + shard.vel * fixed_dt;
                 let radius = shard.scale.y.max(0.8);
 

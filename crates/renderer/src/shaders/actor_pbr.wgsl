@@ -793,10 +793,12 @@ fn eval_actor_local_lights(
                     let fade = select(1.0, smoothstep(0.0, 1.0, (1.0 - dist / range) * skirt), skirt > 0.0);
                     atten = (angle * fade) / max(d2, 1.0);
                 }
-                if (kind == 2 && cookie_layer > 0 && lt.right_half_w.w > 0.0 && lt.up_half_h.w > 0.0) {
+                if (kind == 2 && dot(delta, lt.dir_kind.xyz) <= 0.0) {
+                    atten = 0.0;
+                } else if (kind == 2 && cookie_layer > 0 && lt.right_half_w.w > 0.0 && lt.up_half_h.w > 0.0) {
                     let ndc = vec2<f32>(dot(delta, lt.right_half_w.xyz), dot(delta, lt.up_half_h.xyz))
                         / vec2<f32>(lt.right_half_w.w, lt.up_half_h.w);
-                    if (dot(delta, lt.dir_kind.xyz) <= 0.0 || any(abs(ndc) >= vec2<f32>(1.0))) {
+                    if (any(abs(ndc) >= vec2<f32>(1.0))) {
                         atten = 0.0;
                     } else {
                         cookie = actor_project_cookie(cookie_layer, ndc);

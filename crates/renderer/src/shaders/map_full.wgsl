@@ -2294,7 +2294,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         if (puddle > 0.0 && ripple_strength > 0.01 && (flags1 & 33554432u) != 0u) {
             let src_pos = world_to_source(in.world_pos);
             let src_face = world_to_source(base_n);
-            let flow = normalize(vec2<f32>(-1.0, 0.2));
+            // Map `env_wind` direction (radians, uploaded in `lighting.wet_extra.x`).
+            let flow = vec2<f32>(cos(lighting.wet_extra.x), sin(lighting.wet_extra.x));
             let side = -cross(vec3<f32>(flow, 0.0), src_face);
             let across = dot(src_pos, side);
             let dry = 1.0 - puddle;

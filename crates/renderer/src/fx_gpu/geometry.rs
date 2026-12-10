@@ -1,4 +1,5 @@
 use glam::Vec3;
+use vibe_cs_source_assets::ParticleProfile;
 
 use super::{pipeline::FxMeshVertex, types::StaticMeshGpu};
 
@@ -29,6 +30,100 @@ pub fn c4_led_blink_pulse(planted_age_sec: f32, timer_sec: f32) -> f32 {
 pub(super) fn range_sample(range: Option<[f32; 2]>, fallback: [f32; 2], seed: u32) -> f32 {
     let [lo, hi] = range.unwrap_or(fallback);
     lo + (hi - lo) * hash01(seed)
+}
+
+fn vpcf_rgb_to_linear(raw: [f32; 3]) -> [f32; 3] {
+    let is_byte = raw[0] > 1.5 || raw[1] > 1.5 || raw[2] > 1.5;
+    std::array::from_fn(|c| {
+        let v = if is_byte { (raw[c] / 255.0).clamp(0.0, 1.0) } else { raw[c].max(0.0) };
+        if is_byte { v.powf(2.2) } else { v }
+    })
+}
+
+/// Samples linear HDR RGB from an authored CS2 `.vpcf_c` [`ParticleProfile`] (`m_ColorMin/Max`
+/// or `m_ConstantColor`, `m_vecColorScale`, and `m_flOverbrightFactor`).
+pub(super) fn profile_rgb(
+    profile: Option<&ParticleProfile>,
+    fallback: [f32; 3],
+    seed: u32,
+) -> [f32; 3] {
+    let Some(p) = profile else {
+        return fallback;
+    };
+    let Some([cmin, cmax]) = p.color else {
+        return fallback;
+    };
+    let t = hash01(seed);
+    let raw = std::array::from_fn(|i| cmin[i] + (cmax[i] - cmin[i]) * t);
+    let mut rgb = vpcf_rgb_to_linear(raw);
+    if let Some(tint) = p.render_tint {
+        let lin_tint = vpcf_rgb_to_linear(tint);
+        for i in 0..3 {
+            rgb[i] *= lin_tint[i];
+        }
+    }
+    let overbright = p.overbright.unwrap_or(1.0).clamp(0.5, 10.0);
+    [rgb[0] * overbright, rgb[1] * overbright, rgb[2] * overbright]
+}
+
+/// Samples `(size_start, size_end)` from an authored CS2 `.vpcf_c` [`ParticleProfile`]
+/// (`radius`, `m_flRadiusScale`, and `C_OP_InterpolateRadius` `growth`).
+pub(super) fn profile_size_pair(
+    profile: Option<&ParticleProfile>,
+    fallback_radius: [f32; 2],
+    fallback_end_mul: f32,
+    seed: u32,
+) -> (f32, f32) {
+    let base = range_sample(profile.and_then(|p| p.radius), fallback_radius, seed)
+        * profile.and_then(|p| p.radius_scale).unwrap_or(1.0).clamp(0.25, 4.0);
+    if let Some([s0, s1, _]) = profile.and_then(|p| p.growth) {
+        ((base * s0).max(0.2), (base * s1).max(0.2))
+    } else {
+        (base.max(0.2), (base * fallback_end_mul).max(0.2))
+    }
+}
+
+/// Extracts downward renderer-Y gravity from Source Z-up `C_OP_BasicMovement::m_Gravity`.
+pub(super) fn profile_gravity_y(profile: Option<&ParticleProfile>, fallback: f32) -> f32 {
+    profile
+        .and_then(|p| p.gravity)
+        .map_or(fallback, |g| -g[2])
+}
+
+/// Extracts linear drag from `C_OP_BasicMovement::m_fDrag`.
+pub(super) fn profile_drag(profile: Option<&ParticleProfile>, fallback: f32) -> f32 {
+    profile
+        .and_then(|p| p.drag)
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .map_or(fallback, |d| if d < 0.5 { d * 30.0 } else { d })
+}
+
+/// Samples `(color_rgb, radius, intensity)` from a `.vpcf_c` deferred/omni2 light profile.
+pub(super) fn profile_light(
+    profile: Option<&ParticleProfile>,
+    fallback_rgb: [f32; 3],
+    fallback_radius: f32,
+    fallback_intensity: f32,
+) -> ([f32; 3], f32, f32) {
+    let Some(p) = profile else {
+        return (fallback_rgb, fallback_radius, fallback_intensity);
+    };
+    let color = p
+        .light_color
+        .map(vpcf_rgb_to_linear)
+        .or_else(|| p.color.map(|[c, _]| vpcf_rgb_to_linear(c)))
+        .filter(|c| c[0] + c[1] + c[2] > 0.05)
+        .unwrap_or(fallback_rgb);
+    let radius = p
+        .radius
+        .map(|[a, b]| f32::midpoint(a, b) * p.light_radius_scale.unwrap_or(1.0))
+        .filter(|r| *r >= 24.0 && *r <= 900.0)
+        .unwrap_or(fallback_radius);
+    let intensity = p
+        .light_intensity
+        .filter(|v| *v > 0.05 && *v <= 40.0)
+        .unwrap_or(fallback_intensity);
+    (color, radius, intensity)
 }
 
 pub(super) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {

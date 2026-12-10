@@ -25,10 +25,11 @@ pub const CS2_EYE_HEIGHT_DUCKED: f32 = 46.044_968;
 
 /// Horizontal speed mapped to full bob (`RemapVal(speed, 0, 320, 0, 1)`).
 const BOB_MAX_SPEED: f32 = 320.0;
-/// Source `CalcViewModelLag` facing catch-up rate (1/s).
+/// Source SDK `CBaseViewModel::CalcViewModelLag` facing catch-up rate (`5.0` 1/s).
 const LOOK_LAG_SPEED: f32 = 5.0;
-/// Angle difference (radians) beyond which look lag catches up proportionally faster.
-const LOOK_LAG_CATCHUP_RAD: f32 = 1.5;
+/// Source SDK `CBaseViewModel::CalcViewModelLag` unit-vector chord threshold (`|vDiff| > 1.5`,
+/// i.e. `2 * sin(theta / 2) > 1.5`) beyond which look lag catches up proportionally faster.
+const LOOK_LAG_CATCHUP_CHORD: f32 = 1.5;
 /// Viewmodel translation per unit of lagged facing difference (`cl_wpn_sway_scale`).
 const LOOK_LAG_SWAY_SCALE: f32 = 1.6;
 /// Per-frame view-angle jump treated as a camera cut (degrees).
@@ -147,10 +148,11 @@ impl ViewmodelMotionState {
         self.bob_time += dt * (bob_speed / BOB_MAX_SPEED).min(1.0);
         let (vert, lat) = cs2_viewmodel_bob(self.bob_time, bob_speed);
 
-        // Exponential facing lag with Source catch-up when the delta grows large.
+        // Exponential facing lag with Source SDK `CalcViewModelLag` unit-vector chord catch-up.
         let (dy, dp) = self.lag_delta_deg();
         let diff_rad = dy.to_radians().hypot(dp.to_radians());
-        let speed = LOOK_LAG_SPEED * (diff_rad / LOOK_LAG_CATCHUP_RAD).max(1.0);
+        let diff_chord = 2.0 * (0.5 * diff_rad).sin();
+        let speed = LOOK_LAG_SPEED * (diff_chord / LOOK_LAG_CATCHUP_CHORD).max(1.0);
         let k = 1.0 - (-speed * dt).exp();
         self.lag_angles.0 = wrap_deg(self.lag_angles.0 + dy * k);
         self.lag_angles.1 += dp * k;

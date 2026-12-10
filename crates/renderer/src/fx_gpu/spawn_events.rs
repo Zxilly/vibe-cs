@@ -2,7 +2,7 @@ use glam::Vec3;
 
 use super::{
     CombatFxSystem,
-    geometry::{hash01, ortho_basis, range_sample},
+    geometry::{hash01, ortho_basis, profile_light, range_sample},
     types::{
         ActiveParticle, DynamicPointLight, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
         KillEvent, SheetId,
@@ -187,11 +187,17 @@ impl CombatFxSystem {
                     });
                 }
                 self.spawn_he_debris_and_shockwave(ev.position_world, ev.seed);
+                let (he_l_rgb, he_l_rad, he_l_int) = profile_light(
+                    self.profiles.get("heLight"),
+                    [1.0, 0.48, 0.15],
+                    380.0,
+                    14.0,
+                );
                 self.point_lights.push(DynamicPointLight {
                     center_world: ev.position_world + Vec3::Y * 20.0,
-                    color: [1.0, 0.48, 0.15],
-                    radius: 380.0,
-                    intensity: 14.0,
+                    color: he_l_rgb,
+                    radius: he_l_rad.clamp(240.0, 520.0),
+                    intensity: he_l_int.clamp(8.0, 22.0),
                 });
             }
             GrenadeKind::Flashbang => {
@@ -306,11 +312,17 @@ impl CombatFxSystem {
                 ..Default::default()
             });
         }
+        let (c4_l_rgb, c4_l_rad, c4_l_int) = profile_light(
+            self.profiles.get("c4Light"),
+            [1.0, 0.44, 0.16],
+            560.0,
+            24.0,
+        );
         self.point_lights.push(DynamicPointLight {
             center_world: pos + Vec3::Y * 24.0,
-            color: [1.0, 0.44, 0.16],
-            radius: 560.0,
-            intensity: 24.0,
+            color: c4_l_rgb,
+            radius: c4_l_rad.clamp(380.0, 720.0),
+            intensity: c4_l_int.clamp(14.0, 32.0),
         });
     }
 }

@@ -130,11 +130,14 @@ impl NativeSceneEngine {
                         field_mix: util.smoke_field_mix.clamp(0.0, 1.0),
                     });
                 } else if kind_lower.contains("molotov") || kind_lower.contains("inc") {
+                    let kind = FireKind::from_name(&kind_lower);
                     let age = if util.age_sec > 0.0 { util.age_sec } else { 1.5 };
-                    let dur = util.duration_sec.unwrap_or(7.0);
+                    // Official CS2 inferno lifetimes: T Molotov = 7.0s, CT Incendiary = 5.5s (May 2024 patch).
+                    let default_dur = if kind == FireKind::Incendiary { 5.5 } else { 7.0 };
+                    let dur = util.duration_sec.unwrap_or(default_dur);
                     fire_inputs.push(GroundFireInput {
                         id: uid,
-                        kind: FireKind::from_name(&kind_lower),
+                        kind,
                         origin_source: util.position,
                         flames_source: util.fire_cells.clone(),
                         radius: util.radius.max(95.0),

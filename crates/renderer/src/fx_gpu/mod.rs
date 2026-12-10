@@ -343,7 +343,7 @@ impl CombatFxSystem {
         }
 
         // 2) Update flying grenades, bounce sparks, fire-grenade trails/lights, POV wick flame & tracers.
-        self.detect_grenade_bounces(&input.flying_grenades, bvh);
+        self.detect_grenade_bounces(&input.flying_grenades, dt, bvh);
         self.flying_grenades.clone_from(&input.flying_grenades);
         self.emit_grenade_trail_embers(&input.flying_grenades, dt);
         self.emit_pov_molotov_wick_flame(input.pov_molotov_wick_world, dt);

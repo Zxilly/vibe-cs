@@ -411,8 +411,8 @@ impl NativeSceneEngine {
     }
 }
 
-/// Computes deterministic CS2-style grenade tumble orientation `[pitch, yaw, roll]` in Source
-/// degrees for flying throws and resting floor canisters (never snapping upright `[0, 0, 0]`).
+/// Visual fallback orientation `[pitch, yaw, roll]` in Source degrees for flying throws and
+/// resting floor canisters when CS2 demos do not record `CBaseCSGrenadeProjectile::m_angRotation`.
 pub(super) fn grenade_tumble_angles_deg(
     velocity: Option<[f32; 3]>,
     age_sec: f32,

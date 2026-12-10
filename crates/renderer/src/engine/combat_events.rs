@@ -125,7 +125,8 @@ pub(super) fn emit_combat_events(
                 max_ev_tick = max_ev_tick.max(*ev_tick);
                 let s_w = source_to_world(*start);
                 let e_w = source_to_world(*end);
-                session.smoke_system.add_bullet_tunnel(s_w, e_w, 12.0, 0.42);
+                // Pass 0.0 to use official CS2 smoke bullet tunnel defaults (`20.0u`, `1.0s`).
+                session.smoke_system.add_bullet_tunnel(s_w, e_w, 0.0, 0.0);
                 let (hit_pos, hit_n, hit_mat) = bvh
                     .and_then(|b| {
                         b.segment_cast(s_w, e_w + (e_w - s_w).normalize_or_zero() * 8.0)

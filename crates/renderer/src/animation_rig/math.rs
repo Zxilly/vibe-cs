@@ -195,13 +195,9 @@ pub(super) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// Frame-rate-independent exponential damping toward `target`.
-pub(super) fn damp_exp(current: f32, target: f32, rate_per_sec: f32, dt: f32) -> f32 {
-    let alpha = 1.0 - (-rate_per_sec * dt.max(0.0)).exp();
-    current + (target - current) * alpha
-}
-
-/// Short-window local-bone SLERP/LERP crossfade state for eliminating 1-frame stance/action pops.
+/// Short-window local-bone SLERP/LERP crossfade for third-person stance/action transitions.
+/// Bridges missing `.vnmgraph_c` `CStateMachineUpdateNode` transition durations until full
+/// Animgraph2 state-machine parsing lands.
 #[derive(Debug, Clone, Default)]
 pub struct PoseBlendState {
     from_local: Option<Vec<NativeBoneTransform>>,
@@ -363,9 +359,7 @@ mod blend_tests {
     use super::*;
 
     #[test]
-    fn pose_blend_and_duck_damping_smooth_transitions() {
-        let d1 = damp_exp(0.0, 1.0, 14.0, 1.0 / 64.0);
-        assert!(d1 > 0.15 && d1 < 0.30, "expected smooth single-tick duck step, got {d1}");
+    fn pose_blend_smooths_transitions_and_completes() {
         let mut blend = PoseBlendState::default();
         let from = vec![NativeBoneTransform {
             translation: [0.0, 0.0, 0.0],

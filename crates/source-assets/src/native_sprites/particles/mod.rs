@@ -13,80 +13,38 @@ mod tests;
 pub(crate) const PARTICLE_GRAPHS: &[(&str, &str)] = &[
     ("flash", "particles/explosions_fx/explosion_flashbang"),
     ("heFlare", "particles/explosions_fx/explosion_hegrenade"),
-    (
-        "heBriefFlare",
-        "particles/explosions_fx/explosion_hegrenade_brief",
-    ),
-    (
-        "heLens",
-        "particles/explosions_fx/explosion_hegrenade_flash_ana",
-    ),
-    (
-        "heCore",
-        "particles/explosions_fx/explosion_hegrenade_smoke_core",
-    ),
-    (
-        "heGround",
-        "particles/explosions_fx/explosion_hegrenade_smoke_ground",
-    ),
-    (
-        "fireball",
-        "particles/inferno_fx/molotov_explosion_child_fireball2",
-    ),
-    (
-        "incendiaryFlame",
-        "particles/inferno_fx/incendiary_child_flame01a",
-    ),
-    (
-        "incendiaryGas",
-        "particles/inferno_fx/incendiary_child_flame03a",
-    ),
+    ("heBriefFlare", "particles/explosions_fx/explosion_hegrenade_brief"),
+    ("heLens", "particles/explosions_fx/explosion_hegrenade_flash_ana"),
+    ("heCore", "particles/explosions_fx/explosion_hegrenade_smoke_core"),
+    ("heGround", "particles/explosions_fx/explosion_hegrenade_smoke_ground"),
+    ("fireball", "particles/inferno_fx/molotov_explosion_child_fireball2"),
+    ("incendiaryFlame", "particles/inferno_fx/incendiary_child_flame01a"),
+    ("incendiaryGas", "particles/inferno_fx/incendiary_child_flame03a"),
     ("molotovWarm", "particles/inferno_fx/molotov_child_flame01a"),
     ("molotovGas", "particles/inferno_fx/molotov_child_flame03a"),
-    (
-        "muzzleRifle",
-        "particles/unified_weapon_fx/uweapon_muzflsh_ak47_primaryflash",
-    ),
-    (
-        "muzzleAlternate",
-        "particles/unified_weapon_fx/uweapon_muzflsh_ak47_primaryflash_alt",
-    ),
-    (
-        "muzzleSniper",
-        "particles/unified_weapon_fx/uweapon_muzflsh_awp_primaryflash",
-    ),
-    (
-        "muzzlePistol",
-        "particles/unified_weapon_fx/uweapon_muzzleflash_pist_fire",
-    ),
-    (
-        "muzzleSmoke",
-        "particles/unified_weapon_fx/uweapon_muzflsh_gen_smoke",
-    ),
-    (
-        "muzzleCore",
-        "particles/unified_weapon_fx/uweapon_muzflsh_ak47_compensator_flash",
-    ),
-    (
-        "muzzleSpark",
-        "particles/unified_weapon_fx/uweapon_muzflsh_gen_spark",
-    ),
-    (
-        "tracerRifle",
-        "particles/weapons/cs_weapon_fx/weapon_tracers_assrifle",
-    ),
-    (
-        "tracerPistol",
-        "particles/weapons/cs_weapon_fx/weapon_tracers_pistol",
-    ),
-    (
-        "tracerSniper",
-        "particles/weapons/cs_weapon_fx/weapon_tracers_rifle",
-    ),
-    (
-        "impactConcrete",
-        "particles/impact_fx/impact_concrete_child_smoke",
-    ),
+    ("muzzleRifle", "particles/unified_weapon_fx/uweapon_muzflsh_ak47_primaryflash"),
+    ("muzzleAlternate", "particles/unified_weapon_fx/uweapon_muzflsh_ak47_primaryflash_alt"),
+    ("muzzleSniper", "particles/unified_weapon_fx/uweapon_muzflsh_awp_primaryflash"),
+    ("muzzlePistol", "particles/unified_weapon_fx/uweapon_muzzleflash_pist_fire"),
+    ("muzzleSmoke", "particles/unified_weapon_fx/uweapon_muzflsh_gen_smoke"),
+    ("muzzleCore", "particles/unified_weapon_fx/uweapon_muzflsh_ak47_compensator_flash"),
+    ("muzzleSpark", "particles/unified_weapon_fx/uweapon_muzflsh_gen_spark"),
+    ("tracerRifle", "particles/weapons/cs_weapon_fx/weapon_tracers_assrifle"),
+    ("tracerPistol", "particles/weapons/cs_weapon_fx/weapon_tracers_pistol"),
+    ("tracerSniper", "particles/weapons/cs_weapon_fx/weapon_tracers_rifle"),
+    ("impactConcrete", "particles/impact_fx/impact_concrete_child_smoke"),
+    ("molotovFpFire", "particles/weapons/cs_weapon_fx/weapon_molotov_fp_fire"),
+    ("molotovFpGlow", "particles/weapons/cs_weapon_fx/weapon_molotov_fp_glow"),
+    ("molotovThrown", "particles/weapons/cs_weapon_fx/weapon_molotov_thrown_child1"),
+    ("molotovThrownGlow", "particles/weapons/cs_weapon_fx/weapon_molotov_thrown_glow"),
+    ("molotovExplodeFlash", "particles/inferno_fx/molotov_explosion_child_flash"),
+    ("molotovBrokenGlass", "particles/impact_fx/molotov_broken_glass"),
+    ("incendiarySparks", "particles/inferno_fx/incendiary_groundfire_fillsparks"),
+    ("smokeInit", "particles/explosions_fx/explosion_smokegrenade_init"),
+    ("heLight", "particles/explosions_fx/explosion_hegrenade_light"),
+    ("c4Light", "particles/explosions_fx/explosion_c4_light"),
+    ("molotovLight", "particles/inferno_fx/molotov_groundfire_lighting"),
+    ("incendiaryLight", "particles/inferno_fx/incendiary_groundfire_lighting"),
 ];
 
 /// `[min, max]` scalar range extracted from a `.vpcf_c` operator.
@@ -137,6 +95,12 @@ pub struct ParticleProfile {
     pub bloom_overbright: Option<f32>,
     pub render_tint: Option<ParticleVector>,
     pub distance_alpha: Option<DistanceAlpha>,
+    /// Deferred/omni2 particle light radius scale (`C_OP_RenderDeferredLight` / `C_OP_RenderOmni2Light`).
+    pub light_radius_scale: Option<f32>,
+    /// Deferred/omni2 particle light color (`m_vecColorScale` or `m_ColorScale`, 0..255 or 0..1).
+    pub light_color: Option<ParticleVector>,
+    /// Deferred/omni2 particle light brightness (`m_flBrightness` / `m_flAlphaScale`).
+    pub light_intensity: Option<f32>,
 }
 
 impl ParticleProfiles {
@@ -202,6 +166,12 @@ impl ParticleProfile {
         let renderer = renderers.iter().find(|op| {
             matches!(class(op), "C_OP_RenderSprites" | "C_OP_RenderTrails")
                 && !flag(op, "m_bOnlyRenderInEffectsBloomPass")
+        });
+        let light_renderer = renderers.iter().find(|op| {
+            matches!(
+                class(op),
+                "C_OP_RenderDeferredLight" | "C_OP_RenderOmni2Light"
+            ) && !flag(op, "m_bDisableOperator")
         });
         let field = |index| {
             initializers
@@ -345,6 +315,17 @@ impl ParticleProfile {
                     })
                 })
                 .flatten(),
+            light_radius_scale: light_renderer.and_then(|op| {
+                number(op, "m_flRadiusScale").or_else(|| number(op, "m_flLightRange"))
+            }),
+            light_color: light_renderer.and_then(|op| {
+                op.get("m_vecColorScale")
+                    .and_then(vector)
+                    .or_else(|| op.get("m_ColorScale").and_then(vector))
+            }),
+            light_intensity: light_renderer.and_then(|op| {
+                number(op, "m_flBrightness").or_else(|| number(op, "m_flAlphaScale"))
+            }),
         }
     }
 }

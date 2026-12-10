@@ -32,7 +32,8 @@ pub const SMOKE_HE_CORE_RADIUS: f32 = 179.0;
 pub const SMOKE_HE_FEATHER_RADIUS: f32 = 239.0;
 /// CS2 HE cavity hard influence cutoff (`SMOKE_BLAST_GEOMETRY.sideReach = 250.0`).
 pub const SMOKE_HE_INFLUENCE_RADIUS: f32 = 250.0;
-/// Covered-strength reduction scale (`SMOKE_BLAST_STRENGTH.coveredCoreReduction = 0.02`).
+/// Open-air HE core residual density (`0.0`: clears 100% of smoke inside `SMOKE_HE_CORE_RADIUS`,
+/// matching CS2 `smokeBlast.ts`; `coveredCoreReduction = 0.02` applies only behind cover).
 pub const SMOKE_HE_RESIDUAL_DENSITY: f32 = 0.0;
 /// Age below which a bullet tunnel is treated as fresh on networked clouds.
 pub const SMOKE_FIELD_TUNNEL_SYNC_SEC: f32 = 0.25;
@@ -174,8 +175,8 @@ impl SmokeCloudInput {
     }
 }
 
-/// Decompiled CS2 HE cavity density multiplier at `dist` world units from the blast centre for
-/// recovery `strength`: `mix(1.0, 0.02, (1 - smoothstep(200, 240, dist)) * strength)` inside 250u.
+/// Decompiled CS2 open-air HE cavity density multiplier at `dist` world units from the blast
+/// centre for `strength`: `mix(1.0, 0.0, (1 - smoothstep(179, 239, dist)) * strength)` inside 250u.
 #[must_use]
 pub fn he_cavity_keep(dist: f32, strength: f32) -> f32 {
     if dist >= SMOKE_HE_INFLUENCE_RADIUS || strength <= 0.0 {
@@ -202,7 +203,7 @@ impl SmokeBlastHole {
         }
     }
 
-    /// Whether the cavity is still inside its 7 s transient lifetime.
+    /// Whether the cavity is still inside its `3.85s` (`DEFAULT_HE_RECLOSE_SEC`) transient lifetime.
     #[must_use]
     pub fn is_active(&self) -> bool {
         (0.0..DEFAULT_HE_RECLOSE_SEC).contains(&self.age_sec)

@@ -210,7 +210,7 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
         "fire should not invent fake flickering dynamic point lights"
     );
 
-    // 2) T Molotov at t=2.0s produces warm core + blue-purple outline trails + projected inferno field.
+    // 2) T Molotov at t=2.0s produces warm core + blackbody-red outline trails + projected inferno field.
     let t_fire = GroundFireInput::new(2, FireKind::Molotov, [0.0, 0.0, 4.0], 2.0);
     fire_sys.update(std::slice::from_ref(&t_fire), Some(&bvh), None, 2.0);
     assert!(
@@ -224,7 +224,7 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
             .particles()
             .iter()
             .any(|p| p.shader_kind == FireShaderKind::MolotovOutline),
-        "T molotov should emit MolotovOutline trails for CS2 blue-purple perimeter"
+        "T molotov should emit MolotovOutline trails for CS2 blackbody-red perimeter"
     );
     assert_eq!(
         fire_sys.active_fields.len(),
@@ -415,4 +415,36 @@ fn molotov_vs_incendiary_wall_climbing_smoke_extinguish_and_vulkan_render() {
     }
     gpu.queue.submit(Some(enc.finish()));
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
+}
+
+#[test]
+fn molotov_outline_ramp_is_blackbody_without_blue_or_violet_stops() {
+    let src = include_str!("../shaders/fire.wgsl");
+    let body = &src[src.find("fn outline_gradient(").expect("outline_gradient")..];
+    let body = &body[..body.find("\n}\n").expect("end of outline_gradient")];
+    let molotov = &body[body
+        .find("return srgb_to_linear(color / 255.0);")
+        .expect("incendiary branch")..];
+    let mut stops = 0;
+    for chunk in molotov.split("vec3<f32>(").skip(1) {
+        let args: Vec<f32> = chunk
+            .split(')')
+            .next()
+            .unwrap_or("")
+            .split(',')
+            .filter_map(|v| v.trim().parse().ok())
+            .collect();
+        if args.len() == 3 {
+            stops += 1;
+            assert!(
+                args[2] <= args[1] && args[1] <= args[0],
+                "non-blackbody Molotov outline stop {args:?}"
+            );
+        }
+    }
+    assert!(
+        stops >= 7,
+        "expected the full Molotov ramp, found {stops} stops"
+    );
+    assert!(!src.contains("21.0, 21.0, 199.0") && !src.contains("108.0, 10.0, 128.0"));
 }

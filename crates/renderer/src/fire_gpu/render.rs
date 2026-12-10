@@ -157,7 +157,7 @@ impl GroundFireSystem {
 
         // 2) Pack sprite quads in two phases:
         //    Phase A (`outline_pass == false`): Additive core flames (`MainFire`, `MolotovCenter`, etc.)
-        //    Phase B (`outline_pass == true`): Alpha-blended blue-purple / cyan perimeter outline trails!
+        //    Phase B (`outline_pass == true`): Alpha-blended blackbody-red / cyan perimeter outline trails!
         self.cpu_verts.clear();
         self.cpu_indices.clear();
         self.batches.clear();

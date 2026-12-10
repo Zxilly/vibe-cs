@@ -543,7 +543,9 @@ fn combine_environment_ao(below: f32, above: f32, weight: f32, comp_combine: f32
     return mix(below * mix(1.0, above, weight * comp_combine), above, weight * comp_replace);
 }
 
-fn map_specular_weight(n0: bool, n1: bool, n2: bool, wet: bool, w1: f32, w2: f32) -> f32 {
+// Glass-only: 968dc392 blends the pane roughness toward the mapped roughness by the share of
+// normal-mapped layers. It no longer gates specular; VRF has no such gate (see step 10).
+fn glass_roughness_weight(n0: bool, n1: bool, n2: bool, wet: bool, w1: f32, w2: f32) -> f32 {
     if (!(n0 || n1 || n2 || wet)) {
         return 0.0;
     }
@@ -2299,14 +2301,21 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         parallax_emissive = p.emission;
     }
 
-    // 8. Specular AA / Foliage dual-lane roughness
+    // 8. Specular AA. VRF `FinishHeightMaterial` calls `AdjustRoughnessByGeometricNormal`
+    // unconditionally (surface_height_layers.slang:242; csgo_vertexlitgeneric.frag.slang:95), so
+    // the geometric-normal curvature floor applies to every surface, not only foliage. Its body is
+    // not on disk; this is the same form the foliage lane already used. The extra normal-map
+    // variance clamp below is ours (not in VRF) and stays to keep normal-mapped highlights stable.
+    let gx = dpdx(base_n);
+    let gy = dpdy(base_n);
+    let geom_r = pow(clamp(max(dot(gx, gx), dot(gy, gy)), 0.0, 1.0), 0.333);
     if (is_foliage) {
-        let gx = dpdx(base_n);
-        let gy = dpdy(base_n);
-        let geom_r = pow(clamp(max(dot(gx, gx), dot(gy, gy)), 0.0, 1.0), 0.333);
         let auth_r = clamp(((roughness - 0.5) * mat.foliage_surface.y + 0.5) * mat.foliage_surface.z, 0.0, 1.0);
         roughness = max(geom_r, auth_r);
-    } else if (has_normal0) {
+    } else {
+        roughness = max(roughness, geom_r);
+    }
+    if (!is_foliage && has_normal0) {
         let nx = dpdx(shade_n);
         let ny = dpdy(shade_n);
         let variance = min((dot(nx, nx) + dot(ny, ny)) * 0.12, 0.06);
@@ -2343,11 +2352,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         sun_vis = in.vlight.a;
         indirect_light = in.vlight.rgb;
     } else {
-        let hemi = mix(frame.ground_color.rgb, frame.sky_color.rgb, shade_n.y * 0.5 + 0.5);
-        indirect_light = hemi * 0.55;
-        sun_vis = select(0.85, 0.45, is_sky);
+        // VRF `ApplyEnvironmentDiffuse` (lighting.slang:693-713): with no lightmap, probe or vertex
+        // stream, the indirect diffuse is the environment map at roughness 1 along the normal, and
+        // `CalculateSunLighting` (lighting.slang:126-147) has no baked visibility to apply.
+        indirect_light = sample_local_ibl_detailed(in.world_pos, shade_n, 1.0, false).color;
+        sun_vis = select(1.0, 0.45, is_sky);
         // Non-lightmapped props without vertex light: sample the baked actor probes when the
-        // map ships them; only maps without any probes keep the hemisphere fallback.
+        // map ships them; only maps without any probes keep the environment fallback.
         let map_has_probes = probe_params.face_size_and_count.w > 0.5
             || probe_params.grid_origin_has_grid.w > 0.5;
         if (!is_sky && map_has_probes) {
@@ -2409,24 +2420,24 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
     let vis_g = 0.25 / max(mix(ndotl, 1.0, smith) * mix(ndotv, 1.0, smith), 1e-4);
     let fres_sun = mix(f0, vec3<f32>(1.0), pow(1.0 - vdoth, 5.0));
-    // 968dc392 mapSurfaceResponse.ts:1016-1018/1083/1287: specular (sun, local IBL and the
-    // 1 - single - multi diffuse energy split) only exists when the surface has a normal map or
-    // wetness; specularWeight starts at 0 with normals (summing normal-mapped layer weights)
-    // and at 1 without. Unweighted, every normal-less surface lost ~4-10% diffuse to IBL.
-    // Wetness raises it to max(specularWeight, wetResult.amount) (mapSurfaceResponse.ts:1258).
-    let spec_w = select(
-        map_specular_weight(has_normal0, has_normal1, has_normal2, has_wetness, w1, w2),
-        max(map_specular_weight(has_normal0, has_normal1, has_normal2, has_wetness, w1, w2), wet_amount),
+    // Every lit surface is specular, as in VRF: csgo_environment.frag.slang:60,113 gives each layer
+    // g_flReflectance = 0.04, FinishHeightMaterial sets SpecularColor = mix(reflectance, albedo,
+    // metalness) and DiffuseColor = albedo * (1 - metalness) (surface_height_layers.slang:244-245),
+    // and CalculateShading adds the sun GGX lobe unconditionally (pbr.slang:453-479). The lobe is
+    // D_GGX without 1/pi (pbr.slang:49-57, alpha = roughness^2 at :209) times G_SchlickSmithGGX
+    // (pbr.slang:79-85) times NoL * F_Schlick (pbr.slang:108-111,297); sun diffuse is NoL without
+    // 1/pi (pbr.slang:421-422), matching the lightmap, which already holds E/pi (lighting.slang:563).
+    let sun_spec = dist_g * dist_g * vis_g * fres_sun;
+    // Glass only: pane roughness blends toward the mapped roughness by normal-mapped layer share.
+    let glass_w = select(
+        glass_roughness_weight(has_normal0, has_normal1, has_normal2, has_wetness, w1, w2),
+        max(glass_roughness_weight(has_normal0, has_normal1, has_normal2, has_wetness, w1, w2), wet_amount),
         has_wetness,
     );
-    // Glass panes keep their own unweighted highlight (native glass path below).
-    let sun_spec_raw = dist_g * dist_g * vis_g * fres_sun;
-    let sun_spec = sun_spec_raw * spec_w;
 
-    // Local IBL reflection with split-sum BRDF LUT
-    var brdf = eval_env_brdf(f0, ndotv, roughness);
-    brdf.single = brdf.single * spec_w;
-    brdf.multi = brdf.multi * spec_w;
+    // Local IBL reflection with split-sum BRDF LUT (envmap.slang:141-179); the diffuse keeps
+    // 1 - single - multi (lighting.slang:724-735).
+    let brdf = eval_env_brdf(f0, ndotv, roughness);
     let spec_ray = specular_dominant_dir(shade_n, view_dir, roughness);
     let env_refl = sample_surface_reflection(
         in.world_pos,
@@ -2452,7 +2463,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let energy_keep = max(vec3<f32>(1.0) - brdf.single - brdf.multi, vec3<f32>(0.0));
     var color = diffuse_albedo * indirect_light * indirect_ao * energy_keep
         + ibl_spec * spec_ao
-        + (diffuse_albedo + sun_spec) * frame.sun_color.rgb * (ndotl * sun_vis);
+        + (diffuse_albedo + sun_spec) * frame.sun_color.rgb * (ndotl * sun_vis * ao);
+    // ^ VRF ApplyAmbientOcclusion (lighting.slang:967-972,982) with DefaultSurfaceOptions
+    // DirectDiffuseAO = DirectSpecularAO = 1, OccludeDirectDiffuse = true (surface_shading.slang:33,41-42,76-78):
+    // the material AO also darkens the sun's diffuse and specular.
 
     // Baked local lights (Barn / Omni / Rect / Spot)
     let local_out = eval_baked_local_lights(
@@ -2467,7 +2481,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     );
     color = color + diffuse_albedo * local_out.diffuse + local_out.specular;
     if (!is_sky) {
-        let dyn_pt = evaluate_dynamic_point_lights_pbr(in.world_pos, shade_n, view_dir, roughness, f0, spec_w);
+        let dyn_pt = evaluate_dynamic_point_lights_pbr(in.world_pos, shade_n, view_dir, roughness, f0, 1.0);
         color = color + diffuse_albedo * dyn_pt.diffuse + dyn_pt.specular;
     }
 
@@ -2499,7 +2513,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     if (is_glass) {
         let facing_op = clamp(mix(mat.glass_params.x, mat.glass_params.y, alpha), 0.0, 1.0);
         // 968dc392 `mapSurfaceResponse.ts`: pane roughness blends to the mapped roughness by specularWeight.
-        let glass_r = clamp(mix(mat.glass_params.z, roughness, spec_w), 0.0, 1.0);
+        let glass_r = clamp(mix(mat.glass_params.z, roughness, glass_w), 0.0, 1.0);
         let geom_nov = max(dot(view_dir, base_n), 0.0);
         let sin2 = 1.0 - geom_nov * geom_nov;
         // Snell-path thickness from `g_flIndexOfRefraction` (CS2 default 1.5 -> `invIorSquared = 4 / 9`).
@@ -2513,7 +2527,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
         let g_refl = sample_surface_reflection(in.world_pos, reflect(-view_dir, shade_n), shade_n, glass_r, 0.0, indirect_light, use_lm, false);
         // Remove the already-added `sun_spec` from `color` so glass does not double-add sun specular.
-        let glass_base_color = max(color - sun_spec * frame.sun_color.rgb * (ndotl * sun_vis), vec3<f32>(0.0));
+        let glass_base_color = max(color - sun_spec * frame.sun_color.rgb * (ndotl * sun_vis * ao), vec3<f32>(0.0));
         let dust_add = trans_rgb * facing_op * glass_base_color * pow(max(g_tint, vec3<f32>(0.0)), vec3<f32>(1.6));
         var g_col = glass_base_color * facing_op + frame.sun_color.rgb * (glass_sun_lobe(shade_n, view_dir, sun_dir, glass_r) * sun_vis) + dust_add + g_refl * g_fres;
 

@@ -440,3 +440,45 @@ fn stattrak_digit_extraction_uses_exact_integer_place_values() {
     assert_eq!(read(999_999), [9, 9, 9, 9, 9, 9]);
     assert_eq!(read(100_000), [1, 0, 0, 0, 0, 0]);
 }
+
+#[test]
+fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
+    let src = include_str!("../shaders/actor_pbr.wgsl");
+    // csgo_weapon.frag.slang:89-91 (F0 0.02, metalness transition bias) and csgo_character.frag.slang:37-40,122-127.
+    assert!(src.contains("dielectric = vec3<f32>(0.02);"));
+    assert!(
+        src.contains("albedo * pow(max(1.0 - metalness, 0.0), max(mat.surface_params.w, 0.01))")
+    );
+    assert!(src.contains("min(sqrt(max(albedo, vec3<f32>(0.0))) * 0.667, vec3<f32>(1.0))"));
+    assert!(src.contains("dielectric = mix(vec3<f32>(0.04), sheen, cloth);"));
+    // envmap.slang:83-99 normalisation replaces the 0.12..2.5 / viewmodel 3.0 luminance clamps.
+    assert!(src.contains(
+        "fn env_map_normalization(roughness: f32, baked_luma: f32, irradiance: vec3<f32>) -> f32"
+    ));
+    assert!(
+        src.contains(
+            "radiance = radiance * env_map_normalization(roughness, captured, probe.rgb);"
+        )
+    );
+    assert!(!src.contains("0.12, 2.5"));
+    assert!(!src.contains("let max_gain = mix(1.0, 3.0"));
+    // lighting.slang:983,985-992 specular occlusion, shared by weapons and characters.
+    assert!(src.contains("pow(clamp(ndotv, 0.0, 1.0) + ao, r * r) - 1.0 + ao"));
+    assert!(src.contains("indirect = indirect + indirect_fresnel * radiance * spec_occlusion;"));
+    assert_eq!(
+        src.matches("compute_specular_ao(ndotv, indirect_ao, roughness)")
+            .count(),
+        1
+    );
+    // pbr.slang:461-479 + :297: one direct split, no (1 - F) on diffuse, no AO on sun specular.
+    let direct = "direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;";
+    assert_eq!(src.matches(direct).count(), 1);
+    assert!(!src.contains("(vec3<f32>(1.0) - fresnel) * diffuse_sun"));
+    assert!(!src.contains("fresnel * ndf_vis * ndotl * ao"));
+    // pbr.slang:379-387 skin falloff remap; pbr.slang:231-240 cloth lobe with NoL.
+    assert!(src.contains("falloff * 0.5 - vec3<f32>(0.25)"));
+    assert!(!src.contains("fine_delta"));
+    assert!(src.contains("return d * v * 3.141592654 * ndotl;"));
+    // No uncited 400..1400u distance-contrast gain.
+    assert!(!src.contains("smoothstep(400.0, 1400.0"));
+}

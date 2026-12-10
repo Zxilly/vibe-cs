@@ -104,7 +104,7 @@ fn map_full_wgsl_glass_and_water_follow_reference() {
         "let cos_t = sqrt(max(1.0 - sin2 / (glass_ior * glass_ior), 0.0));",
         "fn glass_sun_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, pane_roughness: f32) -> f32",
         "frame.sun_color.rgb * (glass_sun_lobe(shade_n, view_dir, sun_dir, glass_r) * sun_vis)",
-        "let glass_r = clamp(mix(mat.glass_params.z, roughness, spec_w), 0.0, 1.0);",
+        "let glass_r = clamp(mix(mat.glass_params.z, roughness, glass_w), 0.0, 1.0);",
         "water_depth = min(measured, mat.water_column.y * 100.0);",
         "column = (in.world_pos.y - frame.eye_pos.y) * (1.0 - bed_z / max(surf_z, 1e-4));",
         "col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));",
@@ -124,4 +124,45 @@ fn map_full_wgsl_parses_and_validates_with_naga() {
     naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
         .validate(&module)
         .unwrap_or_else(|e| panic!("{e:?}"));
+}
+
+/// The `fs_main` body from the lightmap branch to the end of the indirect selection.
+fn indirect_block() -> &'static str {
+    let start = SHADER.find("    if (use_lm) {\n        let lm_irr").expect("lightmap branch");
+    let end = start + SHADER[start..].find("    // 968dc392 pixelProbes").expect("probe override");
+    &SHADER[start..end]
+}
+
+#[test]
+fn map_full_wgsl_indirect_diffuse_follows_vrf_radiometry() {
+    let block = indirect_block();
+    // Lightmap irradiance is used as baked (VRF lighting.slang:583-601); it already carries the
+    // 1/pi of the diffuse BRDF (lighting.slang:563), so no pi or hemisphere fill is applied.
+    assert!(block.contains("var irr = lm_irr * dir_scale;"));
+    assert!(!block.contains("frame.sky_color.rgb, shade_n"));
+    assert!(!block.contains("hemi"));
+    assert!(!block.contains("3.14159"));
+    // No baked light at all: the environment at roughness 1 (VRF lighting.slang:693-713) and full
+    // sun visibility before the shadow map, not `hemi * 0.55` / `0.85`.
+    assert!(block.contains("indirect_light = sample_local_ibl_detailed(in.world_pos, shade_n, 1.0, false).color;"));
+    assert!(block.contains("sun_vis = select(1.0, 0.45, is_sky);"));
+    assert!(!SHADER.contains("indirect_light = hemi * 0.55;"));
+    // Material AO darkens the sun too (VRF lighting.slang:969-972,982; surface_shading.slang:41-42).
+    assert!(SHADER.contains("frame.sun_color.rgb * (ndotl * sun_vis * ao)"));
+    // Geometric specular AA applies to every surface (surface_height_layers.slang:242).
+    assert!(SHADER.contains("roughness = max(roughness, geom_r);"));
+}
+
+#[test]
+fn indirect_diffuse_energy_split_matches_vrf_multiscatter() {
+    // VRF envmap.slang:147,168-171 and lighting.slang:724-735: the diffuse keeps 1 - (Fss + Fms).
+    let (lut_x, lut_y, f0) = (0.02_f32, 0.9_f32, 0.04_f32);
+    let single = lut_x + (lut_y - lut_x) * f0;
+    let missing = 1.0 - lut_y;
+    let average = f0 + (1.0 - f0) / 21.0;
+    let multi = single * average * missing / (1.0 - average * missing);
+    let keep = 1.0 - single - multi;
+    assert!(keep > 0.9 && keep < 1.0, "{keep}");
+    assert!(SHADER.contains("let multi = single * average * missing / max(vec3<f32>(1.0) - average * missing, vec3<f32>(1e-5));"));
+    assert!(SHADER.contains("let energy_keep = max(vec3<f32>(1.0) - brdf.single - brdf.multi, vec3<f32>(0.0));"));
 }

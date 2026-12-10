@@ -6,7 +6,7 @@
 // - Pass 1 (`vs_field` / `fs_field`): Depth-reconstructed projected ground inferno field
 //   evaluating up to 64 burning flame sites modulated by CS2's 128^3 Worley-Perlin 3D noise.
 // - Pass 2 (`vs_fire` / `fs_fire`): Exact CS2 `fire_gradient` & `outline_gradient` blackbody /
-//   Molotov blue-purple / Incendiary cyan color ramps with sRGB luminance lookup, per-kind
+//   Molotov blackbody perimeter / Incendiary cyan color ramps with sRGB luminance lookup, per-kind
 //   soft depth fade, additive core emission, and premultiplied alpha-blended perimeter trails.
 // - Pass 3 (`vs_fire` / `fs_fire_bloom`): Dedicated CS2 fire bloom pass using `molotov_radiance.y`
 //   (warm bloom) and `.w` (gas bloom), CT ignition bloom gain `16.0`, and `fireBloomSmoke.ts`
@@ -159,9 +159,11 @@ fn outline_gradient(x: f32, incendiary: bool) -> vec3<f32> {
         color = mix(color, vec3<f32>(255.0, 255.0, 189.0), clamp((x - 0.751938) / (1.0 - 0.751938), 0.0, 1.0));
         return srgb_to_linear(color / 255.0);
     }
-    // Iconic CS2 Molotov perimeter ramp: deep blue -> purple/violet -> crimson -> orange -> gold -> cream -> white
-    var color = mix(vec3<f32>(0.0), vec3<f32>(21.0, 21.0, 199.0), clamp((x - 0.038760) / (0.395349 - 0.038760), 0.0, 1.0));
-    color = mix(color, vec3<f32>(108.0, 10.0, 128.0), clamp((x - 0.395349) / (0.496124 - 0.395349), 0.0, 1.0));
+    // Molotov perimeter: blackbody only (black -> deep red -> crimson -> orange -> gold -> cream -> white).
+    // The authored blue/violet low stops cast isolated violet specks onto the ground in POV (P2-4); the
+    // low end now reuses `fire_gradient`'s first blackbody stop (128, 10, 10). Stop positions are unchanged.
+    var color = mix(vec3<f32>(0.0), vec3<f32>(128.0, 10.0, 10.0), clamp((x - 0.038760) / (0.395349 - 0.038760), 0.0, 1.0));
+    color = mix(color, vec3<f32>(128.0, 10.0, 10.0), clamp((x - 0.395349) / (0.496124 - 0.395349), 0.0, 1.0));
     color = mix(color, vec3<f32>(167.0, 55.0, 46.0), clamp((x - 0.496124) / (0.635659 - 0.496124), 0.0, 1.0));
     color = mix(color, vec3<f32>(210.0, 92.0, 29.0), clamp((x - 0.635659) / (0.702842 - 0.635659), 0.0, 1.0));
     color = mix(color, vec3<f32>(210.0, 146.0, 97.0), clamp((x - 0.702842) / (0.803618 - 0.702842), 0.0, 1.0));

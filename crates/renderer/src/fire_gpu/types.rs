@@ -52,7 +52,7 @@ pub(super) const IGNITION_SPRAY_FRAMES: &[(f32, f32, f32)] = &[
 /// Fire team/grenade variant controlling CT vs T color & ignition profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FireKind {
-    /// Terrorist glass bottle molotov: warm amber-orange core + iconic blue-purple rim.
+    /// Terrorist glass bottle molotov: warm amber-orange core + iconic blackbody-red rim.
     Molotov,
     /// Counter-Terrorist incendiary: bright ignition burst + teal-cyan core & cyan rim.
     Incendiary,

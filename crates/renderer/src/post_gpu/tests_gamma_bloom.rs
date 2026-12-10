@@ -266,3 +266,26 @@ fn karis_resolve_scrubs_fp16_overflow_and_nan_samples() {
     assert!(wgsl.contains("c.rgb == c.rgb") && wgsl.contains("c.a == c.a"));
     assert!(!wgsl.contains("let rgb = max(c.rgb, vec3<f32>(0.0));"));
 }
+
+/// CS2 threshold (downsample_bloomthreshold.frag.slang:51-54, mode 1 at slang:68,80) on the exposed
+/// colour with Rec.601 luma, and the composite blur term at unit exposure (frag.slang:157-159).
+#[test]
+fn cs2_bloom_thresholds_the_exposed_scene_and_blurs_at_unit_exposure() {
+    let (threshold, width) = (1.05_f32, 1.661_f32);
+    let (x, y) = (-threshold / width, 1.0 / width);
+    let weight = |hdr_luma: f32, scalar: f32, bias: f32| {
+        let exposed = hdr_luma * scalar * bias;
+        (scalar * exposed * y + x).clamp(0.0, 1.0)
+    };
+    // Exposure enters twice: halving the scalar quarters the ramp input.
+    assert!((weight(2.0, 1.0, 1.0) - (2.0 - threshold) / width).abs() < 1e-6);
+    // 4 * 0.5 exposed, times the 0.5 scalar again, is 1.0: below the 1.05 threshold.
+    assert_eq!(weight(4.0, 0.5, 1.0), 0.0);
+    assert_eq!(weight(0.5, 1.0, 1.0), 0.0);
+    let bloom = include_str!("../shaders/bloom.wgsl");
+    assert!(bloom.contains("dot(exposed, vec3<f32>(0.3, 0.59, 0.11))"));
+    assert!(bloom.contains("luma * read_tonemap_scalar() - bloom.thresh_params.x"));
+    let post = include_str!("../shaders/post.wgsl");
+    assert!(post.contains("exposed = exposed + bl * comp.bloom_weights.z;"));
+    assert!(post.contains("let bloom_screen_col = bl * frame_exposure;"));
+}

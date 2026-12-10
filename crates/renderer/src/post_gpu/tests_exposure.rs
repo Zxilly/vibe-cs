@@ -1,6 +1,6 @@
 //! 256-bin histogram auto-exposure matching CS2 `histogram_cs_pc_50_cs`:
-//! unbounded frames meter the weighted log-mean bin, while bounded VPOST metering rejects bright
-//! sky/fire outliers.
+//! every frame meters the weighted log-mean bin of the whole histogram (VRF PostProcessRenderer.cs:508);
+//! authored VPOST shadow/highlight ramps steer only the exposure-bias shifts and never reject samples.
 
 use vibe_cs_source_assets::{NativeExposure, NativeExposureMetering};
 
@@ -30,7 +30,7 @@ fn texture(gpu: &GpuContext, label: &str, size: u32, format: wgpu::TextureFormat
 }
 
 #[test]
-fn histogram_median_exposure_ignores_bright_sky_and_fire_outliers() {
+fn histogram_exposure_meters_the_full_frame_log_mean() {
     const SIZE: u32 = 64;
     const MID_GRAY_ROWS: u32 = 45; // ~70% of the frame at 0.18, the rest a 1000-nit sky/fire blowout.
     let gpu = GpuContext::new(None).expect("gpu context");
@@ -104,7 +104,7 @@ fn histogram_median_exposure_ignores_bright_sky_and_fire_outliers() {
         "unbounded exposure {exposure} should match CS2 weighted log-mean {mean_exposure}"
     );
 
-    // Bounded VPOST metering rejects the 1000-nit sky/fire rows and meters the 0.18 majority.
+    // Authored ramps with zero biases do not change the meter (P1-2): VRF never rejects samples.
     let bounded_inputs = PostProcessInputs {
         exposure: NativeExposure {
             metering: Some(NativeExposureMetering {
@@ -124,12 +124,8 @@ fn histogram_median_exposure_ignores_bright_sky_and_fire_outliers() {
     gpu.queue.submit(Some(enc.finish()));
     let bounded_exposure = stack.read_adapted_exposure(&gpu);
     assert!(
-        (0.9..1.15).contains(&bounded_exposure),
-        "bounded exposure {bounded_exposure} should meter the 0.18 mid-gray majority"
-    );
-    assert!(
-        bounded_exposure > mean_exposure * 3.0,
-        "bounded {bounded_exposure} must reject bright outliers unlike unbounded mean {mean_exposure}"
+        (bounded_exposure - exposure).abs() / exposure < 0.02,
+        "zero-bias VPOST ramps must not reject samples: bounded {bounded_exposure} vs unbounded {exposure}"
     );
 }
 
@@ -165,4 +161,20 @@ fn exposure_adaptation_gates_each_direction_on_its_own_speed() {
     let wgsl = include_str!("../shaders/exposure.wgsl");
     assert!(!wgsl.contains("!reset && expo.adapt_params.z > 0.0"), "speed_up must not gate both directions");
     assert!(wgsl.contains("if (rate > 0.0)"));
+}
+
+/// de_inferno: min/max exposure 0.8/1.1, shadow ramp 0..0.5 and highlight ramp 2..8 HDR luma with
+/// zero biases. Metering `0.18 / L` (VRF PostProcessRenderer.cs:508,542-544) must lift a dark
+/// arcade to the 1.1 ceiling and hold a sunlit street at the 0.8 floor.
+#[test]
+fn inferno_metering_adapts_between_interior_and_exterior() {
+    let target = |mean_luma: f32| (0.18 / mean_luma).clamp(0.8, 1.1);
+    assert_eq!(target(0.05), 1.1);
+    assert_eq!(target(0.40), 0.8);
+    assert!((target(0.18) - 1.0).abs() < 1e-6);
+    let wgsl = include_str!("../shaders/exposure.wgsl");
+    assert!(
+        !wgsl.contains("weight = (1.0 - tail.x) * (1.0 - tail.y)"),
+        "shadow/highlight ramps must not reject histogram samples"
+    );
 }

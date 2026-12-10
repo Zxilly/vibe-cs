@@ -240,7 +240,7 @@ impl FirePipelines {
             },
         };
         // Pass 3: Premultiplied alpha-blended outline trails (`One`, `OneMinusSrcAlpha`, cover = 0.45)
-        // matching `968dc392:utilityEffectShaders.ts` so blue-purple & cyan rims pop over bright floors!
+        // matching `968dc392:utilityEffectShaders.ts` so blackbody-red & cyan rims pop over bright floors!
         let outline_premul_alpha_blend = wgpu::BlendState {
             color: wgpu::BlendComponent {
                 src_factor: wgpu::BlendFactor::One,

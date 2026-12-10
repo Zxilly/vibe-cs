@@ -196,3 +196,22 @@ fn pov_muzzle_light_reaches_camera_visible_receiver_and_glove_faces() {
     assert!(light.position.distance(eye) < muzzle.distance(eye));
     assert!((light.position - eye).dot(fwd) > 10.0);
 }
+
+#[test]
+fn viewmodel_ibl_shares_the_vrf_world_actor_path() {
+    // Viewmodel weapons, gloves and knives take the same env-map normalisation and specular occlusion
+    // as third-person actors (VRF lighting.slang:761-805, envmap.slang:83-99): no viewmodel-only gain.
+    let src = include_str!("../shaders/actor_pbr.wgsl");
+    assert!(!src.contains("is_viewmodel && ibl_params.ibl_flags.x > 0.5 && box_count > 0u"));
+    assert_eq!(
+        src.matches("env_map_normalization(roughness, captured, probe.rgb)")
+            .count(),
+        1
+    );
+    assert_eq!(
+        src.matches("let spec_occlusion = compute_specular_ao(")
+            .count(),
+        1
+    );
+    assert!(!src.contains("indirect_fresnel * reflected"));
+}

@@ -1,5 +1,6 @@
-// 256-bin log-luminance histogram auto-exposure with weighted log-mean bin metering, bounded
-// shadow/highlight tail weighting and exponential EV-space temporal adaptation.
+// 256-bin log-luminance histogram auto-exposure with weighted log-mean bin metering over the whole
+// frame (VRF PostProcessRenderer.cs:91,508: MiddleGrey 0.18 / AverageLuminance), optional
+// shadow/highlight exposure-bias bin shifts and exponential EV-space temporal adaptation.
 // Matches CS2 1.42.0.1 `histogram_cs_pc_50_cs` and `SourceExposure`.
 
 const BIN_COUNT: u32 = 256u;
@@ -44,7 +45,7 @@ fn cs_histogram(
         let luma = dot(rgb, LUMA);
         let norm = clamp((log2(max(luma, 0.005)) - LOG_MIN) / LOG_RANGE, 0.0, 1.0);
         var bin = floor(norm * 255.0);
-        var weight = 1.0;
+        let weight = 1.0;
         if (expo.metering_flags.z > 0.5) {
             let raw_tail = clamp(
                 vec2<f32>(expo.metering_bounds.x - luma, luma - expo.metering_bounds.z) * expo.metering_bounds.yw,
@@ -52,7 +53,11 @@ fn cs_histogram(
                 vec2<f32>(1.0),
             );
             let tail = raw_tail * raw_tail * (vec2<f32>(3.0) - raw_tail * 2.0);
-            weight = (1.0 - tail.x) * (1.0 - tail.y);
+        // The authored m_flMin/MaxShadowLum and m_flMin/MaxHighlightLum ramps only steer the
+        // m_flExposureBiasShadows/Highlights shifts below; they never reject histogram samples.
+        // VRF meters the full histogram (PostProcessRenderer.cs:508) and lists these fields as
+        // unused (ScenePostProcessVolume.cs:49-57). Rejecting luma < max_shadow_lum (0.5 on
+        // de_inferno) pinned exposure at the 0.8 floor even in dark interiors (P1-2).
             bin = bin - dot(tail, expo.metering_flags.xy) * (255.0 / LOG_RANGE);
         }
         let w = u32(weight * WEIGHT_ONE + 0.5);

@@ -117,17 +117,14 @@ impl PostProcessStack {
 
         let targets = slot.targets.as_ref().expect("SAO targets prepared");
         let p = inputs.projection.to_cols_array_2d();
-        let (radius, bias, blur_stride) = match layer {
-            SaoLayer::World => (24.0, 0.55, 2.0),
-            SaoLayer::Viewmodel => (3.5, 0.05, 1.0),
-        };
+        let (radius, thin_occluder, blur_stride) = sao_gtao_params(layer);
         let (depth_key_scale, inv_depth_key_range) = sao_depth_key_params(layer);
         let uniforms = SaoUniforms {
             depth_proj: [
                 inputs.z_near,
                 1.0 - inputs.z_near / inputs.z_far,
                 radius,
-                bias,
+                thin_occluder,
             ],
             view_ray: [
                 1.0 / p[0][0],
@@ -197,4 +194,16 @@ pub(crate) fn sao_depth_key_params(layer: SaoLayer) -> (f32, f32) {
         SaoLayer::Viewmodel => (128.0_f32, 0.625_f32),
     };
     (range / cutoff, 1.0 / range)
+}
+
+/// GTAO `(effect_radius, thin_occluder_compensation, blur_stride)` per SAO layer.
+/// The falloff fades over the outer 61.5% of the radius (VRF `xegtao.comp.slang:16,33-39`) and the
+/// thin-occluder factor 0.5 matches `THIN_OCCLUDER_COMPENSATION` (`xegtao.comp.slang:17`). World uses a
+/// tight 28u contact radius (barrels, crates, plinths, feet) instead of VRF's 93u; the viewmodel
+/// radius covers the ~2u hand-over-weapon gaps.
+pub(crate) fn sao_gtao_params(layer: SaoLayer) -> (f32, f32, f32) {
+    match layer {
+        SaoLayer::World => (28.0, 0.5, 2.0),
+        SaoLayer::Viewmodel => (6.0, 0.5, 1.0),
+    }
 }

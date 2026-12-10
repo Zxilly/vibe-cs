@@ -119,6 +119,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         rot.z + sky.params.y,
     ));
     let sampled = textureSampleLevel(sky_cube, sky_sampler, lookup, 0.0).rgb;
+    // VRF `core/sky.frag.slang:70-76` (csgo/sky.frag.slang:5 includes it): texel * exp2(brightness + render-only
+    // exposure bias) * tint, then ClampToPositive; the sky fog transfer follows like `core/sky.frag.slang:78-93`.
     let lit = max(sampled * sky.intensity.rgb * sky.params.z, vec3<f32>(0.0));
     return vec4<f32>(apply_horizon_fog(lit, dir), 1.0);
 }

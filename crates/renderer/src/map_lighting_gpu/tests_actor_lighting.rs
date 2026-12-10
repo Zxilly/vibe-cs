@@ -31,7 +31,7 @@ fn actor_pbr_wgsl_declares_map_lighting_group_and_reference_paths() {
     assert!(ACTOR_WGSL.contains("eval_actor_local_lights(\n        world_pos, shade_n, view_dir"));
     assert!(ACTOR_WGSL.contains("evaluate_dynamic_point_lights_pbr(world_pos, shade_n, view_dir"));
     assert!(ACTOR_WGSL.contains("if (!is_viewmodel) {\n        outgoing = apply_actor_map_fog("));
-    assert!(ACTOR_WGSL.contains("is_viewmodel && (flags & FLAG_HAS_SKIN_SSS) != 0u"));
+    assert!(ACTOR_WGSL.contains("if ((flags & FLAG_HAS_SKIN_SSS) != 0u)"));
     // The GpuLocalLight / LightingUniforms layouts must stay identical to map_full.wgsl.
     let map = include_str!("../shaders/map_full.wgsl");
     for name in ["struct GpuLocalLight {", "struct LightingUniforms {"] {

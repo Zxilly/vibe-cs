@@ -109,3 +109,34 @@ fn cpu_probe_lookup_lifts_along_normal_like_the_gpu_shader() {
     let buried = evaluate_probes_cpu(&probes, Vec3::new(0.0, -1.0, 0.0), Vec3::NEG_Y);
     assert!(buried[0] < 1e-3, "expected floor cell irradiance, got {buried:?}");
 }
+
+#[test]
+fn probe_grid_decode_is_the_inverse_of_the_sqrt_quarter_encoding() {
+    // The grid is our RGBA8 lookup stored as sqrt(irradiance / 4); the actor shader, the map shader
+    // and the CPU evaluator must all decode it as g^2 * 4 so actors match the surrounding world.
+    let actor = include_str!("../shaders/actor_pbr.wgsl");
+    let map = include_str!("../shaders/map_full.wgsl");
+    let eval = include_str!("eval.rs");
+    assert!(actor.contains("return vec4<f32>(g.rgb * g.rgb * 4.0, g.a);"));
+    assert!(map.contains("return vec4<f32>(g.rgb * g.rgb * 4.0, g.a);"));
+    assert!(eval.contains("[r * r * 4.0, g * g * 4.0, b * b * 4.0, a]"));
+    for irradiance in [0.0_f32, 0.05, 0.5, 1.0, 2.5, 4.0] {
+        let byte = ((irradiance / 4.0).sqrt() * 255.0).round() / 255.0;
+        let decoded = byte * byte * 4.0;
+        assert!(
+            (decoded - irradiance).abs() <= 0.02 + irradiance * 0.01,
+            "{irradiance} -> {decoded}"
+        );
+    }
+    // Linear 6-face cube, then grid, and the hemisphere fallback only when neither probe source exists.
+    assert!(
+        actor.contains("let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);")
+    );
+    let grid = actor
+        .find("if (probe_params.grid_origin_has_grid.w > 0.5) {")
+        .expect("grid branch");
+    let hemi = actor
+        .find("mix(frame.ground_color.rgb, frame.sky_color.rgb")
+        .expect("hemisphere fallback");
+    assert!(grid < hemi);
+}

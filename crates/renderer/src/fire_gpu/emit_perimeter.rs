@@ -93,7 +93,7 @@ impl GroundFireSystem {
     }
 
     /// Reconstructs exposed 6-sector perimeter anchors and emits CS2 rising flame trail ribbons
-    /// (`molotovTrails` / `incendiaryTrails`) with iconic blue-purple (Molotov) & cyan (Incendiary)
+    /// (`molotovTrails` / `incendiaryTrails`) with iconic blackbody-red (Molotov) & cyan (Incendiary)
     /// `outline_gradient` ramps!
     pub(super) fn emit_perimeter_outline_trails(
         &mut self,

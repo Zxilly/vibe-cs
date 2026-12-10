@@ -554,8 +554,25 @@ fn env_fresnel(f0: vec3<f32>, ndotv: f32, roughness: f32) -> vec3<f32> {
     return f0 + (max(vec3<f32>(1.0 - roughness), f0) - f0) * (g2 * g2 * g);
 }
 
+// VRF envmap.slang:83-99 GetEnvMapNormalization: brightening capped by a roughness ramp, darkening
+// uncapped (that is the specular occlusion it exists for). CUBEMAP_NORMALIZATION_ROUGHNESS_BEGIN /
+// CUBEMAP_NORMALIZATION_MAX are not defined in vrf_ref: 0.2 / 3.0 keep the previous viewmodel ramp (unverified).
+const ENV_NORMALIZATION_ROUGHNESS_BEGIN: f32 = 0.2;
+const ENV_NORMALIZATION_MAX: f32 = 3.0;
+
+fn env_map_normalization(roughness: f32, baked_luma: f32, irradiance: vec3<f32>) -> f32 {
+    if (baked_luma <= 0.0) {
+        return 1.0;
+    }
+    let ramp = clamp((roughness - ENV_NORMALIZATION_ROUGHNESS_BEGIN) / (1.0 - ENV_NORMALIZATION_ROUGHNESS_BEGIN), 0.0, 1.0);
+    let ceiling = mix(1.0, ENV_NORMALIZATION_MAX, ramp);
+    return min(dot(irradiance, LUMA_PLAYER_REC709) / baked_luma, ceiling);
+}
+
+// VRF lighting.slang:983 + :985-992 (SCREEN_SPACE_AO): pow(NoV + ao, max(roughness, 0.05)^2) - 1 + ao.
 fn compute_specular_ao(ndotv: f32, ao: f32, roughness: f32) -> f32 {
-    return clamp(pow(max(ndotv + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
+    let r = max(roughness, 0.05);
+    return clamp(pow(clamp(ndotv, 0.0, 1.0) + ao, r * r) - 1.0 + ao, 0.0, 1.0);
 }
 
 fn ggx_distribution(ndoth: f32, roughness: f32) -> f32 {
@@ -571,11 +588,14 @@ fn ggx_visibility(ndotl: f32, ndotv: f32, roughness: f32) -> f32 {
 }
 
 fn direct_cloth_lobe(ndoth: f32, ndotl: f32, ndotv: f32, roughness: f32) -> f32 {
-    let r2 = max(roughness * roughness, 1e-5);
-    let cos_v = clamp(ndotv + 0.001, 0.0, 1.0);
-    let sin2 = max(0.0, 1.0 - ndoth * ndoth);
-    // Caller multiplies `fresnel * ndf_vis * ndotl`, so do not multiply `ndotl` twice.
-    return (2.0 + 1.0 / r2) * pow(sin2, 0.5 / r2) / max(ndotl + cos_v - ndotl * cos_v, 1e-4) * 0.125;
+    // VRF pbr.slang:231-240 GetClothNdfVis (non-VR lobe): D_Charlie(GetClothRoughness) * V_Neubelt
+    // * CLOTH_ENERGY_SCALE * NoL. D_Charlie pbr.slang:159-163, V_Neubelt :167-170, roughness^2 :178-187.
+    // SpecularLighting (:297) multiplies NoL again, so the cloth lobe carries NoL twice by design.
+    let r2 = max(roughness * roughness, 1e-4);
+    let inv_r = 1.0 / r2;
+    let d = (inv_r + 2.0) * pow(max(1.0 - ndoth * ndoth, 0.0078125), inv_r * 0.5) / 6.283185307;
+    let v = clamp(1.0 / max(4.0 * (ndotl + ndotv - ndotl * ndotv), 0.00001532), 0.0, 1.0);
+    return d * v * 3.141592654 * ndotl;
 }
 
 fn sticker_fit(rgb: vec3<f32>, levels: vec3<f32>, boost: f32, boost_factor: f32) -> vec3<f32> {
@@ -1265,30 +1285,17 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let indirect_ao = ao * sample_screen_sao(in.clip_pos.xy);
     var indirect = base_diffuse * diffuse_weight * probe.rgb * indirect_ao;
     if (ibl_params.ibl_flags.x > 0.5 || frame.sky_color.w > 0.5) {
+        // One IBL path for characters, weapons, knives, gloves and viewmodels (VRF lighting.slang:761-805).
         let sqrt_rough = sqrt(roughness);
-        if (is_weapon) {
-            let ray = specular_direction(shade_n, view_dir, roughness);
-            var radiance = sample_actor_local_ibl(world_pos, ray, sqrt_rough);
-            if (is_viewmodel && ibl_params.ibl_flags.x > 0.5 && box_count > 0u) {
-                let captured = dot(sample_actor_local_ibl(world_pos, shade_n, 1.0), LUMA_PLAYER_REC709);
-                let directional = dot(probe.rgb, LUMA_PLAYER_REC709);
-                let max_gain = mix(1.0, 3.0, clamp((roughness - 0.2) / 0.8, 0.0, 1.0));
-                radiance = radiance * min(directional / max(captured, 0.01), max_gain);
-            }
-            indirect = indirect + indirect_fresnel * radiance * indirect_ao;
-        } else {
-            let ray = specular_direction(shade_n, view_dir, roughness);
-            var reflected = sample_actor_local_ibl(world_pos, ray, sqrt_rough);
-            // Normalize third-person actor specular IBL against local 6-dir probe irradiance so
-            // indoor/shaded players do not reflect full outdoor cubemap brightness.
-            if (ibl_params.ibl_flags.x > 0.5 && box_count > 0u) {
-                let captured = dot(sample_actor_local_ibl(world_pos, shade_n, 1.0), LUMA_PLAYER_REC709);
-                let directional = dot(probe.rgb, LUMA_PLAYER_REC709);
-                let gain = clamp(directional / max(captured, 0.01), 0.12, 2.5);
-                reflected = reflected * gain;
-            }
-            indirect = indirect + indirect_fresnel * reflected * compute_specular_ao(ndotv, indirect_ao, roughness);
+        let ray = specular_direction(shade_n, view_dir, roughness);
+        var radiance = sample_actor_local_ibl(world_pos, ray, sqrt_rough);
+        if (ibl_params.ibl_flags.x > 0.5 && box_count > 0u) {
+            // VRF lighting.slang:773 + :802: baked luma = the capture along the normal; ratio vs probe irradiance.
+            let captured = dot(sample_actor_local_ibl(world_pos, shade_n, 1.0), LUMA_PLAYER_REC709);
+            radiance = radiance * env_map_normalization(roughness, captured, probe.rgb);
         }
+        let spec_occlusion = compute_specular_ao(ndotv, indirect_ao, roughness);
+        indirect = indirect + indirect_fresnel * radiance * spec_occlusion;
     }
 
     // Direct sun lighting + anisotropic GGX + skin SSS + CSM / viewmodel self-shadow.
@@ -1344,11 +1351,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let diff_r = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.x)), sun_dir));
         let diff_g = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.y)), sun_dir));
         let diff_b = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.z)), sun_dir));
-        let warp_uv = clamp(vec2<f32>(soft_nol * 0.5 + 0.5, curvature), vec2<f32>(0.01), vec2<f32>(0.99));
+        let warp_uv = vec2<f32>(soft_nol * 0.5 + 0.5, curvature);
         let falloff = textureSampleLevel(tex_skin_falloff, samp_clamp, warp_uv, 0.0).rgb;
-        // `g_tDiffuseFalloff` is CS2's pre-integrated wrapped N·L RGB table; modulate with micro-normal delta.
-        let fine_delta = vec3<f32>(diff_r, diff_g, diff_b) - vec3<f32>(max(soft_nol, 0.0));
-        let sss_diff = clamp(falloff + fine_delta * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
+        // VRF pbr.slang:366-387 GetSubsurfaceDiffuse: per-channel softened NoL plus the
+        // `g_tDiffuseFalloff` sample remapped by `* 0.5 - 0.25`, saturated, mixed by the SSS mask.
+        let sss_diff = clamp(vec3<f32>(diff_r, diff_g, diff_b) + falloff * 0.5 - vec3<f32>(0.25), vec3<f32>(0.0), vec3<f32>(1.0));
         diffuse_sun = mix(vec3<f32>(ndotl), sss_diff, skin_mask);
     }
 
@@ -1360,13 +1367,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             ndf_vis = mix(ndf_vis, direct_cloth_lobe(ndoth, ndotl, ndotv, roughness), cloth);
         }
         let sun_energy = frame.sun_color.rgb * visibility;
-        if (is_weapon) {
-            direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl * ao) * sun_energy;
-        } else if (is_viewmodel && (flags & FLAG_HAS_SKIN_SSS) != 0u) {
-            direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;
-        } else {
-            direct = (base_diffuse * (vec3<f32>(1.0) - fresnel) * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;
-        }
+        // VRF pbr.slang:461-479 CalculateShading + :297 SpecularLighting: diffuse = NoL * light (no 1 - F),
+        // specular = NdfVis * NoL * F * light, identical for csgo_character and csgo_weapon (both call
+        // DefaultSurfaceOptions/RenderSurface). Direct-AO weights (lighting.slang:969-982) are not in vrf_ref.
+        direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;
     }
 
     // Agent hair cards: shifted-tangent Kajiya-Kay primary (light-coloured) and secondary
@@ -1398,26 +1402,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         world_pos, shade_n, view_dir, roughness, f0, base_diffuse, select(1.0, ao, is_weapon), !is_viewmodel,
     );
     var outgoing = indirect + direct + base_diffuse * dyn_pt_light + dyn_pt_spec + local_lighting + sticker_self_illum;
-
-    // Character distance contrast boost (400..1400 Source units, third-person world actors only).
-    if (!is_viewmodel && (flags & FLAG_HAS_DISTANCE_CONTRAST) != 0u) {
-        let dist_w = smoothstep(400.0, 1400.0, length(surface_to_eye));
-        if ((flags & FLAG_IS_BLEND) != 0u) {
-            outgoing = outgoing * mix(1.0, mat.distance_contrast.a, dist_w);
-        } else if (dist_w > 0.0) {
-            let dc_exp = max(dot(mat.distance_contrast.rgb, LUMA_REC709), max(mat.distance_contrast.a, 0.001));
-            let base_hue = mat.distance_contrast.rgb / dc_exp;
-            let dark_c = min(base_hue.r, min(base_hue.g, base_hue.b));
-            let bright_c = max(base_hue.r, max(base_hue.g, base_hue.b));
-            let hue = mix(base_hue, vec3<f32>(1.0), smoothstep(0.45, 0.55, (bright_c - dark_c) / max(bright_c + dark_c, 0.001)));
-            let amb = clamp(dot(probe.rgb, LUMA_REC709), 0.0, 1.0);
-            let base_luma = dot(albedo, LUMA_REC709);
-            let gain = (2.0 + (1.0 - smoothstep(0.0, 0.5, abs(amb * dc_exp - base_luma)))) * 0.5
-                * (smoothstep(0.0, 1.0, base_luma / dc_exp) + smoothstep(0.0, 0.15, base_luma - dc_exp));
-            let contrasted = min(outgoing * hue * gain, vec3<f32>(1.0)) + max(outgoing - vec3<f32>(1.0), vec3<f32>(0.0)) * mat.distance_contrast.a;
-            outgoing = mix(outgoing, contrasted, dist_w * 0.8);
-        }
-    }
 
     if (!is_viewmodel) {
         outgoing = apply_actor_map_fog(outgoing, world_pos, frame.eye_pos.xyz);

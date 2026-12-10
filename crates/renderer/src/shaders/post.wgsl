@@ -90,7 +90,11 @@ fn lut_texel(c: vec3<i32>) -> vec3<f32> {
 // grades: each cube cell splits along its main diagonal so neutral ramps stay neutral.
 fn sample_lut_tetrahedral(display: vec3<f32>) -> vec3<f32> {
     let n = i32(textureDimensions(lut_tex, 0).x);
-    let scaled = clamp(display, vec3<f32>(0.0), vec3<f32>(1.0)) * f32(n - 1);
+    // VRF post_processing.frag.slang:113 with PostProcessRenderer.cs:411-412: the texel-centre UVW is
+    // saturate(c) * (1 - 1/N) + 0.5/N (lut_info.xy); times N minus half a texel it is the lattice
+    // coordinate c * (N - 1). R indexes x (fastest), B indexes z (ScenePostProcessVolume.cs:603-606).
+    let uvw = clamp(display, vec3<f32>(0.0), vec3<f32>(1.0)) * comp.lut_info.x + vec3<f32>(comp.lut_info.y);
+    let scaled = clamp(uvw * f32(n) - vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(f32(max(n - 1, 0))));
     let base = vec3<i32>(min(floor(scaled), vec3<f32>(f32(max(n - 2, 0)))));
     let f = scaled - vec3<f32>(base);
     let c000 = lut_texel(base);
@@ -198,7 +202,10 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     if (comp.exposure_info.w > 0.5) {
         let bloom_uv = min(in.uv, comp.bloom_uv.zw) * comp.bloom_uv.xy;
         let bl = max(textureSampleLevel(bloom_tex, hdr_sampler, bloom_uv, 0.0).rgb, vec3<f32>(0.0));
-        exposed = exposed + bl * (comp.bloom_weights.z * frame_exposure);
+        // CS2 bloom is thresholded from the exposed scene (g_bBloomExposed, BloomRenderer.cs:60;
+        // PostProcessRenderer.cs:386), so BLUR adds it at unit exposure (frag.slang:157-159), ADD is
+        // never re-exposed (frag.slang:162) and SCREEN gets the exposure a second time (frag.slang:183).
+        exposed = exposed + bl * comp.bloom_weights.z;
         exposed = exposed + bl * comp.bloom_weights.x;
         let bloom_screen_col = bl * frame_exposure;
         screen_bloom = clamp((bloom_screen_col * 1.035) / (bloom_screen_col + vec3<f32>(0.187)), vec3<f32>(0.0), vec3<f32>(1.0)) * comp.bloom_weights.y;
@@ -209,7 +216,9 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     let tonemapped = linear_to_srgb(linear_mapped);
     var display = tonemapped + screen_bloom - tonemapped * screen_bloom;
 
-    // 3D LUT color correction (tetrahedral lookup in sRGB display space).
+    // 3D LUT colour correction after tonemap + sRGB encode + screen bloom (frag.slang:179-193).
+    // lut_info.z is the ungraded share (1 - weight, post_readback.rs:327), so this equals VRF's
+    // mix(c, LUT(c), weight) (frag.slang:115).
     if (comp.lut_info.w > 0.5) {
         let graded = sample_lut_tetrahedral(display);
         display = mix(graded, display, comp.lut_info.z);

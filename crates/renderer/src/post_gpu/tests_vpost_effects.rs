@@ -187,3 +187,64 @@ fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
     }
 
 }
+
+/// Authored `m_toneMapParams` curve coefficients.
+struct Curve {
+    shoulder: f64,
+    linear: f64,
+    angle: f64,
+    toe: f64,
+    toe_num: f64,
+    toe_den: f64,
+}
+
+/// VRF `TonemapColor` (post_processing.frag.slang:64-83) with `ApplyTonemapping`
+/// (ScenePostProcessVolume.cs:122-126) and white = 2^m_flWhitePoint (ScenePostProcessVolume.cs:48).
+fn vrf_uncharted(value: f64, c: &Curve) -> f64 {
+    let num = value * (c.shoulder * value + c.linear * c.angle) + c.toe * c.toe_num;
+    let den = value * (c.shoulder * value + c.linear) + c.toe * c.toe_den;
+    num / den - c.toe_num / c.toe_den
+}
+
+/// de_inferno ships the stock curve (S 0.15, L 0.5, A 0.1, T 0.2, N 0.02, D 0.3, W 2^4); the folded
+/// rational `x(px + q) / (x(rx + s) + u)` used by `post.wgsl::cs2_filmic_tonemap` must equal it.
+#[test]
+fn folded_tonemap_matches_vrf_uncharted_curve_on_inferno_params() {
+    let curve = Curve { shoulder: 0.15, linear: 0.5, angle: 0.1, toe: 0.2, toe_num: 0.02, toe_den: 0.3 };
+    let white = 4.0_f64.exp2();
+    let num_a = curve.shoulder * (curve.toe_den - curve.toe_num);
+    let num_b = curve.linear * (curve.angle * curve.toe_den - curve.toe_num);
+    let den_a = curve.toe_den * curve.shoulder;
+    let den_b = curve.toe_den * curve.linear;
+    let den_c = curve.toe_den * curve.toe_den * curve.toe;
+    let folded = |value: f64| value * (num_a * value + num_b) / (value * (den_a * value + den_b) + den_c);
+    let gain = 1.0 / vrf_uncharted(white, &curve);
+    assert!((gain - 1.286_742_9).abs() < 1e-4, "white-point scale {gain}");
+    for step in 0..=64_u8 {
+        let hdr = f64::from(step) * 0.25;
+        let value = (hdr * 2.8).min(white);
+        let reference = vrf_uncharted(value, &curve) * gain;
+        let ours = folded(value) * gain;
+        assert!((ours - reference).abs() < 1e-9, "hdr {hdr}: {ours} vs {reference}");
+    }
+}
+
+/// `g_vColorCorrectionColorRange = (1 - 1/N, 0.5/N)` (PostProcessRenderer.cs:411-412) addresses texel
+/// centres; `post.wgsl` turns that UVW back into the lattice coordinate `c * (N - 1)`, so an identity
+/// LUT returns its input and the end voxels land exactly on 0 and N - 1.
+#[test]
+fn lut_color_range_maps_to_identity_lattice() {
+    for size in [2_u16, 16, 32, 33] {
+        let n = f32::from(size);
+        let (scale, offset) = ((n - 1.0) / n, 0.5 / n);
+        for step in 0..=20_u8 {
+            let c = f32::from(step) / 20.0;
+            let lattice = (c * scale + offset) * n - 0.5;
+            assert!((lattice - c * (n - 1.0)).abs() < 1e-4, "N {size}, c {c}: {lattice}");
+            let identity = lattice / (n - 1.0);
+            assert!((identity - c).abs() < 1e-5, "identity LUT must return {c}, got {identity}");
+        }
+    }
+    let wgsl = include_str!("../shaders/post.wgsl");
+    assert!(wgsl.contains("* comp.lut_info.x + vec3<f32>(comp.lut_info.y)"), "lut range uniforms must be live");
+}

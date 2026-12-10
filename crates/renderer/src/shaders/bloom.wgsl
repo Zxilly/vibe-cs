@@ -53,6 +53,15 @@ fn read_exposure_scale() -> f32 {
     return base * bloom.exposure_params.y;
 }
 
+// The tonemap scalar alone (g_flToneMapScalarLinear), without the 2^bias factor.
+fn read_tonemap_scalar() -> f32 {
+    return select(
+        bloom.exposure_params.x,
+        textureLoad(exposure_tex, vec2<i32>(0, 0), 0).r,
+        bloom.exposure_params.z > 0.5,
+    );
+}
+
 fn sample_threshold_tap(
     tap_uv: vec2<f32>,
     depth_size: vec2<i32>,
@@ -71,13 +80,18 @@ fn sample_threshold_tap(
             col = col * bloom.thresh_params.w;
         }
     }
-    let luma = dot(col, vec3<f32>(0.2125, 0.7154, 0.0721));
+    // CS2 thresholds the exposed scene (VRF BloomRenderer.cs:60,161,179-182, D_THRESHOLD_MODE 1):
+    // colour * scalar * 2^bias (downsample_bloomthreshold.frag.slang:68,80), Rec.601 luma
+    // (slang:45-48) and the scalar applied a second time in the ramp (slang:51-54), with
+    // (x, y) = (-threshold / width, 1 / width) (BloomRenderer.cs:173-174).
+    let exposed = col * exposure_scale;
+    let luma = dot(exposed, vec3<f32>(0.3, 0.59, 0.11));
     let w = clamp(
-        (luma * exposure_scale - bloom.thresh_params.x) / max(bloom.thresh_params.y, 0.0001),
+        (luma * read_tonemap_scalar() - bloom.thresh_params.x) / max(bloom.thresh_params.y, 0.0001),
         0.0,
         1.0,
     );
-    return col * (w * tap_weight);
+    return exposed * (w * tap_weight);
 }
 
 // Pass 0: Jimenez 13-tap 1/4-res downsample + luminance threshold.

@@ -13,7 +13,7 @@
 //!      `IncendiaryCenter`, `IncendiaryGas`, `CtIgnitionBurst`, `CtIgnitionSpray`).
 //!   3. **Alpha-Blended Perimeter Outline Trails**: outward-tilted rising flame ribbons rendered
 //!      with premultiplied alpha (`One`, `OneMinusSrcAlpha`, `cover = 0.45`) AFTER the additive core,
-//!      running CS2's exact `outline_gradient` (Molotov deep blue -> purple/violet -> crimson ->
+//!      running CS2's exact `outline_gradient` (Molotov black -> deep red -> crimson ->
 //!      orange -> gold -> cream; Incendiary cyan -> sulfur gold -> pale gold).
 //! - Smoke bloom interaction via `SmokeBloomSlot`. Dynamic point lights are intentionally not emitted (removed in 171de6cc; guarded by `tests.rs`).
 

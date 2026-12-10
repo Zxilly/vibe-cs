@@ -54,7 +54,11 @@ fn linear_depth(ndc: f32) -> f32 {
 fn local_bias_recovers_perspective_depth_terms_from_shadow_matrix() {
     let (m, eye, dir) = light();
     let clip = m * (eye + dir * 250.0).extend(1.0);
-    assert!((clip.w - 250.0).abs() < 1e-2, "clip.w must be light-view depth, got {}", clip.w);
+    assert!(
+        (clip.w - 250.0).abs() < 1e-2,
+        "clip.w must be light-view depth, got {}",
+        clip.w
+    );
     let row2 = m.row(2).truncate();
     let row3 = m.row(3).truncate();
     let s = row2.dot(row3) / row3.length_squared();
@@ -72,11 +76,17 @@ fn local_bias_texel_world_matches_projected_footprint() {
         let p = eye + dir * w;
         let texel = texel_world(m, w, TILE_PX);
         let expected = 2.0 * w * (FOV_DEG.to_radians() * 0.5).tan() / TILE_PX;
-        assert!((texel - expected).abs() <= expected * 1e-3, "w={w}: {texel} vs {expected}");
+        assert!(
+            (texel - expected).abs() <= expected * 1e-3,
+            "w={w}: {texel} vs {expected}"
+        );
         let a = m * p.extend(1.0);
         let b = m * (p + right * texel).extend(1.0);
         let du = (b.x / b.w - a.x / a.w).abs() * TILE_PX;
-        assert!((du - 1.0).abs() < 1e-2, "one texel_world must span one tile texel, got {du}");
+        assert!(
+            (du - 1.0).abs() < 1e-2,
+            "one texel_world must span one tile texel, got {du}"
+        );
     }
 }
 
@@ -87,7 +97,10 @@ fn local_bias_keeps_reference_bias_near_the_light() {
         let clip = m * (eye + dir * w).extend(1.0);
         let biased = reference_depth(m, clip, DEPTH_BIAS_TEXELS * texel_world(m, w, TILE_PX));
         let legacy = clip.z / clip.w - NDC_BIAS;
-        assert!((biased - legacy).abs() < 1e-7, "w={w}: {biased} vs {legacy}");
+        assert!(
+            (biased - legacy).abs() < 1e-7,
+            "w={w}: {biased} vs {legacy}"
+        );
     }
 }
 
@@ -96,7 +109,10 @@ fn local_bias_world_equivalent_stays_within_texel_cap_at_range() {
     let (m, eye, dir) = light();
     let clip = m * (eye + dir * 400.0).extend(1.0);
     let legacy_world = 400.0 - linear_depth(clip.z / clip.w - NDC_BIAS);
-    assert!(legacy_world > 10.0, "legacy bias should be large at range: {legacy_world}");
+    assert!(
+        legacy_world > 10.0,
+        "legacy bias should be large at range: {legacy_world}"
+    );
 
     for w in [100.0_f32, 200.0, 300.0, 400.0, 480.0] {
         let clip = m * (eye + dir * w).extend(1.0);
@@ -104,8 +120,14 @@ fn local_bias_world_equivalent_stays_within_texel_cap_at_range() {
         let cap = (DEPTH_BIAS_TEXELS * texel).max(MIN_DEPTH_BIAS);
         let ref_depth = reference_depth(m, clip, DEPTH_BIAS_TEXELS * texel);
         let bias_world = w - linear_depth(ref_depth);
-        assert!(bias_world > 0.0, "w={w}: bias must still push toward the light");
-        assert!(bias_world <= cap + 0.05, "w={w}: bias {bias_world}u exceeds cap {cap}u");
+        assert!(
+            bias_world > 0.0,
+            "w={w}: bias must still push toward the light"
+        );
+        assert!(
+            bias_world <= cap + 0.05,
+            "w={w}: bias {bias_world}u exceeds cap {cap}u"
+        );
     }
 }
 
@@ -120,5 +142,29 @@ fn shader_local_bias_constants_match_cpu_mirror() {
     ] {
         assert!(SHADOW_SAMPLE_WGSL.contains(needle), "missing `{needle}`");
     }
-    assert!(!SHADOW_SAMPLE_WGSL.contains("uvz.z - 0.0015"), "uncapped NDC bias reintroduced");
+    assert!(
+        !SHADOW_SAMPLE_WGSL.contains("uvz.z - 0.0015"),
+        "uncapped NDC bias reintroduced"
+    );
+}
+
+/// Sun CSM/PCSS seam contract. VRF `common/lighting.slang:144-147` layers the sun shadow map on top of the
+/// baked visibility, so dynamic penumbrae must stay contact-hard (physical 0.53 deg sun) to meet baked edges.
+#[test]
+fn sun_pcss_penumbra_stays_contact_hard_with_physical_sun_angle() {
+    use super::frustum::SUN_DEFAULT_ANGULAR_DIAMETER_DEG;
+    use super::uniforms::SUN_PCSS_DEFAULT;
+    // tan(0.53 deg / 2): a 40u crate widens its penumbra by only ~0.19u at the far shadow edge.
+    let slope = (SUN_DEFAULT_ANGULAR_DIAMETER_DEG.to_radians() * 0.5).tan();
+    assert!((40.0 * slope - 0.185).abs() < 0.01);
+    let [min_kernel, max_kernel, slope_bias, normal_offset] = SUN_PCSS_DEFAULT;
+    assert!(
+        (0.5..1.0).contains(&min_kernel),
+        "contact edge must stay ~1 texel"
+    );
+    assert!(max_kernel <= 8.0 && slope_bias > 0.0 && normal_offset < 1.0);
+    assert!(SHADOW_SAMPLE_WGSL.contains(
+        "radius = clamp(receiver_to_blocker * shadow_u.sun_dir_penumbra.w, min_kernel, max_kernel);"
+    ));
+    assert!(SHADOW_SAMPLE_WGSL.contains("var lit = min(dynamic_lit, static_lit);"));
 }

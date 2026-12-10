@@ -15,7 +15,7 @@ use super::material_effects_types::{
 };
 use super::scene_types::{NativeInput, NativeMapScene, NativeSky, Textures};
 use crate::{
-    map_light_probes::{NativeActorLightingGrid, NativeActorProbes},
+    map_light_probes::{NativeActorLightingGrid, NativeActorProbes, NativeProbeVolume},
     map_render::{DrawMembership, visibility},
 };
 // ── Visibility cluster membership packing ───────────────────────────────────────────────
@@ -222,6 +222,10 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
         .local_ibl
         .map(|ibl| convert_local_ibl(ibl, environment_brdf.clone()));
 
+    let (sky_color, ground_color) = probe_hemisphere_ambient(
+        &input.probe_volumes,
+        input.actor_lighting.as_ref().map(|grid| grid.data.as_slice()),
+    );
     let actor_probes = if !input.probe_volumes.is_empty() || input.actor_lighting.is_some() {
         Some(NativeActorProbes {
             volumes: input.probe_volumes,
@@ -247,8 +251,8 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
             sun_direction: input.lighting.sun_direction,
             sun_color: input.lighting.sun_color,
             sun_shadow: input.lighting.sun_shadow.map(convert_sun_shadow),
-            sky_color: [0.45, 0.58, 0.78],
-            ground_color: [0.22, 0.20, 0.18],
+            sky_color,
+            ground_color,
             exposure,
             exposure_params: convert_exposure(input.lighting.exposure),
             tonemap,
@@ -282,6 +286,56 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
         ambient: convert_ambient(input.ambient),
         report: input.report,
     }
+}
+
+/// Last resort for maps that ship neither probe volumes nor an actor lighting grid.
+const NO_PROBE_SKY: [f32; 3] = [0.45, 0.58, 0.78];
+const NO_PROBE_GROUND: [f32; 3] = [0.22, 0.20, 0.18];
+
+/// One `RGB9_E5` word (9-bit mantissas, shared 5-bit exponent, bias 15) as linear RGB.
+fn rgb9e5(word: u32) -> [f32; 3] {
+    let scale = 2.0_f32.powi(i32::try_from(word >> 27).unwrap_or(0) - 24);
+    [0_u32, 9, 18].map(|shift| f32::from(u16::try_from((word >> shift) & 0x1FF).unwrap_or(0)) * scale)
+}
+
+/// The map's own hemisphere ambient, `(sky, ground)`, for the renderer's whole-map fallbacks
+/// (sky-less IBL misses, water without lightmap, actors outside every probe).
+///
+/// Taken from the baked light probes VRF lights probe-lit geometry with
+/// (`lighting.slang:640-642`): the mean of the `+Z` (up) and `-Z` (down) faces of every
+/// probe-volume ambient cube, faces stored `+X, +Y, +Z, -X, -Y, -Z` with Source Z up. Without
+/// volumes, the actor lighting grid mean (`(rgb / 255)^2 * 4`, no direction) feeds both. The
+/// averaging itself is an approximation, not a VRF equation; the irradiance stays in the
+/// probes' own E/pi units, like the lightmap, so no extra scale is applied.
+fn probe_hemisphere_ambient(volumes: &[NativeProbeVolume], grid: Option<&[[u8; 4]]>) -> ([f32; 3], [f32; 3]) {
+    let (mut sky, mut ground, mut count) = ([0.0_f32; 3], [0.0_f32; 3], 0.0_f32);
+    for cell in volumes
+        .iter()
+        .flat_map(|volume| volume.irradiance_rgb9e5.as_chunks::<6>().0)
+    {
+        for (acc, value) in sky.iter_mut().zip(rgb9e5(cell[2])) {
+            *acc += value;
+        }
+        for (acc, value) in ground.iter_mut().zip(rgb9e5(cell[5])) {
+            *acc += value;
+        }
+        count += 1.0;
+    }
+    if count > 0.0 {
+        return (sky.map(|v| v / count), ground.map(|v| v / count));
+    }
+    for texel in grid.unwrap_or_default() {
+        for (acc, &byte) in sky.iter_mut().zip(texel) {
+            let unit = f32::from(byte) / 255.0;
+            *acc += unit * unit * 4.0;
+        }
+        count += 1.0;
+    }
+    if count > 0.0 {
+        let mean = sky.map(|v| v / count);
+        return (mean, mean);
+    }
+    (NO_PROBE_SKY, NO_PROBE_GROUND)
 }
 
 #[allow(
@@ -322,7 +376,8 @@ fn build_native_tonemap(tm: super::super::shading::Tonemap) -> NativeTonemap {
 
 #[cfg(test)]
 mod tests {
-    use super::build_native_tonemap;
+    use super::{NO_PROBE_GROUND, NO_PROBE_SKY, build_native_tonemap, probe_hemisphere_ambient, rgb9e5};
+    use crate::map_light_probes::NativeProbeVolume;
     use super::super::super::shading::Tonemap;
 
     #[test]
@@ -343,5 +398,52 @@ mod tests {
         let w = tm.white;
         let eval_white = (w * (tm.p * w + tm.q) / (w * (tm.r * w + tm.s) + tm.u)) * tm.gain;
         assert!((eval_white - 1.0).abs() < 1e-3, "white point must map to 1.0, got {eval_white}");
+    }
+
+    /// Exponent 15 gives a mantissa scale of 2^-9.
+    fn grey9e5(mantissa: u32) -> u32 {
+        (15 << 27) | (mantissa << 18) | (mantissa << 9) | mantissa
+    }
+
+    fn volume(cells: &[[u32; 6]]) -> NativeProbeVolume {
+        NativeProbeVolume {
+            origin: [0.0; 3],
+            rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+            scales: [1.0; 3],
+            mins: [0.0; 3],
+            maxs: [1.0; 3],
+            dimensions: [u32::try_from(cells.len()).unwrap_or(0), 1, 1],
+            irradiance_rgb9e5: cells.iter().flatten().copied().collect(),
+            sun_dimensions: [1, 1, 1],
+            sun: vec![255],
+        }
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "power-of-two RGB9E5 values are exact in f32")]
+    fn rgb9e5_decodes_shared_exponent() {
+        assert_eq!(rgb9e5(grey9e5(256)), [0.5; 3]);
+        assert_eq!(rgb9e5(grey9e5(0)), [0.0; 3]);
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "power-of-two RGB9E5 means are exact in f32")]
+    fn hemisphere_ambient_comes_from_probe_up_and_down_faces() {
+        // +Z (index 2) is the sky face and -Z (index 5) the ground face of each ambient cube.
+        let bright = [0, 0, grey9e5(256), 0, 0, grey9e5(128)];
+        let dark = [0, 0, grey9e5(128), 0, 0, grey9e5(0)];
+        let (sky, ground) = probe_hemisphere_ambient(&[volume(&[bright, dark])], Some([[255, 255, 255, 255]].as_slice()));
+        assert_eq!(sky, [0.375; 3]);
+        assert_eq!(ground, [0.125; 3]);
+        assert_ne!(sky, NO_PROBE_SKY);
+    }
+
+    #[test]
+    #[allow(clippy::float_cmp, reason = "full and zero grid bytes average exactly in f32")]
+    fn hemisphere_ambient_falls_back_to_grid_then_last_resort() {
+        let (sky, ground) = probe_hemisphere_ambient(&[], Some([[255, 0, 0, 255], [0, 0, 0, 0]].as_slice()));
+        assert_eq!(sky, [2.0, 0.0, 0.0]);
+        assert_eq!(sky, ground);
+        assert_eq!(probe_hemisphere_ambient(&[], None), (NO_PROBE_SKY, NO_PROBE_GROUND));
     }
 }

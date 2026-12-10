@@ -21,7 +21,7 @@ use crate::{
 
 impl GroundFireSystem {
     /// Rebuilds all active molotov/incendiary fire particles, projected ground inferno fields,
-    /// rising perimeter blue-purple / cyan outline trails, and wall-climbing flames.
+    /// rising perimeter blackbody-red / cyan outline trails, and wall-climbing flames.
     pub fn update(
         &mut self,
         fires: &[GroundFireInput],
@@ -146,7 +146,7 @@ impl GroundFireSystem {
                 }
             }
 
-            // 5) Exposed 6-sector perimeter rising flame ribbons (Molotov blue-purple / Incendiary cyan!).
+            // 5) Exposed 6-sector perimeter rising flame ribbons (Molotov blackbody-red / Incendiary cyan!).
             self.emit_perimeter_outline_trails(&surviving_sites, is_ct, age, life, fire.id, bvh);
         }
     }

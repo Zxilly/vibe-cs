@@ -24,7 +24,6 @@ impl MapFullPipelines {
         }
         let variant = self.compile_variant(gpu, resolved);
         self.variants.insert(resolved, variant);
-        gpu.persist_pipeline_cache();
     }
 
     pub fn variant(&self, samples: u32) -> &MapFullSampledPipelines {

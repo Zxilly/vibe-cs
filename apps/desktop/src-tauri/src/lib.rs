@@ -2,6 +2,7 @@ mod agent;
 mod agent_context;
 mod bridge;
 mod renderer;
+mod renderer_state;
 mod surface_hwnd;
 
 use std::{
@@ -141,14 +142,10 @@ pub fn run() {
                 hlae_root,
                 agent_dispatcher,
             ))?;
-            let renderer = app.state::<renderer::NativeRendererState>();
-            renderer.set_source_assets(application.source_assets);
-            renderer.set_replay_source(application.replay_source);
-            if let Err(error) = app
-                .state::<renderer::NativeRendererState>()
-                .initialize(shader_cache_dir)
             {
-                tracing::error!(%error, "native wgpu renderer failed to initialize");
+                let renderer = app.state::<renderer::NativeRendererState>();
+                renderer.set_source_assets(application.source_assets);
+                renderer.set_replay_source(application.replay_source);
             }
             app.manage(application.agent_bridge.clone());
             setup_router
@@ -162,6 +159,8 @@ pub fn run() {
                 }
             });
             create_main_window(app)?;
+            app.state::<renderer::NativeRendererState>()
+                .start_background_init(shader_cache_dir);
             Ok(())
         })
         .run(tauri::generate_context!())

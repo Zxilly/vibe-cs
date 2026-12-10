@@ -16,20 +16,22 @@ pub(super) struct VulkanInteropInfo {
 pub(super) fn load_pipeline_cache(
     device: &wgpu::Device,
     path: Option<&Path>,
-) -> wgpu::PipelineCache {
+) -> (wgpu::PipelineCache, usize) {
     let initial = path.and_then(|p| fs::read(p).ok());
-    if let Some(bytes) = &initial {
-        tracing::info!(bytes = bytes.len(), "loaded persisted wgpu pipeline cache");
+    let initial_len = initial.as_ref().map_or(0, Vec::len);
+    if initial_len > 0 {
+        tracing::info!(bytes = initial_len, "loaded persisted wgpu pipeline cache");
     }
     // SAFETY: `wgpu::Device::create_pipeline_cache` validates driver header/UUID and safely
     // falls back to an empty cache when `fallback: true` if driver version changed.
-    unsafe {
+    let cache = unsafe {
         device.create_pipeline_cache(&wgpu::PipelineCacheDescriptor {
             label: Some("vibe-cs-pipeline-cache"),
             data: initial.as_deref(),
             fallback: true,
         })
-    }
+    };
+    (cache, initial_len)
 }
 
 #[cfg(windows)]

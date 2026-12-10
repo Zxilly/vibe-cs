@@ -174,7 +174,7 @@ impl PipelineSet {
             variants: HashMap::new(),
             compile_ms: 0.0,
         };
-        set.ensure_variant(gpu, gpu.sample_count);
+        set.compile_variant_if_missing(gpu, gpu.sample_count);
         let compile_ms = start.elapsed().as_secs_f64() * 1000.0;
         set.compile_ms = compile_ms;
         tracing::info!(
@@ -182,20 +182,25 @@ impl PipelineSet {
             samples = gpu.sample_count,
             "compiled all unified native wgpu render pipelines"
         );
-        gpu.persist_pipeline_cache();
         set
     }
 
     pub fn ensure_variant(&mut self, gpu: &GpuContext, samples: u32) {
+        if self.compile_variant_if_missing(gpu, samples) {
+            gpu.persist_pipeline_cache();
+        }
+    }
+
+    pub(crate) fn compile_variant_if_missing(&mut self, gpu: &GpuContext, samples: u32) -> bool {
         let resolved = gpu.resolve_sample_count(samples);
         self.map_full.ensure_variant(gpu, resolved);
         self.actor_pbr.ensure_variant(gpu, resolved);
         if self.variants.contains_key(&resolved) {
-            return;
+            return false;
         }
         let variant = self.compile_variant(gpu, resolved);
         self.variants.insert(resolved, variant);
-        gpu.persist_pipeline_cache();
+        true
     }
 
     #[must_use]

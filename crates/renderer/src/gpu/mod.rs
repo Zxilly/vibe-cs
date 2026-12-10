@@ -3,7 +3,10 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use thiserror::Error;
@@ -34,6 +37,7 @@ pub struct GpuContext {
     pub queue: Arc<wgpu::Queue>,
     pub pipeline_cache: Option<wgpu::PipelineCache>,
     pub cache_path: Option<PathBuf>,
+    last_persisted_cache_len: AtomicUsize,
     pub adapter_name: String,
     pub backend: wgpu::Backend,
     pub has_bc_compression: bool,
@@ -114,8 +118,12 @@ impl GpuContext {
         let has_bc_compression = enabled.contains(wgpu::Features::TEXTURE_COMPRESSION_BC);
         let supports_pipeline_cache = enabled.contains(wgpu::Features::PIPELINE_CACHE);
         let cache_path = cache_dir.map(|dir| dir.join(PIPELINE_CACHE_FILE));
-        let pipeline_cache = supports_pipeline_cache
-            .then(|| load_pipeline_cache(&device, cache_path.as_deref()));
+        let (pipeline_cache, loaded_cache_len) = if supports_pipeline_cache {
+            let (cache, len) = load_pipeline_cache(&device, cache_path.as_deref());
+            (Some(cache), len)
+        } else {
+            (None, 0)
+        };
 
         let supports_samples = |samples| {
             [crate::pipelines::HDR_FORMAT, crate::pipelines::DEPTH_FORMAT]
@@ -161,6 +169,7 @@ impl GpuContext {
             queue: Arc::new(queue),
             pipeline_cache,
             cache_path,
+            last_persisted_cache_len: AtomicUsize::new(loaded_cache_len),
             adapter_name: info.name,
             backend: info.backend,
             has_bc_compression,
@@ -216,7 +225,7 @@ impl GpuContext {
         let Some(data) = cache.get_data() else {
             return;
         };
-        if data.is_empty() {
+        if data.is_empty() || data.len() == self.last_persisted_cache_len.load(Ordering::Relaxed) {
             return;
         }
         if let Some(parent) = path.parent() {
@@ -225,6 +234,8 @@ impl GpuContext {
         let tmp = path.with_extension("cache.tmp");
         if fs::write(&tmp, &data).is_ok() {
             let _ = fs::rename(&tmp, path);
+            self.last_persisted_cache_len
+                .store(data.len(), Ordering::Relaxed);
             tracing::info!(
                 bytes = data.len(),
                 path = %path.display(),

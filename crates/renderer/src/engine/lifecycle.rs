@@ -40,13 +40,15 @@ impl NativeSceneEngine {
     /// Creates an engine using an initialized [`GpuContext`] and target RGBA8 format.
     pub fn from_gpu(gpu: GpuContext, output_format: wgpu::TextureFormat) -> Self {
         let mut pipelines = PipelineSet::new(&gpu);
-        pipelines.ensure_variant(&gpu, 1);
-        pipelines.ensure_variant(&gpu, RenderQuality::default().effective_msaa_samples());
+        pipelines.compile_variant_if_missing(&gpu, 1);
+        pipelines
+            .compile_variant_if_missing(&gpu, RenderQuality::default().effective_msaa_samples());
         let shadows = ShadowSystem::new(
             &gpu,
             &pipelines.map_full.material_bgl,
             &pipelines.actor_pbr.material_bgl,
         );
+        gpu.persist_pipeline_cache();
         let fallback_actor_lighting = upload_fallback_actor_lighting(&gpu, &pipelines.map_full);
 
         let fallbacks = upload_fallback_textures(&gpu.device, &gpu.queue);

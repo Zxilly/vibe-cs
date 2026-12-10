@@ -3,109 +3,18 @@
 
 #![allow(clippy::needless_pass_by_value)]
 
-use std::{
-    collections::HashMap,
-    path::PathBuf,
-    sync::{Arc, Mutex},
-};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use tokio::sync::{Mutex as AsyncMutex, OnceCell};
 use uuid::Uuid;
 use vibe_cs_renderer::{
-    CameraInput, NativeViewportHost, RenderQuality, RendererInfo, SceneFrameSnapshot,
+    CameraInput, RenderQuality, RendererInfo, SceneFrameSnapshot,
     replay_store::{NativeReplayStore, ReplayPlaybackControl, ReplaySupplements},
 };
-use vibe_cs_runtime::RuntimeSourceAssetPort;
 
-use crate::{
-    ReplayBytesSource,
-    surface_hwnd::{SurfaceBounds, SurfaceHwndRegistry},
-};
-
-#[derive(Debug, Default)]
-pub(crate) struct NativeRendererState {
-    host: Mutex<Option<Arc<NativeViewportHost>>>,
-    surfaces: SurfaceHwndRegistry,
-    source_assets: OnceCell<Arc<RuntimeSourceAssetPort>>,
-    replay_source: OnceCell<ReplayBytesSource>,
-    replay_loads: Mutex<HashMap<String, Arc<()>>>,
-    load_lock: AsyncMutex<()>,
-    surface_sync: AsyncMutex<()>,
-}
-
-impl NativeRendererState {
-    pub(crate) fn new() -> Self {
-        Self {
-            surfaces: SurfaceHwndRegistry::new(),
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn set_source_assets(&self, port: Arc<RuntimeSourceAssetPort>) {
-        let _ = self.source_assets.set(port);
-    }
-
-    pub(crate) fn set_replay_source(&self, source: ReplayBytesSource) {
-        let _ = self.replay_source.set(source);
-    }
-
-    pub(crate) fn initialize(&self, cache_dir: PathBuf) -> Result<(), String> {
-        let host = Arc::new(
-            NativeViewportHost::new(Some(cache_dir))
-                .map_err(|e| format!("failed to initialize native wgpu renderer: {e}"))?,
-        );
-        let info = host.info();
-        tracing::info!(
-            adapter = %info.adapter_name,
-            backend = %info.backend,
-            pipeline_cache = info.has_pipeline_cache,
-            compile_ms = format!("{:.1}", info.pipeline_compile_ms),
-            "initialized offscreen native wgpu renderer"
-        );
-        if let Ok(mut guard) = self.host.lock() {
-            *guard = Some(host);
-        }
-        Ok(())
-    }
-
-    pub(crate) fn reposition_surfaces(&self) {
-        self.surfaces.reposition_all_on_ui_thread();
-    }
-
-    pub(crate) fn shutdown(&self) {
-        let viewport_ids = self.surfaces.take_all_viewport_ids();
-        if let Ok(guard) = self.host.lock()
-            && let Some(host) = guard.as_ref()
-        {
-            for id in &viewport_ids {
-                host.detach_surface(id.clone());
-            }
-        }
-        for id in &viewport_ids {
-            self.surfaces.destroy_surface(None, id);
-        }
-        if let Ok(mut guard) = self.host.lock() {
-            let _ = guard.take();
-        }
-    }
-
-    fn host(&self) -> Result<Arc<NativeViewportHost>, String> {
-        self.host
-            .lock()
-            .map_err(|_| "native renderer lock poisoned".to_owned())?
-            .clone()
-            .ok_or_else(|| "native 3D renderer is not initialized".to_owned())
-    }
-
-    fn source_assets(&self) -> Result<Arc<RuntimeSourceAssetPort>, String> {
-        self.source_assets
-            .get()
-            .cloned()
-            .ok_or_else(|| "source asset store is not initialized".to_owned())
-    }
-}
+pub(crate) use crate::renderer_state::NativeRendererState;
+use crate::surface_hwnd::SurfaceBounds;
 
 #[derive(Debug, Deserialize)]
 #[serde(
@@ -128,16 +37,18 @@ pub(crate) struct ReplayLoadedInfo {
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_info(state: State<'_, NativeRendererState>) -> Result<RendererInfo, String> {
-    Ok(state.host()?.info())
+pub(crate) async fn scene3d_info(
+    state: State<'_, NativeRendererState>,
+) -> Result<RendererInfo, String> {
+    Ok(state.ensure_host().await?.info())
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_create_viewport(
+pub(crate) async fn scene3d_create_viewport(
     viewport_id: String,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.host()?.create_viewport(viewport_id);
+    state.ensure_host().await?.create_viewport(viewport_id);
     Ok(())
 }
 
@@ -148,19 +59,22 @@ pub(crate) async fn scene3d_destroy_viewport(
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
     let _sync = state.surface_sync.lock().await;
-    let host = state.host()?;
     state
         .replay_loads
         .lock()
         .map_err(|e| e.to_string())?
         .remove(&viewport_id);
-    let detach_host = Arc::clone(&host);
-    let id = viewport_id.clone();
-    tokio::task::spawn_blocking(move || detach_host.detach_surface(id))
-        .await
-        .map_err(|e| e.to_string())?;
-    state.surfaces.destroy_surface(Some(&window), &viewport_id);
-    host.destroy_viewport(viewport_id);
+    if let Some(host) = state.try_host() {
+        let detach_host = Arc::clone(&host);
+        let id = viewport_id.clone();
+        tokio::task::spawn_blocking(move || detach_host.detach_surface(id))
+            .await
+            .map_err(|e| e.to_string())?;
+        state.surfaces.destroy_surface(Some(&window), &viewport_id);
+        host.destroy_viewport(viewport_id);
+    } else {
+        state.surfaces.destroy_surface(Some(&window), &viewport_id);
+    }
     Ok(())
 }
 
@@ -178,6 +92,9 @@ pub(crate) async fn scene3d_sync_surface(
     state: State<'_, NativeRendererState>,
 ) -> Result<bool, String> {
     let _sync = state.surface_sync.lock().await;
+    // Wait for background renderer warmup before creating a visible Win32 overlay HWND so the
+    // WebView loading state is never covered by an unattached black surface.
+    let host = state.ensure_host().await?;
     let bounds = SurfaceBounds {
         x,
         y,
@@ -198,7 +115,6 @@ pub(crate) async fn scene3d_sync_surface(
     let Some((raw_hwnd, newly_created)) = synced else {
         return Ok(false);
     };
-    let host = state.host()?;
     let size = (visible && width >= 2 && height >= 2)
         .then_some((width.cast_unsigned(), height.cast_unsigned()));
     if newly_created {
@@ -228,7 +144,7 @@ pub(crate) async fn scene3d_load_replay(
     supplements: ReplaySupplements,
     state: State<'_, NativeRendererState>,
 ) -> Result<ReplayLoadedInfo, String> {
-    let host = state.host()?;
+    let host = state.ensure_host().await?;
     let replay_source = state
         .replay_source
         .get()
@@ -268,14 +184,14 @@ pub(crate) async fn scene3d_load_replay(
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_set_replay_control(
+pub(crate) async fn scene3d_set_replay_control(
     viewport_id: String,
     control: ReplayPlaybackControl,
     width: Option<u32>,
     height: Option<u32>,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    let host = state.host()?;
+    let host = state.ensure_host().await?;
     if let Some(size) = width.zip(height).filter(|&(w, h)| w >= 2 && h >= 2) {
         host.set_surface_size(viewport_id.clone(), Some(size));
     }
@@ -289,11 +205,14 @@ pub(crate) fn scene3d_unload_replay(
 ) -> Result<(), String> {
     let mut loads = state.replay_loads.lock().map_err(|e| e.to_string())?;
     loads.remove(&viewport_id);
-    state.host()?.unload_replay(viewport_id)
+    if let Some(host) = state.try_host() {
+        host.unload_replay(viewport_id)?;
+    }
+    Ok(())
 }
 
-#[tauri::command(async)]
-pub(crate) fn scene3d_present_frame(
+#[tauri::command]
+pub(crate) async fn scene3d_present_frame(
     viewport_id: String,
     width: u32,
     height: u32,
@@ -305,7 +224,7 @@ pub(crate) fn scene3d_present_frame(
             "viewport '{viewport_id}' has no active surface HWND"
         ));
     }
-    let host = state.host()?;
+    let host = state.ensure_host().await?;
     if let Some(snap) = snapshot {
         host.set_snapshot(viewport_id.clone(), snap);
     }
@@ -324,7 +243,7 @@ pub(crate) async fn scene3d_render_frame(
     snapshot: Option<SceneFrameSnapshot>,
     state: State<'_, NativeRendererState>,
 ) -> Result<tauri::ipc::Response, String> {
-    let host = state.host()?;
+    let host = state.ensure_host().await?;
     if let Some(snap) = snapshot {
         host.set_snapshot(viewport_id.clone(), snap);
     }
@@ -340,7 +259,7 @@ pub(crate) async fn scene3d_load_map(
     state: State<'_, NativeRendererState>,
 ) -> Result<f64, String> {
     let _load_guard = state.load_lock.lock().await;
-    let host = state.host()?;
+    let host = state.ensure_host().await?;
     if host.info().loaded_map.as_deref() == Some(map_name.as_str()) {
         return Ok(0.0);
     }
@@ -450,37 +369,38 @@ pub(crate) async fn scene3d_load_map(
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_unload_map(state: State<'_, NativeRendererState>) -> Result<(), String> {
-    state.host()?.unload_map();
-    Ok(())
+pub(crate) fn scene3d_unload_map(state: State<'_, NativeRendererState>) {
+    if let Some(host) = state.try_host() {
+        host.unload_map();
+    }
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_camera_input(
+pub(crate) async fn scene3d_camera_input(
     viewport_id: String,
     input: CameraInput,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.host()?.send_camera_input(viewport_id, input);
+    state.ensure_host().await?.send_camera_input(viewport_id, input);
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_set_quality(
+pub(crate) async fn scene3d_set_quality(
     viewport_id: String,
     quality: RenderQuality,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.host()?.set_quality(viewport_id, quality);
+    state.ensure_host().await?.set_quality(viewport_id, quality);
     Ok(())
 }
 
 #[tauri::command]
-pub(crate) fn scene3d_pick_player(
+pub(crate) async fn scene3d_pick_player(
     viewport_id: String,
     u: f32,
     v: f32,
     state: State<'_, NativeRendererState>,
 ) -> Result<Option<String>, String> {
-    Ok(state.host()?.pick_player(viewport_id, u, v))
+    Ok(state.ensure_host().await?.pick_player(viewport_id, u, v))
 }

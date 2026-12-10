@@ -7,6 +7,7 @@ use crate::{
     pipelines::{DEPTH_FORMAT, MapVertex},
 };
 
+use super::{LOCAL_ATLAS_TILE_COUNT, MAX_OMNI_SHADOW_CASTERS, omni_shadows::OmniShadowSlotState};
 use super::{
     LOCAL_SHADOW_ATLAS_SIZE, MAX_LOCAL_SHADOW_SLOTS, MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES,
     SHADOW_CASTER_WGSL, SMOKE_SHADOW_TILE_EDGE, STATIC_SUN_LAYERS, SUN_CASCADE_0_SIZE,
@@ -100,7 +101,7 @@ impl ShadowSystem {
 
         // 2. 2x2 512px Local Dynamic Shadow Atlas (1024x1024 Depth32Float).
         let local_depth_tex = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("shadow-local-2x2-atlas-depth"),
+            label: Some("shadow-local-tiled-atlas-depth"),
             size: wgpu::Extent3d {
                 width: LOCAL_SHADOW_ATLAS_SIZE,
                 height: LOCAL_SHADOW_ATLAS_SIZE,
@@ -117,7 +118,7 @@ impl ShadowSystem {
             texture_binding_view_dimension: None,
         });
         let local_depth_view = local_depth_tex.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("shadow-local-2x2-atlas-view"),
+            label: Some("shadow-local-tiled-atlas-view"),
             dimension: Some(wgpu::TextureViewDimension::D2),
             ..Default::default()
         });
@@ -280,10 +281,9 @@ impl ShadowSystem {
             (sun_buf2, sun_bg2),
             (sun_buf3, sun_bg3),
         ] = sun_pass;
-        let (loc_buf0, loc_bg0) = make_pass_buf_bg("shadow-local-pass-u0", "shadow-local-pass-bg0");
-        let (loc_buf1, loc_bg1) = make_pass_buf_bg("shadow-local-pass-u1", "shadow-local-pass-bg1");
-        let (loc_buf2, loc_bg2) = make_pass_buf_bg("shadow-local-pass-u2", "shadow-local-pass-bg2");
-        let (loc_buf3, loc_bg3) = make_pass_buf_bg("shadow-local-pass-u3", "shadow-local-pass-bg3");
+        let (local_bufs, local_bgs): (Vec<_>, Vec<_>) = (0..LOCAL_ATLAS_TILE_COUNT)
+            .map(|_| make_pass_buf_bg("shadow-local-pass-u", "shadow-local-pass-bg"))
+            .unzip();
 
         // 6. Compile depth-only shadow pipelines from `shadow.wgsl`.
         let shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -429,8 +429,8 @@ impl ShadowSystem {
             local_depth_view,
             sun_pass_uniform_bufs: [sun_buf0, sun_buf1, sun_buf2, sun_buf3],
             sun_pass_bgs: [sun_bg0, sun_bg1, sun_bg2, sun_bg3],
-            local_pass_uniform_bufs: [loc_buf0, loc_buf1, loc_buf2, loc_buf3],
-            local_pass_bgs: [loc_bg0, loc_bg1, loc_bg2, loc_bg3],
+            local_pass_uniform_bufs: local_bufs.try_into().expect("local atlas tile pass buffers"),
+            local_pass_bgs: local_bgs.try_into().expect("local atlas tile pass bind groups"),
             map_opaque_pipeline,
             map_cutout_pipeline,
             actor_opaque_pipeline,
@@ -447,6 +447,8 @@ impl ShadowSystem {
             sun_enabled: false,
             local_slots: [LocalShadowSlotState::default(); MAX_LOCAL_SHADOW_SLOTS],
             active_local_count: 0,
+            omni_slots: [OmniShadowSlotState::default(); MAX_OMNI_SHADOW_CASTERS],
+            active_omni_count: 0,
         }
     }
 }

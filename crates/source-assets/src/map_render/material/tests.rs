@@ -35,7 +35,8 @@ fn material_effects_default_to_absent() {
         MapMaterialEffects::read(&data, shader).unwrap().self_illum
     };
     assert!(read(0, "csgo_complex").is_none());
-    assert!(read(1, "csgo_static_overlay").is_none());
+    assert!(read(1, "tools_nodraw").is_none());
+    assert!(read(1, "csgo_static_overlay").is_some());
     let illumination = read(1, "csgo_vertexlitgeneric").unwrap();
     assert_eq!(illumination.mask_texture.as_deref(), Some("mask.vtex"));
     assert_eq!(illumination.tint, [1.0; 3]);

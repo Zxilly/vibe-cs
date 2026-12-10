@@ -19,14 +19,15 @@ use super::geometry::{
     compute_vertex_tangents, compute_welded_smooth_normals, detect_eye_rig, rows3x4_to_mat4,
 };
 use super::model_runtime::{ActorMaterialTextureViews, create_actor_material_bind_group};
+use super::surface_features::apply_surface_features;
 use super::textures::{create_fallback_2d_array, upload_sticker_arrays};
 use super::{
     ActorPbrMaterialUniforms, ActorPbrPipelines, ActorVertexFull, CharmSwingSolver,
     FLAG_EYE_POINT_AT_TARGET, FLAG_HAS_ANISO, FLAG_HAS_AO, FLAG_HAS_CLOTH_SHEEN,
-    FLAG_HAS_DISTANCE_CONTRAST, FLAG_HAS_EYEBALLS, FLAG_HAS_NORMAL, FLAG_HAS_RM,
-    FLAG_HAS_SKIN_SSS, FLAG_HAS_SPHERICAL_ANISO, FLAG_HAS_STICKERS, FLAG_IS_ADDITIVE,
-    FLAG_IS_BLEND, FLAG_IS_CUTOUT, FLAG_IS_HAIR, HAIR_KAJIYA_KAY, FLAG_IS_STATTRAK, FLAG_IS_UNLIT, FLAG_IS_WEAPON,
-    FLAG_METAL_FROM_ALPHA, FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE,
+    FLAG_HAS_DISTANCE_CONTRAST, FLAG_HAS_EYEBALLS, FLAG_HAS_NORMAL, FLAG_HAS_RM, FLAG_HAS_SKIN_SSS,
+    FLAG_HAS_SPHERICAL_ANISO, FLAG_HAS_STICKERS, FLAG_IS_ADDITIVE, FLAG_IS_BLEND, FLAG_IS_CUTOUT,
+    FLAG_IS_HAIR, FLAG_IS_STATTRAK, FLAG_IS_UNLIT, FLAG_IS_WEAPON, FLAG_METAL_FROM_ALPHA,
+    FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE, HAIR_KAJIYA_KAY,
 };
 /// One draw call within a [`GpuCosmeticModel`].
 #[derive(Debug)]
@@ -137,10 +138,10 @@ impl GpuCosmeticModel {
                 .albedo
                 .and_then(|i| get_tex(i, true))
                 .unwrap_or_else(|| fallbacks.white_view.clone());
-            let (normal_view, has_normal) = mat
-                .normal
-                .and_then(|i| get_tex(i, false))
-                .map_or_else(|| (fallbacks.flat_normal_view.clone(), false), |v| (v, true));
+            let (normal_view, has_normal) = mat.normal.and_then(|i| get_tex(i, false)).map_or_else(
+                || (fallbacks.flat_normal_view.clone(), false),
+                |v| (v, true),
+            );
             let (ao_view, has_ao) = mat
                 .ao
                 .and_then(|i| get_tex(i, false))
@@ -155,26 +156,53 @@ impl GpuCosmeticModel {
                 .map_or_else(|| (fallbacks.white_view.clone(), false), |v| (v, true));
             let (skin_mask_view, skin_falloff_view, has_skin) = if let Some(sss) = mat.skin_sss {
                 let m = get_tex(sss.mask, false).unwrap_or_else(|| fallbacks.black_view.clone());
-                let f =
-                    get_tex(sss.diffuse_falloff, true).unwrap_or_else(|| fallbacks.white_view.clone());
+                let f = get_tex(sss.diffuse_falloff, true)
+                    .unwrap_or_else(|| fallbacks.white_view.clone());
                 (m, f, true)
             } else {
-                (fallbacks.black_view.clone(), fallbacks.white_view.clone(), false)
+                (
+                    fallbacks.black_view.clone(),
+                    fallbacks.white_view.clone(),
+                    false,
+                )
             };
-            let (eye_albedo_view, eye_mask_view, has_eyes) =
-                if let (Some(eyes), Some(_)) = (mat.eyeballs, eye_rig) {
-                    let a = get_tex(eyes.albedo, true).unwrap_or_else(|| fallbacks.white_view.clone());
-                    let m = get_tex(eyes.mask, false).unwrap_or_else(|| fallbacks.black_view.clone());
-                    (a, m, true)
-                } else {
-                    (fallbacks.white_view.clone(), fallbacks.black_view.clone(), false)
-                };
+            let (eye_albedo_view, eye_mask_view, has_eyes) = if let (Some(eyes), Some(_)) =
+                (mat.eyeballs, eye_rig)
+            {
+                let a = get_tex(eyes.albedo, true).unwrap_or_else(|| fallbacks.white_view.clone());
+                let m = get_tex(eyes.mask, false).unwrap_or_else(|| fallbacks.black_view.clone());
+                (a, m, true)
+            } else {
+                (
+                    fallbacks.white_view.clone(),
+                    fallbacks.black_view.clone(),
+                    false,
+                )
+            };
 
-            let sticker_upload =
-                upload_sticker_arrays(device, queue, model, &mat.sticker_finishes);
+            let sticker_upload = upload_sticker_arrays(device, queue, model, &mat.sticker_finishes);
 
             let mut uniforms = ActorPbrMaterialUniforms::default();
             let mut flags = 0u32;
+            // `g_tSelfIllumMask` is linear data; with no authored mask the emission is unmasked.
+            let self_illum_mask_view = mat
+                .self_illum
+                .and_then(|si| si.mask)
+                .and_then(|i| get_tex(i, false))
+                .unwrap_or_else(|| fallbacks.white_view.clone());
+            // `g_tDetail` stays encoded (srgb = false), matching the world Mod2X detail path.
+            let detail_tex = mat
+                .detail
+                .and_then(|d| d.texture)
+                .and_then(|i| get_tex(i, false));
+            apply_surface_features(
+                &mut uniforms,
+                &mut flags,
+                mat.self_illum.as_ref(),
+                mat.detail.as_ref(),
+                detail_tex.is_some(),
+            );
+            let detail_view = detail_tex.unwrap_or_else(|| fallbacks.white_view.clone());
             if has_normal {
                 flags |= FLAG_HAS_NORMAL;
                 if mat.normal_roughness_in_blue {
@@ -316,18 +344,16 @@ impl GpuCosmeticModel {
                 eye_mask: eye_mask_view,
                 sticker_data: sticker_data_view,
                 sticker_color: sticker_color_view,
+                self_illum_mask: self_illum_mask_view,
+                detail: detail_view,
             };
             let bg = create_actor_material_bind_group(device, pipelines, &mat_buf, &views);
             mat_entries.push((bg, mat_buf, views, uniforms, mat));
         }
 
         let smooth_normals = compute_welded_smooth_normals(&model.positions, &model.indices);
-        let tangents = compute_vertex_tangents(
-            &model.positions,
-            &model.normals,
-            &model.uvs,
-            &model.indices,
-        );
+        let tangents =
+            compute_vertex_tangents(&model.positions, &model.normals, &model.uvs, &model.indices);
 
         let mut bmin = Vec3::splat(f32::INFINITY);
         let mut bmax = Vec3::splat(f32::NEG_INFINITY);

@@ -261,6 +261,8 @@ pub struct ShadowFrameReport {
     pub static_redraw_needed: [bool; super::MAX_SUN_CASCADES],
     pub local_shadow_count: usize,
     pub local_light_indices: [i32; MAX_LOCAL_SHADOW_SLOTS],
+    pub omni_shadow_count: usize,
+    pub omni_light_indices: [i32; super::MAX_OMNI_SHADOW_CASTERS],
     pub point_light_count: usize,
     pub smoke_sphere_count: usize,
 }

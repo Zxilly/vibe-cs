@@ -11,11 +11,14 @@ mod ibl;
 mod model;
 mod model_runtime;
 mod pipelines;
+mod surface_features;
 mod variants;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod tests_shader_contract;
+#[cfg(test)]
+mod tests_surface_features;
 mod textures;
 
 use bytemuck::{Pod, Zeroable};
@@ -57,6 +60,10 @@ pub const FLAG_HAS_STICKERS: u32 = 1 << 17;
 pub const FLAG_IS_STATTRAK: u32 = 1 << 18;
 pub const FLAG_EYE_POINT_AT_TARGET: u32 = 1 << 19;
 pub const FLAG_IS_HAIR: u32 = 1 << 20;
+/// `F_SELF_ILLUM` (`csgo_weapon` / `csgo_vertexlitgeneric`): masked HDR emission.
+pub const FLAG_HAS_SELF_ILLUM: u32 = 1 << 21;
+/// `F_DETAIL_TEXTURE == 1` (Mod2X) albedo detail.
+pub const FLAG_HAS_DETAIL: u32 = 1 << 22;
 /// `[primary_shift, secondary_shift, gloss_exponent]` Kajiya-Kay defaults for agent hair cards.
 pub const HAIR_KAJIYA_KAY: [f32; 3] = [0.08, -0.12, 80.0];
 
@@ -205,6 +212,14 @@ pub struct ActorPbrMaterialUniforms {
     pub sticker_levels: [[f32; 4]; MAX_STICKER_FINISHES],
     pub sticker_meta: [[f32; 4]; MAX_STICKER_FINISHES],
     pub sticker_extra: [[f32; 4]; MAX_STICKER_FINISHES],
+    /// `[lin_tint_r, lin_tint_g, lin_tint_b, brightness_stops]` (`F_SELF_ILLUM`).
+    pub self_illum_tint: [f32; 4],
+    /// `[albedo_factor, scale, scroll_u, scroll_v]` (`F_SELF_ILLUM`).
+    pub self_illum_params: [f32; 4],
+    /// Detail UV affine row 0 `[a, b, c, 0]` (`F_DETAIL_TEXTURE`).
+    pub detail_u: [f32; 4],
+    /// Detail UV affine row 1 `[d, e, f, blend_factor]` (`F_DETAIL_TEXTURE`).
+    pub detail_v: [f32; 4],
 }
 
 impl Default for ActorPbrMaterialUniforms {
@@ -230,6 +245,10 @@ impl Default for ActorPbrMaterialUniforms {
             sticker_levels: [[0.0; 4]; MAX_STICKER_FINISHES],
             sticker_meta: [[0.0; 4]; MAX_STICKER_FINISHES],
             sticker_extra: [[0.0; 4]; MAX_STICKER_FINISHES],
+            self_illum_tint: [0.0; 4],
+            self_illum_params: [0.0; 4],
+            detail_u: [0.0; 4],
+            detail_v: [0.0; 4],
         }
     }
 }

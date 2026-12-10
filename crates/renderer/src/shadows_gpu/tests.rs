@@ -257,7 +257,7 @@ pub(super) fn readback_depth_slice(
 
 #[test]
 fn uniform_struct_sizes_match_wgsl_std140_layout() {
-    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 1792);
+    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 2800);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>(), 96);
     assert_eq!(std::mem::size_of::<ShadowSystemUniforms>() % 16, 0);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>() % 16, 0);
@@ -384,9 +384,10 @@ fn local_atlas_selects_top_4_by_distance_priority_and_culls_invalid() {
     ];
 
     let selected = select_local_shadow_lights(&lights, Vec3::new(0.0, 64.0, 150.0), &casters);
-    assert_eq!(selected.len(), 4);
-    let indices: Vec<i32> = selected.iter().map(|s| s.light_index).collect();
-    assert_eq!(indices, vec![3, 1, 4, 2]);
+    // Omni lights claim 6-face cube casters (max 2); Spot/Barn/Rect keep the 4 directional tiles.
+    let omni: Vec<i32> = selected.omni.iter().map(|s| s.light_index).collect();
+    let directional: Vec<i32> = selected.directional.iter().map(|s| s.light_index).collect();
+    assert_eq!((omni, directional), (vec![3, 0], vec![1, 4, 2]));
 }
 
 #[test]
@@ -402,6 +403,6 @@ fn non_dynamic_shadow_lights_never_claim_local_atlas_slots() {
     let eye = crate::camera::source_to_world([0.0, 0.0, 64.0]);
     let slots = super::local_shadows::select_local_shadow_lights(&lights, eye, &[]);
     // Equidistant casters rank by authored shadowmapsize; the baked-only light is skipped.
-    let picked: Vec<i32> = slots.iter().map(|slot| slot.light_index).collect();
+    let picked: Vec<i32> = slots.omni.iter().map(|slot| slot.light_index).collect();
     assert_eq!(picked, [2, 1]);
 }

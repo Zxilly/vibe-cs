@@ -22,6 +22,8 @@
 
 mod frustum;
 mod local_shadows;
+mod omni_shadows;
+pub use omni_shadows::OmniShadowUniforms;
 mod sampling;
 mod pipelines;
 mod smoke_cavities;
@@ -40,6 +42,8 @@ mod tests_smoke_gpu;
 mod tests_vulkan;
 #[cfg(test)]
 mod tests_local_bias;
+#[cfg(test)]
+mod tests_omni;
 mod types;
 mod uniforms;
 
@@ -84,9 +88,15 @@ pub const SUN_CASCADE_SIZES: [u32; MAX_SUN_CASCADES] = [
 /// Resolution of each quadrant inside the 2脳2 local dynamic shadow atlas.
 pub const LOCAL_SHADOW_TILE_SIZE: u32 = 512;
 /// Total resolution of the 2脳2 local dynamic shadow atlas (`2 * 512`).
-pub const LOCAL_SHADOW_ATLAS_SIZE: u32 = LOCAL_SHADOW_TILE_SIZE * 2;
+pub const LOCAL_SHADOW_ATLAS_SIZE: u32 = LOCAL_SHADOW_TILE_SIZE * LOCAL_ATLAS_GRID as u32;
+/// Tiles per row / column of the square local atlas (4x4 grid: 4 directional + 2 omni x 6 faces).
+pub(super) const LOCAL_ATLAS_GRID: usize = 4;
+/// Total 512px tiles inside the local atlas (each owns one depth-pass uniform + bind group).
+pub(super) const LOCAL_ATLAS_TILE_COUNT: usize = LOCAL_ATLAS_GRID * LOCAL_ATLAS_GRID;
 /// Maximum number of simultaneous local dynamic shadow casters (4 quadrants).
 pub const MAX_LOCAL_SHADOW_SLOTS: usize = 4;
+/// Maximum number of simultaneous full-sphere 6-face omni dynamic shadow casters.
+pub const MAX_OMNI_SHADOW_CASTERS: usize = 2;
 /// Maximum number of transient dynamic combat point lights.
 pub const MAX_DYNAMIC_POINT_LIGHTS: usize = 4;
 /// Per-caster tile edge resolution (`48 脳 48`) of the voxel-projected smoke sun shadow atlas.
@@ -104,17 +114,10 @@ pub const MAX_SMOKE_SHADOW_SPHERES: usize = MAX_SMOKE_SHADOW_CASTERS;
 pub(super) const SUN_DIR_LEN_SQ_EPS: f32 = 1e-8;
 
 pub(super) const LOCAL_ATLAS_TILES: [[f32; 4]; MAX_LOCAL_SHADOW_SLOTS] = [
-    [0.0, 0.0, 0.5, 0.5],
-    [0.5, 0.0, 0.5, 0.5],
-    [0.0, 0.5, 0.5, 0.5],
-    [0.5, 0.5, 0.5, 0.5],
-];
-
-pub(super) const LOCAL_ATLAS_VIEWPORTS: [(u32, u32); MAX_LOCAL_SHADOW_SLOTS] = [
-    (0, 0),
-    (LOCAL_SHADOW_TILE_SIZE, 0),
-    (0, LOCAL_SHADOW_TILE_SIZE),
-    (LOCAL_SHADOW_TILE_SIZE, LOCAL_SHADOW_TILE_SIZE),
+    [0.0, 0.0, 0.25, 0.25],
+    [0.25, 0.0, 0.25, 0.25],
+    [0.5, 0.0, 0.25, 0.25],
+    [0.75, 0.0, 0.25, 0.25],
 ];
 
 /// Converts right-handed wgpu/Vulkan clip coordinates (x, y in [-1, 1], z in [0, 1])
@@ -149,8 +152,8 @@ pub struct ShadowSystem {
     // Pre-allocated per-pass uniform buffers & bind groups for sun cascades and local quadrants.
     sun_pass_uniform_bufs: [wgpu::Buffer; MAX_SUN_CASCADES],
     sun_pass_bgs: [wgpu::BindGroup; MAX_SUN_CASCADES],
-    local_pass_uniform_bufs: [wgpu::Buffer; MAX_LOCAL_SHADOW_SLOTS],
-    local_pass_bgs: [wgpu::BindGroup; MAX_LOCAL_SHADOW_SLOTS],
+    local_pass_uniform_bufs: [wgpu::Buffer; LOCAL_ATLAS_TILE_COUNT],
+    local_pass_bgs: [wgpu::BindGroup; LOCAL_ATLAS_TILE_COUNT],
 
     // Depth-only caster pipelines.
     map_opaque_pipeline: wgpu::RenderPipeline,
@@ -173,6 +176,9 @@ pub struct ShadowSystem {
     sun_enabled: bool,
     local_slots: [LocalShadowSlotState; MAX_LOCAL_SHADOW_SLOTS],
     active_local_count: usize,
+    // Up to 2 full-sphere omni casters (6 planar cube-face tiles each).
+    omni_slots: [omni_shadows::OmniShadowSlotState; MAX_OMNI_SHADOW_CASTERS],
+    active_omni_count: usize,
 }
 
 impl std::fmt::Debug for ShadowSystem {
@@ -181,6 +187,7 @@ impl std::fmt::Debug for ShadowSystem {
             .field("sun_enabled", &self.sun_enabled)
             .field("active_sun_cascades", &self.active_sun_cascades)
             .field("active_local_count", &self.active_local_count)
+            .field("active_omni_count", &self.active_omni_count)
             .field("active_smoke_voxel_count", &self.active_smoke_voxel_count)
             .finish_non_exhaustive()
     }

@@ -8,13 +8,17 @@ use crate::{
 };
 
 use super::{
-    CLIP_TO_TEX_WGPU, DynamicPointLight, LOCAL_ATLAS_VIEWPORTS, LOCAL_SHADOW_TILE_SIZE,
+    CLIP_TO_TEX_WGPU, DynamicPointLight, MAX_OMNI_SHADOW_CASTERS, LOCAL_SHADOW_TILE_SIZE,
     MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS, SUN_DIR_LEN_SQ_EPS, ShadowActorRenderList,
     ShadowCasterBounds, ShadowSystem,
+    omni_shadows::{
+        LocalShadowSelection, OMNI_FACE_COUNT, OMNI_FACE_FOV_DEG, OmniShadowSlotState,
+        atlas_tile_viewport, omni_face_tile,
+    },
     uniforms::LocalShadowSlotState,
 };
 
-const LOCAL_OMNI_FOV_DEG: f32 = 95.0;
+const LOCAL_BARN_FALLBACK_FOV_DEG: f32 = 95.0;
 const LOCAL_RECT_FOV_DEG: f32 = 110.0;
 const LOCAL_SPOT_DEFAULT_FOV_DEG: f32 = 90.0;
 const LOCAL_SPOT_MIN_FOV_DEG: f32 = 20.0;
@@ -38,11 +42,11 @@ impl ShadowSystem {
         dynamic_props: &[GpuDynamicProp],
         actors: Option<ShadowActorRenderList<'_>>,
     ) {
-        if self.active_local_count == 0 {
+        if self.active_local_count == 0 && self.active_omni_count == 0 {
             return;
         }
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("shadow-local-2x2-atlas-pass"),
+            label: Some("shadow-local-tiled-atlas-pass"),
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &self.local_depth_view,
@@ -55,11 +59,11 @@ impl ShadowSystem {
             ..Default::default()
         });
 
-        for (slot, &(vx, vy)) in LOCAL_ATLAS_VIEWPORTS
-            .iter()
-            .enumerate()
-            .take(self.active_local_count)
-        {
+        // Directional slots use tiles 0..=3; omni caster `o` face `f` uses tile `4 + 6 * o + f`.
+        let omni_tiles = (0..self.active_omni_count)
+            .flat_map(|o| (0..OMNI_FACE_COUNT).map(move |f| omni_face_tile(o, f)));
+        for slot in (0..self.active_local_count).chain(omni_tiles) {
+            let (vx, vy) = atlas_tile_viewport(slot);
             let tile = LOCAL_SHADOW_TILE_SIZE;
             pass.set_viewport(vx as f32, vy as f32, tile as f32, tile as f32, 0.0, 1.0);
             pass.set_scissor_rect(vx, vy, tile, tile);
@@ -182,7 +186,7 @@ pub(super) fn draw_actor_shadow_list<'a>(
 /// Computes perspective FOV in degrees for a Source 2 local light (matching `playerLocalShadows.ts`).
 fn local_light_fov_deg(light: &NativeLocalLight) -> f32 {
     match light.kind {
-        NativeLocalLightKind::Omni => LOCAL_OMNI_FOV_DEG,
+        NativeLocalLightKind::Omni => OMNI_FACE_FOV_DEG,
         NativeLocalLightKind::Rect => LOCAL_RECT_FOV_DEG,
         NativeLocalLightKind::Spot => {
             let outer = light.shape_size.outer_angle;
@@ -200,7 +204,7 @@ fn local_light_fov_deg(light: &NativeLocalLight) -> f32 {
             let half_h = s.height * 0.5 * scale + s.shear[1].abs();
             let half_span = half_w.max(half_h);
             if half_span <= 0.0 || light.range <= 0.0 {
-                LOCAL_OMNI_FOV_DEG
+                LOCAL_BARN_FALLBACK_FOV_DEG
             } else {
                 (2.0 * (half_span / light.range).atan())
                     .to_degrees()
@@ -215,7 +219,7 @@ pub(super) fn select_local_shadow_lights(
     lights: &[NativeLocalLight],
     camera_eye: Vec3,
     casters: &[ShadowCasterBounds],
-) -> Vec<LocalShadowSlotState> {
+) -> LocalShadowSelection {
     struct Candidate<'a> {
         light_index: usize,
         light: &'a NativeLocalLight,
@@ -225,7 +229,6 @@ pub(super) fn select_local_shadow_lights(
         min_distance_sq: f32,
         priority: i32,
         shadow_map_size: u32,
-        centroid: Vec3,
     }
 
     let mut candidates = Vec::new();
@@ -265,7 +268,6 @@ pub(super) fn select_local_shadow_lights(
 
         let mut min_distance_sq = f32::INFINITY;
         let mut weight_sum = 0.0_f32;
-        let mut centroid = Vec3::ZERO;
 
         if casters.is_empty() {
             // Camera-proximity fallback when no explicit player casters are provided.
@@ -273,7 +275,6 @@ pub(super) fn select_local_shadow_lights(
             let max_reach = light.range + 512.0;
             if d2 <= max_reach * max_reach {
                 min_distance_sq = d2;
-                centroid = camera_eye;
                 weight_sum = 1.0;
             }
         } else {
@@ -298,7 +299,6 @@ pub(super) fn select_local_shadow_lights(
                     min_distance_sq = dist_sq;
                 }
                 let w = 1.0 / (1.0 + dist / light.range);
-                centroid += caster.center * w;
                 weight_sum += w;
             }
         }
@@ -306,7 +306,6 @@ pub(super) fn select_local_shadow_lights(
         if weight_sum <= 0.0 {
             continue;
         }
-        centroid /= weight_sum;
 
         candidates.push(Candidate {
             light_index: idx,
@@ -317,7 +316,6 @@ pub(super) fn select_local_shadow_lights(
             min_distance_sq,
             priority: light.priority.unwrap_or(0),
             shadow_map_size: light.shadow_map_size.unwrap_or(0),
-            centroid,
         });
     }
 
@@ -331,47 +329,41 @@ pub(super) fn select_local_shadow_lights(
             .then_with(|| a.light_index.cmp(&b.light_index))
     });
 
-    candidates
-        .into_iter()
-        .take(MAX_LOCAL_SHADOW_SLOTS)
-        .map(|cand| {
-            let dir = if cand.light.kind == NativeLocalLightKind::Omni {
-                let target = cand.centroid - Vec3::Y * 16.0;
-                let d = target - cand.position;
-                if d.length_squared() < 1e-6 {
-                    Vec3::NEG_Y
-                } else {
-                    d.normalize()
-                }
-            } else {
-                let d = source_dir_to_world(cand.light.direction);
-                if d.length_squared() < 1e-6 {
-                    Vec3::NEG_Y
-                } else {
-                    d
-                }
-            };
-            let up = if dir.y.abs() > LOCAL_UP_POLE_THRESHOLD {
-                Vec3::X
-            } else {
-                Vec3::Y
-            };
-            let fov_rad = local_light_fov_deg(cand.light).to_radians();
-            let near = (cand.light.range * LOCAL_NEAR_RANGE_SCALE).clamp(LOCAL_MIN_NEAR, LOCAL_MAX_NEAR);
-            let far = cand.light.range.max(near + LOCAL_MIN_FAR_MARGIN);
-            let view = look_at_rh(cand.position, cand.position + dir, up);
-            let proj = perspective_rh(fov_rad, 1.0, near, far);
-            let light_view_proj = proj * view;
-            let shadow_matrix = CLIP_TO_TEX_WGPU * light_view_proj;
-
-            LocalShadowSlotState {
-                light_index: cand.light_index as i32,
-                light_view_proj,
-                shadow_matrix,
-                light_dir: dir,
+    // Spot / Barn / Rect fill up to 4 single-frustum tiles; Omni lights fill up to 2 full-sphere
+    // casters rendered as six 92-degree planar cube faces.
+    let mut selection = LocalShadowSelection::default();
+    for cand in candidates {
+        let near = (cand.light.range * LOCAL_NEAR_RANGE_SCALE).clamp(LOCAL_MIN_NEAR, LOCAL_MAX_NEAR);
+        let far = cand.light.range.max(near + LOCAL_MIN_FAR_MARGIN);
+        if !cand.is_directional {
+            if selection.omni.len() < MAX_OMNI_SHADOW_CASTERS {
+                let slot = OmniShadowSlotState::new(cand.light_index as i32, cand.position, near, far);
+                selection.omni.push(slot);
             }
-        })
-        .collect()
+            continue;
+        }
+        if selection.directional.len() >= MAX_LOCAL_SHADOW_SLOTS {
+            continue;
+        }
+        let d = source_dir_to_world(cand.light.direction);
+        let dir = if d.length_squared() < 1e-6 { Vec3::NEG_Y } else { d };
+        let up = if dir.y.abs() > LOCAL_UP_POLE_THRESHOLD {
+            Vec3::X
+        } else {
+            Vec3::Y
+        };
+        let fov_rad = local_light_fov_deg(cand.light).to_radians();
+        let view = look_at_rh(cand.position, cand.position + dir, up);
+        let proj = perspective_rh(fov_rad, 1.0, near, far);
+        let light_view_proj = proj * view;
+        selection.directional.push(LocalShadowSlotState {
+            light_index: cand.light_index as i32,
+            light_view_proj,
+            shadow_matrix: CLIP_TO_TEX_WGPU * light_view_proj,
+            light_dir: dir,
+        });
+    }
+    selection
 }
 
 /// Selects up to 4 nearest active combat point lights around `camera_eye`.

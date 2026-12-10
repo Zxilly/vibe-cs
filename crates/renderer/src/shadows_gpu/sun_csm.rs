@@ -2,6 +2,7 @@ use glam::{Mat4, Vec3};
 
 use crate::map_gpu::{GpuBatch, GpuDynamicProp};
 
+use super::omni_shadows::LocalShadowSelection;
 use super::{
     LOCAL_ATLAS_TILES, LOCAL_SHADOW_ATLAS_SIZE, MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS,
     MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, SUN_DIR_LEN_SQ_EPS,
@@ -143,10 +144,11 @@ impl ShadowSystem {
         let selected_local = if local_enabled && !input.local_lights.is_empty() {
             select_local_shadow_lights(input.local_lights, input.camera.eye, input.dynamic_casters)
         } else {
-            Vec::new()
+            LocalShadowSelection::default()
         };
-        self.active_local_count = selected_local.len();
-        for (slot, cand) in selected_local.into_iter().enumerate() {
+        self.active_local_count = selected_local.directional.len();
+        self.write_omni_shadow_passes(queue, &selected_local.omni);
+        for (slot, cand) in selected_local.directional.into_iter().enumerate() {
             self.local_slots[slot] = cand;
             let pass_u = ShadowPassUniforms {
                 light_view_proj: cand.light_view_proj.to_cols_array_2d(),
@@ -267,6 +269,7 @@ impl ShadowSystem {
             local_matrices,
             local_tiles: LOCAL_ATLAS_TILES,
             local_slots,
+            omni: self.omni_uniforms(),
             local_atlas_params: [
                 1.0 / LOCAL_SHADOW_ATLAS_SIZE as f32,
                 LOCAL_SHADOW_ATLAS_SIZE as f32,
@@ -295,6 +298,8 @@ impl ShadowSystem {
             static_redraw_needed,
             local_shadow_count: self.active_local_count,
             local_light_indices: local_slots,
+            omni_shadow_count: self.active_omni_count,
+            omni_light_indices: self.omni_light_indices(),
             point_light_count: selected_points.len(),
             smoke_sphere_count: smoke_count,
         }

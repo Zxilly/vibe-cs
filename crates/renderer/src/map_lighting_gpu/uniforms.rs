@@ -146,6 +146,18 @@ pub struct MapMaterialUniforms {
     /// `F_WETNESS` height-map affine UV rows (`NativeWetHeight::uv`); `u.w` = uv set.
     pub wet_height_u: [f32; 4],
     pub wet_height_v: [f32; 4],
+    /// `csgo_water_fancy` caustics `[g_flCausticDistortion, g_flCausticShadowCutOff, 0, 0]`.
+    pub water_caustic_ext: [f32; 4],
+    /// `g_vCausticsTint` (rgb, w unused).
+    pub water_caustic_tint: [f32; 4],
+    /// Height-blend border shape for layers 1/2 `[roughness, spread, softness, offset]` (VRF `surface_height_blend`).
+    pub border_shape: [[f32; 4]; 2],
+    /// Border layer `[layer_amount.x, layer_amount.y, tint_mask, enabled]`.
+    pub border_layer: [[f32; 4]; 2],
+    /// Border color `[tint.rgb, mode]`; mode `-1` = none, `0` multiply, `1` replace, `2` mod2x, `3` hue.
+    pub border_color: [[f32; 4]; 2],
+    /// `[roughness_enabled1, roughness_enabled2, 0, 0]`.
+    pub border_flags: [f32; 4],
 }
 
 #[repr(C)]

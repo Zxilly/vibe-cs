@@ -15,7 +15,8 @@ pub(crate) struct Params<'a>(pub(crate) &'a Kv3Value);
 
 impl<'a> Params<'a> {
     pub(crate) fn self_illum(&self, shader: &str) -> Result<Option<SelfIllumParams<String>>> {
-        if !matches!(shader, "csgo_complex" | "csgo_vertexlitgeneric")
+        // Any CS2 `csgo_*` world shader may enable `F_SELF_ILLUM` (e.g. `csgo_static_overlay`, `csgo_environment`).
+        if !shader.starts_with("csgo_")
             || self.integer("m_intParams", "F_SELF_ILLUM")? != 1
         {
             return Ok(None);

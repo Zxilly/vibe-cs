@@ -217,6 +217,12 @@ struct MapMaterialUniforms {
     glass_ior: vec4<f32>,         // x=g_flIndexOfRefraction (<= 1 means the 1.5 default)
     water_ssr_ext: vec4<f32>,     // x=g_flSSRSampleJitter, y=g_flSSRBoostThreshold, z=g_flSSRBoost
     wet_height_u: vec4<f32>, wet_height_v: vec4<f32>, // NativeWetHeight affine uv (u.w = uv set)
+    water_caustic_ext: vec4<f32>,  // x=g_flCausticDistortion, y=g_flCausticShadowCutOff
+    water_caustic_tint: vec4<f32>, // rgb=g_vCausticsTint
+    border_shape: array<vec4<f32>, 2>, // [roughness, spread, softness, offset] for layers 1/2
+    border_layer: array<vec4<f32>, 2>, // [layer_amount.xy, tint_mask, enabled]
+    border_color: array<vec4<f32>, 2>, // [tint.rgb, mode] (-1 none, 0 multiply, 1 replace, 2 mod2x, 3 hue)
+    border_flags: vec4<f32>,           // xy = border roughness enabled for layers 1/2
 };
 
 // `csgo_water_fancy` `g_nSSRMaxForwardSteps` default (crates/source-assets material/water.rs, VRF
@@ -762,6 +768,35 @@ fn hb_overlay_factor(ov_col: vec3<f32>, darkness: f32, brightness: f32) -> vec3<
     let bright_term = (vec3<f32>(1.0) - pow(max(vec3<f32>(1.0) - max(vec3<f32>(0.0), overlay), vec3<f32>(1e-9)), vec3<f32>(brightness))) * brightness;
     let dark_term = (pow(max(vec3<f32>(1.0) + min(vec3<f32>(0.0), overlay), vec3<f32>(1e-9)), vec3<f32>(darkness)) - vec3<f32>(1.0)) * darkness;
     return max(vec3<f32>(0.0), vec3<f32>(1.0) + bright_term + dark_term);
+}
+
+// VRF `surface_height_blend.slang` new-blending seam border band (968dc392 `mapWetness.ts::tslNewBorder`):
+// paint scale 5, width attenuation 0.01, transition max 4 are the reference's `WETNESS_CONFIG.border`.
+fn hb_new_border(shape: vec4<f32>, layer: vec4<f32>, paint: f32, difference: f32, height_scale: f32, softness: f32, weight: f32, mask: f32) -> vec2<f32> {
+    if (layer.w <= 0.0 || shape.y <= 0.0) { return vec2<f32>(0.0); }
+    let transition = clamp(paint * 5.0, 0.0, 1.0) * clamp((1.0 - paint) * 5.0, 0.0, 1.0);
+    let spread = shape.y * (0.5 + height_scale * 0.5) * transition;
+    let width = softness + shape.z;
+    let band = (1.0 - smoothstep(spread - width, spread + width, abs(difference + shape.w)))
+        * (1.0 - clamp(width / max(shape.y, 1e-5) * 0.01, 0.0, 1.0));
+    let layer_amount = clamp(layer.xy * mask * 2.0, vec2<f32>(0.0), vec2<f32>(1.0));
+    let amount = band * clamp(transition * mix(4.0, 1.0, clamp(width * 0.5, 0.0, 1.0)), 0.0, 1.0)
+        * mix(layer_amount.x, layer_amount.y, weight);
+    return vec2<f32>(amount);
+}
+
+// 968dc392 `mapSceneShaders.ts::tintBorder` (`g_nLayerBorderColorMode`: 0 multiply, 1 replace, 2 mod2x, 3 hue).
+fn hb_tint_border(color: vec3<f32>, border_col: vec4<f32>, amount: f32, mask: f32) -> vec3<f32> {
+    if (border_col.w < 0.0 || amount <= 0.0) { return color; }
+    if (border_col.w == 3.0) {
+        let hue_vec = normalize(max(border_col.rgb, vec3<f32>(0.001)));
+        let luma = dot(color, LUMA);
+        let level = min(luma / max(dot(hue_vec, LUMA), 1e-5), luma * 3.0 * max(border_col.r, max(border_col.g, border_col.b)));
+        return mix(color, clamp(mix(color, hue_vec * level, mask), vec3<f32>(0.0), vec3<f32>(1.0)), amount);
+    }
+    if (border_col.w == 1.0) { return mix(color, border_col.rgb, amount * mask); }
+    let mult = select(1.0, 2.0, border_col.w == 2.0);
+    return color * mix(vec3<f32>(1.0), border_col.rgb * mult, amount * mask);
 }
 
 fn hb_combine(color: vec3<f32>, upper: vec3<f32>, weight: f32, overlay: f32, replace: f32) -> vec3<f32> {
@@ -1612,7 +1647,8 @@ fn shade_water(
                 );
                 c_dir = mix(c_dir, axis, 0.65);
             }
-            let c_base = (src_xy + vec2<f32>(c_dir.x, -c_dir.z) * (water_depth * max(c_dir.y, 0.1))) * (mat.water_caustic.x / 30.0);
+            let c_base = (src_xy + vec2<f32>(c_dir.x, -c_dir.z) * (water_depth * max(c_dir.y, 0.1))) * (mat.water_caustic.x / 30.0)
+                + water_n.xz * mat.water_caustic_ext.x; // `g_flCausticDistortion` wave-normal lookup offset (derived)
             var c_sum = 0.0;
             var c_angle = mat.water_waves0.z;
             let c_travel = t * mat.water_waves0.w * 0.05;
@@ -1624,10 +1660,13 @@ fn shade_water(
                 let c_wt = mix(0.4, 0.1, f32(coct) * 0.5);
                 c_sum = c_sum + textureSampleBias(tex_height0, samp_repeat, c_base / c_scale + c_off, frame.wind_dir_extra.z).b * c_wt;
             }
+            // `g_flCausticShadowCutOff`: no caustics where bed sun visibility is below the cutoff (derived);
+            // `g_vCausticsTint` multiplies the glow (968dc392 `mapWaterShader.ts`).
+            let c_shadow = select(0.0, sun_vis, sun_vis > mat.water_caustic_ext.y);
             let caust_pow = pow(clamp(c_sum, 0.0, 1.0), max(mat.water_caustic.z * 5.0, 1.0));
             let c_fade = exp(-water_depth * mat.water_caustic.w * 0.05);
             let chroma = vec3<f32>(1.0) + vec3<f32>(1.25, -0.25, -1.0) * (clamp(caust_pow * 0.15, 0.0, 0.35));
-            refracted = refracted + frame.sun_color.rgb * chroma * (caust_pow * mat.water_caustic.y * 0.1 * 8.0 * c_fade * sun_vis);
+            refracted = refracted + frame.sun_color.rgb * chroma * mat.water_caustic_tint.rgb * (caust_pow * mat.water_caustic.y * 0.1 * 8.0 * c_fade * c_shadow);
         }
     }
 
@@ -1888,6 +1927,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var pom_delta2 = vec2<f32>(0.0);
     var w1: f32 = 0.0;
     var w2: f32 = 0.0;
+    var border2 = vec2<f32>(0.0);
+    var border3 = vec2<f32>(0.0);
 
     if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
         // Multi-layer Height Blend (1, 2, or 3 layers)
@@ -1939,6 +1980,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 nb_dist = d2;
                 nb_band = hb_blend_band(nb_band, paint1, h1_s.r, mat.hband1, mat.hmeta1.z, soft_nb2);
                 w1 = nb_band.w;
+                border2 = hb_new_border(mat.border_shape[0], mat.border_layer[0], paint1, nb_band.diff, mat.hband1.x, soft_nb2, w1, mix(0.5, h1_s.r, mat.hband1.w));
             } else {
                 let soft1 = max(mat.hband1.z + dist_soft, 0.02);
                 let h_bias1 = ((h1_s.r - mat.hband1.y) * mat.hband1.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
@@ -1947,7 +1989,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             }
             tm1_eff = select(h1_s.g, tm1, w1 > HB_WEIGHT_CUTOFF);
             // combineLayer: color_overlay (layerMix.y) + color_replace (layerMix.z)
-            albedo = hb_combine(albedo, col1, w1, mat.hmeta1.w, mat.hextra1.x);
+            let bmask2 = mix(1.0, mix(tm0, tm1_eff, w1), mat.border_layer[0].z);
+            let lower1 = hb_tint_border(albedo, mat.border_color[0], border2.x, bmask2);
+            let upper1 = hb_tint_border(col1, mat.border_color[0], border2.y, bmask2);
+            border2 = border2 * mat.border_flags.x * bmask2;
+            albedo = hb_combine(lower1, upper1, w1, mat.hmeta1.w, mat.hextra1.x);
         }
 
         if (blend_kind >= 3u) {
@@ -1972,6 +2018,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 let soft_nb3 = max(min(in.paint.a + mat.hband2.z, 1.0), 1e-4) + d3;
                 nb_band = hb_blend_band(nb_band, paint2, h2_s.r, mat.hband2, mat.hmeta2.z, soft_nb3);
                 w2 = nb_band.w;
+                border3 = hb_new_border(mat.border_shape[1], mat.border_layer[1], paint2, nb_band.diff, mat.hband2.x, soft_nb3, w2, mix(0.5, h2_s.r, mat.hband2.w));
             } else {
                 let soft2 = max(mat.hband2.z + dist_soft, 0.02);
                 let h_bias2 = ((h2_s.r - mat.hband2.y) * mat.hband2.x - (h0_s.r - mat.hband0.y) * mat.hband0.x) * 0.5;
@@ -1979,7 +2026,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 w2 = select(t2 * t2 * (3.0 - 2.0 * t2), select(0.0, 1.0, paint2 >= 0.999), paint2 <= 0.001 || paint2 >= 0.999);
             }
             tm2_eff = select(h2_s.g, tm2, w2 > HB_WEIGHT_CUTOFF);
-            albedo = hb_combine(albedo, col2, w2, mat.hmeta2.w, mat.hextra2.x);
+            let bmask3 = mix(1.0, mix(mix(tm0, tm1_eff, w1), tm2_eff, w2), mat.border_layer[1].z);
+            let lower2 = hb_tint_border(albedo, mat.border_color[1], border3.x, bmask3);
+            let upper2 = hb_tint_border(col2, mat.border_color[1], border3.y, bmask3);
+            border3 = border3 * mat.border_flags.y * bmask3;
+            albedo = hb_combine(lower2, upper2, w2, mat.hmeta2.w, mat.hextra2.x);
         }
 
         // Shared blend_color_overlay: 968dc392 mapSceneShaders.ts ovAmt + darkness/brightness contrast.
@@ -2051,11 +2102,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             }
             shade_n = select(base_n, normalize(mapped_n), dot(mapped_n, mapped_n) > 1e-8);
             roughness = clamp(r_acc, 0.04, 1.0);
-            // Seam border roughness override
-            if ((flags1 & 2097152u) != 0u) {
-                let seam1 = 4.0 * w1 * (1.0 - w1);
-                roughness = mix(roughness, clamp(mat.hextra1.w, 0.05, 0.98), seam1 * 0.75);
-            }
+            // Seam border roughness (968dc392 `mapWetness.ts::tslBorderRoughness`), applied to the
+            // composited roughness: layer 1/2 border, then layer 3 border weighted by `w2`.
+            roughness = mix(roughness, mat.border_shape[0].x, (1.0 - w2) * mix(border2.x, border2.y, w1));
+            roughness = mix(roughness, mat.border_shape[1].x, mix(border3.x, border3.y, w2));
         }
     } else if (blend_kind == 4u) {
         // Mask Blend (with optional NativeBlendMask channel, softness mode, and border tint)
@@ -2575,6 +2625,23 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let fog = eval_map_fog(in.world_pos, frame.eye_pos.xyz);
         let g_alpha = clamp(1.0 - trans_luma, 0.02, 1.0);
         g_col = g_col * fog.a + fog.rgb * g_alpha;
+        // Screen-space refraction of the opaque copy (derived from `g_flIndexOfRefraction`, not VRF-sourced):
+        // offset = projected (mapped - geometric) Snell ray difference over the pane-to-background distance,
+        // clamped to the screen and depth-rejected so foreground occluders never bleed into the refraction.
+        if (frame.opaque_flags.x > 0.5) {
+            let g_screen = in.clip_pos.xy / max(frame.opaque_info.xy, vec2<f32>(1.0));
+            let g_eta = 1.0 / glass_ior;
+            let g_bg_raw = textureSampleLevel(opaque_depth, samp_clamp, g_screen, 0.0).r;
+            let g_thick = max(linearize_opaque_depth(g_bg_raw) - linearize_opaque_depth(in.clip_pos.z), 0.0);
+            let g_bend = refract(-view_dir, shade_n, g_eta) - refract(-view_dir, base_n, g_eta);
+            let g_clip = frame.view_proj * vec4<f32>(in.world_pos + g_bend * g_thick, 1.0);
+            var g_uv = clamp(g_clip.xy / max(g_clip.w, 1e-4) * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5), vec2<f32>(0.001), vec2<f32>(0.999));
+            if (textureSampleLevel(opaque_depth, samp_clamp, g_uv, 0.0).r < in.clip_pos.z) {
+                g_uv = g_screen;
+            }
+            let g_bg = textureSampleLevel(opaque_color, samp_clamp, g_uv, 0.0).rgb;
+            return vec4<f32>(max(g_col + g_bg * (1.0 - g_alpha), vec3<f32>(0.0)), 1.0);
+        }
         return vec4<f32>(max(g_col / g_alpha, vec3<f32>(0.0)), g_alpha);
     }
 

@@ -88,6 +88,13 @@ struct ActorPbrMaterialUniforms {
     sticker_levels: array<vec4<f32>, 8>,
     sticker_meta: array<vec4<f32>, 8>,
     sticker_extra: array<vec4<f32>, 8>,
+    // F_SELF_ILLUM: rgb = linear g_vSelfIllumTint, w = g_flSelfIllumBrightness (stops)
+    self_illum_tint: vec4<f32>,
+    // F_SELF_ILLUM: x = g_flSelfIllumAlbedoFactor, y = g_flSelfIllumScale, zw = g_vSelfIllumScrollSpeed
+    self_illum_params: vec4<f32>,
+    // F_DETAIL_TEXTURE UV affine: detail_u = [a, b, c, 0], detail_v = [d, e, f, g_fDetailBlendFactor]
+    detail_u: vec4<f32>,
+    detail_v: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: ActorPbrFrameUniforms;
@@ -230,6 +237,8 @@ struct ActorReflectionProbe {
 @group(2) @binding(15) var tex_ibl_grid: texture_3d<u32>;
 @group(2) @binding(16) var<storage, read> ibl_probe_indices: array<u32>;
 @group(2) @binding(17) var<storage, read> ibl_probes: array<ActorReflectionProbe>;
+@group(2) @binding(18) var tex_self_illum: texture_2d<f32>;
+@group(2) @binding(19) var tex_detail: texture_2d<f32>;
 
 // Feature flag bit constants.
 const FLAG_HAS_NORMAL: u32 = 1u;
@@ -253,6 +262,11 @@ const FLAG_HAS_STICKERS: u32 = 131072u;
 const FLAG_IS_STATTRAK: u32 = 262144u;
 const FLAG_EYE_POINT_AT_TARGET: u32 = 524288u;
 const FLAG_IS_HAIR: u32 = 1048576u;
+const FLAG_HAS_SELF_ILLUM: u32 = 2097152u;
+const FLAG_HAS_DETAIL: u32 = 4194304u;
+// World Mod2X detail gain (`map_full.wgsl` detail branch, `968dc392 mapSurfaceResponse.ts`):
+// the encoded detail sample gain copied verbatim from the world Mod2X branch.
+const DETAIL_MOD2X_SCALE: f32 = 1.9922;
 
 const LUMA_REC709: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
 const LUMA_PLAYER_REC709: vec3<f32> = vec3<f32>(0.2126, 0.7152, 0.0722);
@@ -920,6 +934,27 @@ fn apply_actor_map_fog(radiance: vec3<f32>, world_pos: vec3<f32>, eye_pos: vec3<
     return radiance * trans + scatter;
 }
 
+// -- F_DETAIL_TEXTURE / F_SELF_ILLUM (same math as the `map_full.wgsl` world path) --
+
+// `F_DETAIL_TEXTURE == 1` (Mod2X): `detail_transform(environment = false)` affine UV, encoded
+// (srgb = false) detail sample, `mix(albedo, albedo * detail * 1.9922, g_fDetailBlendFactor)`.
+fn actor_detail_mod2x(albedo: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let uvw = vec3<f32>(uv, 1.0);
+    let d_uv = vec2<f32>(dot(mat.detail_u.xyz, uvw), dot(mat.detail_v.xyz, uvw));
+    let d_raw = textureSampleBias(tex_detail, samp_repeat, d_uv, frame.mip_bias).rgb;
+    return mix(albedo, albedo * d_raw * DETAIL_MOD2X_SCALE, clamp(mat.detail_v.w, 0.0, 1.0));
+}
+
+// `F_SELF_ILLUM` linear HDR emission:
+// `mask.rgb * mix(1, albedo, saturate(albedo_factor)) * linear_tint * scale * exp2(brightness)`.
+// UV0 is unscrolled: `ActorPbrFrameUniforms` carries no frame clock for `g_vSelfIllumScrollSpeed`.
+fn actor_self_illum(albedo: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
+    let si_mask = textureSampleBias(tex_self_illum, samp_repeat, uv, frame.mip_bias).rgb;
+    let si_albedo = mix(vec3<f32>(1.0), albedo, clamp(mat.self_illum_params.x, 0.0, 1.0));
+    let si_gain = mat.self_illum_params.y * exp2(mat.self_illum_tint.w);
+    return si_mask * si_albedo * mat.self_illum_tint.rgb * si_gain;
+}
+
 fn actor_skin(in: VertexInput, base_slot: u32) -> mat4x4<f32> {
     let raw_w_sum = in.weights.x + in.weights.y + in.weights.z + in.weights.w;
     var skin: mat4x4<f32>;
@@ -1039,8 +1074,16 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     let out_alpha = select(1.0, material_alpha, (flags & (FLAG_IS_BLEND | FLAG_IS_ADDITIVE)) != 0u);
 
     var albedo = base_tex.rgb * mat.linear_tint.rgb;
+    // Detail modulates base albedo before any lighting.
+    if ((flags & FLAG_HAS_DETAIL) != 0u) {
+        albedo = actor_detail_mod2x(albedo, in.uv);
+    }
     if ((flags & FLAG_IS_UNLIT) != 0u) {
-        return vec4<f32>(max(albedo, vec3<f32>(0.0)), out_alpha);
+        var unlit_color = albedo;
+        if ((flags & FLAG_HAS_SELF_ILLUM) != 0u) {
+            unlit_color = unlit_color + actor_self_illum(albedo, in.uv);
+        }
+        return vec4<f32>(max(unlit_color, vec3<f32>(0.0)), out_alpha);
     }
 
     // World-aligned geometric normal & tangent frame.
@@ -1454,6 +1497,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         world_pos, shade_n, view_dir, roughness, f0, base_diffuse, select(1.0, ao, is_weapon), !is_viewmodel,
     );
     var outgoing = indirect + direct + base_diffuse * dyn_pt_light + dyn_pt_spec + local_lighting + sticker_self_illum;
+    // Self-illum is added to linear HDR radiance before fog, as in the world shader.
+    if ((flags & FLAG_HAS_SELF_ILLUM) != 0u) {
+        outgoing = outgoing + actor_self_illum(albedo, in.uv);
+    }
 
     if (!is_viewmodel) {
         outgoing = apply_actor_map_fog(outgoing, world_pos, frame.eye_pos.xyz);

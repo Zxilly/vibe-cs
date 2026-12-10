@@ -4,11 +4,7 @@ use std::collections::HashMap;
 
 use vibe_cs_source_assets::{NativeAlphaMode, NativeBrdfLut, NativeLocalIbl};
 
-use crate::{
-    actor_probes_gpu::create_actor_probes_bgl,
-    gpu::GpuContext,
-    pipelines::DEPTH_FORMAT,
-};
+use crate::{actor_probes_gpu::create_actor_probes_bgl, gpu::GpuContext, pipelines::DEPTH_FORMAT};
 
 use super::{ActorIblResources, ActorPbrVariant, ActorVertexFull, GpuCosmeticDraw};
 /// Complete bind-group layouts and precompiled pipelines for `shaders/actor_pbr.wgsl`.
@@ -210,6 +206,8 @@ impl ActorPbrPipelines {
                     },
                     count: None,
                 }, // ibl_probes
+                tex2d(18), // self_illum_mask (`g_tSelfIllumMask`, linear)
+                tex2d(19), // detail (`g_tDetail`, sampled encoded like the world path)
             ],
         });
 

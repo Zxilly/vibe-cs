@@ -2,7 +2,19 @@
 // Designed to be composed directly into `map.wgsl` and `actor.wgsl` / `actor_pbr.wgsl`
 // via `vibe_cs_renderer::shadows_gpu::SHADOW_SAMPLE_WGSL`.
 //
-// Byte-aligned to `ShadowSystemUniforms` (`#[repr(C)]`, 1792 bytes, 16-byte aligned).
+// Byte-aligned to `ShadowSystemUniforms` (`#[repr(C)]`, 2800 bytes, 16-byte aligned).
+
+// Full-sphere 6-face planar omni casters (`omni_shadows.rs`, 1008 bytes): caster `o` face `f`
+// (+X, -X, +Y, -Y, +Z, -Z) lives at index `o * 6 + f` and atlas tile `4 + o * 6 + f`.
+struct OmniShadowUniforms {
+    face_matrices: array<mat4x4<f32>, 12>,
+    // [u_min, v_min, u_size, v_size] per face tile inside the local shadow atlas
+    face_tiles: array<vec4<f32>, 12>,
+    // xyz = world light position, w = unused
+    pos: array<vec4<f32>, 2>,
+    // [light_index0, light_index1, active_omni_count, 0] (-1 = unused)
+    slots: vec4<i32>,
+};
 
 struct ShadowSystemUniforms {
     // Cascade 0 (near, 2048x2048) & cascades 1-3 (1024x1024 sub-viewports) world-to-shadow-texture matrices.
@@ -50,6 +62,8 @@ struct ShadowSystemUniforms {
     smoke_shadow_rects: array<vec4<f32>, 16>,
     // Up to 16 voxel-projected smoke shadow intervals [depth_start, inv_depth_span, weight, layer]
     smoke_shadow_depths: array<vec4<f32>, 16>,
+    // Full-sphere 6-face planar omni local dynamic shadow casters
+    omni: OmniShadowUniforms,
 };
 
 @group(3) @binding(0) var<uniform> shadow_u: ShadowSystemUniforms;
@@ -381,10 +395,80 @@ fn sample_local_shadow_slot(slot: u32, world_pos: vec3<f32>, world_normal: vec3<
     return mix(1.0, sum * 0.25, fade);
 }
 
-/// Evaluates 4-tap PCF dynamic shadow visibility in `[0.0, 1.0]` for a baked local light index.
+const OMNI_SHADOW_MAX_CASTERS: i32 = 2;
+
+/// Dominant cube-face index (+X, -X, +Y, -Y, +Z, -Z) for a light-to-receiver vector (x wins ties).
+fn omni_shadow_face_index(d: vec3<f32>) -> u32 {
+    let a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) {
+        return select(1u, 0u, d.x >= 0.0);
+    }
+    if (a.y >= a.z) {
+        return select(3u, 2u, d.y >= 0.0);
+    }
+    return select(5u, 4u, d.z >= 0.0);
+}
+
+/// 4-tap PCF visibility for omni caster `omni` through its dominant 92-degree planar cube face.
+fn sample_omni_shadow_caster(omni: u32, world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+    let light_pos = shadow_u.omni.pos[omni].xyz;
+    let coarse_face = omni * 6u + omni_shadow_face_index(world_pos - light_pos);
+    let coarse_m = shadow_u.omni.face_matrices[coarse_face];
+    let receiver_w = (coarse_m * vec4<f32>(world_pos, 1.0)).w;
+    if (receiver_w <= 1e-5) {
+        return 1.0;
+    }
+    let tile_px = shadow_u.omni.face_tiles[coarse_face].z * shadow_u.local_atlas_params.y;
+    let texel_world = local_shadow_texel_world(coarse_m, receiver_w, tile_px);
+    let biased_pos = world_pos + world_normal * max(LOCAL_SHADOW_NORMAL_OFFSET_MIN, LOCAL_SHADOW_NORMAL_OFFSET_TEXELS * texel_world);
+    // Pick the face from the normal-offset position that is actually projected.
+    let face = omni * 6u + omni_shadow_face_index(biased_pos - light_pos);
+    let m = shadow_u.omni.face_matrices[face];
+    let tile = shadow_u.omni.face_tiles[face];
+    let clip = m * vec4<f32>(biased_pos, 1.0);
+    if (clip.w <= 1e-5) {
+        return 1.0;
+    }
+    let uvz = clip.xyz / clip.w;
+    if (uvz.z >= 1.0) {
+        return 1.0;
+    }
+    // The 92-degree guard band keeps dominant-face projections ~9 texels inside the tile, so no xy
+    // edge fade is applied (it would draw lit seams along every cube edge).
+    let inv_atlas: f32 = shadow_u.local_atlas_params.x;
+    let half_texel = vec2<f32>(0.5 * inv_atlas);
+    let tile_min = tile.xy + half_texel;
+    let tile_max = tile.xy + tile.zw - half_texel;
+    let base_uv = clamp(uvz.xy, vec2<f32>(0.0), vec2<f32>(1.0)) * tile.zw + tile.xy;
+    let ref_depth = clamp(local_shadow_reference_depth(m, clip, LOCAL_SHADOW_DEPTH_BIAS_TEXELS * texel_world), 0.0, 1.0);
+    var sum: f32 = 0.0;
+    for (var i: u32 = 0u; i < 4u; i = i + 1u) {
+        let tap_uv = clamp(base_uv + SHADOW_LOCAL_PCF_OFFSETS[i] * inv_atlas, tile_min, tile_max);
+        sum = sum + textureSampleCompareLevel(shadow_local_depth, shadow_cmp_sampler, tap_uv, ref_depth);
+    }
+    let fade = smoothstep(0.0, 0.02, 1.0 - uvz.z);
+    return mix(1.0, sum * 0.25, fade);
+}
+
+fn omni_shadow_active_count() -> u32 {
+    return u32(clamp(shadow_u.omni.slots.z, 0, OMNI_SHADOW_MAX_CASTERS));
+}
+
+/// Evaluates 4-tap PCF dynamic shadow visibility in `[0.0, 1.0]` for a baked local light index
+/// (full-sphere 6-face omni casters first, then Spot / Barn / Rect directional atlas slots).
 fn sample_local_shadow_atlas(light_index: i32, world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
+    if (light_index < 0) {
+        return 1.0;
+    }
+    let omni_count = omni_shadow_active_count();
+    if (omni_count > 0u && shadow_u.omni.slots.x == light_index) {
+        return sample_omni_shadow_caster(0u, world_pos, world_normal);
+    }
+    if (omni_count > 1u && shadow_u.omni.slots.y == light_index) {
+        return sample_omni_shadow_caster(1u, world_pos, world_normal);
+    }
     let count = min(u32(shadow_u.sun_up_local_count.w + 0.5), 4u);
-    if (count == 0u || light_index < 0) {
+    if (count == 0u) {
         return 1.0;
     }
     let slots = shadow_u.local_slots;
@@ -404,13 +488,17 @@ fn sample_local_shadow_atlas(light_index: i32, world_pos: vec3<f32>, world_norma
     return 1.0;
 }
 
-/// Evaluates minimum dynamic caster visibility across all active local shadow atlas slots so
-/// indoor lightmapped floors receive grounded dynamic shadows from players standing under lamps.
+/// Evaluates minimum dynamic caster visibility across all active local shadow atlas slots and omni
+/// casters so indoor lightmapped floors receive grounded dynamic shadows from players under lamps.
 fn sample_local_shadow_indirect_occlusion(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
     let count = min(u32(shadow_u.sun_up_local_count.w + 0.5), 4u);
     var vis: f32 = 1.0;
     for (var i: u32 = 0u; i < count; i = i + 1u) {
         vis = min(vis, sample_local_shadow_slot(i, world_pos, world_normal));
+    }
+    let omni_count = omni_shadow_active_count();
+    for (var o: u32 = 0u; o < omni_count; o = o + 1u) {
+        vis = min(vis, sample_omni_shadow_caster(o, world_pos, world_normal));
     }
     return vis;
 }

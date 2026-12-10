@@ -17,6 +17,8 @@ pub(super) struct ActorMaterialTextureViews {
     pub(super) eye_mask: wgpu::TextureView,
     pub(super) sticker_data: wgpu::TextureView,
     pub(super) sticker_color: wgpu::TextureView,
+    pub(super) self_illum_mask: wgpu::TextureView,
+    pub(super) detail: wgpu::TextureView,
 }
 
 pub(super) fn create_actor_material_bind_group(
@@ -101,6 +103,14 @@ pub(super) fn create_actor_material_bind_group(
             wgpu::BindGroupEntry {
                 binding: 17,
                 resource: ibl.probes_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 18,
+                resource: wgpu::BindingResource::TextureView(&views.self_illum_mask),
+            },
+            wgpu::BindGroupEntry {
+                binding: 19,
+                resource: wgpu::BindingResource::TextureView(&views.detail),
             },
         ],
     })

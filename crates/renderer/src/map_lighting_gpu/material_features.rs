@@ -26,6 +26,7 @@ pub(super) fn apply_blend_modes(
                     state.u.color_tint[2] = color_tint[2];
                     state.u.pbr_params[2] = *model_tint_amount;
                     state.blend_kind = layers.len().clamp(1, 3) as u32;
+                    super::material_borders::pack_layer_borders(layers, &mut state.u);
 
                     if let Some(l0) = layers.first() {
                         state.u.l0_u = [l0.uv[0], l0.uv[1], l0.uv[2], f32::from(l0.uv_set)];
@@ -360,6 +361,7 @@ pub(super) fn apply_surface_and_water_features(
                 if fc.caustics_enabled && fc.caustics_strength > 0.0 {
                     state.flags1 |= 128;
                     state.u.water_caustic = [fc.caustic_uv_scale, fc.caustics_strength, fc.caustic_sharpness, fc.caustic_depth_falloff];
+                    super::material_borders::pack_caustics_ext(fc.caustic_distortion, fc.caustic_shadow_cutoff, fc.caustics_tint, &mut state.u);
                 }
             }
             if let Some(sf) = wat.skybox_fade {

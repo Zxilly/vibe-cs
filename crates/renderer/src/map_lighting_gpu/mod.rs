@@ -24,6 +24,7 @@ mod lighting;
 mod light_clusters;
 mod lighting_layout;
 mod local_lights;
+mod material_borders;
 mod material_features;
 mod material_upload;
 mod pipeline_variants;
@@ -45,6 +46,8 @@ mod tests_pipelines;
 mod tests_pixel_probes;
 #[cfg(test)]
 mod tests_surface_detail;
+#[cfg(test)]
+mod tests_world_blend;
 #[cfg(test)]
 mod tests_water_ssr;
 mod uniforms;

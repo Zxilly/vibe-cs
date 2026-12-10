@@ -1,6 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
+use super::omni_shadows::OmniShadowUniforms;
 use super::{
     LOCAL_ATLAS_TILES, LOCAL_SHADOW_ATLAS_SIZE, MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS,
     MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES, SUN_CASCADE_0_SIZE, SUN_CASCADE_SIZES,
@@ -152,6 +153,8 @@ pub struct ShadowSystemUniforms {
     pub smoke_shadow_rects: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
     /// Up to 16 voxel-projected smoke shadow depth intervals `[depth_start, inv_depth_span, weight, layer]`.
     pub smoke_shadow_depths: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
+    /// Full-sphere 6-face planar omni casters (2 x 6 face matrices / tiles, positions, slots).
+    pub omni: OmniShadowUniforms,
 }
 
 impl Default for ShadowSystemUniforms {
@@ -191,6 +194,7 @@ impl Default for ShadowSystemUniforms {
             smoke_shadow_sun: [0.0, 0.0, 1.0, 0.0],
             smoke_shadow_rects: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
             smoke_shadow_depths: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
+            omni: OmniShadowUniforms::default(),
         }
     }
 }

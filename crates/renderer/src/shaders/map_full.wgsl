@@ -1762,6 +1762,33 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 
 // ── Fragment Shader ──────────────────────────────────────────────────────────────────────
 
+// Fast depth-only alpha-test entry point for cutout geometry (foliage, fences, grates) so XeGTAO
+// receives exact cutout contact depth without executing full PBR / shadow / IBL shading.
+@fragment
+fn fs_depth_cutout(in: VertexOutput) {
+    let base_s = textureSampleBias(tex_base, samp_repeat, in.uv, frame.wind_dir_extra.z);
+    let alpha = base_s.a * in.tint.a * mat.alpha_params.y * mat.alpha_params.z;
+    var cutoff = mat.alpha_params.x;
+    if ((mat.flags.y & 262144u) != 0u) {
+        let tsize = vec2<f32>(textureDimensions(tex_base, 0));
+        let dx_uv = dpdx(in.uv) * tsize;
+        let dy_uv = dpdy(in.uv) * tsize;
+        let footprint = max(min(dot(dx_uv, dx_uv), dot(dy_uv, dy_uv)), max(dot(dx_uv, dx_uv), dot(dy_uv, dy_uv)) / 64.0);
+        let max_idx = clamp(mat.alpha_cutoffs1.w - 1.0, 0.0, 6.0);
+        let lod = clamp(log2(max(footprint, 1.0)) * 0.5, 0.0, max_idx);
+        let lo = i32(floor(lod));
+        let hi = min(lo + 1, i32(max_idx));
+        let c_arr = array<f32, 7>(
+            mat.alpha_cutoffs0.x, mat.alpha_cutoffs0.y, mat.alpha_cutoffs0.z, mat.alpha_cutoffs0.w,
+            mat.alpha_cutoffs1.x, mat.alpha_cutoffs1.y, mat.alpha_cutoffs1.z,
+        );
+        cutoff = mix(c_arr[lo], c_arr[hi], fract(lod));
+    }
+    if (alpha < cutoff) {
+        discard;
+    }
+}
+
 @fragment
 fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let flags0 = mat.flags.x;

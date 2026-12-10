@@ -1,4 +1,5 @@
 use vibe_cs_source_assets::NativeAlphaMode;
+use rayon::prelude::*;
 
 use crate::{
     gpu::GpuContext,
@@ -8,6 +9,8 @@ use crate::{
 use super::{
     ActorPbrPipelines, ActorPbrVariant, ActorVertexFull, FLAG_IS_CUTOUT, GpuCosmeticModel,
 };
+
+type ActorPipelineJob<'a> = Box<dyn Fn() -> wgpu::RenderPipeline + Send + Sync + 'a>;
 
 impl ActorPbrPipelines {
     pub(crate) fn draw_opaque_depth(
@@ -142,81 +145,54 @@ impl ActorPbrPipelines {
             },
         });
 
+        let (ccw, cw, back) = (wgpu::FrontFace::Ccw, wgpu::FrontFace::Cw, Some(wgpu::Face::Back));
+        let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
+        let make = &make;
+        let make_depth = &make_depth;
+        // All 12 descriptors are distinct; compile them concurrently on the rayon pool.
+        let jobs: [ActorPipelineJob<'_>; 12] = [
+            Box::new(|| make_depth("actor-depth-front", ccw, back)),
+            Box::new(|| make_depth("actor-depth-double", ccw, None)),
+            Box::new(|| make_depth("actor-depth-lh", cw, back)),
+            Box::new(|| make("actor-pbr-opaque-front", ccw, back, true, None)),
+            Box::new(|| make("actor-pbr-opaque-double", ccw, None, true, None)),
+            Box::new(|| make("actor-pbr-opaque-lh", cw, back, true, None)),
+            Box::new(|| make("actor-pbr-blend-front", ccw, back, false, alpha)),
+            Box::new(|| make("actor-pbr-blend-double", ccw, None, false, alpha)),
+            Box::new(|| make("actor-pbr-blend-lh", cw, back, false, alpha)),
+            Box::new(|| make("actor-pbr-add-front", ccw, back, false, add_blend)),
+            Box::new(|| make("actor-pbr-add-double", ccw, None, false, add_blend)),
+            Box::new(|| make("actor-pbr-add-lh", cw, back, false, add_blend)),
+        ];
+        let built: Vec<wgpu::RenderPipeline> = jobs.par_iter().map(|job| job()).collect();
+        let [
+            depth_front,
+            depth_double,
+            depth_left_hand,
+            opaque_front,
+            opaque_double,
+            opaque_left_hand,
+            blend_front,
+            blend_double,
+            blend_left_hand,
+            additive_front,
+            additive_double,
+            additive_left_hand,
+        ]: [wgpu::RenderPipeline; 12] =
+            built.try_into().expect("12 actor PBR pipelines compiled");
         ActorPbrVariant {
-            depth_front: make_depth(
-                "actor-depth-front",
-                wgpu::FrontFace::Ccw,
-                Some(wgpu::Face::Back),
-            ),
-            depth_double: make_depth("actor-depth-double", wgpu::FrontFace::Ccw, None),
-            depth_left_hand: make_depth(
-                "actor-depth-lh",
-                wgpu::FrontFace::Cw,
-                Some(wgpu::Face::Back),
-            ),
-            opaque_front: make(
-                "actor-pbr-opaque-front",
-                wgpu::FrontFace::Ccw,
-                Some(wgpu::Face::Back),
-                true,
-                None,
-            ),
-            opaque_double: make(
-                "actor-pbr-opaque-double",
-                wgpu::FrontFace::Ccw,
-                None,
-                true,
-                None,
-            ),
-            opaque_left_hand: make(
-                "actor-pbr-opaque-lh",
-                wgpu::FrontFace::Cw,
-                Some(wgpu::Face::Back),
-                true,
-                None,
-            ),
-            blend_front: make(
-                "actor-pbr-blend-front",
-                wgpu::FrontFace::Ccw,
-                Some(wgpu::Face::Back),
-                false,
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-            ),
-            blend_double: make(
-                "actor-pbr-blend-double",
-                wgpu::FrontFace::Ccw,
-                None,
-                false,
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-            ),
-            blend_left_hand: make(
-                "actor-pbr-blend-lh",
-                wgpu::FrontFace::Cw,
-                Some(wgpu::Face::Back),
-                false,
-                Some(wgpu::BlendState::ALPHA_BLENDING),
-            ),
-            additive_front: make(
-                "actor-pbr-add-front",
-                wgpu::FrontFace::Ccw,
-                Some(wgpu::Face::Back),
-                false,
-                add_blend,
-            ),
-            additive_double: make(
-                "actor-pbr-add-double",
-                wgpu::FrontFace::Ccw,
-                None,
-                false,
-                add_blend,
-            ),
-            additive_left_hand: make(
-                "actor-pbr-add-lh",
-                wgpu::FrontFace::Cw,
-                Some(wgpu::Face::Back),
-                false,
-                add_blend,
-            ),
+            depth_front,
+            depth_double,
+            depth_left_hand,
+            opaque_front,
+            opaque_double,
+            opaque_left_hand,
+            blend_front,
+            blend_double,
+            blend_left_hand,
+            additive_front,
+            additive_double,
+            additive_left_hand,
         }
     }
 }

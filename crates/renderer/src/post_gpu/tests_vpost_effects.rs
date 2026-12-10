@@ -108,7 +108,9 @@ fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
     // Inactive effects leave a flat field flat.
     let plain = render(&mut stack, &base);
     let grey = pixel(&plain, mid, mid);
-    assert_eq!(pixel(&plain, corner, corner), grey);
+    // Screen-space dither may legitimately split a flat field across two adjacent codes.
+    let flat_corner = pixel(&plain, corner, corner);
+    assert!(flat_corner.iter().zip(grey).all(|(a, b)| a.abs_diff(b) <= 1), "{flat_corner:?} vs {grey:?}");
     assert!((40..=215).contains(&grey[0]), "mid-tone input expected, got {grey:?}");
 
     // Vignette darkens the corners and leaves the centre.

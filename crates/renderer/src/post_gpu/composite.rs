@@ -121,7 +121,7 @@ impl PostProcessStack {
                 inputs.effects.local_contrast,
                 inputs.effects.chromatic_aberration,
                 grain_time,
-                0.0,
+                self.dither_strength,
             ],
         };
         queue.write_buffer(&self.comp_g1_buf, 0, bytemuck::bytes_of(&comp_g1));

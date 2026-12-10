@@ -12,6 +12,8 @@ mod types;
 
 use std::{collections::HashMap, time::Instant};
 
+use crate::engine::RenderQuality;
+
 use crate::{
     actor_cosmetics_gpu::ActorPbrPipelines,
     gpu::GpuContext,
@@ -71,17 +73,33 @@ impl PipelineSet {
         let cache = gpu.pipeline_cache.as_ref();
 
         let shadow_sample_bgl = create_shadow_sample_bgl(device);
-        let map_full = MapFullPipelines::new(gpu, &shadow_sample_bgl);
-        let actor_pbr = ActorPbrPipelines::new(gpu, &shadow_sample_bgl);
-
-        let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("sky-backdrop-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sky.wgsl").into()),
-        });
-        let prim_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("primitives-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/primitives.wgsl").into()),
-        });
+        // Naga WGSL parse/validate of the uber-shaders dominates; build them concurrently.
+        let ((map_full, actor_pbr), (sky_shader, prim_shader)) = rayon::join(
+            || {
+                rayon::join(
+                    || MapFullPipelines::new_uncompiled(gpu, &shadow_sample_bgl),
+                    || ActorPbrPipelines::new_uncompiled(gpu, &shadow_sample_bgl),
+                )
+            },
+            || {
+                rayon::join(
+                    || {
+                        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                            label: Some("sky-backdrop-shader"),
+                            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sky.wgsl").into()),
+                        })
+                    },
+                    || {
+                        device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                            label: Some("primitives-shader"),
+                            source: wgpu::ShaderSource::Wgsl(
+                                include_str!("../shaders/primitives.wgsl").into(),
+                            ),
+                        })
+                    },
+                )
+            },
+        );
 
         let sky_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("sky-bgl"),
@@ -174,12 +192,16 @@ impl PipelineSet {
             variants: HashMap::new(),
             compile_ms: 0.0,
         };
-        set.compile_variant_if_missing(gpu, gpu.sample_count);
+        // Compile the MSAA variant the default render quality actually uses (1x) instead of the
+        // adapter maximum; other counts compile lazily through `ensure_variant`.
+        let initial_samples =
+            gpu.resolve_sample_count(RenderQuality::default().effective_msaa_samples());
+        set.compile_variant_if_missing(gpu, initial_samples);
         let compile_ms = start.elapsed().as_secs_f64() * 1000.0;
         set.compile_ms = compile_ms;
         tracing::info!(
             compile_ms = format!("{compile_ms:.1}"),
-            samples = gpu.sample_count,
+            samples = initial_samples,
             "compiled all unified native wgpu render pipelines"
         );
         set
@@ -193,16 +215,28 @@ impl PipelineSet {
 
     pub(crate) fn compile_variant_if_missing(&mut self, gpu: &GpuContext, samples: u32) -> bool {
         let resolved = gpu.resolve_sample_count(samples);
-        self.map_full.ensure_variant(gpu, resolved);
-        self.actor_pbr.ensure_variant(gpu, resolved);
-        if self.variants.contains_key(&resolved) {
-            return false;
+        let this = &*self;
+        let (map_variant, (actor_variant, sampled)) = rayon::join(
+            || this.map_full.compile_variant_if_missing(gpu, resolved),
+            || {
+                rayon::join(
+                    || this.actor_pbr.compile_variant_if_missing(gpu, resolved),
+                    || (!this.variants.contains_key(&resolved)).then(|| this.compile_variant(gpu, resolved)),
+                )
+            },
+        );
+        let compiled = map_variant.is_some() || actor_variant.is_some() || sampled.is_some();
+        if let Some(variant) = map_variant {
+            self.map_full.insert_variant(resolved, variant);
         }
-        let variant = self.compile_variant(gpu, resolved);
-        self.variants.insert(resolved, variant);
-        true
+        if let Some(variant) = actor_variant {
+            self.actor_pbr.insert_variant(resolved, variant);
+        }
+        if let Some(variant) = sampled {
+            self.variants.insert(resolved, variant);
+        }
+        compiled
     }
-
     #[must_use]
     pub fn variant(&self, samples: u32) -> &SampledPipelines {
         self.variants

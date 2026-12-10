@@ -9,6 +9,7 @@ mod actors_weapons;
 mod combat_events;
 mod cosmetics;
 mod decals_stage;
+mod batch_draw;
 mod depth_prepass;
 mod karis_resolve;
 mod lifecycle;
@@ -289,6 +290,7 @@ impl NativeSceneEngine {
                         .update_fade_opacity(&self.gpu.queue, res.fade_opacity);
                 }
             }
+            map.water_in_view = map.has_water && map.water_intersects_frustum(cam_unjit.view_proj);
         }
 
         stage_marks[2] = Instant::now();

@@ -64,7 +64,7 @@ struct CompositeUniforms {
     fade_color: vec4<f32>,
     // [vignette_start, vignette_end, vignette_strength, grain_strength]
     vignette: vec4<f32>,
-    // [local_contrast, chromatic_aberration, grain_time, 0]
+    // [local_contrast, chromatic_aberration, grain_time, dither_strength]
     effects: vec4<f32>,
 };
 
@@ -138,11 +138,15 @@ fn log_luma(rgb: vec3<f32>) -> f32 {
 }
 
 fn local_contrast_log_blur(uv: vec2<f32>, center: f32) -> f32 {
-    // Radial quadrature of a broad Gaussian mixture, over unthresholded scene HDR.
-    let directions = array<vec2<f32>, 8>(
-        vec2<f32>(1.0, 0.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(0.0, -1.0),
-        vec2<f32>(0.707107, 0.707107), vec2<f32>(-0.707107, 0.707107),
-        vec2<f32>(0.707107, -0.707107), vec2<f32>(-0.707107, -0.707107),
+    // Staggered 12-tap radial quadrature of a broad Gaussian mixture over unthresholded scene HDR:
+    // the same 4/12/28 px rings and 0.1/0.2/0.3/0.4 weights (identical radial moments) as the old
+    // 3x8 kernel, but 4 taps per ring with each ring rotated (0, 45, 22.5 deg) so the union still
+    // covers 12 directions at half the full-res texture fetches.
+    let axes = array<vec2<f32>, 4>(
+        vec2<f32>(1.0, 0.0), vec2<f32>(0.0, 1.0), vec2<f32>(-1.0, 0.0), vec2<f32>(0.0, -1.0),
+    );
+    let ring_rot = array<vec2<f32>, 3>(
+        vec2<f32>(1.0, 0.0), vec2<f32>(0.707107, 0.707107), vec2<f32>(0.923880, 0.382683),
     );
     let radii = array<f32, 3>(4.0, 12.0, 28.0);
     let weights = array<f32, 3>(0.2, 0.3, 0.4);
@@ -152,14 +156,28 @@ fn local_contrast_log_blur(uv: vec2<f32>, center: f32) -> f32 {
     let uv_max = post.aperture.zw - inset;
     var blur = center * 0.1;
     for (var ring = 0u; ring < 3u; ring += 1u) {
+        let c = ring_rot[ring];
         var sum = 0.0;
-        for (var d = 0u; d < 8u; d += 1u) {
-            let tap_uv = clamp(uv + directions[d] * radii[ring] * texel, uv_min, uv_max);
+        for (var d = 0u; d < 4u; d += 1u) {
+            let a = axes[d];
+            let dir = vec2<f32>(a.x * c.x - a.y * c.y, a.x * c.y + a.y * c.x);
+            let tap_uv = clamp(uv + dir * radii[ring] * texel, uv_min, uv_max);
             sum += log_luma(textureSampleLevel(hdr_tex, hdr_sampler, tap_uv, 0.0).rgb);
         }
-        blur += sum * (weights[ring] / 8.0);
+        blur += sum * (weights[ring] / 4.0);
     }
     return blur;
+}
+
+// Valve-style screen-space triangular dither (Vlachos, "Advanced VR Rendering", GDC 2015) applied in
+// display code space right before 8-bit quantization. Interleaved gradient noise plus an independent
+// hash sum to a zero-mean triangular PDF strictly inside (-0.5, +0.5) LSB, so exact black/white still
+// quantize to 0/255 and mean luminance is unchanged. Spatial-only (no time term) for repeatable frames.
+fn screen_space_dither(pix: vec2<f32>) -> f32 {
+    let p = floor(pix);
+    let ign = fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+    let hash = fract(sin(dot(p, vec2<f32>(12.9898, 78.233))) * 43758.5453);
+    return (ign + hash - 1.0) * (0.49 / 255.0);
 }
 
 // Animated hash grain in [-0.5, 0.5].
@@ -242,5 +260,7 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     let final_rgb = pow(max(display, vec3<f32>(0.0)), vec3<f32>(comp.misc.z));
-    return vec4<f32>(clamp(final_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+    // effects.w = dither strength (1 = +/-0.49 LSB triangular, 0 = off); neutral across channels.
+    let dithered = final_rgb + vec3<f32>(screen_space_dither(in.pos.xy) * comp.effects.w);
+    return vec4<f32>(clamp(dithered, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
 }

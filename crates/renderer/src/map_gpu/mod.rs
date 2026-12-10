@@ -7,6 +7,7 @@ mod dynamic_props;
 pub(crate) mod prop_motion;
 pub(crate) mod sky_camera;
 mod textures;
+mod mega_buffers;
 mod upload;
 mod vertices;
 
@@ -52,6 +53,10 @@ pub struct GpuBatch {
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
+    /// First index of this batch inside `index_buffer` (shared mega buffer for static map geometry).
+    pub first_index: u32,
+    /// Vertex offset added to every index (shared mega buffer for static map geometry).
+    pub base_vertex: i32,
     pub material: GpuMapMaterialExtended,
 }
 
@@ -143,6 +148,8 @@ pub struct GpuMapScene {
     pub has_water: bool,
     /// World-space AABBs of water-surface batches (eye-submersion test for POV screen FX).
     pub water_bounds: Vec<(Vec3, Vec3)>,
+    /// True when any water AABB intersects the current camera frustum (refreshed every cull).
+    pub water_in_view: bool,
     pub upload_ms: f64,
 }
 
@@ -210,6 +217,23 @@ impl GpuMapScene {
                     resource: wgpu::BindingResource::Sampler(&self.samp_clamp),
                 },
             ],
+        })
+    }
+}
+
+impl GpuMapScene {
+    /// Conservative frustum test of the water AABBs (padded for wave displacement / TAA jitter).
+    pub fn water_intersects_frustum(&self, view_proj: glam::Mat4) -> bool {
+        const PAD: f32 = 32.0;
+        let planes = crate::map_lighting_gpu::extract_frustum_planes(view_proj);
+        self.water_bounds.iter().any(|(bmin, bmax)| {
+            let (lo, hi) = (*bmin - Vec3::splat(PAD), *bmax + Vec3::splat(PAD));
+            planes.iter().all(|p| {
+                let x = if p.x >= 0.0 { hi.x } else { lo.x };
+                let y = if p.y >= 0.0 { hi.y } else { lo.y };
+                let z = if p.z >= 0.0 { hi.z } else { lo.z };
+                p.x * x + p.y * y + p.z * z + p.w >= 0.0
+            })
         })
     }
 }

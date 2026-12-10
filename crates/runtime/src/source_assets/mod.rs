@@ -8,7 +8,7 @@ mod tests;
 use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Weak},
 };
 
 use async_trait::async_trait;
@@ -25,7 +25,6 @@ use radar::{extract_radar_overview, installation_root_from_executable, map_sourc
 
 const MAXIMUM_CACHED_RADARS: usize = 16;
 const MAXIMUM_RADAR_CACHE_BYTES: usize = 64 * 1024 * 1024;
-const MAXIMUM_CACHED_NATIVE_MAPS: usize = 2;
 
 #[derive(Debug)]
 struct CachedCameraGeometry {
@@ -40,10 +39,12 @@ struct AssetStoreCache {
     radars: HashMap<String, RadarOverviewData>,
     radar_order: VecDeque<String>,
     radar_bytes: usize,
-    native_maps: HashMap<String, Arc<NativeMapScene>>,
-    native_map_order: VecDeque<String>,
-    native_actor_pack: Option<Arc<NativeActorPack>>,
-    native_utility_sprites: Option<Arc<NativeUtilitySprites>>,
+    /// Weak handles only: a ~1.2 GiB [`NativeMapScene`] lives exactly as long as some caller (GPU
+    /// upload, disk-cache writer) still holds its `Arc`, so concurrent loads share one allocation and
+    /// the CPU copy is freed the moment the upload finishes. Revisits reload from `native_cache`.
+    native_maps: HashMap<String, Weak<NativeMapScene>>,
+    native_actor_pack: Weak<NativeActorPack>,
+    native_utility_sprites: Weak<NativeUtilitySprites>,
 }
 
 #[derive(Debug, Clone)]
@@ -78,8 +79,8 @@ impl RuntimeSourceAssetPort {
 
     /// Assembles a map directly from its locally installed CS2 VPK archives into a cached
     /// in-memory [`NativeMapScene`] for the native `wgpu` renderer (zero serialization).
-    /// Retains the most recent 2 maps in memory and invalidates automatically if the CS2
-    /// installation root changes.
+    /// Only weakly cached: concurrent callers share a live scene, and once every `Arc` is dropped
+    /// (after GPU upload) the CPU copy is released; invalidated if the CS2 installation root changes.
     ///
     /// # Errors
     /// Fails when the CS2 installation or map VPK packages cannot be opened or decoded.
@@ -120,8 +121,7 @@ impl RuntimeSourceAssetPort {
         if let Some((cache_path, fp)) = miss_persist {
             native_cache::spawn_save_cached(cache_path, fp, Arc::clone(&scene), "map");
         }
-        self.cache_native_map(cache_key, &store, Arc::clone(&scene))
-            .await;
+        self.cache_native_map(cache_key, &store, &scene).await;
         Ok(scene)
     }
 
@@ -160,8 +160,7 @@ impl RuntimeSourceAssetPort {
         if let Some((cache_path, fp)) = miss_persist {
             native_cache::spawn_save_cached(cache_path, fp, Arc::clone(&pack), "actors");
         }
-        self.cache_native_actor_pack(&store, Arc::clone(&pack))
-            .await;
+        self.cache_native_actor_pack(&store, &pack).await;
         Ok(pack)
     }
 
@@ -212,8 +211,7 @@ impl RuntimeSourceAssetPort {
         if let Some((cache_path, fp)) = miss_persist {
             native_cache::spawn_save_cached(cache_path, fp, Arc::clone(&sprites), "sprites");
         }
-        self.cache_native_utility_sprites(&store, Arc::clone(&sprites))
-            .await;
+        self.cache_native_utility_sprites(&store, &sprites).await;
         Ok(sprites)
     }
 
@@ -313,27 +311,20 @@ impl RuntimeSourceAssetPort {
         cache.radar_order.clear();
         cache.radar_bytes = 0;
         cache.native_maps.clear();
-        cache.native_map_order.clear();
-        cache.native_actor_pack = None;
-        cache.native_utility_sprites = None;
+        cache.native_actor_pack = Weak::new();
+        cache.native_utility_sprites = Weak::new();
         Ok(store)
     }
 
     async fn cached_native_map(&self, map_name: &str) -> Option<Arc<NativeMapScene>> {
-        let mut cache = self.cache.write().await;
-        let scene = cache.native_maps.get(map_name).cloned()?;
-        cache
-            .native_map_order
-            .retain(|candidate| candidate != map_name);
-        cache.native_map_order.push_back(map_name.to_owned());
-        Some(scene)
+        self.cache.read().await.native_maps.get(map_name)?.upgrade()
     }
 
     async fn cache_native_map(
         &self,
         map_name: String,
         store: &Arc<Cs2AssetStore>,
-        scene: Arc<NativeMapScene>,
+        scene: &Arc<NativeMapScene>,
     ) {
         let mut cache = self.cache.write().await;
         if cache
@@ -343,27 +334,18 @@ impl RuntimeSourceAssetPort {
         {
             return;
         }
-        cache
-            .native_map_order
-            .retain(|candidate| candidate != &map_name);
-        while cache.native_maps.len() >= MAXIMUM_CACHED_NATIVE_MAPS {
-            let Some(oldest) = cache.native_map_order.pop_front() else {
-                break;
-            };
-            cache.native_maps.remove(&oldest);
-        }
-        cache.native_map_order.push_back(map_name.clone());
-        cache.native_maps.insert(map_name, scene);
+        cache.native_maps.retain(|_, live| live.strong_count() > 0);
+        cache.native_maps.insert(map_name, Arc::downgrade(scene));
     }
 
     async fn cached_native_actor_pack(&self) -> Option<Arc<NativeActorPack>> {
-        self.cache.read().await.native_actor_pack.clone()
+        self.cache.read().await.native_actor_pack.upgrade()
     }
 
     async fn cache_native_actor_pack(
         &self,
         store: &Arc<Cs2AssetStore>,
-        pack: Arc<NativeActorPack>,
+        pack: &Arc<NativeActorPack>,
     ) {
         let mut cache = self.cache.write().await;
         if cache
@@ -373,17 +355,17 @@ impl RuntimeSourceAssetPort {
         {
             return;
         }
-        cache.native_actor_pack = Some(pack);
+        cache.native_actor_pack = Arc::downgrade(pack);
     }
 
     async fn cached_native_utility_sprites(&self) -> Option<Arc<NativeUtilitySprites>> {
-        self.cache.read().await.native_utility_sprites.clone()
+        self.cache.read().await.native_utility_sprites.upgrade()
     }
 
     async fn cache_native_utility_sprites(
         &self,
         store: &Arc<Cs2AssetStore>,
-        sprites: Arc<NativeUtilitySprites>,
+        sprites: &Arc<NativeUtilitySprites>,
     ) {
         let mut cache = self.cache.write().await;
         if cache
@@ -393,7 +375,7 @@ impl RuntimeSourceAssetPort {
         {
             return;
         }
-        cache.native_utility_sprites = Some(sprites);
+        cache.native_utility_sprites = Arc::downgrade(sprites);
     }
 
     async fn cached_radar(&self, map_name: &str) -> Option<RadarOverviewData> {

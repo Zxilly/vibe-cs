@@ -35,6 +35,8 @@ mod tests_gamma_bloom;
 mod tests_sao;
 #[cfg(test)]
 mod tests_vpost_effects;
+#[cfg(test)]
+mod tests_dither;
 
 use std::sync::Arc;
 
@@ -92,7 +94,7 @@ pub(super) struct CompositeUniforms {
     pub(super) fade_color: [f32; 4],
     /// `[vignette_start, vignette_end, vignette_strength, grain_strength]`
     pub(super) vignette: [f32; 4],
-    /// `[local_contrast, chromatic_aberration, grain_time, 0]`
+    /// `[local_contrast, chromatic_aberration, grain_time, dither_strength]`
     pub(super) effects: [f32; 4],
 }
 
@@ -250,6 +252,8 @@ pub struct PostProcessStack {
     comp_g1_buf: wgpu::Buffer,
     /// Seconds of animated film grain, wrapped to keep the hash precise.
     grain_time: f32,
+    /// Screen-space triangular dither strength before 8-bit quantization (1 = on, 0 = off).
+    dither_strength: f32,
 
     sao_targets: [sao::SaoSlot; 2],
 
@@ -293,6 +297,11 @@ impl PostProcessStack {
     /// Returns the configured display gamma (defaults to `2.2`).
     pub const fn full_screen_gamma(&self) -> f32 {
         self.full_screen_gamma
+    }
+
+    /// Enables or disables the Valve-style +/-0.5 LSB screen-space dither in the final composite.
+    pub const fn set_dither_enabled(&mut self, enabled: bool) {
+        self.dither_strength = if enabled { 1.0 } else { 0.0 };
     }
 
     /// Returns the quarter-resolution target dimensions `(w, h)` matching CS2's isolated

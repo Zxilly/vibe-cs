@@ -266,6 +266,11 @@ impl GpuMapScene {
         let mut has_water = false;
         let mut water_bounds = Vec::new();
 
+        let world_mega = super::mega_buffers::MegaBuffers::build(
+            device,
+            "map-world",
+            scene.batches.iter().zip(packed_world.iter()).map(|(b, (v, _, _))| (v.as_slice(), b.indices.as_slice())),
+        );
         for (batch_index, (batch, (verts, bmin, bmax))) in
             scene.batches.iter().zip(packed_world).enumerate()
         {
@@ -291,16 +296,7 @@ impl GpuMapScene {
                     has_water = true;
                     water_bounds.push((bmin, bmax));
                 }
-                let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("map-batch-vb"),
-                    contents: bytemuck::cast_slice(&verts),
-                    usage: wgpu::BufferUsages::VERTEX,
-                });
-                let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("map-batch-ib"),
-                    contents: bytemuck::cast_slice(&batch.indices),
-                    usage: wgpu::BufferUsages::INDEX,
-                });
+                let (vertex_buffer, index_buffer, first_index, base_vertex) = world_mega.slot(batch_index);
                 world_batches.push(GpuBatch {
                     batch_index,
                     order: batch.order,
@@ -308,6 +304,8 @@ impl GpuMapScene {
                     vertex_buffer,
                     index_buffer,
                     index_count: batch.indices.len() as u32,
+                    first_index,
+                    base_vertex,
                     material,
                 });
             }
@@ -324,6 +322,11 @@ impl GpuMapScene {
         let mut sky_ref_world = None;
         if let Some(sky) = &scene.sky {
             sky_ref_world = Some((source_to_world(sky.reference), sky.camera));
+            let sky_mega = super::mega_buffers::MegaBuffers::build(
+                device,
+                "map-sky",
+                sky.batches.iter().zip(packed_sky.iter()).map(|(b, (v, _, _))| (v.as_slice(), b.indices.as_slice())),
+            );
             for (batch_index, (batch, (verts, _, _))) in
                 sky.batches.iter().zip(packed_sky).enumerate()
             {
@@ -343,18 +346,7 @@ impl GpuMapScene {
                         &mut tex_cache,
                         &mut vol_cache,
                     );
-                    let vertex_buffer =
-                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("sky-batch-vb"),
-                            contents: bytemuck::cast_slice(&verts),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        });
-                    let index_buffer =
-                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("sky-batch-ib"),
-                            contents: bytemuck::cast_slice(&batch.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
+                    let (vertex_buffer, index_buffer, first_index, base_vertex) = sky_mega.slot(batch_index);
                     sky_batches.push(GpuBatch {
                         batch_index,
                         order: batch.order,
@@ -362,6 +354,8 @@ impl GpuMapScene {
                         vertex_buffer,
                         index_buffer,
                         index_count: batch.indices.len() as u32,
+                        first_index,
+                        base_vertex,
                         material,
                     });
                 }
@@ -475,6 +469,7 @@ impl GpuMapScene {
             dynamic_props,
             has_water,
             water_bounds,
+            water_in_view: has_water,
             upload_ms,
         }
     }

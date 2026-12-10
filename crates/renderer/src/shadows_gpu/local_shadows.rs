@@ -104,6 +104,8 @@ pub(super) fn draw_map_shadow_batches<'a>(
     batches: &'a [GpuBatch],
 ) {
     let mut current_cutout: Option<bool> = None;
+    let mut bound_vb: Option<&wgpu::Buffer> = None;
+    let mut bound_ib: Option<&wgpu::Buffer> = None;
     for batch in batches {
         if batch.overlay || batch.index_count == 0 {
             continue;
@@ -131,9 +133,19 @@ pub(super) fn draw_map_shadow_batches<'a>(
             current_cutout = Some(is_cutout);
         }
         pass.set_bind_group(1, &batch.material.bind_group, &[]);
-        pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
-        pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        pass.draw_indexed(0..batch.index_count, 0, 0..1);
+        if bound_vb != Some(&batch.vertex_buffer) {
+            pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
+            bound_vb = Some(&batch.vertex_buffer);
+        }
+        if bound_ib != Some(&batch.index_buffer) {
+            pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            bound_ib = Some(&batch.index_buffer);
+        }
+        pass.draw_indexed(
+            batch.first_index..batch.first_index + batch.index_count,
+            batch.base_vertex,
+            0..1,
+        );
     }
 }
 

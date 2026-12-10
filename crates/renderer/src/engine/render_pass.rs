@@ -2,8 +2,7 @@
 
 use crate::{
     actor_cosmetics_gpu::ActorPbrPipelines,
-    map_gpu::{DrawBucket, GpuBatch, is_opaque_or_cutout_bucket},
-    map_lighting_gpu::{BatchVisibilityResult, ExtendedDrawBucket, MapFullSampledPipelines},
+    map_lighting_gpu::BatchVisibilityResult,
     post_gpu::SaoLayer,
     shadows_gpu::ShadowCosmeticDraw,
 };
@@ -15,11 +14,14 @@ use super::{
     uniforms_stage::FrameDrawPrep,
 };
 
+pub(super) use super::batch_draw::draw_extended_batch_list;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchFilter {
     All,
     OpaqueDepthPrepass,
     OpaqueAndCutout,
+    OpaqueAndCutoutPrepassed,
     WaterOnly,
     TransparentNonWater,
 }
@@ -63,7 +65,7 @@ impl NativeSceneEngine {
             .as_ref()
             .map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
         let shadow_bg = self.shadows.bind_group();
-        let has_water = self.map.as_ref().is_some_and(|m| m.has_water);
+        let has_water = self.map.as_ref().is_some_and(|m| m.has_water && m.water_in_view);
 
         let session = self.sessions.get(viewport_id).expect("session exists");
         let targets = session
@@ -201,6 +203,11 @@ impl NativeSceneEngine {
             );
             pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
+            let opaque_filter = if run_depth_prepass {
+                BatchFilter::OpaqueAndCutoutPrepassed
+            } else {
+                BatchFilter::OpaqueAndCutout
+            };
             if let Some(map) = &self.map {
                 draw_extended_batch_list(
                     &mut pass,
@@ -210,7 +217,7 @@ impl NativeSceneEngine {
                     opaque_lighting_bg,
                     &map.world_batches,
                     Some(world_vis_ranges),
-                    BatchFilter::OpaqueAndCutout,
+                    opaque_filter,
                 );
                 for prop in &map.dynamic_props {
                     if prop.visible {
@@ -222,7 +229,7 @@ impl NativeSceneEngine {
                             opaque_lighting_bg,
                             &prop.batches,
                             None,
-                            BatchFilter::OpaqueAndCutout,
+                            opaque_filter,
                         );
                     }
                 }
@@ -319,98 +326,6 @@ impl NativeSceneEngine {
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_extended_batch_list<'a>(
-    pass: &mut wgpu::RenderPass<'a>,
-    pipelines: &'a MapFullSampledPipelines,
-    frame_bg: &'a wgpu::BindGroup,
-    lighting_bg: &'a wgpu::BindGroup,
-    shadow_bg: &'a wgpu::BindGroup,
-    batches: &'a [GpuBatch],
-    visibility: Option<&'a [BatchVisibilityResult]>,
-    filter: BatchFilter,
-) {
-    let mut current_pipeline = None;
-    for batch in batches {
-        let bucket = batch.material.bucket;
-        let include = match filter {
-            BatchFilter::All => true,
-            BatchFilter::OpaqueDepthPrepass => matches!(
-                bucket,
-                ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront | DrawBucket::OpaqueDouble)
-            ),
-            BatchFilter::OpaqueAndCutout => is_opaque_or_cutout_bucket(bucket),
-            BatchFilter::WaterOnly => bucket == ExtendedDrawBucket::Water,
-            BatchFilter::TransparentNonWater => {
-                !is_opaque_or_cutout_bucket(bucket) && bucket != ExtendedDrawBucket::Water
-            }
-        };
-        if !include {
-            continue;
-        }
-        let vis_entry = visibility.and_then(|v| v.get(batch.batch_index));
-        if let Some(vis) = vis_entry
-            && (!vis.visible || vis.index_ranges.is_empty())
-        {
-            continue;
-        }
-
-        let pipeline_key = (bucket, batch.overlay && filter != BatchFilter::OpaqueDepthPrepass);
-        if current_pipeline != Some(pipeline_key) {
-            let pipeline = if filter == BatchFilter::OpaqueDepthPrepass {
-                match bucket {
-                    ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => {
-                        &pipelines.depth_prepass_double
-                    }
-                    _ => &pipelines.depth_prepass_front,
-                }
-            } else {
-                let (world, overlay) = match bucket {
-                    ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront) => {
-                        (&pipelines.opaque_front, &pipelines.overlay.opaque_front)
-                    }
-                    ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => {
-                        (&pipelines.opaque_double, &pipelines.overlay.opaque_double)
-                    }
-                    ExtendedDrawBucket::Standard(DrawBucket::CutoutFront) => {
-                        (&pipelines.cutout_front, &pipelines.overlay.cutout_front)
-                    }
-                    ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble) => {
-                        (&pipelines.cutout_double, &pipelines.overlay.cutout_double)
-                    }
-                    ExtendedDrawBucket::CutoutA2CFront => (&pipelines.cutout_a2c_front, &pipelines.overlay.cutout_a2c_front),
-                    ExtendedDrawBucket::CutoutA2CDouble => (&pipelines.cutout_a2c_double, &pipelines.overlay.cutout_a2c_double),
-                    ExtendedDrawBucket::Water => (&pipelines.water, &pipelines.overlay.water),
-                    ExtendedDrawBucket::Glass => (&pipelines.glass, &pipelines.overlay.glass),
-                    ExtendedDrawBucket::Standard(DrawBucket::Blend) => (&pipelines.blend, &pipelines.overlay.blend),
-                    ExtendedDrawBucket::Standard(DrawBucket::Additive) => (&pipelines.additive, &pipelines.overlay.additive),
-                    ExtendedDrawBucket::Standard(DrawBucket::Multiply) => (&pipelines.multiply, &pipelines.overlay.multiply),
-                    ExtendedDrawBucket::Standard(DrawBucket::Mod2x) => (&pipelines.mod2x, &pipelines.overlay.mod2x),
-                };
-                if batch.overlay { overlay } else { world }
-            };
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, frame_bg, &[]);
-            pass.set_bind_group(2, lighting_bg, &[]);
-            pass.set_bind_group(3, shadow_bg, &[]);
-            current_pipeline = Some(pipeline_key);
-        }
-
-        pass.set_bind_group(1, &batch.material.bind_group, &[]);
-        pass.set_vertex_buffer(0, batch.vertex_buffer.slice(..));
-        pass.set_index_buffer(batch.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-        if let Some(vis) = vis_entry {
-            for range in &vis.index_ranges {
-                if range.end <= batch.index_count && range.start < range.end {
-                    pass.draw_indexed(range.clone(), 0, 0..1);
-                }
-            }
-        } else {
-            pass.draw_indexed(0..batch.index_count, 0, 0..1);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_cosmetic_actors<'a>(
     pass: &mut wgpu::RenderPass<'a>,
     pipelines: &'a ActorPbrPipelines,
@@ -424,6 +339,7 @@ pub(super) fn draw_cosmetic_actors<'a>(
     pass.set_bind_group(0, frame_bg, &[]);
     pass.set_bind_group(1, probes_bg, &[]);
     pass.set_bind_group(3, shadow_bg, &[]);
+    let mut current_pipeline_ptr: Option<*const wgpu::RenderPipeline> = None;
     for queued in draws {
         let model = queued.model;
         pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
@@ -434,7 +350,12 @@ pub(super) fn draw_cosmetic_actors<'a>(
             if is_trans != transparent_pass {
                 continue;
             }
-            pass.set_pipeline(pipelines.select_pipeline(samples, draw, false));
+            let pipeline = pipelines.select_pipeline(samples, draw, false);
+            let pipeline_ptr = std::ptr::from_ref(pipeline);
+            if current_pipeline_ptr != Some(pipeline_ptr) {
+                pass.set_pipeline(pipeline);
+                current_pipeline_ptr = Some(pipeline_ptr);
+            }
             pass.set_bind_group(2, &draw.material_bg, &[]);
             pass.draw_indexed(
                 draw.first_index..draw.first_index + draw.index_count,

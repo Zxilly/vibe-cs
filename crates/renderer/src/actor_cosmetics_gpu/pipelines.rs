@@ -38,6 +38,13 @@ impl ActorPbrPipelines {
     /// Compiles `shaders/actor_pbr.wgsl` + `SHADOW_SAMPLE_WGSL` and builds all actor & viewmodel
     /// self-shadow pipelines.
     pub fn new(gpu: &GpuContext, shadow_bgl: &wgpu::BindGroupLayout) -> Self {
+        let mut set = Self::new_uncompiled(gpu, shadow_bgl);
+        set.ensure_variant(gpu, gpu.sample_count);
+        set
+    }
+
+    /// Builds the shader, layouts and IBL fallbacks only; MSAA variants compile on demand.
+    pub(crate) fn new_uncompiled(gpu: &GpuContext, shadow_bgl: &wgpu::BindGroupLayout) -> Self {
         let device = &gpu.device;
         let shader_src = format!(
             "{}\n{}",
@@ -260,7 +267,7 @@ impl ActorPbrPipelines {
 
         let active_ibl = ActorIblResources::fallback(device, &gpu.queue);
 
-        let mut set = Self {
+        Self {
             frame_bgl,
             probes_bgl,
             lighting_bgl,
@@ -271,9 +278,7 @@ impl ActorPbrPipelines {
             pipeline_layout,
             depth_pl,
             variants: HashMap::new(),
-        };
-        set.ensure_variant(gpu, gpu.sample_count);
-        set
+        }
     }
 
     /// Returns the active map BRDF LUT + local parallax IBL resources (or 1脳1 fallbacks).
@@ -307,10 +312,21 @@ impl ActorPbrPipelines {
 
     pub fn ensure_variant(&mut self, gpu: &GpuContext, samples: u32) {
         let resolved = gpu.resolve_sample_count(samples);
-        if self.variants.contains_key(&resolved) {
-            return;
+        if let Some(variant) = self.compile_variant_if_missing(gpu, resolved) {
+            self.insert_variant(resolved, variant);
         }
-        let variant = self.compile_variant(gpu, resolved);
+    }
+
+    /// Compiles the variant for an already-resolved sample count unless it already exists.
+    pub(crate) fn compile_variant_if_missing(
+        &self,
+        gpu: &GpuContext,
+        resolved: u32,
+    ) -> Option<ActorPbrVariant> {
+        (!self.variants.contains_key(&resolved)).then(|| self.compile_variant(gpu, resolved))
+    }
+
+    pub(crate) fn insert_variant(&mut self, resolved: u32, variant: ActorPbrVariant) {
         self.variants.insert(resolved, variant);
     }
 

@@ -69,6 +69,8 @@ pub(super) fn upload_dynamic_props(
                         vertex_buffer,
                         index_buffer,
                         index_count: batch.indices.len() as u32,
+                        first_index: 0,
+                        base_vertex: 0,
                         material,
                     });
                 }

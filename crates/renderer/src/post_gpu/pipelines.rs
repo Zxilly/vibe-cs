@@ -376,6 +376,7 @@ impl PostProcessStack {
             post_g0_buf,
             comp_g1_buf,
             grain_time: 0.0,
+            dither_strength: 1.0,
             cmaa2: super::cmaa2::Cmaa2Pass::new(device, output_format),
             sao_targets: Default::default(),
             targets: None,

@@ -302,6 +302,8 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         vertex_buffer: vb,
         index_buffer: ib,
         index_count: 6,
+        first_index: 0,
+        base_vertex: 0,
         material: GpuMapMaterialExtended {
             bucket: ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble),
             uniform_buf: u_buf,

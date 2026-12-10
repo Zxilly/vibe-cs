@@ -404,12 +404,16 @@ impl MapVisibilityCuller {
     }
 }
 
+const MAX_COALESCE_GAP_INDICES: u32 = 96;
+
 fn append_merged_range(ranges: &mut Vec<Range<u32>>, start: u32, end: u32) {
     if start >= end {
         return;
     }
+    // Bridge tiny culled gaps (<= 32 triangles): one larger draw beats many tiny draws.
     if let Some(last) = ranges.last_mut()
-        && last.end == start
+        && last.end <= start
+        && start - last.end <= MAX_COALESCE_GAP_INDICES
     {
         last.end = end;
     } else {

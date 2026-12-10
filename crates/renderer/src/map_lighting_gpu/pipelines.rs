@@ -9,8 +9,12 @@ use crate::gpu::GpuContext;
 pub struct MapFullSampledPipelines {
     pub depth_prepass_front: wgpu::RenderPipeline,
     pub depth_prepass_double: wgpu::RenderPipeline,
+    pub depth_prepass_cutout_front: wgpu::RenderPipeline,
+    pub depth_prepass_cutout_double: wgpu::RenderPipeline,
     pub opaque_front: wgpu::RenderPipeline,
     pub opaque_double: wgpu::RenderPipeline,
+    pub opaque_front_prepassed: wgpu::RenderPipeline,
+    pub opaque_double_prepassed: wgpu::RenderPipeline,
     pub cutout_front: wgpu::RenderPipeline,
     pub cutout_double: wgpu::RenderPipeline,
     pub cutout_a2c_front: wgpu::RenderPipeline,
@@ -75,6 +79,13 @@ impl std::fmt::Debug for MapFullPipelines {
 
 impl MapFullPipelines {
     pub fn new(gpu: &GpuContext, shadow_bgl: &wgpu::BindGroupLayout) -> Self {
+        let mut pipelines = Self::new_uncompiled(gpu, shadow_bgl);
+        pipelines.ensure_variant(gpu, gpu.sample_count);
+        pipelines
+    }
+
+    /// Builds shaders, bind-group and pipeline layouts only; MSAA variants compile on demand.
+    pub(crate) fn new_uncompiled(gpu: &GpuContext, shadow_bgl: &wgpu::BindGroupLayout) -> Self {
         let device = &gpu.device;
 
         let map_full_src = format!(
@@ -262,7 +273,7 @@ impl MapFullPipelines {
                 immediate_size: 0,
             });
 
-        let mut pipelines = Self {
+        Self {
             frame_bgl,
             material_bgl,
             lighting_bgl,
@@ -276,8 +287,6 @@ impl MapFullPipelines {
             rope_pl,
             ambient_particle_pl,
             variants: HashMap::new(),
-        };
-        pipelines.ensure_variant(gpu, gpu.sample_count);
-        pipelines
+        }
     }
 }

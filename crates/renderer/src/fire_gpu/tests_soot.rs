@@ -55,3 +55,20 @@ fn fire_wgsl_soot_branch_is_premultiplied_and_parses() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
     let _fire = GroundFireSystem::new_procedural(&gpu, 1);
 }
+
+#[test]
+fn soot_spritecard_lighting_matches_valve_constants() {
+    use super::gpu_types::FireFrameUniforms;
+    use super::render::{spritecard_ambient, SOOT_DIFFUSE_AMOUNT};
+    // molotov_groundfire_endcap_groundsmoke C_OP_RenderSprites m_flDiffuseAmount.
+    assert!((SOOT_DIFFUSE_AMOUNT - 0.15).abs() < f32::EPSILON);
+    // Exact 6-axis (1/6 weight) average of the hemisphere ambient mix(ground, sky, n.y*0.5+0.5).
+    let sky = glam::Vec3::new(0.4, 0.5, 0.6);
+    let ground = glam::Vec3::new(0.1, 0.08, 0.06);
+    let hemi = |n: glam::Vec3| ground.lerp(sky, n.y * 0.5 + 0.5);
+    let axes = [glam::Vec3::X, glam::Vec3::Y, glam::Vec3::Z];
+    let avg = axes.iter().map(|a| hemi(*a) + hemi(-*a)).sum::<glam::Vec3>() / 6.0;
+    assert!((spritecard_ambient(sky, ground) - avg).abs().max_element() < 1e-6);
+    // Frame uniform grew by exactly the two spritecard vec4s.
+    assert_eq!(std::mem::size_of::<FireFrameUniforms>(), 2 * 64 + 7 * 16);
+}

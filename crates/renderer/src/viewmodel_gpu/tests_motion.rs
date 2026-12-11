@@ -116,7 +116,8 @@ fn pov_muzzle_flash_light_is_short_lived_warm_and_pulled_toward_eye() {
     let muzzle = Vec3::new(30.0, 60.0, 0.0);
     let eye = Vec3::new(0.0, 64.0, 0.0);
     let light = pov_muzzle_flash_light(muzzle, eye, 0.005, false, false).expect("fresh shot lights");
-    assert!(light.intensity > 4.0 && light.radius >= 100.0);
+    // uweapon_muzflsh_fakelight radius 160 x m_flRadiusMultiplier 0.5.
+    assert!(light.intensity > 4.0 && (light.radius - 80.0).abs() < 1e-6);
     assert!(light.color.x > light.color.y && light.color.y > light.color.z, "warm");
     assert!(light.position.distance(eye) < muzzle.distance(eye));
     let sniper = pov_muzzle_flash_light(muzzle, eye, 0.005, false, true).expect("bolt action");
@@ -160,4 +161,17 @@ fn pov_molotov_wick_light_and_viewmodel_branch_crossfade() {
     }];
     blend.apply(Some(7), "draw", 1.04, &mut switched, 0.1);
     assert!((switched[0].translation[0] - 20.0).abs() < 1e-4);
+}
+
+#[test]
+fn muzzle_fakelight_matches_vpk_values() {
+    use crate::shadows_gpu::DynamicPointLight;
+    let p = Vec3::ZERO;
+    let l = DynamicPointLight::muzzle_flash(p, 0.0, false, false).expect("lit at t=0");
+    assert!((l.radius - 80.0).abs() < 1e-6);
+    let srgb = |c: f32| ((c / 255.0 + 0.055) / 1.055).powf(2.4);
+    let want = Vec3::new(srgb(226.0), srgb(125.0), srgb(37.0));
+    assert!((l.color - want).abs().max_element() < 1e-4);
+    assert!(DynamicPointLight::muzzle_flash(p, 0.049, false, false).is_some());
+    assert!(DynamicPointLight::muzzle_flash(p, 0.05, false, false).is_none());
 }

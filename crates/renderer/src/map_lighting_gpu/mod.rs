@@ -50,6 +50,8 @@ mod tests_surface_detail;
 mod tests_world_blend;
 #[cfg(test)]
 mod tests_water_ssr;
+#[cfg(test)]
+mod tests_wetness;
 mod uniforms;
 mod visibility;
 

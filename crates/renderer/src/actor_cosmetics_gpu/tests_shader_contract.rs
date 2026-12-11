@@ -114,3 +114,28 @@ fn actor_pbr_wgsl_parses_and_validates_with_naga() {
         .validate(&module)
         .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
 }
+
+#[test]
+fn sun_visibility_and_cloth_lobe_match_official_csgo_character_ps() {
+    // Wave 9C-1: csgo_character/csgo_weapon PS (VRF-decompiled) use Schlick-Smith k = (r+1)^2/8.
+    let vis = section(ACTOR_PBR, "fn ggx_visibility(", "fn direct_cloth_lobe(");
+    assert!(vis.contains("(roughness + 1.0) * (roughness + 1.0) * 0.125"));
+    assert!(vis.contains("mix(ndotl, 1.0, k) * mix(ndotv, 1.0, k)"));
+    // g_bClothShading lobe: no V_Neubelt clamp, official 0.124999918 scale and NdotV + 0.001 bias.
+    let cloth = section(ACTOR_PBR, "fn direct_cloth_lobe(", "fn sticker_fit(");
+    assert!(cloth.contains("0.124999918 * ndotl"));
+    assert!(cloth.contains("ndotv + 0.001"));
+    assert!(!cloth.contains("0.00001532"));
+    assert!(ACTOR_PBR.contains("dot(roughness_axes, vec2<f32>(0.5))"));
+}
+
+#[test]
+fn skin_sss_matches_official_csgo_character_sss_combo() {
+    // w9c1_csgo_character_sss_vrf.vfx:900-913: soft normal is the normal-map normal, falloff U uses it,
+    // and g_vNormalSoftness never softens probe irradiance.
+    assert!(ACTOR_PBR.contains("let sss_n = shade_n;"));
+    assert!(ACTOR_PBR.contains("let soft_nol = dot(sss_n, sun_dir);"));
+    assert!(!ACTOR_PBR.contains("mix(shade_n, geom_n"));
+    assert!(!ACTOR_PBR.contains("let soft = mat.skin_params.xyz * skin_mask;"));
+    assert!(ACTOR_PBR.contains("falloff * 0.5 - vec3<f32>(0.25)"));
+}

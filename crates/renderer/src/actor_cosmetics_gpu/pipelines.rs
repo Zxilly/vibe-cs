@@ -206,7 +206,7 @@ impl ActorPbrPipelines {
                     },
                     count: None,
                 }, // ibl_probes
-                tex2d(18), // self_illum_mask (`g_tSelfIllumMask`, linear)
+                tex2d(18), // self_illum_mask (`g_tSelfIllumMask`, SrgbRead(true))
                 tex2d(19), // detail (`g_tDetail`, sampled encoded like the world path)
             ],
         });

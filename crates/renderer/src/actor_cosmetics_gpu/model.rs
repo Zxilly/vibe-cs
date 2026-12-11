@@ -184,11 +184,11 @@ impl GpuCosmeticModel {
 
             let mut uniforms = ActorPbrMaterialUniforms::default();
             let mut flags = 0u32;
-            // `g_tSelfIllumMask` is linear data; with no authored mask the emission is unmasked.
+            // `g_tSelfIllumMask` is `SrgbRead(true)` (w9a_csgo_complex_vrf.vfx:426); no mask = unmasked.
             let self_illum_mask_view = mat
                 .self_illum
                 .and_then(|si| si.mask)
-                .and_then(|i| get_tex(i, false))
+                .and_then(|i| get_tex(i, true))
                 .unwrap_or_else(|| fallbacks.white_view.clone());
             // `g_tDetail` stays encoded (srgb = false), matching the world Mod2X detail path.
             let detail_tex = mat

@@ -50,6 +50,8 @@ struct FireFrameUniforms {
     viewport_rect: vec4<f32>,    // x = vp_x, y = vp_y, z = vp_w, w = vp_h
     clip_plane: vec4<f32>,       // cutaway clip plane
     molotov_radiance: vec4<f32>, // x = warm_direct, y = warm_bloom, z = gas_direct, w = gas_bloom
+    sprite_sun: vec4<f32>,       // xyz = spritecard per-vertex sun (no N.L)
+    sprite_ambient: vec4<f32>,   // xyz = spritecard isotropic ambient, w = m_flDiffuseAmount
 };
 
 struct BloomSmokeSlotGpu {
@@ -493,12 +495,15 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
         out_str = clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0) * dfade;
         clamp_weighted = true;
     } else if (kind == KIND_SOOT) {
-        // Dark carbon soot: `molotovEndSmoke` color x render_tint (linear), with the profile's warm
-        // `color_fade` already blended into `particle_tint` by `emit_soot.rs`. Premultiplied over
-        // `(soot * a, a)` darkens flames and background instead of adding an orange fog. The warm
-        // under-glow reuses the molotov warm radiance, weighted by `extra` = 1 - normalized age.
-        let under_glow = extra * extra * frame.molotov_radiance.x;
-        out_col = select(particle_tint * (1.0 + under_glow), vec3<f32>(0.0), bloom);
+        // Dark carbon soot (`molotov_groundfire_endcap_groundsmoke`): `particle_tint` = profile color
+        // x color_fade x m_vecColorScale. Lit exactly like `spritecard_vulkan_50_ps.vcs` vfx:1218:
+        // rgb = c * (light * _m0.y + _m0.x + light.w) with light.w = 0 (VS vfx:6453) and light =
+        // sun (VS vfx:5884) + ambient (VS vfx:6153). `_m0.y` = m_flDiffuseAmount, `_m0.x` = 1 - it
+        // (inferred cbuffer mapping). Premultiplied by alpha via the weighted output below.
+        let diffuse = frame.sprite_ambient.w;
+        let sprite_light = frame.sprite_sun.xyz + frame.sprite_ambient.xyz;
+        let lit = particle_tint * (sprite_light * diffuse + vec3<f32>(1.0 - diffuse));
+        out_col = select(lit, vec3<f32>(0.0), bloom);
         out_str = texel.a * dfade;
         clamp_weighted = true;
     } else {

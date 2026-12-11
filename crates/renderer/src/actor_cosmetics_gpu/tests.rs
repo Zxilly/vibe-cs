@@ -478,10 +478,11 @@ fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
     assert_eq!(src.matches(direct).count(), 1);
     assert!(!src.contains("(vec3<f32>(1.0) - fresnel) * diffuse_sun"));
     assert!(!src.contains("fresnel * ndf_vis * ndotl * ao"));
-    // pbr.slang:379-387 skin falloff remap; pbr.slang:231-240 cloth lobe with NoL.
+    // pbr.slang:379-387 skin falloff remap; official csgo_character g_bClothShading lobe with NoL
+    // (w9c1_csgo_character_vrf.vfx:1751-1754, see tests_shader_contract.rs).
     assert!(src.contains("falloff * 0.5 - vec3<f32>(0.25)"));
     assert!(!src.contains("fine_delta"));
-    assert!(src.contains("return d * v * 3.141592654 * ndotl;"));
+    assert!(src.contains("return d / ((ndotl + v) - ndotl * v) * 0.124999918 * ndotl;"));
     // No uncited 400..1400u distance-contrast gain.
     assert!(!src.contains("smoothstep(400.0, 1400.0"));
 }

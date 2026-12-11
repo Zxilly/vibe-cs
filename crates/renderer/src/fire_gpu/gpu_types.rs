@@ -13,6 +13,12 @@ pub(super) struct FireFrameUniforms {
     pub(super) viewport_rect: [f32; 4],
     pub(super) clip_plane: [f32; 4],
     pub(super) molotov_radiance: [f32; 4],
+    /// Spritecard per-vertex sun term (`spritecard_vulkan_50_vs.vcs` DYN=0 vfx:5884,
+    /// `PerViewLightingConstantBuffer._m5 + _m9`): xyz = linear sun radiance, no N·L.
+    pub(super) sprite_sun: [f32; 4],
+    /// Spritecard ambient term (vfx:6153 SH L0 / probe vfx:6143 6-axis average): xyz = linear
+    /// ambient, w = `m_flDiffuseAmount` of `molotov_groundfire_endcap_groundsmoke` (0.15).
+    pub(super) sprite_ambient: [f32; 4],
 }
 
 #[repr(C)]

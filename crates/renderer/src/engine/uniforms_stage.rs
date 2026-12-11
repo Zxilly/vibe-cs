@@ -243,6 +243,7 @@ impl NativeSceneEngine {
                         map.sky_sun_dir,
                         map.sky_sun_color,
                         (map.sky_color + map.ground_color) * 0.5,
+                        false,
                     );
                 }
             }
@@ -260,6 +261,7 @@ impl NativeSceneEngine {
                     map.sun_dir,
                     map.sun_color,
                     (map.sky_color + map.ground_color) * 0.5,
+                    true,
                 );
             }
             if let Some(particles) = &map.ambient_particles {

@@ -84,6 +84,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         Vec3::Y,
         Vec3::ONE,
         Vec3::splat(0.3),
+        true,
     );
 
     // Sky effects test
@@ -354,6 +355,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         pass.set_pipeline(&variant.ambient_ropes);
         pass.set_bind_group(2, &ropes.bind_group, &[]);
         pass.set_bind_group(1, &gpu_lighting.lighting_bg, &[]);
+        pass.set_bind_group(3, shadows.bind_group(), &[]);
         pass.set_vertex_buffer(0, ropes.vertex_buf.slice(..));
         pass.set_index_buffer(ropes.index_buf.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..ropes.index_count, 0, 0..1);
@@ -365,3 +367,40 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
     });
 }
 
+/// Wave 9B-3: official `cables` port lives in a dedicated rope.wgsl compiled with shadow_sample.wgsl
+/// at @group(3), so the sun gate uses `min(probe_sun, CSM)` (w9a_cables_vrf.vfx:812-971).
+#[test]
+fn rope_wgsl_is_split_from_sky_and_samples_the_csm() {
+    let rope = include_str!("../shaders/rope.wgsl");
+    let sky = include_str!("../shaders/sky.wgsl");
+    assert!(rope.contains("fn fs_rope(") && rope.contains("fn vs_rope("));
+    assert!(!sky.contains("fn fs_rope(") && !sky.contains("RopeUniforms"));
+    assert!(rope.contains("shadow = min(shadow, sample_sun_shadow_csm(in.world_center, n, in.clip_pos.xy));"));
+    assert!(rope.contains("if (dot(l, cylinder) * shadow > 0.0)"));
+    assert!(!rope.contains("@group(3) @binding"), "group 3 belongs to shadow_sample.wgsl");
+}
+
+/// Wave 9B-4: official `cables` env-map IBL (w9a_cables_vrf.vfx:1302-1434) and clustered barn lights
+/// (vfx:1013-1300) are evaluated in `fs_rope`. The Vulkan draw test above compiles `rope.wgsl` with wgpu.
+#[test]
+fn rope_wgsl_samples_local_ibl_and_clustered_local_lights() {
+    let rope = include_str!("../shaders/rope.wgsl");
+    for binding in [
+        "@group(1) @binding(1) var ibl_atlas: texture_2d<f32>;",
+        "@group(1) @binding(2) var ibl_grid: texture_3d<u32>;",
+        "@group(1) @binding(4) var<storage, read> ibl_probes: array<GpuReflectionProbe>;",
+        "@group(1) @binding(6) var<storage, read> local_lights: array<GpuLocalLight>;",
+        "@group(1) @binding(15) var<uniform> light_clusters: array<vec4<u32>, 2304>;",
+    ] {
+        assert!(rope.contains(binding), "missing {binding}");
+    }
+    assert!(rope.contains("textureSampleLevel(ibl_atlas, rope_fog_sampler, uv, lod)"));
+    assert!(rope.contains("var acc_w: f32 = 0.00999999977648258209228515625;"));
+    assert!(rope.contains("if (acc_w > 0.9900000095367431640625) { break; }"));
+    assert!(rope.contains("let cluster = local_light_cluster(world_pos);"));
+    assert!(rope.contains("let lt = local_lights[i];"));
+    assert!(rope.contains("vis = sample_local_shadow_atlas(orig_light_idx, world_pos, n);"));
+    assert!(rope.contains("let env_ibl = rope_env_ibl(in.world_center, n, v, roughness);"));
+    assert!(rope.contains("let local_out = rope_local_lights(in.world_center, n, v, roughness, f0);"));
+    assert!(!rope.contains("frame."), "rope pipeline has no @group(0) frame uniforms");
+}

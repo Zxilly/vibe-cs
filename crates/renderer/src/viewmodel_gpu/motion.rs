@@ -203,7 +203,6 @@ pub fn pov_muzzle_flash_light(
         muzzle_world + to_eye * POV_MUZZLE_LIGHT_PULLBACK + Vec3::Y * POV_MUZZLE_LIGHT_LIFT;
     let mut light =
         DynamicPointLight::muzzle_flash(light_pos, fire_age_sec, suppressed, bolt_action)?;
-    light.color = Vec3::new(1.0, 0.62, 0.24);
     if !suppressed {
         light.intensity *= 1.35;
         light.radius = light.radius.max(80.0);

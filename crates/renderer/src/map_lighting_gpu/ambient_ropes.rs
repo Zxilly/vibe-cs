@@ -223,6 +223,7 @@ impl GpuAmbientRopes {
         sun_dir: Vec3,
         sun_color: Vec3,
         ambient_color: Vec3,
+        probe_lit: bool,
     ) {
         let speed = sample_map_wind(self.wind.as_ref(), time_sec);
         let u = RopeUniforms {
@@ -233,7 +234,7 @@ impl GpuAmbientRopes {
             wind_dir_spd: [self.wind_dir_world.x, self.wind_dir_world.y, self.wind_dir_world.z, speed],
             sun_dir_vp_w: [sun_dir.x, sun_dir.y, sun_dir.z, vp_w.max(1.0)],
             sun_col_vp_h: [sun_color.x, sun_color.y, sun_color.z, vp_h.max(1.0)],
-            ambient_col: [ambient_color.x, ambient_color.y, ambient_color.z, 0.0],
+            ambient_col: [ambient_color.x, ambient_color.y, ambient_color.z, if probe_lit { 1.0 } else { 0.0 }],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
     }

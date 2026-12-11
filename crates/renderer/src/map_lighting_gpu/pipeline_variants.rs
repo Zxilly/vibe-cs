@@ -286,13 +286,13 @@ impl MapFullPipelines {
             label: Some("ambient-ropes-pipe"),
             layout: Some(&self.rope_pl),
             vertex: wgpu::VertexState {
-                module: &self.sky_shader,
+                module: &self.rope_shader,
                 entry_point: Some("vs_rope"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 buffers: &[Some(RopeVertex::LAYOUT)],
             },
             fragment: Some(wgpu::FragmentState {
-                module: &self.sky_shader,
+                module: &self.rope_shader,
                 entry_point: Some("fs_rope"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {

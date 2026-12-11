@@ -98,6 +98,16 @@ pub struct SmokeVoxelShadowProjection {
     pub shadow_density: f32,
 }
 
+/// `particles/unified_weapon_fx/uweapon_muzflsh_fakelight.vpcf_c`: C_INIT_InitFloat field 1
+/// (lifetime) = 0.05 s.
+pub(crate) const MUZZLE_FAKELIGHT_LIFETIME_SEC: f32 = 0.05;
+/// Same graph: C_INIT_InitFloat radius = 160 x C_OP_RenderStandardLight m_flRadiusMultiplier 0.5
+/// (CP1.x 1..2 radius scale not modelled: CP1 = 0 -> x1).
+pub(crate) const MUZZLE_FAKELIGHT_RADIUS: f32 = 160.0 * 0.5;
+/// Same graph: C_OP_RenderStandardLight m_vecColorScale [226,125,37] (sRGB bytes -> linear,
+/// inferred conversion; per-particle RandomColor [198,131,80]..[216,216,216] not modelled).
+pub(crate) const MUZZLE_FAKELIGHT_COLOR_LINEAR: Vec3 = Vec3::new(0.760_525, 0.205_079, 0.018_500);
+
 /// Transient combat dynamic point light (muzzle flash, C4 LED, molotov glow, HE detonation).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DynamicPointLight {
@@ -119,22 +129,21 @@ impl DynamicPointLight {
         suppressed: bool,
         bolt_action: bool,
     ) -> Option<Self> {
-        const MAX_AGE_SEC: f32 = 0.075;
-        if !(0.0..MAX_AGE_SEC).contains(&age_sec) {
+        if !(0.0..MUZZLE_FAKELIGHT_LIFETIME_SEC).contains(&age_sec) {
             return None;
         }
-        let fade = (1.0 - age_sec / MAX_AGE_SEC).powf(1.35);
+        let fade = (1.0 - age_sec / MUZZLE_FAKELIGHT_LIFETIME_SEC).powf(1.35);
         let (radius, base_intensity) = if suppressed {
             (43.0, 0.55)
         } else if bolt_action {
             (148.0, 8.0)
         } else {
-            (110.0, 5.2)
+            (MUZZLE_FAKELIGHT_RADIUS, 5.2)
         };
         Some(Self {
             position,
             radius,
-            color: Vec3::new(1.0, 0.55, 0.22),
+            color: MUZZLE_FAKELIGHT_COLOR_LINEAR,
             intensity: base_intensity * fade,
         })
     }

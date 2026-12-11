@@ -48,7 +48,8 @@ impl VolumetricSmokeSystem {
                     hole.position_world.z,
                     SMOKE_HE_CORE_RADIUS,
                 ],
-                params: [carve, 0.0, 0.0, 0.0],
+                // vfx:624 `time - m12.w`: seconds since detonation drives the official HE carve.
+                params: [carve, hole.age_sec, 0.0, 0.0],
             };
             blast_count += 1;
         }

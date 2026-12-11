@@ -342,39 +342,38 @@ fn smoke_gpu_uniform_layouts_and_bullet_radius_contract() {
 }
 
 #[test]
-fn smoke_ray_scatters_point_lights_and_sun_phase_with_early_exit() {
+fn smoke_ray_body_is_official_smoke_volume_transcription() {
     let wgsl = include_str!("../shaders/smoke_ray.wgsl");
-    assert!(
-        wgsl.contains("let point_glow = eval_point_glow(pos, point_count);")
-            && wgsl.contains("base_light = base_light + point_glow;"),
-        "combat point lights must in-scatter inside the smoke volume once per march step"
-    );
-    assert!(
-        wgsl.contains("0.175 * sun_phase") && wgsl.contains("fn smoke_sun_phase"),
-        "direct sun term must use the dual-lobe Henyey-Greenstein phase"
-    );
-    assert!(
-        wgsl.contains("const OPAQUE_STOP_ALPHA: f32 = 0.995;"),
-        "rays must terminate once transmittance drops below 0.005"
-    );
-
-    // Mirror of `hg_lobe` / `smoke_sun_phase`: sphere-average must stay ~1 (energy neutral)
-    // and forward scatter must brighten back-lit rims (silver lining).
-    let hg = |c: f32, g: f32| {
-        let denom = (1.0 + g * g - 2.0 * g * c).max(1e-4);
-        (1.0 - g * g) / (denom * denom.sqrt())
-    };
-    let phase = |c: f32| {
-        let dual = hg(c, -0.2) + (hg(c, 0.45) - hg(c, -0.2)) * 0.7;
-        (1.0 + (dual - 1.0) * 0.5).min(3.0)
-    };
-    let n = 2000_u16;
-    let mean = (0..n)
-        .map(|i| phase(-1.0 + 2.0 * (f32::from(i) + 0.5) / f32::from(n)))
-        .sum::<f32>()
-        / f32::from(n);
-    assert!((mean - 1.0).abs() < 0.03, "phase sphere average {mean} must be ~1");
-    assert!(phase(1.0) > 1.8 && phase(0.0) > 0.75, "forward lobe must dominate");
+    for needle in [
+        // vfx:694-817 Worley 2.3 / 6.0 + vfx:817 combine.
+        "let n_low = worley_f1(p * 2.3, 2.3);",
+        "let n_high = worley_f1(p * 6.0, 6.0);",
+        "vec3<f32>(0.1031, 0.11369, 0.13787)",
+        "saturate(((1.0 - n_low) * 0.6 + (1.0 - n_high) * 0.28) + 0.12)",
+        // vfx:582-588 TexA density / opacity.
+        "saturate(mix(tex_a, -0.05, bullet.hole))",
+        "(density - 0.015) * 1.0101009607",
+        // vfx:842-858 sun/LPV, tint, alpha, over compositing.
+        "* 0.8) + 0.2), 2.0)",
+        "(((lpv.xyz * (1.0 - d)) * 0.5) + (sun_rgb * (sun_vis * (1.0 - bullet.hole)))) * noise",
+        "vec3<f32>(0.5 * (1.0 - c.light_flags.w))",
+        "smoothstep(0.0, 0.2, saturate(mix(d - (1.0 - noise), d + noise, d)))",
+        "* (1.0 - acc.w))",
+        "if (acc.w < 9.9999997e-06)",
+        // vfx:517-526 bullet tunnels, vfx:636-648 HE carve.
+        "* 0.05) * radius_scale)",
+        "(pow(1.0 - r, 64.0) * env) * 10.0",
+        "pow(1.0 - smoothstep(0.0, 2.0, dt), 128.0)",
+        "smoothstep(200.0, 240.0, d + (flash * 250.0)) + pow(smoothstep(0.5, 5.0, dt), 1.8)",
+    ] {
+        assert!(wgsl.contains(needle), "smoke_ray.wgsl missing official term: {needle}");
+    }
+    for heuristic in [
+        "turbulence_at", "hg_lobe", "smoke_sun_phase", "exp2(", "eval_point_glow",
+        "eval_he_keep", "NOT yet ported", "TB_", "PHASE_",
+    ] {
+        assert!(!wgsl.contains(heuristic), "smoke_ray.wgsl still contains heuristic {heuristic}");
+    }
 }
 
 #[test]
@@ -389,4 +388,24 @@ fn single_snapshot_field_without_previous_frame_is_not_erased() {
     assert!((resolve_field_mix(false, 0.3) - 0.3).abs() < f32::EPSILON);
     assert!(resolve_field_mix(true, 0.0).abs() < f32::EPSILON);
     assert!((resolve_field_mix(true, 0.6) - 0.6).abs() < f32::EPSILON);
+}
+
+/// Wave 9B-5: ray-march bounds transcribed from the official `smoke_volume` PS
+/// (scratch/w9a_smoke_volume_vrf.vfx). Each constant cites its decompiled line.
+#[test]
+fn smoke_ray_march_bounds_match_official_smoke_volume_ps() {
+    let wgsl = include_str!("../shaders/smoke_ray.wgsl");
+    // vfx:289 `_17986 = ((_12676 < 0.0) ? 0.0 : _12676) + 6.0`
+    assert!(wgsl.contains("const SMOKE_ENTRY_OFFSET: f32 = 6.0;"));
+    assert!(wgsl.contains("let c_first = max(hit.x, 0.0) + SMOKE_ENTRY_OFFSET;"));
+    // vfx:314 `_4364 = _10558 - 2.0`, vfx:321 `min(_15651, _4364)`
+    assert!(wgsl.contains("const SMOKE_DEPTH_BIAS: f32 = 2.0;"));
+    assert!(wgsl.contains("linear_z / along_z - SMOKE_DEPTH_BIAS"));
+    // vfx:372 `int(max(2.0, length(_24182) * 0.25))` -> 4 world units per step.
+    assert!(wgsl.contains("const BASE_STEP_SIZE: f32 = 4.0;"));
+    let longest_chord_steps = (640.0_f32 * 3.0_f32.sqrt() * 0.25).ceil() as u32;
+    assert!(wgsl.contains(&format!("const MAX_STEPS: u32 = {longest_chord_steps}u;")));
+    // vfx:864 `if (_21317.w > 0.991)` -> snap to opaque and stop.
+    assert!(wgsl.contains("const OPAQUE_STOP_ALPHA: f32 = 0.991;"));
+    assert!(!wgsl.contains("MIN_ENTRY_DISTANCE"));
 }

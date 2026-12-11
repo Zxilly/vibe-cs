@@ -194,8 +194,9 @@ pub(super) fn apply_surface_and_water_features(
         if let Some(si) = mat.self_illum {
             state.flags0 |= 8_388_608;
             if si.use_secondary_uv { state.flags1 |= 32768; }
-            // Self-illum mask is linear data on dedicated binding 19 (`tex_self_illum`).
-            if let Some(mi) = si.mask_texture && let Some(v) = get_tex(mi, false) {
+            // Official csgo_complex `g_tSelfIllumMask ... SrgbRead(true)` (w9a_csgo_complex_vrf.vfx:426):
+            // the mask is sRGB-decoded on sample. Dedicated binding 19 (`tex_self_illum`).
+            if let Some(mi) = si.mask_texture && let Some(v) = get_tex(mi, true) {
                 state.tex_self_illum = v;
             }
             state.u.self_illum_tint = [si.tint[0], si.tint[1], si.tint[2], si.brightness];
@@ -277,17 +278,17 @@ pub(super) fn apply_surface_and_water_features(
                 state.tex_height0 = v;
                 state.flags1 |= 131_072;
                 state.u.wet_height_u = [wh.uv[0], wh.uv[1], wh.uv[2], f32::from(wh.uv_set)];
-                state.u.wet_height_v = [wh.uv[3], wh.uv[4], wh.uv[5], 0.0];
+                state.u.wet_height_v = [wh.uv[3], wh.uv[4], wh.uv[5], if wet.adjust_height { 1.0 } else { 0.0 }];
             }
             if let Some(v) = get_tex(wet.waves, false) {
                 state.tex_wet_waves = v;
                 // `g_tWetnessWaves` ripple normals are bound on dedicated binding 20 (flags1 bit 25).
                 state.flags1 |= 33_554_432;
             }
-            state.u.wet_darkening = [wet.darkening[0], wet.darkening[1], wet.darkening[2], wet.puddle_height];
+            state.u.wet_darkening = [wet.darkening[0], wet.darkening[1], wet.darkening[2], wet.sediment_height];
             state.u.wet_sediment = [wet.sediment_tint[0], wet.sediment_tint[1], wet.sediment_tint[2], wet.sediment_opacity];
             state.u.wet_puddle = [wet.puddle_strength, wet.puddle_softness, wet.puddle_roughness, wet.sheen_strength];
-            state.u.wet_rain = [wet.rain_strength, wet.ripple_strength, wet.horizontal_tolerance, wet.edge_strength];
+            state.u.wet_rain = [wet.rain_strength, wet.ripple_strength, wet.edge_spread, wet.edge_strength];
         }
 
         // Water (`csgo_water_fancy` / `csgo_water` flow)

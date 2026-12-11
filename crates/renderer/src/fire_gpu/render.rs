@@ -76,6 +76,10 @@ impl GroundFireSystem {
             viewport_rect,
             clip_plane: params.clip_plane,
             molotov_radiance: self.molotov_radiance,
+            sprite_sun: params.sun_color.extend(0.0).to_array(),
+            sprite_ambient: spritecard_ambient(params.sky_color, params.ground_color)
+                .extend(SOOT_DIFFUSE_AMOUNT)
+                .to_array(),
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&frame_u));
 
@@ -445,4 +449,16 @@ fn append_fire_quad(
     }
 
     indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// `m_flDiffuseAmount` of `particles/inferno_fx/molotov_groundfire_endcap_groundsmoke.vpcf_c`
+/// (C_OP_RenderSprites), consumed by `spritecard_vulkan_50_ps.vcs` vfx:1218.
+pub(super) const SOOT_DIFFUSE_AMOUNT: f32 = 0.15;
+
+/// Spritecard isotropic ambient: probe VS vfx:6143 averages the ambient cube over the 6 axis
+/// directions with weight 1/6 (no normal). Applied to the repo hemisphere ambient
+/// `mix(ground, sky, n.y * 0.5 + 0.5)` the +-Y pair gives `sky + ground` and the 4 horizontal axes
+/// give `0.5 * (sky + ground)` each, so the exact 6-axis average is `0.5 * (sky + ground)` (derived).
+pub(super) fn spritecard_ambient(sky: glam::Vec3, ground: glam::Vec3) -> glam::Vec3 {
+    (sky + ground) * 0.5
 }

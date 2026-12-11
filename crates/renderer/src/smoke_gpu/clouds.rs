@@ -209,8 +209,10 @@ impl VolumetricSmokeSystem {
                 light_flags: [
                     if has_light_probe { 1.0 } else { 0.0 },
                     if has_networked_field { 1.0 } else { 0.0 },
-                    0.0,
-                    0.0,
+                    // vfx:820 m5.w dissolve: 1.0 keeps the full volume (no dissolve data yet).
+                    1.0,
+                    // vfx:855 m5.z tint fade (tint mix = 0.5 * (1 - z)), prior CT/T dye law.
+                    dye_fade(cloud.age_sec),
                 ],
             };
             self.active_clouds.push(CpuCloudSlot {
@@ -435,4 +437,10 @@ impl VolumetricSmokeSystem {
             runs_revision,
         }
     }
+}
+
+/// Smoothstep(4, 18, age) CT/T dye fade packed as the official `m5.z` tint-fade input.
+fn dye_fade(age_sec: f32) -> f32 {
+    let t = ((age_sec - 4.0) / 14.0).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }

@@ -184,10 +184,10 @@ struct MapMaterialUniforms {
     foliage_wind3: vec4<f32>,   // noise1_speed (speed.xyz, falloff)
 
     // Wetness params
-    wet_darkening: vec4<f32>, // rgb=darkening, w=puddle_height
+    wet_darkening: vec4<f32>, // x=g_flWetnessDarkeningStrength1 (yz=2/3), w=g_fPuddleSedimentHeight
     wet_sediment: vec4<f32>,  // rgb=sediment_tint, w=sediment_opacity
     wet_puddle: vec4<f32>,    // x=puddle_strength, y=puddle_softness, z=puddle_roughness, w=sheen_strength
-    wet_rain: vec4<f32>,      // x=rain_strength, y=ripple_strength, z=horizontal_tolerance, w=edge_strength
+    wet_rain: vec4<f32>,      // x=g_fRainStrength, y=g_fRippleStrength, z=g_fWetEdgeSpread, w=g_fWetEdgeStrength
 
     // Water params (Fancy & Flow)
     water_column: vec4<f32>,  // x=depth, y=max_depth, z=fog_strength, w=decay_strength
@@ -216,7 +216,7 @@ struct MapMaterialUniforms {
     water_foam_ext: vec4<f32>,    // x=foam_scale, y=foam_min, z=foam_max, w=foam_wobble
     glass_ior: vec4<f32>,         // x=g_flIndexOfRefraction (<= 1 means the 1.5 default)
     water_ssr_ext: vec4<f32>,     // x=g_flSSRSampleJitter, y=g_flSSRBoostThreshold, z=g_flSSRBoost
-    wet_height_u: vec4<f32>, wet_height_v: vec4<f32>, // NativeWetHeight affine uv (u.w = uv set)
+    wet_height_u: vec4<f32>, wet_height_v: vec4<f32>, // NativeWetHeight affine uv (u.w = uv set, v.w = g_bWetnessUseHeightmapAdjustments)
     water_caustic_ext: vec4<f32>,  // x=g_flCausticDistortion, y=g_flCausticShadowCutOff
     water_caustic_tint: vec4<f32>, // rgb=g_vCausticsTint
     border_shape: array<vec4<f32>, 2>, // [roughness, spread, softness, offset] for layers 1/2
@@ -504,6 +504,13 @@ fn srgb_to_linear(c: vec3<f32>) -> vec3<f32> {
     let lo = c / 12.92;
     let hi = pow(max((c + 0.055) / 1.055, vec3<f32>(0.0)), vec3<f32>(2.4));
     return select(hi, lo, c <= vec3<f32>(0.04045));
+}
+
+// GLSL `smoothstep` as Valve's compiled F_WETNESS uses it, including reversed edges
+// (`w9c2b_env_wet_vrf.vfx:812-813`): t = clamp((x - e0) / (e1 - e0), 0, 1), t * t * (3 - 2t).
+fn wet_smoothstep(e0: f32, e1: f32, x: f32) -> f32 {
+    let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+    return t * t * (3.0 - 2.0 * t);
 }
 
 fn world_to_source(w: vec3<f32>) -> vec3<f32> {
@@ -2431,60 +2438,126 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         return vec4<f32>(max(out_col, vec3<f32>(0.0)), alpha);
     }
 
-    // 6. Environment Wetness / Puddles / Rain Ripples
+    // 6. Environment Wetness: official csgo_environment F_WETNESS, transcribed from
+    // `w9c2b_env_wet_vrf.vfx` (PS static combo 0; S_SHADER_QUALITY=1 :777-999 is identical).
+    // V1 = PS location 1 = VS `output_1 = (vColorBlendValues.xyz, max(min(.w, 1), 0.001))`
+    // (`w9c2c_env_vs_vrf.vfx`), vColorBlendValues = VertexPaintBlendParams = TEXCOORD4 = `in.paint`.
+    // Source Z-up math: N = :282 _24347, P = :283 _10061, Nshade = :581 _19225.
     var puddle_scatter: f32 = 0.0;
     var wet_amount: f32 = 0.0;
     let ambient_n = shade_n;
-    if (has_wetness && lighting.wet_weather.x > 0.001) {
-        let up_align = select(clamp((base_n.y - (1.0 - mat.wet_rain.z)) * 20.0, 0.0, 1.0), 1.0, (flags1 & 65536u) != 0u);
+    let wet_v1 = vec4<f32>(in.paint.xyz, max(min(in.paint.w, 1.0), 0.001));
+    if (has_wetness && (mat.wet_puddle.x + mat.wet_puddle.w) > 0.0 && wet_v1.z > 0.0) { // :746-774
         var surf_h: f32 = 0.5;
         if ((flags1 & 131072u) != 0u) {
-            // `NativeWetHeight::uv` affine transform + uv set (previously sampled at raw uv0).
+            // `NativeWetHeight::uv` affine transform + uv set (g_tHeight1, :470-478).
             let wet_uv = eval_affine(mat.wet_height_u, mat.wet_height_v, in.uv, in.uv2, in.world_pos, base_n);
             surf_h = textureSampleBias(tex_height0, samp_repeat, wet_uv, frame.wind_dir_extra.z).r;
+            if (mat.wet_height_v.w > 0.5) { surf_h = max(0.0, surf_h); } // :479-484
         }
-        let puddle_lvl = mat.wet_darkening.w * lighting.wet_weather.x - lighting.wet_weather.y * 0.5;
-        let puddle = clamp((puddle_lvl - surf_h) / max(mat.wet_puddle.y, 0.01), 0.0, 1.0) * mat.wet_puddle.x * up_align;
-        let wet_edge = clamp(puddle * 1.5 + lighting.wet_weather.z * 0.35 * up_align, 0.0, 1.0);
-
-        // Wet darkening & sediment
-        albedo = mix(albedo, albedo * mat.wet_darkening.rgb, wet_edge * 0.8);
-        albedo = mix(albedo, mat.wet_sediment.rgb, puddle * mat.wet_sediment.w);
-        roughness = mix(roughness, clamp(mat.wet_puddle.z, 0.03, 0.35), puddle);
-        roughness = roughness * (1.0 - wet_edge * 0.35);
-        reflectance = mix(reflectance, 0.035, puddle);
-
-        // Wind-driven flow ripples on horizontal puddles (`08e0becc:mapWetness.ts::WETNESS_CONFIG.ripples`)
-        var wet_n = mix(shade_n, base_n, puddle * 0.85);
-        let ripple_strength = lighting.wet_weather.w * mat.wet_rain.y;
-        if (puddle > 0.0 && ripple_strength > 0.01 && (flags1 & 33554432u) != 0u) {
-            let src_pos = world_to_source(in.world_pos);
-            let src_face = world_to_source(base_n);
-            // Map `env_wind` direction (radians, uploaded in `lighting.wet_extra.x`).
-            let flow = vec2<f32>(cos(lighting.wet_extra.x), sin(lighting.wet_extra.x));
-            let side = -cross(vec3<f32>(flow, 0.0), src_face);
-            let across = dot(src_pos, side);
-            let dry = 1.0 - puddle;
-            let phase_base = dot(src_pos.xy, flow) - dry * dry * 80.0;
-            let phase_c = phase_base + across * 0.1 + src_pos.z * 8.0;
-            let phase_f = phase_base - across * 0.1 + src_pos.z * 5.0;
-            let coarse_uv = vec2<f32>(phase_c, across) * vec2<f32>(0.02, 0.011);
-            let coarse_tex = textureSampleBias(tex_wet_waves, samp_repeat, coarse_uv + vec2<f32>(frame.eye_pos.w * 0.2, 0.0), frame.wind_dir_extra.z).rgb;
-            let coarse = coarse_tex.xy * 2.0 - vec2<f32>(1.0);
-            let coarse_blur = clamp(length(fwidth(coarse_uv)) * 10.0, 0.0, 1.0);
-            let fine_uv = vec2<f32>(phase_f, across) * vec2<f32>(0.036, 0.0162) + coarse * 0.05;
-            let fine_tex = textureSampleBias(tex_wet_waves, samp_repeat, fine_uv + vec2<f32>(frame.eye_pos.w * 0.15, 0.0), frame.wind_dir_extra.z).rgb;
-            let fine = fine_tex.xy * 2.0 - vec2<f32>(1.0);
-            let fine_blur = clamp(length(fwidth(fine_uv)) * 10.0, 0.0, 1.0);
-            let offset = coarse * vec2<f32>(0.1, 0.05) * mix(1.0, 0.3, coarse_blur)
-                + fine * vec2<f32>(0.052, 0.026) * mix(1.0, 0.3, fine_blur);
-            let ripple_xy = vec2<f32>(dot(flow, offset), dot(side.xy, offset)) * (puddle * ripple_strength * up_align);
-            wet_n = normalize(wet_n + vec3<f32>(ripple_xy.x, 0.0, -ripple_xy.y));
-            roughness = clamp(roughness + ripple_strength * 0.04 * (coarse_blur + fine_blur), 0.03, 1.0);
+        let wn = world_to_source(base_n);
+        let wp = world_to_source(in.world_pos);
+        let wns = world_to_source(shade_n);
+        let wtime = frame.eye_pos.w;
+        let wbias = frame.wind_dir_extra.z;
+        let wnoise = textureSampleBias(tex_wet_waves, samp_repeat, wp.xy * 0.006, wbias); // :776
+        let horiz = pow(max(0.0, wn.z), 32.0); // :777-778
+        let ww = min(min(wet_v1.z, saturate(lighting.wet_weather.x)), 1.0 - saturate(lighting.wet_weather.y - 0.5) * 2.0); // :782
+        let wneg = saturate(ww * -10.0); // :788
+        let w0 = max(ww, 0.0); // :789
+        let w0e = saturate(w0 - 0.75); // :790
+        let w1 = w0 + 4.0 * (w0e * w0e); // :791
+        let edge_lvl = w1 - mat.wet_rain.z; // :792 g_fWetEdgeSpread
+        let wgate = saturate(w1 * 20.0); // :793
+        var puddle_n = vec4<f32>(0.0, 0.0, 1.0, 0.0); // :808
+        var lvl = max(0.0, (w1 * horiz) - mat.wet_rain.z); // :809
+        if ((flags1 & 65536u) != 0u) { // :797-805 g_bPuddlesOnVerticalSurfaces
+            puddle_n = vec4<f32>(wn, 0.0);
+            lvl = max(0.0, edge_lvl);
         }
-        shade_n = wet_n;
-        puddle_scatter = puddle * 0.20;
-        wet_amount = wet_edge;
+        let soft = max(0.001, mat.wet_puddle.y); // :811
+        let puddle = wet_smoothstep(lvl + soft, lvl - (wet_v1.w + soft * 2.0), surf_h) * wgate; // :812
+        let wet_edge = max(wet_smoothstep(w0, edge_lvl - 0.2 * w1, surf_h) * mat.wet_rain.w * wgate, puddle) * mat.wet_puddle.x; // :813
+        let sed_d = (w0 - 1.0) - surf_h; // :814
+        let sed = saturate(sed_d + mat.wet_darkening.w) * mat.wet_sediment.w * puddle * mix(1.0, 0.25, wneg); // :815
+        let wetness = saturate(saturate(((w1 * 2.0) - mix(0.5, wnoise.w, saturate(horiz * 20.0)) * 0.5) - surf_h * 0.5 + 0.25) * mat.wet_puddle.w * wgate + puddle); // :816
+        var rain_z: f32 = 0.0;
+        var ripple_rough: f32 = 0.0;
+        var pn = puddle_n; // :943
+        if (wetness > 0.5) { // :821
+            let ripple = mat.wet_rain.y * lighting.wet_weather.w; // :823
+            var rn = puddle_n; // :873
+            if (ripple > 0.0) { // :828-868
+                let d0 = normalize(vec3<f32>(-1.0, 0.2, 0.0)); // :830
+                // :831 `_m12 * 2pi`; `wet_extra.x` is already uploaded in radians.
+                let rs = sin(lighting.wet_extra.x);
+                let rc = cos(lighting.wet_extra.x);
+                let dir = vec3<f32>(d0.x * rc - d0.y * rs, d0.x * rs + d0.y * rc, d0.z); // :834-837
+                let side = -cross(dir, wn); // :838
+                let across = dot(wp, side); // :840
+                let dry = 1.0 - wet_v1.z; // :841
+                let phase = vec2<f32>(dot(wp, dir)) + vec2<f32>(0.1, -0.1) * across + vec2<f32>(8.0, 5.0) * wp.z + vec2<f32>((dry * dry) * -80.0); // :842
+                let uv_c = vec2<f32>(phase.x, across) * vec2<f32>(0.02, 0.011); // :843
+                let tc = textureSampleBias(tex_wet_waves, samp_repeat, uv_c + vec2<f32>(0.2, 0.0) * wtime, wbias); // :844
+                let c2 = tc.xy * 2.0 - vec2<f32>(1.0); // :845
+                let blur_c = saturate(length(fwidth(uv_c)) * 10.0); // :846
+                let off_c = c2 * vec2<f32>(0.1, 0.05) * wet_v1.z * mix(1.0, 0.3, blur_c); // :847
+                let uv_f = vec2<f32>(phase.y, across) * vec2<f32>(0.036, 0.0162) + c2 * 0.05; // :852
+                let tf = textureSampleBias(tex_wet_waves, samp_repeat, uv_f + vec2<f32>(0.15, 0.0) * wtime, wbias); // :853
+                var f2 = (tf.xy * 2.0 - vec2<f32>(1.0)) * 0.052 * wet_v1.z; // :854
+                f2.y = f2.y * 0.5; // :855
+                let blur_f = saturate(length(fwidth(uv_f)) * 10.0); // :856
+                let off_f = f2 * mix(1.0, 0.3, blur_f); // :857
+                let rip_xy = vec2<f32>(dot(dir.xy, off_c), dot(side.xy, off_c)) + vec2<f32>(dot(dir.xy, off_f), dot(side.xy, off_f)); // :849-858
+                let rip = vec4<f32>(rip_xy, 0.0, wet_v1.z * (tc.z + tf.z)); // :859-862
+                ripple_rough = ripple * (0.04 * (blur_c + blur_f)); // :866
+                rn = puddle_n + (rip * horiz) * ripple; // :867
+            }
+            let rain = (mat.wet_rain.x * lighting.wet_weather.z) * lighting.wet_weather.z; // :876
+            if (rain > 0.0) { // :880-923
+                let ruv = wp.xy * 0.12; // :882 (_6616.xy == P.xy in both ripple branches)
+                let ph0 = vec3<f32>(wtime * 6.5) + vec3<f32>(0.0, 0.3167, 0.6334); // :883
+                let rca = vec3<f32>(0.9713, 0.7518, 0.3624); // :896
+                let rsa = vec3<f32>(0.2377, 0.6594, 0.932); // :897
+                let rsc = vec3<f32>(0.6, 0.6661, 0.7322); // :899
+                let rain2 = rain * rain; // :910
+                var acc = vec3<f32>(0.0); // :885
+                for (var i = 0; i < 3; i++) { // :888-915
+                    let m = mat2x2<f32>(vec2<f32>(rca[i], -rsa[i]), vec2<f32>(rsa[i], rca[i])); // :898
+                    let ph = ph0[i]; // :900
+                    let cell = ((m * ruv) * rsc[i]) + vec2<f32>(ph * 0.02); // :901
+                    let q = m * ((fract(cell) * 2.0) - vec2<f32>(1.0)); // :902
+                    let r = length(q); // :903
+                    let ring = saturate(1.0 - r * mix(3.0, 1.0, puddle)); // :904
+                    let drop = saturate(1.0 - r * 6.0); // :905
+                    let cx = floor(fract(cell.x * 0.1) * 10.0); // :906
+                    let tap = ph + ((cx + floor(fract(cell.y * 0.1) * 10.0) * (0.2 + cx)) * 8.0); // :907-908
+                    let ring_xy = (-((((q / vec2<f32>(r)) * cos(mix(1.0, ring * 40.0 + wtime * 65.0, puddle))) * ring) * ring) * mix(2.0, 0.25, saturate(fwidth(ring) * 20.0)))
+                        * ((saturate((sin((ring * mix(1.0, 4.0, puddle) + tap) * rain) - (1.0 - (0.2 * rain2) * mix(0.25, 1.0, puddle))) * 2.0) * ring) / rain2)
+                        * mix(16.0, 2.0, puddle); // :911
+                    let drop_z = ((saturate((sin((((drop + tap) + 4.0) + sin(surf_h * 60.0) * 0.25) * rain) - (1.0 - rain2 * 0.02)) * 2.0) * drop) / rain2) * 28.0; // :911
+                    acc = vec3<f32>(acc.xy + ring_xy, acc.z + drop_z);
+                }
+                let rsv = acc * horiz; // :917
+                rn = vec4<f32>(rn.xy + rsv.xy, rn.zw); // :918-921
+                rain_z = rsv.z; // :922
+            }
+            pn = vec4<f32>(normalize(rn.xyz), rn.w); // :930-934
+        }
+        let p_str = puddle * mat.wet_puddle.x; // :945
+        let sed_v = wet_edge * sed; // :946
+        let n2 = normalize(mix(wns, pn.xyz, vec3<f32>(saturate(p_str * 4.0)))); // :947
+        let wet_amt = max(max(wetness * (1.0 - saturate(lighting.wet_weather.y * 2.0)), 0.0), wet_edge); // :948
+        // :949; `mix(1, 0.25, _13960)` is the snow-layer term, 0 without g_bSnowLayer1 (:740).
+        let dark = mix(albedo, pow(albedo, vec3<f32>(1.3)) * 0.8, (saturate((pow(albedo, vec3<f32>(0.25)) * (wet_amt * roughness)) * 8.0) * mat.wet_darkening.x) * mix(1.0, mix(0.3, 1.0, saturate(wn.z)), wneg));
+        // :957 (uses the material AO before :951 replaces it)
+        albedo = fma(mix((mix(dark, dark * 0.5, vec3<f32>(saturate(puddle * 1.5))) * mix(1.0, ao, wet_edge)) * mix(1.0, 1.0 - sed_d, sed), mat.wet_sediment.rgb, vec3<f32>(sed_v)), vec3<f32>(1.0 + rain_z), vec3<f32>(rain_z * 0.1));
+        ao = mix(ao, 1.0, wet_edge); // :951
+        puddle_scatter = p_str * (0.2 + ((0.15 * pn.w) * pn.w) * pn.w); // :952
+        reflectance = mix(reflectance, 0.035, wet_amt); // :953
+        roughness = saturate(mix(roughness, mat.wet_puddle.z, wet_amt) + (ripple_rough + length(fwidth(n2)) * 0.5)); // :955
+        shade_n = source_to_world_vec(normalize(mix(wns, pn.xyz, vec3<f32>(sed_v)))); // :956
+        wet_amount = wet_edge; // :950
     }
 
     // 7. Interior Parallax Windows (`csgo_simple_3layer_parallax`)
@@ -2696,9 +2769,11 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let si_base_uv = select(in.uv, in.uv2, (flags1 & 32768u) != 0u);
         let si_uv = si_base_uv + mat.self_illum_params.zw * frame.eye_pos.w;
         let si_mask = textureSampleBias(tex_self_illum, samp_repeat, si_uv, frame.wind_dir_extra.z).rgb;
-        let si_albedo = mix(vec3<f32>(1.0), albedo, clamp(mat.self_illum_params.x, 0.0, 1.0));
         let si_gain = mat.self_illum_params.y * exp2(mat.self_illum_tint.w);
-        color = color + si_mask * si_albedo * mat.self_illum_tint.rgb * si_gain;
+        // csgo_complex S_SELF_ILLUM=1 PS (w9c2b_complex_si_vrf.vfx:305,926):
+        // si = mask.rgb * g_vSelfIllumTintScaled; out += mix(si, si * albedo, g_flSelfIllumAlbedoFactor).
+        let si = si_mask * mat.self_illum_tint.rgb * si_gain;
+        color = color + mix(si, si * albedo, vec3<f32>(mat.self_illum_params.x));
     }
 
     color = color + parallax_emissive;

@@ -61,6 +61,7 @@ pub struct MapFullPipelines {
 
     pub(super) map_full_shader: wgpu::ShaderModule,
     pub(super) sky_shader: wgpu::ShaderModule,
+    pub(super) rope_shader: wgpu::ShaderModule,
     pub(super) map_full_pl: wgpu::PipelineLayout,
     pub(super) sky_effect_pl: wgpu::PipelineLayout,
     pub(super) rope_pl: wgpu::PipelineLayout,
@@ -100,6 +101,13 @@ impl MapFullPipelines {
         let sky_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky-effects-ropes-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sky.wgsl").into()),
+        });
+        // Official `cables` port: rope.wgsl + shadow_sample.wgsl (@group(3) CSM), same order as map_full.
+        let rope_src = format!("{}
+{}", include_str!("../shaders/rope.wgsl"), crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
+        let rope_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("ambient-ropes-cables-shader"),
+            source: wgpu::ShaderSource::Wgsl(rope_src.into()),
         });
 
         let ubo = |binding: u32, vis: wgpu::ShaderStages| wgpu::BindGroupLayoutEntry {
@@ -226,7 +234,7 @@ impl MapFullPipelines {
             immediate_size: 0,
         });
 
-        // Ambient Ropes BGL (at @group(2) in sky.wgsl); `@group(1)` is the map lighting group so
+        // Ambient Ropes BGL (at @group(2) in rope.wgsl, CSM/SAO shadow group at @group(3)); `@group(1)` is the map lighting group so
         // `fs_rope` evaluates gradient + cubemap fog exactly like `map_full.wgsl::eval_map_fog`.
         let rope_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ambient-rope-bgl"),
@@ -234,7 +242,7 @@ impl MapFullPipelines {
         });
         let rope_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ambient-rope-pl"),
-            bind_group_layouts: &[None, Some(&lighting_bgl), Some(&rope_bgl)],
+            bind_group_layouts: &[None, Some(&lighting_bgl), Some(&rope_bgl), Some(shadow_bgl)],
             immediate_size: 0,
         });
 
@@ -283,6 +291,7 @@ impl MapFullPipelines {
             ambient_particle_bgl,
             map_full_shader,
             sky_shader,
+            rope_shader,
             map_full_pl,
             sky_effect_pl,
             rope_pl,

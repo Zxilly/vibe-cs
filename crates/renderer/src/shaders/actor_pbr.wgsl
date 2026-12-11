@@ -630,20 +630,23 @@ fn ggx_distribution(ndoth: f32, roughness: f32) -> f32 {
     return d * d;
 }
 
+// Official csgo_character / csgo_weapon PS sun specular (w9c1_csgo_character_vrf.vfx:1743-1747,
+// w9c1_csgo_weapon_vrf.vfx:1733-1746): k = (r + 1)^2 * 0.125,
+// Vis = 1 / (4 * (NdotL * (1 - k) + k) * (NdotV * (1 - k) + k)); mix(x, 1, k) == x * (1 - k) + k.
 fn ggx_visibility(ndotl: f32, ndotv: f32, roughness: f32) -> f32 {
     let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
     return 0.25 / max(mix(ndotl, 1.0, k) * mix(ndotv, 1.0, k), 1e-4);
 }
 
 fn direct_cloth_lobe(ndoth: f32, ndotl: f32, ndotv: f32, roughness: f32) -> f32 {
-    // VRF pbr.slang:231-240 GetClothNdfVis (non-VR lobe): D_Charlie(GetClothRoughness) * V_Neubelt
-    // * CLOTH_ENERGY_SCALE * NoL. D_Charlie pbr.slang:159-163, V_Neubelt :167-170, roughness^2 :178-187.
-    // SpecularLighting (:297) multiplies NoL again, so the cloth lobe carries NoL twice by design.
-    let r2 = max(roughness * roughness, 1e-4);
-    let inv_r = 1.0 / r2;
-    let d = (inv_r + 2.0) * pow(max(1.0 - ndoth * ndoth, 0.0078125), inv_r * 0.5) / 6.283185307;
-    let v = clamp(1.0 / max(4.0 * (ndotl + ndotv - ndotl * ndotv), 0.00001532), 0.0, 1.0);
-    return d * v * 3.141592654 * ndotl;
+    // Official csgo_character PS g_bClothShading branch (w9c1_csgo_character_vrf.vfx:1751-1754):
+    // r = dot(roughness.xy, 0.5); a = max(r * r, 1e-5); v = saturate(NdotV + 0.001);
+    // lobe = (2 + 1/a) * pow(1 - NdotH^2, 0.5/a) / (NdotL + v - NdotL * v) * 0.124999918 * NdotL.
+    // The caller multiplies NoL once more (official `_15806 = F * _11621 * _13811`).
+    let a = max(roughness * roughness, 9.9999997e-6);
+    let v = clamp(ndotv + 0.001, 0.0, 1.0);
+    let d = (2.0 + 1.0 / a) * pow(1.0 - ndoth * ndoth, 0.5 / a);
+    return d / ((ndotl + v) - ndotl * v) * 0.124999918 * ndotl;
 }
 
 fn sticker_fit(rgb: vec3<f32>, levels: vec3<f32>, boost: f32, boost_factor: f32) -> vec3<f32> {
@@ -980,13 +983,14 @@ fn actor_detail_mod2x(albedo: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
 }
 
 // `F_SELF_ILLUM` linear HDR emission:
-// `mask.rgb * mix(1, albedo, saturate(albedo_factor)) * linear_tint * scale * exp2(brightness)`.
+// csgo_complex S_SELF_ILLUM=1 PS (w9c2b_complex_si_vrf.vfx:305,926): `si = mask.rgb * g_vSelfIllumTintScaled`,
+// `out += mix(si, si * albedo, g_flSelfIllumAlbedoFactor)` (factor unclamped); TintScaled = linear_tint * scale * exp2(brightness).
 // UV0 is unscrolled: `ActorPbrFrameUniforms` carries no frame clock for `g_vSelfIllumScrollSpeed`.
 fn actor_self_illum(albedo: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {
     let si_mask = textureSampleBias(tex_self_illum, samp_repeat, uv, frame.mip_bias).rgb;
-    let si_albedo = mix(vec3<f32>(1.0), albedo, clamp(mat.self_illum_params.x, 0.0, 1.0));
     let si_gain = mat.self_illum_params.y * exp2(mat.self_illum_tint.w);
-    return si_mask * si_albedo * mat.self_illum_tint.rgb * si_gain;
+    let si = si_mask * mat.self_illum_tint.rgb * si_gain;
+    return mix(si, si * albedo, vec3<f32>(mat.self_illum_params.x));
 }
 
 fn actor_skin(in: VertexInput, base_slot: u32) -> mat4x4<f32> {
@@ -1343,17 +1347,10 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     var probe = evaluate_actor_probe(probe_pos, shade_n);
     var skin_mask: f32 = 0.0;
     if ((flags & FLAG_HAS_SKIN_SSS) != 0u) {
+        // Official SSS combo (w9c1_csgo_character_sss_vrf.vfx:468-469): mask = g_tSssMask.y.
+        // g_vNormalSoftness is only used for sun/local-light diffuse (:905-913, :1253); probe
+        // irradiance is never softened, so no per-channel probe re-evaluation here.
         skin_mask = textureSampleBias(tex_skin_mask, samp_repeat, in.uv, frame.mip_bias).g;
-        let soft = mat.skin_params.xyz * skin_mask;
-        if (soft.x > 0.0) {
-            probe.x = evaluate_actor_probe(probe_pos, normalize(mix(shade_n, geom_n, soft.x))).x;
-        }
-        if (soft.y > 0.0) {
-            probe.y = evaluate_actor_probe(probe_pos, normalize(mix(shade_n, geom_n, soft.y))).y;
-        }
-        if (soft.z > 0.0) {
-            probe.z = evaluate_actor_probe(probe_pos, normalize(mix(shade_n, geom_n, soft.z))).z;
-        }
     }
 
     let ndotl = clamp(dot(shade_n, sun_dir), 0.0, 1.0);
@@ -1475,16 +1472,22 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     if ((flags & FLAG_HAS_SKIN_SSS) != 0u) {
         let curv_raw = sqrt((dot(dn_dx, dn_dx) + dot(dn_dy, dn_dy)) / max(dot(dp_dx, dp_dx) + dot(dp_dy, dp_dy), 1e-10));
         let curvature = clamp((curv_raw * mat.skin_params.w - 0.0254) / (2.54 - 0.0254), 0.0, 1.0);
-        let soft_nol = dot(geom_n, sun_dir);
+        // Official csgo_character SSS combo (w9c1_csgo_character_sss_vrf.vfx:900-913): the soft
+        // normal `_16113` is the tangent-space normal-map normal (TBN * decoded g_tNormal, :426,
+        // :902), not the interpolated vertex normal; falloff U = dot(_16113, L) * 0.5 + 0.5;
+        // per-channel s = soft + saturate(1 - dot(_16113, L))^2 * (1 - soft);
+        // d = saturate(dot(normalize(mix(N, _16113, s)), L)); sss = saturate(d + falloff*0.5 - 0.25);
+        // diffuse = mix(NdotL, sss, g_tSssMask.y). Curvature V (:901) = per-vertex curvature
+        // * g_flCurvatureScale * 0.39767775 - 0.01010101 == (x - 0.0254) / (2.54 - 0.0254).
+        let sss_n = shade_n;
+        let soft_nol = dot(sss_n, sun_dir);
         let scatter = clamp(1.0 - soft_nol, 0.0, 1.0);
         let softness = mix(mat.skin_params.xyz, vec3<f32>(1.0), scatter * scatter);
-        let diff_r = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.x)), sun_dir));
-        let diff_g = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.y)), sun_dir));
-        let diff_b = max(0.0, dot(normalize(mix(shade_n, geom_n, softness.z)), sun_dir));
+        let diff_r = max(0.0, dot(normalize(mix(shade_n, sss_n, softness.x)), sun_dir));
+        let diff_g = max(0.0, dot(normalize(mix(shade_n, sss_n, softness.y)), sun_dir));
+        let diff_b = max(0.0, dot(normalize(mix(shade_n, sss_n, softness.z)), sun_dir));
         let warp_uv = vec2<f32>(soft_nol * 0.5 + 0.5, curvature);
         let falloff = textureSampleLevel(tex_skin_falloff, samp_clamp, warp_uv, 0.0).rgb;
-        // VRF pbr.slang:366-387 GetSubsurfaceDiffuse: per-channel softened NoL plus the
-        // `g_tDiffuseFalloff` sample remapped by `* 0.5 - 0.25`, saturated, mixed by the SSS mask.
         let sss_diff = clamp(vec3<f32>(diff_r, diff_g, diff_b) + falloff * 0.5 - vec3<f32>(0.25), vec3<f32>(0.0), vec3<f32>(1.0));
         diffuse_sun = mix(vec3<f32>(ndotl), sss_diff, skin_mask);
     }
@@ -1494,7 +1497,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         let fresnel = fresnel_schlick(f0, clamp(dot(view_dir, half_vec), 0.0, 1.0));
         var ndf_vis = dist * ggx_visibility(ndotl, ndotv, max(roughness_axes.x, roughness_axes.y));
         if (cloth > 0.0) {
-            ndf_vis = mix(ndf_vis, direct_cloth_lobe(ndoth, ndotl, ndotv, roughness), cloth);
+            ndf_vis = mix(ndf_vis, direct_cloth_lobe(ndoth, ndotl, ndotv, dot(roughness_axes, vec2<f32>(0.5))), cloth);
         }
         let sun_energy = frame.sun_color.rgb * visibility;
         // VRF pbr.slang:461-479 CalculateShading + :297 SpecularLighting: diffuse = NoL * light (no 1 - F),

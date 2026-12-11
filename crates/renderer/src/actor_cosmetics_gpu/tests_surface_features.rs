@@ -177,10 +177,13 @@ fn self_illum_shader_matches_world_formula_and_precedes_fog() {
     let actor = section(ACTOR_PBR, "fn actor_self_illum(", "\n}\n");
     let world = section(MAP_FULL, "if (has_self_illum) {", "\n    }\n");
     for term in [
-        "let si_albedo = mix(vec3<f32>(1.0), albedo, clamp(mat.self_illum_params.x, 0.0, 1.0));",
         "let si_gain = mat.self_illum_params.y * exp2(mat.self_illum_tint.w);",
-        "si_mask * si_albedo * mat.self_illum_tint.rgb * si_gain;",
+        "let si = si_mask * mat.self_illum_tint.rgb * si_gain;",
+        "mix(si, si * albedo, vec3<f32>(mat.self_illum_params.x));",
     ] {
+        // Official csgo_complex S_SELF_ILLUM=1: the albedo factor is not saturated.
+        assert!(!actor.contains("clamp(mat.self_illum_params.x"), "actor clamps albedo factor");
+        assert!(!world.contains("clamp(mat.self_illum_params.x"), "world clamps albedo factor");
         assert!(actor.contains(term), "actor missing `{term}`");
         assert!(world.contains(term), "world missing `{term}`");
     }

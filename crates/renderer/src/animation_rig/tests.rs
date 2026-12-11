@@ -168,6 +168,7 @@ fn synthetic_kit() -> NativeAnimationKit {
         deltas: Vec::new(),
         action_clips,
         weapons,
+        transition_durations: <_>::default(),
     }
 }
 

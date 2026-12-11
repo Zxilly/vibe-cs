@@ -13,6 +13,12 @@ use std::collections::BTreeMap;
 
 use super::types::NativeClipEvent;
 use crate::{Kv3Value, Resource, Result, SourceAssetError, decode_kv3, map_render::pose::Motion};
+pub(super) mod transitions;
+
+/// Authored transitions of `animation/graphs/worldmodel/worldmodel.vnmgraph_c`.
+pub(super) fn read_world_graph(source: &super::Source) -> Result<transitions::GraphTransitions> {
+    transitions::read_graph(&data(&source.read(transitions::WORLD_GRAPH)?)?)
+}
 
 pub(super) const MAX_FRAMES: usize = 4096;
 pub(super) const MAX_BONES: usize = 256;

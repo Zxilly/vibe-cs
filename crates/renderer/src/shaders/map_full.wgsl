@@ -2194,6 +2194,18 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             albedo = mix(c0.rgb, cd.rgb, cd.a);
         }
         alpha = c0.a;
+        // `csgo_complex`/`csgo_vertexlitgeneric` `F_DECAL_TEXTURE` only carries `g_tDecal` colour, so the
+        // base surface keeps its own `F_METALNESS_TEXTURE` metalness and `g_tNormal` normal/roughness.
+        if (has_metalness_tex) {
+            metalness = clamp(textureSampleBias(tex_metalness, samp_repeat, in.uv, frame.wind_dir_extra.z).a, 0.0, 1.0);
+        }
+        if (has_normal0) {
+            let dn0_uv = eval_affine(mat.n0_u, mat.n0_v, in.uv, in.uv2, in.world_pos, base_n);
+            let dnr0 = textureSampleBias(tex_normal0, samp_repeat, dn0_uv, frame.wind_dir_extra.z);
+            let dtbn = build_tbn(in.world_pos, base_n, dn0_uv, layer_tangent(mat.n0_u, authored_tangent));
+            shade_n = normalize(dtbn * decode_hemi_oct_normal(dnr0.rg));
+            roughness = clamp(select(0.75, dnr0.b, mat.n0_v.w > 0.5), 0.04, 1.0);
+        }
     } else if (has_two_texture) {
         // Two-Texture Blend (`csgo_unlitgeneric F_TWOTEXTURE`)
         let uv0 = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos, base_n) + mat.scroll_anim.xy * frame.eye_pos.w;
@@ -2268,11 +2280,22 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         var d_mask = mat.detail_params.y;
         var d_mask_tex: f32 = 1.0;
         if ((flags1 & 16384u) != 0u) {
-            d_mask_tex = textureSampleBias(tex_aux, samp_repeat, in.uv, frame.wind_dir_extra.z).r;
+            // 968dc392 mapSurfaceResponse.ts:1087: `maskUvSet == secondary ? uv2 : uv` (`detail_v.w`).
+            let d_mask_uv = select(in.uv, in.uv2, mat.detail_v.w > 1.5);
+            d_mask_tex = textureSampleBias(tex_aux, samp_repeat, d_mask_uv, frame.wind_dir_extra.z).r;
             d_mask = d_mask * d_mask_tex;
         }
         let d_mode = mat.flags.w;
-        let d_amount = select(mat.detail_params.y * max(d_mask_tex, mat.detail_params.z), 1.0, d_mode == 4u || d_mode == 5u);
+        // mapSurfaceResponse.ts:1053-1104: a detail authored on height-blend layer `detail_params.w`
+        // (`F_DETAIL_TEXTURE` on layers 2/3) is weighted by that layer's blend share.
+        var d_layer_w: f32 = 1.0;
+        if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
+            let d_share2 = w1 * (1.0 - w2);
+            let d_share1 = clamp(1.0 - d_share2 - w2, 0.0, 1.0);
+            d_layer_w = select(select(d_share1, d_share2, mat.detail_params.w > 0.5), w2, mat.detail_params.w > 1.5);
+        }
+        d_mask = d_mask * d_layer_w;
+        let d_amount = select(mat.detail_params.y * max(d_mask_tex, mat.detail_params.z), 1.0, d_mode == 4u || d_mode == 5u) * d_layer_w;
         if ((flags1 & 4096u) != 0u) {
             // 968dc392 mapSurfaceResponse.ts loads detail textures with srgb=false: colorSample stays encoded.
             let d_raw = textureSampleBias(tex_detail_color, samp_repeat, d_uv, frame.wind_dir_extra.z).rgb;

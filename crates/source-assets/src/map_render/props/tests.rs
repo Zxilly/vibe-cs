@@ -16,6 +16,7 @@ use crate::Kv3Value;
 mod brushes;
 mod installed;
 mod placement;
+mod fade;
 
 struct BrushFixture {
     map: &'static str,

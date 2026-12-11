@@ -133,7 +133,12 @@ impl<S: AssetSource> Assembler<'_, S> {
         let skin = skin(model, &skin_name(entity));
         let placement = Placement {
             transform,
-            distance_fade: None,
+            distance_fade: Placement::fade(
+                model,
+                transform,
+                entity.number("fademindist").unwrap_or(-1.0),
+                entity.number("fademaxdist").unwrap_or(0.0),
+            ),
             tint: tint(entity),
             material: "",
             overlay: false,

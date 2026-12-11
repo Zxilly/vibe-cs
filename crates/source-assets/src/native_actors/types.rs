@@ -395,6 +395,8 @@ pub struct NativeWeaponEntry {
 /// skeletons; all 3 pose classes × 8-direction gaits + stances + actions with planted-foot
 /// stride speeds; per-weapon additive stand/crouch deltas; world/viewmodel action clips
 /// with clip events; and the item-definition weapon table.
+pub(super) use super::nm::transitions::NativeAnimTransitionDurations;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeAnimationKit {
     pub skeletons: Vec<NativeKitSkeleton>,
@@ -402,6 +404,9 @@ pub struct NativeAnimationKit {
     pub deltas: Vec<NativeWeaponDelta>,
     pub action_clips: BTreeMap<String, NativePoseTrack>,
     pub weapons: Vec<NativeWeaponEntry>,
+    /// Authored `worldmodel.vnmgraph_c` transition durations.
+    #[serde(default)]
+    pub transition_durations: NativeAnimTransitionDurations,
 }
 
 impl NativeAnimationKit {

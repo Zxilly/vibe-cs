@@ -10,7 +10,7 @@ use super::{
     super::{
         BatchLight, DrawMembership, MAX_TRIANGLES, MapRenderBatch, SkippedMaterial, UNPAINTED,
         WorldVisibility,
-        model::Draw,
+        model::{Draw, Model},
         streams::Painted,
     },
     invalid, too_many_triangles,
@@ -299,5 +299,48 @@ fn extend<T: Copy>(stream: &mut Vec<T>, values: &[T], absent: T, vertices: usize
         stream.extend(std::iter::repeat_n(absent, vertices));
     } else {
         stream.extend_from_slice(values);
+    }
+}
+
+impl Placement<'_> {
+    /// `[x, y, z, start, end]`: the centre of the model's shown meshes where
+    /// placed, and the authored fade distances. `None` without a positive end;
+    /// a negative start fades nothing before the end.
+    #[allow(
+        clippy::cast_possible_truncation,
+        reason = "authored single-precision distances"
+    )]
+    pub(in crate::map_render) fn fade(
+        model: &Model,
+        transform: Transform,
+        start: f64,
+        end: f64,
+    ) -> Option<[f32; 5]> {
+        (end > 0.0 && end <= f64::from(f32::MAX)).then(|| {
+            // Baked placements can hold world-space vertices with an identity
+            // transform, so the centre comes from the placed vertices.
+            let mut low = [f32::INFINITY; 3];
+            let mut high = [f32::NEG_INFINITY; 3];
+            for position in model
+                .meshes
+                .iter()
+                .filter(|mesh| mesh.shown)
+                .flat_map(|mesh| &mesh.draws)
+                .flat_map(|draw| &draw.positions)
+            {
+                let placed = transform.apply(*position);
+                for axis in 0..3 {
+                    low[axis] = low[axis].min(placed[axis]);
+                    high[axis] = high[axis].max(placed[axis]);
+                }
+            }
+            let [x, y, z] = if low[0].is_finite() {
+                std::array::from_fn(|axis| low[axis].midpoint(high[axis]))
+            } else {
+                transform.apply([0.0; 3])
+            };
+            let start = if start < 0.0 { end } else { start.min(end) };
+            [x, y, z, start as f32, end as f32]
+        })
     }
 }

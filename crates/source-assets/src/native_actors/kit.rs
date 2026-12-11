@@ -16,7 +16,7 @@ use super::{
     items::{DeltaClips, WORLD, package_deltas, weapon_table},
     kit_invalid, nm,
     types::{
-        NativeAnimationKit, NativeBoneTransform, NativeClassClip, NativeDirection,
+        NativeAnimTransitionDurations, NativeAnimationKit, NativeBoneTransform, NativeClassClip, NativeDirection,
         NativeKitSkeleton, NativeMotion, NativePoseClass, NativePoseTrack, NativeWeaponDelta,
         NativeWeaponEntry,
     },
@@ -227,13 +227,19 @@ pub(super) fn build(source: &Source) -> Result<NativeAnimationKit> {
     ];
     rigs.extend(extra_decoded?);
 
-    assemble_kit(KitInput {
+    let mut kit = assemble_kit(KitInput {
         rigs,
         clips,
         deltas: deltas?,
         actions,
         weapons,
-    })
+    })?;
+    if let Some(durations) =
+        NativeAnimTransitionDurations::from_graph(&nm::read_world_graph(source)?)
+    {
+        kit.transition_durations = durations;
+    }
+    Ok(kit)
 }
 
 pub(super) fn assemble_kit(input: KitInput) -> Result<NativeAnimationKit> {
@@ -343,5 +349,6 @@ pub(super) fn assemble_kit(input: KitInput) -> Result<NativeAnimationKit> {
         deltas,
         action_clips,
         weapons,
+        transition_durations: NativeAnimTransitionDurations::default(),
     })
 }

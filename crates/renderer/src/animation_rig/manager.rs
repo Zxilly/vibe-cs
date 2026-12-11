@@ -316,6 +316,7 @@ impl PlayerAnimManager {
             input.weapon_action.as_ref().map(|w| &w.kind),
             input.alive,
             input.tick,
+            rig,
         );
         let action_age = if input.alive {
             ((input.tick - state.action_start_tick) / safe_rate).max(0.0) as f32

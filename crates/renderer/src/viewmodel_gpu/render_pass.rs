@@ -89,8 +89,10 @@ impl ViewmodelRenderer {    /// Evaluates viewmodel `vnmgraph` animation, left-h
                 }
             }
         }
+        let (item, branch) = (input.weapon_item, input.action_branch);
+        let blend_sec = kit.transition_durations.viewmodel_branch;
         self.pose_blend
-            .apply(input.weapon_item, input.action_branch, input.idle_age_sec, &mut vm_local);
+            .apply(item, branch, input.idle_age_sec, &mut vm_local, blend_sec);
 
         let vm_world = compose_skeleton(&vm_skel.parents, &vm_local);
 

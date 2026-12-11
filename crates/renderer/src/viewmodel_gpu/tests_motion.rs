@@ -145,19 +145,19 @@ fn pov_molotov_wick_light_and_viewmodel_branch_crossfade() {
         rotation: [0.0, 0.0, 0.0, 1.0],
         scale: 1.0,
     }];
-    blend.apply(Some(46), "pullpin", 1.0, &mut cur);
+    blend.apply(Some(46), "pullpin", 1.0, &mut cur, 0.1);
     let mut target = vec![NativeBoneTransform {
         translation: [10.0, 0.0, 0.0],
         rotation: [0.0, 0.0, 0.0, 1.0],
         scale: 1.0,
     }];
-    blend.apply(Some(46), "throw_overhand", 1.03, &mut target);
+    blend.apply(Some(46), "throw_overhand", 1.03, &mut target, 0.1);
     assert!(target[0].translation[0] > 0.5 && target[0].translation[0] < 9.5);
     let mut switched = vec![NativeBoneTransform {
         translation: [20.0, 0.0, 0.0],
         rotation: [0.0, 0.0, 0.0, 1.0],
         scale: 1.0,
     }];
-    blend.apply(Some(7), "draw", 1.04, &mut switched);
+    blend.apply(Some(7), "draw", 1.04, &mut switched, 0.1);
     assert!((switched[0].translation[0] - 20.0).abs() < 1e-4);
 }

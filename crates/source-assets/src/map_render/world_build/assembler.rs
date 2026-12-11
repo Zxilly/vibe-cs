@@ -181,44 +181,16 @@ impl<S: AssetSource> Assembler<'_, S> {
             .map_or(Ok(0), Kv3Value::integer)?;
         let placement = Placement {
             transform,
-            distance_fade: {
-                let end = object
-                    .get("m_flFadeEndDistance")
-                    .map_or(Ok(-1.0), Kv3Value::float)?;
-                let start = object
+            distance_fade: Placement::fade(
+                &model,
+                transform,
+                object
                     .get("m_flFadeStartDistance")
-                    .map_or(Ok(-1.0), Kv3Value::float)?;
-                #[allow(
-                    clippy::cast_possible_truncation,
-                    reason = "authored single-precision distances"
-                )]
-                (end > 0.0 && end <= f64::from(f32::MAX)).then(|| {
-                    // Baked placements can hold world-space vertices with an
-                    // identity transform. Use their own bounds before batching.
-                    let mut low = [f32::INFINITY; 3];
-                    let mut high = [f32::NEG_INFINITY; 3];
-                    for position in model
-                        .meshes
-                        .iter()
-                        .filter(|mesh| mesh.shown)
-                        .flat_map(|mesh| &mesh.draws)
-                        .flat_map(|draw| &draw.positions)
-                    {
-                        let placed = transform.apply(*position);
-                        for axis in 0..3 {
-                            low[axis] = low[axis].min(placed[axis]);
-                            high[axis] = high[axis].max(placed[axis]);
-                        }
-                    }
-                    let [x, y, z] = if low[0].is_finite() {
-                        std::array::from_fn(|axis| low[axis].midpoint(high[axis]))
-                    } else {
-                        transform.apply([0.0; 3])
-                    };
-                    let start = if start < 0.0 { end } else { start.min(end) };
-                    [x, y, z, start as f32, end as f32]
-                })
-            },
+                    .map_or(Ok(-1.0), Kv3Value::float)?,
+                object
+                    .get("m_flFadeEndDistance")
+                    .map_or(Ok(-1.0), Kv3Value::float)?,
+            ),
             tint,
             material: "",
             overlay: is_overlay(object.get("m_nObjectTypeFlags"))?,

@@ -121,7 +121,7 @@ fn map_full_wgsl_parses_and_validates_with_naga() {
     use wgpu::naga;
     let src = format!("{SHADER}\n{}", crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
     let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
         .validate(&module)
         .unwrap_or_else(|e| panic!("{e:?}"));
 }
@@ -165,4 +165,22 @@ fn indirect_diffuse_energy_split_matches_vrf_multiscatter() {
     assert!(keep > 0.9 && keep < 1.0, "{keep}");
     assert!(SHADER.contains("let multi = single * average * missing / max(vec3<f32>(1.0) - average * missing, vec3<f32>(1e-5));"));
     assert!(SHADER.contains("let energy_keep = max(vec3<f32>(1.0) - brdf.single - brdf.multi, vec3<f32>(0.0));"));
+}
+
+#[test]
+fn decal_blend_keeps_base_normal_metalness_and_detail_mask_uv_layer() {
+    let decal = SHADER.find("} else if (blend_kind == 5u) {").expect("decal branch");
+    let two_tex = SHADER[decal..].find("} else if (has_two_texture) {").expect("two-texture branch") + decal;
+    let body = &SHADER[decal..two_tex];
+    for needle in ["textureSampleBias(tex_metalness", "textureSampleBias(tex_normal0", "decode_hemi_oct_normal(dnr0.rg)"] {
+        assert!(body.contains(needle), "decal blend must evaluate `{needle}`");
+    }
+    for needle in [
+        "let d_mask_uv = select(in.uv, in.uv2, mat.detail_v.w > 1.5);",
+        "textureSampleBias(tex_aux, samp_repeat, d_mask_uv,",
+        "d_layer_w = select(select(d_share1, d_share2, mat.detail_params.w > 0.5), w2, mat.detail_params.w > 1.5);",
+    ] {
+        assert!(SHADER.contains(needle), "map_full.wgsl missing `{needle}`");
+    }
+    // Composed-module naga validation: `map_gpu::tests_tangent::map_full_wgsl_with_tangent_attribute_validates_with_naga`.
 }

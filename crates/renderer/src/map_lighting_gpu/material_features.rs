@@ -184,7 +184,8 @@ pub(super) fn apply_surface_and_water_features(
                 state.flags1 |= 16384;
             }
             state.u.detail_u = [det.uv[0], det.uv[1], det.uv[2], f32::from(det.uv_set)];
-            state.u.detail_v = [det.uv[3], det.uv[4], det.uv[5], 0.0];
+            // `w` = `mask_uv_set` (968dc392 mapSurfaceResponse.ts:1087 `maskUvSet`).
+            state.u.detail_v = [det.uv[3], det.uv[4], det.uv[5], f32::from(det.mask_uv_set)];
             state.u.detail_params = [det.strength, det.blend_factor, det.blend_to_full, f32::from(det.layer)];
             state.u.detail_tint = [det.tint[0], det.tint[1], det.tint[2], 0.0];
         }

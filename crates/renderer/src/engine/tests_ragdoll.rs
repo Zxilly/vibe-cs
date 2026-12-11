@@ -136,7 +136,7 @@ fn rig() -> AnimRig {
         class_clips: clips,
         deltas: Vec::new(),
         action_clips: BTreeMap::new(),
-        weapons: Vec::new(),
+        weapons: Vec::new(), transition_durations: <_>::default(),
     })
     .unwrap()
 }

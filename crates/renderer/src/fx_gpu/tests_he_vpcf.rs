@@ -116,3 +116,30 @@ fn hurt_blood_drops_follow_blood_impact_drops1_vpcf() {
         assert!(d.color[0] > d.color[1] * 10.0);
     }
 }
+
+#[test]
+fn concrete_impact_follows_impact_concrete_child_base_vpcf() {
+    use super::{spawn_weapon::concrete_base_vpcf as base, types::ImpactEvent};
+    use crate::decals_gpu::SurfaceMaterialKind;
+    let gpu = GpuContext::new(None).expect("headless GPU");
+    let mut fx = CombatFxSystem::new_procedural(&gpu, 1);
+    let before = fx.particles.len();
+    fx.spawn_impact_fx(&ImpactEvent {
+        start_world: Vec3::new(0.0, 48.0, 0.0),
+        end_world: Vec3::new(0.0, 0.0, -80.0),
+        normal_world: Vec3::Y,
+        material: SurfaceMaterialKind::Concrete,
+        seed: 0x5EED,
+    });
+    let dust: Vec<_> = fx.particles[before..].iter().filter(|p| p.sheet == SheetId::ImpactDust).collect();
+    assert_eq!(dust.len(), base::MAX_PARTICLES as usize);
+    let [vmin, vmax] = base::VELOCITY;
+    for p in dust {
+        assert!(within(base::LIFE, p.life));
+        assert!(within(base::ALPHA, p.color[3]));
+        // Source Z `C_INIT_VelocityRandom` runs along the impact normal (renderer +Y here).
+        assert!(within([vmin[2], vmax[2]], p.vel.y));
+        assert!((p.gravity + base::SMOKE_GRAVITY_Z).abs() < 1e-3);
+        assert!((p.drag - base::DRAG * 30.0).abs() < 1e-3);
+    }
+}

@@ -175,6 +175,7 @@ fn viewmodel_gpu_preserves_hardware_coverage_and_resolves_cutout_depth() {
         deltas: Vec::new(),
         action_clips: std::collections::BTreeMap::default(),
         weapons: Vec::new(),
+        transition_durations: <_>::default(),
     };
     let aperture = compute_aperture_rect(CameraMode::Pov, edge, edge, Some(1.0));
 

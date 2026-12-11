@@ -196,8 +196,9 @@ pub(super) fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 /// Short-window local-bone SLERP/LERP crossfade for third-person stance/action transitions.
-/// Bridges missing `.vnmgraph_c` `CStateMachineUpdateNode` transition durations until full
-/// Animgraph2 state-machine parsing lands.
+/// Durations come from `NativeAnimationKit::transition_durations` (authored
+/// `CNmTransitionNode::CDefinition::m_flDuration` in `worldmodel.vnmgraph_c`), blended with the
+/// authored `m_blendWeightEasing = "Linear"`; an authored `0.0` is a hard cut.
 #[derive(Debug, Clone, Default)]
 pub struct PoseBlendState {
     from_local: Option<Vec<NativeBoneTransform>>,
@@ -214,6 +215,8 @@ impl PoseBlendState {
             self.from_local = Some(pose.to_vec());
             self.elapsed_sec = 0.0;
             self.duration_sec = duration_sec;
+        } else if duration_sec <= 1e-3 {
+            self.clear();
         }
     }
 
@@ -239,7 +242,7 @@ impl PoseBlendState {
             self.clear();
             return false;
         }
-        let weight_to = smoothstep(0.0, 1.0, raw_t);
+        let weight_to = raw_t;
         for (dst, src) in local.iter_mut().zip(from) {
             let q0 = Quat::from_array(src.rotation).normalize();
             let mut q1 = Quat::from_array(dst.rotation).normalize();
@@ -263,13 +266,15 @@ pub(super) fn update_action_and_blend(
     weapon_kind: Option<&super::WeaponActionKind>,
     alive: bool,
     tick: f64,
+    rig: &super::AnimRig,
 ) {
-    let (weapon_tag, weapon_blend_sec) = weapon_action_blend_tag(weapon_kind);
+    let times = &rig.kit.transition_durations;
+    let (weapon_tag, weapon_blend_sec) = weapon_action_blend_tag(weapon_kind, times.weapon_switch, times.weapon_action);
     if desired_action != state.active_action {
         if alive {
             let dur = match desired_action {
-                Some(super::PlayerActionKind::Jump | super::PlayerActionKind::Land) => 0.09,
-                _ => 0.14,
+                Some(super::PlayerActionKind::Jump | super::PlayerActionKind::Land) => times.airborne,
+                _ => times.stance,
             };
             state.pose_blend.start(state.last_live_local.as_deref(), dur);
         } else {
@@ -283,17 +288,23 @@ pub(super) fn update_action_and_blend(
     state.last_weapon_action_tag = weapon_tag;
 }
 
-fn weapon_action_blend_tag(kind: Option<&super::WeaponActionKind>) -> (u8, f32) {
-    match kind {
-        None => (0, 0.12),
-        Some(super::WeaponActionKind::Fire | super::WeaponActionKind::DualFire { .. }) => (1, 0.07),
-        Some(super::WeaponActionKind::Reload | super::WeaponActionKind::ReloadEmpty) => (2, 0.12),
-        Some(super::WeaponActionKind::Deploy) => (3, 0.12),
-        Some(super::WeaponActionKind::GrenadePullpin) => (4, 0.10),
-        Some(super::WeaponActionKind::GrenadeThrow { .. }) => (5, 0.08),
-        Some(super::WeaponActionKind::KnifeSlash { .. }) => (6, 0.07),
-        Some(super::WeaponActionKind::Named(_)) => (7, 0.10),
-    }
+fn weapon_action_blend_tag(
+    kind: Option<&super::WeaponActionKind>,
+    switch_sec: f32,
+    action_sec: f32,
+) -> (u8, f32) {
+    use super::WeaponActionKind as K;
+    let tag = match kind {
+        None => 0,
+        Some(K::Fire | K::DualFire { .. }) => 1,
+        Some(K::Reload | K::ReloadEmpty) => 2,
+        Some(K::Deploy) => return (3, switch_sec),
+        Some(K::GrenadePullpin) => 4,
+        Some(K::GrenadeThrow { .. }) => 5,
+        Some(K::KnifeSlash { .. }) => 6,
+        Some(K::Named(_)) => 7,
+    };
+    (tag, action_sec)
 }
 
 pub(super) fn wrap_deg(angle: f32) -> f32 {
@@ -375,5 +386,25 @@ mod blend_tests {
         assert!(blend.apply(0.06, &mut cur));
         assert!((cur[0].translation[0] - 5.0).abs() < 0.2);
         assert!(!blend.apply(0.08, &mut cur), "crossfade should complete cleanly");
+    }
+
+    #[test]
+    fn authored_linear_blend_and_zero_duration_cut() {
+        let bone = |x: f32| NativeBoneTransform {
+            translation: [x, 0.0, 0.0],
+            rotation: [0.0, 0.0, 0.0, 1.0],
+            scale: 1.0,
+        };
+        let mut blend = PoseBlendState::default();
+        // worldmodel.vnmgraph_c authored 0.2 s, m_blendWeightEasing = "Linear".
+        blend.start(Some(&[bone(0.0)]), 0.2);
+        let mut cur = vec![bone(10.0)];
+        assert!(blend.apply(0.05, &mut cur));
+        assert!((cur[0].translation[0] - 2.5).abs() < 1e-4, "linear easing");
+        // An authored 0.0 transition is a cut that drops the in-flight blend.
+        blend.start(Some(&[bone(0.0)]), 0.0);
+        let mut cut = vec![bone(10.0)];
+        assert!(!blend.apply(0.01, &mut cut));
+        assert!((cut[0].translation[0] - 10.0).abs() < 1e-6);
     }
 }

@@ -2,7 +2,10 @@ use glam::Vec3;
 
 use super::{
     CombatFxSystem,
-    geometry::{hash01, ortho_basis, profile_drag, profile_gravity_y, range_sample, vpcf_drag},
+    geometry::{
+        hash01, ortho_basis, profile_drag, profile_gravity_y, profile_rgb, range_sample, vpcf_drag,
+        vpcf_rgb_to_linear,
+    },
     types::{ActiveParticle, DynamicPointLight, FireEvent, ImpactEvent, SheetId},
 };
 use crate::decals_gpu::SurfaceMaterialKind;
@@ -166,34 +169,36 @@ impl CombatFxSystem {
 
         match ev.material {
             SurfaceMaterialKind::Concrete => {
-                // Concrete dust & sparks driven by `impactConcrete` profile + `COMBAT_FX_CONFIG.impact`.
-                let concrete_prof = self.profiles.get("impactConcrete");
-                let dust_life = range_sample(
-                    concrete_prof.and_then(|p| p.life),
-                    [0.34, 0.46],
-                    ev.seed ^ 0x19,
-                );
-                let dust_r = range_sample(
-                    concrete_prof.and_then(|p| p.radius),
-                    [5.0, 9.0],
-                    ev.seed ^ 0x2B,
-                );
-                for i in 0..3u32 {
+                // Concrete dust driven by `impact_concrete_child_base.vpcf_c` (`impactConcreteBase`):
+                // count/life/alpha/colour/drag/normal velocity, with lateral spread + gravity from the
+                // sibling `impact_concrete_child_smoke.vpcf_c` (`impactConcrete`).
+                let base = self.profiles.get("impactConcreteBase");
+                let smoke = self.profiles.get("impactConcrete");
+                let count = base.and_then(|p| p.max_particles).unwrap_or(concrete_base_vpcf::MAX_PARTICLES);
+                let [vmin, vmax] = base.and_then(|p| p.velocity).unwrap_or(concrete_base_vpcf::VELOCITY);
+                let [smin, smax] = smoke.and_then(|p| p.velocity).unwrap_or(concrete_base_vpcf::SMOKE_VELOCITY);
+                let dust_r = range_sample(smoke.and_then(|p| p.radius), [5.0, 9.0], ev.seed ^ 0x2B);
+                let fallback_rgb = vpcf_rgb_to_linear(concrete_base_vpcf::COLOR[0]).map(|c| c * concrete_base_vpcf::OVERBRIGHT);
+                for i in 0..count {
                     let s = ev.seed.wrapping_add(i * 23);
+                    let lerp = |a: f32, b: f32, h: f32| a + (b - a) * h;
+                    // Source Z (`C_INIT_VelocityRandom`) runs along the impact normal; X/Y span the surface.
+                    let along = lerp(vmin[2], vmax[2], hash01(s));
+                    let rgb = profile_rgb(base, fallback_rgb, s ^ 0x0F);
                     self.particles.push(ActiveParticle {
                         pos: ev.end_world + n * (2.5 + i as f32 * 1.8),
-                        vel: n * (32.0 + hash01(s) * 24.0)
-                            + t * ((hash01(s ^ 3) - 0.5) * 28.0)
-                            + b * ((hash01(s ^ 5) - 0.5) * 28.0),
-                        gravity: 145.0,
-                        drag: 2.5,
+                        vel: n * along
+                            + t * lerp(smin[0], smax[0], hash01(s ^ 3))
+                            + b * lerp(smin[1], smax[1], hash01(s ^ 5)),
+                        gravity: profile_gravity_y(smoke, -concrete_base_vpcf::SMOKE_GRAVITY_Z),
+                        drag: profile_drag(base, vpcf_drag(concrete_base_vpcf::DRAG)),
                         age: 0.0,
-                        life: dust_life,
+                        life: range_sample(base.and_then(|p| p.life), concrete_base_vpcf::LIFE, s ^ 0x19),
                         size_start: dust_r,
                         size_end: dust_r * 2.6,
                         roll: hash01(s ^ 9) * std::f32::consts::TAU,
                         spin: (hash01(s ^ 0x0B) - 0.5) * 3.0,
-                        color: [0.76, 0.74, 0.70, 0.62],
+                        color: [rgb[0], rgb[1], rgb[2], range_sample(base.and_then(|p| p.alpha), concrete_base_vpcf::ALPHA, s ^ 0x21)],
                         sheet: SheetId::ImpactDust,
                         additive: false,
                         mode: 0.0,
@@ -371,4 +376,27 @@ impl CombatFxSystem {
             });
         }
     }
+}
+
+/// VPK-measured `particles/impact_fx/impact_concrete_child_base.vpcf_c` defaults (plus the sibling
+/// `impact_concrete_child_smoke.vpcf_c` spread/gravity) used when no `NativeUtilitySprites` are loaded.
+pub(super) mod concrete_base_vpcf {
+    /// `m_nMaxParticles`.
+    pub(crate) const MAX_PARTICLES: u32 = 2;
+    /// `C_INIT_InitFloat` lifetime.
+    pub(crate) const LIFE: [f32; 2] = [0.5, 1.0];
+    /// `C_INIT_InitFloat` alpha (48/255 .. 64/255).
+    pub(crate) const ALPHA: [f32; 2] = [0.188_235, 0.250_98];
+    /// `C_INIT_RandomColor` min/max (sRGB 0..255).
+    pub(crate) const COLOR: [[f32; 3]; 2] = [[169.0, 177.0, 182.0], [236.0, 240.0, 245.0]];
+    /// `m_flOverbrightFactor`.
+    pub(crate) const OVERBRIGHT: f32 = 1.5;
+    /// `C_OP_BasicMovement::m_fDrag`.
+    pub(crate) const DRAG: f32 = 0.2;
+    /// `C_INIT_VelocityRandom` min/max (Source Z = along the impact normal).
+    pub(crate) const VELOCITY: [[f32; 3]; 2] = [[0.0, 0.0, 100.0], [0.0, 0.0, 140.0]];
+    /// `impact_concrete_child_smoke` `C_INIT_VelocityRandom` (X/Y lateral spread).
+    pub(crate) const SMOKE_VELOCITY: [[f32; 3]; 2] = [[-65.0, -65.0, 50.0], [65.0, 65.0, 125.0]];
+    /// `impact_concrete_child_smoke` `C_OP_BasicMovement::m_Gravity.z`.
+    pub(crate) const SMOKE_GRAVITY_Z: f32 = -60.0;
 }

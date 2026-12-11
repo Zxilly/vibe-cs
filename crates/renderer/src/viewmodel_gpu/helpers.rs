@@ -278,6 +278,7 @@ impl ViewmodelPoseBlend {
         branch: &str,
         clock_sec: f32,
         local: &mut [NativeBoneTransform],
+        branch_sec: f32,
     ) {
         let dt = clock_sec - self.last_clock_sec;
         let hard_cut = self.last_weapon != weapon_item
@@ -290,15 +291,8 @@ impl ViewmodelPoseBlend {
             self.elapsed_sec = 0.0;
             self.duration_sec = 0.0;
         } else if self.last_branch != branch {
-            let dur = if branch.starts_with("shoot")
-                || branch.starts_with("throw_")
-                || branch.contains("slash")
-                || branch.contains("stab")
-            {
-                0.065
-            } else {
-                0.085
-            };
+            // Authored `worldmodel.vnmgraph_c` linear transition duration; 0.0 is a cut.
+            let dur = branch_sec;
             self.from_local = Some(self.last_local.clone());
             self.elapsed_sec = 0.0;
             self.duration_sec = dur;
@@ -313,7 +307,7 @@ impl ViewmodelPoseBlend {
             if raw_t >= 1.0 {
                 self.from_local = None;
             } else {
-                let w = smoothstep01(raw_t.clamp(0.0, 1.0));
+                let w = raw_t.clamp(0.0, 1.0);
                 for (dst, src) in local.iter_mut().zip(from) {
                     let q0 = Quat::from_array(src.rotation).normalize();
                     let mut q1 = Quat::from_array(dst.rotation).normalize();

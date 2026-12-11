@@ -34,11 +34,26 @@ pub struct RendererInfo {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum CameraInput {
-    Orbit { dx: f32, dy: f32 },
-    Pan { dx: f32, dy: f32 },
-    Zoom { delta: f32 },
-    Move { forward: f32, right: f32, up: f32, dt: f32 },
-    SetMode { mode: CameraMode },
+    Orbit {
+        dx: f32,
+        dy: f32,
+    },
+    Pan {
+        dx: f32,
+        dy: f32,
+    },
+    Zoom {
+        delta: f32,
+    },
+    Move {
+        forward: f32,
+        right: f32,
+        up: f32,
+        dt: f32,
+    },
+    SetMode {
+        mode: CameraMode,
+    },
     Reset,
 }
 
@@ -160,7 +175,8 @@ impl NativeViewportHost {
     }
 
     pub fn has_actors(&self) -> bool {
-        self.actors_loaded.load(std::sync::atomic::Ordering::Acquire)
+        self.actors_loaded
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     pub fn load_actors(&self, pack: NativeActorPack) -> Result<f64, String> {
@@ -301,7 +317,12 @@ fn apply_cmd(
             CameraInput::Orbit { dx, dy } => engine.camera.orbit(dx, dy),
             CameraInput::Pan { dx, dy } => engine.camera.pan(dx, dy),
             CameraInput::Zoom { delta } => engine.camera.zoom(delta),
-            CameraInput::Move { forward, right, up, dt } => {
+            CameraInput::Move {
+                forward,
+                right,
+                up,
+                dt,
+            } => {
                 engine.camera.move_local(forward, right, up, dt);
             }
             CameraInput::SetMode { mode } => engine.camera.mode = mode,

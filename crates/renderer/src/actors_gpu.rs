@@ -448,7 +448,11 @@ fn resolve_weapon_key(
         "incendiary" | "incgrenade" => "weapon_incgrenade",
         "decoy" => "weapon_decoy",
         s if s.contains("knife") || s.contains("bayonet") || s.contains("karambit") => {
-            if is_ct { "weapon_knife" } else { "weapon_knife_t" }
+            if is_ct {
+                "weapon_knife"
+            } else {
+                "weapon_knife_t"
+            }
         }
         _ => "",
     };
@@ -465,7 +469,11 @@ fn resolve_weapon_key(
         return Some(with_prefix);
     }
     // Sensible side-appropriate fallback when a demo reports a rare weapon/knife skin name.
-    let fallback = if is_ct { "weapon_m4a1_silencer" } else { "weapon_ak47" };
+    let fallback = if is_ct {
+        "weapon_m4a1_silencer"
+    } else {
+        "weapon_ak47"
+    };
     weapons.contains_key(fallback).then(|| fallback.to_owned())
 }
 
@@ -555,10 +563,10 @@ fn upload_model(
             .albedo
             .and_then(|i| get_tex(i, true))
             .unwrap_or_else(|| fallbacks.white_view.clone());
-        let (normal_view, has_normal) = mat
-            .normal
-            .and_then(|i| get_tex(i, false))
-            .map_or_else(|| (fallbacks.flat_normal_view.clone(), false), |v| (v, true));
+        let (normal_view, has_normal) = mat.normal.and_then(|i| get_tex(i, false)).map_or_else(
+            || (fallbacks.flat_normal_view.clone(), false),
+            |v| (v, true),
+        );
         let (ao_view, has_ao) = mat
             .ao
             .and_then(|i| get_tex(i, false))
@@ -575,7 +583,12 @@ fn upload_model(
             flags |= 4;
         }
         let u = ActorMaterialUniforms {
-            params: [flags as f32, mat.alpha_cutoff, mat.metalness, mat.reflectance],
+            params: [
+                flags as f32,
+                mat.alpha_cutoff,
+                mat.metalness,
+                mat.reflectance,
+            ],
             tint: [
                 srgb_to_linear_scalar(mat.tint[0]),
                 srgb_to_linear_scalar(mat.tint[1]),

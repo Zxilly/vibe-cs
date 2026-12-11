@@ -43,6 +43,8 @@ const CACHE_FILE_EXTENSION: &str = "mpk";
 const WIRE_CACHE_FILE_EXTENSION: &str = "arpl";
 const MAXIMUM_WIRE_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
+type WireCacheEntry = (String, Arc<Vec<u8>>);
+
 #[derive(Debug, Clone)]
 pub(crate) struct ReplayCache {
     root: PathBuf,
@@ -50,7 +52,7 @@ pub(crate) struct ReplayCache {
     gate: Arc<Mutex<()>>,
     /// One-slot in-memory cache of the most recently served ARPL wire bytes so
     /// switching tabs or reopening a match never re-reads or re-encodes 350+ MiB `.mpk`.
-    wire_cache: Arc<Mutex<Option<(String, Arc<Vec<u8>>)>>>,
+    wire_cache: Arc<Mutex<Option<WireCacheEntry>>>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -184,19 +186,16 @@ impl ReplayCache {
             let content_sha256 = content_sha256.clone();
             let analysis_sha256 = analysis_sha256.clone();
             move || {
-                let result = Self::read_cached(
-                    &directory,
-                    &name,
-                    &key,
-                    &content_sha256,
-                    &analysis_sha256,
-                )?;
+                let result =
+                    Self::read_cached(&directory, &name, &key, &content_sha256, &analysis_sha256)?;
                 ensure_cache_directory_mapping(&directory, &root)?;
                 Ok::<_, DomainError>(result)
             }
         })
         .await
-        .map_err(|error| DomainError::Internal(format!("replay cache read task failed: {error}")))??;
+        .map_err(|error| {
+            DomainError::Internal(format!("replay cache read task failed: {error}"))
+        })??;
         if let Some(cached) = cached {
             return Ok(ReplayPayload {
                 he_detonations: cached.document.he_detonations,
@@ -254,7 +253,9 @@ impl ReplayCache {
             }
         })
         .await
-        .map_err(|error| DomainError::Internal(format!("replay cache write task failed: {error}")))??;
+        .map_err(|error| {
+            DomainError::Internal(format!("replay cache write task failed: {error}"))
+        })??;
         Ok(ReplayPayload {
             he_detonations: document.he_detonations,
             bullet_traces: document.bullet_traces,
@@ -443,7 +444,7 @@ impl ReplayCache {
             Err(error) => return Err(cache_io_error("open wire entry", &error)),
         };
         let len = metadata.len();
-        if len < 16 || len > MAXIMUM_WIRE_CACHE_BYTES {
+        if !(16..=MAXIMUM_WIRE_CACHE_BYTES).contains(&len) {
             let _ = remove_verified_file(directory, name, &file);
             return Ok(None);
         }
@@ -1159,6 +1160,9 @@ mod tests {
         let demo = demo();
         let analysis = analysis(demo.id);
         let count = Arc::new(AtomicUsize::new(0));
+        let (generating, started) = tokio::sync::oneshot::channel();
+        let (release, finish) = tokio::sync::oneshot::channel();
+        let deadline = std::time::Duration::from_secs(20);
 
         let first_cache = Arc::clone(&cache);
         let first_demo = demo.clone();
@@ -1168,24 +1172,44 @@ mod tests {
             first_cache
                 .resolve(&first_demo, &first_analysis, || async {
                     first_count.fetch_add(1, Ordering::SeqCst);
-                    std::thread::sleep(std::time::Duration::from_millis(40));
+                    generating.send(()).expect("test waiting for generation");
+                    finish.await.expect("test releases generation");
                     Ok(artifact())
                 })
                 .await
         });
-        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        let second_cache = Arc::clone(&cache);
-        let second_count = Arc::clone(&count);
-        let second = tokio::spawn(async move {
-            second_cache
-                .resolve(&demo, &analysis, || async {
-                    second_count.fetch_add(1, Ordering::SeqCst);
-                    Ok(artifact())
-                })
-                .await
+        tokio::time::timeout(deadline, started)
+            .await
+            .expect("first generator starts")
+            .expect("first generator signals");
+        assert!(
+            cache.gate.try_lock().is_err(),
+            "first request holds the gate"
+        );
+
+        let second = cache.resolve(&demo, &analysis, || async {
+            count.fetch_add(1, Ordering::SeqCst);
+            Ok(artifact())
         });
-        let first = first.await.expect("first task").expect("first replay");
-        let second = second.await.expect("second task").expect("second replay");
+        tokio::pin!(second);
+        // With a valid content hash, the gate is the first await in resolve.
+        // Poll while the first generator still holds the gate to prove the
+        // contender really overlaps it instead of relying on elapsed time.
+        let waiting = std::future::poll_fn(|cx| {
+            std::task::Poll::Ready(second.as_mut().poll(cx).is_pending())
+        })
+        .await;
+        assert!(waiting, "second request waits for the gate");
+        release.send(()).expect("first generator waiting");
+        let first = tokio::time::timeout(deadline, first)
+            .await
+            .expect("first request finishes")
+            .expect("first task")
+            .expect("first replay");
+        let second = tokio::time::timeout(deadline, second)
+            .await
+            .expect("second request finishes")
+            .expect("second replay");
 
         assert_eq!(count.load(Ordering::SeqCst), 1);
         assert_eq!(first.cache.state, ReplayCacheState::Generated);

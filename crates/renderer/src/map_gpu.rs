@@ -183,9 +183,21 @@ impl FallbackViews {
         });
 
         Self {
-            white_view: make_1x1("fallback-white", wgpu::TextureFormat::Rgba8Unorm, [255, 255, 255, 255]),
-            flat_normal_view: make_1x1("fallback-normal", wgpu::TextureFormat::Rgba8Unorm, [128, 128, 180, 255]),
-            black_view: make_1x1("fallback-black", wgpu::TextureFormat::Rgba8Unorm, [0, 0, 0, 255]),
+            white_view: make_1x1(
+                "fallback-white",
+                wgpu::TextureFormat::Rgba8Unorm,
+                [255, 255, 255, 255],
+            ),
+            flat_normal_view: make_1x1(
+                "fallback-normal",
+                wgpu::TextureFormat::Rgba8Unorm,
+                [128, 128, 180, 255],
+            ),
+            black_view: make_1x1(
+                "fallback-black",
+                wgpu::TextureFormat::Rgba8Unorm,
+                [0, 0, 0, 255],
+            ),
             cube_view,
         }
     }
@@ -193,11 +205,7 @@ impl FallbackViews {
 
 impl GpuMapScene {
     /// Uploads an in-memory [`NativeMapScene`] directly onto the native `wgpu` device.
-    pub fn upload(
-        gpu: &GpuContext,
-        pipelines: &PipelineSet,
-        scene: &NativeMapScene,
-    ) -> Self {
+    pub fn upload(gpu: &GpuContext, pipelines: &PipelineSet, scene: &NativeMapScene) -> Self {
         let start = Instant::now();
         let device = &gpu.device;
         let queue = &gpu.queue;
@@ -267,18 +275,31 @@ impl GpuMapScene {
             };
 
         // 2D BC6H sky cubemap backdrop.
-        let (sky_cube_view, has_sky_cube, backdrop_intensity, backdrop_yaw_rad, backdrop_horizon, backdrop_gain) =
-            if let Some(bd) = &scene.backdrop {
-                if let Some(cube) = upload_backdrop_cube(device, queue, bd, gpu.has_bc_compression) {
-                    let shader = bd.shader.unwrap_or([0.0, 0.0, 1.0]);
-                    let yaw_rad = bd.yaw.to_radians() + shader[0] * std::f32::consts::TAU;
-                    (cube, true, bd.intensity, yaw_rad, shader[1], shader[2].max(0.05))
-                } else {
-                    (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 1.0)
-                }
+        let (
+            sky_cube_view,
+            has_sky_cube,
+            backdrop_intensity,
+            backdrop_yaw_rad,
+            backdrop_horizon,
+            backdrop_gain,
+        ) = if let Some(bd) = &scene.backdrop {
+            if let Some(cube) = upload_backdrop_cube(device, queue, bd, gpu.has_bc_compression) {
+                let shader = bd.shader.unwrap_or([0.0, 0.0, 1.0]);
+                let yaw_rad = bd.yaw.to_radians() + shader[0] * std::f32::consts::TAU;
+                (
+                    cube,
+                    true,
+                    bd.intensity,
+                    yaw_rad,
+                    shader[1],
+                    shader[2].max(0.05),
+                )
             } else {
                 (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 1.0)
-            };
+            }
+        } else {
+            (fallbacks.cube_view.clone(), false, [1.0; 3], 0.0, 0.0, 1.0)
+        };
 
         let zero_frame = FrameUniforms {
             view_proj: Mat4::IDENTITY.to_cols_array_2d(),
@@ -319,13 +340,34 @@ impl GpuMapScene {
                 label: Some(label),
                 layout: &pipelines.map_frame_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&lm_irr_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&lm_dir_view) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lm_sh_view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::Sampler(&samp_repeat) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&lm_irr_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&lm_dir_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&lm_sh_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&sky_cube_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::Sampler(&samp_repeat),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::Sampler(&samp_clamp),
+                    },
                 ],
             })
         };
@@ -334,10 +376,22 @@ impl GpuMapScene {
             label: Some("actor-frame-bg"),
             layout: &pipelines.actor_frame_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: frame_uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp_repeat) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&sky_cube_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&samp_repeat),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&samp_clamp),
+                },
             ],
         });
         let sky_frame_bg = make_frame_bg(&sky_frame_uniform_buf, "sky-frame-bg");
@@ -345,18 +399,24 @@ impl GpuMapScene {
             label: Some("sky-bg"),
             layout: &pipelines.sky_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: sky_uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sky_cube_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: sky_uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&sky_cube_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&samp_clamp),
+                },
             ],
         });
 
         // Pack all main world batch vertices in parallel via rayon (direct f32, no dequantization).
-        let packed_world: Vec<(Vec<MapVertex>, Vec3, Vec3)> = scene
-            .batches
-            .par_iter()
-            .map(pack_batch_vertices)
-            .collect();
+        let packed_world: Vec<(Vec<MapVertex>, Vec3, Vec3)> =
+            scene.batches.par_iter().map(pack_batch_vertices).collect();
 
         let mut world_min = Vec3::splat(f32::INFINITY);
         let mut world_max = Vec3::splat(f32::NEG_INFINITY);
@@ -394,11 +454,8 @@ impl GpuMapScene {
         let mut sky_ref_world = None;
         if let Some(sky) = &scene.sky {
             sky_ref_world = Some((source_to_world(sky.reference), sky.camera));
-            let packed_sky: Vec<(Vec<MapVertex>, Vec3, Vec3)> = sky
-                .batches
-                .par_iter()
-                .map(pack_batch_vertices)
-                .collect();
+            let packed_sky: Vec<(Vec<MapVertex>, Vec3, Vec3)> =
+                sky.batches.par_iter().map(pack_batch_vertices).collect();
             for (batch, (verts, _, _)) in sky.batches.iter().zip(packed_sky) {
                 if verts.is_empty() || batch.indices.is_empty() {
                     continue;
@@ -510,15 +567,29 @@ impl GpuMapScene {
     }
 
     /// Updates a dynamic prop's transform/visibility if changed.
-    pub fn update_prop(&mut self, queue: &wgpu::Queue, entity_index: usize, visible: bool, angles: [f32; 3]) {
-        if let Some(prop) = self.dynamic_props.iter_mut().find(|p| p.entity_index == entity_index) {
+    pub fn update_prop(
+        &mut self,
+        queue: &wgpu::Queue,
+        entity_index: usize,
+        visible: bool,
+        angles: [f32; 3],
+    ) {
+        if let Some(prop) = self
+            .dynamic_props
+            .iter_mut()
+            .find(|p| p.entity_index == entity_index)
+        {
             prop.visible = visible;
             if prop.current_angles != angles {
                 prop.current_angles = angles;
                 let mat = prop_model_matrix(prop.pivot_world, angles).to_cols_array_2d();
                 for batch in &mut prop.batches {
                     batch.base_uniforms.model = mat;
-                    queue.write_buffer(&batch.uniform_buffer, 0, bytemuck::bytes_of(&batch.base_uniforms));
+                    queue.write_buffer(
+                        &batch.uniform_buffer,
+                        0,
+                        bytemuck::bytes_of(&batch.base_uniforms),
+                    );
                 }
             }
         }
@@ -559,7 +630,10 @@ fn build_gpu_batch(
     fallbacks: &FallbackViews,
     get_tex: &mut impl FnMut(usize, bool) -> Option<wgpu::TextureView>,
 ) -> GpuBatch {
-    let is_mod2x = matches!(mat.alpha, NativeAlphaMode::Mod2x | NativeAlphaMode::Multiply);
+    let is_mod2x = matches!(
+        mat.alpha,
+        NativeAlphaMode::Mod2x | NativeAlphaMode::Multiply
+    );
     let base_view = mat
         .texture
         .and_then(|i| get_tex(i, !is_mod2x))
@@ -635,7 +709,12 @@ fn build_gpu_batch(
                 if let Some(l0) = layers.first() {
                     l0_u = [l0.uv[0], l0.uv[1], l0.uv[2], f32::from(l0.uv_set)];
                     l0_v = [l0.uv[3], l0.uv[4], l0.uv[5], 0.0];
-                    hband0 = [l0.height_scale, l0.height_zero, l0.softness, l0.mask_with_height];
+                    hband0 = [
+                        l0.height_scale,
+                        l0.height_zero,
+                        l0.softness,
+                        l0.mask_with_height,
+                    ];
                     if let Some(v) = get_tex(l0.height, false) {
                         height0_view = v;
                     }
@@ -643,7 +722,12 @@ fn build_gpu_batch(
                 if let Some(l1) = layers.get(1) {
                     l1_u = [l1.uv[0], l1.uv[1], l1.uv[2], f32::from(l1.uv_set)];
                     l1_v = [l1.uv[3], l1.uv[4], l1.uv[5], 0.0];
-                    hband1 = [l1.height_scale, l1.height_zero, l1.softness, l1.mask_with_height];
+                    hband1 = [
+                        l1.height_scale,
+                        l1.height_zero,
+                        l1.softness,
+                        l1.mask_with_height,
+                    ];
                     if let Some(v) = get_tex(l1.texture, true) {
                         layer1_view = v;
                     }
@@ -654,7 +738,12 @@ fn build_gpu_batch(
                 if let Some(l2) = layers.get(2) {
                     l2_u = [l2.uv[0], l2.uv[1], l2.uv[2], f32::from(l2.uv_set)];
                     l2_v = [l2.uv[3], l2.uv[4], l2.uv[5], 0.0];
-                    hband2 = [l2.height_scale, l2.height_zero, l2.softness, l2.mask_with_height];
+                    hband2 = [
+                        l2.height_scale,
+                        l2.height_zero,
+                        l2.softness,
+                        l2.mask_with_height,
+                    ];
                     if let Some(v) = get_tex(l2.texture, true) {
                         layer2_view = v;
                     }
@@ -735,13 +824,24 @@ fn build_gpu_batch(
         }
     }
 
-    let (uv_scale, uv_offset) = if matches!(mat.blend, Some(NativeBlend::Height { .. } | NativeBlend::Mask { .. })) {
+    let (uv_scale, uv_offset) = if matches!(
+        mat.blend,
+        Some(NativeBlend::Height { .. } | NativeBlend::Mask { .. })
+    ) {
         ([1.0, 1.0], [0.0, 0.0])
     } else {
         (
             [
-                if mat.uv_scale[0] == 0.0 { 1.0 } else { mat.uv_scale[0] },
-                if mat.uv_scale[1] == 0.0 { 1.0 } else { mat.uv_scale[1] },
+                if mat.uv_scale[0] == 0.0 {
+                    1.0
+                } else {
+                    mat.uv_scale[0]
+                },
+                if mat.uv_scale[1] == 0.0 {
+                    1.0
+                } else {
+                    mat.uv_scale[1]
+                },
             ],
             mat.uv_offset,
         )
@@ -753,13 +853,21 @@ fn build_gpu_batch(
             flags as f32,
             blend_kind as f32,
             mat.alpha_cutoff,
-            if matches!(mat.alpha, NativeAlphaMode::Blend | NativeAlphaMode::Additive) {
+            if matches!(
+                mat.alpha,
+                NativeAlphaMode::Blend | NativeAlphaMode::Additive
+            ) {
                 mat.opacity
             } else {
                 1.0
             },
         ],
-        params1: [mat.metalness, mat.reflectance, model_tint_amount, mask_channel],
+        params1: [
+            mat.metalness,
+            mat.reflectance,
+            model_tint_amount,
+            mask_channel,
+        ],
         uv_xform: [uv_scale[0], uv_scale[1], uv_offset[0], uv_offset[1]],
         l0_u,
         l0_v,
@@ -788,16 +896,46 @@ fn build_gpu_batch(
         label: Some("map-batch-bg"),
         layout: &pipelines.map_batch_bgl,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: uniform_buffer.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&base_view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&layer1_view) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&layer2_view) },
-            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&height0_view) },
-            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&height1_view) },
-            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&normal0_view) },
-            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&normal1_view) },
-            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&tint_mask_view) },
-            wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&ao0_view) },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buffer.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&base_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&layer1_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&layer2_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&height0_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&height1_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&normal0_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::TextureView(&normal1_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::TextureView(&tint_mask_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&ao0_view),
+            },
         ],
     });
 
@@ -887,7 +1025,11 @@ fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3, Vec3) {
     (verts, bmin, bmax)
 }
 
-fn wgpu_format(encoding: Encoding, srgb: bool, has_bc: bool) -> Option<(wgpu::TextureFormat, u32, u32)> {
+fn wgpu_format(
+    encoding: Encoding,
+    srgb: bool,
+    has_bc: bool,
+) -> Option<(wgpu::TextureFormat, u32, u32)> {
     match encoding {
         Encoding::Rgba8 => Some((
             if srgb {
@@ -1071,7 +1213,11 @@ fn upload_backdrop_cube(
                 wgpu::TexelCopyTextureInfo {
                     texture: &tex,
                     mip_level: level as u32,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: face,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 &data[start..start + face_bytes],

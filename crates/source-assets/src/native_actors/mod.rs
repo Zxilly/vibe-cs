@@ -35,25 +35,46 @@ const WEAPON_TEX_EDGE: u32 = 256;
 
 /// Essential CS2 animation clips loaded directly from `pak01_dir.vpk`.
 const STANDARD_CLIPS: &[(&str, &str)] = &[
-    ("idle_rifle", "animation/anims/world/rifle/_default_rifle/idle_rifle.vnmclip"),
+    (
+        "idle_rifle",
+        "animation/anims/world/rifle/_default_rifle/idle_rifle.vnmclip",
+    ),
     (
         "idle_crouch_rifle",
         "animation/anims/world/rifle/_default_rifle/idle_crouch_rifle.vnmclip",
     ),
-    ("run_rifle", "animation/anims/world/rifle/_default_rifle/run_n_rifle.vnmclip"),
-    ("idle_pistol", "animation/anims/world/pistol/_default_pistol/idle_pistol.vnmclip"),
+    (
+        "run_rifle",
+        "animation/anims/world/rifle/_default_rifle/run_n_rifle.vnmclip",
+    ),
+    (
+        "idle_pistol",
+        "animation/anims/world/pistol/_default_pistol/idle_pistol.vnmclip",
+    ),
     (
         "idle_crouch_pistol",
         "animation/anims/world/pistol/_default_pistol/idle_crouch_pistol.vnmclip",
     ),
-    ("run_pistol", "animation/anims/world/pistol/_default_pistol/run_n_pistol.vnmclip"),
-    ("idle_knife", "animation/anims/world/knife/_default_knife/idle_knife.vnmclip"),
+    (
+        "run_pistol",
+        "animation/anims/world/pistol/_default_pistol/run_n_pistol.vnmclip",
+    ),
+    (
+        "idle_knife",
+        "animation/anims/world/knife/_default_knife/idle_knife.vnmclip",
+    ),
     (
         "idle_crouch_knife",
         "animation/anims/world/knife/_default_knife/idle_crouch_knife.vnmclip",
     ),
-    ("run_knife", "animation/anims/world/knife/_default_knife/run_n_knife.vnmclip"),
-    ("death", "animation/anims/world/rifle/_default_rifle/death_chest_a.vnmclip"),
+    (
+        "run_knife",
+        "animation/anims/world/knife/_default_knife/run_n_knife.vnmclip",
+    ),
+    (
+        "death",
+        "animation/anims/world/rifle/_default_rifle/death_chest_a.vnmclip",
+    ),
 ];
 
 /// Competitive CS2 weapons and equipment preloaded for third-person player hands & C4.
@@ -255,7 +276,11 @@ impl Cs2AssetStore {
         Ok(NativeActorPack {
             skeleton_names: skel.names,
             skeleton_parents: skel.parents,
-            skeleton_bind: skel.bind.into_iter().map(NativeBoneTransform::from).collect(),
+            skeleton_bind: skel
+                .bind
+                .into_iter()
+                .map(NativeBoneTransform::from)
+                .collect(),
             clips,
             ct_agent,
             t_agent,
@@ -421,10 +446,8 @@ fn assemble_native_model(
         })
         .collect();
     let bind_world = world(bones.iter().map(|b| b.parent), &bind_motions);
-    let mut inverse_binds: Vec<[[f32; 4]; 3]> = bind_world
-        .iter()
-        .map(|m| m.inverse().rows())
-        .collect();
+    let mut inverse_binds: Vec<[[f32; 4]; 3]> =
+        bind_world.iter().map(|m| m.inverse().rows()).collect();
 
     // Compute weapon attach inverse bind matrix (bone named "weapon_hand_r" / "weapon" / root).
     let attach_bone_idx = bones
@@ -435,12 +458,14 @@ fn assemble_native_model(
                 || b.name.eq_ignore_ascii_case("weapon")
         })
         .unwrap_or(0);
-    let attach_inv_bind = bind_world
-        .get(attach_bone_idx)
-        .map_or(
-            [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]],
-            |m| m.inverse().rows(),
-        );
+    let attach_inv_bind = bind_world.get(attach_bone_idx).map_or(
+        [
+            [1.0, 0.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0, 0.0],
+        ],
+        |m| m.inverse().rows(),
+    );
 
     let mut positions = Vec::new();
     let mut normals = Vec::new();
@@ -470,36 +495,38 @@ fn assemble_native_model(
             if draw.material.contains("stattrak") || draw.material.contains("nametag") {
                 continue;
             }
-            let (mat_idx, uv_scale, uv_offset) = if let Some(&cached) = mat_cache.get(&draw.material)
-            {
-                cached
-            } else {
-                let Ok((mat, scale, offset)) = resolve_actor_material(
-                    package,
-                    &draw.material,
-                    draw.tint,
-                    max_edge,
-                    &mut tex_cache,
-                    &mut textures,
-                ) else {
-                    continue;
+            let (mat_idx, uv_scale, uv_offset) =
+                if let Some(&cached) = mat_cache.get(&draw.material) {
+                    cached
+                } else {
+                    let Ok((mat, scale, offset)) = resolve_actor_material(
+                        package,
+                        &draw.material,
+                        draw.tint,
+                        max_edge,
+                        &mut tex_cache,
+                        &mut textures,
+                    ) else {
+                        continue;
+                    };
+                    let idx = materials.len();
+                    materials.push(mat);
+                    mat_cache.insert(draw.material.clone(), (idx, scale, offset));
+                    (idx, scale, offset)
                 };
-                let idx = materials.len();
-                materials.push(mat);
-                mat_cache.insert(draw.material.clone(), (idx, scale, offset));
-                (idx, scale, offset)
-            };
 
-            let base_vert = u32::try_from(positions.len()).map_err(|_| {
-                SourceAssetError::InvalidResource {
+            let base_vert =
+                u32::try_from(positions.len()).map_err(|_| SourceAssetError::InvalidResource {
                     offset: 0,
                     message: "actor vertex count overflow".to_owned(),
-                }
-            })?;
+                })?;
             let computed_normals = if draw.normals.len() == draw.positions.len() {
                 None
             } else {
-                Some(compute_flat_smooth_normals(&draw.positions, &draw.triangles))
+                Some(compute_flat_smooth_normals(
+                    &draw.positions,
+                    &draw.triangles,
+                ))
             };
 
             for v in 0..draw.positions.len() {
@@ -534,12 +561,11 @@ fn assemble_native_model(
                 }
             }
 
-            let first_index = u32::try_from(indices.len()).map_err(|_| {
-                SourceAssetError::InvalidResource {
+            let first_index =
+                u32::try_from(indices.len()).map_err(|_| SourceAssetError::InvalidResource {
                     offset: 0,
                     message: "actor index count overflow".to_owned(),
-                }
-            })?;
+                })?;
             for &[a, b, c] in &draw.triangles {
                 indices.push(base_vert + a);
                 indices.push(base_vert + b);
@@ -614,8 +640,7 @@ fn resolve_actor_material(
                 (Encoding::of_vtex(chain.encoding), chain.mips)
             }
             TexRole::Normal => {
-                let chain =
-                    decode_model_rg(&bytes, max_edge, TextureUse::NormalRoughness).ok()?;
+                let chain = decode_model_rg(&bytes, max_edge, TextureUse::NormalRoughness).ok()?;
                 (Encoding::of_vtex(chain.encoding), chain.mips)
             }
             TexRole::Ao => {

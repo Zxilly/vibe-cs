@@ -443,9 +443,11 @@ impl PipelineSet {
             })
         };
 
-        let map_opaque_front = make_map_pipeline("map-opaque-front", Some(wgpu::Face::Back), true, None);
+        let map_opaque_front =
+            make_map_pipeline("map-opaque-front", Some(wgpu::Face::Back), true, None);
         let map_opaque_double = make_map_pipeline("map-opaque-double", None, true, None);
-        let map_cutout_front = make_map_pipeline("map-cutout-front", Some(wgpu::Face::Back), true, None);
+        let map_cutout_front =
+            make_map_pipeline("map-cutout-front", Some(wgpu::Face::Back), true, None);
         let map_cutout_double = make_map_pipeline("map-cutout-double", None, true, None);
         let map_blend = make_map_pipeline(
             "map-blend",
@@ -705,54 +707,52 @@ impl PipelineSet {
             bind_group_layouts: &[Some(&prim_bgl)],
             immediate_size: 0,
         });
-        let make_prim_pipeline = |label: &str, depth_write: bool, blend: Option<wgpu::BlendState>| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&prim_pl),
-                vertex: wgpu::VertexState {
-                    module: &prim_shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[Some(PrimVertex::LAYOUT)],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &prim_shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: None,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(depth_write),
-                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    mask: !0,
-                    alpha_to_coverage_enabled: false,
-                },
-                multiview_mask: None,
-                cache,
-            })
-        };
+        let make_prim_pipeline =
+            |label: &str, depth_write: bool, blend: Option<wgpu::BlendState>| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&prim_pl),
+                    vertex: wgpu::VertexState {
+                        module: &prim_shader,
+                        entry_point: Some("vs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        buffers: &[Some(PrimVertex::LAYOUT)],
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &prim_shader,
+                        entry_point: Some("fs_main"),
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: HDR_FORMAT,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        front_face: wgpu::FrontFace::Ccw,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(depth_write),
+                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: samples,
+                        mask: !0,
+                        alpha_to_coverage_enabled: false,
+                    },
+                    multiview_mask: None,
+                    cache,
+                })
+            };
         let prim_opaque = make_prim_pipeline("prim-opaque", true, None);
-        let prim_alpha = make_prim_pipeline(
-            "prim-alpha",
-            false,
-            Some(wgpu::BlendState::ALPHA_BLENDING),
-        );
+        let prim_alpha =
+            make_prim_pipeline("prim-alpha", false, Some(wgpu::BlendState::ALPHA_BLENDING));
 
         let post_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("post-bgl"),

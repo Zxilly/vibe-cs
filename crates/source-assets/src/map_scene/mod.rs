@@ -14,12 +14,12 @@ mod gather;
 mod native;
 mod shading;
 
+pub(crate) use native::{DynamicProp, DynamicPropIdentity, LightmapImage, SceneBackdrop, bounds};
 pub use native::{
     DynamicPropKind, Encoding, NativeAlphaMode, NativeBackdrop, NativeBatch, NativeBlend,
     NativeDynamicProp, NativeHeightLayer, NativeLighting, NativeLightmap, NativeMapScene,
     NativeMaterial, NativeMip, NativeSky, NativeTexture, NativeTonemap, SkyCamera,
 };
-pub(crate) use native::{DynamicProp, DynamicPropIdentity, LightmapImage, SceneBackdrop, bounds};
 pub(crate) use shading::{
     ACTOR_GRID_MAX_CELLS, ACTOR_GRID_MAX_EDGE, ActorLighting, Affine, Animation, Atmosphere, Blend,
     BlendMask, Bloom, Border, Channel, ColorCorrection, ColorMatrix, ColorOverlay, Detail,
@@ -81,9 +81,9 @@ pub fn load_native_map_scene(sources: &MapSceneSources) -> Result<NativeMapScene
                 .flat_map(|p| p.geometry.iter())
                 .map(|b| b.triangles.len() as u64)
                 .sum::<u64>()
-            + sky
-                .as_ref()
-                .map_or(0, |s| s.batches.iter().map(|b| b.triangles.len() as u64).sum());
+            + sky.as_ref().map_or(0, |s| {
+                s.batches.iter().map(|b| b.triangles.len() as u64).sum()
+            });
         report.world = render.report;
         report.dynamic_prop_models = dynamic.report;
         report.sky = sky_report;

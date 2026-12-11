@@ -14,8 +14,8 @@ use crate::{
     gpu::{GpuContext, GpuError},
     map_gpu::{DrawBucket, GpuBatch, GpuMapScene},
     pipelines::{
-        DEPTH_FORMAT, FrameUniforms, HDR_FORMAT, PipelineSet, PostUniforms,
-        PrimitiveFrameUniforms, SkyUniforms,
+        DEPTH_FORMAT, FrameUniforms, HDR_FORMAT, PipelineSet, PostUniforms, PrimitiveFrameUniforms,
+        SkyUniforms,
     },
     scene::{
         SceneFrameSnapshot, apply_camera_for_snapshot, build_dynamic_primitives,
@@ -98,36 +98,40 @@ impl NativeSceneEngine {
     /// Creates an engine using an initialized [`GpuContext`] and target RGBA8 format.
     pub fn from_gpu(gpu: GpuContext, output_format: wgpu::TextureFormat) -> Self {
         let pipelines = PipelineSet::new(&gpu, output_format);
-        let post_uniform_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("post-uniforms"),
-            contents: bytemuck::bytes_of(&PostUniforms {
-                tone_curve: [0.0, 0.001, 0.0, 0.001],
-                tone_range: [1.0, 2.8, 2.83, 1.0],
-                aperture: [0.0, 0.0, 1.0, 1.0],
-                post_flags: [0.0, 4.0, 24_000.0, 0.45],
-                proj_info: [1280.0, 720.0, 1.0, 0.6],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let post_uniform_buf = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("post-uniforms"),
+                contents: bytemuck::bytes_of(&PostUniforms {
+                    tone_curve: [0.0, 0.001, 0.0, 0.001],
+                    tone_range: [1.0, 2.8, 2.83, 1.0],
+                    aperture: [0.0, 0.0, 1.0, 1.0],
+                    post_flags: [0.0, 4.0, 24_000.0, 0.45],
+                    proj_info: [1280.0, 720.0, 1.0, 0.6],
+                }),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
         let post_sampler = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("post-sampler"),
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let prim_uniform_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("prim-uniforms"),
-            contents: bytemuck::bytes_of(&PrimitiveFrameUniforms {
-                view_proj: Mat4::IDENTITY.to_cols_array_2d(),
-                eye_pos: [0.0; 4],
-                sun_dir: [0.0, 1.0, 0.0, 0.0],
-                sun_color: [1.0; 4],
-                sky_color: [0.5, 0.65, 0.9, 1.0],
-                ground_color: [0.22, 0.2, 0.18, 1.0],
-                clip_plane: [0.0, -1.0, 0.0, 1e9],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
+        let prim_uniform_buf = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("prim-uniforms"),
+                contents: bytemuck::bytes_of(&PrimitiveFrameUniforms {
+                    view_proj: Mat4::IDENTITY.to_cols_array_2d(),
+                    eye_pos: [0.0; 4],
+                    sun_dir: [0.0, 1.0, 0.0, 0.0],
+                    sun_color: [1.0; 4],
+                    sky_color: [0.5, 0.65, 0.9, 1.0],
+                    ground_color: [0.22, 0.2, 0.18, 1.0],
+                    clip_plane: [0.0, -1.0, 0.0, 1e9],
+                }),
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            });
         let prim_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("prim-bg"),
             layout: &pipelines.prim_bgl,
@@ -189,7 +193,8 @@ impl NativeSceneEngine {
     pub fn load_map_scene(&mut self, map_name: String, scene: &NativeMapScene) -> f64 {
         let gpu_map = GpuMapScene::upload(&self.gpu, &self.pipelines, scene);
         let upload_ms = gpu_map.upload_ms;
-        self.camera.frame_bounds(gpu_map.world_min, gpu_map.world_max);
+        self.camera
+            .frame_bounds(gpu_map.world_min, gpu_map.world_max);
         self.map = Some(gpu_map);
         self.map_name = Some(map_name);
         upload_ms
@@ -203,7 +208,12 @@ impl NativeSceneEngine {
     pub fn set_snapshot(&mut self, snap: SceneFrameSnapshot) {
         if let Some(map) = &mut self.map {
             for prop in &snap.dynamic_props {
-                map.update_prop(&self.gpu.queue, prop.entity_index, prop.visible, prop.angles);
+                map.update_prop(
+                    &self.gpu.queue,
+                    prop.entity_index,
+                    prop.visible,
+                    prop.angles,
+                );
             }
         }
         apply_camera_for_snapshot(&mut self.camera, &snap);
@@ -218,7 +228,11 @@ impl NativeSceneEngine {
     fn ensure_targets(&mut self, width: u32, height: u32) {
         let w = width.max(2);
         let h = height.max(2);
-        if self.targets.as_ref().is_some_and(|t| t.width == w && t.height == h) {
+        if self
+            .targets
+            .as_ref()
+            .is_some_and(|t| t.width == w && t.height == h)
+        {
             return;
         }
         let device = &self.gpu.device;
@@ -367,14 +381,17 @@ impl NativeSceneEngine {
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 });
-                self.actor_skin_bg = self.gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("actor-skin-bg"),
-                    layout: &self.pipelines.actor_skin_bgl,
-                    entries: &[wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.actor_bones_buf.as_entire_binding(),
-                    }],
-                });
+                self.actor_skin_bg =
+                    self.gpu
+                        .device
+                        .create_bind_group(&wgpu::BindGroupDescriptor {
+                            label: Some("actor-skin-bg"),
+                            layout: &self.pipelines.actor_skin_bgl,
+                            entries: &[wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: self.actor_bones_buf.as_entire_binding(),
+                            }],
+                        });
                 self.actor_bones_cap = new_cap;
             }
             self.gpu.queue.write_buffer(
@@ -404,10 +421,30 @@ impl NativeSceneEngine {
                 let frame_u = FrameUniforms {
                     view_proj: cam.view_proj.to_cols_array_2d(),
                     eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, self.elapsed_sec],
-                    sun_dir: [map.sun_dir.x, map.sun_dir.y, map.sun_dir.z, if map.has_lightmap { 1.0 } else { 0.0 }],
-                    sun_color: [map.sun_color.x, map.sun_color.y, map.sun_color.z, if map.has_dir_lightmap { 1.0 } else { 0.0 }],
-                    sky_color: [map.sky_color.x, map.sky_color.y, map.sky_color.z, if map.has_lm_shadows { 1.0 } else { 0.0 }],
-                    ground_color: [map.ground_color.x, map.ground_color.y, map.ground_color.z, if map.has_sky_cube { 1.0 } else { 0.0 }],
+                    sun_dir: [
+                        map.sun_dir.x,
+                        map.sun_dir.y,
+                        map.sun_dir.z,
+                        if map.has_lightmap { 1.0 } else { 0.0 },
+                    ],
+                    sun_color: [
+                        map.sun_color.x,
+                        map.sun_color.y,
+                        map.sun_color.z,
+                        if map.has_dir_lightmap { 1.0 } else { 0.0 },
+                    ],
+                    sky_color: [
+                        map.sky_color.x,
+                        map.sky_color.y,
+                        map.sky_color.z,
+                        if map.has_lm_shadows { 1.0 } else { 0.0 },
+                    ],
+                    ground_color: [
+                        map.ground_color.x,
+                        map.ground_color.y,
+                        map.ground_color.z,
+                        if map.has_sky_cube { 1.0 } else { 0.0 },
+                    ],
                     clip_plane,
                     exposure: [map.exposure * self.quality.exposure_bias, 0.0, 1.0, 0.0],
                     shadow_mask: map.shadow_mask,
@@ -425,7 +462,12 @@ impl NativeSceneEngine {
                         map.backdrop_yaw_rad,
                     ],
                     sky_fallback: [map.sky_color.x, map.sky_color.y, map.sky_color.z, 1.0],
-                    ground_fallback: [map.ground_color.x, map.ground_color.y, map.ground_color.z, 1.0],
+                    ground_fallback: [
+                        map.ground_color.x,
+                        map.ground_color.y,
+                        map.ground_color.z,
+                        1.0,
+                    ],
                     params: [
                         if map.has_sky_cube { 1.0 } else { 0.0 },
                         map.backdrop_horizon,
@@ -448,12 +490,21 @@ impl NativeSceneEngine {
                         sun_dir: [map.sun_dir.x, map.sun_dir.y, map.sun_dir.z, 0.0],
                         sun_color: [map.sun_color.x, map.sun_color.y, map.sun_color.z, 0.0],
                         sky_color: [map.sky_color.x, map.sky_color.y, map.sky_color.z, 0.0],
-                        ground_color: [map.ground_color.x, map.ground_color.y, map.ground_color.z, if map.has_sky_cube { 1.0 } else { 0.0 }],
+                        ground_color: [
+                            map.ground_color.x,
+                            map.ground_color.y,
+                            map.ground_color.z,
+                            if map.has_sky_cube { 1.0 } else { 0.0 },
+                        ],
                         clip_plane: [0.0, -1.0, 0.0, 1e9],
                         exposure: [map.exposure * self.quality.exposure_bias, 0.0, 1.0, 1.0],
                         shadow_mask: [1.0, 0.0, 0.0, 0.0],
                     };
-                    queue.write_buffer(&map.sky_frame_uniform_buf, 0, bytemuck::bytes_of(&sky_frame_u));
+                    queue.write_buffer(
+                        &map.sky_frame_uniform_buf,
+                        0,
+                        bytemuck::bytes_of(&sky_frame_u),
+                    );
                 }
                 let tm = map.tonemap;
                 (
@@ -462,7 +513,12 @@ impl NativeSceneEngine {
                     map.sky_color,
                     map.ground_color,
                     [tm.p, tm.q, tm.r, tm.s],
-                    [tm.u, tm.scale * self.quality.exposure_bias, tm.white, tm.gain],
+                    [
+                        tm.u,
+                        tm.scale * self.quality.exposure_bias,
+                        tm.white,
+                        tm.gain,
+                    ],
                 )
             } else {
                 (
@@ -470,8 +526,18 @@ impl NativeSceneEngine {
                     Vec3::new(1.0, 0.96, 0.88),
                     Vec3::new(0.35, 0.45, 0.65),
                     Vec3::new(0.14, 0.14, 0.16),
-                    [0.22 * 0.28, 0.30 * (0.10 * 0.30 - 0.02), 0.30 * 0.22, 0.30 * 0.30],
-                    [0.30 * 0.30 * 0.20, 2.2 * self.quality.exposure_bias, 11.2, 1.0],
+                    [
+                        0.22 * 0.28,
+                        0.30 * (0.10 * 0.30 - 0.02),
+                        0.30 * 0.22,
+                        0.30 * 0.30,
+                    ],
+                    [
+                        0.30 * 0.30 * 0.20,
+                        2.2 * self.quality.exposure_bias,
+                        11.2,
+                        1.0,
+                    ],
                 )
             };
 
@@ -487,11 +553,8 @@ impl NativeSceneEngine {
         queue.write_buffer(&self.prim_uniform_buf, 0, bytemuck::bytes_of(&prim_u));
 
         // Aperture letterbox in camera mode when target aspect differs from viewport aspect.
-        let (ax0, ay0, ax1, ay1, letterbox) = compute_aperture(
-            self.camera.mode,
-            aspect,
-            self.snapshot.camera_aspect_ratio,
-        );
+        let (ax0, ay0, ax1, ay1, letterbox) =
+            compute_aperture(self.camera.mode, aspect, self.snapshot.camera_aspect_ratio);
         let tan_half_y = (cam.fov_y_rad * 0.5).tan();
         let tan_half_x = tan_half_y * aspect;
         let post_u = PostUniforms {
@@ -503,7 +566,10 @@ impl NativeSceneEngine {
         };
         queue.write_buffer(&self.post_uniform_buf, 0, bytemuck::bytes_of(&post_u));
 
-        let targets = self.targets.as_ref().expect("offscreen targets initialized");
+        let targets = self
+            .targets
+            .as_ref()
+            .expect("offscreen targets initialized");
 
         // Pass 1: HDR 3D Skybox + 2D Sky Backdrop.
         {
@@ -514,7 +580,12 @@ impl NativeSceneEngine {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.08, g: 0.10, b: 0.13, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.08,
+                            g: 0.10,
+                            b: 0.13,
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
@@ -533,7 +604,12 @@ impl NativeSceneEngine {
                 pass.set_bind_group(0, &map.sky_bg, &[]);
                 pass.draw(0..3, 0..1);
                 if !map.sky_batches.is_empty() {
-                    draw_batch_list(&mut pass, &self.pipelines, &map.sky_frame_bg, &map.sky_batches);
+                    draw_batch_list(
+                        &mut pass,
+                        &self.pipelines,
+                        &map.sky_frame_bg,
+                        &map.sky_batches,
+                    );
                 }
             }
         }
@@ -563,7 +639,12 @@ impl NativeSceneEngine {
             });
 
             if let Some(map) = &self.map {
-                draw_batch_list(&mut pass, &self.pipelines, &map.frame_bg, &map.world_batches);
+                draw_batch_list(
+                    &mut pass,
+                    &self.pipelines,
+                    &map.frame_bg,
+                    &map.world_batches,
+                );
                 for prop in &map.dynamic_props {
                     if prop.visible {
                         draw_batch_list(&mut pass, &self.pipelines, &map.frame_bg, &prop.batches);
@@ -578,7 +659,10 @@ impl NativeSceneEngine {
                     for queued in &queued_actors {
                         if let Some(model) = actors.model_for(&queued.kind) {
                             pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
-                            pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.set_index_buffer(
+                                model.index_buffer.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
                             for draw in &model.draws {
                                 pass.set_pipeline(if draw.two_sided {
                                     &self.pipelines.actor_opaque_double
@@ -683,7 +767,12 @@ impl NativeSceneEngine {
     }
 
     /// Renders a headless frame and writes it to a PNG file on disk.
-    pub fn render_headless_png(&mut self, width: u32, height: u32, path: &Path) -> std::io::Result<()> {
+    pub fn render_headless_png(
+        &mut self,
+        width: u32,
+        height: u32,
+        path: &Path,
+    ) -> std::io::Result<()> {
         let packet = self.render_frame_packet(width, height, 0.016);
         let actual_w = u32::from_le_bytes([packet[0], packet[1], packet[2], packet[3]]);
         let actual_h = u32::from_le_bytes([packet[4], packet[5], packet[6], packet[7]]);

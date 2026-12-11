@@ -113,11 +113,9 @@ pub fn run() {
             let (file_writer, guard) = tracing_appender::non_blocking(appender);
             tracing_subscriber::fmt()
                 .with_env_filter(
-                    tracing_subscriber::EnvFilter::try_from_default_env()
-                        .unwrap_or_else(|_| {
-                            "vibe_cs_desktop=info,vibe_cs_application=info,vibe_cs_renderer=info"
-                                .into()
-                        }),
+                    tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+                        "vibe_cs_desktop=info,vibe_cs_application=info,vibe_cs_renderer=info".into()
+                    }),
                 )
                 .with_writer(std::io::stdout.and(file_writer))
                 .with_ansi(false)

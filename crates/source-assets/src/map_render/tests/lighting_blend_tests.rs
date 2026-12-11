@@ -60,7 +60,7 @@ fn keeps_lightmap_coordinates_and_lights_every_lit_vertex_from_the_probes() {
     );
     // Without probe volumes: irradiance one half, the sun unshadowed.
     assert!(
-        matches!(&probed.light, BatchLight::Vertex(light) if *light == [[90, 90, 90, 255]; 3]),
+        matches!(&probed.light, BatchLight::Vertex(light) if *light == [[36, 36, 36, 255]; 3]),
         "{:?}",
         probed.light
     );

@@ -202,6 +202,7 @@ fn smoke_probe_bake_and_128_procedural_noise() {
             .collect(),
         sun_dimensions: [1, 1, 1],
         sun: vec![128],
+        edge_fade_dists: [0.0; 3],
     };
     let mut baked = vec![0u16; SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * 4];
     bake_smoke_light(std::slice::from_ref(&probe), [0.0, 0.0, 0.0], &mut baked);
@@ -374,4 +375,18 @@ fn smoke_ray_scatters_point_lights_and_sun_phase_with_early_exit() {
         / f32::from(n);
     assert!((mean - 1.0).abs() < 0.03, "phase sphere average {mean} must be ~1");
     assert!(phase(1.0) > 1.8 && phase(0.0) > 0.75, "forward lobe must dominate");
+}
+
+#[test]
+fn single_snapshot_field_without_previous_frame_is_not_erased() {
+    use super::clouds::resolve_field_mix;
+    // Static snapshot / exact keyframe-0 tick: no previous field and mix 0 must render the current voxels.
+    let resolved = resolve_field_mix(false, 0.0);
+    assert!((resolved - 1.0).abs() < f32::EPSILON);
+    let (prev_density, curr_density) = (0.0_f32, 0.8_f32);
+    assert!(prev_density + (curr_density - prev_density) * resolved > 0.0);
+    // Genuine bloom from keyframe 0 still expands from empty; real previous fields keep their mix.
+    assert!((resolve_field_mix(false, 0.3) - 0.3).abs() < f32::EPSILON);
+    assert!(resolve_field_mix(true, 0.0).abs() < f32::EPSILON);
+    assert!((resolve_field_mix(true, 0.6) - 0.6).abs() < f32::EPSILON);
 }

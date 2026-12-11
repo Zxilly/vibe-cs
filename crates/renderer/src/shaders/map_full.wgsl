@@ -381,11 +381,45 @@ struct ActorProbeUniforms {
 @group(2) @binding(13) var probe_grid: texture_3d<f32>;
 @group(2) @binding(14) var probe_sampler: sampler;
 
-// Identical to actor_pbr.wgsl `evaluate_actor_probe`: RGB irradiance + sun visibility in `.a`.
+// One oriented probe box at box-local `q`: RGB irradiance + sun visibility in `.a`.
+fn sample_map_probe_box(b: ProbeBoxGpu, box_uv: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
+    let size = b.dimensions.xyz;
+    let texel = b.atlas_offset.xyz + clamp(box_uv * size, vec3<f32>(0.5), max(size - vec3<f32>(0.5), vec3<f32>(0.5)));
+    let n = normalize(vec3<f32>(world_normal.x, -world_normal.z, world_normal.y));
+    let face_size = max(probe_params.face_size_and_count.xyz, vec3<f32>(1.0));
+    let neg_x = select(0.0, face_size.y, n.x < 0.0);
+    let neg_y = select(0.0, face_size.y, n.y < 0.0);
+    let neg_z = select(0.0, face_size.y, n.z < 0.0);
+    let inv_cube = vec3<f32>(1.0) / (face_size * vec3<f32>(3.0, 2.0, 1.0));
+    let cx = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(0.0, neg_x, 0.0)) * inv_cube, 0.0).rgb;
+    let cy = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x, neg_y, 0.0)) * inv_cube, 0.0).rgb;
+    let cz = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x * 2.0, neg_z, 0.0)) * inv_cube, 0.0).rgb;
+    let sun = textureSampleLevel(probe_sun, probe_sampler, texel / face_size, 0.0).r;
+    let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);
+    return vec4<f32>(max(irradiance, vec3<f32>(0.0)), sun);
+}
+
+// `edge_fade_dists` weight at box-local `q` (packed in `extents.w`, `atlas_offset.w`, `dimensions.w`),
+// identical to actor_pbr.wgsl `actor_probe_box_fade` and map_render `Volume::fade`.
+fn map_probe_box_fade(b: ProbeBoxGpu, q: vec3<f32>) -> f32 {
+    let fade = vec3<f32>(b.extents.w, b.atlas_offset.w, b.dimensions.w);
+    let inside = max(min(q, vec3<f32>(1.0) - q), vec3<f32>(0.0)) * b.extents.xyz;
+    let w = select(min(inside / max(fade, vec3<f32>(1e-6)), vec3<f32>(1.0)), vec3<f32>(1.0), fade <= vec3<f32>(0.0));
+    return w.x * w.y * w.z;
+}
+
+const MAP_PROBE_MAX_BLEND: u32 = 4u;
+
+// Same volume blend as actor_pbr.wgsl `evaluate_actor_probe`: RGB irradiance + sun visibility in `.a`.
+// Overlapping volumes blend in priority order across their `edge_fade_dists`.
 fn evaluate_map_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
     let box_count = u32(probe_params.face_size_and_count.w + 0.5);
     if (box_count > 0u) {
         let p = vec4<f32>(world_pos.x, -world_pos.z, world_pos.y, 1.0);
+        var acc = vec4<f32>(0.0);
+        var left: f32 = 1.0;
+        var last = vec4<f32>(0.0);
+        var holders: u32 = 0u;
         var selected: u32 = 0u;
         var box_uv: vec3<f32> = vec3<f32>(0.5);
         var nearest: f32 = 1e30;
@@ -395,33 +429,29 @@ fn evaluate_map_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> ve
             let q = vec3<f32>(dot(p, b.axis_row0), dot(p, b.axis_row1), dot(p, b.axis_row2));
             let outside_uv = q - clamp(q, vec3<f32>(0.0), vec3<f32>(1.0));
             if (all(outside_uv == vec3<f32>(0.0))) {
-                selected = i;
-                box_uv = q;
-                break;
+                let s = sample_map_probe_box(b, q, world_normal);
+                let share = left * map_probe_box_fade(b, q);
+                acc = acc + s * share;
+                left = left - share;
+                last = s;
+                holders = holders + 1u;
+                if (left <= 0.0 || holders >= MAP_PROBE_MAX_BLEND) {
+                    break;
+                }
+                continue;
             }
             let outside = outside_uv * b.extents.xyz;
             let dist_sq = dot(outside, outside);
-            if (dist_sq < nearest) {
+            if (holders == 0u && dist_sq < nearest) {
                 nearest = dist_sq;
                 selected = i;
                 box_uv = q;
             }
         }
-        let b = probe_boxes[selected];
-        let size = b.dimensions.xyz;
-        let texel = b.atlas_offset.xyz + clamp(box_uv * size, vec3<f32>(0.5), max(size - vec3<f32>(0.5), vec3<f32>(0.5)));
-        let n = normalize(vec3<f32>(world_normal.x, -world_normal.z, world_normal.y));
-        let face_size = max(probe_params.face_size_and_count.xyz, vec3<f32>(1.0));
-        let neg_x = select(0.0, face_size.y, n.x < 0.0);
-        let neg_y = select(0.0, face_size.y, n.y < 0.0);
-        let neg_z = select(0.0, face_size.y, n.z < 0.0);
-        let inv_cube = vec3<f32>(1.0) / (face_size * vec3<f32>(3.0, 2.0, 1.0));
-        let cx = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(0.0, neg_x, 0.0)) * inv_cube, 0.0).rgb;
-        let cy = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x, neg_y, 0.0)) * inv_cube, 0.0).rgb;
-        let cz = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x * 2.0, neg_z, 0.0)) * inv_cube, 0.0).rgb;
-        let sun = textureSampleLevel(probe_sun, probe_sampler, texel / face_size, 0.0).r;
-        let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);
-        return vec4<f32>(max(irradiance, vec3<f32>(0.0)), sun);
+        if (holders > 0u) {
+            return acc + last * left;
+        }
+        return sample_map_probe_box(probe_boxes[selected], box_uv, world_normal);
     }
 
     if (probe_params.grid_origin_has_grid.w > 0.5) {
@@ -451,7 +481,9 @@ struct VertexInput {
 };
 
 struct VertexOutput {
-    @builtin(position) clip_pos: vec4<f32>,
+    // `@invariant`: the depth prepass and the LessEqual colour pass compile `vs_main` into separate
+    // pipelines; invariance guarantees bit-identical depth so the colour pass never rejects itself.
+    @invariant @builtin(position) clip_pos: vec4<f32>,
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
@@ -796,7 +828,9 @@ fn hb_new_border(shape: vec4<f32>, layer: vec4<f32>, paint: f32, difference: f32
     if (layer.w <= 0.0 || shape.y <= 0.0) { return vec2<f32>(0.0); }
     let transition = clamp(paint * 5.0, 0.0, 1.0) * clamp((1.0 - paint) * 5.0, 0.0, 1.0);
     let spread = shape.y * (0.5 + height_scale * 0.5) * transition;
-    let width = softness + shape.z;
+    // Zero authored softness collapses `smoothstep` to equal edges (0/0 = NaN); NaN then poisons
+    // albedo/roughness of every pixel on the seam and tone-maps to pure white.
+    let width = max(softness + shape.z, 1e-4);
     let band = (1.0 - smoothstep(spread - width, spread + width, abs(difference + shape.w)))
         * (1.0 - clamp(width / max(shape.y, 1e-5) * 0.01, 0.0, 1.0));
     let layer_amount = clamp(layer.xy * mask * 2.0, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -1400,7 +1434,6 @@ fn eval_steep_pom(
     layer_idx: u32,
     height_scale: f32,
     uv_set: f32,
-    tangent: vec4<f32>,
 ) -> vec2<f32> {
     let pom_level = frame.render_params.x;
     if (pom_level < 0.5 || uv_set > 1.5) {
@@ -1415,7 +1448,11 @@ fn eval_steep_pom(
     if (fade <= 0.001) {
         return uv0;
     }
-    let tbn = build_tbn(world_pos, base_n, uv0, tangent);
+    // POM marches in this layer's UV space, so the view ray must be projected with the UV-derivative
+    // cotangent frame. The authored vertex tangent (a12b5579) does not share the UV bitangent sign on
+    // mirrored / re-projected world UVs: the march then runs inverted, always bottoms out in the
+    // deepest texels, and the shared `pom_delta` drags layer-0 AO into its black crevices (`ao == 0`).
+    let tbn = build_tbn(world_pos, base_n, uv0, vec4<f32>(0.0));
     let view_world = normalize(frame.eye_pos.xyz - world_pos);
     let view_ts = normalize(transpose(tbn) * view_world);
     let ndotv = max(abs(view_ts.z), 0.22);
@@ -1828,7 +1865,7 @@ fn vs_main(in: VertexInput) -> VertexOutput {
     out.uv2 = in.uv2;
     out.lm_uv = in.lm_uv;
     out.tint = vec4<f32>(srgb_to_linear(in.tint.rgb), in.tint.a);
-    out.vlight = vec4<f32>(in.vlight.rgb * in.vlight.rgb * 4.0, in.vlight.a);
+    out.vlight = vec4<f32>(in.vlight.rgb * in.vlight.rgb * 25.0, in.vlight.a);
     out.paint = in.paint;
     // Keep raw vertex paint: foliage reads .g/.a as linear height/AO data.
     out.vcolor = in.vcolor;
@@ -1841,6 +1878,19 @@ fn vs_main(in: VertexInput) -> VertexOutput {
 // receives exact cutout contact depth without executing full PBR / shadow / IBL shading.
 @fragment
 fn fs_depth_cutout(in: VertexOutput) {
+    // The prepass keep-set must be a subset of `fs_main`'s, otherwise depth is written where colour
+    // is discarded and the HDR clear shows through. Height-blend / layered (`blend_kind != 0`) and
+    // two-texture materials derive alpha from transformed/blended layers, so they write no prepass
+    // depth here; their depth-writing cutout colour pipelines produce it instead.
+    let flags0 = mat.flags.x;
+    if (mat.flags.z != 0u || (flags0 & 134217728u) != 0u) {
+        discard;
+    }
+    let is_sky = (flags0 & 4096u) != 0u;
+    let is_dynamic_prop = (flags0 & 8192u) != 0u;
+    if (!is_sky && !is_dynamic_prop && dot(frame.clip_plane.xyz, in.world_pos) + frame.clip_plane.w < 0.0) {
+        discard;
+    }
     let base_s = textureSampleBias(tex_base, samp_repeat, in.uv, frame.wind_dir_extra.z);
     let alpha = base_s.a * in.tint.a * mat.alpha_params.y * mat.alpha_params.z;
     var cutoff = mat.alpha_params.x;
@@ -1962,7 +2012,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     if (blend_kind == 1u || blend_kind == 2u || blend_kind == 3u) {
         // Multi-layer Height Blend (1, 2, or 3 layers)
         let uv0_raw = eval_affine(mat.l0_u, mat.l0_v, in.uv, in.uv2, in.world_pos, base_n);
-        let uv0 = eval_steep_pom(uv0_raw, in.world_pos, base_n, 0u, mat.hband0.x, mat.l0_u.w, layer_tangent(mat.l0_u, authored_tangent));
+        let uv0 = eval_steep_pom(uv0_raw, in.world_pos, base_n, 0u, mat.hband0.x, mat.l0_u.w);
         pom_delta = uv0 - uv0_raw;
 
         let c0_raw = textureSampleBias(tex_base, samp_repeat, uv0, frame.wind_dir_extra.z);
@@ -1990,7 +2040,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let uv1_raw = eval_affine(mat.l1_u, mat.l1_v, in.uv, in.uv2, in.world_pos, base_n);
             var uv1 = uv1_raw;
             if (in.paint.r > 0.01 || mat.facing1.w > 0.0) {
-                uv1 = eval_steep_pom(uv1_raw, in.world_pos, base_n, 1u, mat.hband1.x, mat.l1_u.w, layer_tangent(mat.l1_u, authored_tangent));
+                uv1 = eval_steep_pom(uv1_raw, in.world_pos, base_n, 1u, mat.hband1.x, mat.l1_u.w);
                 pom_delta1 = uv1 - uv1_raw;
             }
             let c1_raw = textureSampleBias(tex_layer1, samp_repeat, uv1, frame.wind_dir_extra.z);
@@ -2029,7 +2079,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let uv2_raw = eval_affine(mat.l2_u, mat.l2_v, in.uv, in.uv2, in.world_pos, base_n);
             var uv2 = uv2_raw;
             if (in.paint.g > 0.01 || mat.facing2.w > 0.0) {
-                uv2 = eval_steep_pom(uv2_raw, in.world_pos, base_n, 2u, mat.hband2.x, mat.l2_u.w, layer_tangent(mat.l2_u, authored_tangent));
+                uv2 = eval_steep_pom(uv2_raw, in.world_pos, base_n, 2u, mat.hband2.x, mat.l2_u.w);
                 pom_delta2 = uv2 - uv2_raw;
             }
             let c2_raw = textureSampleBias(tex_layer2, samp_repeat, uv2, frame.wind_dir_extra.z);
@@ -2133,8 +2183,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             roughness = clamp(r_acc, 0.04, 1.0);
             // Seam border roughness (968dc392 `mapWetness.ts::tslBorderRoughness`), applied to the
             // composited roughness: layer 1/2 border, then layer 3 border weighted by `w2`.
-            roughness = mix(roughness, mat.border_shape[0].x, (1.0 - w2) * mix(border2.x, border2.y, w1));
-            roughness = mix(roughness, mat.border_shape[1].x, mix(border3.x, border3.y, w2));
+            roughness = mix(roughness, clamp(mat.border_shape[0].x, 0.04, 1.0), (1.0 - w2) * mix(border2.x, border2.y, w1));
+            roughness = mix(roughness, clamp(mat.border_shape[1].x, 0.04, 1.0), mix(border3.x, border3.y, w2));
         }
     } else if (blend_kind == 4u) {
         // Mask Blend (with optional NativeBlendMask channel, softness mode, and border tint)

@@ -50,6 +50,7 @@ fn uploads_native_actor_probes_to_vulkan_and_evaluates_6_directions() {
             irradiance_rgb9e5: words,
             sun_dimensions: [1, 1, 1],
             sun: vec![0], // Indoors: zero direct sun visibility.
+            edge_fade_dists: [0.0; 3],
         }],
         grid: Some(NativeActorLightingGrid {
             origin: [0.0, 0.0, 0.0],
@@ -95,6 +96,7 @@ fn cpu_probe_lookup_lifts_along_normal_like_the_gpu_shader() {
             irradiance_rgb9e5: words,
             sun_dimensions: [1, 1, 2],
             sun: vec![0, 255],
+            edge_fade_dists: [0.0; 3],
         }],
         grid: None,
     };
@@ -139,4 +141,70 @@ fn probe_grid_decode_is_the_inverse_of_the_sqrt_quarter_encoding() {
         .find("mix(frame.ground_color.rgb, frame.sky_color.rgb")
         .expect("hemisphere fallback");
     assert!(grid < hemi);
+}
+
+fn flat_volume(mins: [f32; 3], maxs: [f32; 3], rgb: [f32; 3]) -> NativeProbeVolume {
+    NativeProbeVolume {
+        origin: [0.0; 3],
+        rows: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        scales: [1.0; 3],
+        mins,
+        maxs,
+        dimensions: [1, 1, 1],
+        irradiance_rgb9e5: vec![encode_rgb9e5(rgb); 6],
+        sun_dimensions: [1, 1, 1],
+        sun: vec![255],
+        edge_fade_dists: [0.0; 3],
+    }
+}
+
+#[test]
+fn fades_an_inner_volume_into_the_one_around_it_across_its_edge_fade() {
+    // Mirrors `map_render` `fades_an_inner_volume_into_the_one_around_it_across_its_edge_fade`:
+    // the inner volume (priority first) spans x 16..32 and fades over its outer 4 units along x.
+    let volumes = [
+        flat_volume([16.0, -8.0, -8.0], [32.0, 8.0, 8.0], [0.0, 1.0, 0.0]),
+        flat_volume([0.0, -8.0, -8.0], [40.0, 8.0, 8.0], [1.0, 0.0, 0.0]),
+    ];
+    let fades = [[4.0, 0.0, 0.0], [0.0; 3]];
+    let at = |x: f32| {
+        super::eval::blend_volumes_cpu(&volumes, &fades, Vec3::new(x, 0.0, 0.0), Vec3::Z)
+            .expect("inside the outer volume")
+    };
+    let (face, mid, past) = (at(16.0), at(18.0), at(24.0));
+    assert!(
+        face[0] > 0.99 && face[1] < 1e-3,
+        "inner face is all outer: {face:?}"
+    );
+    assert!(
+        (mid[0] - 0.5).abs() < 1e-2 && (mid[1] - 0.5).abs() < 1e-2,
+        "even mix: {mid:?}"
+    );
+    assert!(
+        past[0] < 1e-3 && past[1] > 0.99,
+        "past the fade is all inner: {past:?}"
+    );
+    assert!(
+        (mid[3] - 1.0).abs() < 1e-5,
+        "sun weights sum to one: {mid:?}"
+    );
+
+    // A zero fade keeps today's hard edge: the first holder takes everything.
+    let hard = super::eval::blend_volumes_cpu(
+        &volumes,
+        &[[0.0; 3]; 2],
+        Vec3::new(16.5, 0.0, 0.0),
+        Vec3::Z,
+    )
+    .expect("inside");
+    assert!(hard[1] > 0.99 && hard[0] < 1e-3, "hard edge: {hard:?}");
+}
+
+#[test]
+fn probe_box_packs_edge_fade_into_the_w_lanes_of_96_bytes() {
+    assert_eq!(std::mem::size_of::<ProbeBoxGpu>(), 96);
+    let actor = include_str!("../shaders/actor_pbr.wgsl");
+    assert!(actor.contains("vec3<f32>(b.extents.w, b.atlas_offset.w, b.dimensions.w)"));
+    assert_eq!(super::eval::ACTOR_PROBE_MAX_BLEND, 4);
+    assert!(actor.contains("const ACTOR_PROBE_MAX_BLEND: u32 = 4u;"));
 }

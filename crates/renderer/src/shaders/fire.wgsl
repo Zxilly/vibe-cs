@@ -400,7 +400,9 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
 
     let kind = u32(in.params.x + 0.5);
     let extra = in.params.y;
-    let cover = select(in.params.z, select(0.0, 0.5, kind == KIND_INCENDIARY_OUTLINE), bloom);
+    // Bloom keeps soot at full cover so it writes `(0, a)` and occludes flame bloom behind it.
+    let bloom_cover = select(select(0.0, 0.5, kind == KIND_INCENDIARY_OUTLINE), 1.0, kind == KIND_SOOT);
+    let cover = select(in.params.z, bloom_cover, bloom);
     let fade_width = in.params.w;
     let particle_tint = in.color.rgb;
     let particle_alpha = in.color.a;
@@ -489,6 +491,15 @@ fn shade_fire_sprite(in: FireSpriteOut, bloom: bool) -> vec4<f32> {
         let desat = select(0.1, 0.15, bloom);
         out_col = mix(fire, vec3<f32>(dot(fire, LUMA)), desat) * 3.0;
         out_str = clamp(dot(texel.rgb, RGB_ALPHA_LUMA), 0.0, 1.0) * dfade;
+        clamp_weighted = true;
+    } else if (kind == KIND_SOOT) {
+        // Dark carbon soot: `molotovEndSmoke` color x render_tint (linear), with the profile's warm
+        // `color_fade` already blended into `particle_tint` by `emit_soot.rs`. Premultiplied over
+        // `(soot * a, a)` darkens flames and background instead of adding an orange fog. The warm
+        // under-glow reuses the molotov warm radiance, weighted by `extra` = 1 - normalized age.
+        let under_glow = extra * extra * frame.molotov_radiance.x;
+        out_col = select(particle_tint * (1.0 + under_glow), vec3<f32>(0.0), bloom);
+        out_str = texel.a * dfade;
         clamp_weighted = true;
     } else {
         // KIND_MOLOTOV_MAIN or KIND_MOLOTOV_CENTER

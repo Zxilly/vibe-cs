@@ -35,6 +35,17 @@ fn hash_voxel_key<T: Hash>(value: &T) -> u64 {
     h.finish()
 }
 
+/// Resolves the `smoke_ray.wgsl` `field_mix` for a networked voxel field.
+///
+/// Keyframe 0 blooms from an empty field (`previous == None`, `0 < mix < 1`), matching CS2
+/// `smokeField.ts`. A field with no previous frame *and* `mix == 0` is a single static snapshot (or a
+/// keyframe-only frame); blending `mix(empty, current, 0)` would erase it, so it renders the current
+/// voxels in full instead.
+pub(crate) fn resolve_field_mix(has_previous: bool, field_mix: f32) -> f32 {
+    let mix = field_mix.clamp(0.0, 1.0);
+    if !has_previous && mix <= 0.0 { 1.0 } else { mix }
+}
+
 pub(crate) type SmokeVoxelRuns = (Vec<SmokeVoxelRun>, Vec<SmokeVoxelRun>);
 
 pub(crate) struct SmokeVoxelFields<'a> {
@@ -126,11 +137,9 @@ impl VolumetricSmokeSystem {
                 continue;
             };
             let origin_world = source_to_world(cloud.origin_source);
-            let field_mix = if fields.is_some() {
-                cloud.field_mix.clamp(0.0, 1.0)
-            } else {
-                1.0
-            };
+            let field_mix = fields.as_ref().map_or(1.0, |fields| {
+                resolve_field_mix(fields.previous.is_some(), cloud.field_mix)
+            });
 
             let voxel_key = if let Some(fields) = fields {
                 fields.voxel_key

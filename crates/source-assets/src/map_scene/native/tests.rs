@@ -310,6 +310,7 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
                 irradiance_rgb9e5: vec![0; 6],
                 sun_dimensions: [1, 1, 1],
                 sun: vec![255],
+                edge_fade_dists: [0.0; 3],
             }],
             has_light_probes: true,
             baked_local_lights: Vec::new(),

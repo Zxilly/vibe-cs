@@ -148,6 +148,9 @@ impl GroundFireSystem {
 
             // 5) Exposed 6-sector perimeter rising flame ribbons (Molotov blackbody-red / Incendiary cyan!).
             self.emit_perimeter_outline_trails(&surviving_sites, is_ct, age, life, fire.id, bvh);
+
+            // 6) Premultiplied dark soot billows rising off the burning sites (`KIND_SOOT`).
+            self.emit_soot_plumes(&surviving_sites, is_ct, age, fire.id);
         }
     }
 

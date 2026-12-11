@@ -419,9 +419,13 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
     let specular_ao = clamp(pow(max(ndotv + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
     let lit = direct + diffuse * diffuse_irradiance * ao + env_fresnel * specular_irradiance * specular_ao;
 
-    let fog_t = clamp(rope.fog_distance.x + rope.fog_distance.y * length(to_eye), 0.0, 1.0);
-    let fog = pow(fog_t, max(rope.fog_distance.w, 1e-5)) * rope.fog_distance.z
-        * sky_fog_height_amount(rope.fog_height.xyz, in.world_center.y);
+    // Same distance/altitude frame as `map_full.wgsl::eval_map_fog`:
+    // `fog_height.w` = world_scale, `fog_color.w` = fog origin altitude.
+    let world_scale = select(1.0, rope.fog_height.w, rope.fog_height.w > 0.0);
+    let altitude = in.world_center.y * world_scale + rope.fog_color.w;
+    let fog_t = clamp(rope.fog_distance.x + rope.fog_distance.y * length(to_eye) * world_scale, 0.0, 1.0);
+    let fog = pow(fog_t, max(rope.fog_distance.w, 1e-6)) * rope.fog_distance.z
+        * sky_fog_height_amount(rope.fog_height.xyz, altitude);
     return vec4<f32>(max(mix(lit, rope.fog_color.rgb, fog), vec3<f32>(0.0)), coverage);
 }
 

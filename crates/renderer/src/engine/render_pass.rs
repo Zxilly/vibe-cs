@@ -66,6 +66,7 @@ impl NativeSceneEngine {
             .map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
         let shadow_bg = self.shadows.bind_group();
         let has_water = self.map.as_ref().is_some_and(|m| m.has_water && m.water_in_view);
+        let has_glass = self.map.as_ref().is_some_and(|m| m.has_glass);
 
         let session = self.sessions.get(viewport_id).expect("session exists");
         let targets = session
@@ -127,6 +128,7 @@ impl NativeSceneEngine {
                         &mut pass,
                         map_variant,
                         &map.sky_frame_bg,
+                        None,
                         &map.lighting.sky_lighting_bg,
                         shadow_bg,
                         &map.sky_batches,
@@ -213,6 +215,7 @@ impl NativeSceneEngine {
                     &mut pass,
                     map_variant,
                     &map.frame_bg,
+                    None,
                     &map.lighting.lighting_bg,
                     opaque_lighting_bg,
                     &map.world_batches,
@@ -225,6 +228,7 @@ impl NativeSceneEngine {
                             &mut pass,
                             map_variant,
                             &map.frame_bg,
+                            None,
                             &map.lighting.lighting_bg,
                             opaque_lighting_bg,
                             &prop.batches,
@@ -285,8 +289,8 @@ impl NativeSceneEngine {
             );
         }
 
-        // Water refraction and inferno heat haze both sample the opaque scene copy.
-        let needs_opaque_copy = has_water || session.fire_system.has_heat_haze();
+        // Water/glass refraction and inferno heat haze sample the opaque scene copy.
+        let needs_opaque_copy = has_water || has_glass || session.fire_system.has_heat_haze();
         if needs_opaque_copy {
             targets.resolve_msaa_hdr(encoder);
             encoder.copy_texture_to_texture(
@@ -299,7 +303,7 @@ impl NativeSceneEngine {
                 },
             );
         }
-        if has_water {
+        if has_water || has_glass {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("water-opaque-depth-copy-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

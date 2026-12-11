@@ -1,9 +1,9 @@
 //! RGB9_E5 encoding/decoding and CPU-side 6-direction actor light probe evaluation.
 
 use glam::Vec3;
-use vibe_cs_source_assets::NativeActorProbes;
+use vibe_cs_source_assets::{NativeActorProbes, NativeProbeVolume};
 
-use super::CUBE_FACE_COUNT;
+use super::{CUBE_FACE_COUNT, probe_edge_fade_dists};
 
 /// Decodes one packed `RGB9_E5` shared-exponent word into linear floating-point RGB.
 #[must_use]
@@ -47,8 +47,8 @@ pub fn encode_rgb9e5(rgb: [f32; 3]) -> u32 {
 pub(super) const ACTOR_PROBE_NORMAL_LIFT: f32 = 2.0;
 
 /// CPU-side reference evaluation of 6-direction probe irradiance and sun visibility at a
-/// renderer Y-up `world_pos` along `world_normal` (mirrors the WGSL box selection, normal lift and
-/// face weighting; volume texels are read at the nearest cell centre).
+/// renderer Y-up `world_pos` along `world_normal` (mirrors the WGSL `edge_fade_dists` volume blend,
+/// normal lift and face weighting; volume texels are read at the nearest cell centre).
 #[must_use]
 pub fn evaluate_probes_cpu(
     probes: &NativeActorProbes,
@@ -61,68 +61,9 @@ pub fn evaluate_probes_cpu(
     let lifted_p = Vec3::new(lifted.x, -lifted.z, lifted.y);
 
     if !probes.volumes.is_empty() {
-        let mut best_idx = 0usize;
-        let mut best_uv = Vec3::ZERO;
-        let mut best_dist_sq = f32::MAX;
-        for (i, vol) in probes.volumes.iter().enumerate() {
-            let mut q = [0.0f32; 3];
-            let mut ext = [0.0f32; 3];
-            for axis in 0..3 {
-                let row = vol.rows[axis];
-                let min_s = vol.mins[axis] * vol.scales[axis];
-                let extent = (vol.maxs[axis] - vol.mins[axis]) * vol.scales[axis];
-                let safe_ext = if extent.abs() > 1e-6 { extent } else { 1e-6 };
-                let proj = row[0] * (lifted_p.x - vol.origin[0])
-                    + row[1] * (lifted_p.y - vol.origin[1])
-                    + row[2] * (lifted_p.z - vol.origin[2]);
-                q[axis] = (proj - min_s) / safe_ext;
-                ext[axis] = safe_ext.abs();
-            }
-            let qv = Vec3::from_array(q);
-            let clamped = qv.clamp(Vec3::ZERO, Vec3::ONE);
-            let outside = (qv - clamped) * Vec3::from_array(ext);
-            let dist_sq = outside.length_squared();
-            if dist_sq == 0.0 {
-                best_idx = i;
-                best_uv = qv;
-                break;
-            }
-            if dist_sq < best_dist_sq {
-                best_dist_sq = dist_sq;
-                best_idx = i;
-                best_uv = qv;
-            }
-        }
-
-        let vol = &probes.volumes[best_idx];
-        let [nx, ny, nz] = vol.dimensions;
-        if nx > 0 && ny > 0 && nz > 0 {
-            let ix = ((best_uv.x * nx as f32).floor() as i32).clamp(0, nx as i32 - 1) as usize;
-            let iy = ((best_uv.y * ny as f32).floor() as i32).clamp(0, ny as i32 - 1) as usize;
-            let iz = ((best_uv.z * nz as f32).floor() as i32).clamp(0, nz as i32 - 1) as usize;
-            let cell = ix + (nx as usize) * (iy + (ny as usize) * iz);
-            let base = cell * CUBE_FACE_COUNT;
-            if base + CUBE_FACE_COUNT <= vol.irradiance_rgb9e5.len() {
-                let fx = decode_rgb9e5(vol.irradiance_rgb9e5[base + usize::from(src_n.x < 0.0) * 3]);
-                let fy =
-                    decode_rgb9e5(vol.irradiance_rgb9e5[base + 1 + usize::from(src_n.y < 0.0) * 3]);
-                let fz =
-                    decode_rgb9e5(vol.irradiance_rgb9e5[base + 2 + usize::from(src_n.z < 0.0) * 3]);
-                let nx2 = src_n.x * src_n.x;
-                let ny2 = src_n.y * src_n.y;
-                let nz2 = src_n.z * src_n.z;
-                let irr = [
-                    fx[0] * nx2 + fy[0] * ny2 + fz[0] * nz2,
-                    fx[1] * nx2 + fy[1] * ny2 + fz[1] * nz2,
-                    fx[2] * nx2 + fy[2] * ny2 + fz[2] * nz2,
-                ];
-                let sun_byte = if vol.sun.len() == 1 {
-                    vol.sun[0]
-                } else {
-                    vol.sun.get(cell).copied().unwrap_or(255)
-                };
-                return [irr[0], irr[1], irr[2], f32::from(sun_byte) / 255.0];
-            }
+        let fades: Vec<[f32; 3]> = probes.volumes.iter().map(probe_edge_fade_dists).collect();
+        if let Some(sample) = blend_volumes_cpu(&probes.volumes, &fades, lifted_p, src_n) {
+            return sample;
         }
     }
 
@@ -147,4 +88,119 @@ pub fn evaluate_probes_cpu(
     }
 
     [0.5, 0.5, 0.5, 1.0]
+}
+
+/// Most probe volumes one lookup blends (`ACTOR_PROBE_MAX_BLEND` in `actor_pbr.wgsl`).
+pub(super) const ACTOR_PROBE_MAX_BLEND: u32 = 4;
+
+/// Box-local `[0, 1]^3` coordinates of Source-space `p` in `vol` and the box's absolute extents.
+fn volume_local(vol: &NativeProbeVolume, p: Vec3) -> (Vec3, Vec3) {
+    let mut q = [0.0f32; 3];
+    let mut ext = [0.0f32; 3];
+    for axis in 0..3 {
+        let row = vol.rows[axis];
+        let min_s = vol.mins[axis] * vol.scales[axis];
+        let extent = (vol.maxs[axis] - vol.mins[axis]) * vol.scales[axis];
+        let safe_ext = if extent.abs() > 1e-6 { extent } else { 1e-6 };
+        let proj = row[0] * (p.x - vol.origin[0])
+            + row[1] * (p.y - vol.origin[1])
+            + row[2] * (p.z - vol.origin[2]);
+        q[axis] = (proj - min_s) / safe_ext;
+        ext[axis] = safe_ext.abs();
+    }
+    (Vec3::from_array(q), Vec3::from_array(ext))
+}
+
+/// `edge_fade_dists` weight at box-local `q` (`map_render::probes::Volume::fade`): per axis the
+/// distance to the nearest face over the fade distance, clamped to 1 (1 when the fade is 0),
+/// multiplied across the three axes.
+#[must_use]
+pub(super) fn volume_fade(q: Vec3, extents: Vec3, fade: [f32; 3]) -> f32 {
+    (0..3)
+        .map(|axis| {
+            if fade[axis] <= 0.0 {
+                return 1.0;
+            }
+            let inside = q[axis].min(1.0 - q[axis]).max(0.0) * extents[axis];
+            (inside / fade[axis]).min(1.0)
+        })
+        .product()
+}
+
+/// CS2 `lighting_lpv` volume blend at Source-space `p`: the volumes holding the point are taken in
+/// priority order, each weighted by its edge fade out of what the ones before it left, and the last
+/// one taken holds the remainder (`map_render::probes::Probes::sample`). Outside every volume the
+/// nearest one answers alone.
+#[must_use]
+pub(super) fn blend_volumes_cpu(
+    volumes: &[NativeProbeVolume],
+    fades: &[[f32; 3]],
+    p: Vec3,
+    src_n: Vec3,
+) -> Option<[f32; 4]> {
+    let mut acc = [0.0f32; 4];
+    let mut left = 1.0f32;
+    let mut last: Option<[f32; 4]> = None;
+    let mut holders = 0u32;
+    let mut nearest: Option<(usize, Vec3)> = None;
+    let mut nearest_dist_sq = f32::MAX;
+    for (i, vol) in volumes.iter().enumerate() {
+        let (q, ext) = volume_local(vol, p);
+        let dist_sq = ((q - q.clamp(Vec3::ZERO, Vec3::ONE)) * ext).length_squared();
+        if dist_sq == 0.0 {
+            let Some(sample) = sample_volume_cpu(vol, q, src_n) else {
+                continue;
+            };
+            let fade = fades.get(i).copied().unwrap_or([0.0; 3]);
+            let share = left * volume_fade(q, ext, fade);
+            for (sum, value) in acc.iter_mut().zip(sample) {
+                *sum += share * value;
+            }
+            left -= share;
+            last = Some(sample);
+            holders += 1;
+            if left <= 0.0 || holders >= ACTOR_PROBE_MAX_BLEND {
+                break;
+            }
+        } else if holders == 0 && dist_sq < nearest_dist_sq {
+            nearest_dist_sq = dist_sq;
+            nearest = Some((i, q));
+        }
+    }
+    if let Some(last) = last {
+        return Some(std::array::from_fn(|c| acc[c] + left * last[c]));
+    }
+    let (i, q) = nearest?;
+    sample_volume_cpu(&volumes[i], q, src_n)
+}
+
+/// One volume's 6-direction irradiance and sun visibility at box-local `uv` (nearest cell).
+fn sample_volume_cpu(vol: &NativeProbeVolume, uv: Vec3, src_n: Vec3) -> Option<[f32; 4]> {
+    let [nx, ny, nz] = vol.dimensions;
+    if nx == 0 || ny == 0 || nz == 0 {
+        return None;
+    }
+    let ix = ((uv.x * nx as f32).floor() as i32).clamp(0, nx as i32 - 1) as usize;
+    let iy = ((uv.y * ny as f32).floor() as i32).clamp(0, ny as i32 - 1) as usize;
+    let iz = ((uv.z * nz as f32).floor() as i32).clamp(0, nz as i32 - 1) as usize;
+    let cell = ix + (nx as usize) * (iy + (ny as usize) * iz);
+    let base = cell * CUBE_FACE_COUNT;
+    if base + CUBE_FACE_COUNT > vol.irradiance_rgb9e5.len() {
+        return None;
+    }
+    let fx = decode_rgb9e5(vol.irradiance_rgb9e5[base + usize::from(src_n.x < 0.0) * 3]);
+    let fy = decode_rgb9e5(vol.irradiance_rgb9e5[base + 1 + usize::from(src_n.y < 0.0) * 3]);
+    let fz = decode_rgb9e5(vol.irradiance_rgb9e5[base + 2 + usize::from(src_n.z < 0.0) * 3]);
+    let (nx2, ny2, nz2) = (src_n.x * src_n.x, src_n.y * src_n.y, src_n.z * src_n.z);
+    let sun_byte = if vol.sun.len() == 1 {
+        vol.sun[0]
+    } else {
+        vol.sun.get(cell).copied().unwrap_or(255)
+    };
+    Some([
+        fx[0] * nx2 + fy[0] * ny2 + fz[0] * nz2,
+        fx[1] * nx2 + fy[1] * ny2 + fz[1] * nz2,
+        fx[2] * nx2 + fy[2] * ny2 + fz[2] * nz2,
+        f32::from(sun_byte) / 255.0,
+    ])
 }

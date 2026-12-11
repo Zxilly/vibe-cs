@@ -264,9 +264,9 @@ fn report_vertex_range(render: &MapRender) {
         })
         .unwrap_or(0);
     #[allow(clippy::cast_precision_loss, reason = "a byte for printing")]
-    let median = (median as f32 / 255.0).powi(2) * LIGHT_RANGE;
+    let median = (median as f32 / 255.0).powi(2) * VERTEX_LIGHT_RANGE;
     println!(
-        "probe lit vertices: {:.3}% clipped at irradiance {LIGHT_RANGE}, median largest channel {median:.3}",
+        "probe lit vertices: {:.3}% clipped at irradiance {VERTEX_LIGHT_RANGE}, median largest channel {median:.3}",
         percent(clipped, count)
     );
 }

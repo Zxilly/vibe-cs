@@ -20,6 +20,17 @@ use self::atlas::{
 
 pub use self::eval::{decode_rgb9e5, encode_rgb9e5, evaluate_probes_cpu};
 
+// `ProbeBoxGpu` is mirrored by `actor_pbr.wgsl` and `map_full.wgsl` as six `vec4<f32>`.
+const _: () = assert!(std::mem::size_of::<ProbeBoxGpu>() == 96);
+
+/// Source units over which a probe volume fades into the volume around it along its local X/Y/Z
+/// (`env_light_probe_volume` `edge_fade_dists`, `map_render::probes::Volume::fade`). Packed into the
+/// `.w` lanes of [`ProbeBoxGpu`]; `0` keeps a hard edge.
+#[must_use]
+pub(super) fn probe_edge_fade_dists(volume: &NativeProbeVolume) -> [f32; 3] {
+    volume.edge_fade_dists.map(|d| if d.is_finite() { d.max(0.0) } else { 0.0 })
+}
+
 pub(super) const CUBE_FACE_COUNT: usize = 6;
 pub(super) const CUBE_GRID_COLS: u32 = 3;
 pub(super) const CUBE_GRID_ROWS: u32 = 2;
@@ -34,11 +45,11 @@ pub struct ProbeBoxGpu {
     pub axis_row1: [f32; 4],
     /// World-to-unit-box row 2 (`dot(vec4(source_pos, 1.0), axis_row2)` -> box w in `[0, 1]`).
     pub axis_row2: [f32; 4],
-    /// Absolute box extents along local X/Y/Z in Source units (`.w` unused).
+    /// Absolute box extents along local X/Y/Z in Source units; `.w` = `edge_fade_dists[0]`.
     pub extents: [f32; 4],
-    /// Atlas texel offset `[x, y, z, 0]` inside one face slab of the 3D probe atlas.
+    /// Atlas texel offset `[x, y, z, edge_fade_dists[1]]` inside one face slab of the 3D probe atlas.
     pub atlas_offset: [f32; 4],
-    /// Volume cell dimensions `[nx, ny, nz, 0]` in texels.
+    /// Volume cell dimensions `[nx, ny, nz, edge_fade_dists[2]]` in texels.
     pub dimensions: [f32; 4],
 }
 
@@ -252,6 +263,8 @@ impl ActorProbesGpu {
                     ];
                     extents[axis] = extent.abs();
                 }
+                let fade = probe_edge_fade_dists(vol);
+                extents[3] = fade[0];
 
                 boxes[placement.index] = ProbeBoxGpu {
                     axis_row0: axis_rows[0],
@@ -262,9 +275,9 @@ impl ActorProbesGpu {
                         placement.x as f32,
                         placement.y as f32,
                         placement.z as f32,
-                        0.0,
+                        fade[1],
                     ],
-                    dimensions: [nx as f32, ny as f32, nz as f32, 0.0],
+                    dimensions: [nx as f32, ny as f32, nz as f32, fade[2]],
                 };
 
                 let w_usize = w as usize;

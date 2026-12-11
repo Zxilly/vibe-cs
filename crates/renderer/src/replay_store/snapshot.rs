@@ -284,7 +284,11 @@ fn sample_utility(
         let since_frame = tick - f64::from(frame.tick);
         state.smoke_field = Some(frame.cells.to_vec());
         state.prev_smoke_field = index.checked_sub(1).map(|i| field[i].cells.to_vec());
-        state.smoke_field_mix = (since_frame * 10.0 / tick_rate).clamp(0.0, 1.0) as f32;
+        // Keyframe 0 blooms from an empty field (no previous frame). Keep its mix strictly positive so
+        // the exact keyframe tick (and ticks before it) stay an empty bloom start instead of being read
+        // by `smoke_gpu::resolve_field_mix` as a static single-snapshot field (`mix == 0` => full).
+        let min_mix = if index == 0 { f64::from(f32::EPSILON) } else { 0.0 };
+        state.smoke_field_mix = (since_frame * 10.0 / tick_rate).clamp(min_mix, 1.0) as f32;
         state.smoke_clock_sec =
             Some(((f64::from(frame.server_tick) + since_frame) / tick_rate) as f32);
     } else if state.kind.contains("smoke") {

@@ -35,8 +35,13 @@ const UNPROBED_IRRADIANCE: f32 = 0.5;
 const PROBE_LIFT: f32 = 2.0;
 const ACTOR_GRID_STEP: f32 = 96.0;
 const DIAGONAL: f32 = 0.577_350_26;
-/// The stored irradiance byte `b` means `(b / 255)^2` times this.
+/// The stored actor-grid irradiance byte `b` means `(b / 255)^2` times this
+/// (`NativeActorLightingGrid`, decoded with the same range by the renderer).
 const LIGHT_RANGE: f32 = 4.0;
+/// The stored vertex-light irradiance byte `b` means `(b / 255)^2` times this.
+/// Real CS2 probe peaks reach 18.7-23.6 (Nuke/Train/Dust2/Inferno), so the
+/// per-vertex light keeps a wider range than the actor grid.
+const VERTEX_LIGHT_RANGE: f32 = 25.0;
 /// Most bytes of probe atlases a world keeps unpacked. The largest shipped one,
 /// `de_cache`, keeps 157 MiB; a small package can name any number of large ones.
 const ATLAS_BUDGET: usize = 512 * 1024 * 1024;
@@ -254,9 +259,18 @@ pub(crate) fn load_probe_volumes(
     .extract_volumes()
 }
 
-/// The light byte quad of the scene format: `rgb` is the square root of the
-/// irradiance over its range, `a` the share of the sun.
+/// The vertex-light byte quad of the scene format: `rgb` is the square root of
+/// the irradiance over [`VERTEX_LIGHT_RANGE`], `a` the share of the sun.
 fn encode(sample: Sample) -> [u8; 4] {
+    encode_in(sample, VERTEX_LIGHT_RANGE)
+}
+
+/// The actor-grid byte quad: as [`encode`], over [`LIGHT_RANGE`].
+fn encode_grid(sample: Sample) -> [u8; 4] {
+    encode_in(sample, LIGHT_RANGE)
+}
+
+fn encode_in(sample: Sample, range: f32) -> [u8; 4] {
     #[allow(
         clippy::cast_possible_truncation,
         clippy::cast_sign_loss,
@@ -265,7 +279,7 @@ fn encode(sample: Sample) -> [u8; 4] {
     let byte = |unit: f32| (unit.clamp(0.0, 1.0) * 255.0).round() as u8;
     let [r, g, b] = sample
         .irradiance
-        .map(|value| byte((value.max(0.0) / LIGHT_RANGE).sqrt()));
+        .map(|value| byte((value.max(0.0) / range).sqrt()));
     [r, g, b, byte(sample.sun)]
 }
 
@@ -273,7 +287,7 @@ fn encode(sample: Sample) -> [u8; 4] {
 fn decode([r, g, b, a]: [u8; 4]) -> Sample {
     let unit = |byte: u8| f32::from(byte) / 255.0;
     Sample {
-        irradiance: [r, g, b].map(|byte| unit(byte).powi(2) * LIGHT_RANGE),
+        irradiance: [r, g, b].map(|byte| unit(byte).powi(2) * VERTEX_LIGHT_RANGE),
         sun: unit(a),
     }
 }

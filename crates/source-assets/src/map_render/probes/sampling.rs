@@ -8,7 +8,7 @@ use crate::{
 use super::{
     ACTOR_GRID_STEP, Blocks, DIAGONAL, PROBE_LIFT, Probes, Sample, UNPROBED_IRRADIANCE,
     atlas::Cache,
-    encode, normals, rgb9e5,
+    encode, encode_grid, normals, rgb9e5,
     super::{BatchLight, MapRenderBatch, lighting::unusable},
     volume::Volume,
 };
@@ -75,7 +75,7 @@ impl Probes {
                         std::array::from_fn(|axis| origin[axis] + [x, y, z][axis] as f32 * step);
                     let (a, _) = self.sample(&mut blocks, point, [DIAGONAL; 3]);
                     let (b, _) = self.sample(&mut blocks, point, [-DIAGONAL; 3]);
-                    data.push(encode(Sample {
+                    data.push(encode_grid(Sample {
                         irradiance: std::array::from_fn(|i| {
                             f32::midpoint(a.irradiance[i], b.irradiance[i])
                         }),
@@ -327,6 +327,7 @@ impl Probes {
                 irradiance_rgb9e5,
                 sun_dimensions,
                 sun,
+                edge_fade_dists: volume.edge_fade,
             });
         }
         Ok(volumes)

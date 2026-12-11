@@ -33,6 +33,10 @@ pub struct NativeProbeVolume {
     /// Linear `R8` sun visibility (`255 - shadow`), 1 byte when constant across the volume.
     #[serde(with = "crate::fast_serde::bytes")]
     pub sun: Vec<u8>,
+    /// Source units over which the volume fades into the one around it along its local X/Y/Z
+    /// (`edge_fade_dists`); `0` keeps a hard edge.
+    #[serde(default)]
+    pub edge_fade_dists: [f32; 3],
 }
 
 /// Coarse world-space 3D grid of averaged irradiance and direct-sun visibility

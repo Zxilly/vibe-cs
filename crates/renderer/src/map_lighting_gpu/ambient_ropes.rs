@@ -23,19 +23,25 @@ struct RopeFogUniforms {
 }
 
 impl RopeFogUniforms {
-    fn new(fog: Option<NativeFogLayer>) -> Self {
-        let Some(fog) = fog.filter(|fog| fog.enabled) else {
+    /// `world_scale`/`origin_y` match `LightingUniforms::grad_fog_{height,color}.w`
+    /// so `fs_rope` evaluates the same distance/altitude as `eval_map_fog`.
+    fn new(fog: Option<NativeFogLayer>, world_scale: f32, origin_y: f32) -> Self {
+        let Some(fog) = fog.filter(|fog| fog.enabled && fog.max_opacity > 0.0) else {
             return Self::zeroed();
         };
         let span = (fog.end - fog.start).max(1e-3);
         let height = fog.height.map_or([0.0; 4], |[start, end, exponent]| {
             let span = end - start;
-            [end / span, -1.0 / span, exponent, 0.0]
+            // Same degenerate-band guard as `local_lights.rs::pack_height`.
+            if span.abs() < 1e-5 || exponent <= 0.0 {
+                return [0.0; 4];
+            }
+            [end / span, -1.0 / span, exponent, world_scale]
         });
         Self {
             distance: [-fog.start / span, 1.0 / span, fog.max_opacity, fog.exponent],
-            height,
-            color: [fog.color[0], fog.color[1], fog.color[2], 0.0],
+            height: [height[0], height[1], height[2], world_scale],
+            color: [fog.color[0], fog.color[1], fog.color[2], origin_y],
         }
     }
 }
@@ -141,6 +147,8 @@ impl GpuAmbientRopes {
         gpu: &GpuContext,
         pipelines: &MapFullPipelines,
         ambient: &NativeAmbient,
+        world_scale: f32,
+        origin_y: f32,
     ) -> Option<Self> {
         if ambient.ropes.is_empty() {
             return None;
@@ -216,7 +224,7 @@ impl GpuAmbientRopes {
             label: Some("ambient-ropes-ubo"),
             contents: bytemuck::bytes_of(&RopeDrawUniforms {
                 frame: RopeUniforms::zeroed(),
-                fog: RopeFogUniforms::new(ambient.gradient_fog),
+                fog: RopeFogUniforms::new(ambient.gradient_fog, world_scale, origin_y),
             }),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
         });
@@ -330,13 +338,13 @@ mod tests {
         };
         let uniform = RopeDrawUniforms {
             frame: RopeUniforms::zeroed(),
-            fog: RopeFogUniforms::new(Some(fog)),
+            fog: RopeFogUniforms::new(Some(fog), 2.0, 16.0),
         };
         let words: &[f32] = bytemuck::cast_slice(&bytemuck::bytes_of(&uniform)[272..]);
         assert_eq!(
             words,
             [
-                -0.5, 1.0 / 128.0, 0.75, 1.25, 1.5, -1.0 / 64.0, 2.0, 0.0, 0.25, 0.5, 1.0, 0.0,
+                -0.5, 1.0 / 128.0, 0.75, 1.25, 1.5, -1.0 / 64.0, 2.0, 2.0, 0.25, 0.5, 1.0, 16.0,
             ]
         );
     }

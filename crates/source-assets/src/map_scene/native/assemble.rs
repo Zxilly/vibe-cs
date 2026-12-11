@@ -416,6 +416,7 @@ mod tests {
             irradiance_rgb9e5: cells.iter().flatten().copied().collect(),
             sun_dimensions: [1, 1, 1],
             sun: vec![255],
+            edge_fade_dists: [0.0; 3],
         }
     }
 

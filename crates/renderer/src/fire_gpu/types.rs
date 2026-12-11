@@ -132,12 +132,14 @@ pub enum FireShaderKind {
     IncendiaryGas = 8,
     CtIgnitionBurst = 9,
     CtIgnitionSpray = 10,
+    /// Premultiplied dark soot smoke (`molotovEndSmoke` profile, see `emit_soot.rs`).
+    Soot = 11,
 }
 
 impl FireShaderKind {
     #[must_use]
     pub const fn is_outline_alpha_pass(self) -> bool {
-        matches!(self, Self::MolotovOutline | Self::IncendiaryOutline)
+        matches!(self, Self::MolotovOutline | Self::IncendiaryOutline | Self::Soot)
     }
 
     #[must_use]
@@ -146,7 +148,7 @@ impl FireShaderKind {
             Self::MolotovOutline | Self::IncendiaryOutline => 3.0,
             Self::MolotovMain | Self::MolotovCenter | Self::IncendiaryCenter => 10.0,
             Self::CtIgnitionSpray => 15.0,
-            Self::MolotovGas | Self::IncendiaryGas => 20.0,
+            Self::MolotovGas | Self::IncendiaryGas | Self::Soot => 20.0,
             Self::CtIgnitionBurst => 22.0,
             Self::MolotovWarm | Self::IncendiaryFlame => 30.0,
         }
@@ -156,6 +158,8 @@ impl FireShaderKind {
     pub const fn cover(self) -> f32 {
         match self {
             Self::MolotovOutline | Self::IncendiaryOutline => 0.45,
+            // Soot is plain premultiplied-over smoke: it occludes flames and background.
+            Self::Soot => 1.0,
             _ => 0.0,
         }
     }

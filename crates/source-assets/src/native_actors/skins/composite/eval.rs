@@ -286,7 +286,12 @@ impl Recipe {
                 let exposed = match self.style {
                     Style::Hydrographic => exposed,
                     Style::Spray if self.spray_all_masks => exposed,
-                    Style::AnodizedMulticolour => exposed.max(1.0 - masks[0] - masks[1] - masks[2]),
+                    // Spray and multicolour anodize paint the G/B accent masks with
+                    // colours 2/3 (`accents`), so only texels outside every paint
+                    // mask fall back to the bare substrate.
+                    Style::Spray | Style::AnodizedMulticolour => {
+                        exposed.max(1.0 - masks[0] - masks[1] - masks[2])
+                    }
                     _ => exposed.max(1.0 - masks[0]),
                 };
                 (colour, metal, exposed, None)

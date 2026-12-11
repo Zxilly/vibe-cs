@@ -248,6 +248,30 @@ fn spray_with_the_all_masks_feature_also_paints_unmasked_parts() {
 }
 
 #[test]
+fn spray_keeps_accent_mask_colours_where_the_body_mask_is_clear() {
+    let mut fixture = fixture(
+        &[("F_PAINT_STYLE", 2)],
+        vec![
+            colour("g_vColor0", [230, 44, 10]),
+            colour("g_vColor2", [200, 20, 20]),
+            colour("g_vColor3", [20, 20, 200]),
+        ],
+    );
+    fixture
+        .images
+        .insert("pattern".to_owned(), solid([0, 0, 0, 255]));
+    // Rear-sight style texel: only the G accent mask is set.
+    fixture
+        .images
+        .insert("masks".to_owned(), solid([0, 255, 0, 255]));
+    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0][..3], [200, 20, 20]);
+    fixture
+        .images
+        .insert("masks".to_owned(), solid([0, 0, 255, 255]));
+    assert_eq!(baked(&fixture, &KIT, 0, 0.0, 1).mips[0][..3], [20, 20, 200]);
+}
+
+#[test]
 fn solid_paint_picks_colours_by_the_masks_it_is_given() {
     let exposed = vec![
         colour("g_vColor0", [255, 0, 0]),

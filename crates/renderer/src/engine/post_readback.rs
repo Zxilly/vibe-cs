@@ -101,6 +101,11 @@ impl NativeSceneEngine {
             );
             pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
+            // Glass refracts the opaque scene copy through the same frame group as water.
+            let glass_bg = draw_prep
+                .has_water_bg
+                .then(|| session.water_frame_bg_cache.as_ref().map(|(_, _, _, wbg)| wbg))
+                .flatten();
             if let Some(map) = &self.map {
                 if draw_prep.has_water_bg
                     && let Some((_, _, _, wbg)) = &session.water_frame_bg_cache
@@ -109,6 +114,7 @@ impl NativeSceneEngine {
                         &mut pass,
                         map_variant,
                         wbg,
+                        None,
                         &map.lighting.lighting_bg,
                         shadow_bg,
                         &map.world_batches,
@@ -120,6 +126,7 @@ impl NativeSceneEngine {
                     &mut pass,
                     map_variant,
                     &map.frame_bg,
+                    glass_bg,
                     &map.lighting.lighting_bg,
                     shadow_bg,
                     &map.world_batches,
@@ -132,6 +139,7 @@ impl NativeSceneEngine {
                             &mut pass,
                             map_variant,
                             &map.frame_bg,
+                            glass_bg,
                             &map.lighting.lighting_bg,
                             shadow_bg,
                             &prop.batches,

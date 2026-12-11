@@ -12,6 +12,8 @@ pub(super) fn draw_extended_batch_list<'a>(
     pass: &mut wgpu::RenderPass<'a>,
     pipelines: &'a MapFullSampledPipelines,
     frame_bg: &'a wgpu::BindGroup,
+    // Frame group with the opaque scene copy (`opaque_flags.x = 1`) for `Glass` refraction.
+    glass_frame_bg: Option<&'a wgpu::BindGroup>,
     lighting_bg: &'a wgpu::BindGroup,
     shadow_bg: &'a wgpu::BindGroup,
     batches: &'a [GpuBatch],
@@ -20,13 +22,21 @@ pub(super) fn draw_extended_batch_list<'a>(
 ) {
     let mut current_pipeline = None;
     let mut shared_groups_bound = false;
+    let mut bound_frame: Option<&wgpu::BindGroup> = None;
     let mut bound_vb: Option<&wgpu::Buffer> = None;
     let mut bound_ib: Option<&wgpu::Buffer> = None;
     for batch in batches {
         let bucket = batch.material.bucket;
         let include = match filter {
             BatchFilter::All => true,
-            BatchFilter::OpaqueDepthPrepass => !batch.overlay && is_opaque_or_cutout_bucket(bucket),
+            BatchFilter::OpaqueDepthPrepass => {
+                // A2C cutouts drop MSAA samples by coverage in the colour pass; a coverage-less
+                // prepass would leave those samples at prepass depth with clear colour, so they
+                // write their own depth in the (depth-writing) A2C colour pipelines instead.
+                !batch.overlay
+                    && is_opaque_or_cutout_bucket(bucket)
+                    && !matches!(bucket, ExtendedDrawBucket::CutoutA2CFront | ExtendedDrawBucket::CutoutA2CDouble)
+            }
             BatchFilter::OpaqueAndCutout | BatchFilter::OpaqueAndCutoutPrepassed => {
                 is_opaque_or_cutout_bucket(bucket)
             }
@@ -56,8 +66,7 @@ pub(super) fn draw_extended_batch_list<'a>(
                     ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => {
                         &pipelines.depth_prepass_double
                     }
-                    ExtendedDrawBucket::Standard(DrawBucket::CutoutFront)
-                    | ExtendedDrawBucket::CutoutA2CFront => &pipelines.depth_prepass_cutout_front,
+                    ExtendedDrawBucket::Standard(DrawBucket::CutoutFront) => &pipelines.depth_prepass_cutout_front,
                     _ => &pipelines.depth_prepass_cutout_double,
                 }
             } else {
@@ -96,9 +105,16 @@ pub(super) fn draw_extended_batch_list<'a>(
                 if batch.overlay { overlay } else { world }
             };
             pass.set_pipeline(pipeline);
+            // Every map-full / depth-prepass pipeline shares the same layout for groups 0, 2 and 3.
+            let want_frame = match (bucket, glass_frame_bg) {
+                (ExtendedDrawBucket::Glass, Some(glass)) => glass,
+                _ => frame_bg,
+            };
+            if !bound_frame.is_some_and(|bound| std::ptr::eq(bound, want_frame)) {
+                pass.set_bind_group(0, want_frame, &[]);
+                bound_frame = Some(want_frame);
+            }
             if !shared_groups_bound {
-                // Every map-full / depth-prepass pipeline shares the same layout for groups 0, 2 and 3.
-                pass.set_bind_group(0, frame_bg, &[]);
                 pass.set_bind_group(2, lighting_bg, &[]);
                 pass.set_bind_group(3, shadow_bg, &[]);
                 shared_groups_bound = true;

@@ -81,7 +81,7 @@ pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3,
         let uv2 = batch.uvs2.get(i).copied().unwrap_or([0.0, 0.0]);
         let lm_uv = batch.lightmap_uvs.get(i).copied().unwrap_or([0.0, 0.0]);
         let tint = batch.tints.get(i).copied().unwrap_or([255, 255, 255, 255]);
-        let vlight = batch.vlight.get(i).copied().unwrap_or([128, 128, 128, 255]);
+        let vlight = batch.vlight.get(i).copied().unwrap_or([51, 51, 51, 255]);
         let paint = batch.paint.get(i).copied().unwrap_or([0, 0, 0, 255]);
         let vcolor = batch.colors.get(i).copied().unwrap_or([255, 255, 255, 255]);
         let tangent = batch.tangents.get(i).copied().map_or([0; 4], pack_tangent);

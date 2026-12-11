@@ -125,7 +125,7 @@ impl NativeSceneEngine {
             self.gpu
                 .queue
                 .write_buffer(&map.frame_uniform_buf, 0, bytemuck::bytes_of(&main_u));
-            if map.has_water {
+            if map.has_water || map.has_glass {
                 let water_u = make_full_frame(1.0);
                 self.gpu.queue.write_buffer(
                     &map.water_frame_uniform_buf,
@@ -239,8 +239,9 @@ impl NativeSceneEngine {
                         elapsed_sec,
                         aperture.vp_w as f32,
                         aperture.vp_h as f32,
-                        map.sun_dir,
-                        map.sun_color,
+                        // 3D-skybox cables are lit by the skybox's own sun.
+                        map.sky_sun_dir,
+                        map.sky_sun_color,
                         (map.sky_color + map.ground_color) * 0.5,
                     );
                 }
@@ -442,7 +443,7 @@ impl NativeSceneEngine {
         // Cache water frame bind group on the viewport session (rebuilt only on resize or map load).
         let mut has_water_bg = false;
         if let Some(map) = &self.map
-            && map.has_water
+            && (map.has_water || map.has_glass)
         {
             let map_gen = self.map_generation;
             let session = self.sessions.get_mut(viewport_id).expect("session exists");

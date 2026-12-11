@@ -97,7 +97,7 @@ fn bakes_each_vertex_with_the_area_weighted_normal_of_its_faces() {
         batch.light = BatchLight::Vertex(Vec::new());
         assert_eq!(none.bake(&mut Blocks::new(), &mut batch), 0);
         assert!(
-            matches!(&batch.light, BatchLight::Vertex(light) if *light == vec![[90, 90, 90, 255]; 3]),
+            matches!(&batch.light, BatchLight::Vertex(light) if *light == vec![[36, 36, 36, 255]; 3]),
             "{:?}",
             batch.light
         );

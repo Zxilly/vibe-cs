@@ -236,12 +236,20 @@ impl GpuMapScene {
                         )
                     })
                     .unwrap_or_default();
-                let ambient_ropes =
-                    GpuAmbientRopes::upload(gpu, &pipelines.map_full, &scene.ambient);
+                let ambient_ropes = GpuAmbientRopes::upload(
+                    gpu,
+                    &pipelines.map_full,
+                    &scene.ambient,
+                    lighting.uniforms.grad_fog_height[3],
+                    lighting.uniforms.grad_fog_color[3],
+                );
                 let ambient_particles =
                     GpuAmbientParticles::upload(gpu, &pipelines.map_full, &scene.ambient);
                 let sky_ambient_ropes = scene.sky.as_ref().and_then(|sky| {
-                    GpuAmbientRopes::upload(gpu, &pipelines.map_full, &sky.ambient)
+                    // Same skybox fog frame as the sky `build_lighting_uniforms` call.
+                    let scale = sky.camera.scale.max(1e-4);
+                    let origin_y = sky.reference[2] - sky.camera.origin[2] * scale;
+                    GpuAmbientRopes::upload(gpu, &pipelines.map_full, &sky.ambient, scale, origin_y)
                 });
                 (
                     tex_cache, vol_cache, lm_tuple, sky_tuple, samp_repeat, samp_clamp,
@@ -264,6 +272,7 @@ impl GpuMapScene {
         let mut world_max = Vec3::splat(f32::NEG_INFINITY);
         let mut world_batches = Vec::with_capacity(scene.batches.len());
         let mut has_water = false;
+        let mut has_glass = false;
         let mut water_bounds = Vec::new();
 
         let world_mega = super::mega_buffers::MegaBuffers::build(
@@ -292,6 +301,7 @@ impl GpuMapScene {
                     &mut tex_cache,
                     &mut vol_cache,
                 );
+                has_glass |= material.bucket == ExtendedDrawBucket::Glass;
                 if material.bucket == ExtendedDrawBucket::Water {
                     has_water = true;
                     water_bounds.push((bmin, bmax));
@@ -368,6 +378,10 @@ impl GpuMapScene {
         // Dynamic props (doors / breakables).
         let dynamic_props =
             upload_dynamic_props(gpu, pipelines, scene, &mut tex_cache, &mut vol_cache);
+        has_glass |= dynamic_props
+            .iter()
+            .flat_map(|prop| &prop.batches)
+            .any(|batch| batch.material.bucket == ExtendedDrawBucket::Glass);
 
         let sun_dir = source_dir_to_world(scene.lighting.sun_direction);
         let sun_color = Vec3::from_array(scene.lighting.sun_color);
@@ -468,6 +482,7 @@ impl GpuMapScene {
             sky_batches,
             dynamic_props,
             has_water,
+            has_glass,
             water_bounds,
             water_in_view: has_water,
             upload_ms,

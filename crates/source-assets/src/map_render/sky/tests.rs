@@ -239,9 +239,9 @@ fn assembles_the_skybox_with_its_own_light_and_the_sky_behind_it() {
         "{:?}",
         lightmapped.light
     );
-    // Without probes, an irradiance of one half: sqrt(0.5 / 4) of a byte.
+    // Without probes, an irradiance of one half: sqrt(0.5 / 25) of a byte.
     assert!(
-        matches!(&probed.light, BatchLight::Vertex(light) if *light == [[90, 90, 90, 255]; 3]),
+        matches!(&probed.light, BatchLight::Vertex(light) if *light == [[36, 36, 36, 255]; 3]),
         "{:?}",
         probed.light
     );

@@ -166,6 +166,8 @@ pub(super) fn build_inferno_overview_snapshot(
                 age_sec: 4.0,
                 duration_sec: Some(18.0),
                 smoke_field: Some(smoke_field),
+                // Fully settled keyframe: render the current voxel field, not a bloom from empty.
+                smoke_field_mix: 1.0,
                 smoke_color: Some([0.65, 0.72, 0.85]),
                 ..Default::default()
             },

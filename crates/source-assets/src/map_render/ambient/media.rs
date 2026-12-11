@@ -79,9 +79,15 @@ fn cable_mip(bytes: Option<Vec<u8>>) -> Result<Option<[f32; 4]>> {
     };
     match level.format {
         4 => level.data.as_chunks::<4>().0.iter().copied().for_each(add),
-        20 => {
+        // VTEX formats 1 (DXT1/BC1), 2 (DXT5/BC3) and 20 (BC7).
+        1 | 2 | 20 => {
+            let decode = match level.format {
+                1 => texture2ddecoder::decode_bc1,
+                2 => texture2ddecoder::decode_bc3,
+                _ => texture2ddecoder::decode_bc7,
+            };
             let mut texels = vec![0; pixels];
-            texture2ddecoder::decode_bc7(
+            decode(
                 &level.data,
                 level.width as usize,
                 level.height as usize,

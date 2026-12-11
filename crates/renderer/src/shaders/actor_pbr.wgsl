@@ -466,6 +466,37 @@ fn select_channel(s: vec4<f32>, ch: u32) -> f32 {
     return s.r;
 }
 
+// Most probe volumes one lookup blends (`ACTOR_PROBE_MAX_BLEND` in `actor_probes_gpu/eval.rs`).
+const ACTOR_PROBE_MAX_BLEND: u32 = 4u;
+
+// One probe box's 6-direction irradiance (`.rgb`) and sun visibility (`.a`) at box-local `box_uv`.
+fn sample_actor_probe_box(b: ProbeBoxGpu, box_uv: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
+    let size = b.dimensions.xyz;
+    let texel = b.atlas_offset.xyz + clamp(box_uv * size, vec3<f32>(0.5), max(size - vec3<f32>(0.5), vec3<f32>(0.5)));
+    let n = normalize(vec3<f32>(world_normal.x, -world_normal.z, world_normal.y));
+    let face_size = max(probe_params.face_size_and_count.xyz, vec3<f32>(1.0));
+    let neg_x = select(0.0, face_size.y, n.x < 0.0);
+    let neg_y = select(0.0, face_size.y, n.y < 0.0);
+    let neg_z = select(0.0, face_size.y, n.z < 0.0);
+    let inv_cube = vec3<f32>(1.0) / (face_size * vec3<f32>(3.0, 2.0, 1.0));
+    let cx = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(0.0, neg_x, 0.0)) * inv_cube, 0.0).rgb;
+    let cy = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x, neg_y, 0.0)) * inv_cube, 0.0).rgb;
+    let cz = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x * 2.0, neg_z, 0.0)) * inv_cube, 0.0).rgb;
+    let sun = textureSampleLevel(probe_sun, probe_sampler, texel / face_size, 0.0).r;
+    let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);
+    return vec4<f32>(max(irradiance, vec3<f32>(0.0)), sun);
+}
+
+// `edge_fade_dists` weight at box-local `q` (Source units packed in `extents.w`, `atlas_offset.w`,
+// `dimensions.w`): per axis the distance to the nearest face over the fade distance, clamped to 1
+// (1 when the fade is 0), multiplied across axes, as Volume::fade in map_render probes.
+fn actor_probe_box_fade(b: ProbeBoxGpu, q: vec3<f32>) -> f32 {
+    let fade = vec3<f32>(b.extents.w, b.atlas_offset.w, b.dimensions.w);
+    let inside = max(min(q, vec3<f32>(1.0) - q), vec3<f32>(0.0)) * b.extents.xyz;
+    let w = select(min(inside / max(fade, vec3<f32>(1e-6)), vec3<f32>(1.0)), vec3<f32>(1.0), fade <= vec3<f32>(0.0));
+    return w.x * w.y * w.z;
+}
+
 fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f32> {
     let box_count = u32(probe_params.face_size_and_count.w + 0.5);
     if (box_count > 0u) {
@@ -473,6 +504,13 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f
         // so actors standing beside walls do not sample dark probes embedded inside wall geometry.
         let lifted = world_pos + world_normal * 2.0;
         let p = vec4<f32>(lifted.x, -lifted.z, lifted.y, 1.0);
+        // Volumes holding the point blend in priority order: each takes its edge fade out of what the
+        // ones before it left and the last one taken holds the remainder, so an inner volume fades
+        // into the one around it across `edge_fade_dists` instead of snapping at its faces.
+        var acc = vec4<f32>(0.0);
+        var left: f32 = 1.0;
+        var last = vec4<f32>(0.0);
+        var holders: u32 = 0u;
         var selected: u32 = 0u;
         var box_uv: vec3<f32> = vec3<f32>(0.5);
         var nearest: f32 = 1e30;
@@ -486,33 +524,29 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>) -> vec4<f
             );
             let outside_uv = q - clamp(q, vec3<f32>(0.0), vec3<f32>(1.0));
             if (all(outside_uv == vec3<f32>(0.0))) {
-                selected = i;
-                box_uv = q;
-                break;
+                let s = sample_actor_probe_box(b, q, world_normal);
+                let share = left * actor_probe_box_fade(b, q);
+                acc = acc + s * share;
+                left = left - share;
+                last = s;
+                holders = holders + 1u;
+                if (left <= 0.0 || holders >= ACTOR_PROBE_MAX_BLEND) {
+                    break;
+                }
+                continue;
             }
             let outside = outside_uv * b.extents.xyz;
             let dist_sq = dot(outside, outside);
-            if (dist_sq < nearest) {
+            if (holders == 0u && dist_sq < nearest) {
                 nearest = dist_sq;
                 selected = i;
                 box_uv = q;
             }
         }
-        let b = probe_boxes[selected];
-        let size = b.dimensions.xyz;
-        let texel = b.atlas_offset.xyz + clamp(box_uv * size, vec3<f32>(0.5), max(size - vec3<f32>(0.5), vec3<f32>(0.5)));
-        let n = normalize(vec3<f32>(world_normal.x, -world_normal.z, world_normal.y));
-        let face_size = max(probe_params.face_size_and_count.xyz, vec3<f32>(1.0));
-        let neg_x = select(0.0, face_size.y, n.x < 0.0);
-        let neg_y = select(0.0, face_size.y, n.y < 0.0);
-        let neg_z = select(0.0, face_size.y, n.z < 0.0);
-        let inv_cube = vec3<f32>(1.0) / (face_size * vec3<f32>(3.0, 2.0, 1.0));
-        let cx = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(0.0, neg_x, 0.0)) * inv_cube, 0.0).rgb;
-        let cy = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x, neg_y, 0.0)) * inv_cube, 0.0).rgb;
-        let cz = textureSampleLevel(probe_cube, probe_sampler, (texel + vec3<f32>(face_size.x * 2.0, neg_z, 0.0)) * inv_cube, 0.0).rgb;
-        let sun = textureSampleLevel(probe_sun, probe_sampler, texel / face_size, 0.0).r;
-        let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);
-        return vec4<f32>(max(irradiance, vec3<f32>(0.0)), sun);
+        if (holders > 0u) {
+            return acc + last * left;
+        }
+        return sample_actor_probe_box(probe_boxes[selected], box_uv, world_normal);
     }
 
     if (probe_params.grid_origin_has_grid.w > 0.5) {

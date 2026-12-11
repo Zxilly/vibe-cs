@@ -148,6 +148,8 @@ pub struct GpuMapScene {
     /// Breakables hidden since the last VFX step, waiting to burst into shards.
     pub pending_shatters: Vec<crate::fx_gpu::BreakableEvent>,
     pub has_water: bool,
+    /// Any world or dynamic-prop batch draws in `ExtendedDrawBucket::Glass` (screen-space refraction).
+    pub has_glass: bool,
     /// World-space AABBs of water-surface batches (eye-submersion test for POV screen FX).
     pub water_bounds: Vec<(Vec3, Vec3)>,
     /// True when any water AABB intersects the current camera frustum (refreshed every cull).
@@ -163,6 +165,7 @@ impl std::fmt::Debug for GpuMapScene {
             .field("sky_batches", &self.sky_batches.len())
             .field("dynamic_props", &self.dynamic_props.len())
             .field("has_water", &self.has_water)
+            .field("has_glass", &self.has_glass)
             .field("upload_ms", &self.upload_ms)
             .finish_non_exhaustive()
     }

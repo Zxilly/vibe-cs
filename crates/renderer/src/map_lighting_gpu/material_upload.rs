@@ -145,7 +145,9 @@ impl GpuMapMaterialExtended {
         let tex_detail_normal = fallbacks.flat_normal_view.clone();
         let tex_detail_color = fallbacks.white_view.clone();
         let mut tex_metalness = fallbacks.white_view.clone();
-        let tex_self_illum = fallbacks.white_view.clone();
+        // A missing / failed self-illum mask must not emit: black keeps `F_SELF_ILLUM` dark instead of
+        // turning the whole surface into a full-strength emitter.
+        let tex_self_illum = fallbacks.black_view.clone();
         let tex_wet_waves = fallbacks.flat_normal_view.clone();
 
         let mut flags0: u32 = 0;

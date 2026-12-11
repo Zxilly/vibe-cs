@@ -71,7 +71,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
             gust_duration: 1.5,
         }),
     };
-    let ropes = GpuAmbientRopes::upload(&gpu, &pipelines, &ambient).expect("ropes uploaded");
+    let ropes = GpuAmbientRopes::upload(&gpu, &pipelines, &ambient, 1.0, 0.0).expect("ropes uploaded");
     ropes.update(
         &gpu.queue,
         view_proj,

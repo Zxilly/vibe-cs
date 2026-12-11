@@ -20,6 +20,7 @@
 mod emit_incendiary;
 mod emit_molotov;
 mod emit_perimeter;
+mod emit_soot;
 mod gpu_types;
 mod heat_haze;
 mod math;
@@ -30,6 +31,8 @@ mod types;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_soot;
 
 use vibe_cs_source_assets::{NativeFireTemplate, NativeUtilitySprites};
 

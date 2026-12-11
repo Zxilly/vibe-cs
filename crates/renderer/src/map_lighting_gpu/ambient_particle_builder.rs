@@ -21,7 +21,7 @@ use super::{
     },
 };
 
-/// CPU-prepared ambient particle instances + 16脳16 `R8Unorm` sprite masks built from [`NativeAmbient`].
+/// CPU-prepared ambient particle instances + 64x64 `R8Unorm` sprite masks built from [`NativeAmbient`].
 #[derive(Debug, Clone)]
 pub struct AmbientParticleCpuData {
     pub instances: Vec<AmbientParticleInstance>,

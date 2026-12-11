@@ -71,7 +71,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
             gust_duration: 1.5,
         }),
     };
-    let ropes = GpuAmbientRopes::upload(&gpu, &pipelines, &ambient, 1.0, 0.0).expect("ropes uploaded");
+    let ropes = GpuAmbientRopes::upload(&gpu, &pipelines, &ambient).expect("ropes uploaded");
     ropes.update(
         &gpu.queue,
         view_proj,
@@ -353,6 +353,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
 
         pass.set_pipeline(&variant.ambient_ropes);
         pass.set_bind_group(2, &ropes.bind_group, &[]);
+        pass.set_bind_group(1, &gpu_lighting.lighting_bg, &[]);
         pass.set_vertex_buffer(0, ropes.vertex_buf.slice(..));
         pass.set_index_buffer(ropes.index_buf.slice(..), wgpu::IndexFormat::Uint32);
         pass.draw_indexed(0..ropes.index_count, 0, 0..1);

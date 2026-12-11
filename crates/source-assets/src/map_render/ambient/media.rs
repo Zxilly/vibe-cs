@@ -106,15 +106,15 @@ fn cable_mip(bytes: Option<Vec<u8>>) -> Result<Option<[f32; 4]>> {
     Ok(Some(rgba))
 }
 
-/// Reduce standalone `VTex` sprites to a small coverage mask. Sprite sheets need
+/// Reduce standalone `VTex` sprites to a 64x64 coverage mask (4096 hex nibbles). Sprite sheets need
 /// sequence selection and use the procedural coverage in the Web renderer.
 pub(super) fn sprite_mask(bytes: &[u8]) -> Option<String> {
-    const EDGE: usize = 16;
+    const EDGE: usize = 64;
     let chain = decode_vtex_mip_chain(bytes, 64).ok()?;
     let mip = chain
         .mips
         .iter()
-        .min_by_key(|mip| mip.width.max(mip.height).abs_diff(16))?;
+        .min_by_key(|mip| mip.width.max(mip.height).abs_diff(64))?;
     let (width, height) = (mip.width as usize, mip.height as usize);
     let alpha = if chain.encoding == VtexEncoding::Rgba8 {
         mip.data

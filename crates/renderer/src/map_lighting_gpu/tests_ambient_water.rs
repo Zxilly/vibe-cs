@@ -21,7 +21,7 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
 
     // 1. Build NativeAmbient with rain streaks, waterfall (foam+spray), rising steam, blowing sand,
     //    and a `#vpcf1=` JSON emitter with an embedded 16x16 hex sprite mask!
-    let mask_hex = "f".repeat(256);
+    let mask_hex = "f".repeat(4096);
     let vpcf_tex = format!(
         "particles/custom.vtex#vpcf1={{\"layers\":[{{\"style\":\"spark\",\"texture\":\"spark_mask\",\"initial\":6,\"additive\":true,\"radius\":[1.5,2.5],\"life\":[0.4,0.8]}}],\"masks\":{{\"spark_mask\":\"{mask_hex}\"}}}}"
     );

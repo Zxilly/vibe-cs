@@ -278,12 +278,70 @@ struct RopeUniforms {
     sun_dir_vp_w: vec4<f32>, // xyz = sun dir, w = viewport_width
     sun_col_vp_h: vec4<f32>, // rgb = sun color, w = viewport_height
     ambient_col: vec4<f32>,  // rgb = hemisphere ambient, w = 0
-    fog_distance: vec4<f32>,  // x=-start/span, y=1/span, z=max_opacity, w=exponent
-    fog_height: vec4<f32>,    // xyz=[end/span, -1/span, exponent]
-    fog_color: vec4<f32>,     // rgb = linear fog color
 };
 
 @group(2) @binding(0) var<uniform> rope: RopeUniforms;
+
+// Leading fields of `map_full.wgsl::LightingUniforms` (`@group(2)` there, `@group(1)` on the rope
+// pipeline): the rope pass binds the same map lighting group so fog matches `eval_map_fog` exactly.
+struct RopeLightingFog {
+    ibl_origin_cell: vec4<f32>,
+    ibl_grid_meta: vec4<f32>,
+    ibl_flags: vec4<f32>,
+    grad_fog: vec4<f32>,
+    grad_fog_height: vec4<f32>,  // w = world_scale
+    grad_fog_color: vec4<f32>,   // w = world_origin_y
+    cube_fog: vec4<f32>,
+    cube_fog_height: vec4<f32>,
+    cube_fog_intensity: vec4<f32>,
+    fog_cube_r0: vec4<f32>,
+    fog_cube_r1: vec4<f32>,
+    fog_cube_r2: vec4<f32>,
+    wet_weather: vec4<f32>,
+    wet_extra: vec4<f32>,        // y = has_fog_cube
+};
+
+@group(1) @binding(0) var<uniform> rope_lighting: RopeLightingFog;
+@group(1) @binding(8) var rope_fog_cube: texture_cube<f32>;
+@group(1) @binding(14) var rope_fog_sampler: sampler;
+
+// Line-for-line port of `map_full.wgsl::eval_map_fog`: returns `(scatter, transmittance)`.
+fn eval_rope_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
+    let ray = world_pos - eye_pos;
+    let world_scale = rope_lighting.grad_fog_height.w;
+    let dist = length(ray) * world_scale;
+    let altitude = world_pos.y * world_scale + rope_lighting.grad_fog_color.w;
+
+    var gradient: f32 = 0.0;
+    if (rope_lighting.grad_fog.z > 0.0) {
+        let t = clamp(rope_lighting.grad_fog.x + rope_lighting.grad_fog.y * dist, 0.0, 1.0);
+        gradient = pow(t, max(rope_lighting.grad_fog.w, 1e-6))
+            * sky_fog_height_amount(rope_lighting.grad_fog_height.xyz, altitude)
+            * rope_lighting.grad_fog.z;
+    }
+    var scatter = rope_lighting.grad_fog_color.rgb * gradient;
+    var trans = 1.0 - gradient;
+
+    let dist_in = rope_lighting.cube_fog.x + rope_lighting.cube_fog.y * dist;
+    if (rope_lighting.cube_fog.w > 0.0 && dist_in > 0.0 && dist > 0.0 && rope_lighting.wet_extra.y > 0.5) {
+        let h_amt = sky_fog_height_amount(rope_lighting.cube_fog_height.xyz, altitude);
+        if (h_amt > 0.0) {
+            let raw_amt = clamp(pow(dist_in, max(rope_lighting.cube_fog.z, 1e-6)), 0.0, 1.0) * h_amt;
+            let opac = raw_amt * rope_lighting.cube_fog.w;
+            let lod = rope_lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * rope_lighting.cube_fog_height.w, 0.0, 1.0);
+            let cube_dir = normalize(vec3<f32>(
+                dot(rope_lighting.fog_cube_r0.xyz, ray),
+                dot(rope_lighting.fog_cube_r1.xyz, ray),
+                dot(rope_lighting.fog_cube_r2.xyz, ray),
+            ));
+            let cube_col = textureSampleLevel(rope_fog_cube, rope_fog_sampler, cube_dir, lod).rgb
+                * rope_lighting.cube_fog_intensity.rgb;
+            scatter = mix(scatter, cube_col, opac);
+            trans = trans * (1.0 - opac);
+        }
+    }
+    return vec4<f32>(scatter, trans);
+}
 
 struct RopeVertIn {
     @location(0) pos: vec3<f32>,     // chord point along segment
@@ -419,14 +477,8 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
     let specular_ao = clamp(pow(max(ndotv + ao, 1e-4), exp2(-16.0 * roughness - 1.0)) - 1.0 + ao, 0.0, 1.0);
     let lit = direct + diffuse * diffuse_irradiance * ao + env_fresnel * specular_irradiance * specular_ao;
 
-    // Same distance/altitude frame as `map_full.wgsl::eval_map_fog`:
-    // `fog_height.w` = world_scale, `fog_color.w` = fog origin altitude.
-    let world_scale = select(1.0, rope.fog_height.w, rope.fog_height.w > 0.0);
-    let altitude = in.world_center.y * world_scale + rope.fog_color.w;
-    let fog_t = clamp(rope.fog_distance.x + rope.fog_distance.y * length(to_eye) * world_scale, 0.0, 1.0);
-    let fog = pow(fog_t, max(rope.fog_distance.w, 1e-6)) * rope.fog_distance.z
-        * sky_fog_height_amount(rope.fog_height.xyz, altitude);
-    return vec4<f32>(max(mix(lit, rope.fog_color.rgb, fog), vec3<f32>(0.0)), coverage);
+    let fog = eval_rope_fog(in.world_center, rope.eye_time.xyz);
+    return vec4<f32>(max(lit * fog.a + fog.rgb, vec3<f32>(0.0)), coverage);
 }
 
 // ── Ambient Map Particle Emitters (`GpuAmbientParticles`) ────────────────────────────────

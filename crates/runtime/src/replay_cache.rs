@@ -43,6 +43,9 @@ const CACHE_FILE_EXTENSION: &str = "mpk";
 const WIRE_CACHE_FILE_EXTENSION: &str = "arpl";
 const MAXIMUM_WIRE_CACHE_BYTES: u64 = 128 * 1024 * 1024;
 
+/// One-slot in-memory `(match key, ARPL wire bytes)` cache shared across `ReplayCache` clones.
+type WireCacheSlot = Arc<Mutex<Option<(String, Arc<Vec<u8>>)>>>;
+
 #[derive(Debug, Clone)]
 pub(crate) struct ReplayCache {
     root: PathBuf,
@@ -50,7 +53,7 @@ pub(crate) struct ReplayCache {
     gate: Arc<Mutex<()>>,
     /// One-slot in-memory cache of the most recently served ARPL wire bytes so
     /// switching tabs or reopening a match never re-reads or re-encodes 350+ MiB `.mpk`.
-    wire_cache: Arc<Mutex<Option<(String, Arc<Vec<u8>>)>>>,
+    wire_cache: WireCacheSlot,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -443,7 +446,7 @@ impl ReplayCache {
             Err(error) => return Err(cache_io_error("open wire entry", &error)),
         };
         let len = metadata.len();
-        if len < 16 || len > MAXIMUM_WIRE_CACHE_BYTES {
+        if !(16..=MAXIMUM_WIRE_CACHE_BYTES).contains(&len) {
             let _ = remove_verified_file(directory, name, &file);
             return Ok(None);
         }

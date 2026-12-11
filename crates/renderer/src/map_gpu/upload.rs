@@ -240,16 +240,11 @@ impl GpuMapScene {
                     gpu,
                     &pipelines.map_full,
                     &scene.ambient,
-                    lighting.uniforms.grad_fog_height[3],
-                    lighting.uniforms.grad_fog_color[3],
                 );
                 let ambient_particles =
                     GpuAmbientParticles::upload(gpu, &pipelines.map_full, &scene.ambient);
                 let sky_ambient_ropes = scene.sky.as_ref().and_then(|sky| {
-                    // Same skybox fog frame as the sky `build_lighting_uniforms` call.
-                    let scale = sky.camera.scale.max(1e-4);
-                    let origin_y = sky.reference[2] - sky.camera.origin[2] * scale;
-                    GpuAmbientRopes::upload(gpu, &pipelines.map_full, &sky.ambient, scale, origin_y)
+                    GpuAmbientRopes::upload(gpu, &pipelines.map_full, &sky.ambient)
                 });
                 (
                     tex_cache, vol_cache, lm_tuple, sky_tuple, samp_repeat, samp_clamp,

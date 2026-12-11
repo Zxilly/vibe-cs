@@ -20,7 +20,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"VCSNTV01";
-const CACHE_VERSION: u32 = 6;
+const CACHE_VERSION: u32 = 7;
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_CACHED_MAP_FILES: usize = 3;
 
@@ -169,7 +169,7 @@ fn prune_old_map_caches(cache_path: &Path) {
     if files.len() <= MAX_CACHED_MAP_FILES {
         return;
     }
-    files.sort_by(|a, b| b.1.cmp(&a.1));
+    files.sort_by_key(|file| std::cmp::Reverse(file.1));
     for (stale, _) in files.into_iter().skip(MAX_CACHED_MAP_FILES) {
         let _ = fs::remove_file(stale);
     }

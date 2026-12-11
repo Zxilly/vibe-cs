@@ -196,7 +196,7 @@ fn ambient_real_install() {
                     p["masks"]["materials/particle/water_drop.vtex"]
                         .as_str()
                         .is_some_and(|mask| {
-                            mask.len() == 256
+                            mask.len() == 4096
                                 && mask.contains('0')
                                 && mask.bytes().any(|value| value != b'0')
                         })

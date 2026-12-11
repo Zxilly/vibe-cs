@@ -1448,10 +1448,11 @@ fn eval_steep_pom(
     if (fade <= 0.001) {
         return uv0;
     }
-    // POM marches in this layer's UV space, so the view ray must be projected with the UV-derivative
-    // cotangent frame. The authored vertex tangent (a12b5579) does not share the UV bitangent sign on
-    // mirrored / re-projected world UVs: the march then runs inverted, always bottoms out in the
-    // deepest texels, and the shared `pom_delta` drags layer-0 AO into its black crevices (`ao == 0`).
+    // POM marches in this layer's UV space with the screen-derivative cotangent frame. In wgpu's
+    // y-down framebuffer that frame's bitangent `cross(N, t) * sign(det)` is -dP/dv on every
+    // non-degenerate triangle, while the authored tangent (a12b5579, VRF `GetBitangent`) yields
+    // +dP/dv (`map_gpu/tests_tangent.rs`). The march below is tuned for the former, so feeding it
+    // the authored frame runs it inverted into the deepest texels (black layer-0 AO, `ao == 0`).
     let tbn = build_tbn(world_pos, base_n, uv0, vec4<f32>(0.0));
     let view_world = normalize(frame.eye_pos.xyz - world_pos);
     let view_ts = normalize(transpose(tbn) * view_world);

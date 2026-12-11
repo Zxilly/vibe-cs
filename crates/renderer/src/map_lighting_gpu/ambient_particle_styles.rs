@@ -5,8 +5,8 @@ use serde::Deserialize;
 // 鈹€鈹€ Ambient Map Particle Emitters (`GpuAmbientParticles`, 1:1 with 968dc392:mapAmbientEffects.ts) 鈹€鈹€
 
 pub(super) const VPCF_MARKER: &str = "#vpcf1=";
-pub(super) const AMBIENT_MASK_EDGE: u32 = 16;
-pub(super) const AMBIENT_MASK_HEX_LEN: usize = 256;
+pub(super) const AMBIENT_MASK_EDGE: u32 = 64;
+pub(super) const AMBIENT_MASK_HEX_LEN: usize = 4096;
 pub(super) const AMBIENT_MAX_MASK_LAYERS: usize = 255;
 pub(super) const AMBIENT_MASK_NIBBLE_TO_BYTE: u8 = 17;
 pub(super) const AMBIENT_MAX_CONTROL_POINTS: usize = 64;

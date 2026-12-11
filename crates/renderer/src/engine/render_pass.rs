@@ -139,6 +139,7 @@ impl NativeSceneEngine {
                     if let Some(ropes) = &map.sky_ambient_ropes {
                         pass.set_pipeline(&map_variant.ambient_ropes);
                         pass.set_bind_group(2, &ropes.bind_group, &[]);
+                        pass.set_bind_group(1, &map.lighting.sky_lighting_bg, &[]);
                         pass.set_vertex_buffer(0, ropes.vertex_buf.slice(..));
                         pass.set_index_buffer(ropes.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                         pass.draw_indexed(0..ropes.index_count, 0, 0..1);
@@ -240,6 +241,7 @@ impl NativeSceneEngine {
                 if let Some(ropes) = &map.ambient_ropes {
                     pass.set_pipeline(&map_variant.ambient_ropes);
                     pass.set_bind_group(2, &ropes.bind_group, &[]);
+                    pass.set_bind_group(1, &map.lighting.lighting_bg, &[]);
                     pass.set_vertex_buffer(0, ropes.vertex_buf.slice(..));
                     pass.set_index_buffer(ropes.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..ropes.index_count, 0, 0..1);

@@ -31,6 +31,42 @@ fn z_up_to_y_up_is_a_proper_rotation_so_the_bitangent_sign_is_kept() {
     }
 }
 
+/// Line-for-line CPU twin of the `map_full.wgsl::build_tbn` screen-derivative fallback bitangent.
+fn derivative_fallback_bitangent(n: Vec3, dp1: Vec3, dp2: Vec3, duv1: [f32; 2], duv2: [f32; 2]) -> Vec3 {
+    let det = duv1[0] * duv2[1] - duv1[1] * duv2[0];
+    let handedness = if det < 0.0 { -1.0 } else { 1.0 };
+    let raw_t = (dp1 * duv2[1] - dp2 * duv1[1]) * handedness;
+    let t = (raw_t - n * raw_t.dot(n)).normalize();
+    n.cross(t) * handedness
+}
+
+#[test]
+fn authored_bitangent_is_plus_dp_dv_and_the_derivative_fallback_mirrors_it() {
+    // Source-space wall facing -Y with u along +X and v growing down (-Z), as authored.
+    let (p0, p1, p2) = (Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0), Vec3::new(0.0, 0.0, -10.0));
+    let (uv1, uv2) = ([1.0_f32, 0.0], [0.0_f32, 1.0]);
+    let (e1, e2) = (p1 - p0, p2 - p0);
+    let r = 1.0 / (uv1[0] * uv2[1] - uv1[1] * uv2[0]);
+    let dp_du = (e1 * uv2[1] - e2 * uv1[1]) * r;
+    let dp_dv = (e2 * uv1[0] - e1 * uv2[0]) * r;
+    let n = Vec3::new(0.0, -1.0, 0.0);
+    // MikkTSpace / ModelDoc sign: `w` makes `cross(N, T) * w` point along +dP/dv.
+    let w = n.cross(dp_du).dot(dp_dv).signum();
+    assert_eq!(w, -1.0, "this UV layout is left-handed against N");
+
+    let basis = source_to_world_basis();
+    let (wn, wt, wdv) = (basis * n, (basis * dp_du).normalize(), (basis * dp_dv).normalize());
+    let authored_b = wn.cross(wt) * w;
+    assert!((authored_b - wdv).length() < 1e-5, "authored B {authored_b} != +dP/dv {wdv}");
+
+    // Camera on +Z (world) facing the wall: wgpu `dpdx` = +X, `dpdy` grows downward = -Y.
+    assert!((wn - Vec3::Z).length() < 1e-6);
+    let (dp1, dp2) = (Vec3::X, Vec3::NEG_Y);
+    let duv = |dp: Vec3| [dp.dot(wt) / 10.0, dp.dot(wdv) / 10.0];
+    let fallback_b = derivative_fallback_bitangent(wn, dp1, dp2, duv(dp1), duv(dp2));
+    assert!((fallback_b + wdv).length() < 1e-5, "fallback B {fallback_b} != -dP/dv {}", -wdv);
+}
+
 #[test]
 fn tangent_packs_to_snorm8x4_in_renderer_space_and_round_trips() {
     // Source +Y maps to renderer -Z; the negative bitangent sign survives untouched.

@@ -226,14 +226,15 @@ impl MapFullPipelines {
             immediate_size: 0,
         });
 
-        // Ambient Ropes BGL (at @group(2) in sky.wgsl)
+        // Ambient Ropes BGL (at @group(2) in sky.wgsl); `@group(1)` is the map lighting group so
+        // `fs_rope` evaluates gradient + cubemap fog exactly like `map_full.wgsl::eval_map_fog`.
         let rope_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("ambient-rope-bgl"),
             entries: &[ubo(0, wgpu::ShaderStages::VERTEX_FRAGMENT)],
         });
         let rope_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("ambient-rope-pl"),
-            bind_group_layouts: &[None, None, Some(&rope_bgl)],
+            bind_group_layouts: &[None, Some(&lighting_bgl), Some(&rope_bgl)],
             immediate_size: 0,
         });
 

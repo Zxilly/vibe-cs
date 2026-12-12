@@ -148,7 +148,8 @@ impl NativeSceneEngine {
         );
         pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
-        // Hook #32 (@neon-actors-decals): `session.decals.render_translucent(&mut pass)` runs here.
+        // #32 Translucent-surface decals (glass bullet holes) before #33 forward translucency.
+        session.decals.render_translucent(&mut pass);
         // #33 Forward translucency and glass AFTER volumetric smoke.
         super::render_pass::draw_extended_batch_list(
             &mut pass,

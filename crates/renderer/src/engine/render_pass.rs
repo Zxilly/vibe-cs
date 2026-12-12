@@ -14,7 +14,9 @@ use super::{
     uniforms_stage::FrameDrawPrep,
 };
 
-pub(super) use super::batch_draw::draw_extended_batch_list;
+pub(super) use super::batch_draw::{
+    draw_extended_batch_list, draw_opaque_without_overlays, draw_static_world_overlays,
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum BatchFilter {
@@ -140,14 +142,9 @@ impl NativeSceneEngine {
             );
             pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
-            let opaque_filter = if run_depth_prepass {
-                BatchFilter::OpaqueAndCutoutPrepassed
-            } else {
-                BatchFilter::OpaqueAndCutout
-            };
             if let Some(map) = &self.map {
-                // #13 Static opaque/cutout world + dynamic props.
-                draw_extended_batch_list(
+                // #13 Static opaque/cutout world + dynamic props (excluding static overlays).
+                draw_opaque_without_overlays(
                     &mut pass,
                     map_variant,
                     &map.frame_bg,
@@ -155,11 +152,11 @@ impl NativeSceneEngine {
                     opaque_lighting_bg,
                     &map.world_batches,
                     Some(world_vis_ranges),
-                    opaque_filter,
+                    run_depth_prepass,
                 );
                 for prop in &map.dynamic_props {
                     if prop.visible {
-                        draw_extended_batch_list(
+                        draw_opaque_without_overlays(
                             &mut pass,
                             map_variant,
                             &map.frame_bg,
@@ -167,7 +164,30 @@ impl NativeSceneEngine {
                             opaque_lighting_bg,
                             &prop.batches,
                             None,
-                            opaque_filter,
+                            run_depth_prepass,
+                        );
+                    }
+                }
+                // #14 Standalone static world overlays (`csgo_static_overlay:36f91c8e`).
+                draw_static_world_overlays(
+                    &mut pass,
+                    map_variant,
+                    &map.frame_bg,
+                    &map.lighting.lighting_bg,
+                    opaque_lighting_bg,
+                    &map.world_batches,
+                    Some(world_vis_ranges),
+                );
+                for prop in &map.dynamic_props {
+                    if prop.visible {
+                        draw_static_world_overlays(
+                            &mut pass,
+                            map_variant,
+                            &map.frame_bg,
+                            &map.lighting.lighting_bg,
+                            opaque_lighting_bg,
+                            &prop.batches,
+                            None,
                         );
                     }
                 }
@@ -217,9 +237,8 @@ impl NativeSceneEngine {
             // opaque pass so downstream translucent passes can attach scene depth read-only.
             session.combat_fx.render_opaque_meshes(&mut pass);
 
-            // #22 Dynamic world decals (bullet holes, blood, scorches) AFTER character forward (#20).
-            // Hook #22 (@neon-actors-decals): switch to `session.decals.render_opaque(&mut pass)` once split lands.
-            session.decals.render(&mut pass);
+            // #22 Dynamic world opaque decals (bullet holes, blood, scorches) AFTER character forward (#20).
+            session.decals.render_opaque(&mut pass);
         }
 
         // #21 MSAA depth resolve (for smoke/fire/FX/post-smoke translucency soft depth).

@@ -1,4 +1,7 @@
-﻿#![allow(dead_code, reason = "Animgraph2 clip/skeleton fields parsed verbatim from CS2 VPK")]
+#![allow(
+    dead_code,
+    reason = "Animgraph2 clip/skeleton fields parsed verbatim from CS2 VPK"
+)]
 
 //! Animgraph2 skeletons (`vnmskel`) and clips (`vnmclip`): each frame of a
 //! clip decoded to every bone's place relative to its parent.

@@ -76,7 +76,7 @@ pub(crate) fn read_vtex_archive_sprite(
     let (width, height) = level_size(&texture, level);
     let range = mip_range(&texture, level)?;
     let stored = archive.read_range(entry, range.clone())?;
-    let pixels = unpack_mip(&stored, &texture, level, range.start)?;
+    let pixels = unpack_mip(Cow::Owned(stored), &texture, level, range.start)?.into_owned();
     let mip = match texture.format {
         format @ (2 | 19) if width.max(height) <= max_edge => VtexLevel {
             format,
@@ -184,6 +184,6 @@ fn read_flat_level(
         format: texture.format,
         width,
         height,
-        data: unpack_mip(&stored, &texture, level, range.start)?,
+        data: unpack_mip(Cow::Owned(stored), &texture, level, range.start)?.into_owned(),
     })
 }

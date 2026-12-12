@@ -226,8 +226,8 @@ pub struct PostProcessStack {
     // Per-pass uniform buffers (isolated so single CommandEncoder has zero write_buffer races)
     bloom_thresh_buf: wgpu::Buffer,
     bloom_down_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT - 1],
-    bloom_blur_h_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT],
-    bloom_blur_v_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT],
+    bloom_blur_h_buf: wgpu::Buffer,
+    bloom_blur_v_buf: wgpu::Buffer,
     bloom_up_bufs: [wgpu::Buffer; BLOOM_MIP_COUNT - 1],
     expo_buf: wgpu::Buffer,
     /// 256 x `u32` log-luminance histogram bins (cleared and rebuilt every metered frame).

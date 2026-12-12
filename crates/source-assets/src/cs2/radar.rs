@@ -93,15 +93,17 @@ impl RadarOverview {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RadarDisplayResource<'a> {
+    pub index: usize,
     pub resource: &'a RadarResource,
     pub mime_type: &'static str,
     pub browser_displayable: bool,
 }
 
 pub fn select_display_resource(resources: &[RadarResource]) -> Option<RadarDisplayResource<'_>> {
-    let resource = resources
+    let (index, resource) = resources
         .iter()
-        .filter_map(|resource| {
+        .enumerate()
+        .filter_map(|(index, resource)| {
             if matches!(
                 resource.descriptor.kind,
                 RadarResourceKind::PanoramaPng
@@ -112,7 +114,7 @@ pub fn select_display_resource(resources: &[RadarResource]) -> Option<RadarDispl
             {
                 return None;
             }
-            display_priority(resource.descriptor.kind).map(|rank| (rank, resource))
+            display_priority(resource.descriptor.kind).map(|rank| (rank, (index, resource)))
         })
         .min_by_key(|(rank, _)| *rank)?
         .1;
@@ -130,6 +132,7 @@ pub fn select_display_resource(resources: &[RadarResource]) -> Option<RadarDispl
         RadarResourceKind::OverviewText => return None,
     };
     Some(RadarDisplayResource {
+        index,
         resource,
         mime_type,
         browser_displayable,

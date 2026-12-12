@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::{Resource, Result, SourceAssetError};
@@ -299,10 +300,14 @@ fn stored_mip_size(texture: &TextureMetadata, level: u8) -> Result<usize> {
 }
 
 /// Unpacks one level. The payload stores the smallest level first.
-pub(super) fn read_mip(bytes: &[u8], texture: &TextureMetadata, level: u8) -> Result<Vec<u8>> {
+pub(super) fn read_mip<'a>(
+    bytes: &'a [u8],
+    texture: &TextureMetadata,
+    level: u8,
+) -> Result<Cow<'a, [u8]>> {
     let range = mip_range(texture, level)?;
     let stored = require_range(bytes, range.start, range.len())?;
-    unpack_mip(stored, texture, level, range.start)
+    unpack_mip(Cow::Borrowed(stored), texture, level, range.start)
 }
 
 pub(super) fn mip_range(texture: &TextureMetadata, level: u8) -> Result<Range<usize>> {
@@ -315,21 +320,21 @@ pub(super) fn mip_range(texture: &TextureMetadata, level: u8) -> Result<Range<us
     Ok(cursor..end)
 }
 
-pub(super) fn unpack_mip(
-    stored: &[u8],
+pub(super) fn unpack_mip<'a>(
+    stored: Cow<'a, [u8]>,
     texture: &TextureMetadata,
     level: u8,
     cursor: usize,
-) -> Result<Vec<u8>> {
+) -> Result<Cow<'a, [u8]>> {
     let raw_size = level_bytes(texture, level)?;
     let stored_size = stored.len();
     if texture.compression != MipCompression::None && stored_size < raw_size {
         let decompression = |error: String| SourceAssetError::TextureDecompression(error);
         let output = if texture.compression == MipCompression::Zstd {
-            zstd::bulk::decompress(stored, raw_size).map_err(|error| decompression(error.to_string()))?
+            zstd::bulk::decompress(&stored, raw_size).map_err(|error| decompression(error.to_string()))?
         } else {
             let mut output = vec![0_u8; raw_size];
-            let written = lz4_flex::block::decompress_into(stored, &mut output)
+            let written = lz4_flex::block::decompress_into(&stored, &mut output)
                 .map_err(|error| decompression(error.to_string()))?;
             output.truncate(written);
             output
@@ -340,7 +345,7 @@ pub(super) fn unpack_mip(
                 output.len()
             )));
         }
-        Ok(output)
+        Ok(Cow::Owned(output))
     } else {
         if stored_size < raw_size {
             return Err(invalid_texture(
@@ -348,7 +353,13 @@ pub(super) fn unpack_mip(
                 "uncompressed mip is shorter than its declared format requires",
             ));
         }
-        Ok(stored[..raw_size].to_vec())
+        Ok(match stored {
+            Cow::Borrowed(bytes) => Cow::Borrowed(&bytes[..raw_size]),
+            Cow::Owned(mut bytes) => {
+                bytes.truncate(raw_size);
+                Cow::Owned(bytes)
+            }
+        })
     }
 }
 

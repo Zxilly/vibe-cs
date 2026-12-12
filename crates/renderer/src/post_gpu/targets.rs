@@ -148,7 +148,7 @@ impl PostProcessStack {
                 label: Some("bloom-blur-h-bg"),
                 layout: &self.bloom_filter_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_h_bufs[level].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_h_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bloom_mips[level].image.view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
@@ -160,7 +160,7 @@ impl PostProcessStack {
                 label: Some("bloom-blur-v-bg"),
                 layout: &self.bloom_filter_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_v_bufs[level].as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_v_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bloom_mips[level].scratch.view) },
                     wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
                     wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },

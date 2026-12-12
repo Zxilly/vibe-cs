@@ -23,7 +23,7 @@ pub(super) fn extract_radar_overview(
     store: &Cs2AssetStore,
     map_name: &str,
 ) -> Result<RadarOverviewData, DomainError> {
-    let overview = store
+    let mut overview = store
         .extract_radar_overview(map_name)
         .map_err(map_source_asset_error)?;
     let transform = match overview.radar_transform() {
@@ -37,7 +37,7 @@ pub(super) fn extract_radar_overview(
         Err(SourceAssetError::OverviewTextNotFound(_)) => None,
         Err(error) => return Err(map_source_asset_error(error)),
     };
-    let image = select_radar_image(&overview)?;
+    let image = select_radar_image(&mut overview)?;
     Ok(RadarOverviewData {
         map_name: overview.map_name,
         transform,
@@ -45,14 +45,14 @@ pub(super) fn extract_radar_overview(
     })
 }
 
-fn select_radar_image(overview: &RadarOverview) -> Result<Option<RadarImageData>, DomainError> {
-    if let Some(display) = overview
+fn select_radar_image(overview: &mut RadarOverview) -> Result<Option<RadarImageData>, DomainError> {
+    let display = overview
         .select_display_resource()
-        .filter(|display| display.browser_displayable)
-    {
+        .map(|d| (d.index, d.mime_type, d.browser_displayable));
+    if let Some((index, mime_type, true)) = display {
         return Ok(Some(RadarImageData {
-            bytes: display.resource.bytes.clone(),
-            content_type: display.mime_type.to_owned(),
+            bytes: std::mem::take(&mut overview.resources[index].bytes),
+            content_type: mime_type.to_owned(),
             browser_displayable: true,
         }));
     }
@@ -81,10 +81,10 @@ fn select_radar_image(overview: &RadarOverview) -> Result<Option<RadarImageData>
         }
     }
 
-    if let Some(display) = overview.select_display_resource() {
+    if let Some((index, mime_type, _)) = display {
         return Ok(Some(RadarImageData {
-            bytes: display.resource.bytes.clone(),
-            content_type: display.mime_type.to_owned(),
+            bytes: std::mem::take(&mut overview.resources[index].bytes),
+            content_type: mime_type.to_owned(),
             browser_displayable: false,
         }));
     }

@@ -138,7 +138,7 @@ pub(crate) fn material_chain(
             let data = if encoding == VtexEncoding::Rgba8 {
                 decode(&stored, width, height)?
             } else {
-                stored
+                stored.into_owned()
             };
             Ok(VtexMip {
                 width,

@@ -83,7 +83,7 @@ pub(crate) fn read_vtex_cube(bytes: &[u8], max_edge: u32) -> Result<VtexCube> {
                 level_bytes(&texture, level)?,
                 limits.max_resource_size,
             )?;
-            read_mip(bytes, &texture, level)
+            read_mip(bytes, &texture, level).map(std::borrow::Cow::into_owned)
         })
         .collect::<Result<_>>()?;
     Ok(VtexCube {
@@ -140,7 +140,7 @@ pub(crate) fn read_color_volume(bytes: &[u8], max_edge: u16) -> Result<([u32; 3]
     validate_payload_length(bytes.len(), &volume)?;
     let level = read_mip(bytes, &volume, 0)?;
     if volume.format == 4 {
-        return Ok((dimensions, level));
+        return Ok((dimensions, level.into_owned()));
     }
     let slice = level.len() / usize::from(volume.depth);
     let mut data = Vec::with_capacity(texels * 4);
@@ -203,6 +203,6 @@ fn read_light_blocks(
         width,
         height,
         depth: level_depth(&texture, level),
-        data: read_mip(&bytes, &texture, level)?,
+        data: read_mip(&bytes, &texture, level)?.into_owned(),
     })
 }

@@ -128,16 +128,6 @@ impl PostProcessStack {
                     );
                 }
 
-                let blur_h_u = BloomUniforms {
-                    pass_params: [1.0, 0.0, 0.0, 0.0],
-                    ..BloomUniforms::zeroed()
-                };
-                let blur_v_u = BloomUniforms {
-                    pass_params: [0.0, 1.0, 0.0, 0.0],
-                    ..BloomUniforms::zeroed()
-                };
-                queue.write_buffer(&self.bloom_blur_h_bufs[level], 0, bytemuck::bytes_of(&blur_h_u));
-                queue.write_buffer(&self.bloom_blur_v_bufs[level], 0, bytemuck::bytes_of(&blur_v_u));
 
                 run_fs_pass(
                     encoder,

@@ -46,7 +46,7 @@ impl NativeSceneEngine {
         let tick = snapshot.tick;
         let tick_rate = snapshot.tick_rate.max(1.0);
         let round_num = snapshot.round_number;
-        let pov_player_id = active_pov_player(camera_mode, snapshot).map(|p| p.id.clone());
+        let pov_player_id = active_pov_player(camera_mode, snapshot).map(|p| p.id.as_str());
 
         // Reuse persistent scratch buffers (capacity retained, recycled at frame end).
         let ActorPrepScratch {
@@ -88,7 +88,7 @@ impl NativeSceneEngine {
 
             for player in snapshot.render_players() {
                 let is_local_pov =
-                    player.alive && pov_player_id.as_deref() == Some(player.id.as_str());
+                    player.alive && pov_player_id == Some(player.id.as_str());
                 let agent_ref = if is_local_pov {
                     None
                 } else {

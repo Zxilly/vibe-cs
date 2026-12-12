@@ -17,6 +17,14 @@ mod exposure;
 mod fsr1;
 mod fsr3;
 mod fsr3_inputs;
+mod iron_sight_blur;
+mod overlay_smoke;
+mod screen_particles;
+pub use iron_sight_blur::IronSightBlurPass;
+pub use overlay_smoke::OverlaySmokePass;
+pub use screen_particles::ScreenParticlesCombinePass;
+#[cfg(test)]
+mod tests_overlay_sight;
 #[cfg(test)]
 mod tests_actor_motion;
 #[cfg(test)]
@@ -63,6 +71,81 @@ use crate::{
 
 use lut::LutGpu;
 use targets::{PostTargets, TexturePair};
+
+// Native pre-tonemap overlays use SrcAlpha even for the alpha channel.
+fn overlay_blend(rgb_source: wgpu::BlendFactor) -> wgpu::BlendState {
+    let component = |src_factor| wgpu::BlendComponent {
+        src_factor,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    };
+    wgpu::BlendState {
+        color: component(rgb_source),
+        alpha: component(wgpu::BlendFactor::SrcAlpha),
+    }
+}
+
+fn overlay_pipeline(
+    gpu: &GpuContext,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+    target: wgpu::ColorTargetState,
+) -> wgpu::RenderPipeline {
+    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(target)],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        multisample: wgpu::MultisampleState::default(),
+        depth_stencil: None,
+        multiview_mask: None,
+        cache: gpu.pipeline_cache.as_ref(),
+    })
+}
+
+fn overlay_group<const N: usize>(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    bindings: [(u32, wgpu::BindingResource<'_>); N],
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("overlay-inputs"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &bindings.map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }),
+    })
+}
+
+fn draw_overlay(
+    encoder: &mut wgpu::CommandEncoder,
+    label: &str,
+    scene: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+) {
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some(label),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: scene, depth_slice: None, resolve_target: None,
+            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+        })],
+        depth_stencil_attachment: None, timestamp_writes: None,
+        occlusion_query_set: None, multiview_mask: None,
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.draw(0..3, 0..1);
+}
 
 /// CS2 SourceBloom pyramid depth: one level per `m_flBlurWeight[0..4]` / `m_vBlurTint[0..4]` (.vpost_c).
 pub(super) const BLOOM_MIP_COUNT: usize = 5;

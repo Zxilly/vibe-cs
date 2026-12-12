@@ -14,13 +14,13 @@ pub(crate) enum SaoLayer {
 }
 
 pub(crate) struct SaoInputs<'a> {
+    pub proxies: Option<(&'a super::AoProxies, Mat4)>,
     pub depth: &'a wgpu::TextureView,
     pub projection: Mat4,
     pub z_near: f32,
     pub z_far: f32,
     /// Framebuffer-space viewport [x, y, width, height].
     pub viewport: [u32; 4],
-    pub strength: f32,
 }
 
 #[repr(C)]
@@ -29,7 +29,6 @@ struct SaoUniforms {
     depth_proj: [f32; 4],
     view_ray: [f32; 4],
     viewport: [f32; 4],
-    params: [f32; 4],
 }
 
 #[derive(Default)]
@@ -39,6 +38,7 @@ pub(super) struct SaoSlot {
 }
 
 struct SaoTargets {
+    proxy: Option<super::ao_proxy::ProxyPass>,
     depth: wgpu::TextureView,
     vis: TexturePair,
     scratch: TexturePair,
@@ -67,10 +67,15 @@ impl PostProcessStack {
         {
             let device = &self.device;
             let size = inputs.depth.texture().size();
-            let half_w = size.width.div_ceil(2);
-            let half_h = size.height.div_ceil(2);
-            let vis = TexturePair::new(device, "sao-visibility", half_w, half_h, SAO_FORMAT);
-            let scratch = TexturePair::new(device, "sao-scratch", half_w, half_h, SAO_FORMAT);
+            let vis = TexturePair::new(
+                device,
+                "sao-visibility",
+                size.width,
+                size.height,
+                SAO_FORMAT,
+            );
+            let scratch =
+                TexturePair::new(device, "sao-scratch", size.width, size.height, SAO_FORMAT);
             let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("sao-uniforms"),
                 size: size_of::<SaoUniforms>() as u64,
@@ -101,9 +106,14 @@ impl PostProcessStack {
             let estimate_bg = bind_input("sao-estimate-bg", estimate_layout, 1, inputs.depth);
             let blur_h_bg = bind_input("sao-blur-h-bg", &self.sao_blur_bgl, 2, &vis.view);
             let blur_v_bg = bind_input("sao-blur-v-bg", &self.sao_blur_bgl, 2, &scratch.view);
-            let lighting_bg =
-                shadows.bind_group_with_screen_shadows(device, &vis.view, [size.width, size.height], None);
+            let lighting_bg = shadows.bind_group_with_screen_shadows(
+                device,
+                &vis.view,
+                [size.width, size.height],
+                None,
+            );
             slot.targets = Some(SaoTargets {
+                proxy: None,
                 depth: inputs.depth.clone(),
                 vis,
                 scratch,
@@ -115,16 +125,34 @@ impl PostProcessStack {
             });
         }
 
-        let targets = slot.targets.as_ref().expect("SAO targets prepared");
+        let targets = slot.targets.as_mut().expect("SAO targets prepared");
+        if let Some((proxies, view_proj)) = inputs.proxies {
+            let pass = targets.proxy.get_or_insert_with(|| {
+                super::ao_proxy::ProxyPass::new(
+                    &self.device,
+                    shadows,
+                    inputs.depth,
+                    &targets.vis.view,
+                )
+            });
+            pass.prepare(
+                &self.device,
+                inputs.depth,
+                proxies,
+                view_proj,
+                inputs.viewport,
+            );
+        } else {
+            targets.proxy = None;
+        }
         let p = inputs.projection.to_cols_array_2d();
-        let (radius, thin_occluder, blur_stride) = sao_gtao_params(layer);
-        let (depth_key_scale, inv_depth_key_range) = sao_depth_key_params(layer);
         let uniforms = SaoUniforms {
             depth_proj: [
                 inputs.z_near,
                 1.0 - inputs.z_near / inputs.z_far,
-                radius,
-                thin_occluder,
+                // scenesystem.dll 0x182596..0x1825c8: viewport height / tan(fov/2).
+                inputs.viewport[3] as f32 * p[1][1],
+                0.0,
             ],
             view_ray: [
                 1.0 / p[0][0],
@@ -133,18 +161,12 @@ impl PostProcessStack {
                 p[2][1] / p[1][1],
             ],
             viewport: inputs.viewport.map(|value| value as f32),
-            params: [
-                inputs.strength,
-                depth_key_scale,
-                blur_stride,
-                inv_depth_key_range,
-            ],
         };
         queue.write_buffer(&targets.uniforms, 0, bytemuck::bytes_of(&uniforms));
     }
 
     /// Encodes SAO directly after the matching depth prepass. The returned lighting group
-    /// binds the current half-resolution visibility texture.
+    /// binds the current visibility textures.
     pub(crate) fn run_sao(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -181,29 +203,12 @@ impl PostProcessStack {
             &self.sao_blur_v_pipe,
             &[&targets.blur_v_bg],
         );
-        Some(&targets.lighting_bg)
-    }
-}
-
-/// Bilateral depth-key parameters `(weight_scale, 1 / key_range)` per SAO layer.
-/// Keys are `z / range` so world depths up to 24000u stay below the 1.0 sky sentinel,
-/// and the blur weight reaches zero at a fixed view-space delta: 2.5u world, 0.625u viewmodel.
-pub(crate) fn sao_depth_key_params(layer: SaoLayer) -> (f32, f32) {
-    let (range, cutoff) = match layer {
-        SaoLayer::World => (24_000.0_f32, 2.5_f32),
-        SaoLayer::Viewmodel => (128.0_f32, 0.625_f32),
-    };
-    (range / cutoff, 1.0 / range)
-}
-
-/// GTAO `(effect_radius, thin_occluder_compensation, blur_stride)` per SAO layer.
-/// The falloff fades over the outer 61.5% of the radius (VRF `xegtao.comp.slang:16,33-39`) and the
-/// thin-occluder factor 0.5 matches `THIN_OCCLUDER_COMPENSATION` (`xegtao.comp.slang:17`). World uses a
-/// tight 28u contact radius (barrels, crates, plinths, feet) instead of VRF's 93u; the viewmodel
-/// radius covers the ~2u hand-over-weapon gaps.
-pub(crate) fn sao_gtao_params(layer: SaoLayer) -> (f32, f32, f32) {
-    match layer {
-        SaoLayer::World => (28.0, 0.5, 2.0),
-        SaoLayer::Viewmodel => (6.0, 0.5, 1.0),
+        Some(
+            targets
+                .proxy
+                .as_ref()
+                .and_then(|pass| pass.encode(encoder))
+                .unwrap_or(&targets.lighting_bg),
+        )
     }
 }

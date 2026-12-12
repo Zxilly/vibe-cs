@@ -19,6 +19,7 @@ impl NativeSceneEngine {
         &mut self,
         viewport_id: &str,
         projection: Mat4,
+        view_proj: Mat4,
         clip_plane: [f32; 4],
         aperture: ApertureRect,
         quality: RenderQuality,
@@ -28,31 +29,31 @@ impl NativeSceneEngine {
         let session = self.sessions.get_mut(viewport_id).expect("session exists");
         let targets = session.targets.as_ref().expect("targets initialized");
         let viewport = [aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h];
-        let strength = quality.ao_level.ao_strength();
+        let enabled = quality.ao_level != super::QualityLevel::Off;
         session.post.prepare_sao(
             &self.gpu.queue,
             &self.shadows,
             SaoLayer::World,
-            (run_depth_prepass && strength > 0.0).then_some(SaoInputs {
+            (run_depth_prepass && enabled).then_some(SaoInputs {
                 depth: &targets.depth_view,
+                proxies: Some((&self.ao_proxies, view_proj)),
                 projection,
                 z_near: 4.0,
                 z_far: 24_000.0,
                 viewport,
-                strength,
             }),
         );
         session.post.prepare_sao(
             &self.gpu.queue,
             &self.shadows,
             SaoLayer::Viewmodel,
-            (session.viewmodel.visible && strength > 0.0).then_some(SaoInputs {
+            (session.viewmodel.visible && enabled).then_some(SaoInputs {
                 depth: targets.viewmodel_depth_attachment(),
+                proxies: None,
                 projection: session.viewmodel.cur_proj(),
                 z_near: VIEWMODEL_NEAR,
                 z_far: VIEWMODEL_FAR,
                 viewport,
-                strength: 0.85,
             }),
         );
         run_depth_prepass

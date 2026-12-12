@@ -224,6 +224,7 @@ fn viewmodel_gpu_preserves_hardware_coverage_and_resolves_cutout_depth() {
         engine.prepare_frame_sao(
             viewport,
             Mat4::IDENTITY,
+            Mat4::IDENTITY,
             [0.0, -1.0, 0.0, 1e9],
             aperture,
             quality(samples),
@@ -355,6 +356,7 @@ fn viewmodel_fixture(h_fov: f32, size: u32) -> NativeSkinnedModel {
     NativeSkinnedModel {
         role: NativeModelRole::FirstPerson,
         model_path: "fixture.vmdl".into(),
+        ao_capsules: Vec::new(),
         rig: None,
         attachments: Vec::new(),
         bones: vec![NativeActorBone {

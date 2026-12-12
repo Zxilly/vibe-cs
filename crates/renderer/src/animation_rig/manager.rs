@@ -459,23 +459,7 @@ impl PlayerAnimManager {
             state.last_weapon_phase = 0.0;
         }
 
-        let mut foot = source_to_world(input.position);
-        // Ground-plant living standing/moving players by removing positive clip foot-sole hover
-        // above `m_vecOrigin` (CS2 hull bottom Z=0), preventing boots from floating off the floor.
-        if input.on_ground && input.alive && !input.on_ladder && !rig.foot_bones.is_empty() {
-            let mut min_clearance = f32::INFINITY;
-            for &(bone_idx, sole_z) in &rig.foot_bones {
-                if let Some(m) = world_bones.get(bone_idx) {
-                    let clearance = m.w_axis.z - sole_z;
-                    if clearance.is_finite() {
-                        min_clearance = min_clearance.min(clearance);
-                    }
-                }
-            }
-            if min_clearance.is_finite() && min_clearance > 0.2 {
-                foot.y -= min_clearance.clamp(0.0, 6.5);
-            }
-        }
+        let foot = source_to_world(input.position);
         let player_world = Mat4::from_translation(foot)
             * Mat4::from_rotation_y(state.body_yaw_deg.to_radians())
             * SOURCE_TO_WORLD_MAT;

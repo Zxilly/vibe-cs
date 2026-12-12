@@ -56,6 +56,7 @@ impl NativeSceneEngine {
             mut emitted_mag_drops,
         } = self.actor_prep.begin_frame();
         self.actor_bones_scratch.clear();
+        self.ao_proxies.clear();
 
         let (is_new_events_window, round_changed, seeked_back) = {
             let session = self.sessions.get_mut(viewport_id).expect("session exists");

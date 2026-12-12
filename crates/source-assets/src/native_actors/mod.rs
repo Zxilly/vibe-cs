@@ -18,6 +18,9 @@ mod physics;
 mod skinned;
 mod skins;
 mod stickers;
+mod markup;
+mod ao_proxy;
+pub use ao_proxy::{NativeAoCapsule, NativeAoLut};
 #[cfg(test)]
 mod tests;
 mod types;
@@ -314,6 +317,7 @@ impl Cs2AssetStore {
                 .collect();
 
             Ok(NativeActorPack {
+                ao_lut: self.load_native_ao_lut()?,
                 skeleton_names,
                 skeleton_parents,
                 skeleton_bind,

@@ -38,7 +38,7 @@ fn weapon_sun_specular_has_no_cloth_lobe() {
 #[test]
 fn actor_env_specular_ao_is_plain_indirect_ao() {
     // w9c1_csgo_character_vrf.vfx:2347 / w9c1_csgo_weapon_vrf.vfx:2256: env `* _13436`, _13436 = _21713 * _17476.
-    assert!(ACTOR_PBR.contains("let indirect_ao = ao * sample_screen_sao(in.clip_pos.xy);"));
+    assert!(ACTOR_PBR.contains("sample_dynamic_ao(in.clip_pos, geom_n) * sample_screen_sao(in.clip_pos.xy)"));
     assert_eq!(ACTOR_PBR.matches("indirect = indirect + indirect_fresnel * radiance * indirect_ao;").count(), 1);
     assert!(!ACTOR_PBR.contains("compute_specular_ao"));
     assert!(!ACTOR_PBR.contains("spec_occlusion"));

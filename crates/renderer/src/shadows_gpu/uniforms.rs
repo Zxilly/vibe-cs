@@ -97,6 +97,26 @@ pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout 
                 count: None,
             },
             wgpu::BindGroupLayoutEntry {
+                binding: 10,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 11,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
                 binding: 9,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
@@ -110,12 +130,11 @@ pub fn create_shadow_sample_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout 
     })
 }
 
-/// CS2-calibrated sun PCSS constants: `[min_kernel_texels, max_kernel_texels,
-/// slope_scale_bias, normal_offset_texels]` (`light_environment` slope-scale sits near 2-3.5).
-pub(super) const SUN_PCSS_DEFAULT: [f32; 4] = [0.85, 6.0, 2.5, 0.45];
+/// `scenesystem.dll` 0xfceb: `lb_csm_receiver_plane_depth_bias`, signed at 0x1b027a.
+pub(super) const CSM_RECEIVER_BIAS: f32 = f32::from_bits(0x3780_029a);
 
 /// Exact 16-byte-aligned uniform block matching `ShadowSystemUniforms` in `shadow_sample.wgsl`
-/// (1792 bytes total, zero implicit padding).
+/// (2784 bytes total, zero implicit padding).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ShadowSystemUniforms {
@@ -123,8 +142,8 @@ pub struct ShadowSystemUniforms {
     pub sun_cascade_matrices: [[[f32; 4]; 4]; MAX_SUN_CASCADES],
     /// Per-cascade `[texel_world_size, texel_world_size / depth_range, active_uv_scale, resolution_px]`.
     pub sun_cascade_params: [[f32; 4]; MAX_SUN_CASCADES],
-    /// `xyz` = unit vector toward sun (Y-up), `w` = `tan(angular_diameter / 2)` PCSS penumbra radius slope.
-    pub sun_dir_penumbra: [f32; 4],
+    /// `xyz` = unit vector toward sun (Y-up), `w` = receiver bias magnitude in depth units.
+    pub sun_dir_bias: [f32; 4],
     /// `xyz` = light-space right basis, `w` = sun mode (`0=Off`, `1=Fast`, `2=Full`).
     pub sun_right_mode: [f32; 4],
     /// `xyz` = light-space up basis, `w` = active local atlas slot count (`0..=4`).
@@ -135,8 +154,6 @@ pub struct ShadowSystemUniforms {
     pub sun_crossfade_counts: [f32; 4],
     /// View-depth end of each sun cascade (unused trailing cascades repeat the last split).
     pub sun_cascade_splits: [f32; 4],
-    /// `[min_kernel_texels, max_kernel_texels, slope_scale_bias, normal_offset_texels]` for PCSS.
-    pub sun_pcss: [f32; 4],
     /// Up to 4 local dynamic shadow world-to-texture matrices.
     pub local_matrices: [[[f32; 4]; 4]; MAX_LOCAL_SHADOW_SLOTS],
     /// 4 atlas tile rects `[u_min, v_min, u_size, v_size]` inside the local shadow atlas.
@@ -179,13 +196,12 @@ impl Default for ShadowSystemUniforms {
                     size as f32,
                 ]
             }),
-            sun_dir_penumbra: [0.0, 1.0, 0.0, 0.7],
+            sun_dir_bias: [0.0, 1.0, 0.0, CSM_RECEIVER_BIAS],
             sun_right_mode: [1.0, 0.0, 0.0, 0.0],
             sun_up_local_count: [0.0, 0.0, 1.0, 0.0],
             sun_view_depth: [0.0, 0.0, -1.0, 0.0],
             sun_crossfade_counts: [0.0; 4],
             sun_cascade_splits: [0.0; 4],
-            sun_pcss: SUN_PCSS_DEFAULT,
             local_matrices: [Mat4::IDENTITY.to_cols_array_2d(); MAX_LOCAL_SHADOW_SLOTS],
             local_tiles: LOCAL_ATLAS_TILES,
             local_slots: [-1; MAX_LOCAL_SHADOW_SLOTS],

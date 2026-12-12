@@ -4,6 +4,8 @@
 //! filmic composite with VPOST effects and color correction, and CMAA2.
 
 mod actor_motion;
+mod ao_proxy;
+pub(crate) use ao_proxy::AoProxies;
 mod bloom;
 mod cmaa2;
 mod composite;

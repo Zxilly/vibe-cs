@@ -23,6 +23,7 @@ const IDENTITY_3X4: [[f32; 4]; 3] = [
 /// In-memory assembled model prior to final normal smoothing and index flattening.
 #[derive(Debug)]
 pub(in crate::native_actors) struct Assembled {
+    pub(in crate::native_actors) ao_capsules: Vec<crate::NativeAoCapsule>,
     pub(in crate::native_actors) role: NativeModelRole,
     pub(in crate::native_actors) model_path: String,
     pub(in crate::native_actors) rig: Option<String>,
@@ -52,6 +53,7 @@ impl Default for Assembled {
     fn default() -> Self {
         Self {
             role: NativeModelRole::ThirdPerson,
+            ao_capsules: Vec::new(),
             model_path: String::new(),
             rig: None,
             attachments: Vec::new(),
@@ -118,6 +120,7 @@ impl Assembled {
             Vec::new()
         };
         NativeSkinnedModel {
+            ao_capsules: self.ao_capsules,
             role: self.role,
             model_path: self.model_path,
             rig: self.rig,

@@ -2,6 +2,8 @@
 //! clip-event emission (WPN_DROP_MAG, muzzle/shell cues), Dual Berettas dual-grip,
 //! secondary holster/back/C4 mounts, and dropped ground weapon transforms.
 
+#[cfg(test)]
+mod grounding_tests;
 mod ik;
 #[cfg(test)]
 mod ik_tests;

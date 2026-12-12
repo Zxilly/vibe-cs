@@ -167,7 +167,6 @@ fn shader_selects_cube_face_in_the_same_order_as_rust() {
         "return select(5u, 4u, d.z >= 0.0);",
         "fn sample_omni_shadow_caster(",
         "fn sample_local_shadow_atlas(light_index: i32, world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {",
-        "fn sample_local_shadow_indirect_occlusion(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {",
     ] {
         assert!(SHADOW_SAMPLE_WGSL.contains(needle), "missing `{needle}`");
     }

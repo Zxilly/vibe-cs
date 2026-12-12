@@ -2889,10 +2889,6 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             // _24154 = CSM * baked visibility (lightmapped dyn 4 and vertexlit dyn 2/4).
             sun_vis = select(min(sun_vis, csm), sun_vis * csm, is_generic);
         }
-        if (!is_water && use_lm && !is_generic) {
-            let local_dyn_vis = sample_local_shadow_indirect_occlusion(in.world_pos, base_n);
-            indirect_light = indirect_light * mix(0.42, 1.0, local_dyn_vis);
-        }
         sun_vis = sun_vis * evaluate_smoke_sun_occlusion(in.world_pos);
     }
 
@@ -2970,7 +2966,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     }
     var screen_sao = 1.0;
     if (!is_sky && frame.render_params.z < 0.5) {
-        screen_sao = sample_screen_sao(in.clip_pos.xy);
+        screen_sao = sample_dynamic_ao(in.clip_pos, base_n);
     }
     if (mat.generic_ao_scale.x > 0.0) {
         // w10g2_vertexlit_vrf.vfx:5183-5191.

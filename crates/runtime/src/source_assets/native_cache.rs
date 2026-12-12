@@ -20,7 +20,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"VCSNTV01";
-const CACHE_VERSION: u32 = 21;
+const CACHE_VERSION: u32 = 22;
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_CACHED_MAP_FILES: usize = 3;
 
@@ -72,6 +72,15 @@ pub(super) fn actor_pack_cache_path(map_cache_root: &Path) -> PathBuf {
 
 pub(super) fn utility_sprites_cache_path(map_cache_root: &Path) -> PathBuf {
     native_cache_dir(map_cache_root).join("sprites.vsc")
+}
+
+// Both the actor AO cone LUT and utility sprites depend on the optional core archive.
+pub(super) fn fingerprint_game_and_core(
+    store: &vibe_cs_source_assets::Cs2AssetStore,
+) -> Option<Vec<FileFingerprint>> {
+    let game = store.content_root().join("pak01_dir.vpk");
+    let core = store.engine_package_path().ok()?;
+    fingerprint_files(std::iter::once(game.as_path()).chain(core.as_deref()))
 }
 
 /// Computes `(path, len, mtime)` fingerprints for every source VPK archive backing an asset.
@@ -336,7 +345,7 @@ mod tests {
         save_cached_sync(&cache, &[], &vec![1_u8], "test-map").unwrap();
         assert_eq!(load_cached::<Vec<u8>>(&cache, &[], "test-map"), Some(vec![1]));
         let mut bytes = fs::read(&cache).unwrap();
-        bytes[8..12].copy_from_slice(&18_u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&21_u32.to_le_bytes());
         fs::write(&cache, bytes).unwrap();
         assert!(load_cached::<Vec<u8>>(&cache, &[], "test-map").is_none());
     }

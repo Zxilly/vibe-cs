@@ -403,7 +403,7 @@ fn rope_wgsl_samples_local_ibl_and_clustered_local_lights() {
     assert!(rope.contains("let lt = local_lights[i];"));
     assert!(rope.contains("vis = sample_local_shadow_atlas(orig_light_idx, world_pos, n);"));
     assert!(rope.contains("let env_ibl = rope_env_ibl(in.world_center, n, v, roughness);"));
-    assert!(rope.contains("let occlusion = ao * sample_screen_sao(in.clip_pos.xy);"));
+    assert!(rope.contains("sample_dynamic_ao(in.clip_pos, n) * sample_screen_sao(in.clip_pos.xy)"));
     assert!(rope.contains("min(lum / sh, csgo_env_normalization_cap(roughness))"));
     for stale in ["let env_cap = 1.0", "coverage < 0.002", "let gust =", "let sway ="] {
         assert!(!rope.contains(stale));

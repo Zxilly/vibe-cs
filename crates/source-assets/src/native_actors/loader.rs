@@ -259,6 +259,9 @@ fn model_metadata(
         matches.then(|| path.to_owned())
     });
     assembled.role = role;
+    if !weapon && role == NativeModelRole::ThirdPerson {
+        assembled.ao_capsules = super::ao_proxy::capsules(&data, &assembled.bones)?;
+    }
     path.clone_into(&mut assembled.model_path);
     assembled.rig = rig;
     assembled.attachments = decorations::selected_attachments(&resource, meshes, &assembled.bones)?;

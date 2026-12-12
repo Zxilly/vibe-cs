@@ -1653,7 +1653,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     }
 
     // Indirect diffuse (from 6-direction probe) + local parallax IBL / sky specular.
-    let indirect_ao = ao * sample_screen_sao(in.clip_pos.xy);
+    let indirect_ao = ao * (sample_dynamic_ao(in.clip_pos, geom_n) * sample_screen_sao(in.clip_pos.xy));
     var indirect = base_diffuse * diffuse_weight * diffuse_irradiance * indirect_ao;
     if (ibl_params.ibl_flags.x > 0.5 || frame.sky_color.w > 0.5) {
         let native_character_ibl = is_hair || has_sss;

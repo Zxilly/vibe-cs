@@ -178,6 +178,7 @@ pub struct NativeActorDraw {
 /// Complete in-memory CS2 skinned (or weapon) model with GPU-ready BC/RGBA textures.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NativeSkinnedModel {
+    pub ao_capsules: Vec<super::NativeAoCapsule>,
     pub role: NativeModelRole,
     pub model_path: String,
     pub rig: Option<String>,
@@ -470,6 +471,7 @@ impl NativeAnimationKit {
 /// Ready-to-upload CS2 agents, weapons, and full animation kit loaded directly from `pak01_dir.vpk`.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct NativeActorPack {
+    pub ao_lut: Option<super::NativeAoLut>,
     pub skeleton_names: Vec<String>,
     pub skeleton_parents: Vec<Option<usize>>,
     pub skeleton_bind: Vec<NativeBoneTransform>,

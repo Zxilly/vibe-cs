@@ -9,14 +9,14 @@ use super::{
     ShadowActorRenderList, ShadowFrameInput, ShadowFrameReport, ShadowPassUniforms, ShadowQuality,
     ShadowSystem, ShadowSystemUniforms, VIEWMODEL_STATIC_LAYER,
     frustum::{
-        SUN_CASCADE_CROSSFADE, SUN_DEFAULT_ANGULAR_DIAMETER_DEG, aabb_contains, build_light_basis,
+        SUN_CASCADE_CROSSFADE, aabb_contains, build_light_basis,
         fit_receiver_bounds, fit_texel_snapped_cascade, sun_cascade_split_distances,
     },
     local_shadows::{
         draw_actor_shadow_list, draw_map_shadow_batches, select_dynamic_point_lights,
         select_local_shadow_lights,
     },
-    uniforms::{LocalShadowSlotState, SUN_PCSS_DEFAULT},
+    uniforms::{CSM_RECEIVER_BIAS, LocalShadowSlotState},
 };
 
 impl ShadowSystem {
@@ -41,13 +41,6 @@ impl ShadowSystem {
             Vec3::Y
         };
         let (right, up) = build_light_basis(sun_dir);
-
-        let angular_deg = input
-            .sun_shadow
-            .map_or(SUN_DEFAULT_ANGULAR_DIAMETER_DEG, |s| s.angular_diameter)
-            .clamp(0.05, 10.0);
-        // PCSS: penumbra_world = (z_receiver - z_blocker) * tan(angular_diameter / 2) radius.
-        let tan_half_sun_angle = (angular_deg * std::f32::consts::PI / 360.0).tan();
 
         let active_cascades = if sun_valid {
             input.quality.sun_cascade_count()
@@ -254,7 +247,7 @@ impl ShadowSystem {
                     cascade.size as f32,
                 ]
             }),
-            sun_dir_penumbra: [sun_dir.x, sun_dir.y, sun_dir.z, tan_half_sun_angle],
+            sun_dir_bias: [sun_dir.x, sun_dir.y, sun_dir.z, CSM_RECEIVER_BIAS],
             sun_right_mode: [right.x, right.y, right.z, mode_f32],
             sun_up_local_count: [up.x, up.y, up.z, self.active_local_count as f32],
             sun_view_depth,
@@ -265,7 +258,6 @@ impl ShadowSystem {
                 smoke_count as f32,
             ],
             sun_cascade_splits: cascade_distances,
-            sun_pcss: SUN_PCSS_DEFAULT,
             local_matrices,
             local_tiles: LOCAL_ATLAS_TILES,
             local_slots,

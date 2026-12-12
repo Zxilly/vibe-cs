@@ -687,7 +687,7 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
             }
         }
     }
-    let occlusion = ao * sample_screen_sao(in.clip_pos.xy);
+    let occlusion = ao * (sample_dynamic_ao(in.clip_pos, n) * sample_screen_sao(in.clip_pos.xy));
     let ambient = ambient_irr * (vec3<f32>(1.0) - (e_single + e_multi)) * occlusion;
     let r_sum = roughness + roughness;
     let r_sum_sq = r_sum * r_sum;

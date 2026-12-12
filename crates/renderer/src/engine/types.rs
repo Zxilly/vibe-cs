@@ -38,15 +38,6 @@ pub enum QualityLevel {
 
 impl QualityLevel {
     #[must_use]
-    pub const fn ao_strength(self) -> f32 {
-        match self {
-            Self::Off => 0.0,
-            Self::Medium => 0.35,
-            Self::High => 0.55,
-        }
-    }
-
-    #[must_use]
     pub const fn pom_strength(self) -> f32 {
         match self {
             Self::Off => 0.0,

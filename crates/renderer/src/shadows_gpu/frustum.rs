@@ -14,7 +14,6 @@ const SUN_CACHE_MARGIN: f32 = 0.125;
 const SUN_XY_FADE: f32 = 0.035;
 const SUN_DEPTH_FADE: f32 = 0.02;
 const SUN_CAMERA_NEAR: f32 = 1.0;
-pub(super) const SUN_DEFAULT_ANGULAR_DIAMETER_DEG: f32 = 0.53;
 const SUN_UP_POLE_THRESHOLD: f32 = 0.99;
 /// Outermost cascade reach as a multiple of the far receiver distance (long CS2 sightlines).
 const SUN_OUTER_CASCADE_EXTENSION: f32 = 2.5;

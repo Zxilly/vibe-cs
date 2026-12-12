@@ -208,6 +208,7 @@ impl ShadowSystem {
             &white_sao,
             [1, 1],
             None,
+            None,
         );
 
         // 5. Depth-only caster bind group layouts (structurally matching `PipelineSet`).

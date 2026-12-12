@@ -116,6 +116,7 @@ impl NativeSceneEngine {
             utility_sprites: None,
             utility_sprites_gen: 0,
             anim_rig: None,
+            ao_proxies: crate::post_gpu::AoProxies::default(),
             ct_ragdoll_physics: None,
             t_ragdoll_physics: None,
             default_ct_agent: None,
@@ -197,6 +198,7 @@ impl NativeSceneEngine {
     pub fn load_actor_pack(&mut self, pack: &NativeActorPack) -> f64 {
         let start = Instant::now();
         self.anim_rig = AnimRig::from_kit(pack.kit.clone()).map(Arc::new);
+        self.ao_proxies = crate::post_gpu::AoProxies::new(&self.gpu, pack.ao_lut.as_ref());
         let rig = self
             .anim_rig
             .as_ref()

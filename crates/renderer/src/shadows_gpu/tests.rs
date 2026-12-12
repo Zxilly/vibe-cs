@@ -257,7 +257,7 @@ pub(super) fn readback_depth_slice(
 
 #[test]
 fn uniform_struct_sizes_match_wgsl_std140_layout() {
-    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 2800);
+    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 2784);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>(), 96);
     assert_eq!(std::mem::size_of::<ShadowSystemUniforms>() % 16, 0);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>() % 16, 0);

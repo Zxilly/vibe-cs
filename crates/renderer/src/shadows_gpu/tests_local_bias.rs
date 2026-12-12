@@ -148,23 +148,11 @@ fn shader_local_bias_constants_match_cpu_mirror() {
     );
 }
 
-/// Sun CSM/PCSS seam contract. VRF `common/lighting.slang:144-147` layers the sun shadow map on top of the
-/// baked visibility, so dynamic penumbrae must stay contact-hard (physical 0.53 deg sun) to meet baked edges.
 #[test]
-fn sun_pcss_penumbra_stays_contact_hard_with_physical_sun_angle() {
-    use super::frustum::SUN_DEFAULT_ANGULAR_DIAMETER_DEG;
-    use super::uniforms::SUN_PCSS_DEFAULT;
-    // tan(0.53 deg / 2): a 40u crate widens its penumbra by only ~0.19u at the far shadow edge.
-    let slope = (SUN_DEFAULT_ANGULAR_DIAMETER_DEG.to_radians() * 0.5).tan();
-    assert!((40.0 * slope - 0.185).abs() < 0.01);
-    let [min_kernel, max_kernel, slope_bias, normal_offset] = SUN_PCSS_DEFAULT;
-    assert!(
-        (0.5..1.0).contains(&min_kernel),
-        "contact edge must stay ~1 texel"
-    );
-    assert!(max_kernel <= 8.0 && slope_bias > 0.0 && normal_offset < 1.0);
-    assert!(SHADOW_SAMPLE_WGSL.contains(
-        "radius = clamp(receiver_to_blocker * shadow_u.sun_dir_penumbra.w, min_kernel, max_kernel);"
-    ));
+fn sun_receiver_uses_the_forward_depth_comparison_bias() {
+    let u = super::ShadowSystemUniforms::default();
+    assert_eq!(u.sun_dir_bias[3].to_bits(), 0x3780_029a);
+    assert!(SHADOW_SAMPLE_WGSL.contains("saturate(uvz.z - shadow_u.sun_dir_bias.w)"));
+    assert!(SHADOW_SAMPLE_WGSL.contains("sun_cascade_matrices[c] * vec4<f32>(world_pos, 1.0)"));
     assert!(SHADOW_SAMPLE_WGSL.contains("var lit = min(dynamic_lit, static_lit);"));
 }

@@ -57,6 +57,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
         [0.0, 0.0, 1.0, 0.0],
     ];
     let synthetic = NativeSkinnedModel {
+        ao_capsules: Vec::new(),
         role: NativeModelRole::FirstPerson,
         model_path: "weapons/models/ak47/weapon_rif_ak47.vmdl".to_owned(),
         rig: None,

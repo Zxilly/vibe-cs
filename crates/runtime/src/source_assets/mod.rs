@@ -143,9 +143,8 @@ impl RuntimeSourceAssetPort {
         let load_store = Arc::clone(&store);
         let cache_root = self.map_cache_root.clone();
         let (pack, miss_persist) = tokio::task::spawn_blocking(move || {
-            let pak_path = load_store.content_root().join("pak01_dir.vpk");
             let cache_path = native_cache::actor_pack_cache_path(&cache_root);
-            let fingerprints = native_cache::fingerprint_files([pak_path.as_path()]);
+            let fingerprints = native_cache::fingerprint_game_and_core(&load_store);
             native_cache::load_or_build_with_cache(cache_path, fingerprints, "actor-pack", || {
                 load_store
                     .load_native_actor_pack()
@@ -184,14 +183,8 @@ impl RuntimeSourceAssetPort {
         let load_store = Arc::clone(&store);
         let cache_root = self.map_cache_root.clone();
         let (sprites, miss_persist) = tokio::task::spawn_blocking(move || {
-            let pak_path = load_store.content_root().join("pak01_dir.vpk");
-            let core_path = load_store.engine_package_path().ok().flatten();
-            let mut files = vec![pak_path.as_path()];
-            if let Some(ref core) = core_path {
-                files.push(core.as_path());
-            }
             let cache_path = native_cache::utility_sprites_cache_path(&cache_root);
-            let fingerprints = native_cache::fingerprint_files(files);
+            let fingerprints = native_cache::fingerprint_game_and_core(&load_store);
             native_cache::load_or_build_with_cache(
                 cache_path,
                 fingerprints,

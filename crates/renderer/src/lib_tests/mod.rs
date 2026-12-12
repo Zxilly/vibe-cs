@@ -4,6 +4,7 @@ mod inferno_bench;
 mod inferno_forensics;
 mod inferno_fsr3;
 mod inferno_helpers;
+mod mirage_ao;
 mod overlay_contrast;
 #[cfg(windows)]
 mod surface_present;

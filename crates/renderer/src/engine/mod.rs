@@ -86,6 +86,7 @@ pub struct NativeSceneEngine {
     /// Shared immutable animation rig. `Arc` so per-frame actor evaluation can hold it while
     /// mutating `self` without deep-cloning the whole kit (clips, skeleton, weapon tables) every frame.
     pub(super) anim_rig: Option<Arc<AnimRig>>,
+    pub(super) ao_proxies: crate::post_gpu::AoProxies,
     pub(super) ct_ragdoll_physics: Option<RagdollPhysicsSpec>,
     pub(super) t_ragdoll_physics: Option<RagdollPhysicsSpec>,
     pub(super) default_ct_agent: Option<GpuCosmeticModel>,
@@ -356,7 +357,7 @@ impl NativeSceneEngine {
             elapsed_sec,
         );
         self.prepare_fire_heat_haze(viewport_id);
-        let run_depth_prepass = self.prepare_frame_sao(viewport_id, cam.proj, clip_plane, aperture, quality);
+        let run_depth_prepass = self.prepare_frame_sao(viewport_id, cam.proj, cam.view_proj, clip_plane, aperture, quality);
         let t_encode_start = Instant::now();
         stage_marks[7] = t_encode_start;
         let mut encoder = self

@@ -13,6 +13,7 @@ pub(super) struct ShadowSampleTextures {
 }
 
 impl ShadowSampleTextures {
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn bind_group(
         &self,
         device: &wgpu::Device,
@@ -21,13 +22,19 @@ impl ShadowSampleTextures {
         sao: &wgpu::TextureView,
         [width, height]: [u32; 2],
         particle: Option<ParticleShadowBuffer<'_>>,
+        proxy: Option<(&wgpu::TextureView, &wgpu::TextureView)>,
     ) -> wgpu::BindGroup {
-        let mut params = [[1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0], [0.0; 4]];
+        let mut params = [
+            [1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0],
+            [0.0; 4],
+        ];
         if let Some(buffer) = particle {
             params[0][2..].copy_from_slice(&buffer.inverse_view_size);
             params[1][..2].copy_from_slice(&buffer.distance_fade);
             params[1][2] = 1.0;
         }
+        params[1][3] = f32::from(proxy.is_some());
+        let (cones, depth) = proxy.unwrap_or((sao, sao));
         let screen_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("screen-shadow-params"),
             contents: bytemuck::bytes_of(&params),
@@ -78,6 +85,14 @@ impl ShadowSampleTextures {
                     binding: 9,
                     resource: wgpu::BindingResource::TextureView(particle.map_or(sao, |p| p.view)),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(cones),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                },
             ],
         })
     }
@@ -99,6 +114,26 @@ impl ShadowSystem {
             sao,
             render_size,
             particle,
+            None,
+        )
+    }
+
+    pub(crate) fn bind_group_with_ao_proxy(
+        &self,
+        device: &wgpu::Device,
+        sao: &wgpu::TextureView,
+        cones: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+    ) -> wgpu::BindGroup {
+        let size = depth.texture().size();
+        self.sample_textures.bind_group(
+            device,
+            &self.sample_bgl,
+            &self.sample_uniform_buf,
+            sao,
+            [size.width, size.height],
+            None,
+            Some((cones, depth)),
         )
     }
 }

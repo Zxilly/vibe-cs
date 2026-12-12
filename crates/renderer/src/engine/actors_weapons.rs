@@ -31,13 +31,14 @@ impl NativeSceneEngine {
         let Some(a_ref) = agent_ref else {
             return (None, None);
         };
-        let (parents, binds, invs, bone_names) = {
+        let (parents, binds, invs, bone_names, capsules) = {
             let m = self.resolve_model_ref(&a_ref).expect("agent model exists");
             (
                 m.bone_parents.clone(),
                 m.bone_bind.clone(),
                 m.inverse_binds.clone(),
                 m.bone_names.clone(),
+                m.ao_capsules.clone(),
             )
         };
         let skel_map: Vec<Option<usize>> = bone_names
@@ -45,6 +46,7 @@ impl NativeSceneEngine {
             .map(|n| rig.bone_index.get(&n.to_ascii_lowercase()).copied())
             .collect();
         let (mw, palette) = rig.build_agent_skin_palette(pose, &parents, &binds, &skel_map, &invs);
+        self.ao_proxies.push(&capsules, pose.player_world, &mw);
 
         // Update raytraced eyeballs on the GPU model if applicable.
         match &a_ref {

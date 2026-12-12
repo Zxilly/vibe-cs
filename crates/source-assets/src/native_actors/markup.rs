@@ -1,4 +1,4 @@
-//! VMDL `StickerMarkup` text KV3 parser for authored sticker anchor slots.
+//! VMDL embedded text KV3: sticker anchors and ambient occlusion proxies.
 
 use crate::Kv3Value;
 
@@ -11,8 +11,8 @@ pub(super) struct Layout<'a> {
 }
 
 // VMDL stores its authoring metadata as text KV3 inside binary DATA. Read
-// only the sticker fields, with quoted text kept outside the delimiter counts.
-fn block(input: &str, open: char, close: char) -> Option<(&str, &str)> {
+// only the requested fields, with quoted text kept outside the delimiter counts.
+pub(super) fn block(input: &str, open: char, close: char) -> Option<(&str, &str)> {
     let start = input.find(open)?;
     let mut depth = 0;
     let mut quoted = false;
@@ -36,7 +36,7 @@ fn block(input: &str, open: char, close: char) -> Option<(&str, &str)> {
     None
 }
 
-fn value<'a>(markup: &'a str, key: &str) -> Option<&'a str> {
+pub(super) fn value<'a>(markup: &'a str, key: &str) -> Option<&'a str> {
     markup.match_indices(key).find_map(|(index, _)| {
         if index > 0 && !markup.as_bytes()[index - 1].is_ascii_whitespace() {
             return None;
@@ -48,7 +48,7 @@ fn value<'a>(markup: &'a str, key: &str) -> Option<&'a str> {
     })
 }
 
-fn scalar<T: std::str::FromStr>(input: &str) -> Option<T> {
+pub(super) fn scalar<T: std::str::FromStr>(input: &str) -> Option<T> {
     input
         .split_ascii_whitespace()
         .next()?

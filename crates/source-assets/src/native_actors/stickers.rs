@@ -1,7 +1,6 @@
 //! Project installed sticker materials into the UV islands authored on the weapon.
 
 mod bake;
-mod markup;
 mod sample;
 #[cfg(test)]
 mod tests;
@@ -11,7 +10,7 @@ use std::sync::Arc;
 pub(super) use bake::{BakedFinishKind, bake};
 pub(super) use sample::{decode_normal, encode_normal, normalize};
 
-use markup::stickermarkup;
+use super::markup::stickermarkup;
 use super::{
     Source,
     cosmetics_spec::StickerSlotSpec,

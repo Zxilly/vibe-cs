@@ -67,7 +67,9 @@ use uniforms::{CascadeState, LocalShadowSlotState, SmokeShadowTileSlot};
 
 /// Shared WGSL shadow uniform definitions and sampling functions (`@group(3)`) for direct
 /// composition into `map.wgsl` and `actor.wgsl` / `actor_pbr.wgsl`.
-pub const SHADOW_SAMPLE_WGSL: &str = include_str!("../shaders/shadow_sample.wgsl");
+pub const SHADOW_SAMPLE_WGSL: &str = concat!(
+    include_str!("../shaders/ao_lights.wgsl"), "\n", include_str!("../shaders/shadow_sample.wgsl")
+);
 
 /// Depth-only caster pipelines WGSL source (`shadow.wgsl`).
 pub const SHADOW_CASTER_WGSL: &str = include_str!("../shaders/shadow.wgsl");

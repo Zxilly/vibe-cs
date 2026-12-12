@@ -2,9 +2,13 @@
 
 use crate::{
     actor_cosmetics_gpu::ActorPbrPipelines,
+    camera::CameraMatrices,
+    decals_gpu::CharacterDecalProjector,
     map_lighting_gpu::BatchVisibilityResult,
     post_gpu::SaoLayer,
     shadows_gpu::ShadowCosmeticDraw,
+    smoke_gpu::ParticleShadowInputs,
+    viewmodel_gpu::{FirstPersonLegsParams, FirstPersonLegsPass},
 };
 
 use super::{
@@ -12,6 +16,7 @@ use super::{
     targets::resolve_msaa_depth,
     types::ApertureRect,
     uniforms_stage::FrameDrawPrep,
+    world_passes::{ClusterBuffers, SkyLayer, WorldFrameInputs, gradient_fog, reconstruction},
 };
 
 pub(super) use super::batch_draw::{
@@ -29,23 +34,39 @@ pub(super) enum BatchFilter {
 }
 
 impl NativeSceneEngine {
-    /// Encodes CS2 passes #6 (depth prepass), #7 (Hi-Z depth pyramid), #8 (early inferno influence),
-    /// #10-#11 (world SAO + AO proxy), #13/#16 (static opaque + sky), #17 (main-world ropes with AO),
-    /// #20 (opaque actors), #22 (dynamic world decals after actors), #21 (depth resolve), and #24 (water copies).
+    // The isolated heat-haze fixture replays opaque draws without preparing a new frame.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn encode_shadow_and_opaque_passes<'a>(
+    pub(super) fn encode_shadow_and_opaque_passes(
+        &self, encoder: &mut wgpu::CommandEncoder, viewport_id: &str, aperture: ApertureRect,
+        _width: u32, _height: u32, _samples: u32, prepass: bool, ranges: &[BatchVisibilityResult],
+        draws: &[ShadowCosmeticDraw<'_>], prep: &FrameDrawPrep,
+    ) {
+        let cam = self.sessions[viewport_id].camera.matrices(aperture.scene_aspect);
+        self.encode_world_passes(encoder, viewport_id, aperture, &cam, &WorldFrameInputs::default(),
+            &[], prepass, ranges, draws, prep);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_world_passes<'a>(
         &'a self,
         encoder: &mut wgpu::CommandEncoder,
         viewport_id: &str,
         aperture: ApertureRect,
-        render_w: u32,
-        render_h: u32,
-        samples: u32,
+        cam: &CameraMatrices,
+        inputs: &WorldFrameInputs<'_>,
+        legs: &[ShadowCosmeticDraw<'_>],
         run_depth_prepass: bool,
         world_vis_ranges: &'a [BatchVisibilityResult],
         shadow_cosmetic_draws: &'a [ShadowCosmeticDraw<'a>],
         draw_prep: &'a FrameDrawPrep,
     ) {
+        let session = &self.sessions[viewport_id];
+        let targets = session.targets.as_ref().expect("offscreen targets initialized");
+        let (render_w, render_h) = (targets.render_width, targets.render_height);
+        let samples = targets.sample_count;
+        let (device, queue) = (&self.gpu.device, &self.gpu.queue);
+        let world = &targets.world_passes;
         let map_variant = self.pipelines.map_full.variant(samples);
         let prim_variant = self.pipelines.variant(samples);
         let probes = self
@@ -55,19 +76,21 @@ impl NativeSceneEngine {
         let shadow_bg = self.shadows.bind_group();
         let has_water = self.map.as_ref().is_some_and(|m| m.has_water && m.water_in_view);
 
-        let session = self.sessions.get(viewport_id).expect("session exists");
-        let targets = session
-            .targets
-            .as_ref()
-            .expect("offscreen targets initialized");
         let hdr_view = targets
             .msaa_hdr_view
             .as_ref()
             .unwrap_or(&targets.resolve_hdr_view);
 
+        if let Some(map) = self.map.as_ref().filter(|m| m.lighting.active_local_light_count > 0) {
+            let c = world.clusters.get_or_init(|| ClusterBuffers::new(device));
+            let (tiles, bins, words) = c.gather(device, encoder, map);
+            world.lights.encode_tile_cull(device, encoder, &tiles, &c.items, &c.planes, &c.tiles, words);
+            world.lights.encode_depthbin_cull(device, encoder, &bins, &c.items, &c.bins, words);
+            c.publish(device, encoder, &map.lighting.light_clusters_buf);
+        }
+
         // #6 Depth prepass, #7 GPU Hi-Z depth pyramid (`depth_pyramid_cs:c120ced0`), and
         // #8 early inferno influence (`inferno:7acbf73d`) run before color/sky passes.
-        // Hook #12 (@neon-actors-decals): `FirstPersonLegsPass::render_prepass` runs here when POV legs are queued.
         if run_depth_prepass {
             self.encode_opaque_depth(
                 encoder, targets, aperture, samples, world_vis_ranges, shadow_cosmetic_draws,
@@ -94,53 +117,34 @@ impl NativeSceneEngine {
                 );
             }
         }
-        // Hook #9 (@astra-shadows): `ParticleShadowSystem::encode` -> `ShadowSystem::bind_group_with_ao_proxy_and_particle`.
-        // #10-#11 World SAO + AO proxy.
-        let opaque_lighting_bg = session.post.run_sao(encoder, SaoLayer::World).unwrap_or(shadow_bg);
-
-        // #16 Sky pass (2D backdrop + 3D skybox + sky ropes without world AO + sky effects).
-        // Uses dedicated `targets.sky_depth_view` so #6 prepass `targets.depth_view` is preserved.
-        // Hook #15 (@astra-post-refract): once `SkyOccluderPass` (preserve/slam/restore) and 2D sky
-        // `LessEqual` are wired by @verifier, move `encode_sky_pass` between #13 static opaque and #17 ropes.
-        self.encode_sky_pass(encoder, targets, hdr_view, aperture, samples, shadow_bg);
+        let particle_bg = inputs.particles.as_ref().filter(|p| run_depth_prepass && p.collect.count > 0).map(|p| {
+            let mut particles = world.particles.lock().unwrap();
+            let visibility = particles.encode(device, encoder, ParticleShadowInputs {
+                view_size: [render_w, render_h], collect: p.collect, depth: &targets.depth_view,
+                atlas: p.atlas, comparison: p.comparison, depth_numerator: p.depth_numerator,
+                distance_fade: p.distance_fade,
+            });
+            self.shadows.bind_group_with_ao_proxy_and_particle(
+                device, p.sao, p.cones, p.proxy_depth, Some(visibility),
+            )
+        });
+        let sao_bg = session.post.run_sao(encoder, SaoLayer::World);
+        let opaque_lighting_bg = particle_bg.as_ref().or(sao_bg).unwrap_or(shadow_bg);
 
         // #13 Static Opaque + Dynamic Props, #8 Inferno Upscale, #17 Main-World Ropes (with AO),
         // #20 Opaque Characters, and #22 Dynamic World Decals (after characters).
         {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hdr-opaque-world-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: hdr_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &targets.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: if run_depth_prepass {
-                            wgpu::LoadOp::Load
-                        } else {
-                            wgpu::LoadOp::Clear(1.0)
-                        },
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_viewport(
-                aperture.vp_x as f32,
-                aperture.vp_y as f32,
-                aperture.vp_w as f32,
-                aperture.vp_h as f32,
-                0.0,
-                1.0,
-            );
-            pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
+            let mut pass = targets.world_pass(encoder, "hdr-opaque-world-pass", aperture,
+                None, true, run_depth_prepass);
+            if !legs.is_empty() {
+                let pipeline = world.legs.get_or_init(|| FirstPersonLegsPass::new(
+                    device, queue, &self.pipelines.actor_pbr.frame_bgl, samples,
+                ));
+                pipeline.render_prepass(&mut pass, queue, &FirstPersonLegsParams {
+                    eye_pos: cam.eye.to_array(), cam_forward: cam.forward.to_array(),
+                    legs_fade: inputs.legs_fade, disable_distortion: inputs.disable_legs_distortion,
+                }, &self.actor_frame_bg, legs);
+            }
 
             if let Some(map) = &self.map {
                 // #13 Static opaque/cutout world + dynamic props (excluding static overlays).
@@ -195,9 +199,31 @@ impl NativeSceneEngine {
                 if run_depth_prepass && session.fire_system.has_inferno_fields() {
                     session.fire_system.render_inferno_upscale(&mut pass);
                 }
-                // #17 Main-world cables/ropes: bind `opaque_lighting_bg` (real SAO + AO proxy).
+            }
+        }
+        if let Some(map) = &self.map {
+            let sky = world.sky_layer.get_or_init(|| SkyLayer::new(device, hdr_view.texture()));
+            for draw in inputs.sky_occluders {
+                world.sky.slam_sky_depth(device, encoder, &targets.depth_view, draw);
+            }
+            world.sky.preserve_depth(device, encoder, &targets.depth_view, &targets.sky_depth_view);
+            self.encode_sky_pass(encoder, targets, &sky.hdr, aperture, samples, shadow_bg);
+            {
+                let mut pass = targets.world_pass(encoder, "sky-composite", aperture,
+                    None, false, true);
+                pass.set_pipeline(&sky.pipeline);
+                pass.set_bind_group(0, &sky.group, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            for draw in inputs.sky_occluders {
+                world.sky.restore_depth(device, encoder, &targets.depth_view, draw);
+            }
+            // #17 Main-world cables/ropes need their frame group rebound after sky.
                 if let Some(ropes) = &map.ambient_ropes {
+                    let mut pass = targets.world_pass(encoder, "world-ropes", aperture,
+                        None, false, true);
                     pass.set_pipeline(&map_variant.ambient_ropes);
+                    pass.set_bind_group(0, &map.frame_bg, &[]);
                     pass.set_bind_group(2, &ropes.bind_group, &[]);
                     pass.set_bind_group(1, &map.lighting.lighting_bg, &[]);
                     pass.set_bind_group(3, opaque_lighting_bg, &[]);
@@ -207,9 +233,26 @@ impl NativeSceneEngine {
                 }
             }
 
-            // Hook #18 (@astra-post-refract): `OpaqueRefractPass::encode`.
-            // Hook #19 (@neon-actors-decals): `CharacterDecalProjector::encode_projection` + `encode_generate_normals`.
+        if !inputs.refractors.is_empty() {
+            targets.copy_opaque_color(encoder);
+            world.refract.encode(device, encoder, &targets.opaque_color_view, &targets.depth_view,
+                (hdr_view, &targets.sky_depth_view), inputs.refractors);
+        }
+        if !inputs.character_decals.is_empty() {
+            let mut projectors = world.decals.lock().unwrap();
+            for (i, decal) in inputs.character_decals.iter().filter(|d| d.mesh.index_count != 0).enumerate() {
+                if i == projectors.len() {
+                    projectors.push(CharacterDecalProjector::new(device, &self.pipelines.actor_pbr.frame_bgl));
+                }
+                projectors[i].encode_projection(device, queue, encoder, &decal.params,
+                    decal.previous, decal.texture, decal.heightfield, &self.actor_frame_bg, &decal.mesh);
+                projectors[i].encode_generate_normals(device, encoder, decal.heightfield, decal.normals);
+            }
+        }
 
+        {
+            let mut pass = targets.world_pass(encoder, "hdr-opaque-actors", aperture,
+                None, false, true);
             // #20 Opaque & cutout skinned operators, weapons, holsters, dropped weapons, C4.
             if !shadow_cosmetic_draws.is_empty() {
                 draw_cosmetic_actors(
@@ -242,7 +285,6 @@ impl NativeSceneEngine {
         }
 
         // #21 MSAA depth resolve (for smoke/fire/FX/post-smoke translucency soft depth).
-        // Hook #21 (@neon-actors-decals): `DepthNormalReconstructor::encode_linear_depth` + `encode_normals`.
         if let Some(resolved_depth_view) = &targets.resolved_depth_view {
             resolve_msaa_depth(
                 encoder,
@@ -253,42 +295,38 @@ impl NativeSceneEngine {
             );
         }
 
-        // #24 Water and inferno heat haze sample the opaque scene copy.
-        let needs_opaque_copy = has_water || session.fire_system.has_heat_haze();
-        if needs_opaque_copy {
-            targets.resolve_msaa_hdr(encoder);
-            encoder.copy_texture_to_texture(
-                targets.resolve_hdr_tex.as_image_copy(),
-                targets.opaque_color_tex.as_image_copy(),
-                wgpu::Extent3d {
-                    width: render_w,
-                    height: render_h,
-                    depth_or_array_layers: 1,
-                },
-            );
+        let depth = targets.sampled_depth_view();
+        let view = reconstruction(cam, aperture);
+        world.reconstruct.encode_linear_depth(device, queue, encoder, &view, depth, &world.linear_depth);
+        world.reconstruct.encode_normals(device, queue, encoder, &view, depth, &world.normals, true);
+
+        // Forward shading already applies the gradient. Keep the independent scattering
+        // target for consumers without compositing it over already fogged surfaces.
+        if let Some(map) = self.map.as_ref().filter(|m| m.lighting.uniforms.grad_fog[2] > 0.0) {
+            world.fog.lock().unwrap().encode_evaluate(device, queue, encoder, render_w, render_h,
+                &gradient_fog(&map.lighting.uniforms, &view), depth);
+        }
+        if has_water || session.fire_system.has_heat_haze() {
+            targets.copy_opaque_color(encoder);
         }
         if has_water {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("water-opaque-depth-copy-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.opaque_depth_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-            pass.set_pipeline(if samples > 1 {
-                &self.pipelines.depth_copy_msaa
-            } else {
-                &self.pipelines.depth_copy_single
-            });
-            pass.set_bind_group(0, &targets.depth_copy_bg, &[]);
-            pass.draw(0..3, 0..1);
+            let mut water = world.water.lock().unwrap();
+            let copy = water.encode_depth_copy(device, encoder, render_w, render_h, depth);
+            targets.filterable_water_depth(device, encoder, copy);
+            if session.smoke_system.has_active_smoke() && let Some(s) = &inputs.water_smoke {
+                let reflection = water.reflection_depth_view().unwrap();
+                drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("clear-water-reflection-depth"),
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: reflection, stencil_ops: None,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store,
+                        }),
+                    }), ..Default::default()
+                }));
+                water.encode_smoke_depth_for_reflection(device, queue, encoder, &s.params,
+                    s.zeroth_moment, s.blue_noise, s.half, s.quarter, reflection);
+            }
         }
     }
 
@@ -305,42 +343,8 @@ impl NativeSceneEngine {
     ) {
         let map_variant = self.pipelines.map_full.variant(samples);
         let prim_variant = self.pipelines.variant(samples);
-        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("hdr-sky-pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: hdr_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.08,
-                        g: 0.10,
-                        b: 0.13,
-                        a: 1.0,
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &targets.sky_depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Store,
-                }),
-                stencil_ops: None,
-            }),
-            ..Default::default()
-        });
-        pass.set_viewport(
-            aperture.vp_x as f32,
-            aperture.vp_y as f32,
-            aperture.vp_w as f32,
-            aperture.vp_h as f32,
-            0.0,
-            1.0,
-        );
-        pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
-
+        let mut pass = targets.world_pass(encoder, "hdr-sky-pass", aperture,
+            Some(hdr_view), true, true);
         if let Some(map) = &self.map {
             pass.set_pipeline(&prim_variant.sky);
             pass.set_bind_group(0, &map.sky_bg, &[]);

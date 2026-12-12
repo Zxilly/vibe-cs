@@ -37,6 +37,7 @@ mod vfx_stage;
 mod viewmodel_pass;
 mod viewmodel_state;
 mod viewport_resources;
+mod world_passes;
 
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
@@ -59,6 +60,7 @@ use crate::{
 
 use self::cosmetics::resolve_model_ref_parts;
 pub use self::{
+    world_passes::{CharacterDecalDraw, ParticleCasters, WaterSmoke, WorldFrameInputs},
     session::ViewportSession,
     upscale::{FsrMode, UpscalerMethod},
     types::{
@@ -179,6 +181,18 @@ impl NativeSceneEngine {
         css_height: u32,
         dt_sec: f32,
         live_present: bool,
+    ) -> (wgpu::CommandEncoder, u32, u32, Instant, Instant, [Instant; 8]) {
+        self.encode_world_frame(viewport_id, css_width, css_height, dt_sec, live_present, &WorldFrameInputs::default())
+    }
+
+    fn encode_world_frame(
+        &mut self,
+        viewport_id: &str,
+        css_width: u32,
+        css_height: u32,
+        dt_sec: f32,
+        live_present: bool,
+        world: &WorldFrameInputs<'_>,
     ) -> (wgpu::CommandEncoder, u32, u32, Instant, Instant, [Instant; 8]) {
         let t_frame_start = Instant::now();
         let mut stage_marks = [t_frame_start; 8];
@@ -370,8 +384,7 @@ impl NativeSceneEngine {
             });
 
         {
-            let shadow_cosmetic_draws: Vec<ShadowCosmeticDraw<'_>> = actors
-                .queued_draws
+            let resolve_draws = |draws: &[types::QueuedCosmetic]| draws
                 .iter()
                 .filter_map(|q| {
                     resolve_model_ref_parts(
@@ -386,7 +399,9 @@ impl NativeSceneEngine {
                         base_slot: q.base_slot,
                     })
                 })
-                .collect();
+                .collect::<Vec<_>>();
+            let shadow_cosmetic_draws = resolve_draws(&actors.queued_draws);
+            let legs = resolve_draws(&actors.local_pov_legs);
 
             // Pass 0a: Dual-Cascade Sun CSM + 2x2 Local Shadow Atlas (borrows `self.shadows` mutably).
             let actor_shadow_list = (!shadow_cosmetic_draws.is_empty()).then_some(
@@ -402,13 +417,13 @@ impl NativeSceneEngine {
                 .map
                 .as_ref()
                 .map_or(&[], |m| m.visibility.last_results());
-            self.encode_shadow_and_opaque_passes(
+            self.encode_world_passes(
                 &mut encoder,
                 viewport_id,
                 aperture,
-                render_w,
-                render_h,
-                samples,
+                &cam,
+                world,
+                &legs,
                 run_depth_prepass,
                 world_vis_ranges,
                 &shadow_cosmetic_draws,

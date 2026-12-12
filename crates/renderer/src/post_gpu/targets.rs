@@ -10,6 +10,19 @@ pub(super) struct TexturePair {
 }
 
 impl TexturePair {
+    pub(super) fn resized<'a>(
+        slot: &'a mut Option<Self>,
+        device: &wgpu::Device,
+        label: &str,
+        size: (u32, u32),
+        format: wgpu::TextureFormat,
+    ) -> &'a wgpu::TextureView {
+        if slot.as_ref().is_none_or(|t| (t.width, t.height) != size) {
+            *slot = Some(Self::new(device, label, size.0, size.1, format));
+        }
+        &slot.as_ref().expect("effect target").view
+    }
+
     pub(super) fn new(
         device: &wgpu::Device,
         label: &str,
@@ -55,8 +68,9 @@ pub(super) struct PostTargets {
     pub(super) out_w: u32,
     pub(super) out_h: u32,
     pub(super) bloom_mips: [BloomMipTargets; BLOOM_MIP_COUNT],
-    pub(super) fsr_easu: TexturePair,
-    pub(super) fsr_rcas: TexturePair,
+    pub(super) spatial_source: Option<TexturePair>,
+    pub(super) fsr_easu: Option<TexturePair>,
+    pub(super) dlss_rcas: Option<TexturePair>,
     /// Cached internal bind groups rebuilt only on viewport resize (avoids 19 VkDescriptorSet allocs/frame).
     pub(super) expo_adapt_bgs: [wgpu::BindGroup; 2],
     pub(super) bloom_down_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
@@ -115,9 +129,6 @@ impl PostProcessStack {
                 scratch: TexturePair::new(device, &format!("post-bloom-scratch-{level}"), mw, mh, HDR_FORMAT),
             }
         });
-
-        let fsr_easu = TexturePair::new(device, "post-fsr-easu", ow, oh, HDR_FORMAT);
-        let fsr_rcas = TexturePair::new(device, "post-fsr-rcas", ow, oh, HDR_FORMAT);
 
         let expo_adapt_bgs = std::array::from_fn(|src_idx| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -192,8 +203,9 @@ impl PostProcessStack {
             out_w: ow,
             out_h: oh,
             bloom_mips,
-            fsr_easu,
-            fsr_rcas,
+            spatial_source: None,
+            fsr_easu: None,
+            dlss_rcas: None,
             expo_adapt_bgs,
             bloom_down_bgs,
             bloom_blur_h_bgs,

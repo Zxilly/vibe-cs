@@ -1,7 +1,7 @@
 //! Multi-pass native CS2 post-processing stack (wgpu / Vulkan + DX12).
 //!
-//! Encodes pre-shading SAO, auto-exposure, SourceBloom, spatial or temporal upscaling,
-//! filmic composite with VPOST effects and color correction, and CMAA2.
+//! Encodes pre-shading SAO, DOF and outlines, exposure, SourceBloom, temporal HDR
+//! upscaling, filmic composite with VPOST and grading, spatial FSR and CMAA2.
 
 mod actor_motion;
 mod ao_proxy;
@@ -9,6 +9,10 @@ pub(crate) use ao_proxy::AoProxies;
 mod bloom;
 mod cmaa2;
 mod composite;
+mod dof2;
+mod outline_glows;
+pub use dof2::{Dof2Frame, Dof2Pass};
+pub use outline_glows::{OutlineGlowsFrame, OutlineGlowsPass};
 mod exposure;
 mod fsr1;
 mod fsr3;
@@ -40,6 +44,8 @@ mod tests_particle_shadows;
 mod tests_sao;
 #[cfg(test)]
 mod tests_vpost_effects;
+#[cfg(test)]
+mod tests_post_order;
 
 use std::sync::Arc;
 
@@ -185,6 +191,8 @@ impl std::fmt::Debug for PostProcessInputs<'_> {
 pub struct PostProcessStack {
     device: Arc<wgpu::Device>,
     resolve: Option<nonmsaa::BlueNoiseResolve>,
+    dof2: Option<Dof2Pass>,
+    outlines: Option<OutlineGlowsPass>,
     output_format: wgpu::TextureFormat,
 
     // Samplers
@@ -224,6 +232,7 @@ pub struct PostProcessStack {
     expo_adapt_pipe: wgpu::RenderPipeline,
     fsr1_easu_pipe: wgpu::RenderPipeline,
     fsr1_rcas_pipe: wgpu::RenderPipeline,
+    display_rcas_pipe: wgpu::RenderPipeline,
     comp_pipe: wgpu::RenderPipeline,
 
     // Persistent view setting (`968dc392:scenePostProcess.ts::setView`)
@@ -374,6 +383,15 @@ impl PostProcessStack {
             inputs.output_height,
         );
 
+        // client.dll 11e26ae -> 11e27c1, before resolve and metering.
+        let mut scene = inputs.hdr_view.clone();
+        if let Some(pass) = &mut self.dof2 {
+            scene = pass.encode(&self.device, queue, encoder, inputs, &self.linear_clamp);
+        }
+        if let Some(pass) = &mut self.outlines {
+            scene = pass.encode(&self.device, queue, encoder, &scene, &self.linear_clamp);
+        }
+        let inputs = &PostProcessInputs { hdr_view: &scene, ..*inputs };
         let expo = self.run_exposure_pass(encoder, queue, inputs);
 
         // The histogram meters the original scene. Bloom and post consume the resolved color.
@@ -385,13 +403,22 @@ impl PostProcessStack {
         let present_hdr_view = if self.prepare_fsr3(queue, inputs) {
             self.run_fsr3_pass(encoder, queue, inputs, options, draw_dynamic_motion)
         } else {
-            self.run_fsr1_pass(encoder, queue, inputs)
+            inputs.hdr_view.clone()
         };
 
         let cmaa2 = inputs.quality.cmaa2_active();
-        let composite_view = match &self.targets {
+        let display_view = match &self.targets {
             Some(t) if cmaa2 => self.cmaa2.source_view(&self.device, t.out_w, t.out_h),
             _ => output_view.clone(),
+        };
+        // client.dll 11e332a (PostProcessing) precedes 11e33cd -> 11f3a64
+        // -> 11fd29a (FSR Upscale) -> 11fd536 (RCAS Upsample).
+        // Failed temporal dispatches return the original unscaled view too.
+        let spatial = present_hdr_view == *inputs.hdr_view && self.needs_spatial(inputs);
+        let composite_view = if spatial {
+            self.spatial_source()
+        } else {
+            display_view.clone()
         };
         self.run_composite_pass(
             encoder,
@@ -403,6 +430,9 @@ impl PostProcessStack {
             &expo,
             &bloom,
         );
+        if spatial {
+            self.encode_spatial(encoder, queue, inputs, &composite_view, &display_view);
+        }
         if cmaa2 {
             self.cmaa2.encode(encoder, output_view);
         }

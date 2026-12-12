@@ -3,6 +3,48 @@ use std::sync::Arc;
 use bytemuck::Zeroable;
 use wgpu::util::DeviceExt;
 
+// Each effect entry point uses only a subset of its shader's bindings.
+pub(super) fn effect_pipeline(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    entry: &str,
+    format: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(entry),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_main"),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(entry),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &[Some(format.into())],
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+pub(super) fn effect_group<const N: usize>(
+    device: &wgpu::Device,
+    pipeline: &wgpu::RenderPipeline,
+    bindings: [(u32, wgpu::BindingResource<'_>); N],
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("post-effect"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &bindings.map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource }),
+    })
+}
+
 use crate::{
     gpu::GpuContext,
     pipelines::{HDR_FORMAT, PostUniforms},
@@ -67,7 +109,9 @@ impl PostProcessStack {
         });
         let fsr1_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fsr1-shader"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/fsr1.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(
+                format!("{}\n{}", include_str!("../shaders/fsr1.wgsl"), super::fsr1::DISPLAY_RCAS).into(),
+            ),
         });
 
         let post_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -202,7 +246,16 @@ impl PostProcessStack {
             &[Some(&fsr1_bgl)],
             &fsr1_mod,
             "fs_easu",
-            HDR_FORMAT,
+            output_format,
+        );
+        let display_rcas_pipe = create_fs_pipeline(
+            device,
+            cache,
+            "display-rcas-pipe",
+            &[Some(&fsr1_bgl)],
+            &fsr1_mod,
+            "fs_display_rcas",
+            output_format,
         );
         let fsr1_rcas_pipe = create_fs_pipeline(
             device,
@@ -277,6 +330,8 @@ impl PostProcessStack {
         Self {
             device: Arc::clone(&gpu.device),
             resolve: None,
+            dof2: None,
+            outlines: None,
             output_format,
             linear_clamp,
             fallback_black_hdr,
@@ -308,6 +363,7 @@ impl PostProcessStack {
             expo_adapt_pipe,
             fsr1_easu_pipe,
             fsr1_rcas_pipe,
+            display_rcas_pipe,
             comp_pipe,
             full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
             bloom_thresh_buf,

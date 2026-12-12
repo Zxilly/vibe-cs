@@ -53,7 +53,8 @@ impl PostProcessStack {
             post_flags: [
                 f32::from(inputs.letterbox_enabled),
                 f32::from(inputs.pre_exposed()),
-                f32::from(inputs.pre_exposed() && present_hdr_view == inputs.hdr_view),
+                // Packed resolve always reaches composite before spatial filtering.
+                f32::from(inputs.pre_exposed()),
                 0.0,
             ],
         };

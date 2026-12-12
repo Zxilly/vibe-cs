@@ -12,14 +12,17 @@
 
 mod clouds;
 mod deferred;
+mod depth_mask;
 mod lighting;
 mod lpv_pick;
+mod mboit;
 mod particle_shadows;
 mod pipeline;
 mod procedural;
 mod queries;
 mod render;
 mod types;
+mod water_depth;
 
 #[cfg(test)]
 mod tests;
@@ -29,6 +32,8 @@ mod tests_occlusion;
 mod tests_csm;
 #[cfg(test)]
 mod tests_lpv;
+#[cfg(test)]
+mod tests_mixed;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -43,6 +48,9 @@ use types::{
 
 pub(crate) use clouds::{SmokeVoxelFields, SmokeVoxelRuns};
 pub use deferred::{DeferredParticleShadows, ParticleShadowBuffer, ParticleShadowParams};
+pub use depth_mask::{SmokeDepthMaskPass, SmokeDepthParams, SmokeDepthLevel, SmokeVolumeDepthParams};
+pub use mboit::{MboitBuffers, MboitSystem, MixedFilter, MixedDepth, MixedStage, MboitFinal};
+pub use water_depth::{SmokeWaterDepthPass, SmokeWaterDepthParams};
 pub use lighting::{bake_smoke_light, f16_to_f32, f32_to_f16};
 pub use particle_shadows::{ParticleShadowInputs, ParticleShadowSystem};
 pub use procedural::{
@@ -240,4 +248,136 @@ impl VolumetricSmokeSystem {
     pub fn active_cloud_count(&self) -> usize {
         self.active_clouds.len()
     }
+
+    /// Padded, Z-stacked density slots for the coverage and depth passes.
+    pub fn density_atlas(&self) -> &wgpu::TextureView {
+        &self.atlas_view
+    }
+}
+
+fn surface(
+    device: &wgpu::Device,
+    label: &str,
+    [width, height]: [u32; 2],
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::TextureView {
+    device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: usage | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default())
+}
+
+fn uniform(device: &wgpu::Device, value: &impl bytemuck::Pod) -> wgpu::Buffer {
+    use wgpu::util::DeviceExt;
+    device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("smoke-view-params"),
+        contents: bytemuck::bytes_of(value),
+        usage: wgpu::BufferUsages::UNIFORM,
+    })
+}
+
+fn inputs(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    entries: &[(u32, wgpu::BindingResource<'_>)],
+) -> wgpu::BindGroup {
+    let entries: Vec<_> = entries
+        .iter()
+        .map(|(binding, resource)| wgpu::BindGroupEntry {
+            binding: *binding,
+            resource: resource.clone(),
+        })
+        .collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("smoke-inputs"),
+        layout,
+        entries: &entries,
+    })
+}
+
+fn fullscreen(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    vertex: &str,
+    fragment: &str,
+    colors: &[wgpu::TextureFormat],
+    depth: bool,
+) -> wgpu::RenderPipeline {
+    let targets: Vec<_> = colors.iter().map(|&f| Some(f.into())).collect();
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(fragment),
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some(vertex),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some(fragment),
+            compilation_options: wgpu::PipelineCompilationOptions::default(),
+            targets: &targets,
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: depth.then_some(wgpu::DepthStencilState {
+            format: crate::pipelines::DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Always),
+            stencil: wgpu::StencilState::default(),
+            bias: wgpu::DepthBiasState::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    })
+}
+
+fn draw(
+    encoder: &mut wgpu::CommandEncoder,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+    colors: &[&wgpu::TextureView],
+    depth: Option<&wgpu::TextureView>,
+) {
+    let attachments: Vec<_> = colors
+        .iter()
+        .map(|view| {
+            Some(wgpu::RenderPassColorAttachment {
+                view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations::default(),
+            })
+        })
+        .collect();
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        color_attachments: &attachments,
+        depth_stencil_attachment: depth.map(|view| wgpu::RenderPassDepthStencilAttachment {
+            view,
+            depth_ops: Some(wgpu::Operations {
+                load: wgpu::LoadOp::Clear(1.0),
+                store: wgpu::StoreOp::Store,
+            }),
+            stencil_ops: None,
+        }),
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.draw(0..3, 0..1);
 }

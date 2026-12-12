@@ -219,7 +219,8 @@ impl SceneBuilder {    #[allow(
                     specular_normal_multiple: fancy.specular_normal_multiple,
                     specular_bloom_threshold: fancy.specular_bloom_threshold,
                     specular_bloom_strength: fancy.specular_bloom_strength,
-                    ssr: fancy.ssr.map(|ssr| NativeWaterSsr {
+                    ssr: fancy.ssr.and_then(|ssr| Some(NativeWaterSsr {
+                        blue_noise: self.take_color(crate::material::WATER_BLUE_NOISE)?,
                         steps: ssr.steps,
                         step_size: ssr.step_size,
                         jitter: ssr.jitter,
@@ -227,7 +228,7 @@ impl SceneBuilder {    #[allow(
                         brightness: ssr.brightness,
                         boost_threshold: ssr.boost_threshold,
                         boost: ssr.boost,
-                    }),
+                    })),
                 }),
                 WaterShader::Flow(flow) => NativeWaterShader::Flow(NativeFlowWater {
                     flow_map: self.take_color(&flow.flow_map)?,
@@ -299,8 +300,10 @@ impl SceneBuilder {    #[allow(
         let glass = response.glass.as_ref().map(|g| NativeGlass {
             tint: g.tint.as_deref().and_then(|n| self.take_color(n)),
             opacity_range: g.opacity_range,
-            roughness: g.roughness,
-            index_of_refraction: g.index_of_refraction,
+            refract_min_roughness: g.refract_min_roughness,
+            model_tint_amount: g.model_tint_amount,
+            opaque_cubemap_refraction: g.opaque_cubemap_refraction,
+            fog_enabled: g.fog_enabled,
         });
 
         let parallax = response.parallax.as_ref().and_then(|p| {
@@ -426,6 +429,8 @@ impl SceneBuilder {    #[allow(
             metalness: response.metalness,
             metalness_texture,
             reflectance: response.reflectance.unwrap_or(0.04),
+            specular: response.specular,
+            ambient_occlusion_scale: response.ambient_occlusion_scale,
             blend,
             blend_mask,
             blend_color_overlay,

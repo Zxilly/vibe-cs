@@ -88,54 +88,6 @@ pub(super) fn resolve_msaa_depth(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn build_actor_frame_bg(
-    device: &wgpu::Device,
-    layout: &wgpu::BindGroupLayout,
-    frame_buf: &wgpu::Buffer,
-    sky_cube: &wgpu::TextureView,
-    dummy_depth: &wgpu::TextureView,
-    samp_repeat: &wgpu::Sampler,
-    samp_clamp: &wgpu::Sampler,
-    samp_shadow: &wgpu::Sampler,
-    bones_buf: &wgpu::Buffer,
-) -> wgpu::BindGroup {
-    device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("actor-pbr-frame-bg"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: 0,
-                resource: frame_buf.as_entire_binding(),
-            },
-            wgpu::BindGroupEntry {
-                binding: 1,
-                resource: wgpu::BindingResource::TextureView(sky_cube),
-            },
-            wgpu::BindGroupEntry {
-                binding: 2,
-                resource: wgpu::BindingResource::TextureView(dummy_depth),
-            },
-            wgpu::BindGroupEntry {
-                binding: 3,
-                resource: wgpu::BindingResource::Sampler(samp_repeat),
-            },
-            wgpu::BindGroupEntry {
-                binding: 4,
-                resource: wgpu::BindingResource::Sampler(samp_clamp),
-            },
-            wgpu::BindGroupEntry {
-                binding: 5,
-                resource: wgpu::BindingResource::Sampler(samp_shadow),
-            },
-            wgpu::BindGroupEntry {
-                binding: 6,
-                resource: bones_buf.as_entire_binding(),
-            },
-        ],
-    })
-}
-
-#[allow(clippy::too_many_arguments)]
 pub(super) fn create_offscreen_targets(
     device: &wgpu::Device,
     pipelines: &PipelineSet,

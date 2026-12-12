@@ -5,18 +5,16 @@
 // Same height-band fog amount as sky.wgsl / map_full.wgsl `eval_map_fog`.
 fn sky_fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
     if (h_band.z <= 0.0) { return 1.0; }
-    let base = max(h_band.x + h_band.y * altitude, 0.0);
-    return clamp(pow(base, max(h_band.z, 1e-6)), 0.0, 1.0);
+    let base = h_band.x + h_band.y * altitude;
+    return pow(clamp(base, 0.0, 1.0), h_band.z);
 }
 
 // ── Ambient Ropes / Cables (`GpuAmbientRopes`) ───────────────────────────────────────────
 
 struct RopeUniforms {
-    view_proj: mat4x4<f32>,
     view: mat4x4<f32>,
     proj: mat4x4<f32>,
-    eye_time: vec4<f32>,     // xyz = eye, w = time_sec
-    wind_dir_spd: vec4<f32>, // xyz = wind dir (Y-up), w = wind_speed
+    eye: vec4<f32>,
     sun_dir_vp_w: vec4<f32>, // xyz = sun dir, w = viewport_width
     sun_col_vp_h: vec4<f32>, // rgb = sun color, w = viewport_height
     ambient_col: vec4<f32>,  // rgb = skybox-cable ambient, w = 1 main-map cable (probe-lit), 0 = 3D skybox
@@ -129,20 +127,26 @@ fn octahedron_uv(dir: vec3<f32>) -> vec2<f32> {
     return oct * 0.375 + vec2<f32>(0.5);
 }
 
+// w9a_cables_vrf.vfx:1159–1179. Expand the reversed-edge GLSL
+// smoothstep via its cubic because WGSL requires increasing edges.
 fn soft_edge(p: vec2<f32>, core: vec2<f32>, roundness: f32) -> f32 {
     if (roundness == 0.0) {
-        let t = vec2<f32>(1.0) - smoothstep(core, max(vec2<f32>(1.0), core + vec2<f32>(1e-5)), p);
-        return t.x * t.y;
+        let t = clamp((vec2<f32>(1.0) - p) / (vec2<f32>(1.0) - core), vec2<f32>(0.0), vec2<f32>(1.0));
+        let falloff = t * t * (vec2<f32>(3.0) - 2.0 * t);
+        return falloff.x * falloff.y;
     }
-    let power = 2.0 / max(roundness, 1e-5);
-    let safe_p = max(p, vec2<f32>(1e-6));
-    let outer = pow(safe_p, vec2<f32>(power));
-    let outer_dist = pow(max(outer.x + outer.y, 1e-30), -1.0 / power);
-    let inner = pow(max(vec2<f32>(core.y, core.x) * safe_p, vec2<f32>(1e-6)), vec2<f32>(power));
-    let inner_dist = core.x * core.y * pow(max(inner.x + inner.y, 1e-30), -1.0 / power);
-    let sm = 1.0 - smoothstep(inner_dist, outer_dist, 1.0);
-    let hd = select(0.0, 1.0, outer_dist > 1.0);
-    return select(hd, sm, inner_dist < outer_dist);
+    let power = 2.0 / roundness;
+    let exponent = -0.5 * roundness;
+    let min_float = 1.1754943508222875e-38;
+    let outer = pow(p, vec2<f32>(power));
+    let outer_dist = pow(max(outer.x + outer.y, min_float), exponent);
+    let inner = pow(core.yx * p, vec2<f32>(power));
+    let inner_dist = core.x * core.y * pow(max(inner.x + inner.y, min_float), exponent);
+    if (inner_dist < outer_dist) {
+        let t = clamp((outer_dist - 1.0) / (outer_dist - inner_dist), 0.0, 1.0);
+        return t * t * (3.0 - 2.0 * t);
+    }
+    return select(0.0, 1.0, outer_dist > 1.0);
 }
 
 fn project_cookie(layer: i32, ndc: vec2<f32>) -> vec3<f32> {
@@ -224,7 +228,7 @@ fn cables_light_spec(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, rough: f32, f0: v
     let h = normalize(l + v);
     let ndoth = dot(h, n);
     let a = rough * rough;
-    let d = a / max(((ndoth * ndoth) * ((a * a) - 1.0)) + 1.0, 1e-6);
+    let d = a / ((ndoth * ndoth) * ((a * a) - 1.0) + 1.0);
     let k = (rough + 1.0) * (rough + 1.0) * 0.125;
     let one_minus_k = 1.0 - k;
     let ndotl = max(0.0, dot(n, l));
@@ -482,7 +486,7 @@ fn eval_rope_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
     var gradient: f32 = 0.0;
     if (rope_lighting.grad_fog.z > 0.0) {
         let t = clamp(rope_lighting.grad_fog.x + rope_lighting.grad_fog.y * dist, 0.0, 1.0);
-        gradient = pow(t, max(rope_lighting.grad_fog.w, 1e-6))
+        gradient = pow(t, rope_lighting.grad_fog.w)
             * sky_fog_height_amount(rope_lighting.grad_fog_height.xyz, altitude)
             * rope_lighting.grad_fog.z;
     }
@@ -493,8 +497,8 @@ fn eval_rope_fog(world_pos: vec3<f32>, eye_pos: vec3<f32>) -> vec4<f32> {
     if (rope_lighting.cube_fog.w > 0.0 && dist_in > 0.0 && dist > 0.0 && rope_lighting.wet_extra.y > 0.5) {
         let h_amt = sky_fog_height_amount(rope_lighting.cube_fog_height.xyz, altitude);
         if (h_amt > 0.0) {
-            let raw_amt = clamp(pow(dist_in, max(rope_lighting.cube_fog.z, 1e-6)), 0.0, 1.0) * h_amt;
-            let opac = raw_amt * rope_lighting.cube_fog.w;
+            let raw_amt = clamp(pow(max(dist_in, 0.0), rope_lighting.cube_fog.z), 0.0, 1.0) * h_amt;
+            let opac = clamp(raw_amt, 0.0, 1.0) * rope_lighting.cube_fog.w;
             let lod = rope_lighting.cube_fog_intensity.w * clamp(1.0 - raw_amt * rope_lighting.cube_fog_height.w, 0.0, 1.0);
             let cube_dir = normalize(vec3<f32>(
                 dot(rope_lighting.fog_cube_r0.xyz, ray),
@@ -514,7 +518,7 @@ struct RopeVertIn {
     @location(0) pos: vec3<f32>,     // chord point along segment
     @location(1) span: vec3<f32>,    // end - start
     @location(2) curve: vec4<f32>,   // x = t (0..1), y = catenary q, z = offset, w = scale
-    @location(3) cable: vec4<f32>,   // x = radius_side, y = radius_up, z = sway_amp, w = phase_seed
+    @location(3) cable: vec2<f32>,   // x = radius_side, y = radius_up
     @location(4) packed_material: vec4<f32>, // XYZ: 12-bit albedo + 12-bit PBR. W: signed normal/AO word + 1.
 };
 
@@ -548,13 +552,6 @@ fn vs_rope(in: RopeVertIn) -> RopeVertOut {
         vec3<f32>(-in.span.z, 0.0, in.span.x) / max(horiz, 0.001),
         horiz > 0.001,
     );
-    // Horizontal lateral wind sway (`08e0becc:mapAmbientEffects.ts`): project wind onto horizontal `across`.
-    let wind_push = across * dot(across, rope.wind_dir_spd.xyz);
-    let gust = in.cable.z * clamp(rope.wind_dir_spd.w * 0.025, 0.0, 2.0);
-    let sway = gust * (0.60 + sin(rope.eye_time.w * 1.52 + in.cable.w) * 0.40);
-    p = p + wind_push * (sway * 4.0 * t * (1.0 - t));
-    tangent = tangent + wind_push * (sway * 4.0 * (1.0 - t * 2.0));
-
     let along = normalize(tangent);
     let view_pos = rope.view * vec4<f32>(p, 1.0);
     var centre = rope.proj * view_pos;
@@ -568,7 +565,7 @@ fn vs_rope(in: RopeVertIn) -> RopeVertOut {
     // across the silhouette direction, perpendicular to the cable and the view ray.
     let up_axis = normalize(cross(across, along));
     let section_side = cross(along, up_axis);
-    let silhouette_axis = cross(along, p - rope.eye_time.xyz);
+    let silhouette_axis = cross(along, p - rope.eye.xyz);
     let silhouette = silhouette_axis * inverseSqrt(max(dot(silhouette_axis, silhouette_axis), 1e-10));
     let half_w = length(vec2<f32>(in.cable.x * dot(section_side, silhouette), in.cable.y * dot(up_axis, silhouette)));
     let radius_px = half_w * rope.proj[1][1] * 0.5 * vp_size.y / max(centre.w, 0.01);
@@ -594,9 +591,11 @@ fn vs_rope(in: RopeVertIn) -> RopeVertOut {
 fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
     let x = in.ribbon.x;
     let radius = in.ribbon.y;
+    // Integrate the projected ribbon interval over one pixel. The Source 2
+    // shader gets fragment coverage from its submitted cable geometry.
     let coverage = clamp(radius - x + 0.5, 0.0, 1.0) - clamp(-radius - x + 0.5, 0.0, 1.0);
 
-    let to_eye = rope.eye_time.xyz - in.world_center;
+    let to_eye = rope.eye.xyz - in.world_center;
     let v = normalize(to_eye);
     let tangent = normalize(in.world_tangent);
     let side = normalize(cross(v, tangent));
@@ -605,25 +604,23 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
     let cylinder = side * u + front * sqrt(max(1.0 - u * u, 0.0));
     let normal_rg = in.normal_ao.xy;
     let normal_xy = vec2<f32>(normal_rg.x + normal_rg.y - 256.0 / 255.0, normal_rg.x - normal_rg.y);
-    let normal_z = max(1.0 - abs(normal_xy.x) - abs(normal_xy.y), 0.001);
+    let normal_z = 1.0 - abs(normal_xy.x) - abs(normal_xy.y);
     let n = normalize(tangent * normal_xy.x + cross(tangent, cylinder) * normal_xy.y + cylinder * normal_z);
 
     // Official cables spec-AA (w9a_cables_vrf.vfx:752): r = max(r, pow(saturate(max(|ddx|^2, |ddy|^2)), 0.333)).
     // The per-view floor `max(r, PerViewLighting._m16.w)` (vfx:974) is a CPU constant with no
     // extracted value; it is NOT substituted with an invented literal.
-    let dx = dpdx(front);
-    let dy = dpdy(front);
+    let dx = dpdx(cylinder);
+    let dy = dpdy(cylinder);
     let variance = clamp(max(dot(dx, dx), dot(dy, dy)), 0.0, 1.0);
     let roughness = max(in.surface.x, pow(variance, 0.333));
-    if (coverage < 0.002) { discard; }
 
     let metalness = in.surface.z;
     let ao = in.normal_ao.z;
     let f0 = mix(vec3<f32>(in.surface.y), in.albedo, metalness);
     let diffuse = in.albedo * (1.0 - metalness);
     let l = rope.sun_dir_vp_w.xyz;
-    let ndotl = clamp(dot(n, l), 0.0, 1.0);
-    let ndotv = clamp(dot(n, v), 0.0, 1.0);
+    let ndotl = max(0.0, dot(n, l));
     // Official cables sun gate `if (dot(L, N) * shadow > 0)` (vfx:971); shadow = min(probe sun, CSM) on main-map cables.
     var sun_diffuse = vec3<f32>(0.0);
     var sun_specular = vec3<f32>(0.0);
@@ -640,28 +637,17 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
         shadow = probe.a;
     }
     // Official cables CSM (w9a_cables_vrf.vfx:812-945: cascade loop over PerViewLighting._m18 cascades,
-    // distance fade vfx:946 `mix(shadow, 1, saturate(dist * _m24 + _m23))`; vfx:950 particle-shadow min not ported) via shadow_sample.wgsl's
-    // `sample_sun_shadow_csm`; combined with baked probe sun visibility exactly like map_full.wgsl
-    // (`sun_vis = min(sun_vis, sample_sun_shadow_csm(...))`). 3D-skybox cables (w == 0) skip the CSM.
+    // vfx:946 fades the CSM with distance. The branch at :948–955 requires
+    // a screen-space particle shadow texture, which is absent in this pass.
+    // The renderer's CSM is combined with baked visibility for main-map cables.
     if (rope.ambient_col.w > 0.5) {
         shadow = min(shadow, sample_sun_shadow_csm(in.world_center, n, in.clip_pos.xy));
     }
     // Official sun gate (vfx:805 `_8634 = dot(L, Ngeom)`, vfx:971 `if (_8634 * shadow > 0.0)`); the sun colour
     // is pre-multiplied by shadow (vfx:985 `_m17 * shadow`) so diffuse and specular both carry it.
     if (dot(l, cylinder) * shadow > 0.0) {
-        let half_sum = l + v;
-        let h = half_sum * inverseSqrt(max(dot(half_sum, half_sum), 1e-6));
-        let ndoth = clamp(dot(n, h), 0.0, 1.0);
-        let alpha = roughness * roughness;
-        let a = ndoth * alpha;
-        let d = alpha / max(1.0 - ndoth * ndoth + a * a, 1e-6);
-        let k = (roughness + 1.0) * (roughness + 1.0) * 0.125;
-        let visibility = 0.25 / (mix(ndotl, 1.0, k) * mix(ndotv, 1.0, k));
-        // vfx:989: F = F0 + (1 - F0) * pow(max(1e-6, 1 - max(0, dot(L, H))), 5).
-        let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(max(1e-6, 1.0 - max(0.0, dot(l, h))), 5.0);
-        // vfx:987-988: diffuseAcc += NdotL * sunCol; specularAcc = F * D * Vis * NdotL * sunCol.
         sun_diffuse = rope.sun_col_vp_h.rgb * (ndotl * shadow);
-        sun_specular = fresnel * (d * d * visibility) * (ndotl * shadow) * rope.sun_col_vp_h.rgb;
+        sun_specular = cables_light_spec(n, v, l, roughness, f0) * sun_diffuse;
     }
 
     // Official cables composition (w9a_cables_vrf.vfx:1416-1434):
@@ -672,9 +658,8 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
     //         + specularAcc * (1 + F0 * (0.125 * ((r + r)^2)^2) * saturate(dot(N, V))) * occ   (vfx:1429)
     //         + env / W * min(lum(ambient) / dot(vec4(N, 1), normSH / W), max(r * _m4.x + _m4.y, 1)) * (E + Ems) * occ (vfx:1434)
     // occ = AO * SSAO (vfx:1422). Main-map cables use the baked probe irradiance as `ambient`; 3D-skybox cables
-    // use `rope.ambient_col` (CPU-side `_m5 * vec4(N, 1)`, vfx:756). Gaps (not faked): the per-view `_m4.x/_m4.y`
-    // env-normalization cap terms are not extracted, so the cap is evaluated at its literal floor `1.0`;
-    // the per-probe tint `_m5` (vfx:1390) and barn-light shadow strength `_m12` (vfx:1261) have no engine field.
+    // use `rope.ambient_col` (renderer sky ambient). The per-view cap, probe tint, and barn-light
+    // shadow-strength inputs are external to the shader binary.
     var e_single = vec3<f32>(0.0);
     var e_multi = vec3<f32>(0.0);
     if (rope_lighting.ibl_flags.z > 0.5) {
@@ -698,19 +683,21 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
         if (env_ibl.weight > 0.00999999977648258209228515625) {
             let sh = dot(vec4<f32>(n.x, -n.z, n.y, 1.0), env_ibl.norm / vec4<f32>(env_ibl.weight));
             let lum = dot(ambient_irr, vec3<f32>(0.2125000059604644775390625, 0.7153999805450439453125, 0.07209999859333038330078125));
-            let env_cap = 1.0;
-            let env_scale = select(min(lum / sh, env_cap), env_cap, sh == 0.0);
-            env_specular = ((env_ibl.color / vec3<f32>(env_ibl.weight)) * env_scale) * (e_single + e_multi) * ao;
+            let env_scale = lum / sh;
+            // :1434 the cap is always >= 1. Its coefficients affect higher ratios only.
+            if (sh > 0.0 && env_scale <= 1.0) {
+                env_specular = ((env_ibl.color / vec3<f32>(env_ibl.weight)) * env_scale) * (e_single + e_multi);
+            }
         }
     }
-    let ambient = ambient_irr * (vec3<f32>(1.0) - (e_single + e_multi)) * ao;
+    let occlusion = ao * sample_screen_sao(in.clip_pos.xy);
+    let ambient = ambient_irr * (vec3<f32>(1.0) - (e_single + e_multi)) * occlusion;
     let r_sum = roughness + roughness;
     let r_sum_sq = r_sum * r_sum;
     let spec_scale = vec3<f32>(1.0) + f0 * ((0.125 * (r_sum_sq * r_sum_sq)) * clamp(dot(n, v), 0.0, 1.0));
     let lit = (sun_diffuse + local_diffuse + ambient) * diffuse
-        + (sun_specular + local_specular) * spec_scale * ao
-        + env_specular;
+        + ((sun_specular + local_specular) * spec_scale + env_specular) * occlusion;
 
-    let fog = eval_rope_fog(in.world_center, rope.eye_time.xyz);
-    return vec4<f32>(max(lit * fog.a + fog.rgb, vec3<f32>(0.0)), coverage);
+    let fog = eval_rope_fog(in.world_center, rope.eye.xyz);
+    return vec4<f32>(lit * fog.a + fog.rgb, coverage);
 }

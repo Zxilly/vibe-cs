@@ -43,6 +43,7 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
     // Ambient ropes test
     let ambient = NativeAmbient {
         emitters: Vec::new(),
+        spritecards: std::collections::BTreeMap::new(),
         ropes: vec![NativeRopeSegment {
             start: [-64.0, 0.0, 96.0],
             end: [64.0, 0.0, 96.0],
@@ -74,11 +75,9 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
     let ropes = GpuAmbientRopes::upload(&gpu, &pipelines, &ambient).expect("ropes uploaded");
     ropes.update(
         &gpu.queue,
-        view_proj,
         view,
         proj,
         Vec3::new(0.0, 80.0, 260.0),
-        1.25,
         128.0,
         128.0,
         Vec3::Y,
@@ -240,6 +239,8 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         metalness: 0.1,
         metalness_texture: None,
         reflectance: 0.04,
+        specular: [false; 2],
+        ambient_occlusion_scale: 0.0,
         blend: None,
         blend_mask: None,
         blend_color_overlay: None,
@@ -401,6 +402,13 @@ fn rope_wgsl_samples_local_ibl_and_clustered_local_lights() {
     assert!(rope.contains("let lt = local_lights[i];"));
     assert!(rope.contains("vis = sample_local_shadow_atlas(orig_light_idx, world_pos, n);"));
     assert!(rope.contains("let env_ibl = rope_env_ibl(in.world_center, n, v, roughness);"));
+    assert!(rope.contains("let occlusion = ao * sample_screen_sao(in.clip_pos.xy);"));
+    assert!(rope.contains("env_scale <= 1.0"));
+    for stale in ["let env_cap = 1.0", "coverage < 0.002", "let gust =", "let sway ="] {
+        assert!(!rope.contains(stale));
+    }
+    let probes = include_str!("../actor_probes_gpu/mod.rs");
+    assert!(probes.contains("mipmap_filter: wgpu::MipmapFilterMode::Linear"));
     assert!(rope.contains("let local_out = rope_local_lights(in.world_center, n, v, roughness, f0);"));
     assert!(!rope.contains("frame."), "rope pipeline has no @group(0) frame uniforms");
 }

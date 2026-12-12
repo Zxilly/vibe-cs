@@ -27,7 +27,7 @@ use super::{
     FLAG_HAS_DISTANCE_CONTRAST, FLAG_HAS_EYEBALLS, FLAG_HAS_NORMAL, FLAG_HAS_RM, FLAG_HAS_SKIN_SSS,
     FLAG_HAS_SPHERICAL_ANISO, FLAG_HAS_STICKERS, FLAG_IS_ADDITIVE, FLAG_IS_BLEND, FLAG_IS_CUTOUT,
     FLAG_IS_HAIR, FLAG_IS_STATTRAK, FLAG_IS_UNLIT, FLAG_IS_WEAPON, FLAG_METAL_FROM_ALPHA,
-    FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE, HAIR_KAJIYA_KAY,
+    FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE,
 };
 /// One draw call within a [`GpuCosmeticModel`].
 #[derive(Debug)]
@@ -161,7 +161,9 @@ impl GpuCosmeticModel {
                 (m, f, true)
             } else {
                 (
-                    fallbacks.black_view.clone(),
+                    mat.hair_mask
+                        .and_then(|i| get_tex(i, false))
+                        .unwrap_or_else(|| fallbacks.black_view.clone()),
                     fallbacks.white_view.clone(),
                     false,
                 )
@@ -257,8 +259,8 @@ impl GpuCosmeticModel {
             }
             if mat.hair {
                 flags |= FLAG_IS_HAIR;
-                let [primary, secondary, gloss] = HAIR_KAJIYA_KAY;
-                uniforms.material_extras = [0.0, primary, secondary, gloss];
+                let [shift, rough_scale, transmission] = mat.hair_gloss;
+                uniforms.material_extras = [0.0, shift, rough_scale, transmission];
             }
             uniforms.material_extras[0] = mat.pearlescent_scale;
             if let Some(dc) = mat.distance_contrast {
@@ -375,6 +377,12 @@ impl GpuCosmeticModel {
                     tangent: tangents.get(i).copied().unwrap_or([0.0, 0.0, 0.0, 1.0]),
                     uv: model.uvs.get(i).copied().unwrap_or([0.0, 0.0]),
                     uv2: model.uvs2.get(i).copied().unwrap_or([0.0, 0.0]),
+                    sss_curvature: model
+                        .sss_curvatures
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .map_or([0.0, 0.0], |value| [value, 1.0]),
                     joints: model.joints.get(i).copied().unwrap_or([0; 4]),
                     weights: model.weights.get(i).copied().unwrap_or([255, 0, 0, 0]),
                 }

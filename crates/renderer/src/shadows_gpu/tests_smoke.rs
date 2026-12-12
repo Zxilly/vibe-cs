@@ -184,6 +184,7 @@ fn voxel_smoke_sun_shadow_16_casters_cavity_carve_and_single_occlusion_verify() 
         Some(NativeSunShadow {
             cast_shadows: true,
             angular_diameter: 0.53,
+            min_roughness: 0.04,
         }),
     );
     let spheres = [ShadowSmokeSphere {

@@ -9,19 +9,12 @@ struct SkyUniforms {
     params: vec4<f32>,    // x = has_cube, y = horizon_offset, z = gain, w = shader_rot_rad
     grad_fog: vec4<f32>,           // x=-start/span, y=1/span, z=max_opacity, w=exponent
     grad_fog_height: vec4<f32>,    // xyz=[end/span, -1/span, exponent], w=horizon_fog_dist
-    grad_fog_color: vec4<f32>,     // rgb=linear color, w=has_fog_cube
-    cube_fog: vec4<f32>,           // x=-start/span, y=1/span, z=exponent, w=max_opacity
-    cube_fog_height: vec4<f32>,    // xyz=[end/span, -1/span, exponent], w=lod
-    cube_fog_intensity: vec4<f32>, // rgb=intensity, w=max_lod
-    fog_cube_r0: vec4<f32>,
-    fog_cube_r1: vec4<f32>,
-    fog_cube_r2: vec4<f32>,
+    grad_fog_color: vec4<f32>,     // rgb=linear color
 };
 
 @group(0) @binding(0) var<uniform> sky: SkyUniforms;
 @group(0) @binding(1) var sky_cube: texture_cube<f32>;
 @group(0) @binding(2) var sky_sampler: sampler;
-@group(0) @binding(3) var fog_cube: texture_cube<f32>;
 
 fn sky_fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
     if (h_band.z <= 0.0) { return 1.0; }
@@ -29,9 +22,7 @@ fn sky_fog_height_amount(h_band: vec3<f32>, altitude: f32) -> f32 {
     return clamp(pow(base, max(h_band.z, 1e-6)), 0.0, 1.0);
 }
 
-// CS2 backdrop atmospheric fog transfer (`968dc392:tslBuildBackdropMaterialNodes` + `tslMapFogTransfer`):
-// evaluates world gradient + cubemap fog at `eye + dir * max(grad.end, cube.end)` so height attenuation
-// keeps the upper sky crisp while smoothly blending the true horizon into distant fog.
+// The CS2 sky PS (CRC32 31333158) has no world cubemap fog input.
 fn apply_horizon_fog(col: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     let horizon_dist = sky.grad_fog_height.w;
     if (horizon_dist <= 0.0) {
@@ -49,28 +40,7 @@ fn apply_horizon_fog(col: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
             * sky.grad_fog.z;
     }
 
-    var scatter = sky.grad_fog_color.rgb * gradient;
-    var trans = 1.0 - gradient;
-
-    let dist_in = sky.cube_fog.x + sky.cube_fog.y * dist;
-    if (sky.cube_fog.w > 0.0 && dist_in > 0.0 && sky.grad_fog_color.w > 0.5) {
-        let h_amt = sky_fog_height_amount(sky.cube_fog_height.xyz, altitude);
-        if (h_amt > 0.0) {
-            let raw_amt = clamp(pow(dist_in, max(sky.cube_fog.z, 1e-6)), 0.0, 1.0) * h_amt;
-            let opac = raw_amt * sky.cube_fog.w;
-            let lod = sky.cube_fog_intensity.w * clamp(1.0 - raw_amt * sky.cube_fog_height.w, 0.0, 1.0);
-            let cube_dir = normalize(vec3<f32>(
-                dot(sky.fog_cube_r0.xyz, ray),
-                dot(sky.fog_cube_r1.xyz, ray),
-                dot(sky.fog_cube_r2.xyz, ray),
-            ));
-            let cube_col = textureSampleLevel(fog_cube, sky_sampler, cube_dir, lod).rgb * sky.cube_fog_intensity.rgb;
-            scatter = mix(scatter, cube_col, opac);
-            trans = trans * (1.0 - opac);
-        }
-    }
-
-    return col * trans + scatter;
+    return mix(col, sky.grad_fog_color.rgb, gradient);
 }
 
 struct VsOut {
@@ -118,7 +88,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         ss * rot.x + cs * rot.y,
         rot.z + sky.params.y,
     ));
-    let sampled = textureSampleLevel(sky_cube, sky_sampler, lookup, 0.0).rgb;
+    let sampled = textureSample(sky_cube, sky_sampler, lookup).rgb;
     // VRF `core/sky.frag.slang:70-76` (csgo/sky.frag.slang:5 includes it): texel * exp2(brightness + render-only
     // exposure bias) * tint, then ClampToPositive; the sky fog transfer follows like `core/sky.frag.slang:78-93`.
     let lit = max(sampled * sky.intensity.rgb * sky.params.z, vec3<f32>(0.0));
@@ -307,6 +277,8 @@ struct AmbientParticleInstance {
 @group(3) @binding(1) var<storage, read> ap_instances: array<AmbientParticleInstance>;
 @group(3) @binding(2) var ap_masks: texture_2d_array<f32>;
 @group(3) @binding(3) var ap_sampler: sampler;
+@group(3) @binding(4) var ap_atlas: texture_2d<f32>;
+@group(3) @binding(5) var<storage, read> ap_sheet: array<vec4<f32>>;
 
 struct AmbientParticleVertOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -317,7 +289,26 @@ struct AmbientParticleVertOut {
     @location(4) mask_layer: f32,
     @location(5) blend_alpha: f32,
     @location(6) @interpolate(flat) mode: i32,
+    @location(7) sheet_uvs: vec4<f32>,
+    @location(8) @interpolate(flat) sheet_crop: vec4<f32>,
+    @location(9) @interpolate(flat) sheet_next_crop: vec4<f32>,
+    @location(10) @interpolate(flat) sheet_blend: f32,
 };
+
+// VTex SHEET durations and the clamped sequence 0. C_OP_RenderSprites
+// FIT_LIFETIME advances by lifetime fraction times the authored rate.
+fn ap_sheet_time(time: f32) -> vec3<f32> {
+    let count = (arrayLength(&ap_sheet) - 1u) / 3u;
+    var remaining = clamp(time, 0.0, 1.0) * ap_sheet[0].x;
+    for (var i = 0u; i + 1u < count; i += 1u) {
+        let duration = ap_sheet[3u * i + 3u].x;
+        if remaining < duration {
+            return vec3(f32(i), f32(i + 1u), remaining / duration);
+        }
+        remaining -= duration;
+    }
+    return vec3(vec2(f32(count - 1u)), 0.0);
+}
 
 fn ap_hash(n: f32) -> f32 {
     return fract(sin(n * 127.1) * 43758.5453);
@@ -360,8 +351,13 @@ fn vs_ambient_particle(
     out.mask_layer = inst.timing_mask.y;
     out.blend_alpha = inst.control_point.w;
     out.mode = mode;
+    out.sheet_uvs = vec4(0.0);
+    out.sheet_crop = vec4(0.0);
+    out.sheet_next_crop = vec4(0.0);
+    out.sheet_blend = -1.0;
 
     var view = ap_u.view * vec4<f32>(inst.source_mode.xyz, 1.0);
+    let has_sheet = ap_sheet[0].x > 0.0;
     let distance_limit = inst.appearance.w;
     let envelope = inst.gravity_bounds.w;
     let anchor = ap_u.proj * view;
@@ -450,10 +446,10 @@ fn vs_ambient_particle(
             let fade_in = smoothstep(0.0, select(0.17, 0.04, streak), phase);
             let fade_out = 1.0 - smoothstep(select(0.64, 0.32, cloud), 1.0, phase);
             let dist_out = 1.0 - smoothstep(distance_limit * 0.72, distance_limit, -view.z);
-            let opacity = inst.tint.a * distance_fade * fade_in * fade_out * dist_out;
+            let opacity = inst.tint.a * select(distance_fade * fade_in * fade_out * dist_out, 1.0, has_sheet);
 
             if (opacity >= 0.0002 && view.z <= -0.02) {
-                if (cloud || (mode >= AP_RIPPLE && mode <= AP_SPRAY)) {
+                if (!has_sheet && (cloud || (mode >= AP_RIPPLE && mode <= AP_SPRAY))) {
                     let screen_radius = select(
                         select(0.24, 0.18, mode == AP_FOAM || mode == AP_SAND),
                         0.16,
@@ -463,7 +459,25 @@ fn vs_ambient_particle(
                     size = size * min(1.0, projected_limit / max(0.001, max(size.x, size.y)));
                 }
 
-                if (streak) {
+                if (has_sheet) {
+                    let timing = ap_sheet_time(phase * inst.timing_mask.y);
+                    let current = 1u + u32(timing.x) * 3u;
+                    let next = 1u + u32(timing.y) * 3u;
+                    let current_uv = ap_sheet[current + 1u];
+                    let next_uv = ap_sheet[next + 1u];
+                    let uv = corner * vec2(0.5, -0.5) + vec2(0.5);
+                    out.sheet_uvs = vec4(
+                        mix(current_uv.xy, current_uv.zw, uv),
+                        mix(next_uv.xy, next_uv.zw, uv),
+                    );
+                    out.sheet_crop = ap_sheet[current];
+                    out.sheet_next_crop = ap_sheet[next];
+                    out.sheet_blend = timing.z;
+                    // VS128 orientation zero, with the authored center Y offset.
+                    let sprite_radius = select(radius, 0.0, opacity < 0.0039215688593685626983642578125);
+                    view.x += corner.x * sprite_radius;
+                    view.y += (corner.y + inst.timing_mask.z) * sprite_radius;
+                } else if (streak) {
                     let along_raw = (ap_u.view * vec4<f32>(velocity, 0.0)).xy;
                     let speed = length(along_raw);
                     let along = select(vec2<f32>(0.0, -1.0), along_raw / max(speed, 0.001), speed > 0.001);
@@ -494,8 +508,22 @@ fn vs_ambient_particle(
     return out;
 }
 
+fn ap_atlas_sample(uv: vec2<f32>, crop: vec4<f32>) -> vec4<f32> {
+    let inside = all(uv >= crop.xy) && all(uv <= crop.zw) && all(crop.xy < crop.zw);
+    let texel = textureSampleLevel(ap_atlas, ap_sampler, clamp(uv, crop.xy, crop.zw), 0.0);
+    return select(vec4(0.0), texel, inside);
+}
+
 @fragment
 fn fs_ambient_particle(in: AmbientParticleVertOut) -> @location(0) vec4<f32> {
+    if in.sheet_blend >= 0.0 {
+        let texel = mix(
+            ap_atlas_sample(in.sheet_uvs.xy, in.sheet_crop),
+            ap_atlas_sample(in.sheet_uvs.zw, in.sheet_next_crop),
+            in.sheet_blend,
+        );
+        return vec4(texel.rgb * in.rgba.rgb * (texel.a * in.rgba.a), 0.0);
+    }
     let mode = in.mode;
     let r2 = dot(in.corner, in.corner);
     let oval = max(0.0, 1.0 - r2);

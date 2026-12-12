@@ -56,13 +56,20 @@ pub(super) fn response(data: &Kv3Value, surface: &SurfaceMaterial) -> MapMateria
             .is_some_and(|value| {
                 value.integer().is_ok_and(|value| value != 0) || value.boolean().unwrap_or(false)
             }),
+        specular: ["F_SPECULAR_DIRECT", "F_SPECULAR_INDIRECT"]
+            .map(|feature| params.integer(feature, 0) != 0),
+        ambient_occlusion_scale: if shader == "csgo_vertexlitgeneric" {
+            params.scalar("g_flAmbientOcclusionScale", 0.0)
+        } else {
+            0.0
+        },
         glass: (shader == "csgo_glass").then(|| Glass {
             tint: params.texture("g_tGlassTintColor"),
-            opacity_range: params
-                .pair("g_flTranslucencyRemap", [0.0, 1.0])
-                .map(|v| v.clamp(0.0, 1.0)),
-            roughness: params.scalar("g_flRoughness", 0.1).clamp(0.0, 1.0),
-            index_of_refraction: params.scalar("g_flIndexOfRefraction", 1.5).max(1.0),
+            opacity_range: params.pair("g_flTranslucencyRemap", [0.0; 2]),
+            refract_min_roughness: params.scalar("g_flRefractMinRoughness", 0.0),
+            model_tint_amount: params.scalar("g_flModelTintAmount", 1.0),
+            opaque_cubemap_refraction: params.integer("F_OPAQUE_CUBEMAP_REFRACTION", 0) != 0,
+            fog_enabled: params.integer("g_bFogEnabled", 1) != 0,
         }),
         detail: detail(&params, surface),
         water_refraction_limit: surface

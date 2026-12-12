@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::{
-    AssetSource, Point, optional_asset,
+    AssetSource, Point, glow::{Glow, GlowGraph}, optional_asset,
     vpcf::{
         Color, Range, VectorRange, array, color, control_index, control_scalar, field_number, flag,
         operation, particle_style, read_spawn, read_velocity, renderer_texture, scalar_range,
@@ -11,6 +11,8 @@ use super::{
     },
 };
 use crate::{Kv3Value, Result};
+
+const RAIN_SPLASH_SHEET: &str = "materials/particle/water_explosion_splash_01/water_explosion_splash_01_only_surface/water_explosion_splash_01_only_surface.vtex";
 
 pub(super) fn load_effect(
     source: &mut impl AssetSource,
@@ -54,6 +56,14 @@ pub(super) struct Effect {
     pub(super) texture: Option<String>,
     pub(super) material: Option<String>,
     pub(super) layers: Vec<ParticleLayer>,
+    pub(super) glow: Option<GlowGraph>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct ParticleSheet {
+    animation_rate: f32,
+    center_y: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -94,6 +104,8 @@ pub(super) enum Spawn {
 pub(super) struct ParticleLayer {
     style: ParticleStyle,
     pub(super) texture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) sheet: Option<ParticleSheet>,
     spawn: Option<Spawn>,
     offset: Option<VectorRange>,
     local_offset: bool,
@@ -112,7 +124,7 @@ pub(super) struct ParticleLayer {
     drag: Option<f32>,
     draw_distance: Option<f32>,
     visibility: Option<Visibility>,
-    trail: Option<Range>,
+    trail: Option<Trail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     spawn_control_point: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +141,51 @@ pub(super) struct ParticleLayer {
     additive: bool,
     #[serde(skip_serializing_if = "is_false")]
     secondary: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Trail {
+    duration: Option<Range>,
+    length_scale: f32,
+    min_length: f32,
+    max_length: f32,
+    length_fade_in_time: f32,
+    ignore_dt: bool,
+    constrain_radius_to_length_ratio: f32,
+    tail_alpha_scale: Option<f32>,
+    clamp_v: bool,
+    flip_uv_based_on_pitch_yaw: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feathering_mode: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feathering_min_dist: Option<f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    feathering_max_dist: Option<f32>,
+    textures: Vec<String>,
+}
+
+impl Trail {
+    fn read(renderer: &Kv3Value, duration: Option<Range>) -> Self {
+        // particles.dll C_OP_RenderTrails default constructor, RVA 0x2d1c11.
+        Self {
+            duration,
+            length_scale: field_number(renderer, "m_flLengthScale").unwrap_or(1.0),
+            min_length: field_number(renderer, "m_flMinLength").unwrap_or(0.0),
+            max_length: field_number(renderer, "m_flMaxLength").unwrap_or(2000.0),
+            length_fade_in_time: field_number(renderer, "m_flLengthFadeInTime").unwrap_or(0.0),
+            ignore_dt: flag(renderer, "m_bIgnoreDT"),
+            constrain_radius_to_length_ratio: field_number(renderer, "m_flConstrainRadiusToLengthRatio").unwrap_or(1.0),
+            tail_alpha_scale: field_number(renderer, "m_flTailAlphaScale"),
+            clamp_v: flag(renderer, "m_bClampV"),
+            flip_uv_based_on_pitch_yaw: flag(renderer, "m_bFlipUVBasedOnPitchYaw"),
+            feathering_mode: string(renderer, "m_nFeatheringMode").map(str::to_owned),
+            feathering_min_dist: field_number(renderer, "m_flFeatheringMinDist"),
+            feathering_max_dist: field_number(renderer, "m_flFeatheringMaxDist"),
+            textures: array(renderer, "m_vecTexturesInput")
+                .iter().filter_map(|entry| string(entry, "m_hTexture")).map(str::to_owned).collect(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -165,6 +222,8 @@ struct Visibility {
 #[derive(Serialize)]
 pub(super) struct ParticlePlayback<'a> {
     pub(super) layers: &'a [ParticleLayer],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) glow: Option<Glow>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) snapshot: Option<Vec<SnapshotPoint>>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
@@ -240,6 +299,7 @@ impl Effect {
                 .find_map(|renderer| string(renderer, "m_hMaterial"))
                 .map(str::to_owned),
             layers,
+            glow: GlowGraph::read(data),
         }
     }
 }
@@ -270,6 +330,12 @@ fn is_color_pass(renderer: &Kv3Value) -> bool {
 }
 
 impl ParticleLayer {
+    pub(super) fn trail_textures(&self) -> impl Iterator<Item = &str> {
+        self.trail.iter().flat_map(|trail| {
+            self.texture.iter().chain(trail.textures.iter()).map(String::as_str)
+        })
+    }
+
     fn read(
         name: &str,
         data: &Kv3Value,
@@ -366,6 +432,14 @@ impl ParticleLayer {
         Self {
             style: particle_style(name, texture.unwrap_or_default()),
             texture: texture.map(str::to_owned),
+            sheet: (texture == Some(RAIN_SPLASH_SHEET)
+                && string(renderer, "_class") == Some("C_OP_RenderSprites")
+                && string(renderer, "m_nAnimationType") == Some("ANIMATION_TYPE_FIT_LIFETIME"))
+                .then(|| Some(ParticleSheet {
+                    animation_rate: field_number(renderer, "m_flAnimationRate")?,
+                    center_y: field_number(renderer, "m_flCenterYOffset")?,
+                }))
+                .flatten(),
             spawn,
             offset: offset
                 .and_then(|op| vector_range(op, "m_OffsetMin", "m_OffsetMax", Some([0.0; 3]))),
@@ -398,14 +472,7 @@ impl ParticleLayer {
             drag: movement.and_then(|op| field_number(op, "m_fDrag")),
             draw_distance: field_number(data, "m_flMaxDrawDistance"),
             visibility,
-            trail: trails.then(|| {
-                let [min, max] = field(10).unwrap_or([0.045, 0.09]);
-                let scale = field_number(renderer, "m_flLengthScale").unwrap_or(1.0);
-                [
-                    f32::midpoint(min, max) * scale,
-                    field_number(renderer, "m_flMaxLength").unwrap_or(256.0),
-                ]
-            }),
+            trail: trails.then(|| Trail::read(renderer, field(10))),
             spawn_control_point: position_initializer.and_then(|op| {
                 control_index(op, "m_nControlPointNumber").or_else(|| control_index(op, "m_nCP"))
             }),

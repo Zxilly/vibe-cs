@@ -2,9 +2,7 @@ use std::sync::OnceLock;
 
 use glam::Vec3;
 use rayon::prelude::*;
-use vibe_cs_source_assets::{
-    NativeNoiseTexture2d, NativeNoiseVolume3d, generate_procedural_blue_noise_2d,
-};
+use vibe_cs_source_assets::NativeNoiseVolume3d;
 
 use super::types::{SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SmokeVoxelRun, push_run};
 
@@ -91,15 +89,11 @@ pub(super) fn dist_point_segment(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     (p - (a + ab * t)).length()
 }
 
-/// Process-cached `128³` tileable 3D turbulence noise and `256²` blue-noise dither fallback
-/// matching CS2 native texture dimensions (Part A P2).
-pub(super) fn cached_procedural_smoke_noise() -> &'static (NativeNoiseVolume3d, NativeNoiseTexture2d) {
-    static CACHE: OnceLock<(NativeNoiseVolume3d, NativeNoiseTexture2d)> = OnceLock::new();
-    CACHE.get_or_init(|| {
-        let noise_3d = generate_fast_procedural_smoke_noise_128();
-        let blue_noise = generate_fast_procedural_blue_noise_256();
-        (noise_3d, blue_noise)
-    })
+/// Process-cached `128³` tileable 3D turbulence noise fallback matching CS2 native texture
+/// dimensions (Part A P2).
+pub(super) fn cached_procedural_smoke_noise() -> &'static NativeNoiseVolume3d {
+    static CACHE: OnceLock<NativeNoiseVolume3d> = OnceLock::new();
+    CACHE.get_or_init(generate_fast_procedural_smoke_noise_128)
 }
 
 fn generate_fast_procedural_smoke_noise_128() -> NativeNoiseVolume3d {
@@ -131,31 +125,6 @@ fn generate_fast_procedural_smoke_noise_128() -> NativeNoiseVolume3d {
         });
     NativeNoiseVolume3d {
         dims: [EDGE as u32, EDGE as u32, EDGE as u32],
-        data,
-    }
-}
-
-fn generate_fast_procedural_blue_noise_256() -> NativeNoiseTexture2d {
-    // Expand a true toroidal Void-and-Cluster 64² blue-noise tile to 256² with golden-ratio
-    // per-tile phase offsets so it stays <5ms while providing full 256² blue-noise dithering.
-    const TILE: usize = 64;
-    const EDGE: usize = 256;
-    let base = generate_procedural_blue_noise_2d(TILE as u32);
-    let mut data = vec![0u8; EDGE * EDGE];
-    for y in 0..EDGE {
-        let ty = y / TILE;
-        let ly = y % TILE;
-        for x in 0..EDGE {
-            let tx = x / TILE;
-            let lx = x % TILE;
-            let base_val = f32::from(base.data[ly * TILE + lx]) / 255.0;
-            let shift = ((tx * 7 + ty * 13) as f32 * 0.618_034).fract();
-            let v = (base_val + shift).fract();
-            data[y * EDGE + x] = (v * 255.0).round() as u8;
-        }
-    }
-    NativeNoiseTexture2d {
-        dims: [EDGE as u32, EDGE as u32],
         data,
     }
 }
@@ -256,48 +225,4 @@ pub(super) fn upload_noise_3d(
         ..Default::default()
     });
     (tex, view, [w, h, d])
-}
-
-pub(super) fn upload_blue_noise_2d(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    bn: &NativeNoiseTexture2d,
-) -> (wgpu::Texture, wgpu::TextureView, [u32; 2]) {
-    let [w, h] = bn.dims;
-    let (w, h, bytes) = if w > 0 && h > 0 && bn.data.len() == (w * h) as usize {
-        (w, h, bn.data.as_slice())
-    } else {
-        (1, 1, [128u8].as_slice())
-    };
-    let tex = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("smoke-blue-noise-2d"),
-        size: wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::R8Unorm,
-        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-        view_formats: &[],
-        texture_binding_view_dimension: None,
-    });
-    queue.write_texture(
-        tex.as_image_copy(),
-        bytes,
-        wgpu::TexelCopyBufferLayout {
-            offset: 0,
-            bytes_per_row: Some(w),
-            rows_per_image: Some(h),
-        },
-        wgpu::Extent3d {
-            width: w,
-            height: h,
-            depth_or_array_layers: 1,
-        },
-    );
-    let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    (tex, view, [w, h])
 }

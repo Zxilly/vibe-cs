@@ -1,5 +1,5 @@
-//! VPOST screen effects and tetrahedral color correction on the real composite pass.
-use vibe_cs_source_assets::{NativeColorLut, NativePostEffects};
+//! VPOST filmic curve and trilinear LUT on the real composite pass.
+use vibe_cs_source_assets::NativeColorLut;
 
 use super::{
     PostProcessInputs, PostProcessOptions, PostProcessStack,
@@ -33,7 +33,7 @@ fn pixel(image: &[u8], x: u32, y: u32) -> [u8; 3] {
 }
 
 #[test]
-fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
+fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
     let gpu = GpuContext::new(None).expect("gpu context");
     let mut stack = PostProcessStack::new(&gpu);
     let target = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT;
@@ -95,7 +95,6 @@ fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 1.0,
-        effects: NativePostEffects::default(),
     };
     let render = |stack: &mut PostProcessStack, inputs: &PostProcessInputs<'_>| {
         let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -103,43 +102,27 @@ fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
         gpu.queue.submit(Some(enc.finish()));
         readback_rgba8(&gpu, &out, SIZE, SIZE)
     };
-    let (mid, corner) = (SIZE / 2, 0);
+    let mid = SIZE / 2;
 
-    // Inactive effects leave a flat field flat.
     let plain = render(&mut stack, &base);
     let grey = pixel(&plain, mid, mid);
-    // Screen-space dither may legitimately split a flat field across two adjacent codes.
-    let flat_corner = pixel(&plain, corner, corner);
-    assert!(flat_corner.iter().zip(grey).all(|(a, b)| a.abs_diff(b) <= 1), "{flat_corner:?} vs {grey:?}");
+    assert_eq!(pixel(&plain, 0, 0), grey);
     assert!((40..=215).contains(&grey[0]), "mid-tone input expected, got {grey:?}");
 
-    // Vignette darkens the corners and leaves the centre.
-    let vignette = NativePostEffects {
-        vignette_start: 0.25,
-        vignette_end: 1.0,
-        vignette_strength: 0.8,
-        ..NativePostEffects::default()
-    };
-    let vignetted = render(&mut stack, &PostProcessInputs { effects: vignette, ..base });
-    assert!(pixel(&vignetted, mid, mid)[0].abs_diff(grey[0]) <= 1);
-    assert!(pixel(&vignetted, corner, corner)[0] + 60 < grey[0]);
+    // Static 0, dynamic 0. Use the resolved half-float input when comparing output codes.
+    let tone = base.tonemap;
+    let sample = crate::smoke_gpu::f16_to_f32(crate::smoke_gpu::f32_to_f16(0.06));
+    let x = (sample * 2.8).min(tone.white);
+    let m = tone.shoulder * x;
+    let linear = ((x * (m + tone.linear_angle * tone.linear_strength)
+        + tone.toe_strength * tone.toe_num)
+        / (x * (m + tone.linear_strength) + tone.toe_strength * tone.toe_den)
+        - tone.toe_num / tone.toe_den)
+        * tone.gain;
+    let expected = (linear.powf(0.416_666_66) * 1.055 - 0.055) * 255.0;
+    assert!((f32::from(grey[0]) - expected).abs() <= 1.0, "{grey:?} vs {expected}");
 
-    // Local contrast and chromatic aberration are edge effects: a flat field is unchanged.
-    let edges = NativePostEffects { local_contrast: 1.0, chromatic_aberration: 1.0, ..NativePostEffects::default() };
-    let flat = render(&mut stack, &PostProcessInputs { effects: edges, ..base });
-    for (x, y) in [(mid, mid), (corner, corner), (SIZE - 1, mid)] {
-        let got = pixel(&flat, x, y);
-        assert!(got.iter().zip(grey).all(|(a, b)| a.abs_diff(b) <= 1), "({x},{y}) {got:?} vs {grey:?}");
-    }
-
-    // Grain perturbs the image pixel to pixel.
-    let grain = NativePostEffects { grain_strength: 0.2, ..NativePostEffects::default() };
-    let grained = render(&mut stack, &PostProcessInputs { effects: grain, ..base });
-    let distinct: std::collections::BTreeSet<u8> = (0..SIZE).map(|x| pixel(&grained, x, mid)[0]).collect();
-    assert!(distinct.len() > 8, "grain must vary across a row: {distinct:?}");
-
-    // A 2^3 LUT whose only white corner is (1,1,1): tetrahedral interpolation maps the
-    // neutral axis to itself, trilinear would cube it.
+    // Only the (1,1,1) corner is white, so filtering cubes a neutral input.
     let mut data = vec![0_u8; 2 * 2 * 2 * 4];
     for texel in data.chunks_mut(4) {
         texel[3] = 255;
@@ -151,89 +134,20 @@ fn vpost_effects_and_tetrahedral_lut_verify_on_vulkan() {
     let before = pixel(&bypass, mid, mid);
     let after = pixel(&graded, mid, mid);
     let trilinear = (f32::from(before[0]) / 255.0).powi(3) * 255.0;
-    assert!(after[0].abs_diff(before[0]) <= 2, "tetrahedral neutral axis: {after:?} vs {before:?}");
-    assert!((f32::from(after[0]) - trilinear).abs() > 20.0, "must not be trilinear ({trilinear})");
+    assert!((f32::from(after[0]) - trilinear).abs() <= 2.0, "{after:?} vs {trilinear}");
     assert!(after[0].abs_diff(after[1]) <= 1 && after[1].abs_diff(after[2]) <= 1);
-
-    // The source stays below any bloom threshold. Contrast should reach deep into both
-    // sides of the edge, beyond the old sharpening filter's two-texel footprint.
-    let mut step = Vec::new();
-    for _y in 0..SIZE {
-        for x in 0..SIZE {
-            let luma = if x < mid { 0.035 } else { 0.12 };
-            for value in [luma, luma, luma, 1.0] {
-                step.extend_from_slice(&crate::smoke_gpu::f32_to_f16(value).to_le_bytes());
-            }
-        }
-    }
-    gpu.queue.write_texture(
-        hdr.as_image_copy(),
-        &step,
-        wgpu::TexelCopyBufferLayout {
-            bytes_per_row: Some(SIZE * 8),
-            rows_per_image: Some(SIZE),
-            ..Default::default()
-        },
-        hdr.size(),
-    );
-    let plain_step = render(&mut stack, &base);
-    let contrast_step = render(&mut stack, &PostProcessInputs {
-        effects: NativePostEffects { local_contrast: 1.0, ..NativePostEffects::default() },
-        ..base
-    });
-    for offset in [8, 18] {
-        let dark_x = mid - offset;
-        let light_x = mid + offset;
-        assert!(pixel(&contrast_step, dark_x, mid)[0] < pixel(&plain_step, dark_x, mid)[0]);
-        assert!(pixel(&contrast_step, light_x, mid)[0] > pixel(&plain_step, light_x, mid)[0]);
-    }
-
 }
 
-/// Authored `m_toneMapParams` curve coefficients.
-struct Curve {
-    shoulder: f64,
-    linear: f64,
-    angle: f64,
-    toe: f64,
-    toe_num: f64,
-    toe_den: f64,
-}
-
-/// VRF `TonemapColor` (post_processing.frag.slang:64-83) with `ApplyTonemapping`
-/// (ScenePostProcessVolume.cs:122-126) and white = 2^m_flWhitePoint (ScenePostProcessVolume.cs:48).
-fn vrf_uncharted(value: f64, c: &Curve) -> f64 {
-    let num = value * (c.shoulder * value + c.linear * c.angle) + c.toe * c.toe_num;
-    let den = value * (c.shoulder * value + c.linear) + c.toe * c.toe_den;
-    num / den - c.toe_num / c.toe_den
-}
-
-/// de_inferno ships the stock curve (S 0.15, L 0.5, A 0.1, T 0.2, N 0.02, D 0.3, W 2^4); the folded
-/// rational `x(px + q) / (x(rx + s) + u)` used by `post.wgsl::cs2_filmic_tonemap` must equal it.
 #[test]
-fn folded_tonemap_matches_vrf_uncharted_curve_on_inferno_params() {
-    let curve = Curve { shoulder: 0.15, linear: 0.5, angle: 0.1, toe: 0.2, toe_num: 0.02, toe_den: 0.3 };
-    let white = 4.0_f64.exp2();
-    let num_a = curve.shoulder * (curve.toe_den - curve.toe_num);
-    let num_b = curve.linear * (curve.angle * curve.toe_den - curve.toe_num);
-    let den_a = curve.toe_den * curve.shoulder;
-    let den_b = curve.toe_den * curve.linear;
-    let den_c = curve.toe_den * curve.toe_den * curve.toe;
-    let folded = |value: f64| value * (num_a * value + num_b) / (value * (den_a * value + den_b) + den_c);
-    let gain = 1.0 / vrf_uncharted(white, &curve);
-    assert!((gain - 1.286_742_9).abs() < 1e-4, "white-point scale {gain}");
-    for step in 0..=64_u8 {
-        let hdr = f64::from(step) * 0.25;
-        let value = (hdr * 2.8).min(white);
-        let reference = vrf_uncharted(value, &curve) * gain;
-        let ours = folded(value) * gain;
-        assert!((ours - reference).abs() < 1e-9, "hdr {hdr}: {ours} vs {reference}");
-    }
+fn filmic_curve_uses_the_shader_operation_order() {
+    let wgsl = include_str!("../shaders/post.wgsl");
+    assert!(wgsl.contains("min(hdr * 2.8, vec3<f32>(post.tone_range.z))"));
+    assert!(wgsl.contains("post.tone_curve.z * post.tone_curve.y"));
+    assert!(wgsl.contains("num / den - vec3<f32>(post.tone_range.x / post.tone_range.y)"));
 }
 
-/// `g_vColorCorrectionColorRange = (1 - 1/N, 0.5/N)` (PostProcessRenderer.cs:411-412) addresses texel
-/// centres; `post.wgsl` turns that UVW back into the lattice coordinate `c * (N - 1)`, so an identity
-/// LUT returns its input and the end voxels land exactly on 0 and N - 1.
+/// The 32-wide Valve combo uses 0.96875 and 0.015625. The renderer
+/// derives the equivalent texel-centre mapping for the uploaded texture.
 #[test]
 fn lut_color_range_maps_to_identity_lattice() {
     for size in [2_u16, 16, 32, 33] {

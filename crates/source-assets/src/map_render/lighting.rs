@@ -340,6 +340,9 @@ fn sun(entities: &[Entity]) -> Option<Sun> {
         shadow: crate::map_scene::SunShadow {
             cast_shadows,
             angular_diameter: light.scalar("angulardiameter", 0.53).clamp(0.0, 179.0),
+            // scenesystem.dll RVA 0x1afadc floors the light's minroughness at the
+            // value from 0x5ffecc before writing the per-view sun direction's W lane.
+            min_roughness: light.scalar("minroughness", 0.0).max(0.04),
         },
     })
 }

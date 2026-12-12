@@ -47,8 +47,9 @@ pub(super) fn exposure(volume: &Entity) -> Exposure {
     };
     let low = bound("minexposure", "minlogexposure");
     let high = bound("maxexposure", "maxlogexposure");
-    let min = low.or(high).unwrap_or(if enabled { 0.25 } else { 1.0 });
-    let max = high.or(low).unwrap_or(if enabled { 8.0 } else { 1.0 });
+    // scenesystem.dll RVAs 0x18d184–0x18d19c and 0x18d326–0x18d333.
+    let min = low.unwrap_or(if enabled { 0.25 } else { 1.0 });
+    let max = high.unwrap_or(if enabled { 8.0 } else { 1.0 }).max(min);
     let rate = |key, default| {
         volume
             .number(key)
@@ -63,9 +64,9 @@ pub(super) fn exposure(volume: &Entity) -> Exposure {
         .unwrap_or(1.0);
     Exposure {
         enabled,
-        min: min.min(max),
-        max: min.max(max),
-        speed_up: rate("exposurespeedup", 1.0),
+        min,
+        max,
+        speed_up: rate("exposurespeedup", 0.0),
         speed_down: rate("exposurespeeddown", 2.0),
         bias_scale: 1.0,
         compensation,

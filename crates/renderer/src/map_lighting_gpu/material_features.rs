@@ -208,8 +208,18 @@ pub(super) fn apply_surface_and_water_features(
             if let Some(ti) = gl.tint && let Some(v) = get_tex(ti, true) {
                 state.tex_layer1 = v;
             }
-            state.u.glass_params = [gl.opacity_range[0], gl.opacity_range[1], gl.roughness, 1.0];
-            state.u.glass_ior = [gl.index_of_refraction, 0.0, 0.0, 0.0];
+            state.u.glass_params = [
+                gl.opacity_range[0],
+                gl.opacity_range[1],
+                gl.refract_min_roughness,
+                1.0,
+            ];
+            state.u.glass_options = [
+                gl.model_tint_amount,
+                f32::from(gl.opaque_cubemap_refraction),
+                f32::from(gl.fog_enabled),
+                0.0,
+            ];
         }
 
         // Interior Parallax Windows
@@ -289,6 +299,8 @@ pub(super) fn apply_surface_and_water_features(
             state.u.wet_sediment = [wet.sediment_tint[0], wet.sediment_tint[1], wet.sediment_tint[2], wet.sediment_opacity];
             state.u.wet_puddle = [wet.puddle_strength, wet.puddle_softness, wet.puddle_roughness, wet.sheen_strength];
             state.u.wet_rain = [wet.rain_strength, wet.ripple_strength, wet.edge_spread, wet.edge_strength];
+            // `S_USE_NEW_BLENDING=1` blend wetness (`w10a_env_blend_vrf.vfx:567,1073,1085,1090`).
+            state.u.wet_blend = [wet.puddle_height, wet.edge_softness, wet.horizontal_tolerance, wet.underlying_height_influence];
         }
 
         // Water (`csgo_water_fancy` / `csgo_water` flow)
@@ -311,7 +323,8 @@ pub(super) fn apply_surface_and_water_features(
             state.u.water_column = [wat.depth, wat.max_depth, wat.fog_strength, wat.decay_strength];
             state.u.water_fog = [wat.fog_color[0], wat.fog_color[1], wat.fog_color[2], wat.fog_shadow_strength];
             state.u.water_decay = [wat.decay_color[0], wat.decay_color[1], wat.decay_color[2], wat.darkening];
-            state.u.water_waves0 = [wat.wave_scale[0], wat.wave_scale[1], wat.direction.to_radians(), wat.speed];
+            // csgo_water_fancy passes the VMAT direction directly to sin/cos.
+            state.u.water_waves0 = [wat.wave_scale[0], wat.wave_scale[1], wat.direction, wat.speed];
             state.u.water_waves1 = [f32::from(wat.iterations), wat.sharpness, wat.normal_strength, wat.phase_offset];
             state.u.water_glint = [wat.reflectance, wat.fresnel_exponent, wat.specular_power, wat.refraction_limit.unwrap_or(1.0)];
             state.u.water_rough = [wat.roughness[0], wat.roughness[1], 1.0, 1.0];
@@ -327,10 +340,14 @@ pub(super) fn apply_surface_and_water_features(
                         0.0,
                     ];
                     if f.triplanar_caustics { state.flags1 |= 1024; }
-                    if let Some(ssr) = f.ssr {
+                    if let Some(ssr) = f.ssr
+                        && let Some(blue_noise) = get_tex(ssr.blue_noise, false)
+                    {
+                        state.tex_layer2 = blue_noise;
                         state.flags1 |= 256;
                         state.u.water_ssr = [f32::from(ssr.steps), ssr.step_size, ssr.thickness, ssr.brightness];
-                        state.u.water_ssr_ext = [ssr.jitter, ssr.boost_threshold, ssr.boost, 0.0];
+                        state.u.water_ssr_ext = [ssr.jitter, ssr.boost_threshold, ssr.boost, f.reflection_distance_effect];
+                        state.u.water_flow0[3] = wat.plane_offset;
                     }
                 }
                 NativeWaterShader::Flow(fl) => {
@@ -427,7 +444,7 @@ pub(super) fn pixel_probe_gate(i: PixelProbeInputs) -> bool {
 pub(super) fn resolve_draw_bucket(mat: &NativeMaterial) -> ExtendedDrawBucket {
     if mat.water.is_some() || mat.is_water {
         ExtendedDrawBucket::Water
-    } else if mat.glass.is_some() {
+    } else if mat.glass.is_some_and(|glass| !glass.opaque_cubemap_refraction) {
         ExtendedDrawBucket::Glass
     } else {
         match mat.alpha {

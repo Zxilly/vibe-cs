@@ -65,8 +65,7 @@ pub(super) struct PostTargets {
     pub(super) bloom_up_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
     /// Cached external-view bind groups (rebuilt only when referenced TextureViews or flags change).
     pub(super) expo_hist_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
-    pub(super) bloom_thresh_bg_cache: [Option<(wgpu::TextureView, wgpu::TextureView, bool, wgpu::BindGroup)>; 2],
-    pub(super) fire_bloom_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
+    pub(super) bloom_thresh_bg_cache: [Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>; 2],
     pub(super) comp_g0_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) comp_g1_bg_cache: [Option<(bool, wgpu::BindGroup)>; 2],
     pub(super) fsr1_easu_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
@@ -127,6 +126,7 @@ impl PostProcessStack {
                 entries: &[
                     wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 4, resource: self.expo_hist_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 5, resource: self.expo_target_history.as_entire_binding() },
                     wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[src_idx].view) },
                 ],
             })
@@ -201,7 +201,6 @@ impl PostProcessStack {
             bloom_up_bgs,
             expo_hist_bg_cache: None,
             bloom_thresh_bg_cache: [None, None],
-            fire_bloom_bg_cache: None,
             comp_g0_bg_cache: None,
             comp_g1_bg_cache: [None, None],
             fsr1_easu_bg_cache: None,

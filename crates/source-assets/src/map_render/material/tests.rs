@@ -117,3 +117,50 @@ fn extracts_material_effects_from_installed_vpk() {
     has_texture(&water.debris_normal_texture, &[&anubis, &game]);
     println!("{path}: {water:?}");
 }
+
+#[test]
+fn generic_response_reads_compiled_specular_flags_and_vertexlit_ao_scale() {
+    let lane = |name: &str, field: &str, value| {
+        Kv3Value::Object(
+            [
+                (String::from("m_name"), Kv3Value::String(name.into())),
+                (field.into(), value),
+            ]
+            .into(),
+        )
+    };
+    let read = |shader: &str| {
+        let data = Kv3Value::Object(
+            [
+                ("m_shaderName".into(), Kv3Value::String(format!("{shader}.vfx"))),
+                (
+                    "m_textureParams".into(),
+                    Kv3Value::Array(vec![lane(
+                        "g_tColor",
+                        "m_pValue",
+                        Kv3Value::String("materials/fixture.vtex".into()),
+                    )]),
+                ),
+                (
+                    "m_intParams".into(),
+                    Kv3Value::Array(vec![lane("F_SPECULAR_INDIRECT", "m_nValue", Kv3Value::Integer(1))]),
+                ),
+                (
+                    "m_floatParams".into(),
+                    Kv3Value::Array(vec![lane("g_flAmbientOcclusionScale", "m_flValue", Kv3Value::Float(0.5))]),
+                ),
+            ]
+            .into(),
+        );
+        let crate::material::ResolvedMaterial::Surface(surface) =
+            crate::material::resolve("materials/fixture.vmat", Some(&data)).unwrap()
+        else {
+            panic!("expected a surface");
+        };
+        response(&data, &surface)
+    };
+    let vertexlit = read("csgo_vertexlitgeneric");
+    assert_eq!(vertexlit.specular, [false, true]);
+    assert!((vertexlit.ambient_occlusion_scale - 0.5).abs() < f32::EPSILON);
+    assert!(read("csgo_lightmappedgeneric").ambient_occlusion_scale.abs() < f32::EPSILON);
+}

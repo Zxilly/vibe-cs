@@ -299,6 +299,14 @@ fn glass_draws_its_dust_and_black_surfaces_need_no_texture() {
     assert_eq!(glass.color_texture.as_deref(), Some("dust.vtex"));
     assert_eq!(glass.alpha, AlphaMode::Blend);
 
+    let cubemap_glass = Fixture {
+        ints: vec![("F_OPAQUE_CUBEMAP_REFRACTION", 1)],
+        textures: vec![("g_tGlassDust", "dust.vtex")],
+        ..Fixture::default()
+    }
+    .surface("csgo_glass");
+    assert_eq!(cubemap_glass.alpha, AlphaMode::Opaque);
+
     let black = Fixture::default().surface("csgo_black_unlit");
     assert_eq!(black.color_texture, None);
     assert_eq!(black.tint.map(f32::to_bits), [0; 3]);

@@ -11,7 +11,7 @@ use super::*;
 use vibe_cs_source_assets::{NativeActorBone, NativeActorDraw};
 
 #[test]
-fn compiles_actor_pbr_and_viewmodel_shadow_pipelines_on_vulkan() {
+fn compiles_actor_and_viewmodel_pipelines_on_vulkan() {
     let gpu = GpuContext::new(None).expect("headless GPU context");
     let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
     let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -31,7 +31,7 @@ fn compiles_actor_pbr_and_viewmodel_shadow_pipelines_on_vulkan() {
     let err = crate::gpu::pollster_block_on(scope.pop());
     assert!(err.is_none(), "actor_pbr.wgsl validation error: {err:?}");
     let pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
-    // Verify all 9 color variants + depth-only shadow pipeline compiled cleanly.
+    // Verify the color variants compiled cleanly.
     let v = pipelines.variant(gpu.sample_count);
     let _ = (
         &v.opaque_front,
@@ -43,7 +43,6 @@ fn compiles_actor_pbr_and_viewmodel_shadow_pipelines_on_vulkan() {
         &v.additive_front,
         &v.additive_double,
         &v.additive_left_hand,
-        &pipelines.shadow_depth_double,
     );
 }
 
@@ -78,6 +77,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
         tangents: Vec::new(),
         uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
         uvs2: vec![[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]],
+        sss_curvatures: vec![None; 3],
         joints: vec![[0; 4]; 3],
         weights: vec![[255, 0, 0, 0]; 3],
         indices: vec![0, 1, 2],
@@ -101,6 +101,8 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
             anisotropic_gloss: None,
             spherical_anisotropy: None,
             hair: false,
+            hair_gloss: [0.0; 3],
+            hair_mask: None,
             pearlescent_scale: 0.0,
             eyeballs: None,
             distance_contrast: Some([0.4, 0.4, 0.4, 1.0]),
@@ -178,7 +180,7 @@ fn actor_uniform_layouts_and_sticker_finish_gpu_packing_match_wgsl_contract() {
     use std::mem::{offset_of, size_of};
     use vibe_cs_source_assets::{NativeModelRole, NativeStickerFinish, NativeStickerFinishKind};
 
-    assert_eq!(size_of::<ActorPbrFrameUniforms>(), 320);
+    assert_eq!(size_of::<ActorPbrFrameUniforms>(), 256);
     assert_eq!(
         offset_of!(ActorPbrFrameUniforms, mip_bias),
         offset_of!(ActorPbrFrameUniforms, ground_color) + 12
@@ -453,7 +455,7 @@ fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
         src.contains("albedo * pow(max(1.0 - metalness, 0.0), max(mat.surface_params.w, 0.01))")
     );
     assert!(src.contains("min(sqrt(max(albedo, vec3<f32>(0.0))) * 0.667, vec3<f32>(1.0))"));
-    assert!(src.contains("dielectric = mix(vec3<f32>(0.04), sheen, cloth);"));
+    assert!(src.contains("dielectric = mix(vec3<f32>(select(0.04, hair_dielectric, is_hair)), sheen, cloth);"));
     // envmap.slang:83-99 normalisation replaces the 0.12..2.5 / viewmodel 3.0 luminance clamps.
     assert!(src.contains(
         "fn env_map_normalization(roughness: f32, baked_luma: f32, irradiance: vec3<f32>) -> f32"
@@ -465,17 +467,13 @@ fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
     );
     assert!(!src.contains("0.12, 2.5"));
     assert!(!src.contains("let max_gain = mix(1.0, 3.0"));
-    // lighting.slang:983,985-992 specular occlusion, shared by weapons and characters.
-    assert!(src.contains("pow(clamp(ndotv, 0.0, 1.0) + ao, r * r) - 1.0 + ao"));
-    assert!(src.contains("indirect = indirect + indirect_fresnel * radiance * spec_occlusion;"));
-    assert_eq!(
-        src.matches("compute_specular_ao(ndotv, indirect_ao, roughness)")
-            .count(),
-        1
-    );
+    // Env specular AO is plain `_13436` (w9c1_csgo_character_vrf.vfx:2347 / weapon :2256).
+    assert!(src.contains("indirect = indirect + indirect_fresnel * radiance * indirect_ao;"));
+    assert!(!src.contains("compute_specular_ao"));
     // pbr.slang:461-479 + :297: one direct split, no (1 - F) on diffuse, no AO on sun specular.
-    let direct = "direct = (base_diffuse * diffuse_sun + fresnel * ndf_vis * ndotl) * sun_energy;";
+    let direct = "direct = base_diffuse * diffuse_sun * sun_energy * sun_horizon;";
     assert_eq!(src.matches(direct).count(), 1);
+    assert!(src.contains("direct_spec = spec_lobe * sun_energy * sun_horizon;"));
     assert!(!src.contains("(vec3<f32>(1.0) - fresnel) * diffuse_sun"));
     assert!(!src.contains("fresnel * ndf_vis * ndotl * ao"));
     // pbr.slang:379-387 skin falloff remap; official csgo_character g_bClothShading lobe with NoL

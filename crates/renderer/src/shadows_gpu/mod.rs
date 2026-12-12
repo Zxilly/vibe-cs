@@ -12,7 +12,7 @@
 //!   sun direction into a 48 × 48 × 16 Rg8Unorm tile array (preserving HE blast cavities and
 //!   bullet tunnels), with a clean 16-sphere analytic chord fallback and zero double-occlusion
 //!   with the sun CSM cascades.
-//! - **4-Slot Dynamic Combat Point Lights**: GPU uniforms for transient muzzle flashes, planted C4
+//! - **4-Slot Dynamic Combat Point Lights**: GPU uniforms for planted C4
 //!   LED pulses, molotov/incendiary fire glow, and HE detonation flashes with smooth quadratic
 //!   falloff.
 //!
@@ -34,6 +34,8 @@ mod smoke_shadows;
 mod sun_csm;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_muzzle;
 #[cfg(test)]
 mod tests_smoke;
 #[cfg(test)]

@@ -101,7 +101,6 @@ pub(super) fn emit_combat_events(
                         || lower.contains("elite")
                         || lower.contains("cz75a");
                     combat_input.fire_events.push(FireEvent {
-                        world_light: !is_pov_shooter,
                         is_pov_shooter,
                         weapon: wname.to_owned(),
                         muzzle_pos_world,

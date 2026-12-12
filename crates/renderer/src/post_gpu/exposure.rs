@@ -74,7 +74,7 @@ impl PostProcessStack {
         let use_auto_exposure = inputs.exposure.enabled && inputs.exposure.max > inputs.exposure.min;
         let user_bias = inputs.quality.exposure_bias.clamp(0.1, 8.0);
         let map_bias_scale = inputs.exposure.bias_scale.max(1e-4);
-        // Apply user exposure_bias once through bias_scale while keeping tone_range.y fixed at 2.8 (P2-2).
+        // Apply the user exposure bias once, before the fixed shader curve factor.
         let bias_scale = map_bias_scale * user_bias;
         let fixed_exposure = inputs.tonemap.scale / (ENGINE_EXPOSURE_FACTOR * map_bias_scale);
         let active_expo_idx = if use_auto_exposure {
@@ -82,43 +82,16 @@ impl PostProcessStack {
             let src_idx = self.expo_history_index;
             let dst_idx = 1 - src_idx;
 
-            let (bounded, m_bounds, m_bias) = match inputs.exposure.metering {
-                Some(m) => {
-                    let sh = m.min_shadow_lum >= 0.0 && m.max_shadow_lum > m.min_shadow_lum;
-                    let hi = m.min_highlight_lum >= 0.0 && m.max_highlight_lum > m.min_highlight_lum;
-                    (
-                        sh || hi,
-                        [
-                            if sh { m.max_shadow_lum } else { 0.0 },
-                            if sh { 1.0 / (m.max_shadow_lum - m.min_shadow_lum) } else { 0.0 },
-                            if hi { m.min_highlight_lum } else { 0.0 },
-                            if hi { 1.0 / (m.max_highlight_lum - m.min_highlight_lum) } else { 0.0 },
-                        ],
-                        [
-                            if sh { m.exposure_bias_shadows } else { 0.0 },
-                            if hi { m.exposure_bias_highlights } else { 0.0 },
-                        ],
-                    )
-                }
-                None => (false, [0.0; 4], [0.0; 2]),
-            };
-
             let expo_u = ExposureUniforms {
-                metering_bounds: m_bounds,
-                metering_flags: [
-                    m_bias[0],
-                    m_bias[1],
-                    if bounded { 1.0 } else { 0.0 },
-                    if reset { 1.0 } else { 0.0 },
-                ],
+                reset_history: [f32::from(u8::from(reset)), 0.0, 0.0, 0.0],
                 adapt_params: [
-                    inputs.exposure.min.max(1e-4),
-                    inputs.exposure.max.max(inputs.exposure.min + 1e-4),
-                    inputs.exposure.speed_up.max(0.0),
-                    inputs.exposure.speed_down.max(0.0),
+                    inputs.exposure.min,
+                    inputs.exposure.max,
+                    inputs.exposure.speed_up,
+                    inputs.exposure.speed_down,
                 ],
                 frame_params: [
-                    inputs.exposure.compensation.max(1e-4),
+                    inputs.exposure.compensation,
                     if reset { 0.0 } else { inputs.dt_seconds.max(0.0) },
                     0.0,
                     0.0,
@@ -159,6 +132,7 @@ impl PostProcessStack {
             self.expo_initialized = true;
             dst_idx
         } else {
+            self.expo_initialized = false;
             self.expo_history_index
         };
 

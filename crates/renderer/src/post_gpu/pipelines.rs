@@ -56,14 +56,9 @@ impl PostProcessStack {
             source: wgpu::ShaderSource::Wgsl(prepend_depth_helpers(1, true, sao_body).into()),
         });
 
-        let bloom_body = include_str!("../shaders/bloom.wgsl");
-        let bloom_single_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("bloom-single-shader"),
-            source: wgpu::ShaderSource::Wgsl(prepend_depth_helpers(5, false, bloom_body).into()),
-        });
-        let bloom_msaa_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("bloom-msaa-shader"),
-            source: wgpu::ShaderSource::Wgsl(prepend_depth_helpers(5, true, bloom_body).into()),
+        let bloom_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("bloom-shader"),
+            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/bloom.wgsl").into()),
         });
 
         let expo_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -84,10 +79,8 @@ impl PostProcessStack {
             sao_est_single_bgl,
             sao_est_msaa_bgl,
             sao_blur_bgl,
-            bloom_single_bgl,
-            bloom_msaa_bgl,
+            bloom_thresh_bgl,
             bloom_filter_bgl,
-            fire_bloom_bgl,
             expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
@@ -134,21 +127,12 @@ impl PostProcessStack {
             wgpu::TextureFormat::Rg16Float,
         );
 
-        let bloom_thresh_single_pipe = create_fs_pipeline(
+        let bloom_thresh_pipe = create_fs_pipeline(
             device,
             cache,
             "bloom-thresh-single-pipe",
-            &[Some(&bloom_single_bgl)],
-            &bloom_single_mod,
-            "fs_threshold",
-            HDR_FORMAT,
-        );
-        let bloom_thresh_msaa_pipe = create_fs_pipeline(
-            device,
-            cache,
-            "bloom-thresh-msaa-pipe",
-            &[Some(&bloom_msaa_bgl)],
-            &bloom_msaa_mod,
+            &[Some(&bloom_thresh_bgl)],
+            &bloom_mod,
             "fs_threshold",
             HDR_FORMAT,
         );
@@ -157,7 +141,7 @@ impl PostProcessStack {
             cache,
             "bloom-down-pipe",
             &[Some(&bloom_filter_bgl)],
-            &bloom_single_mod,
+            &bloom_mod,
             "fs_downsample",
             HDR_FORMAT,
         );
@@ -166,7 +150,7 @@ impl PostProcessStack {
             cache,
             "bloom-blur-pipe",
             &[Some(&bloom_filter_bgl)],
-            &bloom_single_mod,
+            &bloom_mod,
             "fs_blur",
             HDR_FORMAT,
         );
@@ -175,7 +159,7 @@ impl PostProcessStack {
             cache,
             "bloom-tent-pipe",
             &[Some(&bloom_filter_bgl)],
-            &bloom_single_mod,
+            &bloom_mod,
             "fs_upsample_tent",
             HDR_FORMAT,
         );
@@ -184,54 +168,10 @@ impl PostProcessStack {
             cache,
             "bloom-final-pipe",
             &[Some(&bloom_filter_bgl)],
-            &bloom_single_mod,
+            &bloom_mod,
             "fs_upsample_final",
             HDR_FORMAT,
         );
-        let fire_bloom_add_pipe = {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("fire-bloom-add-pl"),
-                bind_group_layouts: &[Some(&fire_bloom_bgl)],
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("fire-bloom-add-pipe"),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &post_mod,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &post_mod,
-                    entry_point: Some("fs_add_fire_bloom"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: HDR_FORMAT,
-                        blend: Some(wgpu::BlendState {
-                            color: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::One,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                            alpha: wgpu::BlendComponent {
-                                src_factor: wgpu::BlendFactor::Zero,
-                                dst_factor: wgpu::BlendFactor::One,
-                                operation: wgpu::BlendOperation::Add,
-                            },
-                        }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache,
-            })
-        };
-
         let expo_hist_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("expo-hist-pl"),
             bind_group_layouts: &[Some(&expo_hist_bgl)],
@@ -316,6 +256,13 @@ impl PostProcessStack {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+        // Ten target samples and their valid count (scenesystem.dll RVA 0x18d50a).
+        let expo_target_history = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("expo-target-history"),
+            size: 11 * 4,
+            usage: wgpu::BufferUsages::STORAGE,
+            mapped_at_creation: false,
+        });
         let expo_buf = make_ubo("expo-ubo", bytemuck::bytes_of(&zero_expo));
         let fsr1_buf = make_ubo("fsr1-ubo", bytemuck::bytes_of(&zero_fsr));
         let post_g0_buf = make_ubo("post-g0-ubo", bytemuck::bytes_of(&zero_post));
@@ -336,10 +283,8 @@ impl PostProcessStack {
             sao_est_single_bgl,
             sao_est_msaa_bgl,
             sao_blur_bgl,
-            bloom_single_bgl,
-            bloom_msaa_bgl,
+            bloom_thresh_bgl,
             bloom_filter_bgl,
-            fire_bloom_bgl,
             expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
@@ -349,13 +294,11 @@ impl PostProcessStack {
             sao_est_msaa_pipe,
             sao_blur_h_pipe,
             sao_blur_v_pipe,
-            bloom_thresh_single_pipe,
-            bloom_thresh_msaa_pipe,
+            bloom_thresh_pipe,
             bloom_down_pipe,
             bloom_blur_pipe,
             bloom_tent_pipe,
             bloom_final_pipe,
-            fire_bloom_add_pipe,
             expo_hist_pipe,
             expo_adapt_pipe,
             fsr1_easu_pipe,
@@ -369,14 +312,13 @@ impl PostProcessStack {
             bloom_up_bufs,
             expo_buf,
             expo_hist_buf,
+            expo_target_history,
             fsr1_buf,
             fsr3: None,
             fsr3_frame: None,
             fsr3_force_reset: true,
             post_g0_buf,
             comp_g1_buf,
-            grain_time: 0.0,
-            dither_strength: 1.0,
             cmaa2: super::cmaa2::Cmaa2Pass::new(device, output_format),
             sao_targets: Default::default(),
             targets: None,

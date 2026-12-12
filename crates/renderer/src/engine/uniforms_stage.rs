@@ -119,13 +119,13 @@ impl NativeSceneEngine {
                     wind_dir_src[0],
                     wind_dir_src[1],
                 ],
-                wind_dir_extra: [wind_dir_src[2], a2c_flag, mip_bias, 0.0],
+                wind_dir_extra: [wind_dir_src[2], a2c_flag, mip_bias, lighting.sun_min_roughness],
             };
             let main_u = make_full_frame(0.0);
             self.gpu
                 .queue
                 .write_buffer(&map.frame_uniform_buf, 0, bytemuck::bytes_of(&main_u));
-            if map.has_water || map.has_glass {
+            if map.has_water {
                 let water_u = make_full_frame(1.0);
                 self.gpu.queue.write_buffer(
                     &map.water_frame_uniform_buf,
@@ -164,18 +164,7 @@ impl NativeSceneEngine {
                     lu.grad_fog_height[2],
                     map.sky_horizon_fog_dist,
                 ],
-                grad_fog_color: [
-                    lu.grad_fog_color[0],
-                    lu.grad_fog_color[1],
-                    lu.grad_fog_color[2],
-                    lu.wet_extra[1],
-                ],
-                cube_fog: lu.cube_fog,
-                cube_fog_height: lu.cube_fog_height,
-                cube_fog_intensity: lu.cube_fog_intensity,
-                fog_cube_r0: lu.fog_cube_r0,
-                fog_cube_r1: lu.fog_cube_r1,
-                fog_cube_r2: lu.fog_cube_r2,
+                grad_fog_color: lu.grad_fog_color,
             };
             self.gpu
                 .queue
@@ -211,7 +200,7 @@ impl NativeSceneEngine {
                     ],
                     opaque_info: [render_w as f32, render_h as f32, 4.0, 24_000.0],
                     opaque_flags: [0.0, wind_speed, wind_dir_src[0], wind_dir_src[1]],
-                    wind_dir_extra: [wind_dir_src[2], a2c_flag, mip_bias, 0.0],
+                    wind_dir_extra: [wind_dir_src[2], a2c_flag, mip_bias, lighting.sun_min_roughness],
                 };
                 self.gpu.queue.write_buffer(
                     &map.sky_frame_uniform_buf,
@@ -232,11 +221,9 @@ impl NativeSceneEngine {
                 if let Some(ropes) = &map.sky_ambient_ropes {
                     ropes.update(
                         &self.gpu.queue,
-                        sky_vp,
                         sky_view,
                         cam.proj,
                         sky_eye,
-                        elapsed_sec,
                         aperture.vp_w as f32,
                         aperture.vp_h as f32,
                         // 3D-skybox cables are lit by the skybox's own sun.
@@ -251,11 +238,9 @@ impl NativeSceneEngine {
             if let Some(ropes) = &map.ambient_ropes {
                 ropes.update(
                     &self.gpu.queue,
-                    cam.view_proj,
                     cam.view,
                     cam.proj,
                     cam.eye,
-                    elapsed_sec,
                     aperture.vp_w as f32,
                     aperture.vp_h as f32,
                     map.sun_dir,
@@ -271,16 +256,15 @@ impl NativeSceneEngine {
 
         let actor_frame_u = ActorPbrFrameUniforms {
             view_proj: cam.view_proj.to_cols_array_2d(),
-            viewmodel_sun_matrix: Mat4::IDENTITY.to_cols_array_2d(),
             viewmodel_to_world: Mat4::IDENTITY.to_cols_array_2d(),
             eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
-            sun_dir: [lighting.sun_dir.x, lighting.sun_dir.y, lighting.sun_dir.z, 0.0],
-            sun_color: [
-                lighting.sun_color.x,
-                lighting.sun_color.y,
-                lighting.sun_color.z,
-                0.001,
+            sun_dir: [
+                lighting.sun_dir.x,
+                lighting.sun_dir.y,
+                lighting.sun_dir.z,
+                lighting.sun_min_roughness,
             ],
+            sun_color: [lighting.sun_color.x, lighting.sun_color.y, lighting.sun_color.z, 0.0],
             sky_color: [
                 lighting.sky_color.x,
                 lighting.sky_color.y,
@@ -445,7 +429,7 @@ impl NativeSceneEngine {
         // Cache water frame bind group on the viewport session (rebuilt only on resize or map load).
         let mut has_water_bg = false;
         if let Some(map) = &self.map
-            && (map.has_water || map.has_glass)
+            && map.has_water
         {
             let map_gen = self.map_generation;
             let session = self.sessions.get_mut(viewport_id).expect("session exists");

@@ -112,6 +112,14 @@ pub(super) fn create_actor_material_bind_group(
                 binding: 19,
                 resource: wgpu::BindingResource::TextureView(&views.detail),
             },
+            wgpu::BindGroupEntry {
+                binding: 20,
+                resource: wgpu::BindingResource::Sampler(&pipelines.eye_mirror_sampler),
+            },
+            wgpu::BindGroupEntry {
+                binding: 21,
+                resource: wgpu::BindingResource::Sampler(&pipelines.sss_mask_sampler),
+            },
         ],
     })
 }

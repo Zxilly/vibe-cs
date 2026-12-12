@@ -2,7 +2,7 @@
 //!
 //! Owns the single production pipeline set for:
 //! - Full Source 2 map shading, 3D skybox effects, and ambient ropes (`MapFullPipelines`)
-//! - Full Source 2 character/weapon PBR + viewmodel self-shadow (`ActorPbrPipelines`)
+//! - Full Source 2 character/weapon and viewmodel PBR (`ActorPbrPipelines`)
 //! - Shared `@group(3)` dynamic shadow sampling layout (`create_shadow_sample_bgl`)
 //! - 2D BC6H sky backdrop (`sky.wgsl`), dynamic overlay primitives (`primitives.wgsl`), and
 //!   opaque-depth copy for water refraction/SSR.
@@ -128,16 +128,6 @@ impl PipelineSet {
                     binding: 2,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::Cube,
-                        multisampled: false,
-                    },
                     count: None,
                 },
             ],

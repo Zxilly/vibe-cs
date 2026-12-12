@@ -2,12 +2,16 @@
 //
 // Wave 9B-5/9B-6: per-sample body is a direct transcription of the official CS2 `smoke_volume`
 // pixel shader (scratch/w9a_smoke_volume_vrf.vfx, mapped in official_cs2_shader_truth.md):
-// - march bounds: entry +6.0 (vfx:289), depth -2.0 (vfx:314), 4-unit steps (vfx:372).
+// - march bounds: union AABB slab test, entry +6.0 (vfx:270-289), depth -2.0 (vfx:314-321);
+//   fixed-count march N = int(max(2, len*0.25)), step = delta/(N-1), no jitter (vfx:372-380, 903-905).
 // - bullet tunnels + cached ray state (vfx:407-559), TexA density/opacity (vfx:560-588).
 // - HE carve (vfx:594-692), 2-octave Worley 2.3/6.0 (vfx:694-817), dissolve (vfx:818-840).
 // - sun/LPV term (vfx:842-853), tint + HE tone + alpha (vfx:854-857), front-to-back over
 //   compositing (vfx:858), 0.991 opaque stop (vfx:864) and 1e-5 discard (vfx:923).
-// Remaining non-official structure: multi-cloud interval skipping + blue-noise start jitter (9B-5).
+// Wave 10C: 9B-5 multi-cloud interval skipping + blue-noise start jitter deleted. The smoke_volume PS
+// (source of this body) has no jitter. The smoke_volume_cs D_SMOKE_NEW_VISUALS variants do jitter
+// (w10c_smoke_volume_cs_vrf.vfx:125709) but scale it by engine globals g_flRayStepLength and
+// g_flSmokeNoiseStrength, whose values are not in the shader, so it is not ported (no invented constants).
 
 const MAX_CLOUDS: u32 = 8u;
 const MAX_BLAST_HOLES: u32 = 5u;
@@ -19,11 +23,8 @@ const SMOKE_ENTRY_OFFSET: f32 = 6.0;
 const SMOKE_DEPTH_BIAS: f32 = 2.0;
 const SMOKE_SPAN: f32 = 640.0; // 32 cells * 20 units
 const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 border on each side
-// Wave 9B-5 exact (vfx:372): N = max(2, len * 0.25) is uncapped; the bound below is the
-// longest chord of one 640^3 volume: ceil(640 * sqrt(3) * 0.25 = 277.1) = 278, so it never truncates.
-const MAX_STEPS: u32 = 278u;
-// Wave 9B-5 exact (vfx:372-373): step = len / (N - 1) with N = len * 0.25 -> 4 world units.
-const BASE_STEP_SIZE: f32 = 4.0;
+// Wave 10C exact (vfx:372-374): N = int(max(2.0, len * 0.25)) (uncapped), step = delta / (N - 1).
+const STEPS_PER_UNIT: f32 = 0.25;
 // Early ray termination once transmittance < 0.005 (dense CS2 core reads 100% opaque).
 // Wave 9B-5 exact (vfx:864-867): `if (acc.w > 0.991) { acc.w = 1.0; break; }`.
 const OPAQUE_STOP_ALPHA: f32 = 0.991;
@@ -74,7 +75,6 @@ struct SmokeSceneBuffer {
 @group(0) @binding(1) var<uniform> scene: SmokeSceneBuffer;
 @group(0) @binding(2) var smoke_atlas_3d: texture_3d<f32>;
 @group(0) @binding(3) var smoke_noise_3d: texture_3d<f32>;
-@group(0) @binding(4) var blue_noise_2d: texture_2d<f32>;
 @group(0) @binding(5) var scene_depth: texture_depth_2d;
 @group(0) @binding(6) var linear_clamp: sampler;
 @group(0) @binding(7) var linear_repeat: sampler;
@@ -235,7 +235,7 @@ fn eval_bullets(pos: vec3<f32>, networked: bool, state_in: BulletState) -> Bulle
             tracer = (pow(1.0 - r, 64.0) * env) * 10.0; // vfx:526
         }
         if (tun.params.z > 0.0) { // vfx:534
-            let m = (1.0 - saturate(length(ap) * 0.015)) * env; // vfx:536
+            let m = (1.0 - saturate(length(ap) * 0.01)) * env; // vfx:536 (PS) / cs:1192: `length(pos - m9.xyz) * 0.01`
             st.glow = max(st.glow, max(m * m, tracer)); // vfx:537
         }
     }
@@ -270,6 +270,138 @@ fn eval_he(pos: vec3<f32>, smoke_age: f32, dist_to_end: f32, time: f32) -> HeSta
         }
     }
     return st;
+}
+
+// vfx:31447 `static const float2 _1470[4]` per-cascade 25-tap radius (verbatim, .xx).
+const SMOKE_CSM_KERNEL_RADIUS: array<f32, 4> = array<f32, 4>(0.004999999888241291046142578125, 0.0024999999441206455230712890625, 0.0003124999930150806903839111328125, 0.00015624999650754034519195556640625);
+// vfx:31448 `static const float2 _289[25]` 25-tap Poisson kernel (verbatim).
+const SMOKE_CSM_POISSON_25: array<vec2<f32>, 25> = array<vec2<f32>, 25>(
+    vec2<f32>(-0.9786980152130126953125, -0.088412098586559295654296875),
+    vec2<f32>(-0.841121017932891845703125, 0.52116501331329345703125),
+    vec2<f32>(-0.717459976673126220703125, -0.503220021724700927734375),
+    vec2<f32>(-0.702933013439178466796875, 0.90313398838043212890625),
+    vec2<f32>(-0.663197994232177734375, 0.1548199951648712158203125),
+    vec2<f32>(-0.495101988315582275390625, -0.2328869998455047607421875),
+    vec2<f32>(-0.3642379939556121826171875, -0.961790978908538818359375),
+    vec2<f32>(-0.3458659946918487548828125, -0.5643789768218994140625),
+    vec2<f32>(-0.3256630003452301025390625, 0.64037001132965087890625),
+    vec2<f32>(-0.18271400034427642822265625, 0.32132899761199951171875),
+    vec2<f32>(-0.142612993717193603515625, -0.0227362997829914093017578125),
+    vec2<f32>(-0.0564287006855010986328125, -0.3672899901866912841796875),
+    vec2<f32>(-0.01858579926192760467529296875, 0.91888201236724853515625),
+    vec2<f32>(0.0381787009537220001220703125, -0.728995978832244873046875),
+    vec2<f32>(0.16598999500274658203125, 0.093111999332904815673828125),
+    vec2<f32>(0.2536390125751495361328125, 0.71953499317169189453125),
+    vec2<f32>(0.3695490062236785888671875, -0.655018985271453857421875),
+    vec2<f32>(0.4236269891262054443359375, 0.4299750030040740966796875),
+    vec2<f32>(0.530746996402740478515625, -0.3649710118770599365234375),
+    vec2<f32>(0.566026985645294189453125, -0.940488994121551513671875),
+    vec2<f32>(0.639331996440887451171875, 0.02841269969940185546875),
+    vec2<f32>(0.65208899974822998046875, 0.669668018817901611328125),
+    vec2<f32>(0.773796975612640380859375, 0.345012009143829345703125),
+    vec2<f32>(0.96887099742889404296875, 0.84044897556304931640625),
+    vec2<f32>(0.991882026195526123046875, -0.65733802318572998046875),
+);
+
+// Wave 10C-2a: live ShadowSystem CSM on the smoke volume, transcribed from the official
+// smoke_volume_cs (w10c_smoke_volume_cs_vrf.vfx:32205-32385). Bindings come from the appended
+// shared `shadow_sample.wgsl` @group(3) module (forward-Z, LessEqual compare, so Valve's
+// `saturate(z + bias)` becomes `saturate(z - bias)`; the bias is the ShadowSystem constant bias).
+// Each tap = min(dynamic, static) cascade depth, exactly as `shadow_tap_sun_cascade`.
+fn smoke_csm_tap(uv: vec2<f32>, layer: i32, scale: f32, ref_z: f32) -> f32 {
+    let dyn_lit = textureSampleCompareLevel(shadow_sun_depth, shadow_cmp_sampler, uv * scale, layer, ref_z);
+    let static_lit = textureSampleCompareLevel(shadow_sun_static_depth, shadow_cmp_sampler, uv * scale, layer, ref_z);
+    return min(dyn_lit, static_lit);
+}
+
+fn smoke_csm_ref_z(uvz: vec3<f32>, c: i32) -> f32 {
+    // vfx:32241 `_7473 = m7 + g_flCSMDepthBiasX10`; vfx:32249 `saturate(_11806.z + _7473)`.
+    return saturate(uvz.z - SUN_CONSTANT_BIAS_TEXELS * max(shadow_u.sun_cascade_params[c].y, 1e-9));
+}
+
+// vfx:32246-32268 3x3 PCF: 4 corner taps (0/1 early-out), then corners*m0.w*4 + 4 axis taps*m1.x
+// + centre*m1.y. Offsets m2/m3 = +/- one cascade texel. The CPU weights m0.w/m1.x/m1.y are NOT in
+// the decompile; the 3x3 taps are weighted uniformly (SMOKE_CSM_PCF9_WEIGHT = 1/9).
+const SMOKE_CSM_PCF9_WEIGHT: f32 = 1.0 / 9.0;
+fn smoke_csm_pcf9(uvz: vec3<f32>, c: i32) -> f32 {
+    let params = shadow_u.sun_cascade_params[c];
+    let t = 1.0 / params.w;
+    let z = smoke_csm_ref_z(uvz, c);
+    let uv = uvz.xy;
+    let corners = dot(vec4<f32>(
+        smoke_csm_tap(uv + vec2<f32>(-t, -t), c, params.z, z),
+        smoke_csm_tap(uv + vec2<f32>(t, -t), c, params.z, z),
+        smoke_csm_tap(uv + vec2<f32>(-t, t), c, params.z, z),
+        smoke_csm_tap(uv + vec2<f32>(t, t), c, params.z, z),
+    ), vec4<f32>(0.25));
+    if (corners == 0.0 || corners == 1.0) {
+        return corners;
+    }
+    let axis = vec4<f32>(
+        smoke_csm_tap(uv + vec2<f32>(-t, 0.0), c, params.z, z),
+        smoke_csm_tap(uv + vec2<f32>(t, 0.0), c, params.z, z),
+        smoke_csm_tap(uv + vec2<f32>(0.0, t), c, params.z, z),
+        smoke_csm_tap(uv + vec2<f32>(0.0, -t), c, params.z, z),
+    );
+    return ((corners * (SMOKE_CSM_PCF9_WEIGHT * 4.0)) + dot(axis, vec4<f32>(SMOKE_CSM_PCF9_WEIGHT)))
+        + (smoke_csm_tap(uv, c, params.z, z) * SMOKE_CSM_PCF9_WEIGHT);
+}
+
+// vfx:32273-32322 dense-smoke 25-tap: `_289[i] * _1470[cascade] + uv`, taps outside [0,1] skipped,
+// sum * 0.04.
+fn smoke_csm_pcf25(uvz: vec3<f32>, c: i32) -> f32 {
+    let scale = shadow_u.sun_cascade_params[c].z;
+    let z = smoke_csm_ref_z(uvz, c);
+    var sum: f32 = 0.0;
+    for (var i: i32 = 0; i < 25; i = i + 1) {
+        let p = (SMOKE_CSM_POISSON_25[i] * SMOKE_CSM_KERNEL_RADIUS[c]) + uvz.xy;
+        if (p.x >= 0.0 && p.y >= 0.0 && p.x <= 1.0 && p.y <= 1.0) {
+            sum = sum + smoke_csm_tap(p, c, scale, z);
+        }
+    }
+    return sum * 0.039999999105930328369140625;
+}
+
+// vfx:32205-32385 `_13517`: cascade loop selects the first cascade whose projection lies inside
+// its extent (`max(abs(x), abs(y)) < m8[c]`, here the full [-1, 1] cascade extent of the
+// ShadowSystem world-to-texture matrix), edge fade `_20532` (ShadowSystem `shadow_coverage_fade`),
+// 9-tap when `m5.x < 0.6` else 25-tap, blend with the next cascade's 9-tap (or 1.0 on the last),
+// and `1.0` when no cascade ran / none contains the point (vfx:32376, 32385).
+fn smoke_csm_visibility(world_pos: vec3<f32>, opacity: f32) -> f32 {
+    let count = i32(shadow_u.sun_crossfade_counts.y + 0.5);
+    if (u32(shadow_u.sun_right_mode.w + 0.5) == 0u || count == 0) {
+        return 1.0;
+    }
+    var cascade: i32 = -1;
+    var uvz = vec3<f32>(0.0);
+    for (var c: i32 = 0; c < count; c = c + 1) {
+        let p = (shadow_u.sun_cascade_matrices[c] * vec4<f32>(world_pos, 1.0)).xyz;
+        let centered = (p.xy * 2.0) - vec2<f32>(1.0);
+        if (max(abs(centered.x), abs(centered.y)) < 1.0) {
+            cascade = c;
+            uvz = p;
+            break;
+        }
+    }
+    if (cascade < 0) {
+        return 1.0;
+    }
+    let edge_fade = saturate(shadow_coverage_fade(uvz));
+    var vis: f32;
+    if (opacity < 0.60000002384185791015625) {
+        vis = smoke_csm_pcf9(uvz, cascade);
+    } else {
+        vis = smoke_csm_pcf25(uvz, cascade);
+    }
+    if (edge_fade < 1.0) {
+        var next_vis: f32 = 1.0;
+        if (cascade < (count - 1)) {
+            let n = cascade + 1;
+            next_vis = smoke_csm_pcf9((shadow_u.sun_cascade_matrices[n] * vec4<f32>(world_pos, 1.0)).xyz, n);
+        }
+        vis = mix(next_vis, vis, edge_fade);
+    }
+    return vis;
 }
 
 @fragment
@@ -328,42 +460,27 @@ fn fs_main(in: VsOut) -> RayOut {
         select(1e6, 1.0 / rd.z, abs(rd.z) > 1e-6),
     );
 
-    // Intersect every active cloud once and compute union ray span [t_start, t_end].
-    var cloud_enter: array<f32, 8>;
-    var cloud_exit: array<f32, 8>;
-    var t_start: f32 = 1e9;
-    var t_end: f32 = 0.0;
+    // vfx:270-289: one slab test against the union smoke AABB (SmokeConstantBuffer m6/m7).
+    var u_min: vec3<f32> = vec3<f32>(1e9);
+    var u_max: vec3<f32> = vec3<f32>(-1e9);
     for (var i: u32 = 0u; i < cloud_count; i = i + 1u) {
         let c = scene.clouds[i];
-        cloud_enter[i] = 1e9;
-        cloud_exit[i] = 0.0;
         if (c.aabb_max.w <= 0.001) {
             continue;
         }
-        let hit = intersect_aabb(ro, inv_rd, c.aabb_min.xyz, c.aabb_max.xyz);
-        let c_first = max(hit.x, 0.0) + SMOKE_ENTRY_OFFSET; // vfx:289
-        let c_last = min(hit.y, opaque_t); // vfx:321 min(t_far, depth - 2.0)
-        if (c_last > c_first + 0.25) {
-            cloud_enter[i] = c_first;
-            cloud_exit[i] = c_last;
-            t_start = min(t_start, c_first);
-            t_end = max(t_end, c_last);
-        }
+        u_min = min(u_min, c.aabb_min.xyz);
+        u_max = max(u_max, c.aabb_max.xyz);
     }
-
-    if (t_end <= t_start + 0.25) {
+    let hit = intersect_aabb(ro, inv_rd, u_min, u_max);
+    let t_start = max(hit.x, 0.0) + SMOKE_ENTRY_OFFSET; // vfx:289
+    let t_end = min(hit.y, opaque_t); // vfx:314-321 min(t_far, depth - 2.0)
+    if (hit.x > hit.y || t_start > t_end) { // vfx:286-288, vfx:316-318 discards
         return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, linear_z, 0.0));
     }
-
-    // CS2 blue-noise spatiotemporal ray jitter (`SMOKE_RAY_CONFIG.jitter`).
-    let bn_dims = vec2<i32>(textureDimensions(blue_noise_2d, 0));
-    let bn_mask = max(bn_dims - vec2<i32>(1), vec2<i32>(0));
-    let bn_pix = vec2<i32>(half_pix.x & bn_mask.x, half_pix.y & bn_mask.y);
-    let blue_raw = textureLoad(blue_noise_2d, bn_pix, 0).r;
-    let blue = fract(blue_raw + f32(frame.counts.w) * 0.618034);
-    let jitter_offset = blue * 4.8 * (0.1 + clamp((t_start + 150.0) * 0.05, 0.0, 1.0) * 0.7);
-
-    var t: f32 = t_start + min(jitter_offset, BASE_STEP_SIZE);
+    // vfx:372-374: fixed sample count over [entry, exit]; positions advance by delta/(N-1) (vfx:903-905).
+    let step_count = u32(max(2.0, (t_end - t_start) * STEPS_PER_UNIT));
+    let step_len = (t_end - t_start) / f32(step_count - 1u);
+    var t: f32 = t_start;
 
     let time = frame.eye_pos.w; // SmokeConstantBuffer m15
     // PerViewLightingConstantBufferGpu m0 (sun dir in volume axes) / m1 (sun color, vfx:853 saturate).
@@ -380,26 +497,9 @@ fn fs_main(in: VsOut) -> RayOut {
     var first_hit_t: f32 = 1e9;
     var last_hit_t: f32 = 0.0;
 
-    for (var s: u32 = 0u; s < MAX_STEPS; s = s + 1u) {
-        if (t >= t_end || opaque) {
+    for (var s: u32 = 0u; s < step_count; s = s + 1u) {
+        if (opaque) {
             break;
-        }
-        var next_t: f32 = t_end;
-        var any_inside: bool = false;
-        for (var i: u32 = 0u; i < cloud_count; i = i + 1u) {
-            if (cloud_enter[i] > t) {
-                next_t = min(next_t, cloud_enter[i]);
-            } else if (cloud_exit[i] > t) {
-                any_inside = true;
-                next_t = min(next_t, min(cloud_exit[i], t + BASE_STEP_SIZE));
-            }
-        }
-        if (!any_inside) {
-            if (next_t <= t + 0.05) {
-                break;
-            }
-            t = next_t + min(jitter_offset, BASE_STEP_SIZE * 0.5);
-            continue;
         }
         let pos = ro + rd * t;
         // vfx:407-429: bullet state is re-evaluated every step for the first 16 steps, then every 16th.
@@ -409,10 +509,10 @@ fn fs_main(in: VsOut) -> RayOut {
         }
 
         for (var i: u32 = 0u; i < cloud_count; i = i + 1u) {
-            if (t < cloud_enter[i] || t >= cloud_exit[i]) {
+            let c = scene.clouds[i];
+            if (c.aabb_max.w <= 0.001 || any(pos < c.aabb_min.xyz) || any(pos > c.aabb_max.xyz)) {
                 continue;
             }
-            let c = scene.clouds[i];
             if (bullet_count > 0u && !bullet_cached) { // vfx:482-554
                 bullet = eval_bullets(pos, c.light_flags.y > 0.5, bullet);
                 bullet_cached = true;
@@ -450,7 +550,17 @@ fn fs_main(in: VsOut) -> RayOut {
                 }
             }
             let sun = pow(saturate((dot(normalize(uvw - vec3<f32>(0.5)), src_sun) * 0.8) + 0.2), 2.0); // vfx:842
-            let sun_vis = select(sun, sun * lpv.w, sun > 0.0); // vfx:845-851
+            // w10c_smoke_volume_cs_vrf.vfx:32198-32398: _22438 = sun * lpv.w; if > 0 multiply by the
+            // live CSM term _13517 sampled at the HE-displaced position _13734 (`he.pos`).
+            var sun_vis = sun; // _11659
+            if (sun > 0.0) {
+                let sun_lpv = sun * lpv.w; // _22438
+                var csm_vis: f32 = 1.0; // _13517
+                if (sun_lpv > 0.0) {
+                    csm_vis = smoke_csm_visibility(he.pos, c.aabb_max.w);
+                }
+                sun_vis = sun_lpv * csm_vis; // _12506
+            }
             let lit = (((lpv.xyz * (1.0 - d)) * 0.5) + (sun_rgb * (sun_vis * (1.0 - bullet.hole)))) * noise; // vfx:853
             let tinted = lit * c.dye_color.rgb; // vfx:854
             let toned = mix(lit, tinted * (dot(lit, LUMA) / dot(tinted + vec3<f32>(0.001), LUMA)), vec3<f32>(0.5 * (1.0 - c.light_flags.w))); // vfx:855
@@ -465,7 +575,7 @@ fn fs_main(in: VsOut) -> RayOut {
                 break;
             }
         }
-        t = max(next_t, t + 0.25);
+        t = t + step_len; // vfx:903-905
     }
 
     if (acc.w < 9.9999997e-06) { // vfx:923

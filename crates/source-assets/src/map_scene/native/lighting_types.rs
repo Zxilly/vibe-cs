@@ -15,11 +15,12 @@ pub struct NativeLightmap {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeTonemap {
-    pub p: f32,
-    pub q: f32,
-    pub r: f32,
-    pub s: f32,
-    pub u: f32,
+    pub shoulder: f32,
+    pub linear_strength: f32,
+    pub linear_angle: f32,
+    pub toe_strength: f32,
+    pub toe_num: f32,
+    pub toe_den: f32,
     pub scale: f32,
     pub white: f32,
     pub gain: f32,
@@ -29,6 +30,7 @@ pub struct NativeTonemap {
 pub struct NativeSunShadow {
     pub cast_shadows: bool,
     pub angular_diameter: f32,
+    pub min_roughness: f32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

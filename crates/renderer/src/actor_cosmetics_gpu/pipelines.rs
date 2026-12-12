@@ -1,12 +1,12 @@
-//! Actor PBR and viewmodel self-shadow wgpu bind-group layouts and render pipeline variants.
+//! Actor PBR bind-group layouts and render pipeline variants.
 
 use std::collections::HashMap;
 
 use vibe_cs_source_assets::{NativeAlphaMode, NativeBrdfLut, NativeLocalIbl};
 
-use crate::{actor_probes_gpu::create_actor_probes_bgl, gpu::GpuContext, pipelines::DEPTH_FORMAT};
+use crate::{actor_probes_gpu::create_actor_probes_bgl, gpu::GpuContext};
 
-use super::{ActorIblResources, ActorPbrVariant, ActorVertexFull, GpuCosmeticDraw};
+use super::{ActorIblResources, ActorPbrVariant, GpuCosmeticDraw};
 /// Complete bind-group layouts and precompiled pipelines for `shaders/actor_pbr.wgsl`.
 pub struct ActorPbrPipelines {
     pub frame_bgl: wgpu::BindGroupLayout,
@@ -14,7 +14,8 @@ pub struct ActorPbrPipelines {
     /// `@group(1)`: shared map lighting layout (fog, local lights, cookies, actor probes 9-14).
     pub lighting_bgl: wgpu::BindGroupLayout,
     pub material_bgl: wgpu::BindGroupLayout,
-    pub shadow_depth_double: wgpu::RenderPipeline,
+    pub(super) eye_mirror_sampler: wgpu::Sampler,
+    pub(super) sss_mask_sampler: wgpu::Sampler,
     active_ibl: ActorIblResources,
     pub(super) shader: wgpu::ShaderModule,
     pub(super) pipeline_layout: wgpu::PipelineLayout,
@@ -31,8 +32,7 @@ impl std::fmt::Debug for ActorPbrPipelines {
 }
 
 impl ActorPbrPipelines {
-    /// Compiles `shaders/actor_pbr.wgsl` + `SHADOW_SAMPLE_WGSL` and builds all actor & viewmodel
-    /// self-shadow pipelines.
+    /// Compiles the actor and viewmodel color and depth pipelines.
     pub fn new(gpu: &GpuContext, shadow_bgl: &wgpu::BindGroupLayout) -> Self {
         let mut set = Self::new_uncompiled(gpu, shadow_bgl);
         set.ensure_variant(gpu, gpu.sample_count);
@@ -97,16 +97,6 @@ impl ActorPbrPipelines {
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Depth,
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
                     binding: 3,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
@@ -116,12 +106,6 @@ impl ActorPbrPipelines {
                     binding: 4,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 5,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
                     count: None,
                 },
                 wgpu::BindGroupLayoutEntry {
@@ -208,6 +192,18 @@ impl ActorPbrPipelines {
                 }, // ibl_probes
                 tex2d(18), // self_illum_mask (`g_tSelfIllumMask`, SrgbRead(true))
                 tex2d(19), // detail (`g_tDetail`, sampled encoded like the world path)
+                wgpu::BindGroupLayoutEntry {
+                    binding: 20,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 21,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
@@ -223,60 +219,82 @@ impl ActorPbrPipelines {
         });
 
         let depth_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("actor-pbr-shadow-pl"),
+            label: Some("actor-pbr-depth-pl"),
             bind_group_layouts: &[Some(&frame_bgl)],
             immediate_size: 0,
         });
 
-        let shadow_depth_double = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("actor-pbr-shadow-depth"),
-            layout: Some(&depth_pl),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_depth_only"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(ActorVertexFull::LAYOUT)],
-            },
-            fragment: None,
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                unclipped_depth: false,
-                polygon_mode: wgpu::PolygonMode::Fill,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: 1,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache: gpu.pipeline_cache.as_ref(),
-        });
-
         let active_ibl = ActorIblResources::fallback(device, &gpu.queue);
+        let eye_mirror_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("actor-eye-mirror-aniso"),
+            address_mode_u: wgpu::AddressMode::MirrorRepeat,
+            address_mode_v: wgpu::AddressMode::MirrorRepeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+        let sss_mask_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("actor-sss-mask-trilinear-wrap"),
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
+            ..Default::default()
+        });
 
         Self {
             frame_bgl,
             probes_bgl,
             lighting_bgl,
             material_bgl,
-            shadow_depth_double,
+            eye_mirror_sampler,
+            sss_mask_sampler,
             active_ibl,
             shader,
             pipeline_layout,
             depth_pl,
             variants: HashMap::new(),
         }
+    }
+
+    pub(crate) fn create_frame_bg(
+        &self,
+        device: &wgpu::Device,
+        frame_buf: &wgpu::Buffer,
+        sky_cube: &wgpu::TextureView,
+        samp_repeat: &wgpu::Sampler,
+        samp_clamp: &wgpu::Sampler,
+        bones_buf: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("actor-pbr-frame-bg"),
+            layout: &self.frame_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(sky_cube),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(samp_repeat),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::Sampler(samp_clamp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: bones_buf.as_entire_binding(),
+                },
+            ],
+        })
     }
 
     /// Returns the active map BRDF LUT + local parallax IBL resources (or 1脳1 fallbacks).

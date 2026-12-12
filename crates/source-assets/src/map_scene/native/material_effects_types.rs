@@ -11,9 +11,10 @@ use super::scene_types::DynamicPropKind;
 pub struct NativeGlass {
     pub tint: Option<usize>,
     pub opacity_range: [f32; 2],
-    pub roughness: f32,
-    /// `g_flIndexOfRefraction` (1.5 by default).
-    pub index_of_refraction: f32,
+    pub refract_min_roughness: f32,
+    pub model_tint_amount: f32,
+    pub opaque_cubemap_refraction: bool,
+    pub fog_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -215,6 +216,10 @@ pub struct NativeMaterial {
     /// Base texture index whose alpha channel encodes per-texel metalness when `F_METALNESS_TEXTURE` is enabled.
     pub metalness_texture: Option<usize>,
     pub reflectance: f32,
+    /// Direct and indirect specular feature bits from the compiled VMAT.
+    pub specular: [bool; 2],
+    /// `csgo_vertexlitgeneric` `g_flAmbientOcclusionScale`. Zero selects the raw AO sample.
+    pub ambient_occlusion_scale: f32,
     pub blend: Option<NativeBlend>,
     /// Full mask modulation parameters (`uv`, `softness`, `border`) for [`NativeBlend::Mask`].
     pub blend_mask: Option<NativeBlendMask>,

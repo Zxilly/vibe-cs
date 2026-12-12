@@ -138,7 +138,6 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
             is_bolt_action: false,
             seed: 7,
             eject_attachment_world: None,
-            world_light: true,
             is_pov_shooter: false,
         }],
         impact_events: vec![
@@ -197,7 +196,7 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     };
     fx.step(&frame, Some(&bvh));
 
-    assert!(!fx.dynamic_point_lights().is_empty(), "muzzle + C4 LED should emit point lights");
+    assert!(!fx.dynamic_point_lights().is_empty(), "C4 LED should emit a point light");
     assert_eq!(fx.casings_and_mags().len(), 2, "1 ejected brass casing + 1 dropped mag");
     assert_eq!(fx.debris_shards().len(), 18, "18 glass shards from shattered window");
 
@@ -342,7 +341,6 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
         tick: 178.0,
         tick_rate: 64.0,
         fire_events: vec![FireEvent {
-            world_light: false,
             is_pov_shooter: true,
             weapon: "weapon_m4a1".to_owned(),
             muzzle_pos_world: Vec3::new(0.0, 62.0, -24.0),
@@ -359,6 +357,7 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
         ..Default::default()
     };
     fx.step(&pov_frame, Some(&bvh));
+    assert!(fx.dynamic_point_lights().is_empty(), "a shot with no native point-light data must not emit a surrogate light");
     fx.prepare(&gpu.device, &gpu.queue, &params, Some(&depth_view));
     assert!(fx.has_pov_overlay(), "POV shot must emit Pass 4c muzzle overlay batch");
     let pov_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);

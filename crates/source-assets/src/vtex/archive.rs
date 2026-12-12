@@ -133,6 +133,13 @@ pub(crate) fn read_vtex_level(bytes: &[u8], min_edge: u32) -> Result<VtexLevel> 
     read_flat_level(bytes, bytes.len(), min_edge, whole(bytes))
 }
 
+pub(crate) fn sprite_sheet_extra(bytes: &[u8]) -> Result<Option<&[u8]>> {
+    let limits = VtexDecodeLimits::default();
+    let data = parse_resource(bytes, limits)?;
+    let texture = parse_texture_metadata(bytes, data, limits, Shape::Flat)?;
+    Ok(texture.sprite_sheet.map(|range| &bytes[range]))
+}
+
 /// The reader of a texture that is at hand whole.
 pub(super) fn whole(bytes: &[u8]) -> impl FnOnce(Range<usize>) -> Result<Vec<u8>> + '_ {
     |range| Ok(require_range(bytes, range.start, range.len())?.to_vec())

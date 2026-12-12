@@ -3,7 +3,10 @@ use std::sync::OnceLock;
 use rayon::prelude::*;
 use vibe_cs_source_assets::NativeProbeVolume;
 
-use super::types::{HALF_FLOAT_ONE, SMOKE_CELL_SIZE, SMOKE_GRID_EDGE};
+use super::{
+    lpv_pick::{pick_probe_volume, probe_local, probe_volume_candidates},
+    types::{HALF_FLOAT_ONE, SMOKE_CELL_SIZE, SMOKE_GRID_EDGE},
+};
 
 /// Converts a finite `f32` to IEEE-754 binary16 (`f16`) bits for RGBA16F GPU light probe upload.
 #[must_use]
@@ -63,28 +66,6 @@ pub fn f16_to_f32(h: u16) -> f32 {
     f32::from_bits(sign | ((exp + 127 - 15) << 23) | (mant << 13))
 }
 
-#[derive(Clone, Copy)]
-struct ProbeAxis {
-    origin: f64,
-    dx: f64,
-    dy: f64,
-    dz: f64,
-    extent: f64,
-}
-
-struct ProjectedProbeBox<'a> {
-    probe: &'a NativeProbeVolume,
-    axes: [ProbeAxis; 3],
-}
-
-#[inline]
-fn probe_box_distance_sq(u: f64, v: f64, w: f64, axes: &[ProbeAxis; 3]) -> f64 {
-    let dx = (-u).max(u - 1.0).max(0.0) * axes[0].extent;
-    let dy = (-v).max(v - 1.0).max(0.0) * axes[1].extent;
-    let dz = (-w).max(w - 1.0).max(0.0) * axes[2].extent;
-    dx * dx + dy * dy + dz * dz
-}
-
 struct SmokeCellDirections {
     weights: Vec<[f32; 3]>,
     faces: Vec<[usize; 3]>,
@@ -115,7 +96,7 @@ fn smoke_cell_directions() -> &'static SmokeCellDirections {
 
 #[allow(clippy::too_many_arguments)]
 fn sample_probe_cell(
-    pbox: &ProjectedProbeBox<'_>,
+    probe: &NativeProbeVolume,
     u: f64,
     v: f64,
     w: f64,
@@ -124,7 +105,6 @@ fn sample_probe_cell(
     dirs: &SmokeCellDirections,
     target: &mut [u16],
 ) {
-    let probe = pbox.probe;
     let [nx_u32, ny_u32, nz_u32] = probe.dimensions;
     if nx_u32 == 0 || ny_u32 == 0 || nz_u32 == 0 {
         let out = cell_out_idx * 4;
@@ -206,8 +186,13 @@ fn sample_probe_cell(
     target[out + 3] = f32_to_f16(sun_vis.clamp(0.0, 1.0));
 }
 
-/// Bakes a 32³ RGBA16F per-voxel irradiance + sun visibility field from the map's 6-face light
-/// probe volumes around `center_source`, matching `968dc392:smokeLightProbe.ts::bakeSmokeLight`.
+/// Bakes the 32³ RGBA16F per-voxel ambient cube + sun visibility field for one smoke, matching the
+/// official `smoke_volume_lpv` CS (`w10c_smoke_volume_lpv_vrf.vfx:156-294, 545`): voxel centre
+/// `p = (cell - 16) * 20 + 10 + centre` (lpv:169), per-voxel probe-volume pick (lpv:176-282, see
+/// [`pick_probe_volume`]; none accepted -> volume 0), box-space coords clamped to the picked volume's
+/// texel centres (lpv:285-287), ambient cube `sum_k face_k(step(n, 0)) * n_k^2` with
+/// `n = normalize(p - centre)` (lpv:281, 289-292) and alpha = probe sun visibility (lpv:545,
+/// `1 - shadow`, our `R8` `255 - shadow`). No volume tint exists on CS2 probe entities (tint = 1).
 pub fn bake_smoke_light(
     probes: &[NativeProbeVolume],
     center_source: [f32; 3],
@@ -216,198 +201,35 @@ pub fn bake_smoke_light(
     let required = SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * 4;
     debug_assert!(target_rgba16f.len() >= required);
     if probes.is_empty() {
+        // Zero volumes means there is no per-view volume 0 to fall back to (lpv:282): the caller's
+        // neutral `HALF_FLOAT_ONE` fill stays (only unit tests and probe-less maps reach this).
         target_rgba16f[..required].fill(HALF_FLOAT_ONE);
         return;
     }
-
-    let half = (SMOKE_GRID_EDGE as f64 - 1.0) * 0.5;
-    let cell = f64::from(SMOKE_CELL_SIZE);
-    let boxes: Vec<ProjectedProbeBox<'_>> = probes
-        .iter()
-        .map(|probe| {
-            let mut axes = [ProbeAxis {
-                origin: 0.0,
-                dx: 0.0,
-                dy: 0.0,
-                dz: 0.0,
-                extent: 1.0,
-            }; 3];
-            for (i, axis_out) in axes.iter_mut().enumerate() {
-                let row = probe.rows[i];
-                let extent =
-                    (f64::from(probe.maxs[i]) - f64::from(probe.mins[i])) * f64::from(probe.scales[i]);
-                let extent = extent.max(1e-4);
-                let mid = (f64::from(row[0]) * (f64::from(center_source[0]) - f64::from(probe.origin[0]))
-                    + f64::from(row[1]) * (f64::from(center_source[1]) - f64::from(probe.origin[1]))
-                    + f64::from(row[2]) * (f64::from(center_source[2]) - f64::from(probe.origin[2]))
-                    - f64::from(probe.mins[i]) * f64::from(probe.scales[i]))
-                    / extent;
-                let dx = f64::from(row[0]) * cell / extent;
-                let dy = f64::from(row[1]) * cell / extent;
-                let dz = f64::from(row[2]) * cell / extent;
-                *axis_out = ProbeAxis {
-                    origin: mid - half * (dx + dy + dz),
-                    dx,
-                    dy,
-                    dz,
-                    extent,
-                };
-            }
-            ProjectedProbeBox { probe, axes }
-        })
-        .collect();
-
+    let half = (SMOKE_GRID_EDGE as f32 - 1.0) * 0.5;
+    let candidates = probe_volume_candidates(probes, center_source, half * SMOKE_CELL_SIZE);
     let dirs = smoke_cell_directions();
-    let tile = 8usize;
-    let radius = (tile as f64 - 1.0) * 0.5;
-    let diameter = 2.0 * 3.0f64.sqrt() * radius * cell;
-    let slab_cells = tile * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
-    let slab_len = slab_cells * 4;
-
-    // Parallelize the 32³ bake across 4 independent 8×32×32 Z-slabs so a freshly popped smoke
-    // completes its light-probe bake in ~2ms instead of causing a single-thread P99 spike.
+    let slab_cells = SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
     target_rgba16f[..required]
-        .par_chunks_mut(slab_len)
+        .par_chunks_mut(slab_cells * 4)
         .enumerate()
-        .for_each(|(slab_idx, slab)| {
-            let z = slab_idx * tile;
-            let slab_cell_base = z * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE;
-            let mut distances = vec![0.0f64; boxes.len()];
-            let mut candidates: Vec<&ProjectedProbeBox<'_>> = Vec::with_capacity(boxes.len());
-
-            for y in (0..SMOKE_GRID_EDGE).step_by(tile) {
-                for x in (0..SMOKE_GRID_EDGE).step_by(tile) {
-                    let mut nearest = f64::INFINITY;
-                    let mut covering: Option<usize> = None;
-                    for (i, pbox) in boxes.iter().enumerate() {
-                        let axes = &pbox.axes;
-                        let lx = axes[0].origin
-                            + (x as f64 + radius) * axes[0].dx
-                            + (y as f64 + radius) * axes[0].dy
-                            + (z as f64 + radius) * axes[0].dz;
-                        let ly = axes[1].origin
-                            + (x as f64 + radius) * axes[1].dx
-                            + (y as f64 + radius) * axes[1].dy
-                            + (z as f64 + radius) * axes[1].dz;
-                        let lz = axes[2].origin
-                            + (x as f64 + radius) * axes[2].dx
-                            + (y as f64 + radius) * axes[2].dy
-                            + (z as f64 + radius) * axes[2].dz;
-                        let distance = probe_box_distance_sq(lx, ly, lz, axes).sqrt();
-                        distances[i] = distance;
-                        nearest = nearest.min(distance);
-
-                        let local = [lx, ly, lz];
-                        let fully_covered = (0..3).all(|axis| {
-                            let a = axes[axis];
-                            let reach = radius * (a.dx.abs() + a.dy.abs() + a.dz.abs());
-                            local[axis] - reach >= 0.0 && local[axis] + reach <= 1.0
-                        });
-                        if fully_covered {
-                            covering = Some(i);
-                            break;
-                        }
-                    }
-
-                    candidates.clear();
-                    if let Some(cov) = covering {
-                        for i in 0..=cov {
-                            if distances[i] <= diameter * 0.5 {
-                                candidates.push(&boxes[i]);
-                            }
-                        }
-                    } else {
-                        for (i, pbox) in boxes.iter().enumerate() {
-                            if distances[i] <= nearest + diameter {
-                                candidates.push(pbox);
-                            }
-                        }
-                    }
-                    if candidates.is_empty() {
-                        candidates.push(&boxes[0]);
-                    }
-
-                    let single = (candidates.len() == 1).then_some(candidates[0]);
-                    for iz in z..(z + tile) {
-                        for iy in y..(y + tile) {
-                            let row = SMOKE_GRID_EDGE * (iy + SMOKE_GRID_EDGE * iz);
-                            let slab_row = row - slab_cell_base;
-                            if let Some(pbox) = single {
-                                let [ax0, ax1, ax2] = pbox.axes;
-                                let mut cu = ax0.origin
-                                    + x as f64 * ax0.dx
-                                    + iy as f64 * ax0.dy
-                                    + iz as f64 * ax0.dz;
-                                let mut cv = ax1.origin
-                                    + x as f64 * ax1.dx
-                                    + iy as f64 * ax1.dy
-                                    + iz as f64 * ax1.dz;
-                                let mut cw = ax2.origin
-                                    + x as f64 * ax2.dx
-                                    + iy as f64 * ax2.dy
-                                    + iz as f64 * ax2.dz;
-                                for ix in x..(x + tile) {
-                                    sample_probe_cell(
-                                        pbox,
-                                        cu,
-                                        cv,
-                                        cw,
-                                        row + ix,
-                                        slab_row + ix,
-                                        dirs,
-                                        slab,
-                                    );
-                                    cu += ax0.dx;
-                                    cv += ax1.dx;
-                                    cw += ax2.dx;
-                                }
-                                continue;
-                            }
-                            for ix in x..(x + tile) {
-                                let mut best = f64::INFINITY;
-                                let mut selected = candidates[0];
-                                let mut sel_u = 0.0;
-                                let mut sel_v = 0.0;
-                                let mut sel_w = 0.0;
-                                for &pbox in &candidates {
-                                    let [ax0, ax1, ax2] = pbox.axes;
-                                    let cu = ax0.origin
-                                        + ix as f64 * ax0.dx
-                                        + iy as f64 * ax0.dy
-                                        + iz as f64 * ax0.dz;
-                                    let cv = ax1.origin
-                                        + ix as f64 * ax1.dx
-                                        + iy as f64 * ax1.dy
-                                        + iz as f64 * ax1.dz;
-                                    let cw = ax2.origin
-                                        + ix as f64 * ax2.dx
-                                        + iy as f64 * ax2.dy
-                                        + iz as f64 * ax2.dz;
-                                    let dist_sq = probe_box_distance_sq(cu, cv, cw, &pbox.axes);
-                                    if dist_sq < best {
-                                        best = dist_sq;
-                                        selected = pbox;
-                                        sel_u = cu;
-                                        sel_v = cv;
-                                        sel_w = cw;
-                                        if dist_sq == 0.0 {
-                                            break;
-                                        }
-                                    }
-                                }
-                                sample_probe_cell(
-                                    selected,
-                                    sel_u,
-                                    sel_v,
-                                    sel_w,
-                                    row + ix,
-                                    slab_row + ix,
-                                    dirs,
-                                    slab,
-                                );
-                            }
-                        }
-                    }
+        .for_each(|(z, slab)| {
+            for y in 0..SMOKE_GRID_EDGE {
+                for x in 0..SMOKE_GRID_EDGE {
+                    let cell = x + SMOKE_GRID_EDGE * (y + SMOKE_GRID_EDGE * z);
+                    let p = [
+                        (x as f32 - half) * SMOKE_CELL_SIZE + center_source[0],
+                        (y as f32 - half) * SMOKE_CELL_SIZE + center_source[1],
+                        (z as f32 - half) * SMOKE_CELL_SIZE + center_source[2],
+                    ];
+                    let probe = &probes[pick_probe_volume(probes, p, &candidates)];
+                    let l = probe_local(probe, p);
+                    let uvw: [f64; 3] = std::array::from_fn(|axis| {
+                        let lo = f64::from(probe.mins[axis]) * f64::from(probe.scales[axis]);
+                        let hi = f64::from(probe.maxs[axis]) * f64::from(probe.scales[axis]);
+                        (f64::from(l[axis]) - lo) / (hi - lo)
+                    });
+                    sample_probe_cell(probe, uvw[0], uvw[1], uvw[2], cell, cell - z * slab_cells, dirs, slab);
                 }
             }
         });

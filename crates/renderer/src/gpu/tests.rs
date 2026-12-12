@@ -15,6 +15,10 @@ fn vulkan_interop_context_exposes_raw_handles_and_upscaler_extensions() {
     #[cfg(windows)]
     {
         use ash::vk::Handle;
+        if std::env::var_os("VIBE_CS_DISABLE_VK_INTEROP").is_some() {
+            assert!(!gpu.vulkan_interop, "the portable Vulkan path was requested");
+            return;
+        }
         assert!(
             gpu.vulkan_interop,
             "Windows Vulkan must use the wgpu-hal interop path"
@@ -66,6 +70,7 @@ fn ngx_dlss_vulkan_extensions_are_enabled_on_nvidia() {
     if cfg!(has_dlss_sdk)
         && gpu.backend == wgpu::Backend::Vulkan
         && gpu.adapter_name.contains("NVIDIA")
+        && std::env::var_os("VIBE_CS_DISABLE_VK_INTEROP").is_none()
     {
         assert!(
             gpu.has_ngx_vulkan_extensions,

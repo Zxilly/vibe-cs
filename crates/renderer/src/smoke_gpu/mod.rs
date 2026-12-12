@@ -2,7 +2,7 @@
 //!
 //! Renders up to 8 concurrent 32³ volumetric smoke clouds packed into a padded 3D GPU atlas
 //! (`34 × 34 × (34 * 8)` RGBA8), perturbed by CS2's 128³ 3D Worley-Perlin turbulence volume
-//! and 256² blue-noise ray jitter. Supports:
+//! (no ray jitter: the official march has none). Supports:
 //! - Direct demo `smoke_field` RLE voxel keyframes OR procedural 32³ flood-fill expansion.
 //! - CT cool-slate vs T warm-beige dye tinting, smooth bloom-in, and dissipation lifecycle.
 //! - Decompiled CS2 HE blast cavities (179/239/250u core/feather/influence, 3.85s re-close) and bullet ray tunnels (20u radius, 1.0s re-close; see `types.rs`).
@@ -12,6 +12,7 @@
 
 mod clouds;
 mod lighting;
+mod lpv_pick;
 mod pipeline;
 mod procedural;
 mod queries;
@@ -22,6 +23,10 @@ mod types;
 mod tests;
 #[cfg(test)]
 mod tests_occlusion;
+#[cfg(test)]
+mod tests_csm;
+#[cfg(test)]
+mod tests_lpv;
 
 use std::collections::{HashMap, VecDeque};
 
@@ -65,9 +70,6 @@ pub struct VolumetricSmokeSystem {
     _noise_3d_tex: wgpu::Texture,
     noise_3d_view: wgpu::TextureView,
     noise_3d_dims: [u32; 3],
-    _blue_noise_tex: wgpu::Texture,
-    blue_noise_view: wgpu::TextureView,
-    blue_noise_dims: [u32; 2],
     linear_clamp: wgpu::Sampler,
     linear_repeat: wgpu::Sampler,
 
@@ -143,12 +145,6 @@ impl VolumetricSmokeSystem {
         self.noise_3d_dims
     }
 
-    /// Dimensions of the active 2D blue-noise dither texture (`[w, h]`).
-    #[must_use]
-    pub fn blue_noise_dims(&self) -> [u32; 2] {
-        self.blue_noise_dims
-    }
-
     /// Sets the map's 6-face light probe volumes (`968dc392:smokeLightProbe.ts`) so each active
     /// smoke cloud bakes a per-voxel 32³ RGBA16F irradiance + sun visibility field.
     pub fn set_actor_probes(&mut self, probes: Option<&NativeActorProbes>) {
@@ -201,7 +197,7 @@ impl VolumetricSmokeSystem {
         for hole in &mut self.blast_holes {
             hole.age_sec += dt;
         }
-        self.blast_holes.retain(SmokeBlastHole::is_active);
+        self.blast_holes.retain(SmokeBlastHole::in_shader_window);
 
         for tunnel in &mut self.bullet_tunnels {
             tunnel.age_sec += dt;

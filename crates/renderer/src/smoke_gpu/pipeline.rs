@@ -1,11 +1,11 @@
 use std::collections::{HashMap, VecDeque};
 
 use bytemuck::Zeroable;
-use vibe_cs_source_assets::{NativeNoiseTexture2d, NativeNoiseVolume3d, NativeUtilitySprites};
+use vibe_cs_source_assets::{NativeNoiseVolume3d, NativeUtilitySprites};
 
 use super::{
     VolumetricSmokeSystem,
-    procedural::{cached_procedural_smoke_noise, upload_blue_noise_2d, upload_noise_3d},
+    procedural::{cached_procedural_smoke_noise, upload_noise_3d},
     types::{
         HALF_FLOAT_ONE, MAX_SMOKE_CLOUDS, ResolveUniforms, SMOKE_SLOT_EDGE, SmokeCloudGpu,
         SmokeFrameUniforms, SmokeSceneBuffer,
@@ -14,32 +14,27 @@ use super::{
 use crate::{gpu::GpuContext, pipelines::HDR_FORMAT};
 
 impl VolumetricSmokeSystem {
-    /// Creates a new volumetric smoke system uploading CS2's 128³ Worley-Perlin noise and
-    /// 256² blue-noise dither textures from `NativeUtilitySprites`.
+    /// Creates a new volumetric smoke system uploading CS2's 128³ Worley-Perlin noise from
+    /// `NativeUtilitySprites`.
     pub fn new(gpu: &GpuContext, sprites: &NativeUtilitySprites) -> Self {
-        Self::from_noise(gpu, &sprites.smoke_noise_3d, &sprites.blue_noise)
+        Self::from_noise(gpu, &sprites.smoke_noise_3d)
     }
 
-    /// Creates a volumetric smoke system backed by full-resolution `128³ / 256²` procedural
-    /// noise textures (cached once per process for headless tests or no-VPK fallback).
+    /// Creates a volumetric smoke system backed by a full-resolution `128³` procedural
+    /// noise texture (cached once per process for headless tests or no-VPK fallback).
     pub fn new_procedural(gpu: &GpuContext) -> Self {
-        let (noise_3d, blue_noise) = cached_procedural_smoke_noise();
-        Self::from_noise(gpu, noise_3d, blue_noise)
+        Self::from_noise(gpu, cached_procedural_smoke_noise())
     }
 
-    /// Creates a volumetric smoke system from explicit 3D noise and 2D blue-noise volumes.
-    pub fn from_noise(
-        gpu: &GpuContext,
-        noise_3d: &NativeNoiseVolume3d,
-        blue_noise: &NativeNoiseTexture2d,
-    ) -> Self {
+    /// Creates a volumetric smoke system from an explicit 3D noise volume.
+    pub fn from_noise(gpu: &GpuContext, noise_3d: &NativeNoiseVolume3d) -> Self {
         let device = &gpu.device;
         let queue = &gpu.queue;
         let cache = gpu.pipeline_cache.as_ref();
 
         let ray_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("smoke-ray-wgsl"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/smoke_ray.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(smoke_ray_wgsl_source().into()),
         });
         let resolve_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("smoke-resolve-wgsl"),
@@ -53,7 +48,6 @@ impl VolumetricSmokeSystem {
                 uniform_entry(1),
                 tex_3d_entry(2),
                 tex_3d_entry(3),
-                tex_2d_entry(4, wgpu::TextureSampleType::Float { filterable: true }),
                 tex_2d_entry(5, wgpu::TextureSampleType::Depth),
                 sampler_entry(6),
                 sampler_entry(7),
@@ -71,9 +65,12 @@ impl VolumetricSmokeSystem {
             ],
         });
 
+        let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(device);
         let ray_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("smoke-ray-pl"),
-            bind_group_layouts: &[Some(&ray_bgl)],
+            // Wave 10C-2a: @group(3) = live ShadowSystem CSM (`shadow_sample.wgsl`) for the
+            // official smoke_volume_cs sun-shadow term (w10c_smoke_volume_cs_vrf.vfx:32205-32385).
+            bind_group_layouts: &[Some(&ray_bgl), None, None, Some(&shadow_bgl)],
             immediate_size: 0,
         });
         let resolve_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -203,8 +200,6 @@ impl VolumetricSmokeSystem {
         });
 
         let (noise_3d_tex, noise_3d_view, noise_3d_dims) = upload_noise_3d(device, queue, noise_3d);
-        let (blue_noise_tex, blue_noise_view, blue_noise_dims) =
-            upload_blue_noise_2d(device, queue, blue_noise);
 
         let linear_clamp = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("smoke-linear-clamp"),
@@ -242,9 +237,6 @@ impl VolumetricSmokeSystem {
             _noise_3d_tex: noise_3d_tex,
             noise_3d_view,
             noise_3d_dims,
-            _blue_noise_tex: blue_noise_tex,
-            blue_noise_view,
-            blue_noise_dims,
             linear_clamp,
             linear_repeat,
             targets: None,
@@ -267,6 +259,13 @@ impl VolumetricSmokeSystem {
             gpu_cloud_count: 0,
         }
     }
+}
+
+/// `smoke_ray.wgsl` composed with the shared `@group(3)` ShadowSystem sampling module, exactly
+/// as `rope.wgsl` / `map_full.wgsl` / `actor_pbr.wgsl` consume it.
+pub(crate) fn smoke_ray_wgsl_source() -> String {
+    format!("{}
+{}", include_str!("../shaders/smoke_ray.wgsl"), crate::shadows_gpu::SHADOW_SAMPLE_WGSL)
 }
 
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {

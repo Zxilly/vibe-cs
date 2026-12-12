@@ -171,7 +171,18 @@ impl GpuMapMaterialExtended {
             flags1 |= super::material_features::FLAG1_PIXEL_PROBES;
         }
 
+        if matches!(mat.shader.as_str(), "csgo_lightmappedgeneric" | "csgo_vertexlitgeneric") {
+            flags1 |= 1 << 26;
+            if mat.specular[0] {
+                flags1 |= 1 << 27;
+            }
+            if mat.specular[1] {
+                flags1 |= 1 << 28;
+            }
+        }
+
         let mut u = MapMaterialUniforms::zeroed();
+        u.generic_ao_scale = [mat.ambient_occlusion_scale, 0.0, 0.0, 0.0];
         u.model = model.to_cols_array_2d();
         u.alpha_params = [
             mat.alpha_cutoff,

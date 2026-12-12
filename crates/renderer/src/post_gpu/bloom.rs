@@ -5,8 +5,11 @@ use super::{
     BLOOM_MIN_EXTENT, BLOOM_MIP_COUNT, BloomUniforms, PostProcessInputs, PostProcessOptions,
     PostProcessStack,
     exposure::ExposurePassResult,
-    pass_helpers::{run_additive_fs_pass, run_fs_pass},
+    pass_helpers::run_fs_pass,
 };
+
+// client.dll RVAs 0x11eda0c–0x11eda41, data RVA 0x1b07fbc.
+pub(super) const MIN_NORMALIZED_BLOOM_STRENGTH: f32 = 0.000_01;
 
 pub(super) struct BloomPassResult {
     pub(super) run_bloom: bool,
@@ -28,7 +31,6 @@ impl PostProcessStack {
         let targets = self.targets.as_mut().expect("targets initialized");
         let device = &self.device;
         let use_auto_exposure = expo.use_auto_exposure;
-        let bias_scale = expo.bias_scale;
         let fixed_exposure = expo.fixed_exposure;
         let active_expo_idx = expo.active_expo_idx;
 
@@ -36,15 +38,16 @@ impl PostProcessStack {
         let has_fire_bloom = options.fire_bloom_view.is_some();
         let has_map_bloom = inputs.bloom.is_some();
         let bloom_settings = inputs.bloom.unwrap_or(NativeBloom {
-            add_strength: if has_fire_bloom { 1.0 } else { 0.0 },
+            add_strength: 0.0,
             screen_strength: 0.0,
             blur_strength: 0.0,
-            threshold: 1.05,
-            threshold_width: 1.661,
+            threshold: 0.0,
+            threshold_width: 0.0,
             skybox_strength: Some(1.0),
             start_value: None,
             blend_mode: Some(0),
-            weights: [0.2; 5],
+            // The authored basepostprocess.vpost blur weights for the effects-only pyramid.
+            weights: [0.151_085, 0.151_085, 0.151_085, 0.151_085, 0.395_662],
             tints: [[1.0; 3]; 5],
         });
         let (add_s, screen_s, blur_s) = effective_bloom_strengths(
@@ -58,88 +61,60 @@ impl PostProcessStack {
         } else {
             0.0
         };
+        let effects = options.fire_bloom_view.unwrap_or(&self.fallback_black_hdr.view);
         let first_mip_w = targets.bloom_mips[0].image.width;
         let first_mip_h = targets.bloom_mips[0].image.height;
         let mip_big_enough = first_mip_w >= BLOOM_MIN_EXTENT && first_mip_h >= BLOOM_MIN_EXTENT;
         let run_bloom = mip_big_enough
-            && ((inputs.quality.bloom_enabled && strongest_bloom > 1e-5) || has_fire_bloom);
+            && ((inputs.quality.bloom_enabled && strongest_bloom >= MIN_NORMALIZED_BLOOM_STRENGTH) || has_fire_bloom);
 
         if run_bloom {
-            let sky_s = bloom_settings.skybox_strength.unwrap_or(1.0).max(0.0);
+            let [offset, inverse_width] = if scene_bloom_strength > 0.0 {
+                let width = bloom_settings.threshold_width;
+                [-bloom_settings.threshold / width, width.recip()]
+            } else {
+                [0.0; 2]
+            };
             let thresh_u = BloomUniforms {
                 thresh_params: [
-                    bloom_settings.threshold,
-                    bloom_settings.threshold_width.max(0.0001),
+                    offset,
+                    inverse_width,
                     scene_bloom_strength,
-                    sky_s,
+                    0.0,
                 ],
                 exposure_params: [
                     fixed_exposure,
-                    bias_scale,
-                    if use_auto_exposure { 1.0 } else { 0.0 },
-                    if (sky_s - 1.0).abs() > 1e-4 { 1.0 } else { 0.0 },
+                    0.0,
+                    f32::from(u8::from(use_auto_exposure)),
+                    f32::from(u8::from(has_fire_bloom)),
                 ],
                 pass_params: [0.0, 0.0, first_mip_w as f32, first_mip_h as f32],
-                // src_tint.w carries m_flBloomStartValue (0 = disabled) into fs_threshold.
-                src_tint: [1.0, 1.0, 1.0, bloom_start_value(&bloom_settings)],
+                src_tint: [1.0; 4],
                 cur_tint: [1.0; 4],
             };
             queue.write_buffer(&self.bloom_thresh_buf, 0, bytemuck::bytes_of(&thresh_u));
 
-            let (b_bgl, b_pipe) = if inputs.depth_multisampled {
-                (&self.bloom_msaa_bgl, &self.bloom_thresh_msaa_pipe)
-            } else {
-                (&self.bloom_single_bgl, &self.bloom_thresh_single_pipe)
-            };
             let need_thresh = !matches!(
                 &targets.bloom_thresh_bg_cache[active_expo_idx],
-                Some((hv, dv, msaa, _)) if hv == inputs.hdr_view && dv == inputs.depth_view && *msaa == inputs.depth_multisampled
+                Some((hdr_view, effects_view, _)) if hdr_view == inputs.hdr_view && effects_view == effects
             );
             if need_thresh {
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("bloom-thresh-bg"),
-                    layout: b_bgl,
+                    layout: &self.bloom_thresh_bgl,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: self.bloom_thresh_buf.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },
+                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(effects) },
                         wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
                         wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                        wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(inputs.depth_view) },
                     ],
                 });
                 targets.bloom_thresh_bg_cache[active_expo_idx] =
-                    Some((inputs.hdr_view.clone(), inputs.depth_view.clone(), inputs.depth_multisampled, bg));
+                    Some((inputs.hdr_view.clone(), effects.clone(), bg));
             }
-            let thresh_bg = &targets.bloom_thresh_bg_cache[active_expo_idx].as_ref().expect("bloom thresh cached").3;
-            run_fs_pass(encoder, "bloom-threshold", &targets.bloom_mips[0].image.view, b_pipe, &[thresh_bg]);
-
-            // Composite isolated smoke-occluded fire/HE bloom radiance additively into mip 0
-            // before the 5-mip Gaussian blur & tent upsample chain (`968dc392:sourceBloom.ts`).
-            if let Some(fire_view) = options.fire_bloom_view {
-                let need_fire = !matches!(
-                    &targets.fire_bloom_bg_cache,
-                    Some((v, _)) if v == fire_view
-                );
-                if need_fire {
-                    let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("fire-bloom-add-bg"),
-                        layout: &self.fire_bloom_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(fire_view) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
-                        ],
-                    });
-                    targets.fire_bloom_bg_cache = Some((fire_view.clone(), bg));
-                }
-                let fire_bg = &targets.fire_bloom_bg_cache.as_ref().expect("fire bloom cached").1;
-                run_additive_fs_pass(
-                    encoder,
-                    "bloom-add-fire",
-                    &targets.bloom_mips[0].image.view,
-                    &self.fire_bloom_add_pipe,
-                    &[fire_bg],
-                );
-            }
+            let thresh_bg = &targets.bloom_thresh_bg_cache[active_expo_idx].as_ref().expect("bloom thresh cached").2;
+            run_fs_pass(encoder, "bloom-threshold", &targets.bloom_mips[0].image.view, &self.bloom_thresh_pipe, &[thresh_bg]);
 
             // Downsample + separable Gaussian blur per mip (using cached target bind groups)
             for level in 0..BLOOM_MIP_COUNT {
@@ -181,13 +156,14 @@ impl PostProcessStack {
                 );
             }
 
-            // Tent upsample pyramid: level 2 -> 1 -> 0 (final 4-corner)
+            // Combine coarser mips into the finer levels, ending with the four-corner pass.
             let first_up = BLOOM_MIP_COUNT - 2;
             for level in (0..=first_up).rev() {
                 let mip = &targets.bloom_mips[level];
                 let (src_tint, cur_tint) = upsample_tints(&bloom_settings, level);
+                let src = &targets.bloom_mips[level + 1].image;
                 let up_u = BloomUniforms {
-                    pass_params: [0.0, 0.0, mip.image.width as f32, mip.image.height as f32],
+                    pass_params: bloom_combine_uv(src.width, src.height),
                     src_tint,
                     cur_tint,
                     ..BloomUniforms::zeroed()
@@ -253,7 +229,10 @@ pub(super) fn upsample_tints(bloom: &NativeBloom, level: usize) -> ([f32; 4], [f
     (src, weighted_tint(bloom, level))
 }
 
-/// `m_flBloomStartValue`; `None`/non-positive keeps the plain threshold ramp.
-pub(super) fn bloom_start_value(bloom: &NativeBloom) -> f32 {
-    bloom.start_value.unwrap_or(0.0).max(0.0)
+/// client.dll RVAs 0x120186a–0x12018db (compact mip textures).
+/// The previous mip covers two destination pixels per texel. The upper
+/// bound addresses its last texel center even when the destination is odd.
+pub(super) fn bloom_combine_uv(width: u32, height: u32) -> [f32; 4] {
+    let [w, h] = [width as f32, height as f32];
+    [0.5 / w, 0.5 / h, (w - 0.5) / w, (h - 0.5) / h]
 }

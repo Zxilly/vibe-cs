@@ -120,6 +120,7 @@ impl<T, LutData> Default for Lighting<T, LutData> {
 pub(crate) struct SunShadow {
     pub(crate) cast_shadows: bool,
     pub(crate) angular_diameter: f32,
+    pub(crate) min_roughness: f32,
 }
 
 /// Master post volume's adaptation limits and VPOST bias scale.

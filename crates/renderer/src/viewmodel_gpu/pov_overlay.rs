@@ -23,9 +23,9 @@ pub struct PovOverlayUniforms {
     pub extra_params: [f32; 4],
     /// `[dot_r, dot_g, dot_b, 0.0]`.
     pub dot_color: [f32; 4],
-    /// `[low_hp, damage, underwater, smoke]` screen-state intensities.
+    /// `[low_hp, unused, underwater, smoke]` screen-state intensities.
     pub screen_fx: [f32; 4],
-    /// `[damage_view_yaw_rad, time_sec, 0.0, 0.0]`.
+    /// `[0.0, time_sec, 0.0, 0.0]`.
     pub screen_fx_extra: [f32; 4],
     /// `[look_sway_x, look_sway_y, 0.0, 0.0]` optic reticle parallax.
     pub optic_params: [f32; 4],

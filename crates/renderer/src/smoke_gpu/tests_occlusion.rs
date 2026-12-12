@@ -9,6 +9,7 @@ use crate::{
 #[test]
 fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let shadows = super::tests_csm::test_shadow_system(&gpu);
     let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
 
     // Realistic CS2 SmokeDensity byte range (density ~ 12.5/50 => byte 64) filling a sphere.
@@ -120,6 +121,7 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
             },
             &depth_view,
             &hdr_view,
+            shadows.bind_group(),
         );
         gpu.queue.submit(Some(enc.finish()));
     };

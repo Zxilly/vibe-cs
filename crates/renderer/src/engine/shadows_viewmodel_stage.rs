@@ -10,7 +10,7 @@ use crate::{
     },
     shadows_gpu::{ShadowCasterBounds, ShadowFrameInput, ShadowQuality},
     viewmodel_gpu::{
-        CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, POV_DAMAGE_INDICATOR_SEC, PovDamageHit,
+        CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553,
         PovFlashMode, PovOverlayState, PovScreenState,
         ViewmodelFrameInput, ViewmodelProfile, should_hide_viewmodel_for_zoom,
         ViewmodelMotionInput,
@@ -29,6 +29,7 @@ use super::{
 pub(super) struct MapLightingSummary {
     pub(super) sun_dir: Vec3,
     pub(super) sun_color: Vec3,
+    pub(super) sun_min_roughness: f32,
     pub(super) sky_color: Vec3,
     pub(super) ground_color: Vec3,
     pub(super) tonemap: NativeTonemap,
@@ -51,6 +52,7 @@ impl NativeSceneEngine {
             MapLightingSummary {
                 sun_dir: map.sun_dir,
                 sun_color: map.sun_color,
+                sun_min_roughness: map.sun_shadow.map_or(0.04, |sun| sun.min_roughness),
                 sky_color: map.sky_color,
                 ground_color: map.ground_color,
                 tonemap: map.tonemap,
@@ -64,14 +66,16 @@ impl NativeSceneEngine {
             MapLightingSummary {
                 sun_dir: Vec3::new(0.4, 0.8, 0.4).normalize(),
                 sun_color: Vec3::new(1.0, 0.96, 0.88),
+                sun_min_roughness: 0.04,
                 sky_color: Vec3::new(0.35, 0.45, 0.65),
                 ground_color: Vec3::new(0.14, 0.14, 0.16),
                 tonemap: NativeTonemap {
-                    p: 1.0,
-                    q: 0.22,
-                    r: 1.0,
-                    s: 0.30,
-                    u: 0.06,
+                    shoulder: 1.0,
+                    linear_strength: 0.30,
+                    linear_angle: 0.22 / 0.30,
+                    toe_strength: 0.06,
+                    toe_num: 0.0,
+                    toe_den: 1.0,
                     scale: 2.8,
                     white: 11.2,
                     gain: 1.08,
@@ -255,7 +259,6 @@ impl NativeSceneEngine {
                 .map_or(0.0, |s| s.smoke_system.density_at_world(eye).clamp(0.0, 1.0));
             pov_overlay_state.screen = PovScreenState {
                 health: pov_p.health,
-                damage: latest_pov_damage(snapshot, &pov_p.id, pov_p.position, pov_p.yaw),
                 underwater,
                 smoke_density,
                 time_sec: elapsed_sec,
@@ -368,6 +371,7 @@ impl NativeSceneEngine {
                             hide_viewmodel: false,
                             sun_dir_world: lighting.sun_dir,
                             sun_color: lighting.sun_color,
+                            sun_min_roughness: lighting.sun_min_roughness,
                             sky_color: lighting.sky_color,
                             ground_color: lighting.ground_color,
                             mip_bias: session.targets.as_ref().map_or(0.0, |t| {
@@ -454,38 +458,4 @@ fn eye_under_water(water_bounds: &[(Vec3, Vec3)], eye: Vec3) -> bool {
             && eye.y < bmax.y
             && eye.y > bmin.y - WATER_SUBMERGE_DEPTH
     })
-}
-
-/// Most recent `Hurt` on the POV player within the indicator window, with the attacker bearing
-/// relative to the view yaw (radians, positive = to the right).
-fn latest_pov_damage(
-    snapshot: &SceneFrameSnapshot,
-    pov_id: &str,
-    position: [f32; 3],
-    yaw_deg: f32,
-) -> Option<PovDamageHit> {
-    let tick = snapshot.tick;
-    let tick_rate = snapshot.tick_rate.max(1.0);
-    let (age_sec, attacker) = snapshot
-        .events
-        .iter()
-        .filter_map(|ev| match ev {
-            RenderCombatEvent::Hurt { tick: ev_tick, victim_id, attacker_id, .. }
-                if victim_id.as_str() == pov_id && *ev_tick <= tick =>
-            {
-                let age = ((tick - *ev_tick) / tick_rate) as f32;
-                (age < POV_DAMAGE_INDICATOR_SEC).then_some((age, attacker_id.as_deref()))
-            }
-            _ => None,
-        })
-        .min_by(|a, b| a.0.total_cmp(&b.0))?;
-    let view_yaw_rad = attacker
-        .filter(|id| *id != pov_id)
-        .and_then(|id| snapshot.players.iter().find(|p| p.id == id))
-        .map_or(0.0, |a| {
-            let bearing = (a.position[1] - position[1]).atan2(a.position[0] - position[0]).to_degrees();
-            let rel_left = (bearing - yaw_deg + 540.0).rem_euclid(360.0) - 180.0;
-            -rel_left.to_radians()
-        });
-    Some(PovDamageHit { view_yaw_rad, age_sec })
 }

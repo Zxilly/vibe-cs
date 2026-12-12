@@ -1,5 +1,5 @@
-//! First-person CS2 screen states drawn by the POV overlay pass: low-HP desaturation with a red
-//! edge pulse, directional damage vignette, underwater grade + wave warp and inside-smoke grade.
+//! First-person screen states drawn by the POV overlay pass: low-HP desaturation with a red
+//! edge pulse, underwater grade + wave warp and inside-smoke grade.
 //! Fully skipped (no copy, no draw) when none of them is active.
 
 use super::helpers::create_copy_texture;
@@ -8,23 +8,11 @@ use super::{PovOverlayRenderer, PovOverlayUniforms};
 
 /// HP below which the low-health grade kicks in (dead players get no grade).
 pub const POV_LOW_HEALTH_THRESHOLD: i32 = 35;
-/// Lifetime of the directional damage indicator after a `Hurt` event.
-pub const POV_DAMAGE_INDICATOR_SEC: f32 = 1.0;
-
-/// Most recent damage taken by the POV player.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PovDamageHit {
-    /// Attacker bearing relative to the view in radians (0 = ahead, +pi/2 = right).
-    pub view_yaw_rad: f32,
-    /// Seconds since the hit.
-    pub age_sec: f32,
-}
 
 /// Camera / player state feeding the first-person screen FX.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct PovScreenState {
     pub health: i32,
-    pub damage: Option<PovDamageHit>,
     /// Eye below an active water surface.
     pub underwater: bool,
     /// Smoke density `[0, 1]` sampled from the occupied voxels at the eye.
@@ -33,7 +21,7 @@ pub struct PovScreenState {
     pub time_sec: f32,
 }
 
-/// `[[low_hp, damage, underwater, smoke], [damage_yaw, time, 0, 0]]`, or `None` when inactive.
+/// `[[low_hp, 0, underwater, smoke], [0, time, 0, 0]]`, or `None` when inactive.
 #[must_use]
 pub fn pov_screen_fx_params(s: &PovScreenState) -> Option<[[f32; 4]; 2]> {
     let low_hp = if s.health > 0 && s.health < POV_LOW_HEALTH_THRESHOLD {
@@ -41,16 +29,12 @@ pub fn pov_screen_fx_params(s: &PovScreenState) -> Option<[[f32; 4]; 2]> {
     } else {
         0.0
     };
-    let (damage, yaw) = s
-        .damage
-        .filter(|d| (0.0..POV_DAMAGE_INDICATOR_SEC).contains(&d.age_sec))
-        .map_or((0.0, 0.0), |d| (1.0 - d.age_sec / POV_DAMAGE_INDICATOR_SEC, d.view_yaw_rad));
     let underwater = f32::from(u8::from(s.underwater));
     let smoke = s.smoke_density.clamp(0.0, 1.0);
-    if low_hp <= 0.0 && damage <= 0.0 && underwater <= 0.0 && smoke <= 0.0 {
+    if low_hp <= 0.0 && underwater <= 0.0 && smoke <= 0.0 {
         return None;
     }
-    Some([[low_hp, damage, underwater, smoke], [yaw, s.time_sec, 0.0, 0.0]])
+    Some([[low_hp, 0.0, underwater, smoke], [0.0, s.time_sec, 0.0, 0.0]])
 }
 
 impl PovOverlayRenderer {
@@ -126,25 +110,14 @@ mod tests {
         assert_eq!(pov_screen_fx_params(&PovScreenState::default()), None);
         let healthy = PovScreenState { health: 100, time_sec: 3.0, ..PovScreenState::default() };
         assert_eq!(pov_screen_fx_params(&healthy), None);
-        let stale_hit = PovScreenState {
-            health: 80,
-            damage: Some(PovDamageHit { view_yaw_rad: 1.0, age_sec: POV_DAMAGE_INDICATOR_SEC + 0.1 }),
-            ..PovScreenState::default()
-        };
-        assert_eq!(pov_screen_fx_params(&stale_hit), None);
+        let replay_health = PovScreenState { health: 46, ..PovScreenState::default() };
+        assert_eq!(pov_screen_fx_params(&replay_health), None);
     }
 
     #[test]
     fn screen_fx_activates_each_cs2_state() {
         let low = pov_screen_fx_params(&PovScreenState { health: 20, ..PovScreenState::default() }).unwrap();
         assert!(low[0][0] > 0.4);
-        let hit = PovScreenState {
-            health: 90,
-            damage: Some(PovDamageHit { view_yaw_rad: -1.2, age_sec: 0.25 }),
-            ..PovScreenState::default()
-        };
-        let hit = pov_screen_fx_params(&hit).unwrap();
-        assert!((hit[0][1] - 0.75).abs() < 1e-5 && (hit[1][0] + 1.2).abs() < 1e-5);
         let water = pov_screen_fx_params(&PovScreenState { health: 90, underwater: true, ..PovScreenState::default() });
         assert_eq!(water.unwrap()[0][2], 1.0);
         let smoke = pov_screen_fx_params(&PovScreenState { health: 90, smoke_density: 0.6, ..PovScreenState::default() });

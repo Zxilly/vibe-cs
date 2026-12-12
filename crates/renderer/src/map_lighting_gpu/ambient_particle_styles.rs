@@ -274,10 +274,20 @@ pub(super) struct VpcfVisibility {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(super) struct VpcfTrail {
+    pub(super) duration: Option<[f32; 2]>,
+    pub(super) length_scale: f32,
+    pub(super) max_length: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(super) struct VpcfLayer {
     pub(super) style: AmbientParticleStyle,
     #[serde(default)]
     pub(super) texture: Option<String>,
+    #[serde(default)]
+    pub(super) sheet: Option<VpcfSheet>,
     #[serde(default)]
     pub(super) spawn: Option<VpcfSpawn>,
     #[serde(default)]
@@ -313,7 +323,7 @@ pub(super) struct VpcfLayer {
     #[serde(default)]
     pub(super) visibility: Option<VpcfVisibility>,
     #[serde(default)]
-    pub(super) trail: Option<[f32; 2]>,
+    pub(super) trail: Option<VpcfTrail>,
     #[serde(default)]
     pub(super) spawn_control_point: Option<usize>,
     #[serde(default)]
@@ -332,10 +342,40 @@ pub(super) struct VpcfLayer {
     pub(super) secondary: bool,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct VpcfSheet {
+    pub(super) animation_rate: f32,
+    pub(super) center_y: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct VpcfGlow {
+    pub(super) radius: [f32; 2],
+    pub(super) alpha: f32,
+    pub(super) color: [f32; 3],
+    pub(super) renderers: Vec<VpcfGlowRenderer>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct VpcfGlowRenderer {
+    pub(super) texture: String,
+    pub(super) effects_bloom: bool,
+    pub(super) radius_scale: f32,
+    pub(super) alpha_scale: f32,
+    pub(super) self_illum: f32,
+    pub(super) overbright: f32,
+    pub(super) feathering_max_distance: f32,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct VpcfPlayback {
     pub(super) layers: Vec<VpcfLayer>,
+    #[serde(default)]
+    pub(super) glow: Option<VpcfGlow>,
     #[serde(default)]
     pub(super) snapshot: Option<Vec<VpcfSnapshotPoint>>,
     #[serde(default)]

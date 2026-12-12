@@ -1,4 +1,4 @@
-//! Track 3C contracts: height-blend border packing, caustic extras and glass refraction.
+//! Track 3C contracts: height-blend border packing and caustic extras.
 
 use bytemuck::Zeroable;
 
@@ -47,7 +47,7 @@ fn uniform_tail_matches_wgsl_field_order() {
 }
 
 #[test]
-fn shader_wires_borders_caustics_and_glass_refraction() {
+fn shader_wires_borders_and_caustics() {
     for needle in [
         "fn hb_new_border(",
         "fn hb_tint_border(",
@@ -57,15 +57,9 @@ fn shader_wires_borders_caustics_and_glass_refraction() {
         "mat.water_caustic_ext.x",
         "sun_vis > mat.water_caustic_ext.y",
         "mat.water_caustic_tint.rgb",
-        "refract(-view_dir, shade_n, g_eta)",
-        "textureSampleLevel(opaque_color, samp_clamp, g_uv, 0.0)",
     ] {
         assert!(SHADER.contains(needle), "map_full.wgsl missing `{needle}`");
     }
-    // Depth rejection keeps foreground occluders out of the refracted background.
-    assert!(SHADER.contains("if (textureSampleLevel(opaque_depth, samp_clamp, g_uv, 0.0).r < in.clip_pos.z)"));
-    // Screen-bounds clamp.
-    assert!(SHADER.contains("vec2<f32>(0.001), vec2<f32>(0.999));\n            if (textureSampleLevel(opaque_depth"));
     // The unsourced `seam * 0.75` roughness fudge is gone.
     assert!(!SHADER.contains("seam1 * 0.75"));
 }

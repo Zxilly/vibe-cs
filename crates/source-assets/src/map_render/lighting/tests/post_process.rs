@@ -2,6 +2,29 @@ use super::*;
 use crate::map_scene::{Bloom, ColorCorrection};
 
 #[test]
+fn installed_mirage_master_uses_its_prefab_curve_and_exposure() {
+    use crate::{Cs2AssetStore, VpkArchive, map_render::Packages};
+
+    let Some(installation) = std::env::var_os("VIBE_CS2_INSTALL") else { return };
+    let store = Cs2AssetStore::open(installation).unwrap();
+    let sources = store.map_scene_sources("de_mirage").unwrap();
+    let archives = sources.packages.iter().map(|path| VpkArchive::open(path).unwrap()).collect::<Vec<_>>();
+    let packages = archives.iter().collect::<Vec<_>>();
+    let mut source = Packages(&packages);
+    let world = source.data("maps/de_mirage/world.vwrld").unwrap().unwrap();
+    let entities = entities::read(&mut source, &world, &mut MapRenderReport::default()).unwrap();
+    let (data, exposure) = master_post(&mut source, &entities).unwrap();
+    let (_, bias) = tonemap(&data, f64::from(exposure.fixed())).unwrap();
+    assert!(exposure.enabled);
+    assert_eq!([exposure.min, exposure.max, exposure.speed_up, exposure.speed_down], [0.8, 1.0, 1.0, 1.0]);
+    assert_eq!(exposure.compensation.to_bits(), 1.0_f32.to_bits());
+    assert_eq!(bias.to_bits(), 1.0_f32.to_bits());
+    let bloom = bloom(&data).unwrap().unwrap();
+    assert_eq!(bloom.screen_strength.to_bits(), 0.1261_f32.to_bits());
+    assert_eq!(bloom.threshold.to_bits(), 1.055_f32.to_bits());
+}
+
+#[test]
 fn reads_the_enabled_bloom_layer_independently_of_the_tonemap_layer() {
     let weights = [0.15, 0.1, 0.25, 0.1, 0.4];
     let tints = [[1.0, 0.5, 0.75], [0.4; 3], [0.2; 3], [0.6; 3], [1.5; 3]];
@@ -117,14 +140,14 @@ fn exposes_the_master_volumes_curve_at_the_low_end_of_its_range() {
     let (data, exposure) = master_post(&mut source, &entities).expect("master");
     assert_eq!(
         (exposure.enabled, exposure.min, exposure.max),
-        (false, 0.75, 1.0)
+        (false, 1.0, 1.0)
     );
     let (curve, bias) = tonemap(&data, f64::from(exposure.min)).expect("curve");
     assert_eq!(bias, 2.0);
     assert_eq!(
         curve,
         Tonemap {
-            scale: 2.8 * 2.0 * 0.75,
+            scale: 2.8 * 2.0,
             shoulder: 0.25,
             linear_strength: 0.5,
             linear_angle: 0.125,
@@ -200,6 +223,14 @@ fn reads_enabled_exposure_and_asymmetric_rates_from_the_volume() {
     );
     let uncompensated = entity("post_processing_volume", &[]);
     assert!((exposure(&uncompensated).compensation - 1.0).abs() < f32::EPSILON);
+}
+
+#[test]
+fn missing_speed_fields_use_the_native_auto_exposure_defaults() {
+    let volume = entity("post_processing_volume", &[("enableexposure", Kv3Value::Bool(true))]);
+    let exposure = exposure(&volume);
+    assert_eq!((exposure.min, exposure.max), (0.25, 8.0));
+    assert_eq!((exposure.speed_up, exposure.speed_down), (0.0, 2.0));
 }
 
 #[test]

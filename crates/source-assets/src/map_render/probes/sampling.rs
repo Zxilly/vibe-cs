@@ -328,6 +328,8 @@ impl Probes {
                 sun_dimensions,
                 sun,
                 edge_fade_dists: volume.edge_fade,
+                #[allow(clippy::cast_possible_truncation, reason = "entity level is a small integer")]
+                priority: volume.level as i32,
             });
         }
         Ok(volumes)

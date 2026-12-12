@@ -83,6 +83,32 @@ fn sample_screen_sao(framebuffer_xy: vec2<f32>) -> f32 {
 }
 
 
+// csgo_character PS static 4 dyn 2 and csgo_lightmappedgeneric PS quality one.
+// The shader uses signed N.H squared, the same roughness for D and k, and L.H for Fresnel.
+fn csgo_sun_ggx(roughness: f32, noh: f32, nol: f32, nov: f32) -> f32 {
+    let a = roughness * roughness;
+    let d = a / ((noh * noh) * (a * a - 1.0) + 1.0);
+    let k1 = roughness + 1.0;
+    let k = (k1 * k1) * 0.125;
+    let ik = 1.0 - k;
+    return (d * d) / ((4.0 * (nol * ik + k)) * (nov * ik + k));
+}
+
+fn csgo_sun_fresnel(f0: vec3<f32>, loh: f32) -> vec3<f32> {
+    return f0 + (vec3<f32>(1.0) - f0) * pow(max(1e-6, 1.0 - max(0.0, loh)), 5.0);
+}
+
+// Installed build 27215354, scenesystem.dll: registrations at RVAs 0x1118f, 0x1123f,
+// 0x11659 and coefficient construction at 0x1af917-0x1af992.
+fn csgo_env_normalization_cap(roughness: f32) -> f32 {
+    let lb_cubemap_normalization_max = 32.0;
+    let lb_cubemap_normalization_roughness_begin = 0.100000001490116119384765625;
+    // r_directional_lightmaps is enabled by default, so the upper endpoint is zero.
+    let slope = (lb_cubemap_normalization_max - 1.0) / (0.0 - lb_cubemap_normalization_roughness_begin);
+    let intercept = lb_cubemap_normalization_max - slope;
+    return max(roughness * slope + intercept, 1.0);
+}
+
 const VIEWMODEL_STATIC_LAYER: i32 = 4;
 
 // Vogel disk offsets ordered so the first 4 taps probe all four quadrants before
@@ -294,7 +320,7 @@ fn sample_sun_shadow_csm(world_pos: vec3<f32>, world_normal: vec3<f32>, frag_coo
 }
 
 /// Samples the near world cascade at the viewmodel's world-space position.
-/// Use the geometric world normal and combine this with the separate viewmodel self-shadow.
+/// Uses the geometric world normal.
 fn sample_viewmodel_world_sun_shadow(
     world_pos: vec3<f32>,
     world_normal: vec3<f32>,
@@ -302,7 +328,7 @@ fn sample_viewmodel_world_sun_shadow(
 ) -> f32 {
     let mode = u32(shadow_u.sun_right_mode.w + 0.5);
     let ndotl = clamp(dot(world_normal, shadow_u.sun_dir_penumbra.xyz), 0.0, 1.0);
-    if (mode == 0u || ndotl <= 0.0) {
+    if (mode == 0u) {
         return 1.0;
     }
 
@@ -508,6 +534,28 @@ struct DynamicPointLightOutput {
     specular: vec3<f32>,
 };
 
+struct DynamicPointLightSample {
+    direction: vec3<f32>,
+    ndotl: f32,
+    radiance: vec3<f32>,
+};
+
+fn sample_dynamic_point_light(i: u32, world_pos: vec3<f32>, world_normal: vec3<f32>) -> DynamicPointLightSample {
+    let pr = shadow_u.point_pos_radius[i];
+    let to_light = pr.xyz - world_pos;
+    let d2 = dot(to_light, to_light);
+    let r2 = pr.w * pr.w;
+    if (d2 >= r2 || r2 <= 1e-6) {
+        return DynamicPointLightSample(vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
+    }
+    let ndotl = max(0.0, dot(world_normal, to_light) * inverseSqrt(max(d2, 0.01)));
+    let ci = shadow_u.point_color_intensity[i];
+    let radial = max(0.0, 1.0 - d2 / max(r2, 1e-6));
+    let radiance = ci.rgb * (ci.w * radial * radial / (1.0 + d2 * 0.002));
+    let direction = to_light * inverseSqrt(max(d2, 1e-8));
+    return DynamicPointLightSample(direction, ndotl, radiance);
+}
+
 /// Evaluates up to four transient combat lights. Apply diffuse albedo to the diffuse lane.
 fn evaluate_dynamic_point_lights_pbr(
     world_pos: vec3<f32>,
@@ -516,6 +564,9 @@ fn evaluate_dynamic_point_lights_pbr(
     roughness: f32,
     f0: vec3<f32>,
     spec_weight: f32,
+    cloth: f32,
+    cloth_roughness: f32,
+    spec_normal: vec3<f32>, // wet n2 for N.H (`w9c2b_env_wet_vrf.vfx:1621`); actors / dry world pass the shading normal
 ) -> DynamicPointLightOutput {
     let count = min(u32(shadow_u.sun_crossfade_counts.z + 0.5), 4u);
     let ndotv = dot(world_normal, view_dir);
@@ -523,27 +574,18 @@ fn evaluate_dynamic_point_lights_pbr(
     let smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;
     var light = DynamicPointLightOutput(vec3<f32>(0.0), vec3<f32>(0.0));
     for (var i: u32 = 0u; i < count; i = i + 1u) {
-        let pr = shadow_u.point_pos_radius[i];
-        let to_light = pr.xyz - world_pos;
-        let d2 = dot(to_light, to_light);
-        let r2 = pr.w * pr.w;
-        if (d2 >= r2 || r2 <= 1e-6) {
-            continue;
-        }
-        let ndotl = max(0.0, dot(world_normal, to_light) * inverseSqrt(max(d2, 0.01)));
+        let point = sample_dynamic_point_light(i, world_pos, world_normal);
+        let ndotl = point.ndotl;
         if (ndotl <= 0.0) {
             continue;
         }
-        let ci = shadow_u.point_color_intensity[i];
-        let radial = max(0.0, 1.0 - d2 / max(r2, 1e-6));
-        let irradiance = ci.rgb * (ci.w * ndotl * radial * radial / (1.0 + d2 * 0.002));
+        let irradiance = point.radiance * ndotl;
         light.diffuse = light.diffuse + irradiance;
 
         if (spec_weight > 0.0 && ndotv > 0.0) {
-            let light_dir = to_light * inverseSqrt(max(d2, 1e-8));
-            let h = light_dir + view_dir;
+            let h = point.direction + view_dir;
             let half_vec = h * inverseSqrt(max(dot(h, h), 1e-8));
-            let ndoth = clamp(dot(world_normal, half_vec), 0.0, 1.0);
+            let ndoth = clamp(dot(spec_normal, half_vec), 0.0, 1.0);
             let vdoth = clamp(dot(view_dir, half_vec), 0.0, 1.0);
             // Match the map direct-sun GGX normalization and peak clamp.
             let proj = ndoth * alpha_r;
@@ -551,7 +593,18 @@ fn evaluate_dynamic_point_lights_pbr(
             let dist_g = min(alpha_r / max(denom, 1e-6), 453.5);
             let visibility = 0.25 / max(mix(ndotl, 1.0, smith) * mix(max(ndotv, 0.001), 1.0, smith), 1e-4);
             let fresnel = mix(f0, vec3<f32>(1.0), pow(1.0 - vdoth, 5.0));
-            light.specular = light.specular + irradiance * fresnel * (dist_g * dist_g * visibility * spec_weight);
+            // csgo_character local-light loop g_bClothShading lobe (w9c1_csgo_character_sss_vrf.vfx:1278-1289):
+            // a = max(dot(rough.xy, 0.5)^2, 9.9999997e-6); v = saturate(NoV + 0.001);
+            // _9400 = mix(ggx, ((2 + 1/a) * pow(1 - NoH^2, 0.5/a) / ((NoL + v) - NoL*v)) * 0.124999918 * NoL, cloth).
+            // csgo_weapon has no g_bClothShading, so weapon/world callers pass cloth = 0.
+            var lobe = dist_g * dist_g * visibility;
+            if (cloth > 0.0) {
+                let a = max(cloth_roughness * cloth_roughness, 9.9999997e-6);
+                let v = clamp(ndotv + 0.001, 0.0, 1.0);
+                let sheen = (2.0 + 1.0 / a) * pow(1.0 - ndoth * ndoth, 0.5 / a);
+                lobe = mix(lobe, sheen / ((ndotl + v) - ndotl * v) * 0.124999918 * ndotl, cloth);
+            }
+            light.specular = light.specular + irradiance * fresnel * (lobe * spec_weight);
         }
     }
     return light;

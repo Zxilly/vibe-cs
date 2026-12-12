@@ -134,7 +134,7 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
         engine.read_adapted_exposure(DEFAULT_VIEWPORT_ID)
     );
 
-    // 3) First-person POV mode with 1024px FP arms/gloves + 2048px FP AK-47 Fire Serpent viewmodel + self-shadow.
+    // 3) First-person POV mode with 1024px FP arms/gloves + 2048px FP AK-47 Fire Serpent viewmodel.
     let mut pov_snap = overview_snap.clone();
     pov_snap.tick = 1245.0;
     pov_snap.mode = Some(CameraMode::Pov);

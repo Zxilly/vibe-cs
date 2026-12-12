@@ -2,10 +2,8 @@ pub(super) struct PostBindGroupLayouts {
     pub(super) sao_est_single_bgl: wgpu::BindGroupLayout,
     pub(super) sao_est_msaa_bgl: wgpu::BindGroupLayout,
     pub(super) sao_blur_bgl: wgpu::BindGroupLayout,
-    pub(super) bloom_single_bgl: wgpu::BindGroupLayout,
-    pub(super) bloom_msaa_bgl: wgpu::BindGroupLayout,
+    pub(super) bloom_thresh_bgl: wgpu::BindGroupLayout,
     pub(super) bloom_filter_bgl: wgpu::BindGroupLayout,
-    pub(super) fire_bloom_bgl: wgpu::BindGroupLayout,
     pub(super) expo_hist_bgl: wgpu::BindGroupLayout,
     pub(super) expo_adapt_bgl: wgpu::BindGroupLayout,
     pub(super) fsr1_bgl: wgpu::BindGroupLayout,
@@ -65,23 +63,14 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             entries: &[ubo(0), tex2d(2, false)],
         });
 
-        let bloom_single_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        let bloom_thresh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bloom-single-bgl"),
-            entries: &[ubo(0), tex2d(1, true), tex2d(3, false), sampler_entry(4), depth_entry(5, false)],
-        });
-        let bloom_msaa_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bloom-msaa-bgl"),
-            entries: &[ubo(0), tex2d(1, true), tex2d(3, false), sampler_entry(4), depth_entry(5, true)],
+            entries: &[ubo(0), tex2d(1, true), tex2d(2, true), tex2d(3, false), sampler_entry(4)],
         });
         let bloom_filter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("bloom-filter-bgl"),
             entries: &[ubo(0), tex2d(1, true), tex2d(2, true), sampler_entry(4)],
         });
-        let fire_bloom_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("fire-bloom-add-bgl"),
-            entries: &[tex2d(1, true), sampler_entry(2)],
-        });
-
         let storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
             binding,
             visibility,
@@ -120,7 +109,12 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
         });
         let expo_adapt_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("expo-adapt-bgl"),
-            entries: &[ubo(0), tex2d(3, false), storage(4, wgpu::ShaderStages::FRAGMENT, true)],
+            entries: &[
+                ubo(0),
+                tex2d(3, false),
+                storage(4, wgpu::ShaderStages::FRAGMENT, true),
+                storage(5, wgpu::ShaderStages::FRAGMENT, false),
+            ],
         });
 
         let fsr1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -156,10 +150,8 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             sao_est_single_bgl,
             sao_est_msaa_bgl,
             sao_blur_bgl,
-            bloom_single_bgl,
-            bloom_msaa_bgl,
+            bloom_thresh_bgl,
             bloom_filter_bgl,
-            fire_bloom_bgl,
             expo_hist_bgl,
             expo_adapt_bgl,
             fsr1_bgl,
@@ -242,36 +234,6 @@ pub(super) fn run_fs_pass(
             resolve_target: None,
             ops: wgpu::Operations {
                 load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        depth_stencil_attachment: None,
-        timestamp_writes: None,
-        occlusion_query_set: None,
-        multiview_mask: None,
-    });
-    pass.set_pipeline(pipeline);
-    for (i, bg) in bind_groups.iter().enumerate() {
-        pass.set_bind_group(i as u32, *bg, &[]);
-    }
-    pass.draw(0..3, 0..1);
-}
-
-pub(super) fn run_additive_fs_pass(
-    encoder: &mut wgpu::CommandEncoder,
-    label: &str,
-    target_view: &wgpu::TextureView,
-    pipeline: &wgpu::RenderPipeline,
-    bind_groups: &[&wgpu::BindGroup],
-) {
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some(label),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: target_view,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Load,
                 store: wgpu::StoreOp::Store,
             },
         })],

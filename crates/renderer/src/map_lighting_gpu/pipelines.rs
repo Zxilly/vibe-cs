@@ -32,6 +32,7 @@ pub struct MapFullSampledPipelines {
     pub sky_effect_additive_no_depth: wgpu::RenderPipeline,
     pub ambient_ropes: wgpu::RenderPipeline,
     pub ambient_particles: wgpu::RenderPipeline,
+    pub(super) ambient_glow: super::ambient_spritecard::SpritecardVariant,
 }
 
 #[derive(Debug)]
@@ -66,6 +67,7 @@ pub struct MapFullPipelines {
     pub(super) sky_effect_pl: wgpu::PipelineLayout,
     pub(super) rope_pl: wgpu::PipelineLayout,
     pub(super) ambient_particle_pl: wgpu::PipelineLayout,
+    pub(super) spritecard: super::ambient_spritecard::SpritecardPipelines,
 
     pub(super) variants: HashMap<u32, MapFullSampledPipelines>,
 }
@@ -273,6 +275,26 @@ impl MapFullPipelines {
                         count: None,
                     },
                     sampler_entry(3, wgpu::ShaderStages::FRAGMENT),
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 4,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Texture {
+                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                            view_dimension: wgpu::TextureViewDimension::D2,
+                            multisampled: false,
+                        },
+                        count: None,
+                    },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 5,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
                 ],
             });
         let ambient_particle_pl =
@@ -296,6 +318,7 @@ impl MapFullPipelines {
             sky_effect_pl,
             rope_pl,
             ambient_particle_pl,
+            spritecard: super::ambient_spritecard::SpritecardPipelines::new(device),
             variants: HashMap::new(),
         }
     }

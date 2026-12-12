@@ -136,6 +136,8 @@ pub(super) fn material_of(
         anisotropic_gloss: None,
         spherical_anisotropy: None,
         hair: false,
+        hair_gloss: [0.0; 3],
+        hair_mask: None,
         pearlescent_scale: 0.0,
         eyeballs: None,
         distance_contrast,
@@ -407,6 +409,8 @@ pub(super) fn material_of(
             anisotropic_gloss: extras.anisotropic_gloss,
             spherical_anisotropy: extras.spherical_anisotropy,
             hair: extras.hair,
+            hair_gloss: extras.hair_gloss,
+            hair_mask: extras.hair_mask,
             pearlescent_scale: if bake_pearlescent == 0.0 {
                 extras.pearlescent_scale
             } else {

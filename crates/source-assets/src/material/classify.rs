@@ -280,6 +280,9 @@ fn alpha_mode(shader: &str, params: &Params<'_>) -> Result<AlphaMode> {
             }
         }
     }
+    if shader == "csgo_glass" && params.flag("F_OPAQUE_CUBEMAP_REFRACTION")? {
+        return Ok(AlphaMode::Opaque);
+    }
     Ok(if params.flag("F_ADDITIVE_BLEND")? {
         AlphaMode::Additive
     } else if matches!(shader, "csgo_glass" | "csgo_effects") || params.flag("F_TRANSLUCENT")? {

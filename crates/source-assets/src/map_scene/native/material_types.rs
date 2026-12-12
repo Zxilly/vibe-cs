@@ -52,7 +52,7 @@ impl From<AlphaMode> for NativeAlphaMode {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeMip {
     pub width: u32,
     pub height: u32,
@@ -60,7 +60,7 @@ pub struct NativeMip {
     pub data: Vec<u8>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeTexture {
     pub encoding: Encoding,
     /// Colour flagged `CREATE_LINEAR_API_TEXTURE`: never sampled through an sRGB view.
@@ -290,6 +290,7 @@ pub struct NativeAnimation {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct NativeWaterSsr {
+    pub blue_noise: usize,
     pub steps: u16,
     pub step_size: f32,
     pub jitter: f32,

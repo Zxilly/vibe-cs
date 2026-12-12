@@ -19,6 +19,10 @@ mod tests;
 mod tests_shader_contract;
 #[cfg(test)]
 mod tests_surface_features;
+#[cfg(test)]
+mod tests_w10d1b;
+#[cfg(test)]
+mod tests_w10d1c;
 mod textures;
 
 use bytemuck::{Pod, Zeroable};
@@ -64,8 +68,6 @@ pub const FLAG_IS_HAIR: u32 = 1 << 20;
 pub const FLAG_HAS_SELF_ILLUM: u32 = 1 << 21;
 /// `F_DETAIL_TEXTURE == 1` (Mod2X) albedo detail.
 pub const FLAG_HAS_DETAIL: u32 = 1 << 22;
-/// `[primary_shift, secondary_shift, gloss_exponent]` Kajiya-Kay defaults for agent hair cards.
-pub const HAIR_KAJIYA_KAY: [f32; 3] = [0.08, -0.12, 80.0];
 
 pub(super) const MAX_STICKER_FINISHES: usize = 8;
 
@@ -81,6 +83,8 @@ pub struct ActorVertexFull {
     pub uv2: [f32; 2],
     pub joints: [u8; 4],
     pub weights: [u8; 4],
+    /// Curvature and stream presence. The presence lane is flat in the fragment shader.
+    pub sss_curvature: [f32; 2],
 }
 
 impl ActorVertexFull {
@@ -128,6 +132,11 @@ impl ActorVertexFull {
                 offset: 72,
                 shader_location: 7,
             },
+            wgpu::VertexAttribute {
+                format: wgpu::VertexFormat::Float32x2,
+                offset: 76,
+                shader_location: 8,
+            },
         ],
     };
 }
@@ -137,13 +146,12 @@ impl ActorVertexFull {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ActorPbrFrameUniforms {
     pub view_proj: [[f32; 4]; 4],
-    pub viewmodel_sun_matrix: [[f32; 4]; 4],
     pub viewmodel_to_world: [[f32; 4]; 4],
     /// `[eye_x, eye_y, eye_z, is_viewmodel (0 or 1)]`.
     pub eye_pos: [f32; 4],
-    /// `[sun_x, sun_y, sun_z, has_viewmodel_sun_shadow (0 or 1)]`.
+    /// `[sun_x, sun_y, sun_z, min_roughness]`.
     pub sun_dir: [f32; 4],
-    /// `[sun_r, sun_g, sun_b, viewmodel_sun_bias]`.
+    /// `[sun_r, sun_g, sun_b, unused]`.
     pub sun_color: [f32; 4],
     /// `[sky_r, sky_g, sky_b, has_sky_cube (0 or 1)]`.
     pub sky_color: [f32; 4],
@@ -162,11 +170,10 @@ impl Default for ActorPbrFrameUniforms {
     fn default() -> Self {
         Self {
             view_proj: Mat4::IDENTITY.to_cols_array_2d(),
-            viewmodel_sun_matrix: Mat4::IDENTITY.to_cols_array_2d(),
             viewmodel_to_world: Mat4::IDENTITY.to_cols_array_2d(),
             eye_pos: [0.0, 0.0, 0.0, 0.0],
-            sun_dir: [0.4, 0.85, 0.33, 0.0],
-            sun_color: [1.8, 1.7, 1.5, 0.001],
+            sun_dir: [0.4, 0.85, 0.33, 0.04],
+            sun_color: [1.8, 1.7, 1.5, 0.0],
             sky_color: [0.45, 0.55, 0.72, 0.0],
             ground_color: [0.22, 0.20, 0.18],
             mip_bias: 0.0,
@@ -207,7 +214,7 @@ pub struct ActorPbrMaterialUniforms {
     pub eye_right_world: [[f32; 4]; 4],
     pub eye_target_world: [f32; 4],
     pub sticker_proj_size: [f32; 4],
-    /// `[pearlescent_scale, hair_primary_shift, hair_secondary_shift, hair_gloss_exponent]`.
+    /// `[pearlescent_scale, g_flHairGlossShift, g_flHairGlossRoughnessScale, g_flHairTransmission]`.
     pub material_extras: [f32; 4],
     pub sticker_levels: [[f32; 4]; MAX_STICKER_FINISHES],
     pub sticker_meta: [[f32; 4]; MAX_STICKER_FINISHES],

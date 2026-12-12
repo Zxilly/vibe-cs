@@ -26,17 +26,18 @@ pub const DEFAULT_HE_RECLOSE_SEC: f32 = 3.85;
 pub(super) const DEFAULT_BULLET_RECLOSE_SEC: f32 = 1.0;
 /// CS2 bullet channel radius (`SMOKE_BULLET_CONFIG.radius = 20.0`).
 pub(super) const SMOKE_BULLET_RADIUS: f32 = 20.0;
-/// CS2 HE open-air cavity radius (`SMOKE_BLAST_GEOMETRY.openAirRadius = 179.0`).
-pub const SMOKE_HE_CORE_RADIUS: f32 = 179.0;
-/// CS2 HE cavity outer feather radius (`openAirRadius + radialFeather = 239.0`).
-pub const SMOKE_HE_FEATHER_RADIUS: f32 = 239.0;
-/// CS2 HE cavity hard influence cutoff (`SMOKE_BLAST_GEOMETRY.sideReach = 250.0`).
+/// Official HE carve inner radius (w9a_smoke_volume_vrf.vfx:647 `smoothstep(200.0, 240.0, d + flash * 250.0)`).
+pub const SMOKE_HE_CORE_RADIUS: f32 = 200.0;
+/// Official HE carve outer feather radius (w9a_smoke_volume_vrf.vfx:647).
+pub const SMOKE_HE_FEATHER_RADIUS: f32 = 240.0;
+/// Official HE influence cutoff (w9a_smoke_volume_vrf.vfx:634 `if (distance < 250.0)`).
 pub const SMOKE_HE_INFLUENCE_RADIUS: f32 = 250.0;
-/// Open-air HE core residual density (`0.0`: clears 100% of smoke inside `SMOKE_HE_CORE_RADIUS`,
-/// matching CS2 `smokeBlast.ts`; `coveredCoreReduction = 0.02` applies only behind cover).
-pub const SMOKE_HE_RESIDUAL_DENSITY: f32 = 0.0;
+/// Official HE residual density (w9a_smoke_volume_vrf.vfx:683 `mix(density * 0.02, density, keep)`).
+pub const SMOKE_HE_RESIDUAL_DENSITY: f32 = 0.02;
 /// Age below which a bullet tunnel is treated as fresh on networked clouds.
 pub const SMOKE_FIELD_TUNNEL_SYNC_SEC: f32 = 0.25;
+/// Official HE shader window: `w9a_smoke_volume_vrf.vfx:638` `1 - smoothstep(0.0, 7.0, dt)`.
+pub(super) const SMOKE_HE_SHADER_WINDOW_SEC: f32 = 7.0;
 
 pub(super) const SMOKE_LIGHT_MAX_CACHED_FIELDS: usize = 32;
 pub(super) const HALF_FLOAT_ONE: u16 = 0x3C00;
@@ -207,6 +208,13 @@ impl SmokeBlastHole {
     #[must_use]
     pub fn is_active(&self) -> bool {
         (0.0..DEFAULT_HE_RECLOSE_SEC).contains(&self.age_sec)
+    }
+
+    /// Whether the blast is still inside the official shader window (`w9a_smoke_volume_vrf.vfx:638`
+    /// `1 - smoothstep(0, 7, dt)` and vfx:648 `smoothstep(0.5, 5, dt)` reach their limits at 7 s).
+    #[must_use]
+    pub fn in_shader_window(&self) -> bool {
+        (0.0..SMOKE_HE_SHADER_WINDOW_SEC).contains(&self.age_sec)
     }
 
     /// CS2 `smokeBlast.ts` opening & refill curve (`opening 0.082..0.145s`, `refill 2.65..3.55s`).

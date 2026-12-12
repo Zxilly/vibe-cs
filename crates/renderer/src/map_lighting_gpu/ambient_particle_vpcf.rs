@@ -131,6 +131,7 @@ fn fallback_particle_layers(emitter: &NativeParticleEmitter) -> Vec<VpcfLayer> {
                       life: Option<[f32; 2]>| VpcfLayer {
         style: layer_style,
         texture: None,
+        sheet: None,
         spawn,
         offset: None,
         local_offset: false,
@@ -210,7 +211,9 @@ fn valid_vpcf_layer(layer: &VpcfLayer) -> bool {
         && opt_r2(layer.radius_scale)
         && opt_r2(layer.life)
         && opt_r2(layer.alpha)
-        && opt_r2(layer.trail))
+        && layer.trail.as_ref().is_none_or(|trail| {
+            opt_r2(trail.duration) && trail.length_scale.is_finite() && trail.max_length.is_finite()
+        }))
     {
         return false;
     }
@@ -282,7 +285,7 @@ pub(super) fn parse_particle_playback(emitter: &NativeParticleEmitter) -> VpcfPl
     if let Some(tex) = emitter.texture.as_deref()
         && let Some(idx) = tex.find(VPCF_MARKER)
         && let Ok(parsed) = serde_json::from_str::<VpcfPlayback>(&tex[idx + VPCF_MARKER.len()..])
-        && !parsed.layers.is_empty()
+        && (parsed.glow.is_some() || !parsed.layers.is_empty())
         && parsed.layers.iter().all(valid_vpcf_layer)
         && parsed.control_points.as_ref().is_none_or(|cps| {
             cps.iter().all(|(&k, cp)| {
@@ -304,6 +307,7 @@ pub(super) fn parse_particle_playback(emitter: &NativeParticleEmitter) -> VpcfPl
     }
     VpcfPlayback {
         layers: fallback_particle_layers(emitter),
+        glow: None,
         snapshot: None,
         masks: None,
         control_points: None,
@@ -359,4 +363,29 @@ pub(super) fn sample_spawn_point(
             next,
         ),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn ambient_playback_preserves_trail_duration_and_glow_marker() {
+    let mut emitter = NativeParticleEmitter {
+        position: [0.0; 3],
+        angles: [0.0; 3],
+        effect_name: "particles/effect.vpcf".into(),
+        kind: NativeParticleKind::Rain,
+        bounds: None,
+        scale: [1.0; 3],
+        tint: [1.0; 3],
+        start_active: true,
+        velocity: None,
+        texture: Some(r#"#vpcf1={"layers":[{"style":"rain","trail":{"duration":[0.1,0.2],"lengthScale":0.5,"maxLength":16}}]}"#.into()),
+        snapshot: None,
+    };
+    let parsed = parse_particle_playback(&emitter);
+    let trail = parsed.layers[0].trail.as_ref().unwrap();
+    assert_eq!(trail.duration, Some([0.1, 0.2]));
+    assert_eq!(trail.length_scale, 0.5);
+    assert_eq!(trail.max_length, 16.0);
+    emitter.texture = Some(r#"#vpcf1={"layers":[],"glow":{"radius":[45,48],"alpha":0.784314,"color":[1,0,0],"renderers":[{"texture":"materials/sprites/glow04.vtex","effectsBloom":false,"radiusScale":0.3,"alphaScale":0.4117645,"selfIllum":1,"overbright":2,"featheringMaxDistance":15}]}}"#.into());
+    assert!(parse_particle_playback(&emitter).glow.is_some());
 }

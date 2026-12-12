@@ -239,7 +239,6 @@ mod gpu {
                 fade_color: [0.0; 4],
                 fade_mode: 0.0,
                 color_correction_default_weight: 0.0,
-                effects: vibe_cs_source_assets::NativePostEffects::default(),
             };
             let options = PostProcessOptions { fire_bloom_view: reactive.then_some(&fv), ..PostProcessOptions::default() };
             let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());

@@ -263,13 +263,18 @@ fn scene_shaders_consume_sao_only_in_indirect_lighting() {
     let map = include_str!("../shaders/map_full.wgsl");
     let actor = include_str!("../shaders/actor_pbr.wgsl");
     let composite = include_str!("../shaders/post.wgsl");
-    assert!(map.contains("if (!is_sky && frame.render_params.z < 0.5 && !is_glass)"));
-    assert!(map.contains("diffuse_albedo * indirect_light * indirect_ao * energy_keep"));
-    assert!(map.contains("ibl_spec * spec_ao\n        + (diffuse_albedo + sun_spec)"));
-    assert!(actor.contains("base_diffuse * diffuse_weight * probe.rgb * indirect_ao"));
-    assert!(actor.contains("indirect_fresnel * radiance * spec_occlusion"));
-    assert!(actor.contains("compute_specular_ao(ndotv, indirect_ao, roughness)"));
-    assert!(actor.contains("outgoing = indirect + direct + base_diffuse * dyn_pt_light + dyn_pt_spec + local_lighting + sticker_self_illum"));
+    // Valve `_20418` / `_13436` = screen AO * g_tAmbientOcclusion occludes the baked/indirect diffuse, direct
+    // specular and the cubemap, never direct diffuse (w10d1a2_env_lm_vrf.vfx:1675-1722, actor `_13436` tail).
+    assert!(map.contains("if (!is_sky && frame.render_params.z < 0.5)"));
+    assert!(map.contains("let lm_ao = screen_sao * ao;"));
+    assert!(map.contains("var color = (direct_diffuse + indirect_diffuse * lm_ao) * diffuse_albedo"));
+    assert!(map.contains("+ select(vec3<f32>(0.0), direct_spec, direct_specular) * lm_ao"));
+    assert!(map.contains("+ env_spec * lm_ao;"));
+    assert!(actor.contains("let indirect_ao = ao * sample_screen_sao(in.clip_pos.xy);"));
+    assert!(actor.contains("base_diffuse * diffuse_weight * diffuse_irradiance * indirect_ao"));
+    assert!(actor.contains("spec_boost, is_weapon) * indirect_ao;"));
+    assert!(actor.contains("var outgoing = indirect + direct + spec_sum * spec_tail + base_diffuse * dyn_pt_light"));
+    // The composite pass never re-applies SAO on top of the scene shaders.
     assert!(!composite.contains("sao_tex"));
 }
 

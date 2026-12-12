@@ -39,6 +39,7 @@ pub(crate) use blend::{ColorAdjust, LayerBorder, LayerOcclusion};
 pub(crate) use classify::resolve;
 pub(crate) use params::{Params, srgb_to_linear};
 pub(crate) use water::WaterShader;
+pub(crate) use water::WATER_BLUE_NOISE;
 pub(crate) use water::{WaterFoamCausticsParams, foam_caustics as water_foam_caustics};
 pub(crate) use wetness::{WetWeather, Wetness};
 

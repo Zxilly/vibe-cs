@@ -1,6 +1,6 @@
 //! Shared viewmodel draw, skeleton sampling, projection, and helper texture utilities.
 
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec3};
 use vibe_cs_source_assets::{NativeBoneTransform, NativePoseTrack};
 
 use crate::actor_cosmetics_gpu::{ActorPbrPipelines, GpuCosmeticModel};
@@ -9,25 +9,6 @@ use super::{ITEM_AUG, ITEM_SG553};
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
-
-pub(super) fn draw_model_depth<'a>(
-    pass: &mut wgpu::RenderPass<'a>,
-    model: &'a GpuCosmeticModel,
-    base_slot: u32,
-) {
-    pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
-    pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
-    for draw in &model.draws {
-        if draw.alpha_mode == vibe_cs_source_assets::NativeAlphaMode::Blend || draw.additive {
-            continue;
-        }
-        pass.draw_indexed(
-            draw.first_index..draw.first_index + draw.index_count,
-            0,
-            base_slot..base_slot + 1,
-        );
-    }
-}
 
 pub(super) fn draw_model_color<'a>(
     pass: &mut wgpu::RenderPass<'a>,
@@ -206,43 +187,6 @@ pub(super) fn motion_to_mat4(m: NativeBoneTransform) -> Mat4 {
         1.0
     };
     Mat4::from_scale_rotation_translation(Vec3::splat(s), q, Vec3::from_array(m.translation))
-}
-
-pub(super) fn transform_aabb_min_max(mat: Mat4, bmin: Vec3, bmax: Vec3) -> (Vec3, Vec3) {
-    let mut out_min = Vec3::splat(f32::INFINITY);
-    let mut out_max = Vec3::splat(f32::NEG_INFINITY);
-    for xi in 0..2 {
-        for yi in 0..2 {
-            for zi in 0..2 {
-                let c = Vec3::new(
-                    if xi == 0 { bmin.x } else { bmax.x },
-                    if yi == 0 { bmin.y } else { bmax.y },
-                    if zi == 0 { bmin.z } else { bmax.z },
-                );
-                let tc = mat.transform_point3(c);
-                out_min = out_min.min(tc);
-                out_max = out_max.max(tc);
-            }
-        }
-    }
-    (out_min, out_max)
-}
-
-pub(super) fn ortho_rh(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Mat4 {
-    let rml = right - left;
-    let tmb = top - bottom;
-    let fmn = far - near;
-    Mat4::from_cols(
-        Vec4::new(2.0 / rml, 0.0, 0.0, 0.0),
-        Vec4::new(0.0, 2.0 / tmb, 0.0, 0.0),
-        Vec4::new(0.0, 0.0, -1.0 / fmn, 0.0),
-        Vec4::new(
-            -(right + left) / rml,
-            -(top + bottom) / tmb,
-            -near / fmn,
-            1.0,
-        ),
-    )
 }
 
 pub(super) fn smoothstep01(t: f32) -> f32 {

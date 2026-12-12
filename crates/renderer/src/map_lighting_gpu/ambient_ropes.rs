@@ -4,7 +4,7 @@ use vibe_cs_source_assets::{NativeAmbient, NativeCableMaterial, NativeWind};
 use wgpu::util::DeviceExt;
 
 use crate::{
-    camera::{source_dir_to_world, source_to_world},
+    camera::source_to_world,
     gpu::GpuContext,
 };
 
@@ -82,15 +82,13 @@ pub fn rope_catenary(horizontal: f32, rise: f32, slack: f32) -> (f32, f32, f32) 
     (q, offset, scale)
 }
 
-/// GPU catenary rope/cable ribbon mesh and wind uniforms built from [`NativeAmbient`].
+/// GPU catenary rope/cable ribbon mesh and draw uniforms built from [`NativeAmbient`].
 pub struct GpuAmbientRopes {
     pub vertex_buf: wgpu::Buffer,
     pub index_buf: wgpu::Buffer,
     pub index_count: u32,
     pub uniform_buf: wgpu::Buffer,
     pub bind_group: wgpu::BindGroup,
-    pub wind: Option<NativeWind>,
-    pub wind_dir_world: Vec3,
     pub segment_count: usize,
 }
 
@@ -115,7 +113,7 @@ impl GpuAmbientRopes {
         let mut verts = Vec::new();
         let mut indices = Vec::new();
 
-        for (seg_idx, seg) in ambient.ropes.iter().enumerate() {
+        for seg in &ambient.ropes {
             let start = source_to_world(seg.start);
             let end = source_to_world(seg.end);
             let span = end - start;
@@ -126,8 +124,6 @@ impl GpuAmbientRopes {
             let horiz = span.x.hypot(span.z);
             let (cat_q, offset, scale) = rope_catenary(horiz, span.y, seg.slack);
             let subs = usize::from(seg.subdivisions).clamp(1, 64);
-            let sway_amp = (len * 0.018).min(8.0);
-            let phase_seed = (seg_idx as f32) * 2.399_963_f32;
             let material = seg.cable_material.unwrap_or_default();
             let tint = Vec3::from_array(ambient_srgb_to_linear(seg.color))
                 * Vec3::from_array(material.albedo_tint);
@@ -150,7 +146,7 @@ impl GpuAmbientRopes {
                         pos: pos.to_array(),
                         span: span.to_array(),
                         curve: [frac, cat_q, offset, scale],
-                        cable: [r_side.max(0.1), r_up.max(0.1), sway_amp, phase_seed],
+                        cable: [r_side, r_up],
                         color: pack_rope_vertex_color(albedo, material, side),
                     });
                 }
@@ -193,18 +189,12 @@ impl GpuAmbientRopes {
             }],
         });
 
-        let wind_dir_world = ambient
-            .wind
-            .map_or(Vec3::X, |w| source_dir_to_world(w.direction));
-
         Some(Self {
             vertex_buf,
             index_buf,
             index_count: indices.len() as u32,
             uniform_buf,
             bind_group,
-            wind: ambient.wind,
-            wind_dir_world,
             segment_count: ambient.ropes.len(),
         })
     }
@@ -213,11 +203,9 @@ impl GpuAmbientRopes {
     pub fn update(
         &self,
         queue: &wgpu::Queue,
-        view_proj: Mat4,
         view: Mat4,
         proj: Mat4,
         eye: Vec3,
-        time_sec: f32,
         vp_w: f32,
         vp_h: f32,
         sun_dir: Vec3,
@@ -225,13 +213,10 @@ impl GpuAmbientRopes {
         ambient_color: Vec3,
         probe_lit: bool,
     ) {
-        let speed = sample_map_wind(self.wind.as_ref(), time_sec);
         let u = RopeUniforms {
-            view_proj: view_proj.to_cols_array_2d(),
             view: view.to_cols_array_2d(),
             proj: proj.to_cols_array_2d(),
-            eye_time: [eye.x, eye.y, eye.z, time_sec],
-            wind_dir_spd: [self.wind_dir_world.x, self.wind_dir_world.y, self.wind_dir_world.z, speed],
+            eye: [eye.x, eye.y, eye.z, 0.0],
             sun_dir_vp_w: [sun_dir.x, sun_dir.y, sun_dir.z, vp_w.max(1.0)],
             sun_col_vp_h: [sun_color.x, sun_color.y, sun_color.z, vp_h.max(1.0)],
             ambient_col: [ambient_color.x, ambient_color.y, ambient_color.z, if probe_lit { 1.0 } else { 0.0 }],

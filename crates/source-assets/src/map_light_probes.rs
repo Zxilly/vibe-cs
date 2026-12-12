@@ -37,6 +37,13 @@ pub struct NativeProbeVolume {
     /// (`edge_fade_dists`); `0` keeps a hard edge.
     #[serde(default)]
     pub edge_fade_dists: [f32; 3],
+    /// Probe-volume selection priority, `LightProbeVolumeData_t._m1[i]._m3` (int) in the official
+    /// `smoke_volume_lpv` pick (lpv.vfx:202-216): among volumes containing a point the higher value
+    /// wins. Shipped CS2 entities carry no `priority` key; the only integer ordering key on
+    /// `env_combined_light_probe_volume` is `indoor_outdoor_level` (`de_inferno`: -1/0/1), so it is
+    /// sourced from that key (mapping inferred, the engine CPU side is not on disk).
+    #[serde(default)]
+    pub priority: i32,
 }
 
 /// Coarse world-space 3D grid of averaged irradiance and direct-sun visibility

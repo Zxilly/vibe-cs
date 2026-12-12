@@ -154,9 +154,6 @@ fn render_flames_without_haze(
         edge,
         samples,
         false,
-        false,
-        None,
-        None,
         &[],
         &[],
         &FrameDrawPrep {

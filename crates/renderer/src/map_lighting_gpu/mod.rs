@@ -19,6 +19,7 @@ mod ambient_particle_styles;
 mod ambient_particle_vpcf;
 mod ambient_particles;
 mod ambient_ropes;
+mod ambient_spritecard;
 mod ibl;
 mod lighting;
 mod light_clusters;
@@ -37,9 +38,13 @@ mod tests_actor_lighting;
 #[cfg(test)]
 mod tests_ambient_water;
 #[cfg(test)]
+mod tests_glass;
+#[cfg(test)]
 mod tests_height_blend;
 #[cfg(test)]
 mod tests_light_clusters;
+#[cfg(test)]
+mod tests_lightmap_tail;
 #[cfg(test)]
 mod tests_pipelines;
 #[cfg(test)]

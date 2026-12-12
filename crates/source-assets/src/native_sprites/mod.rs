@@ -13,6 +13,7 @@ mod loader;
 mod noise;
 mod particles;
 mod sheet;
+pub(crate) use sheet::read_sequences;
 mod snapshot;
 
 #[cfg(test)]
@@ -112,7 +113,7 @@ pub struct NativeSpriteSequence {
 }
 
 /// Animated CS2 particle sprite sheet with its GPU-ready texture and compiled `SHEET` sequences.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct NativeSpriteSheet {
     pub texture: NativeTexture,
     pub sequences: Vec<NativeSpriteSequence>,

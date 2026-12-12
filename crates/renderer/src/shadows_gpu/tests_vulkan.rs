@@ -50,7 +50,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
              let sun_vis = sample_sun_shadow_csm(wp, wn, pos.xy);\n\
              let vm_vis = sample_viewmodel_world_sun_shadow(wp, wn, pos.xy);\n\
              let local_vis = sample_local_shadow_atlas(0, wp, wn);\n\
-             let pbr = evaluate_dynamic_point_lights_pbr(wp, wn, wn, 0.4, vec3<f32>(0.04), 1.0);\n\
+             let pbr = evaluate_dynamic_point_lights_pbr(wp, wn, wn, 0.4, vec3<f32>(0.04), 1.0, 0.0, 0.0, wn);\n\
              let smoke = evaluate_smoke_sun_occlusion(wp);\n\
              return vec4<f32>(pbr.diffuse + pbr.specular + vec3<f32>(sun_vis * vm_vis * local_vis * smoke), 1.0);\n\
          }}"
@@ -332,8 +332,8 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         radius: 45.0,
     }];
     let point_lights = [
-        DynamicPointLight::muzzle_flash(Vec3::new(10.0, 48.0, 0.0), 0.01, false, false)
-            .expect("active muzzle flash"),
+        DynamicPointLight::he_detonation(Vec3::new(10.0, 30.0, 0.0), 48.0, 1.0)
+            .expect("active HE light"),
         DynamicPointLight::c4_led(Vec3::new(-12.0, 6.0, 4.0), 1.0).expect("active c4 led"),
     ];
     let smokes = [ShadowSmokeSphere {
@@ -350,6 +350,7 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         Some(NativeSunShadow {
             cast_shadows: true,
             angular_diameter: 0.53,
+            min_roughness: 0.04,
         }),
     );
     input.local_lights = &local_lights;

@@ -338,39 +338,22 @@ fn probe_hemisphere_ambient(volumes: &[NativeProbeVolume], grid: Option<&[[u8; 4
     (NO_PROBE_SKY, NO_PROBE_GROUND)
 }
 
-#[allow(
-    clippy::cast_possible_truncation,
-    reason = "GPU uniforms store single-precision filmic curve coefficients"
-)]
 fn build_native_tonemap(tm: super::super::shading::Tonemap) -> NativeTonemap {
-    let shoulder = f64::from(tm.shoulder);
-    let lin_str = f64::from(tm.linear_strength);
-    let lin_ang = f64::from(tm.linear_angle);
-    let toe_str = f64::from(tm.toe_strength);
-    let toe_num = f64::from(tm.toe_num);
-    let toe_den = f64::from(tm.toe_den);
-    let white = f64::from(tm.white).max(0.01);
-    let num_a = shoulder * (toe_den - toe_num);
-    let num_b = lin_str * (lin_ang * toe_den - toe_num);
-    let den_a = toe_den * shoulder;
-    let den_b = toe_den * lin_str;
-    let den_c = toe_den * toe_den * toe_str;
-    let at_white =
-        white * (num_a * white + num_b) / (white * (den_a * white + den_b) + den_c).max(1e-9);
-    let gain = if at_white.is_finite() && at_white.abs() > 1e-6 {
-        1.0 / at_white
-    } else {
-        1.0
-    };
+    let x = tm.white;
+    let a = x * tm.shoulder;
+    let at_white = (x * (a + tm.linear_angle * tm.linear_strength) + tm.toe_strength * tm.toe_num)
+        / (x * (a + tm.linear_strength) + tm.toe_strength * tm.toe_den)
+        - tm.toe_num / tm.toe_den;
     NativeTonemap {
-        p: num_a as f32,
-        q: num_b as f32,
-        r: den_a as f32,
-        s: den_b as f32,
-        u: den_c as f32,
-        scale: tm.scale.max(0.05),
-        white: white as f32,
-        gain: gain as f32,
+        shoulder: tm.shoulder,
+        linear_strength: tm.linear_strength,
+        linear_angle: tm.linear_angle,
+        toe_strength: tm.toe_strength,
+        toe_num: tm.toe_num,
+        toe_den: tm.toe_den,
+        scale: tm.scale,
+        white: tm.white,
+        gain: at_white.recip(),
     }
 }
 
@@ -396,7 +379,11 @@ mod tests {
         });
         assert!(tm.gain < -300.0, "expected negative gain ~-354.9, got {}", tm.gain);
         let w = tm.white;
-        let eval_white = (w * (tm.p * w + tm.q) / (w * (tm.r * w + tm.s) + tm.u)) * tm.gain;
+        let eval_white = ((w * (w * tm.shoulder + tm.linear_angle * tm.linear_strength)
+            + tm.toe_strength * tm.toe_num)
+            / (w * (w * tm.shoulder + tm.linear_strength) + tm.toe_strength * tm.toe_den)
+            - tm.toe_num / tm.toe_den)
+            * tm.gain;
         assert!((eval_white - 1.0).abs() < 1e-3, "white point must map to 1.0, got {eval_white}");
     }
 
@@ -417,6 +404,7 @@ mod tests {
             sun_dimensions: [1, 1, 1],
             sun: vec![255],
             edge_fade_dists: [0.0; 3],
+            priority: 0,
         }
     }
 

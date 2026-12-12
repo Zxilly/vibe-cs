@@ -72,7 +72,7 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
             enabled: true,
             min: 0.01,
             max: 16.0,
-            speed_up: 3.0,
+            speed_up: 0.0,
             speed_down: 1.5,
             bias_scale: 1.0,
             compensation: 1.0,
@@ -87,7 +87,6 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 1.0,
-        effects: vibe_cs_source_assets::NativePostEffects::default(),
     };
     let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     stack.execute(&mut enc, &gpu.queue, &inputs, &out_view);
@@ -127,40 +126,41 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
         (bounded_exposure - exposure).abs() / exposure < 0.02,
         "zero-bias VPOST ramps must not reject samples: bounded {bounded_exposure} vs unbounded {exposure}"
     );
-}
 
-/// CPU mirror of the `fs_adapt` EV-space temporal step in `exposure.wgsl`.
-fn adapt_step(prev: f32, target: f32, speed_up: f32, speed_down: f32, dt: f32) -> f32 {
-    let current_ev = prev.max(1e-6).log2();
-    let delta = target.max(1e-6).log2() - current_ev;
-    let rate = if delta > 0.0 { speed_up } else { speed_down };
-    if rate > 0.0 {
-        let alpha = 1.0 - (-dt * rate).exp();
-        (current_ev + delta * alpha).exp2()
-    } else {
-        target
-    }
+    // A reset seeds the current exposure from the native midpoint.
+    // With adaptation enabled, subsequent samples move at the clamped EV rate.
+    let render = |stack: &mut PostProcessStack, inputs: &PostProcessInputs<'_>| {
+        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        stack.execute(&mut encoder, &gpu.queue, inputs, &out_view);
+        gpu.queue.submit(Some(encoder.finish()));
+        stack.read_adapted_exposure(&gpu)
+    };
+    let adapt = PostProcessInputs {
+        exposure: NativeExposure { speed_up: 3.0, speed_down: 1.5, ..bounded_inputs.exposure },
+        dt_seconds: 0.25,
+        ..bounded_inputs
+    };
+    let previous = render(&mut stack, &adapt);
+    assert!((previous - adapt.exposure.min.midpoint(adapt.exposure.max)).abs() < 1e-4);
+    let next = render(&mut stack, &PostProcessInputs { reset_history: false, ..adapt });
+    let delta_ev = (previous.log2() - exposure.log2()).abs();
+    let expected = (previous.log2() - 0.25 * (delta_ev * 0.5).min(1.5)).exp2();
+    assert!((next - expected).abs() < 1e-4, "{next} vs {expected}");
 }
 
 #[test]
-fn exposure_adaptation_gates_each_direction_on_its_own_speed() {
-    let dt = 1.0 / 60.0;
-    // speed_up = 0 must not freeze or snap the darkening (speed_down) direction.
-    let darkened = adapt_step(4.0, 1.0, 0.0, 1.5, dt);
-    assert!(darkened < 4.0 && darkened > 3.5, "speed_down must ease toward the target, got {darkened}");
-    // ...and a zero speed in the brightening direction snaps (instant) only that direction.
-    assert_eq!(adapt_step(1.0, 4.0, 0.0, 1.5, dt), 4.0);
-    // speed_down = 0 no longer blocks brightening adaptation.
-    let brightened = adapt_step(1.0, 4.0, 3.0, 0.0, dt);
-    assert!(brightened > 1.0 && brightened < 1.2, "speed_up must ease toward the target, got {brightened}");
-    // Exponential EV adaptation is symmetric in log space for equal rates.
-    let up = adapt_step(1.0, 2.0, 2.0, 2.0, dt).log2();
-    let down = adapt_step(2.0, 1.0, 2.0, 2.0, dt).log2();
-    assert!((up - (1.0 - down)).abs() < 1e-5, "{up} vs {down}");
-
-    let wgsl = include_str!("../shaders/exposure.wgsl");
-    assert!(!wgsl.contains("!reset && expo.adapt_params.z > 0.0"), "speed_up must not gate both directions");
-    assert!(wgsl.contains("if (rate > 0.0)"));
+fn native_ev_speed_and_history_constants_are_preserved() {
+    let shader = include_str!("../shaders/exposure.wgsl");
+    // scenesystem.dll 0x18d400 uses (minimum + maximum) * 0.5 when
+    // the caller supplies no positive seed. Mirage's bounds seed 0.9.
+    assert!(shader.contains("(expo.adapt_params.x + expo.adapt_params.y) * 0.5"));
+    assert!(shader.contains("targets.count = 0u;"));
+    assert!(shader.contains("const TARGET_COUNT: u32 = 10u;"));
+    assert!(shader.contains("f32(abs(i32(i) - 5)) * 0.2"));
+    assert!(shader.contains("const ADAPTATION_ACCELERATION_THRESHOLD: f32 = 100.0;"));
+    assert!(shader.contains("speed = min(speed, delta * 0.5);"));
+    assert!(shader.contains("exp2(previous_ev + rate * expo.frame_params.y)"));
+    assert!(!shader.contains("exp(-expo.frame_params.y"));
 }
 
 /// de_inferno: min/max exposure 0.8/1.1, shadow ramp 0..0.5 and highlight ramp 2..8 HDR luma with

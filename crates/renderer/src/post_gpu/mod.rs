@@ -35,13 +35,11 @@ mod tests_gamma_bloom;
 mod tests_sao;
 #[cfg(test)]
 mod tests_vpost_effects;
-#[cfg(test)]
-mod tests_dither;
 
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativePostEffects, NativeTonemap};
+use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativeTonemap};
 
 use crate::{
     engine::RenderQuality,
@@ -60,7 +58,6 @@ const _: () = assert!(BLOOM_MIN_EXTENT >= 1 << (BLOOM_MIP_COUNT - 1));
 pub(super) const ENGINE_EXPOSURE_FACTOR: f32 = 2.8;
 /// Default display gamma matching 968dc392:scenePostProcess.ts::POST_PROCESS_CONFIG.defaultFullScreenGamma.
 pub const DEFAULT_FULL_SCREEN_GAMMA: f32 = 2.2;
-pub(super) const REFERENCE_GAMMA: f32 = 2.2;
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(super) struct BloomUniforms {
@@ -74,8 +71,7 @@ pub(super) struct BloomUniforms {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub(super) struct ExposureUniforms {
-    pub(super) metering_bounds: [f32; 4],
-    pub(super) metering_flags: [f32; 4],
+    pub(super) reset_history: [f32; 4],
     pub(super) adapt_params: [f32; 4],
     pub(super) frame_params: [f32; 4],
 }
@@ -95,10 +91,6 @@ pub(super) struct CompositeUniforms {
     pub(super) lut_info: [f32; 4],
     pub(super) misc: [f32; 4],
     pub(super) fade_color: [f32; 4],
-    /// `[vignette_start, vignette_end, vignette_strength, grain_strength]`
-    pub(super) vignette: [f32; 4],
-    /// `[local_contrast, chromatic_aberration, grain_time, dither_strength]`
-    pub(super) effects: [f32; 4],
 }
 
 /// Per-frame inputs consumed by [`PostProcessStack::execute`].
@@ -130,8 +122,6 @@ pub struct PostProcessInputs<'a> {
     pub fade_mode: f32,
     /// Blend weight toward default (ungraded) color: `0.0` = full 3D LUT, `1.0` = bypass LUT.
     pub color_correction_default_weight: f32,
-    /// Camera-blended VPOST vignette, local contrast, grain and chromatic aberration.
-    pub effects: NativePostEffects,
 }
 
 /// Optional per-frame view overrides & isolated effects bloom input for [`PostProcessStack::execute_with_options`].
@@ -143,7 +133,7 @@ pub struct PostProcessOptions<'a> {
     /// Display gamma applied at composite (`pow(display, full_screen_gamma / 2.2)`). Defaults to `2.2`.
     pub full_screen_gamma: f32,
     /// Optional isolated HDR 1x texture containing smoke-occluded fire/HE bloom radiance
-    /// composited into bloom mip 0 before Gaussian blur & tent upsample (`968dc392:sourceBloom.ts`).
+    /// added to the threshold result before Gaussian blur and upsampling.
     pub fire_bloom_view: Option<&'a wgpu::TextureView>,
     /// Optional isolated fire/HE radiance view for temporal upscaler reactive masking even when
     /// bloom is disabled (falls back to `fire_bloom_view`).
@@ -206,10 +196,8 @@ pub struct PostProcessStack {
     sao_est_single_bgl: wgpu::BindGroupLayout,
     sao_est_msaa_bgl: wgpu::BindGroupLayout,
     sao_blur_bgl: wgpu::BindGroupLayout,
-    bloom_single_bgl: wgpu::BindGroupLayout,
-    bloom_msaa_bgl: wgpu::BindGroupLayout,
+    bloom_thresh_bgl: wgpu::BindGroupLayout,
     bloom_filter_bgl: wgpu::BindGroupLayout,
-    fire_bloom_bgl: wgpu::BindGroupLayout,
     expo_hist_bgl: wgpu::BindGroupLayout,
     expo_adapt_bgl: wgpu::BindGroupLayout,
     fsr1_bgl: wgpu::BindGroupLayout,
@@ -221,13 +209,11 @@ pub struct PostProcessStack {
     sao_est_msaa_pipe: wgpu::RenderPipeline,
     sao_blur_h_pipe: wgpu::RenderPipeline,
     sao_blur_v_pipe: wgpu::RenderPipeline,
-    bloom_thresh_single_pipe: wgpu::RenderPipeline,
-    bloom_thresh_msaa_pipe: wgpu::RenderPipeline,
+    bloom_thresh_pipe: wgpu::RenderPipeline,
     bloom_down_pipe: wgpu::RenderPipeline,
     bloom_blur_pipe: wgpu::RenderPipeline,
     bloom_tent_pipe: wgpu::RenderPipeline,
     bloom_final_pipe: wgpu::RenderPipeline,
-    fire_bloom_add_pipe: wgpu::RenderPipeline,
     expo_hist_pipe: wgpu::ComputePipeline,
     expo_adapt_pipe: wgpu::RenderPipeline,
     fsr1_easu_pipe: wgpu::RenderPipeline,
@@ -246,6 +232,7 @@ pub struct PostProcessStack {
     expo_buf: wgpu::Buffer,
     /// 256 x `u32` log-luminance histogram bins (cleared and rebuilt every metered frame).
     expo_hist_buf: wgpu::Buffer,
+    expo_target_history: wgpu::Buffer,
     fsr1_buf: wgpu::Buffer,
     fsr3: Option<fsr3::Fsr3State>,
     fsr3_frame: Option<Fsr3Frame>,
@@ -253,11 +240,6 @@ pub struct PostProcessStack {
     cmaa2: cmaa2::Cmaa2Pass,
     post_g0_buf: wgpu::Buffer,
     comp_g1_buf: wgpu::Buffer,
-    /// Seconds of animated film grain, wrapped to keep the hash precise.
-    grain_time: f32,
-    /// Screen-space triangular dither strength before 8-bit quantization (1 = on, 0 = off).
-    dither_strength: f32,
-
     sao_targets: [sao::SaoSlot; 2],
 
     // Resolution-dependent offscreen targets
@@ -300,11 +282,6 @@ impl PostProcessStack {
     /// Returns the configured display gamma (defaults to `2.2`).
     pub const fn full_screen_gamma(&self) -> f32 {
         self.full_screen_gamma
-    }
-
-    /// Enables or disables the Valve-style +/-0.5 LSB screen-space dither in the final composite.
-    pub const fn set_dither_enabled(&mut self, enabled: bool) {
-        self.dither_strength = if enabled { 1.0 } else { 0.0 };
     }
 
     /// Returns the quarter-resolution target dimensions `(w, h)` matching CS2's isolated

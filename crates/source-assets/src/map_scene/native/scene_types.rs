@@ -9,7 +9,7 @@ use super::material_effects_types::{
 };
 use super::material_types::{Encoding, NativeTexture};
 use crate::{
-    MapRenderBatch, VtexMip, VtexMipChain,
+    MapRenderBatch, NativeSpriteSheet, VtexMip, VtexMipChain,
     map_light_probes::NativeProbeVolume,
     map_render::{
         WorldVisibility, ambient::MapAmbientBundle, lighting::BakedLocalLight,
@@ -182,6 +182,7 @@ pub struct NativeWind {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct NativeAmbient {
     pub emitters: Vec<NativeParticleEmitter>,
+    pub spritecards: BTreeMap<String, NativeSpriteSheet>,
     pub ropes: Vec<NativeRopeSegment>,
     pub wind: Option<NativeWind>,
     pub gradient_fog: Option<NativeFogLayer>,

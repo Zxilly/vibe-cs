@@ -34,6 +34,7 @@ pub struct MapMaterialUniforms {
     pub anim_extra: [f32; 4],
     pub alpha_cutoffs0: [f32; 4],
     pub alpha_cutoffs1: [f32; 4],
+    pub generic_ao_scale: [f32; 4],
 
     pub l0_u: [f32; 4],
     pub l0_v: [f32; 4],
@@ -139,8 +140,8 @@ pub struct MapMaterialUniforms {
     pub water_debris_ext: [f32; 4],
     /// Shore foam `[scale, min, max, wobble]`.
     pub water_foam_ext: [f32; 4],
-    /// `csgo_glass` `[index_of_refraction, 0, 0, 0]`.
-    pub glass_ior: [f32; 4],
+    /// `csgo_glass` `[model_tint_amount, opaque_cubemap_refraction, fog_enabled, 0]`.
+    pub glass_options: [f32; 4],
     /// `csgo_water_fancy` SSR extras: x=`g_flSSRSampleJitter`, y=`g_flSSRBoostThreshold`, z=`g_flSSRBoost`.
     pub water_ssr_ext: [f32; 4],
     /// `F_WETNESS` height-map affine UV rows (`NativeWetHeight::uv`); `u.w` = uv set.
@@ -158,6 +159,9 @@ pub struct MapMaterialUniforms {
     pub border_color: [[f32; 4]; 2],
     /// `[roughness_enabled1, roughness_enabled2, 0, 0]`.
     pub border_flags: [f32; 4],
+    /// `S_USE_NEW_BLENDING=1` wetness `[g_fPuddleHeight, g_fWetEdgeSoftness, g_flHorizontalSurfaceTolerance,
+    /// g_flWetnessUnderlyingHeightMapInfluence]` (`w10a_env_blend_vrf.vfx:567,1012,1073,1085,1090`).
+    pub wet_blend: [f32; 4],
 }
 
 #[repr(C)]
@@ -260,7 +264,7 @@ pub struct RopeVertex {
     pub pos: [f32; 3],
     pub span: [f32; 3],
     pub curve: [f32; 4],
-    pub cable: [f32; 4],
+    pub cable: [f32; 2],
     pub color: [f32; 4],
 }
 
@@ -272,8 +276,8 @@ impl RopeVertex {
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 0, shader_location: 0 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x3, offset: 12, shader_location: 1 },
             wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 24, shader_location: 2 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 40, shader_location: 3 },
-            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 56, shader_location: 4 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x2, offset: 40, shader_location: 3 },
+            wgpu::VertexAttribute { format: wgpu::VertexFormat::Float32x4, offset: 48, shader_location: 4 },
         ],
     };
 }
@@ -281,11 +285,9 @@ impl RopeVertex {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct RopeUniforms {
-    pub view_proj: [[f32; 4]; 4],
     pub view: [[f32; 4]; 4],
     pub proj: [[f32; 4]; 4],
-    pub eye_time: [f32; 4],
-    pub wind_dir_spd: [f32; 4],
+    pub eye: [f32; 4],
     pub sun_dir_vp_w: [f32; 4],
     pub sun_col_vp_h: [f32; 4],
     pub ambient_col: [f32; 4],

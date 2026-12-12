@@ -98,17 +98,7 @@ pub struct SmokeVoxelShadowProjection {
     pub shadow_density: f32,
 }
 
-/// `particles/unified_weapon_fx/uweapon_muzflsh_fakelight.vpcf_c`: C_INIT_InitFloat field 1
-/// (lifetime) = 0.05 s.
-pub(crate) const MUZZLE_FAKELIGHT_LIFETIME_SEC: f32 = 0.05;
-/// Same graph: C_INIT_InitFloat radius = 160 x C_OP_RenderStandardLight m_flRadiusMultiplier 0.5
-/// (CP1.x 1..2 radius scale not modelled: CP1 = 0 -> x1).
-pub(crate) const MUZZLE_FAKELIGHT_RADIUS: f32 = 160.0 * 0.5;
-/// Same graph: C_OP_RenderStandardLight m_vecColorScale [226,125,37] (sRGB bytes -> linear,
-/// inferred conversion; per-particle RandomColor [198,131,80]..[216,216,216] not modelled).
-pub(crate) const MUZZLE_FAKELIGHT_COLOR_LINEAR: Vec3 = Vec3::new(0.760_525, 0.205_079, 0.018_500);
-
-/// Transient combat dynamic point light (muzzle flash, C4 LED, molotov glow, HE detonation).
+/// Transient combat dynamic point light (C4 LED, molotov glow, HE detonation).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DynamicPointLight {
     /// World-space position (renderer Y-up coordinates).
@@ -122,32 +112,6 @@ pub struct DynamicPointLight {
 }
 
 impl DynamicPointLight {
-    /// Builds a transient weapon muzzle-flash point light matching CS2 `combatEffects.ts`.
-    pub fn muzzle_flash(
-        position: Vec3,
-        age_sec: f32,
-        suppressed: bool,
-        bolt_action: bool,
-    ) -> Option<Self> {
-        if !(0.0..MUZZLE_FAKELIGHT_LIFETIME_SEC).contains(&age_sec) {
-            return None;
-        }
-        let fade = (1.0 - age_sec / MUZZLE_FAKELIGHT_LIFETIME_SEC).powf(1.35);
-        let (radius, base_intensity) = if suppressed {
-            (43.0, 0.55)
-        } else if bolt_action {
-            (148.0, 8.0)
-        } else {
-            (MUZZLE_FAKELIGHT_RADIUS, 5.2)
-        };
-        Some(Self {
-            position,
-            radius,
-            color: MUZZLE_FAKELIGHT_COLOR_LINEAR,
-            intensity: base_intensity * fade,
-        })
-    }
-
     /// Builds a planted C4 blinking red LED point light (`pulse` in `[0.0, 1.0]`).
     pub fn c4_led(position: Vec3, pulse: f32) -> Option<Self> {
         let p = pulse.clamp(0.0, 1.0);

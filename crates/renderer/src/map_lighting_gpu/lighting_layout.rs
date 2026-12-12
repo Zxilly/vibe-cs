@@ -126,7 +126,7 @@ pub fn fallback_native_lighting() -> NativeLighting {
             compensation: 1.0,
             metering: None,
         },
-        tonemap: NativeTonemap { p: 1.0, q: 0.22, r: 1.0, s: 0.30, u: 0.06, scale: 2.8, white: 11.2, gain: 1.0 },
+        tonemap: NativeTonemap { shoulder: 1.0, linear_strength: 0.30, linear_angle: 0.22 / 0.30, toe_strength: 0.06, toe_num: 0.0, toe_den: 1.0, scale: 2.8, white: 11.2, gain: 1.0 },
         bloom: None,
         color_correction: None,
         local_ibl: None,

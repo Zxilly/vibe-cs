@@ -10,7 +10,7 @@ pub(super) const CASING_SIM_HZ: f32 = 60.0;
 pub(super) const CASING_GRAVITY: f32 = 800.0;
 pub(super) const DEBRIS_SIM_HZ: f32 = 90.0;
 
-/// Dynamic point light emitted by muzzle flashes, HE/C4 blasts, C4 LED, or ground fires
+/// Dynamic point light emitted by HE/C4 blasts, C4 LED, or ground fires
 /// for Wave 3 integration into `shadows_gpu`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DynamicPointLight {
@@ -67,9 +67,6 @@ pub struct FireEvent {
     pub seed: u32,
     /// World transform of the held weapon's `weapon_eject` / `shell_eject` attachment.
     pub eject_attachment_world: Option<Mat4>,
-    /// Emits the world-model muzzle point light (off for the POV shooter, who is lit by the
-    /// first-person viewmodel `muzzle_flash` light instead).
-    pub world_light: bool,
     /// True when the local POV camera belongs to this shooter (uses viewmodel-scaled flash).
     pub is_pov_shooter: bool,
 }

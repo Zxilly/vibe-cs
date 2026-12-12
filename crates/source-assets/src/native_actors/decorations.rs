@@ -336,6 +336,7 @@ fn append_accessory(
             .map(|normal| normal.map(|n| orientation.apply(n))),
     );
     target.uvs.append(&mut part.uvs);
+    target.sss_curvatures.append(&mut part.sss_curvatures);
     if part.has_uvs2 {
         target.has_uvs2 = true;
     }

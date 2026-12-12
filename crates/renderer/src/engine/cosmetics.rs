@@ -17,7 +17,6 @@ use crate::{
 
 use super::{
     NativeSceneEngine,
-    targets::build_actor_frame_bg,
     types::{DEFAULT_CT_AGENT_DEF, DEFAULT_T_AGENT_DEF, ModelRef, pack_stickers},
 };
 
@@ -230,15 +229,12 @@ impl NativeSceneEngine {
                 .map
                 .as_ref()
                 .map_or(&self.fallback_cube_view, |m| &m.sky_cube_view);
-            self.actor_frame_bg = build_actor_frame_bg(
+            self.actor_frame_bg = self.pipelines.actor_pbr.create_frame_bg(
                 &self.gpu.device,
-                &self.pipelines.actor_pbr.frame_bgl,
                 &self.actor_frame_uniform_buf,
                 sky_view,
-                &self.dummy_depth_view,
                 &self.actor_samp_repeat,
                 &self.actor_samp_clamp,
-                &self.actor_samp_shadow,
                 &self.actor_bones_buf,
             );
             self.actor_shadow_skin_bg =

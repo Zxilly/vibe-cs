@@ -5,10 +5,37 @@ use super::{
     vpcf::{array, string},
 };
 use crate::{
-    NativeCableMaterial, Result, VtexEncoding, decode_vtex_mask_chain, decode_vtex_mip_chain,
+    Encoding, NativeCableMaterial, NativeMip, NativeSpriteSheet, NativeTexture, Result,
+    VtexEncoding, decode_vtex_mask_chain, decode_vtex_mip_chain, native_sprites::read_sequences,
     material::srgb_to_linear,
-    vtex::{decode_vtex_linear_chain, read_vtex_level},
+    vtex::{decode_vtex_atlas_chain, decode_vtex_linear_chain, read_vtex_level, sprite_sheet_extra},
 };
+
+pub(super) fn read_spritecard(
+    source: &mut impl AssetSource,
+    path: &str,
+) -> Result<Option<NativeSpriteSheet>> {
+    let Some(bytes) = optional_asset(source.compiled(path.trim_end_matches("_c")))? else {
+        return Ok(None);
+    };
+    let chain = decode_vtex_atlas_chain(&bytes, u32::MAX)?;
+    let sequences = sprite_sheet_extra(&bytes)?
+        .map(|sheet| read_sequences(sheet, 1))
+        .transpose()?
+        .unwrap_or_default();
+    Ok(Some(NativeSpriteSheet {
+        texture: NativeTexture {
+            encoding: Encoding::of_vtex(chain.encoding),
+            linear: chain.linear,
+            mips: chain.mips.into_iter().map(|mip| NativeMip {
+                width: mip.width,
+                height: mip.height,
+                data: mip.data,
+            }).collect(),
+        },
+        sequences,
+    }))
+}
 
 pub(super) fn cable_material(
     source: &mut impl AssetSource,

@@ -10,6 +10,7 @@ use crate::{
 #[test]
 fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let shadows = super::tests_csm::test_shadow_system(&gpu);
     let mut sys = VolumetricSmokeSystem::new_procedural(&gpu);
 
     // 1) Upload a procedural CT smoke cloud and verify density & shadow sphere export.
@@ -35,8 +36,12 @@ fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
         "HE blast should carve smoke core: before={before} carved={carved_he}"
     );
     sys.step_holes(3.75);
-    assert!(sys.blast_holes().is_empty(), "HE blast transient must be gone at 3.85s");
+    assert!(sys.blast_holes().iter().all(|h| !h.is_active()), "HE CPU carve must be gone at 3.85s");
     assert!(sys.density_at_world(center_world) > 0.5);
+    // Retained for the shader until the official 7 s window (vfx:638) closes.
+    assert_eq!(sys.blast_holes().len(), 1);
+    sys.step_holes(3.1);
+    assert!(sys.blast_holes().is_empty(), "HE blast must be pruned after the 7 s shader window");
 
     // 3) Carve a bullet ray tunnel and verify cylindrical hole & 1.0s re-close (`smokeBulletChannels.ts`).
     let ray_start = center_world - Vec3::X * 200.0;
@@ -145,6 +150,7 @@ fn smoke_shaders_compile_and_render_voxel_cloud_with_he_and_bullet_holes() {
         },
         &depth_view,
         &hdr_view,
+        shadows.bind_group(),
     );
     gpu.queue.submit(Some(enc.finish()));
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
@@ -185,7 +191,7 @@ fn smoke_probe_bake_and_128_procedural_noise() {
 
     // Verify Part A P2: procedural noise fallback bumped to 128^3 / 256^2.
     assert_eq!(sys.noise_3d_dims(), [128, 128, 128]);
-    assert_eq!(sys.blue_noise_dims(), [256, 256]);
+
 
     // Verify 6-face light probe bake (`bake_smoke_light`) decodes RGB9E5 irradiance + sun vis.
     let warm_sun = pack_rgb9e5(0.8, 0.5, 0.25);
@@ -203,6 +209,7 @@ fn smoke_probe_bake_and_128_procedural_noise() {
         sun_dimensions: [1, 1, 1],
         sun: vec![128],
         edge_fade_dists: [0.0; 3],
+        priority: 0,
     };
     let mut baked = vec![0u16; SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * 4];
     bake_smoke_light(std::slice::from_ref(&probe), [0.0, 0.0, 0.0], &mut baked);
@@ -252,14 +259,14 @@ fn he_cavity_follows_decompiled_cs2_law() {
     hole.age_sec = 3.85;
     assert!(!hole.is_active());
 
-    // Reference `08e0becc:smokeBlast.ts`: 179u core, 179->239u feather, 250u influence, 0% residual.
+    // Official w9a_smoke_volume_vrf.vfx:634,647,683: smoothstep(200, 240, d), d < 250, residual mix(d * 0.02, d, keep).
     assert!((he_cavity_keep(0.0, 1.0) - SMOKE_HE_RESIDUAL_DENSITY).abs() < 1e-6);
-    assert!((he_cavity_keep(SMOKE_HE_CORE_RADIUS, 1.0) - 0.0).abs() < 1e-6);
-    let mid = he_cavity_keep(209.0, 1.0);
-    assert!((mid - 0.5).abs() < 1e-4, "feather midpoint {mid}");
+    assert!((he_cavity_keep(SMOKE_HE_CORE_RADIUS, 1.0) - SMOKE_HE_RESIDUAL_DENSITY).abs() < 1e-6);
+    let mid = he_cavity_keep(220.0, 1.0);
+    assert!((mid - (SMOKE_HE_RESIDUAL_DENSITY + (1.0 - SMOKE_HE_RESIDUAL_DENSITY) * 0.5)).abs() < 1e-4, "feather midpoint {mid}");
     assert!((he_cavity_keep(SMOKE_HE_FEATHER_RADIUS, 1.0) - 1.0).abs() < 1e-6);
     assert_eq!(he_cavity_keep(SMOKE_HE_INFLUENCE_RADIUS, 1.0), 1.0);
-    assert!((he_cavity_keep(100.0, 0.5) - 0.5).abs() < 1e-5);
+    assert!((he_cavity_keep(100.0, 0.5) - (1.0 + (SMOKE_HE_RESIDUAL_DENSITY - 1.0) * 0.5)).abs() < 1e-5);
 
     // 5-slot trail drops the oldest blast; transient is pruned at 3.85s (`smokeBlast.ts`).
     let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
@@ -269,9 +276,9 @@ fn he_cavity_follows_decompiled_cs2_law() {
     }
     assert_eq!(sys.blast_holes().len(), 5);
     assert_eq!(sys.blast_holes()[0].position_world, Vec3::X * 2.0);
-    sys.step_holes(3.84);
+    sys.step_holes(6.98);
     assert_eq!(sys.blast_holes().len(), 5);
-    sys.step_holes(0.02);
+    sys.step_holes(0.04);
     assert!(sys.blast_holes().is_empty());
 }
 
@@ -397,14 +404,19 @@ fn smoke_ray_march_bounds_match_official_smoke_volume_ps() {
     let wgsl = include_str!("../shaders/smoke_ray.wgsl");
     // vfx:289 `_17986 = ((_12676 < 0.0) ? 0.0 : _12676) + 6.0`
     assert!(wgsl.contains("const SMOKE_ENTRY_OFFSET: f32 = 6.0;"));
-    assert!(wgsl.contains("let c_first = max(hit.x, 0.0) + SMOKE_ENTRY_OFFSET;"));
+    assert!(wgsl.contains("let t_start = max(hit.x, 0.0) + SMOKE_ENTRY_OFFSET;"));
     // vfx:314 `_4364 = _10558 - 2.0`, vfx:321 `min(_15651, _4364)`
     assert!(wgsl.contains("const SMOKE_DEPTH_BIAS: f32 = 2.0;"));
     assert!(wgsl.contains("linear_z / along_z - SMOKE_DEPTH_BIAS"));
-    // vfx:372 `int(max(2.0, length(_24182) * 0.25))` -> 4 world units per step.
-    assert!(wgsl.contains("const BASE_STEP_SIZE: f32 = 4.0;"));
-    let longest_chord_steps = (640.0_f32 * 3.0_f32.sqrt() * 0.25).ceil() as u32;
-    assert!(wgsl.contains(&format!("const MAX_STEPS: u32 = {longest_chord_steps}u;")));
+    // Wave 10C: vfx:372-374 fixed-count march `N = int(max(2.0, len * 0.25))`, step = delta/(N-1),
+    // advanced by `_17118 + _14798` (vfx:903-905). No jitter, no interval skipping, no step cap.
+    assert!(wgsl.contains("const STEPS_PER_UNIT: f32 = 0.25;"));
+    assert!(wgsl.contains("let step_count = u32(max(2.0, (t_end - t_start) * STEPS_PER_UNIT));"));
+    assert!(wgsl.contains("let step_len = (t_end - t_start) / f32(step_count - 1u);"));
+    assert!(wgsl.contains("t = t + step_len; // vfx:903-905"));
+    for gone in ["blue_noise_2d", "jitter_offset", "next_t", "cloud_enter", "BASE_STEP_SIZE", "MAX_STEPS"] {
+        assert!(!wgsl.contains(gone), "non-official march heuristic `{gone}` must be deleted");
+    }
     // vfx:864 `if (_21317.w > 0.991)` -> snap to opaque and stop.
     assert!(wgsl.contains("const OPAQUE_STOP_ALPHA: f32 = 0.991;"));
     assert!(!wgsl.contains("MIN_ENTRY_DISTANCE"));

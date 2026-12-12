@@ -75,7 +75,7 @@ const COLOR_FIELDS: [ColorField; 12] = [
     ("map-full-multiply", None, false, Some(MULTIPLY_BLEND), false),
     ("map-full-mod2x", None, false, Some(MOD2X_BLEND), false),
     ("map-full-water", None, false, Some(wgpu::BlendState::ALPHA_BLENDING), false),
-    ("map-full-glass", None, false, Some(wgpu::BlendState::ALPHA_BLENDING), false),
+    ("map-full-glass", None, false, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false),
 ];
 
 /// Unique colour pipeline specs for `samples` plus, per `[world, overlay]` set, the index of the
@@ -444,6 +444,7 @@ impl MapFullPipelines {
             sky_effect_additive_no_depth: fx_add_nd,
             ambient_ropes: ropes,
             ambient_particles: particles,
+            ambient_glow: self.spritecard.create(device, samples),
         }
     }
 }
@@ -469,15 +470,15 @@ mod tests {
     #[test]
     fn identical_color_descriptors_are_compiled_once() {
         let (unique_1x, index_1x) = unique_color_specs(1);
-        assert_eq!(unique_1x.len(), 12, "24 colour fields -> 12 unique at 1x");
+        assert_eq!(unique_1x.len(), 14, "24 colour fields -> 14 unique at 1x");
         let (unique_4x, index_4x) = unique_color_specs(4);
-        assert_eq!(unique_4x.len(), 16, "24 colour fields -> 16 unique at 4x");
+        assert_eq!(unique_4x.len(), 18, "24 colour fields -> 18 unique at 4x");
         for index in [index_1x, index_4x] {
             for row in index {
                 assert_eq!(row[0], row[2], "opaque_front == cutout_front");
                 assert_eq!(row[1], row[3], "opaque_double == cutout_double");
                 assert_eq!(row[6], row[10], "blend == water");
-                assert_eq!(row[6], row[11], "blend == glass");
+                assert_ne!(row[6], row[11], "glass adds radiance before destination attenuation");
                 assert_ne!(row[6], row[7]);
             }
             assert!(index[0].iter().all(|i| !index[1].contains(i)), "overlay never aliases world");

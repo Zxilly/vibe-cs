@@ -26,6 +26,7 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
         "particles/custom.vtex#vpcf1={{\"layers\":[{{\"style\":\"spark\",\"texture\":\"spark_mask\",\"initial\":6,\"additive\":true,\"radius\":[1.5,2.5],\"life\":[0.4,0.8]}}],\"masks\":{{\"spark_mask\":\"{mask_hex}\"}}}}"
     );
     let ambient = NativeAmbient {
+        spritecards: std::collections::BTreeMap::new(),
         emitters: vec![
             NativeParticleEmitter {
                 position: [0.0, 0.0, 80.0],
@@ -187,7 +188,7 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        particles.render(&mut pass, &pipelines, 1);
+        particles.render(&mut pass, &pipelines, 1, &gpu.device, &depth_view);
     }
     gpu.queue.submit(Some(enc.finish()));
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
@@ -231,6 +232,8 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
         metalness: 0.0,
         metalness_texture: None,
         reflectance: 0.04,
+        specular: [false; 2],
+        ambient_occlusion_scale: 0.0,
         blend: None,
         blend_mask: None,
         blend_color_overlay: None,
@@ -315,11 +318,12 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
             ground_color: [0.2; 3],
             sun_shadow: None,
             tonemap: vibe_cs_source_assets::NativeTonemap {
-                p: 1.0,
-                q: 0.22,
-                r: 1.0,
-                s: 0.3,
-                u: 0.06,
+                shoulder: 1.0,
+                linear_strength: 0.30,
+                linear_angle: 0.22 / 0.30,
+                toe_strength: 0.06,
+                toe_num: 0.0,
+                toe_den: 1.0,
                 scale: 2.8,
                 white: 11.2,
                 gain: 1.08,

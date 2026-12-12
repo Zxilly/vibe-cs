@@ -1,9 +1,9 @@
 use crate::pipelines::PostUniforms;
 
 use super::{
-    BLOOM_BASE_DIVISOR, CompositeUniforms, DEFAULT_FULL_SCREEN_GAMMA, ENGINE_EXPOSURE_FACTOR,
-    PostProcessInputs, PostProcessOptions, PostProcessStack, REFERENCE_GAMMA,
-    bloom::BloomPassResult,
+    CompositeUniforms, DEFAULT_FULL_SCREEN_GAMMA,
+    PostProcessInputs, PostProcessOptions, PostProcessStack,
+    bloom::{BloomPassResult, MIN_NORMALIZED_BLOOM_STRENGTH},
     exposure::ExposurePassResult,
     pass_helpers::run_fs_pass,
 };
@@ -21,8 +21,6 @@ impl PostProcessStack {
         expo: &ExposurePassResult,
         bloom: &BloomPassResult,
     ) {
-        self.grain_time = (self.grain_time + inputs.dt_seconds.max(0.0)) % 64.0;
-        let grain_time = self.grain_time;
         let targets = self.targets.as_mut().expect("targets initialized");
         let device = &self.device;
         let first_mip_w = targets.bloom_mips[0].image.width;
@@ -40,14 +38,14 @@ impl PostProcessStack {
         // 鈹€鈹€ 5. Final Composite (SAO + Exposure + Bloom + Filmic Tonemap + 3D LUT + Letterbox) 鈹€鈹€
         let post_g0 = PostUniforms {
             tone_curve: [
-                inputs.tonemap.p,
-                inputs.tonemap.q,
-                inputs.tonemap.r,
-                inputs.tonemap.s,
+                inputs.tonemap.shoulder,
+                inputs.tonemap.linear_strength,
+                inputs.tonemap.linear_angle,
+                inputs.tonemap.toe_strength,
             ],
             tone_range: [
-                inputs.tonemap.u,
-                ENGINE_EXPOSURE_FACTOR,
+                inputs.tonemap.toe_num,
+                inputs.tonemap.toe_den,
                 inputs.tonemap.white,
                 inputs.tonemap.gain,
             ],
@@ -56,7 +54,7 @@ impl PostProcessStack {
         };
         queue.write_buffer(&self.post_g0_buf, 0, bytemuck::bytes_of(&post_g0));
 
-        let (norm_add, norm_screen, norm_blur) = if strongest_bloom >= 1e-5 {
+        let (norm_add, norm_screen, norm_blur) = if strongest_bloom.abs() >= MIN_NORMALIZED_BLOOM_STRENGTH {
             (
                 add_s / strongest_bloom,
                 screen_s / strongest_bloom,
@@ -69,12 +67,9 @@ impl PostProcessStack {
         let bh = first_mip_h as f32;
         let rw_f = targets.render_w as f32;
         let rh_f = targets.render_h as f32;
-        let bloom_uv = [
-            rw_f / (BLOOM_BASE_DIVISOR as f32 * bw),
-            rh_f / (BLOOM_BASE_DIVISOR as f32 * bh),
-            ((BLOOM_BASE_DIVISOR as f32 * bw - 2.0) / rw_f).clamp(0.0, 1.0),
-            ((BLOOM_BASE_DIVISOR as f32 * bh - 2.0) / rh_f).clamp(0.0, 1.0),
-        ];
+        // client.dll RVA 0x1214c25. These are compact textures, so the
+        // integer-divided viewport and the allocated texture have equal extents.
+        let bloom_uv = [1.0, 1.0, (bw - 0.5) / bw, (bh - 0.5) / bh];
 
         let lut_scale = if self.lut.has_lut {
             (self.lut.size - 1) as f32 / self.lut.size as f32
@@ -87,12 +82,12 @@ impl PostProcessStack {
             0.5
         };
 
-        let gamma = if options.full_screen_gamma.is_finite() && options.full_screen_gamma > 0.05 {
+        let gamma = if options.full_screen_gamma.is_finite() && options.full_screen_gamma > 0.0 {
             options.full_screen_gamma
         } else {
             DEFAULT_FULL_SCREEN_GAMMA
         };
-        let gamma_ratio = gamma / REFERENCE_GAMMA;
+        let gamma_ratio = gamma * 0.454_545_44;
 
         let comp_g1 = CompositeUniforms {
             bloom_uv,
@@ -111,18 +106,6 @@ impl PostProcessStack {
             ],
             misc: [rw_f, rh_f, gamma_ratio, inputs.fade_mode],
             fade_color: inputs.fade_color,
-            vignette: [
-                inputs.effects.vignette_start,
-                inputs.effects.vignette_end,
-                inputs.effects.vignette_strength,
-                inputs.effects.grain_strength,
-            ],
-            effects: [
-                inputs.effects.local_contrast,
-                inputs.effects.chromatic_aberration,
-                grain_time,
-                self.dither_strength,
-            ],
         };
         queue.write_buffer(&self.comp_g1_buf, 0, bytemuck::bytes_of(&comp_g1));
 

@@ -123,6 +123,7 @@ pub(super) const fn convert_sun_shadow(s: SunShadow) -> NativeSunShadow {
     NativeSunShadow {
         cast_shadows: s.cast_shadows,
         angular_diameter: s.angular_diameter,
+        min_roughness: s.min_roughness,
     }
 }
 
@@ -246,6 +247,7 @@ pub(super) fn convert_ambient(bundle: MapAmbientBundle) -> NativeAmbient {
                 snapshot: e.snapshot,
             })
             .collect(),
+        spritecards: bundle.spritecards,
         ropes: bundle.ropes,
         gradient_fog: bundle.gradient_fog.as_ref().map(convert_fog_layer),
         wind: bundle.wind.map(|w: MapWind| NativeWind {

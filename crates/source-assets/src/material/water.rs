@@ -7,6 +7,8 @@ use crate::{
     map_scene::{Water, WaterParams, WaterSkyboxFade},
 };
 
+pub(crate) const WATER_BLUE_NOISE: &str = "textures/dev/blue_noise_256.vtex";
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct WaterFoamCausticsParams<T> {

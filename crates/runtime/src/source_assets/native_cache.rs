@@ -20,7 +20,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"VCSNTV01";
-const CACHE_VERSION: u32 = 7;
+const CACHE_VERSION: u32 = 18;
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_CACHED_MAP_FILES: usize = 3;
 
@@ -303,6 +303,17 @@ mod tests {
         let fp2 = fingerprint_files([src.as_path()]).unwrap();
         assert_ne!(fp1, fp2);
         assert!(load_cached::<DummyAsset>(&cache, &fp2, "test-map").is_none());
+    }
+
+    #[test]
+    fn rejects_previous_scene_schema_with_identical_sources() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = map_cache_path(dir.path(), "de_inferno");
+        save_cached_sync(&cache, &[], &vec![1_u8], "test-map").unwrap();
+        let mut bytes = fs::read(&cache).unwrap();
+        bytes[8..12].copy_from_slice(&13_u32.to_le_bytes());
+        fs::write(&cache, bytes).unwrap();
+        assert!(load_cached::<Vec<u8>>(&cache, &[], "test-map").is_none());
     }
 
     #[test]

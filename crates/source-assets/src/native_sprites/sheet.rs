@@ -15,7 +15,7 @@ fn positive(n: f32) -> bool {
 /// Parses and validates a compiled Source 2 `SHEET` extra-data block.
 ///
 /// All offsets are relative to their own field, including the three nested tables.
-pub(super) fn read_sequences(
+pub(crate) fn read_sequences(
     sheet: &[u8],
     images_per_frame: u32,
 ) -> Result<Vec<NativeSpriteSequence>> {

@@ -111,6 +111,8 @@ pub(crate) struct Draw {
     pub(crate) has_uv: bool,
     /// Parallel to `positions`, or empty when the draw binds no second set.
     pub(crate) second_uvs: Vec<[f32; 2]>,
+    /// Scalar TEXCOORD2 on skinned meshes, parallel to positions when present.
+    pub(crate) sss_curvatures: Vec<f32>,
     /// Parallel to `positions` and as stored, unsigned normalised; empty when
     /// the draw is not lightmapped.
     pub(crate) lightmap_uvs: Vec<[u16; 2]>,

@@ -10,11 +10,12 @@ use super::{
     entities::Entity,
     lighting::{basis, fog_entity},
 };
-use crate::{NativeRopeSegment, Result, map_scene::FogLayer};
+use crate::{NativeRopeSegment, NativeSpriteSheet, Result, map_scene::FogLayer};
 #[cfg(test)]
 use {super::items, crate::SourceAssetError};
 
 mod effect;
+mod glow;
 mod media;
 mod placement;
 mod vpcf;
@@ -22,8 +23,8 @@ mod vpcf;
 #[cfg(test)]
 mod tests;
 
-use effect::{ParticlePlayback, load_effect};
-use media::{cable_material, read_snapshot, sprite_mask};
+use effect::{ParticleLayer, ParticlePlayback, load_effect};
+use media::{cable_material, read_snapshot, read_spritecard, sprite_mask};
 use placement::{control_points, emitter, named_entities, place_other_entity};
 
 type Point = [f32; 3];
@@ -31,6 +32,7 @@ type Point = [f32; 3];
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub(crate) struct MapAmbientBundle {
     pub emitters: Vec<MapParticleEmitter>,
+    pub spritecards: BTreeMap<String, NativeSpriteSheet>,
     pub ropes: Vec<NativeRopeSegment>,
     pub wind: Option<MapWind>,
     pub gradient_fog: Option<FogLayer>,
@@ -97,7 +99,7 @@ pub(super) fn read_entities(
     for entity in entities {
         if !matches!(
             entity.class(),
-            "info_particle_system" | "path_particle_rope_clientside"
+            "info_particle_system" | "env_particle_glow" | "path_particle_rope_clientside"
         ) {
             continue;
         }
@@ -129,7 +131,7 @@ pub(super) fn read_entities(
     };
     let mut sprites = BTreeMap::new();
     for entity in entities {
-        if entity.class() != "info_particle_system" {
+        if !matches!(entity.class(), "info_particle_system" | "env_particle_glow") {
             place_other_entity(entity, &named, &effects, &materials, &mut bundle);
             continue;
         }
@@ -137,14 +139,18 @@ pub(super) fn read_entities(
             continue;
         };
         let effect = &effects[&emitter.effect_name];
-        let control_points = control_points(entity, &named);
+        let mut control_points = control_points(entity, &named);
+        let glow = glow::read(entity, effect.glow.as_ref(), &mut control_points);
+        if let Some(glow) = &glow {
+            emitter.texture = glow.texture_override.clone().or_else(|| emitter.texture.clone());
+        }
         if let Some(control) = control_points.get(&0)
             && let Some(angles) = control.angles
         {
             emitter.angles = angles;
             emitter.position = control.value;
         }
-        if effect.layers.is_empty() {
+        if effect.layers.is_empty() && glow.is_none() {
             bundle.emitters.push(emitter);
             continue;
         }
@@ -155,10 +161,25 @@ pub(super) fn read_entities(
             .transpose()?
             .flatten();
         let mut masks = BTreeMap::new();
+        // Spawn-time inactivity is an entity property. Keep the authored
+        // spritecards available for emitters started by map I/O.
+        for path in glow
+            .iter()
+            .flat_map(|glow| glow.renderers.iter().map(|r| r.texture.as_str()))
+            .chain(effect.layers.iter().flat_map(ParticleLayer::trail_textures))
+            .chain(effect.layers.iter().filter(|layer| layer.sheet.is_some()).filter_map(|layer| layer.texture.as_deref()))
+        {
+            if !bundle.spritecards.contains_key(path)
+                && let Some(texture) = read_spritecard(source, path)?
+            {
+                bundle.spritecards.insert(path.to_owned(), texture);
+            }
+        }
         if emitter.start_active {
             for path in effect
                 .layers
                 .iter()
+                    .filter(|layer| layer.sheet.is_none())
                 .filter_map(|layer| layer.texture.as_deref())
             {
                 if !sprites.contains_key(path) {
@@ -171,13 +192,13 @@ pub(super) fn read_entities(
             }
         }
         let playback = ParticlePlayback {
-            layers: &effect.layers,
+            layers: if glow.is_some() { &[] } else { &effect.layers },
             snapshot,
             masks,
             control_points,
+            glow,
         };
-        // VMSC v12/v13 transport this string verbatim. Keep the resource path
-        // before the fragment and leave the emitter schema and identity intact.
+        // Keep the material resource path before the playback fragment.
         let texture = emitter.texture.get_or_insert_with(String::new);
         texture.push_str("#vpcf1=");
         texture.push_str(

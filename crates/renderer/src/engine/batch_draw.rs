@@ -12,8 +12,6 @@ pub(super) fn draw_extended_batch_list<'a>(
     pass: &mut wgpu::RenderPass<'a>,
     pipelines: &'a MapFullSampledPipelines,
     frame_bg: &'a wgpu::BindGroup,
-    // Frame group with the opaque scene copy (`opaque_flags.x = 1`) for `Glass` refraction.
-    glass_frame_bg: Option<&'a wgpu::BindGroup>,
     lighting_bg: &'a wgpu::BindGroup,
     shadow_bg: &'a wgpu::BindGroup,
     batches: &'a [GpuBatch],
@@ -22,7 +20,6 @@ pub(super) fn draw_extended_batch_list<'a>(
 ) {
     let mut current_pipeline = None;
     let mut shared_groups_bound = false;
-    let mut bound_frame: Option<&wgpu::BindGroup> = None;
     let mut bound_vb: Option<&wgpu::Buffer> = None;
     let mut bound_ib: Option<&wgpu::Buffer> = None;
     for batch in batches {
@@ -106,15 +103,8 @@ pub(super) fn draw_extended_batch_list<'a>(
             };
             pass.set_pipeline(pipeline);
             // Every map-full / depth-prepass pipeline shares the same layout for groups 0, 2 and 3.
-            let want_frame = match (bucket, glass_frame_bg) {
-                (ExtendedDrawBucket::Glass, Some(glass)) => glass,
-                _ => frame_bg,
-            };
-            if !bound_frame.is_some_and(|bound| std::ptr::eq(bound, want_frame)) {
-                pass.set_bind_group(0, want_frame, &[]);
-                bound_frame = Some(want_frame);
-            }
             if !shared_groups_bound {
+                pass.set_bind_group(0, frame_bg, &[]);
                 pass.set_bind_group(2, lighting_bg, &[]);
                 pass.set_bind_group(3, shadow_bg, &[]);
                 shared_groups_bound = true;

@@ -1,5 +1,5 @@
 //! Regression guards for 968dc392 parity of interior parallax windows and for the VRF / CS2
-//! specular contract of `map_full.wgsl`: every lit surface is specular, with no normal-map gate.
+//! specular contract of `map_full.wgsl`: material features select the lobes.
 //!
 //! VRF references: `pbr.slang:49-57` (`D_GGX`, no 1/pi), `:79-85` (`G_SchlickSmithGGX`),
 //! `:108-111` (`F_Schlick`), `:209` (alpha = roughness^2), `:297` (ndfVis * NoL * F),
@@ -35,17 +35,16 @@ fn parallax_mask_is_not_bound_as_base_albedo() {
 }
 
 #[test]
-fn every_lit_surface_keeps_vrf_specular_without_normal_map_gate() {
+fn authored_specular_has_no_normal_map_gate() {
     // The TS-port gate zeroed sun GGX and IBL on normal-less plaster, wood and paint.
     assert!(!MAP_FULL.contains("map_specular_weight"));
-    assert!(!MAP_FULL.contains("* spec_w"));
-    assert!(MAP_FULL.contains("let sun_spec = dist_g * dist_g * vis_g * fres_sun;"));
-    assert!(MAP_FULL.contains("let brdf = eval_env_brdf(f0, ndotv, roughness);"));
+    assert!(MAP_FULL.contains("sun_spec = f0 * (sun_r4 / (((sun_d * sun_d) * (ldoth * ldoth)) * ((roughness * 4.0) + 2.0)));"));
+    // Wave 10D-1a2: Valve's analytic lightmap-combo env BRDF (w10d1a2_env_lm_vrf.vfx:1668-1672) on every surface.
+    assert!(MAP_FULL.contains("let env_brdf = mix(vec3<f32>(env_ab.y), vec3<f32>(env_ab.x + env_ab.y), f0);"));
     assert!(MAP_FULL.contains("let f0 = mix(vec3<f32>(reflectance), albedo, metalness);"));
     assert!(MAP_FULL.contains("let diffuse_albedo = albedo * (1.0 - metalness);"));
-    assert!(MAP_FULL.contains("evaluate_dynamic_point_lights_pbr(in.world_pos, shade_n, view_dir, roughness, f0, 1.0)"));
-    // Glass alone keeps the 968dc392 pane-roughness blend.
-    assert!(MAP_FULL.contains("let glass_r = clamp(mix(mat.glass_params.z, roughness, glass_w), 0.0, 1.0);"));
+    assert!(MAP_FULL.contains("evaluate_dynamic_point_lights_pbr(in.world_pos, shade_n, view_dir, roughness, f0, 1.0, 0.0, 0.0, spec_n)"));
+    assert!(MAP_FULL.contains("let direct_specular = !is_generic || (flags1 & (1u << 27u)) != 0u;"));
 }
 
 #[test]
@@ -56,10 +55,13 @@ fn sun_lobe_matches_vrf_pbr_without_pi() {
     assert!((spec - 16.0 * 0.25 * 0.04).abs() < 1e-5, "{spec}");
     // Grazing light still has a Fresnel-raised, non-zero lobe.
     assert!(vrf_sun_specular(0.04, 0.6, 0.2, 0.3, 0.8, 0.4) > 0.0);
-    // The WGSL keeps the same terms (D_GGX without 1/pi, clamp 453.5, Schlick-Smith 1/8).
-    assert!(MAP_FULL.contains("let dist_g = min(alpha_r / max(denom, 1e-6), 453.5);"));
-    assert!(MAP_FULL.contains("let smith = (roughness + 1.0) * (roughness + 1.0) * 0.125;"));
-    assert!(MAP_FULL.contains("let fres_sun = mix(f0, vec3<f32>(1.0), pow(1.0 - vdoth, 5.0));"));
-    // Sun diffuse is albedo * NoL * sun (no 1/pi), the lightmap's E/pi convention.
-    assert!(MAP_FULL.contains("+ (diffuse_albedo + sun_spec) * frame.sun_color.rgb * (ndotl * sun_vis * ao);"));
+    // Wave 10D-1a: the WGSL sun lobe is now Valve's `F0 * a2 / (d^2 * LoH^2 * (4r + 2))` (w9c2b:1333-1342).
+    assert!(MAP_FULL.contains("let sun_d = ((ndoth * ndoth) * (sun_r4 - 1.0)) + 1.0;"));
+    assert!(MAP_FULL.contains("let ldoth = max(0.0, dot(sun_dir, half_vec));"));
+    assert!(MAP_FULL.contains("let sun_r4 = (roughness * roughness) * (roughness * roughness);"));
+    // Sun diffuse is albedo * NoL * sun (no 1/pi), the lightmap's E/pi convention; Valve LM tail
+    // (w10d1a2_env_lm_vrf.vfx:1363,1712): direct diffuse un-occluded, direct spec x `_20418`.
+    assert!(MAP_FULL.contains("var direct_diffuse = sun_diff * sun_light + local_out.diffuse;"));
+    assert!(MAP_FULL.contains("var direct_spec = sun_spec * ndotl * sun_light + local_out.specular;"));
+    assert!(MAP_FULL.contains("var color = (direct_diffuse + indirect_diffuse * lm_ao) * diffuse_albedo"));
 }

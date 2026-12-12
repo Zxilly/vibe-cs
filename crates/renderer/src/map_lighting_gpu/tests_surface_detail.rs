@@ -60,25 +60,6 @@ fn map_full_wgsl_uses_reference_detail_overlay() {
     assert!(features.contains("get_tex(ci, false)"), "detail colour must bind a non-sRGB view");
 }
 
-/// `csgo_glass` Snell path exponent `1 / cos_t` with `cos_t = sqrt(1 - sin^2 / ior^2)`.
-fn glass_path_exponent(geom_nov: f32, ior: f32) -> f32 {
-    let ior = if ior >= 1.0 { ior } else { 1.5 };
-    let sin2 = 1.0 - geom_nov * geom_nov;
-    1.0 / (1.0 - sin2 / (ior * ior)).max(0.0).sqrt().max(0.01)
-}
-
-#[test]
-fn glass_path_exponent_matches_reference_default_and_tracks_ior() {
-    for nov in [1.0_f32, 0.7, 0.3, 0.05] {
-        let sin2 = 1.0 - nov * nov;
-        let reference = 1.0 / (1.0 - (4.0 / 9.0) * sin2).max(0.0).sqrt().max(0.01);
-        assert!((glass_path_exponent(nov, 1.5) - reference).abs() < 1e-5, "{nov}");
-        assert!((glass_path_exponent(nov, 0.0) - reference).abs() < 1e-5, "unset IOR falls back to 1.5");
-        assert!(glass_path_exponent(nov, 2.4) <= glass_path_exponent(nov, 1.5) + 1e-6);
-    }
-    assert!((glass_path_exponent(1.0, 1.33) - 1.0).abs() < 1e-6);
-}
-
 #[test]
 fn fancy_water_depth_cap_is_authored_in_metres() {
     // `g_flWaterMaxDepth = 0.5` caps the measured Source-unit column at 50 units, not 1.
@@ -98,22 +79,15 @@ fn flow_water_column_is_vertical_along_pixel_ray() {
 }
 
 #[test]
-fn map_full_wgsl_glass_and_water_follow_reference() {
+fn map_full_wgsl_water_follows_reference() {
     for needle in [
-        "let glass_ior = select(1.5, mat.glass_ior.x, mat.glass_ior.x >= 1.0);",
-        "let cos_t = sqrt(max(1.0 - sin2 / (glass_ior * glass_ior), 0.0));",
-        "fn glass_sun_lobe(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, pane_roughness: f32) -> f32",
-        "frame.sun_color.rgb * (glass_sun_lobe(shade_n, view_dir, sun_dir, glass_r) * sun_vis)",
-        "let glass_r = clamp(mix(mat.glass_params.z, roughness, glass_w), 0.0, 1.0);",
         "water_depth = min(measured, mat.water_column.y * 100.0);",
         "column = (in.world_pos.y - frame.eye_pos.y) * (1.0 - bed_z / max(surf_z, 1e-4));",
         "col = clamp(col, vec3<f32>(0.0), vec3<f32>(1.0));",
     ] {
         assert!(SHADER.contains(needle), "map_full.wgsl missing `{needle}`");
     }
-    for stale in ["(4.0 / 9.0) * sin2", "(ndotl * sun_vis) * g_fres", "max(mat.water_column.y, 1.0))"] {
-        assert!(!SHADER.contains(stale), "map_full.wgsl still contains `{stale}`");
-    }
+    assert!(!SHADER.contains("max(mat.water_column.y, 1.0))"));
 }
 
 #[test]
@@ -138,33 +112,33 @@ fn map_full_wgsl_indirect_diffuse_follows_vrf_radiometry() {
     let block = indirect_block();
     // Lightmap irradiance is used as baked (VRF lighting.slang:583-601); it already carries the
     // 1/pi of the diffuse BRDF (lighting.slang:563), so no pi or hemisphere fill is applied.
-    assert!(block.contains("var irr = lm_irr * dir_scale;"));
+    assert!(block.contains("var irr = lm_irr;"));
+    assert!(block.contains("irr = generic_directional_irradiance(lm_irr, lm_dir, tangent_n, curvature);"));
     assert!(!block.contains("frame.sky_color.rgb, shade_n"));
     assert!(!block.contains("hemi"));
     assert!(!block.contains("3.14159"));
     // No baked light at all: the environment at roughness 1 (VRF lighting.slang:693-713) and full
     // sun visibility before the shadow map, not `hemi * 0.55` / `0.85`.
-    assert!(block.contains("indirect_light = sample_local_ibl_detailed(in.world_pos, shade_n, 1.0, false).color;"));
+    assert!(block.contains("indirect_light = sample_local_ibl_detailed(in.world_pos, shade_n, 1.0, IBL_STANDARD).color;"));
     assert!(block.contains("sun_vis = select(1.0, 0.45, is_sky);"));
     assert!(!SHADER.contains("indirect_light = hemi * 0.55;"));
-    // Material AO darkens the sun too (VRF lighting.slang:969-972,982; surface_shading.slang:41-42).
-    assert!(SHADER.contains("frame.sun_color.rgb * (ndotl * sun_vis * ao)"));
+    // Valve LM tail (w10d1a2_env_lm_vrf.vfx:1363,1675-1677): material AO reaches sun specular via `_20418`,
+    // never sun diffuse.
+    assert!(SHADER.contains("var direct_spec = sun_spec * ndotl * sun_light + local_out.specular;"));
+    assert!(!SHADER.contains("frame.sun_color.rgb * (ndotl * sun_vis * ao)"));
     // Geometric specular AA applies to every surface (surface_height_layers.slang:242).
     assert!(SHADER.contains("roughness = max(roughness, geom_r);"));
 }
 
 #[test]
-fn indirect_diffuse_energy_split_matches_vrf_multiscatter() {
-    // VRF envmap.slang:147,168-171 and lighting.slang:724-735: the diffuse keeps 1 - (Fss + Fms).
-    let (lut_x, lut_y, f0) = (0.02_f32, 0.9_f32, 0.04_f32);
-    let single = lut_x + (lut_y - lut_x) * f0;
-    let missing = 1.0 - lut_y;
-    let average = f0 + (1.0 - f0) / 21.0;
-    let multi = single * average * missing / (1.0 - average * missing);
-    let keep = 1.0 - single - multi;
-    assert!(keep > 0.9 && keep < 1.0, "{keep}");
-    assert!(SHADER.contains("let multi = single * average * missing / max(vec3<f32>(1.0) - average * missing, vec3<f32>(1e-5));"));
-    assert!(SHADER.contains("let energy_keep = max(vec3<f32>(1.0) - brdf.single - brdf.multi, vec3<f32>(0.0));"));
+fn generic_lut_tail_shares_the_map_shader_without_the_old_heuristics() {
+    // The low-quality lightmap tail has no energy split. The quality-one generic tail
+    // takes it only from Valve's BRDF LUT when S_SPECULAR_INDIRECT is enabled.
+    assert!(SHADER.contains("if (is_generic && lighting.ibl_flags.z > 0.5) {"));
+    assert!(SHADER.contains("indirect_diffuse = indirect_light * (vec3<f32>(1.0) - spec_weight);"));
+    for stale in ["energy_keep", "brdf.multi", "fn eval_env_brdf", "BrdfSplitSum", "compute_specular_ao", "spec_ao"] {
+        assert!(!SHADER.contains(stale), "map_full.wgsl still contains `{stale}`");
+    }
 }
 
 #[test]

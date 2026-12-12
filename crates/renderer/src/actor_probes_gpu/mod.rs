@@ -205,7 +205,9 @@ impl ActorProbesGpu {
             address_mode_w: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Nearest,
+            // Probe volumes and the BRDF LUT sample explicit level zero.
+            // The cables cubemaps use fractional LOD (g_sTrilinearClamp/Wrap).
+            mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
 

@@ -16,7 +16,7 @@ use crate::{
     gpu::{GpuContext, GpuError},
     map_gpu::{GpuMapScene, upload_fallback_textures},
     map_lighting_gpu::upload_fallback_actor_lighting,
-    pipelines::{DEPTH_FORMAT, PipelineSet, PrimitiveFrameUniforms},
+    pipelines::{PipelineSet, PrimitiveFrameUniforms},
     ragdoll::RagdollPhysicsSpec,
     scene::{pick_player, reset_camera_for_snapshot},
     shadows_gpu::ShadowSystem,
@@ -25,7 +25,6 @@ use crate::{
 use super::{
     NativeSceneEngine,
     session::ViewportSession,
-    targets::build_actor_frame_bg,
     types::{COSMETICS_CACHE_CAPACITY, FrameTiming, RenderQuality},
 };
 
@@ -52,19 +51,6 @@ impl NativeSceneEngine {
         let fallback_actor_lighting = upload_fallback_actor_lighting(&gpu, &pipelines.map_full);
 
         let fallbacks = upload_fallback_textures(&gpu.device, &gpu.queue);
-        let dummy_depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("actor-dummy-depth"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: DEPTH_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
-        let dummy_depth_view = dummy_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
         let actor_samp_repeat = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("actor-samp-repeat"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -83,14 +69,6 @@ impl NativeSceneEngine {
             mipmap_filter: wgpu::MipmapFilterMode::Linear,
             ..Default::default()
         });
-        let actor_samp_shadow = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("actor-samp-shadow"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            compare: Some(wgpu::CompareFunction::LessEqual),
-            ..Default::default()
-        });
-
         let actor_frame_uniform_buf =
             gpu.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -111,15 +89,12 @@ impl NativeSceneEngine {
         let prev_actor_bones_buf = gpu.device.create_buffer(&bone_desc("actor-prev-skin-bones"));
         let actor_motion = crate::post_gpu::ActorMotionPass::new(&gpu.device);
 
-        let actor_frame_bg = build_actor_frame_bg(
+        let actor_frame_bg = pipelines.actor_pbr.create_frame_bg(
             &gpu.device,
-            &pipelines.actor_pbr.frame_bgl,
             &actor_frame_uniform_buf,
             &fallbacks.cube_view,
-            &dummy_depth_view,
             &actor_samp_repeat,
             &actor_samp_clamp,
-            &actor_samp_shadow,
             &actor_bones_buf,
         );
         let actor_shadow_skin_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -177,11 +152,9 @@ impl NativeSceneEngine {
             actor_motion,
             actor_frame_bg,
             actor_shadow_skin_bg,
-            dummy_depth_view,
             fallback_cube_view: fallbacks.cube_view,
             actor_samp_repeat,
             actor_samp_clamp,
-            actor_samp_shadow,
             shadows,
             prim_uniform_buf,
             prim_bg,
@@ -299,15 +272,12 @@ impl NativeSceneEngine {
         self.rebind_all_actor_ibl();
 
         // Rebind actor frame bind group with the new map's sky cubemap.
-        self.actor_frame_bg = build_actor_frame_bg(
+        self.actor_frame_bg = self.pipelines.actor_pbr.create_frame_bg(
             &self.gpu.device,
-            &self.pipelines.actor_pbr.frame_bgl,
             &self.actor_frame_uniform_buf,
             &gpu_map.sky_cube_view,
-            &self.dummy_depth_view,
             &self.actor_samp_repeat,
             &self.actor_samp_clamp,
-            &self.actor_samp_shadow,
             &self.actor_bones_buf,
         );
         self.shadows.invalidate_static_cache();
@@ -339,15 +309,12 @@ impl NativeSceneEngine {
         self.shadows.invalidate_static_cache();
         self.pipelines.actor_pbr.clear_map_ibl(&self.gpu);
         self.rebind_all_actor_ibl();
-        self.actor_frame_bg = build_actor_frame_bg(
+        self.actor_frame_bg = self.pipelines.actor_pbr.create_frame_bg(
             &self.gpu.device,
-            &self.pipelines.actor_pbr.frame_bgl,
             &self.actor_frame_uniform_buf,
             &self.fallback_cube_view,
-            &self.dummy_depth_view,
             &self.actor_samp_repeat,
             &self.actor_samp_clamp,
-            &self.actor_samp_shadow,
             &self.actor_bones_buf,
         );
         for session in self.sessions.values_mut() {

@@ -14,6 +14,8 @@ use crate::pipelines::HDR_FORMAT;
 impl VolumetricSmokeSystem {
     /// Renders half-resolution volumetric raymarching (`smoke_ray.wgsl`) followed by full-res
     /// depth-aware bilateral resolve & composite (`smoke_resolve.wgsl`) onto `hdr_target_view`.
+    /// `shadow_bg` is the live `ShadowSystem` `@group(3)` bind group (sun CSM on the smoke volume).
+    #[allow(clippy::too_many_arguments)]
     pub fn render(
         &mut self,
         device: &wgpu::Device,
@@ -22,6 +24,7 @@ impl VolumetricSmokeSystem {
         params: &SmokeRenderParams,
         scene_depth_view: &wgpu::TextureView,
         hdr_target_view: &wgpu::TextureView,
+        shadow_bg: &wgpu::BindGroup,
     ) {
         if self.gpu_cloud_count == 0 || params.full_width == 0 || params.full_height == 0 {
             return;
@@ -37,10 +40,9 @@ impl VolumetricSmokeSystem {
             if blast_count >= MAX_SMOKE_BLAST_HOLES {
                 break;
             }
+            // No CPU carve cull: the shader gates each blast itself (vfx:628 `dt < smoke_age - 0.4`,
+            // vfx:638-648 `smoothstep(0, 7, dt)` window), so every retained blast is packed.
             let carve = hole.carve_strength();
-            if carve <= 0.001 {
-                continue;
-            }
             blasts[blast_count] = SmokeBlastHoleGpu {
                 pos_radius: [
                     hole.position_world.x,
@@ -77,7 +79,9 @@ impl VolumetricSmokeSystem {
                     age_frac,
                 ],
                 end_strength: [delta.x, delta.y, delta.z, 1.0 / len_sq],
-                params: [if tun.is_fresh() { 1.0 } else { 0.0 }, tun.radius, 0.0, 0.0],
+                // vfx:534 `m10.w > 0`: muzzle/tracer glow flag. Every tunnel is pushed by a live gunshot
+                // (`add_bullet_tunnel`), so the flag is set for all of them.
+                params: [if tun.is_fresh() { 1.0 } else { 0.0 }, tun.radius, 1.0, 0.0],
             };
             bullet_count += 1;
         }
@@ -180,10 +184,6 @@ impl VolumetricSmokeSystem {
                         resource: wgpu::BindingResource::TextureView(&self.noise_3d_view),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 4,
-                        resource: wgpu::BindingResource::TextureView(&self.blue_noise_view),
-                    },
-                    wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::TextureView(scene_depth_view),
                     },
@@ -259,6 +259,7 @@ impl VolumetricSmokeSystem {
             });
             pass.set_pipeline(&self.ray_pipeline);
             pass.set_bind_group(0, ray_bg, &[]);
+            pass.set_bind_group(3, shadow_bg, &[]);
             pass.draw(0..3, 0..1);
         }
 

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use glam::{EulerRot, Quat, Vec3};
 use vibe_cs_source_assets::NativeAmbient;
@@ -28,12 +28,14 @@ pub struct AmbientParticleCpuData {
     pub mask_bytes: Vec<u8>,
     pub mask_layers: u32,
     pub active_emitter_count: usize,
+    pub(super) sheet_instances: BTreeMap<String, Vec<AmbientParticleInstance>>,
 }
 
 /// Builds deterministic GPU ambient particle instances & sprite masks matching `968dc392:mapAmbientEffects.ts`.
 pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientParticleCpuData> {
     let mask_texels = (AMBIENT_MASK_EDGE * AMBIENT_MASK_EDGE) as usize;
     let mut instances = Vec::new();
+    let mut sheet_instances = BTreeMap::<String, Vec<_>>::new();
     let mut mask_ids: HashMap<String, u32> = HashMap::new();
     let mut mask_bytes: Vec<u8> = vec![255u8; mask_texels];
     let mut active_emitter_count = 0usize;
@@ -46,8 +48,11 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
         if !emitter.start_active {
             continue;
         }
-        active_emitter_count += 1;
         let playback = parse_particle_playback(emitter);
+        let Some(first_layer) = playback.layers.first() else {
+            continue;
+        };
+        active_emitter_count += 1;
         let seed_key = format!(
             "{}/{},{},{}",
             emitter.effect_name, emitter.position[0], emitter.position[1], emitter.position[2]
@@ -90,7 +95,7 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
         };
 
         let mut samples: Vec<f32> = Vec::new();
-        let mut profile = playback.layers[0].style.profile();
+        let mut profile = first_layer.style.profile();
 
         for layer in &playback.layers {
             if !layer.secondary {
@@ -123,6 +128,7 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
             let world = Vec3::from_array(control.value);
             let mode = layer.style.mode_f32();
 
+            let sheet = layer.sheet.zip(layer.texture.as_ref());
             let mut mask_id = 0u32;
             if let Some(tex_name) = layer.texture.as_deref()
                 && let Some(mask_hex) = playback.masks.as_ref().and_then(|m| m.get(tex_name))
@@ -179,13 +185,11 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                 .as_ref()
                 .map_or(1.0, |c| eval_control_scalar(c).max(0.0));
             let growth = [base_growth[0] * control_radius, base_growth[1] * control_radius];
-            let trail = layer.trail.unwrap_or_else(|| {
-                if layer.style == AmbientParticleStyle::Spark && layer.life.is_some() {
-                    [0.0, 0.0]
-                } else {
-                    profile.trail.unwrap_or([0.0, 0.0])
-                }
-            });
+            let profile_trail = if layer.style == AmbientParticleStyle::Spark && layer.life.is_some() {
+                [0.0; 2]
+            } else {
+                profile.trail.unwrap_or([0.0; 2])
+            };
             let velocity_range = layer.velocity.unwrap_or_else(|| {
                 if layer.gravity.is_some() {
                     [[0.0; 3], [0.0; 3]]
@@ -280,6 +284,12 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                     .alpha
                     .map_or(profile.opacity, |a| sample_range(a, random()))
                     * control_alpha;
+                let trail = layer.trail.as_ref().map_or(profile_trail, |trail| {
+                    let duration = trail.duration.map_or(profile_trail[0], |range| {
+                        sample_range(range, random())
+                    });
+                    [duration * trail.length_scale, trail.max_length]
+                });
                 let max_speed = vel_src.length() + gravity_w.length() * life;
                 let max_growth = growth[0].max(growth[1]);
                 let max_fade_rad = fade.map_or(1.0_f32, |f| f.radius[0].max(f.radius[1]));
@@ -323,7 +333,7 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                     _ => [0.0; 4],
                 };
 
-                instances.push(AmbientParticleInstance {
+                let instance = AmbientParticleInstance {
                     source_mode: [pos_w.x, pos_w.y, pos_w.z, mode],
                     speed_life: [vel_w.x, vel_w.y, vel_w.z, life],
                     gravity_bounds: [gravity_w.x, gravity_w.y, gravity_w.z, padding],
@@ -335,16 +345,24 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                         linear_color[2],
                         weighted_alpha.min(1.0),
                     ],
-                    timing_mask: [fraction, mask_id as f32, fade_rad[0], fade_rad[1]],
+                    timing_mask: sheet.map_or(
+                        [fraction, mask_id as f32, fade_rad[0], fade_rad[1]],
+                        |(sheet, _)| [fraction, sheet.animation_rate, sheet.center_y, 0.0],
+                    ),
                     control_point: [vis_cp_w.x, vis_cp_w.y, vis_cp_w.z, blend_alpha],
                     visibility: [fade_dist[0], fade_dist[1], fade_alpha[0], fade_alpha[1]],
                     emission_noise,
-                });
+                };
+                if let Some((_, texture)) = sheet {
+                    sheet_instances.entry(texture.clone()).or_default().push(instance);
+                } else {
+                    instances.push(instance);
+                }
             }
         }
     }
 
-    if instances.is_empty() {
+    if instances.is_empty() && sheet_instances.is_empty() {
         return None;
     }
 
@@ -354,5 +372,6 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
         mask_bytes,
         mask_layers,
         active_emitter_count,
+        sheet_instances,
     })
 }

@@ -3,7 +3,7 @@
 //!
 //! Features:
 //! - Consumes `NativeUtilitySprites` animated sprite sheets & 22 `.vpcf_c` particle profiles.
-//! - Weapon-specific muzzle flash, smoke, sparks & dynamic point-light bursts anchored to
+//! - Weapon-specific muzzle flash, smoke, and sparks anchored to
 //!   world-space MDAT muzzle transforms.
 //! - 6-material bullet impacts (concrete, metal, wood, glass, dirt, water).
 //! - Blood spray, headshot mist, and metallic helmet dink sparks.
@@ -271,7 +271,7 @@ impl CombatFxSystem {
         self.sim_time_sec = 0.0;
     }
 
-    /// Active dynamic point lights (muzzle flash bursts, HE/flashbang bursts, C4 blinking LED &
+    /// Active dynamic point lights (HE/flashbang bursts, C4 blinking LED &
     /// explosion) ready for `shadows_gpu`.
     #[must_use]
     pub fn dynamic_point_lights(&self) -> &[DynamicPointLight] {

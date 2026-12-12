@@ -10,11 +10,12 @@ use crate::{
 
 pub(super) fn sample_tonemap() -> NativeTonemap {
     NativeTonemap {
-        p: 1.0,
-        q: 0.22,
-        r: 1.0,
-        s: 0.30,
-        u: 0.06,
+        shoulder: 1.0,
+        linear_strength: 0.30,
+        linear_angle: 0.22 / 0.30,
+        toe_strength: 0.06,
+        toe_num: 0.0,
+        toe_den: 1.0,
         scale: 2.8,
         white: 11.2,
         gain: 1.08,
@@ -212,7 +213,6 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 0.0,
-        effects: vibe_cs_source_assets::NativePostEffects::default(),
     };
 
     stack.execute(&mut enc, &gpu.queue, &inputs, &out_view);

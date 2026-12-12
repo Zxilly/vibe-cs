@@ -15,6 +15,7 @@ use super::{
 const R32G32B32A32_FLOAT: u64 = 2;
 const R32G32B32_FLOAT: u64 = 6;
 const R32G32_FLOAT: u64 = 16;
+const R32_FLOAT: u64 = 41;
 const R32_UINT: u64 = 42;
 const R16G16_FLOAT: u64 = 34;
 const R16G16_UNORM: u64 = 35;
@@ -152,6 +153,7 @@ struct Attributes {
     normal: Option<Attribute>,
     uv: Option<Attribute>,
     second_uv: Option<Attribute>,
+    sss_curvature: Option<Attribute>,
     lightmap_uv: Option<Attribute>,
     paint: Option<Attribute>,
     color: Option<Attribute>,
@@ -199,6 +201,7 @@ impl<'a> Buffers<'a> {
         let mut normal = None;
         let mut uv = None;
         let mut second_uv = None;
+        let mut sss_curvature = None;
         let mut lightmap_uv = None;
         let mut paint = None;
         let mut color = None;
@@ -229,6 +232,8 @@ impl<'a> Buffers<'a> {
                     &mut uv
                 } else if index == 1 && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut second_uv
+                } else if index == 2 && format == R32_FLOAT && semantic.eq_ignore_ascii_case("TEXCOORD") {
+                    &mut sss_curvature
                 } else if index == LIGHTMAP_SET && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut lightmap_uv
                 } else if index == 0 && semantic.eq_ignore_ascii_case("BLENDINDICES") {
@@ -276,6 +281,7 @@ impl<'a> Buffers<'a> {
             }),
             uv,
             second_uv,
+            sss_curvature,
             lightmap_uv: lightmap_uv.filter(|attribute| attribute.format == R16G16_UNORM),
             paint,
             color,
@@ -312,6 +318,7 @@ impl<'a> Buffers<'a> {
             normal,
             uv,
             second_uv,
+            sss_curvature,
             lightmap_uv,
             paint,
             color,
@@ -372,6 +379,10 @@ impl<'a> Buffers<'a> {
         let [uv, second_uv, lightmap_uv, paint, color, joints, weights] =
             [uv, second_uv, lightmap_uv, paint, color, joints, weights]
                 .map(|attr| attr.map(reader));
+        let sss_curvature = match skinning {
+            Skinning::Read => sss_curvature.map(reader),
+            Skinning::Ignored => None,
+        };
 
         // Declared vertex ranges of different draws overlap heavily, so only
         // the referenced vertices are copied out. The range itself must lie
@@ -393,6 +404,7 @@ impl<'a> Buffers<'a> {
             uvs: Vec::new(),
             has_uv: uv.is_some(),
             second_uvs: Vec::new(),
+            sss_curvatures: Vec::new(),
             lightmap_uvs: Vec::new(),
             unread_lightmap_uvs: baked && lightmap_uv.is_none(),
             paint: Vec::new(),
@@ -423,6 +435,13 @@ impl<'a> Buffers<'a> {
                 draw.uvs.push(coordinate.unwrap_or_default());
                 if let Some(second_uv) = second_uv {
                     draw.second_uvs.push(second_uv.uv(vertex)?);
+                }
+                if let Some(sss_curvature) = sss_curvature {
+                    let value = f32::from_le_bytes(sss_curvature.bytes4(vertex)?);
+                    if !value.is_finite() {
+                        return Err(invalid("non-finite SSS vertex curvature"));
+                    }
+                    draw.sss_curvatures.push(value);
                 }
                 if let Some(lightmap_uv) = lightmap_uv {
                     draw.lightmap_uvs.push(lightmap_uv.lightmap_uv(vertex)?);
@@ -459,28 +478,4 @@ fn linear_to_srgb(value: f32) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unpacks_the_normal_bits_without_reading_the_tangent() {
-        let packed = (0x3ffu32 << 22) | (0x3ff << 12) | 0xa55;
-        let bytes = packed.to_le_bytes();
-        let buffer = Buffer {
-            bytes: std::borrow::Cow::Borrowed(&bytes),
-            count: 1,
-            stride: 4,
-        };
-        let decoded = AttributeReader {
-            buffer: &buffer,
-            offset: 0,
-            format: R32_UINT,
-        }
-        .normal(0)
-        .unwrap();
-        assert_eq!(
-            decoded.map(f32::to_bits),
-            [0.0f32, 0.0, -1.0].map(f32::to_bits)
-        );
-    }
-}
+mod tests;

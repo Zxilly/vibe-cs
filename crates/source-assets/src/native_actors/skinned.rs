@@ -115,6 +115,11 @@ pub(super) fn assemble_parts(
             let base = u32::try_from(assembled.positions.len())
                 .map_err(|_| model_invalid("vertex count"))?;
             assembled.positions.extend(&draw.positions);
+            if draw.sss_curvatures.is_empty() {
+                assembled.sss_curvatures.resize(assembled.positions.len(), None);
+            } else {
+                assembled.sss_curvatures.extend(draw.sss_curvatures.iter().copied().map(Some));
+            }
             assembled
                 .normals
                 .extend((0..draw.positions.len()).map(|vertex| draw.normals.get(vertex).copied()));

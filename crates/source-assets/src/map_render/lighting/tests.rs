@@ -270,6 +270,7 @@ fn takes_the_sun_from_the_light_environment() {
         &[6.0, 6.0 * srgb_to_linear(128.0 / 255.0), 0.0],
     );
     assert_eq!(found.channel, Some(2));
+    assert_close(&[found.shadow.min_roughness], &[0.04]);
     // A sun without baked shadows.
     for channel in ["-1", "4"] {
         assert_eq!(

@@ -296,6 +296,8 @@ pub(crate) struct MapMaterialResponse<T> {
     pub(crate) metalness: f32,
     pub(crate) reflectance: Option<f32>,
     pub(crate) metalness_texture: bool,
+    pub(crate) specular: [bool; 2],
+    pub(crate) ambient_occlusion_scale: f32,
     pub(crate) glass: Option<Glass<T>>,
     pub(crate) parallax: Option<Parallax<T>>,
     pub(crate) detail: Vec<Detail<T>>,
@@ -337,9 +339,10 @@ pub(crate) enum DetailMode {
 pub(crate) struct Glass<T> {
     pub(crate) tint: Option<T>,
     pub(crate) opacity_range: [f32; 2],
-    pub(crate) roughness: f32,
-    /// `g_flIndexOfRefraction`, 1.5 when the material leaves it out.
-    pub(crate) index_of_refraction: f32,
+    pub(crate) refract_min_roughness: f32,
+    pub(crate) model_tint_amount: f32,
+    pub(crate) opaque_cubemap_refraction: bool,
+    pub(crate) fog_enabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

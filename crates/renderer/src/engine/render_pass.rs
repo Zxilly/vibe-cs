@@ -10,7 +10,7 @@ use crate::{
 use super::{
     NativeSceneEngine,
     targets::resolve_msaa_depth,
-    types::{ApertureRect, ModelRef},
+    types::ApertureRect,
     uniforms_stage::FrameDrawPrep,
 };
 
@@ -27,7 +27,7 @@ pub(super) enum BatchFilter {
 }
 
 impl NativeSceneEngine {
-    /// Encodes Pass 0 (CSM + local shadows + viewmodel self-shadow), Pass 1 (sky backdrop + 3D sky),
+    /// Encodes Pass 1 (sky backdrop + 3D sky),
     /// Pass 2 (opaque/cutout world + props + ropes + decals + actors), and Pass 2b (depth resolve + water copy).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_shadow_and_opaque_passes<'a>(
@@ -38,26 +38,11 @@ impl NativeSceneEngine {
         render_w: u32,
         render_h: u32,
         samples: u32,
-        is_pov: bool,
         run_depth_prepass: bool,
-        pov_arms_ref: Option<&ModelRef>,
-        pov_wpn_ref: Option<&ModelRef>,
         world_vis_ranges: &'a [BatchVisibilityResult],
         shadow_cosmetic_draws: &'a [ShadowCosmeticDraw<'a>],
         draw_prep: &'a FrameDrawPrep,
     ) {
-        // Pass 0b: Viewmodel Self-Shadow!
-        if is_pov
-            && let Some(a_ref) = pov_arms_ref
-            && let Some(arms_m) = self.resolve_model_ref(a_ref)
-        {
-            let wpn_m = pov_wpn_ref.and_then(|r| self.resolve_model_ref(r));
-            let session = self.sessions.get(viewport_id).expect("session exists");
-            session
-                .viewmodel
-                .render_self_shadow(encoder, &self.pipelines.actor_pbr, arms_m, wpn_m);
-        }
-
         let map_variant = self.pipelines.map_full.variant(samples);
         let prim_variant = self.pipelines.variant(samples);
         let probes = self
@@ -66,7 +51,6 @@ impl NativeSceneEngine {
             .map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
         let shadow_bg = self.shadows.bind_group();
         let has_water = self.map.as_ref().is_some_and(|m| m.has_water && m.water_in_view);
-        let has_glass = self.map.as_ref().is_some_and(|m| m.has_glass);
 
         let session = self.sessions.get(viewport_id).expect("session exists");
         let targets = session
@@ -128,7 +112,6 @@ impl NativeSceneEngine {
                         &mut pass,
                         map_variant,
                         &map.sky_frame_bg,
-                        None,
                         &map.lighting.sky_lighting_bg,
                         shadow_bg,
                         &map.sky_batches,
@@ -217,7 +200,6 @@ impl NativeSceneEngine {
                     &mut pass,
                     map_variant,
                     &map.frame_bg,
-                    None,
                     &map.lighting.lighting_bg,
                     opaque_lighting_bg,
                     &map.world_batches,
@@ -230,7 +212,6 @@ impl NativeSceneEngine {
                             &mut pass,
                             map_variant,
                             &map.frame_bg,
-                            None,
                             &map.lighting.lighting_bg,
                             opaque_lighting_bg,
                             &prop.batches,
@@ -293,8 +274,8 @@ impl NativeSceneEngine {
             );
         }
 
-        // Water/glass refraction and inferno heat haze sample the opaque scene copy.
-        let needs_opaque_copy = has_water || has_glass || session.fire_system.has_heat_haze();
+        // Water and inferno heat haze sample the opaque scene copy.
+        let needs_opaque_copy = has_water || session.fire_system.has_heat_haze();
         if needs_opaque_copy {
             targets.resolve_msaa_hdr(encoder);
             encoder.copy_texture_to_texture(
@@ -307,7 +288,7 @@ impl NativeSceneEngine {
                 },
             );
         }
-        if has_water || has_glass {
+        if has_water {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("water-opaque-depth-copy-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {

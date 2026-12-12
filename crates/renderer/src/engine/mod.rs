@@ -104,11 +104,9 @@ pub struct NativeSceneEngine {
     pub(super) actor_motion: crate::post_gpu::ActorMotionPass,
     pub(super) actor_frame_bg: wgpu::BindGroup,
     pub(super) actor_shadow_skin_bg: wgpu::BindGroup,
-    pub(super) dummy_depth_view: wgpu::TextureView,
     pub(super) fallback_cube_view: wgpu::TextureView,
     pub(super) actor_samp_repeat: wgpu::Sampler,
     pub(super) actor_samp_clamp: wgpu::Sampler,
-    pub(super) actor_samp_shadow: wgpu::Sampler,
 
     // Dynamic shadow system (dual-cascade CSM + 2x2 local atlas + smoke shadows + 4 combat lights)
     pub(super) shadows: ShadowSystem,
@@ -408,10 +406,7 @@ impl NativeSceneEngine {
                 render_w,
                 render_h,
                 samples,
-                is_pov,
                 run_depth_prepass,
-                vm.pov_arms_ref.as_ref(),
-                vm.pov_wpn_ref.as_ref(),
                 world_vis_ranges,
                 &shadow_cosmetic_draws,
                 &draw_prep,

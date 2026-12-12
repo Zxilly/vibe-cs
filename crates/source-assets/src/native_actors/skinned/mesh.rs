@@ -31,6 +31,7 @@ pub(in crate::native_actors) struct Assembled {
     /// Per bone, row major 3x4.
     pub(in crate::native_actors) inverse_binds: Vec<[[f32; 4]; 3]>,
     pub(in crate::native_actors) positions: Vec<[f32; 3]>,
+    pub(in crate::native_actors) sss_curvatures: Vec<Option<f32>>,
     pub(in crate::native_actors) normals: Vec<Option<[f32; 3]>>,
     /// Authored tangents (bitangent sign in `w`), zero where a draw had none.
     pub(in crate::native_actors) tangents: Vec<[f32; 4]>,
@@ -57,6 +58,7 @@ impl Default for Assembled {
             bones: Vec::new(),
             inverse_binds: Vec::new(),
             positions: Vec::new(),
+            sss_curvatures: Vec::new(),
             normals: Vec::new(),
             tangents: Vec::new(),
             has_tangents: false,
@@ -123,6 +125,7 @@ impl Assembled {
             bones,
             inverse_binds: self.inverse_binds,
             positions: self.positions,
+            sss_curvatures: self.sss_curvatures,
             normals,
             tangents,
             uvs: self.uvs,
@@ -256,5 +259,15 @@ mod tangent_tests {
         let mut assembled = triangle();
         assembled.tangents = vec![[0.0; 4]; 3];
         assert_eq!(assembled.into_model().tangents, Vec::<[f32; 4]>::new());
+    }
+
+    #[test]
+    fn preserves_authored_zero_curvature_and_absent_streams() {
+        let mut assembled = triangle();
+        assembled.sss_curvatures = vec![Some(0.0), Some(0.25), None];
+        assert_eq!(
+            assembled.into_model().sss_curvatures,
+            [Some(0.0), Some(0.25), None]
+        );
     }
 }

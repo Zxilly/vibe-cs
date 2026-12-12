@@ -133,18 +133,8 @@ pub struct SkyUniforms {
     pub grad_fog: [f32; 4],
     /// World gradient height band `[end/span, -1/span, exponent, horizon_fog_dist]`.
     pub grad_fog_height: [f32; 4],
-    /// World gradient fog linear RGB, `w = has_fog_cube (0/1)`.
+    /// World gradient fog linear RGB.
     pub grad_fog_color: [f32; 4],
-    /// World cubemap fog `[-start/span, 1/span, exponent, max_opacity]`.
-    pub cube_fog: [f32; 4],
-    /// World cubemap height band `[end/span, -1/span, exponent, lod]`.
-    pub cube_fog_height: [f32; 4],
-    /// World cubemap fog intensity RGB, `w = max_lod`.
-    pub cube_fog_intensity: [f32; 4],
-    /// World-to-fog-cube 3x3 rows (matching `LightingUniforms::fog_cube_r0..r2`).
-    pub fog_cube_r0: [f32; 4],
-    pub fog_cube_r1: [f32; 4],
-    pub fog_cube_r2: [f32; 4],
 }
 
 #[repr(C)]
@@ -162,9 +152,9 @@ pub struct PrimitiveFrameUniforms {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct PostUniforms {
-    /// `[p, q, r, s]` of the CS2 filmic tonemap rational curve.
+    /// `[shoulder, linear strength, linear angle, toe strength]` of the CS2 filmic tonemap rational curve.
     pub tone_curve: [f32; 4],
-    /// `[u, scale * exposure_bias, white, gain]`.
+    /// `[toe numerator, toe denominator, white, gain]`.
     pub tone_range: [f32; 4],
     /// `[aperture_x0, aperture_y0, aperture_x1, aperture_y1]`.
     pub aperture: [f32; 4],

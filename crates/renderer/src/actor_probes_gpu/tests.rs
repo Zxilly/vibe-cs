@@ -51,6 +51,7 @@ fn uploads_native_actor_probes_to_vulkan_and_evaluates_6_directions() {
             sun_dimensions: [1, 1, 1],
             sun: vec![0], // Indoors: zero direct sun visibility.
             edge_fade_dists: [0.0; 3],
+            priority: 0,
         }],
         grid: Some(NativeActorLightingGrid {
             origin: [0.0, 0.0, 0.0],
@@ -74,10 +75,9 @@ fn uploads_native_actor_probes_to_vulkan_and_evaluates_6_directions() {
 }
 
 #[test]
-fn cpu_probe_lookup_lifts_along_normal_like_the_gpu_shader() {
-    // Two stacked cells split at Source z = 0: the lower cell sits inside floor geometry (black,
-    // no sun) and the upper cell holds the real room lighting. A foot vertex 1u below the cell
-    // boundary must read the room cell after the 2u normal lift used by `actor_pbr.wgsl`.
+fn probe_normal_does_not_move_the_volume_lookup() {
+    // Two stacked cells split at Source z = 0. A surface normal affects the
+    // directional weights without moving the lookup into the other cell.
     let mut words = Vec::with_capacity(2 * 6);
     for _ in 0..6 {
         words.push(encode_rgb9e5([0.0, 0.0, 0.0]));
@@ -97,18 +97,15 @@ fn cpu_probe_lookup_lifts_along_normal_like_the_gpu_shader() {
             sun_dimensions: [1, 1, 2],
             sun: vec![0, 255],
             edge_fade_dists: [0.0; 3],
+            priority: 0,
         }],
         grid: None,
     };
-    assert!((super::eval::ACTOR_PROBE_NORMAL_LIFT - 2.0).abs() < f32::EPSILON);
-
-    // Renderer Y-up (0, -1, 0) is Source z = -1 (floor cell); lifted along +Y it lands at z = +1.
-    let lit = evaluate_probes_cpu(&probes, Vec3::new(0.0, -1.0, 0.0), Vec3::Y);
+    let lit = evaluate_probes_cpu(&probes, Vec3::Y, Vec3::NEG_Y);
     assert!((lit[0] - 1.0).abs() < 1e-2, "expected room irradiance, got {lit:?}");
     assert!((lit[3] - 1.0).abs() < 1e-6, "expected room sun visibility, got {lit:?}");
 
-    // A downward-facing normal at the same point stays inside the floor cell.
-    let buried = evaluate_probes_cpu(&probes, Vec3::new(0.0, -1.0, 0.0), Vec3::NEG_Y);
+    let buried = evaluate_probes_cpu(&probes, Vec3::NEG_Y, Vec3::Y);
     assert!(buried[0] < 1e-3, "expected floor cell irradiance, got {buried:?}");
 }
 
@@ -131,9 +128,10 @@ fn probe_grid_decode_is_the_inverse_of_the_sqrt_quarter_encoding() {
         );
     }
     // Linear 6-face cube, then grid, and the hemisphere fallback only when neither probe source exists.
-    assert!(
-        actor.contains("let irradiance = cx * (n.x * n.x) + cy * (n.y * n.y) + cz * (n.z * n.z);")
-    );
+    for axis in ["px, mx, nx", "py, my, ny", "pz, mz, nz"] {
+        assert!(actor.contains(&format!("probe_axis_irradiance({axis})")));
+    }
+    assert!(actor.contains("select(pos, neg, axis < vec3<f32>(0.0)) * (axis * axis)"));
     let grid = actor
         .find("if (probe_params.grid_origin_has_grid.w > 0.5) {")
         .expect("grid branch");
@@ -155,6 +153,7 @@ fn flat_volume(mins: [f32; 3], maxs: [f32; 3], rgb: [f32; 3]) -> NativeProbeVolu
         sun_dimensions: [1, 1, 1],
         sun: vec![255],
         edge_fade_dists: [0.0; 3],
+        priority: 0,
     }
 }
 

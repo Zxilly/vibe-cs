@@ -41,14 +41,9 @@ pub fn encode_rgb9e5(rgb: [f32; 3]) -> u32 {
     rm | (gm << 9) | (bm << 18) | ((exp_final as u32) << 27)
 }
 
-/// Source units the probe-volume lookup is lifted along the surface normal, matching
-/// `evaluate_actor_probe` in `actor_pbr.wgsl` (CS2 `lighting_lpv` offset). Without it, feet and
-/// shoulders touching floors, walls and Inferno arch reveals read probes embedded in geometry.
-pub(super) const ACTOR_PROBE_NORMAL_LIFT: f32 = 2.0;
-
-/// CPU-side reference evaluation of 6-direction probe irradiance and sun visibility at a
-/// renderer Y-up `world_pos` along `world_normal` (mirrors the WGSL `edge_fade_dists` volume blend,
-/// normal lift and face weighting; volume texels are read at the nearest cell centre).
+/// CPU-side evaluation of 6-direction probe irradiance and sun visibility at a
+/// renderer Y-up `world_pos`. The normal selects the probe faces and their weights.
+/// Volume texels are read at the nearest cell centre.
 #[must_use]
 pub fn evaluate_probes_cpu(
     probes: &NativeActorProbes,
@@ -57,12 +52,10 @@ pub fn evaluate_probes_cpu(
 ) -> [f32; 4] {
     let src_p = Vec3::new(world_pos.x, -world_pos.z, world_pos.y);
     let src_n = Vec3::new(world_normal.x, -world_normal.z, world_normal.y).normalize_or_zero();
-    let lifted = world_pos + world_normal * ACTOR_PROBE_NORMAL_LIFT;
-    let lifted_p = Vec3::new(lifted.x, -lifted.z, lifted.y);
 
     if !probes.volumes.is_empty() {
         let fades: Vec<[f32; 3]> = probes.volumes.iter().map(probe_edge_fade_dists).collect();
-        if let Some(sample) = blend_volumes_cpu(&probes.volumes, &fades, lifted_p, src_n) {
+        if let Some(sample) = blend_volumes_cpu(&probes.volumes, &fades, src_p, src_n) {
             return sample;
         }
     }

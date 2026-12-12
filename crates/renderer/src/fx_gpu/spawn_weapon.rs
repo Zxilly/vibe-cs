@@ -6,7 +6,7 @@ use super::{
         hash01, ortho_basis, profile_drag, profile_gravity_y, profile_rgb, range_sample, vpcf_drag,
         vpcf_rgb_to_linear,
     },
-    types::{ActiveParticle, DynamicPointLight, FireEvent, ImpactEvent, SheetId},
+    types::{ActiveParticle, FireEvent, ImpactEvent, SheetId},
 };
 use crate::decals_gpu::SurfaceMaterialKind;
 
@@ -138,23 +138,6 @@ impl CombatFxSystem {
                 additive: true,
                 velocity_streak: 0.018,
                 ..Default::default()
-            });
-        }
-
-        // Dynamic point-light burst for shadows_gpu.
-        let (light_radius, light_intensity) = if ev.suppressed {
-            (43.0, 0.55)
-        } else if ev.is_sniper {
-            (148.0, 8.0)
-        } else {
-            (110.0, 5.2)
-        };
-        if ev.world_light {
-            self.point_lights.push(DynamicPointLight {
-                center_world: ev.muzzle_pos_world + fwd * 4.0 + up * 2.0,
-                color: [1.0, 0.55, 0.22],
-                radius: light_radius,
-                intensity: light_intensity,
             });
         }
 

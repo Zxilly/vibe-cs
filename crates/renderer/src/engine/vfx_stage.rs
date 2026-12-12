@@ -11,10 +11,10 @@ use crate::{
         CombatFrameInput, FlyingGrenadeState, GrenadeKind, MagDropEvent, PlantedC4State,
         TracerInput,
     },
-    scene::{RenderCombatEvent, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def},
+    scene::{SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def},
     shadows_gpu::{DynamicPointLight as ShadowPointLight, ShadowSmokeSphere},
     viewmodel_gpu::{
-        ITEM_MOLOTOV, pov_molotov_wick_light, pov_muzzle_flash_light, solve_pov_eye_height,
+        ITEM_MOLOTOV, pov_molotov_wick_light, solve_pov_eye_height,
     },
     smoke_gpu::{
         SmokeBlastHole, SmokeBulletTunnel, SmokeCloudInput, SmokeTeam,
@@ -351,9 +351,6 @@ impl NativeSceneEngine {
             });
         }
 
-        if let Some(light) = pov_muzzle_light(session.camera.mode, snapshot, session.pov_muzzle_world) {
-            combined_point_lights.push(light);
-        }
         if let Some((wick_world, _, eye_world)) = pov_molotov {
             combined_point_lights.push(pov_molotov_wick_light(wick_world, eye_world, elapsed_sec));
         }
@@ -365,43 +362,6 @@ impl NativeSceneEngine {
             combined_point_lights,
         }
     }
-}
-
-/// Warm first-person muzzle light for the POV shooter's latest shot, anchored at the previous
-/// frame's viewmodel `muzzle_flash` attachment (eye + forward when the viewmodel is hidden).
-/// Derived statelessly from demo time so pause and seek leave no residue.
-fn pov_muzzle_light(
-    mode: CameraMode,
-    snapshot: &SceneFrameSnapshot,
-    muzzle_world: Option<Vec3>,
-) -> Option<ShadowPointLight> {
-    let pov = active_pov_player(mode, snapshot)?;
-    let (fire_tick, weapon, silenced) = snapshot
-        .events
-        .iter()
-        .filter_map(|ev| match ev {
-            RenderCombatEvent::Fire {
-                tick,
-                player_id,
-                weapon,
-                silenced,
-                ..
-            } if *player_id == pov.id && *tick <= snapshot.tick => Some((*tick, weapon, *silenced)),
-            _ => None,
-        })
-        .max_by(|a, b| a.0.total_cmp(&b.0))?;
-    let age_sec = ((snapshot.tick - fire_tick) / snapshot.tick_rate.max(1.0)) as f32;
-    let eye = source_to_world(pov.position) + Vec3::Y * solve_pov_eye_height(pov.duck, pov.eye_offset_z);
-    let fwd = source_angles_to_forward(pov.yaw, pov.pitch);
-    let muzzle = muzzle_world.unwrap_or(eye + fwd * 24.0 - Vec3::Y * 4.0);
-    let name = weapon
-        .as_deref()
-        .or(pov.weapon.as_deref())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let suppressed = silenced || name.contains("silencer") || name.contains("mp5sd");
-    let bolt_action = name.contains("awp") || name.contains("ssg08");
-    pov_muzzle_flash_light(muzzle, eye, age_sec, suppressed, bolt_action)
 }
 
 /// Returns `(wick_world, wick_fx_world, eye_world)` when the active POV player is alive and

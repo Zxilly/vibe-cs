@@ -124,7 +124,6 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 0.0,
-        effects: vibe_cs_source_assets::NativePostEffects::default(),
     };
 
     let run_center_rgb = |stack: &mut PostProcessStack,
@@ -267,27 +266,14 @@ fn karis_resolve_scrubs_fp16_overflow_and_nan_samples() {
     assert!(!wgsl.contains("let rgb = max(c.rgb, vec3<f32>(0.0));"));
 }
 
-/// CS2 threshold (downsample_bloomthreshold.frag.slang:51-54, mode 1 at slang:68,80) on the exposed
-/// colour with Rec.601 luma, and the composite blur term at unit exposure (frag.slang:157-159).
 #[test]
-fn cs2_bloom_thresholds_the_exposed_scene_and_blurs_at_unit_exposure() {
-    let (threshold, width) = (1.05_f32, 1.661_f32);
-    let (x, y) = (-threshold / width, 1.0 / width);
-    let weight = |hdr_luma: f32, scalar: f32, bias: f32| {
-        let exposed = hdr_luma * scalar * bias;
-        (scalar * exposed * y + x).clamp(0.0, 1.0)
-    };
-    // Exposure enters twice: halving the scalar quarters the ramp input.
-    assert!((weight(2.0, 1.0, 1.0) - (2.0 - threshold) / width).abs() < 1e-6);
-    // 4 * 0.5 exposed, times the 0.5 scalar again, is 1.0: below the 1.05 threshold.
-    assert_eq!(weight(4.0, 0.5, 1.0), 0.0);
-    assert_eq!(weight(0.5, 1.0, 1.0), 0.0);
+fn threshold_uses_core_raw_hdr_combo_and_composite_uses_csgo_blur_exposure() {
     let bloom = include_str!("../shaders/bloom.wgsl");
-    assert!(bloom.contains("dot(exposed, vec3<f32>(0.3, 0.59, 0.11))"));
-    assert!(bloom.contains("bloom_threshold_weight(luma * read_tonemap_scalar())"));
-    assert!(bloom.contains("return clamp((x - threshold) / width, 0.0, 1.0);"));
     let post = include_str!("../shaders/post.wgsl");
-    assert!(post.contains("exposed = exposed + bl * comp.bloom_weights.z;"));
+    assert!(bloom.contains("let luma = exposure * dot(rgb, vec3<f32>(0.3, 0.59, 0.11));"));
+    assert!(bloom.contains("saturate(luma * bloom.thresh_params.y + bloom.thresh_params.x)"));
+    assert!(bloom.contains("col * bloom.thresh_params.z"));
+    assert!(post.contains("exposed + bl * (comp.bloom_weights.z * frame_exposure)"));
     assert!(post.contains("let bloom_screen_col = bl * frame_exposure;"));
 }
 
@@ -332,26 +318,24 @@ fn five_mip_pyramid_applies_each_blur_weight_and_tint_exactly_once() {
     assert!((total[2] - (0.3 + 0.5)).abs() < 1e-6, "{total:?}");
 }
 
-/// `m_flBloomStartValue`: None/0 is the exact legacy ramp; a start below the threshold opens the knee early.
+
 #[test]
-fn bloom_start_value_soft_knee_and_none_preserves_plain_threshold() {
-    use super::bloom::bloom_start_value;
-    let ramp = |x: f32, t: f32, w: f32, s: f32| -> f32 {
-        if s > 0.0 && s < t { ((x - s) / (t + w - s)).clamp(0.0, 1.0) } else { ((x - t) / w).clamp(0.0, 1.0) }
-    };
-    let (t, w) = (1.05_f32, 1.661_f32);
-    assert_eq!(bloom_start_value(&five_level_bloom(None)), 0.0);
-    assert_eq!(bloom_start_value(&five_level_bloom(Some(0.0))), 0.0);
-    assert_eq!(bloom_start_value(&five_level_bloom(Some(0.8))), 0.8);
-    for x in [0.0_f32, 0.5, 1.05, 1.5, 2.0, 2.711, 5.0] {
-        assert_eq!(ramp(x, t, w, 0.0), ((x - t) / w).clamp(0.0, 1.0));
+fn valve_composite_and_bloom_wgsl_validate() {
+    for source in [include_str!("../shaders/post.wgsl"), include_str!("../shaders/bloom.wgsl"), include_str!("../shaders/exposure.wgsl")] {
+        let module = wgpu::naga::front::wgsl::parse_str(source).expect("parse WGSL");
+        wgpu::naga::valid::Validator::new(
+            wgpu::naga::valid::ValidationFlags::all(),
+            wgpu::naga::valid::Capabilities::empty(),
+        ).validate(&module).expect("validate WGSL");
     }
-    // Knee: below threshold but above start now blooms; saturation point (t + w) is unchanged.
-    assert_eq!(ramp(0.9, t, w, 0.0), 0.0);
-    assert!(ramp(0.9, t, w, 0.8) > 0.0);
-    assert_eq!(ramp(0.8, t, w, 0.8), 0.0);
-    assert_eq!(ramp(t + w, t, w, 0.8), 1.0);
-    let wgsl = include_str!("../shaders/bloom.wgsl");
-    assert!(wgsl.contains("let start = bloom.src_tint.w;"));
-    assert!(wgsl.contains("return clamp((x - start) / (threshold + width - start), 0.0, 1.0);"));
+}
+
+#[test]
+fn bloom_combine_clamps_to_last_source_texel_center() {
+    // The previous mip of a 15x9 viewport covers 14x8 destination pixels.
+    let [sx, sy, cx, cy] = super::bloom::bloom_combine_uv(7, 4);
+    assert_eq!([sx, sy], [1.0 / 14.0, 1.0 / 8.0]);
+    assert_eq!([cx, cy], [6.5 / 7.0, 3.5 / 4.0]);
+    assert_eq!((14.5 * sx).min(cx), cx);
+    assert_eq!((8.5 * sy).min(cy), cy);
 }

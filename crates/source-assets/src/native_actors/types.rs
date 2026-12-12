@@ -137,8 +137,12 @@ pub struct NativeActorMaterial {
     pub anisotropic_gloss: Option<usize>,
     /// Pole XYZ and rotation angle when spherical anisotropic tangents are enabled.
     pub spherical_anisotropy: Option<NativeSphericalAnisotropy>,
-    /// Agent hair card material (`F_HAIR` / hair shader): enables the Kajiya-Kay strand lobe.
+    /// Agent material with the `F_ANISOTROPIC_HAIR` feature.
     pub hair: bool,
+    /// [`g_flHairGlossShift`, `g_flHairGlossRoughnessScale`, `g_flHairTransmission`].
+    pub hair_gloss: [f32; 3],
+    /// `g_tSssMask` texture for hair transmission (.x).
+    pub hair_mask: Option<usize>,
     /// `csgo_weapon` `g_flPearlescentScale`: view-angle specular hue shift (0 disables).
     pub pearlescent_scale: f32,
     pub eyeballs: Option<NativeEyeballParams>,
@@ -184,6 +188,8 @@ pub struct NativeSkinnedModel {
     pub inverse_binds: Vec<[[f32; 4]; 3]>,
     #[serde(with = "crate::fast_serde::pod_vec")]
     pub positions: Vec<[f32; 3]>,
+    /// Authored `flSSSCurvature` for each vertex, when the draw binds the scalar stream.
+    pub sss_curvatures: Vec<Option<f32>>,
     #[serde(with = "crate::fast_serde::pod_vec")]
     pub normals: Vec<[f32; 3]>,
     /// Authored tangents in model space with the bitangent sign in `w` (VRF `GetBitangent`:

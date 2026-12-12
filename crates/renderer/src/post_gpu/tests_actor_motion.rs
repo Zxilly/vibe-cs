@@ -49,6 +49,7 @@ fn quad_mesh(device: &wgpu::Device) -> (wgpu::Buffer, wgpu::Buffer) {
         uv2: [0.0, 0.0],
         joints: [0, 0, 0, 0],
         weights: [255, 0, 0, 0],
+        sss_curvature: [0.0; 2],
     };
     let verts = [mk_v(-12.0, -12.0), mk_v(12.0, -12.0), mk_v(12.0, 12.0), mk_v(-12.0, 12.0)];
     let idx: [u32; 6] = [0, 1, 2, 0, 2, 3];

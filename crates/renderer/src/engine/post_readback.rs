@@ -101,11 +101,6 @@ impl NativeSceneEngine {
             );
             pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
-            // Glass refracts the opaque scene copy through the same frame group as water.
-            let glass_bg = draw_prep
-                .has_water_bg
-                .then(|| session.water_frame_bg_cache.as_ref().map(|(_, _, _, wbg)| wbg))
-                .flatten();
             if let Some(map) = &self.map {
                 if draw_prep.has_water_bg
                     && let Some((_, _, _, wbg)) = &session.water_frame_bg_cache
@@ -114,7 +109,6 @@ impl NativeSceneEngine {
                         &mut pass,
                         map_variant,
                         wbg,
-                        None,
                         &map.lighting.lighting_bg,
                         shadow_bg,
                         &map.world_batches,
@@ -126,7 +120,6 @@ impl NativeSceneEngine {
                     &mut pass,
                     map_variant,
                     &map.frame_bg,
-                    glass_bg,
                     &map.lighting.lighting_bg,
                     shadow_bg,
                     &map.world_batches,
@@ -139,7 +132,6 @@ impl NativeSceneEngine {
                             &mut pass,
                             map_variant,
                             &map.frame_bg,
-                            glass_bg,
                             &map.lighting.lighting_bg,
                             shadow_bg,
                             &prop.batches,
@@ -149,7 +141,10 @@ impl NativeSceneEngine {
                     }
                 }
                 if let Some(particles) = &map.ambient_particles {
-                    particles.render(&mut pass, &self.pipelines.map_full, samples);
+                    particles.render(
+                        &mut pass, &self.pipelines.map_full, samples, &self.gpu.device,
+                        &targets.depth_view,
+                    );
                 }
             }
 
@@ -184,10 +179,12 @@ impl NativeSceneEngine {
 
         targets.resolve_msaa_hdr(encoder);
 
-        // Pass 3b: Isolated smoke-occluded fire target (for bloom and/or temporal reactive mask).
+        // Pass 3b: Isolated effects bloom and the temporal fire reactive mask.
         let has_fire_reactive = (quality.bloom_enabled || quality.temporal_upscaler_active())
             && !session.fire_system.particles().is_empty();
-        if has_fire_reactive {
+        let ambient_bloom = self.map.as_ref().and_then(|map| map.ambient_particles.as_ref())
+            .filter(|particles| quality.bloom_enabled && particles.has_effects_bloom());
+        if has_fire_reactive || ambient_bloom.is_some() {
             let (fb_w, fb_h) = (targets.fire_bloom_width, targets.fire_bloom_height);
             let (scale_x, scale_y) = (fb_w as f32 / render_w as f32, fb_h as f32 / render_h as f32);
             let bvp_x = (aperture.vp_x as f32 * scale_x).floor() as u32;
@@ -210,6 +207,19 @@ impl NativeSceneEngine {
             pass.set_viewport(bvp_x as f32, bvp_y as f32, bvp_w as f32, bvp_h as f32, 0.0, 1.0);
             pass.set_scissor_rect(bvp_x, bvp_y, bvp_w, bvp_h);
             session.fire_system.render_bloom_isolated(&mut pass);
+            if let Some(particles) = ambient_bloom {
+                let x = aperture.vp_w as f32 / bvp_w as f32;
+                let y = aperture.vp_h as f32 / bvp_h as f32;
+                particles.render_effects_bloom(
+                    &self.gpu.device,
+                    &mut pass,
+                    &self.pipelines.map_full,
+                    samples,
+                    &targets.depth_view,
+                    [x, y, aperture.vp_x as f32 - bvp_x as f32 * x,
+                        aperture.vp_y as f32 - bvp_y as f32 * y],
+                );
+            }
         }
     }
 
@@ -273,6 +283,7 @@ impl NativeSceneEngine {
                 &smoke_params,
                 targets.sampled_depth_view(),
                 &targets.resolve_hdr_view,
+                self.shadows.bind_group(),
             );
         }
 
@@ -310,7 +321,10 @@ impl NativeSceneEngine {
             });
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let has_fire_particles = !session.fire_system.particles().is_empty();
-            let has_fire_bloom = quality.bloom_enabled && has_fire_particles;
+            let has_ambient_bloom = self.map.as_ref()
+                .and_then(|map| map.ambient_particles.as_ref())
+                .is_some_and(crate::map_lighting_gpu::GpuAmbientParticles::has_effects_bloom);
+            let has_effects_bloom = quality.bloom_enabled && (has_fire_particles || has_ambient_bloom);
             let has_fire_reactive =
                 (quality.bloom_enabled || quality.temporal_upscaler_active()) && has_fire_particles;
             let targets = session.targets.as_ref().expect("targets initialized");
@@ -333,11 +347,10 @@ impl NativeSceneEngine {
                 fade_color: [0.0; 4],
                 fade_mode: 0.0,
                 color_correction_default_weight: 1.0 - post_effects.color_correction_weight,
-                effects: post_effects,
             };
             let post_options = PostProcessOptions {
                 full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
-                fire_bloom_view: has_fire_bloom.then_some(&targets.fire_bloom_view),
+                fire_bloom_view: has_effects_bloom.then_some(&targets.fire_bloom_view),
                 reactive_fire_view: has_fire_reactive.then_some(&targets.fire_bloom_view),
                 reactive_smoke_view: session.smoke_system.active_color_view(),
                 vm_depth_view: (is_pov && session.viewmodel.visible)

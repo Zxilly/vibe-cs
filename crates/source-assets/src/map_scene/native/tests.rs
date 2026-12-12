@@ -311,11 +311,13 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
                 sun_dimensions: [1, 1, 1],
                 sun: vec![255],
                 edge_fade_dists: [0.0; 3],
+                priority: 0,
             }],
             has_light_probes: true,
             baked_local_lights: Vec::new(),
             ambient: MapAmbientBundle {
                 emitters: Vec::new(),
+                spritecards: std::collections::BTreeMap::new(),
                 ropes: Vec::new(),
                 gradient_fog: None,
                 wind: Some(MapWind {

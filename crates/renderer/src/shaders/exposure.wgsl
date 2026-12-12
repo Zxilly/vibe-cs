@@ -1,21 +1,14 @@
-// 256-bin log-luminance histogram auto-exposure with weighted log-mean bin metering over the whole
-// frame (VRF PostProcessRenderer.cs:91,508: MiddleGrey 0.18 / AverageLuminance), optional
-// shadow/highlight exposure-bias bin shifts and exponential EV-space temporal adaptation.
-// Matches CS2 1.42.0.1 `histogram_cs_pc_50_cs` and `SourceExposure`.
-
+// Vulkan histogram_cs dynamic 1 (binning) and 2 (weighted reduction).
+// The following exposure adaptation consumes the reduced luminance.
 const BIN_COUNT: u32 = 256u;
 const LOG_MIN: f32 = -8.0;
 const LOG_RANGE: f32 = 13.0;
-// Fixed-point scale for fractional tail weights accumulated into integer bins.
-const WEIGHT_ONE: f32 = 64.0;
-const PERCENTILE: f32 = 0.5;
+const TARGET_COUNT: u32 = 10u;
+const ADAPTATION_ACCELERATION_THRESHOLD: f32 = 100.0;
 const LUMA = vec3<f32>(0.2125, 0.7154, 0.0721);
 
 struct ExposureUniforms {
-    // [max_shadow_lum, inv_shadow_span, min_highlight_lum, inv_highlight_span]
-    metering_bounds: vec4<f32>,
-    // [exposure_bias_shadows, exposure_bias_highlights, bounded_metering (0/1), reset (0/1)]
-    metering_flags: vec4<f32>,
+    reset_history: vec4<f32>,
     // [min_exposure, max_exposure, speed_up, speed_down]
     adapt_params: vec4<f32>,
     // [compensation, dt_seconds, 0.0, 0.0]
@@ -27,6 +20,13 @@ struct ExposureUniforms {
 @group(0) @binding(2) var<storage, read_write> hist: array<atomic<u32>, 256>;
 @group(0) @binding(3) var prev_tex: texture_2d<f32>;
 @group(0) @binding(4) var<storage, read> hist_bins: array<u32, 256>;
+
+struct ExposureTargetHistory {
+    samples: array<f32, 10>,
+    count: u32,
+};
+
+@group(0) @binding(5) var<storage, read_write> targets: ExposureTargetHistory;
 
 var<workgroup> local_hist: array<atomic<u32>, 256>;
 
@@ -41,29 +41,10 @@ fn cs_histogram(
 
     let size = textureDimensions(hdr_tex, 0);
     if (gid.x < size.x && gid.y < size.y) {
-        let rgb = max(textureLoad(hdr_tex, vec2<i32>(gid.xy), 0).rgb, vec3<f32>(0.0));
-        let luma = dot(rgb, LUMA);
-        let norm = clamp((log2(max(luma, 0.005)) - LOG_MIN) / LOG_RANGE, 0.0, 1.0);
-        var bin = floor(norm * 255.0);
-        let weight = 1.0;
-        if (expo.metering_flags.z > 0.5) {
-            let raw_tail = clamp(
-                vec2<f32>(expo.metering_bounds.x - luma, luma - expo.metering_bounds.z) * expo.metering_bounds.yw,
-                vec2<f32>(0.0),
-                vec2<f32>(1.0),
-            );
-            let tail = raw_tail * raw_tail * (vec2<f32>(3.0) - raw_tail * 2.0);
-        // The authored m_flMin/MaxShadowLum and m_flMin/MaxHighlightLum ramps only steer the
-        // m_flExposureBiasShadows/Highlights shifts below; they never reject histogram samples.
-        // VRF meters the full histogram (PostProcessRenderer.cs:508) and lists these fields as
-        // unused (ScenePostProcessVolume.cs:49-57). Rejecting luma < max_shadow_lum (0.5 on
-        // de_inferno) pinned exposure at the 0.8 floor even in dark interiors (P1-2).
-            bin = bin - dot(tail, expo.metering_flags.xy) * (255.0 / LOG_RANGE);
-        }
-        let w = u32(weight * WEIGHT_ONE + 0.5);
-        if (w > 0u) {
-            atomicAdd(&local_hist[u32(clamp(round(bin), 0.0, 255.0))], w);
-        }
+        let rgb = textureLoad(hdr_tex, vec2<i32>(gid.xy), 0).rgb;
+        let luminance = dot(rgb, LUMA);
+        let bin = u32(saturate((log2(max(luminance, 0.005)) - LOG_MIN) * (1.0 / LOG_RANGE)) * 255.0);
+        atomicAdd(&local_hist[bin], 1u);
     }
     workgroupBarrier();
 
@@ -92,43 +73,73 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
     return out;
 }
 
-// Pass 2: weighted mean log-luminance bin -> target exposure -> exponential EV adaptation (1x1 R32Float).
-// Matches CS2 `histogram_cs_pc_50_cs` & `08e0becc:sourceExposure.ts`.
-@fragment
-fn fs_adapt(in: VsOut) -> @location(0) vec4<f32> {
-    var total_weight = 0.0;
-    var weighted_bin_sum = 0.0;
-    for (var i = 0u; i < BIN_COUNT; i = i + 1u) {
-        let w = f32(hist_bins[i]);
-        total_weight = total_weight + w;
-        weighted_bin_sum = weighted_bin_sum + w * f32(i);
-    }
-
-    let reset = expo.metering_flags.w > 0.5;
-    let min_exp = expo.adapt_params.x;
-    let max_exp = expo.adapt_params.y;
-    let comp = expo.frame_params.x;
-    let prev = textureLoad(prev_tex, vec2<i32>(0, 0), 0).r;
-
-    // Every pixel was rejected by the metering tails: hold the previous exposure.
-    if (total_weight <= 0.0) {
-        return vec4<f32>(select(prev, clamp(1.0, min_exp, max_exp) * comp, reset), 0.0, 0.0, 1.0);
-    }
-
-    let mean_bin = weighted_bin_sum / total_weight;
-    let luminance = exp2(mean_bin * (LOG_RANGE / 255.0) + LOG_MIN);
-
-    var out_exposure = clamp(0.18 / max(luminance, 1e-6), min_exp, max_exp) * comp;
-    if (!reset) {
-        let current_ev = log2(max(prev, 1e-6));
-        let delta = log2(max(out_exposure, 1e-6)) - current_ev;
-        // Gate on the rate of the direction actually taken (speed_up brightens, speed_down darkens);
-        // a zero rate in one direction must not disable or snap adaptation in the other.
-        let rate = select(expo.adapt_params.w, expo.adapt_params.z, delta > 0.0);
-        if (rate > 0.0) {
-            let alpha = 1.0 - exp(-expo.frame_params.y * rate);
-            out_exposure = exp2(current_ev + delta * alpha);
+// scenesystem.dll RVA 0x18d50a. History stores unclamped reciprocal
+// luminance, ordered from oldest to newest.
+fn record_target(sample: f32) -> f32 {
+    if (targets.count < TARGET_COUNT) {
+        targets.samples[targets.count] = sample;
+        targets.count += 1u;
+        if (targets.count < TARGET_COUNT) {
+            return sample;
         }
+    } else {
+        for (var i = 1u; i < TARGET_COUNT; i += 1u) {
+            targets.samples[i - 1u] = targets.samples[i];
+        }
+        targets.samples[TARGET_COUNT - 1u] = sample;
     }
-    return vec4<f32>(out_exposure, 0.0, 0.0, 1.0);
+
+    var sum = 0.0;
+    var weight_sum = 0.0;
+    for (var i = 0u; i < TARGET_COUNT; i += 1u) {
+        let weight = f32(abs(i32(i) - 5)) * 0.2;
+        sum += targets.samples[i] * weight;
+        weight_sum += weight;
+    }
+    return (1.0 / weight_sum) * sum;
+}
+
+// scenesystem.dll RVA 0x18d629. The configured speeds are EV per second.
+fn adapt_exposure(previous: f32, desired: f32) -> f32 {
+    if (expo.adapt_params.z == 0.0) {
+        return desired;
+    }
+    let previous_ev = log2(previous);
+    let target_ev = log2(desired);
+    let delta = abs(target_ev - previous_ev);
+    let brightening = previous <= desired;
+    var speed = select(expo.adapt_params.w, expo.adapt_params.z, brightening);
+    if (delta < ADAPTATION_ACCELERATION_THRESHOLD) {
+        speed = min(speed, delta * 0.5);
+    }
+    let rate = select(-speed, speed, brightening);
+    let exposure = exp2(previous_ev + rate * expo.frame_params.y);
+    return select(max(exposure, desired), min(exposure, desired), rate >= 0.0);
+}
+
+@fragment
+fn fs_adapt() -> @location(0) vec4<f32> {
+    let reset = expo.reset_history.x != 0.0;
+    let previous = select(
+        textureLoad(prev_tex, vec2<i32>(0, 0), 0).r,
+        (expo.adapt_params.x + expo.adapt_params.y) * 0.5,
+        reset,
+    );
+    if (reset) {
+        targets.count = 0u;
+    }
+    var count = 0u;
+    var bin_sum = 0u;
+    for (var i = 0u; i < BIN_COUNT; i += 1u) {
+        count += hist_bins[i];
+        bin_sum += hist_bins[i] * i;
+    }
+    if (count == 0u) {
+        return vec4<f32>(previous, 0.0, 0.0, 1.0);
+    }
+    let mean_bin = f32(bin_sum) / f32(count);
+    let luminance = exp2((mean_bin * 0.003921569) * LOG_RANGE + LOG_MIN);
+    let desired = clamp(record_target(0.18 / luminance), expo.adapt_params.x, expo.adapt_params.y)
+        * expo.frame_params.x;
+    return vec4<f32>(adapt_exposure(previous, desired), 0.0, 0.0, 1.0);
 }

@@ -218,6 +218,8 @@ pub(super) struct CharacterExtras {
     pub(super) spherical_anisotropy: Option<crate::native_actors::NativeSphericalAnisotropy>,
     pub(super) skin_sss: Option<NativeSkinScattering>,
     pub(super) hair: bool,
+    pub(super) hair_gloss: [f32; 3],
+    pub(super) hair_mask: Option<usize>,
     pub(super) pearlescent_scale: f32,
 }
 
@@ -267,15 +269,29 @@ pub(super) fn resolve_character_extras(
                 mask,
                 diffuse_falloff,
                 curvature_scale: params.vector("g_flCurvatureScale", [1.0])[0],
-                normal_softness: params.vector("g_vNormalSoftness", [0.0; 3]),
+                normal_softness: params.vector("g_vNormalSoftness", [1.0, 0.3, 0.0]),
             });
         }
     }
+    let hair = shader == "csgo_character" && params.enabled("F_ANISOTROPIC_HAIR");
+    // S_ANISOTROPIC_HAIR transmission mask g_tSssMask.x (w10d1b_char_hair_vrf.vfx:468-471).
+    let hair_mask = if hair {
+        load_texture(source, params.texture("g_tSssMask"), TextureRole::Occlusion, edge, indices, textures)?
+    } else {
+        None
+    };
     Ok(CharacterExtras {
         anisotropic_gloss,
         spherical_anisotropy,
         skin_sss,
-        hair: shader.contains("hair") || (shader == "csgo_character" && params.enabled("F_HAIR")),
+        hair,
+        // Defaults from the csgo_character Vulkan feature variable descriptions.
+        hair_gloss: [
+            params.vector("g_flHairGlossShift", [0.3])[0],
+            params.vector("g_flHairGlossRoughnessScale", [1.25])[0],
+            params.vector("g_flHairTransmission", [0.3])[0],
+        ],
+        hair_mask,
         pearlescent_scale: if shader == "csgo_weapon" {
             params.vector("g_flPearlescentScale", [0.0])[0]
         } else {

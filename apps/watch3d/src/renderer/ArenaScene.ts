@@ -1,13 +1,14 @@
 import {
-  Color, DirectionalLight, FogExp2, HalfFloatType, PCFShadowMap, PMREMGenerator,
+  Color, DirectionalLight, FogExp2, HalfFloatType, HemisphereLight, MathUtils, PCFShadowMap, PMREMGenerator,
   Scene, SRGBColorSpace, WebGLRenderer, WebGLRenderTarget,
 } from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import {
-  BloomEffect, EffectComposer, EffectPass, RenderPass, ToneMappingEffect, ToneMappingMode,
-} from 'postprocessing';
+import { CopyPass, EffectComposer, RenderPass } from 'postprocessing';
+import { MapPostPass } from './MapPostPass';
+import { createPlinth } from './tabletop';
+import { sourceDirection } from './coords';
 import type { Watch3DRendererHandle } from '../types/runtime';
-import type { CameraPreset, SandboxFrame } from '../types/sandbox';
+import type { CameraPreset, MapLighting, SandboxFrame } from '../types/sandbox';
 import { CameraRig } from './CameraRig';
 import { CurvedStreamScreen } from './CurvedStreamScreen';
 import { MapSandbox } from './MapSandbox';
@@ -17,7 +18,10 @@ export class ArenaScene implements Watch3DRendererHandle {
   private readonly renderer = new WebGLRenderer({ alpha: true, powerPreference: 'high-performance' });
   private readonly scene = new Scene();
   private readonly environment: WebGLRenderTarget;
-  private readonly key = new DirectionalLight(0xfff4df, 2.1);
+  private readonly key = new DirectionalLight();
+  private readonly fill = new HemisphereLight();
+  private readonly post: MapPostPass;
+  private lighting?: MapLighting;
   private readonly composer: EffectComposer;
   private readonly rig = new CameraRig(this.renderer.domElement);
   private readonly screen = new CurvedStreamScreen();
@@ -41,24 +45,29 @@ export class ArenaScene implements Watch3DRendererHandle {
     stage.append(renderer.domElement, this.tactical.labels.domElement);
     container.append(stage);
 
-    scene.fog = new FogExp2(new Color(0x070a0f), 0.007);
+    const studio = new Scene();
+    studio.fog = new FogExp2(new Color(0x070a0f), 0.007);
     const room = new RoomEnvironment();
     const pmrem = new PMREMGenerator(renderer);
     this.environment = pmrem.fromScene(room, 0.04);
     room.dispose();
     pmrem.dispose();
-    scene.environment = this.environment.texture;
-    scene.environmentIntensity = 0.52;
-    key.position.set(-5, 11, 4);
-    key.castShadow = true;
-    key.shadow.mapSize.set(1536, 1536);
-    key.shadow.radius = 3;
-    key.shadow.normalBias = 0.012;
-    Object.assign(key.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 0.2, far: 32 });
-    key.shadow.camera.updateProjectionMatrix();
+    studio.environment = this.environment.texture;
+    studio.environmentIntensity = 0.52;
+    const studioKey = new DirectionalLight(0xfff4df, 2.1);
+    studioKey.position.set(-5, 11, 4);
     const rim = new DirectionalLight(0x78c8ff, 1.65);
     rim.position.set(3, 4, -7);
-    scene.add(key, rim, this.screen.root, this.sandbox.root, this.tactical.root);
+    studio.add(studioKey, rim, this.screen.root, createPlinth());
+
+    key.shadow.mapSize.setScalar(2048);
+    key.shadow.autoUpdate = false;
+    Object.assign(key.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 0.2, far: 32 });
+    key.shadow.camera.updateProjectionMatrix();
+    const texel = 18 / key.shadow.mapSize.x;
+    key.shadow.normalBias = texel;
+    key.shadow.bias = -0.5 * texel / (key.shadow.camera.far - key.shadow.camera.near);
+    scene.add(key, this.fill, this.sandbox.root, this.tactical.root);
     this.setVideoElement(video);
 
     const hdr = renderer.extensions.has('EXT_color_buffer_float');
@@ -66,11 +75,16 @@ export class ArenaScene implements Watch3DRendererHandle {
       frameBufferType: hdr ? HalfFloatType : undefined,
       multisampling: Math.min(4, renderer.capabilities.maxSamples),
     });
-    const bloom = new BloomEffect({ intensity: 0.58, luminanceThreshold: hdr ? 1 : 0.85,
-      luminanceSmoothing: 0.18, mipmapBlur: true, radius: 0.6 });
-    this.composer.addPass(new RenderPass(scene, this.rig.camera));
-    this.composer.addPass(new EffectPass(this.rig.camera, bloom,
-      new ToneMappingEffect({ mode: ToneMappingMode.LINEAR })));
+    // Preserve studio depth for occlusion but keep the SDR stream out of map VPOST.
+    const background = new CopyPass();
+    const world = new RenderPass(scene, this.rig.camera);
+    world.clearPass.depth = false;
+    this.post = new MapPostPass(background.texture, hdr);
+    this.composer.addPass(new RenderPass(studio, this.rig.camera));
+    this.composer.addPass(background);
+    this.composer.addPass(world);
+    this.composer.addPass(this.post);
+    this.setLighting();
 
     // The full-bleed stage can sit underneath a wrapping header and transport.
     const shell = container.closest('main')?.parentElement;
@@ -97,21 +111,59 @@ export class ArenaScene implements Watch3DRendererHandle {
       this.lastTime = time;
       this.rig.update(dt);
       this.screen.update(time);
-      this.tactical.update(time, this.sandbox.mapTransform);
+      if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
+      this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
       this.composer.render(dt);
       this.tactical.renderLabels(this.rig.camera);
     });
+  }
+
+  private setLighting(light?: MapLighting) {
+    this.lighting = light;
+    this.post.setLighting(light);
+    const { key, fill } = this;
+    if (!light) {
+      // Neutral studio preview while the map is loading.
+      key.position.set(-5, 11, 4);
+      key.color.set(0xfff4df);
+      key.intensity = 2.1;
+      key.castShadow = false;
+      fill.color.set(0xffffff);
+      fill.groundColor.set(0xffffff);
+      fill.intensity = 1;
+      return;
+    }
+    sourceDirection(light.sunDirection, key.position).multiplyScalar(16);
+    key.color.fromArray(light.sunColor);
+    // Source diffuse and probes are E/pi; Three's Lambert BRDF divides by pi.
+    key.intensity = Math.PI * light.sunIntensity;
+    key.castShadow = light.sunShadow.cast_shadows;
+    key.shadow.needsUpdate = true;
+    const penumbra = Math.tan(MathUtils.degToRad(light.sunShadow.angular_diameter / 2));
+    key.shadow.radius = Math.max(1, penumbra * key.shadow.mapSize.x / 18);
+    fill.color.fromArray(light.skyColor);
+    fill.groundColor.fromArray(light.groundColor);
+    fill.intensity = Math.PI;
   }
 
   setVideoElement(video: HTMLVideoElement | null) { this.screen.setVideoElement(video); }
   setMap(id: string) { return this.sandbox.setMap(id); }
   setCameraPreset(preset: CameraPreset) { this.rig.setCameraPreset(preset); }
   resetCamera() { this.rig.resetCamera(); }
-  setRoofCut(enabled: boolean, z: number) { this.sandbox.setRoofCut(enabled, z); }
+  setRoofCut(enabled: boolean, z: number) {
+    this.sandbox.setRoofCut(enabled, z);
+    this.key.shadow.needsUpdate = true;
+  }
   setTacticalVisibility(opts: { showLabels: boolean; showSightlines: boolean }) {
     this.tactical.setVisibility(opts.showLabels, opts.showSightlines);
   }
-  pushFrame(frame: SandboxFrame | null) { this.tactical.pushFrame(frame); }
+  pushFrame(frame: SandboxFrame | null) {
+    this.tactical.pushFrame(frame);
+    // Static maps only need another shadow pass on map/roof changes or actor removal.
+    const moving = !!frame?.players.some((player) => player.alive);
+    if (this.key.shadow.autoUpdate && !moving) this.key.shadow.needsUpdate = true;
+    this.key.shadow.autoUpdate = moving;
+  }
 
   dispose() {
     if (this.disposed) return;

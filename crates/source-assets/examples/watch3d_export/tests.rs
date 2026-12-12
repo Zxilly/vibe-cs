@@ -21,10 +21,10 @@ fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
 #[test]
 fn raw_coordinates_and_color_seams_survive_packing() {
     let mut writer = Writer::default();
-    let a = ([-3.25, 1.5, 200.], [255, 0, 0, 255]);
+    let a = ([-3.25, 1.5, 200.], [255, 0, 0, 255, 1, 2, 3, 4, 5, 6, 7, 8]);
     let b = ([2., 0., -1.], a.1);
     let c = ([9., 1., 0.], a.1);
-    let blue = (a.0, [0, 0, 255, 255]);
+    let blue = (a.0, [0, 0, 255, 255, 1, 2, 3, 4, 5, 6, 7, 8]);
     writer.triangle([a, b, c]);
     writer.triangle([blue, c, b]);
     writer.triangle([a, blue, b]);
@@ -34,10 +34,25 @@ fn raw_coordinates_and_color_seams_survive_packing() {
     assert_eq!(doc["accessors"][0]["min"], json!([-3.25, 0., -1.]));
     assert_eq!(doc["accessors"][0]["max"], json!([9., 1.5, 200.]));
     assert_eq!(doc["accessors"][1]["normalized"], true);
-    assert_eq!(doc["accessors"][2]["count"], 6);
+    assert_eq!(doc["accessors"][4]["count"], 6);
+    assert_eq!(doc["bufferViews"][1]["byteStride"], 12);
+    assert_eq!(doc["accessors"][2]["byteOffset"], 4);
+    assert_eq!(doc["accessors"][3]["byteOffset"], 8);
     assert_eq!(&bin[..12], a.0.map(f32::to_le_bytes).as_flattened());
-    assert_eq!(&bin[48..52], &a.1);
-    assert_eq!(&bin[60..64], &blue.1);
+    assert_eq!(&bin[48..60], &a.1);
+    assert_eq!(&bin[84..96], &blue.1);
+}
+
+#[test]
+fn sun_split_preserves_linear_radiance() {
+    for rgb in [[0.; 3], [1., 4., 2.]] {
+        let (color, intensity) = super::split_sun(rgb);
+        assert!(color.into_iter().all(|v| (0.0..=1.0).contains(&v)));
+        assert_eq!(
+            color.map(|v| (v * intensity).to_bits()),
+            rgb.map(f32::to_bits)
+        );
+    }
 }
 
 #[test]
@@ -45,13 +60,13 @@ fn split_before_reserved_index_and_pad_odd_triangle_counts() {
     let mut writer = Writer::default();
     for i in 0..=u16::MAX / 3 {
         let x = f32::from(i);
-        writer.triangle([[x, 0., 0.], [x, 1., 0.], [x, 0., 1.]].map(|v| (v, [255; 4])));
+        writer.triangle([[x, 0., 0.], [x, 1., 0.], [x, 0., 1.]].map(|v| (v, [255; 12])));
     }
     let (bytes, _) = writer.finish("fixture").unwrap();
     let (doc, bin) = unpack(&bytes);
     assert_eq!(doc["accessors"][0]["count"], 65535);
-    assert_eq!(doc["accessors"][3]["count"], 3);
-    assert_eq!(doc["meshes"][0]["primitives"][1]["indices"], 5);
+    assert_eq!(doc["accessors"][5]["count"], 3);
+    assert_eq!(doc["meshes"][0]["primitives"][1]["indices"], 9);
     assert_eq!(&bin[bin.len() - 8..], &[0, 0, 1, 0, 2, 0, 0, 0]);
     for view in doc["bufferViews"].as_array().unwrap() {
         assert_eq!(view["byteOffset"].as_u64().unwrap() % 4, 0);

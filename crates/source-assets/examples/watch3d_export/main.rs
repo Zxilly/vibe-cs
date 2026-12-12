@@ -20,10 +20,11 @@ use meshoptimizer_rs::{Positions, SimplifyOptions, SimplifySettings, Workspace, 
 use rayon::prelude::*;
 use serde_json::json;
 use vibe_cs_source_assets::{
-    Cs2AssetStore, NativeAlphaMode, NativeBatch, VpkArchive, load_native_map_scene_with_store,
+    Cs2AssetStore, LightingFallback, NativeAlphaMode, NativeMapScene, VpkArchive,
+    load_native_map_scene_with_store,
 };
 
-use bounds::{Bounds, Point};
+use bounds::Bounds;
 use color::Albedo;
 
 // Absolute meshoptimizer error targets in Source units, tuned for the web
@@ -54,7 +55,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         let package = VpkArchive::open(store.map_package_path(id)?)?;
         let playable = bounds::playable(&package.read(&format!("maps/{id}.nav"))?)?;
         let radar = store.extract_radar_overview(id)?.radar_transform()?;
-        let (glb, bounds) = export(&store, id, error)?;
+        let (glb, bounds, lighting) = export(&store, id, error)?;
         let min = playable.min[2];
         let max = playable.max[2];
         let floors = if id == "de_nuke" {
@@ -69,6 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         maps.push(json!({
             "id": id, "name": name, "glbUrl": format!("/maps/{id}.glb"),
             "fileSizeBytes": glb.len(),
+            "lighting": lighting,
             "boundsMin": bounds.min, "boundsMax": bounds.max, "center": bounds.center(),
             "playableBoundsMin": playable.min, "playableBoundsMax": playable.max,
             "defaultRoofCutZ": cut, "floors": floors,
@@ -92,14 +94,50 @@ fn main() -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn split_sun(rgb: [f32; 3]) -> ([f32; 3], f32) {
+    // NativeLighting already folds brightness and brightnessscale into linear RGB.
+    let peak = rgb.into_iter().fold(0., f32::max);
+    if peak == 0. {
+        (rgb, peak)
+    } else {
+        (rgb.map(|v| v / peak), peak)
+    }
+}
+
+fn lighting(scene: &NativeMapScene) -> Result<serde_json::Value, Box<dyn Error>> {
+    const ENGINE_EXPOSURE_FACTOR: f32 = 2.8;
+    let light = &scene.lighting;
+    for key in [
+        LightingFallback::Sun,
+        LightingFallback::Tonemap,
+        LightingFallback::Bloom,
+    ] {
+        if let Some(reason) = scene.report.world.lighting.fallbacks.get(&key) {
+            return Err(format!("{key:?}: {reason}").into());
+        }
+    }
+    if light.actor_probes.is_none() {
+        return Err("no baked ambient probes".into());
+    }
+    let (color, intensity) = split_sun(light.sun_color);
+    // post_gpu/exposure.rs: fixed exposure including VPOST bias, applied once.
+    Ok(json!({
+        "sunDirection": light.sun_direction, "sunColor": color, "sunIntensity": intensity,
+        "sunShadow": light.sun_shadow, "skyColor": light.sky_color, "groundColor": light.ground_color,
+        "exposure": light.tonemap.scale / ENGINE_EXPOSURE_FACTOR,
+        "exposureParams": light.exposure_params, "tonemap": light.tonemap, "bloom": light.bloom,
+    }))
+}
+
 fn export(
     store: &Cs2AssetStore,
     id: &str,
     error: f32,
-) -> Result<(Vec<u8>, Bounds), Box<dyn Error>> {
+) -> Result<(Vec<u8>, Bounds, serde_json::Value), Box<dyn Error>> {
     let mut sources = store.map_scene_sources(id)?;
     sources.sky = None;
     let scene = load_native_map_scene_with_store(store, &sources)?;
+    let lighting = lighting(&scene).map_err(|e| format!("{id}: {e}"))?;
     let batches = scene
         .batches
         .par_iter()
@@ -138,47 +176,15 @@ fn export(
         }
         let albedo = Albedo::new(&scene.materials[batch.material], &scene.textures)?;
         let triangles = indices.as_chunks::<3>().0;
-        let normals = batch
-            .normals
-            .is_empty()
-            .then(|| face_normals(batch, triangles));
-        let normals = normals.as_ref().unwrap_or(&batch.normals);
         for triangle in triangles {
             writer.triangle(triangle.map(|index| {
                 let i = index as usize;
-                (
-                    batch.positions[i],
-                    albedo.shade(batch, i, normals[i], &scene.lighting),
-                )
+                (batch.positions[i], albedo.vertex(batch, i))
             }));
         }
     }
     let count = writer.triangles;
     let (bytes, bounds) = writer.finish(id)?;
-    println!(
-        "{id}: {} placed draws, {count} triangles, {} bytes",
-        scene.report.world.placed_draws,
-        bytes.len()
-    );
-    Ok((bytes, bounds))
-}
-
-fn face_normals(batch: &NativeBatch, triangles: &[[u32; 3]]) -> Vec<Point> {
-    let mut normals = vec![[0.; 3]; batch.positions.len()];
-    for triangle in triangles {
-        let [origin, second, third] = triangle.map(|i| batch.positions[i as usize]);
-        let along: Point = std::array::from_fn(|i| second[i] - origin[i]);
-        let across: Point = std::array::from_fn(|i| third[i] - origin[i]);
-        let face = [
-            along[1] * across[2] - along[2] * across[1],
-            along[2] * across[0] - along[0] * across[2],
-            along[0] * across[1] - along[1] * across[0],
-        ];
-        for &index in triangle {
-            for (sum, component) in normals[index as usize].iter_mut().zip(face) {
-                *sum += component;
-            }
-        }
-    }
-    normals
+    println!("{id}: {count} triangles, {} bytes", bytes.len());
+    Ok((bytes, bounds, lighting))
 }

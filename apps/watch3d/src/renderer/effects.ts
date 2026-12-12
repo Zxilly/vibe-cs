@@ -1,14 +1,14 @@
 import {
-  AdditiveBlending, CatmullRomCurve3, Color, Group, MathUtils, Mesh, MeshBasicMaterial,
-  SphereGeometry, Sprite, SpriteMaterial, Vector3,
+  AdditiveBlending, CatmullRomCurve3, Group, InstancedMesh, MathUtils, Mesh, MeshBasicMaterial,
+  PlaneGeometry, ShaderMaterial, SphereGeometry, Vector3,
 } from 'three';
 import { Line2 } from 'three/addons/lines/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
-import type { SandboxBomb, SandboxGrenade, SandboxSmoke, SandboxTracer, Vec3 } from '../types/sandbox';
+import type { SandboxBomb, SandboxGrenade, SandboxTracer, Vec3 } from '../types/sandbox';
 import type { MapTransform } from './coords';
-import { ring, TEAM } from './Operator';
-import { paintedTexture } from './resources';
+import { ring } from './Operator';
+export { Smoke } from './Smoke';
 
 const colors = { smoke: 0xffffff, he: 0xff3026, flash: 0xffed47, molotov: 0xff7215,
   incendiary: 0xff7215, decoy: 0x54f8c6 };
@@ -67,89 +67,102 @@ export class Grenade extends Group {
 }
 
 export class Tracer extends Group {
-  private readonly beam = ribbon(1, 2);
-  private readonly point = new Vector3();
+  private readonly core = ribbon(1, 1.45);
+  private readonly glow = ribbon(1, 5);
+  private readonly start = new Vector3();
+  private readonly end = new Vector3();
 
   constructor() {
     super();
-    this.add(this.beam);
+    this.core.material.color.setRGB(4, 2.5, 1.2);
+    this.glow.material.color.setRGB(2.4, .72, .17);
+    this.core.material.blending = this.glow.material.blending = AdditiveBlending;
+    this.add(this.glow, this.core);
   }
 
-  sync(tracer: SandboxTracer, transform: MapTransform, opacity: number) {
-    const { instanceStart, instanceEnd } = this.beam.geometry.attributes;
-    const start = transform.source2ToSandbox(tracer.start, this.point);
-    instanceStart.setXYZ(0, start.x, start.y, start.z);
-    const end = transform.source2ToSandbox(tracer.end, this.point);
-    instanceEnd.setXYZ(0, end.x, end.y, end.z);
-    instanceStart.needsUpdate = true;
-    this.beam.material.color.set(TEAM[tracer.team]).lerp(white, 0.45).multiplyScalar(4);
-    this.beam.material.opacity = opacity;
-  }
-}
-
-const white = new Color(0xffffff);
-
-export function puffMaterial() {
-  const map = paintedTexture(128, 128, (ctx) => {
-    const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
-    gradient.addColorStop(0, '#ffffffff');
-    gradient.addColorStop(0.46, '#ffffffbb');
-    gradient.addColorStop(1, '#ffffff00');
-    ctx.fillStyle = gradient;
-    ctx.fillRect(0, 0, 128, 128);
-  });
-  return new SpriteMaterial({ map, transparent: true, depthWrite: false });
-}
-
-export class Smoke extends Group {
-  private readonly cloud = puffMaterial();
-  private readonly tint = new Color();
-
-  constructor() {
-    super();
-    for (let i = 0; i < 16; i++) {
-      const puff = new Sprite(this.cloud);
-      const radius = Math.sqrt(i / 16) * 0.61;
-      puff.position.set(Math.cos(i * 2.4) * radius, 0.26 + 0.28 * Math.sin(i * 4), Math.sin(i * 2.4) * radius);
-      puff.scale.setScalar(1.28 - radius * 0.5);
-      this.add(puff);
+  sync(tracer: SandboxTracer, transform: MapTransform, age: number, duration: number) {
+    // fx_gpu/tracers.rs: stagger the head and tail, then fade in the last quarter.
+    const tail = MathUtils.smoothstep(age, .042, duration);
+    const head = Math.max(.025, MathUtils.smoothstep(age, 0, duration - .028));
+    const a = transform.source2ToSandbox(tracer.start, this.start);
+    const b = transform.source2ToSandbox(tracer.end, this.end);
+    b.sub(a);
+    for (const beam of [this.core, this.glow]) {
+      const { instanceStart, instanceEnd } = beam.geometry.attributes;
+      instanceStart.setXYZ(0, a.x + b.x * tail, a.y + b.y * tail, a.z + b.z * tail);
+      instanceEnd.setXYZ(0, a.x + b.x * head, a.y + b.y * head, a.z + b.z * head);
+      instanceStart.needsUpdate = true;
+      beam.material.opacity = (1 - (age / duration) ** 4) * (beam === this.core ? 1 : .24);
     }
   }
-
-  sync(smoke: SandboxSmoke, transform: MapTransform, time: number) {
-    transform.source2ToSandbox(smoke.position, this.position);
-    this.scale.setScalar(smoke.radius * transform.scale);
-    this.rotation.y = time * 0.19;
-    this.cloud.color.set(smoke.color ?? '#b4bdc5');
-    if (smoke.team) this.cloud.color.lerp(this.tint.set(TEAM[smoke.team]), 0.13);
-    this.cloud.opacity = MathUtils.clamp(smoke.opacity, 0, 1) * 0.52;
-  }
 }
 
+// One draw per burning cell. As in fire_gpu, emit an origin glow and stagger
+// rising layers by a stable phase. Quads stay visible from directly overhead.
 export class Fire extends Group {
+  private readonly clock = { value: 0 };
+
   constructor() {
     super();
-    const flame = puffMaterial();
-    flame.blending = AdditiveBlending;
-    flame.color.setRGB(2.5, 0.28, 0.018);
-    const core = flame.clone();
-    core.color.setRGB(3, 1.2, 0.09);
-    for (let i = 0; i < 6; i++) {
-      const sprite = new Sprite(i === 0 ? core : flame);
-      sprite.position.set(Math.sin(i * 2.4) * 21, 10, Math.cos(i * 2.4) * 21);
-      this.add(sprite);
-    }
+    const particles = new InstancedMesh(new PlaneGeometry(1, 1), new ShaderMaterial({
+      uniforms: { clock: this.clock }, transparent: true, blending: AdditiveBlending, depthWrite: false,
+      vertexShader: `
+        uniform float clock;
+        varying vec2 v;
+        varying float phase, layer;
+        void main() {
+          layer = float(gl_InstanceID);
+          float angle = layer * 2.39996;
+          phase = fract(clock * (.9 + .04 * layer) + angle);
+          vec2 radial = vec2(cos(angle), sin(angle));
+          vec3 p = vec3(0.);
+          float scale = length(modelMatrix[0].xyz);
+          v = position.xy * 2.;
+          if (layer == 0.) {
+            p = vec3(v.x * 55., 1., v.y * 55.);
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
+            return;
+          }
+          bool ember = layer > 6.;
+          p.xz = radial * (ember ? 17. + phase * 14. : 14.);
+          p.x += sin(clock * 6. + angle) * phase * 5.;
+          p.y = ember ? phase * 95. : 13. + phase * 27.;
+          vec2 size = ember ? vec2(1.1, 2.) : vec2(16., 33.) * (1.3 - .65 * phase);
+          vec4 center = modelViewMatrix * vec4(p, 1.);
+          center.xy += v * size * scale;
+          gl_Position = projectionMatrix * center;
+        }`,
+      fragmentShader: `
+        uniform float clock;
+        varying vec2 v;
+        varying float phase, layer;
+        void main() {
+          vec3 warm = vec3(2.4, .36, .025);
+          float fade = sin(phase * 3.141593);
+          if (layer == 0.) {
+            float pool = max(0., 1. - length(v));
+            gl_FragColor = vec4(warm, pool * pool * (.34 + .06 * sin(clock * 25.)));
+          } else if (layer > 6.) {
+            gl_FragColor = vec4(5., 1.6, .16, fade * (1. - smoothstep(.2, 1., length(v))));
+          } else {
+            vec2 q = v;
+            q.x += .19 * sin(7. * v.y - clock * 13. + layer) * (v.y + 1.);
+            q.x *= 1.35 + .7 * v.y;
+            float r = length(q);
+            float core = 1. - smoothstep(.05, .55, r + .2 * v.y);
+            gl_FragColor = vec4(mix(warm, vec3(4., 2.2, .55), core),
+              fade * (1. - smoothstep(.15, 1., r)) * .58);
+          }
+        }`,
+    }), 14);
+    particles.frustumCulled = false;
+    this.add(particles);
   }
 
   sync(position: Vec3, transform: MapTransform, time: number) {
     transform.source2ToSandbox(position, this.position);
     this.scale.setScalar(transform.scale);
-    this.children.forEach((sprite, i) => {
-      const phase = time * (13 + i) + position.x + i * 7;
-      const h = 66 + Math.sin(phase) * 17 + Math.cos(phase * 0.79) * 14;
-      sprite.scale.set(56, h, 1);
-      sprite.position.y = h * 0.36;
-    });
+    this.clock.value = time + Math.sin(position.x + position.y) * 11;
   }
 }
 

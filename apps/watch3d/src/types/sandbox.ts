@@ -169,7 +169,28 @@ export interface MapManifestRadarPos {
   scale: number;
 }
 
+/** Source Z-up, toward the sun. RGB and irradiance are linear, not CSS colors. */
+export interface MapLighting {
+  sunDirection: Vec3Tuple;
+  sunColor: Vec3Tuple;
+  sunIntensity: number;
+  sunShadow: { cast_shadows: boolean; angular_diameter: number; min_roughness: number };
+  skyColor: Vec3Tuple;
+  groundColor: Vec3Tuple;
+  exposure: number;
+  exposureParams: { bias_scale: number };
+  tonemap: {
+    shoulder: number; linear_strength: number; linear_angle: number; toe_strength: number;
+    toe_num: number; toe_den: number; white: number; gain: number;
+  };
+  bloom: {
+    threshold: number; threshold_width: number; weights: number[]; tints: Vec3Tuple[];
+    blend_mode: number | null; add_strength: number; screen_strength: number; blur_strength: number;
+  } | null;
+}
+
 export interface MapManifestEntry {
+  lighting: MapLighting;
   id: string;
   name: string;
   glbUrl: string;

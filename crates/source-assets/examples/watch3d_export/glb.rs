@@ -7,7 +7,7 @@ use super::bounds::{Bounds, Point};
 #[derive(Default)]
 pub(super) struct Writer {
     pub(super) triangles: usize,
-    vertices: HashMap<([u32; 3], [u8; 4]), u16>,
+    vertices: HashMap<([u32; 3], [u8; 12]), u16>,
     positions: Vec<u8>,
     colors: Vec<u8>,
     indices: Vec<u8>,
@@ -20,7 +20,7 @@ pub(super) struct Writer {
 }
 
 impl Writer {
-    pub(super) fn triangle(&mut self, vertices: [(Point, [u8; 4]); 3]) {
+    pub(super) fn triangle(&mut self, vertices: [(Point, [u8; 12]); 3]) {
         // Distinct Source indices can coincide after discarding UV seams.
         let [a, b, c] = vertices.map(|(point, _)| point.map(f32::to_bits));
         if a == b || b == c || c == a {
@@ -48,17 +48,23 @@ impl Writer {
         if self.indices.is_empty() {
             return;
         }
-        let first = self.views.len();
+        let first = self.accessors.len();
+        let view = self.views.len();
         let count = self.vertices.len();
         self.primitives.push(json!({
-            "attributes":{"POSITION": first, "COLOR_0": first+1}, "indices": first+2, "material": 0
+            "attributes":{"POSITION": first, "COLOR_0": first+1, "_VLIGHT":first+2, "_SURFACE":first+3}, "indices": first+4, "material": 0
         }));
-        self.accessors.extend([
-            json!({"bufferView":first, "componentType":5126, "count":count, "type":"VEC3",
+        self.accessors.push(
+            json!({"bufferView":view, "componentType":5126, "count":count, "type":"VEC3",
                    "min":self.bounds.min, "max":self.bounds.max}),
-            json!({"bufferView":first+1, "componentType":5121, "count":count,"normalized":true,"type":"VEC4"}),
-            json!({"bufferView":first+2, "componentType":5123, "count":self.indices.len()/2,"type":"SCALAR"}),
-        ]);
+        );
+        for offset in [0, 4, 8] {
+            self.accessors.push(
+                json!({"bufferView":view+1, "byteOffset":offset, "componentType":5121,
+                "count":count,"normalized":true,"type":"VEC4"}),
+            );
+        }
+        self.accessors.push(json!({"bufferView":view+2, "componentType":5123, "count":self.indices.len()/2,"type":"SCALAR"}));
         for (data, target) in [
             (&mut self.positions, 34962),
             (&mut self.colors, 34962),
@@ -68,6 +74,7 @@ impl Writer {
             self.bin.append(data);
             self.bin.resize(self.bin.len().next_multiple_of(4), 0);
         }
+        self.views[view + 1]["byteStride"] = json!(12);
         self.total.extend(self.bounds.min);
         self.total.extend(self.bounds.max);
         self.vertices.clear();
@@ -86,8 +93,7 @@ impl Writer {
             "asset":{"version":"2.0","generator":"vibe-cs-source-assets"},
             "scene":0, "scenes":[{"nodes":[0]}], "nodes":[{"name":id,"mesh":0}],
             "meshes":[{"primitives":self.primitives}],
-            "extensionsUsed":["KHR_materials_unlit"],
-            "materials":[{"doubleSided":true, "extensions":{"KHR_materials_unlit":{}},
+            "materials":[{"doubleSided":true,
                           "pbrMetallicRoughness":{"metallicFactor":0}}],
             "buffers":[{"byteLength":self.bin.len()}], "bufferViews":self.views,"accessors":self.accessors
         });

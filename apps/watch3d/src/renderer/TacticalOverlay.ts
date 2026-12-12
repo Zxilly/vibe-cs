@@ -1,4 +1,4 @@
-import { Camera, Group, MathUtils, Scene, PointLight, Vector3 } from 'three';
+import { Camera, DirectionalLight, Group, HemisphereLight, MathUtils, Scene, PointLight, Vector3 } from 'three';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { SandboxFrame, SandboxPlayer, SandboxTracer } from '../types/sandbox';
 import type { MapTransform } from './coords';
@@ -38,9 +38,9 @@ export class TacticalOverlay {
   private readonly fires = new Pool(this.root, Fire);
   private readonly beams = new Pool(this.root, Tracer);
   private readonly bomb = new Beacon();
-  private readonly glow = new PointLight(0xff650e, 0, 1.5);
+  private readonly glows: PointLight[] = [];
   private readonly previous = new Map<string, SandboxPlayer>();
-  private readonly tracers = new Map<string, { tracer: SandboxTracer; born: number }>();
+  private readonly tracers = new Map<string, { tracer: SandboxTracer; born: number; duration: number }>();
   private frame: SandboxFrame | null = null;
   private received = 0;
   private interval = 0;
@@ -52,7 +52,7 @@ export class TacticalOverlay {
   private bottom = 0;
 
   constructor() {
-    this.root.add(this.bomb, this.glow);
+    this.root.add(this.bomb);
     this.labels.domElement.style.cssText += ';position:absolute;inset:0;pointer-events:none';
   }
 
@@ -73,9 +73,12 @@ export class TacticalOverlay {
     } else {
       for (const player of last.players) this.previous.set(player.id, player);
     }
-    for (const tracer of frame?.tracers ?? []) {
-      if (this.tracers.get(tracer.id)?.tracer.tick !== tracer.tick) {
-        this.tracers.set(tracer.id, { tracer, born: now });
+    if (frame) {
+      for (const tracer of frame.tracers) {
+        if (this.tracers.get(tracer.id)?.tracer.tick === tracer.tick) continue;
+        // The decoder reports remaining TTL, not the original lifetime.
+        const elapsed = (frame.tick - tracer.tick) / frame.tickRate;
+        this.tracers.set(tracer.id, { tracer, born: now - elapsed, duration: tracer.ttlSec + elapsed });
       }
     }
     this.received = now;
@@ -83,11 +86,12 @@ export class TacticalOverlay {
     this.dirty = true;
   }
 
-  update(time: number, transform: MapTransform) {
+  update(now: number, transform: MapTransform, key: DirectionalLight, fill: HemisphereLight) {
     const frame = this.frame;
     this.root.visible = !!frame;
     if (!frame) return;
-    const t = this.interval > 0 ? MathUtils.clamp((time - this.received) / this.interval, 0, 1) : 1;
+    const t = this.interval > 0 ? MathUtils.clamp((now - this.received) / this.interval, 0, 1) : 1;
+    const time = frame.matchTimeSec;
     for (const p of frame.players) {
       this.players.take().updatePlayer(p, this.previous.get(p.id), t, transform, time,
         this.showLabels, this.showSightlines);
@@ -99,28 +103,34 @@ export class TacticalOverlay {
       this.lastTransform = transform;
       this.dirty = false;
     }
-    for (const smoke of frame.smokes) this.smokes.take().sync(smoke, transform, time);
+    for (const smoke of frame.smokes) this.smokes.take().sync(smoke, transform, time, key, fill);
     this.smokes.finish();
     let count = 0;
-    this.glow.position.setScalar(0);
     for (const inferno of frame.infernos) {
+      if (!inferno.positions.length) continue;
+      if (count === this.glows.length) {
+        const light = new PointLight(0xff650e);
+        this.glows.push(light);
+        this.root.add(light);
+      }
+      const glow = this.glows[count++];
+      glow.position.setScalar(0);
       for (const position of inferno.positions) {
         const fire = this.fires.take();
         fire.sync(position, transform, time);
-        this.glow.position.add(fire.position);
-        count++;
+        glow.position.add(fire.position);
       }
+      glow.position.divideScalar(inferno.positions.length);
+      glow.position.y += 52 * transform.scale;
+      glow.distance = 230 * transform.scale;
+      glow.intensity = (70 * transform.scale) ** 2 * (1 + .22 * Math.sin(time * 25 + count));
     }
     this.fires.finish();
-    this.glow.intensity = count ? 0.65 + 0.14 * Math.sin(time * 25) : 0;
-    if (count) {
-      this.glow.position.divideScalar(count);
-      this.glow.position.y += 0.25;
-    }
-    for (const [id, { tracer, born }] of this.tracers) {
-      const age = Math.max(time - born, (frame.tick - tracer.tick) / frame.tickRate);
-      if (age >= tracer.ttlSec) this.tracers.delete(id);
-      else if (age >= 0) this.beams.take().sync(tracer, transform, 1 - age / tracer.ttlSec);
+    for (let i = count; i < this.glows.length; i++) this.glows[i].intensity = 0;
+    for (const [id, { tracer, born, duration }] of this.tracers) {
+      const age = Math.max(now - born, (frame.tick - tracer.tick) / frame.tickRate);
+      if (age >= duration) this.tracers.delete(id);
+      else if (age >= 0) this.beams.take().sync(tracer, transform, age, duration);
     }
     this.beams.finish();
     this.bomb.sync(frame.bomb, transform, time, frame.tick, frame.tickRate);

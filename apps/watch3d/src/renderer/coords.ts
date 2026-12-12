@@ -12,6 +12,10 @@ const sourceBasis = new Matrix4().set(
   0, 0, 0, 1,
 );
 
+export function sourceDirection([x, y, z]: number[], out = new Vector3()) {
+  return out.set(x, z, -y).normalize();
+}
+
 /** Bounds are in the GLB's native space, including its scene node transforms. */
 export class MapTransform {
   readonly scale: number;

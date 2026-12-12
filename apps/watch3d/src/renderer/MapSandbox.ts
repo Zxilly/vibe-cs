@@ -1,10 +1,10 @@
-import { Box3, Group, Material, Mesh, Plane, Vector3 } from 'three';
+import { Box3, Group, Material, Mesh, MeshStandardMaterial, Plane, ShaderChunk, Vector3 } from 'three';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import type { MapManifest, MapManifestEntry, Vec3Tuple } from '../types/sandbox';
+import type { MapLighting, MapManifest, MapManifestEntry, Vec3Tuple } from '../types/sandbox';
 import { MapTransform } from './coords';
 import { disposeTree, materialsOf } from './resources';
-import { createPlaceholder, createPlinth } from './tabletop';
+import { createPlaceholder } from './tabletop';
 
 type MapEntry = MapManifestEntry & { coordSystem?: string };
 
@@ -48,7 +48,33 @@ function fitMap(gltf: GLTF, entry?: MapEntry) {
   return new MapTransform(bounds, zUp, 1);
 }
 
+// GLTFLoader passes normalized COLOR_0 through as linear RGB. As in map_full.wgsl,
+// unpack irradiance before interpolation and apply baked visibility only to sunlight.
+function shadeMap(material: MeshStandardMaterial, light: MapLighting) {
+  material.flatShading = true;
+  material.onBeforeCompile = (shader) => {
+    shader.uniforms.sunRoughness = { value: light.sunShadow.min_roughness };
+    const varyings = 'varying vec4 vLight, vSurface;\n';
+    shader.vertexShader = varyings + 'attribute vec4 _vlight, _surface;\n' + shader.vertexShader
+      .replace('#include <color_vertex>', `#include <color_vertex>
+        vLight = vec4(_vlight.rgb * _vlight.rgb * 25., _vlight.a);
+        vSurface = _surface;`);
+    const lights = ShaderChunk.lights_fragment_begin.replace(
+      'getDirectionalLightInfo( directionalLight, directLight );',
+      '$& directLight.color *= vLight.a;',
+    );
+    shader.fragmentShader = varyings + 'uniform float sunRoughness;\n' + shader.fragmentShader
+      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = max(vSurface.r, sunRoughness);')
+      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = vSurface.b;')
+      .replace('#include <lights_fragment_begin>', lights)
+      .replace('#include <lights_fragment_end>', `
+        irradiance = mix(irradiance, PI * vLight.rgb, vSurface.a) * vSurface.g;
+        #include <lights_fragment_end>`);
+  };
+}
+
 export class MapSandbox {
+  lighting?: MapLighting;
   readonly root = new Group();
   mapTransform = previewTransform();
   private readonly placeholder = createPlaceholder();
@@ -65,7 +91,7 @@ export class MapSandbox {
 
   constructor() {
     this.model.matrixAutoUpdate = false;
-    this.root.add(createPlinth(), this.placeholder, this.model);
+    this.root.add(this.placeholder, this.model);
   }
 
   setMap(id: string) {
@@ -97,9 +123,16 @@ export class MapSandbox {
       }
       const transform = fitMap(gltf, entry);
       gltf.scene.traverse((node) => {
-        if (node instanceof Mesh) node.castShadow = node.receiveShadow = true;
+        if (node instanceof Mesh) {
+          node.castShadow = node.receiveShadow = true;
+          if (!node.geometry.hasAttribute('normal')) node.geometry.computeVertexNormals();
+        }
         for (const material of materialsOf(node)) this.materials.add(material);
       });
+      this.lighting = entry?.lighting;
+      for (const material of this.materials) {
+        if (this.lighting && material instanceof MeshStandardMaterial) shadeMap(material, this.lighting);
+      }
       this.scenes = gltf.scenes;
       this.mapTransform = transform;
       this.model.matrix.copy(transform.mapMatrix);
@@ -126,6 +159,7 @@ export class MapSandbox {
   }
 
   private clearMap() {
+    this.lighting = undefined;
     this.request?.abort();
     disposeTree(...this.scenes);
     this.scenes = [];

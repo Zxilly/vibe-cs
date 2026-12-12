@@ -1,10 +1,12 @@
 import {
-  BoxGeometry, CapsuleGeometry, ConeGeometry, DoubleSide, Group, MathUtils, Mesh,
-  MeshBasicMaterial, MeshStandardMaterial, RingGeometry, SphereGeometry, Vector3,
+  BoxGeometry, BufferGeometry, CapsuleGeometry, ConeGeometry, DoubleSide, Group, MathUtils, Mesh,
+  MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, RingGeometry, SphereGeometry, Vector3,
 } from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { SandboxPlayer } from '../types/sandbox';
 import type { MapTransform } from './coords';
+import { HeldItem } from './HeldItem';
+import { radialTexture } from './resources';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
 
@@ -62,9 +64,15 @@ class Tag extends CSS2DObject {
 
 export class Operator extends Group {
   readonly tag = new Tag();
-  private readonly suit = new MeshStandardMaterial({ roughness: 0.55, emissiveIntensity: 0.42 });
-  private readonly accent = new MeshBasicMaterial();
+  private readonly suit = new MeshStandardMaterial({ roughness: .84 });
+  private readonly gear = new MeshStandardMaterial({ roughness: .73 });
   private readonly standing = new Group();
+  private readonly upper = new Group();
+  private readonly ct = new Group();
+  private readonly t = new Group();
+  private readonly aim = new Group();
+  private readonly item = new HeldItem();
+  private readonly legs: { thigh: Mesh; shin: Mesh; x: number }[] = [];
   private readonly fallen = new Group();
   private readonly pulse = ring(43, 50);
   private readonly base = ring(28, 35);
@@ -76,16 +84,53 @@ export class Operator extends Group {
 
   constructor() {
     super();
-    const torso = new Mesh(new CapsuleGeometry(15, 19, 4, 10), this.suit);
-    torso.position.y = 31;
-    const head = new Mesh(new SphereGeometry(13, 12, 8), this.suit);
-    head.position.y = 59;
-    const visor = new Mesh(new BoxGeometry(8, 8, 22), this.accent);
-    visor.position.set(10, 60, 0);
-    const pointer = new Mesh(new ConeGeometry(11, 19, 3), this.accent);
-    pointer.rotation.z = -Math.PI / 2;
-    pointer.position.set(40, 5, 0);
-    this.standing.add(torso, head, visor, pointer);
+    const dark = new MeshStandardMaterial({ color: 0x222832, roughness: .68 });
+    const lens = new MeshStandardMaterial({ color: 0x668793, roughness: .24 });
+    const cloth = new MeshStandardMaterial({ color: 0xb87b4e, roughness: .93 });
+    const part = (parent: Group, geometry: BufferGeometry, material: MeshStandardMaterial,
+      x: number, y: number, z: number) => {
+      const mesh = new Mesh(geometry, material);
+      mesh.position.set(x, y, z);
+      mesh.castShadow = mesh.receiveShadow = true;
+      parent.add(mesh);
+      return mesh;
+    };
+    const contact = new Mesh(new PlaneGeometry(41, 32), new MeshBasicMaterial({
+      color: 0x000000, map: radialTexture(), transparent: true, depthWrite: false, opacity: .74,
+      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+    }));
+    contact.rotation.x = -Math.PI / 2;
+    this.standing.add(contact, this.upper);
+    this.upper.add(this.ct, this.t, this.aim);
+    this.aim.add(this.item);
+    this.item.position.z = 4;
+    // Upper-body origin is the eye. Head and helmet both top out at eye + 8.
+    part(this.upper, new CapsuleGeometry(8, 12, 4, 10).scale(.83, 1, 1.2), this.suit, 0, -20, 0);
+    part(this.upper, new BoxGeometry(14, 15, 18), this.gear, 0, -19, 0);
+    part(this.upper, new BoxGeometry(14, 4, 18), dark, 0, -29, 0);
+    part(this.upper, new SphereGeometry(8, 16, 12).scale(.86, 1, .82), dark, 2, 0, 0);
+    part(this.ct, new SphereGeometry(8, 16, 8, 0, 2 * Math.PI, 0, Math.PI / 2), this.gear, 1, 0, 0);
+    part(this.ct, new BoxGeometry(3, 3.6, 12), lens, 8, 0, 0);
+    part(this.ct, new BoxGeometry(5, 17, 14), this.gear, -9, -18, 0);
+    part(this.t, new BoxGeometry(2, 2.7, 9), cloth, 8, 0, 0);
+    part(this.t, new SphereGeometry(8, 12, 8).scale(1, .48, 1.07), cloth, 1, -7, 0);
+    for (const sign of [-1, 1]) {
+      const x = sign * 4, z = sign * 5;
+      part(this.standing, new BoxGeometry(11, 5, 7), dark, x, 2.5, z);
+      const shin = part(this.standing, new BoxGeometry(7, 1, 7), this.gear, x, 0, z);
+      const thigh = part(this.standing, new BoxGeometry(8, 1, 8), this.suit, x, 0, z);
+      this.legs.push({ thigh, shin, x });
+      part(this.upper, new SphereGeometry(4, 10, 8), this.suit, 1, -13, sign * 10);
+      part(this.aim, new CapsuleGeometry(3.4, 8, 3, 8).rotateZ(.7), this.suit, 4, -5, sign * 9);
+      const reach = sign > 0 ? 13 : 17;
+      const arm = part(this.aim, new BoxGeometry(5, 1, 5), this.gear, 0, 0, 0);
+      const hand = new Vector3(reach, -3, sign > 0 ? 5 : 2);
+      const elbow = new Vector3(7, -8, sign * 9);
+      arm.position.lerpVectors(elbow, hand, .5);
+      arm.scale.y = elbow.distanceTo(hand);
+      arm.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), hand.clone().sub(elbow).normalize());
+      part(this.aim, new SphereGeometry(2.8, 8, 6), dark, hand.x, hand.y, hand.z);
+    }
     const cross = new Mesh(new BoxGeometry(56, 7, 10), new MeshBasicMaterial({ color: 0x9caab8 }));
     cross.position.y = 5;
     cross.rotation.y = Math.PI / 4;
@@ -105,13 +150,25 @@ export class Operator extends Group {
     const yawDelta = MathUtils.euclideanModulo(player.yaw - from.yaw + 180, 360) - 180;
     this.rotation.y = MathUtils.degToRad(from.yaw + yawDelta * t);
     const duck = MathUtils.lerp(Number(from.isDucking), Number(isDucking), t);
-    this.standing.scale.y = 1 - 0.25 * duck;
+    // scene/primitives.rs and replay_store/cadence.rs: 72/54 hull, 64/46 eye.
+    const eye = this.upper.position.y = 64 - 18 * duck;
+    const hip = eye - 31, knee = (hip + 4) / 2;
+    for (const { thigh, shin, x } of this.legs) {
+      const bend = x / 2 + duck * 11;
+      shin.position.setX((x + bend) / 2).setY((knee + 4) / 2);
+      shin.scale.y = Math.hypot(bend - x, knee - 4) + 2;
+      shin.rotation.z = Math.atan2(x - bend, knee - 4);
+      thigh.position.setX(bend / 2).setY((knee + hip) / 2);
+      thigh.scale.y = Math.hypot(bend, hip - knee) + 2;
+      thigh.rotation.z = Math.atan2(bend, hip - knee);
+    }
     this.standing.visible = this.base.visible = alive;
     this.fallen.visible = !alive;
     const color = TEAM[player.team];
-    this.suit.color.set(color);
-    this.suit.emissive.set(color);
-    this.accent.color.set(player.isShooting ? 0xffea91 : 0xe5fbff).multiplyScalar(2);
+    this.ct.visible = player.team === 'CT';
+    this.t.visible = !this.ct.visible;
+    this.suit.color.set(this.ct.visible ? 0x426890 : 0xd49a4c);
+    this.gear.color.set(this.ct.visible ? 0x26384b : 0x604536);
     this.base.material.color.set(color).multiplyScalar(2.2);
     this.pulse.visible = alive && (isPlanting || isDefusing || hasBomb);
     this.pulse.material.color.set(isDefusing ? 0x55ffcf : isPlanting ? 0xff4638 : 0xffbc45).multiplyScalar(2);
@@ -121,14 +178,16 @@ export class Operator extends Group {
 
     this.vision.visible = alive && sightlines;
     const scoped = player.isScoped || /^(weapon_)?awp$/i.test(player.activeWeapon);
-    this.vision.position.y = 64 - 18 * duck;
+    this.vision.position.y = eye;
     // Local +X is forward. Positive Source pitch looks down before yaw about +Y.
-    this.vision.rotation.z = -MathUtils.degToRad(MathUtils.lerp(from.pitch, player.pitch, t));
+    this.aim.position.y = -8;
+    this.aim.rotation.z = this.vision.rotation.z = -MathUtils.degToRad(MathUtils.lerp(from.pitch, player.pitch, t));
+    this.item.sync(player.activeWeapon, alive && player.isShooting, time);
     this.vision.scale.set(scoped ? 1500 : 520, scoped ? 14 : 40, scoped ? 32 : 245);
     this.vision.material.color.set(scoped ? 0x2cdfff : color).multiplyScalar(scoped ? 2.5 : 1.2);
     this.vision.material.opacity = scoped ? 0.36 : 0.105;
     this.tag.visible = alive && labels;
-    this.tag.position.y = 83 - 18 * duck;
+    this.tag.position.y = eye + 19;
     if (this.tag.visible) this.tag.sync(player);
   }
 }

@@ -16,6 +16,17 @@ export function paintedTexture(width: number, height: number, paint: (ctx: Canva
   return texture;
 }
 
+export function radialTexture() {
+  return paintedTexture(128, 128, (ctx) => {
+    const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    gradient.addColorStop(0, '#ffffffff');
+    gradient.addColorStop(.46, '#ffffff80');
+    gradient.addColorStop(1, '#ffffff00');
+    ctx.fillStyle = gradient;
+    ctx.fillRect(0, 0, 128, 128);
+  });
+}
+
 export function materialsOf(object: Object3D): Material[] {
   if (!('material' in object)) return [];
   const material = object.material;

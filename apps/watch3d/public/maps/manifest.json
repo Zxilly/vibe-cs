@@ -19,7 +19,7 @@
         878.9664306640625
       ],
       "defaultRoofCutZ": 252.0,
-      "fileSizeBytes": 14236000,
+      "fileSizeBytes": 20894156,
       "floors": [
         {
           "maxZ": 230.9999542236328,
@@ -29,6 +29,107 @@
       ],
       "glbUrl": "/maps/de_ancient.glb",
       "id": "de_ancient",
+      "lighting": {
+        "bloom": {
+          "add_strength": 0.16300000250339508,
+          "blend_mode": 0,
+          "blur_strength": 0.0,
+          "screen_strength": 0.0,
+          "skybox_strength": 1.0,
+          "start_value": 1.0,
+          "threshold": 1.1430000066757202,
+          "threshold_width": 1.0199999809265137,
+          "tints": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "weights": [
+            0.20000000298023224,
+            0.20000000298023224,
+            0.20000000298023224,
+            0.20000000298023224,
+            0.20000000298023224
+          ]
+        },
+        "exposure": 1.0,
+        "exposureParams": {
+          "bias_scale": 1.0,
+          "compensation": 1.0,
+          "enabled": true,
+          "max": 1.7000000476837158,
+          "metering": {
+            "exposure_bias_highlights": 0.0,
+            "exposure_bias_shadows": 0.0,
+            "max_highlight_lum": 8.0,
+            "max_shadow_lum": 0.5,
+            "min_highlight_lum": 2.0,
+            "min_shadow_lum": 0.0
+          },
+          "min": 1.0,
+          "speed_down": 1.0,
+          "speed_up": 1.0
+        },
+        "groundColor": [
+          0.1654728502035141,
+          0.15690435469150543,
+          0.0931822881102562
+        ],
+        "skyColor": [
+          0.32296285033226013,
+          0.4801025688648224,
+          0.594447910785675
+        ],
+        "sunColor": [
+          1.0,
+          0.9353853464126587,
+          0.7248530983924866
+        ],
+        "sunDirection": [
+          -0.47010526061058044,
+          -0.43838003277778625,
+          0.7660443782806396
+        ],
+        "sunIntensity": 3.342564821243286,
+        "sunShadow": {
+          "angular_diameter": 1.0,
+          "cast_shadows": true,
+          "min_roughness": 0.03999999910593033
+        },
+        "tonemap": {
+          "gain": 1.287458896636963,
+          "linear_angle": 0.09989999979734421,
+          "linear_strength": 0.5012000203132629,
+          "scale": 2.799999952316284,
+          "shoulder": 0.14990000426769257,
+          "toe_den": 0.29989999532699585,
+          "toe_num": 0.019999999552965164,
+          "toe_strength": 0.19990000128746033,
+          "white": 16.0
+        }
+      },
       "name": "Ancient",
       "playableBoundsMax": [
         1393.4998779296875,
@@ -63,7 +164,7 @@
         162.390625
       ],
       "defaultRoofCutZ": 168.0,
-      "fileSizeBytes": 13874332,
+      "fileSizeBytes": 19397476,
       "floors": [
         {
           "maxZ": 156.00001525878906,
@@ -73,6 +174,107 @@
       ],
       "glbUrl": "/maps/de_anubis.glb",
       "id": "de_anubis",
+      "lighting": {
+        "bloom": {
+          "add_strength": 0.0,
+          "blend_mode": 1,
+          "blur_strength": 0.0,
+          "screen_strength": 0.03009999915957451,
+          "skybox_strength": 1.0,
+          "start_value": 1.0,
+          "threshold": 9.99899959564209,
+          "threshold_width": 9.99899959564209,
+          "tints": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "weights": [
+            0.15109600126743317,
+            0.15109600126743317,
+            0.15109600126743317,
+            0.15109600126743317,
+            0.3956160545349121
+          ]
+        },
+        "exposure": 0.699999988079071,
+        "exposureParams": {
+          "bias_scale": 1.0,
+          "compensation": 1.0,
+          "enabled": true,
+          "max": 1.7999999523162842,
+          "metering": {
+            "exposure_bias_highlights": 0.0,
+            "exposure_bias_shadows": 0.0,
+            "max_highlight_lum": 8.0,
+            "max_shadow_lum": 0.5,
+            "min_highlight_lum": 2.0,
+            "min_shadow_lum": 0.0
+          },
+          "min": 0.699999988079071,
+          "speed_down": 1.25,
+          "speed_up": 1.25
+        },
+        "groundColor": [
+          0.4727881848812103,
+          0.2786608338356018,
+          0.1739785522222519
+        ],
+        "skyColor": [
+          0.3658449053764343,
+          0.7348740696907043,
+          1.286176085472107
+        ],
+        "sunColor": [
+          1.0,
+          0.6239604353904724,
+          0.33245158195495605
+        ],
+        "sunDirection": [
+          -0.12547796964645386,
+          -0.4682900905609131,
+          0.874619722366333
+        ],
+        "sunIntensity": 6.349999904632568,
+        "sunShadow": {
+          "angular_diameter": 0.5,
+          "cast_shadows": true,
+          "min_roughness": 0.03999999910593033
+        },
+        "tonemap": {
+          "gain": 1.286742925643921,
+          "linear_angle": 0.10000000149011612,
+          "linear_strength": 0.5,
+          "scale": 1.959999918937683,
+          "shoulder": 0.15000000596046448,
+          "toe_den": 0.30000001192092896,
+          "toe_num": 0.019999999552965164,
+          "toe_strength": 0.20000000298023224,
+          "white": 16.0
+        }
+      },
       "name": "Anubis",
       "playableBoundsMax": [
         1801.0096435546875,
@@ -107,7 +309,7 @@
         2086.67919921875
       ],
       "defaultRoofCutZ": 1824.0,
-      "fileSizeBytes": 13589208,
+      "fileSizeBytes": 19290740,
       "floors": [
         {
           "maxZ": 1906.0,
@@ -117,6 +319,107 @@
       ],
       "glbUrl": "/maps/de_cache.glb",
       "id": "de_cache",
+      "lighting": {
+        "bloom": {
+          "add_strength": 0.0,
+          "blend_mode": 1,
+          "blur_strength": 0.0,
+          "screen_strength": 0.03009999915957451,
+          "skybox_strength": 1.0,
+          "start_value": 1.0,
+          "threshold": 4.029999732971191,
+          "threshold_width": 9.99899959564209,
+          "tints": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "weights": [
+            0.1659058779478073,
+            0.1659058779478073,
+            0.1659058779478073,
+            0.1659058779478073,
+            0.33637645840644836
+          ]
+        },
+        "exposure": 0.9330329895019531,
+        "exposureParams": {
+          "bias_scale": 0.9330329895019531,
+          "compensation": 1.0,
+          "enabled": true,
+          "max": 1.2000000476837158,
+          "metering": {
+            "exposure_bias_highlights": 0.0,
+            "exposure_bias_shadows": 0.0,
+            "max_highlight_lum": 8.0,
+            "max_shadow_lum": 0.5,
+            "min_highlight_lum": 2.0,
+            "min_shadow_lum": 0.0
+          },
+          "min": 1.0,
+          "speed_down": 1.0,
+          "speed_up": 1.0
+        },
+        "groundColor": [
+          0.410279780626297,
+          0.4687843918800354,
+          0.5426364541053772
+        ],
+        "skyColor": [
+          0.410279780626297,
+          0.4687843918800354,
+          0.5426364541053772
+        ],
+        "sunColor": [
+          1.0,
+          0.9046613574028015,
+          0.7454043626785278
+        ],
+        "sunDirection": [
+          0.30997419357299805,
+          -0.6355443596839905,
+          0.707106351852417
+        ],
+        "sunIntensity": 1.899999976158142,
+        "sunShadow": {
+          "angular_diameter": 0.125,
+          "cast_shadows": true,
+          "min_roughness": 0.03999999910593033
+        },
+        "tonemap": {
+          "gain": 1.2870924472808838,
+          "linear_angle": 0.09989999979734421,
+          "linear_strength": 0.5,
+          "scale": 2.612492322921753,
+          "shoulder": 0.14980000257492065,
+          "toe_den": 0.29989999532699585,
+          "toe_num": 0.019999999552965164,
+          "toe_strength": 0.19990000128746033,
+          "white": 16.0
+        }
+      },
       "name": "Cache",
       "playableBoundsMax": [
         3304.5009765625,
@@ -151,7 +454,7 @@
         414.8970947265625
       ],
       "defaultRoofCutZ": 240.0,
-      "fileSizeBytes": 13059204,
+      "fileSizeBytes": 18140200,
       "floors": [
         {
           "maxZ": 196.00001525878906,
@@ -161,6 +464,107 @@
       ],
       "glbUrl": "/maps/de_dust2.glb",
       "id": "de_dust2",
+      "lighting": {
+        "bloom": {
+          "add_strength": 0.0,
+          "blend_mode": 1,
+          "blur_strength": 0.0,
+          "screen_strength": 0.18400000035762787,
+          "skybox_strength": 0.9994000196456909,
+          "start_value": 1.0,
+          "threshold": 1.9739999771118164,
+          "threshold_width": 2.364000082015991,
+          "tints": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "weights": [
+            0.19999998807907104,
+            0.19999998807907104,
+            0.19999998807907104,
+            0.19999998807907104,
+            0.19999998807907104
+          ]
+        },
+        "exposure": 0.925000011920929,
+        "exposureParams": {
+          "bias_scale": 1.0,
+          "compensation": 1.0,
+          "enabled": true,
+          "max": 1.100000023841858,
+          "metering": {
+            "exposure_bias_highlights": 0.0,
+            "exposure_bias_shadows": 0.0,
+            "max_highlight_lum": 8.0,
+            "max_shadow_lum": 0.5,
+            "min_highlight_lum": 2.0,
+            "min_shadow_lum": 0.0
+          },
+          "min": 0.925000011920929,
+          "speed_down": 1.0,
+          "speed_up": 1.0
+        },
+        "groundColor": [
+          0.46117690205574036,
+          0.4038310647010803,
+          0.3757849335670471
+        ],
+        "skyColor": [
+          0.377316951751709,
+          0.601203441619873,
+          0.873346745967865
+        ],
+        "sunColor": [
+          1.0,
+          0.7304608821868896,
+          0.5088814496994019
+        ],
+        "sunDirection": [
+          -0.4701051115989685,
+          -0.4383801221847534,
+          0.7660444378852844
+        ],
+        "sunIntensity": 2.5,
+        "sunShadow": {
+          "angular_diameter": 0.25,
+          "cast_shadows": true,
+          "min_roughness": 0.03999999910593033
+        },
+        "tonemap": {
+          "gain": -355.6227722167969,
+          "linear_angle": 0.0008999999845400453,
+          "linear_strength": 0.0008999999845400453,
+          "scale": 2.5899999141693115,
+          "shoulder": 0.0,
+          "toe_den": 1.0,
+          "toe_num": 1.0,
+          "toe_strength": 1.0,
+          "white": 3.1360011100769043
+        }
+      },
       "name": "Dust II",
       "playableBoundsMax": [
         1785.5,
@@ -195,7 +599,7 @@
         633.6793212890625
       ],
       "defaultRoofCutZ": 304.0,
-      "fileSizeBytes": 14027628,
+      "fileSizeBytes": 19831068,
       "floors": [
         {
           "maxZ": 303.99993896484375,
@@ -205,6 +609,107 @@
       ],
       "glbUrl": "/maps/de_inferno.glb",
       "id": "de_inferno",
+      "lighting": {
+        "bloom": {
+          "add_strength": 0.11999999731779099,
+          "blend_mode": 0,
+          "blur_strength": 0.0,
+          "screen_strength": 0.0,
+          "skybox_strength": 0.15569999814033508,
+          "start_value": 1.0,
+          "threshold": 0.5989999771118164,
+          "threshold_width": 0.906000018119812,
+          "tints": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "weights": [
+            0.19999998807907104,
+            0.19999998807907104,
+            0.19999998807907104,
+            0.19999998807907104,
+            0.19999998807907104
+          ]
+        },
+        "exposure": 0.800000011920929,
+        "exposureParams": {
+          "bias_scale": 1.0,
+          "compensation": 1.0,
+          "enabled": true,
+          "max": 1.100000023841858,
+          "metering": {
+            "exposure_bias_highlights": 0.0,
+            "exposure_bias_shadows": 0.0,
+            "max_highlight_lum": 8.0,
+            "max_shadow_lum": 0.5,
+            "min_highlight_lum": 2.0,
+            "min_shadow_lum": 0.0
+          },
+          "min": 0.800000011920929,
+          "speed_down": 1.0,
+          "speed_up": 1.0
+        },
+        "groundColor": [
+          0.5916570425033569,
+          0.42399367690086365,
+          0.3435157835483551
+        ],
+        "skyColor": [
+          1.472642183303833,
+          1.7596802711486816,
+          2.4309768676757812
+        ],
+        "sunColor": [
+          1.0,
+          0.9301108717918396,
+          0.830769956111908
+        ],
+        "sunDirection": [
+          0.35774946212768555,
+          0.2795044183731079,
+          0.8910065293312073
+        ],
+        "sunIntensity": 3.0,
+        "sunShadow": {
+          "angular_diameter": 0.30000001192092896,
+          "cast_shadows": true,
+          "min_roughness": 0.03999999910593033
+        },
+        "tonemap": {
+          "gain": 1.286742925643921,
+          "linear_angle": 0.10000000149011612,
+          "linear_strength": 0.5,
+          "scale": 2.240000009536743,
+          "shoulder": 0.15000000596046448,
+          "toe_den": 0.30000001192092896,
+          "toe_num": 0.019999999552965164,
+          "toe_strength": 0.20000000298023224,
+          "white": 16.0
+        }
+      },
       "name": "Inferno",
       "playableBoundsMax": [
         2661.5,
@@ -239,7 +744,7 @@
         181.54376220703125
       ],
       "defaultRoofCutZ": 16.0,
-      "fileSizeBytes": 13850464,
+      "fileSizeBytes": 19311828,
       "floors": [
         {
           "maxZ": 15.99998950958252,
@@ -249,6 +754,107 @@
       ],
       "glbUrl": "/maps/de_mirage.glb",
       "id": "de_mirage",
+      "lighting": {
+        "bloom": {
+          "add_strength": 0.0,
+          "blend_mode": 1,
+          "blur_strength": 0.0,
+          "screen_strength": 0.12610000371932983,
+          "skybox_strength": 1.0,
+          "start_value": 1.0,
+          "threshold": 1.0549999475479126,
+          "threshold_width": 1.6610000133514404,
+          "tints": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "weights": [
+            0.15108457207679749,
+            0.15108457207679749,
+            0.15108457207679749,
+            0.15108457207679749,
+            0.39566171169281006
+          ]
+        },
+        "exposure": 0.800000011920929,
+        "exposureParams": {
+          "bias_scale": 1.0,
+          "compensation": 1.0,
+          "enabled": true,
+          "max": 1.0,
+          "metering": {
+            "exposure_bias_highlights": 0.0,
+            "exposure_bias_shadows": 0.0,
+            "max_highlight_lum": 8.0,
+            "max_shadow_lum": 0.5,
+            "min_highlight_lum": 2.0,
+            "min_shadow_lum": 0.0
+          },
+          "min": 0.800000011920929,
+          "speed_down": 1.0,
+          "speed_up": 1.0
+        },
+        "groundColor": [
+          0.45053938031196594,
+          0.32520776987075806,
+          0.21101956069469452
+        ],
+        "skyColor": [
+          0.33277785778045654,
+          0.43068376183509827,
+          0.6242717504501343
+        ],
+        "sunColor": [
+          1.0,
+          0.7379105687141418,
+          0.4507858455181122
+        ],
+        "sunDirection": [
+          -0.3715724050998688,
+          0.33456525206565857,
+          0.866025447845459
+        ],
+        "sunIntensity": 3.0,
+        "sunShadow": {
+          "angular_diameter": 1.0,
+          "cast_shadows": true,
+          "min_roughness": 0.03999999910593033
+        },
+        "tonemap": {
+          "gain": -354.9081115722656,
+          "linear_angle": 0.0010000000474974513,
+          "linear_strength": 0.0010000000474974513,
+          "scale": 2.240000009536743,
+          "shoulder": 0.0,
+          "toe_den": 1.0,
+          "toe_num": 1.0,
+          "toe_strength": 1.0,
+          "white": 2.8284270763397217
+        }
+      },
       "name": "Mirage",
       "playableBoundsMax": [
         1452.5001220703125,
@@ -283,7 +889,7 @@
         236.08984375
       ],
       "defaultRoofCutZ": -208.0,
-      "fileSizeBytes": 12738148,
+      "fileSizeBytes": 17728048,
       "floors": [
         {
           "maxZ": -495,
@@ -298,6 +904,107 @@
       ],
       "glbUrl": "/maps/de_nuke.glb",
       "id": "de_nuke",
+      "lighting": {
+        "bloom": {
+          "add_strength": 0.0,
+          "blend_mode": 1,
+          "blur_strength": 0.0,
+          "screen_strength": 0.01119999960064888,
+          "skybox_strength": 1.0,
+          "start_value": 1.0,
+          "threshold": 1.0549999475479126,
+          "threshold_width": 2.4210000038146973,
+          "tints": [
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ],
+            [
+              1.0,
+              1.0,
+              1.0
+            ]
+          ],
+          "weights": [
+            0.11108023673295975,
+            0.11108023673295975,
+            0.11108023673295975,
+            0.11108023673295975,
+            0.5556790232658386
+          ]
+        },
+        "exposure": 1.0,
+        "exposureParams": {
+          "bias_scale": 1.0,
+          "compensation": 1.0,
+          "enabled": true,
+          "max": 1.0,
+          "metering": {
+            "exposure_bias_highlights": 0.0,
+            "exposure_bias_shadows": 0.0,
+            "max_highlight_lum": 8.0,
+            "max_shadow_lum": 0.5,
+            "min_highlight_lum": 2.0,
+            "min_shadow_lum": 0.0
+          },
+          "min": 1.0,
+          "speed_down": 0.8999999761581421,
+          "speed_up": 1.100000023841858
+        },
+        "groundColor": [
+          0.4011128842830658,
+          0.5030474662780762,
+          0.615338146686554
+        ],
+        "skyColor": [
+          0.21385808289051056,
+          0.40370118618011475,
+          0.6412409543991089
+        ],
+        "sunColor": [
+          1.0,
+          0.9734454154968262,
+          0.8631572723388672
+        ],
+        "sunDirection": [
+          -0.4493969976902008,
+          -0.21918553113937378,
+          0.866025447845459
+        ],
+        "sunIntensity": 2.4000000953674316,
+        "sunShadow": {
+          "angular_diameter": 0.4000000059604645,
+          "cast_shadows": true,
+          "min_roughness": 0.0430000014603138
+        },
+        "tonemap": {
+          "gain": -354.9081115722656,
+          "linear_angle": 0.0010000000474974513,
+          "linear_strength": 0.0010000000474974513,
+          "scale": 2.799999952316284,
+          "shoulder": 0.0,
+          "toe_den": 1.0,
+          "toe_num": 1.0,
+          "toe_strength": 1.0,
+          "white": 2.8284270763397217
+        }
+      },
       "name": "Nuke",
       "playableBoundsMax": [
         3495.000244140625,

@@ -1,6 +1,4 @@
-use vibe_cs_source_assets::{
-    Encoding, NativeBatch, NativeBlend, NativeLighting, NativeMaterial, NativeTexture,
-};
+use vibe_cs_source_assets::{Encoding, NativeBatch, NativeBlend, NativeMaterial, NativeTexture};
 
 type Rgb = [f32; 3];
 
@@ -23,7 +21,7 @@ fn multiply(a: Rgb, b: Rgb) -> Rgb {
 
 // Average a small authored mip in linear space. The native scene keeps
 // compressed blocks; texture2ddecoder returns BGRA, not RGBA.
-fn average(texture: &NativeTexture) -> Result<Rgb, &'static str> {
+fn average(texture: &NativeTexture, albedo: bool) -> Result<[f32; 4], &'static str> {
     let mip = texture
         .mips
         .iter()
@@ -36,34 +34,33 @@ fn average(texture: &NativeTexture) -> Result<Rgb, &'static str> {
         Encoding::Bc1 => texture2ddecoder::decode_bc1,
         Encoding::Bc3 => texture2ddecoder::decode_bc3,
         Encoding::Bc7 => texture2ddecoder::decode_bc7,
+        Encoding::Bc4 => texture2ddecoder::decode_bc4,
+        Encoding::Bc5 => texture2ddecoder::decode_bc5,
+        Encoding::R8 => return Ok(mean(mip.data.iter().map(|&v| [v, 0, 0, 255]), true)),
         Encoding::Rgba8 => {
             return Ok(mean(
-                mip.data
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|&[r, g, b, _]| [r, g, b]),
-                texture.linear,
+                mip.data.as_chunks::<4>().0.iter().copied(),
+                !albedo || texture.linear,
             ));
         }
-        _ => return Err("unexpected albedo encoding"),
+        Encoding::Bc6h => return Err("unexpected HDR surface encoding"),
     };
     decoded(&mip.data, width, height, &mut pixels)?;
     Ok(mean(
         pixels.into_iter().map(|pixel| {
-            let [b, g, r, _] = pixel.to_le_bytes();
-            [r, g, b]
+            let [b, g, r, a] = pixel.to_le_bytes();
+            [r, g, b, a]
         }),
-        texture.linear,
+        !albedo || texture.linear,
     ))
 }
 
-fn mean(pixels: impl Iterator<Item = [u8; 3]>, is_linear: bool) -> Rgb {
-    let mut sum = [0.; 3];
+fn mean(pixels: impl Iterator<Item = [u8; 4]>, is_linear: bool) -> [f32; 4] {
+    let mut sum = [0.; 4];
     let mut count = 0.;
     for rgb in pixels {
-        for i in 0..3 {
-            sum[i] += if is_linear {
+        for i in 0..4 {
+            sum[i] += if is_linear || i == 3 {
                 unit(rgb[i])
             } else {
                 linear(rgb[i])
@@ -77,6 +74,7 @@ fn mean(pixels: impl Iterator<Item = [u8; 3]>, is_linear: bool) -> Rgb {
 pub(super) struct Albedo {
     layers: Vec<Rgb>,
     model_tint: f32,
+    surface: [u8; 3],
 }
 
 impl Albedo {
@@ -84,7 +82,7 @@ impl Albedo {
         material: &NativeMaterial,
         textures: &[NativeTexture],
     ) -> Result<Self, &'static str> {
-        let color = |i: usize| average(&textures[i]);
+        let color = |i: usize| average(&textures[i], true).map(|[r, g, b, _]| [r, g, b]);
         let mut model_tint = 1.;
         let base = material.texture.map(color).transpose()?.unwrap_or([1.; 3]);
         let layers = match &material.blend {
@@ -122,48 +120,47 @@ impl Albedo {
                     .map_or(base, |water| water.fog_color),
             ],
         };
-        Ok(Self { layers, model_tint })
+        // Match map_full.wgsl's base normal B and authored AO channel. Unlike
+        // albedo these are raw data, even when sharing a color texture.
+        let raw = |i: usize| average(&textures[i], false);
+        let roughness = match (material.water.as_ref(), material.normal0) {
+            (Some(water), _) => water.roughness[0],
+            (_, Some((i, ..))) => raw(i)?[2],
+            _ => 0.75,
+        };
+        let ao = match material.ao0 {
+            Some((i, _, _, channel)) => raw(i)?[usize::from(channel)],
+            None => 1.,
+        };
+        let metalness = match material.metalness_texture {
+            Some(i) => raw(i)?[3],
+            None => material.metalness,
+        };
+        Ok(Self {
+            layers,
+            model_tint,
+            surface: [roughness, ao, metalness].map(encode),
+        })
     }
 
-    pub(super) fn shade(
-        &self,
-        batch: &NativeBatch,
-        i: usize,
-        normal: Rgb,
-        light: &NativeLighting,
-    ) -> [u8; 4] {
+    pub(super) fn vertex(&self, batch: &NativeBatch, i: usize) -> [u8; 12] {
         let paint = batch.paint.get(i).copied().unwrap_or_default();
         let mut color = self.layers[0];
         for (layer, weight) in self.layers[1..].iter().zip(paint) {
             color = std::array::from_fn(|c| color[c] + (layer[c] - color[c]) * unit(weight));
         }
         let tint = batch.tints[i];
-        let length = normal
-            .iter()
-            .map(|n| n * n)
-            .sum::<f32>()
-            .sqrt()
-            .max(f32::EPSILON);
-        let incidence = normal
-            .iter()
-            .zip(light.sun_direction)
-            .map(|(a, b)| a * b)
-            .sum::<f32>()
-            / length;
-        let mut rgba = [255; 4];
+        let mut packed = [255; 12];
         for c in 0..3 {
-            // map_render::probes encodes sqrt(irradiance / 25) and sun visibility.
-            // Keep shadow detail readable from above and roll bright surfaces off smoothly.
-            let illumination = batch.vlight.get(i).map_or(1., |probe| {
-                let ambient = 25. * unit(probe[c]).powi(2);
-                let direct = unit(probe[3]) * incidence.max(0.) * light.sun_color[c];
-                0.42 + 0.73 * ambient.sqrt() + 0.48 * direct
-            });
-            let radiance =
-                color[c] * (1. + self.model_tint * (linear(tint[c]) - 1.)) * illumination;
-            rgba[c] = encode(radiance);
+            packed[c] = encode(color[c] * (1. + self.model_tint * (linear(tint[c]) - 1.)));
         }
-        rgba
+        if let Some(light) = batch.vlight.get(i) {
+            packed[4..8].copy_from_slice(light);
+        } else {
+            packed[11] = 0;
+        }
+        packed[8..11].copy_from_slice(&self.surface);
+        packed
     }
 }
 
@@ -173,5 +170,31 @@ impl Albedo {
     reason = "bounded normalized color byte"
 )]
 fn encode(value: f32) -> u8 {
-    (255. * (value / (1. + value)).clamp(0., 1.)).round() as u8
+    (255. * value.clamp(0., 1.)).round() as u8
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vibe_cs_source_assets::NativeMip;
+
+    #[test]
+    fn only_srgb_albedo_decodes_rgb_and_never_alpha() {
+        let mut texture = NativeTexture {
+            encoding: Encoding::Rgba8,
+            linear: false,
+            mips: vec![NativeMip {
+                width: 1,
+                height: 1,
+                data: vec![128; 4],
+            }],
+        };
+        assert_eq!(
+            average(&texture, true).unwrap().map(encode),
+            [55, 55, 55, 128]
+        );
+        assert_eq!(average(&texture, false).unwrap().map(encode), [128; 4]);
+        texture.linear = true;
+        assert_eq!(average(&texture, true).unwrap().map(encode), [128; 4]);
+    }
 }

@@ -105,7 +105,6 @@ impl NativeSceneEngine {
             pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
             // #23 Blended / additive actor sub-meshes (glass scopes & lenses).
-            // Hook #23 (@neon-actors-decals): `PlayerVisibilityPass::encode_stencil_proxy` + `encode_contrast`.
             if !shadow_cosmetic_draws.is_empty() {
                 draw_cosmetic_actors(
                     &mut pass,
@@ -163,7 +162,15 @@ impl NativeSceneEngine {
             }
         }
 
+        // #23 Player visibility stencil proxy mask + post-resolve silhouette contrast boost.
+        targets.post_passes.encode_player_vis_proxy(
+            encoder, aperture, &targets.depth_view, &self.actor_frame_bg, shadow_cosmetic_draws,
+        );
         targets.resolve_msaa_hdr(encoder);
+        targets.post_passes.encode_player_vis_contrast(
+            &self.gpu.device, &self.gpu.queue, encoder,
+            &targets.resolve_hdr_tex, &targets.resolve_hdr_view, !shadow_cosmetic_draws.is_empty(),
+        );
     }
 
     /// Encodes Pass 4 (volumetric smoke), Pass 4b (POV viewmodel color), Pass 5 (post stack),
@@ -217,38 +224,44 @@ impl NativeSceneEngine {
                 point_color_intensity,
                 point_light_count,
             };
+            let water_in_view = self.map.as_ref().is_some_and(|m| m.water_in_view);
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let targets = session.targets.as_ref().expect("targets initialized");
-            // Hook #26 (@astra-shadows): `smoke_system.encode_depth_and_mask` runs before volume raymarch.
-            // Hook #29/#30/#31 (@astra-shadows): `MboitSystem` + `SmokeWaterDepthPass` run alongside/after smoke.
+            let has_smoke = session.smoke_system.has_active_smoke();
+            if has_smoke {
+                targets.post_passes.encode_smoke_depth_mask(
+                    &self.gpu.device, &mut encoder, &smoke_vp, cam, &session.smoke_system, targets.sampled_depth_view(),
+                );
+            }
             session.smoke_system.render(
-                &self.gpu.device,
-                &self.gpu.queue,
-                &mut encoder,
-                &smoke_params,
-                targets.sampled_depth_view(),
-                &targets.resolve_hdr_view,
-                self.shadows.bind_group(),
+                &self.gpu.device, &self.gpu.queue, &mut encoder, &smoke_params,
+                targets.sampled_depth_view(), &targets.resolve_hdr_view, self.shadows.bind_group(),
             );
+            if has_smoke {
+                targets.post_passes.encode_mboit_and_water_depth(&self.gpu.device, &mut encoder, cam, water_in_view);
+            }
         }
 
         // #32-#33 Post-smoke forward translucency & glass AFTER volumetric smoke.
         self.encode_post_smoke_translucency(&mut encoder, viewport_id, aperture);
 
-        // Hook #36 (@astra-post-refract): `OverlaySmokePass::accumulate` + `draw_world_overlay` (before VM).
+        // #36 Camera-in-smoke overlay: accumulate + draw_world before viewmodel, draw_viewmodel after.
+        self.encode_world_smoke_overlay(
+            &mut encoder, viewport_id, cam.eye, aperture, render_w, dt_sec, pov_overlay_state,
+        );
         if is_pov {
             self.encode_viewmodel_and_muzzle(
                 &mut encoder, viewport_id, aperture, pov_arms_ref, pov_wpn_ref,
             );
+            self.encode_viewmodel_smoke_overlay(&mut encoder, viewport_id, aperture, render_w);
         }
-        // Hook #36 (@astra-post-refract): `OverlaySmokePass::draw_viewmodel_overlay` (after VM).
 
         // #39 Isolated effects-bloom AFTER smoke volume and viewmodel (includes 1P viewmodel sprites).
         self.encode_isolated_effects_bloom(
             &mut encoder, viewport_id, aperture, render_w, render_h, samples, quality, is_pov,
         );
-        // Hooks #40/#41/#42 (@astra-post-refract): `ScreenParticlesCombinePass`, `IronSightBlurPass`,
-        // `Dof2Pass`, and `OutlineGlowsPass` run here before post-process resolve/tonemap.
+        // #40/#41/#42 Screen particles combine, iron-sight blur, and DOF2/OutlineGlows scheduling.
+        self.encode_pre_post_pass_effects(&mut encoder, viewport_id, is_pov, pov_overlay_state);
 
         // Pass 5: Full Multi-Pass Post-Processing Stack + per-object actor/viewmodel motion vectors.
         {
@@ -365,8 +378,14 @@ impl NativeSceneEngine {
                 },
             );
 
-            // Pass 6: POV Optics (Sniper Scope, AUG/SG553 Red-Dot) & CS2 Flashbang + Afterimage Overlay.
+            // Pass 6: POV Optics (Sniper Scope, AUG/SG553 Red-Dot) + #48 Official CS2 Flashbang Overlay.
             if is_pov {
+                let optics_only = PovOverlayState {
+                    flash_remaining: 0.0,
+                    flash_max_alpha: 0.0,
+                    flash_capture_onset_tick: None,
+                    ..pov_overlay_state.clone()
+                };
                 session.pov_overlay.render(
                     &mut encoder,
                     &self.gpu.device,
@@ -376,9 +395,12 @@ impl NativeSceneEngine {
                     output_w,
                     output_h,
                     self.output_format,
-                    pov_overlay_state,
+                    &optics_only,
                 );
             }
+        }
+        if is_pov {
+            self.encode_pov_flashbang_overlay(&mut encoder, viewport_id, pov_overlay_state);
         }
         encoder
     }

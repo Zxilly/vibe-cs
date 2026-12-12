@@ -15,6 +15,7 @@ mod depth_pyramid;
 mod karis_resolve;
 mod lifecycle;
 mod mount_select;
+mod post_passes;
 mod post_readback;
 mod primitive_uniforms;
 mod render_pass;

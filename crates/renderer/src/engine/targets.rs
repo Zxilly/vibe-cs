@@ -6,7 +6,8 @@ use crate::{
 };
 
 use super::{
-    depth_pyramid::DepthPyramidPass, karis_resolve::KarisResolve, viewmodel_pass::ViewmodelComposite,
+    depth_pyramid::DepthPyramidPass, karis_resolve::KarisResolve, post_passes::PostFramePasses,
+    viewmodel_pass::ViewmodelComposite,
 };
 
 pub(super) struct ViewmodelMsaaTargets {
@@ -55,6 +56,7 @@ pub(super) struct OffscreenTargets {
     pub(super) output_tex: wgpu::Texture,
     pub(super) output_view: wgpu::TextureView,
     pub(super) staging_buf: wgpu::Buffer,
+    pub(super) post_passes: PostFramePasses,
 }
 
 impl OffscreenTargets {
@@ -354,6 +356,17 @@ pub(super) fn create_offscreen_targets(
         mapped_at_creation: false,
     });
 
+    let post_passes = PostFramePasses::new(
+        device,
+        &pipelines.actor_pbr.frame_bgl,
+        output_format,
+        rw,
+        rh,
+        ow,
+        oh,
+        sample_count,
+    );
+
     OffscreenTargets {
         render_width: rw,
         render_height: rh,
@@ -385,5 +398,6 @@ pub(super) fn create_offscreen_targets(
         output_tex,
         output_view,
         staging_buf,
+        post_passes,
     }
 }

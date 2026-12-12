@@ -1,6 +1,6 @@
 //! Pass 4b viewmodel depth and color, followed by Pass 4c muzzle sprites.
 
-use crate::{pipelines::HDR_FORMAT, post_gpu::SaoLayer};
+use crate::{pipelines::HDR_FORMAT, post_gpu::SaoLayer, viewmodel_gpu::PovOverlayState};
 
 use super::{
     NativeSceneEngine,
@@ -256,6 +256,81 @@ impl NativeSceneEngine {
         if has_pov_bloom {
             session.combat_fx.render_pov_overlay(&mut pass);
         }
+    }
+
+    /// #36a: Accumulates camera-in-smoke history and blends the world smoke overlay before VM.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_world_smoke_overlay(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        viewport_id: &str,
+        eye: glam::Vec3,
+        aperture: ApertureRect,
+        render_w: u32,
+        dt_sec: f32,
+        pov_overlay_state: &PovOverlayState,
+    ) {
+        let session = self.sessions.get_mut(viewport_id).expect("session exists");
+        let in_smoke = session.smoke_system.density_at_world(eye) > 0.0
+            || pov_overlay_state.screen.smoke_density > 0.0;
+        let he_explosion = session
+            .smoke_system
+            .blast_holes()
+            .iter()
+            .any(|h| h.age_sec <= dt_sec + 1e-4);
+        let smoke_color = session.smoke_system.active_color_view();
+        let targets = session.targets.as_mut().expect("targets initialized");
+        let width_ratio = aperture.vp_w as f32 / render_w.max(1) as f32;
+        targets.post_passes.encode_overlay_smoke_world(
+            &self.gpu, encoder, &targets.resolve_hdr_view, smoke_color, in_smoke, dt_sec, he_explosion, width_ratio,
+        );
+    }
+
+    /// #36b: Blends the active camera-in-smoke history tick over the POV viewmodel layer.
+    pub(super) fn encode_viewmodel_smoke_overlay(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        viewport_id: &str,
+        aperture: ApertureRect,
+        render_w: u32,
+    ) {
+        let session = self.sessions.get(viewport_id).expect("session exists");
+        let targets = session.targets.as_ref().expect("targets initialized");
+        let width_ratio = aperture.vp_w as f32 / render_w.max(1) as f32;
+        targets.post_passes.encode_overlay_smoke_viewmodel(&self.gpu, encoder, &targets.resolve_hdr_view, width_ratio);
+    }
+
+    /// #40/#41/#42: Screen particles combine, iron-sight blur, and DOF2/OutlineGlows scheduling.
+    pub(super) fn encode_pre_post_pass_effects(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        viewport_id: &str,
+        is_pov: bool,
+        pov_overlay_state: &PovOverlayState,
+    ) {
+        let session = self.sessions.get_mut(viewport_id).expect("session exists");
+        let has_screen_particles = pov_overlay_state.screen.underwater
+            || pov_overlay_state.screen.smoke_density > 0.0
+            || (is_pov && session.combat_fx.has_pov_overlay());
+        let targets = session.targets.as_mut().expect("targets initialized");
+        targets.post_passes.encode_pre_post_effects(
+            &self.gpu, encoder, &targets.resolve_hdr_view, &mut session.post,
+            is_pov, has_screen_particles, pov_overlay_state,
+        );
+    }
+
+    /// #48: Runs the official CS2 `csgo_flashbang_overlay:6a69fccf` pass over `output_view`.
+    pub(super) fn encode_pov_flashbang_overlay(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        viewport_id: &str,
+        pov_overlay_state: &PovOverlayState,
+    ) {
+        let session = self.sessions.get_mut(viewport_id).expect("session exists");
+        let targets = session.targets.as_mut().expect("targets initialized");
+        targets.post_passes.encode_flashbang_overlay(
+            &self.gpu.device, &self.gpu.queue, encoder, &targets.output_tex, &targets.output_view, pov_overlay_state,
+        );
     }
 }
 

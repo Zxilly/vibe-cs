@@ -33,6 +33,7 @@ pub use self::optics::{
 };
 pub use self::pov_overlay::{PovOverlayRenderer, PovOverlayUniforms};
 pub use self::screen_fx::{POV_LOW_HEALTH_THRESHOLD, PovScreenState, pov_screen_fx_params};
+pub(crate) use self::screen_fx::{CsgoFlashbangOverlayPass, CsgoFlashbangParams};
 pub use self::legs_pass::{FirstPersonLegsParams, FirstPersonLegsPass};
 pub use self::render_pass::build_viewmodel_root_matrix;
 pub use self::renderer::{ViewmodelFrameInput, ViewmodelRenderer};

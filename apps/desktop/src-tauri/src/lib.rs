@@ -213,7 +213,7 @@ struct ReplayBytesSource {
 }
 
 impl ReplayBytesSource {
-    async fn fetch(&self, source: renderer::ReplaySourceRef) -> Result<Vec<u8>, String> {
+    async fn fetch(&self, source: renderer::ReplaySourceRef) -> Result<axum::body::Bytes, String> {
         use renderer::ReplaySourceRef;
         use vibe_cs_application::AnalysisPort;
 

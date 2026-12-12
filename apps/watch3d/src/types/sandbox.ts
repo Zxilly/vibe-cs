@@ -189,7 +189,7 @@ export const ACTIVE_DUTY_MAPS: readonly ActiveDutyMapOption[] = [
   { id: 'de_ancient', name: 'Ancient (远古遗迹)', shortName: 'Ancient', defaultRoofCutZ: 260 },
   { id: 'de_anubis', name: 'Anubis (阿努比斯)', shortName: 'Anubis', defaultRoofCutZ: 260 },
   { id: 'de_dust2', name: 'Dust II (炙热沙城 II)', shortName: 'Dust II', defaultRoofCutZ: 260 },
-  { id: 'de_train', name: 'Train (列车停放站)', shortName: 'Train', defaultRoofCutZ: 240 },
+  { id: 'de_cache', name: 'Cache (死城之谜)', shortName: 'Cache', defaultRoofCutZ: 260 },
 ] as const;
 
 export const CSTV_SOURCE_PRESETS: Readonly<

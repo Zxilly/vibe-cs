@@ -69,7 +69,10 @@ pub use ambient_particles::GpuAmbientParticles;
 pub use lighting_layout::{create_map_lighting_bgl, fallback_native_lighting, upload_fallback_actor_lighting};
 pub use ambient_ropes::{GpuAmbientRopes, rope_catenary, sample_map_wind};
 pub use light_clusters::{
-    CLUSTER_COUNT, CLUSTER_MAX_LIGHTS, CLUSTER_X, CLUSTER_Y, CLUSTER_Z, LightClusterGrid,
+    CLUSTER_COUNT, CLUSTER_MAX_LIGHTS, CLUSTER_X, CLUSTER_Y, CLUSTER_Z,
+    COMPUTE_DEPTHBIN_CULLBITS_WGSL, COMPUTE_TILE_CULLBITS_WGSL, CullCategoryGpu, CullItemGpu,
+    DepthBinCullParamsGpu, GpuLightCullBits, LightClusterGrid, TileCullParamsGpu,
+    pack_sphere_cull_item,
 };
 pub use lighting::GpuMapLighting;
 pub use material_upload::{ExtendedDrawBucket, GpuMapMaterialExtended};

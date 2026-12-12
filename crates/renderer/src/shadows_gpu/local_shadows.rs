@@ -34,7 +34,8 @@ const LOCAL_MIN_FAR_MARGIN: f32 = 16.0;
 const LOCAL_UP_POLE_THRESHOLD: f32 = 0.98;
 
 impl ShadowSystem {
-    /// Renders up to 4 selected local shadow-casting lights into the 2脳2 512px depth atlas.
+    /// Renders up to 4 directional and 2×6 omni local shadow-casting lights into the 4×4 512px
+    /// (`2048×2048`) depth atlas.
     pub fn render_local_atlas(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -366,6 +367,48 @@ pub(super) fn select_local_shadow_lights(
     selection
 }
 
+/// Preserves previous-frame atlas tile indices for already-selected lights so lights that remain
+/// in the active set do not swap atlas slots when their relative distances cross.
+///
+/// The returned slices remain densely packed in `0..len` (required by `shadow_sample.wgsl`'s
+/// `0..count` slot loop) with zero hysteresis thresholds.
+pub(super) fn stabilize_local_selection(
+    selection: &mut LocalShadowSelection,
+    prev_directional: &[i32; MAX_LOCAL_SHADOW_SLOTS],
+    prev_omni: [i32; MAX_OMNI_SHADOW_CASTERS],
+) {
+    stabilize_slots(&mut selection.directional, prev_directional, |s| s.light_index);
+    stabilize_slots(&mut selection.omni, &prev_omni, |s| s.light_index);
+}
+
+fn stabilize_slots<T: Copy>(items: &mut Vec<T>, prev_ids: &[i32], id_of: fn(&T) -> i32) {
+    let count = items.len();
+    if count <= 1 {
+        return;
+    }
+    let mut placed: Vec<Option<T>> = vec![None; count];
+    let mut unplaced: Vec<T> = Vec::with_capacity(count);
+    for &item in items.iter() {
+        let id = id_of(&item);
+        if let Some(prev_slot) = prev_ids.iter().position(|&p| p == id)
+            && prev_slot < count
+            && placed[prev_slot].is_none()
+        {
+            placed[prev_slot] = Some(item);
+        } else {
+            unplaced.push(item);
+        }
+    }
+    let mut next_unplaced = unplaced.into_iter();
+    for slot in &mut placed {
+        if slot.is_none() {
+            *slot = next_unplaced.next();
+        }
+    }
+    items.clear();
+    items.extend(placed.into_iter().flatten());
+}
+
 /// Selects up to 4 nearest active combat point lights around `camera_eye`.
 pub(super) fn select_dynamic_point_lights(
     lights: &[DynamicPointLight],
@@ -388,4 +431,37 @@ pub(super) fn select_dynamic_point_lights(
         .take(MAX_DYNAMIC_POINT_LIGHTS)
         .map(|(_, l)| l)
         .collect()
+}
+
+#[cfg(test)]
+mod slot_stability_tests {
+    use super::*;
+
+    #[test]
+    fn stabilize_local_selection_preserves_atlas_slots_across_distance_swaps() {
+        let dir_slot = |light_index| LocalShadowSlotState {
+            light_index,
+            ..LocalShadowSlotState::default()
+        };
+        let omni_slot = |light_index| OmniShadowSlotState {
+            light_index,
+            ..OmniShadowSlotState::default()
+        };
+        let mut sel = LocalShadowSelection {
+            // Frame N+1 sorted order swapped (7 before 3, 22 before 11), plus new light 9.
+            directional: vec![dir_slot(7), dir_slot(3), dir_slot(9)],
+            omni: vec![omni_slot(22), omni_slot(11)],
+        };
+        stabilize_local_selection(&mut sel, &[3, 7, 5, -1], [11, 22]);
+        assert_eq!(
+            sel.directional.iter().map(|s| s.light_index).collect::<Vec<_>>(),
+            vec![3, 7, 9],
+            "retained directional lights keep previous tiles; new light fills vacated slot 2"
+        );
+        assert_eq!(
+            sel.omni.iter().map(|s| s.light_index).collect::<Vec<_>>(),
+            vec![11, 22],
+            "retained omni lights keep previous tiles without swapping"
+        );
+    }
 }

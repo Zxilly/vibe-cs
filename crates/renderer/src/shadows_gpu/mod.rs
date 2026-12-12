@@ -4,9 +4,9 @@
 //! - **Up-to-4-Cascade Sun Shadow Map (CSM)**: a 2048×2048 near cascade and three 1024×1024
 //!   cascades with texel-snapped frustums, separate cached static-world and dynamic depth,
 //!   and hardware comparison sampling.
-//! - **2×2 512px Local Dynamic Shadow Atlas**: 1024×1024 Depth32Float atlas split into four
-//!   512×512 quadrants for the up to 4 nearest / highest-priority shadow-casting Source 2 local
-//!   lights (Barn, Omni, Rect, Spot).
+//! - **4×4 512px Local Dynamic Shadow Atlas**: 2048×2048 Depth32Float atlas split into sixteen
+//!   512×512 tiles: 4 directional tiles (row 0) for Spot/Barn/Rect lights plus 2×6 planar cube-face
+//!   tiles (rows 1–3) for up to 2 full-sphere Omni shadow casters.
 //! - **Volumetric Smoke Sun Shadows (48×48×2ch Voxel Atlas)**: Exact 1:1 port of CS2
 //!   968dc392:smokeSunShadows.ts projecting up to 16 active 32³ smoke voxel fields along the
 //!   sun direction into a 48 × 48 × 16 Rg8Unorm tile array (preserving HE blast cavities and
@@ -89,15 +89,15 @@ pub const SUN_CASCADE_SIZES: [u32; MAX_SUN_CASCADES] = [
     SUN_CASCADE_1_SIZE,
     SUN_CASCADE_1_SIZE,
 ];
-/// Resolution of each quadrant inside the 2脳2 local dynamic shadow atlas.
+/// Resolution of each tile inside the 4×4 local dynamic shadow atlas.
 pub const LOCAL_SHADOW_TILE_SIZE: u32 = 512;
-/// Total resolution of the 2脳2 local dynamic shadow atlas (`2 * 512`).
+/// Total resolution of the 4×4 local dynamic shadow atlas (`4 * 512 = 2048`).
 pub const LOCAL_SHADOW_ATLAS_SIZE: u32 = LOCAL_SHADOW_TILE_SIZE * LOCAL_ATLAS_GRID as u32;
-/// Tiles per row / column of the square local atlas (4x4 grid: 4 directional + 2 omni x 6 faces).
+/// Tiles per row / column of the square local atlas (4×4 grid: 4 directional + 2 omni × 6 faces).
 pub(super) const LOCAL_ATLAS_GRID: usize = 4;
 /// Total 512px tiles inside the local atlas (each owns one depth-pass uniform + bind group).
 pub(super) const LOCAL_ATLAS_TILE_COUNT: usize = LOCAL_ATLAS_GRID * LOCAL_ATLAS_GRID;
-/// Maximum number of simultaneous local dynamic shadow casters (4 quadrants).
+/// Maximum number of simultaneous directional local dynamic shadow casters (row 0 of the 4×4 atlas).
 pub const MAX_LOCAL_SHADOW_SLOTS: usize = 4;
 /// Maximum number of simultaneous full-sphere 6-face omni dynamic shadow casters.
 pub const MAX_OMNI_SHADOW_CASTERS: usize = 2;
@@ -149,11 +149,11 @@ pub struct ShadowSystem {
     static_sun_depth_tex: wgpu::Texture,
     static_sun_depth_layer_views: [wgpu::TextureView; STATIC_SUN_LAYERS],
 
-    // 2x2 512px local light dynamic shadow atlas (1024x1024 Depth32Float).
+    // 4×4 512px local light dynamic shadow atlas (2048×2048 Depth32Float).
     local_depth_tex: wgpu::Texture,
     local_depth_view: wgpu::TextureView,
 
-    // Pre-allocated per-pass uniform buffers & bind groups for sun cascades and local quadrants.
+    // Pre-allocated per-pass uniform buffers & bind groups for sun cascades and 4×4 local tiles.
     sun_pass_uniform_bufs: [wgpu::Buffer; MAX_SUN_CASCADES],
     sun_pass_bgs: [wgpu::BindGroup; MAX_SUN_CASCADES],
     local_pass_uniform_bufs: [wgpu::Buffer; LOCAL_ATLAS_TILE_COUNT],
@@ -225,17 +225,17 @@ impl ShadowSystem {
         &self.uniforms
     }
 
-    /// Returns the 2-layer sun CSM `Depth32Float` texture holding only dynamic casters.
+    /// Returns the 4-layer sun CSM `Depth32Float` texture holding only dynamic casters.
     pub fn sun_depth_texture(&self) -> &wgpu::Texture {
         &self.sun_depth_tex
     }
 
-    /// Returns the 2-layer cached static-world sun CSM `Depth32Float` texture.
+    /// Returns the 5-layer cached static-world sun CSM `Depth32Float` texture (4 cascades + VM near layer).
     pub fn static_sun_depth_texture(&self) -> &wgpu::Texture {
         &self.static_sun_depth_tex
     }
 
-    /// Returns the 2脳2 512px local light `Depth32Float` atlas texture.
+    /// Returns the 4×4 512px (`2048×2048`) local light `Depth32Float` atlas texture.
     pub fn local_depth_texture(&self) -> &wgpu::Texture {
         &self.local_depth_tex
     }
@@ -297,7 +297,7 @@ impl ShadowSystem {
             actors,
         );
         // Local lights in Source 2 already have baked static shadows in the map lightmap, so
-        // dynamic props + posed actors cast into the 2x2 local atlas without redrawing static world.
+        // dynamic props + posed actors cast into the 4×4 local atlas without redrawing static world.
         self.render_local_atlas(encoder, &[], dynamic_props, actors);
     }
 }

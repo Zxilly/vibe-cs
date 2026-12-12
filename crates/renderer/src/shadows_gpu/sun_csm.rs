@@ -14,7 +14,7 @@ use super::{
     },
     local_shadows::{
         draw_actor_shadow_list, draw_map_shadow_batches, select_dynamic_point_lights,
-        select_local_shadow_lights,
+        select_local_shadow_lights, stabilize_local_selection,
     },
     uniforms::{CSM_RECEIVER_BIAS, LocalShadowSlotState},
 };
@@ -130,15 +130,23 @@ impl ShadowSystem {
                 bytemuck::bytes_of(&pass_u),
             );
         }
+        // Keep inactive cascades clean so quality-tier changes never leave stale redraw flags.
+        for c in active_cascades..MAX_SUN_CASCADES {
+            self.cascades[c].needs_static_redraw = false;
+        }
 
-        // Local 2x2 512px dynamic shadow atlas selection.
+        // Local 4x4 512px (2048x2048) dynamic shadow atlas selection with stable slot pinning.
+        let prev_directional: [i32; MAX_LOCAL_SHADOW_SLOTS] =
+            std::array::from_fn(|i| self.local_slots[i].light_index);
+        let prev_omni = self.omni_light_indices();
         self.local_slots = [LocalShadowSlotState::default(); MAX_LOCAL_SHADOW_SLOTS];
         let local_enabled = input.quality != ShadowQuality::Off && input.enable_local_shadows;
-        let selected_local = if local_enabled && !input.local_lights.is_empty() {
+        let mut selected_local = if local_enabled && !input.local_lights.is_empty() {
             select_local_shadow_lights(input.local_lights, input.camera.eye, input.dynamic_casters)
         } else {
             LocalShadowSelection::default()
         };
+        stabilize_local_selection(&mut selected_local, &prev_directional, prev_omni);
         self.active_local_count = selected_local.directional.len();
         self.write_omni_shadow_passes(queue, &selected_local.omni);
         for (slot, cand) in selected_local.directional.into_iter().enumerate() {

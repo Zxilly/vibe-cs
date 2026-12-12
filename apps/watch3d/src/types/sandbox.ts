@@ -1,0 +1,216 @@
+export interface Vec3 {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export type TeamSide = 'CT' | 'T';
+
+export type CameraPreset = 'stream' | 'sandbox' | 'free';
+
+export type CstvSourcePreset = 'singapore-a' | 'singapore-b' | 'custom' | 'demo';
+
+export type RoundPhase =
+  | 'warmup'
+  | 'freezetime'
+  | 'live'
+  | 'bomb_planted'
+  | 'over'
+  | 'halftime';
+
+export interface SandboxPlayer {
+  id: string;
+  slot: number;
+  steamId?: string;
+  name: string;
+  team: TeamSide;
+  position: Vec3;
+  /** Horizontal facing angle in degrees (Source 2 yaw). */
+  yaw: number;
+  /** Vertical look angle in degrees (Source 2 pitch). */
+  pitch: number;
+  health: number;
+  armor: number;
+  hasHelmet: boolean;
+  hasDefuser: boolean;
+  hasBomb: boolean;
+  alive: boolean;
+  activeWeapon: string;
+  money: number;
+  kills: number;
+  deaths: number;
+  assists: number;
+  /** Remaining flashblind duration in seconds (0 when clear). */
+  flashDuration: number;
+  isScoped: boolean;
+  isDucking: boolean;
+  isPlanting: boolean;
+  isDefusing: boolean;
+  isShooting: boolean;
+  colorIndex?: number;
+}
+
+export type GrenadeType =
+  | 'smoke'
+  | 'he'
+  | 'flash'
+  | 'molotov'
+  | 'incendiary'
+  | 'decoy';
+
+export interface SandboxGrenade {
+  id: string;
+  type: GrenadeType;
+  position: Vec3;
+  velocity?: Vec3;
+  throwerTeam?: TeamSide;
+  throwerName?: string;
+  trail?: Vec3[];
+  detonated?: boolean;
+}
+
+export interface SandboxSmoke {
+  id: string;
+  position: Vec3;
+  radius: number;
+  team?: TeamSide;
+  startTick: number;
+  endTick: number;
+  /** Normalized density 0..1 for bloom/fade-in/fade-out. */
+  opacity: number;
+  color?: string;
+}
+
+export interface SandboxInferno {
+  id: string;
+  positions: Vec3[];
+  startTick: number;
+  endTick: number;
+}
+
+export interface SandboxTracer {
+  id: string;
+  start: Vec3;
+  end: Vec3;
+  team: TeamSide;
+  weapon?: string;
+  tick: number;
+  ttlSec: number;
+}
+
+export type BombState =
+  | 'carried'
+  | 'dropped'
+  | 'planted'
+  | 'defused'
+  | 'exploded';
+
+export interface SandboxBomb {
+  state: BombState;
+  position: Vec3;
+  carrierId?: string;
+  site?: 'A' | 'B';
+  plantedAtTick?: number;
+  fuseTimeRemainingSec?: number;
+  isBeingDefused?: boolean;
+  defuseTimeRemainingSec?: number;
+}
+
+export interface MatchScore {
+  ctScore: number;
+  tScore: number;
+  ctName: string;
+  tName: string;
+  roundNumber: number;
+  roundTimeRemainingSec: number;
+  roundPhase: RoundPhase;
+  mapName?: string;
+}
+
+export interface SandboxKillEvent {
+  id: string;
+  tick: number;
+  attackerName: string;
+  attackerTeam: TeamSide;
+  victimName: string;
+  victimTeam: TeamSide;
+  weapon: string;
+  headshot: boolean;
+}
+
+export interface SandboxFrame {
+  tick: number;
+  tickRate: number;
+  /** Match clock in seconds (monotonic within a demo/broadcast). */
+  matchTimeSec: number;
+  /** Wall-clock capture or server timestamp in ms for sync alignment. */
+  serverTimeMs: number;
+  players: SandboxPlayer[];
+  grenades: SandboxGrenade[];
+  smokes: SandboxSmoke[];
+  infernos: SandboxInferno[];
+  tracers: SandboxTracer[];
+  bomb: SandboxBomb | null;
+  score: MatchScore;
+  killFeed?: SandboxKillEvent[];
+}
+
+export interface MapManifestEntry {
+  id: string;
+  name: string;
+  glbUrl: string;
+  radarUrl?: string;
+  bounds: {
+    min: Vec3;
+    max: Vec3;
+  };
+  defaultRoofCutZ: number;
+  defaultCameraTarget: Vec3;
+  scale?: number;
+}
+
+export interface MapManifest {
+  version: string;
+  generatedAt: string;
+  maps: MapManifestEntry[];
+}
+
+export interface ActiveDutyMapOption {
+  id: string;
+  name: string;
+  shortName: string;
+  defaultRoofCutZ: number;
+}
+
+export const ACTIVE_DUTY_MAPS: readonly ActiveDutyMapOption[] = [
+  { id: 'de_mirage', name: 'Mirage (荒漠迷城)', shortName: 'Mirage', defaultRoofCutZ: 280 },
+  { id: 'de_inferno', name: 'Inferno (炼狱小镇)', shortName: 'Inferno', defaultRoofCutZ: 340 },
+  { id: 'de_nuke', name: 'Nuke (核子危机)', shortName: 'Nuke', defaultRoofCutZ: 180 },
+  { id: 'de_ancient', name: 'Ancient (远古遗迹)', shortName: 'Ancient', defaultRoofCutZ: 260 },
+  { id: 'de_anubis', name: 'Anubis (阿努比斯)', shortName: 'Anubis', defaultRoofCutZ: 260 },
+  { id: 'de_dust2', name: 'Dust II (炙热沙城 II)', shortName: 'Dust II', defaultRoofCutZ: 260 },
+  { id: 'de_train', name: 'Train (列车停放站)', shortName: 'Train', defaultRoofCutZ: 240 },
+] as const;
+
+export const CSTV_SOURCE_PRESETS: Readonly<
+  Record<Exclude<CstvSourcePreset, 'custom' | 'demo'>, { label: string; url: string }>
+> = {
+  'singapore-a': {
+    label: '新加坡 Major A',
+    url: 'https://cstv.fragnet.net/a',
+  },
+  'singapore-b': {
+    label: '新加坡 Major B',
+    url: 'https://cstv.fragnet.net/b',
+  },
+};
+
+export const INITIAL_MATCH_SCORE: MatchScore = {
+  ctScore: 0,
+  tScore: 0,
+  ctName: 'CT',
+  tName: 'T',
+  roundNumber: 1,
+  roundTimeRemainingSec: 115,
+  roundPhase: 'warmup',
+};

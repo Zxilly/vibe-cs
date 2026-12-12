@@ -1,0 +1,215 @@
+import { create } from 'zustand';
+import {
+  ACTIVE_DUTY_MAPS,
+  CSTV_SOURCE_PRESETS,
+  INITIAL_MATCH_SCORE,
+  type CameraPreset,
+  type CstvSourcePreset,
+  type MatchScore,
+  type SandboxFrame,
+} from '../types/sandbox';
+
+export interface WatchStoreState {
+  roomId: string;
+  cstvPreset: CstvSourcePreset;
+  cstvUrl: string;
+  selectedMapId: string;
+  cameraPreset: CameraPreset;
+  roofCutEnabled: boolean;
+  roofCutZ: number;
+  showLabels: boolean;
+  showSightlines: boolean;
+  videoDelaySec: number;
+  syncOffsetMs: number;
+  syncLocked: boolean;
+  isPlaying: boolean;
+  volume: number;
+  isMuted: boolean;
+  bridgeConnected: boolean;
+  bridgeVersion: string | null;
+  matchScore: MatchScore;
+  currentFrame: SandboxFrame | null;
+  statusMessage: string;
+  errorMessage: string | null;
+  localDemoFile: File | null;
+  localVideoFile: File | null;
+  cameraResetNonce: number;
+  connectNonce: number;
+
+  setRoomId: (roomId: string) => void;
+  setCstvPreset: (preset: CstvSourcePreset) => void;
+  setCstvUrl: (url: string) => void;
+  setSelectedMapId: (mapId: string) => void;
+  setCameraPreset: (preset: CameraPreset) => void;
+  setRoofCutEnabled: (enabled: boolean) => void;
+  toggleRoofCut: () => void;
+  setRoofCutZ: (z: number) => void;
+  toggleLabels: () => void;
+  toggleSightlines: () => void;
+  setVideoDelaySec: (delaySec: number) => void;
+  nudgeVideoDelay: (deltaSec: number) => void;
+  setSyncOffsetMs: (offsetMs: number) => void;
+  toggleSyncLock: () => void;
+  setIsPlaying: (playing: boolean) => void;
+  togglePlaying: () => void;
+  setVolume: (volume: number) => void;
+  toggleMuted: () => void;
+  setBridgeStatus: (connected: boolean, version?: string | null) => void;
+  setMatchScore: (score: MatchScore) => void;
+  setCurrentFrame: (frame: SandboxFrame | null) => void;
+  setStatusMessage: (message: string) => void;
+  setErrorMessage: (message: string | null) => void;
+  setLocalDemoFile: (file: File | null) => void;
+  setLocalVideoFile: (file: File | null) => void;
+  requestCameraReset: () => void;
+  requestConnect: () => void;
+}
+
+const MIN_VIDEO_DELAY_SEC = 0;
+const MAX_VIDEO_DELAY_SEC = 180;
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function defaultRoofZForMap(mapId: string): number {
+  return ACTIVE_DUTY_MAPS.find((m) => m.id === mapId)?.defaultRoofCutZ ?? 280;
+}
+
+export const useWatchStore = create<WatchStoreState>((set) => ({
+  roomId: '6657',
+  cstvPreset: 'singapore-a',
+  cstvUrl: CSTV_SOURCE_PRESETS['singapore-a'].url,
+  selectedMapId: 'de_mirage',
+  cameraPreset: 'sandbox',
+  roofCutEnabled: true,
+  roofCutZ: defaultRoofZForMap('de_mirage'),
+  showLabels: true,
+  showSightlines: true,
+  videoDelaySec: 12,
+  syncOffsetMs: 0,
+  syncLocked: true,
+  isPlaying: true,
+  volume: 0.75,
+  isMuted: false,
+  bridgeConnected: false,
+  bridgeVersion: null,
+  matchScore: INITIAL_MATCH_SCORE,
+  currentFrame: null,
+  statusMessage: '就绪 — 选择直播间或 CSTV 源开始 3D 沙盒观赛',
+  errorMessage: null,
+  localDemoFile: null,
+  localVideoFile: null,
+  cameraResetNonce: 0,
+  connectNonce: 0,
+
+  setRoomId: (roomId) => set({ roomId }),
+
+  setCstvPreset: (preset) =>
+    set((state) => {
+      if (preset === 'singapore-a' || preset === 'singapore-b') {
+        return {
+          cstvPreset: preset,
+          cstvUrl: CSTV_SOURCE_PRESETS[preset].url,
+          errorMessage: null,
+        };
+      }
+      return {
+        cstvPreset: preset,
+        cstvUrl: preset === 'custom' ? state.cstvUrl : '',
+        errorMessage: null,
+      };
+    }),
+
+  setCstvUrl: (cstvUrl) => set({ cstvUrl }),
+
+  setSelectedMapId: (selectedMapId) =>
+    set({
+      selectedMapId,
+      roofCutZ: defaultRoofZForMap(selectedMapId),
+    }),
+
+  setCameraPreset: (cameraPreset) => set({ cameraPreset }),
+
+  setRoofCutEnabled: (roofCutEnabled) => set({ roofCutEnabled }),
+
+  toggleRoofCut: () =>
+    set((state) => ({ roofCutEnabled: !state.roofCutEnabled })),
+
+  setRoofCutZ: (roofCutZ) => set({ roofCutZ }),
+
+  toggleLabels: () => set((state) => ({ showLabels: !state.showLabels })),
+
+  toggleSightlines: () =>
+    set((state) => ({ showSightlines: !state.showSightlines })),
+
+  setVideoDelaySec: (delaySec) =>
+    set({
+      videoDelaySec: clamp(Math.round(delaySec * 10) / 10, MIN_VIDEO_DELAY_SEC, MAX_VIDEO_DELAY_SEC),
+    }),
+
+  nudgeVideoDelay: (deltaSec) =>
+    set((state) => ({
+      videoDelaySec: clamp(
+        Math.round((state.videoDelaySec + deltaSec) * 10) / 10,
+        MIN_VIDEO_DELAY_SEC,
+        MAX_VIDEO_DELAY_SEC,
+      ),
+    })),
+
+  setSyncOffsetMs: (syncOffsetMs) => set({ syncOffsetMs }),
+
+  toggleSyncLock: () => set((state) => ({ syncLocked: !state.syncLocked })),
+
+  setIsPlaying: (isPlaying) => set({ isPlaying }),
+
+  togglePlaying: () => set((state) => ({ isPlaying: !state.isPlaying })),
+
+  setVolume: (volume) =>
+    set({
+      volume: clamp(volume, 0, 1),
+      isMuted: volume <= 0,
+    }),
+
+  toggleMuted: () => set((state) => ({ isMuted: !state.isMuted })),
+
+  setBridgeStatus: (bridgeConnected, bridgeVersion = null) =>
+    set({ bridgeConnected, bridgeVersion }),
+
+  setMatchScore: (matchScore) => set({ matchScore }),
+
+  setCurrentFrame: (currentFrame) =>
+    set((state) => ({
+      currentFrame,
+      matchScore: currentFrame ? currentFrame.score : state.matchScore,
+    })),
+
+  setStatusMessage: (statusMessage) => set({ statusMessage }),
+
+  setErrorMessage: (errorMessage) => set({ errorMessage }),
+
+  setLocalDemoFile: (localDemoFile) =>
+    set({
+      localDemoFile,
+      statusMessage: localDemoFile
+        ? `已选择本地 Demo: ${localDemoFile.name}`
+        : '已清除本地 Demo',
+    }),
+
+  setLocalVideoFile: (localVideoFile) =>
+    set({
+      localVideoFile,
+      statusMessage: localVideoFile
+        ? `已选择本地视频: ${localVideoFile.name}`
+        : '已清除本地视频',
+    }),
+
+  requestCameraReset: () =>
+    set((state) => ({ cameraResetNonce: state.cameraResetNonce + 1 })),
+
+  requestConnect: () =>
+    set((state) => ({
+      connectNonce: state.connectNonce + 1,
+      errorMessage: null,
+    })),
+}));

@@ -1,0 +1,235 @@
+import { useEffect, useRef, useState } from 'react';
+import { ControlDock } from './components/ControlDock';
+import { TopBar } from './components/TopBar';
+import { ViewportStage } from './components/ViewportStage';
+import { useWatchStore } from './store/useWatchStore';
+import { getWatch3DBridge } from './types/bridge';
+import type {
+  Watch3DRendererHandle,
+  Watch3DRuntimeFactory,
+  Watch3DStreamControllerHandle,
+} from './types/runtime';
+
+export interface AppProps {
+  /**
+   * Optional runtime adapter injected by downstream renderer (`src/renderer/**`)
+   * and streaming/CSTV/sync modules (`src/cstv/**`, `src/player/**`, `src/sync/**`).
+   */
+  runtime?: Watch3DRuntimeFactory;
+}
+
+export function App({ runtime }: AppProps) {
+  const canvasContainerRef = useRef<HTMLDivElement>(null);
+  const videoRef = useRef<HTMLVideoElement>(null);
+  const rendererRef = useRef<Watch3DRendererHandle | null>(null);
+  const streamRef = useRef<Watch3DStreamControllerHandle | null>(null);
+  const [rendererMounted, setRendererMounted] = useState(false);
+
+  const selectedMapId = useWatchStore((s) => s.selectedMapId);
+  const cameraPreset = useWatchStore((s) => s.cameraPreset);
+  const cameraResetNonce = useWatchStore((s) => s.cameraResetNonce);
+  const roofCutEnabled = useWatchStore((s) => s.roofCutEnabled);
+  const roofCutZ = useWatchStore((s) => s.roofCutZ);
+  const showLabels = useWatchStore((s) => s.showLabels);
+  const showSightlines = useWatchStore((s) => s.showSightlines);
+  const currentFrame = useWatchStore((s) => s.currentFrame);
+  const isPlaying = useWatchStore((s) => s.isPlaying);
+  const volume = useWatchStore((s) => s.volume);
+  const isMuted = useWatchStore((s) => s.isMuted);
+  const videoDelaySec = useWatchStore((s) => s.videoDelaySec);
+  const syncOffsetMs = useWatchStore((s) => s.syncOffsetMs);
+  const syncLocked = useWatchStore((s) => s.syncLocked);
+  const connectNonce = useWatchStore((s) => s.connectNonce);
+  const localDemoFile = useWatchStore((s) => s.localDemoFile);
+  const localVideoFile = useWatchStore((s) => s.localVideoFile);
+
+  // Detect Tampermonkey bridge injection (sync + delayed injection check)
+  useEffect(() => {
+    const syncBridge = () => {
+      const bridge = getWatch3DBridge();
+      useWatchStore.getState().setBridgeStatus(Boolean(bridge), bridge?.version ?? null);
+    };
+
+    syncBridge();
+    const timer = window.setInterval(syncBridge, 1500);
+    return () => window.clearInterval(timer);
+  }, []);
+
+  // Mount Three.js renderer & stream controller when runtime adapters are provided
+  useEffect(() => {
+    const container = canvasContainerRef.current;
+    const video = videoRef.current;
+    if (!container || !video) {
+      return;
+    }
+
+    if (runtime?.mountRenderer) {
+      const handle = runtime.mountRenderer(container, video);
+      rendererRef.current = handle;
+      setRendererMounted(true);
+    }
+
+    if (runtime?.createStreamController) {
+      streamRef.current = runtime.createStreamController(video);
+    }
+
+    return () => {
+      rendererRef.current?.dispose();
+      rendererRef.current = null;
+      setRendererMounted(false);
+
+      streamRef.current?.dispose();
+      streamRef.current = null;
+    };
+  }, [runtime]);
+
+  // Sync store state into mounted renderer
+  useEffect(() => {
+    void rendererRef.current?.setMap(selectedMapId);
+  }, [selectedMapId, rendererMounted]);
+
+  useEffect(() => {
+    rendererRef.current?.setCameraPreset(cameraPreset);
+  }, [cameraPreset, rendererMounted]);
+
+  useEffect(() => {
+    if (cameraResetNonce > 0) {
+      rendererRef.current?.resetCamera();
+    }
+  }, [cameraResetNonce]);
+
+  useEffect(() => {
+    rendererRef.current?.setRoofCut(roofCutEnabled, roofCutZ);
+  }, [roofCutEnabled, roofCutZ, rendererMounted]);
+
+  useEffect(() => {
+    rendererRef.current?.setTacticalVisibility({ showLabels, showSightlines });
+  }, [showLabels, showSightlines, rendererMounted]);
+
+  useEffect(() => {
+    rendererRef.current?.pushFrame(currentFrame);
+  }, [currentFrame, rendererMounted]);
+
+  // Sync playback & audio controls into stream controller / video element
+  useEffect(() => {
+    const video = videoRef.current;
+    if (video) {
+      video.volume = volume;
+      video.muted = isMuted;
+    }
+    streamRef.current?.setVolume(volume, isMuted);
+  }, [volume, isMuted]);
+
+  useEffect(() => {
+    streamRef.current?.setPlaying(isPlaying);
+  }, [isPlaying]);
+
+  useEffect(() => {
+    streamRef.current?.setVideoDelaySec(videoDelaySec);
+  }, [videoDelaySec]);
+
+  useEffect(() => {
+    streamRef.current?.setSyncOffsetMs(syncOffsetMs);
+  }, [syncOffsetMs]);
+
+  useEffect(() => {
+    streamRef.current?.setSyncLocked(syncLocked);
+  }, [syncLocked]);
+
+  // Trigger live connection when user clicks Connect
+  useEffect(() => {
+    if (connectNonce === 0) {
+      return;
+    }
+    const state = useWatchStore.getState();
+    const controller = streamRef.current;
+    if (!controller) {
+      state.setStatusMessage(
+        `已配置目标：斗鱼 ${state.roomId || '未填'} · ${state.cstvUrl || '本地模式'}`,
+      );
+      return;
+    }
+
+    const tasks: Promise<void>[] = [];
+    if (state.roomId) {
+      tasks.push(controller.connectDouyu(state.roomId));
+    }
+    if (state.cstvPreset !== 'demo' && state.cstvUrl) {
+      tasks.push(controller.connectCstv(state.cstvUrl));
+    }
+    void Promise.allSettled(tasks);
+  }, [connectNonce]);
+
+  useEffect(() => {
+    if (localDemoFile) {
+      void streamRef.current?.loadLocalDemo(localDemoFile);
+    }
+  }, [localDemoFile]);
+
+  useEffect(() => {
+    if (localVideoFile) {
+      void streamRef.current?.loadLocalVideo(localVideoFile);
+    }
+  }, [localVideoFile]);
+
+  // Keyboard shortcuts (ignored while typing in inputs/selects)
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+
+      const store = useWatchStore.getState();
+      switch (event.code) {
+        case 'Space':
+          event.preventDefault();
+          store.togglePlaying();
+          break;
+        case 'Digit1':
+          store.setCameraPreset('stream');
+          break;
+        case 'Digit2':
+          store.setCameraPreset('sandbox');
+          break;
+        case 'Digit3':
+          store.setCameraPreset('free');
+          break;
+        case 'KeyR':
+          store.requestCameraReset();
+          break;
+        case 'KeyL':
+          store.toggleLabels();
+          break;
+        case 'KeyC':
+          store.toggleRoofCut();
+          break;
+        default:
+          break;
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  return (
+    <div className="relative h-full w-full overflow-hidden bg-[#05080f]">
+      <ViewportStage
+        canvasContainerRef={canvasContainerRef}
+        videoRef={videoRef}
+        rendererMounted={rendererMounted}
+      />
+      <TopBar />
+      <ControlDock />
+    </div>
+  );
+}
+
+export default App;

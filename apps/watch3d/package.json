@@ -1,0 +1,37 @@
+{
+  "name": "@vibe-cs/watch3d",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "deploy:edgeone": "node scripts/deploy-edgeone.mjs"
+  },
+  "dependencies": {
+    "crypto-js": "4.2.0",
+    "cs2parser": "3.1.1",
+    "hls.js": "1.7.5",
+    "lucide-react": "1.91.0",
+    "mpegts.js": "1.8.2",
+    "postprocessing": "6.39.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "three": "0.187.0",
+    "zustand": "5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@types/crypto-js": "^4.2.2",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@types/three": "0.187.0",
+    "@vitejs/plugin-react": "6.3.1",
+    "tailwindcss": "4.3.5",
+    "typescript": "7.0.2",
+    "vite": "8.4.2",
+    "vite-plugin-monkey": "8.1.1"
+  }
+}

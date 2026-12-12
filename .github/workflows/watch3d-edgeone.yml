@@ -1,0 +1,67 @@
+name: Deploy Watch3D to EdgeOne Makers
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - apps/watch3d/**
+      - .github/workflows/watch3d-edgeone.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: "watch3d-edgeone"
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build and Deploy Watch3D (cs-watch.zxilly.com)
+    runs-on: ubuntu-latest
+    env:
+      EDGEONE_PROJECT_NAME: ${{ vars.WATCH3D_EDGEONE_PROJECT_NAME || 'cs-watch' }}
+      EDGEONE_API_TOKEN: ${{ secrets.EDGEONE_API_TOKEN }}
+    steps:
+      - name: Check EdgeOne configuration
+        run: |
+          test -n "$EDGEONE_PROJECT_NAME"
+          test -n "$EDGEONE_API_TOKEN"
+
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: 12
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: apps/watch3d/pnpm-lock.yaml
+
+      - name: Install Watch3D dependencies
+        working-directory: apps/watch3d
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck Watch3D
+        working-directory: apps/watch3d
+        run: pnpm typecheck
+
+      - name: Build Watch3D static bundle
+        working-directory: apps/watch3d
+        run: pnpm build
+
+      - name: Build Tampermonkey bridge userscript (if configured)
+        working-directory: apps/watch3d
+        run: |
+          if node -e "const pkg = require('./package.json'); process.exit(pkg.scripts && pkg.scripts['build:userscript'] ? 0 : 1)"; then
+            pnpm run build:userscript
+          fi
+
+      - name: Deploy to Tencent Cloud EdgeOne Makers (cs-watch.zxilly.com)
+        working-directory: apps/watch3d
+        run: node scripts/deploy-edgeone.mjs

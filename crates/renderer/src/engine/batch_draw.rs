@@ -1,4 +1,8 @@
 //! Shared map batch-list draw helper: binds the shared groups and mega VB/IB once per list.
+//!
+//! Supports CS2 Render Graph item #14 (`csgo_static_overlay:36f91c8e`, `client.dll` RVAs
+//! `0x11ded91` / `0x11f28d3`): static world overlays (`batch.overlay == true`) can be drawn
+//! as a standalone pass after `#13` static opaque and before `#15` sky occluder.
 
 use crate::{
     map_gpu::{DrawBucket, GpuBatch, is_opaque_or_cutout_bucket},
@@ -6,6 +10,32 @@ use crate::{
 };
 
 use super::render_pass::BatchFilter;
+
+/// Returns whether a batch belongs to CS2's standalone `#14` static world overlay layer
+/// (`csgo_static_overlay:36f91c8e`: `overlay = true`, `NoZPrepass = true`).
+#[inline]
+#[allow(dead_code)]
+pub(crate) fn is_static_world_overlay_batch(batch: &GpuBatch) -> bool {
+    batch.overlay && is_opaque_or_cutout_bucket(batch.material.bucket)
+}
+
+/// Returns `true` when `batches` contains at least one `#14` static world overlay batch.
+#[must_use]
+#[allow(dead_code)]
+pub(crate) fn has_static_world_overlays(batches: &[GpuBatch]) -> bool {
+    batches.iter().any(is_static_world_overlay_batch)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[allow(dead_code)]
+enum OverlayMode {
+    /// Existing combined behavior (used by `draw_extended_batch_list`).
+    IncludeAll,
+    /// Exclude `#14` static world overlays so `#13` static opaque draws cleanly without interleaving.
+    ExcludeStaticOverlays,
+    /// Draw ONLY `#14` static world overlays in a dedicated pass (`C 11ded91, 11f28d3`).
+    StaticOverlaysOnly,
+}
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_extended_batch_list<'a>(
@@ -18,31 +48,128 @@ pub(super) fn draw_extended_batch_list<'a>(
     visibility: Option<&'a [BatchVisibilityResult]>,
     filter: BatchFilter,
 ) {
+    draw_batch_list_with_overlay_mode(
+        pass,
+        pipelines,
+        frame_bg,
+        lighting_bg,
+        shadow_bg,
+        batches,
+        visibility,
+        filter,
+        OverlayMode::IncludeAll,
+    );
+}
+
+/// Draws `#13` opaque/cutout world geometry while excluding `#14` static world overlays so they
+/// can be submitted in their own standalone pass via [`draw_static_world_overlays`].
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) fn draw_opaque_without_overlays<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    pipelines: &'a MapFullSampledPipelines,
+    frame_bg: &'a wgpu::BindGroup,
+    lighting_bg: &'a wgpu::BindGroup,
+    shadow_bg: &'a wgpu::BindGroup,
+    batches: &'a [GpuBatch],
+    visibility: Option<&'a [BatchVisibilityResult]>,
+    prepassed: bool,
+) {
+    let filter = if prepassed {
+        BatchFilter::OpaqueAndCutoutPrepassed
+    } else {
+        BatchFilter::OpaqueAndCutout
+    };
+    draw_batch_list_with_overlay_mode(
+        pass,
+        pipelines,
+        frame_bg,
+        lighting_bg,
+        shadow_bg,
+        batches,
+        visibility,
+        filter,
+        OverlayMode::ExcludeStaticOverlays,
+    );
+}
+
+/// Draws CS2's standalone `#14` static world overlay layer (`csgo_static_overlay:36f91c8e`,
+/// `client.dll` RVAs `0x11ded91` / `0x11f28d3`) using dedicated overlay pipelines.
+#[allow(clippy::too_many_arguments, dead_code)]
+pub(crate) fn draw_static_world_overlays<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    pipelines: &'a MapFullSampledPipelines,
+    frame_bg: &'a wgpu::BindGroup,
+    lighting_bg: &'a wgpu::BindGroup,
+    shadow_bg: &'a wgpu::BindGroup,
+    batches: &'a [GpuBatch],
+    visibility: Option<&'a [BatchVisibilityResult]>,
+) {
+    draw_batch_list_with_overlay_mode(
+        pass,
+        pipelines,
+        frame_bg,
+        lighting_bg,
+        shadow_bg,
+        batches,
+        visibility,
+        BatchFilter::OpaqueAndCutout,
+        OverlayMode::StaticOverlaysOnly,
+    );
+}
+
+fn include_batch_for_mode(
+    bucket: ExtendedDrawBucket,
+    overlay: bool,
+    filter: BatchFilter,
+    mode: OverlayMode,
+) -> bool {
+    let base_include = match filter {
+        BatchFilter::All => true,
+        BatchFilter::OpaqueDepthPrepass => {
+            // A2C cutouts drop MSAA samples by coverage in the colour pass; a coverage-less
+            // prepass would leave those samples at prepass depth with clear colour, so they
+            // write their own depth in the (depth-writing) A2C colour pipelines instead.
+            !overlay
+                && is_opaque_or_cutout_bucket(bucket)
+                && !matches!(bucket, ExtendedDrawBucket::CutoutA2CFront | ExtendedDrawBucket::CutoutA2CDouble)
+        }
+        BatchFilter::OpaqueAndCutout | BatchFilter::OpaqueAndCutoutPrepassed => {
+            is_opaque_or_cutout_bucket(bucket)
+        }
+        BatchFilter::WaterOnly => bucket == ExtendedDrawBucket::Water,
+        BatchFilter::TransparentNonWater => {
+            !is_opaque_or_cutout_bucket(bucket) && bucket != ExtendedDrawBucket::Water
+        }
+    };
+    if !base_include {
+        return false;
+    }
+    match mode {
+        OverlayMode::IncludeAll => true,
+        OverlayMode::ExcludeStaticOverlays => !overlay,
+        OverlayMode::StaticOverlaysOnly => overlay,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_batch_list_with_overlay_mode<'a>(
+    pass: &mut wgpu::RenderPass<'a>,
+    pipelines: &'a MapFullSampledPipelines,
+    frame_bg: &'a wgpu::BindGroup,
+    lighting_bg: &'a wgpu::BindGroup,
+    shadow_bg: &'a wgpu::BindGroup,
+    batches: &'a [GpuBatch],
+    visibility: Option<&'a [BatchVisibilityResult]>,
+    filter: BatchFilter,
+    mode: OverlayMode,
+) {
     let mut current_pipeline = None;
     let mut shared_groups_bound = false;
     let mut bound_vb: Option<&wgpu::Buffer> = None;
     let mut bound_ib: Option<&wgpu::Buffer> = None;
     for batch in batches {
         let bucket = batch.material.bucket;
-        let include = match filter {
-            BatchFilter::All => true,
-            BatchFilter::OpaqueDepthPrepass => {
-                // A2C cutouts drop MSAA samples by coverage in the colour pass; a coverage-less
-                // prepass would leave those samples at prepass depth with clear colour, so they
-                // write their own depth in the (depth-writing) A2C colour pipelines instead.
-                !batch.overlay
-                    && is_opaque_or_cutout_bucket(bucket)
-                    && !matches!(bucket, ExtendedDrawBucket::CutoutA2CFront | ExtendedDrawBucket::CutoutA2CDouble)
-            }
-            BatchFilter::OpaqueAndCutout | BatchFilter::OpaqueAndCutoutPrepassed => {
-                is_opaque_or_cutout_bucket(bucket)
-            }
-            BatchFilter::WaterOnly => bucket == ExtendedDrawBucket::Water,
-            BatchFilter::TransparentNonWater => {
-                !is_opaque_or_cutout_bucket(bucket) && bucket != ExtendedDrawBucket::Water
-            }
-        };
-        if !include {
+        if !include_batch_for_mode(bucket, batch.overlay, filter, mode) {
             continue;
         }
         let vis_entry = visibility.and_then(|v| v.get(batch.batch_index));
@@ -137,6 +264,53 @@ pub(super) fn draw_extended_batch_list<'a>(
                 batch.base_vertex,
                 0..1,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn static_world_overlay_partition_is_disjoint_and_complete() {
+        let buckets = [
+            ExtendedDrawBucket::Standard(DrawBucket::OpaqueFront),
+            ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble),
+            ExtendedDrawBucket::Standard(DrawBucket::CutoutFront),
+            ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble),
+            ExtendedDrawBucket::CutoutA2CFront,
+            ExtendedDrawBucket::CutoutA2CDouble,
+            ExtendedDrawBucket::Water,
+            ExtendedDrawBucket::Glass,
+            ExtendedDrawBucket::Standard(DrawBucket::Blend),
+        ];
+        for bucket in buckets {
+            for overlay in [false, true] {
+                let combined = include_batch_for_mode(
+                    bucket,
+                    overlay,
+                    BatchFilter::OpaqueAndCutout,
+                    OverlayMode::IncludeAll,
+                );
+                let without = include_batch_for_mode(
+                    bucket,
+                    overlay,
+                    BatchFilter::OpaqueAndCutout,
+                    OverlayMode::ExcludeStaticOverlays,
+                );
+                let only = include_batch_for_mode(
+                    bucket,
+                    overlay,
+                    BatchFilter::OpaqueAndCutout,
+                    OverlayMode::StaticOverlaysOnly,
+                );
+                assert_eq!(combined, without || only, "partition must cover all opaque/cutout");
+                assert!(!(without && only), "partition must be disjoint");
+                if overlay && is_opaque_or_cutout_bucket(bucket) {
+                    assert!(only && !without);
+                }
+            }
         }
     }
 }

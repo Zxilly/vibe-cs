@@ -32,6 +32,8 @@ pub mod shadows_gpu;
 pub mod smoke_gpu;
 pub mod upscaler_vk;
 pub mod viewmodel_gpu;
+pub mod volumetric_fog_gpu;
+pub mod water_hooks_gpu;
 pub mod win32_surface;
 
 pub use camera::{

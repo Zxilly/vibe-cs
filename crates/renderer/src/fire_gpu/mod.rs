@@ -23,6 +23,7 @@ mod emit_perimeter;
 mod emit_soot;
 mod gpu_types;
 mod heat_haze;
+mod inferno_influence;
 mod math;
 mod pipeline;
 mod render;
@@ -46,6 +47,7 @@ use gpu_types::{
     FireBatch, FireBloomSmokeUniforms, FireFrameUniforms, FireSpriteVertex, InfernoFieldUniforms,
 };
 use heat_haze::FireHeatHaze;
+use inferno_influence::InfernoInfluencePipelines;
 use pipeline::FirePipelines;
 use types::{
     ActiveFireField, FIRE_SHEET_COUNT, FireSequencePool, MAX_ACTIVE_FIRE_FIELDS,
@@ -60,6 +62,7 @@ pub use types::{
 pub struct GroundFireSystem {
     pipelines: FirePipelines,
     heat_haze: FireHeatHaze,
+    inferno_influence: InfernoInfluencePipelines,
     sheet_bgs: Vec<wgpu::BindGroup>,
     seq_pool: FireSequencePool,
     edge_template: Option<NativeFireTemplate>,
@@ -83,6 +86,7 @@ pub struct GroundFireSystem {
     cpu_indices: Vec<u32>,
     batches: Vec<FireBatch>,
     prepared_frame_bg: Option<wgpu::BindGroup>,
+    prepared_inferno_upscale_bg: Option<wgpu::BindGroup>,
 }
 
 impl std::fmt::Debug for GroundFireSystem {
@@ -299,6 +303,11 @@ impl GroundFireSystem {
 
         Self {
             heat_haze: FireHeatHaze::new(gpu, pipelines.samples),
+            inferno_influence: InfernoInfluencePipelines::new(
+                gpu,
+                &pipelines.field_bgl,
+                pipelines.samples,
+            ),
             pipelines,
             sheet_bgs,
             seq_pool,
@@ -321,6 +330,7 @@ impl GroundFireSystem {
             cpu_indices: Vec::with_capacity(4608),
             batches: Vec::with_capacity(FIRE_SHEET_COUNT * 2),
             prepared_frame_bg: None,
+            prepared_inferno_upscale_bg: None,
         }
     }
 

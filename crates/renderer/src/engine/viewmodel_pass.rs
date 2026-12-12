@@ -5,7 +5,7 @@ use crate::{pipelines::HDR_FORMAT, post_gpu::SaoLayer};
 use super::{
     NativeSceneEngine,
     targets::resolve_msaa_depth,
-    types::{ApertureRect, ModelRef},
+    types::{ApertureRect, ModelRef, RenderQuality},
 };
 
 impl NativeSceneEngine {
@@ -95,6 +95,164 @@ impl NativeSceneEngine {
             });
             pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
             pass.set_scissor_rect(x, y, w, h);
+            session.combat_fx.render_pov_overlay(&mut pass);
+        }
+    }
+
+    /// CS2 #32-#33: Post-smoke forward translucency & glass on 1x `resolve_hdr_view` + read-only
+    /// 1x resolved depth (`targets.sampled_depth_view()`), so foreground glass is not over-attenuated
+    /// by volumetric smoke behind it.
+    pub(super) fn encode_post_smoke_translucency(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        viewport_id: &str,
+        aperture: ApertureRect,
+    ) {
+        let Some(map) = &self.map else {
+            return;
+        };
+        let session = self.sessions.get(viewport_id).expect("session exists");
+        let targets = session
+            .targets
+            .as_ref()
+            .expect("offscreen targets initialized");
+        let map_variant_1x = self.pipelines.map_full.variant(1);
+        let shadow_bg = self.shadows.bind_group();
+        let world_vis_ranges = map.visibility.last_results();
+
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hdr-post-smoke-translucent-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &targets.resolve_hdr_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: targets.sampled_depth_view(),
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_viewport(
+            aperture.vp_x as f32,
+            aperture.vp_y as f32,
+            aperture.vp_w as f32,
+            aperture.vp_h as f32,
+            0.0,
+            1.0,
+        );
+        pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
+
+        // Hook #32 (@neon-actors-decals): `session.decals.render_translucent(&mut pass)` runs here.
+        // #33 Forward translucency and glass AFTER volumetric smoke.
+        super::render_pass::draw_extended_batch_list(
+            &mut pass,
+            map_variant_1x,
+            &map.frame_bg,
+            &map.lighting.lighting_bg,
+            shadow_bg,
+            &map.world_batches,
+            Some(world_vis_ranges),
+            super::render_pass::BatchFilter::TransparentNonWater,
+        );
+        for prop in &map.dynamic_props {
+            if prop.visible {
+                super::render_pass::draw_extended_batch_list(
+                    &mut pass,
+                    map_variant_1x,
+                    &map.frame_bg,
+                    &map.lighting.lighting_bg,
+                    shadow_bg,
+                    &prop.batches,
+                    None,
+                    super::render_pass::BatchFilter::TransparentNonWater,
+                );
+            }
+        }
+    }
+
+    /// CS2 #39: Isolated quarter-res effects-bloom & fire reactive mask AFTER smoke volume and
+    /// 1P viewmodel, routing 1P viewmodel muzzle/HE sprites into the isolated effects-bloom target.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_isolated_effects_bloom(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        viewport_id: &str,
+        aperture: ApertureRect,
+        render_w: u32,
+        render_h: u32,
+        samples: u32,
+        quality: RenderQuality,
+        is_pov: bool,
+    ) {
+        let session = self.sessions.get(viewport_id).expect("session exists");
+        let targets = session
+            .targets
+            .as_ref()
+            .expect("offscreen targets initialized");
+        let has_fire_reactive = (quality.bloom_enabled || quality.temporal_upscaler_active())
+            && !session.fire_system.particles().is_empty();
+        let ambient_bloom = self
+            .map
+            .as_ref()
+            .and_then(|map| map.ambient_particles.as_ref())
+            .filter(|particles| quality.bloom_enabled && particles.has_effects_bloom());
+        let has_pov_bloom =
+            quality.bloom_enabled && is_pov && session.combat_fx.has_pov_overlay();
+        if !has_fire_reactive && ambient_bloom.is_none() && !has_pov_bloom {
+            return;
+        }
+
+        let (fb_w, fb_h) = (targets.fire_bloom_width, targets.fire_bloom_height);
+        let (scale_x, scale_y) = (fb_w as f32 / render_w as f32, fb_h as f32 / render_h as f32);
+        let bvp_x = (aperture.vp_x as f32 * scale_x).floor() as u32;
+        let bvp_y = (aperture.vp_y as f32 * scale_y).floor() as u32;
+        let bvp_w = ((aperture.vp_w as f32 * scale_x).round() as u32)
+            .clamp(1, fb_w.saturating_sub(bvp_x).max(1));
+        let bvp_h = ((aperture.vp_h as f32 * scale_y).round() as u32)
+            .clamp(1, fb_h.saturating_sub(bvp_y).max(1));
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hdr-fire-bloom-isolated-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &targets.fire_bloom_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: None,
+            ..Default::default()
+        });
+        pass.set_viewport(bvp_x as f32, bvp_y as f32, bvp_w as f32, bvp_h as f32, 0.0, 1.0);
+        pass.set_scissor_rect(bvp_x, bvp_y, bvp_w, bvp_h);
+        if has_fire_reactive {
+            session.fire_system.render_bloom_isolated(&mut pass);
+        }
+        if let Some(particles) = ambient_bloom {
+            let x = aperture.vp_w as f32 / bvp_w as f32;
+            let y = aperture.vp_h as f32 / bvp_h as f32;
+            particles.render_effects_bloom(
+                &self.gpu.device,
+                &mut pass,
+                &self.pipelines.map_full,
+                samples,
+                &targets.depth_view,
+                [
+                    x,
+                    y,
+                    aperture.vp_x as f32 - bvp_x as f32 * x,
+                    aperture.vp_y as f32 - bvp_y as f32 * y,
+                ],
+            );
+        }
+        if has_pov_bloom {
             session.combat_fx.render_pov_overlay(&mut pass);
         }
     }

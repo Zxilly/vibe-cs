@@ -11,6 +11,7 @@ mod cosmetics;
 mod decals_stage;
 mod batch_draw;
 mod depth_prepass;
+mod depth_pyramid;
 mod karis_resolve;
 mod lifecycle;
 mod mount_select;
@@ -412,14 +413,12 @@ impl NativeSceneEngine {
                 &shadow_cosmetic_draws,
                 &draw_prep,
             );
-            self.encode_transparent_and_fire_bloom(
+            self.encode_water_and_pre_smoke_vfx(
                 &mut encoder,
                 viewport_id,
                 aperture,
-                render_w,
-                render_h,
                 samples,
-                quality,
+                run_depth_prepass,
                 world_vis_ranges,
                 &shadow_cosmetic_draws,
                 &draw_prep,

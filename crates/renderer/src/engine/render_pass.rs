@@ -27,8 +27,9 @@ pub(super) enum BatchFilter {
 }
 
 impl NativeSceneEngine {
-    /// Encodes Pass 1 (sky backdrop + 3D sky),
-    /// Pass 2 (opaque/cutout world + props + ropes + decals + actors), and Pass 2b (depth resolve + water copy).
+    /// Encodes CS2 passes #6 (depth prepass), #7 (Hi-Z depth pyramid), #8 (early inferno influence),
+    /// #10-#11 (world SAO + AO proxy), #13/#16 (static opaque + sky), #17 (main-world ropes with AO),
+    /// #20 (opaque actors), #22 (dynamic world decals after actors), #21 (depth resolve), and #24 (water copies).
     #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_shadow_and_opaque_passes<'a>(
         &'a self,
@@ -62,98 +63,47 @@ impl NativeSceneEngine {
             .as_ref()
             .unwrap_or(&targets.resolve_hdr_view);
 
-        // Pass 1: HDR 2D Sky Backdrop + 3D Skybox + 3D Skybox Effects.
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hdr-sky-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: hdr_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.08,
-                            g: 0.10,
-                            b: 0.13,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &targets.depth_view,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: None,
-                }),
-                ..Default::default()
-            });
-            pass.set_viewport(
-                aperture.vp_x as f32,
-                aperture.vp_y as f32,
-                aperture.vp_w as f32,
-                aperture.vp_h as f32,
-                0.0,
-                1.0,
-            );
-            pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
-
-            if let Some(map) = &self.map {
-                pass.set_pipeline(&prim_variant.sky);
-                pass.set_bind_group(0, &map.sky_bg, &[]);
-                pass.draw(0..3, 0..1);
-
-                // VXVS sky-cluster PVS: skip 3D skybox geometry, ropes and effects when no sky is visible.
-                let sky_visible = map.visibility.sky_visible();
-                if sky_visible && !map.sky_batches.is_empty() {
-                    draw_extended_batch_list(
-                        &mut pass,
-                        map_variant,
-                        &map.sky_frame_bg,
-                        &map.lighting.sky_lighting_bg,
-                        shadow_bg,
-                        &map.sky_batches,
-                        None,
-                        BatchFilter::All,
-                    );
-                    // Sky frame + lighting groups are still bound from the batch list.
-                    if let Some(ropes) = &map.sky_ambient_ropes {
-                        pass.set_pipeline(&map_variant.ambient_ropes);
-                        pass.set_bind_group(2, &ropes.bind_group, &[]);
-                        pass.set_bind_group(1, &map.lighting.sky_lighting_bg, &[]);
-                        pass.set_bind_group(3, shadow_bg, &[]);
-                        pass.set_vertex_buffer(0, ropes.vertex_buf.slice(..));
-                        pass.set_index_buffer(ropes.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                        pass.draw_indexed(0..ropes.index_count, 0, 0..1);
-                    }
-                }
-
-                for layer in map.sky_effects.layers.iter().filter(|_| sky_visible) {
-                    let pipe = match (layer.additive, layer.depth_test) {
-                        (true, true) => &map_variant.sky_effect_additive,
-                        (true, false) => &map_variant.sky_effect_additive_no_depth,
-                        (false, true) => &map_variant.sky_effect_translucent,
-                        (false, false) => &map_variant.sky_effect_translucent_no_depth,
-                    };
-                    pass.set_pipeline(pipe);
-                    pass.set_bind_group(1, &layer.bind_group, &[]);
-                    pass.set_vertex_buffer(0, layer.vertex_buf.slice(..));
-                    pass.set_index_buffer(layer.index_buf.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..layer.index_count, 0, 0..1);
-                }
-            }
-        }
-
+        // #6 Depth prepass, #7 GPU Hi-Z depth pyramid (`depth_pyramid_cs:c120ced0`), and
+        // #8 early inferno influence (`inferno:7acbf73d`) run before color/sky passes.
+        // Hook #12 (@neon-actors-decals): `FirstPersonLegsPass::render_prepass` runs here when POV legs are queued.
         if run_depth_prepass {
             self.encode_opaque_depth(
                 encoder, targets, aperture, samples, world_vis_ranges, shadow_cosmetic_draws,
             );
+            targets.depth_pyramid.encode(encoder);
+            if session.fire_system.has_inferno_fields() {
+                let (iw, ih) = (targets.inferno_influence_width, targets.inferno_influence_height);
+                let sx = iw as f32 / render_w as f32;
+                let sy = ih as f32 / render_h as f32;
+                let ix = (aperture.vp_x as f32 * sx).floor() as u32;
+                let iy = (aperture.vp_y as f32 * sy).floor() as u32;
+                let i_w = ((aperture.vp_w as f32 * sx).round() as u32)
+                    .clamp(1, iw.saturating_sub(ix).max(1));
+                let i_h = ((aperture.vp_h as f32 * sy).round() as u32)
+                    .clamp(1, ih.saturating_sub(iy).max(1));
+                session.fire_system.encode_inferno_influence(
+                    &self.gpu.device,
+                    encoder,
+                    &targets.depth_view,
+                    samples > 1,
+                    Some(session.smoke_system.noise_3d_view()),
+                    &targets.inferno_influence_view,
+                    (ix, iy, i_w, i_h),
+                );
+            }
         }
+        // Hook #9 (@astra-shadows): `ParticleShadowSystem::encode` -> `ShadowSystem::bind_group_with_ao_proxy_and_particle`.
+        // #10-#11 World SAO + AO proxy.
         let opaque_lighting_bg = session.post.run_sao(encoder, SaoLayer::World).unwrap_or(shadow_bg);
 
-        // Pass 2: Opaque/Cutout Main World + Dynamic Props + Ropes + Decals + Opaque Actors.
+        // #16 Sky pass (2D backdrop + 3D skybox + sky ropes without world AO + sky effects).
+        // Uses dedicated `targets.sky_depth_view` so #6 prepass `targets.depth_view` is preserved.
+        // Hook #15 (@astra-post-refract): once `SkyOccluderPass` (preserve/slam/restore) and 2D sky
+        // `LessEqual` are wired by @verifier, move `encode_sky_pass` between #13 static opaque and #17 ropes.
+        self.encode_sky_pass(encoder, targets, hdr_view, aperture, samples, shadow_bg);
+
+        // #13 Static Opaque + Dynamic Props, #8 Inferno Upscale, #17 Main-World Ropes (with AO),
+        // #20 Opaque Characters, and #22 Dynamic World Decals (after characters).
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hdr-opaque-world-pass"),
@@ -196,6 +146,7 @@ impl NativeSceneEngine {
                 BatchFilter::OpaqueAndCutout
             };
             if let Some(map) = &self.map {
+                // #13 Static opaque/cutout world + dynamic props.
                 draw_extended_batch_list(
                     &mut pass,
                     map_variant,
@@ -220,21 +171,26 @@ impl NativeSceneEngine {
                         );
                     }
                 }
+                // #8 Early inferno ground influence upscale onto opaque world before characters.
+                if run_depth_prepass && session.fire_system.has_inferno_fields() {
+                    session.fire_system.render_inferno_upscale(&mut pass);
+                }
+                // #17 Main-world cables/ropes: bind `opaque_lighting_bg` (real SAO + AO proxy).
                 if let Some(ropes) = &map.ambient_ropes {
                     pass.set_pipeline(&map_variant.ambient_ropes);
                     pass.set_bind_group(2, &ropes.bind_group, &[]);
                     pass.set_bind_group(1, &map.lighting.lighting_bg, &[]);
-                    pass.set_bind_group(3, shadow_bg, &[]);
+                    pass.set_bind_group(3, opaque_lighting_bg, &[]);
                     pass.set_vertex_buffer(0, ropes.vertex_buf.slice(..));
                     pass.set_index_buffer(ropes.index_buf.slice(..), wgpu::IndexFormat::Uint32);
                     pass.draw_indexed(0..ropes.index_count, 0, 0..1);
                 }
             }
 
-            // Persistent round-scoped POM decals (bullet holes, blood, scorches).
-            session.decals.render(&mut pass);
+            // Hook #18 (@astra-post-refract): `OpaqueRefractPass::encode`.
+            // Hook #19 (@neon-actors-decals): `CharacterDecalProjector::encode_projection` + `encode_generate_normals`.
 
-            // Opaque & cutout skinned operators, weapons, holsters, dropped weapons, C4.
+            // #20 Opaque & cutout skinned operators, weapons, holsters, dropped weapons, C4.
             if !shadow_cosmetic_draws.is_empty() {
                 draw_cosmetic_actors(
                     &mut pass,
@@ -258,12 +214,16 @@ impl NativeSceneEngine {
             }
 
             // Depth-writing combat FX meshes (casings, mags, grenades, debris) belong to the
-            // opaque pass so Pass 3 can attach scene depth read-only.
+            // opaque pass so downstream translucent passes can attach scene depth read-only.
             session.combat_fx.render_opaque_meshes(&mut pass);
+
+            // #22 Dynamic world decals (bullet holes, blood, scorches) AFTER character forward (#20).
+            // Hook #22 (@neon-actors-decals): switch to `session.decals.render_opaque(&mut pass)` once split lands.
+            session.decals.render(&mut pass);
         }
 
-        // Pass 2b: MSAA depth resolve (for smoke/fire/FX soft depth) + opaque water copies.
-        // At 1x those passes sample `depth_view` directly; no full-res depth copy.
+        // #21 MSAA depth resolve (for smoke/fire/FX/post-smoke translucency soft depth).
+        // Hook #21 (@neon-actors-decals): `DepthNormalReconstructor::encode_linear_depth` + `encode_normals`.
         if let Some(resolved_depth_view) = &targets.resolved_depth_view {
             resolve_msaa_depth(
                 encoder,
@@ -274,7 +234,7 @@ impl NativeSceneEngine {
             );
         }
 
-        // Water and inferno heat haze sample the opaque scene copy.
+        // #24 Water and inferno heat haze sample the opaque scene copy.
         let needs_opaque_copy = has_water || session.fire_system.has_heat_haze();
         if needs_opaque_copy {
             targets.resolve_msaa_hdr(encoder);
@@ -310,6 +270,101 @@ impl NativeSceneEngine {
             });
             pass.set_bind_group(0, &targets.depth_copy_bg, &[]);
             pass.draw(0..3, 0..1);
+        }
+    }
+
+    /// Encodes CS2 #16: 2D sky backdrop + PVS-gated 3D skybox + sky ropes (no world AO) + sky effects.
+    #[allow(clippy::too_many_arguments)]
+    fn encode_sky_pass<'a>(
+        &'a self,
+        encoder: &mut wgpu::CommandEncoder,
+        targets: &'a super::targets::OffscreenTargets,
+        hdr_view: &'a wgpu::TextureView,
+        aperture: ApertureRect,
+        samples: u32,
+        shadow_bg: &'a wgpu::BindGroup,
+    ) {
+        let map_variant = self.pipelines.map_full.variant(samples);
+        let prim_variant = self.pipelines.variant(samples);
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("hdr-sky-pass"),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: hdr_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.08,
+                        g: 0.10,
+                        b: 0.13,
+                        a: 1.0,
+                    }),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &targets.sky_depth_view,
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(1.0),
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: None,
+            }),
+            ..Default::default()
+        });
+        pass.set_viewport(
+            aperture.vp_x as f32,
+            aperture.vp_y as f32,
+            aperture.vp_w as f32,
+            aperture.vp_h as f32,
+            0.0,
+            1.0,
+        );
+        pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
+
+        if let Some(map) = &self.map {
+            pass.set_pipeline(&prim_variant.sky);
+            pass.set_bind_group(0, &map.sky_bg, &[]);
+            pass.draw(0..3, 0..1);
+
+            // VXVS sky-cluster PVS: skip 3D skybox geometry, ropes and effects when no sky is visible.
+            let sky_visible = map.visibility.sky_visible();
+            if sky_visible && !map.sky_batches.is_empty() {
+                draw_extended_batch_list(
+                    &mut pass,
+                    map_variant,
+                    &map.sky_frame_bg,
+                    &map.lighting.sky_lighting_bg,
+                    shadow_bg,
+                    &map.sky_batches,
+                    None,
+                    BatchFilter::All,
+                );
+                // Sky ropes stay on `shadow_bg` (sky lighting without main-world SAO / AO proxy).
+                if let Some(ropes) = &map.sky_ambient_ropes {
+                    pass.set_pipeline(&map_variant.ambient_ropes);
+                    pass.set_bind_group(2, &ropes.bind_group, &[]);
+                    pass.set_bind_group(1, &map.lighting.sky_lighting_bg, &[]);
+                    pass.set_bind_group(3, shadow_bg, &[]);
+                    pass.set_vertex_buffer(0, ropes.vertex_buf.slice(..));
+                    pass.set_index_buffer(ropes.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..ropes.index_count, 0, 0..1);
+                }
+            }
+
+            for layer in map.sky_effects.layers.iter().filter(|_| sky_visible) {
+                let pipe = match (layer.additive, layer.depth_test) {
+                    (true, true) => &map_variant.sky_effect_additive,
+                    (true, false) => &map_variant.sky_effect_additive_no_depth,
+                    (false, true) => &map_variant.sky_effect_translucent,
+                    (false, false) => &map_variant.sky_effect_translucent_no_depth,
+                };
+                pass.set_pipeline(pipe);
+                pass.set_bind_group(1, &layer.bind_group, &[]);
+                pass.set_vertex_buffer(0, layer.vertex_buf.slice(..));
+                pass.set_index_buffer(layer.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..layer.index_count, 0, 0..1);
+            }
         }
     }
 }

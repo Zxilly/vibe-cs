@@ -5,7 +5,9 @@ use crate::{
     post_gpu::PostProcessStack,
 };
 
-use super::{karis_resolve::KarisResolve, viewmodel_pass::ViewmodelComposite};
+use super::{
+    depth_pyramid::DepthPyramidPass, karis_resolve::KarisResolve, viewmodel_pass::ViewmodelComposite,
+};
 
 pub(super) struct ViewmodelMsaaTargets {
     pub(super) hdr_view: wgpu::TextureView,
@@ -30,7 +32,18 @@ pub(super) struct OffscreenTargets {
     pub(super) opaque_color_tex: wgpu::Texture,
     pub(super) opaque_color_view: wgpu::TextureView,
     pub(super) opaque_depth_view: wgpu::TextureView,
+    /// Retained for `#15` `SkyOccluderPass::preserve_depth` / `restore_depth`.
+    #[allow(dead_code)]
+    pub(super) depth_tex: wgpu::Texture,
     pub(super) depth_view: wgpu::TextureView,
+    /// Dedicated depth attachment for 3D skybox geometry so `#6` prepass depth is never clobbered.
+    pub(super) sky_depth_view: wgpu::TextureView,
+    /// GPU Hi-Z depth pyramid (`depth_pyramid_cs:c120ced0`, audit #7) built right after depth prepass.
+    pub(super) depth_pyramid: DepthPyramidPass,
+    /// Half-resolution early inferno influence surface (`inferno:7acbf73d`, audit #8).
+    pub(super) inferno_influence_width: u32,
+    pub(super) inferno_influence_height: u32,
+    pub(super) inferno_influence_view: wgpu::TextureView,
     /// Single-sample depth resolve (MSAA only); see [`OffscreenTargets::sampled_depth_view`].
     pub(super) resolved_depth_view: Option<wgpu::TextureView>,
     pub(super) vm_depth_view: wgpu::TextureView,
@@ -178,11 +191,49 @@ pub(super) fn create_offscreen_targets(
         dimension: wgpu::TextureDimension::D2,
         format: DEPTH_FORMAT,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::TEXTURE_BINDING,
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_SRC
+            | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
         texture_binding_view_dimension: None,
     });
     let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
+
+    let sky_depth_view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("sky-depth"),
+            size: render_size,
+            mip_level_count: 1,
+            sample_count,
+            dimension: wgpu::TextureDimension::D2,
+            format: DEPTH_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
+
+    let depth_pyramid = DepthPyramidPass::new(device, &depth_view, rw, rh, sample_count);
+
+    let inferno_influence_width = rw.div_ceil(2).max(1);
+    let inferno_influence_height = rh.div_ceil(2).max(1);
+    let inferno_influence_view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("inferno-influence-half-hdr"),
+            size: wgpu::Extent3d {
+                width: inferno_influence_width,
+                height: inferno_influence_height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: HDR_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
 
     // MSAA only: single-sample depth resolve target sampled by fire/FX/smoke. At 1x those
     // consumers sample `depth_view` directly (read-only attachment in Pass 3), so no copy.
@@ -317,7 +368,13 @@ pub(super) fn create_offscreen_targets(
         opaque_color_tex,
         opaque_color_view,
         opaque_depth_view,
+        depth_tex,
         depth_view,
+        sky_depth_view,
+        depth_pyramid,
+        inferno_influence_width,
+        inferno_influence_height,
+        inferno_influence_view,
         resolved_depth_view,
         vm_depth_view,
         vm_msaa,

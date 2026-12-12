@@ -248,15 +248,30 @@ impl GroundFireSystem {
         };
 
         // Pass 1: Projected Ground Inferno Field onto floor, stairs, and crates.
+        // Uses the precomputed early inferno influence surface (#8) when prepared; otherwise
+        // falls back to direct full-res projection for standalone unit tests.
         if self.active_field_count > 0 {
-            pass.set_pipeline(&self.pipelines.field_pipeline);
-            pass.set_bind_group(0, frame_bg, &[]);
-            for i in 0..self.active_field_count {
-                pass.set_bind_group(1, &self.field_bgs[i], &[]);
-                pass.draw(0..3, 0..1);
+            if self.prepared_inferno_upscale_bg.is_some() {
+                self.render_inferno_upscale(pass);
+            } else {
+                pass.set_pipeline(&self.pipelines.field_pipeline);
+                pass.set_bind_group(0, frame_bg, &[]);
+                for i in 0..self.active_field_count {
+                    pass.set_bind_group(1, &self.field_bgs[i], &[]);
+                    pass.draw(0..3, 0..1);
+                }
             }
         }
 
+        self.render_sprites(pass);
+    }
+
+    /// Renders only the fire sprites (Additive Core + Alpha-Blended Perimeter Outlines),
+    /// assuming the ground inferno influence (#8) has already been upscaled/composited.
+    pub fn render_sprites<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some(frame_bg) = &self.prepared_frame_bg else {
+            return;
+        };
         if self.batches.is_empty() {
             return;
         }

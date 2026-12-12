@@ -23,8 +23,11 @@ use super::{
 impl NativeSceneEngine {
     pub(super) fn prepare_fire_heat_haze(&mut self, viewport_id: &str) {
         let session = self.sessions.get_mut(viewport_id).expect("session exists");
+        let targets = session.targets.as_ref().expect("targets initialized");
+        session
+            .fire_system
+            .prepare_inferno_upscale(&self.gpu.device, &targets.inferno_influence_view);
         if session.fire_system.has_heat_haze() {
-            let targets = session.targets.as_ref().expect("targets initialized");
             // Pass 3 attaches this depth read-only. Haze samples it at the native sample count.
             session.fire_system.prepare_heat_haze(
                 &self.gpu.device,
@@ -35,18 +38,18 @@ impl NativeSceneEngine {
         }
     }
 
-    /// Encodes Pass 3 (water, transparent world, transparent actor lenses, ground fire, combat FX, alpha prims)
-    /// and Pass 3b (isolated quarter-res smoke-occluded fire bloom target).
+    /// Encodes CS2 #23 (character translucency), #25 (water), #34-#35 (ambient particles,
+    /// fire heat haze, fire sprites, combat FX, alpha prims), and MSAA HDR Karis resolve.
+    /// Forward non-water translucency/glass (#33) and isolated effects-bloom (#39) run AFTER
+    /// volumetric smoke and viewmodel.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn encode_transparent_and_fire_bloom<'a>(
+    pub(super) fn encode_water_and_pre_smoke_vfx<'a>(
         &'a self,
         encoder: &mut wgpu::CommandEncoder,
         viewport_id: &str,
         aperture: ApertureRect,
-        render_w: u32,
-        render_h: u32,
         samples: u32,
-        quality: RenderQuality,
+        run_depth_prepass: bool,
         world_vis_ranges: &'a [BatchVisibilityResult],
         shadow_cosmetic_draws: &'a [ShadowCosmeticDraw<'a>],
         draw_prep: &'a FrameDrawPrep,
@@ -69,7 +72,7 @@ impl NativeSceneEngine {
             .as_ref()
             .unwrap_or(&targets.resolve_hdr_view);
 
-        // Pass 3: Water + Transparent/Glass World + Transparent Actor Lenses + Ground Fire + Combat FX + Primitives.
+        // Pass 3: #23 Character Translucency, #25 Water, #34-#35 Sprites/Fire/Combat FX/Primitives.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("hdr-transparent-vfx-pass"),
@@ -101,6 +104,22 @@ impl NativeSceneEngine {
             );
             pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
+            // #23 Blended / additive actor sub-meshes (glass scopes & lenses).
+            // Hook #23 (@neon-actors-decals): `PlayerVisibilityPass::encode_stencil_proxy` + `encode_contrast`.
+            if !shadow_cosmetic_draws.is_empty() {
+                draw_cosmetic_actors(
+                    &mut pass,
+                    &self.pipelines.actor_pbr,
+                    &self.actor_frame_bg,
+                    probes,
+                    shadow_bg,
+                    shadow_cosmetic_draws,
+                    samples,
+                    true,
+                );
+            }
+
+            // #25 Water forward.
             if let Some(map) = &self.map {
                 if draw_prep.has_water_bg
                     && let Some((_, _, _, wbg)) = &session.water_frame_bg_cache
@@ -116,30 +135,6 @@ impl NativeSceneEngine {
                         BatchFilter::WaterOnly,
                     );
                 }
-                draw_extended_batch_list(
-                    &mut pass,
-                    map_variant,
-                    &map.frame_bg,
-                    &map.lighting.lighting_bg,
-                    shadow_bg,
-                    &map.world_batches,
-                    Some(world_vis_ranges),
-                    BatchFilter::TransparentNonWater,
-                );
-                for prop in &map.dynamic_props {
-                    if prop.visible {
-                        draw_extended_batch_list(
-                            &mut pass,
-                            map_variant,
-                            &map.frame_bg,
-                            &map.lighting.lighting_bg,
-                            shadow_bg,
-                            &prop.batches,
-                            None,
-                            BatchFilter::TransparentNonWater,
-                        );
-                    }
-                }
                 if let Some(particles) = &map.ambient_particles {
                     particles.render(
                         &mut pass, &self.pipelines.map_full, samples, &self.gpu.device,
@@ -148,23 +143,14 @@ impl NativeSceneEngine {
                 }
             }
 
-            // Blended / additive actor sub-meshes (glass scopes & lenses).
-            if !shadow_cosmetic_draws.is_empty() {
-                draw_cosmetic_actors(
-                    &mut pass,
-                    &self.pipelines.actor_pbr,
-                    &self.actor_frame_bg,
-                    probes,
-                    shadow_bg,
-                    shadow_cosmetic_draws,
-                    samples,
-                    true,
-                );
-            }
-
-            // Ground Fire (CT Incendiary + T Molotov) & Combat FX (muzzle flash, casings, blood, grenades, C4 LED).
+            // #35 Fire heat haze, fire sprites (ground field already upscaled in #8 when prepass ran),
+            // and combat FX (muzzle flash, blood, grenades, C4 LED).
             session.fire_system.render_heat_haze(&mut pass);
-            session.fire_system.render(&mut pass);
+            if run_depth_prepass {
+                session.fire_system.render_sprites(&mut pass);
+            } else {
+                session.fire_system.render(&mut pass);
+            }
             session.combat_fx.render_translucent(&mut pass);
 
             if draw_prep.alpha_vert_count > 0
@@ -178,49 +164,6 @@ impl NativeSceneEngine {
         }
 
         targets.resolve_msaa_hdr(encoder);
-
-        // Pass 3b: Isolated effects bloom and the temporal fire reactive mask.
-        let has_fire_reactive = (quality.bloom_enabled || quality.temporal_upscaler_active())
-            && !session.fire_system.particles().is_empty();
-        let ambient_bloom = self.map.as_ref().and_then(|map| map.ambient_particles.as_ref())
-            .filter(|particles| quality.bloom_enabled && particles.has_effects_bloom());
-        if has_fire_reactive || ambient_bloom.is_some() {
-            let (fb_w, fb_h) = (targets.fire_bloom_width, targets.fire_bloom_height);
-            let (scale_x, scale_y) = (fb_w as f32 / render_w as f32, fb_h as f32 / render_h as f32);
-            let bvp_x = (aperture.vp_x as f32 * scale_x).floor() as u32;
-            let bvp_y = (aperture.vp_y as f32 * scale_y).floor() as u32;
-            let bvp_w = ((aperture.vp_w as f32 * scale_x).round() as u32)
-                .clamp(1, fb_w.saturating_sub(bvp_x).max(1));
-            let bvp_h = ((aperture.vp_h as f32 * scale_y).round() as u32)
-                .clamp(1, fb_h.saturating_sub(bvp_y).max(1));
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hdr-fire-bloom-isolated-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.fire_bloom_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
-                })],
-                depth_stencil_attachment: None,
-                ..Default::default()
-            });
-            pass.set_viewport(bvp_x as f32, bvp_y as f32, bvp_w as f32, bvp_h as f32, 0.0, 1.0);
-            pass.set_scissor_rect(bvp_x, bvp_y, bvp_w, bvp_h);
-            session.fire_system.render_bloom_isolated(&mut pass);
-            if let Some(particles) = ambient_bloom {
-                let x = aperture.vp_w as f32 / bvp_w as f32;
-                let y = aperture.vp_h as f32 / bvp_h as f32;
-                particles.render_effects_bloom(
-                    &self.gpu.device,
-                    &mut pass,
-                    &self.pipelines.map_full,
-                    samples,
-                    &targets.depth_view,
-                    [x, y, aperture.vp_x as f32 - bvp_x as f32 * x,
-                        aperture.vp_y as f32 - bvp_y as f32 * y],
-                );
-            }
-        }
     }
 
     /// Encodes Pass 4 (volumetric smoke), Pass 4b (POV viewmodel color), Pass 5 (post stack),
@@ -276,6 +219,8 @@ impl NativeSceneEngine {
             };
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let targets = session.targets.as_ref().expect("targets initialized");
+            // Hook #26 (@astra-shadows): `smoke_system.encode_depth_and_mask` runs before volume raymarch.
+            // Hook #29/#30/#31 (@astra-shadows): `MboitSystem` + `SmokeWaterDepthPass` run alongside/after smoke.
             session.smoke_system.render(
                 &self.gpu.device,
                 &self.gpu.queue,
@@ -287,11 +232,23 @@ impl NativeSceneEngine {
             );
         }
 
+        // #32-#33 Post-smoke forward translucency & glass AFTER volumetric smoke.
+        self.encode_post_smoke_translucency(&mut encoder, viewport_id, aperture);
+
+        // Hook #36 (@astra-post-refract): `OverlaySmokePass::accumulate` + `draw_world_overlay` (before VM).
         if is_pov {
             self.encode_viewmodel_and_muzzle(
                 &mut encoder, viewport_id, aperture, pov_arms_ref, pov_wpn_ref,
             );
         }
+        // Hook #36 (@astra-post-refract): `OverlaySmokePass::draw_viewmodel_overlay` (after VM).
+
+        // #39 Isolated effects-bloom AFTER smoke volume and viewmodel (includes 1P viewmodel sprites).
+        self.encode_isolated_effects_bloom(
+            &mut encoder, viewport_id, aperture, render_w, render_h, samples, quality, is_pov,
+        );
+        // Hooks #40/#41/#42 (@astra-post-refract): `ScreenParticlesCombinePass`, `IronSightBlurPass`,
+        // `Dof2Pass`, and `OutlineGlowsPass` run here before post-process resolve/tonemap.
 
         // Pass 5: Full Multi-Pass Post-Processing Stack + per-object actor/viewmodel motion vectors.
         {
@@ -324,7 +281,9 @@ impl NativeSceneEngine {
             let has_ambient_bloom = self.map.as_ref()
                 .and_then(|map| map.ambient_particles.as_ref())
                 .is_some_and(crate::map_lighting_gpu::GpuAmbientParticles::has_effects_bloom);
-            let has_effects_bloom = quality.bloom_enabled && (has_fire_particles || has_ambient_bloom);
+            let has_pov_bloom = is_pov && session.combat_fx.has_pov_overlay();
+            let has_effects_bloom =
+                quality.bloom_enabled && (has_fire_particles || has_ambient_bloom || has_pov_bloom);
             let has_fire_reactive =
                 (quality.bloom_enabled || quality.temporal_upscaler_active()) && has_fire_particles;
             let targets = session.targets.as_ref().expect("targets initialized");

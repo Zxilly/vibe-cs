@@ -30,10 +30,14 @@ pub use fsr3::Fsr3Frame;
 pub(crate) use sao::{SaoInputs, SaoLayer};
 mod lut;
 mod nonmsaa;
+mod opaque_refract;
 mod pass_helpers;
 mod pipelines;
 mod sao;
+mod sky_occluder;
 mod targets;
+pub use opaque_refract::{OpaqueRefractDraw, OpaqueRefractPass, RefractMode};
+pub use sky_occluder::{SkyOccluderDraw, SkyOccluderPass};
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

@@ -1,7 +1,7 @@
 import { Box3, Group, Material, Mesh, Plane, Vector3 } from 'three';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import type { MapManifestEntry } from '../types/sandbox';
+import type { MapManifest, MapManifestEntry, Vec3Tuple } from '../types/sandbox';
 import { MapTransform } from './coords';
 import { disposeTree, materialsOf } from './resources';
 import { createPlaceholder, createPlinth } from './tabletop';
@@ -11,15 +11,28 @@ type MapEntry = MapManifestEntry & { coordSystem?: string };
 async function lookupMap(id: string, signal: AbortSignal): Promise<MapEntry | undefined> {
   const response = await fetch('/maps/manifest.json', { signal });
   if (!response.ok) return;
-  const manifest: { maps?: MapEntry[]; coordSystem?: string } = await response.json();
+  const manifest: Partial<MapManifest> = await response.json();
   const entry = manifest.maps?.find((map) => map.id === id);
-  if (entry) return { ...entry, coordSystem: entry.coordSystem ?? manifest.coordSystem };
+  if (entry) return { ...entry, coordSystem: manifest.coordSystem };
+}
+
+function boxFromTuplePair(min?: Vec3Tuple, max?: Vec3Tuple): Box3 | undefined {
+  if (!min || !max) return;
+  if (
+    max[0] > min[0]
+    && max[1] > min[1]
+    && Number.isFinite(min[2])
+    && Number.isFinite(max[2])
+  ) {
+    return new Box3(new Vector3(min[0], min[1], min[2]), new Vector3(max[0], max[1], max[2]));
+  }
 }
 
 function previewTransform(entry?: MapEntry) {
-  const { min, max } = entry?.bounds ?? {};
-  if (min && max && max.x > min.x && max.y > min.y && Number.isFinite(min.z)) {
-    return new MapTransform(new Box3(new Vector3().copy(min), new Vector3().copy(max)), true);
+  const box = boxFromTuplePair(entry?.boundsMin, entry?.boundsMax)
+    ?? boxFromTuplePair(entry?.playableBoundsMin, entry?.playableBoundsMax);
+  if (box) {
+    return new MapTransform(box, entry?.coordSystem !== 'three-yup');
   }
   return new MapTransform(new Box3(new Vector3(-3072, -3072, -128), new Vector3(3072, 3072, 640)), true);
 }
@@ -31,9 +44,8 @@ function fitMap(gltf: GLTF, entry?: MapEntry) {
     ?? gltf.userData.coordSystem ?? gltf.asset.extras?.coordSystem;
   // Untagged exports may already be Y-up. A level's thin axis distinguishes the two.
   const zUp = coords == null ? size.z < size.y : coords === 'source2-zup';
-  const scale = entry?.scale ?? 1;
   // Raw source2-zup vertices already use the same units as a SandboxFrame.
-  return new MapTransform(bounds, zUp, !zUp && scale > 0 ? scale : 1);
+  return new MapTransform(bounds, zUp, 1);
 }
 
 export class MapSandbox {

@@ -5,7 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "pnpm run build:userscript && vite build",
+    "build:userscript": "vite build --config vite.userscript.config.ts",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
     "deploy:edgeone": "node scripts/deploy-edgeone.mjs"

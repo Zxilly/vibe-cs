@@ -155,23 +155,38 @@ export interface SandboxFrame {
   killFeed?: SandboxKillEvent[];
 }
 
+export type Vec3Tuple = [number, number, number];
+
+export interface MapManifestFloor {
+  name: string;
+  minZ: number;
+  maxZ: number;
+}
+
+export interface MapManifestRadarPos {
+  posX: number;
+  posY: number;
+  scale: number;
+}
+
 export interface MapManifestEntry {
   id: string;
   name: string;
   glbUrl: string;
-  radarUrl?: string;
-  bounds: {
-    min: Vec3;
-    max: Vec3;
-  };
+  fileSizeBytes: number;
+  boundsMin: Vec3Tuple;
+  boundsMax: Vec3Tuple;
+  center: Vec3Tuple;
+  playableBoundsMin: Vec3Tuple;
+  playableBoundsMax: Vec3Tuple;
   defaultRoofCutZ: number;
-  defaultCameraTarget: Vec3;
-  scale?: number;
+  floors: MapManifestFloor[];
+  radarPos?: MapManifestRadarPos;
 }
 
 export interface MapManifest {
-  version: string;
-  generatedAt: string;
+  coordSystem: string;
+  coordinates: string;
   maps: MapManifestEntry[];
 }
 
@@ -183,13 +198,13 @@ export interface ActiveDutyMapOption {
 }
 
 export const ACTIVE_DUTY_MAPS: readonly ActiveDutyMapOption[] = [
-  { id: 'de_mirage', name: 'Mirage (荒漠迷城)', shortName: 'Mirage', defaultRoofCutZ: 280 },
-  { id: 'de_inferno', name: 'Inferno (炼狱小镇)', shortName: 'Inferno', defaultRoofCutZ: 340 },
-  { id: 'de_nuke', name: 'Nuke (核子危机)', shortName: 'Nuke', defaultRoofCutZ: 180 },
-  { id: 'de_ancient', name: 'Ancient (远古遗迹)', shortName: 'Ancient', defaultRoofCutZ: 260 },
-  { id: 'de_anubis', name: 'Anubis (阿努比斯)', shortName: 'Anubis', defaultRoofCutZ: 260 },
-  { id: 'de_dust2', name: 'Dust II (炙热沙城 II)', shortName: 'Dust II', defaultRoofCutZ: 260 },
-  { id: 'de_cache', name: 'Cache (死城之谜)', shortName: 'Cache', defaultRoofCutZ: 260 },
+  { id: 'de_mirage', name: 'Mirage (荒漠迷城)', shortName: 'Mirage', defaultRoofCutZ: 16 },
+  { id: 'de_inferno', name: 'Inferno (炼狱小镇)', shortName: 'Inferno', defaultRoofCutZ: 304 },
+  { id: 'de_nuke', name: 'Nuke (核子危机)', shortName: 'Nuke', defaultRoofCutZ: -208 },
+  { id: 'de_ancient', name: 'Ancient (远古遗迹)', shortName: 'Ancient', defaultRoofCutZ: 252 },
+  { id: 'de_anubis', name: 'Anubis (阿努比斯)', shortName: 'Anubis', defaultRoofCutZ: 168 },
+  { id: 'de_dust2', name: 'Dust II (炙热沙城 II)', shortName: 'Dust II', defaultRoofCutZ: 240 },
+  { id: 'de_cache', name: 'Cache (死城之谜)', shortName: 'Cache', defaultRoofCutZ: 1824 },
 ] as const;
 
 export const CSTV_SOURCE_PRESETS: Readonly<

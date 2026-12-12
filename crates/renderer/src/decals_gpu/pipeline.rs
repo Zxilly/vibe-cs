@@ -321,6 +321,7 @@ impl WorldDecalSystem {
             burn_range: DrawRange::default(),
             mod_bullet_range: DrawRange::default(),
             alpha_bullet_range: DrawRange::default(),
+            translucent_bullet_range: DrawRange::default(),
             blood_range: DrawRange::default(),
             cpu_vertices: Vec::with_capacity(4096),
             cpu_indices: Vec::with_capacity(8192),

@@ -11,6 +11,7 @@ mod pov_overlay;
 mod pov_overlay_pass;
 mod render_pass;
 mod depth_prepass;
+mod legs_pass;
 mod renderer;
 mod screen_fx;
 #[cfg(test)]
@@ -32,6 +33,7 @@ pub use self::optics::{
 };
 pub use self::pov_overlay::{PovOverlayRenderer, PovOverlayUniforms};
 pub use self::screen_fx::{POV_LOW_HEALTH_THRESHOLD, PovScreenState, pov_screen_fx_params};
+pub use self::legs_pass::{FirstPersonLegsParams, FirstPersonLegsPass};
 pub use self::render_pass::build_viewmodel_root_matrix;
 pub use self::renderer::{ViewmodelFrameInput, ViewmodelRenderer};
 /// Unzoomed CS2 horizontal 4:3 FOV in degrees.

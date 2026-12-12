@@ -30,6 +30,9 @@ pub(super) struct ActorStageOutput {
     pub(super) round_changed: bool,
     pub(super) seeked_back: bool,
     pub(super) queued_draws: Vec<QueuedCosmetic>,
+    /// Dedicated first-person legs draw queue for the live local POV player (`csgo_legs_prepass:8ec206f3`).
+    #[allow(dead_code)]
+    pub(super) local_pov_legs: Vec<QueuedCosmetic>,
     pub(super) dynamic_casters: Vec<ShadowCasterBounds>,
     pub(super) player_muzzle_transforms: HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
     pub(super) emitted_mag_drops: Vec<MagDropEvent>,
@@ -55,6 +58,7 @@ impl NativeSceneEngine {
             mut player_muzzle_transforms,
             mut emitted_mag_drops,
         } = self.actor_prep.begin_frame();
+        let mut local_pov_legs = Vec::new();
         self.actor_bones_scratch.clear();
         self.ao_proxies.clear();
 
@@ -90,11 +94,7 @@ impl NativeSceneEngine {
             for player in snapshot.render_players() {
                 let is_local_pov =
                     player.alive && pov_player_id == Some(player.id.as_str());
-                let agent_ref = if is_local_pov {
-                    None
-                } else {
-                    self.resolve_player_agent(player, false)
-                };
+                let agent_ref = self.resolve_player_agent(player, false);
 
                 let (weapon_action, flinch) = {
                     let session = self.sessions.get_mut(viewport_id).expect("session exists");
@@ -194,6 +194,18 @@ impl NativeSceneEngine {
                 }
 
                 if is_local_pov {
+                    // CS2 #12 First-Person Legs (`csgo_legs_prepass:8ec206f3`):
+                    // Queue the local POV player's lower body into a dedicated 1P legs draw list
+                    // so head/upper-torso clipping and legs prepass run at the official CS2 slot.
+                    let mut legs_casters = Vec::new();
+                    self.queue_player_agent_draw(
+                        &rig_clone,
+                        &pose,
+                        player,
+                        agent_ref,
+                        &mut local_pov_legs,
+                        &mut legs_casters,
+                    );
                     continue;
                 }
 
@@ -248,6 +260,7 @@ impl NativeSceneEngine {
             round_changed,
             seeked_back,
             queued_draws,
+            local_pov_legs,
             dynamic_casters,
             player_muzzle_transforms,
             emitted_mag_drops,

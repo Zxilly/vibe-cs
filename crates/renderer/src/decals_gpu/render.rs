@@ -80,7 +80,14 @@ impl WorldDecalSystem {
             &mut self.cpu_indices,
             self.bullet_ring
                 .iter()
-                .filter(|e| !is_modulated_bullet_slot(e.decal.slot)),
+                .filter(|e| !is_modulated_bullet_slot(e.decal.slot) && !is_glass_bullet_slot(e.decal.slot)),
+        );
+        self.translucent_bullet_range = append_ring_entries(
+            &mut self.cpu_vertices,
+            &mut self.cpu_indices,
+            self.bullet_ring
+                .iter()
+                .filter(|e| is_glass_bullet_slot(e.decal.slot)),
         );
         self.blood_range = append_ring_entries(
             &mut self.cpu_vertices,
@@ -98,23 +105,39 @@ impl WorldDecalSystem {
         }
     }
 
-    /// Draws all active persistent world decals in authentic CS2 blend order:
-    /// `scorch -> burn -> modulated bullets -> bullets -> blood`.
-    pub fn render<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
-        let total = self.scorch_range.count
+    /// Returns whether any opaque-surface world decals are queued for slot #22.
+    #[must_use]
+    pub fn has_opaque_decals(&self) -> bool {
+        self.scorch_range.count
             + self.burn_range.count
             + self.mod_bullet_range.count
             + self.alpha_bullet_range.count
-            + self.blood_range.count;
-        if total == 0 {
+            + self.blood_range.count
+            > 0
+    }
+
+    /// Returns whether any translucent-surface (glass) decals are queued for slot #32.
+    #[must_use]
+    pub fn has_translucent_decals(&self) -> bool {
+        self.translucent_bullet_range.count > 0
+    }
+
+    /// Draws all active persistent world decals (opaque + translucent) in CS2 blend order.
+    pub fn render<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        self.render_opaque(pass);
+        self.render_translucent(pass);
+    }
+
+    /// CS2 #22: draws opaque-surface world decals after character forward in official blend order:
+    /// `scorch -> burn -> modulated bullets -> metal bullets -> blood`.
+    pub fn render_opaque<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if !self.has_opaque_decals() {
             return;
         }
         pass.set_bind_group(0, &self.bind_group, &[]);
         pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
         pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
 
-        // 1) HE scorch (alpha), 2) Molotov burn (2x modulate), 3) Modulated bullets (multiply),
-        // 4) Metal and glass bullets (alpha), 5) Blood splatters (alpha).
         if self.scorch_range.count > 0 {
             pass.set_pipeline(&self.pipeline_alpha);
             pass.draw_indexed(
@@ -162,11 +185,33 @@ impl WorldDecalSystem {
             }
         }
     }
+
+    /// CS2 #32: draws decals projected onto translucent/glass surfaces (`csgo_projected_decals:b230d2f1`).
+    pub fn render_translucent<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        if self.translucent_bullet_range.count == 0 {
+            return;
+        }
+        pass.set_bind_group(0, &self.bind_group, &[]);
+        pass.set_vertex_buffer(0, self.vertex_buf.slice(..));
+        pass.set_index_buffer(self.index_buf.slice(..), wgpu::IndexFormat::Uint32);
+        pass.set_pipeline(&self.pipeline_alpha);
+        pass.draw_indexed(
+            self.translucent_bullet_range.start
+                ..(self.translucent_bullet_range.start + self.translucent_bullet_range.count),
+            0,
+            0..1,
+        );
+    }
 }
 
 fn is_modulated_bullet_slot(slot: f32) -> bool {
     let s = (slot + 0.5) as u32;
     s == 0 || s == 1
+}
+
+fn is_glass_bullet_slot(slot: f32) -> bool {
+    let s = (slot + 0.5) as u32;
+    s == 6
 }
 
 fn append_ring_entries<'a>(

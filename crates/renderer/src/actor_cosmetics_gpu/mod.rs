@@ -11,6 +11,7 @@ mod ibl;
 mod model;
 mod model_runtime;
 mod pipelines;
+mod player_visibility;
 mod surface_features;
 mod variants;
 #[cfg(test)]
@@ -42,6 +43,7 @@ pub use self::charm_solver::CharmSwingSolver;
 pub use self::ibl::ActorIblResources;
 pub use self::model::{EyeRigIndices, GpuCosmeticDraw, GpuCosmeticModel};
 pub use self::pipelines::ActorPbrPipelines;
+pub use self::player_visibility::{DEFAULT_PLAYER_VIS_STRENGTH, PlayerVisibilityPass};
 // Material feature flag bits matching `shaders/actor_pbr.wgsl`.
 pub const FLAG_HAS_NORMAL: u32 = 1 << 0;
 pub const FLAG_NORMAL_ROUGHNESS_BLUE: u32 = 1 << 1;

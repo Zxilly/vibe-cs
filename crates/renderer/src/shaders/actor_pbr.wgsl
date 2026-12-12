@@ -547,14 +547,28 @@ fn sample_actor_probe_box(b: ProbeBoxGpu, box_uv: vec3<f32>, normals: mat3x3<f32
     return vec4<f32>(max(irradiance, vec3<f32>(0.0)), sun);
 }
 
-// `edge_fade_dists` weight at box-local `q` (Source units packed in `extents.w`, `atlas_offset.w`,
-// `dimensions.w`): per axis the distance to the nearest face over the fade distance, clamped to 1
-// (1 when the fade is 0), multiplied across axes, as Volume::fade in map_render probes.
+// Official CS2 `csgo_character` PS (49d7b58f sid 4 dyn 2, w10g2_character_vrf.vfx:2832-2856):
+// Per-axis linear distance to nearest box face divided by `edge_fade_dists` (packed in
+// `extents.w`, `atlas_offset.w`, `dimensions.w`), taking the MIN across all six faces followed
+// by cubic Hermite smoothstep `edge^2 * (3 - 2*edge)`.
 fn actor_probe_box_fade(b: ProbeBoxGpu, q: vec3<f32>) -> f32 {
     let fade = vec3<f32>(b.extents.w, b.atlas_offset.w, b.dimensions.w);
     let inside = max(min(q, vec3<f32>(1.0) - q), vec3<f32>(0.0)) * b.extents.xyz;
     let w = select(min(inside / max(fade, vec3<f32>(1e-6)), vec3<f32>(1.0)), vec3<f32>(1.0), fade <= vec3<f32>(0.0));
-    return w.x * w.y * w.z;
+    let edge = min(w.x, min(w.y, w.z));
+    return (edge * edge) * ((-2.0 * edge) + 3.0);
+}
+
+// Residual 6-axis ambient basis (`w10g2_character_vrf.vfx:2924-2939`) evaluated along the
+// Source Z-up per-channel normals when accumulated probe coverage is below 0.99.
+fn residual_ambient_basis(source_normals: mat3x3<f32>) -> vec3<f32> {
+    let sky = frame.sky_color.rgb;
+    let ground = frame.ground_color.rgb;
+    let horizon = (sky + ground) * 0.5;
+    let irradiance = probe_axis_irradiance(horizon, horizon, source_normals[0])
+        + probe_axis_irradiance(horizon, horizon, source_normals[1])
+        + probe_axis_irradiance(sky, ground, source_normals[2]);
+    return max(irradiance, vec3<f32>(0.0));
 }
 
 fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>, normals: mat3x3<f32>) -> vec4<f32> {
@@ -565,12 +579,12 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>, normals: 
     if (box_count > 0u) {
         // The character PS uses _10021 directly for volume bounds and atlas coordinates.
         let p = vec4<f32>(world_to_source(world_pos), 1.0);
-        // Volumes holding the point blend in priority order: each takes its edge fade out of what the
-        // ones before it left and the last one taken holds the remainder, so an inner volume fades
-        // into the one around it across `edge_fade_dists` instead of snapping at its faces.
+        // Official CS2 volume accumulation (`w10g2_character_vrf.vfx:2856-2939`):
+        // Each containing volume takes `smoothstep(edge) * (1 - acc_weight)`, breaking once
+        // `acc_weight > 0.99000001`. Any remaining weight `< 0.99` blends with the 6-axis
+        // residual ambient basis instead of snapping onto the last volume.
         var acc = vec4<f32>(0.0);
-        var left: f32 = 1.0;
-        var last = vec4<f32>(0.0);
+        var acc_weight: f32 = 0.0;
         var holders: u32 = 0u;
         var selected: u32 = 0u;
         var box_uv: vec3<f32> = vec3<f32>(0.5);
@@ -585,13 +599,16 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>, normals: 
             );
             let outside_uv = q - clamp(q, vec3<f32>(0.0), vec3<f32>(1.0));
             if (all(outside_uv == vec3<f32>(0.0))) {
+                let fade_w = actor_probe_box_fade(b, q);
+                if (fade_w == 0.0) {
+                    continue;
+                }
                 let s = sample_actor_probe_box(b, q, source_normals);
-                let share = left * actor_probe_box_fade(b, q);
+                let share = fade_w * (1.0 - acc_weight);
                 acc = acc + s * share;
-                left = left - share;
-                last = s;
+                acc_weight = acc_weight + share;
                 holders = holders + 1u;
-                if (left <= 0.0 || holders >= ACTOR_PROBE_MAX_BLEND) {
+                if (acc_weight > 0.99000001 || holders >= ACTOR_PROBE_MAX_BLEND) {
                     break;
                 }
                 continue;
@@ -605,7 +622,12 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>, normals: 
             }
         }
         if (holders > 0u) {
-            return acc + last * left;
+            if (acc_weight < 0.99000001) {
+                let rem = 1.0 - acc_weight;
+                let residual = vec4<f32>(residual_ambient_basis(source_normals), 1.0);
+                return acc + residual * rem;
+            }
+            return acc / acc_weight;
         }
         return sample_actor_probe_box(probe_boxes[selected], box_uv, source_normals);
     }

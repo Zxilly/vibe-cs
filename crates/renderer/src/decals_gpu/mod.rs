@@ -12,10 +12,12 @@
 //! - Clean round reset (`reset_round`) and polygon-offset depth bias to prevent z-fighting.
 
 mod bvh;
+mod character_decals;
 mod clip_and_probes;
 mod emit_blood;
 mod emit_impacts;
 mod pipeline;
+mod reconstruct_normals;
 mod render;
 mod textures;
 mod types;
@@ -34,8 +36,12 @@ use vibe_cs_source_assets::NativeActorProbes;
 use types::{ClippedDecalEntry, DecalVertex, DrawRange};
 
 pub use bvh::WorldCollisionBvh;
+pub use character_decals::{
+    CharacterDecalMesh, CharacterDecalParams, CharacterDecalProjector,
+};
 pub use clip_and_probes::sample_actor_probes_directional;
 pub use emit_blood::eval_blood_coverage;
+pub use reconstruct_normals::{DepthNormalReconstructor, ReconstructNormalsParams};
 pub(crate) use textures::upload_native_texture_2d;
 pub use types::{
     CollisionTriangle, DecalRenderParams, MAX_BLOOD_DECALS, MAX_BULLET_DECALS, MAX_BURN_DECALS,
@@ -71,6 +77,7 @@ pub struct WorldDecalSystem {
     burn_range: DrawRange,
     mod_bullet_range: DrawRange,
     alpha_bullet_range: DrawRange,
+    translucent_bullet_range: DrawRange,
     blood_range: DrawRange,
     cpu_vertices: Vec<DecalVertex>,
     cpu_indices: Vec<u32>,
@@ -130,6 +137,7 @@ impl WorldDecalSystem {
         self.burn_range = DrawRange::default();
         self.mod_bullet_range = DrawRange::default();
         self.alpha_bullet_range = DrawRange::default();
+        self.translucent_bullet_range = DrawRange::default();
         self.blood_range = DrawRange::default();
         self.dirty = true;
     }

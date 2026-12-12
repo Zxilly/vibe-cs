@@ -1,0 +1,319 @@
+{
+  "coordSystem": "source2-zup",
+  "coordinates": "Raw Source 2 world (x, y, z), Z up, 1 unit per demo unit. For Three.js Y up apply (x, z, -y) once to both map and entities.",
+  "maps": [
+    {
+      "boundsMax": [
+        2616.0,
+        3511.759033203125,
+        2029.89599609375
+      ],
+      "boundsMin": [
+        -4572.6494140625,
+        -4616.44970703125,
+        -271.9631652832031
+      ],
+      "center": [
+        -978.32470703125,
+        -552.3453369140625,
+        878.9664306640625
+      ],
+      "defaultRoofCutZ": 252.0,
+      "fileSizeBytes": 14236000,
+      "floors": [
+        {
+          "maxZ": 230.9999542236328,
+          "minZ": -173.00003051757812,
+          "name": "Main"
+        }
+      ],
+      "glbUrl": "/maps/de_ancient.glb",
+      "id": "de_ancient",
+      "name": "Ancient",
+      "playableBoundsMax": [
+        1393.4998779296875,
+        1769.398681640625,
+        230.9999542236328
+      ],
+      "playableBoundsMin": [
+        -2298.0,
+        -2529.6015625,
+        -173.00003051757812
+      ],
+      "radarPos": {
+        "posX": -2953.0,
+        "posY": 2164.0,
+        "scale": 5.0
+      }
+    },
+    {
+      "boundsMax": [
+        2819.6220703125,
+        4736.0,
+        1012.0
+      ],
+      "boundsMin": [
+        -3202.5,
+        -3470.534912109375,
+        -687.21875
+      ],
+      "center": [
+        -191.43896484375,
+        632.7325439453125,
+        162.390625
+      ],
+      "defaultRoofCutZ": 168.0,
+      "fileSizeBytes": 13874332,
+      "floors": [
+        {
+          "maxZ": 156.00001525878906,
+          "minZ": -189.99996948242188,
+          "name": "Main"
+        }
+      ],
+      "glbUrl": "/maps/de_anubis.glb",
+      "id": "de_anubis",
+      "name": "Anubis",
+      "playableBoundsMax": [
+        1801.0096435546875,
+        3166.999755859375,
+        156.00001525878906
+      ],
+      "playableBoundsMin": [
+        -1975.9903564453125,
+        -1801.000244140625,
+        -189.99996948242188
+      ],
+      "radarPos": {
+        "posX": -2796.0,
+        "posY": 3328.0,
+        "scale": 5.22
+      }
+    },
+    {
+      "boundsMax": [
+        3846.00244140625,
+        3784.000732421875,
+        2649.358642578125
+      ],
+      "boundsMin": [
+        -2398.0,
+        -2280.0,
+        1524.0
+      ],
+      "center": [
+        724.001220703125,
+        752.0003662109375,
+        2086.67919921875
+      ],
+      "defaultRoofCutZ": 1824.0,
+      "fileSizeBytes": 13589208,
+      "floors": [
+        {
+          "maxZ": 1906.0,
+          "minZ": 1585.9998779296875,
+          "name": "Main"
+        }
+      ],
+      "glbUrl": "/maps/de_cache.glb",
+      "id": "de_cache",
+      "name": "Cache",
+      "playableBoundsMax": [
+        3304.5009765625,
+        2313.5,
+        1906.0
+      ],
+      "playableBoundsMin": [
+        -1825.4990234375,
+        -1523.5,
+        1585.9998779296875
+      ],
+      "radarPos": {
+        "posX": -2000.0,
+        "posY": 3250.0,
+        "scale": 5.5
+      }
+    },
+    {
+      "boundsMax": [
+        3072.0,
+        4496.0,
+        1046.0081787109375
+      ],
+      "boundsMin": [
+        -4469.22265625,
+        -2496.0,
+        -216.21400451660156
+      ],
+      "center": [
+        -698.611328125,
+        1000.0,
+        414.8970947265625
+      ],
+      "defaultRoofCutZ": 240.0,
+      "fileSizeBytes": 13059204,
+      "floors": [
+        {
+          "maxZ": 196.00001525878906,
+          "minZ": -182.0,
+          "name": "Main"
+        }
+      ],
+      "glbUrl": "/maps/de_dust2.glb",
+      "id": "de_dust2",
+      "name": "Dust II",
+      "playableBoundsMax": [
+        1785.5,
+        3115.5,
+        196.00001525878906
+      ],
+      "playableBoundsMin": [
+        -2201.5,
+        -1161.0001220703125,
+        -182.0
+      ],
+      "radarPos": {
+        "posX": -2476.0,
+        "posY": 3239.0,
+        "scale": 4.4
+      }
+    },
+    {
+      "boundsMax": [
+        3960.44580078125,
+        4244.31640625,
+        1534.4779052734375
+      ],
+      "boundsMin": [
+        -3548.25,
+        -2787.131103515625,
+        -267.1192626953125
+      ],
+      "center": [
+        206.097900390625,
+        728.5926513671875,
+        633.6793212890625
+      ],
+      "defaultRoofCutZ": 304.0,
+      "fileSizeBytes": 14027628,
+      "floors": [
+        {
+          "maxZ": 303.99993896484375,
+          "minZ": -68.00006103515625,
+          "name": "Main"
+        }
+      ],
+      "glbUrl": "/maps/de_inferno.glb",
+      "id": "de_inferno",
+      "name": "Inferno",
+      "playableBoundsMax": [
+        2661.5,
+        3511.0,
+        303.99993896484375
+      ],
+      "playableBoundsMin": [
+        -1727.4998779296875,
+        -762.5001831054688,
+        -68.00006103515625
+      ],
+      "radarPos": {
+        "posX": -2087.0,
+        "posY": 3870.0,
+        "scale": 4.9
+      }
+    },
+    {
+      "boundsMax": [
+        1824.5380859375,
+        2050.490234375,
+        811.0875244140625
+      ],
+      "boundsMin": [
+        -4168.697265625,
+        -3864.0,
+        -448.0
+      ],
+      "center": [
+        -1172.07958984375,
+        -906.7548828125,
+        181.54376220703125
+      ],
+      "defaultRoofCutZ": 16.0,
+      "fileSizeBytes": 13850464,
+      "floors": [
+        {
+          "maxZ": 15.99998950958252,
+          "minZ": -364.0,
+          "name": "Main"
+        }
+      ],
+      "glbUrl": "/maps/de_mirage.glb",
+      "id": "de_mirage",
+      "name": "Mirage",
+      "playableBoundsMax": [
+        1452.5001220703125,
+        887.0050048828125,
+        15.99998950958252
+      ],
+      "playableBoundsMin": [
+        -2653.0,
+        -2601.9951171875,
+        -364.0
+      ],
+      "radarPos": {
+        "posX": -3230.0,
+        "posY": 1713.0,
+        "scale": 5.0
+      }
+    },
+    {
+      "boundsMax": [
+        6528.75,
+        2494.25,
+        1688.1796875
+      ],
+      "boundsMin": [
+        -6112.25,
+        -5658.28125,
+        -1216.0
+      ],
+      "center": [
+        208.25,
+        -1582.015625,
+        236.08984375
+      ],
+      "defaultRoofCutZ": -208.0,
+      "fileSizeBytes": 12738148,
+      "floors": [
+        {
+          "maxZ": -495,
+          "minZ": -771.9999389648438,
+          "name": "Lower"
+        },
+        {
+          "maxZ": -16.00002670288086,
+          "minZ": -495,
+          "name": "Upper"
+        }
+      ],
+      "glbUrl": "/maps/de_nuke.glb",
+      "id": "de_nuke",
+      "name": "Nuke",
+      "playableBoundsMax": [
+        3495.000244140625,
+        931.9999389648438,
+        -16.00002670288086
+      ],
+      "playableBoundsMin": [
+        -2989.499755859375,
+        -2477.5,
+        -771.9999389648438
+      ],
+      "radarPos": {
+        "posX": -3453.0,
+        "posY": 2887.0,
+        "scale": 7.0
+      }
+    }
+  ]
+}

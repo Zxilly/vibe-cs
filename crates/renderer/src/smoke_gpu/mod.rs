@@ -14,6 +14,7 @@ mod clouds;
 mod deferred;
 mod lighting;
 mod lpv_pick;
+mod particle_shadows;
 mod pipeline;
 mod procedural;
 mod queries;
@@ -43,6 +44,7 @@ use types::{
 pub(crate) use clouds::{SmokeVoxelFields, SmokeVoxelRuns};
 pub use deferred::{DeferredParticleShadows, ParticleShadowBuffer, ParticleShadowParams};
 pub use lighting::{bake_smoke_light, f16_to_f32, f32_to_f16};
+pub use particle_shadows::{ParticleShadowInputs, ParticleShadowSystem};
 pub use procedural::{
     generate_procedural_smoke_voxels, smoke_lifecycle_opacity,
 };

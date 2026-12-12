@@ -2,7 +2,7 @@
 //! atlas is not the world sun depth array or the smoke voxel projection.
 use wgpu::util::DeviceExt;
 
-/// Per-draw inputs for deferred_particle_shadows SID 0, D_MSAA_DEPTH_BUFFER=0.
+/// Per-draw inputs for deferred_particle_shadows SID 0, either depth variant.
 /// All positions, directions and transforms must use the same world basis.
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -39,37 +39,17 @@ pub struct ParticleShadowBuffer<'a> {
 }
 
 #[derive(Debug)]
-pub struct DeferredParticleShadows(wgpu::RenderPipeline);
+pub struct DeferredParticleShadows(ParticlePass);
 
 impl DeferredParticleShadows {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("deferred-particle-shadows"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/smoke_deferred.wgsl").into()),
-        });
-        Self(
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("particle-shadows-collect-world"),
-                layout: None,
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some("fs_main"),
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                    targets: &[Some(format.into())],
-                }),
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            }),
-        )
+        Self(ParticlePass::new(
+            device,
+            format,
+            "particle-shadows-collect-world",
+            include_str!("../shaders/smoke_deferred.wgsl"),
+            "fs_main",
+        ))
     }
 
     /// Render the raw visibility scalar. The comparison sampler must use the
@@ -91,30 +71,115 @@ impl DeferredParticleShadows {
             contents: bytemuck::bytes_of(params),
             usage: wgpu::BufferUsages::UNIFORM,
         });
+        self.0.draw(
+            device,
+            encoder,
+            &uniforms,
+            depth,
+            atlas,
+            Some(comparison),
+            output,
+        );
+    }
+}
+
+// Both pixel shaders use scaled, clamped coordinates at 1x and direct sample 0
+// for D_MSAA_DEPTH_BUFFER. CollectWorld passes SV_Position, blur passes integers.
+const SINGLE: &str = r"
+@group(0) @binding(1) var gbuffer_depth: texture_depth_2d;
+fn receiver_depth(pos: vec2f, viewport: vec4f) -> f32 {
+    let pixel = clamp((pos * viewport.xy) * viewport.zw, vec2f(0), viewport.zw - 1.0);
+    return textureLoad(gbuffer_depth, vec2i(pixel), 0);
+}";
+const MSAA: &str = r"
+@group(0) @binding(1) var gbuffer_depth: texture_depth_multisampled_2d;
+fn receiver_depth(pos: vec2f, viewport: vec4f) -> f32 {
+    return textureLoad(gbuffer_depth, vec2i(pos), 0);
+}";
+
+#[derive(Debug)]
+pub(super) struct ParticlePass {
+    label: &'static str,
+    pipelines: [wgpu::RenderPipeline; 2],
+}
+
+impl ParticlePass {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        label: &'static str,
+        body: &str,
+        entry: &str,
+    ) -> Self {
+        let pipelines = [SINGLE, MSAA].map(|depth| {
+            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(label),
+                source: wgpu::ShaderSource::Wgsl(format!("{depth}\n{body}").into()),
+            });
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: None,
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(entry),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(format.into())],
+                }),
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        });
+        Self { label, pipelines }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn draw(
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        uniforms: &wgpu::Buffer,
+        depth: &wgpu::TextureView,
+        input: &wgpu::TextureView,
+        comparison: Option<&wgpu::Sampler>,
+        output: &wgpu::TextureView,
+    ) {
+        let pipeline = &self.pipelines[usize::from(depth.texture().sample_count() > 1)];
+        let mut entries = vec![
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(depth),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(input),
+            },
+        ];
+        if let Some(sampler) = comparison {
+            entries.push(wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            });
+        }
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("particle-shadow-inputs"),
-            layout: &self.0.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniforms.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(depth),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(atlas),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(comparison),
-                },
-            ],
+            label: Some(self.label),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("particle-shadows-collect-world"),
+            label: Some(self.label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: output,
                 depth_slice: None,
@@ -123,7 +188,7 @@ impl DeferredParticleShadows {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.0);
+        pass.set_pipeline(pipeline);
         pass.set_bind_group(0, &group, &[]);
         pass.draw(0..3, 0..1);
     }

@@ -1,4 +1,4 @@
-// deferred_particle_shadows PS FE14E2E6, SID 0, dynamic 0 (single-sample depth).
+// deferred_particle_shadows PS FE14E2E6, SID 0. deferred.rs supplies D_MSAA_DEPTH_BUFFER.
 struct Params {
     rays: array<vec4<f32>, 3>,
     eye: vec4<f32>,
@@ -13,7 +13,6 @@ struct Params {
     tiles: array<vec4<f32>, 4>,
 };
 @group(0) @binding(0) var<uniform> p: Params;
-@group(0) @binding(1) var gbuffer_depth: texture_depth_2d;
 @group(0) @binding(2) var atlas: texture_depth_2d;
 @group(0) @binding(3) var cmp: sampler_comparison;
 
@@ -40,8 +39,7 @@ fn visibility(c: u32, q: vec3<f32>) -> f32 {
 @fragment
 fn fs_main(v: Vertex) -> @location(0) vec4<f32> {
     if (p.count == 0u) { return vec4<f32>(1); }
-    let pixel = clamp((v.pos.xy * p.viewport.xy) * p.viewport.zw, vec2<f32>(0), p.viewport.zw - 1.0);
-    let raw = textureLoad(gbuffer_depth, vec2<i32>(pixel), 0);
+    let raw = receiver_depth(v.pos.xy, p.viewport);
     let d = saturate((raw - p.depth.x) / (p.depth.y - p.depth.x));
     let t = 1.0 / ((d * p.depth.z + p.depth.w) * dot(p.forward.xyz, v.ray));
     let world = vec4<f32>(p.eye.xyz + v.ray * t, 1.0);

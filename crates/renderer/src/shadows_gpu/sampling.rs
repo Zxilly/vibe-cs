@@ -125,6 +125,18 @@ impl ShadowSystem {
         cones: &wgpu::TextureView,
         depth: &wgpu::TextureView,
     ) -> wgpu::BindGroup {
+        self.bind_group_with_ao_proxy_and_particle(device, sao, cones, depth, None)
+    }
+
+    /// Preserve both independent screen-shadow inputs when AO proxies are active.
+    pub fn bind_group_with_ao_proxy_and_particle(
+        &self,
+        device: &wgpu::Device,
+        sao: &wgpu::TextureView,
+        cones: &wgpu::TextureView,
+        depth: &wgpu::TextureView,
+        particle: Option<ParticleShadowBuffer<'_>>,
+    ) -> wgpu::BindGroup {
         let size = depth.texture().size();
         self.sample_textures.bind_group(
             device,
@@ -132,7 +144,7 @@ impl ShadowSystem {
             &self.sample_uniform_buf,
             sao,
             [size.width, size.height],
-            None,
+            particle,
             Some((cones, depth)),
         )
     }

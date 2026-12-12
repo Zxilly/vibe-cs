@@ -102,7 +102,7 @@ impl PostProcessStack {
             let blur_h_bg = bind_input("sao-blur-h-bg", &self.sao_blur_bgl, 2, &vis.view);
             let blur_v_bg = bind_input("sao-blur-v-bg", &self.sao_blur_bgl, 2, &scratch.view);
             let lighting_bg =
-                shadows.bind_group_with_sao(device, &vis.view, [size.width, size.height]);
+                shadows.bind_group_with_screen_shadows(device, &vis.view, [size.width, size.height], None);
             slot.targets = Some(SaoTargets {
                 depth: inputs.depth.clone(),
                 vis,

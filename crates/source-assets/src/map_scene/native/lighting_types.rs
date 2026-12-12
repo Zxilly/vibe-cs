@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 
 use super::scene_types::NativeBackdrop;
@@ -250,7 +252,7 @@ pub struct NativeLighting {
     pub wet_weather: Option<NativeWetWeather>,
     pub lightmap: Option<NativeLightmap>,
     pub has_light_probes: bool,
-    pub actor_probes: Option<NativeActorProbes>,
+    pub actor_probes: Option<Arc<NativeActorProbes>>,
     pub post_volumes: Vec<NativePostVolume>,
 }
 

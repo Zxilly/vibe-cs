@@ -2,7 +2,6 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc, time::Instant};
 
-use glam::Mat4;
 use vibe_cs_source_assets::{
     Cs2AssetStore, NativeActorPack, NativeMapScene, NativeUtilitySprites,
 };
@@ -16,7 +15,7 @@ use crate::{
     gpu::{GpuContext, GpuError},
     map_gpu::{GpuMapScene, upload_fallback_textures},
     map_lighting_gpu::upload_fallback_actor_lighting,
-    pipelines::{PipelineSet, PrimitiveFrameUniforms},
+    pipelines::PipelineSet,
     ragdoll::RagdollPhysicsSpec,
     scene::{pick_player, reset_camera_for_snapshot},
     shadows_gpu::ShadowSystem,
@@ -24,6 +23,7 @@ use crate::{
 
 use super::{
     NativeSceneEngine,
+    primitive_uniforms::PrimitiveUniformBuffer,
     session::ViewportSession,
     types::{COSMETICS_CACHE_CAPACITY, FrameTiming, RenderQuality},
 };
@@ -103,24 +103,7 @@ impl NativeSceneEngine {
             entries: &[wgpu::BindGroupEntry { binding: 0, resource: actor_bones_buf.as_entire_binding() }],
         });
 
-        let prim_uniform_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("prim-uniforms"),
-            contents: bytemuck::bytes_of(&PrimitiveFrameUniforms {
-                view_proj: Mat4::IDENTITY.to_cols_array_2d(),
-                eye_pos: [0.0; 4],
-                sun_dir: [0.0, 1.0, 0.0, 0.0],
-                sun_color: [1.0; 4],
-                sky_color: [0.5, 0.65, 0.9, 1.0],
-                ground_color: [0.22, 0.2, 0.18, 1.0],
-                clip_plane: [0.0, -1.0, 0.0, 1e9],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let prim_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("prim-bg"),
-            layout: &pipelines.prim_bgl,
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: prim_uniform_buf.as_entire_binding() }],
-        });
+        let prim_uniforms = PrimitiveUniformBuffer::new(&gpu.device, &pipelines.prim_bgl);
 
         Self {
             gpu,
@@ -156,8 +139,7 @@ impl NativeSceneEngine {
             actor_samp_repeat,
             actor_samp_clamp,
             shadows,
-            prim_uniform_buf,
-            prim_bg,
+            prim_uniforms,
             prim_opaque_vb: None,
             prim_opaque_cap: 0,
             prim_alpha_vb: None,

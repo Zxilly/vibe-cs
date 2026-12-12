@@ -31,13 +31,13 @@ pub use snapshot::NativeFireTemplate;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Cs2AssetStore, Encoding, NativeTexture, Result, SourceAssetError, VpkArchive, VtexEncoding,
+    Cs2AssetStore, Encoding, NativeMip, NativeTexture, Result, SourceAssetError, VpkArchive, VtexEncoding,
     decode_vtex_mip_chain, vtex::decode_vtex_atlas_chain,
 };
 
 use loader::{
-    invalid_texture, read_bc7_texture, read_blood_tile, read_flash_sprite, read_png_texture,
-    read_rgba_texture, read_sheet, read_smoke_dither, read_smoke_noise, texture_from_vtex_mips,
+    invalid_texture, read_bc7_texture, read_blood_tile, read_blue_noise, read_flash_sprite,
+    read_png_texture, read_rgba_texture, read_sheet, read_smoke_noise, texture_from_vtex_mips,
 };
 
 const FIRE_TEXTURE: &str = "materials/particle/fire_small_sim/fire_small_sim_b.vtex_c";
@@ -58,7 +58,6 @@ const HE_FIREBALL_FLAME: &str =
     "materials/particle/explosion_fireballs/flame/explosion_fireball_01_flame.vtex_c";
 
 const SMOKE_NOISE: &str = "materials/dev/noise/worley_perlin_z0000_tga_37c9ebc1.vtex_c";
-const PROCEDURAL_BLUE_NOISE_EDGE: u32 = 64;
 
 const SCOPE_CIRCLE: &str = "panorama/images/hud/scope/scope_circle_png.vtex_c";
 const SCOPE_LENS: &str = "panorama/images/hud/scope/scope_lens_tga.vtex_c";
@@ -186,9 +185,10 @@ pub struct NativeUtilitySprites {
     pub c4_led: NativeTexture,
     pub c4_cookie: NativeTexture,
 
-    // Volumetric 3D Worley-Perlin smoke noise (RG8) & 2D blue-noise dither (R8).
+    // Volumetric 3D Worley-Perlin smoke noise (RG8).
     pub smoke_noise_3d: NativeNoiseVolume3d,
-    pub blue_noise: NativeNoiseTexture2d,
+    /// Linear RGBA8888 resolve dither, absent without the core texture.
+    pub blue_noise: Option<NativeMip>,
 
     // Inferno SNAP fire particle site layouts.
     pub fire_edge: NativeFireTemplate,
@@ -262,10 +262,7 @@ impl Cs2AssetStore {
         let c4_cookie = read_rgba_texture(&package, C4_COOKIE)?;
 
         let smoke_noise_3d = read_smoke_noise(&package.read(SMOKE_NOISE)?)?;
-        let blue_noise = match read_smoke_dither(core.as_ref())? {
-            Some(dither) => dither,
-            None => generate_procedural_blue_noise_2d(PROCEDURAL_BLUE_NOISE_EDGE),
-        };
+        let blue_noise = read_blue_noise(core.as_ref())?;
 
         let fire_edge = snapshot::read_fire_template(&package.read(FIRE_EDGE_SNAP)?, false)?;
         let fire_filler = snapshot::read_fire_template(&package.read(FIRE_FILLER_SNAP)?, true)?;

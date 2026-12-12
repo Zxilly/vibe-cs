@@ -23,6 +23,7 @@ pub use actor_motion::{ActorMotionPass, DynamicMotionPass};
 pub use fsr3::Fsr3Frame;
 pub(crate) use sao::{SaoInputs, SaoLayer};
 mod lut;
+mod nonmsaa;
 mod pass_helpers;
 mod pipelines;
 mod sao;
@@ -31,6 +32,8 @@ mod targets;
 mod tests;
 #[cfg(test)]
 mod tests_gamma_bloom;
+#[cfg(test)]
+mod tests_particle_shadows;
 #[cfg(test)]
 mod tests_sao;
 #[cfg(test)]
@@ -179,6 +182,7 @@ impl std::fmt::Debug for PostProcessInputs<'_> {
 /// Complete multi-pass CS2 post-processing stack (SAO + Bloom + Auto-Exposure + FSR 1 + 3D LUT + Filmic Tonemap).
 pub struct PostProcessStack {
     device: Arc<wgpu::Device>,
+    resolve: Option<nonmsaa::BlueNoiseResolve>,
     output_format: wgpu::TextureFormat,
 
     // Samplers
@@ -196,7 +200,7 @@ pub struct PostProcessStack {
     sao_est_single_bgl: wgpu::BindGroupLayout,
     sao_est_msaa_bgl: wgpu::BindGroupLayout,
     sao_blur_bgl: wgpu::BindGroupLayout,
-    bloom_thresh_bgl: wgpu::BindGroupLayout,
+    color_exposure_bgl: wgpu::BindGroupLayout,
     bloom_filter_bgl: wgpu::BindGroupLayout,
     expo_hist_bgl: wgpu::BindGroupLayout,
     expo_adapt_bgl: wgpu::BindGroupLayout,
@@ -369,6 +373,10 @@ impl PostProcessStack {
         );
 
         let expo = self.run_exposure_pass(encoder, queue, inputs);
+
+        // The histogram meters the original scene. Bloom and post consume the resolved color.
+        let resolved = self.resolve_color(encoder, queue, inputs, &expo);
+        let inputs = &PostProcessInputs { hdr_view: &resolved, ..*inputs };
 
         let bloom = self.run_bloom_pass(encoder, queue, inputs, options, &expo);
 

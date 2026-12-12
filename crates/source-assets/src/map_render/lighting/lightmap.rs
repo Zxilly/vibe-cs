@@ -8,8 +8,8 @@ use crate::{
     map_scene::{Encoding, Lightmap, LightmapImage},
 };
 
-/// Larger lightmap levels are not shipped.
-pub(super) const MAX_LIGHTMAP_EDGE: u32 = 4096;
+/// Renderer device ceiling. Mirage ships 8192-square BC6H and BC4 top levels.
+pub(super) const MAX_LIGHTMAP_EDGE: u32 = 8192;
 /// The only lightmap layout that is read: version, then game version.
 const LIGHTMAP_VERSION: (i64, i64) = (8, 2);
 
@@ -80,7 +80,6 @@ pub(super) fn read_direct_shadow_atlas(blocks: VtexBlocks) -> Result<VtexBlocks>
 pub(super) fn directional(
     source: &mut impl AssetSource,
     world: &Kv3Value,
-    irradiance: &crate::VtexMip,
 ) -> Result<Option<LightmapImage>> {
     let maps = items(world.field("m_worldLightingInfo")?, "m_lightMaps")?;
     let Some(name) = maps
@@ -92,18 +91,13 @@ pub(super) fn directional(
     };
     let bytes = compiled(source, &name.replace('\\', "/"))?;
     let texture = BakedTexture::read(&bytes, Shape::Directional)?;
-    let level = (0..texture.levels)
-        .find(|&level| {
-            u32::from((texture.width >> level).max(1)) == irradiance.width
-                && u32::from((texture.height >> level).max(1)) == irradiance.height
-        })
-        .ok_or_else(|| unusable("directional and irradiance lightmap atlas dimensions differ"))?;
+    // The atlases share normalized UVs, not texel dimensions.
     Ok(Some(LightmapImage {
         encoding: Encoding::Bc1,
         level: crate::VtexMip {
-            width: irradiance.width,
-            height: irradiance.height,
-            data: texture.level(level)?,
+            width: texture.width.into(),
+            height: texture.height.into(),
+            data: texture.level(0)?,
         },
     }))
 }

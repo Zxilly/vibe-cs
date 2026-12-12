@@ -75,11 +75,26 @@ struct ShadowSystemUniforms {
 // Static world depth cache. Layer 4 holds near world casters for viewmodels on baked maps.
 @group(3) @binding(6) var shadow_sun_static_depth: texture_depth_2d_array;
 @group(3) @binding(7) var screen_sao_tex: texture_2d<f32>;
-@group(3) @binding(8) var<uniform> screen_sao_params: vec4<f32>;
+struct ScreenShadowParams {
+    inverse_size: vec4<f32>, // SAO.xy, particle.zw
+    particle: vec4<f32>, // distance intercept, slope, enabled, unused
+};
+@group(3) @binding(8) var<uniform> screen_shadow: ScreenShadowParams;
+@group(3) @binding(9) var particle_shadow_buffer: texture_2d<f32>;
 
 fn sample_screen_sao(framebuffer_xy: vec2<f32>) -> f32 {
-    let uv = framebuffer_xy * screen_sao_params.xy;
+    let uv = framebuffer_xy * screen_shadow.inverse_size.xy;
     return textureSampleLevel(screen_sao_tex, shadow_smoke_sampler, uv, 0.0).r;
+}
+
+// cables PS :946-955, character PS :883-893 and smoke_volume_cs :32381.
+fn particle_sun_visibility(csm: f32, dist: f32, pixel: vec2<f32>) -> f32 {
+    if (screen_shadow.particle.z == 0.0 || shadow_u.sun_crossfade_counts.y == 0.0 || shadow_u.sun_right_mode.w == 0.0) {
+        return csm;
+    }
+    let faded = mix(csm, 1.0, saturate(dist * screen_shadow.particle.y + screen_shadow.particle.x));
+    let uv = pixel * screen_shadow.inverse_size.zw;
+    return min(faded, textureSampleLevel(particle_shadow_buffer, shadow_smoke_sampler, uv, 0.0).z);
 }
 
 

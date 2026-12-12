@@ -20,7 +20,7 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"VCSNTV01";
-const CACHE_VERSION: u32 = 18;
+const CACHE_VERSION: u32 = 21;
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_CACHED_MAP_FILES: usize = 3;
 
@@ -306,12 +306,37 @@ mod tests {
     }
 
     #[test]
+    fn shared_actor_probes_preserve_messagepack_and_round_trip() {
+        use vibe_cs_source_assets::{NativeActorLightingGrid, NativeActorProbes};
+
+        let probes = NativeActorProbes {
+            volumes: Vec::new(),
+            grid: Some(NativeActorLightingGrid {
+                origin: [1.0, 2.0, 3.0],
+                step: 32.0,
+                dimensions: [1; 3],
+                data: vec![[8, 16, 32, 255]],
+            }),
+        };
+        let expected = rmp_serde::to_vec(&Some(&probes)).unwrap();
+        let shared = Some(Arc::new(probes));
+        assert_eq!(rmp_serde::to_vec(&shared).unwrap(), expected);
+
+        let dir = tempfile::tempdir().unwrap();
+        let cache = map_cache_path(dir.path(), "de_test");
+        save_cached_sync(&cache, &[], &shared, "probes").unwrap();
+        let loaded: Option<Arc<NativeActorProbes>> = load_cached(&cache, &[], "probes").unwrap();
+        assert_eq!(loaded, shared);
+    }
+
+    #[test]
     fn rejects_previous_scene_schema_with_identical_sources() {
         let dir = tempfile::tempdir().unwrap();
         let cache = map_cache_path(dir.path(), "de_inferno");
         save_cached_sync(&cache, &[], &vec![1_u8], "test-map").unwrap();
+        assert_eq!(load_cached::<Vec<u8>>(&cache, &[], "test-map"), Some(vec![1]));
         let mut bytes = fs::read(&cache).unwrap();
-        bytes[8..12].copy_from_slice(&13_u32.to_le_bytes());
+        bytes[8..12].copy_from_slice(&18_u32.to_le_bytes());
         fs::write(&cache, bytes).unwrap();
         assert!(load_cached::<Vec<u8>>(&cache, &[], "test-map").is_none());
     }
@@ -361,6 +386,7 @@ mod tests {
 
         assert_eq!(loaded.batches.len(), scene.batches.len());
         assert_eq!(loaded.textures.len(), scene.textures.len());
+        assert_eq!(loaded.lighting.actor_probes, scene.lighting.actor_probes);
         eprintln!(
             "[INFERNO CACHE BENCH] cold_vpk={cold_ms:.1}ms  cache_write={write_ms:.1}ms ({cache_mb:.1} MiB)  warm_disk_load={warm_ms:.1}ms  speedup={:.1}x",
             cold_ms / warm_ms.max(0.1)

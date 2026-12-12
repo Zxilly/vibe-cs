@@ -19,8 +19,7 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
     let mut pipelines = MapFullPipelines::new(&gpu, &shadow_bgl);
     pipelines.ensure_variant(&gpu, 1);
 
-    // 1. Build NativeAmbient with rain streaks, waterfall (foam+spray), rising steam, blowing sand,
-    //    and a `#vpcf1=` JSON emitter with an embedded 16x16 hex sprite mask!
+    // Profile sprites without trail metadata, plus a VPCF sprite with a 64x64 mask.
     let mask_hex = "f".repeat(4096);
     let vpcf_tex = format!(
         "particles/custom.vtex#vpcf1={{\"layers\":[{{\"style\":\"spark\",\"texture\":\"spark_mask\",\"initial\":6,\"additive\":true,\"radius\":[1.5,2.5],\"life\":[0.4,0.8]}}],\"masks\":{{\"spark_mask\":\"{mask_hex}\"}}}}"

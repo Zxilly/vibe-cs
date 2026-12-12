@@ -2,7 +2,7 @@ pub(super) struct PostBindGroupLayouts {
     pub(super) sao_est_single_bgl: wgpu::BindGroupLayout,
     pub(super) sao_est_msaa_bgl: wgpu::BindGroupLayout,
     pub(super) sao_blur_bgl: wgpu::BindGroupLayout,
-    pub(super) bloom_thresh_bgl: wgpu::BindGroupLayout,
+    pub(super) color_exposure_bgl: wgpu::BindGroupLayout,
     pub(super) bloom_filter_bgl: wgpu::BindGroupLayout,
     pub(super) expo_hist_bgl: wgpu::BindGroupLayout,
     pub(super) expo_adapt_bgl: wgpu::BindGroupLayout,
@@ -63,8 +63,8 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             entries: &[ubo(0), tex2d(2, false)],
         });
 
-        let bloom_thresh_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bloom-single-bgl"),
+        let color_exposure_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("resolve-bloom-color-exposure-bgl"),
             entries: &[ubo(0), tex2d(1, true), tex2d(2, true), tex2d(3, false), sampler_entry(4)],
         });
         let bloom_filter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -150,7 +150,7 @@ pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindG
             sao_est_single_bgl,
             sao_est_msaa_bgl,
             sao_blur_bgl,
-            bloom_thresh_bgl,
+            color_exposure_bgl,
             bloom_filter_bgl,
             expo_hist_bgl,
             expo_adapt_bgl,

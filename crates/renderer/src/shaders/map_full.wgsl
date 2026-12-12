@@ -1935,10 +1935,8 @@ fn sample_glass_refraction(p: vec3<f32>, ray: vec3<f32>, r: f32, ambient: vec3<f
         let uv = (vec2<f32>(slice % cols, floor(slice / cols)) + octahedron_uv(atlas_dir)) / cols;
         let weight = 1.0 - 0.01;
         let normalization = dot(vec4<f32>(source_ray, 1.0), probe.normalization * weight);
-        let ratio = dot(ambient, LUMA) / normalization;
-        // The per-view _m0.xy coefficients are unavailable. The shader's
-        // max(r * _m0.x + _m0.y, 1) cannot affect ratios at or below 1.
-        if (normalization > 0.0 && ratio <= 1.0) {
+        if (normalization > 0.0) {
+            let ratio = min(dot(ambient, LUMA) / normalization, csgo_env_normalization_cap(r));
             return textureSampleLevel(ibl_atlas, samp_clamp, uv, lighting.ibl_flags.y * sqrt(r)).rgb * weight * ratio;
         }
         break;

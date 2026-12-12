@@ -19,7 +19,7 @@ impl PostProcessStack {
         }
 
         let fsr_u = Fsr1Uniforms {
-            params: [sharpness, 0.0, 0.0, 0.0],
+            params: [sharpness, f32::from(inputs.pre_exposed()), 0.0, 0.0],
         };
         queue.write_buffer(&self.fsr1_buf, 0, bytemuck::bytes_of(&fsr_u));
 

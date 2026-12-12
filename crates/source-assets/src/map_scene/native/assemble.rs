@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use super::super::BRDF_EDGE;
 use super::builder::SceneBuilder;
@@ -227,7 +227,7 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
         input.actor_lighting.as_ref().map(|grid| grid.data.as_slice()),
     );
     let actor_probes = if !input.probe_volumes.is_empty() || input.actor_lighting.is_some() {
-        Some(NativeActorProbes {
+        Some(Arc::new(NativeActorProbes {
             volumes: input.probe_volumes,
             grid: input.actor_lighting.map(|grid| NativeActorLightingGrid {
                 origin: grid.origin,
@@ -235,7 +235,7 @@ pub(in super::super) fn assemble_native_scene(mut input: NativeInput, textures: 
                 dimensions: grid.dimensions,
                 data: grid.data,
             }),
-        })
+        }))
     } else {
         None
     };

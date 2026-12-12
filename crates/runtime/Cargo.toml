@@ -18,6 +18,7 @@ vibe-cs-recording = { path = "../recording" }
 vibe-cs-source-assets = { path = "../source-assets" }
 vibe-cs-storage = { path = "../storage" }
 async-trait.workspace = true
+bytes.workspace = true
 cap-std.workspace = true
 chrono.workspace = true
 dunce.workspace = true

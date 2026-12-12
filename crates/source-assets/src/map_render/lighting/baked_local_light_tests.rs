@@ -179,7 +179,7 @@ fn installed_baked_local_lights_and_shadow_channels() {
         assert_eq!(atlas.format, format, "{map}");
         assert_eq!(
             (atlas.width, atlas.height, atlas.depth),
-            (4096, 4096, 1),
+            (8192, 8192, 1),
             "{map}"
         );
         let (channels, stride, decode): (_, _, DecodeBlock) = match format {

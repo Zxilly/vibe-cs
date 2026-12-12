@@ -7,17 +7,18 @@ use crate::{camera::source_dir_to_world, decals_gpu::upload_native_texture_2d, g
 
 use super::{
     AmbientParticleCpuData, AmbientParticleInstance, AmbientParticleUniforms, MapFullPipelines,
-    ambient_particle_styles::AMBIENT_MASK_EDGE, ambient_spritecard::GlowBatch,
+    ambient_particle_styles::AMBIENT_MASK_EDGE, ambient_spritecard::{GlowBatch, Trails},
     build_ambient_particle_data, sample_map_wind,
 };
 
-/// GPU instanced ambient map particle emitters (rain streaks, waterfall foam/spray, rising steam,
+/// GPU instanced ambient map particle emitters (rain trails, waterfall foam/spray, rising steam,
 /// blowing dust/sand, leaves, sparks, insects) built from [`NativeAmbient::emitters`].
 pub struct GpuAmbientParticles {
     pub uniform_buf: wgpu::Buffer,
     sprites: Option<ProfileSprites>,
     glow: Vec<GlowBatch>,
     effects_bloom: Vec<GlowBatch>,
+    trails: Trails,
     pub wind: Option<NativeWind>,
     pub wind_dir_world: Vec3,
 }
@@ -70,7 +71,8 @@ impl GpuAmbientParticles {
                 .partition(|batch| batch.effects_bloom);
         let sprites = build_ambient_particle_data(ambient)
             .map(|cpu| ProfileSprites::upload(gpu, pipelines, &uniform_buf, &cpu, ambient));
-        if sprites.is_none() && glow.is_empty() && effects_bloom.is_empty() {
+        let trails = Trails::upload(gpu, &pipelines.spritecard, ambient, &uniform_buf);
+        if sprites.is_none() && glow.is_empty() && effects_bloom.is_empty() && trails.is_empty() {
             return None;
         }
         Some(Self {
@@ -78,6 +80,7 @@ impl GpuAmbientParticles {
             sprites,
             glow,
             effects_bloom,
+            trails,
             wind: ambient.wind,
             wind_dir_world: ambient
                 .wind
@@ -107,6 +110,7 @@ impl GpuAmbientParticles {
             time_pad: [safe_time, 0.0, 0.0, 0.0],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
+        self.trails.update(queue, safe_time);
     }
 
     /// Issues the instanced ambient particle draw into an active HDR render pass.
@@ -126,11 +130,11 @@ impl GpuAmbientParticles {
                 pass.draw(0..6, 0..batch.count);
             }
         }
-        variant.ambient_glow.render(device, pass, depth, [1.0, 1.0, 0.0, 0.0], &self.glow, false);
+        variant.ambient_glow.render(device, pass, depth, [1.0, 1.0, 0.0, 0.0], (&self.glow, &self.trails), false);
     }
 
     pub(crate) fn has_effects_bloom(&self) -> bool {
-        !self.effects_bloom.is_empty()
+        !self.effects_bloom.is_empty() || self.trails.has_pass(true)
     }
 
     pub(crate) fn render_effects_bloom(
@@ -147,7 +151,7 @@ impl GpuAmbientParticles {
             pass,
             depth,
             bloom_to_scene,
-            &self.effects_bloom,
+            (&self.effects_bloom, &self.trails),
             true,
         );
     }
@@ -156,12 +160,14 @@ impl GpuAmbientParticles {
         self.sprites
             .as_ref()
             .map_or(0, |sprites| sprites.particle_count)
+            + self.trails.particle_count()
     }
 
     pub fn emitter_count(&self) -> usize {
         self.sprites
             .as_ref()
             .map_or(0, |sprites| sprites.emitter_count)
+            + self.trails.emitter_count
     }
 
     pub fn mask_layer_count(&self) -> u32 {

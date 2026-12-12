@@ -292,34 +292,6 @@ impl NativeSceneEngine {
             bytemuck::bytes_of(&actor_frame_u),
         );
 
-        let prim_u = PrimitiveFrameUniforms {
-            view_proj: cam.view_proj.to_cols_array_2d(),
-            eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
-            sun_dir: [lighting.sun_dir.x, lighting.sun_dir.y, lighting.sun_dir.z, 0.0],
-            sun_color: [
-                lighting.sun_color.x,
-                lighting.sun_color.y,
-                lighting.sun_color.z,
-                0.0,
-            ],
-            sky_color: [
-                lighting.sky_color.x,
-                lighting.sky_color.y,
-                lighting.sky_color.z,
-                0.0,
-            ],
-            ground_color: [
-                lighting.ground_color.x,
-                lighting.ground_color.y,
-                lighting.ground_color.z,
-                0.0,
-            ],
-            clip_plane,
-        };
-        self.gpu
-            .queue
-            .write_buffer(&self.prim_uniform_buf, 0, bytemuck::bytes_of(&prim_u));
-
         // Build overlay primitives (selection rings, camera diagnostic path/frustum, tracers)
         // into persistent growing vertex buffers (zero per-frame VkBuffer allocations).
         let has_actor_models = self.has_actor_models() && self.map.is_some();
@@ -327,6 +299,33 @@ impl NativeSceneEngine {
             build_dynamic_primitives(snapshot, camera_mode, has_actor_models);
         let opaque_vert_count = opaque_prims.len() as u32;
         let alpha_vert_count = alpha_prims.len() as u32;
+        if opaque_vert_count > 0 || alpha_vert_count > 0 {
+            let prim_u = PrimitiveFrameUniforms {
+                view_proj: cam.view_proj.to_cols_array_2d(),
+                eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
+                sun_dir: [lighting.sun_dir.x, lighting.sun_dir.y, lighting.sun_dir.z, 0.0],
+                sun_color: [
+                    lighting.sun_color.x,
+                    lighting.sun_color.y,
+                    lighting.sun_color.z,
+                    0.0,
+                ],
+                sky_color: [
+                    lighting.sky_color.x,
+                    lighting.sky_color.y,
+                    lighting.sky_color.z,
+                    0.0,
+                ],
+                ground_color: [
+                    lighting.ground_color.x,
+                    lighting.ground_color.y,
+                    lighting.ground_color.z,
+                    0.0,
+                ],
+                clip_plane,
+            };
+            self.prim_uniforms.upload(&self.gpu.queue, prim_u);
+        }
         if !opaque_prims.is_empty() {
             let bytes = bytemuck::cast_slice(&opaque_prims);
             if bytes.len() > self.prim_opaque_cap {

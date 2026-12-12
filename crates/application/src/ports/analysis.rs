@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -80,9 +81,9 @@ pub trait AnalysisPort: Send + Sync + std::fmt::Debug {
         cancellation: AnalysisCancellation,
     ) -> Result<MatchAnalysis, DomainError>;
     async fn replay(&self, demo: DemoRecord) -> Result<ReplayPayload, DomainError>;
-    async fn replay_binary(&self, demo: DemoRecord) -> Result<Vec<u8>, DomainError> {
+    async fn replay_binary(&self, demo: DemoRecord) -> Result<Bytes, DomainError> {
         let payload = self.replay(demo).await?;
-        tokio::task::spawn_blocking(move || crate::encode_replay_binary(&payload))
+        tokio::task::spawn_blocking(move || crate::encode_replay_binary(&payload).map(Bytes::from))
             .await
             .map_err(|error| {
                 DomainError::Internal(format!("replay encoder task failed: {error}"))
@@ -93,9 +94,9 @@ pub trait AnalysisPort: Send + Sync + std::fmt::Debug {
             "producer-bound replay adapter".to_owned(),
         ))
     }
-    async fn replay_binary_from_run(&self, run_id: uuid::Uuid) -> Result<Vec<u8>, DomainError> {
+    async fn replay_binary_from_run(&self, run_id: uuid::Uuid) -> Result<Bytes, DomainError> {
         let payload = self.replay_from_run(run_id).await?;
-        tokio::task::spawn_blocking(move || crate::encode_replay_binary(&payload))
+        tokio::task::spawn_blocking(move || crate::encode_replay_binary(&payload).map(Bytes::from))
             .await
             .map_err(|error| {
                 DomainError::Internal(format!("replay encoder task failed: {error}"))

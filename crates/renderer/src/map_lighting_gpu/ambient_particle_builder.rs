@@ -49,7 +49,8 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
             continue;
         }
         let playback = parse_particle_playback(emitter);
-        let Some(first_layer) = playback.layers.first() else {
+        let mut layers = playback.layers.iter().filter(|layer| layer.trail.is_none()).peekable();
+        let Some(first_layer) = layers.peek() else {
             continue;
         };
         active_emitter_count += 1;
@@ -97,7 +98,7 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
         let mut samples: Vec<f32> = Vec::new();
         let mut profile = first_layer.style.profile();
 
-        for layer in &playback.layers {
+        for layer in layers {
             if !layer.secondary {
                 samples.clear();
                 profile = layer.style.profile();
@@ -185,11 +186,6 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                 .as_ref()
                 .map_or(1.0, |c| eval_control_scalar(c).max(0.0));
             let growth = [base_growth[0] * control_radius, base_growth[1] * control_radius];
-            let profile_trail = if layer.style == AmbientParticleStyle::Spark && layer.life.is_some() {
-                [0.0; 2]
-            } else {
-                profile.trail.unwrap_or([0.0; 2])
-            };
             let velocity_range = layer.velocity.unwrap_or_else(|| {
                 if layer.gravity.is_some() {
                     [[0.0; 3], [0.0; 3]]
@@ -284,18 +280,11 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                     .alpha
                     .map_or(profile.opacity, |a| sample_range(a, random()))
                     * control_alpha;
-                let trail = layer.trail.as_ref().map_or(profile_trail, |trail| {
-                    let duration = trail.duration.map_or(profile_trail[0], |range| {
-                        sample_range(range, random())
-                    });
-                    [duration * trail.length_scale, trail.max_length]
-                });
                 let max_speed = vel_src.length() + gravity_w.length() * life;
                 let max_growth = growth[0].max(growth[1]);
                 let max_fade_rad = fade.map_or(1.0_f32, |f| f.radius[0].max(f.radius[1]));
                 let padding = max_speed * life
                     + AMBIENT_ENVELOPE_RADIUS_SCALE * radius * max_growth * max_fade_rad
-                    + (max_speed * trail[0]).min(trail[1]) * 0.5
                     + AMBIENT_ENVELOPE_WIND_SCALE * wind_limit * life
                     + AMBIENT_ENVELOPE_BASE_PADDING;
 
@@ -337,7 +326,7 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                     source_mode: [pos_w.x, pos_w.y, pos_w.z, mode],
                     speed_life: [vel_w.x, vel_w.y, vel_w.z, life],
                     gravity_bounds: [gravity_w.x, gravity_w.y, gravity_w.z, padding],
-                    shape_seed: [radius, trail[0], trail[1], variation],
+                    shape_seed: [radius, 0.0, 0.0, variation],
                     appearance: [growth[0], growth[1], drag, distance],
                     tint: [
                         linear_color[0],

@@ -378,7 +378,12 @@ fn ambient_playback_preserves_trail_duration_and_glow_marker() {
         tint: [1.0; 3],
         start_active: true,
         velocity: None,
-        texture: Some(r#"#vpcf1={"layers":[{"style":"rain","trail":{"duration":[0.1,0.2],"lengthScale":0.5,"maxLength":16}}]}"#.into()),
+        texture: Some(concat!(
+            r#"#vpcf1={"layers":[{"style":"rain","trail":{"duration":[0.1,0.2],"lengthScale":0.5,"maxLength":16,"#,
+            r#""minLength":0,"lengthFadeInTime":0,"ignoreDt":false,"constrainRadiusToLengthRatio":1,"#,
+            r#""clampV":true,"clampUv":false,"effectsBloom":false,"scaleOffsetV":[1,0],"sequence":[0,0],"#,
+            r#""fitLifetime":false,"bursts":[],"flipUvBasedOnPitchYaw":false,"textures":[]}}]}"#,
+        ).into()),
         snapshot: None,
     };
     let parsed = parse_particle_playback(&emitter);

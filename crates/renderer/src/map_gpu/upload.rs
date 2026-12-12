@@ -1,4 +1,4 @@
-use std::{collections::HashMap, time::Instant};
+use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use bytemuck::Zeroable;
 use glam::{Mat4, Vec3};
@@ -192,8 +192,8 @@ impl GpuMapScene {
                 let frame_bg = make_frame_bg(&frame_uniform_buf, "map-full-frame-bg");
                 let sky_frame_bg = make_frame_bg(&sky_frame_uniform_buf, "sky-full-frame-bg");
 
-                let raw_actor_probes = scene.lighting.actor_probes.clone();
-                let actor_probes = match &scene.lighting.actor_probes {
+                let raw_actor_probes = scene.lighting.actor_probes.as_ref().map(Arc::clone);
+                let actor_probes = match raw_actor_probes.as_deref() {
                     Some(probes) => {
                         ActorProbesGpu::upload(gpu, &pipelines.actor_pbr.probes_bgl, probes)
                     }

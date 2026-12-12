@@ -13,6 +13,8 @@ mod vertices;
 #[cfg(test)]
 mod tests_tangent;
 
+use std::sync::Arc;
+
 use glam::Vec3;
 use vibe_cs_source_assets::{
     DynamicPropKind, NativeActorProbes, NativeBloom, NativeColorLut, NativeExposure,
@@ -131,7 +133,7 @@ pub struct GpuMapScene {
 
     pub lighting: GpuMapLighting,
     pub actor_probes: ActorProbesGpu,
-    pub raw_actor_probes: Option<NativeActorProbes>,
+    pub raw_actor_probes: Option<Arc<NativeActorProbes>>,
     pub sky_effects: GpuSkyEffects,
     /// Horizon distance `max(grad.end, cube.end)` for CS2 backdrop atmospheric fog transfer.
     pub sky_horizon_fog_dist: f32,

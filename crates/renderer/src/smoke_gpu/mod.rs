@@ -11,6 +11,7 @@
 //! - Shadow-caster sphere export (`active_shadow_spheres`) for `shadows_gpu`.
 
 mod clouds;
+mod deferred;
 mod lighting;
 mod lpv_pick;
 mod pipeline;
@@ -29,6 +30,7 @@ mod tests_csm;
 mod tests_lpv;
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 use glam::Vec3;
 use vibe_cs_source_assets::NativeActorProbes;
@@ -39,6 +41,7 @@ use types::{
 };
 
 pub(crate) use clouds::{SmokeVoxelFields, SmokeVoxelRuns};
+pub use deferred::{DeferredParticleShadows, ParticleShadowBuffer, ParticleShadowParams};
 pub use lighting::{bake_smoke_light, f16_to_f32, f32_to_f16};
 pub use procedural::{
     generate_procedural_smoke_voxels, smoke_lifecycle_opacity,
@@ -83,7 +86,7 @@ pub struct VolumetricSmokeSystem {
     /// Reusable staging buffer for one padded `34×34×34×4` RGBA16F light probe slot upload.
     light_slot_staging: Vec<u16>,
     /// Map 6-face actor probes used to bake per-cloud 32³ irradiance + sun visibility fields.
-    actor_probes: Option<NativeActorProbes>,
+    actor_probes: Option<Arc<NativeActorProbes>>,
     /// LRU cache of baked 32³ RGBA16F smoke light fields keyed by quantized Source center.
     light_field_cache: HashMap<[i32; 3], Vec<u16>>,
     light_field_order: VecDeque<[i32; 3]>,
@@ -147,8 +150,8 @@ impl VolumetricSmokeSystem {
 
     /// Sets the map's 6-face light probe volumes (`968dc392:smokeLightProbe.ts`) so each active
     /// smoke cloud bakes a per-voxel 32³ RGBA16F irradiance + sun visibility field.
-    pub fn set_actor_probes(&mut self, probes: Option<&NativeActorProbes>) {
-        self.actor_probes = probes.cloned();
+    pub fn set_actor_probes(&mut self, probes: Option<&Arc<NativeActorProbes>>) {
+        self.actor_probes = probes.map(Arc::clone);
         self.light_field_cache.clear();
         self.light_field_order.clear();
         self.uploaded_light_keys = [None; MAX_SMOKE_CLOUDS];

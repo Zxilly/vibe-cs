@@ -636,12 +636,10 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
         ambient_irr = probe.rgb;
         shadow = probe.a;
     }
-    // Official cables CSM (w9a_cables_vrf.vfx:812-945: cascade loop over PerViewLighting._m18 cascades,
-    // vfx:946 fades the CSM with distance. The branch at :948–955 requires
-    // a screen-space particle shadow texture, which is absent in this pass.
-    // The renderer's CSM is combined with baked visibility for main-map cables.
+    // cables PS :946-955: apply distance fade and the particle minimum before baked visibility.
     if (rope.ambient_col.w > 0.5) {
-        shadow = min(shadow, sample_sun_shadow_csm(in.world_center, n, in.clip_pos.xy));
+        let csm = sample_sun_shadow_csm(in.world_center, n, in.clip_pos.xy);
+        shadow = min(shadow, particle_sun_visibility(csm, length(to_eye), in.clip_pos.xy));
     }
     // Official sun gate (vfx:805 `_8634 = dot(L, Ngeom)`, vfx:971 `if (_8634 * shadow > 0.0)`); the sun colour
     // is pre-multiplied by shadow (vfx:985 `_m17 * shadow`) so diffuse and specular both carry it.
@@ -683,9 +681,8 @@ fn fs_rope(in: RopeVertOut) -> @location(0) vec4<f32> {
         if (env_ibl.weight > 0.00999999977648258209228515625) {
             let sh = dot(vec4<f32>(n.x, -n.z, n.y, 1.0), env_ibl.norm / vec4<f32>(env_ibl.weight));
             let lum = dot(ambient_irr, vec3<f32>(0.2125000059604644775390625, 0.7153999805450439453125, 0.07209999859333038330078125));
-            let env_scale = lum / sh;
-            // :1434 the cap is always >= 1. Its coefficients affect higher ratios only.
-            if (sh > 0.0 && env_scale <= 1.0) {
+            if (sh > 0.0) {
+                let env_scale = min(lum / sh, csgo_env_normalization_cap(roughness));
                 env_specular = ((env_ibl.color / vec3<f32>(env_ibl.weight)) * env_scale) * (e_single + e_multi);
             }
         }

@@ -2,7 +2,7 @@
 // Operates in linear HDR space before CS2 filmic tonemapping and 3D LUT grading.
 
 struct Fsr1Uniforms {
-    // [sharpness (0..1), 0.0, 0.0, 0.0]
+    // [sharpness (0..1), packed resolve input, 0.0, 0.0]
     params: vec4<f32>,
 };
 
@@ -167,7 +167,12 @@ fn fs_easu(in: VsOut) -> @location(0) vec4<f32> {
 }
 
 fn compress_hdr(c: vec3<f32>) -> vec3<f32> {
-    let clamped = max(c, vec3<f32>(0.0));
+    // Native-size RCAS needs linear taps, not the resolve's max-channel encoding.
+    var linear = c;
+    if (fsr.params.y != 0.0) {
+        linear = c * (1.0 / (1.0 - max(c.x, max(c.y, c.z))));
+    }
+    let clamped = max(linear, vec3<f32>(0.0));
     return clamped / (clamped + vec3<f32>(1.0));
 }
 

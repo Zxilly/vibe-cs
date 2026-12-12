@@ -116,11 +116,12 @@ impl ViewportSession {
         output_format: wgpu::TextureFormat,
         sprites: Option<&NativeUtilitySprites>,
         sprites_gen: u64,
-        raw_actor_probes: Option<&NativeActorProbes>,
+        raw_actor_probes: Option<&Arc<NativeActorProbes>>,
         probes_map_gen: u64,
     ) -> Self {
         let samples = gpu.resolve_sample_count(RenderQuality::default().msaa_samples);
-        let post = PostProcessStack::new_with_format(gpu, output_format);
+        let mut post = PostProcessStack::new_with_format(gpu, output_format);
+        post.set_resolve_noise(gpu, sprites.and_then(|s| s.blue_noise.as_ref()));
         let mut smoke_system = match sprites {
             Some(s) => VolumetricSmokeSystem::new(gpu, s),
             None => VolumetricSmokeSystem::new_procedural(gpu),
@@ -201,13 +202,14 @@ impl ViewportSession {
         samples: u32,
         sprites: Option<&NativeUtilitySprites>,
         sprites_gen: u64,
-        raw_actor_probes: Option<&NativeActorProbes>,
+        raw_actor_probes: Option<&Arc<NativeActorProbes>>,
         map_gen: u64,
     ) {
         let sprites_changed = self.vfx_sprites_gen != sprites_gen;
         let samples_changed = self.vfx_sample_count != samples;
         let probes_changed = self.probes_map_gen != map_gen;
         if sprites_changed {
+            self.post.set_resolve_noise(gpu, sprites.and_then(|s| s.blue_noise.as_ref()));
             self.smoke_system = match sprites {
                 Some(s) => VolumetricSmokeSystem::new(gpu, s),
                 None => VolumetricSmokeSystem::new_procedural(gpu),

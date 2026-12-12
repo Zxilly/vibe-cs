@@ -63,7 +63,6 @@ impl AmbientParticleStyle {
                 opacity: 0.25,
                 distance: 570.0,
                 growth: [1.0, 1.0],
-                trail: Some([0.055, 38.0]),
             },
             Self::Ripple => AmbientParticleProfile {
                 limit: 12,
@@ -77,7 +76,6 @@ impl AmbientParticleStyle {
                 opacity: 0.24,
                 distance: 460.0,
                 growth: [0.15, 2.6],
-                trail: None,
             },
             Self::Foam => AmbientParticleProfile {
                 limit: 20,
@@ -91,7 +89,6 @@ impl AmbientParticleStyle {
                 opacity: 0.32,
                 distance: 850.0,
                 growth: [0.65, 1.7],
-                trail: None,
             },
             Self::Spray => AmbientParticleProfile {
                 limit: 24,
@@ -105,7 +102,6 @@ impl AmbientParticleStyle {
                 opacity: 0.49,
                 distance: 850.0,
                 growth: [1.0, 0.7],
-                trail: None,
             },
             Self::Steam => AmbientParticleProfile {
                 limit: 16,
@@ -119,7 +115,6 @@ impl AmbientParticleStyle {
                 opacity: 0.19,
                 distance: 950.0,
                 growth: [0.55, 1.8],
-                trail: None,
             },
             Self::Smoke => AmbientParticleProfile {
                 limit: 14,
@@ -133,7 +128,6 @@ impl AmbientParticleStyle {
                 opacity: 0.22,
                 distance: 1150.0,
                 growth: [0.55, 2.2],
-                trail: None,
             },
             Self::Dust => AmbientParticleProfile {
                 limit: 32,
@@ -147,7 +141,6 @@ impl AmbientParticleStyle {
                 opacity: 0.36,
                 distance: 600.0,
                 growth: [0.8, 1.0],
-                trail: None,
             },
             Self::Sand => AmbientParticleProfile {
                 limit: 5,
@@ -161,7 +154,6 @@ impl AmbientParticleStyle {
                 opacity: 0.15,
                 distance: 1000.0,
                 growth: [0.8, 1.6],
-                trail: None,
             },
             Self::Leaf => AmbientParticleProfile {
                 limit: 16,
@@ -175,7 +167,6 @@ impl AmbientParticleStyle {
                 opacity: 0.6,
                 distance: 730.0,
                 growth: [1.0, 1.0],
-                trail: None,
             },
             Self::Spark => AmbientParticleProfile {
                 limit: 16,
@@ -189,7 +180,6 @@ impl AmbientParticleStyle {
                 opacity: 0.74,
                 distance: 810.0,
                 growth: [1.0, 0.65],
-                trail: Some([0.022, 14.0]),
             },
             Self::Insect => AmbientParticleProfile {
                 limit: 8,
@@ -203,7 +193,6 @@ impl AmbientParticleStyle {
                 opacity: 0.68,
                 distance: 490.0,
                 growth: [1.0, 1.0],
-                trail: None,
             },
         }
     }
@@ -222,7 +211,6 @@ pub(super) struct AmbientParticleProfile {
     pub(super) opacity: f32,
     pub(super) distance: f32,
     pub(super) growth: [f32; 2],
-    pub(super) trail: Option<[f32; 2]>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -274,14 +262,6 @@ pub(super) struct VpcfVisibility {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(super) struct VpcfTrail {
-    pub(super) duration: Option<[f32; 2]>,
-    pub(super) length_scale: f32,
-    pub(super) max_length: f32,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub(super) struct VpcfLayer {
     pub(super) style: AmbientParticleStyle,
     #[serde(default)]
@@ -323,7 +303,7 @@ pub(super) struct VpcfLayer {
     #[serde(default)]
     pub(super) visibility: Option<VpcfVisibility>,
     #[serde(default)]
-    pub(super) trail: Option<VpcfTrail>,
+    pub(super) trail: Option<vibe_cs_source_assets::NativeTrail>,
     #[serde(default)]
     pub(super) spawn_control_point: Option<usize>,
     #[serde(default)]

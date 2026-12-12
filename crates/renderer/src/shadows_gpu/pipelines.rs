@@ -207,6 +207,7 @@ impl ShadowSystem {
             &sample_uniform_buf,
             &white_sao,
             [1, 1],
+            None,
         );
 
         // 5. Depth-only caster bind group layouts (structurally matching `PipelineSet`).

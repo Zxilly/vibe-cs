@@ -124,7 +124,7 @@ pub(super) struct ParticleLayer {
     drag: Option<f32>,
     draw_distance: Option<f32>,
     visibility: Option<Visibility>,
-    trail: Option<Trail>,
+    pub(super) trail: Option<super::NativeTrail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     spawn_control_point: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -141,51 +141,6 @@ pub(super) struct ParticleLayer {
     additive: bool,
     #[serde(skip_serializing_if = "is_false")]
     secondary: bool,
-}
-
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Trail {
-    duration: Option<Range>,
-    length_scale: f32,
-    min_length: f32,
-    max_length: f32,
-    length_fade_in_time: f32,
-    ignore_dt: bool,
-    constrain_radius_to_length_ratio: f32,
-    tail_alpha_scale: Option<f32>,
-    clamp_v: bool,
-    flip_uv_based_on_pitch_yaw: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    feathering_mode: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    feathering_min_dist: Option<f32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    feathering_max_dist: Option<f32>,
-    textures: Vec<String>,
-}
-
-impl Trail {
-    fn read(renderer: &Kv3Value, duration: Option<Range>) -> Self {
-        // particles.dll C_OP_RenderTrails default constructor, RVA 0x2d1c11.
-        Self {
-            duration,
-            length_scale: field_number(renderer, "m_flLengthScale").unwrap_or(1.0),
-            min_length: field_number(renderer, "m_flMinLength").unwrap_or(0.0),
-            max_length: field_number(renderer, "m_flMaxLength").unwrap_or(2000.0),
-            length_fade_in_time: field_number(renderer, "m_flLengthFadeInTime").unwrap_or(0.0),
-            ignore_dt: flag(renderer, "m_bIgnoreDT"),
-            constrain_radius_to_length_ratio: field_number(renderer, "m_flConstrainRadiusToLengthRatio").unwrap_or(1.0),
-            tail_alpha_scale: field_number(renderer, "m_flTailAlphaScale"),
-            clamp_v: flag(renderer, "m_bClampV"),
-            flip_uv_based_on_pitch_yaw: flag(renderer, "m_bFlipUVBasedOnPitchYaw"),
-            feathering_mode: string(renderer, "m_nFeatheringMode").map(str::to_owned),
-            feathering_min_dist: field_number(renderer, "m_flFeatheringMinDist"),
-            feathering_max_dist: field_number(renderer, "m_flFeatheringMaxDist"),
-            textures: array(renderer, "m_vecTexturesInput")
-                .iter().filter_map(|entry| string(entry, "m_hTexture")).map(str::to_owned).collect(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -256,17 +211,22 @@ impl Effect {
             .iter()
             .find_map(renderer_texture)
             .map(str::to_owned);
-        // Bloom-only, refraction and effects-water passes need their own scene
-        // buffers. Keep the existing color representation for water systems
-        // that have no renderer in the regular scene pass.
+        // Keep the first water-only sprite for systems without a scene renderer.
         let color_only = renderers
             .iter()
             .any(|renderer| is_billboard(renderer) && is_color_pass(renderer));
         let layers = renderers
             .iter()
             .filter(|renderer| is_billboard(renderer))
-            .filter(|renderer| !color_only || is_color_pass(renderer))
-            .take(if color_only { usize::MAX } else { 1 })
+            .enumerate()
+            .filter_map(|(index, renderer)| {
+                let keep = if string(renderer, "_class") == Some("C_OP_RenderTrails") {
+                    !flag(renderer, "m_bRefract") && !flag(renderer, "m_bOnlyRenderInEffectsWaterPass")
+                } else {
+                    is_color_pass(renderer) || (!color_only && index == 0)
+                };
+                keep.then_some(renderer)
+            })
             .enumerate()
             .map(|(index, renderer)| {
                 let mut layer = ParticleLayer::read(name, data, renderer, spawn.clone(), velocity);
@@ -472,7 +432,7 @@ impl ParticleLayer {
             drag: movement.and_then(|op| field_number(op, "m_fDrag")),
             draw_distance: field_number(data, "m_flMaxDrawDistance"),
             visibility,
-            trail: trails.then(|| Trail::read(renderer, field(10))),
+            trail: trails.then(|| super::NativeTrail::read(data, renderer, field(10), field(20))),
             spawn_control_point: position_initializer.and_then(|op| {
                 control_index(op, "m_nControlPointNumber").or_else(|| control_index(op, "m_nCP"))
             }),

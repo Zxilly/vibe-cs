@@ -1,6 +1,7 @@
 use wgpu::util::DeviceExt;
 
 use super::ShadowSystem;
+use crate::smoke_gpu::ParticleShadowBuffer;
 
 pub(super) struct ShadowSampleTextures {
     pub(super) sun: wgpu::TextureView,
@@ -19,10 +20,17 @@ impl ShadowSampleTextures {
         uniforms: &wgpu::Buffer,
         sao: &wgpu::TextureView,
         [width, height]: [u32; 2],
+        particle: Option<ParticleShadowBuffer<'_>>,
     ) -> wgpu::BindGroup {
+        let mut params = [[1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0], [0.0; 4]];
+        if let Some(buffer) = particle {
+            params[0][2..].copy_from_slice(&buffer.inverse_view_size);
+            params[1][..2].copy_from_slice(&buffer.distance_fade);
+            params[1][2] = 1.0;
+        }
         let screen_params = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("screen-sao-params"),
-            contents: bytemuck::bytes_of(&[1.0 / width as f32, 1.0 / height as f32, 0.0, 0.0]),
+            label: Some("screen-shadow-params"),
+            contents: bytemuck::bytes_of(&params),
             usage: wgpu::BufferUsages::UNIFORM,
         });
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -65,17 +73,24 @@ impl ShadowSampleTextures {
                     binding: 8,
                     resource: screen_params.as_entire_binding(),
                 },
+                // A binding is required even when the shader's particle branch is off.
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(particle.map_or(sao, |p| p.view)),
+                },
             ],
         })
     }
 }
 
 impl ShadowSystem {
-    pub(crate) fn bind_group_with_sao(
+    /// Lighting group for a view with SAO and optional filtered particle visibility.
+    pub fn bind_group_with_screen_shadows(
         &self,
         device: &wgpu::Device,
         sao: &wgpu::TextureView,
         render_size: [u32; 2],
+        particle: Option<ParticleShadowBuffer<'_>>,
     ) -> wgpu::BindGroup {
         self.sample_textures.bind_group(
             device,
@@ -83,6 +98,7 @@ impl ShadowSystem {
             &self.sample_uniform_buf,
             sao,
             render_size,
+            particle,
         )
     }
 }

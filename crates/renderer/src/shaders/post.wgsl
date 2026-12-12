@@ -92,13 +92,26 @@ fn fs_composite(in: VsOut) -> @location(0) vec4<f32> {
         comp.exposure_info.z > 0.5,
     );
     let frame_exposure = auto_exp * comp.exposure_info.y;
-    let scene = hdr * frame_exposure;
+    // post_processing PS SID 0, D_COLORBUFFER_TONEMAPSPACE=2. RCAS, when
+    // enabled, has already expanded the packed samples before sharpening.
+    var scene = hdr * frame_exposure;
+    if (post.post_flags.y != 0.0) {
+        scene = hdr;
+        if (post.post_flags.z != 0.0) {
+            scene = hdr * (1.0 / (1.0 - max(hdr.x, max(hdr.y, hdr.z))));
+        }
+    }
     var exposed = scene * (1.0 - comp.bloom_weights.w);
     var screen_bloom = vec3<f32>(0.0);
     if (comp.exposure_info.w > 0.5) {
         let bloom_uv = min(in.uv, comp.bloom_uv.zw) * comp.bloom_uv.xy;
         let bl = textureSampleLevel(bloom_tex, hdr_sampler, bloom_uv, 0.0).rgb;
-        exposed = exposed + bl * (comp.bloom_weights.z * frame_exposure);
+        // Dynamic 408 omits exposure on blur but retains it on screen bloom.
+        if (post.post_flags.y != 0.0) {
+            exposed = exposed + bl * comp.bloom_weights.z;
+        } else {
+            exposed = exposed + bl * (comp.bloom_weights.z * frame_exposure);
+        }
         exposed = exposed + bl * comp.bloom_weights.x;
         let bloom_screen_col = bl * frame_exposure;
         screen_bloom = saturate((bloom_screen_col / (bloom_screen_col + vec3<f32>(0.187))) * 1.035)

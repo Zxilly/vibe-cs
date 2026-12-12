@@ -238,10 +238,9 @@ fn fs_sky_effect(in: SkyEffectVertOut, @builtin(front_facing) front_facing: bool
 }
 
 // ── Ambient Map Particle Emitters (`GpuAmbientParticles`) ────────────────────────────────
-// Exact 1:1 port of `968dc392:mapAmbientEffects.ts` (rain streaks, waterfall foam/spray,
+// Profile sprites (waterfall foam/spray,
 // rising steam/smoke, blowing dust/sand, leaves, sparks, insects, ripples).
 
-const AP_RAIN: i32 = 0;
 const AP_RIPPLE: i32 = 1;
 const AP_FOAM: i32 = 2;
 const AP_SPRAY: i32 = 3;
@@ -264,7 +263,7 @@ struct AmbientParticleInstance {
     source_mode: vec4<f32>,    // xyz = world spawn position (Y-up), w = particle mode (0..10)
     speed_life: vec4<f32>,     // xyz = world initial velocity (Y-up), w = lifetime
     gravity_bounds: vec4<f32>, // xyz = world gravity (Y-up), w = frustum cull envelope
-    shape_seed: vec4<f32>,     // x = radius, y = trail_scale, z = trail_max, w = variation
+    shape_seed: vec4<f32>,     // x = radius, w = variation
     appearance: vec4<f32>,     // x = growth_start, y = growth_end, z = drag, w = distance_limit
     tint: vec4<f32>,           // rgb = linear color, a = base opacity
     timing_mask: vec4<f32>,    // x = active_fraction, y = mask_layer, z = vis_rad_start, w = vis_rad_end
@@ -392,7 +391,6 @@ fn vs_ambient_particle(
             var angle = variation * 6.2831853;
             let swing = age * (variation * 3.0 + 2.0) + angle;
             let inertia = 1.0 / (1.0 + inst.appearance.z * age);
-            let velocity = (inst.speed_life.xyz + inst.gravity_bounds.xyz * age) * inertia;
             var travel = (inst.speed_life.xyz + inst.gravity_bounds.xyz * (age * 0.5)) * (age * inertia);
             var radius = inst.shape_seed.x * mix(inst.appearance.x, inst.appearance.y, phase);
             var distance_fade: f32 = 1.0;
@@ -410,7 +408,6 @@ fn vs_ambient_particle(
 
             var size = vec2<f32>(radius);
             var brightness: f32 = 1.0;
-            let streak = (mode == AP_RAIN) || (mode == AP_SPARK && inst.shape_seed.y > 0.0);
             let cloud = (mode == AP_STEAM) || (mode == AP_SMOKE) || (mode == AP_SAND);
             let wind = ap_u.wind_dir_spd.xyz * ap_u.wind_dir_spd.w;
 
@@ -443,7 +440,7 @@ fn vs_ambient_particle(
             view.y = view.y + mv_travel.y;
             view.z = view.z + mv_travel.z;
 
-            let fade_in = smoothstep(0.0, select(0.17, 0.04, streak), phase);
+            let fade_in = smoothstep(0.0, 0.17, phase);
             let fade_out = 1.0 - smoothstep(select(0.64, 0.32, cloud), 1.0, phase);
             let dist_out = 1.0 - smoothstep(distance_limit * 0.72, distance_limit, -view.z);
             let opacity = inst.tint.a * select(distance_fade * fade_in * fade_out * dist_out, 1.0, has_sheet);
@@ -477,15 +474,6 @@ fn vs_ambient_particle(
                     let sprite_radius = select(radius, 0.0, opacity < 0.0039215688593685626983642578125);
                     view.x += corner.x * sprite_radius;
                     view.y += (corner.y + inst.timing_mask.z) * sprite_radius;
-                } else if (streak) {
-                    let along_raw = (ap_u.view * vec4<f32>(velocity, 0.0)).xy;
-                    let speed = length(along_raw);
-                    let along = select(vec2<f32>(0.0, -1.0), along_raw / max(speed, 0.001), speed > 0.001);
-                    let trail = min(speed * inst.shape_seed.y, inst.shape_seed.z) * 0.5;
-                    let offset = along * (corner.y * max(radius, trail))
-                        + vec2<f32>(along.y, -along.x) * (corner.x * radius);
-                    view.x = view.x + offset.x;
-                    view.y = view.y + offset.y;
                 } else if (mode == AP_RIPPLE || mode == AP_FOAM) {
                     let flat_off = (ap_u.view * vec4<f32>(corner.x * size.x, 0.0, corner.y * size.y, 0.0)).xyz;
                     view.x = view.x + flat_off.x;
@@ -537,12 +525,7 @@ fn fs_ambient_particle(in: AmbientParticleVertOut) -> @location(0) vec4<f32> {
         + ap_triangle_wave(in.corner.y * 5.0) * 0.09;
     let leaf_edge = clamp(fwidth(leaf_sdf), 0.02, 0.24);
 
-    if (mode == AP_RAIN) {
-        let x = abs(in.corner.x);
-        let taper = 1.0 - y_abs;
-        falloff = (1.0 - smoothstep(0.29, 1.0, x)) * taper;
-        light = light + taper * (1.0 - smoothstep(0.0, 0.37, x)) * 0.46;
-    } else if (mode == AP_LEAF) {
+    if (mode == AP_LEAF) {
         falloff = 1.0 - smoothstep(0.76 - leaf_edge, 0.76 + leaf_edge, leaf_sdf);
         light = light + (1.0 - smoothstep(0.0, 0.13, abs(in.corner.x))) * 0.23;
     } else if (mode == AP_RIPPLE) {

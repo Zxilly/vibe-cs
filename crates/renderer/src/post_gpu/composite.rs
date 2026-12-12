@@ -50,7 +50,12 @@ impl PostProcessStack {
                 inputs.tonemap.gain,
             ],
             aperture: inputs.aperture,
-            post_flags: [u32::from(inputs.letterbox_enabled) as f32, 0.0, 0.0, 0.0],
+            post_flags: [
+                f32::from(inputs.letterbox_enabled),
+                f32::from(inputs.pre_exposed()),
+                f32::from(inputs.pre_exposed() && present_hdr_view == inputs.hdr_view),
+                0.0,
+            ],
         };
         queue.write_buffer(&self.post_g0_buf, 0, bytemuck::bytes_of(&post_g0));
 

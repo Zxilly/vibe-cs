@@ -3,8 +3,7 @@
 //! When loaded from a real CS2 installation, `smoke_noise_3d` comes directly from
 //! `materials/dev/noise/worley_perlin_z0000_tga_37c9ebc1.vtex_c` (128³ RG8) and
 //! `blue_noise` comes from `core/pak01_dir.vpk` (`textures/dev/blue_noise_256.vtex_c`,
-//! 256² R8). Deterministic tileable procedural generators are also provided as
-//! zero-dependency fallbacks and for headless testing.
+//! 256² RGBA8). The standalone procedural R8 generator is not a resolve input.
 
 use serde::{Deserialize, Serialize};
 

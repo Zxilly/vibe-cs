@@ -41,6 +41,7 @@ pub use error::{Result, SourceAssetError};
 pub use geometry_binary::{decode_map_geometry, encode_map_geometry};
 use kv3::decode_kv3;
 pub use kv3::{Kv3Value, decode_physics_kv3};
+pub use map_render::ambient::NativeTrail;
 pub use map_geometry::*;
 pub use map_light_probes::{
     MAX_PROBE_IRRADIANCE_BYTES, MAX_PROBE_VOLUMES, NativeActorLightingGrid, NativeActorProbes,

@@ -1,7 +1,7 @@
 use glam::Mat4;
 use vibe_cs_source_assets::{
-    Encoding, NativeMip, NativeParticleEmitter, NativeParticleKind, NativeSpriteSheet,
-    NativeTexture,
+    Encoding, NativeMip, NativeParticleEmitter, NativeParticleKind, NativeSpriteFrame,
+    NativeSpriteSequence, NativeSpriteSheet, NativeTexture,
 };
 
 use super::*;
@@ -14,8 +14,9 @@ mod trail_sampling;
 
 #[test]
 fn animated_ground_splash_uses_the_sheet_batch() {
-    let ambient = NativeAmbient {
-        emitters: vec![NativeParticleEmitter {
+    let ambient =
+        NativeAmbient {
+            emitters: vec![NativeParticleEmitter {
             position: [0.0; 3],
             angles: [0.0; 3],
             effect_name: "particles/rain_fx/rain_edge_ground.vpcf".into(),
@@ -32,8 +33,8 @@ fn animated_ground_splash_uses_the_sheet_batch() {
             ).into()),
             snapshot: None,
         }],
-        ..NativeAmbient::default()
-    };
+            ..NativeAmbient::default()
+        };
     let cpu = crate::map_lighting_gpu::build_ambient_particle_data(&ambient).unwrap();
     assert!(cpu.instances.is_empty());
     let instances = &cpu.sheet_instances["atlas.vtex"];
@@ -125,10 +126,77 @@ fn ambient_spritecard_feathers_overbright_hdr_and_effects_bloom_on_vulkan() {
         assert_eq!(batch[0].center_radius[3], 48.0 * 0.01);
         assert_eq!(batch[0].light_feather, [1.0, 9.0, 2.0]);
     }
-    let particles = GpuAmbientParticles::upload(&gpu, &pipelines, &ambient).unwrap();
+    check_targets(&gpu, &pipelines, &ambient, 0.0, [0x3c80; 2]);
+}
+
+pub(super) fn trail_ambient() -> NativeAmbient {
+    let mut ambient = test_ambient();
+    let layers = [false, true].map(|bloom| {
+        serde_json::json!({
+            "style":"spark", "texture":"test.vtex", "additive":true, "secondary":bloom,
+            "initial":1, "radius":[0.5,0.5], "life":[1,1], "velocity":[[0,0,2],[0,0,2]],
+            "alpha":if bloom { [0.75; 2] } else { [0.5; 2] }, "color":[[1,0,0,1],[1,0,0,1]],
+            "trail":{
+                "duration":[0.5,0.5], "lengthScale":1, "minLength":0, "maxLength":1,
+                "lengthFadeInTime":0, "ignoreDt":false, "constrainRadiusToLengthRatio":1,
+                "clampV":true, "clampUv":bloom, "effectsBloom":bloom, "scaleOffsetV":[-1,1],
+                "sequence":[4,4], "fitLifetime":true, "animationRate":0.5, "bursts":[],
+                "yaw":[180,180], "flipUvBasedOnPitchYaw":bloom,
+                "textures":["test.vtex"], "overbright":if bloom { 2 } else { 1 },
+                "featheringMode":"PARTICLE_DEPTH_FEATHERING_ON_OPTIONAL", "featheringMaxDist":2
+            }
+        })
+    });
+    ambient.emitters[0].texture = Some(format!("#vpcf1={}", serde_json::json!({"layers":layers})));
+    ambient
+}
+
+#[test]
+fn ambient_live_trail_shares_simulation_and_routes_bloom_on_vulkan() {
+    let gpu = GpuContext::new(None).expect("headless Vulkan GPU context");
+    let shadow = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
+    let mut pipelines = MapFullPipelines::new_uncompiled(&gpu, &shadow);
+    pipelines.ensure_variant(&gpu, 1);
+    pipelines.ensure_variant(&gpu, 4);
+    let mut ambient = trail_ambient();
+    assert!(crate::map_lighting_gpu::build_ambient_particle_data(&ambient).is_none());
+    // At t=.25 the segment spans +/- .5. Feather .5, alpha .5/.75, bloom overbright 2.
+    check_targets(&gpu, &pipelines, &ambient, 0.25, [0x3400, 0x3a00]);
+
+    let atlas = ambient.spritecards.get_mut("test.vtex").unwrap();
+    atlas.texture.mips[0].width = 2;
+    atlas.texture.mips[0].data = vec![255, 255, 255, 255, 0, 0, 0, 255];
+    atlas.sequences.push(NativeSpriteSequence {
+        id: 4,
+        clamp: true,
+        total_time: 2.0,
+        frames: [[0.0, 0.0, 0.5, 1.0], [0.5, 0.0, 1.0, 1.0]]
+            .map(|uv| NativeSpriteFrame {
+                duration: 1.0,
+                cropped: uv,
+                uncropped: uv,
+            })
+            .into(),
+    });
+    // Quarter blend from white to black, not the midpoint of the entire atlas.
+    check_targets(&gpu, &pipelines, &ambient, 0.25, [0x3200, 0x3880]);
+}
+
+fn check_targets(
+    gpu: &GpuContext,
+    pipelines: &MapFullPipelines,
+    ambient: &NativeAmbient,
+    time: f32,
+    expected: [u16; 2],
+) {
+    let particles = GpuAmbientParticles::upload(gpu, pipelines, ambient).unwrap();
     assert!(particles.has_effects_bloom());
     let projection = crate::camera::perspective_rh(1.0, 1.0, 1.0, 5.0);
-    particles.update_camera_and_time(&gpu.queue, Mat4::IDENTITY, projection, 0.0);
+    particles.update_camera_and_time(&gpu.queue, Mat4::IDENTITY, projection, 2.0);
+    assert_eq!(particles.particle_count(), 0);
+    particles.update_camera_and_time(&gpu.queue, Mat4::IDENTITY, projection, time);
+    particles.update_camera_and_time(&gpu.queue, Mat4::IDENTITY, projection, time);
+    assert_eq!(particles.particle_count(), u32::from(time > 0.0));
     let extent = wgpu::Extent3d {
         width: 3,
         height: 3,
@@ -203,13 +271,13 @@ fn ambient_spritecard_feathers_overbright_hdr_and_effects_bloom_on_vulkan() {
                 particles.render_effects_bloom(
                     &gpu.device,
                     &mut pass,
-                    &pipelines,
+                    pipelines,
                     1,
                     &depth_view,
                     [1.0, 1.0, 0.0, 0.0],
                 );
             } else {
-                particles.render(&mut pass, &pipelines, 1, &gpu.device, &depth_view);
+                particles.render(&mut pass, pipelines, 1, &gpu.device, &depth_view);
             }
         }
         encoder.copy_texture_to_buffer(
@@ -240,9 +308,12 @@ fn ambient_spritecard_feathers_overbright_hdr_and_effects_bloom_on_vulkan() {
         .unwrap();
     rx.recv().unwrap().unwrap();
     let bytes = slice.get_mapped_range().unwrap();
-    for pixel in bytes.as_chunks::<8>().0 {
+    for (pixel, expected) in bytes.as_chunks::<8>().0.iter().zip(expected) {
         let red = u16::from_le_bytes(pixel[..2].try_into().unwrap());
-        assert!(red.abs_diff(0x3c80) <= 1, "half-float red {red:#x}, expected 0.5 * 0.5 * 9 * ((3 - 2) / 2)");
+        assert!(
+            red.abs_diff(expected) <= 1,
+            "half-float red {red:#x}, expected {expected:#x}"
+        );
         assert_eq!(pixel[2..6], [0; 4], "green and blue remain zero");
     }
 }

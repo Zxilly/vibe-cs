@@ -7827,6 +7827,7 @@ dependencies = [
  "ash",
  "bytemuck",
  "flate2",
+ "getrandom 0.4.3",
  "glam 0.34.3",
  "libloading 0.8.9",
  "png",
@@ -7849,6 +7850,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "bytes",
  "bzip2",
  "cap-std",
  "chrono",

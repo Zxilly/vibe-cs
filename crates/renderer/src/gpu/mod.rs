@@ -289,6 +289,7 @@ fn base_features(adapter: &wgpu::Adapter) -> wgpu::Features {
     let supported = adapter.features();
     supported
         & (wgpu::Features::TEXTURE_COMPRESSION_BC
+            | wgpu::Features::RG11B10UFLOAT_RENDERABLE
             | wgpu::Features::PIPELINE_CACHE
             | wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
 }

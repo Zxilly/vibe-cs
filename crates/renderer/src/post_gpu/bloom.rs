@@ -84,7 +84,7 @@ impl PostProcessStack {
                 ],
                 exposure_params: [
                     fixed_exposure,
-                    0.0,
+                    f32::from(inputs.pre_exposed()),
                     f32::from(u8::from(use_auto_exposure)),
                     f32::from(u8::from(has_fire_bloom)),
                 ],
@@ -101,7 +101,7 @@ impl PostProcessStack {
             if need_thresh {
                 let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                     label: Some("bloom-thresh-bg"),
-                    layout: &self.bloom_thresh_bgl,
+                    layout: &self.color_exposure_bgl,
                     entries: &[
                         wgpu::BindGroupEntry { binding: 0, resource: self.bloom_thresh_buf.as_entire_binding() },
                         wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },

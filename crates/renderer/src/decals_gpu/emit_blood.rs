@@ -335,7 +335,7 @@ impl WorldDecalSystem {
             mirror,
             [5.0, opacity, birth_sec, density],
             proj_base,
-            self.actor_probes.as_ref(),
+            self.actor_probes.as_deref(),
         );
         if indices.is_empty() {
             return false;

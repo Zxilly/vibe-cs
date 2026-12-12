@@ -7,11 +7,10 @@ use crate::{
     },
 };
 
-use super::{NativeNoiseTexture2d, NativeNoiseVolume3d, NativeSpriteSheet, sheet::read_sequences};
+use super::{NativeNoiseVolume3d, NativeSpriteSheet, sheet::read_sequences};
 
 const SMOKE_NOISE_EDGE: u16 = 128;
-const SMOKE_DITHER: &str = "textures/dev/blue_noise_256.vtex_c";
-const SMOKE_DITHER_EDGE: u16 = 256;
+const BLUE_NOISE: &str = "textures/dev/blue_noise_256.vtex_c";
 const FLASH_SPRITE: &str = "materials/particle/particle_flares/aircraft_blue.vtex_c";
 const FLASH_SPRITE_EDGE: u32 = 256;
 const BLOOD_TILE: u32 = 512;
@@ -51,33 +50,26 @@ pub(super) fn read_smoke_noise(bytes: &[u8]) -> Result<NativeNoiseVolume3d> {
     })
 }
 
-/// The smoke pixel shader reads only the red channel of this linear 2D texture.
-pub(super) fn read_smoke_dither(core: Option<&VpkArchive>) -> Result<Option<NativeNoiseTexture2d>> {
+/// Core pak01 CRC 7409B172. The resolve PS needs independent linear RGB channels.
+pub(super) fn read_blue_noise(core: Option<&VpkArchive>) -> Result<Option<NativeMip>> {
     let Some(core) = core else {
         return Ok(None);
     };
-    let bytes = match core.read(SMOKE_DITHER) {
+    let bytes = match core.read(BLUE_NOISE) {
         Ok(bytes) => bytes,
         Err(SourceAssetError::EntryNotFound(_)) => return Ok(None),
         Err(error) => return Err(error),
     };
     let mip = read_vtex_level(&bytes, u32::MAX)?;
-    let edge = u32::from(SMOKE_DITHER_EDGE);
-    if (mip.format, mip.width, mip.height) != (4, edge, edge) {
+    if (mip.format, mip.width, mip.height) != (4, 256, 256) {
         return Err(invalid_texture(
-            "expected a 256 by 256 RGBA8888 smoke dither texture",
+            "expected a 256 by 256 RGBA8888 blue noise texture",
         ));
     }
-    let data = mip
-        .data
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|pixel| pixel[0])
-        .collect();
-    Ok(Some(NativeNoiseTexture2d {
-        dims: [edge, edge],
-        data,
+    Ok(Some(NativeMip {
+        width: mip.width,
+        height: mip.height,
+        data: mip.data,
     }))
 }
 

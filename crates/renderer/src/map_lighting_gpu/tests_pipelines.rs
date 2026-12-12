@@ -376,7 +376,8 @@ fn rope_wgsl_is_split_from_sky_and_samples_the_csm() {
     let sky = include_str!("../shaders/sky.wgsl");
     assert!(rope.contains("fn fs_rope(") && rope.contains("fn vs_rope("));
     assert!(!sky.contains("fn fs_rope(") && !sky.contains("RopeUniforms"));
-    assert!(rope.contains("shadow = min(shadow, sample_sun_shadow_csm(in.world_center, n, in.clip_pos.xy));"));
+    assert!(rope.contains("let csm = sample_sun_shadow_csm(in.world_center, n, in.clip_pos.xy);"));
+    assert!(rope.contains("shadow = min(shadow, particle_sun_visibility(csm, length(to_eye), in.clip_pos.xy));"));
     assert!(rope.contains("if (dot(l, cylinder) * shadow > 0.0)"));
     assert!(!rope.contains("@group(3) @binding"), "group 3 belongs to shadow_sample.wgsl");
 }
@@ -403,7 +404,7 @@ fn rope_wgsl_samples_local_ibl_and_clustered_local_lights() {
     assert!(rope.contains("vis = sample_local_shadow_atlas(orig_light_idx, world_pos, n);"));
     assert!(rope.contains("let env_ibl = rope_env_ibl(in.world_center, n, v, roughness);"));
     assert!(rope.contains("let occlusion = ao * sample_screen_sao(in.clip_pos.xy);"));
-    assert!(rope.contains("env_scale <= 1.0"));
+    assert!(rope.contains("min(lum / sh, csgo_env_normalization_cap(roughness))"));
     for stale in ["let env_cap = 1.0", "coverage < 0.002", "let gust =", "let sway ="] {
         assert!(!rope.contains(stale));
     }

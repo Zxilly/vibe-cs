@@ -252,7 +252,7 @@ impl NativeSceneEngine {
                 && let Some(vb) = &self.prim_opaque_vb
             {
                 pass.set_pipeline(&prim_variant.prim_opaque);
-                pass.set_bind_group(0, &self.prim_bg, &[]);
+                pass.set_bind_group(0, &self.prim_uniforms.bind_group, &[]);
                 pass.set_vertex_buffer(0, vb.slice(..));
                 pass.draw(0..draw_prep.opaque_vert_count, 0..1);
             }

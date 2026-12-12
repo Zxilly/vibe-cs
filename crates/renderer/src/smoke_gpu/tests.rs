@@ -227,10 +227,12 @@ fn smoke_probe_bake_and_128_procedural_noise() {
     assert!((pos_sun - 128.0 / 255.0).abs() < 0.02, "sun visibility mismatch: {pos_sun}");
 
     // Upload probes to smoke system and verify snapshot + fire bloom slot exports.
-    sys.set_actor_probes(Some(&NativeActorProbes {
+    let probes = Arc::new(NativeActorProbes {
         volumes: vec![probe],
         grid: None,
-    }));
+    });
+    sys.set_actor_probes(Some(&probes));
+    assert!(Arc::ptr_eq(sys.actor_probes.as_ref().unwrap(), &probes));
     sys.update_clouds(
         &gpu.queue,
         &[SmokeCloudInput::procedural(7, [0.0, 0.0, 20.0], 3.0, SmokeTeam::T)],

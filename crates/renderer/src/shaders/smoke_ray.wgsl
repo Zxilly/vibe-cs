@@ -558,6 +558,8 @@ fn fs_main(in: VsOut) -> RayOut {
                 var csm_vis: f32 = 1.0; // _13517
                 if (sun_lpv > 0.0) {
                     csm_vis = smoke_csm_visibility(he.pos, c.aabb_max.w);
+                    // SID 0 dynamic 98/866: _11034.xy is integer dispatch XY, not the ray center.
+                    csm_vis = particle_sun_visibility(csm_vis, distance(he.pos, ro), vec2<f32>(half_pix));
                 }
                 sun_vis = sun_lpv * csm_vis; // _12506
             }

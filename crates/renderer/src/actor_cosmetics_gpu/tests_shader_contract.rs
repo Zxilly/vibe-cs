@@ -253,8 +253,7 @@ fn wave_10b3_env_normalization_matches_official_composite() {
     // min(lum(ambientSH) / dot(vec4(N,1), normSH/acc), max(r*_m4.x + _m4.y, 1.0)).
     let norm = section(ACTOR_PBR, "fn env_map_normalization(", "fn ggx_distribution(");
     assert!(norm.contains("return min(dot(irradiance, LUMA_REC709) / baked_luma, cap);"));
-    assert!(norm.contains("let cap = ENV_NORMALIZATION_CAP_FLOOR;"));
-    assert!(ACTOR_PBR.contains("const ENV_NORMALIZATION_CAP_FLOOR: f32 = 1.0;"));
+    assert!(norm.contains("let cap = csgo_env_normalization_cap(roughness);"));
     assert!(ACTOR_PBR.contains("w9c1_csgo_character_vrf.vfx:2347"));
     for banned in ["ENV_NORMALIZATION_ROUGHNESS_BEGIN", "ENV_NORMALIZATION_MAX", "mix(1.0, ENV_NORMALIZATION"] {
         assert!(!ACTOR_PBR.contains(banned), "unverified env-normalization ramp still present: {banned}");

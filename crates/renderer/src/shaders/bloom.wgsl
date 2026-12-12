@@ -2,7 +2,7 @@
 struct BloomUniforms {
     // [threshold offset, inverse width, bloom scale, unused]
     thresh_params: vec4<f32>,
-    // [fixed_exposure, unused, has_auto_exposure, has_effects_bloom]
+    // [fixed_exposure, packed resolve input, has_auto_exposure, has_effects_bloom]
     exposure_params: vec4<f32>,
     // [axis_x, axis_y, unused, unused], or combine UV scale and clamp
     pass_params: vec4<f32>,
@@ -37,8 +37,12 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
     return out;
 }
 
-// core downsample_bloomthreshold PS static 0, dynamic 9, raw HDR input.
-fn threshold_sample(rgb: vec3<f32>, exposure: f32) -> vec3<f32> {
+// core downsample_bloomthreshold PS SID 0, dynamic 9 (raw) or 11 (file 9).
+fn threshold_sample(color: vec3<f32>, exposure: f32) -> vec3<f32> {
+    var rgb = color;
+    if (bloom.exposure_params.y != 0.0) {
+        rgb = color * (1.0 / (1.0 - max(color.x, max(color.y, color.z))));
+    }
     let luma = exposure * dot(rgb, vec3<f32>(0.3, 0.59, 0.11));
     return rgb * saturate(luma * bloom.thresh_params.y + bloom.thresh_params.x);
 }

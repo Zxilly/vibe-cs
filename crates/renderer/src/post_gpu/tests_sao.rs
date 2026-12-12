@@ -11,17 +11,17 @@ use super::{
     PostProcessStack, SaoInputs, SaoLayer, pass_helpers::create_fs_pipeline, tests::readback_rgba8,
 };
 
-const WIDTH: u32 = 129;
-const HEIGHT: u32 = 97;
+pub(super) const WIDTH: u32 = 129;
+pub(super) const HEIGHT: u32 = 97;
 const VIEWPORT: [u32; 4] = [13, 11, 103, 75];
-const TRIANGLE: &str = r"
+pub(super) const TRIANGLE: &str = r"
     fn triangle(i: u32, z: f32) -> vec4<f32> {
         let p = array(vec2(-1.0, -1.0), vec2(3.0, -1.0), vec2(-1.0, 3.0));
         return vec4(p[i % 3u], z, 1.0);
     }
 ";
 
-fn depth_fixture(
+pub(super) fn depth_fixture(
     gpu: &GpuContext,
     encoder: &mut wgpu::CommandEncoder,
     samples: u32,

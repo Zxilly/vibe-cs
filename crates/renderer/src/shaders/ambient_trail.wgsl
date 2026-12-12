@@ -55,7 +55,9 @@ fn spritecard_trail_vertex(
         ((((2.0 * p0.w) - (5.0 * p1.w)) + (4.0 * p2.w)) - p3.w) * t2 +
         ((((3.0 * p1.w) - p0.w) - (3.0 * p2.w)) + p3.w) * (t2 * t)
     );
-    return center + (normalize(cross(tangent, eye - center)) * width) * corner.x;
+    let side = cross(tangent, eye - center);
+    if dot(side, side) == 0.0 { return center; }
+    return center + (normalize(side) * width) * corner.x;
 }
 
 // VS144 default UV branch before the sheet frame rectangle transform.

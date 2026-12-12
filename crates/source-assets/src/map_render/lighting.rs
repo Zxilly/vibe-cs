@@ -105,7 +105,7 @@ pub(super) fn load(
     )?;
     if let Some(lightmap) = &mut lightmap {
         lightmap.directional = recover(
-            directional(source, world, &lightmap.irradiance.level),
+            directional(source, world),
             LightingFallback::DirectionalLightmap,
             fallbacks,
         )?

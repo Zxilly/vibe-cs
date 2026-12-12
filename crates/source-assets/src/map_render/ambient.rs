@@ -18,7 +18,10 @@ mod effect;
 mod glow;
 mod media;
 mod placement;
+mod trail;
 mod vpcf;
+
+pub use trail::NativeTrail;
 
 #[cfg(test)]
 mod tests;
@@ -179,7 +182,7 @@ pub(super) fn read_entities(
             for path in effect
                 .layers
                 .iter()
-                    .filter(|layer| layer.sheet.is_none())
+                .filter(|layer| layer.sheet.is_none() && layer.trail.is_none())
                 .filter_map(|layer| layer.texture.as_deref())
             {
                 if !sprites.contains_key(path) {

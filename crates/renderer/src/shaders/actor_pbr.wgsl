@@ -713,16 +713,14 @@ fn env_fresnel(f0: vec3<f32>, ndotv: f32, roughness: f32) -> vec3<f32> {
 //   env/acc * min(dot(ambientSH(N), (0.2125, 0.7154, 0.0721)) / dot(vec4(N, 1), normSH/acc),
 //                 max(_17751 * PVL._m4.x + PVL._m4.y, 1.0)) * (E + Ems) * occ
 // with `_17751 = dot(roughness.xy, vec2(0.5))` (character vfx:2147). The engine stand-ins are the probe
-// irradiance (ambientSH) and the atlas capture along N (normSH/acc). `PVL._m4.x/_m4.y` are per-view engine
-// constants that were not extracted, so the cap is evaluated at its literal floor `max(.., 1.0)` = 1.0
-// (same rule as rope.wgsl, Wave 9B-4); no invented ramp. Luma weights are the vfx:2347 literals.
-const ENV_NORMALIZATION_CAP_FLOOR: f32 = 1.0;
+// irradiance (ambientSH) and the atlas capture along N (normSH/acc). PVL._m4.xy
+// supplies the same per-view roughness ramp as world surfaces.
 
 fn env_map_normalization(roughness: f32, baked_luma: f32, irradiance: vec3<f32>) -> f32 {
     if (baked_luma <= 0.0) {
         return 1.0;
     }
-    let cap = ENV_NORMALIZATION_CAP_FLOOR;
+    let cap = csgo_env_normalization_cap(roughness);
     return min(dot(irradiance, LUMA_REC709) / baked_luma, cap);
 }
 
@@ -1703,7 +1701,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     // Direct sun lighting + anisotropic GGX + skin SSS + CSM.
     var visibility = probe.a;
     if (is_viewmodel) {
-        let world_csm = sample_viewmodel_world_sun_shadow(world_pos, geom_n, in.clip_pos.xy);
+        let csm = sample_viewmodel_world_sun_shadow(world_pos, geom_n, in.clip_pos.xy);
+        let world_csm = particle_sun_visibility(csm, length(surface_to_eye), in.clip_pos.xy);
         let smoke_occ = evaluate_smoke_sun_occlusion(world_pos);
         // Character PS sid 4 dyn 2 takes min(CSM, particle shadow), then applies baked visibility.
         let sun_shadow = min(world_csm, smoke_occ);
@@ -1711,7 +1710,8 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         // The 0x497cb6 branch skips the extra viewmodel cascade at that setting.
         visibility = select(min(visibility, world_csm) * smoke_occ, visibility * sun_shadow, has_sss);
     } else {
-        let world_csm = sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy);
+        let csm = sample_sun_shadow_csm(in.world_pos, geom_n, in.clip_pos.xy);
+        let world_csm = particle_sun_visibility(csm, length(surface_to_eye), in.clip_pos.xy);
         let smoke_occ = evaluate_smoke_sun_occlusion(in.world_pos);
         let sun_shadow = min(world_csm, smoke_occ);
         visibility = select(min(visibility, world_csm) * smoke_occ, visibility * sun_shadow, has_sss);

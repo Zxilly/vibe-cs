@@ -1,6 +1,7 @@
 use std::{path::PathBuf, sync::Arc, time::Duration};
 
 use async_trait::async_trait;
+use bytes::Bytes;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 use vibe_cs_application::{
@@ -38,7 +39,7 @@ pub struct RuntimeAnalysisPort {
     engine: DemoEngine,
     worker: Option<DemoWorkerSidecar>,
     task_dir: PathBuf,
-    replay_cache: ReplayCache,
+    replay_cache: Arc<ReplayCache>,
     round_replay_cache: RoundReplayCache,
     timeout: Duration,
     analysis_gate: Arc<Semaphore>,
@@ -67,7 +68,7 @@ impl RuntimeAnalysisPort {
             engine: DemoEngine::default(),
             worker,
             task_dir,
-            replay_cache: ReplayCache::new(replay_cache_dir),
+            replay_cache: Arc::new(ReplayCache::new(replay_cache_dir)),
             round_replay_cache,
             timeout: ANALYSIS_TIMEOUT,
             analysis_gate: Arc::new(Semaphore::new(1)),
@@ -78,7 +79,7 @@ impl RuntimeAnalysisPort {
         &self,
         demo: DemoRecord,
         analysis: MatchAnalysis,
-    ) -> Result<Vec<u8>, DomainError> {
+    ) -> Result<Bytes, DomainError> {
         let request = ReplayRequest::from_analysis(
             AnalysisInputFingerprint {
                 sha256: demo.content_sha256.clone().ok_or_else(|| {
@@ -226,7 +227,7 @@ impl AnalysisPort for RuntimeAnalysisPort {
         self.replay_for_analysis(demo, analysis).await
     }
 
-    async fn replay_binary(&self, demo: DemoRecord) -> Result<Vec<u8>, DomainError> {
+    async fn replay_binary(&self, demo: DemoRecord) -> Result<Bytes, DomainError> {
         let analysis = self.stored_analysis(demo.id).await?;
         self.replay_binary_for_analysis(demo, analysis).await
     }
@@ -241,7 +242,7 @@ impl AnalysisPort for RuntimeAnalysisPort {
         self.replay_for_analysis(source.demo, source.analysis).await
     }
 
-    async fn replay_binary_from_run(&self, run_id: Uuid) -> Result<Vec<u8>, DomainError> {
+    async fn replay_binary_from_run(&self, run_id: Uuid) -> Result<Bytes, DomainError> {
         let source = self
             .storage
             .get_analysis_replay_source(run_id)

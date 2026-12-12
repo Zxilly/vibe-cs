@@ -26,6 +26,7 @@ mod tests;
 mod tests_routing;
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use glam::Vec3;
 use vibe_cs_source_assets::NativeActorProbes;
@@ -61,7 +62,7 @@ pub struct WorldDecalSystem {
     burn_ring: VecDeque<ClippedDecalEntry>,
     burn_cells: HashSet<(i32, i32, i32)>,
 
-    actor_probes: Option<NativeActorProbes>,
+    actor_probes: Option<Arc<NativeActorProbes>>,
     decal_time_sec: Option<f32>,
     rebuilding: bool,
     dirty: bool,
@@ -89,8 +90,8 @@ impl std::fmt::Debug for WorldDecalSystem {
 
 impl WorldDecalSystem {
     /// Sets the map's 6-face actor light probes for shadowed blood lighting (P1-4).
-    pub fn set_actor_probes(&mut self, probes: Option<&NativeActorProbes>) {
-        self.actor_probes = probes.cloned();
+    pub fn set_actor_probes(&mut self, probes: Option<&Arc<NativeActorProbes>>) {
+        self.actor_probes = probes.map(Arc::clone);
     }
 
     /// Sets the round-relative decal clock (in seconds) driving blood drying/spread and burn fade.

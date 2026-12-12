@@ -130,6 +130,12 @@ fn ambient_real_install() {
                 let layers = playback["layers"].as_array().unwrap();
                 assert!(!layers.is_empty(), "{map}: {}", emitter.effect_name);
                 for layer in layers {
+                    if layer["trail"].is_object() {
+                        let path = layer["texture"].as_str().expect("trail texture");
+                        assert!(ambient.spritecards.contains_key(path), "{map}: {path}");
+                        assert!(layer["life"].is_array(), "{map}: {}", emitter.effect_name);
+                        serde_json::from_value::<crate::NativeTrail>(layer["trail"].clone()).unwrap();
+                    }
                     assert!(
                         layer["radius"].is_array(),
                         "{map}: missing radius for {}",
@@ -202,15 +208,15 @@ fn ambient_real_install() {
                     .filter_map(|p| p["snapshot"].as_array().map(Vec::len))
                     .collect();
                 assert_eq!(counts, [11, 11, 10, 7]);
+                let drop = "materials/particle/water_drop.vtex";
+                assert!(playbacks.iter().all(|p| p["masks"].get(drop).is_none()));
                 assert!(playbacks.iter().any(|p| {
-                    p["masks"]["materials/particle/water_drop.vtex"]
-                        .as_str()
-                        .is_some_and(|mask| {
-                            mask.len() == 4096
-                                && mask.contains('0')
-                                && mask.bytes().any(|value| value != b'0')
-                        })
+                    p["layers"].as_array().unwrap().iter().any(|layer| {
+                        layer["texture"] == drop && layer["trail"].is_object()
+                    })
                 }));
+                let mip = &ambient.spritecards[drop].texture.mips[0];
+                assert!(mip.data.iter().any(|&byte| byte != 0));
                 assert_eq!(
                     effects(MapParticleKind::Steam)
                         .filter(|emitter| emitter
@@ -354,6 +360,21 @@ fn ambient_real_glow_control_points_and_trail_parameters() {
         if map == "de_overpass" {
             let drop = &ambient.spritecards["materials/particle/water_drop.vtex"];
             assert_eq!(drop.total_frames(), 0);
+            for (emitter, playback) in &parsed {
+                if emitter.effect_name.contains("water_drip_area_01_") {
+                    assert!(emitter.snapshot.is_none());
+                    assert!(playback["snapshot"].is_null());
+                    let layer = &playback["layers"][0];
+                    assert_eq!(layer["gravity"], serde_json::json!([0.0,0.0,-400.0]));
+                    assert_eq!(layer["trail"]["yaw"], serde_json::json!([180.0,180.0]));
+                    assert_eq!(layer["trail"]["varyingRate"], serde_json::json!([-5.0,3.0]));
+                    if emitter.effect_name.ends_with("smaller_area.vpcf") {
+                        assert!(layer["trail"]["overbright"].is_null());
+                    } else {
+                        assert_eq!(layer["trail"]["overbright"], 2.0);
+                    }
+                }
+            }
             assert!(parsed.iter().any(|(_, playback)| playback["layers"].as_array().unwrap().iter().any(|layer| {
                 layer["trail"]["maxLength"] == 16.0
                     && serde_json::from_value::<[f32; 2]>(layer["trail"]["duration"].clone()).ok() == Some([0.1, 0.2])
@@ -364,6 +385,16 @@ fn ambient_real_glow_control_points_and_trail_parameters() {
         }
         if map == "de_train" {
             let smoke = &ambient.spritecards["materials/particle/smoke/static/static_smoke.vtex"];
+            let trails = parsed.iter().flat_map(|(_, p)| p["layers"].as_array().unwrap())
+                .filter(|layer| layer["trail"].is_object()).collect::<Vec<_>>();
+            assert!(trails.iter().all(|layer| layer["texture"] != "materials/particle/warp1_normal.vtex"));
+            assert!(trails.iter().any(|layer| layer["trail"]["sequence"] == serde_json::json!([0,4])));
+            assert!(trails.iter().any(|layer| {
+                let trail = &layer["trail"];
+                trail["effectsBloom"] == true && trail["clampV"] == true
+                    && trail["overbright"] == 2.0 && trail["bursts"].as_array().unwrap().len() == 3
+                    && trail["scaleOffsetV"] == serde_json::json!([-1.0,1.0])
+            }));
             assert!(smoke.total_frames() > 1);
             for path in [
                 "materials/particle/glow_square_01_edgeblur.vtex",

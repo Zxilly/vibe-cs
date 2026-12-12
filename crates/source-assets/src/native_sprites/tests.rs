@@ -1,6 +1,11 @@
 use crate::{Cs2AssetStore, Encoding};
 
-use super::{PROCEDURAL_BLUE_NOISE_EDGE, particles, sheet::read_sequences};
+use super::{particles, sheet::read_sequences};
+
+#[test]
+fn resolve_noise_is_optional_without_core() {
+    assert!(super::read_blue_noise(None).unwrap().is_none());
+}
 
 fn sheet_bytes() -> Vec<u8> {
     // A sequence header, a frame header and its one image. Offsets are field-relative.
@@ -135,14 +140,13 @@ fn loads_installed_native_utility_sprites() {
     assert_eq!(sprites.smoke_noise_3d.dims, [128, 128, 128]);
     assert_eq!(sprites.smoke_noise_3d.data.len(), 2 * 128 * 128 * 128);
     if store.engine_package_path().unwrap().is_some() {
-        assert_eq!(sprites.blue_noise.dims, [256, 256]);
-        assert_eq!(sprites.blue_noise.data.len(), 256 * 256);
+        let noise = sprites.blue_noise.as_ref().unwrap();
+        assert_eq!((noise.width, noise.height), (256, 256));
+        assert_eq!(noise.data.len(), 256 * 256 * 4);
+        assert!(noise.data.as_chunks::<4>().0.iter().any(|p| p[0] != p[1] && p[1] != p[2]));
         assert!(sprites.flash_sprite.is_some());
     } else {
-        assert_eq!(
-            sprites.blue_noise.dims,
-            [PROCEDURAL_BLUE_NOISE_EDGE, PROCEDURAL_BLUE_NOISE_EDGE]
-        );
+        assert!(sprites.blue_noise.is_none());
     }
 
     assert_eq!(sprites.blood_decal_albedo.encoding, Encoding::Bc7);

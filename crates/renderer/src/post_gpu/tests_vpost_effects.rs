@@ -122,6 +122,40 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
     let expected = (linear.powf(0.416_666_66) * 1.055 - 0.055) * 255.0;
     assert!((f32::from(grey[0]) - expected).abs() <= 1.0, "{grey:?} vs {expected}");
 
+    if gpu.device.features().contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE) {
+        // Constant channels make both random offsets immaterial. The two extremes
+        // must straddle green, even with exposure applied before compression.
+        let noise = vibe_cs_source_assets::NativeMip {
+            width: 256,
+            height: 256,
+            data: [0, 128, 255, 0].repeat(256 * 256),
+        };
+        stack.set_resolve_noise(&gpu, Some(&noise));
+        let mut biased = PostProcessInputs { ..base };
+        biased.quality.exposure_bias = 2.0;
+        let rgb = pixel(&render(&mut stack, &biased), mid, mid);
+        assert!(rgb[0] < rgb[1] && rgb[1] < rgb[2], "{rgb:?}");
+        let msaa = PostProcessInputs { depth_multisampled: true, ..biased };
+        let reference = pixel(&render(&mut stack, &msaa), mid, mid);
+        assert_eq!(reference, [reference[0]; 3]);
+        assert!(reference[1].abs_diff(rgb[1]) <= 1, "{reference:?} vs {rgb:?}");
+        biased.quality.fsr_sharpness = 0.2;
+        let sharpened = pixel(&render(&mut stack, &biased), mid, mid);
+        assert!(sharpened[1].abs_diff(rgb[1]) <= 1, "{sharpened:?} vs {rgb:?}");
+
+        // Change the reset midpoint on successive frames to exercise both history bindings.
+        let mut auto = PostProcessInputs { exposure: sample_exposure(true), ..base };
+        for maximum in [3.75, 0.75] {
+            auto.exposure.max = maximum;
+            let adapted = pixel(&render(&mut stack, &auto), mid, mid);
+            let mut fixed = PostProcessInputs { ..base };
+            fixed.quality.exposure_bias = auto.exposure.min.midpoint(maximum);
+            assert_eq!(adapted, pixel(&render(&mut stack, &fixed), mid, mid));
+        }
+        stack.set_resolve_noise(&gpu, None);
+        assert_eq!(render(&mut stack, &base), plain);
+    }
+
     // Only the (1,1,1) corner is white, so filtering cubes a neutral input.
     let mut data = vec![0_u8; 2 * 2 * 2 * 4];
     for texel in data.chunks_mut(4) {

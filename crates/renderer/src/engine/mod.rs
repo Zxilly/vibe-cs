@@ -15,6 +15,7 @@ mod karis_resolve;
 mod lifecycle;
 mod mount_select;
 mod post_readback;
+mod primitive_uniforms;
 mod render_pass;
 pub(crate) mod replay_playback;
 mod round_decals;
@@ -112,8 +113,7 @@ pub struct NativeSceneEngine {
     pub(super) shadows: ShadowSystem,
 
     // Lightweight overlay primitives (selection rings, camera diagnostics, tracer beams)
-    pub(super) prim_uniform_buf: wgpu::Buffer,
-    pub(super) prim_bg: wgpu::BindGroup,
+    prim_uniforms: primitive_uniforms::PrimitiveUniformBuffer,
     pub(super) prim_opaque_vb: Option<wgpu::Buffer>,
     pub(super) prim_opaque_cap: usize,
     pub(super) prim_alpha_vb: Option<wgpu::Buffer>,

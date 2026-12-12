@@ -14,7 +14,7 @@ lz4_flex.workspace = true
 meshoptimizer-rs = { version = "0.2.20", default-features = false, features = ["std"] }
 png.workspace = true
 rayon.workspace = true
-serde.workspace = true
+serde = { workspace = true, features = ["rc"] }
 serde_json.workspace = true
 same-file.workspace = true
 thiserror.workspace = true

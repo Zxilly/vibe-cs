@@ -33,6 +33,7 @@ export interface WatchStoreState {
   errorMessage: string | null;
   localDemoFile: File | null;
   localVideoFile: File | null;
+  cameraPresetNonce: number;
   cameraResetNonce: number;
   connectNonce: number;
 
@@ -100,6 +101,7 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   errorMessage: null,
   localDemoFile: null,
   localVideoFile: null,
+  cameraPresetNonce: 0,
   cameraResetNonce: 0,
   connectNonce: 0,
 
@@ -129,7 +131,11 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
       roofCutZ: defaultRoofZForMap(selectedMapId),
     }),
 
-  setCameraPreset: (cameraPreset) => set({ cameraPreset }),
+  setCameraPreset: (cameraPreset) =>
+    set((state) => ({
+      cameraPreset,
+      cameraPresetNonce: state.cameraPresetNonce + 1,
+    })),
 
   setRoofCutEnabled: (roofCutEnabled) => set({ roofCutEnabled }),
 

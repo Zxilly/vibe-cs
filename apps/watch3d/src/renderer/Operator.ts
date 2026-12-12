@@ -18,8 +18,23 @@ export function ring(inner: number, outer: number) {
   return mesh;
 }
 
+const WEAPON_SHORT: Record<string, string> = {
+  USP_SILENCER: 'USP-S',
+  M4A1_SILENCER: 'M4A1-S',
+  GLOCK: 'Glock',
+  HKP2000: 'P2000',
+  DEAGLE: 'Deagle',
+  KNIFE: 'Knife',
+  KNIFE_T: 'Knife',
+  SMOKEGRENADE: 'Smoke',
+  FLASHBANG: 'Flash',
+  HEGRENADE: 'HE',
+  INCGRENADE: 'Incendiary',
+  MOLOTOV: 'Molotov',
+};
+
 class Tag extends CSS2DObject {
-  static readonly height = 31;
+  static readonly height = 26;
   private readonly stem = document.createElement('i');
   private readonly title = document.createElement('div');
   private readonly hp = document.createElement('div');
@@ -27,17 +42,17 @@ class Tag extends CSS2DObject {
 
   constructor() {
     super(document.createElement('div'));
-    this.element.style.cssText += `;width:132px;box-sizing:border-box;padding:4px 7px;
-      color:#f8fafc;background:rgba(5,13,21,.82);border:1px solid #ffffff30;
-      border-left:3px solid var(--team);border-radius:5px;backdrop-filter:blur(8px);
-      font:600 11px/15px system-ui,sans-serif;white-space:nowrap;pointer-events:none`;
+    this.element.style.cssText += `;width:120px;box-sizing:border-box;padding:3px 6px;
+      color:#f8fafc;background:rgba(5,13,21,.78);border:1px solid #ffffff28;
+      border-left:2.5px solid var(--team);border-radius:4px;backdrop-filter:blur(6px);
+      font:600 10px/13px system-ui,sans-serif;white-space:nowrap;pointer-events:none`;
     this.title.style.cssText = 'overflow:hidden;text-overflow:ellipsis';
-    this.badge.style.cssText = 'float:right;color:#7fffe3;font-size:10px;margin-left:4px';
+    this.badge.style.cssText = 'float:right;color:#7fffe3;font-size:9px;margin-left:4px';
     const track = document.createElement('div');
-    track.style.cssText = 'background:#ffffff26;height:3px;margin-top:3px';
+    track.style.cssText = 'background:#ffffff24;height:2.5px;margin-top:2.5px';
     this.hp.style.cssText = 'background:var(--team);height:100%;transform-origin:left';
     track.append(this.hp);
-    this.stem.style.cssText = 'position:absolute;left:50%;transform-origin:top left;height:1px;background:var(--team);opacity:.72';
+    this.stem.style.cssText = 'position:absolute;left:50%;transform-origin:top left;height:1px;background:var(--team);opacity:.65';
     this.element.append(this.stem, this.badge, this.title, track);
     this.center.set(0.5, 1.2);
   }
@@ -52,8 +67,9 @@ class Tag extends CSS2DObject {
   }
 
   sync(player: SandboxPlayer) {
-    const weapon = player.activeWeapon.replace(/^weapon_/i, '').toUpperCase();
-    const text = `${player.team}-${player.slot}: ${player.name}${weapon ? ` \u00b7 ${weapon}` : ''}`;
+    const raw = player.activeWeapon.replace(/^weapon_/i, '').toUpperCase();
+    const weapon = WEAPON_SHORT[raw] ?? raw;
+    const text = `${player.name}${weapon ? ` \u00b7 ${weapon}` : ''}`;
     const badge = player.isPlanting ? 'PLANT' : player.isDefusing ? 'DEFUSE' : player.hasBomb ? 'C4' : '';
     if (this.title.textContent !== text) this.title.textContent = text;
     if (this.badge.textContent !== badge) this.badge.textContent = badge;

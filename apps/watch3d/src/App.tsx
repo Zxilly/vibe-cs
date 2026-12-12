@@ -27,6 +27,7 @@ export function App({ runtime }: AppProps) {
 
   const selectedMapId = useWatchStore((s) => s.selectedMapId);
   const cameraPreset = useWatchStore((s) => s.cameraPreset);
+  const cameraPresetNonce = useWatchStore((s) => s.cameraPresetNonce);
   const cameraResetNonce = useWatchStore((s) => s.cameraResetNonce);
   const roofCutEnabled = useWatchStore((s) => s.roofCutEnabled);
   const roofCutZ = useWatchStore((s) => s.roofCutZ);
@@ -89,8 +90,9 @@ export function App({ runtime }: AppProps) {
   }, [selectedMapId, rendererMounted]);
 
   useEffect(() => {
+    if (!rendererMounted || cameraPresetNonce === 0) return;
     rendererRef.current?.setCameraPreset(cameraPreset);
-  }, [cameraPreset, rendererMounted]);
+  }, [cameraPreset, cameraPresetNonce, rendererMounted]);
 
   useEffect(() => {
     if (cameraResetNonce > 0) {

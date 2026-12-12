@@ -1,5 +1,6 @@
 import { useRef, type FormEvent } from 'react';
 import {
+  AlertCircle,
   CheckCircle2,
   Download,
   FileVideo,
@@ -25,6 +26,8 @@ export function TopBar() {
   const bridgeVersion = useWatchStore((s) => s.bridgeVersion);
   const localDemoFile = useWatchStore((s) => s.localDemoFile);
   const localVideoFile = useWatchStore((s) => s.localVideoFile);
+  const statusMessage = useWatchStore((s) => s.statusMessage);
+  const errorMessage = useWatchStore((s) => s.errorMessage);
 
   const setRoomId = useWatchStore((s) => s.setRoomId);
   const setCstvPreset = useWatchStore((s) => s.setCstvPreset);
@@ -189,6 +192,21 @@ export function TopBar() {
               <FileVideo className="h-3.5 w-3.5 text-amber-400" />
               <span>{localVideoFile ? `视频: ${localVideoFile.name}` : '选择本地视频'}</span>
             </button>
+          </div>
+        )}
+        {/* Status / error toast flows cleanly below the top bar without overlapping any secondary row or dock */}
+        {(errorMessage || statusMessage) && (
+          <div className="pointer-events-none max-w-md">
+            {errorMessage ? (
+              <div className="watch3d-glass flex items-center gap-2 rounded-xl border-rose-500/40 bg-rose-950/70 px-3 py-1.5 text-xs text-rose-200">
+                <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
+                <span>{errorMessage}</span>
+              </div>
+            ) : (
+              <div className="inline-block rounded-lg bg-slate-950/65 border border-white/10 px-2.5 py-1 text-[11px] text-slate-400 backdrop-blur-md">
+                {statusMessage}
+              </div>
+            )}
           </div>
         )}
       </div>

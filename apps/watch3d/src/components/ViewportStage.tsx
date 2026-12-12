@@ -1,5 +1,4 @@
 import type { RefObject } from 'react';
-import { AlertCircle } from 'lucide-react';
 import { useWatchStore } from '../store/useWatchStore';
 
 export interface ViewportStageProps {
@@ -13,8 +12,6 @@ export function ViewportStage({
   videoRef,
   rendererMounted,
 }: ViewportStageProps) {
-  const statusMessage = useWatchStore((s) => s.statusMessage);
-  const errorMessage = useWatchStore((s) => s.errorMessage);
   const selectedMapId = useWatchStore((s) => s.selectedMapId);
 
   return (
@@ -49,22 +46,6 @@ export function ViewportStage({
               3D 沙盒渲染视口已就绪 — 鼠标拖动自由环视，滚轮缩放
             </p>
           </div>
-        </div>
-      )}
-
-      {/* Subtle status / error toast */}
-      {(errorMessage || statusMessage) && (
-        <div className="pointer-events-none fixed bottom-20 left-4 z-20 max-w-md">
-          {errorMessage ? (
-            <div className="watch3d-glass flex items-center gap-2 rounded-xl border-rose-500/40 bg-rose-950/70 px-3 py-2 text-xs text-rose-200">
-              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400" />
-              <span>{errorMessage}</span>
-            </div>
-          ) : (
-            <div className="rounded-lg bg-slate-950/60 border border-white/10 px-2.5 py-1 text-[11px] text-slate-400 backdrop-blur-md">
-              {statusMessage}
-            </div>
-          )}
         </div>
       )}
     </main>

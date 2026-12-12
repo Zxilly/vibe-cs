@@ -2,6 +2,7 @@ import { CstvSession } from '../cstv/CstvSession';
 import { DouyuPlayer } from '../player/DouyuPlayer';
 import { useWatchStore } from '../store/useWatchStore';
 import type { Watch3DStreamControllerHandle } from '../types/runtime';
+import { ACTIVE_DUTY_MAPS } from '../types/sandbox';
 import { SyncEngine } from './SyncEngine';
 
 export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DStreamControllerHandle {
@@ -49,7 +50,17 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
       } else pauseVideo();
     }
     const frame = sync.frame(session, now, playing, player.active ? video : undefined);
-    if (frame !== store().currentFrame) store().setCurrentFrame(frame);
+    if (frame !== store().currentFrame) {
+      store().setCurrentFrame(frame);
+      const mapName = frame?.score.mapName?.trim().toLowerCase();
+      if (
+        mapName
+        && mapName !== store().selectedMapId
+        && ACTIVE_DUTY_MAPS.some((entry) => entry.id === mapName)
+      ) {
+        store().setSelectedMapId(mapName);
+      }
+    }
   }
   animation = requestAnimationFrame(update);
 

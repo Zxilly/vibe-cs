@@ -8,18 +8,18 @@ import { paintedTexture } from './resources';
 
 export function createPlinth() {
   const table = new Group();
-  const glass = new Mesh(new RoundedBoxGeometry(TABLE_WIDTH, 0.38, TABLE_WIDTH, 4, 0.12),
-    new MeshPhysicalMaterial({ color: 0x82bfd1, roughness: 0.24, transmission: 0.68,
-      thickness: 0.45, ior: 1.45, clearcoat: 0.85, clearcoatRoughness: 0.15 }));
-  glass.position.y = -0.21;
+  const glass = new Mesh(new RoundedBoxGeometry(TABLE_WIDTH, 0.34, TABLE_WIDTH, 4, 0.12),
+    new MeshPhysicalMaterial({ color: 0x16232e, roughness: 0.18, metalness: 0.1, transmission: 0.56,
+      thickness: 0.42, ior: 1.45, clearcoat: 0.92, clearcoatRoughness: 0.12 }));
+  glass.position.y = -0.26;
   const base = new Mesh(new RoundedBoxGeometry(11.85, 0.14, 11.85, 3, 0.065),
-    new MeshStandardMaterial({ color: 0x1c303c, metalness: 0.74, roughness: 0.33 }));
-  base.position.y = -0.47;
-  const edge = new Mesh(new RoundedBoxGeometry(11.96, 0.035, 11.96, 2, 0.017),
-    new MeshBasicMaterial({ color: new Color(0.12, 1.3, 1.6) }));
-  edge.position.y = -0.34;
+    new MeshStandardMaterial({ color: 0x111a22, metalness: 0.78, roughness: 0.32 }));
+  base.position.y = -0.50;
+  const edge = new Mesh(new RoundedBoxGeometry(11.98, 0.032, 11.98, 2, 0.016),
+    new MeshBasicMaterial({ color: new Color(0.18, 0.58, 0.76) }));
+  edge.position.y = -0.38;
   const backing = base.clone();
-  backing.position.y = -0.24;
+  backing.position.y = -0.34;
   table.add(glass, base, edge, backing);
   return table;
 }

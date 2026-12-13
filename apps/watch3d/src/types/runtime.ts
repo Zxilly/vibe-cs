@@ -33,6 +33,7 @@ export interface Watch3DStreamControllerHandle {
   setVideoDelaySec(delaySec: number): void;
   setSyncOffsetMs(offsetMs: number): void;
   setSyncLocked(locked: boolean): void;
+  seekDemo(matchTimeSec: number): void;
   dispose(): void;
 }
 

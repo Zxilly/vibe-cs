@@ -76,6 +76,7 @@ export function createWatch3DStreamController(
       if (importantChange || now - lastUiSyncMs >= 250) {
         lastUiSyncMs = now;
         store().setCurrentFrame(frame);
+        store().setDemoTimeline(sync.range(session));
       }
     }
   }
@@ -93,6 +94,7 @@ export function createWatch3DStreamController(
     lastFrame = null;
     onSandboxFrame?.(null);
     store().setCurrentFrame(null);
+    store().setDemoTimeline(null);
     try {
       if (typeof source === 'string') await session.connect(source);
       else await session.loadLocalDemo(source);
@@ -142,6 +144,19 @@ export function createWatch3DStreamController(
     },
     setSyncOffsetMs(ms) { sync.offsetMs = ms; },
     setSyncLocked(value) { sync.locked = value; },
+    seekDemo(matchTimeSec) {
+      if (session.live && sync.locked && player.active) {
+        sync.locked = false;
+        if (store().syncLocked) store().toggleSyncLock();
+      }
+      const frame = sync.seek(session, matchTimeSec, player.active ? video : undefined);
+      if (frame) {
+        lastFrame = frame;
+        onSandboxFrame?.(frame);
+        store().setCurrentFrame(frame);
+        store().setDemoTimeline(sync.range(session));
+      }
+    },
     dispose() {
       videoId++;
       sessionId++;
@@ -150,6 +165,7 @@ export function createWatch3DStreamController(
       player.dispose();
       session.dispose();
       store().setCurrentFrame(null);
+      store().setDemoTimeline(null);
     },
   };
 }

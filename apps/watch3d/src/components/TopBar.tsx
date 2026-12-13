@@ -4,8 +4,10 @@ import {
   Check,
   ChevronDown,
   Download,
+  ExternalLink,
   FileVideo,
   FolderOpen,
+  HelpCircle,
   Radio,
   X,
 } from 'lucide-react';
@@ -19,6 +21,8 @@ import {
 
 export function TopBar() {
   const [open, setOpen] = useState(false);
+  const [guideOpen, setGuideOpen] = useState(false);
+  const [guideDismissed, setGuideDismissed] = useState(false);
 
   const roomId = useWatchStore((s) => s.roomId);
   const cstvPreset = useWatchStore((s) => s.cstvPreset);
@@ -54,7 +58,8 @@ export function TopBar() {
   };
 
   return (
-    <header className="pointer-events-none fixed top-5 left-5 z-30 flex flex-col items-start gap-2.5">
+    <>
+      <header className="pointer-events-none fixed top-5 left-5 z-30 flex flex-col items-start gap-2.5">
       {/* Minimal spatial brand + source trigger pill */}
       <button
         type="button"
@@ -260,6 +265,81 @@ export function TopBar() {
           )}
         </div>
       )}
-    </header>
+      </header>
+
+      {/* Explicit Tampermonkey bridge installation guide (top-right, auto-hides once connected) */}
+      {!bridgeConnected && !guideDismissed && (
+        <aside className="pointer-events-none fixed top-5 right-5 z-30 flex flex-col items-end gap-2 max-w-[calc(100vw-2.5rem)]">
+          <div className="pointer-events-auto watch3d-glass flex flex-wrap items-center gap-2 rounded-full pl-3.5 pr-2 py-1.5 text-xs text-white/85">
+            <span className="inline-flex h-2 w-2 rounded-full bg-amber-400 shrink-0" />
+            <span className="text-white/80 max-sm:hidden">未检测到油猴脚本 · 安装后可看斗鱼直播与 CSTV</span>
+            <span className="text-white/80 sm:hidden">未安装油猴脚本</span>
+            <a
+              href={BRIDGE_USERSCRIPT_PATH}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-white/90 px-3 py-1 text-[11px] font-medium text-black transition-colors"
+            >
+              <Download className="h-3 w-3" />
+              安装油猴脚本
+            </a>
+            <button
+              type="button"
+              onClick={() => setGuideOpen((v) => !v)}
+              aria-expanded={guideOpen}
+              className="inline-flex items-center gap-1 rounded-full bg-white/8 hover:bg-white/15 px-2.5 py-1 text-[11px] text-white/75 hover:text-white transition-colors cursor-pointer"
+            >
+              <HelpCircle className="h-3 w-3" />
+              步骤
+            </button>
+            <button
+              type="button"
+              onClick={() => setGuideDismissed(true)}
+              aria-label="暂时隐藏安装提示"
+              className="rounded-full p-1 text-white/40 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {guideOpen && (
+            <div className="pointer-events-auto watch3d-popover w-[332px] rounded-2xl p-4 text-xs text-white/80 flex flex-col gap-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[13px] font-medium text-white">3 步安装油猴桥接脚本</span>
+                <button
+                  type="button"
+                  onClick={() => setGuideOpen(false)}
+                  aria-label="关闭安装步骤"
+                  className="rounded-full p-1 text-white/45 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+              <ol className="flex flex-col gap-2 text-[11px] leading-relaxed text-white/70 list-decimal pl-4">
+                <li>
+                  在浏览器安装{' '}
+                  <a
+                    href="https://www.tampermonkey.net/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-0.5 text-white underline underline-offset-2 hover:text-white/85"
+                  >
+                    Tampermonkey (篡改猴)
+                    <ExternalLink className="h-2.5 w-2.5" />
+                  </a>{' '}
+                  扩展并启用（Chrome / Edge 需在扩展管理页开启“允许用户脚本”或开发者模式）。
+                </li>
+                <li>
+                  点击上方 <span className="text-white font-medium">安装油猴脚本</span>，在弹出的 Tampermonkey 页面点击「安装」。
+                </li>
+                <li>
+                  回到本页刷新即可自动连接斗鱼直播流与新加坡 Major CSTV，此提示将自动消失。
+                </li>
+              </ol>
+            </div>
+          )}
+        </aside>
+      )}
+    </>
   );
 }

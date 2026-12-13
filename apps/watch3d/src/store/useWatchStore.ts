@@ -11,6 +11,13 @@ import {
   type SandboxFrame,
 } from '../types/sandbox';
 
+export interface DemoTimelineState {
+  startSec: number;
+  endSec: number;
+  currentSec: number;
+  isLive: boolean;
+}
+
 export interface WatchStoreState {
   roomId: string;
   cstvPreset: CstvSourcePreset;
@@ -37,6 +44,9 @@ export interface WatchStoreState {
   statusMessage: string;
   errorMessage: string | null;
   mapLoadProgress: MapLoadProgress | null;
+  demoTimeline: DemoTimelineState | null;
+  seekTargetSec: number | null;
+  seekNonce: number;
   localDemoFile: File | null;
   localVideoFile: File | null;
   cameraPresetNonce: number;
@@ -69,6 +79,8 @@ export interface WatchStoreState {
   setStatusMessage: (message: string) => void;
   setErrorMessage: (message: string | null) => void;
   setMapLoadProgress: (progress: MapLoadProgress | null) => void;
+  setDemoTimeline: (timeline: DemoTimelineState | null) => void;
+  requestDemoSeek: (matchTimeSec: number) => void;
   setLocalDemoFile: (file: File | null) => void;
   setLocalVideoFile: (file: File | null) => void;
   requestCameraReset: () => void;
@@ -117,6 +129,9 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   statusMessage: '就绪 — 选择直播间或 CSTV 源开始 3D 沙盒观赛',
   errorMessage: null,
   mapLoadProgress: null,
+  demoTimeline: null,
+  seekTargetSec: null,
+  seekNonce: 0,
   localDemoFile: null,
   localVideoFile: null,
   cameraPresetNonce: 0,
@@ -223,6 +238,17 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   setErrorMessage: (errorMessage) => set({ errorMessage }),
 
   setMapLoadProgress: (mapLoadProgress) => set({ mapLoadProgress }),
+
+  setDemoTimeline: (demoTimeline) => set({ demoTimeline }),
+
+  requestDemoSeek: (seekTargetSec) =>
+    set((state) => ({
+      seekTargetSec,
+      seekNonce: state.seekNonce + 1,
+      demoTimeline: state.demoTimeline
+        ? { ...state.demoTimeline, currentSec: seekTargetSec }
+        : state.demoTimeline,
+    })),
 
   setLocalDemoFile: (localDemoFile) =>
     set({

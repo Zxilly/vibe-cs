@@ -43,6 +43,8 @@ export function App({ runtime }: AppProps) {
   const videoDelaySec = useWatchStore((s) => s.videoDelaySec);
   const syncOffsetMs = useWatchStore((s) => s.syncOffsetMs);
   const syncLocked = useWatchStore((s) => s.syncLocked);
+  const seekTargetSec = useWatchStore((s) => s.seekTargetSec);
+  const seekNonce = useWatchStore((s) => s.seekNonce);
   const connectNonce = useWatchStore((s) => s.connectNonce);
   const localDemoFile = useWatchStore((s) => s.localDemoFile);
   const localVideoFile = useWatchStore((s) => s.localVideoFile);
@@ -151,6 +153,12 @@ export function App({ runtime }: AppProps) {
   useEffect(() => {
     streamRef.current?.setSyncLocked(syncLocked);
   }, [syncLocked]);
+
+  useEffect(() => {
+    if (seekNonce > 0 && seekTargetSec !== null) {
+      streamRef.current?.seekDemo(seekTargetSec);
+    }
+  }, [seekNonce, seekTargetSec]);
 
   // Trigger live connection when user clicks Connect
   useEffect(() => {

@@ -63,6 +63,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
   const setRenderQuality = useWatchStore((s) => s.setRenderQuality);
   const volume = useWatchStore((s) => s.volume);
   const isMuted = useWatchStore((s) => s.isMuted);
+  const demoTimeline = useWatchStore((s) => s.demoTimeline);
 
   const togglePlaying = useWatchStore((s) => s.togglePlaying);
   const setVideoDelaySec = useWatchStore((s) => s.setVideoDelaySec);
@@ -75,6 +76,7 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
   const setVolume = useWatchStore((s) => s.setVolume);
   const toggleMuted = useWatchStore((s) => s.toggleMuted);
   const requestCameraReset = useWatchStore((s) => s.requestCameraReset);
+  const requestDemoSeek = useWatchStore((s) => s.requestDemoSeek);
 
   const togglePopover = (kind: Exclude<PopoverKind, null>) =>
     setPopover((current) => (current === kind ? null : kind));
@@ -210,6 +212,51 @@ export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
           />
         </div>
       )}
+
+      {/* Scrubbable Demo / CSTV Timeline Bar */}
+      {demoTimeline && demoTimeline.endSec > demoTimeline.startSec + 0.5 && (() => {
+        const span = demoTimeline.endSec - demoTimeline.startSec;
+        const clamped = Math.max(demoTimeline.startSec, Math.min(demoTimeline.endSec, demoTimeline.currentSec));
+        const behindLiveSec = Math.max(0, demoTimeline.endSec - clamped);
+        const atLiveEdge = demoTimeline.isLive && behindLiveSec <= 5.5;
+        return (
+          <div className="pointer-events-auto watch3d-glass flex w-full max-w-[660px] items-center gap-3 rounded-full px-3.5 py-1.5 text-[11px] text-white/80">
+            <span className="font-mono tabular-nums text-white/75 shrink-0 min-w-[40px]">
+              {demoTimeline.isLive
+                ? (atLiveEdge ? 'LIVE' : `-${formatRoundClock(behindLiveSec)}`)
+                : formatRoundClock(clamped - demoTimeline.startSec)}
+            </span>
+            <input
+              type="range"
+              min={demoTimeline.startSec}
+              max={demoTimeline.endSec}
+              step={0.1}
+              value={clamped}
+              onChange={(e) => requestDemoSeek(Number(e.target.value))}
+              aria-label="Demo 播放进度条"
+              className="watch3d-range flex-1"
+            />
+            <span className="font-mono tabular-nums text-white/50 shrink-0">
+              {formatRoundClock(span)}
+            </span>
+            {demoTimeline.isLive && (
+              <button
+                type="button"
+                onClick={() => requestDemoSeek(Math.max(demoTimeline.startSec, demoTimeline.endSec - 4.5))}
+                className={`inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors cursor-pointer shrink-0 ${
+                  atLiveEdge
+                    ? 'bg-red-500/20 text-red-300'
+                    : 'bg-white/10 text-white/75 hover:bg-white/20 hover:text-white'
+                }`}
+                title="回到实时直播点"
+              >
+                <span className={`h-1.5 w-1.5 rounded-full ${atLiveEdge ? 'bg-red-500' : 'bg-white/45'}`} />
+                LIVE
+              </button>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Single ultra-clean YouTube VR spatial transport pill */}
       <div className="pointer-events-auto watch3d-glass flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap text-white/85 md:rounded-full max-md:w-full max-md:max-w-[400px] max-md:gap-x-0.5 max-md:px-1.5">

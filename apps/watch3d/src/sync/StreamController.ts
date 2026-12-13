@@ -35,6 +35,17 @@ export function createWatch3DStreamController(
     const id = videoId;
     void video.play().catch(error => {
       if (id !== videoId || !started || error.name === 'AbortError') return;
+      if (error.name === 'NotAllowedError' && !video.muted) {
+        video.muted = true;
+        if (!store().isMuted) store().toggleMuted();
+        store().setStatusMessage('已静音自动播放，点击右下角音量图标取消静音');
+        void video.play().catch(err => {
+          if (id !== videoId || !started || err.name === 'AbortError') return;
+          report(err);
+          store().setIsPlaying(false);
+        });
+        return;
+      }
       report(error);
       store().setIsPlaying(false);
     });

@@ -1,7 +1,7 @@
 import core from 'crypto-js/core.js?raw';
 import md5 from 'crypto-js/md5.js?raw';
 import type { DouyuResolveOptions, DouyuStreamResult } from '../src/types/bridge';
-import { douyuText, referer } from './gm-fetch-bridge';
+import { allowOrigin, douyuText, referer } from './gm-fetch-bridge';
 
 // A Function alone is not a sandbox. Only the opaque-origin frame creates the
 // disposable worker. Its inherited CSP denies network access and external scripts.
@@ -113,5 +113,7 @@ export async function resolveDouyuStream(roomId: string, options: DouyuResolveOp
     ? `${data.rtmp_url.replace(/\/$/, '')}/${data.rtmp_live.replace(/^\//, '')}` : undefined;
   const hlsUrl = data.hls_url && data.hls_live ? `${data.hls_url}/${data.hls_live}` : data.hls_url || data.hls;
   if (!flvUrl && !hlsUrl) throw new Error('Douyu returned no playable stream');
+  allowOrigin(flvUrl);
+  allowOrigin(hlsUrl);
   return { ...base, isLive: true, flvUrl, hlsUrl, cdn: data.rtmp_cdn ?? cdn, rate: Number(data.rate ?? rate) };
 }

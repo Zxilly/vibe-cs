@@ -5,13 +5,20 @@ export const referer = 'https://www.douyu.com/';
 type Headers = Record<string, string>;
 const allowed = new Set(['https://cstv.fragnet.net', referer.slice(0, -1), 'https://m.douyu.com']);
 
+export function allowOrigin(input?: string) {
+  if (!input) return;
+  try {
+    allowed.add(new URL(input).origin);
+  } catch { /* ignore malformed URLs */ }
+}
+
 // Unrelated localhost pages can also see the bridge. Limit requests under @connect *.
 function requestOptions(input: string, supplied?: Headers) {
   const url = new URL(input);
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new Error('Expected an HTTP(S) URL without credentials');
   }
-  const cdn = /\.(douyu(cdn2?|tv)?\.(cn|com)|akamaized\.net)$/.test(url.hostname);
+  const cdn = /(^|\.)(douyu(cdn2?|tv)?\.(cn|com)|akamaized\.net|fragnet\.net|alicdn\.com|myqcloud\.com|qcloudcdn\.com|volcvideo\.com|bytefcdn\.com|byteoversea\.com|wswebcdn\.com|cdn20\.com)$/.test(url.hostname);
   if (!cdn && !allowed.has(url.origin)) {
     if (!confirm(`Allow Watch3D to read ${url.origin} anonymously for this page?`)) {
       throw new Error('Stream origin not approved');

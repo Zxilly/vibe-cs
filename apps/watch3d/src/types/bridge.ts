@@ -56,7 +56,7 @@ declare global {
   }
 }
 
-export const BRIDGE_LATEST_VERSION = '0.1.1';
+export const BRIDGE_LATEST_VERSION = '0.1.2';
 
 export const BRIDGE_USERSCRIPT_PATH =
   import.meta.env.VITE_MAP_ASSET_BASE_URL

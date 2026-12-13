@@ -106,16 +106,16 @@ impl Writer {
         let mut size = 0;
         for (i, chunk) in self.chunks.iter().enumerate() {
             let uri = if i == 0 {
-                "scene.bin".to_owned()
+                "scene.glbuf".to_owned()
             } else {
-                format!("scene_{i}.bin")
+                format!("scene_{i}.glbuf")
             };
             buffers.push(json!({"uri":uri,"byteLength":chunk.len()}));
             size += chunk.len();
         }
         let detail = buffers.len();
         if !self.detail.is_empty() {
-            buffers.push(json!({"uri":"detail.bin","byteLength":self.detail.len()}));
+            buffers.push(json!({"uri":"detail.glbuf","byteLength":self.detail.len()}));
             size += self.detail.len();
             self.chunks.push(self.detail);
         }

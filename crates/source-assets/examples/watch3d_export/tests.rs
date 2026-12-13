@@ -39,9 +39,9 @@ fn texture_roles_preserve_linear_data_and_alpha() {
     writer.finish(dir.path(), "fixture", &json!({})).unwrap();
     let doc: Value =
         serde_json::from_slice(&std::fs::read(dir.path().join("scene.gltf")).unwrap()).unwrap();
-    let bin = std::fs::read(dir.path().join("scene.bin")).unwrap();
+    let bin = std::fs::read(dir.path().join("scene.glbuf")).unwrap();
     assert_eq!(doc["buffers"][0]["byteLength"], bin.len());
-    let detail = std::fs::read(dir.path().join("detail.bin")).unwrap();
+    let detail = std::fs::read(dir.path().join("detail.glbuf")).unwrap();
     assert_eq!(doc["buffers"][1]["byteLength"], detail.len());
     assert_eq!(doc["buffers"][2]["byteLength"], 44);
     for view in doc["bufferViews"].as_array().unwrap() {

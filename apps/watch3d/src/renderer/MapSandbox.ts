@@ -350,6 +350,7 @@ class MapDetail {
       for (const [material, slots] of this.materials) {
         attachSource2DetailMaps(material, channel(slots.normalTexture), channel(slots.occlusionTexture));
       }
+      this.effects.setDirectionMap(images.get(this.directional) ?? null);
       this.effects.sky = env;
       tune(textures, this.anisotropy);
       this.textures = textures;
@@ -364,6 +365,7 @@ class MapDetail {
   release() {
     this.request?.abort();
     this.request = undefined;
+    this.effects.setDirectionMap(null);
     this.effects.sky = null;
     for (const material of this.materials.keys()) {
       detachSource2DetailMaps(material);

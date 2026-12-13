@@ -1,9 +1,8 @@
 import {
-  ACESFilmicToneMapping, Color, DirectionalLight, FogExp2, HemisphereLight, MathUtils,
+  Color, DirectionalLight, FogExp2, HemisphereLight, MathUtils, NoToneMapping,
   PCFShadowMap, RenderPipeline, Scene, SRGBColorSpace, WebGPURenderer,
 } from 'three/webgpu';
-import { mix, pass, uniform, vec3, vec4 } from 'three/tsl';
-import { bloom } from 'three/addons/tsl/display/BloomNode.js';
+import { pass } from 'three/tsl';
 import { createPlinth } from './tabletop';
 import { sourceDirection } from './coords';
 import type { RendererEvents, Watch3DRendererHandle } from '../types/runtime';
@@ -15,6 +14,7 @@ import { WebXRBridge } from './WebXRBridge';
 import { CurvedStreamScreen } from './CurvedStreamScreen';
 import { MapSandbox } from './MapSandbox';
 import { TacticalOverlay } from './TacticalOverlay';
+import { createCS2VPost, type VPostController } from './shaders/vpost';
 
 export class ArenaScene implements Watch3DRendererHandle {
   private readonly renderer = new WebGPURenderer({
@@ -26,10 +26,10 @@ export class ArenaScene implements Watch3DRendererHandle {
   private readonly key = new DirectionalLight();
   private readonly fill = new HemisphereLight();
   private readonly post: RenderPipeline;
-  private readonly uBloomStrength = uniform(0.18);
-  private readonly uFlash = uniform(0);
+  private readonly vpost: VPostController;
   private quality: RenderQuality = 'medium';
   private lighting?: MapLighting;
+  private lastEnv: typeof this.scene.environment = null;
   private readonly rig: CameraRig;
   private readonly xr: WebXRBridge;
   private readonly director = new DirectorTracker();
@@ -53,8 +53,8 @@ export class ArenaScene implements Watch3DRendererHandle {
       events.onManualCamera();
     });
     renderer.outputColorSpace = SRGBColorSpace;
-    renderer.toneMapping = ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.05;
+    // CS2 VPOST Filmic curve in `vpost.ts` owns tonemapping (no double tonemap).
+    renderer.toneMapping = NoToneMapping;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
     renderer.domElement.style.display = 'block';
@@ -80,13 +80,15 @@ export class ArenaScene implements Watch3DRendererHandle {
     scene.add(studioKey, rim, this.screen.root, plinth, key, this.fill, this.sandbox.root, this.tactical.root);
     this.setVideoElement(video);
 
-    // Three.js native TSL RenderPipeline (WebGPU + automatic WebGL2 fallback)
+    // Three.js native TSL RenderPipeline: full CS2 VPOST (Filmic + tinted Bloom + actor outline halo + flash)
     this.post = new RenderPipeline(renderer);
     const scenePass = pass(scene, this.rig.camera);
-    const sceneColor = scenePass.getTextureNode('output');
-    const bloomPass = bloom(sceneColor, 0.22, 0.35, 1.05);
-    const combined = sceneColor.rgb.add(bloomPass.rgb.mul(this.uBloomStrength));
-    this.post.outputNode = vec4(mix(combined, vec3(1, 1, 1), this.uFlash), sceneColor.a);
+    const actorPass = pass(this.tactical.root, this.rig.camera);
+    this.vpost = createCS2VPost(
+      scenePass.getTextureNode('output'),
+      actorPass.getTextureNode('output'),
+    );
+    this.post.outputNode = this.vpost.outputNode;
 
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = stage;
@@ -127,7 +129,15 @@ export class ArenaScene implements Watch3DRendererHandle {
           this.rig.update(dt);
         }
         this.sandbox.setCameraPosition(immersive ? this.xr.camera.position : this.rig.camera.position);
-        this.sandbox.effects.uWaterTime.value = time;
+        const fx = this.sandbox.effects;
+        fx.uWaterTime.value = time;
+        fx.uWaterScale.value = this.sandbox.mapTransform.scale;
+        fx.uWaterCam.value.set(this.rig.camera.near, this.rig.camera.far, 0, 0);
+        if (this.lastEnv !== fx.sky) {
+          this.lastEnv = fx.sky;
+          scene.environment = fx.sky;
+          scene.environmentIntensity = fx.sky ? 0.55 : 0;
+        }
         this.screen.update(time);
         if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
         this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
@@ -135,11 +145,7 @@ export class ArenaScene implements Watch3DRendererHandle {
           renderer.render(scene, this.xr.camera);
           return;
         }
-        if (this.quality === 'low') {
-          renderer.render(scene, this.rig.camera);
-        } else {
-          this.post.render();
-        }
+        this.post.render();
         this.tactical.renderLabels(this.rig.camera);
       });
     }).catch((err) => {
@@ -149,6 +155,7 @@ export class ArenaScene implements Watch3DRendererHandle {
 
   private setLighting(light?: MapLighting) {
     this.lighting = light;
+    this.vpost.setLighting(light);
     const { key, fill } = this;
     if (!light) {
       key.position.set(-5, 11, 4);
@@ -171,8 +178,6 @@ export class ArenaScene implements Watch3DRendererHandle {
     fill.color.fromArray(light.skyColor);
     fill.groundColor.fromArray(light.groundColor);
     fill.intensity = Math.PI * 0.55;
-    this.renderer.toneMappingExposure = MathUtils.clamp(light.exposure || 1, 0.75, 1.35);
-    this.uBloomStrength.value = light.bloom ? Math.min(0.35, (light.bloom.add_strength || 0.16) * 1.1) : 0;
   }
 
   setVideoElement(video: HTMLVideoElement | null) { this.screen.setVideoElement(video); }
@@ -183,6 +188,7 @@ export class ArenaScene implements Watch3DRendererHandle {
 
   setQuality(quality: RenderQuality) {
     this.quality = quality;
+    this.vpost.setQuality(quality);
     if (!this.ready || this.renderer.xr.isPresenting) return;
     const tier = TIERS[quality];
     const { renderer, key: { shadow } } = this;
@@ -231,11 +237,7 @@ export class ArenaScene implements Watch3DRendererHandle {
     this.shot = this.directing && frame ? this.director.track(frame) : undefined;
     this.tactical.pushFrame(frame);
     this.sandbox.effects.pushFrame(frame);
-    const observerTarget = frame?.observer?.targetPlayerId;
-    const obsPlayer = observerTarget ? frame?.players.find(p => p.id === observerTarget) : undefined;
-    this.uFlash.value = obsPlayer && obsPlayer.flashDuration > 0
-      ? MathUtils.clamp(obsPlayer.flashDuration / 2.5, 0, 0.85)
-      : 0;
+    this.vpost.pushFrame(frame);
   }
 
   dispose() {

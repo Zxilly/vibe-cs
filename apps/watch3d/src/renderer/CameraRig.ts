@@ -34,6 +34,8 @@ export class CameraRig {
   private initialized = false;
   private verticalFit = 0.86;
 
+  get focusDistance() { return this.orbit.radius; }
+
   constructor(private readonly canvas: HTMLCanvasElement) {
     const controls = this.controls = new OrbitControls(this.goal, canvas);
     controls.minDistance = 0.45;

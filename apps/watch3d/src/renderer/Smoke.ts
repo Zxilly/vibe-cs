@@ -82,6 +82,7 @@ export class Smoke extends Group {
         }`, fragmentShader,
     }));
     cloud.position.y = .36;
+    cloud.layers.set(1);
     cloud.renderOrder = 2;
     this.add(cloud);
   }

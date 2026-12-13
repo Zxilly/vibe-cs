@@ -22,7 +22,7 @@ export class MapTransform {
   readonly mapMatrix: Matrix4;
   private readonly sourceMatrix: Matrix4;
 
-  constructor(bounds: Box3, sourceZUp: boolean, unitsPerSourceUnit = 1) {
+  constructor(readonly bounds: Box3, sourceZUp: boolean, unitsPerSourceUnit = 1) {
     const box = sourceZUp ? bounds.clone().applyMatrix4(sourceBasis) : bounds;
     const size = box.getSize(new Vector3());
     const center = box.getCenter(new Vector3());

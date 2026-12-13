@@ -72,7 +72,7 @@ pub(super) fn write(writer: &mut Writer, scene: &NativeMapScene) -> Result<Value
         pixels.as_flattened(),
     )?;
     println!("lightmap {width}x{height}: {} bytes", data.len());
-    let light = writer.image(&data, false, true)?;
+    let light = writer.image(&data, false, true, false)?;
     let direction = lm
         .directional
         .map(|i| directional(writer, &scene.textures[i]))
@@ -135,6 +135,7 @@ fn directional(writer: &mut Writer, tex: &NativeTexture) -> Result<usize> {
     writer.image(
         &png(m.width / scale, m.height / scale, png::ColorType::Rgb, &rgb)?,
         false,
+        true,
         true,
     )
 }

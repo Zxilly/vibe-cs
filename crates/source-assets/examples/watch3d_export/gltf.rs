@@ -14,6 +14,7 @@ pub(super) struct Writer {
     textures: Vec<Value>,
     views: Vec<Value>,
     chunks: Vec<Vec<u8>>,
+    detail: Vec<u8>,
     decoded: usize,
 }
 
@@ -38,13 +39,31 @@ impl Writer {
     }
 
     pub(super) fn raw(&mut self, data: &[u8]) -> Result<usize> {
-        let view = self.append(data)?;
+        // The environment and detail images share a separately fetchable buffer.
+        if self.detail.len() + data.len() > LIMIT {
+            return Err("detail buffer exceeds 24 MiB".into());
+        }
+        let view = json!({"byteOffset":self.detail.len(),"byteLength":data.len()});
+        self.detail.extend(data);
+        self.detail.resize(self.detail.len().next_multiple_of(4), 0);
         self.views.push(view);
         Ok(self.views.len() - 1)
     }
 
-    pub(super) fn image(&mut self, data: &[u8], webp: bool, clamp: bool) -> Result<usize> {
-        let view = self.raw(data)?;
+    pub(super) fn image(
+        &mut self,
+        data: &[u8],
+        webp: bool,
+        clamp: bool,
+        detail: bool,
+    ) -> Result<usize> {
+        let view = if detail {
+            self.raw(data)?
+        } else {
+            let view = self.append(data)?;
+            self.views.push(view);
+            self.views.len() - 1
+        };
         let index = self.images.len();
         let mime = if webp { "image/webp" } else { "image/png" };
         self.images.push(json!({"bufferView":view,"mimeType":mime}));
@@ -94,10 +113,18 @@ impl Writer {
             buffers.push(json!({"uri":uri,"byteLength":chunk.len()}));
             size += chunk.len();
         }
+        let detail = buffers.len();
+        if !self.detail.is_empty() {
+            buffers.push(json!({"uri":"detail.bin","byteLength":self.detail.len()}));
+            size += self.detail.len();
+            self.chunks.push(self.detail);
+        }
         // Required meshopt: the uncompressed address space has no backing file.
         for view in &mut self.views {
             if view.get("extensions").is_some() {
                 view["buffer"] = json!(buffers.len());
+            } else if view.get("buffer").is_none() {
+                view["buffer"] = json!(detail);
             }
         }
         buffers.push(json!({"byteLength":self.decoded,"extensions":{"EXT_meshopt_compression":{"fallback":true}}}));

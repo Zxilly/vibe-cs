@@ -1,4 +1,4 @@
-import type { CameraPreset, SandboxFrame } from './sandbox';
+import type { CameraPreset, RenderQuality, SandboxFrame } from './sandbox';
 
 /**
  * Clean wiring contract between the Watch3D UI shell and the downstream
@@ -8,6 +8,7 @@ import type { CameraPreset, SandboxFrame } from './sandbox';
 export interface Watch3DRendererHandle {
   setVideoElement(video: HTMLVideoElement | null): void;
   setMap(mapId: string): Promise<void> | void;
+  setQuality(quality: RenderQuality): void;
   setCameraPreset(preset: CameraPreset): void;
   resetCamera(): void;
   setRoofCut(enabled: boolean, z: number): void;

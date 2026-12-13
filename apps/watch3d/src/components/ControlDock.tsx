@@ -14,7 +14,7 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useWatchStore } from '../store/useWatchStore';
-import type { CameraPreset } from '../types/sandbox';
+import type { CameraPreset, RenderQuality } from '../types/sandbox';
 
 function formatRoundClock(seconds: number): string {
   const clamped = Math.max(0, Math.floor(seconds));
@@ -27,6 +27,10 @@ const CAMERA_PRESETS: ReadonlyArray<{ id: CameraPreset; label: string }> = [
   { id: 'stream', label: '直播' },
   { id: 'sandbox', label: '沙盘' },
   { id: 'free', label: '自由' },
+];
+
+const QUALITY: ReadonlyArray<[RenderQuality, string]> = [
+  ['low', '低'], ['medium', '中'], ['high', '高'], ['ultra', '原画'],
 ];
 
 type PopoverKind = 'delay' | 'display' | 'volume' | null;
@@ -44,6 +48,8 @@ export function ControlDock() {
   const showLabels = useWatchStore((s) => s.showLabels);
   const showSightlines = useWatchStore((s) => s.showSightlines);
   const roofCutEnabled = useWatchStore((s) => s.roofCutEnabled);
+  const renderQuality = useWatchStore((s) => s.renderQuality);
+  const setRenderQuality = useWatchStore((s) => s.setRenderQuality);
   const volume = useWatchStore((s) => s.volume);
   const isMuted = useWatchStore((s) => s.isMuted);
 
@@ -125,7 +131,7 @@ export function ControlDock() {
       )}
 
       {popover === 'display' && (
-        <div className="pointer-events-auto watch3d-popover flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs">
+        <div className="pointer-events-auto watch3d-popover flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap sm:rounded-full">
           <button
             type="button"
             onClick={toggleLabels}
@@ -156,6 +162,18 @@ export function ControlDock() {
             <Layers className="h-3.5 w-3.5" />
             屋顶剖切
           </button>
+          <div className="flex items-center gap-2 px-1">
+            <span className="text-white/65">画质</span>
+            <div role="group" aria-label="画质" className="grid grid-cols-4 rounded-full bg-white/5 p-0.5">
+              {QUALITY.map(([quality, label]) => (
+                <button type="button" key={quality} aria-pressed={renderQuality === quality}
+                  onClick={() => setRenderQuality(quality)}
+                  className="h-7 w-10 cursor-pointer rounded-full text-white/65 transition-colors hover:text-white aria-pressed:bg-white aria-pressed:font-medium aria-pressed:text-black">
+                  {label}
+                </button>
+              ))}
+            </div>
+          </div>
         </div>
       )}
 
@@ -183,7 +201,7 @@ export function ControlDock() {
       )}
 
       {/* Single ultra-clean YouTube VR spatial transport pill */}
-      <div className="pointer-events-auto watch3d-glass flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-white/85">
+      <div className="pointer-events-auto watch3d-glass flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap text-white/85 md:rounded-full">
         {/* Play / Pause */}
         <button
           type="button"
@@ -257,7 +275,8 @@ export function ControlDock() {
           type="button"
           onClick={() => togglePopover('display')}
           aria-label="沙盘显示选项"
-          title="标签 / 视线 / 屋顶剖切"
+          title="标签 / 视线 / 屋顶剖切 / 画质"
+          aria-expanded={popover === 'display'}
           className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
             popover === 'display' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
           }`}

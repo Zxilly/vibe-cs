@@ -76,7 +76,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   let kills: SandboxKillEvent[] = [];
   let traces: SandboxTracer[] = [];
   const firing = new Map<number, number>();
-  const flashes = new Map<number, number>();
+  const flashes = new Map<number, { onset: number; end: number }>();
   const projectiles = new Map<number, { id: string; type: GrenadeType; trail: Vec3[]; end?: number }>();
   parser.on('header', h => { map = h.map_name; });
   parser.on('serverinfo', info => {
@@ -106,7 +106,8 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
   events.on('bomb_abortplant', () => { planter = undefined; });
   events.on('bomb_planted', () => { planter = undefined; });
   events.on('player_blind', e => {
-    if (e.player) flashes.set(e.player.userSlot, parser.currentTick + rate * e.blind_duration);
+    const onset = parser.currentTick;
+    if (e.player) flashes.set(e.player.userSlot, { onset, end: onset + rate * e.blind_duration });
   });
   events.on('weapon_fire', e => {
     if (e.player) firing.set(e.player.userSlot, parser.currentTick + rate * 0.1);
@@ -156,7 +157,8 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
         hasHelmet: pawn.hasHelmet, hasDefuser: pawn.hasDefuser, hasBomb: Boolean(c4), alive: pawn.isAlive,
         activeWeapon: inventory?.activeItem?.name ?? '', money: p.money, kills: p.kills,
         deaths: p.deaths, assists: p.assists, colorIndex: p.color,
-        flashDuration: Math.max(0, ((flashes.get(slot) ?? 0) - tick) / rate),
+        flashDuration: Math.max(0, ((flashes.get(slot)?.end ?? 0) - tick) / rate),
+        flashOnsetTick: flashes.get(slot)?.onset,
         isScoped: pawn.isScoped, isDucking: Boolean(pawn.flags & 2 ||
           props?.['CCSPlayerPawn.CCSPlayer_MovementServices.m_bDucking'] ||
           props?.['CCSPlayerPawn.CCSPlayer_MovementServices.m_bDucked']),

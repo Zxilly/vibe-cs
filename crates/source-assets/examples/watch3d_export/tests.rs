@@ -41,12 +41,16 @@ fn texture_roles_preserve_linear_data_and_alpha() {
         serde_json::from_slice(&std::fs::read(dir.path().join("scene.gltf")).unwrap()).unwrap();
     let bin = std::fs::read(dir.path().join("scene.bin")).unwrap();
     assert_eq!(doc["buffers"][0]["byteLength"], bin.len());
-    assert_eq!(doc["buffers"][1]["byteLength"], 44);
+    let detail = std::fs::read(dir.path().join("detail.bin")).unwrap();
+    assert_eq!(doc["buffers"][1]["byteLength"], detail.len());
+    assert_eq!(doc["buffers"][2]["byteLength"], 44);
     for view in doc["bufferViews"].as_array().unwrap() {
         assert_eq!(view["byteOffset"].as_u64().unwrap() % 4, 0);
     }
     for (i, expected) in [vec![188, 188, 105, 123], vec![123]].iter().enumerate() {
         let view = &doc["bufferViews"][i];
+        assert_eq!(view["buffer"], i);
+        let bin = [&bin, &detail][i];
         let start = usize::try_from(view["byteOffset"].as_u64().unwrap()).unwrap();
         let mut reader = png::Decoder::new(std::io::Cursor::new(&bin[start..]))
             .read_info()

@@ -102,8 +102,8 @@ impl Images {
             encoded.len(),
             encoded.iter().map(Vec::len).sum::<usize>()
         );
-        for (data, lossy) in encoded.into_iter().zip(webp) {
-            writer.image(&data, lossy, false)?;
+        for ((data, lossy), (_, kind)) in encoded.into_iter().zip(webp).zip(self.keys) {
+            writer.image(&data, lossy, false, kind != Kind::Color)?;
         }
         Ok(())
     }

@@ -117,6 +117,8 @@ fn lighting(scene: &NativeMapScene) -> Result<serde_json::Value> {
     Ok(json!({
         "sunDirection": light.sun_direction, "sunColor": color, "sunIntensity": intensity,
         "sunShadow": light.sun_shadow, "skyColor": light.sky_color, "groundColor": light.ground_color,
+        "fog": {"gradient": light.fog.gradient, "cubemap": light.fog.cubemap,
+            "skyTurns": light.fog.fog_backdrop.as_ref().and_then(|b| b.shader).map_or(0., |s| s[0])},
         "exposure": light.tonemap.scale / ENGINE_EXPOSURE_FACTOR,
         "exposureParams": light.exposure_params, "tonemap": light.tonemap, "bloom": light.bloom,
     }))

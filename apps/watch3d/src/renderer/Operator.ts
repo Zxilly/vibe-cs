@@ -7,9 +7,10 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { SandboxPlayer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { HeldItem } from './HeldItem';
-import { disposeTree, materialsOf, radialTexture } from './resources';
+import { disposeTree, radialTexture } from './resources';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
+export const TEAM_LAYER = { CT: 2, T: 3 };
 
 type XYZ = [number, number, number];
 interface Asset {
@@ -21,22 +22,6 @@ interface Asset {
 }
 
 interface Model extends Asset { scene: Group }
-
-function shadeAgent(material: MeshStandardMaterial) {
-  // Keep glTF's GGX, normal map and AO. Approximate the visibility pass with
-  // grazing angles: this overlay has no access to the map's HDR color buffer.
-  material.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
-      float facing = saturate(dot(normal, geometryViewDir));
-      float edge = pow(1.0 - facing, 3.0);
-      float lum = dot(outgoingLight, vec3(0.2125, 0.7154, 0.0721));
-      vec3 cloth = min(sqrt(max(diffuseColor.rgb, vec3(0.0))) * 0.667, vec3(1.0));
-      outgoingLight += 0.8 * edge * (vec3(0.065) + cloth * (1.0 - metalnessFactor))
-        * (1.0 - smoothstep(0.25, 0.7, lum));
-      #include <opaque_fragment>
-    `);
-  };
-}
 
 // One shared relative morph for baked standing meshes. Lower the torso as a
 // unit, keeping feet fixed and bending the knees forward at mid-leg height.
@@ -63,7 +48,6 @@ function prepareAgent(mesh: Mesh, asset: Asset) {
     geometry.computeBoundingSphere();
   }
   mesh.updateMorphTargets();
-  for (const mat of materialsOf(mesh)) if (mat instanceof MeshStandardMaterial) shadeAgent(mat);
 }
 
 // The overlay owns both templates and clones. Dispose them together so closing
@@ -241,6 +225,8 @@ export class Operator extends Group {
   private readonly item = new HeldItem();
   private readonly legs: { thigh: Mesh; shin: Mesh; x: number }[] = [];
   private readonly bodies = new Map<string, AgentBody>();
+  private silhouette?: Group;
+  private maskLayer = 0;
   private readonly contact = new Mesh(new PlaneGeometry(41, 32), new MeshBasicMaterial({
     color: 0x000000, map: radialTexture(), transparent: true, depthWrite: false, opacity: .74,
     polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
@@ -322,6 +308,17 @@ export class Operator extends Group {
     for (const candidate of this.bodies.values()) candidate.scene.visible = candidate === body;
     body?.pose(alive, duck);
     this.standing.visible = !body;
+    const silhouette = body?.scene ?? this.standing;
+    const layer = alive ? TEAM_LAYER[player.team] : 0;
+    if (this.silhouette !== silhouette || this.maskLayer !== layer) {
+      this.silhouette = silhouette;
+      this.maskLayer = layer;
+      silhouette.traverse(node => {
+        if (!(node instanceof Mesh)) return;
+        node.layers.set(0);
+        node.layers.enable(layer);
+      });
+    }
     this.base.visible = alive;
     this.contact.scale.x = alive ? 1 : 2.4;
     const color = TEAM[player.team];

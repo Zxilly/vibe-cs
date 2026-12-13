@@ -7,6 +7,7 @@ export interface Vec3 {
 export type TeamSide = 'CT' | 'T';
 
 export type CameraPreset = 'stream' | 'sandbox' | 'free';
+export type RenderQuality = 'low' | 'medium' | 'high' | 'ultra';
 
 export type CstvSourcePreset = 'singapore-a' | 'singapore-b' | 'custom' | 'demo';
 
@@ -42,6 +43,7 @@ export interface SandboxPlayer {
   assists: number;
   /** Remaining flashblind duration in seconds (0 when clear). */
   flashDuration: number;
+  flashOnsetTick?: number;
   isScoped: boolean;
   isDucking: boolean;
   isPlanting: boolean;
@@ -169,8 +171,20 @@ export interface MapManifestRadarPos {
   scale: number;
 }
 
+export interface FogLayer {
+  enabled: boolean;
+  start: number;
+  end: number;
+  max_opacity: number;
+  exponent: number;
+  height: Vec3Tuple | null;
+  color: Vec3Tuple;
+  lod: number;
+}
+
 /** Source Z-up, toward the sun. RGB and irradiance are linear, not CSS colors. */
 export interface MapLighting {
+  fog: { gradient: FogLayer | null; cubemap: FogLayer | null; skyTurns: number };
   sunDirection: Vec3Tuple;
   sunColor: Vec3Tuple;
   sunIntensity: number;

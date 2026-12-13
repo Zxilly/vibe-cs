@@ -2,6 +2,19 @@ use super::textures::{Images, Kind, byte, linear};
 use serde_json::{Value, json};
 use vibe_cs_source_assets::{NativeAlphaMode, NativeBatch, NativeBlend, NativeMaterial};
 
+fn water(m: &NativeMaterial) -> Option<Value> {
+    let w = m.water.as_ref()?;
+    Some(json!({
+        "waveScale": w.wave_scale, "direction": w.direction, "speed": w.speed,
+        "phaseOffset": w.phase_offset, "normalStrength": w.normal_strength,
+        "frequencyWeights": w.frequency_weights, "sharpness": w.sharpness, "iterations": w.iterations,
+        "reflectance": w.reflectance, "fresnelExponent": w.fresnel_exponent,
+        "maxDepth": w.max_depth, "fogColor": w.fog_color, "fogStrength": w.fog_strength,
+        "decayColor": w.decay_color, "decayStrength": w.decay_strength,
+        "specularPower": w.specular_power, "roughness": w.roughness,
+    }))
+}
+
 pub(super) fn describe(batch: &NativeBatch, m: &NativeMaterial, images: &mut Images) -> Value {
     let mut base = m.texture;
     let mut layer = None;
@@ -64,7 +77,7 @@ pub(super) fn describe(batch: &NativeBatch, m: &NativeMaterial, images: &mut Ima
     let mut mat = json!({"name":m.shader,"alphaMode":alpha,"doubleSided":m.two_sided,
         "pbrMetallicRoughness":pbr,
         "extras":{"overlay":batch.overlay,"order":batch.order,"mode":mode,
-            "alpha":format!("{:?}",m.alpha),"glass":m.glass.map(|g|g.opacity_range),"water":m.is_water,
+            "alpha":format!("{:?}",m.alpha),"glass":m.glass.map(|g|g.opacity_range),"water":water(m),
             "noShadow":m.no_shadow_cast,"unlit":m.unlit,"specular":m.specular,
             "generic":matches!(m.shader.as_str(),"csgo_lightmappedgeneric"|"csgo_vertexlitgeneric"),
             "lightmap":batch.has_lightmap,"vertexLight":batch.has_vertex_light,

@@ -1,13 +1,15 @@
 import {
   AdditiveBlending, Box3, Color, CustomBlending, DataTexture, DataUtils, DoubleSide, DstColorFactor,
-  EquirectangularReflectionMapping, Group, HalfFloatType, LinearFilter, LoadingManager, Mesh,
+  EquirectangularReflectionMapping, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, LoadingManager, Mesh,
   MeshDepthMaterial, MeshStandardMaterial, MultiplyBlending, RGBAFormat, RGBADepthPacking,
-  ShaderChunk, SrcColorFactor, SRGBColorSpace, Texture, Vector3, type WebGLProgramParametersWithUniforms,
+  RepeatWrapping, ShaderChunk, SrcColorFactor, SRGBColorSpace, Texture, Vector3, type WebGLProgramParametersWithUniforms,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import type { MapLighting, MapManifest, MapManifestEntry, Vec3Tuple } from '../types/sandbox';
+import type { MapLighting, MapManifest, MapManifestEntry, RenderQuality, Vec3Tuple } from '../types/sandbox';
+import { MapEffects, type Water, waterShader, waterUniforms } from './MapEffects';
+import { TIERS } from './quality';
 import { MapTransform } from './coords';
 import { disposeTree, materialsOf } from './resources';
 import { createPlaceholder } from './tabletop';
@@ -85,7 +87,7 @@ interface Surface {
   noShadow: boolean;
   mode: 'base' | 'paint' | 'decal' | 'decalMul' | 'glass';
   glass: [number, number] | null;
-  water: boolean;
+  water: Water | null;
   generic: boolean;
   lightmap: boolean;
   vertexLight: boolean;
@@ -131,7 +133,9 @@ function environmentMap({ size, probe, yaw }: Environment, buffer: ArrayBuffer) 
   }
   const map = new DataTexture(data, width, height, RGBAFormat, HalfFloatType);
   map.mapping = EquirectangularReflectionMapping;
-  map.minFilter = map.magFilter = LinearFilter;
+  map.generateMipmaps = true;
+  map.minFilter = LinearMipmapLinearFilter;
+  map.magFilter = LinearFilter;
   map.needsUpdate = true;
   return map;
 }
@@ -220,20 +224,18 @@ const bakedLight = `
 // visibility; environment materials use the darker of the two.
 const directLights = ShaderChunk.lights_fragment_begin.replace(
   'getDirectionalLightInfo( directionalLight, directLight );',
-  '$&\n directLight.color *= baked.a;',
+  '$&\n directLight.color *= baked.a * smokeVisibility(vSourcePos);',
 ).replace(/directLight.color \*= (.*getShadow\( directionalShadowMap.*);/, `
   float runtimeSun = $1;
   directLight.color *= uGeneric ? runtimeSun : min(1.0, runtimeSun / max(baked.a, 1e-6));`);
 
 function shadeMap(material: MeshStandardMaterial, surface: Surface, textures: Texture[],
-  scene: Group, environment: DataTexture, light: MapLighting, diorama: DioramaUniforms) {
+  scene: Group, light: MapLighting, diorama: DioramaUniforms, effects: MapEffects) {
   const { layer, third, glass, alpha, overlay } = surface;
   const layered = layer !== null && !glass;
-  const direction = textures[scene.userData.directional];
   const toneRows = new Float32Array(36);
   toneRows.set(surface.tones.flat());
   material.side = DoubleSide;
-  material.envMap = environment;
   if (surface.lightmap) material.lightMap = textures[scene.userData.lightMap];
   if (material.map) material.map.colorSpace = SRGBColorSpace;
   for (const index of [layer, third]) if (index !== null) textures[index].colorSpace = SRGBColorSpace;
@@ -255,7 +257,7 @@ function shadeMap(material: MeshStandardMaterial, surface: Surface, textures: Te
   const flags = {
     S2_LAYERS: layered, S2_PAINT: surface.mode === 'paint', S2_THIRD: third !== null,
     S2_DECAL_MUL: surface.mode === 'decalMul', S2_GLASS_TINT: !!glass && layer !== null,
-    S2_GLASS: !!glass, S2_DIRECTIONAL: !!direction && surface.lightmap,
+    S2_GLASS: !!glass, S2_WATER: !!surface.water,
     S2_METAL: surface.metalAlpha, S2_FILL: !material.transparent && !overlay,
   };
   material.defines ??= {};
@@ -265,12 +267,13 @@ function shadeMap(material: MeshStandardMaterial, surface: Surface, textures: Te
   const thirdMap = third !== null ? textures[third] : null;
   material.onBeforeCompile = (shader) => {
     cutRoof(shader, diorama);
-    Object.assign(shader.uniforms, {
+    Object.assign(shader.uniforms, effects.uniforms, {
       uSunRoughness: { value: light.sunShadow.min_roughness }, uVertexLight: { value: surface.vertexLight },
-      uGeneric: { value: surface.generic }, uDirection: { value: direction }, uUnlit: { value: unlit },
+      uGeneric: { value: surface.generic }, uUnlit: { value: unlit },
       uLayer: { value: layerMap }, uThird: { value: thirdMap }, uTones: { value: toneRows },
       uGlass: { value: glass }, uSpecular: { value: glass || surface.water ? [1, 1] : surface.specular.map(Number) },
     });
+    if (surface.water) Object.assign(shader.uniforms, waterUniforms(surface.water));
     shader.vertexShader = varyings + `
       attribute vec4 _vlight;
       #ifdef S2_LAYERS
@@ -282,7 +285,7 @@ function shadeMap(material: MeshStandardMaterial, surface: Surface, textures: Te
         vLayerUv = _layers;
         vPaint = _paint.rg;
       #endif`);
-    shader.fragmentShader = varyings + `
+    shader.fragmentShader = varyings + effects.declarations + `
       uniform float uSunRoughness;
       uniform bool uGeneric, uVertexLight, uUnlit;
       uniform vec2 uGlass, uSpecular;
@@ -327,6 +330,9 @@ function shadeMap(material: MeshStandardMaterial, surface: Surface, textures: Te
         #endif`)
       .replace('#include <opaque_fragment>', `
         if (uUnlit) outgoingLight = diffuseColor.rgb;
+        #ifdef S2_WATER
+          ${waterShader}
+        #endif
         #ifdef S2_GLASS
           float fresnel = pow(1.0 - saturate(dot(normal, geometryViewDir)), 5.0);
           float coverage = mix(uGlass.x, uGlass.y, saturate(diffuseColor.a));
@@ -378,9 +384,127 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
   return slab;
 }
 
+interface DetailSlot { index: number; texCoord: number }
+interface DetailSlots { normalTexture?: DetailSlot; occlusionTexture?: DetailSlot }
+interface View { byteOffset: number; byteLength: number }
+
+function tune(textures: Texture[], anisotropy: number) {
+  textures.forEach(texture => {
+    if (texture.anisotropy === anisotropy) return;
+    texture.anisotropy = anisotropy;
+    texture.needsUpdate = true;
+  });
+}
+
+// Retain only the view directory, not GLTFParser's decoded geometry and buffer caches.
+class MapDetail {
+  readonly materials = new Map<MeshStandardMaterial, DetailSlots>();
+  private readonly url: URL;
+  private readonly capture: Environment;
+  private readonly environmentView: View;
+  private readonly directional: number;
+  private readonly views = new Map<number, View>();
+  private textures: Texture[] = [];
+  private request?: AbortController;
+  private anisotropy = 1;
+
+  constructor(gltf: GLTF, slots: DetailSlots[], url: string, private effects: MapEffects) {
+    const { images, bufferViews, buffers } = gltf.parser.json;
+    this.capture = gltf.scene.userData.environment;
+    const env = bufferViews[this.capture.bufferView];
+    this.environmentView = env;
+    this.url = new URL(buffers[env.buffer].uri, url);
+    this.directional = gltf.scene.userData.directional;
+    const add = (index: number) => {
+      const view = bufferViews[images[index].bufferView];
+      if (view.buffer !== env.buffer) throw new Error('Invalid map detail buffer');
+      this.views.set(index, view);
+    };
+    if (this.directional != null) add(this.directional);
+    for (const slot of slots) {
+      if (slot.normalTexture) add(slot.normalTexture.index);
+      if (slot.occlusionTexture) add(slot.occlusionTexture.index);
+    }
+  }
+
+  async update(quality: RenderQuality, anisotropy: number) {
+    this.anisotropy = anisotropy;
+    if (quality === 'low') return this.release();
+    if (this.textures.length) return tune(this.textures, anisotropy);
+    if (this.request) return;
+    const request = this.request = new AbortController();
+    const { signal } = request;
+    const textures: Texture[] = [];
+    try {
+      const response = await fetch(this.url, { signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const buffer = await response.arrayBuffer();
+      signal.throwIfAborted();
+      const images = new Map<number, Texture>();
+      const results = await Promise.allSettled(Array.from(this.views, async ([i, view]) => {
+        const data = new Uint8Array(buffer, view.byteOffset, view.byteLength);
+        const image = await createImageBitmap(new Blob([data], { type: 'image/png' }), {
+          colorSpaceConversion: 'none', premultiplyAlpha: 'none',
+        });
+        const texture = new Texture(image);
+        texture.flipY = false;
+        if (i === this.directional) texture.minFilter = LinearFilter;
+        else texture.wrapS = texture.wrapT = RepeatWrapping;
+        texture.needsUpdate = true;
+        textures.push(texture);
+        images.set(i, texture);
+      }));
+      signal.throwIfAborted();
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+      const { byteOffset, byteLength } = this.environmentView;
+      const env = environmentMap(this.capture, buffer.slice(byteOffset, byteOffset + byteLength));
+      textures.push(env);
+      const channel = (slot?: DetailSlot) => {
+        if (!slot) return null;
+        const texture = images.get(slot.index)!;
+        if (!slot.texCoord) return texture;
+        const clone = texture.clone();
+        clone.channel = slot.texCoord;
+        textures.push(clone);
+        return clone;
+      };
+      this.effects.uniforms.uDirection.value = images.get(this.directional) ?? null;
+      this.effects.sky = env;
+      for (const [material, slot] of this.materials) {
+        material.normalMap = channel(slot.normalTexture);
+        material.aoMap = channel(slot.occlusionTexture);
+        material.envMap = env;
+        if (material.lightMap && this.directional != null) material.defines!.S2_DIRECTIONAL = 1;
+        material.needsUpdate = true;
+      }
+      tune(textures, this.anisotropy);
+      this.textures = textures;
+    } catch (error) {
+      disposeMap([], textures);
+      if (!signal.aborted) console.warn('Map detail unavailable', error);
+    } finally {
+      if (request === this.request) this.request = undefined;
+    }
+  }
+
+  release() {
+    this.request?.abort();
+    this.request = undefined;
+    if (!this.textures.length) return;
+    for (const material of this.materials.keys()) {
+      material.normalMap = material.aoMap = material.envMap = null;
+      delete material.defines!.S2_DIRECTIONAL;
+      material.needsUpdate = true;
+    }
+    this.effects.uniforms.uDirection.value = this.effects.sky = null;
+    disposeMap([], this.textures);
+    this.textures = [];
+  }
+}
+
 function disposeMap(scenes: Group[], textures: Texture[]) {
   // disposeTree handles material slots, but not shader-only textures or custom depth passes.
-  const extra = new Set(textures);
+  const extra = new Set(textures.filter(Boolean));
   const depths = new Set<MeshDepthMaterial>();
   for (const scene of scenes) scene.traverse((node) => {
     if (node.customDepthMaterial instanceof MeshDepthMaterial) depths.add(node.customDepthMaterial);
@@ -397,6 +521,10 @@ function disposeMap(scenes: Group[], textures: Texture[]) {
 }
 
 export class MapSandbox {
+  readonly effects = new MapEffects();
+  private detail?: MapDetail;
+  private quality: RenderQuality = 'high';
+  private anisotropy = 1;
   lighting?: MapLighting;
   readonly root = new Group();
   mapTransform = previewTransform();
@@ -423,6 +551,13 @@ export class MapSandbox {
     this.root.add(this.placeholder, this.model);
   }
 
+  setQuality(quality: RenderQuality, maxAnisotropy: number) {
+    this.quality = quality;
+    this.anisotropy = Math.min(maxAnisotropy, TIERS[quality].anisotropy);
+    tune(this.textures, this.anisotropy);
+    void this.detail?.update(quality, this.anisotropy);
+  }
+
   setMap(id: string) {
     if (id === this.selected) return this.pending;
     this.clearMap();
@@ -442,6 +577,7 @@ export class MapSandbox {
     const abort = () => manager.abort();
     signal.addEventListener('abort', abort);
     const textures: Texture[] = [];
+    const slots: DetailSlots[] = [];
     let gltf: GLTF | undefined;
     try {
       const response = await fetch(entry.glbUrl, { signal });
@@ -452,26 +588,32 @@ export class MapSandbox {
       loader.register((parser) => ({
         name: 'Watch3DTextures',
         async beforeRoot() {
-          // Include shader-only samplers and wait for late decodes before abort cleanup.
-          const results = await Promise.allSettled(Array.from({ length: parser.json.textures.length },
-            (_, i) => parser.getDependency('texture', i)));
-          for (const result of results) {
-            if (result.status === 'fulfilled' && result.value) textures.push(result.value);
+          // Keep UV channels and material indices, but do not let GLTFLoader request detail.bin.
+          const required = new Set<number>([parser.json.scenes[0].extras.lightMap]);
+          for (const mat of parser.json.materials) {
+            slots.push({ normalTexture: mat.normalTexture, occlusionTexture: mat.occlusionTexture });
+            delete mat.normalTexture;
+            delete mat.occlusionTexture;
+            for (const i of [mat.pbrMetallicRoughness.baseColorTexture?.index, mat.extras.layer, mat.extras.third]) {
+              if (i != null) required.add(i);
+            }
           }
+          const results = await Promise.allSettled(Array.from(required, async i => {
+            const texture = await parser.getDependency('texture', i);
+            if (!texture) throw new Error(`Missing texture ${i}`);
+            textures[i] = texture;
+          }));
           signal.throwIfAborted();
-          if (textures.length !== results.length) throw new Error('Incomplete map textures');
+          for (const result of results) if (result.status === 'rejected') throw result.reason;
         },
       }));
       gltf = await loader.parseAsync(bytes, new URL('.', response.url).href);
       signal.throwIfAborted();
       const { scene } = gltf;
-      const capture: Environment = scene.userData.environment;
-      const buffer = await gltf.parser.getDependency('bufferView', capture.bufferView);
-      signal.throwIfAborted();
-      const env = environmentMap(capture, buffer);
-      textures.push(env);
       textures[scene.userData.lightMap].channel = 1;
+      tune(textures, this.anisotropy);
       const transform = fitMap(gltf, entry);
+      const detail = new MapDetail(gltf, slots, response.url, this.effects);
       const depths = new Map<MeshStandardMaterial, MeshDepthMaterial>();
       scene.traverse((node) => {
         if (!(node instanceof Mesh)) return;
@@ -483,13 +625,19 @@ export class MapSandbox {
         node.castShadow = !surface.noShadow;
         let depth = depths.get(material);
         if (!depth) {
-          shadeMap(material, surface, textures, scene, env, entry.lighting, this.diorama);
+          shadeMap(material, surface, textures, scene, entry.lighting, this.diorama, this.effects);
+          detail.materials.set(material, slots[gltf!.parser.associations.get(material)!.materials!]);
           depth = new MeshDepthMaterial({ depthPacking: RGBADepthPacking, side: DoubleSide,
             map: material.map, alphaTest: material.alphaTest });
           depth.onBeforeCompile = (shader) => cutRoof(shader, this.diorama);
           depths.set(material, depth);
         }
         node.customDepthMaterial = depth;
+        if (surface.water) {
+          node.layers.set(1);
+          node.castShadow = false;
+          this.effects.hasWater = true;
+        }
       });
       this.lighting = entry?.lighting;
       const floorMinZ = entry?.playableBoundsMin?.[2] ?? entry?.boundsMin?.[2] ?? -200;
@@ -509,6 +657,8 @@ export class MapSandbox {
 
       this.placeholder.visible = false;
       this.setRoofCut(this.roofEnabled, entry?.defaultRoofCutZ ?? this.roofZ);
+      this.detail = detail;
+      await detail.update(this.quality, this.anisotropy);
     } catch (error) {
       disposeMap(gltf?.scenes ?? [], textures);
       if (!signal.aborted) console.warn(`Unable to load map ${id}`, error);
@@ -528,6 +678,9 @@ export class MapSandbox {
   private clearMap() {
     this.lighting = undefined;
     this.request?.abort();
+    this.detail?.release();
+    this.detail = undefined;
+    this.effects.hasWater = false;
     disposeMap(this.scenes, this.textures);
     this.textures = [];
     this.scenes = [];
@@ -540,6 +693,7 @@ export class MapSandbox {
 
   dispose() {
     this.clearMap();
+    this.effects.dispose();
     disposeTree(this.root);
   }
 }

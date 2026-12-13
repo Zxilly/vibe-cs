@@ -4,7 +4,7 @@
   "maps": [
     {
       "boundsMax": [
-        2616.0,
+        2616,
         3511.759033203125,
         2029.89599609375
       ],
@@ -18,8 +18,8 @@
         -552.3453369140625,
         878.9664306640625
       ],
-      "defaultRoofCutZ": 252.0,
-      "fileSizeBytes": 221421069,
+      "defaultRoofCutZ": 252,
+      "fileSizeBytes": 221407998,
       "floors": [
         {
           "maxZ": 230.9999542236328,
@@ -33,37 +33,37 @@
         "bloom": {
           "add_strength": 0.16300000250339508,
           "blend_mode": 0,
-          "blur_strength": 0.0,
-          "screen_strength": 0.0,
-          "skybox_strength": 1.0,
-          "start_value": 1.0,
+          "blur_strength": 0,
+          "screen_strength": 0,
+          "skybox_strength": 1,
+          "start_value": 1,
           "threshold": 1.1430000066757202,
           "threshold_width": 1.0199999809265137,
           "tints": [
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ]
           ],
           "weights": [
@@ -74,23 +74,58 @@
             0.20000000298023224
           ]
         },
-        "exposure": 1.0,
+        "exposure": 1,
         "exposureParams": {
-          "bias_scale": 1.0,
-          "compensation": 1.0,
+          "bias_scale": 1,
+          "compensation": 1,
           "enabled": true,
           "max": 1.7000000476837158,
           "metering": {
-            "exposure_bias_highlights": 0.0,
-            "exposure_bias_shadows": 0.0,
-            "max_highlight_lum": 8.0,
+            "exposure_bias_highlights": 0,
+            "exposure_bias_shadows": 0,
+            "max_highlight_lum": 8,
             "max_shadow_lum": 0.5,
-            "min_highlight_lum": 2.0,
-            "min_shadow_lum": 0.0
+            "min_highlight_lum": 2,
+            "min_shadow_lum": 0
           },
-          "min": 1.0,
-          "speed_down": 1.0,
-          "speed_up": 1.0
+          "min": 1,
+          "speed_down": 1,
+          "speed_up": 1
+        },
+        "fog": {
+          "cubemap": {
+            "color": [
+              1,
+              1,
+              1
+            ],
+            "enabled": true,
+            "end": 6000,
+            "exponent": 1.5,
+            "height": null,
+            "lod": 0,
+            "max_opacity": 1,
+            "start": 200
+          },
+          "gradient": {
+            "color": [
+              0.5583404898643494,
+              0.6038274168968201,
+              0.6938719153404236
+            ],
+            "enabled": true,
+            "end": 4000,
+            "exponent": 1.399999976158142,
+            "height": [
+              -200,
+              600,
+              1.5
+            ],
+            "lod": 0,
+            "max_opacity": 0.4000000059604645,
+            "start": 1
+          },
+          "skyTurns": 0
         },
         "groundColor": [
           0.1654728502035141,
@@ -103,7 +138,7 @@
           0.594447910785675
         ],
         "sunColor": [
-          1.0,
+          1,
           0.9353853464126587,
           0.7248530983924866
         ],
@@ -114,7 +149,7 @@
         ],
         "sunIntensity": 3.342564821243286,
         "sunShadow": {
-          "angular_diameter": 1.0,
+          "angular_diameter": 1,
           "cast_shadows": true,
           "min_roughness": 0.03999999910593033
         },
@@ -127,7 +162,7 @@
           "toe_den": 0.29989999532699585,
           "toe_num": 0.019999999552965164,
           "toe_strength": 0.19990000128746033,
-          "white": 16.0
+          "white": 16
         }
       },
       "name": "Ancient",
@@ -137,21 +172,21 @@
         230.9999542236328
       ],
       "playableBoundsMin": [
-        -2298.0,
+        -2298,
         -2529.6015625,
         -173.00003051757812
       ],
       "radarPos": {
-        "posX": -2953.0,
-        "posY": 2164.0,
-        "scale": 5.0
+        "posX": -2953,
+        "posY": 2164,
+        "scale": 5
       }
     },
     {
       "boundsMax": [
         2819.6220703125,
-        4736.0,
-        1012.0
+        4736,
+        1012
       ],
       "boundsMin": [
         -3202.5,
@@ -163,8 +198,8 @@
         630.5054931640625,
         162.390625
       ],
-      "defaultRoofCutZ": 168.0,
-      "fileSizeBytes": 107348244,
+      "defaultRoofCutZ": 168,
+      "fileSizeBytes": 107337652,
       "floors": [
         {
           "maxZ": 156.00001525878906,
@@ -176,39 +211,39 @@
       "id": "de_anubis",
       "lighting": {
         "bloom": {
-          "add_strength": 0.0,
+          "add_strength": 0,
           "blend_mode": 1,
-          "blur_strength": 0.0,
+          "blur_strength": 0,
           "screen_strength": 0.03009999915957451,
-          "skybox_strength": 1.0,
-          "start_value": 1.0,
+          "skybox_strength": 1,
+          "start_value": 1,
           "threshold": 9.99899959564209,
           "threshold_width": 9.99899959564209,
           "tints": [
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ]
           ],
           "weights": [
@@ -221,21 +256,60 @@
         },
         "exposure": 0.699999988079071,
         "exposureParams": {
-          "bias_scale": 1.0,
-          "compensation": 1.0,
+          "bias_scale": 1,
+          "compensation": 1,
           "enabled": true,
           "max": 1.7999999523162842,
           "metering": {
-            "exposure_bias_highlights": 0.0,
-            "exposure_bias_shadows": 0.0,
-            "max_highlight_lum": 8.0,
+            "exposure_bias_highlights": 0,
+            "exposure_bias_shadows": 0,
+            "max_highlight_lum": 8,
             "max_shadow_lum": 0.5,
-            "min_highlight_lum": 2.0,
-            "min_shadow_lum": 0.0
+            "min_highlight_lum": 2,
+            "min_shadow_lum": 0
           },
           "min": 0.699999988079071,
           "speed_down": 1.25,
           "speed_up": 1.25
+        },
+        "fog": {
+          "cubemap": {
+            "color": [
+              1,
+              1,
+              1
+            ],
+            "enabled": true,
+            "end": 300000,
+            "exponent": 1,
+            "height": [
+              0,
+              12000,
+              1
+            ],
+            "lod": 0.10000000149011612,
+            "max_opacity": 1,
+            "start": 300
+          },
+          "gradient": {
+            "color": [
+              0.16826939582824707,
+              0.3864295184612274,
+              0.6724432110786438
+            ],
+            "enabled": true,
+            "end": 100000,
+            "exponent": 1,
+            "height": [
+              0,
+              15000,
+              1
+            ],
+            "lod": 0,
+            "max_opacity": 1,
+            "start": 150
+          },
+          "skyTurns": 0
         },
         "groundColor": [
           0.4727881848812103,
@@ -248,7 +322,7 @@
           1.286176085472107
         ],
         "sunColor": [
-          1.0,
+          1,
           0.6239604353904724,
           0.33245158195495605
         ],
@@ -272,7 +346,7 @@
           "toe_den": 0.30000001192092896,
           "toe_num": 0.019999999552965164,
           "toe_strength": 0.20000000298023224,
-          "white": 16.0
+          "white": 16
         }
       },
       "name": "Anubis",
@@ -287,8 +361,8 @@
         -189.99996948242188
       ],
       "radarPos": {
-        "posX": -2796.0,
-        "posY": 3328.0,
+        "posX": -2796,
+        "posY": 3328,
         "scale": 5.22
       }
     },
@@ -299,20 +373,20 @@
         2649.358642578125
       ],
       "boundsMin": [
-        -2398.0,
+        -2398,
         -2294.92919921875,
-        1524.0
+        1524
       ],
       "center": [
         725.222900390625,
         744.5357666015625,
         2086.67919921875
       ],
-      "defaultRoofCutZ": 1824.0,
-      "fileSizeBytes": 135033068,
+      "defaultRoofCutZ": 1824,
+      "fileSizeBytes": 135019873,
       "floors": [
         {
-          "maxZ": 1906.0,
+          "maxZ": 1906,
           "minZ": 1585.9998779296875,
           "name": "Main"
         }
@@ -321,39 +395,39 @@
       "id": "de_cache",
       "lighting": {
         "bloom": {
-          "add_strength": 0.0,
+          "add_strength": 0,
           "blend_mode": 1,
-          "blur_strength": 0.0,
+          "blur_strength": 0,
           "screen_strength": 0.03009999915957451,
-          "skybox_strength": 1.0,
-          "start_value": 1.0,
+          "skybox_strength": 1,
+          "start_value": 1,
           "threshold": 4.029999732971191,
           "threshold_width": 9.99899959564209,
           "tints": [
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ]
           ],
           "weights": [
@@ -367,20 +441,55 @@
         "exposure": 0.9330329895019531,
         "exposureParams": {
           "bias_scale": 0.9330329895019531,
-          "compensation": 1.0,
+          "compensation": 1,
           "enabled": true,
           "max": 1.2000000476837158,
           "metering": {
-            "exposure_bias_highlights": 0.0,
-            "exposure_bias_shadows": 0.0,
-            "max_highlight_lum": 8.0,
+            "exposure_bias_highlights": 0,
+            "exposure_bias_shadows": 0,
+            "max_highlight_lum": 8,
             "max_shadow_lum": 0.5,
-            "min_highlight_lum": 2.0,
-            "min_shadow_lum": 0.0
+            "min_highlight_lum": 2,
+            "min_shadow_lum": 0
           },
-          "min": 1.0,
-          "speed_down": 1.0,
-          "speed_up": 1.0
+          "min": 1,
+          "speed_down": 1,
+          "speed_up": 1
+        },
+        "fog": {
+          "cubemap": {
+            "color": [
+              1,
+              1,
+              1
+            ],
+            "enabled": true,
+            "end": 17636.19921875,
+            "exponent": 1.399999976158142,
+            "height": [
+              1900,
+              6285.72021484375,
+              1
+            ],
+            "lod": 0.5,
+            "max_opacity": 1,
+            "start": 256
+          },
+          "gradient": {
+            "color": [
+              0.15592646598815918,
+              0.24620139598846436,
+              0.3515326976776123
+            ],
+            "enabled": true,
+            "end": 25000,
+            "exponent": 1.5,
+            "height": null,
+            "lod": 0,
+            "max_opacity": 1,
+            "start": 1000
+          },
+          "skyTurns": 0
         },
         "groundColor": [
           0.410279780626297,
@@ -393,7 +502,7 @@
           0.5426364541053772
         ],
         "sunColor": [
-          1.0,
+          1,
           0.9046613574028015,
           0.7454043626785278
         ],
@@ -417,14 +526,14 @@
           "toe_den": 0.29989999532699585,
           "toe_num": 0.019999999552965164,
           "toe_strength": 0.19990000128746033,
-          "white": 16.0
+          "white": 16
         }
       },
       "name": "Cache",
       "playableBoundsMax": [
         3304.5009765625,
         2313.5,
-        1906.0
+        1906
       ],
       "playableBoundsMin": [
         -1825.4990234375,
@@ -432,33 +541,33 @@
         1585.9998779296875
       ],
       "radarPos": {
-        "posX": -2000.0,
-        "posY": 3250.0,
+        "posX": -2000,
+        "posY": 3250,
         "scale": 5.5
       }
     },
     {
       "boundsMax": [
-        3072.0,
-        4496.0,
+        3072,
+        4496,
         1046.06103515625
       ],
       "boundsMin": [
         -4469.48193359375,
-        -2496.0,
+        -2496,
         -216.21400451660156
       ],
       "center": [
         -698.740966796875,
-        1000.0,
+        1000,
         414.92352294921875
       ],
-      "defaultRoofCutZ": 240.0,
-      "fileSizeBytes": 114032295,
+      "defaultRoofCutZ": 240,
+      "fileSizeBytes": 114019099,
       "floors": [
         {
           "maxZ": 196.00001525878906,
-          "minZ": -182.0,
+          "minZ": -182,
           "name": "Main"
         }
       ],
@@ -466,39 +575,39 @@
       "id": "de_dust2",
       "lighting": {
         "bloom": {
-          "add_strength": 0.0,
+          "add_strength": 0,
           "blend_mode": 1,
-          "blur_strength": 0.0,
+          "blur_strength": 0,
           "screen_strength": 0.18400000035762787,
           "skybox_strength": 0.9994000196456909,
-          "start_value": 1.0,
+          "start_value": 1,
           "threshold": 1.9739999771118164,
           "threshold_width": 2.364000082015991,
           "tints": [
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ]
           ],
           "weights": [
@@ -511,21 +620,43 @@
         },
         "exposure": 0.925000011920929,
         "exposureParams": {
-          "bias_scale": 1.0,
-          "compensation": 1.0,
+          "bias_scale": 1,
+          "compensation": 1,
           "enabled": true,
           "max": 1.100000023841858,
           "metering": {
-            "exposure_bias_highlights": 0.0,
-            "exposure_bias_shadows": 0.0,
-            "max_highlight_lum": 8.0,
+            "exposure_bias_highlights": 0,
+            "exposure_bias_shadows": 0,
+            "max_highlight_lum": 8,
             "max_shadow_lum": 0.5,
-            "min_highlight_lum": 2.0,
-            "min_shadow_lum": 0.0
+            "min_highlight_lum": 2,
+            "min_shadow_lum": 0
           },
           "min": 0.925000011920929,
-          "speed_down": 1.0,
-          "speed_up": 1.0
+          "speed_down": 1,
+          "speed_up": 1
+        },
+        "fog": {
+          "cubemap": {
+            "color": [
+              1,
+              1,
+              1
+            ],
+            "enabled": true,
+            "end": 9000,
+            "exponent": 1.2999999523162842,
+            "height": [
+              0,
+              21054.80078125,
+              1
+            ],
+            "lod": 1,
+            "max_opacity": 0.5,
+            "start": 512
+          },
+          "gradient": null,
+          "skyTurns": 0
         },
         "groundColor": [
           0.46117690205574036,
@@ -538,7 +669,7 @@
           0.873346745967865
         ],
         "sunColor": [
-          1.0,
+          1,
           0.7304608821868896,
           0.5088814496994019
         ],
@@ -558,10 +689,10 @@
           "linear_angle": 0.0008999999845400453,
           "linear_strength": 0.0008999999845400453,
           "scale": 2.5899999141693115,
-          "shoulder": 0.0,
-          "toe_den": 1.0,
-          "toe_num": 1.0,
-          "toe_strength": 1.0,
+          "shoulder": 0,
+          "toe_den": 1,
+          "toe_num": 1,
+          "toe_strength": 1,
           "white": 3.1360011100769043
         }
       },
@@ -574,11 +705,11 @@
       "playableBoundsMin": [
         -2201.5,
         -1161.0001220703125,
-        -182.0
+        -182
       ],
       "radarPos": {
-        "posX": -2476.0,
-        "posY": 3239.0,
+        "posX": -2476,
+        "posY": 3239,
         "scale": 4.4
       }
     },
@@ -598,8 +729,8 @@
         728.7347412109375,
         633.8529052734375
       ],
-      "defaultRoofCutZ": 304.0,
-      "fileSizeBytes": 217244133,
+      "defaultRoofCutZ": 304,
+      "fileSizeBytes": 217230666,
       "floors": [
         {
           "maxZ": 303.99993896484375,
@@ -613,37 +744,37 @@
         "bloom": {
           "add_strength": 0.11999999731779099,
           "blend_mode": 0,
-          "blur_strength": 0.0,
-          "screen_strength": 0.0,
+          "blur_strength": 0,
+          "screen_strength": 0,
           "skybox_strength": 0.15569999814033508,
-          "start_value": 1.0,
+          "start_value": 1,
           "threshold": 0.5989999771118164,
           "threshold_width": 0.906000018119812,
           "tints": [
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ]
           ],
           "weights": [
@@ -656,21 +787,60 @@
         },
         "exposure": 0.800000011920929,
         "exposureParams": {
-          "bias_scale": 1.0,
-          "compensation": 1.0,
+          "bias_scale": 1,
+          "compensation": 1,
           "enabled": true,
           "max": 1.100000023841858,
           "metering": {
-            "exposure_bias_highlights": 0.0,
-            "exposure_bias_shadows": 0.0,
-            "max_highlight_lum": 8.0,
+            "exposure_bias_highlights": 0,
+            "exposure_bias_shadows": 0,
+            "max_highlight_lum": 8,
             "max_shadow_lum": 0.5,
-            "min_highlight_lum": 2.0,
-            "min_shadow_lum": 0.0
+            "min_highlight_lum": 2,
+            "min_shadow_lum": 0
           },
           "min": 0.800000011920929,
-          "speed_down": 1.0,
-          "speed_up": 1.0
+          "speed_down": 1,
+          "speed_up": 1
+        },
+        "fog": {
+          "cubemap": {
+            "color": [
+              1,
+              1,
+              1
+            ],
+            "enabled": true,
+            "end": 280000,
+            "exponent": 1,
+            "height": [
+              -2000,
+              35000,
+              1
+            ],
+            "lod": 0.20000000298023224,
+            "max_opacity": 1,
+            "start": 800
+          },
+          "gradient": {
+            "color": [
+              0.2158605307340622,
+              0.4125427007675171,
+              0.6583748459815979
+            ],
+            "enabled": true,
+            "end": 15000,
+            "exponent": 1,
+            "height": [
+              0,
+              10000,
+              1
+            ],
+            "lod": 0,
+            "max_opacity": 1,
+            "start": 500
+          },
+          "skyTurns": 0
         },
         "groundColor": [
           0.5916570425033569,
@@ -683,7 +853,7 @@
           2.4309768676757812
         ],
         "sunColor": [
-          1.0,
+          1,
           0.9301108717918396,
           0.830769956111908
         ],
@@ -692,7 +862,7 @@
           0.2795044183731079,
           0.8910065293312073
         ],
-        "sunIntensity": 3.0,
+        "sunIntensity": 3,
         "sunShadow": {
           "angular_diameter": 0.30000001192092896,
           "cast_shadows": true,
@@ -707,13 +877,13 @@
           "toe_den": 0.30000001192092896,
           "toe_num": 0.019999999552965164,
           "toe_strength": 0.20000000298023224,
-          "white": 16.0
+          "white": 16
         }
       },
       "name": "Inferno",
       "playableBoundsMax": [
         2661.5,
-        3511.0,
+        3511,
         303.99993896484375
       ],
       "playableBoundsMin": [
@@ -722,8 +892,8 @@
         -68.00006103515625
       ],
       "radarPos": {
-        "posX": -2087.0,
-        "posY": 3870.0,
+        "posX": -2087,
+        "posY": 3870,
         "scale": 4.9
       }
     },
@@ -735,20 +905,20 @@
       ],
       "boundsMin": [
         -4168.697265625,
-        -3864.0,
-        -448.0
+        -3864,
+        -448
       ],
       "center": [
         -1172.07958984375,
         -906.7548828125,
         181.54391479492188
       ],
-      "defaultRoofCutZ": 16.0,
-      "fileSizeBytes": 54657491,
+      "defaultRoofCutZ": 16,
+      "fileSizeBytes": 54647064,
       "floors": [
         {
           "maxZ": 15.99998950958252,
-          "minZ": -364.0,
+          "minZ": -364,
           "name": "Main"
         }
       ],
@@ -756,39 +926,39 @@
       "id": "de_mirage",
       "lighting": {
         "bloom": {
-          "add_strength": 0.0,
+          "add_strength": 0,
           "blend_mode": 1,
-          "blur_strength": 0.0,
+          "blur_strength": 0,
           "screen_strength": 0.12610000371932983,
-          "skybox_strength": 1.0,
-          "start_value": 1.0,
+          "skybox_strength": 1,
+          "start_value": 1,
           "threshold": 1.0549999475479126,
           "threshold_width": 1.6610000133514404,
           "tints": [
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ]
           ],
           "weights": [
@@ -801,21 +971,43 @@
         },
         "exposure": 0.800000011920929,
         "exposureParams": {
-          "bias_scale": 1.0,
-          "compensation": 1.0,
+          "bias_scale": 1,
+          "compensation": 1,
           "enabled": true,
-          "max": 1.0,
+          "max": 1,
           "metering": {
-            "exposure_bias_highlights": 0.0,
-            "exposure_bias_shadows": 0.0,
-            "max_highlight_lum": 8.0,
+            "exposure_bias_highlights": 0,
+            "exposure_bias_shadows": 0,
+            "max_highlight_lum": 8,
             "max_shadow_lum": 0.5,
-            "min_highlight_lum": 2.0,
-            "min_shadow_lum": 0.0
+            "min_highlight_lum": 2,
+            "min_shadow_lum": 0
           },
           "min": 0.800000011920929,
-          "speed_down": 1.0,
-          "speed_up": 1.0
+          "speed_down": 1,
+          "speed_up": 1
+        },
+        "fog": {
+          "cubemap": {
+            "color": [
+              1,
+              1,
+              1
+            ],
+            "enabled": true,
+            "end": 8000,
+            "exponent": 1.600000023841858,
+            "height": [
+              -500,
+              5000,
+              1
+            ],
+            "lod": 0.800000011920929,
+            "max_opacity": 1,
+            "start": 384
+          },
+          "gradient": null,
+          "skyTurns": 0
         },
         "groundColor": [
           0.45053938031196594,
@@ -828,7 +1020,7 @@
           0.6242717504501343
         ],
         "sunColor": [
-          1.0,
+          1,
           0.7379105687141418,
           0.4507858455181122
         ],
@@ -837,9 +1029,9 @@
           0.33456525206565857,
           0.866025447845459
         ],
-        "sunIntensity": 3.0,
+        "sunIntensity": 3,
         "sunShadow": {
-          "angular_diameter": 1.0,
+          "angular_diameter": 1,
           "cast_shadows": true,
           "min_roughness": 0.03999999910593033
         },
@@ -848,10 +1040,10 @@
           "linear_angle": 0.0010000000474974513,
           "linear_strength": 0.0010000000474974513,
           "scale": 2.240000009536743,
-          "shoulder": 0.0,
-          "toe_den": 1.0,
-          "toe_num": 1.0,
-          "toe_strength": 1.0,
+          "shoulder": 0,
+          "toe_den": 1,
+          "toe_num": 1,
+          "toe_strength": 1,
           "white": 2.8284270763397217
         }
       },
@@ -862,14 +1054,14 @@
         15.99998950958252
       ],
       "playableBoundsMin": [
-        -2653.0,
+        -2653,
         -2601.9951171875,
-        -364.0
+        -364
       ],
       "radarPos": {
-        "posX": -3230.0,
-        "posY": 1713.0,
-        "scale": 5.0
+        "posX": -3230,
+        "posY": 1713,
+        "scale": 5
       }
     },
     {
@@ -881,15 +1073,15 @@
       "boundsMin": [
         -6112.25,
         -5658.28125,
-        -1216.0
+        -1216
       ],
       "center": [
         208.25,
         -1582.015625,
         236.08984375
       ],
-      "defaultRoofCutZ": -208.0,
-      "fileSizeBytes": 91885896,
+      "defaultRoofCutZ": -208,
+      "fileSizeBytes": 91877189,
       "floors": [
         {
           "maxZ": -495,
@@ -906,39 +1098,39 @@
       "id": "de_nuke",
       "lighting": {
         "bloom": {
-          "add_strength": 0.0,
+          "add_strength": 0,
           "blend_mode": 1,
-          "blur_strength": 0.0,
+          "blur_strength": 0,
           "screen_strength": 0.01119999960064888,
-          "skybox_strength": 1.0,
-          "start_value": 1.0,
+          "skybox_strength": 1,
+          "start_value": 1,
           "threshold": 1.0549999475479126,
           "threshold_width": 2.4210000038146973,
           "tints": [
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ],
             [
-              1.0,
-              1.0,
-              1.0
+              1,
+              1,
+              1
             ]
           ],
           "weights": [
@@ -949,23 +1141,58 @@
             0.5556790232658386
           ]
         },
-        "exposure": 1.0,
+        "exposure": 1,
         "exposureParams": {
-          "bias_scale": 1.0,
-          "compensation": 1.0,
+          "bias_scale": 1,
+          "compensation": 1,
           "enabled": true,
-          "max": 1.0,
+          "max": 1,
           "metering": {
-            "exposure_bias_highlights": 0.0,
-            "exposure_bias_shadows": 0.0,
-            "max_highlight_lum": 8.0,
+            "exposure_bias_highlights": 0,
+            "exposure_bias_shadows": 0,
+            "max_highlight_lum": 8,
             "max_shadow_lum": 0.5,
-            "min_highlight_lum": 2.0,
-            "min_shadow_lum": 0.0
+            "min_highlight_lum": 2,
+            "min_shadow_lum": 0
           },
-          "min": 1.0,
+          "min": 1,
           "speed_down": 0.8999999761581421,
           "speed_up": 1.100000023841858
+        },
+        "fog": {
+          "cubemap": {
+            "color": [
+              1,
+              1,
+              1
+            ],
+            "enabled": true,
+            "end": 25000,
+            "exponent": 2,
+            "height": [
+              -300,
+              6000,
+              2
+            ],
+            "lod": 0.20000000298023224,
+            "max_opacity": 1,
+            "start": 384
+          },
+          "gradient": {
+            "color": [
+              0.0423114113509655,
+              0.30946895480155945,
+              0.6375969648361206
+            ],
+            "enabled": true,
+            "end": 35000,
+            "exponent": 1,
+            "height": null,
+            "lod": 0,
+            "max_opacity": 0.8999999761581421,
+            "start": 384
+          },
+          "skyTurns": 0
         },
         "groundColor": [
           0.4011128842830658,
@@ -978,7 +1205,7 @@
           0.6412409543991089
         ],
         "sunColor": [
-          1.0,
+          1,
           0.9734454154968262,
           0.8631572723388672
         ],
@@ -998,10 +1225,10 @@
           "linear_angle": 0.0010000000474974513,
           "linear_strength": 0.0010000000474974513,
           "scale": 2.799999952316284,
-          "shoulder": 0.0,
-          "toe_den": 1.0,
-          "toe_num": 1.0,
-          "toe_strength": 1.0,
+          "shoulder": 0,
+          "toe_den": 1,
+          "toe_num": 1,
+          "toe_strength": 1,
           "white": 2.8284270763397217
         }
       },
@@ -1017,9 +1244,9 @@
         -771.9999389648438
       ],
       "radarPos": {
-        "posX": -3453.0,
-        "posY": 2887.0,
-        "scale": 7.0
+        "posX": -3453,
+        "posY": 2887,
+        "scale": 7
       }
     }
   ]

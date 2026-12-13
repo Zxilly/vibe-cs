@@ -26,6 +26,7 @@ export function App({ runtime }: AppProps) {
   const [rendererMounted, setRendererMounted] = useState(false);
 
   const selectedMapId = useWatchStore((s) => s.selectedMapId);
+  const renderQuality = useWatchStore((s) => s.renderQuality);
   const cameraPreset = useWatchStore((s) => s.cameraPreset);
   const cameraPresetNonce = useWatchStore((s) => s.cameraPresetNonce);
   const cameraResetNonce = useWatchStore((s) => s.cameraResetNonce);
@@ -85,6 +86,10 @@ export function App({ runtime }: AppProps) {
   }, [runtime]);
 
   // Sync store state into mounted renderer
+  useEffect(() => {
+    rendererRef.current?.setQuality(renderQuality);
+  }, [renderQuality, rendererMounted]);
+
   useEffect(() => {
     void rendererRef.current?.setMap(selectedMapId);
   }, [selectedMapId, rendererMounted]);

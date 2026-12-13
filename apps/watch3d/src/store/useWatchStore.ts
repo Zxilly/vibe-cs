@@ -6,6 +6,7 @@ import {
   type CameraPreset,
   type CstvSourcePreset,
   type MatchScore,
+  type RenderQuality,
   type SandboxFrame,
 } from '../types/sandbox';
 
@@ -15,6 +16,7 @@ export interface WatchStoreState {
   cstvUrl: string;
   selectedMapId: string;
   cameraPreset: CameraPreset;
+  renderQuality: RenderQuality;
   roofCutEnabled: boolean;
   roofCutZ: number;
   showLabels: boolean;
@@ -42,6 +44,7 @@ export interface WatchStoreState {
   setCstvUrl: (url: string) => void;
   setSelectedMapId: (mapId: string) => void;
   setCameraPreset: (preset: CameraPreset) => void;
+  setRenderQuality: (quality: RenderQuality) => void;
   setRoofCutEnabled: (enabled: boolean) => void;
   toggleRoofCut: () => void;
   setRoofCutZ: (z: number) => void;
@@ -83,6 +86,7 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   cstvUrl: CSTV_SOURCE_PRESETS['singapore-a'].url,
   selectedMapId: 'de_mirage',
   cameraPreset: 'sandbox',
+  renderQuality: 'high',
   roofCutEnabled: true,
   roofCutZ: defaultRoofZForMap('de_mirage'),
   showLabels: true,
@@ -106,6 +110,7 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   connectNonce: 0,
 
   setRoomId: (roomId) => set({ roomId }),
+  setRenderQuality: (renderQuality) => set({ renderQuality }),
 
   setCstvPreset: (preset) =>
     set((state) => {

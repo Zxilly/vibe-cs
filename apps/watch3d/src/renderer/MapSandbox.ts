@@ -554,12 +554,20 @@ export class MapSandbox {
 
         let nodeMat = converted.get(sourceMat);
         if (!nodeMat) {
-          nodeMat = createSource2MapMaterial(
-            sourceMat, surface, textures, scene, entry.lighting, this.diorama, this.effects,
-          );
           const assoc = gltf!.parser.associations.get(sourceMat);
-          if (assoc?.materials != null) {
-            detail.materials.set(nodeMat, slots[assoc.materials]);
+          const detailSlot = assoc?.materials != null ? slots[assoc.materials] : undefined;
+          nodeMat = createSource2MapMaterial(
+            sourceMat,
+            surface,
+            textures,
+            scene,
+            entry.lighting,
+            this.diorama,
+            this.effects,
+            detailSlot?.occlusionTexture?.texCoord ?? 0,
+          );
+          if (detailSlot) {
+            detail.materials.set(nodeMat, detailSlot);
           }
           converted.set(sourceMat, nodeMat);
           sourceMat.dispose();
@@ -631,15 +639,17 @@ export class MapSandbox {
       this.placeholder.visible = false;
 
       // Progressive time-sliced mesh activation: reveal a small batch per animation frame
-      // so WebGPU/WebGL2 compiles & uploads both color and shadow pipelines incrementally
-      // with ZERO main-thread freeze.
+      // so WebGPU/WebGL2 compiles & uploads pipelines incrementally with ZERO main-thread freeze,
+      // then render the static sun shadow map ONCE after all meshes are visible.
       const totalMeshes = revealQueue.length;
       const BATCH_SIZE = 12;
       for (let i = 0; i < totalMeshes; i += BATCH_SIZE) {
         signal.throwIfAborted();
         const end = Math.min(i + BATCH_SIZE, totalMeshes);
         for (let j = i; j < end; j++) revealQueue[j].visible = true;
-        this.onMapReady?.();
+        // Spread shadow-pass RenderObject creation across reveal frames (every 2nd batch)
+        // so neither color nor shadow pipelines spike on a single frame.
+        if (((i / BATCH_SIZE) & 1) === 0) this.onMapReady?.();
         emit({
           mapId: id,
           mapName,

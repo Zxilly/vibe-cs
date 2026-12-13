@@ -1,14 +1,14 @@
 import {
-  AdditiveBlending, CustomBlending, DoubleSide, DstColorFactor, Group,
-  MeshStandardMaterial, MeshStandardNodeMaterial, MultiplyBlending,
-  SrcColorFactor, SRGBColorSpace, Texture, Vector4,
+  AdditiveBlending, CustomBlending, DataTexture, DoubleSide, DstColorFactor, Group,
+  MeshStandardMaterial, MeshStandardNodeMaterial, MultiplyBlending, NoColorSpace,
+  RepeatWrapping, RGBAFormat, SrcColorFactor, SRGBColorSpace, Texture, Vector4,
 } from 'three/webgpu';
 import {
   Fn, If, Loop, attribute, clamp, cos, dot, exp, float, frontFacing, int,
-  length, materialAlphaTest, materialColor, materialLightMap, materialMetalness,
-  materialOpacity, materialReference, materialRoughness, max, mix,
-  normalize, positionLocal, pow, reflect, screenUV, select, sin, smoothstep,
-  texture, uv, vec2, vec3, vec4, viewportDepthTexture, viewportSharedTexture,
+  length, materialAlphaTest, materialAO, materialColor, materialLightMap,
+  materialMetalness, materialOpacity, materialReference, materialRoughness,
+  max, mix, normalize, positionLocal, pow, reflect, screenUV, select, sin,
+  smoothstep, uv, vec2, vec3, vec4, viewportDepthTexture, viewportSharedTexture,
 } from 'three/tsl';
 import type { MapLighting } from '../../types/sandbox';
 import type { MapEffects, Water } from '../MapEffects';
@@ -42,6 +42,20 @@ interface SharedNodes {
   opacityNode?: any;
   maskNode: any;
 }
+
+function makeNeutralTex(rgba: [number, number, number, number], channel = 0): DataTexture {
+  const tex = new DataTexture(new Uint8Array(rgba), 1, 1, RGBAFormat);
+  tex.colorSpace = NoColorSpace;
+  tex.wrapS = tex.wrapT = RepeatWrapping;
+  tex.channel = channel;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+const NEUTRAL_WHITE_TEX = makeNeutralTex([255, 255, 255, 255], 0);
+const NEUTRAL_NORMAL_TEX = makeNeutralTex([128, 128, 255, 255], 0);
+const NEUTRAL_AO_TEX = makeNeutralTex([255, 255, 255, 255], 0);
+const NEUTRAL_AO_TEX_UV1 = makeNeutralTex([255, 255, 255, 255], 1);
 
 const sharedDioramaMasks = new WeakMap<DioramaCutUniforms, ReturnType<typeof createDioramaMaskNode>>();
 const sharedSmokeVis = new WeakMap<MapEffects, ReturnType<typeof buildSmokeVisibilityNode>>();
@@ -91,11 +105,21 @@ function getSmokeVisibility(effects: MapEffects) {
   return node;
 }
 
-// Tangent-space directional lightmap modulation: for an unperturbed surface tangent normal
-// is (0, 0, 1), where dot(vec3(xy, z), (0, 0, 1)) / z == 1.0. Never dot tangent-space `dir`
-// with object-space `normalLocal` (which darkens vertical walls unevenly).
-function getDirectionMod(_effects: MapEffects) {
-  return float(1);
+/**
+ * True Source 2 tangent-space directional lightmap modulation:
+ * `nTan` is decoded from `material.normalMap` (which starts at neutral (0, 0, 1) so
+ * dot(dirTan, (0, 0, 1)) / dirTan.z == 1.0 before `detail.glbuf` loads, and delivers real
+ * directional lightmap relief on brick/stucco/wood once normal maps swap in with zero recompile).
+ */
+function buildDirectionMod(effects: MapEffects, normalSample: any) {
+  const nTan = normalize(normalSample.xyz.mul(2).sub(1));
+  const dirSample = effects.uDirectionTex.sample(uv(1));
+  const dirTan = dirSample.xyz.mul(2).sub(1);
+  return select(
+    effects.uHasDirection.greaterThan(0.5),
+    clamp(dot(dirTan, nTan).div(max(dirTan.z, float(0.2))), float(0.25), float(2.0)),
+    float(1),
+  );
 }
 
 function buildWaterColorNode(water: Water, effects: MapEffects, bakedRgb: any, bakedAlpha: any, smokeVis: any) {
@@ -144,19 +168,83 @@ function buildWaterColorNode(water: Water, effects: MapEffects, bakedRgb: any, b
   return mix(transmitted, uSkyColor, fresnel).add(uSunColor.mul(glint).mul(bakedAlpha).mul(fresnel).mul(smokeVis));
 }
 
-function getSharedBaseNodes(
+const IDENTITY_ROW0 = new Vector4(1, 0, 0, 0);
+const IDENTITY_ROW1 = new Vector4(0, 1, 0, 0);
+const IDENTITY_ROW2 = new Vector4(0, 0, 1, 0);
+
+function matFloatRef(property: string, fallback = 0): any {
+  const ref: any = materialReference(property, 'float');
+  const origGet = ref.getValueFromReference.bind(ref);
+  ref.getValueFromReference = (obj?: unknown) => {
+    const target = obj ?? ref.reference;
+    return target ? (origGet(target) ?? fallback) : fallback;
+  };
+  return ref;
+}
+
+function matVec4Ref(property: string, fallback: Vector4): any {
+  const ref: any = materialReference(property, 'vec4');
+  const origGet = ref.getValueFromReference.bind(ref);
+  ref.getValueFromReference = (obj?: unknown) => {
+    const target = obj ?? ref.reference;
+    return target ? (origGet(target) ?? fallback) : fallback;
+  };
+  return ref;
+}
+
+function matTexRef(property: string, fallback: Texture, getUV?: () => any): any {
+  const ref: any = materialReference(property, 'texture');
+  const origGet = ref.getValueFromReference.bind(ref);
+  ref.getValueFromReference = (obj?: unknown) => {
+    const target = obj ?? ref.reference;
+    return target ? (origGet(target) ?? fallback) : fallback;
+  };
+  ref.setNodeType('texture');
+  ref.node.value = fallback;
+  return getUV ? ref.context({ getUV }) : ref;
+}
+
+function applyToneRef(rgb: any, prefix: 's2Tone0' | 's2Tone1' | 's2Tone2') {
+  const c = vec4(rgb.rgb, 1);
+  const r0 = matVec4Ref(`${prefix}0`, IDENTITY_ROW0);
+  const r1 = matVec4Ref(`${prefix}1`, IDENTITY_ROW1);
+  const r2 = matVec4Ref(`${prefix}2`, IDENTITY_ROW2);
+  return max(vec3(dot(c, r0), dot(c, r1), dot(c, r2)), vec3(0));
+}
+
+function assignToneRows(
+  target: Record<string, unknown>,
+  prefix: 's2Tone0' | 's2Tone1' | 's2Tone2',
+  rows: number[] | undefined,
+) {
+  if (rows && rows.length >= 12) {
+    target[`${prefix}0`] = new Vector4(rows[0], rows[1], rows[2], rows[3]);
+    target[`${prefix}1`] = new Vector4(rows[4], rows[5], rows[6], rows[7]);
+    target[`${prefix}2`] = new Vector4(rows[8], rows[9], rows[10], rows[11]);
+  } else {
+    target[`${prefix}0`] = new Vector4(1, 0, 0, 0);
+    target[`${prefix}1`] = new Vector4(0, 1, 0, 0);
+    target[`${prefix}2`] = new Vector4(0, 0, 1, 0);
+  }
+}
+
+interface SharedTemplateOpts {
+  kind: 'base' | 'paint' | 'decal' | 'decalMul' | 'glassLayered';
+  hasLayer: boolean;
+  hasThird: boolean;
+  hasLightMap: boolean;
+  vertexLight: boolean;
+  generic: boolean;
+  metalAlpha: boolean;
+  unlit: boolean;
+  transparent: boolean;
+  hasAlphaTest: boolean;
+  hasGlass: boolean;
+}
+
+function getSharedMapNodes(
   key: string,
-  opts: {
-    hasBaseMap: boolean;
-    hasLightMap: boolean;
-    vertexLight: boolean;
-    generic: boolean;
-    metalAlpha: boolean;
-    unlit: boolean;
-    transparent: boolean;
-    hasAlphaTest: boolean;
-    hasGlass: boolean;
-  },
+  opts: SharedTemplateOpts,
   diorama: DioramaCutUniforms,
   effects: MapEffects,
 ): SharedNodes {
@@ -168,16 +256,55 @@ function getSharedBaseNodes(
   const existing = cache.get(key);
   if (existing) return existing;
 
-  // Read per-material textures & scalars via built-in MaterialNode (`materialColor`, `materialLightMap`)
-  // so ALL ~462 base materials share the EXACT SAME TSL node instances (0 duplicate NodeBuilder builds!).
-  const baseRgb = materialColor.rgb;
-  const baseAlpha = materialOpacity;
+  // Read per-material textures & scalars via MaterialNode / materialReference so ALL ~486
+  // non-water map materials (base, paint, decal, glass) share a tiny pool of cached pipelines!
+  const normalSample = matTexRef('normalMap', NEUTRAL_NORMAL_TEX);
+
+  let composedRgb: any;
+  let composedAlpha: any;
+
+  if (opts.kind === 'base') {
+    composedRgb = materialColor.rgb;
+    composedAlpha = materialOpacity;
+  } else {
+    const baseSample = matTexRef('s2BaseMap', NEUTRAL_WHITE_TEX);
+    composedRgb = baseSample.rgb.mul(materialColor.rgb);
+    composedAlpha = baseSample.a.mul(materialOpacity);
+
+    if (opts.kind === 'paint') {
+      composedRgb = applyToneRef(composedRgb, 's2Tone0');
+      if (opts.hasLayer) {
+        const layerAttr = attribute('_layers', 'vec4');
+        const paintAttr = attribute('_paint', 'vec2');
+        const upper = matTexRef('s2LayerMap', NEUTRAL_WHITE_TEX, () => layerAttr.xy);
+        const upperRgb = applyToneRef(upper.rgb, 's2Tone1');
+        composedRgb = mix(composedRgb, upperRgb, paintAttr.x);
+        composedAlpha = mix(composedAlpha, upper.a.mul(materialOpacity), paintAttr.x);
+        if (opts.hasThird) {
+          const topLayer = matTexRef('s2ThirdMap', NEUTRAL_WHITE_TEX, () => layerAttr.zw);
+          const topRgb = applyToneRef(topLayer.rgb, 's2Tone2');
+          composedRgb = mix(composedRgb, topRgb, paintAttr.y);
+          composedAlpha = mix(composedAlpha, topLayer.a.mul(materialOpacity), paintAttr.y);
+        }
+      }
+    } else if (opts.kind === 'decal' || opts.kind === 'decalMul') {
+      if (opts.hasLayer) {
+        const layerAttr = attribute('_layers', 'vec4');
+        const decal = matTexRef('s2LayerMap', NEUTRAL_WHITE_TEX, () => layerAttr.xy);
+        const decalRgb = opts.kind === 'decalMul' ? decal.rgb.mul(composedRgb) : decal.rgb;
+        composedRgb = mix(composedRgb, decalRgb, decal.a);
+      }
+    } else if (opts.kind === 'glassLayered' && opts.hasLayer) {
+      const tintTex = matTexRef('s2LayerMap', NEUTRAL_WHITE_TEX);
+      composedRgb = composedRgb.mul(tintTex.rgb);
+    }
+  }
 
   let bakedRgb: any = vec3(0);
   let bakedAlpha: any = float(1);
   if (opts.hasLightMap) {
     const lm = materialLightMap;
-    let lmRgb: any = lm.mul(lm).mul(25).mul(getDirectionMod(effects));
+    let lmRgb: any = lm.mul(lm).mul(25).mul(buildDirectionMod(effects, normalSample));
     if (opts.vertexLight && !opts.generic) {
       const vLightAttr = attribute('_vlight', 'vec4');
       const vRgb = vLightAttr.rgb.mul(vLightAttr.rgb).mul(25);
@@ -199,25 +326,25 @@ function getSharedBaseNodes(
   const heightFade = smoothstep(diorama.uFloorMinZ, diorama.uFloorMinZ.add(280), positionLocal.z);
   const backRgb = diorama.uBackfaceBase.mul(mix(float(0.76), float(1.14), heightFade));
 
-  const colorNode = select(frontFacing, baseRgb.mul(sunVisibility), backRgb);
-  const roughnessNode = clamp(materialRoughness, 0.04, 1);
-  const metalnessNode = opts.metalAlpha ? clamp(baseAlpha, 0, 1) : materialMetalness;
-  const aoNode = smokeVis;
+  const colorNode = select(frontFacing, composedRgb.mul(sunVisibility), backRgb);
+  const roughnessNode = clamp(materialRoughness.mul(normalSample.a), 0.04, 1);
+  const metalnessNode = opts.metalAlpha ? clamp(composedAlpha, 0, 1) : materialMetalness;
+  const aoNode = smokeVis.mul(materialAO);
   const emissiveNode = opts.unlit
-    ? select(frontFacing, baseRgb, backRgb)
-    : select(frontFacing, baseRgb.mul(bakedRgb).mul(0.65), vec3(0));
+    ? select(frontFacing, composedRgb, backRgb)
+    : select(frontFacing, composedRgb.mul(bakedRgb).mul(0.65), vec3(0));
 
   let opacityNode: any;
   if (opts.hasGlass) {
-    const glassBoost: any = materialReference('s2GlassBoost', 'float');
-    opacityNode = clamp(baseAlpha.add(glassBoost), 0.08, 0.92);
+    const glassBoost: any = matFloatRef('s2GlassBoost', 0);
+    opacityNode = clamp(composedAlpha.add(glassBoost), 0.08, 0.92);
   } else if (opts.transparent) {
-    opacityNode = baseAlpha;
+    opacityNode = composedAlpha;
   }
 
   const dioramaMask = getDioramaMask(diorama);
   const maskNode = opts.hasAlphaTest
-    ? dioramaMask.and(baseAlpha.greaterThanEqual(materialAlphaTest))
+    ? dioramaMask.and(composedAlpha.greaterThanEqual(materialAlphaTest))
     : dioramaMask;
 
   const built: SharedNodes = {
@@ -227,20 +354,11 @@ function getSharedBaseNodes(
   return built;
 }
 
-function applyToneMatrix(rgb: any, rows: number[] | undefined) {
-  if (!rows || rows.length < 12) return rgb;
-  const c = vec4(rgb.rgb, 1);
-  const r0 = vec4(rows[0], rows[1], rows[2], rows[3]);
-  const r1 = vec4(rows[4], rows[5], rows[6], rows[7]);
-  const r2 = vec4(rows[8], rows[9], rows[10], rows[11]);
-  return max(vec3(dot(c, r0), dot(c, r1), dot(c, r2)), vec3(0));
-}
-
 /**
  * Pure TSL `MeshStandardNodeMaterial` implementing the full Source 2 CS2 material pipeline.
- * All standard single-layer materials (~90% of every CS2 map!) share a tiny pool of cached
- * TSL node graphs via `materialColor`/`materialLightMap`/`materialReference`, eliminating
- * the 350-material NodeBuilder startup stall completely.
+ * Every non-water map material (~99.5% of every CS2 map: base, 3-layer paint, decal, and glass)
+ * shares a small cached pool of TSL node templates via `materialReference`, and pre-binds neutral
+ * 1x1 `normalMap` + `aoMap` slots so `detail.glbuf` textures swap in with ZERO WebGPU recompiles.
  */
 export function createSource2MapMaterial(
   source: MeshStandardMaterial,
@@ -250,8 +368,10 @@ export function createSource2MapMaterial(
   light: MapLighting,
   diorama: DioramaCutUniforms,
   effects: MapEffects,
+  aoTexCoord = 0,
 ): MeshStandardNodeMaterial {
   const mat = new MeshStandardNodeMaterial();
+  const bag = mat as unknown as Record<string, unknown>;
   mat.name = source.name;
   mat.side = DoubleSide;
   mat.color.copy(source.color);
@@ -270,6 +390,7 @@ export function createSource2MapMaterial(
   }
 
   const lightMapTex = surface.lightmap ? textures[scene.userData.lightMap] : undefined;
+  if (lightMapTex) mat.lightMap = lightMapTex;
 
   if (mat.transparent || overlay) {
     mat.depthWrite = false;
@@ -287,141 +408,127 @@ export function createSource2MapMaterial(
   }
 
   if (glass) {
-    (mat as unknown as Record<string, unknown>).s2GlassBoost = glass[0] * 0.25;
+    bag.s2GlassBoost = glass[0] * 0.25;
   }
 
-  const isSimpleShared = !layered && surface.mode !== 'paint' && !surface.water && !(glass && layer !== null);
-  if (isSimpleShared) {
-    mat.map = source.map;
-    if (lightMapTex) mat.lightMap = lightMapTex;
-    const key = [
-      Boolean(source.map),
-      Boolean(lightMapTex),
-      surface.vertexLight,
-      surface.generic,
-      surface.metalAlpha,
-      surface.unlit,
-      mat.transparent,
-      source.alphaTest > 0,
-      Boolean(glass),
-    ].map(Number).join(':');
-    const shared = getSharedBaseNodes(key, {
-      hasBaseMap: Boolean(source.map),
-      hasLightMap: Boolean(lightMapTex),
-      vertexLight: surface.vertexLight,
-      generic: surface.generic,
-      metalAlpha: surface.metalAlpha,
-      unlit: surface.unlit,
-      transparent: mat.transparent,
-      hasAlphaTest: source.alphaTest > 0,
-      hasGlass: Boolean(glass),
-    }, diorama, effects);
-    mat.colorNode = shared.colorNode;
-    mat.roughnessNode = shared.roughnessNode;
-    mat.metalnessNode = shared.metalnessNode;
-    mat.aoNode = shared.aoNode;
-    mat.emissiveNode = shared.emissiveNode;
-    if (shared.opacityNode) mat.opacityNode = shared.opacityNode;
-    mat.maskNode = shared.maskNode;
+  // Dedicated water refraction shader (0-2 meshes per map).
+  if (surface.water) {
+    let bakedRgb: any = vec3(0);
+    let bakedAlpha: any = float(1);
+    if (lightMapTex) {
+      const lm = materialLightMap;
+      bakedRgb = lm.mul(lm).mul(25);
+    } else if (surface.vertexLight) {
+      const vLightAttr = attribute('_vlight', 'vec4');
+      bakedRgb = vLightAttr.rgb.mul(vLightAttr.rgb).mul(25);
+      bakedAlpha = surface.generic ? float(1) : vLightAttr.a;
+    }
+    const smokeVis = getSmokeVisibility(effects);
+    const frontRgb = buildWaterColorNode(surface.water, effects, bakedRgb, bakedAlpha, smokeVis);
+    const heightFade = smoothstep(diorama.uFloorMinZ, diorama.uFloorMinZ.add(280), positionLocal.z);
+    const backRgb = diorama.uBackfaceBase.mul(mix(float(0.76), float(1.14), heightFade));
+    mat.colorNode = select(frontFacing, vec3(0), backRgb);
+    mat.roughnessNode = clamp(materialRoughness, 0.04, 1);
+    mat.metalnessNode = materialMetalness;
+    mat.aoNode = smokeVis;
+    mat.emissiveNode = select(frontFacing, frontRgb, backRgb);
+    mat.maskNode = getDioramaMask(diorama);
     return mat;
   }
 
-  // Specialized multi-layer paint, decal, tinted glass, or water materials (~5% of map materials).
-  // Keep mat.map = null here so `materialColor` is ONLY mat.color (avoiding albedo * albedo squaring!).
-  const baseSample = source.map ? texture(source.map, uv(0)) : vec4(1, 1, 1, 1);
-  let composedRgb: any = baseSample.rgb.mul(materialColor.rgb);
-  let composedAlpha: any = baseSample.a;
+  // Pre-bind 1x1 neutral normalMap & aoMap slots so swapping in `detail.glbuf` textures later
+  // updates only the GPU bind group with ZERO WGSL / PSO recompilation.
+  mat.normalMap = NEUTRAL_NORMAL_TEX;
+  mat.aoMap = aoTexCoord === 1 ? NEUTRAL_AO_TEX_UV1 : NEUTRAL_AO_TEX;
+  bag.s2AoChannel = aoTexCoord;
 
+  const hasLayerTex = layer !== null && Boolean(textures[layer]);
+  const hasThirdTex = third !== null && Boolean(textures[third]);
+  let kind: SharedTemplateOpts['kind'] = 'base';
   if (surface.mode === 'paint') {
-    composedRgb = applyToneMatrix(composedRgb, surface.tones[0]);
-    if (layered && layer !== null && textures[layer]) {
-      const layerAttr = attribute('_layers', 'vec4');
-      const paintAttr = attribute('_paint', 'vec2');
-      const upper = texture(textures[layer], layerAttr.xy);
-      const upperRgb = applyToneMatrix(upper.rgb, surface.tones[1]);
-      composedRgb = mix(composedRgb, upperRgb, paintAttr.x);
-      composedAlpha = mix(composedAlpha, upper.a, paintAttr.x);
-      if (third !== null && textures[third]) {
-        const topLayer = texture(textures[third], layerAttr.zw);
-        const topRgb = applyToneMatrix(topLayer.rgb, surface.tones[2]);
-        composedRgb = mix(composedRgb, topRgb, paintAttr.y);
-        composedAlpha = mix(composedAlpha, topLayer.a, paintAttr.y);
-      }
+    kind = 'paint';
+  } else if (layered && hasLayerTex) {
+    kind = surface.mode === 'decalMul' ? 'decalMul' : 'decal';
+  } else if (glass && hasLayerTex) {
+    kind = 'glassLayered';
+  }
+
+  if (kind === 'base') {
+    mat.map = source.map;
+  } else {
+    // Keep mat.map = null so `materialColor` is ONLY mat.color (avoiding albedo * albedo squaring).
+    bag.s2BaseMap = source.map ?? NEUTRAL_WHITE_TEX;
+    bag.s2LayerMap = hasLayerTex ? textures[layer!] : NEUTRAL_WHITE_TEX;
+    bag.s2ThirdMap = hasThirdTex ? textures[third!] : NEUTRAL_WHITE_TEX;
+    if (kind === 'paint') {
+      assignToneRows(bag, 's2Tone0', surface.tones[0]);
+      assignToneRows(bag, 's2Tone1', surface.tones[1]);
+      assignToneRows(bag, 's2Tone2', surface.tones[2]);
     }
-  } else if (layered && layer !== null && textures[layer]) {
-    const layerAttr = attribute('_layers', 'vec4');
-    const decal = texture(textures[layer], layerAttr.xy);
-    const decalRgb = surface.mode === 'decalMul' ? decal.rgb.mul(composedRgb) : decal.rgb;
-    composedRgb = mix(composedRgb, decalRgb, decal.a);
-  } else if (glass && layer !== null && textures[layer]) {
-    composedRgb = composedRgb.mul(texture(textures[layer], uv(0)).rgb);
   }
 
-  let bakedRgb: any = vec3(0);
-  let bakedAlpha: any = float(1);
-  if (lightMapTex) {
-    const lm = texture(lightMapTex, uv(1));
-    let lmRgb: any = lm.rgb.mul(lm.rgb).mul(25).mul(getDirectionMod(effects));
-    if (surface.vertexLight && !surface.generic) {
-      const vLightAttr = attribute('_vlight', 'vec4');
-      const vRgb = vLightAttr.rgb.mul(vLightAttr.rgb).mul(25);
-      const peak = max(lmRgb.r, max(lmRgb.g, lmRgb.b));
-      const vPeak = max(vRgb.r, max(vRgb.g, vRgb.b));
-      const covered = smoothstep(1 / 1024, 1 / 256, peak.div(max(vPeak, float(1e-6))));
-      lmRgb = select(vPeak.greaterThan(0), mix(vRgb, lmRgb, covered), lmRgb);
-    }
-    bakedRgb = lmRgb;
-    bakedAlpha = surface.generic ? float(1) : lm.a;
-  } else if (surface.vertexLight) {
-    const vLightAttr = attribute('_vlight', 'vec4');
-    bakedRgb = vLightAttr.rgb.mul(vLightAttr.rgb).mul(25);
-    bakedAlpha = surface.generic ? float(1) : vLightAttr.a;
-  }
+  const key = [
+    kind,
+    kind === 'base' ? Number(Boolean(source.map)) : Number(hasLayerTex),
+    Number(kind === 'paint' && hasLayerTex && hasThirdTex),
+    Number(Boolean(lightMapTex)),
+    Number(surface.vertexLight),
+    Number(surface.generic),
+    Number(surface.metalAlpha),
+    Number(surface.unlit),
+    Number(mat.transparent),
+    Number(source.alphaTest > 0),
+    Number(Boolean(glass)),
+    Number(aoTexCoord === 1),
+  ].join(':');
 
-  const smokeVis = getSmokeVisibility(effects);
-  const sunVisibility = clamp(bakedAlpha.mul(smokeVis), 0, 1);
+  const shared = getSharedMapNodes(key, {
+    kind,
+    hasLayer: hasLayerTex,
+    hasThird: kind === 'paint' && hasLayerTex && hasThirdTex,
+    hasLightMap: Boolean(lightMapTex),
+    vertexLight: surface.vertexLight,
+    generic: surface.generic,
+    metalAlpha: surface.metalAlpha,
+    unlit: surface.unlit,
+    transparent: mat.transparent,
+    hasAlphaTest: source.alphaTest > 0,
+    hasGlass: Boolean(glass),
+  }, diorama, effects);
 
-  const frontRgb = surface.water
-    ? buildWaterColorNode(surface.water, effects, bakedRgb, bakedAlpha, smokeVis)
-    : composedRgb;
-
-  const heightFade = smoothstep(diorama.uFloorMinZ, diorama.uFloorMinZ.add(280), positionLocal.z);
-  const backRgb = diorama.uBackfaceBase.mul(mix(float(0.76), float(1.14), heightFade));
-
-  mat.colorNode = select(frontFacing, surface.water ? vec3(0) : frontRgb.mul(sunVisibility), backRgb);
-  mat.roughnessNode = clamp(materialRoughness, 0.04, 1);
-  mat.metalnessNode = surface.metalAlpha ? clamp(composedAlpha, 0, 1) : materialMetalness;
-  mat.aoNode = smokeVis;
-  mat.emissiveNode = surface.unlit || surface.water
-    ? select(frontFacing, frontRgb, backRgb)
-    : select(frontFacing, frontRgb.mul(bakedRgb).mul(0.65), vec3(0));
-
-  if (glass) {
-    const glassBoost = materialReference('s2GlassBoost', 'float');
-    mat.opacityNode = clamp(composedAlpha.mul(materialOpacity).add(glassBoost), 0.08, 0.92);
-  } else if (mat.transparent && !surface.water) {
-    mat.opacityNode = composedAlpha.mul(materialOpacity);
-  }
-
-  const dioramaMask = getDioramaMask(diorama);
-  mat.maskNode = source.alphaTest > 0
-    ? dioramaMask.and(composedAlpha.greaterThanEqual(materialAlphaTest))
-    : dioramaMask;
-
+  mat.colorNode = shared.colorNode;
+  mat.roughnessNode = shared.roughnessNode;
+  mat.metalnessNode = shared.metalnessNode;
+  mat.aoNode = shared.aoNode;
+  mat.emissiveNode = shared.emissiveNode;
+  if (shared.opacityNode) mat.opacityNode = shared.opacityNode;
+  mat.maskNode = shared.maskNode;
   return mat;
 }
 
 export function attachSource2DetailMaps(
-  _material: MeshStandardNodeMaterial,
-  _normalTex: Texture | null,
-  _aoTex: Texture | null,
+  material: MeshStandardNodeMaterial,
+  normalTex: Texture | null,
+  aoTex: Texture | null,
 ) {
-  // Direction map and environment IBL are applied globally via shared uniforms
-  // without mutating per-material shader keys or triggering recompiles.
+  // Never set `material.needsUpdate = true`: normalMap & aoMap were pre-bound to 1x1 neutral
+  // textures at creation time, so MaterialReferenceNode swaps the GPU texture binding directly
+  // on the next frame with ZERO WebGPU pipeline recompilation.
+  if (material.normalMap) {
+    material.normalMap = normalTex ?? NEUTRAL_NORMAL_TEX;
+  }
+  if (material.aoMap) {
+    const aoChannel = (material as unknown as Record<string, unknown>).s2AoChannel === 1 ? 1 : 0;
+    material.aoMap = aoTex ?? (aoChannel === 1 ? NEUTRAL_AO_TEX_UV1 : NEUTRAL_AO_TEX);
+  }
 }
 
-export function detachSource2DetailMaps(_material: MeshStandardNodeMaterial) {
-  // No-op: shared uniforms handle detail tier release cleanly.
+export function detachSource2DetailMaps(material: MeshStandardNodeMaterial) {
+  if (material.normalMap) {
+    material.normalMap = NEUTRAL_NORMAL_TEX;
+  }
+  if (material.aoMap) {
+    const aoChannel = (material as unknown as Record<string, unknown>).s2AoChannel === 1 ? 1 : 0;
+    material.aoMap = aoChannel === 1 ? NEUTRAL_AO_TEX_UV1 : NEUTRAL_AO_TEX;
+  }
 }
-
-export const _v4 = Vector4;

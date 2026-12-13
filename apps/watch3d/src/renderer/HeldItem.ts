@@ -3,15 +3,30 @@ import {
   Group, Mesh, MeshStandardMaterial, Sprite, SpriteMaterial,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import type { ActorAssets } from './Operator';
 import { radialTexture } from './resources';
 
 // Small, original silhouettes for the replay overlay. Local +X is forward.
-type Item = 'sniper' | 'ak' | 'm4' | 'rifle' | 'pistol' | 'knife' | 'c4';
+type Item = 'sniper' | 'ak' | 'm4' | 'rifle' | 'pistol' | 'knife' | 'c4' | 'throwable';
 
-function category(name: string): Item | undefined {
+function itemKey(name: string) {
   const id = name.toLowerCase().replace(/^weapon_/, '').replace(/[^a-z0-9]/g, '');
-  if (/awp|ssg08|scout|scar20|g3sg1/.test(id)) return 'sniper';
   if (/knife|bayonet|karambit|daggers/.test(id)) return 'knife';
+  switch (id) {
+    case 'm4a1silencer': case 'm4a1s': return 'm4a1_silencer';
+    case 'uspsilencer': case 'usps': return 'usp_silencer';
+    case 'm4a4': return 'm4a1';
+    case 'glock18': return 'glock';
+    case 'deserteagle': return 'deagle';
+    case 'incendiarygrenade': return 'incgrenade';
+    default: return id;
+  }
+}
+
+function category(id: string): Item | undefined {
+  if (/awp|ssg08|scout|scar20|g3sg1/.test(id)) return 'sniper';
+  if (id === 'knife') return 'knife';
+  if (/grenade|flashbang|molotov|decoy/.test(id)) return 'throwable';
   if (/c4/.test(id)) return 'c4';
   if (/glock|usp|p2000|hkp2000|p250|fiveseven|tec9|cz75|deagle|deserteagle|elite|berettas|revolver/.test(id)) return 'pistol';
   if (id.includes('ak47')) return 'ak';
@@ -33,6 +48,9 @@ function silhouette(item: Item) {
   }
   let tip = 0;
   switch (item) {
+    case 'throwable':
+      part(new CylinderGeometry(1.8, 2, 6, 8), 0x637359, 13, -2);
+      break;
     case 'c4':
       part(new BoxGeometry(6, 11, 9), 0x847352, 15, -2);
       part(new BoxGeometry(3, 7, 6), dark, 18, -1);
@@ -72,35 +90,60 @@ function silhouette(item: Item) {
   }
   const mesh = new Mesh(mergeGeometries(parts), new MeshStandardMaterial({ vertexColors: true, roughness: .52 }));
   mesh.castShadow = mesh.receiveShadow = true;
-  return { mesh, tip };
+  mesh.position.set(-13, 3, -1);
+  return { mesh, tip: tip ? tip - 13 : 0 };
 }
 
+type Display = { mesh: Group | Mesh; tip: number };
+
 export class HeldItem extends Group {
-  private readonly models = new Map<Item, ReturnType<typeof silhouette>>();
+  private readonly fallback = new Map<Item, Display>();
+  private readonly models = new Map<string, Display>();
   private readonly flash = new Sprite(new SpriteMaterial({ map: radialTexture(),
     color: new Color(9, 3.5, .6), blending: AdditiveBlending, depthWrite: false }));
-  private active?: ReturnType<typeof silhouette>;
+  private active?: Display;
   private itemName = '';
+  private key = '';
+  private kind?: Item;
 
   constructor() {
     super();
     this.add(this.flash);
   }
 
-  sync(name: string, shooting: boolean, time: number) {
+  sync(assets: ActorAssets, name: string, shooting: boolean, time: number) {
     if (name !== this.itemName) {
       this.itemName = name;
-      if (this.active) this.active.mesh.visible = false;
-      const item = category(name);
-      this.active = item && this.models.get(item);
-      if (!this.active && item) {
-        this.active = silhouette(item);
-        this.models.set(item, this.active);
-        this.add(this.active.mesh);
+      this.key = itemKey(name);
+      this.kind = category(this.key);
+    }
+    const kind = this.kind;
+    let next = this.models.get(this.key);
+    if (!next && kind) {
+      const model = assets.get(this.key);
+      if (model) {
+        const mesh = model.scene.clone();
+        const [x, y, z] = model.hand;
+        mesh.position.set(-x, -z, y);
+        const flash = kind !== 'knife' && kind !== 'c4' && kind !== 'throwable';
+        next = { mesh, tip: flash ? model.max[0] - x : 0 };
+        this.models.set(this.key, next);
+        this.add(mesh);
+      } else {
+        next = this.fallback.get(kind);
+        if (!next) {
+          next = silhouette(kind);
+          this.fallback.set(kind, next);
+          this.add(next.mesh);
+        }
       }
-      if (this.active) {
-        this.active.mesh.visible = true;
-        this.flash.position.x = this.active.tip + 3;
+    }
+    if (this.active !== next) {
+      if (this.active) this.active.mesh.visible = false;
+      this.active = next;
+      if (next) {
+        next.mesh.visible = true;
+        this.flash.position.set(next.tip + 3, next.mesh.position.y, next.mesh.position.z);
       }
     }
     this.flash.visible = shooting && !!this.active?.tip;

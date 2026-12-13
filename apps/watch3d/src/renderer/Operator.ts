@@ -1,14 +1,164 @@
 import {
-  BoxGeometry, BufferGeometry, CapsuleGeometry, ConeGeometry, DoubleSide, Group, MathUtils, Mesh,
+  BoxGeometry, BufferGeometry, CapsuleGeometry, ConeGeometry, DoubleSide, Float32BufferAttribute, Group, MathUtils, Mesh,
   MeshBasicMaterial, MeshStandardMaterial, PlaneGeometry, RingGeometry, SphereGeometry, Vector3,
 } from 'three';
 import { CSS2DObject } from 'three/addons/renderers/CSS2DRenderer.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { SandboxPlayer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { HeldItem } from './HeldItem';
-import { radialTexture } from './resources';
+import { disposeTree, materialsOf, radialTexture } from './resources';
 
 export const TEAM = { CT: '#3b82f6', T: '#f59e0b' };
+
+type XYZ = [number, number, number];
+interface Asset {
+  path: string;
+  min: XYZ;
+  max: XYZ;
+  dimensions: XYZ;
+  hand: XYZ;
+}
+
+interface Model extends Asset { scene: Group }
+
+function shadeAgent(material: MeshStandardMaterial) {
+  // Keep glTF's GGX, normal map and AO. Approximate the visibility pass with
+  // grazing angles: this overlay has no access to the map's HDR color buffer.
+  material.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <opaque_fragment>', `
+      float facing = saturate(dot(normal, geometryViewDir));
+      float edge = pow(1.0 - facing, 3.0);
+      float lum = dot(outgoingLight, vec3(0.2125, 0.7154, 0.0721));
+      vec3 cloth = min(sqrt(max(diffuseColor.rgb, vec3(0.0))) * 0.667, vec3(1.0));
+      outgoingLight += 0.8 * edge * (vec3(0.065) + cloth * (1.0 - metalnessFactor))
+        * (1.0 - smoothstep(0.25, 0.7, lum));
+      #include <opaque_fragment>
+    `);
+  };
+}
+
+// One shared relative morph for baked standing meshes. Lower the torso as a
+// unit, keeping feet fixed and bending the knees forward at mid-leg height.
+function crouchDelta(asset: Asset, y: number, out: Vector3) {
+  const unit = asset.dimensions[2] / 72;
+  const height = (y - asset.min[2]) / unit;
+  const leg = MathUtils.clamp((height - 4) / 32, 0, 1);
+  return out.set(9 * unit * Math.sin(leg * Math.PI), -18 * unit * leg, 0);
+}
+
+function prepareAgent(mesh: Mesh, asset: Asset) {
+  const geometry = mesh.geometry;
+  if (!geometry.morphAttributes.position) {
+    const position = geometry.attributes.position;
+    const delta = new Float32BufferAttribute(new Float32Array(position.count * 3), 3);
+    const offset = new Vector3();
+    for (let i = 0; i < position.count; i++) {
+      crouchDelta(asset, position.getY(i), offset);
+      delta.setXYZ(i, offset.x, offset.y, offset.z);
+    }
+    geometry.morphTargetsRelative = true;
+    geometry.morphAttributes.position = [delta];
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+  }
+  mesh.updateMorphTargets();
+  for (const mat of materialsOf(mesh)) if (mat instanceof MeshStandardMaterial) shadeAgent(mat);
+}
+
+// The overlay owns both templates and clones. Dispose them together so closing
+// an ImageBitmap never invalidates another overlay using the same URL.
+export class ActorAssets {
+  private readonly loader = new GLTFLoader();
+  private readonly available = new Map<string, Asset>();
+  private readonly models = new Map<string, Model>();
+  private disposed = false;
+
+  constructor() {
+    void this.readManifest().catch(error => console.warn('Actor manifest unavailable', error));
+  }
+
+  private async readManifest() {
+    const response = await fetch('/actors/manifest.json');
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const entries: Record<string, Asset> = await response.json();
+    if (this.disposed) return;
+    for (const [key, asset] of Object.entries(entries)) {
+      const folder = key === 'ct' || key === 't' ? '' : 'weapons/';
+      if (!/^[a-z0-9_]+$/.test(key) || asset.path !== `/actors/${folder}${key}.glb` ||
+          ![asset.min, asset.max, asset.hand, asset.dimensions].every(v =>
+            Array.isArray(v) && v.length === 3 && v.every(Number.isFinite)) || asset.dimensions[2] <= 0) continue;
+      this.available.set(key, asset);
+    }
+    this.get('ct');
+    this.get('t');
+  }
+
+  get(key: string) {
+    const asset = this.available.get(key);
+    if (asset) {
+      this.available.delete(key);
+      void this.load(key, asset).catch(error => console.warn(`Cannot load ${asset.path}`, error));
+    }
+    return this.models.get(key);
+  }
+
+  private async load(key: string, asset: Asset) {
+    const { scene } = await this.loader.loadAsync(asset.path);
+    if (this.disposed) return disposeTree(scene);
+    if (!scene.getObjectByName('hand')) {
+      disposeTree(scene);
+      throw new Error('Missing hand attachment');
+    }
+    scene.traverse(node => {
+      if (!(node instanceof Mesh)) return;
+      node.castShadow = node.receiveShadow = true;
+      if (key === 'ct' || key === 't') prepareAgent(node, asset);
+    });
+    this.models.set(key, { ...asset, scene });
+  }
+
+  release() {
+    this.disposed = true;
+    const templates = Array.from(this.models.values(), model => model.scene);
+    this.models.clear();
+    this.available.clear();
+    return templates;
+  }
+}
+
+class AgentBody {
+  readonly scene: Group;
+  readonly hand = new Vector3();
+  private readonly marker: Vector3;
+  private readonly offset: Vector3;
+  private readonly poses: number[][] = [];
+
+  constructor(private readonly model: Model) {
+    this.scene = model.scene.clone();
+    this.scene.scale.setScalar(72 / model.dimensions[2]);
+    this.marker = this.scene.getObjectByName('hand')!.position;
+    this.offset = crouchDelta(model, model.hand[2], new Vector3());
+    this.scene.traverse(node => {
+      if (node instanceof Mesh && node.morphTargetInfluences) this.poses.push(node.morphTargetInfluences);
+    });
+  }
+
+  pose(alive: boolean, duck: number) {
+    const { min, max, hand } = this.model;
+    const scale = this.scene.scale.x;
+    for (const weights of this.poses) weights[0] = alive ? duck : 0;
+    this.scene.rotation.z = alive ? 0 : Math.PI / 2;
+    this.marker.set(hand[0], hand[2], -hand[1]).addScaledVector(this.offset, alive ? duck : 0);
+    if (alive) {
+      this.scene.position.set(0, -min[2] * scale, 0);
+      this.hand.copy(this.marker).multiplyScalar(scale).add(this.scene.position);
+    } else {
+      // After rotating onto the back, local +X is vertical.
+      this.scene.position.set((min[2] + max[2]) * .5 * scale, -min[0] * scale, 0);
+    }
+  }
+}
 
 export function ring(inner: number, outer: number) {
   const mesh = new Mesh(new RingGeometry(inner, outer, 64),
@@ -90,7 +240,11 @@ export class Operator extends Group {
   private readonly aim = new Group();
   private readonly item = new HeldItem();
   private readonly legs: { thigh: Mesh; shin: Mesh; x: number }[] = [];
-  private readonly fallen = new Group();
+  private readonly bodies = new Map<string, AgentBody>();
+  private readonly contact = new Mesh(new PlaneGeometry(41, 32), new MeshBasicMaterial({
+    color: 0x000000, map: radialTexture(), transparent: true, depthWrite: false, opacity: .74,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  }));
   private readonly pulse = ring(43, 50);
   private readonly base = ring(28, 35);
   private readonly vision = new Mesh(new ConeGeometry(1, 1, 24, 1, true)
@@ -112,15 +266,9 @@ export class Operator extends Group {
       parent.add(mesh);
       return mesh;
     };
-    const contact = new Mesh(new PlaneGeometry(41, 32), new MeshBasicMaterial({
-      color: 0x000000, map: radialTexture(), transparent: true, depthWrite: false, opacity: .74,
-      polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
-    }));
-    contact.rotation.x = -Math.PI / 2;
-    this.standing.add(contact, this.upper);
+    this.contact.rotation.x = -Math.PI / 2;
+    this.standing.add(this.upper);
     this.upper.add(this.ct, this.t, this.aim);
-    this.aim.add(this.item);
-    this.item.position.z = 4;
     // Upper-body origin is the eye. Head and helmet both top out at eye + 8.
     part(this.upper, new CapsuleGeometry(8, 12, 4, 10).scale(.83, 1, 1.2), this.suit, 0, -20, 0);
     part(this.upper, new BoxGeometry(14, 15, 18), this.gear, 0, -19, 0);
@@ -148,16 +296,10 @@ export class Operator extends Group {
       arm.quaternion.setFromUnitVectors(new Vector3(0, 1, 0), hand.clone().sub(elbow).normalize());
       part(this.aim, new SphereGeometry(2.8, 8, 6), dark, hand.x, hand.y, hand.z);
     }
-    const cross = new Mesh(new BoxGeometry(56, 7, 10), new MeshBasicMaterial({ color: 0x9caab8 }));
-    cross.position.y = 5;
-    cross.rotation.y = Math.PI / 4;
-    const other = cross.clone();
-    other.rotation.y *= -1;
-    this.fallen.add(cross, other);
-    this.add(this.standing, this.fallen, this.base, this.pulse, this.vision, this.tag);
+    this.add(this.standing, this.contact, this.base, this.pulse, this.vision, this.tag, this.item);
   }
 
-  updatePlayer(player: SandboxPlayer, previous: SandboxPlayer | undefined, t: number,
+  updatePlayer(assets: ActorAssets, player: SandboxPlayer, previous: SandboxPlayer | undefined, t: number,
     transform: MapTransform, time: number, labels: boolean, sightlines: boolean) {
     const { alive, isDucking, isPlanting, isDefusing, hasBomb } = player;
     const from = previous?.alive === alive ? previous : player;
@@ -166,26 +308,25 @@ export class Operator extends Group {
     this.scale.setScalar(transform.scale);
     const yawDelta = MathUtils.euclideanModulo(player.yaw - from.yaw + 180, 360) - 180;
     this.rotation.y = MathUtils.degToRad(from.yaw + yawDelta * t);
-    const duck = MathUtils.lerp(Number(from.isDucking), Number(isDucking), t);
-    // scene/primitives.rs and replay_store/cadence.rs: 72/54 hull, 64/46 eye.
-    const eye = this.upper.position.y = 64 - 18 * duck;
-    const hip = eye - 31, knee = (hip + 4) / 2;
-    for (const { thigh, shin, x } of this.legs) {
-      const bend = x / 2 + duck * 11;
-      shin.position.setX((x + bend) / 2).setY((knee + 4) / 2);
-      shin.scale.y = Math.hypot(bend - x, knee - 4) + 2;
-      shin.rotation.z = Math.atan2(x - bend, knee - 4);
-      thigh.position.setX(bend / 2).setY((knee + hip) / 2);
-      thigh.scale.y = Math.hypot(bend, hip - knee) + 2;
-      thigh.rotation.z = Math.atan2(bend, hip - knee);
+    const duck = alive ? MathUtils.lerp(Number(from.isDucking), Number(isDucking), t) : 0;
+    const key = player.team === 'CT' ? 'ct' : 't';
+    let body = this.bodies.get(key);
+    if (!body) {
+      const model = assets.get(key);
+      if (model) {
+        body = new AgentBody(model);
+        this.bodies.set(key, body);
+        this.add(body.scene);
+      }
     }
-    this.standing.visible = this.base.visible = alive;
-    this.fallen.visible = !alive;
+    for (const candidate of this.bodies.values()) candidate.scene.visible = candidate === body;
+    body?.pose(alive, duck);
+    this.standing.visible = !body;
+    this.base.visible = alive;
+    this.contact.scale.x = alive ? 1 : 2.4;
     const color = TEAM[player.team];
-    this.ct.visible = player.team === 'CT';
-    this.t.visible = !this.ct.visible;
-    this.suit.color.set(this.ct.visible ? 0x426890 : 0xd49a4c);
-    this.gear.color.set(this.ct.visible ? 0x26384b : 0x604536);
+    // scene/primitives.rs and replay_store/cadence.rs: 72/54 hull, 64/46 eye.
+    const eye = 64 - 18 * duck;
     this.base.material.color.set(color).multiplyScalar(2.2);
     this.pulse.visible = alive && (isPlanting || isDefusing || hasBomb);
     this.pulse.material.color.set(isDefusing ? 0x55ffcf : isPlanting ? 0xff4638 : 0xffbc45).multiplyScalar(2);
@@ -197,14 +338,41 @@ export class Operator extends Group {
     const scoped = player.isScoped || /^(weapon_)?awp$/i.test(player.activeWeapon);
     this.vision.position.y = eye;
     // Local +X is forward. Positive Source pitch looks down before yaw about +Y.
-    this.aim.position.y = -8;
-    this.aim.rotation.z = this.vision.rotation.z = -MathUtils.degToRad(MathUtils.lerp(from.pitch, player.pitch, t));
-    this.item.sync(player.activeWeapon, alive && player.isShooting, time);
+    const pitch = -MathUtils.degToRad(MathUtils.lerp(from.pitch, player.pitch, t));
+    this.item.rotation.z = this.vision.rotation.z = pitch;
+    if (body) this.item.position.copy(body.hand);
+    else this.poseFallback(key === 'ct', alive, eye, duck, pitch);
+    this.item.visible = alive;
+    if (alive) this.item.sync(assets, player.activeWeapon, player.isShooting, time);
     this.vision.scale.set(scoped ? 1500 : 520, scoped ? 14 : 40, scoped ? 32 : 245);
     this.vision.material.color.set(scoped ? 0x2cdfff : color).multiplyScalar(scoped ? 2.5 : 1.2);
     this.vision.material.opacity = scoped ? 0.36 : 0.105;
     this.tag.visible = alive && labels;
     this.tag.position.y = eye + 19;
     if (this.tag.visible) this.tag.sync(player);
+  }
+
+  private poseFallback(ct: boolean, alive: boolean, eye: number, duck: number, pitch: number) {
+    this.ct.visible = ct;
+    this.t.visible = !ct;
+    this.suit.color.set(ct ? 0x426890 : 0xd49a4c);
+    this.gear.color.set(ct ? 0x26384b : 0x604536);
+    this.standing.rotation.z = alive ? 0 : Math.PI / 2;
+    this.standing.position.set(alive ? 0 : 36, alive ? 0 : ct ? 11.5 : 9.5, 0);
+    this.upper.position.y = eye;
+    this.aim.position.y = -8;
+    this.aim.rotation.z = alive ? pitch : 0;
+    this.item.position.set(13, -3, 5).applyQuaternion(this.aim.quaternion);
+    this.item.position.y += eye - 8;
+    const hip = eye - 31, knee = (hip + 4) / 2;
+    for (const { thigh, shin, x } of this.legs) {
+      const bend = x / 2 + duck * 11;
+      shin.position.setX((x + bend) / 2).setY((knee + 4) / 2);
+      shin.scale.y = Math.hypot(bend - x, knee - 4) + 2;
+      shin.rotation.z = Math.atan2(x - bend, knee - 4);
+      thigh.position.setX(bend / 2).setY((knee + hip) / 2);
+      thigh.scale.y = Math.hypot(bend, hip - knee) + 2;
+      thigh.rotation.z = Math.atan2(bend, hip - knee);
+    }
   }
 }

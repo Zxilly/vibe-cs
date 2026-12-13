@@ -3,7 +3,7 @@ import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
 import type { SandboxFrame, SandboxPlayer, SandboxTracer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { Beacon, Fire, Grenade, Smoke, Tracer } from './effects';
-import { Operator } from './Operator';
+import { ActorAssets, Operator } from './Operator';
 import { disposeTree } from './resources';
 
 class Pool<T extends Group> {
@@ -32,6 +32,7 @@ class Pool<T extends Group> {
 export class TacticalOverlay {
   readonly root = new Scene();
   readonly labels = new CSS2DRenderer();
+  private readonly assets = new ActorAssets();
   private readonly players = new Pool(this.root, Operator);
   private readonly grenades = new Pool(this.root, Grenade);
   private readonly smokes = new Pool(this.root, Smoke);
@@ -93,7 +94,7 @@ export class TacticalOverlay {
     const t = this.interval > 0 ? MathUtils.clamp((now - this.received) / this.interval, 0, 1) : 1;
     const time = frame.matchTimeSec;
     for (const p of frame.players) {
-      this.players.take().updatePlayer(p, this.previous.get(p.id), t, transform, time,
+      this.players.take().updatePlayer(this.assets, p, this.previous.get(p.id), t, transform, time,
         this.showLabels, this.showSightlines);
     }
     this.players.finish();
@@ -177,6 +178,6 @@ export class TacticalOverlay {
   dispose() {
     this.pushFrame(null);
     this.labels.domElement.remove();
-    disposeTree(this.root);
+    disposeTree(this.root, ...this.assets.release());
   }
 }

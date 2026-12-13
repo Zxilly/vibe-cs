@@ -1,6 +1,6 @@
 //! `cargo run --release -p vibe-cs-source-assets --example watch3d_export_nav -- GAME_DIR [MAPS_DIR]`
-//! Rasterizes Valve CS2 `.nav` (v36) walkable polygons into a 256x256 RGBA8 mask per Active Duty map
-//! (`R` = playable mask dilated for interior ceilings, `G` = min walkable floor Z, `B` = max walkable floor Z)
+//! Rasterizes Valve CS2 `.nav` (v36) walkable polygons into a 512x512 RGBA8 mask per Active Duty map
+//! (`R` = exact walkable nav polygon mask, `G` = min walkable floor Z, `B` = max walkable floor Z)
 //! and updates `manifest.json` with `navMaskUrl` + `navMaskBounds`.
 
 use std::{
@@ -16,9 +16,8 @@ use vibe_cs_source_assets::{Cs2AssetStore, VpkArchive};
 
 type Result<T> = std::result::Result<T, Box<dyn Error + Send + Sync>>;
 
-const GRID: usize = 256;
+const GRID: usize = 512;
 const PAD_XY: f32 = 256.0;
-const DILATE_WORLD_UNITS: f32 = 28.0;
 
 fn word(bytes: &mut &[u8]) -> io::Result<u32> {
     let mut value = [0; 4];
@@ -171,67 +170,15 @@ fn rasterize_nav(nav: &NavMesh) -> ([f32; 6], Vec<u8>) {
         }
     }
 
-    // Dilate playable mask slightly (player radius + interior ceiling overhang) while propagating floor Z.
-    let cell_size = (span_x.max(span_y)) / GRID as f32;
-    let dilate_r = (DILATE_WORLD_UNITS / cell_size).ceil().clamp(1.0, 4.0) as isize;
-    let mut out_mask = mask.clone();
-    let mut out_z_min = z_min.clone();
-    let mut out_z_max = z_max.clone();
-
-    for gy in 0..GRID as isize {
-        for gx in 0..GRID as isize {
-            let idx = (gy as usize) * GRID + (gx as usize);
-            if mask[idx] {
-                continue;
-            }
-            let mut best_d2 = isize::MAX;
-            let mut found = false;
-            let mut lo = f32::INFINITY;
-            let mut hi = f32::NEG_INFINITY;
-            for dy in -dilate_r..=dilate_r {
-                let ny = gy + dy;
-                if ny < 0 || ny >= GRID as isize {
-                    continue;
-                }
-                for dx in -dilate_r..=dilate_r {
-                    let nx = gx + dx;
-                    if nx < 0 || nx >= GRID as isize {
-                        continue;
-                    }
-                    let d2 = dx * dx + dy * dy;
-                    if d2 > dilate_r * dilate_r {
-                        continue;
-                    }
-                    let nidx = (ny as usize) * GRID + (nx as usize);
-                    if mask[nidx] && d2 <= best_d2 {
-                        if d2 < best_d2 {
-                            best_d2 = d2;
-                            lo = z_min[nidx];
-                            hi = z_max[nidx];
-                        } else {
-                            lo = lo.min(z_min[nidx]);
-                            hi = hi.max(z_max[nidx]);
-                        }
-                        found = true;
-                    }
-                }
-            }
-            if found {
-                out_mask[idx] = true;
-                out_z_min[idx] = lo;
-                out_z_max[idx] = hi;
-            }
-        }
-    }
-
-    // Pack RGBA8: R = playable (0 or 255), G = minFloorZ, B = maxFloorZ, A = 255.
+    // Pack RGBA8 directly from exact walkable nav polygons (no dilation into solid walls/roofs):
+    // R = playable (0 or 255), G = minFloorZ, B = maxFloorZ, A = 255.
     let mut rgba = vec![0u8; GRID * GRID * 4];
     for i in 0..(GRID * GRID) {
         let p = i * 4;
-        if out_mask[i] {
+        if mask[i] {
             rgba[p] = 255;
-            rgba[p + 1] = (((out_z_min[i] - min_z) / span_z).clamp(0.0, 1.0) * 255.0).round() as u8;
-            rgba[p + 2] = (((out_z_max[i] - min_z) / span_z).clamp(0.0, 1.0) * 255.0).round() as u8;
+            rgba[p + 1] = (((z_min[i] - min_z) / span_z).clamp(0.0, 1.0) * 255.0).round() as u8;
+            rgba[p + 2] = (((z_max[i] - min_z) / span_z).clamp(0.0, 1.0) * 255.0).round() as u8;
         }
         rgba[p + 3] = 255;
     }
@@ -276,7 +223,7 @@ fn main() -> Result<()> {
             out_path.display()
         );
         if let Some(obj) = entry.as_object_mut() {
-            obj.insert("navMaskUrl".into(), Value::String(format!("/maps/{id}/nav_mask.png")));
+            obj.insert("navMaskUrl".into(), Value::String(format!("/maps/{id}/nav_mask.png?v=2")));
             obj.insert("navMaskBounds".into(), serde_json::json!(bounds));
         }
     }

@@ -2,7 +2,7 @@ import {
   Color, DataTexture, RGBAFormat, Texture, Vector2, Vector3, Vector4,
 } from 'three/webgpu';
 import {
-  Fn, If, abs, clamp, cross, dFdx, dFdy, dot, float, frontFacing, length, max,
+  Fn, If, clamp, cross, dFdx, dFdy, float, frontFacing, max,
   normalize, positionLocal, select, texture, uniform, vec2, vec4,
 } from 'three/tsl';
 
@@ -72,7 +72,7 @@ export function createDioramaMaskNode(d: DioramaCutUniforms) {
           const roofOffset = d.uRoofZ.sub(d.uDefaultRoofZ);
           const nav = sampleNavAt(pos.xy);
 
-          If(nav.r.greaterThan(0.45), () => {
+          If(nav.r.greaterThan(0.85), () => {
             const safeR = max(nav.r, float(0.001));
             const normLo = clamp(nav.g.div(safeR), float(0), float(1));
             const normHi = clamp(nav.b.div(safeR), float(0), float(1));
@@ -82,35 +82,12 @@ export function createDioramaMaskNode(d: DioramaCutUniforms) {
             const localFloor = select(upperStory, floorHi, floorLo);
             const cutZ = localFloor.add(124).add(roofOffset);
 
-            // Slice horizontal ceilings and roofs cleanly over playable interiors;
-            // keep vertical walls, arches, doorways, and non-playable building roofs intact.
+            // Only slice roofs/ceilings directly above walkable interior nav paths.
+            // Solid/non-playable buildings and their roofs, parapets, and walls are never touched.
             const cutCeiling = face.z.lessThan(-0.45).and(pos.z.greaterThan(localFloor.add(64)));
             const cutRoofTop = face.z.greaterThan(0.4).and(pos.z.greaterThan(cutZ));
             If(cutCeiling.or(cutRoofTop), () => {
               keep.assign(0);
-            });
-          }).ElseIf(nav.r.lessThan(0.25), () => {
-            // Non-playable buildings keep their roofs intact; only slice camera-facing
-            // upper exterior walls directly occluding a playable room behind them.
-            const toCamXY = d.uCamSourcePos.xy.sub(pos.xy);
-            const camDist = length(toCamXY);
-            const viewDirXY = select(camDist.greaterThan(1), toCamXY.div(max(camDist, float(1))), vec2(0, 1));
-            const behind = sampleNavAt(pos.xy.sub(viewDirXY.mul(34)));
-            const isFrontWall = behind.r.greaterThan(0.72)
-              .and(abs(face.z).lessThan(0.2))
-              .and(dot(face.xy, viewDirXY).greaterThan(0.55));
-            If(isFrontWall, () => {
-              const safeR = max(behind.r, float(0.001));
-              const bNormLo = clamp(behind.g.div(safeR), float(0), float(1));
-              const bNormHi = clamp(behind.b.div(safeR), float(0), float(1));
-              const bLo = d.uNavRangeZ.x.add(bNormLo.mul(d.uNavRangeZ.y));
-              const bHi = d.uNavRangeZ.x.add(bNormHi.mul(d.uNavRangeZ.y));
-              const bUpper = pos.z.greaterThan(bLo.add(135)).and(bHi.greaterThan(bLo.add(96)));
-              const bFloor = select(bUpper, bHi, bLo);
-              const bCutZ = bFloor.add(140).add(roofOffset);
-              If(d.uCamSourcePos.z.greaterThan(bFloor.add(110)).and(pos.z.greaterThan(bCutZ)), () => {
-                keep.assign(0);
-              });
             });
           });
         });

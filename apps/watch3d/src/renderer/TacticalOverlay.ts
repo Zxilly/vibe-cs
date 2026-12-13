@@ -1,6 +1,6 @@
 import { Camera, DirectionalLight, Group, HemisphereLight, MathUtils, Scene, PointLight, Vector3 } from 'three';
 import { CSS2DRenderer } from 'three/addons/renderers/CSS2DRenderer.js';
-import type { SandboxFrame, SandboxPlayer, SandboxTracer } from '../types/sandbox';
+import type { SandboxFrame, SandboxTracer } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { Beacon, Fire, Grenade, Smoke, Tracer } from './effects';
 import { ActorAssets, Operator } from './Operator';
@@ -40,11 +40,8 @@ export class TacticalOverlay {
   private readonly beams = new Pool(this.root, Tracer);
   private readonly bomb = new Beacon();
   private readonly glows: PointLight[] = [];
-  private readonly previous = new Map<string, SandboxPlayer>();
   private readonly tracers = new Map<string, { tracer: SandboxTracer; born: number; duration: number }>();
   private frame: SandboxFrame | null = null;
-  private received = 0;
-  private interval = 0;
   private lastTransform?: MapTransform;
   private dirty = true;
   private showLabels = true;
@@ -66,13 +63,8 @@ export class TacticalOverlay {
   pushFrame(frame: SandboxFrame | null) {
     const now = performance.now() / 1000;
     const last = this.frame;
-    this.previous.clear();
-    this.interval = frame && last ? (frame.tick - last.tick) / frame.tickRate : 0;
-    if (!frame || !last || this.interval < 0 || this.interval > 0.25 || last.score.mapName !== frame.score.mapName) {
+    if (!frame || !last || frame.matchTimeSec < last.matchTimeSec - 0.5 || last.score.mapName !== frame.score.mapName) {
       this.tracers.clear();
-      this.interval = 0;
-    } else {
-      for (const player of last.players) this.previous.set(player.id, player);
     }
     if (frame) {
       for (const tracer of frame.tracers) {
@@ -82,7 +74,6 @@ export class TacticalOverlay {
         this.tracers.set(tracer.id, { tracer, born: now - elapsed, duration: tracer.ttlSec + elapsed });
       }
     }
-    this.received = now;
     this.frame = frame;
     this.dirty = true;
   }
@@ -91,10 +82,9 @@ export class TacticalOverlay {
     const frame = this.frame;
     this.root.visible = !!frame;
     if (!frame) return;
-    const t = this.interval > 0 ? MathUtils.clamp((now - this.received) / this.interval, 0, 1) : 1;
     const time = frame.matchTimeSec;
     for (const p of frame.players) {
-      this.players.take().updatePlayer(this.assets, p, this.previous.get(p.id), t, transform, time,
+      this.players.take().updatePlayer(this.assets, p, undefined, 1, transform, time,
         this.showLabels, this.showSightlines);
     }
     this.players.finish();

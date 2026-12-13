@@ -39,10 +39,17 @@ export class SyncEngine {
   frame(session: CstvSession, now: number, playing: boolean, video?: HTMLVideoElement) {
     const { first, last } = session.timeline;
     if (!first || !last) return null;
-    const elapsed = playing && this.lastUpdate !== undefined ? (now - this.lastUpdate) / 1000 : 0;
+    const elapsed = playing && this.lastUpdate !== undefined ? Math.min((now - this.lastUpdate) / 1000, 0.1) : 0;
     this.lastUpdate = now;
     this.demoStart ??= first.matchTimeSec;
-    let time = (this.position ?? (session.live ? last.matchTimeSec - 3 : this.demoStart)) + elapsed;
+    let rate = 1;
+    if (session.live && this.position !== undefined && !(this.locked && video && this.videoEpoch !== undefined)) {
+      const bufferedAhead = last.matchTimeSec - this.position;
+      if (bufferedAhead < 1.8) rate = 0.92;
+      else if (bufferedAhead > 7.5) rate = 1.08;
+    }
+    let time = (this.position ?? (session.live ? Math.max(first.matchTimeSec, last.matchTimeSec - 4.5) : this.demoStart))
+      + elapsed * rate;
     if (this.locked && video) {
       if (!session.live) time = this.demoStart + video.currentTime;
       else if (this.videoEpoch !== undefined) {

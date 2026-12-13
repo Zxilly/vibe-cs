@@ -5,14 +5,20 @@ function blend(a: Vec3, b: Vec3, f: number): Vec3 {
 }
 
 function interpolate(a: SandboxFrame, b: SandboxFrame, f: number): SandboxFrame {
-  if (b.tick - a.tick > 1 || a.score.roundNumber !== b.score.roundNumber) return a;
+  const dt = b.matchTimeSec - a.matchTimeSec;
+  if (dt <= 0 || dt > 0.5 || a.score.roundNumber !== b.score.roundNumber) return a;
+  const maxStepSq = (600 * Math.max(dt, 0.05)) ** 2;
   return {
     ...a,
-    matchTimeSec: a.matchTimeSec + (b.matchTimeSec - a.matchTimeSec) * f,
+    matchTimeSec: a.matchTimeSec + dt * f,
     serverTimeMs: a.serverTimeMs + (b.serverTimeMs - a.serverTimeMs) * f,
     players: a.players.map(p => {
       const next = b.players.find(q => q.id === p.id);
       if (!next || next.alive !== p.alive) return p;
+      const dx = next.position.x - p.position.x;
+      const dy = next.position.y - p.position.y;
+      const dz = next.position.z - p.position.z;
+      if (dx * dx + dy * dy + dz * dz > maxStepSq) return f >= 0.5 ? next : p;
       const turn = ((next.yaw - p.yaw + 540) % 360) - 180;
       return { ...p, position: blend(p.position, next.position, f), yaw: p.yaw + turn * f,
         pitch: p.pitch + (next.pitch - p.pitch) * f };

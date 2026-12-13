@@ -36,8 +36,11 @@ export class DouyuPlayer {
         autoCleanupMinBackwardDuration: 300, autoCleanupMaxBackwardDuration: 360,
       });
       this.player = player;
-      player.on(mpegts.Events.ERROR, (type, detail) => {
-        if (!signal.aborted) this.report(new Error(`${type}: ${detail}`));
+      player.on(mpegts.Events.ERROR, (type, detail, info) => {
+        if (!signal.aborted) {
+          const reason = typeof info === 'object' && info && 'msg' in info && info.msg ? ` (${String(info.msg)})` : '';
+          this.report(new Error(`${type}: ${detail}${reason}`));
+        }
       });
       player.attachMediaElement(this.video);
       player.load();

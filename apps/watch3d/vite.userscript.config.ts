@@ -7,11 +7,11 @@ export default defineConfig({
   plugins: [monkey({
     entry: 'userscript/index.ts',
     userscript: {
-      name: 'Watch3D Bridge', namespace: 'https://cs-watch.zxilly.com/', version: '0.1.0',
+      name: 'Watch3D Bridge', namespace: 'https://cs-watch.zxilly.com/', version: '0.1.1',
       match: ['https://cs-watch.zxilly.com/*', 'http://localhost:*/*', 'http://127.0.0.1:*/*'],
       grant: ['GM_xmlhttpRequest', 'unsafeWindow'],
       connect: ['www.douyu.com', 'm.douyu.com', '*.douyucdn.cn', '*.douyucdn2.cn',
-        '*.akamaized.net', 'cstv.fragnet.net', '*'],
+        '*.douyucdn.com', '*.douyutv.com', '*.akamaized.net', 'cstv.fragnet.net', '*'],
       noframes: true,
     },
     build: { fileName: 'watch3d-bridge.user.js' },

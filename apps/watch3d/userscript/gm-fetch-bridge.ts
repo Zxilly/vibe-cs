@@ -11,7 +11,7 @@ function requestOptions(input: string, supplied?: Headers) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
     throw new Error('Expected an HTTP(S) URL without credentials');
   }
-  const cdn = url.protocol === 'https:' && /\.(douyucdn2?\.cn|akamaized\.net)$/.test(url.hostname);
+  const cdn = /\.(douyu(cdn2?|tv)?\.(cn|com)|akamaized\.net)$/.test(url.hostname);
   if (!cdn && !allowed.has(url.origin)) {
     if (!confirm(`Allow Watch3D to read ${url.origin} anonymously for this page?`)) {
       throw new Error('Stream origin not approved');
@@ -25,11 +25,13 @@ function requestOptions(input: string, supplied?: Headers) {
       headers.Range = value;
     }
   }
-  return { url: url.href, anonymous: true, redirect: 'error' as const, headers };
+  // Allow HTTPS CDN 302 redirects (Douyu FLV edge nodes always 302 redirect to regional PoPs).
+  return { url: url.href, anonymous: true, redirect: 'follow' as const, headers };
 }
 
-function httpError(status: number) {
-  return Object.assign(new Error(`HTTP ${status}`), { status });
+function httpError(status: number, detail?: string) {
+  const msg = status ? `HTTP ${status}${detail ? ` (${detail})` : ''}` : (detail || 'Network error');
+  return Object.assign(new Error(msg), { status });
 }
 
 function request<T extends 'arraybuffer' | 'text'>(responseType: T, url: string,

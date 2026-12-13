@@ -12,7 +12,7 @@ import {
   X,
 } from 'lucide-react';
 import { useWatchStore } from '../store/useWatchStore';
-import { BRIDGE_USERSCRIPT_PATH } from '../types/bridge';
+import { BRIDGE_LATEST_VERSION, BRIDGE_USERSCRIPT_PATH } from '../types/bridge';
 import {
   ACTIVE_DUTY_MAPS,
   CSTV_SOURCE_PRESETS,
@@ -267,13 +267,19 @@ export function TopBar() {
       )}
       </header>
 
-      {/* Explicit Tampermonkey bridge installation guide (top-right, auto-hides once connected) */}
-      {!bridgeConnected && !guideDismissed && (
+      {/* Explicit Tampermonkey bridge installation / upgrade guide (top-right) */}
+      {(!bridgeConnected || bridgeVersion !== BRIDGE_LATEST_VERSION) && !guideDismissed && (
         <aside className="pointer-events-none fixed top-5 right-5 z-30 flex flex-col items-end gap-2 max-w-[calc(100vw-2.5rem)]">
           <div className="pointer-events-auto watch3d-glass flex flex-wrap items-center gap-2 rounded-full pl-3.5 pr-2 py-1.5 text-xs text-white/85">
             <span className="inline-flex h-2 w-2 rounded-full bg-amber-400 shrink-0" />
-            <span className="text-white/80 max-sm:hidden">未检测到油猴脚本 · 安装后可看斗鱼直播与 CSTV</span>
-            <span className="text-white/80 sm:hidden">未安装油猴脚本</span>
+            <span className="text-white/80 max-sm:hidden">
+              {bridgeConnected
+                ? `油猴脚本有更新 (${bridgeVersion ?? '旧版'} → v${BRIDGE_LATEST_VERSION}) · 修复斗鱼直播 CDN 重定向`
+                : '未检测到油猴脚本 · 安装后可看斗鱼直播与 CSTV'}
+            </span>
+            <span className="text-white/80 sm:hidden">
+              {bridgeConnected ? `更新油猴脚本 v${BRIDGE_LATEST_VERSION}` : '未安装油猴脚本'}
+            </span>
             <a
               href={BRIDGE_USERSCRIPT_PATH}
               target="_blank"
@@ -281,7 +287,7 @@ export function TopBar() {
               className="inline-flex items-center gap-1.5 rounded-full bg-white hover:bg-white/90 px-3 py-1 text-[11px] font-medium text-black transition-colors"
             >
               <Download className="h-3 w-3" />
-              安装油猴脚本
+              {bridgeConnected ? `更新脚本 v${BRIDGE_LATEST_VERSION}` : '安装油猴脚本'}
             </a>
             <button
               type="button"

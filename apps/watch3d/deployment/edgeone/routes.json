@@ -1,24 +1,9 @@
 {
   "version": 3,
   "routes": [
-    {
-      "src": "^/maps/.*",
-      "headers": {
-        "Cache-Control": "public, max-age=31536000, immutable"
-      },
-      "continue": true
-    },
-    {
-      "src": "^/watch3d-bridge\\.user\\.js$",
-      "headers": {
-        "Content-Type": "application/javascript; charset=utf-8",
-        "Cache-Control": "public, max-age=300"
-      },
-      "continue": true
-    },
     { "handle": "filesystem" },
     {
-      "src": "^/(?!maps/|watch3d-bridge\\.user\\.js$).*",
+      "src": "/.*",
       "dest": "/index.html",
       "status": 200,
       "server-name": "file"

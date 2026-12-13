@@ -421,7 +421,10 @@ export class MapSandbox {
   private selected?: string;
   private pending?: Promise<void>;
 
-  constructor(private readonly onProgress?: (progress: MapLoadProgress | null) => void) {
+  constructor(
+    private readonly onProgress?: (progress: MapLoadProgress | null) => void,
+    private readonly onPrepareScene?: (scene: Group) => Promise<void>,
+  ) {
     this.model.matrixAutoUpdate = false;
     this.root.add(this.placeholder, this.model);
   }
@@ -583,6 +586,7 @@ export class MapSandbox {
       this.textures = textures;
       this.scenes = gltf.scenes;
       this.mapTransform = transform;
+      this.model.visible = false;
       this.model.matrix.copy(transform.mapMatrix);
       this.model.matrixWorldNeedsUpdate = true;
       this.model.add(gltf.scene);
@@ -621,8 +625,13 @@ export class MapSandbox {
       }
       this.diorama.uDefaultRoofZ.value = entry?.defaultRoofCutZ ?? this.roofZ;
 
-      this.placeholder.visible = false;
       this.setRoofCut(this.roofEnabled, entry?.defaultRoofCutZ ?? this.roofZ);
+      if (this.onPrepareScene) {
+        await this.onPrepareScene(gltf.scene);
+        signal.throwIfAborted();
+      }
+      this.model.visible = true;
+      this.placeholder.visible = false;
       this.detail = detail;
       emit(null);
       await detail.update(this.quality, this.anisotropy);

@@ -22,47 +22,32 @@ function panel(margin: number) {
 
 function standby() {
   return paintedTexture(1920, 1080, (ctx) => {
-    const sky = ctx.createRadialGradient(960, 510, 10, 960, 510, 1050);
-    sky.addColorStop(0, '#12323b');
-    sky.addColorStop(1, '#08101b');
-    ctx.fillStyle = sky;
+    const bg = ctx.createRadialGradient(960, 520, 40, 960, 540, 1180);
+    bg.addColorStop(0, '#16171a');
+    bg.addColorStop(1, '#0c0d0f');
+    ctx.fillStyle = bg;
     ctx.fillRect(0, 0, 1920, 1080);
-    ctx.translate(960, 540);
-    ctx.fillStyle = '#78c3cd1a';
-    for (let i = -16; i <= 16; i++) {
-      ctx.fillRect(i * 60, -540, 1.5, 1080);
-      ctx.fillRect(-960, i * 60, 1920, 1.5);
-    }
-    const wave = ctx.createLinearGradient(-960, 0, 960, 0);
-    wave.addColorStop(0, '#348fea');
-    wave.addColorStop(0.5, '#48e6bd');
-    wave.addColorStop(1, '#76afff');
-    ctx.strokeStyle = wave;
-    ctx.lineWidth = 2;
-    for (let i = 0; i < 44; i++) {
-      ctx.globalAlpha = 0.08 + 0.24 * (i / 44) ** 3;
-      ctx.beginPath();
-      for (let x = -960; x <= 960; x += 4) {
-        const y = Math.sin(x / 195 + i / 17) * Math.sin(x / 410) ** 2 * 165
-          + Math.sin(x / 86 - i / 12) * 29 + i * 2 - 38;
-        ctx.lineTo(x, y);
-      }
-      ctx.stroke();
-    }
-    ctx.globalAlpha = 1;
-    ctx.fillStyle = '#0c212e';
-    ctx.lineWidth = 4;
+
+    // Subtle matte cinema play glyph + calm caption (YouTube VR standby style)
+    ctx.translate(960, 520);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
     ctx.beginPath();
-    ctx.arc(0, 0, 91, 0, Math.PI * 2);
+    ctx.arc(0, 0, 56, 0, Math.PI * 2);
     ctx.fill();
-    ctx.stroke();
-    ctx.fillStyle = '#92f8df';
-    for (let i = -3; i <= 3; i++) {
-      const height = [84, 46, 64, 26][Math.abs(i)];
-      ctx.beginPath();
-      ctx.roundRect(i * 14 - 4, -height / 2, 8, height, 4);
-      ctx.fill();
-    }
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.36)';
+    ctx.beginPath();
+    ctx.moveTo(-14, -20);
+    ctx.lineTo(22, 0);
+    ctx.lineTo(-14, 20);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.font = '500 24px system-ui, -apple-system, sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('未连接直播流', 0, 96);
   });
 }
 
@@ -75,19 +60,19 @@ export class CurvedStreamScreen {
 
   constructor() {
     this.root.position.copy(SCREEN_CENTER);
-    const bezel = new Mesh(panel(0.13), new MeshStandardMaterial({ color: 0x253440,
-      metalness: 0.8, roughness: 0.32, side: DoubleSide }));
-    bezel.position.z = -0.05;
-    const edge = new Mesh(panel(0.155), new MeshBasicMaterial({ color: 0x538a9a, side: DoubleSide }));
-    edge.position.z = -0.065;
+    const bezel = new Mesh(panel(0.11), new MeshStandardMaterial({ color: 0x16171a,
+      metalness: 0.45, roughness: 0.55, side: DoubleSide }));
+    bezel.position.z = -0.04;
+    const edge = new Mesh(panel(0.13), new MeshBasicMaterial({ color: 0x2c2e33, side: DoubleSide }));
+    edge.position.z = -0.055;
     const halo = paintedTexture(512, 320, (ctx) => {
-      ctx.shadowBlur = 36;
-      ctx.shadowColor = ctx.fillStyle = '#259dba';
-      ctx.fillRect(70, 55, 372, 210);
-      ctx.clearRect(70, 55, 372, 210);
+      ctx.shadowBlur = 42;
+      ctx.shadowColor = ctx.fillStyle = '#ffffff';
+      ctx.fillRect(74, 58, 364, 204);
+      ctx.clearRect(74, 58, 364, 204);
     });
-    const glow = new Mesh(new PlaneGeometry(21.8, 13.7), new MeshBasicMaterial({
-      map: halo, blending: AdditiveBlending, transparent: true, opacity: 0.38, depthWrite: false,
+    const glow = new Mesh(new PlaneGeometry(21.4, 13.4), new MeshBasicMaterial({
+      map: halo, blending: AdditiveBlending, transparent: true, opacity: 0.08, depthWrite: false,
     }));
     glow.position.z = -0.12;
     this.root.add(glow, edge, bezel, new Mesh(panel(0), this.display));

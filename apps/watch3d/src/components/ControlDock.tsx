@@ -1,13 +1,13 @@
+import { useState } from 'react';
 import {
-  Box,
-  Compass,
+  Clock,
   Eye,
   Layers,
   Lock,
-  Monitor,
   Pause,
   Play,
   RotateCcw,
+  SlidersHorizontal,
   Tag,
   Unlock,
   Volume2,
@@ -23,23 +23,24 @@ function formatRoundClock(seconds: number): string {
   return `${mins}:${secs.toString().padStart(2, '0')}`;
 }
 
-const CAMERA_PRESETS: ReadonlyArray<{
-  id: CameraPreset;
-  label: string;
-  Icon: typeof Monitor;
-}> = [
-  { id: 'stream', label: '抬头看直播', Icon: Monitor },
-  { id: 'sandbox', label: '低头看沙盒', Icon: Box },
-  { id: 'free', label: '自由视角', Icon: Compass },
+const CAMERA_PRESETS: ReadonlyArray<{ id: CameraPreset; label: string }> = [
+  { id: 'stream', label: '直播' },
+  { id: 'sandbox', label: '沙盘' },
+  { id: 'free', label: '自由' },
 ];
 
+type PopoverKind = 'delay' | 'display' | 'volume' | null;
+
 export function ControlDock() {
+  const [popover, setPopover] = useState<PopoverKind>(null);
+
   const isPlaying = useWatchStore((s) => s.isPlaying);
   const videoDelaySec = useWatchStore((s) => s.videoDelaySec);
   const syncOffsetMs = useWatchStore((s) => s.syncOffsetMs);
   const syncLocked = useWatchStore((s) => s.syncLocked);
   const matchScore = useWatchStore((s) => s.matchScore);
   const cameraPreset = useWatchStore((s) => s.cameraPreset);
+  const cameraPresetNonce = useWatchStore((s) => s.cameraPresetNonce);
   const showLabels = useWatchStore((s) => s.showLabels);
   const showSightlines = useWatchStore((s) => s.showSightlines);
   const roofCutEnabled = useWatchStore((s) => s.roofCutEnabled);
@@ -58,45 +59,34 @@ export function ControlDock() {
   const toggleMuted = useWatchStore((s) => s.toggleMuted);
   const requestCameraReset = useWatchStore((s) => s.requestCameraReset);
 
-  return (
-    <footer className="pointer-events-none fixed bottom-4 left-3 right-3 z-30 flex justify-center">
-      <div className="pointer-events-auto watch3d-glass flex flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-2xl px-3.5 py-2 text-xs text-slate-200 max-w-full">
-        {/* Play / Pause */}
-        <button
-          type="button"
-          onClick={togglePlaying}
-          aria-label={isPlaying ? '暂停' : '播放'}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-500/90 hover:bg-emerald-400 text-slate-950 transition-colors cursor-pointer shrink-0"
-        >
-          {isPlaying ? <Pause className="h-4 w-4" /> : <Play className="h-4 w-4 ml-0.5" />}
-        </button>
+  const togglePopover = (kind: Exclude<PopoverKind, null>) =>
+    setPopover((current) => (current === kind ? null : kind));
 
-        {/* Live Delay & Time-Shift Scrubber */}
-        <div className="flex items-center gap-1.5 border-r border-white/10 pr-3">
+  return (
+    <footer className="pointer-events-none fixed bottom-6 left-4 right-4 z-30 flex flex-col items-center gap-2.5">
+      {/* Contextual YouTube-VR style floating popover above the transport pill */}
+      {popover === 'delay' && (
+        <div className="pointer-events-auto watch3d-popover flex items-center gap-2.5 rounded-full px-4 py-2 text-xs text-white/85">
           <span
-            className="font-mono text-[11px] text-emerald-300 w-20 text-right tabular-nums"
+            className="font-mono text-[11px] text-white/70 tabular-nums"
             title={`同步偏移: ${syncOffsetMs >= 0 ? '+' : ''}${syncOffsetMs}ms`}
           >
             延迟 -{videoDelaySec.toFixed(0)}s
           </span>
-
           <button
             type="button"
             onClick={() => nudgeVideoDelay(10)}
-            className="rounded-md bg-slate-800/80 hover:bg-slate-700/80 border border-white/10 px-1.5 py-1 text-[11px] font-mono text-slate-300 cursor-pointer"
-            title="延后 10 秒"
+            className="rounded-full bg-white/8 hover:bg-white/16 px-2 py-0.5 font-mono text-[11px] cursor-pointer"
           >
             -10s
           </button>
           <button
             type="button"
             onClick={() => nudgeVideoDelay(1)}
-            className="rounded-md bg-slate-800/80 hover:bg-slate-700/80 border border-white/10 px-1.5 py-1 text-[11px] font-mono text-slate-300 cursor-pointer"
-            title="延后 1 秒"
+            className="rounded-full bg-white/8 hover:bg-white/16 px-2 py-0.5 font-mono text-[11px] cursor-pointer"
           >
             -1s
           </button>
-
           <input
             type="range"
             min={0}
@@ -105,166 +95,197 @@ export function ControlDock() {
             value={videoDelaySec}
             onChange={(e) => setVideoDelaySec(Number(e.target.value))}
             aria-label="直播时移延迟"
-            className="watch3d-range w-24"
+            className="watch3d-range w-28"
           />
-
           <button
             type="button"
             onClick={() => nudgeVideoDelay(-1)}
-            className="rounded-md bg-slate-800/80 hover:bg-slate-700/80 border border-white/10 px-1.5 py-1 text-[11px] font-mono text-slate-300 cursor-pointer"
-            title="提前 1 秒"
+            className="rounded-full bg-white/8 hover:bg-white/16 px-2 py-0.5 font-mono text-[11px] cursor-pointer"
           >
             +1s
           </button>
           <button
             type="button"
             onClick={() => nudgeVideoDelay(-10)}
-            className="rounded-md bg-slate-800/80 hover:bg-slate-700/80 border border-white/10 px-1.5 py-1 text-[11px] font-mono text-slate-300 cursor-pointer"
-            title="提前 10 秒"
+            className="rounded-full bg-white/8 hover:bg-white/16 px-2 py-0.5 font-mono text-[11px] cursor-pointer"
           >
             +10s
           </button>
-
           <button
             type="button"
             onClick={toggleSyncLock}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border transition-colors cursor-pointer ${
-              syncLocked
-                ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-200'
-                : 'bg-slate-800/70 border-white/10 text-slate-400 hover:text-slate-200'
+            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] transition-colors cursor-pointer ${
+              syncLocked ? 'bg-white text-black font-medium' : 'bg-white/8 text-white/70 hover:text-white'
             }`}
-            title="锁定/解锁基于击杀与雷包事件的音画-沙盒自动对齐"
           >
-            {syncLocked ? <Lock className="h-3.5 w-3.5" /> : <Unlock className="h-3.5 w-3.5" />}
-            <span>事件对齐</span>
+            {syncLocked ? <Lock className="h-3 w-3" /> : <Unlock className="h-3 w-3" />}
+            事件对齐
           </button>
         </div>
+      )}
 
-        {/* Live Match Score */}
-        <div className="flex items-center gap-2 border-r border-white/10 pr-3 font-mono tabular-nums">
-          <div className="flex items-center gap-1.5 rounded-lg bg-slate-900/80 border border-white/10 px-2.5 py-1">
-            <span className="text-sky-400 font-semibold">{matchScore.ctName}</span>
-            <span className="text-sm font-bold text-sky-300">{matchScore.ctScore}</span>
-            <span className="text-slate-500">:</span>
-            <span className="text-sm font-bold text-amber-300">{matchScore.tScore}</span>
-            <span className="text-amber-400 font-semibold">{matchScore.tName}</span>
-          </div>
-          <div className="flex flex-col leading-tight text-[11px] text-slate-300">
-            <span className="text-slate-400">R{matchScore.roundNumber}</span>
-            <span
-              className={
-                matchScore.roundPhase === 'bomb_planted'
-                  ? 'text-rose-400 font-semibold'
-                  : 'text-slate-100'
-              }
-            >
-              {formatRoundClock(matchScore.roundTimeRemainingSec)}
-            </span>
-          </div>
-        </div>
-
-        {/* View Presets */}
-        <div className="flex items-center gap-1 rounded-xl bg-slate-900/75 p-0.5 border border-white/10">
-          {CAMERA_PRESETS.map(({ id, label, Icon }) => {
-            const active = cameraPreset === id;
-            return (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setCameraPreset(id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 transition-colors cursor-pointer ${
-                  active
-                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
-                    : 'text-slate-400 hover:text-slate-100 border border-transparent'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                <span>{label}</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* Tactical Toggles */}
-        <div className="flex items-center gap-1 border-r border-white/10 pr-3">
+      {popover === 'display' && (
+        <div className="pointer-events-auto watch3d-popover flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs">
           <button
             type="button"
             onClick={toggleLabels}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border transition-colors cursor-pointer ${
-              showLabels
-                ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
-                : 'bg-slate-800/70 border-white/10 text-slate-400 hover:text-slate-200'
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
+              showLabels ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
             }`}
-            title="切换选手名称/血量标签 (L)"
           >
             <Tag className="h-3.5 w-3.5" />
-            <span>标签</span>
+            标签
           </button>
-
           <button
             type="button"
             onClick={toggleSightlines}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border transition-colors cursor-pointer ${
-              showSightlines
-                ? 'bg-sky-500/20 border-sky-400/40 text-sky-200'
-                : 'bg-slate-800/70 border-white/10 text-slate-400 hover:text-slate-200'
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
+              showSightlines ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
             }`}
-            title="切换选手视线锥"
           >
             <Eye className="h-3.5 w-3.5" />
-            <span>视线</span>
+            视线
           </button>
-
           <button
             type="button"
             onClick={toggleRoofCut}
-            className={`inline-flex items-center gap-1 rounded-lg px-2 py-1 border transition-colors cursor-pointer ${
-              roofCutEnabled
-                ? 'bg-amber-500/20 border-amber-400/40 text-amber-200'
-                : 'bg-slate-800/70 border-white/10 text-slate-400 hover:text-slate-200'
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 transition-colors cursor-pointer ${
+              roofCutEnabled ? 'bg-white text-black font-medium' : 'text-white/65 hover:text-white'
             }`}
-            title="切换屋顶剖切 (C)"
           >
             <Layers className="h-3.5 w-3.5" />
-            <span>屋顶剖切</span>
+            屋顶剖切
           </button>
         </div>
+      )}
 
-        {/* Volume */}
-        <div className="flex items-center gap-1.5 border-r border-white/10 pr-3">
+      {popover === 'volume' && (
+        <div className="pointer-events-auto watch3d-popover flex items-center gap-2.5 rounded-full px-4 py-2">
           <button
             type="button"
             onClick={toggleMuted}
             aria-label={isMuted ? '取消静音' : '静音'}
-            className="text-slate-300 hover:text-white transition-colors cursor-pointer"
+            className="text-white/75 hover:text-white cursor-pointer"
           >
-            {isMuted || volume === 0 ? (
-              <VolumeX className="h-4 w-4 text-slate-500" />
-            ) : (
-              <Volume2 className="h-4 w-4" />
-            )}
+            {isMuted || volume === 0 ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
           <input
             type="range"
             min={0}
             max={1}
-            step={0.05}
+            step={0.01}
             value={isMuted ? 0 : volume}
             onChange={(e) => setVolume(Number(e.target.value))}
             aria-label="音量"
-            className="watch3d-range w-16"
+            className="watch3d-range w-24"
           />
         </div>
+      )}
 
-        {/* Reset View */}
+      {/* Single ultra-clean YouTube VR spatial transport pill */}
+      <div className="pointer-events-auto watch3d-glass flex items-center gap-1.5 rounded-full px-2.5 py-1.5 text-xs text-white/85">
+        {/* Play / Pause */}
+        <button
+          type="button"
+          onClick={togglePlaying}
+          aria-label={isPlaying ? '暂停' : '播放'}
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white hover:bg-white/90 text-black transition-colors cursor-pointer shrink-0"
+        >
+          {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current ml-0.5" />}
+        </button>
+
+        {/* Minimal inline match score */}
+        <div className="flex items-center gap-2 px-2.5 font-mono text-[12px] tabular-nums">
+          <span className="inline-flex items-center gap-1.5 text-white/85">
+            <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
+            <span className="max-w-24 truncate font-sans font-medium">{matchScore.ctName}</span>
+            <span className="font-semibold text-white">{matchScore.ctScore}</span>
+          </span>
+          <span className="text-white/30">:</span>
+          <span className="inline-flex items-center gap-1.5 text-white/85">
+            <span className="font-semibold text-white">{matchScore.tScore}</span>
+            <span className="max-w-24 truncate font-sans font-medium">{matchScore.tName}</span>
+            <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
+          </span>
+          <span
+            className={`ml-1 text-[11px] ${
+              matchScore.roundPhase === 'bomb_planted' ? 'text-red-400 font-semibold' : 'text-white/45'
+            }`}
+          >
+            R{matchScore.roundNumber} · {formatRoundClock(matchScore.roundTimeRemainingSec)}
+          </span>
+        </div>
+
+        <span className="h-4 w-px bg-white/10" />
+
+        {/* View Presets */}
+        <div className="flex items-center gap-0.5 rounded-full bg-white/5 p-0.5">
+          {CAMERA_PRESETS.map(({ id, label }) => {
+            const active = cameraPresetNonce > 0 && cameraPreset === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setCameraPreset(id)}
+                className={`rounded-full px-3 py-1 text-[12px] transition-colors cursor-pointer ${
+                  active ? 'bg-white/16 text-white font-medium' : 'text-white/55 hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
+        </div>
+
+        <span className="h-4 w-px bg-white/10" />
+
+        {/* Delay / Sync Popover Trigger */}
+        <button
+          type="button"
+          onClick={() => togglePopover('delay')}
+          aria-label="时移延迟与对齐"
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
+            popover === 'delay' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
+          }`}
+        >
+          <Clock className="h-3.5 w-3.5" />
+          -{videoDelaySec.toFixed(0)}s
+        </button>
+
+        {/* Display Options Popover Trigger */}
+        <button
+          type="button"
+          onClick={() => togglePopover('display')}
+          aria-label="沙盘显示选项"
+          title="标签 / 视线 / 屋顶剖切"
+          className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+            popover === 'display' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
+          }`}
+        >
+          <SlidersHorizontal className="h-3.5 w-3.5" />
+        </button>
+
+        {/* Volume Popover Trigger */}
+        <button
+          type="button"
+          onClick={() => togglePopover('volume')}
+          aria-label="音量"
+          className={`inline-flex h-8 w-8 items-center justify-center rounded-full transition-colors cursor-pointer ${
+            popover === 'volume' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
+          }`}
+        >
+          {isMuted || volume === 0 ? <VolumeX className="h-3.5 w-3.5" /> : <Volume2 className="h-3.5 w-3.5" />}
+        </button>
+
+        {/* Reset Camera */}
         <button
           type="button"
           onClick={requestCameraReset}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-800/80 hover:bg-slate-700/80 border border-white/10 px-2.5 py-1 text-slate-200 transition-colors cursor-pointer"
-          title="重置 3D 相机视角 (R)"
+          aria-label="重置视角"
+          title="重置视角 (R)"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-full text-white/65 hover:text-white hover:bg-white/8 transition-colors cursor-pointer"
         >
           <RotateCcw className="h-3.5 w-3.5" />
-          <span>重置视角</span>
         </button>
       </div>
     </footer>

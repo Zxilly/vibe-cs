@@ -42,17 +42,18 @@ class Tag extends CSS2DObject {
 
   constructor() {
     super(document.createElement('div'));
-    this.element.style.cssText += `;width:120px;box-sizing:border-box;padding:3px 6px;
-      color:#f8fafc;background:rgba(5,13,21,.78);border:1px solid #ffffff28;
-      border-left:2.5px solid var(--team);border-radius:4px;backdrop-filter:blur(6px);
-      font:600 10px/13px system-ui,sans-serif;white-space:nowrap;pointer-events:none`;
+    this.element.style.cssText += `;width:116px;box-sizing:border-box;padding:3px 7px;
+      color:#f1f1f1;background:rgba(16,17,20,.82);border:1px solid rgba(255,255,255,.12);
+      border-radius:8px;backdrop-filter:blur(12px);
+      font:500 10px/13px Inter,system-ui,sans-serif;white-space:nowrap;pointer-events:none;
+      box-shadow:0 4px 14px rgba(0,0,0,.45)`;
     this.title.style.cssText = 'overflow:hidden;text-overflow:ellipsis';
-    this.badge.style.cssText = 'float:right;color:#7fffe3;font-size:9px;margin-left:4px';
+    this.badge.style.cssText = 'float:right;color:#f87171;font-size:9px;font-weight:600;margin-left:4px';
     const track = document.createElement('div');
-    track.style.cssText = 'background:#ffffff24;height:2.5px;margin-top:2.5px';
+    track.style.cssText = 'background:rgba(255,255,255,.14);height:2px;margin-top:3px;border-radius:2px;overflow:hidden';
     this.hp.style.cssText = 'background:var(--team);height:100%;transform-origin:left';
     track.append(this.hp);
-    this.stem.style.cssText = 'position:absolute;left:50%;transform-origin:top left;height:1px;background:var(--team);opacity:.65';
+    this.stem.style.cssText = 'position:absolute;left:50%;transform-origin:top left;height:1px;background:rgba(255,255,255,.28)';
     this.element.append(this.stem, this.badge, this.title, track);
     this.center.set(0.5, 1.2);
   }

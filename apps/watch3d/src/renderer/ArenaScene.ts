@@ -41,12 +41,12 @@ export class ArenaScene implements Watch3DRendererHandle {
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
     renderer.domElement.style.display = 'block';
     stage.style.cssText = `position:relative;width:100%;height:100%;overflow:hidden;
-      background:radial-gradient(ellipse at 50% 46%,#192934 0%,#070a0f 74%)`;
+      background:radial-gradient(ellipse at 50% 46%,#151619 0%,#090a0c 72%)`;
     stage.append(renderer.domElement, this.tactical.labels.domElement);
     container.append(stage);
 
     const studio = new Scene();
-    studio.fog = new FogExp2(new Color(0x070a0f), 0.007);
+    studio.fog = new FogExp2(new Color(0x090a0c), 0.007);
     const room = new RoomEnvironment();
     const pmrem = new PMREMGenerator(renderer);
     this.environment = pmrem.fromScene(room, 0.04);

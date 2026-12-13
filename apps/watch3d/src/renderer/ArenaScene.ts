@@ -1,6 +1,7 @@
 import {
-  Color, DirectionalLight, FogExp2, HemisphereLight, MathUtils, NoToneMapping,
-  PCFShadowMap, RenderPipeline, Scene, SRGBColorSpace, WebGPURenderer,
+  Color, DataTexture, DirectionalLight, EquirectangularReflectionMapping, FogExp2,
+  HemisphereLight, MathUtils, NoToneMapping, PCFShadowMap, RenderPipeline, RGBAFormat,
+  Scene, SRGBColorSpace, WebGPURenderer,
 } from 'three/webgpu';
 import { pass } from 'three/tsl';
 import { createPlinth } from './tabletop';
@@ -29,6 +30,7 @@ export class ArenaScene implements Watch3DRendererHandle {
   private readonly vpost: VPostController;
   private quality: RenderQuality = 'medium';
   private lighting?: MapLighting;
+  private readonly fallbackEnv: DataTexture;
   private lastEnv: typeof this.scene.environment = null;
   private readonly rig: CameraRig;
   private readonly xr: WebXRBridge;
@@ -64,6 +66,13 @@ export class ArenaScene implements Watch3DRendererHandle {
     container.append(stage);
 
     scene.fog = new FogExp2(new Color(0x090a0c), 0.004);
+    // Keep scene.environment non-null from frame 0 so loading detail.glbuf's IBL probe
+    // never flips USE_ENVMAP and forces a 350-material WebGPU shader recompile.
+    this.fallbackEnv = new DataTexture(new Uint8Array([128, 128, 128, 255]), 1, 1, RGBAFormat);
+    this.fallbackEnv.mapping = EquirectangularReflectionMapping;
+    this.fallbackEnv.needsUpdate = true;
+    scene.environment = this.fallbackEnv;
+    scene.environmentIntensity = 0;
     const studioKey = new DirectionalLight(0xfff4df, 0.45);
     studioKey.position.set(-5, 11, 4);
     const rim = new DirectionalLight(0x78c8ff, 0.4);
@@ -135,7 +144,7 @@ export class ArenaScene implements Watch3DRendererHandle {
         fx.uWaterCam.value.set(this.rig.camera.near, this.rig.camera.far, 0, 0);
         if (this.lastEnv !== fx.sky) {
           this.lastEnv = fx.sky;
-          scene.environment = fx.sky;
+          scene.environment = fx.sky ?? this.fallbackEnv;
           scene.environmentIntensity = fx.sky ? 0.55 : 0;
         }
         this.screen.update(time);
@@ -251,6 +260,7 @@ export class ArenaScene implements Watch3DRendererHandle {
     this.sandbox.dispose();
     this.tactical.dispose();
     this.key.shadow.dispose();
+    this.fallbackEnv.dispose();
     this.scene.clear();
     if (this.ready) this.renderer.dispose();
     this.stage.remove();

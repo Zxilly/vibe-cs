@@ -56,7 +56,7 @@ export class MapEffects {
 
   pushFrame(frame: SandboxFrame | null) {
     const smokes = frame?.smokes ?? [];
-    this.uSmokeCount.value = Math.min(smokes.length, 16);
+    this.uSmokeCount.value = Math.min(smokes.length, 6);
     if (!smokes.length) return;
     if (this.smokeData.image.height < smokes.length) {
       this.smokeData.dispose();

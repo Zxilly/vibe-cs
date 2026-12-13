@@ -1,7 +1,7 @@
 import {
-  AdditiveBlending, CustomBlending, DoubleSide, DstColorFactor, Group,
+  AdditiveBlending, Color, CustomBlending, DoubleSide, DstColorFactor, Group,
   MeshStandardMaterial, MeshStandardNodeMaterial, MultiplyBlending,
-  SrcColorFactor, SRGBColorSpace, Texture,
+  SrcColorFactor, SRGBColorSpace, Texture, Vector4,
 } from 'three/webgpu';
 import {
   Fn, If, Loop, attribute, clamp, cos, dot, exp, float, frontFacing, int,
@@ -39,27 +39,28 @@ export interface Source2NodeExtras {
   hasAoMap: { value: number };
 }
 
-function applyToneMatrix(rgb: any, rows: number[] | undefined) {
-  if (!rows || rows.length < 12) return rgb;
-  const r0 = vec4(rows[0], rows[1], rows[2], rows[3]);
-  const r1 = vec4(rows[4], rows[5], rows[6], rows[7]);
-  const r2 = vec4(rows[8], rows[9], rows[10], rows[11]);
-  const c = vec4(rgb, 1);
-  return max(vec3(dot(c, r0), dot(c, r1), dot(c, r2)), vec3(0));
+// Cache shared TSL subgraph nodes so all ~350 map materials compile into ~5 shared GPU pipelines
+// instead of 350 unique shaders (which freezes Chrome WebGPU DXC on map load).
+const sharedDioramaMasks = new WeakMap<DioramaCutUniforms, ReturnType<typeof createDioramaMaskNode>>();
+const sharedSmokeVis = new WeakMap<MapEffects, ReturnType<typeof buildSmokeVisibilityNode>>();
+
+function getDioramaMask(diorama: DioramaCutUniforms) {
+  let node = sharedDioramaMasks.get(diorama);
+  if (!node) {
+    node = createDioramaMaskNode(diorama);
+    sharedDioramaMasks.set(diorama, node);
+  }
+  return node;
 }
 
-/**
- * Source 2 ParticleShadowSystem in pure TSL: projects each active smoke grenade
- * along the sun direction onto receiving map & water surfaces.
- */
-function createSmokeVisibilityNode(effects: MapEffects) {
+function buildSmokeVisibilityNode(effects: MapEffects) {
   return Fn(() => {
     const vis = float(1).toVar();
     If(effects.uSmokeCount.greaterThan(0), () => {
       const count = effects.uSmokeCount;
       const sun = effects.uSun;
       const receiver = positionLocal;
-      Loop({ start: int(0), end: int(16), type: 'int', condition: '<' }, ({ i }) => {
+      Loop({ start: int(0), end: int(6), type: 'int', condition: '<' }, ({ i }) => {
         If(float(i).lessThan(count), () => {
           const rowV = float(i).add(0.5).div(max(float(count), float(1)));
           const cloud = effects.uSmokeTex.sample(vec2(0.25, rowV));
@@ -78,10 +79,35 @@ function createSmokeVisibilityNode(effects: MapEffects) {
   })();
 }
 
-/**
- * Source 2 Water in pure TSL: animated cross-wave normal, Fresnel reflection,
- * sun specular glint, AND viewportSharedTexture bed refraction + Beer-Lambert depth decay.
- */
+function getSmokeVisibility(effects: MapEffects) {
+  let node = sharedSmokeVis.get(effects);
+  if (!node) {
+    node = buildSmokeVisibilityNode(effects);
+    sharedSmokeVis.set(effects, node);
+  }
+  return node;
+}
+
+function toneRowsUniform(rows: number[] | undefined) {
+  if (!rows || rows.length < 12) {
+    return [
+      uniform(new Vector4(1, 0, 0, 0)),
+      uniform(new Vector4(0, 1, 0, 0)),
+      uniform(new Vector4(0, 0, 1, 0)),
+    ] as const;
+  }
+  return [
+    uniform(new Vector4(rows[0], rows[1], rows[2], rows[3])),
+    uniform(new Vector4(rows[4], rows[5], rows[6], rows[7])),
+    uniform(new Vector4(rows[8], rows[9], rows[10], rows[11])),
+  ] as const;
+}
+
+function applyToneUniform(rgb: any, rows: readonly [any, any, any]) {
+  const c = vec4(rgb, 1);
+  return max(vec3(dot(c, rows[0]), dot(c, rows[1]), dot(c, rows[2])), vec3(0));
+}
+
 function buildWaterColorNode(water: Water, effects: MapEffects, bakedRgb: any, bakedAlpha: any, smokeVis: any) {
   const uTime = effects.uWaterTime;
   const uSun = effects.uSun;
@@ -106,7 +132,6 @@ function buildWaterColorNode(water: Water, effects: MapEffects, bakedRgb: any, b
     const slope = w1.add(w2);
     const n = normalize(vec3(slope.x, 1, slope.y.negate()));
 
-    // Screen-space bed refraction + Beer-Lambert depth absorption via TSL viewportSharedTexture
     const refractedUv = clamp(screenUV.add(slope.mul(0.018)), vec2(0.002), vec2(0.998));
     const bedColor = viewportSharedTexture(refractedUv).rgb;
     const bedDepth = viewportDepthTexture(refractedUv).r;
@@ -132,13 +157,9 @@ function buildWaterColorNode(water: Water, effects: MapEffects, bakedRgb: any, b
 }
 
 /**
- * Pure TSL `MeshStandardNodeMaterial` implementing the full Source 2 CS2 material pipeline:
- * - 3-layer paint blending + `correctTint` + decals + glass
- * - `normalMap.a` roughness + `albedo.a` metalness + AO
- * - Baked lightmap / `_vlight` + `directionMap` directional modulation + `baked.a` sun visibility
- * - Real-time `smokeVisibility` smoke grenade shadows
- * - Water refraction + Beer-Lambert depth absorption
- * - `.nav` playable-area & view-direction smart roof cut (`maskNode`, shared with shadow pass)
+ * Pure TSL `MeshStandardNodeMaterial` implementing the full Source 2 CS2 material pipeline.
+ * All per-material scalars/colors/tone-matrices are uniforms so all ~350 map materials
+ * share a handful of compiled GPU pipelines (zero startup freeze on WebGPU/DXC).
  */
 export function createSource2MapMaterial(
   source: MeshStandardMaterial,
@@ -185,19 +206,23 @@ export function createSource2MapMaterial(
   const baseMap = source.map;
   const baseSample = baseMap ? texture(baseMap, uv(0)) : vec4(1, 1, 1, 1);
 
+  const tone0 = surface.mode === 'paint' ? toneRowsUniform(surface.tones[0]) : undefined;
+  const tone1 = surface.mode === 'paint' && layered ? toneRowsUniform(surface.tones[1]) : undefined;
+  const tone2 = surface.mode === 'paint' && layered && third !== null ? toneRowsUniform(surface.tones[2]) : undefined;
+
   const composedColor = Fn(() => {
     const col = baseSample.toVar();
     if (surface.mode === 'paint') {
-      col.rgb.assign(applyToneMatrix(col.rgb, surface.tones[0]));
+      if (tone0) col.rgb.assign(applyToneUniform(col.rgb, tone0));
       if (layered && layer !== null && textures[layer]) {
         const layerAttr = attribute('_layers', 'vec4');
         const paintAttr = attribute('_paint', 'vec2');
         const upper = texture(textures[layer], layerAttr.xy).toVar();
-        upper.rgb.assign(applyToneMatrix(upper.rgb, surface.tones[1]));
+        if (tone1) upper.rgb.assign(applyToneUniform(upper.rgb, tone1));
         col.assign(mix(col, upper, paintAttr.x));
         if (third !== null && textures[third]) {
           const topLayer = texture(textures[third], layerAttr.zw).toVar();
-          topLayer.rgb.assign(applyToneMatrix(topLayer.rgb, surface.tones[2]));
+          if (tone2) topLayer.rgb.assign(applyToneUniform(topLayer.rgb, tone2));
           col.assign(mix(col, topLayer, paintAttr.y));
         }
       }
@@ -214,7 +239,6 @@ export function createSource2MapMaterial(
     return col;
   })();
 
-  // Source 2 baked lightmap / vertex light + directionMap directional modulation + baked.a sun visibility
   const lightMapTex = surface.lightmap ? textures[scene.userData.lightMap] : undefined;
   const baked = Fn(() => {
     const vLightAttr = surface.vertexLight ? attribute('_vlight', 'vec4') : vec4(0, 0, 0, 1);
@@ -224,7 +248,6 @@ export function createSource2MapMaterial(
     if (lightMapTex) {
       const lm = texture(lightMapTex, uv(1));
       const lmRgb = lm.rgb.mul(lm.rgb).mul(25).toVar();
-      // Directional lightmap modulation from detail.glbuf (`uDirectionTex`)
       If(effects.uHasDirection.greaterThan(0.5), () => {
         const dir = effects.uDirectionTex.sample(uv(1)).rgb;
         const xy = dir.xy.mul(2).sub(1);
@@ -248,37 +271,33 @@ export function createSource2MapMaterial(
     return res;
   })();
 
-  const smokeVis = createSmokeVisibilityNode(effects);
+  const smokeVis = getSmokeVisibility(effects);
   const sunVisibility = clamp(baked.a.mul(smokeVis), 0, 1);
 
-  const baseTint = vec3(source.color.r, source.color.g, source.color.b);
+  const uBaseTint = uniform(new Color(source.color.r, source.color.g, source.color.b));
   const frontRgb = surface.water
     ? buildWaterColorNode(surface.water, effects, baked.rgb, baked.a, smokeVis)
-    : composedColor.rgb.mul(baseTint);
+    : composedColor.rgb.mul(uBaseTint);
 
-  // Architectural backface cut-cap color
   const heightFade = smoothstep(diorama.uFloorMinZ, diorama.uFloorMinZ.add(280), positionLocal.z);
   const backRgb = diorama.uBackfaceBase.mul(mix(float(0.76), float(1.14), heightFade));
 
-  // Scale direct-lit diffuse by baked.a * smokeVisibility so shaded interiors & smoke shadows darken accurately
   mat.colorNode = select(frontFacing, surface.water ? vec3(0) : frontRgb.mul(sunVisibility), backRgb);
 
-  // Source 2 packs roughness in normalMap.a and metalness in albedo.a
   const hasNormalMap = uniform(0);
   const hasAoMap = uniform(0);
   const fallbackTex = baseMap ?? diorama.navMaskTex.value;
   const normalTexNode = texture(fallbackTex, uv(0));
   const aoTexNode = texture(fallbackTex, uv(0));
 
-  const baseRough = float(Math.max(source.roughness, light.sunShadow.min_roughness));
+  const uBaseRough = uniform(Math.max(source.roughness, light.sunShadow.min_roughness));
+  const uBaseMetal = uniform(source.metalness);
   mat.roughnessNode = select(
     hasNormalMap.greaterThan(0.5),
-    clamp(baseRough.mul(normalTexNode.a), 0.04, 1),
-    baseRough,
+    clamp(uBaseRough.mul(normalTexNode.a), 0.04, 1),
+    uBaseRough,
   );
-  mat.metalnessNode = surface.metalAlpha
-    ? clamp(composedColor.a, 0, 1)
-    : float(source.metalness);
+  mat.metalnessNode = surface.metalAlpha ? clamp(composedColor.a, 0, 1) : uBaseMetal;
   mat.aoNode = select(hasAoMap.greaterThan(0.5), aoTexNode.r.mul(smokeVis), smokeVis);
 
   if (surface.unlit || surface.water) {
@@ -287,17 +306,19 @@ export function createSource2MapMaterial(
     mat.emissiveNode = select(frontFacing, frontRgb.mul(baked.rgb).mul(0.65), vec3(0));
   }
 
-  const baseAlpha = composedColor.a.mul(source.opacity);
+  const uBaseOpacity = uniform(source.opacity);
+  const baseAlpha = composedColor.a.mul(uBaseOpacity);
   if (glass) {
-    mat.opacityNode = clamp(baseAlpha.add(glass[0] * 0.25), 0.08, 0.92);
+    const uGlassBoost = uniform(glass[0] * 0.25);
+    mat.opacityNode = clamp(baseAlpha.add(uGlassBoost), 0.08, 0.92);
   } else if (mat.transparent && !surface.water) {
     mat.opacityNode = baseAlpha;
   }
 
-  // Unified TSL roof cut + alpha test (automatically shared by color and shadow passes)
-  const dioramaMask = createDioramaMaskNode(diorama);
+  const dioramaMask = getDioramaMask(diorama);
   if (source.alphaTest > 0) {
-    mat.maskNode = dioramaMask.and(composedColor.a.greaterThanEqual(source.alphaTest));
+    const uAlphaTest = uniform(source.alphaTest);
+    mat.maskNode = dioramaMask.and(composedColor.a.greaterThanEqual(uAlphaTest));
   } else {
     mat.maskNode = dioramaMask;
   }
@@ -312,6 +333,10 @@ export function createSource2MapMaterial(
   return mat;
 }
 
+/**
+ * Hot-swaps streamed `detail.glbuf` normal.a (roughness) & AO maps via uniform/texture updates
+ * WITHOUT triggering 350 shader recompiles (`material.needsUpdate = true`).
+ */
 export function attachSource2DetailMaps(
   material: MeshStandardNodeMaterial,
   normalTex: Texture | null,
@@ -320,7 +345,6 @@ export function attachSource2DetailMaps(
   const extras = material.userData.s2Nodes as Source2NodeExtras | undefined;
   if (!extras) return;
   if (normalTex && extras.normalTexNode) {
-    material.normalMap = normalTex;
     extras.normalTexNode.value = normalTex;
     extras.hasNormalMap.value = 1;
   }
@@ -328,14 +352,11 @@ export function attachSource2DetailMaps(
     extras.aoTexNode.value = aoTex;
     extras.hasAoMap.value = 1;
   }
-  material.needsUpdate = true;
 }
 
 export function detachSource2DetailMaps(material: MeshStandardNodeMaterial) {
   const extras = material.userData.s2Nodes as Source2NodeExtras | undefined;
   if (!extras) return;
-  material.normalMap = null;
   extras.hasNormalMap.value = 0;
   extras.hasAoMap.value = 0;
-  material.needsUpdate = true;
 }

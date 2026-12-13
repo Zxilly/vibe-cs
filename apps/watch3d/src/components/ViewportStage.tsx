@@ -59,7 +59,7 @@ export function ViewportStage({
                     : `下载 ${mapLoadProgress.mapName}`}
               </span>
               <span className="font-mono tabular-nums text-white/60">
-                {mapLoadProgress.totalBytes > 0
+                {mapLoadProgress.phase === 'downloading' && mapLoadProgress.totalBytes > 0
                   ? `${mapLoadProgress.percent}% · ${formatMB(mapLoadProgress.loadedBytes)} / ${formatMB(mapLoadProgress.totalBytes)}`
                   : `${mapLoadProgress.percent}%`}
               </span>

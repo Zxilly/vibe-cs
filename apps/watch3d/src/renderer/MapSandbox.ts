@@ -197,7 +197,7 @@ function environmentMap({ size, probe, yaw }: Environment, buffer: ArrayBuffer) 
   const cube = new Float32Array(buffer);
   const packed = new Uint32Array(buffer);
   const texel = (v: number) => Math.min(size - 1, Math.floor((v * 0.5 + 0.5) * size));
-  const width = 512, height = 256;
+  const width = 256, height = 128;
   const data = new Uint16Array(width * height * 4);
   for (let row = 0; row < height; row++) {
     const latitude = Math.PI * ((row + 0.5) / height - 0.5);
@@ -423,7 +423,7 @@ export class MapSandbox {
 
   constructor(
     private readonly onProgress?: (progress: MapLoadProgress | null) => void,
-    private readonly onPrepareScene?: (scene: Group) => Promise<void>,
+    private readonly onMapReady?: () => void,
   ) {
     this.model.matrixAutoUpdate = false;
     this.root.add(this.placeholder, this.model);
@@ -542,6 +542,7 @@ export class MapSandbox {
       const detail = new MapDetail(gltf, slots, gltfUrl, this.effects);
       const converted = new Map<MeshStandardMaterial, MeshStandardNodeMaterial>();
 
+      const revealQueue: Mesh[] = [];
       scene.traverse((node) => {
         if (!(node instanceof Mesh)) return;
         if (!node.geometry.hasAttribute('normal')) node.geometry.computeVertexNormals();
@@ -571,9 +572,9 @@ export class MapSandbox {
           this.effects.hasWater = true;
         }
         // Hide baked floating atmospheric mist sheets (e.g. de_ancient's 2917x2023 unlit Additive haze planes)
-        if (surface.alpha === 'Additive' && surface.unlit && !surface.overlay && !surface.water && !surface.glass) {
-          node.visible = false;
-        }
+        const isMistSheet = surface.alpha === 'Additive' && surface.unlit && !surface.overlay && !surface.water && !surface.glass;
+        node.visible = false;
+        if (!isMistSheet) revealQueue.push(node);
       });
 
       this.lighting = entry?.lighting;
@@ -626,13 +627,32 @@ export class MapSandbox {
       this.diorama.uDefaultRoofZ.value = entry?.defaultRoofCutZ ?? this.roofZ;
 
       this.setRoofCut(this.roofEnabled, entry?.defaultRoofCutZ ?? this.roofZ);
-      if (this.onPrepareScene) {
-        await this.onPrepareScene(gltf.scene);
-        signal.throwIfAborted();
-      }
       this.model.visible = true;
       this.placeholder.visible = false;
+
+      // Progressive time-sliced mesh activation: reveal a small batch per animation frame
+      // so WebGPU/WebGL2 compiles & uploads both color and shadow pipelines incrementally
+      // with ZERO main-thread freeze.
+      const totalMeshes = revealQueue.length;
+      const BATCH_SIZE = 12;
+      for (let i = 0; i < totalMeshes; i += BATCH_SIZE) {
+        signal.throwIfAborted();
+        const end = Math.min(i + BATCH_SIZE, totalMeshes);
+        for (let j = i; j < end; j++) revealQueue[j].visible = true;
+        this.onMapReady?.();
+        emit({
+          mapId: id,
+          mapName,
+          phase: 'decoding',
+          loadedBytes: end,
+          totalBytes: totalMeshes,
+          percent: Math.min(99, Math.round((end / Math.max(1, totalMeshes)) * 100)),
+        });
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      }
+      signal.throwIfAborted();
       this.detail = detail;
+      this.onMapReady?.();
       emit(null);
       await detail.update(this.quality, this.anisotropy);
     } catch (error) {

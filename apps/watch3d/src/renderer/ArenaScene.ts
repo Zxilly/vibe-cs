@@ -48,7 +48,9 @@ export class ArenaScene implements Watch3DRendererHandle {
   private disposed = false;
 
   constructor(container: HTMLElement, video: HTMLVideoElement, events: RendererEvents) {
-    this.sandbox = new MapSandbox(events.onMapLoadProgress);
+    this.sandbox = new MapSandbox(events.onMapLoadProgress, () => {
+      if (!this.disposed) this.key.shadow.needsUpdate = true;
+    });
     const { renderer, scene, key, stage } = this;
     this.rig = new CameraRig(renderer.domElement, () => {
       this.setDirectorMode(false);

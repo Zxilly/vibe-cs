@@ -153,15 +153,25 @@ function previewTransform(entry?: MapEntry) {
   return new MapTransform(new Box3(new Vector3(-3072, -3072, -128), new Vector3(3072, 3072, 640)), true);
 }
 
+const PLAYABLE_FIT_PAD = 320;
+
 function fitMap(gltf: GLTF, entry?: MapEntry) {
-  const bounds = new Box3().setFromObject(gltf.scene);
-  const size = bounds.getSize(new Vector3());
+  const fullBounds = new Box3().setFromObject(gltf.scene);
+  const size = fullBounds.getSize(new Vector3());
   const coords: unknown = entry?.coordSystem ?? gltf.scene.userData.coordSystem
     ?? gltf.userData.coordSystem ?? gltf.asset.extras?.coordSystem;
   // Untagged exports may already be Y-up. A level's thin axis distinguishes the two.
   const zUp = coords == null ? size.z < size.y : coords === 'source2-zup';
+  // Fit the tabletop to the playable arena (+ architectural border) rather than distant skybox trees.
+  const playable = zUp ? boxFromTuplePair(entry?.playableBoundsMin, entry?.playableBoundsMax) : undefined;
+  const fitBounds = playable
+    ? new Box3(
+      new Vector3(playable.min.x - PLAYABLE_FIT_PAD, playable.min.y - PLAYABLE_FIT_PAD, Math.min(playable.min.z, fullBounds.min.z)),
+      new Vector3(playable.max.x + PLAYABLE_FIT_PAD, playable.max.y + PLAYABLE_FIT_PAD, Math.max(playable.max.z, fullBounds.max.z)),
+    )
+    : fullBounds;
   // Raw source2-zup vertices already use the same units as a SandboxFrame.
-  return new MapTransform(bounds, zUp, 1);
+  return new MapTransform(fitBounds, zUp, 1);
 }
 
 function backfaceColor(light?: MapLighting): Color {
@@ -905,8 +915,18 @@ export class MapSandbox {
           1 / Math.max(1, maxY - minY),
         );
         this.diorama.uNavRangeZ.value.set(minZ, Math.max(1, maxZ - minZ));
-        const clipPad = 140;
-        this.diorama.uClipBoxXY.value.set(minX - clipPad, minY - clipPad, maxX + clipPad, maxY + clipPad);
+        const pMin = entry.playableBoundsMin;
+        const pMax = entry.playableBoundsMax;
+        if (pMin && pMax) {
+          this.diorama.uClipBoxXY.value.set(
+            pMin[0] - PLAYABLE_FIT_PAD,
+            pMin[1] - PLAYABLE_FIT_PAD,
+            pMax[0] + PLAYABLE_FIT_PAD,
+            pMax[1] + PLAYABLE_FIT_PAD,
+          );
+        } else {
+          this.diorama.uClipBoxXY.value.set(minX, minY, maxX, maxY);
+        }
         this.diorama.uHasNavMask.value = 1;
       } else {
         this.diorama.uHasNavMask.value = 0;

@@ -11,17 +11,10 @@ function fogLayer() {
   return { distance: new Vector4(), height: new Vector4(), color: new Vector3() };
 }
 
-// map_lighting_gpu/local_lights.rs: the authored height band can run in either direction.
-function pack(layer: ReturnType<typeof fogLayer>, fog?: FogLayer | null) {
+// First-person distance/cubemap fog washes out elevated tabletop dioramas (e.g. de_ancient)
+// and obscures player visibility; keep tactical grenade smokes clear without map-wide haze.
+function pack(layer: ReturnType<typeof fogLayer>, _fog?: FogLayer | null) {
   layer.distance.setScalar(0);
-  if (!fog?.enabled) return;
-  const span = Math.max(.001, fog.end - fog.start);
-  layer.distance.set(-fog.start / span, 1 / span, fog.max_opacity, Math.max(.0001, fog.exponent));
-  const [start, end, exponent] = fog.height ?? [0, 0, 0];
-  const h = end - start;
-  if (Math.abs(h) < .00001 || exponent <= 0) layer.height.set(0, 0, 0, fog.lod);
-  else layer.height.set(end / h, -1 / h, exponent, fog.lod);
-  layer.color.fromArray(fog.color);
 }
 
 export class MapResolve {

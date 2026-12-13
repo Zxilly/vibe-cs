@@ -5,6 +5,7 @@ import {
 import type { SandboxSmoke } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { TEAM } from './Operator';
+import { TRANSLUCENT_LAYER } from './quality';
 
 // The replay carries a center and radius, not the native density atlas. March
 // a turbulent field in radius units, keeping the sun and ambient in world axes.
@@ -82,7 +83,7 @@ export class Smoke extends Group {
         }`, fragmentShader,
     }));
     cloud.position.y = .36;
-    cloud.layers.set(1);
+    cloud.layers.set(TRANSLUCENT_LAYER);
     cloud.renderOrder = 2;
     this.add(cloud);
   }

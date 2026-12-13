@@ -24,10 +24,13 @@ export function App({ runtime }: AppProps) {
   const rendererRef = useRef<Watch3DRendererHandle | null>(null);
   const streamRef = useRef<Watch3DStreamControllerHandle | null>(null);
   const [rendererMounted, setRendererMounted] = useState(false);
+  const [xr, setXR] = useState({ supported: false, presenting: false });
+  const [xrPending, setXRPending] = useState(false);
 
   const selectedMapId = useWatchStore((s) => s.selectedMapId);
   const renderQuality = useWatchStore((s) => s.renderQuality);
   const cameraPreset = useWatchStore((s) => s.cameraPreset);
+  const directorEnabled = useWatchStore((s) => s.directorEnabled);
   const cameraPresetNonce = useWatchStore((s) => s.cameraPresetNonce);
   const cameraResetNonce = useWatchStore((s) => s.cameraResetNonce);
   const roofCutEnabled = useWatchStore((s) => s.roofCutEnabled);
@@ -66,7 +69,11 @@ export function App({ runtime }: AppProps) {
     }
 
     if (runtime?.mountRenderer) {
-      const handle = runtime.mountRenderer(container, video);
+      const handle = runtime.mountRenderer(container, video, {
+        onFrame: now => streamRef.current?.update(now),
+        onManualCamera: () => useWatchStore.getState().setDirectorEnabled(false),
+        onXRChange: (supported, presenting) => setXR({ supported, presenting }),
+      });
       rendererRef.current = handle;
       setRendererMounted(true);
     }
@@ -104,6 +111,10 @@ export function App({ runtime }: AppProps) {
       rendererRef.current?.resetCamera();
     }
   }, [cameraResetNonce]);
+
+  useEffect(() => {
+    rendererRef.current?.setDirectorMode(directorEnabled);
+  }, [directorEnabled, rendererMounted]);
 
   useEffect(() => {
     rendererRef.current?.setRoofCut(roofCutEnabled, roofCutZ);
@@ -226,6 +237,19 @@ export function App({ runtime }: AppProps) {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  async function toggleXR() {
+    const renderer = rendererRef.current;
+    if (!renderer || xrPending) return;
+    setXRPending(true);
+    try {
+      await (renderer.isXRPresenting ? renderer.exitXR() : renderer.enterXR());
+    } catch (error) {
+      useWatchStore.getState().setErrorMessage(`WebXR: ${error instanceof Error ? error.message : error}`);
+    } finally {
+      setXRPending(false);
+    }
+  }
+
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#05080f]">
       <ViewportStage
@@ -234,7 +258,7 @@ export function App({ runtime }: AppProps) {
         rendererMounted={rendererMounted}
       />
       <TopBar />
-      <ControlDock />
+      <ControlDock xr={xr} xrPending={xrPending} onToggleXR={toggleXR} />
     </div>
   );
 }

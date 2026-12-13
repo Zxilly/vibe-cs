@@ -7,10 +7,12 @@ import { CopyPass, EffectComposer, RenderPass, Selection } from 'postprocessing'
 import { MapPostPass } from './MapPostPass';
 import { createPlinth } from './tabletop';
 import { sourceDirection } from './coords';
-import type { Watch3DRendererHandle } from '../types/runtime';
+import type { RendererEvents, Watch3DRendererHandle } from '../types/runtime';
 import type { CameraPreset, MapLighting, RenderQuality, SandboxFrame } from '../types/sandbox';
-import { TIERS } from './quality';
+import { TIERS, TRANSLUCENT_LAYER } from './quality';
 import { CameraRig } from './CameraRig';
+import { DirectorTracker, type DirectorShot } from './DirectorTracker';
+import { WebXRBridge } from './WebXRBridge';
 import { CurvedStreamScreen } from './CurvedStreamScreen';
 import { MapSandbox } from './MapSandbox';
 import { TacticalOverlay } from './TacticalOverlay';
@@ -26,7 +28,12 @@ export class ArenaScene implements Watch3DRendererHandle {
   private quality: RenderQuality = 'high';
   private lighting?: MapLighting;
   private readonly composer: EffectComposer;
-  private readonly rig = new CameraRig(this.renderer.domElement);
+  private readonly rig: CameraRig;
+  private readonly xr: WebXRBridge;
+  private readonly director = new DirectorTracker();
+  private directing = false;
+  private frame: SandboxFrame | null = null;
+  private shot?: DirectorShot;
   private readonly screen = new CurvedStreamScreen();
   private readonly sandbox = new MapSandbox();
   private readonly tactical = new TacticalOverlay();
@@ -35,8 +42,12 @@ export class ArenaScene implements Watch3DRendererHandle {
   private lastTime = performance.now() / 1000;
   private disposed = false;
 
-  constructor(container: HTMLElement, video: HTMLVideoElement) {
+  constructor(container: HTMLElement, video: HTMLVideoElement, events: RendererEvents) {
     const { renderer, scene, key, stage } = this;
+    this.rig = new CameraRig(renderer.domElement, () => {
+      this.setDirectorMode(false);
+      events.onManualCamera();
+    });
     renderer.localClippingEnabled = true;
     renderer.outputColorSpace = SRGBColorSpace;
     renderer.shadowMap.enabled = true;
@@ -60,13 +71,14 @@ export class ArenaScene implements Watch3DRendererHandle {
     studioKey.position.set(-5, 11, 4);
     const rim = new DirectionalLight(0x78c8ff, 1.65);
     rim.position.set(3, 4, -7);
-    studio.add(studioKey, rim, this.screen.root, createPlinth());
+    const plinth = createPlinth();
+    studio.add(studioKey, rim, this.screen.root, plinth);
 
     key.shadow.autoUpdate = false;
     Object.assign(key.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 0.2, far: 32 });
     key.shadow.camera.updateProjectionMatrix();
-    key.layers.enable(1);
-    this.fill.layers.enable(1);
+    key.layers.enable(TRANSLUCENT_LAYER);
+    this.fill.layers.enable(TRANSLUCENT_LAYER);
     scene.add(key, this.fill, this.sandbox.root, this.tactical.root);
     this.setVideoElement(video);
 
@@ -82,7 +94,7 @@ export class ArenaScene implements Watch3DRendererHandle {
     backdrop.needsDepthBlit = false;
     // Sample a stable copy of the opaque depth and color, never a bound attachment.
     const translucent = new RenderPass(scene, this.rig.camera);
-    translucent.selection = new Selection([], 1);
+    translucent.selection = new Selection([], TRANSLUCENT_LAYER);
     translucent.clearPass.enabled = false;
     translucent.skipShadowMapUpdate = true;
     translucent.needsDepthBlit = false;
@@ -106,7 +118,7 @@ export class ArenaScene implements Watch3DRendererHandle {
       const top = header ? Math.max(0, header.getBoundingClientRect().bottom - rect.top) : 0;
       const bottom = footer ? Math.max(0, rect.bottom - footer.getBoundingClientRect().top) : 0;
       this.rig.resize(width, height, top, bottom);
-      this.composer.setSize(width, height);
+      if (!renderer.xr.isPresenting) this.composer.setSize(width, height);
       this.tactical.resize(width, height, top, bottom);
     };
     resize();
@@ -114,19 +126,43 @@ export class ArenaScene implements Watch3DRendererHandle {
     this.observer.observe(stage);
     if (header) this.observer.observe(header);
     if (footer) this.observer.observe(footer);
+    this.xr = new WebXRBridge(renderer.xr, (supported, presenting) => {
+      // The desktop composer draws these in a separate pass. XR needs one scene.
+      if (presenting !== (plinth.parent === scene)) {
+        (presenting ? scene : studio).add(this.screen.root, plinth);
+        renderer.autoClear = presenting;
+        this.tactical.labels.domElement.style.visibility = presenting ? 'hidden' : '';
+        if (!presenting) {
+          this.setQuality(this.quality);
+          resize();
+        }
+      }
+      events.onXRChange(supported, presenting);
+    });
+    scene.add(this.xr.xrRig);
     renderer.setAnimationLoop(() => {
-      const time = performance.now() / 1000;
+      const now = performance.now();
+      events.onFrame(now);
+      const time = now / 1000;
       const dt = Math.min(time - this.lastTime, 0.1);
       this.lastTime = time;
-      this.rig.update(dt);
+      const immersive = renderer.xr.isPresenting;
+      if (!immersive) {
+        if (this.directing) this.rig.direct(this.shot, this.sandbox.mapTransform);
+        this.rig.update(dt);
+      }
       this.screen.update(time);
       if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
       this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
       const fx = this.sandbox.effects;
-      this.bed.enabled = fx.hasWater && this.quality !== 'low';
+      this.bed.enabled = !immersive && fx.hasWater && this.quality !== 'low';
       fx.uniforms.uBed.value = this.bed.enabled ? this.bed.texture : null;
       fx.uniforms.uWaterView.value.set(time, this.bed.enabled ? this.sandbox.mapTransform.scale : 0,
         this.rig.camera.near, this.rig.camera.far);
+      if (immersive) {
+        renderer.render(scene, this.xr.camera);
+        return;
+      }
       this.composer.render(dt);
       this.tactical.renderLabels(this.rig.camera);
     });
@@ -162,8 +198,13 @@ export class ArenaScene implements Watch3DRendererHandle {
   }
 
   setVideoElement(video: HTMLVideoElement | null) { this.screen.setVideoElement(video); }
+  get isXRSupported() { return this.xr.isXRSupported; }
+  get isXRPresenting() { return this.xr.isXRPresenting; }
+  enterXR() { return this.xr.enterXR(); }
+  exitXR() { return this.xr.exitXR(); }
   setQuality(quality: RenderQuality) {
     this.quality = quality;
+    if (this.renderer.xr.isPresenting) return;
     const tier = TIERS[quality];
     const { renderer, composer, key: { shadow } } = this;
     const dpr = Math.min(window.devicePixelRatio, tier.dpr);
@@ -179,8 +220,21 @@ export class ArenaScene implements Watch3DRendererHandle {
     composer.setSize(this.stage.clientWidth, this.stage.clientHeight);
   }
   setMap(id: string) { return this.sandbox.setMap(id); }
-  setCameraPreset(preset: CameraPreset) { this.rig.setCameraPreset(preset); }
-  resetCamera() { this.rig.resetCamera(); }
+  setDirectorMode(enabled: boolean) {
+    if (enabled === this.directing) return;
+    this.directing = enabled;
+    this.director.reset();
+    this.shot = enabled && this.frame ? this.director.track(this.frame) : undefined;
+    this.rig.setDirectorMode(enabled);
+  }
+  setCameraPreset(preset: CameraPreset) {
+    this.setDirectorMode(false);
+    this.rig.setCameraPreset(preset);
+  }
+  resetCamera() {
+    this.setDirectorMode(false);
+    this.rig.resetCamera();
+  }
   setRoofCut(enabled: boolean, z: number) {
     this.sandbox.setRoofCut(enabled, z);
     this.key.shadow.needsUpdate = true;
@@ -189,6 +243,9 @@ export class ArenaScene implements Watch3DRendererHandle {
     this.tactical.setVisibility(opts.showLabels, opts.showSightlines);
   }
   pushFrame(frame: SandboxFrame | null) {
+    this.frame = frame;
+    if (!frame) this.director.reset();
+    this.shot = this.directing && frame ? this.director.track(frame) : undefined;
     this.tactical.pushFrame(frame);
     this.sandbox.effects.pushFrame(frame);
     this.post.pushFrame(frame);
@@ -202,6 +259,7 @@ export class ArenaScene implements Watch3DRendererHandle {
     if (this.disposed) return;
     this.disposed = true;
     this.renderer.setAnimationLoop(null);
+    this.xr.dispose();
     this.observer.disconnect();
     this.rig.dispose();
     this.screen.dispose();

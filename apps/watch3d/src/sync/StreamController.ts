@@ -14,7 +14,6 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
   let playing = store().isPlaying;
   let videoId = 0, sessionId = 0;
   let started = false, adjust = true;
-  let animation = 0;
 
   function report(error: unknown) {
     store().setErrorMessage(error instanceof Error ? error.message : String(error));
@@ -42,7 +41,6 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
   }
 
   function update(now: number) {
-    animation = requestAnimationFrame(update);
     if (playing && player.live && !video.seeking && (adjust || sync.locked)) {
       if (sync.alignVideo(video, adjust)) {
         adjust = false;
@@ -62,7 +60,6 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
       }
     }
   }
-  animation = requestAnimationFrame(update);
 
   function resetVideo() {
     started = false;
@@ -88,6 +85,7 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
   }
 
   return {
+    update,
     async connectDouyu(roomId) {
       const id = resetVideo();
       try {
@@ -124,7 +122,6 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
     setSyncOffsetMs(ms) { sync.offsetMs = ms; },
     setSyncLocked(value) { sync.locked = value; },
     dispose() {
-      cancelAnimationFrame(animation);
       videoId++;
       sessionId++;
       player.dispose();

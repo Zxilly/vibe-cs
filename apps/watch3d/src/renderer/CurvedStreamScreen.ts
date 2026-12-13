@@ -3,11 +3,13 @@ import {
   MeshStandardMaterial, PlaneGeometry, SRGBColorSpace, Vector3, VideoTexture,
 } from 'three';
 import { disposeTree, paintedTexture } from './resources';
+import { TABLE_WIDTH } from './coords';
 
-export const SCREEN_WIDTH = 16;
+export const SCREEN_WIDTH = 21.6;
 export const SCREEN_HEIGHT = SCREEN_WIDTH * 9 / 16;
-export const SCREEN_CENTER = new Vector3(0, 6.1, -5.8);
-const RADIUS = 28;
+const RADIUS = SCREEN_WIDTH * 1.75;
+export const SCREEN_DEPTH = RADIUS * (1 - Math.cos(SCREEN_WIDTH / (2 * RADIUS)));
+export const SCREEN_CENTER = new Vector3(0, SCREEN_HEIGHT / 2 + 2, -TABLE_WIDTH / 2 - SCREEN_DEPTH - 0.4);
 
 function panel(margin: number) {
   const arc = (SCREEN_WIDTH + 2 * margin) / RADIUS;
@@ -71,7 +73,7 @@ export class CurvedStreamScreen {
       ctx.fillRect(74, 58, 364, 204);
       ctx.clearRect(74, 58, 364, 204);
     });
-    const glow = new Mesh(new PlaneGeometry(21.4, 13.4), new MeshBasicMaterial({
+    const glow = new Mesh(new PlaneGeometry(SCREEN_WIDTH * 1.34, SCREEN_HEIGHT * 1.49), new MeshBasicMaterial({
       map: halo, blending: AdditiveBlending, transparent: true, opacity: 0.08, depthWrite: false,
     }));
     glow.position.z = -0.12;

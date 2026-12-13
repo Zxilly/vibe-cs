@@ -140,7 +140,17 @@ export interface SandboxKillEvent {
   headshot: boolean;
 }
 
+export interface SandboxObserver {
+  name: string;
+  mode: number;
+  targetPlayerId?: string;
+  position?: Vec3;
+  yaw?: number;
+  pitch?: number;
+}
+
 export interface SandboxFrame {
+  observer?: SandboxObserver | null;
   tick: number;
   tickRate: number;
   /** Match clock in seconds (monotonic within a demo/broadcast). */

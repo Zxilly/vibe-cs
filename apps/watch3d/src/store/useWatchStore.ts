@@ -16,6 +16,8 @@ export interface WatchStoreState {
   cstvUrl: string;
   selectedMapId: string;
   cameraPreset: CameraPreset;
+  directorEnabled: boolean;
+  directorStatus: string | null;
   renderQuality: RenderQuality;
   roofCutEnabled: boolean;
   roofCutZ: number;
@@ -44,6 +46,7 @@ export interface WatchStoreState {
   setCstvUrl: (url: string) => void;
   setSelectedMapId: (mapId: string) => void;
   setCameraPreset: (preset: CameraPreset) => void;
+  setDirectorEnabled: (enabled: boolean) => void;
   setRenderQuality: (quality: RenderQuality) => void;
   setRoofCutEnabled: (enabled: boolean) => void;
   toggleRoofCut: () => void;
@@ -76,6 +79,11 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+function directorStatus(enabled: boolean, frame: SandboxFrame | null) {
+  if (!enabled) return null;
+  return frame?.observer ? `OB: ${frame.observer.name}` : '智能导播';
+}
+
 function defaultRoofZForMap(mapId: string): number {
   return ACTIVE_DUTY_MAPS.find((m) => m.id === mapId)?.defaultRoofCutZ ?? 280;
 }
@@ -86,6 +94,8 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   cstvUrl: CSTV_SOURCE_PRESETS['singapore-a'].url,
   selectedMapId: 'de_mirage',
   cameraPreset: 'sandbox',
+  directorEnabled: false,
+  directorStatus: null,
   renderQuality: 'high',
   roofCutEnabled: true,
   roofCutZ: defaultRoofZForMap('de_mirage'),
@@ -139,8 +149,16 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   setCameraPreset: (cameraPreset) =>
     set((state) => ({
       cameraPreset,
+      directorEnabled: false,
+      directorStatus: null,
       cameraPresetNonce: state.cameraPresetNonce + 1,
     })),
+
+  setDirectorEnabled: (directorEnabled) => set(state => ({
+    directorEnabled,
+    directorStatus: directorStatus(directorEnabled, state.currentFrame),
+    cameraPresetNonce: 0,
+  })),
 
   setRoofCutEnabled: (roofCutEnabled) => set({ roofCutEnabled }),
 
@@ -192,6 +210,7 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   setCurrentFrame: (currentFrame) =>
     set((state) => ({
       currentFrame,
+      directorStatus: directorStatus(state.directorEnabled, currentFrame),
       matchScore: currentFrame ? currentFrame.score : state.matchScore,
     })),
 
@@ -216,7 +235,8 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
     }),
 
   requestCameraReset: () =>
-    set((state) => ({ cameraResetNonce: state.cameraResetNonce + 1 })),
+    set((state) => ({ cameraResetNonce: state.cameraResetNonce + 1, cameraPresetNonce: 0,
+      directorEnabled: false, directorStatus: null })),
 
   requestConnect: () =>
     set((state) => ({

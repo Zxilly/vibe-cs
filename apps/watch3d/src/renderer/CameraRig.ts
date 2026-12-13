@@ -1,8 +1,9 @@
 import { MathUtils, PerspectiveCamera, Spherical, Vector3 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import type { CameraPreset } from '../types/sandbox';
-import { TABLE_WIDTH } from './coords';
-import { SCREEN_CENTER, SCREEN_HEIGHT, SCREEN_WIDTH } from './CurvedStreamScreen';
+import { MAP_WIDTH, type MapTransform } from './coords';
+import { SCREEN_CENTER, SCREEN_DEPTH, SCREEN_HEIGHT, SCREEN_WIDTH } from './CurvedStreamScreen';
+import type { DirectorShot } from './DirectorTracker';
 
 type Framing = 'balanced' | 'stream' | 'sandbox';
 const moveKeys = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'KeyQ', 'KeyE']);
@@ -30,13 +31,14 @@ export class CameraRig {
   private readonly listeners = new AbortController();
   private framing: Framing | null = 'balanced';
   private free = false;
+  private directing = false;
   private previousPhi = 0;
   private initialized = false;
   private verticalFit = 0.86;
 
   get focusDistance() { return this.orbit.radius; }
 
-  constructor(private readonly canvas: HTMLCanvasElement) {
+  constructor(private readonly canvas: HTMLCanvasElement, private readonly onManual: () => void) {
     const controls = this.controls = new OrbitControls(this.goal, canvas);
     controls.minDistance = 0.45;
     controls.maxDistance = 140;
@@ -57,7 +59,10 @@ export class CameraRig {
     }, { signal });
   }
 
-  private interrupt = () => { this.framing = null; };
+  private interrupt = () => {
+    this.framing = null;
+    if (this.directing) this.onManual();
+  };
 
   private keyDown = (event: KeyboardEvent) => {
     if (!this.free || event.ctrlKey || event.altKey || event.metaKey || typing(event.target)) return;
@@ -112,9 +117,37 @@ export class CameraRig {
   }
 
   resetCamera() {
+    this.free = false;
     this.unlock();
     this.keys.clear();
     this.frame('balanced');
+  }
+
+  setDirectorMode(enabled: boolean) {
+    if (this.directing === enabled) return;
+    this.directing = enabled;
+    this.framing = null;
+    this.free = true;
+    this.keys.clear();
+    this.unlock();
+    this.controls.target.copy(this.focus);
+    this.goal.position.copy(this.camera.position);
+    this.previousPhi = this.orbit.phi;
+    this.controls.update();
+  }
+
+  direct(shot: DirectorShot | undefined, transform: MapTransform) {
+    if (!shot) {
+      if (this.framing !== 'sandbox') this.frame('sandbox');
+      return;
+    }
+    this.framing = null;
+    const target = transform.source2ToSandbox(shot.position, this.controls.target);
+    target.y += 36 * transform.scale;
+    // Source yaw zero faces +X; the orbit vector points back toward the viewer.
+    const theta = shot.yaw == null ? this.orbit.theta : MathUtils.degToRad(shot.yaw - 90);
+    const radius = shot.distance * transform.scale / Math.min(1, this.camera.aspect);
+    this.goal.position.setFromSphericalCoords(radius, MathUtils.degToRad(36), theta).add(target);
   }
 
   private frame(framing: Framing) {
@@ -122,14 +155,15 @@ export class CameraRig {
     const target = this.controls.target;
     const stream = framing === 'stream', table = framing === 'sandbox';
     if (stream) target.copy(SCREEN_CENTER);
-    else target.set(0, table ? 0 : 3.65, 0);
-    const phi = halfPi - MathUtils.degToRad(stream ? 0 : table ? 56 : 14);
-    const yaw = table ? 0.19 : 0;
+    else target.set(0, table ? 0.65 : 4.65, table ? 1.1 : 0);
+    const phi = halfPi - MathUtils.degToRad(stream ? 0 : table ? 49 : 18);
+    const yaw = table ? 0.1 : 0;
     const back = new Vector3().setFromSphericalCoords(1, phi, yaw);
     const right = new Vector3().crossVectors(this.camera.up, back).normalize();
     const up = new Vector3().crossVectors(back, right);
     const tan = Math.tan(MathUtils.degToRad(this.camera.fov / 2));
-    // Project the extremes of both layers, allowing space for the overlaid dock.
+    // Frame the playable center, letting decorative outskirts extend under the dock.
+    const extent = MAP_WIDTH * (table ? 0.4 : 0.49);
     let distance = 0;
     const fit = (x: number, y: number, z: number) => {
       const p = new Vector3(x, y, z).sub(target);
@@ -139,8 +173,8 @@ export class CameraRig {
     };
     for (const x of [-1, 1]) {
       for (const y of [-1, 1]) {
-        if (!table) fit(x * SCREEN_WIDTH / 2, SCREEN_CENTER.y + y * SCREEN_HEIGHT / 2, SCREEN_CENTER.z + 1.2);
-        if (!stream) fit(x * TABLE_WIDTH / 2, -0.54, y * TABLE_WIDTH / 2);
+        if (!table) fit(x * SCREEN_WIDTH / 2, SCREEN_CENTER.y + y * SCREEN_HEIGHT / 2, SCREEN_CENTER.z + SCREEN_DEPTH);
+        if (!stream) fit(x * extent, 0, y * extent);
       }
     }
     this.previousPhi = phi;
@@ -171,10 +205,11 @@ export class CameraRig {
       target.add(this.delta);
       this.goal.position.add(this.delta);
     }
-    const alpha = 1 - Math.exp(-dt * (this.framing ? 6 : 16));
+    const alpha = 1 - Math.exp(-dt * (this.directing ? 3.4 : this.framing ? 6 : 16));
     this.focus.lerp(target, alpha);
     const diff = aim.theta - this.orbit.theta;
-    this.orbit.theta += Math.atan2(Math.sin(diff), Math.cos(diff)) * alpha;
+    const turn = Math.atan2(Math.sin(diff), Math.cos(diff)) * alpha;
+    this.orbit.theta += this.directing ? MathUtils.clamp(turn, -dt * 1.4, dt * 1.4) : turn;
     this.orbit.phi = MathUtils.lerp(this.orbit.phi, aim.phi, alpha);
     this.orbit.radius = MathUtils.lerp(this.orbit.radius, aim.radius, alpha);
     this.camera.position.setFromSpherical(this.orbit).add(this.focus);

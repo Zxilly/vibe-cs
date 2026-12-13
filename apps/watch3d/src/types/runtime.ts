@@ -10,6 +10,11 @@ export interface Watch3DRendererHandle {
   setMap(mapId: string): Promise<void> | void;
   setQuality(quality: RenderQuality): void;
   setCameraPreset(preset: CameraPreset): void;
+  setDirectorMode(enabled: boolean): void;
+  readonly isXRSupported: boolean;
+  readonly isXRPresenting: boolean;
+  enterXR(): Promise<void>;
+  exitXR(): Promise<void>;
   resetCamera(): void;
   setRoofCut(enabled: boolean, z: number): void;
   setTacticalVisibility(opts: { showLabels: boolean; showSightlines: boolean }): void;
@@ -18,6 +23,7 @@ export interface Watch3DRendererHandle {
 }
 
 export interface Watch3DStreamControllerHandle {
+  update(nowMs: number): void;
   connectDouyu(roomId: string): Promise<void>;
   connectCstv(url: string): Promise<void>;
   loadLocalDemo(file: File): Promise<void>;
@@ -30,10 +36,17 @@ export interface Watch3DStreamControllerHandle {
   dispose(): void;
 }
 
+export interface RendererEvents {
+  onFrame(nowMs: number): void;
+  onManualCamera(): void;
+  onXRChange(supported: boolean, presenting: boolean): void;
+}
+
 export interface Watch3DRuntimeFactory {
   mountRenderer?: (
     container: HTMLElement,
     videoElement: HTMLVideoElement,
+    events: RendererEvents,
   ) => Watch3DRendererHandle;
   createStreamController?: (
     videoElement: HTMLVideoElement,

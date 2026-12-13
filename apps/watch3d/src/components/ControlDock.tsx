@@ -2,6 +2,7 @@ import { useState } from 'react';
 import {
   Clock,
   Eye,
+  RectangleGoggles,
   Layers,
   Lock,
   Pause,
@@ -35,7 +36,13 @@ const QUALITY: ReadonlyArray<[RenderQuality, string]> = [
 
 type PopoverKind = 'delay' | 'display' | 'volume' | null;
 
-export function ControlDock() {
+interface ControlDockProps {
+  xr: { supported: boolean; presenting: boolean };
+  xrPending: boolean;
+  onToggleXR: () => void;
+}
+
+export function ControlDock({ xr, xrPending, onToggleXR }: ControlDockProps) {
   const [popover, setPopover] = useState<PopoverKind>(null);
 
   const isPlaying = useWatchStore((s) => s.isPlaying);
@@ -45,6 +52,10 @@ export function ControlDock() {
   const matchScore = useWatchStore((s) => s.matchScore);
   const cameraPreset = useWatchStore((s) => s.cameraPreset);
   const cameraPresetNonce = useWatchStore((s) => s.cameraPresetNonce);
+  const directorEnabled = useWatchStore(s => s.directorEnabled);
+  const directorStatus = useWatchStore(s => s.directorStatus);
+  const setDirectorEnabled = useWatchStore(s => s.setDirectorEnabled);
+  const vrTitle = xr.presenting ? '退出 VR' : xr.supported ? '进入 VR' : '当前浏览器/设备不支持 WebXR';
   const showLabels = useWatchStore((s) => s.showLabels);
   const showSightlines = useWatchStore((s) => s.showSightlines);
   const roofCutEnabled = useWatchStore((s) => s.roofCutEnabled);
@@ -69,7 +80,7 @@ export function ControlDock() {
     setPopover((current) => (current === kind ? null : kind));
 
   return (
-    <footer className="pointer-events-none fixed bottom-6 left-4 right-4 z-30 flex flex-col items-center gap-2.5">
+    <footer className="pointer-events-none fixed bottom-6 inset-x-2 md:inset-x-4 z-30 flex flex-col items-center gap-2.5">
       {/* Contextual YouTube-VR style floating popover above the transport pill */}
       {popover === 'delay' && (
         <div className="pointer-events-auto watch3d-popover flex items-center gap-2.5 rounded-full px-4 py-2 text-xs text-white/85">
@@ -201,26 +212,26 @@ export function ControlDock() {
       )}
 
       {/* Single ultra-clean YouTube VR spatial transport pill */}
-      <div className="pointer-events-auto watch3d-glass flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap text-white/85 md:rounded-full">
+      <div className="pointer-events-auto watch3d-glass flex max-w-full flex-wrap items-center justify-center gap-1.5 rounded-2xl px-2.5 py-1.5 text-xs whitespace-nowrap text-white/85 md:rounded-full max-md:w-full max-md:max-w-[400px] max-md:gap-x-0.5 max-md:px-1.5">
         {/* Play / Pause */}
         <button
           type="button"
           onClick={togglePlaying}
           aria-label={isPlaying ? '暂停' : '播放'}
-          className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-white hover:bg-white/90 text-black transition-colors cursor-pointer shrink-0"
+          className="inline-flex max-md:-order-2 h-8 w-8 items-center justify-center rounded-full bg-white hover:bg-white/90 text-black transition-colors cursor-pointer shrink-0"
         >
           {isPlaying ? <Pause className="h-3.5 w-3.5 fill-current" /> : <Play className="h-3.5 w-3.5 fill-current ml-0.5" />}
         </button>
 
         {/* Minimal inline match score */}
-        <div className="flex items-center gap-2 px-2.5 font-mono text-[12px] tabular-nums">
-          <span className="inline-flex items-center gap-1.5 text-white/85">
+        <div className="flex items-center justify-center gap-2 px-2.5 font-mono text-[12px] tabular-nums max-md:-order-2 max-md:basis-[calc(100%-112px)] max-md:min-w-0 max-md:gap-1 max-md:px-1">
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-white/85">
             <span className="h-1.5 w-1.5 rounded-full bg-sky-400" />
             <span className="max-w-24 truncate font-sans font-medium">{matchScore.ctName}</span>
             <span className="font-semibold text-white">{matchScore.ctScore}</span>
           </span>
           <span className="text-white/30">:</span>
-          <span className="inline-flex items-center gap-1.5 text-white/85">
+          <span className="inline-flex min-w-0 items-center gap-1.5 text-white/85">
             <span className="font-semibold text-white">{matchScore.tScore}</span>
             <span className="max-w-24 truncate font-sans font-medium">{matchScore.tName}</span>
             <span className="h-1.5 w-1.5 rounded-full bg-amber-400" />
@@ -234,10 +245,10 @@ export function ControlDock() {
           </span>
         </div>
 
-        <span className="h-4 w-px bg-white/10" />
+        <span className="h-4 w-px bg-white/10 max-md:hidden" />
 
         {/* View Presets */}
-        <div className="flex items-center gap-0.5 rounded-full bg-white/5 p-0.5">
+        <div className="flex items-center gap-0.5 rounded-full bg-white/5 p-0.5 min-[360px]:max-md:[&>button]:px-2 max-[360px]:[&>button]:px-1">
           {CAMERA_PRESETS.map(({ id, label }) => {
             const active = cameraPresetNonce > 0 && cameraPreset === id;
             return (
@@ -253,16 +264,43 @@ export function ControlDock() {
               </button>
             );
           })}
+          <button
+            type="button"
+            aria-pressed={directorEnabled}
+            title={directorStatus?.replace(/^OB: /, '真实导播: ') ?? '导播'}
+            onClick={() => setDirectorEnabled(!directorEnabled)}
+            className={`rounded-full px-3 py-1 text-[12px] transition-colors cursor-pointer ${
+              directorEnabled ? 'bg-white/16 text-white font-medium' : 'text-white/55 hover:text-white'
+            }`}
+          >
+            导播
+          </button>
         </div>
 
-        <span className="h-4 w-px bg-white/10" />
+        <span title={vrTitle}>
+          <button
+            type="button"
+            aria-label={xr.presenting ? '退出 VR' : '进入 VR'}
+            title={vrTitle}
+            aria-pressed={xr.presenting}
+            disabled={xrPending || (!xr.supported && !xr.presenting)}
+            onClick={onToggleXR}
+            className={`inline-flex h-8 items-center gap-1 rounded-full px-2 max-md:px-1 text-[11px] font-medium transition-colors cursor-pointer disabled:pointer-events-none disabled:opacity-45 ${
+              xr.presenting ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
+            }`}
+          >
+            <RectangleGoggles className="h-4 w-4" /> VR
+          </button>
+        </span>
+
+        <span className="h-4 w-px bg-white/10 max-md:hidden" />
 
         {/* Delay / Sync Popover Trigger */}
         <button
           type="button"
           onClick={() => togglePopover('delay')}
           aria-label="时移延迟与对齐"
-          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1.5 font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
+          className={`inline-flex max-md:-order-1 items-center gap-1.5 rounded-full px-2.5 py-1.5 font-mono text-[11px] tabular-nums transition-colors cursor-pointer ${
             popover === 'delay' ? 'bg-white/16 text-white' : 'text-white/65 hover:text-white hover:bg-white/8'
           }`}
         >

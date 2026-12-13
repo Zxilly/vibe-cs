@@ -1,10 +1,11 @@
 import { DemoReader, EntityMode, TeamNumber, entityIdFromHandle, type Player } from 'cs2parser/browser';
 import type {
   GrenadeType, MatchScore, SandboxBomb, SandboxFrame, SandboxGrenade, SandboxInferno,
-  SandboxKillEvent, SandboxPlayer, SandboxSmoke, SandboxTracer, TeamSide, Vec3,
+  SandboxKillEvent, SandboxObserver, SandboxPlayer, SandboxSmoke, SandboxTracer, TeamSide, Vec3,
 } from '../types/sandbox';
 
-type Reader = DemoReader<typeof EntityMode.GAMEPLAY>;
+const entities = EntityMode.gameplayWith(['CCSObserverPawn']);
+type Reader = DemoReader<typeof entities>;
 const types = new Map<string, GrenadeType>([
   ['CSmokeGrenadeProjectile', 'smoke'], ['CHEGrenadeProjectile', 'he'],
   ['CFlashbangProjectile', 'flash'], ['CMolotovProjectile', 'molotov'], ['CDecoyProjectile', 'decoy'],
@@ -21,6 +22,30 @@ function origin(name: string, props: Record<string, unknown>): Vec3 {
   const axis = (key: string) => Number(props[`${prefix}m_cell${key}`] ?? 0) * 512 - 16384
     + Number(props[`${prefix}m_vec${key}`] ?? 0);
   return { x: axis('X'), y: axis('Y'), z: axis('Z') };
+}
+
+function readObserver(parser: Reader, controllers: Player[], players: SandboxPlayer[]): SandboxObserver | null {
+  for (const p of controllers) {
+    if (p.teamNumber !== TeamNumber.Spectators || p.isHLTV || p.isBot) continue;
+    const handle = p.entity?.properties['CCSPlayerController.m_hObserverPawn'];
+    const id = entityIdFromHandle(handle ?? -1);
+    if (id == null) continue;
+    const props = parser.getEntity(id, 'CCSObserverPawn');
+    if (!props) continue;
+    const mode = props['CCSObserverPawn.CCSObserver_ObserverServices.m_iObserverMode'];
+    if (mode !== 2 && mode !== 3 && mode !== 4) continue;
+    const target = entityIdFromHandle(props['CCSObserverPawn.CCSObserver_ObserverServices.m_hObserverTarget'] ?? -1);
+    const controller = target == null ? undefined : controllers.find(c => c.pawnEntityId === target);
+    const targetPlayerId = controller && players.find(player => player.slot === controller.userSlot)?.id;
+    const rotation = props['CCSObserverPawn.CBodyComponentBaseAnimGraph.m_skeletonInstance.m_angRotation'];
+    const position = props['CCSObserverPawn.CBodyComponentBaseAnimGraph.m_skeletonInstance.m_vecOrigin.m_cellX'] != null
+      && props['CCSObserverPawn.CBodyComponentBaseAnimGraph.m_skeletonInstance.m_vecOrigin.m_cellY'] != null
+      && props['CCSObserverPawn.CBodyComponentBaseAnimGraph.m_skeletonInstance.m_vecOrigin.m_cellZ'] != null
+      ? origin('CCSObserverPawn', props) : undefined;
+    if (mode === 4 ? !position : !targetPlayerId) continue;
+    return { name: p.name, mode, targetPlayerId, position, pitch: rotation?.[0], yaw: rotation?.[1] };
+  }
+  return null;
 }
 
 function score(parser: Reader, mapName: string | undefined, now: number, bomb: SandboxBomb | null): MatchScore {
@@ -67,7 +92,7 @@ function readBomb(parser: Reader, players: SandboxPlayer[], tick: number, rate: 
 }
 
 export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
-  const parser = new DemoReader({ entities: EntityMode.GAMEPLAY });
+  const parser = new DemoReader({ entities });
   let map: string | undefined;
   let rate = 64;
   let epoch = 0;
@@ -140,7 +165,8 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
     if (tick < 0) return;
     const now = (serverTick ?? tick) / rate;
     const players: SandboxPlayer[] = [];
-    for (const p of parser.playerControllers) {
+    const controllers = parser.playerControllers;
+    for (const p of controllers) {
       const team = side(p);
       if (!team || p.isHLTV) continue;
       const pawn = p.pawn;
@@ -204,6 +230,7 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
     traces = traces.filter(t => tick - t.tick < t.ttlSec * rate);
     emit({ tick, tickRate: rate, matchTimeSec: tick / rate,
       serverTimeMs: epoch ? epoch + 1000 * tick / rate : now * 1000,
+      observer: readObserver(parser, controllers, players),
       players, grenades, smokes, infernos, bomb, killFeed: kills.slice(),
       tracers: traces.map(t => ({ ...t, ttlSec: t.ttlSec - (tick - t.tick) / rate })),
       score: score(parser, map, now, bomb) });

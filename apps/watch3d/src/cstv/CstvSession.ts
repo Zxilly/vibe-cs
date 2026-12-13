@@ -121,7 +121,7 @@ export class CstvSession {
   dispose() {
     const parser = this.parser;
     this.parser = undefined;
-    parser?.cancel();
+    if (parser && !parser.hasEnded) parser.cancel();
     this.timeline.clear();
     this.ended = false;
   }

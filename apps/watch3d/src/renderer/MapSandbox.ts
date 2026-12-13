@@ -9,8 +9,8 @@ import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import type { MapLighting, MapManifest, MapManifestEntry, RenderQuality, Vec3Tuple } from '../types/sandbox';
 import { MapEffects, type Water, waterShader, waterUniforms } from './MapEffects';
-import { TIERS } from './quality';
-import { MapTransform } from './coords';
+import { TIERS, TRANSLUCENT_LAYER } from './quality';
+import { MAP_WIDTH, MapTransform } from './coords';
 import { disposeTree, materialsOf } from './resources';
 import { createPlaceholder } from './tabletop';
 
@@ -355,13 +355,13 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
   const pMax = entry?.playableBoundsMax ?? entry?.boundsMax;
   const minPt = pMin
     ? transform.source2ToSandbox({ x: pMin[0], y: pMin[1], z: pMin[2] })
-    : new Vector3(-5.1, 0.02, -5.1);
+    : new Vector3(-MAP_WIDTH / 2, 0.02, -MAP_WIDTH / 2);
   const maxPt = pMax
     ? transform.source2ToSandbox({ x: pMax[0], y: pMax[1], z: pMax[2] })
-    : new Vector3(5.1, 0.02, 5.1);
+    : new Vector3(MAP_WIDTH / 2, 0.02, MAP_WIDTH / 2);
 
-  const width = Math.min(11.3, Math.max(4.5, Math.abs(maxPt.x - minPt.x) + 0.9));
-  const depth = Math.min(11.3, Math.max(4.5, Math.abs(maxPt.z - minPt.z) + 0.9));
+  const width = Math.min(MAP_WIDTH - 0.1, Math.max(4.5, Math.abs(maxPt.x - minPt.x) + 0.9));
+  const depth = Math.min(MAP_WIDTH - 0.1, Math.max(4.5, Math.abs(maxPt.z - minPt.z) + 0.9));
   const cx = (minPt.x + maxPt.x) * 0.5;
   const cz = (minPt.z + maxPt.z) * 0.5;
   const topY = Math.max(0.02, Math.min(minPt.y, maxPt.y) + 0.03);
@@ -634,7 +634,7 @@ export class MapSandbox {
         }
         node.customDepthMaterial = depth;
         if (surface.water) {
-          node.layers.set(1);
+          node.layers.set(TRANSLUCENT_LAYER);
           node.castShadow = false;
           this.effects.hasWater = true;
         }

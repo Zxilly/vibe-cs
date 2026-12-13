@@ -9,6 +9,15 @@ export type TeamSide = 'CT' | 'T';
 export type CameraPreset = 'stream' | 'sandbox' | 'free';
 export type RenderQuality = 'low' | 'medium' | 'high' | 'ultra';
 
+export interface MapLoadProgress {
+  mapId: string;
+  mapName: string;
+  phase: 'manifest' | 'downloading' | 'decoding' | 'detail';
+  loadedBytes: number;
+  totalBytes: number;
+  percent: number;
+}
+
 export type CstvSourcePreset = 'singapore-a' | 'singapore-b' | 'custom' | 'demo';
 
 export type RoundPhase =
@@ -227,6 +236,8 @@ export interface MapManifestEntry {
   defaultRoofCutZ: number;
   floors: MapManifestFloor[];
   radarPos?: MapManifestRadarPos;
+  navMaskUrl?: string;
+  navMaskBounds?: [number, number, number, number, number, number];
 }
 
 export interface MapManifest {

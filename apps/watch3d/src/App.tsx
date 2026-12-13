@@ -37,7 +37,6 @@ export function App({ runtime }: AppProps) {
   const roofCutZ = useWatchStore((s) => s.roofCutZ);
   const showLabels = useWatchStore((s) => s.showLabels);
   const showSightlines = useWatchStore((s) => s.showSightlines);
-  const currentFrame = useWatchStore((s) => s.currentFrame);
   const isPlaying = useWatchStore((s) => s.isPlaying);
   const volume = useWatchStore((s) => s.volume);
   const isMuted = useWatchStore((s) => s.isMuted);
@@ -73,13 +72,16 @@ export function App({ runtime }: AppProps) {
         onFrame: now => streamRef.current?.update(now),
         onManualCamera: () => useWatchStore.getState().setDirectorEnabled(false),
         onXRChange: (supported, presenting) => setXR({ supported, presenting }),
+        onMapLoadProgress: (progress) => useWatchStore.getState().setMapLoadProgress(progress),
       });
       rendererRef.current = handle;
       setRendererMounted(true);
     }
 
     if (runtime?.createStreamController) {
-      streamRef.current = runtime.createStreamController(video);
+      streamRef.current = runtime.createStreamController(video, (frame) => {
+        rendererRef.current?.pushFrame(frame);
+      });
     }
 
     return () => {
@@ -123,10 +125,6 @@ export function App({ runtime }: AppProps) {
   useEffect(() => {
     rendererRef.current?.setTacticalVisibility({ showLabels, showSightlines });
   }, [showLabels, showSightlines, rendererMounted]);
-
-  useEffect(() => {
-    rendererRef.current?.pushFrame(currentFrame);
-  }, [currentFrame, rendererMounted]);
 
   // Sync playback & audio controls into stream controller / video element
   useEffect(() => {

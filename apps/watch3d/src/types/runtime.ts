@@ -1,4 +1,4 @@
-import type { CameraPreset, RenderQuality, SandboxFrame } from './sandbox';
+import type { CameraPreset, MapLoadProgress, RenderQuality, SandboxFrame } from './sandbox';
 
 /**
  * Clean wiring contract between the Watch3D UI shell and the downstream
@@ -40,6 +40,7 @@ export interface RendererEvents {
   onFrame(nowMs: number): void;
   onManualCamera(): void;
   onXRChange(supported: boolean, presenting: boolean): void;
+  onMapLoadProgress?: (progress: MapLoadProgress | null) => void;
 }
 
 export interface Watch3DRuntimeFactory {
@@ -50,5 +51,6 @@ export interface Watch3DRuntimeFactory {
   ) => Watch3DRendererHandle;
   createStreamController?: (
     videoElement: HTMLVideoElement,
+    onSandboxFrame?: (frame: SandboxFrame | null) => void,
   ) => Watch3DStreamControllerHandle;
 }

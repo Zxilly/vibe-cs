@@ -56,7 +56,10 @@ declare global {
   }
 }
 
-export const BRIDGE_USERSCRIPT_PATH = '/watch3d-bridge.user.js';
+export const BRIDGE_USERSCRIPT_PATH =
+  import.meta.env.VITE_MAP_ASSET_BASE_URL
+    ? `${import.meta.env.VITE_MAP_ASSET_BASE_URL.replace(/\/$/, '')}/watch3d-bridge.user.js`
+    : '/watch3d-bridge.user.js';
 
 export function getWatch3DBridge(): Watch3DBridge | null {
   if (typeof window === 'undefined') {

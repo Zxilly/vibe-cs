@@ -5,6 +5,7 @@ import {
   INITIAL_MATCH_SCORE,
   type CameraPreset,
   type CstvSourcePreset,
+  type MapLoadProgress,
   type MatchScore,
   type RenderQuality,
   type SandboxFrame,
@@ -35,6 +36,7 @@ export interface WatchStoreState {
   currentFrame: SandboxFrame | null;
   statusMessage: string;
   errorMessage: string | null;
+  mapLoadProgress: MapLoadProgress | null;
   localDemoFile: File | null;
   localVideoFile: File | null;
   cameraPresetNonce: number;
@@ -66,6 +68,7 @@ export interface WatchStoreState {
   setCurrentFrame: (frame: SandboxFrame | null) => void;
   setStatusMessage: (message: string) => void;
   setErrorMessage: (message: string | null) => void;
+  setMapLoadProgress: (progress: MapLoadProgress | null) => void;
   setLocalDemoFile: (file: File | null) => void;
   setLocalVideoFile: (file: File | null) => void;
   requestCameraReset: () => void;
@@ -96,7 +99,7 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   cameraPreset: 'sandbox',
   directorEnabled: false,
   directorStatus: null,
-  renderQuality: 'high',
+  renderQuality: 'medium',
   roofCutEnabled: true,
   roofCutZ: defaultRoofZForMap('de_mirage'),
   showLabels: true,
@@ -113,6 +116,7 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   currentFrame: null,
   statusMessage: '就绪 — 选择直播间或 CSTV 源开始 3D 沙盒观赛',
   errorMessage: null,
+  mapLoadProgress: null,
   localDemoFile: null,
   localVideoFile: null,
   cameraPresetNonce: 0,
@@ -217,6 +221,8 @@ export const useWatchStore = create<WatchStoreState>((set) => ({
   setStatusMessage: (statusMessage) => set({ statusMessage }),
 
   setErrorMessage: (errorMessage) => set({ errorMessage }),
+
+  setMapLoadProgress: (mapLoadProgress) => set({ mapLoadProgress }),
 
   setLocalDemoFile: (localDemoFile) =>
     set({

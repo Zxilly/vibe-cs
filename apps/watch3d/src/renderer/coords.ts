@@ -21,6 +21,7 @@ export class MapTransform {
   readonly scale: number;
   readonly mapMatrix: Matrix4;
   private readonly sourceMatrix: Matrix4;
+  private readonly inverseSourceMatrix: Matrix4;
 
   constructor(readonly bounds: Box3, sourceZUp: boolean, unitsPerSourceUnit = 1) {
     const box = sourceZUp ? bounds.clone().applyMatrix4(sourceBasis) : bounds;
@@ -36,9 +37,14 @@ export class MapTransform {
     this.scale = fit * unitsPerSourceUnit;
     this.sourceMatrix = normalization.clone().multiply(sourceBasis)
       .scale(new Vector3().setScalar(unitsPerSourceUnit));
+    this.inverseSourceMatrix = this.sourceMatrix.clone().invert();
   }
 
   source2ToSandbox({ x, y, z }: Vec3, out = new Vector3()): Vector3 {
     return out.set(x, y, z).applyMatrix4(this.sourceMatrix);
+  }
+
+  sandboxToSource2(pos: Vector3, out = new Vector3()): Vector3 {
+    return out.copy(pos).applyMatrix4(this.inverseSourceMatrix);
   }
 }

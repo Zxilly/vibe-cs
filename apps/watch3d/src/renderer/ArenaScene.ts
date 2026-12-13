@@ -25,7 +25,7 @@ export class ArenaScene implements Watch3DRendererHandle {
   private readonly fill = new HemisphereLight();
   private readonly post: MapPostPass;
   private readonly bed = new CopyPass();
-  private quality: RenderQuality = 'high';
+  private quality: RenderQuality = 'medium';
   private lighting?: MapLighting;
   private readonly composer: EffectComposer;
   private readonly rig: CameraRig;
@@ -35,7 +35,7 @@ export class ArenaScene implements Watch3DRendererHandle {
   private frame: SandboxFrame | null = null;
   private shot?: DirectorShot;
   private readonly screen = new CurvedStreamScreen();
-  private readonly sandbox = new MapSandbox();
+  private readonly sandbox: MapSandbox;
   private readonly tactical = new TacticalOverlay();
   private readonly stage = document.createElement('div');
   private readonly observer: ResizeObserver;
@@ -43,6 +43,7 @@ export class ArenaScene implements Watch3DRendererHandle {
   private disposed = false;
 
   constructor(container: HTMLElement, video: HTMLVideoElement, events: RendererEvents) {
+    this.sandbox = new MapSandbox(events.onMapLoadProgress);
     const { renderer, scene, key, stage } = this;
     this.rig = new CameraRig(renderer.domElement, () => {
       this.setDirectorMode(false);
@@ -151,6 +152,7 @@ export class ArenaScene implements Watch3DRendererHandle {
         if (this.directing) this.rig.direct(this.shot, this.sandbox.mapTransform);
         this.rig.update(dt);
       }
+      this.sandbox.setCameraPosition(immersive ? this.xr.camera.position : this.rig.camera.position);
       this.screen.update(time);
       if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
       this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
@@ -249,10 +251,6 @@ export class ArenaScene implements Watch3DRendererHandle {
     this.tactical.pushFrame(frame);
     this.sandbox.effects.pushFrame(frame);
     this.post.pushFrame(frame);
-    // Static maps only need another shadow pass on map/roof changes or actor removal.
-    const moving = !!frame?.players.some((player) => player.alive);
-    if (this.key.shadow.autoUpdate && !moving) this.key.shadow.needsUpdate = true;
-    this.key.shadow.autoUpdate = moving;
   }
 
   dispose() {

@@ -1,128 +1,136 @@
-import {
-  BroadcastFetchError, HttpBroadcastReader, createDefaultFetcher, type BroadcastFetcher,
-} from 'cs2parser/browser';
 import { getWatch3DBridge } from '../types/bridge';
+import type { SandboxFrame } from '../types/sandbox';
 import { FrameTimeline } from './FrameTimeline';
-import { createFrameReader } from './decodeFrames';
 
-export function broadcastFetcher(input: string): BroadcastFetcher {
-  const base = new URL(input.trim());
-  if (!['http:', 'https:'].includes(base.protocol)) throw new Error('Invalid CSTV URL');
-  if (!base.pathname.endsWith('/')) base.pathname += '/';
-  const url = (path: string) => {
-    const target = new URL(path.replace(/^\/+/, ''), base);
-    if (target.origin !== base.origin) throw new Error('Invalid CSTV fragment URL');
-    target.search = base.search;
-    return target.href;
-  };
-  const native = createDefaultFetcher(base.origin);
-  const bridge = getWatch3DBridge();
-  if (!bridge) return {
-    json: (path, signal) => native.json(url(path), signal),
-    bytes: (path, signal) => native.bytes(url(path), signal),
-  };
-  async function read(path: string, signal: AbortSignal | undefined, binary: boolean) {
-    signal?.throwIfAborted();
-    try {
-      const data = await (binary ? bridge!.fetchBinary(url(path)) : bridge!.fetchText(url(path)));
-      signal?.throwIfAborted();
-      return data;
-    } catch (cause) {
-      const status = (cause as { status?: number })?.status;
-      if (status) throw new BroadcastFetchError(`HTTP ${status} for ${path}`, status, path);
-      throw cause;
-    }
-  }
-  return {
-    async json<T>(path: string, signal?: AbortSignal) {
-      return JSON.parse(await read(path, signal, false) as string) as T;
-    },
-    async bytes(path, signal) {
-      try {
-        return { ok: true, data: new Uint8Array(await read(path, signal, true) as ArrayBuffer) };
-      } catch (error) {
-        if (error instanceof BroadcastFetchError && [404, 405].includes(error.status)) {
-          return { ok: false, status: error.status };
-        }
-        throw error;
-      }
-    },
-  };
-}
+type WorkerEvent =
+  | { type: 'ready'; sessionId: number }
+  | { type: 'frames'; sessionId: number; frames: SandboxFrame[] }
+  | { type: 'ended'; sessionId: number; error?: string }
+  | { type: 'error'; sessionId: number; error: string }
+  | { type: 'fetch'; requestId: number; url: string; binary: boolean };
 
 export class CstvSession {
   readonly timeline = new FrameTimeline();
   live = false;
   ended = false;
-  private playhead = 0;
-  private parser?: ReturnType<typeof createFrameReader>;
+  private sessionId = 0;
+  private worker?: Worker;
+  private readyResolve?: () => void;
+  private readyReject?: (error: Error) => void;
   private readonly report: (error?: unknown) => void;
 
-  constructor(report: (error?: unknown) => void = () => {}) { this.report = report; }
+  constructor(report: (error?: unknown) => void = () => {}) {
+    this.report = report;
+  }
 
-  async connect(url: string) {
+  private ensureWorker(): Worker {
+    if (this.worker) return this.worker;
+    const worker = new Worker(new URL('./cstv.worker.ts', import.meta.url), { type: 'module' });
+    worker.onmessage = (event: MessageEvent<WorkerEvent>) => {
+      const msg = event.data;
+      if (msg.type === 'fetch') {
+        void this.handleBridgeFetch(worker, msg.requestId, msg.url, msg.binary);
+        return;
+      }
+      if (msg.sessionId !== this.sessionId) return;
+      if (msg.type === 'frames') {
+        for (const frame of msg.frames) this.timeline.push(frame);
+        return;
+      }
+      if (msg.type === 'ready') {
+        const resolve = this.readyResolve;
+        this.readyResolve = undefined;
+        this.readyReject = undefined;
+        resolve?.();
+        return;
+      }
+      if (msg.type === 'error') {
+        this.ended = true;
+        const reject = this.readyReject;
+        this.readyResolve = undefined;
+        this.readyReject = undefined;
+        if (reject) reject(new Error(msg.error));
+        else this.report(new Error(msg.error));
+        return;
+      }
+      if (msg.type === 'ended') {
+        this.ended = true;
+        this.report(msg.error ? new Error(msg.error) : undefined);
+      }
+    };
+    worker.onerror = (event) => {
+      this.ended = true;
+      const err = new Error(event.message || 'CSTV worker error');
+      const reject = this.readyReject;
+      this.readyResolve = undefined;
+      this.readyReject = undefined;
+      if (reject) reject(err);
+      else this.report(err);
+    };
+    this.worker = worker;
+    return worker;
+  }
+
+  private async handleBridgeFetch(worker: Worker, requestId: number, url: string, binary: boolean) {
+    const bridge = getWatch3DBridge();
+    if (!bridge) {
+      worker.postMessage({ type: 'fetchResult', requestId, ok: false, error: 'Watch3D Bridge is not installed' });
+      return;
+    }
+    try {
+      if (binary) {
+        const buffer = await bridge.fetchBinary(url);
+        worker.postMessage({ type: 'fetchResult', requestId, ok: true, buffer }, [buffer]);
+      } else {
+        const text = await bridge.fetchText(url);
+        worker.postMessage({ type: 'fetchResult', requestId, ok: true, text });
+      }
+    } catch (cause) {
+      const status = (cause as { status?: number })?.status;
+      const error = cause instanceof Error ? cause.message : String(cause);
+      worker.postMessage({ type: 'fetchResult', requestId, ok: false, status, error });
+    }
+  }
+
+  connect(url: string): Promise<void> {
     this.dispose();
     this.live = true;
-    const parser = createFrameReader(frame => this.timeline.push(frame));
-    this.parser = parser;
-    const reader = new HttpBroadcastReader(parser, url, { fetcher: broadcastFetcher(url) });
-    const result = await reader.start();
-    if (this.parser !== parser) return;
-    if (result.status !== 'ready') throw new Error(`CSTV: ${result.status}`);
-    void reader.run().then(outcome => {
-      if (this.parser !== parser) return;
-      this.ended = true;
-      this.report(outcome.status === 'timeout' ? new Error('CSTV relay timed out') : undefined);
-    }, error => {
-      if (this.parser === parser) { this.ended = true; this.report(error); }
+    const id = ++this.sessionId;
+    const worker = this.ensureWorker();
+    const useBridge = Boolean(getWatch3DBridge());
+    return new Promise((resolve, reject) => {
+      this.readyResolve = resolve;
+      this.readyReject = reject;
+      worker.postMessage({ type: 'connect', sessionId: id, url, useBridge });
     });
   }
 
   loadLocalDemo(file: File): Promise<void> {
     this.dispose();
     this.live = false;
-    this.playhead = 0;
+    const id = ++this.sessionId;
+    const worker = this.ensureWorker();
     return new Promise((resolve, reject) => {
-      const parser = createFrameReader(frame => {
-        if (this.parser !== parser) return;
-        if (!this.timeline.length) {
-          this.playhead = frame.matchTimeSec;
-          resolve();
-        }
-        this.timeline.push(frame);
-        // Backpressure at tick boundaries keeps a long demo's opening playable.
-        if (frame.matchTimeSec >= this.playhead + 12) void parser.pause().catch(() => {});
-      });
-      this.parser = parser;
-      const fail = (error: unknown) => {
-        if (this.parser !== parser) return resolve();
-        this.ended = true;
-        if (this.timeline.length) this.report(error);
-        else reject(error);
-      };
-      void parser.parseDemo(file).then(outcome => {
-        if (this.parser !== parser) return resolve();
-        if (outcome.status !== 'complete' || !this.timeline.length) {
-          return fail(new Error(`Demo: ${this.timeline.length ? outcome.status : 'no frames'}`));
-        }
-        this.ended = true;
-        this.report();
-      }, fail);
+      this.readyResolve = resolve;
+      this.readyReject = reject;
+      worker.postMessage({ type: 'demo', sessionId: id, file });
     });
   }
 
   advance(time: number) {
-    this.playhead = time;
-    if (!this.live && this.parser?.isPaused && (this.timeline.last?.matchTimeSec ?? 0) < time + 5) {
-      this.parser.resume();
+    if (!this.live && this.worker && (this.timeline.last?.matchTimeSec ?? 0) < time + 5) {
+      this.worker.postMessage({ type: 'resume', sessionId: this.sessionId, playhead: time });
     }
   }
 
   dispose() {
-    const parser = this.parser;
-    this.parser = undefined;
-    if (parser && !parser.hasEnded) parser.cancel();
-    this.timeline.clear();
+    if (this.worker) {
+      this.worker.postMessage({ type: 'dispose', sessionId: this.sessionId });
+    }
+    this.sessionId++;
+    this.readyResolve = undefined;
+    this.readyReject = undefined;
     this.ended = false;
+    this.timeline.clear();
   }
 }

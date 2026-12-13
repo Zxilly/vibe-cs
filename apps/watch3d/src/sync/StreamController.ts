@@ -2,10 +2,13 @@ import { CstvSession } from '../cstv/CstvSession';
 import { DouyuPlayer } from '../player/DouyuPlayer';
 import { useWatchStore } from '../store/useWatchStore';
 import type { Watch3DStreamControllerHandle } from '../types/runtime';
-import { ACTIVE_DUTY_MAPS } from '../types/sandbox';
+import { ACTIVE_DUTY_MAPS, type SandboxFrame } from '../types/sandbox';
 import { SyncEngine } from './SyncEngine';
 
-export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DStreamControllerHandle {
+export function createWatch3DStreamController(
+  video: HTMLVideoElement,
+  onSandboxFrame?: (frame: SandboxFrame | null) => void,
+): Watch3DStreamControllerHandle {
   const store = useWatchStore.getState;
   const sync = new SyncEngine();
   sync.delaySec = store().videoDelaySec;
@@ -14,6 +17,8 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
   let playing = store().isPlaying;
   let videoId = 0, sessionId = 0;
   let started = false, adjust = true;
+  let lastFrame: SandboxFrame | null = null;
+  let lastUiSyncMs = 0;
 
   function report(error: unknown) {
     store().setErrorMessage(error instanceof Error ? error.message : String(error));
@@ -48,8 +53,10 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
       } else pauseVideo();
     }
     const frame = sync.frame(session, now, playing, player.active ? video : undefined);
-    if (frame !== store().currentFrame) {
-      store().setCurrentFrame(frame);
+    if (frame !== lastFrame) {
+      const prev = lastFrame;
+      lastFrame = frame;
+      onSandboxFrame?.(frame);
       const mapName = frame?.score.mapName?.trim().toLowerCase();
       if (
         mapName
@@ -57,6 +64,18 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
         && ACTIVE_DUTY_MAPS.some((entry) => entry.id === mapName)
       ) {
         store().setSelectedMapId(mapName);
+      }
+      const importantChange = !frame || !prev
+        || frame.score.ctScore !== prev.score.ctScore
+        || frame.score.tScore !== prev.score.tScore
+        || frame.score.roundNumber !== prev.score.roundNumber
+        || frame.score.roundPhase !== prev.score.roundPhase
+        || frame.observer?.name !== prev.observer?.name
+        || frame.observer?.targetPlayerId !== prev.observer?.targetPlayerId
+        || (frame.killFeed?.length ?? 0) !== (prev.killFeed?.length ?? 0);
+      if (importantChange || now - lastUiSyncMs >= 250) {
+        lastUiSyncMs = now;
+        store().setCurrentFrame(frame);
       }
     }
   }
@@ -71,6 +90,8 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
   async function loadFrames(source: string | File) {
     const id = ++sessionId;
     sync.resetFrames();
+    lastFrame = null;
+    onSandboxFrame?.(null);
     store().setCurrentFrame(null);
     try {
       if (typeof source === 'string') await session.connect(source);
@@ -124,6 +145,8 @@ export function createWatch3DStreamController(video: HTMLVideoElement): Watch3DS
     dispose() {
       videoId++;
       sessionId++;
+      lastFrame = null;
+      onSandboxFrame?.(null);
       player.dispose();
       session.dispose();
       store().setCurrentFrame(null);

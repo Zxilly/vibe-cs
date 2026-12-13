@@ -197,8 +197,12 @@ export function createFrameReader(emit: (frame: SandboxFrame) => void): Reader {
     const smokes: SandboxSmoke[] = [];
     for (const [index, g] of projectiles) {
       const entity = parser.entities[index];
+      if (!entity || !entity.className) {
+        projectiles.delete(index);
+        continue;
+      }
       const name = entity.className;
-      const props: Record<string, unknown> = entity.properties;
+      const props: Record<string, unknown> = entity.properties ?? {};
       const handle = entityIdFromHandle(Number(props[`${name}.m_hThrower`] ?? -1));
       const owner = handle == null ? null : parser.getPawn(handle)?.controller;
       const smoke = parser.getEntity(index, 'CSmokeGrenadeProjectile');

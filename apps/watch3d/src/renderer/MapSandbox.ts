@@ -1,13 +1,14 @@
 import {
-  AdditiveBlending, Box3, Color, CustomBlending, DataTexture, DataUtils, DoubleSide, DstColorFactor,
+  AdditiveBlending, Box3, ClampToEdgeWrapping, Color, CustomBlending, DataTexture, DataUtils, DoubleSide, DstColorFactor,
   EquirectangularReflectionMapping, Group, HalfFloatType, LinearFilter, LinearMipmapLinearFilter, LoadingManager, Mesh,
   MeshDepthMaterial, MeshStandardMaterial, MultiplyBlending, RGBAFormat, RGBADepthPacking,
-  RepeatWrapping, ShaderChunk, SrcColorFactor, SRGBColorSpace, Texture, Vector3, type WebGLProgramParametersWithUniforms,
+  RepeatWrapping, ShaderChunk, SrcColorFactor, SRGBColorSpace, Texture, TextureLoader, Vector2, Vector3, Vector4,
+  type WebGLProgramParametersWithUniforms,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
-import type { MapLighting, MapManifest, MapManifestEntry, RenderQuality, Vec3Tuple } from '../types/sandbox';
+import type { MapLighting, MapLoadProgress, MapManifest, MapManifestEntry, RenderQuality, Vec3Tuple } from '../types/sandbox';
 import { MapEffects, type Water, waterShader, waterUniforms } from './MapEffects';
 import { TIERS, TRANSLUCENT_LAYER } from './quality';
 import { MAP_WIDTH, MapTransform } from './coords';
@@ -19,9 +20,47 @@ type MapEntry = MapManifestEntry & { coordSystem?: string };
 interface DioramaUniforms {
   uRoofCut: { value: number };
   uRoofZ: { value: number };
+  uDefaultRoofZ: { value: number };
   uWallCapZ: { value: number };
   uFloorMinZ: { value: number };
   uBackfaceBase: { value: Color };
+  uHasNavMask: { value: number };
+  uNavMask: { value: Texture };
+  uNavBoundsXY: { value: Vector4 };
+  uNavRangeZ: { value: Vector2 };
+  uCamSourcePos: { value: Vector3 };
+}
+
+const FALLBACK_NAV_MASK = (() => {
+  const tex = new DataTexture(new Uint8Array([0, 0, 0, 255]), 1, 1, RGBAFormat);
+  tex.flipY = false;
+  tex.needsUpdate = true;
+  return tex;
+})();
+
+async function loadNavMask(url: string, signal: AbortSignal): Promise<Texture | undefined> {
+  try {
+    const res = await fetch(url, { signal });
+    if (!res.ok) return undefined;
+    const blob = await res.blob();
+    signal.throwIfAborted();
+    const objUrl = URL.createObjectURL(blob);
+    try {
+      const tex = await new TextureLoader().loadAsync(objUrl);
+      tex.flipY = false;
+      tex.wrapS = ClampToEdgeWrapping;
+      tex.wrapT = ClampToEdgeWrapping;
+      tex.minFilter = LinearFilter;
+      tex.magFilter = LinearFilter;
+      tex.generateMipmaps = false;
+      tex.needsUpdate = true;
+      return tex;
+    } finally {
+      URL.revokeObjectURL(objUrl);
+    }
+  } catch {
+    return undefined;
+  }
 }
 
 const MAP_ASSET_BASE = (import.meta.env.VITE_MAP_ASSET_BASE_URL || '').replace(/\/$/, '');
@@ -37,7 +76,14 @@ async function lookupMap(id: string, signal: AbortSignal): Promise<MapEntry | un
   if (!response.ok) return;
   const manifest: Partial<MapManifest> = await response.json();
   const entry = manifest.maps?.find((map) => map.id === id);
-  if (entry) return { ...entry, glbUrl: resolveMapAssetUrl(entry.glbUrl), coordSystem: manifest.coordSystem };
+  if (entry) {
+    return {
+      ...entry,
+      glbUrl: resolveMapAssetUrl(entry.glbUrl),
+      navMaskUrl: entry.navMaskUrl ? resolveMapAssetUrl(entry.navMaskUrl) : undefined,
+      coordSystem: manifest.coordSystem,
+    };
+  }
 }
 
 function boxFromTuplePair(min?: Vec3Tuple, max?: Vec3Tuple): Box3 | undefined {
@@ -154,15 +200,66 @@ function cutRoof(shader: WebGLProgramParametersWithUniforms, uniforms: DioramaUn
     '#include <begin_vertex>', '#include <begin_vertex>\n vSourcePos = position;',
   );
   shader.fragmentShader = `varying vec3 vSourcePos;
-    uniform float uRoofCut, uRoofZ, uWallCapZ, uFloorMinZ;
-    uniform vec3 uBackfaceBase;
+    uniform float uRoofCut, uRoofZ, uDefaultRoofZ, uWallCapZ, uFloorMinZ, uHasNavMask;
+    uniform vec3 uBackfaceBase, uCamSourcePos;
+    uniform sampler2D uNavMask;
+    uniform vec4 uNavBoundsXY;
+    uniform vec2 uNavRangeZ;
+
+    vec4 sampleNavAt(vec2 xy) {
+      vec2 uv = (xy - uNavBoundsXY.xy) * uNavBoundsXY.zw;
+      if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return vec4(0.0);
+      return texture2D(uNavMask, uv);
+    }
   ` + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
     #include <clipping_planes_fragment>
     if (uRoofCut > 0.5) {
       // Derivatives alone point toward the camera, including on ceiling backs.
       vec3 face = normalize(cross(dFdx(vSourcePos), dFdy(vSourcePos))) * (gl_FrontFacing ? 1.0 : -1.0);
-      if (face.z < -0.55 || (face.z > 0.55 && vSourcePos.z > uRoofZ + 76.0)
-        || vSourcePos.z > uWallCapZ) discard;
+      if (uHasNavMask > 0.5) {
+        float roofOffset = uRoofZ - uDefaultRoofZ;
+        vec4 nav = sampleNavAt(vSourcePos.xy);
+        bool playable = nav.r > 0.35;
+        if (playable) {
+          float normLo = clamp(nav.g / max(nav.r, 0.001), 0.0, 1.0);
+          float normHi = clamp(nav.b / max(nav.r, 0.001), 0.0, 1.0);
+          float floorLo = uNavRangeZ.x + normLo * uNavRangeZ.y;
+          float floorHi = uNavRangeZ.x + normHi * uNavRangeZ.y;
+          float localFloor = (vSourcePos.z > floorLo + 135.0 && floorHi > floorLo + 96.0) ? floorHi : floorLo;
+          float cutZ = localFloor + 118.0 + roofOffset;
+          if ((face.z < -0.45 && vSourcePos.z > localFloor + 64.0)
+            || (face.z > 0.45 && vSourcePos.z > cutZ)
+            || vSourcePos.z > cutZ + 8.0) discard;
+        } else {
+          // Non-playable buildings keep their full roofs intact; only slice camera-side
+          // walls/overhangs that directly occlude a playable interior room behind them.
+          vec2 toCamXY = uCamSourcePos.xy - vSourcePos.xy;
+          float camDist = length(toCamXY);
+          vec2 viewDirXY = camDist > 1.0 ? toCamXY / camDist : vec2(0.0, 1.0);
+          vec4 behind1 = sampleNavAt(vSourcePos.xy - viewDirXY * 42.0);
+          vec4 behind2 = sampleNavAt(vSourcePos.xy - viewDirXY * 92.0);
+          bool occludesPlayable = behind1.r > 0.35 || behind2.r > 0.35;
+          if (occludesPlayable) {
+            vec4 bNav = behind1.r > 0.35 ? behind1 : behind2;
+            float bNormLo = clamp(bNav.g / max(bNav.r, 0.001), 0.0, 1.0);
+            float bNormHi = clamp(bNav.b / max(bNav.r, 0.001), 0.0, 1.0);
+            float bLo = uNavRangeZ.x + bNormLo * uNavRangeZ.y;
+            float bHi = uNavRangeZ.x + bNormHi * uNavRangeZ.y;
+            float bFloor = (vSourcePos.z > bLo + 135.0 && bHi > bLo + 96.0) ? bHi : bLo;
+            float bCutZ = bFloor + 118.0 + roofOffset;
+            bool camLookingIn = uCamSourcePos.z > bFloor + 80.0;
+            bool frontFacingWall = abs(face.z) <= 0.45 && dot(face.xy, viewDirXY) > 0.15;
+            bool ceilingEdge = face.z < -0.45 && vSourcePos.z > bFloor + 64.0;
+            bool roofEdge = face.z > 0.45 && behind1.r > 0.35;
+            if (camLookingIn && vSourcePos.z > bCutZ && (frontFacingWall || ceilingEdge || roofEdge)) {
+              discard;
+            }
+          }
+        }
+      } else {
+        if (face.z < -0.55 || (face.z > 0.55 && vSourcePos.z > uRoofZ + 76.0)
+          || vSourcePos.z > uWallCapZ) discard;
+      }
     }`);
 }
 
@@ -528,6 +625,40 @@ function disposeMap(scenes: Group[], textures: Texture[]) {
   disposeTree(...scenes);
 }
 
+async function fetchBufferWithProgress(
+  url: string,
+  signal: AbortSignal,
+  onDelta: (delta: number) => void,
+): Promise<ArrayBuffer> {
+  const response = await fetch(url, { signal });
+  if (!response.ok) throw new Error(`HTTP ${response.status} for ${url}`);
+  const reader = response.body?.getReader();
+  if (!reader) {
+    const buf = await response.arrayBuffer();
+    onDelta(buf.byteLength);
+    return buf;
+  }
+  const contentLength = Number(response.headers.get('content-length') || 0);
+  const chunks: Uint8Array[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      chunks.push(value);
+      received += value.byteLength;
+      onDelta(value.byteLength);
+    }
+  }
+  const merged = new Uint8Array(contentLength > received ? received : received);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return merged.buffer;
+}
+
 export class MapSandbox {
   readonly effects = new MapEffects();
   private detail?: MapDetail;
@@ -542,10 +673,17 @@ export class MapSandbox {
   private readonly diorama: DioramaUniforms = {
     uRoofCut: { value: 1 },
     uRoofZ: { value: 260 },
+    uDefaultRoofZ: { value: 260 },
     uWallCapZ: { value: 480 },
     uFloorMinZ: { value: -200 },
     uBackfaceBase: { value: new Color(0x16171a) },
+    uHasNavMask: { value: 0 },
+    uNavMask: { value: FALLBACK_NAV_MASK },
+    uNavBoundsXY: { value: new Vector4(0, 0, 1, 1) },
+    uNavRangeZ: { value: new Vector2(0, 1) },
+    uCamSourcePos: { value: new Vector3(0, 0, 1000) },
   };
+  private navMaskTexture?: Texture;
   private roofEnabled = true;
   private roofZ = 260;
   private scenes: Group[] = [];
@@ -554,7 +692,7 @@ export class MapSandbox {
   private selected?: string;
   private pending?: Promise<void>;
 
-  constructor() {
+  constructor(private readonly onProgress?: (progress: MapLoadProgress | null) => void) {
     this.model.matrixAutoUpdate = false;
     this.root.add(this.placeholder, this.model);
   }
@@ -578,20 +716,74 @@ export class MapSandbox {
   }
 
   private async load(id: string, signal: AbortSignal) {
+    const emit = (progress: MapLoadProgress | null) => {
+      if (!signal.aborted) this.onProgress?.(progress);
+    };
+    emit({ mapId: id, mapName: id, phase: 'manifest', loadedBytes: 0, totalBytes: 0, percent: 0 });
     const entry = await lookupMap(id, signal).catch(() => undefined);
-    if (signal.aborted || !entry) return;
+    if (signal.aborted || !entry) {
+      emit(null);
+      return;
+    }
+    const mapName = entry.name || id;
     this.mapTransform = previewTransform(entry);
     const manager = new LoadingManager();
     const abort = () => manager.abort();
     signal.addEventListener('abort', abort);
     const textures: Texture[] = [];
     const slots: DetailSlots[] = [];
+    const blobUrls: string[] = [];
     let gltf: GLTF | undefined;
     try {
+      const navMaskPromise = entry.navMaskUrl ? loadNavMask(entry.navMaskUrl, signal) : Promise.resolve(undefined);
       const response = await fetch(entry.glbUrl, { signal });
-      if (!response.ok || response.headers.get('content-type')?.includes('text/html')) return;
+      if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
+        emit(null);
+        return;
+      }
       const bytes = await response.arrayBuffer();
       signal.throwIfAborted();
+
+      // Pre-fetch required geometry/diffuse buffers with real byte-level download progress,
+      // skipping detail.glbuf (which MapDetail streams on demand for high/ultra tiers).
+      const baseDir = new URL('.', response.url);
+      let gltfJson: { buffers?: Array<{ uri?: string; byteLength?: number }> } | undefined;
+      try {
+        gltfJson = JSON.parse(new TextDecoder().decode(bytes));
+      } catch {
+        gltfJson = undefined;
+      }
+      const requiredBuffers = (gltfJson?.buffers ?? []).filter(
+        (b): b is { uri: string; byteLength: number } =>
+          typeof b.uri === 'string' && !b.uri.startsWith('data:') && !b.uri.startsWith('detail.'),
+      );
+      if (requiredBuffers.length > 0) {
+        const totalBytes = requiredBuffers.reduce((sum, b) => sum + (b.byteLength || 0), 0);
+        let loadedBytes = 0;
+        let lastEmit = 0;
+        emit({ mapId: id, mapName, phase: 'downloading', loadedBytes: 0, totalBytes, percent: 0 });
+        const urlMap = new Map<string, string>();
+        await Promise.all(requiredBuffers.map(async (b) => {
+          const absUrl = new URL(b.uri, baseDir).href;
+          const buf = await fetchBufferWithProgress(absUrl, signal, (delta) => {
+            loadedBytes += delta;
+            const now = performance.now();
+            if (now - lastEmit >= 80 || loadedBytes >= totalBytes) {
+              lastEmit = now;
+              const percent = totalBytes > 0 ? Math.min(99, Math.round((loadedBytes / totalBytes) * 100)) : 0;
+              emit({ mapId: id, mapName, phase: 'downloading', loadedBytes, totalBytes, percent });
+            }
+          });
+          const blobUrl = URL.createObjectURL(new Blob([buf], { type: 'application/octet-stream' }));
+          blobUrls.push(blobUrl);
+          urlMap.set(absUrl, blobUrl);
+          urlMap.set(b.uri, blobUrl);
+        }));
+        signal.throwIfAborted();
+        manager.setURLModifier((url) => urlMap.get(url) ?? urlMap.get(new URL(url, baseDir).href) ?? url);
+        emit({ mapId: id, mapName, phase: 'decoding', loadedBytes: totalBytes, totalBytes, percent: 100 });
+      }
+
       const loader = new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
       loader.register((parser) => ({
         name: 'Watch3DTextures',
@@ -663,16 +855,44 @@ export class MapSandbox {
 
       this.root.add(this.baseSlab);
 
+      const navMask = await navMaskPromise;
+      signal.throwIfAborted();
+      if (navMask && entry.navMaskBounds) {
+        const [minX, minY, maxX, maxY, minZ, maxZ] = entry.navMaskBounds;
+        this.navMaskTexture?.dispose();
+        this.navMaskTexture = navMask;
+        this.diorama.uNavMask.value = navMask;
+        this.diorama.uNavBoundsXY.value.set(
+          minX,
+          minY,
+          1 / Math.max(1, maxX - minX),
+          1 / Math.max(1, maxY - minY),
+        );
+        this.diorama.uNavRangeZ.value.set(minZ, Math.max(1, maxZ - minZ));
+        this.diorama.uHasNavMask.value = 1;
+      } else {
+        this.diorama.uHasNavMask.value = 0;
+        this.diorama.uNavMask.value = FALLBACK_NAV_MASK;
+      }
+      this.diorama.uDefaultRoofZ.value = entry?.defaultRoofCutZ ?? this.roofZ;
+
       this.placeholder.visible = false;
       this.setRoofCut(this.roofEnabled, entry?.defaultRoofCutZ ?? this.roofZ);
       this.detail = detail;
+      emit(null);
       await detail.update(this.quality, this.anisotropy);
     } catch (error) {
       disposeMap(gltf?.scenes ?? [], textures);
+      emit(null);
       if (!signal.aborted) console.warn(`Unable to load map ${id}`, error);
     } finally {
       signal.removeEventListener('abort', abort);
+      for (const url of blobUrls) URL.revokeObjectURL(url);
     }
+  }
+
+  setCameraPosition(worldPos: Vector3) {
+    this.mapTransform.sandboxToSource2(worldPos, this.diorama.uCamSourcePos.value);
   }
 
   setRoofCut(enabled: boolean, z: number) {
@@ -689,6 +909,10 @@ export class MapSandbox {
     this.detail?.release();
     this.detail = undefined;
     this.effects.hasWater = false;
+    this.navMaskTexture?.dispose();
+    this.navMaskTexture = undefined;
+    this.diorama.uHasNavMask.value = 0;
+    this.diorama.uNavMask.value = FALLBACK_NAV_MASK;
     disposeMap(this.scenes, this.textures);
     this.textures = [];
     this.scenes = [];

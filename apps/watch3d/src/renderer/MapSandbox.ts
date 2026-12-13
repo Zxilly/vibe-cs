@@ -884,6 +884,11 @@ export class MapSandbox {
           node.castShadow = false;
           this.effects.hasWater = true;
         }
+        // Hide baked floating atmospheric mist/fog sheets (e.g. de_ancient's 2917x2023 unlit Additive haze planes)
+        // that obscure top-down spectator visibility of players.
+        if (surface.alpha === 'Additive' && surface.unlit && !surface.overlay && !surface.water && !surface.glass) {
+          node.visible = false;
+        }
       });
       this.lighting = entry?.lighting;
       const floorMinZ = entry?.playableBoundsMin?.[2] ?? entry?.boundsMin?.[2] ?? -200;

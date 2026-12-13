@@ -278,7 +278,7 @@ function cutRoof(shader: WebGLProgramParametersWithUniforms, uniforms: DioramaUn
           || vSourcePos.y < uClipBoxXY.y || vSourcePos.y > uClipBoxXY.w) discard;
         float roofOffset = uRoofZ - uDefaultRoofZ;
         vec4 nav = sampleNavAt(vSourcePos.xy);
-        bool playable = nav.r > 0.52;
+        bool playable = nav.r > 0.65;
         if (playable) {
           float normLo = clamp(nav.g / max(nav.r, 0.001), 0.0, 1.0);
           float normHi = clamp(nav.b / max(nav.r, 0.001), 0.0, 1.0);
@@ -286,24 +286,25 @@ function cutRoof(shader: WebGLProgramParametersWithUniforms, uniforms: DioramaUn
           float floorHi = uNavRangeZ.x + normHi * uNavRangeZ.y;
           float localFloor = (vSourcePos.z > floorLo + 135.0 && floorHi > floorLo + 96.0) ? floorHi : floorLo;
           float cutZ = localFloor + 124.0 + roofOffset;
-          if ((face.z < -0.45 && vSourcePos.z > localFloor + 64.0)
-            || (face.z > 0.45 && vSourcePos.z > cutZ)
-            || vSourcePos.z > cutZ + 8.0) discard;
-        } else {
+          // Only slice horizontal ceilings and roofs above playable interiors;
+          // preserve vertical walls, arches, doorways, and trees unbroken.
+          if ((face.z < -0.5 && vSourcePos.z > localFloor + 64.0)
+            || (face.z > 0.5 && vSourcePos.z > cutZ)) discard;
+        } else if (nav.r < 0.25) {
           // Non-playable buildings keep their full roofs 100% solid and unbroken.
-          // Only slice immediate vertical front walls directly facing the camera into a playable room.
+          // Only slice camera-facing upper exterior walls directly blocking an interior room.
           vec2 toCamXY = uCamSourcePos.xy - vSourcePos.xy;
           float camDist = length(toCamXY);
           vec2 viewDirXY = camDist > 1.0 ? toCamXY / camDist : vec2(0.0, 1.0);
           vec4 behind = sampleNavAt(vSourcePos.xy - viewDirXY * 34.0);
-          if (behind.r > 0.52 && abs(face.z) < 0.25 && dot(face.xy, viewDirXY) > 0.45) {
+          if (behind.r > 0.72 && abs(face.z) < 0.2 && dot(face.xy, viewDirXY) > 0.55) {
             float bNormLo = clamp(behind.g / max(behind.r, 0.001), 0.0, 1.0);
             float bNormHi = clamp(behind.b / max(behind.r, 0.001), 0.0, 1.0);
             float bLo = uNavRangeZ.x + bNormLo * uNavRangeZ.y;
             float bHi = uNavRangeZ.x + bNormHi * uNavRangeZ.y;
             float bFloor = (vSourcePos.z > bLo + 135.0 && bHi > bLo + 96.0) ? bHi : bLo;
-            float bCutZ = bFloor + 124.0 + roofOffset;
-            if (uCamSourcePos.z > bFloor + 96.0 && vSourcePos.z > bCutZ) discard;
+            float bCutZ = bFloor + 140.0 + roofOffset;
+            if (uCamSourcePos.z > bFloor + 110.0 && vSourcePos.z > bCutZ) discard;
           }
         }
       } else {
@@ -515,8 +516,8 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
     ? transform.source2ToSandbox({ x: pMax[0], y: pMax[1], z: pMax[2] })
     : new Vector3(MAP_WIDTH / 2, 0.02, MAP_WIDTH / 2);
 
-  const width = Math.min(MAP_WIDTH - 0.1, Math.max(4.5, Math.abs(maxPt.x - minPt.x) + 0.9));
-  const depth = Math.min(MAP_WIDTH - 0.1, Math.max(4.5, Math.abs(maxPt.z - minPt.z) + 0.9));
+  const width = Math.max(4.5, Math.abs(maxPt.x - minPt.x) + PLAYABLE_FIT_PAD * 2 * transform.scale);
+  const depth = Math.max(4.5, Math.abs(maxPt.z - minPt.z) + PLAYABLE_FIT_PAD * 2 * transform.scale);
   const cx = (minPt.x + maxPt.x) * 0.5;
   const cz = (minPt.z + maxPt.z) * 0.5;
   const topY = Math.max(0.02, Math.min(minPt.y, maxPt.y) + 0.03);

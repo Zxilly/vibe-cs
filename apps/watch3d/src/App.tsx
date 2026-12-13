@@ -23,6 +23,7 @@ export function App({ runtime }: AppProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const rendererRef = useRef<Watch3DRendererHandle | null>(null);
   const streamRef = useRef<Watch3DStreamControllerHandle | null>(null);
+  const autoConnectedRef = useRef(false);
   const [rendererMounted, setRendererMounted] = useState(false);
   const [xr, setXR] = useState({ supported: false, presenting: false });
   const [xrPending, setXRPending] = useState(false);
@@ -43,6 +44,7 @@ export function App({ runtime }: AppProps) {
   const videoDelaySec = useWatchStore((s) => s.videoDelaySec);
   const syncOffsetMs = useWatchStore((s) => s.syncOffsetMs);
   const syncLocked = useWatchStore((s) => s.syncLocked);
+  const bridgeConnected = useWatchStore((s) => s.bridgeConnected);
   const seekTargetSec = useWatchStore((s) => s.seekTargetSec);
   const seekNonce = useWatchStore((s) => s.seekNonce);
   const connectNonce = useWatchStore((s) => s.connectNonce);
@@ -159,6 +161,13 @@ export function App({ runtime }: AppProps) {
       streamRef.current?.seekDemo(seekTargetSec);
     }
   }, [seekNonce, seekTargetSec]);
+
+  // Auto-connect default Douyu room + CSTV on startup once bridge & stream controller are ready
+  useEffect(() => {
+    if (!rendererMounted || !bridgeConnected || autoConnectedRef.current) return;
+    autoConnectedRef.current = true;
+    useWatchStore.getState().requestConnect();
+  }, [rendererMounted, bridgeConnected]);
 
   // Trigger live connection when user clicks Connect
   useEffect(() => {

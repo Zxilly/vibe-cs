@@ -1,16 +1,25 @@
 // ==UserScript==
 // @name       Watch3D Bridge
 // @namespace  https://cs-watch.zxilly.com/
-// @version    0.1.0
+// @version    0.1.2
 // @match      https://cs-watch.zxilly.com/*
 // @match      http://localhost:*/*
 // @match      http://127.0.0.1:*/*
-// @connect    www.douyu.com
-// @connect    m.douyu.com
-// @connect    *.douyucdn.cn
-// @connect    *.douyucdn2.cn
-// @connect    *.akamaized.net
-// @connect    cstv.fragnet.net
+// @connect    douyu.com
+// @connect    douyucdn.cn
+// @connect    douyucdn2.cn
+// @connect    douyucdn.com
+// @connect    douyutv.com
+// @connect    akamaized.net
+// @connect    fragnet.net
+// @connect    alicdn.com
+// @connect    myqcloud.com
+// @connect    qcloudcdn.com
+// @connect    volcvideo.com
+// @connect    bytefcdn.com
+// @connect    byteoversea.com
+// @connect    wswebcdn.com
+// @connect    cdn20.com
 // @connect    *
 // @grant      GM_xmlhttpRequest
 // @grant      unsafeWindow
@@ -29,10 +38,16 @@
 		referer.slice(0, -1),
 		"https://m.douyu.com"
 	]);
+	function allowOrigin(input) {
+		if (!input) return;
+		try {
+			allowed.add(new URL(input).origin);
+		} catch {}
+	}
 	function requestOptions(input, supplied) {
 		const url = new URL(input);
 		if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Expected an HTTP(S) URL without credentials");
-		if (!(url.protocol === "https:" && /\.(douyucdn2?\.cn|akamaized\.net)$/.test(url.hostname)) && !allowed.has(url.origin)) {
+		if (!/(^|\.)(douyu(cdn2?|tv)?\.(cn|com)|akamaized\.net|fragnet\.net|alicdn\.com|myqcloud\.com|qcloudcdn\.com|volcvideo\.com|bytefcdn\.com|byteoversea\.com|wswebcdn\.com|cdn20\.com)$/.test(url.hostname) && !allowed.has(url.origin)) {
 			if (!confirm(`Allow Watch3D to read ${url.origin} anonymously for this page?`)) throw new Error("Stream origin not approved");
 			allowed.add(url.origin);
 		}
@@ -44,12 +59,13 @@
 		return {
 			url: url.href,
 			anonymous: true,
-			redirect: "error",
+			redirect: "follow",
 			headers
 		};
 	}
-	function httpError(status) {
-		return Object.assign(new Error(`HTTP ${status}`), { status });
+	function httpError(status, detail) {
+		const msg = status ? `HTTP ${status}${detail ? ` (${detail})` : ""}` : detail || "Network error";
+		return Object.assign(new Error(msg), { status });
 	}
 	function request(responseType, url, headers, signal, data) {
 		return new Promise((resolve, reject) => {
@@ -341,6 +357,8 @@ onmessage = ({data:[source, rid, did, tt]}) => {
 		const flvUrl = data.rtmp_url && data.rtmp_live ? `${data.rtmp_url.replace(/\/$/, "")}/${data.rtmp_live.replace(/^\//, "")}` : void 0;
 		const hlsUrl = data.hls_url && data.hls_live ? `${data.hls_url}/${data.hls_live}` : data.hls_url || data.hls;
 		if (!flvUrl && !hlsUrl) throw new Error("Douyu returned no playable stream");
+		allowOrigin(flvUrl);
+		allowOrigin(hlsUrl);
 		return {
 			...base,
 			isLive: true,
@@ -351,7 +369,7 @@ onmessage = ({data:[source, rid, did, tt]}) => {
 		};
 	}
 	var bridge = Object.freeze({
-		version: "0.1.0",
+		version: "0.1.2",
 		resolveDouyuStream,
 		fetchBinary,
 		fetchText,

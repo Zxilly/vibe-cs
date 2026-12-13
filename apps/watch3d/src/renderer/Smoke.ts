@@ -1,88 +1,96 @@
 import {
-  BackSide, Color, DirectionalLight, Group, HemisphereLight, MathUtils, Mesh, ShaderMaterial,
-  SphereGeometry, Vector3,
-} from 'three';
+  BackSide, Color, DirectionalLight, Group, HemisphereLight, MathUtils, Mesh,
+  MeshBasicNodeMaterial, SphereGeometry, Vector3,
+} from 'three/webgpu';
+import {
+  Fn, If, Loop, cameraPosition, clamp, dot, exp, float, floor, fract, int,
+  length, max, min, mix, modelWorldMatrix, normalize, positionLocal,
+  smoothstep, uniform, vec3, vec4,
+} from 'three/tsl';
 import type { SandboxSmoke } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { TEAM } from './Operator';
 import { TRANSLUCENT_LAYER } from './quality';
 
-// The replay carries a center and radius, not the native density atlas. March
-// a turbulent field in radius units, keeping the sun and ambient in world axes.
-const fragmentShader = `
-  uniform vec3 sky, ground, sun, lightDir, dye;
-  uniform mat4 projectionMatrix;
-  uniform float clock, opacity;
-  varying vec3 exitPoint, ray;
-  varying vec4 exitClip;
+const hash3 = Fn(([pIn]: [any]) => {
+  const p = fract(vec3(pIn).mul(0.1031)).toVar();
+  p.addAssign(dot(p, p.yzx.add(33.33)));
+  return fract(p.x.add(p.y).mul(p.z));
+});
 
-  float hash(vec3 p) {
-    p = fract(p * .1031);
-    p += dot(p, p.yzx + 33.33);
-    return fract((p.x + p.y) * p.z);
-  }
-  float noise(vec3 p) {
-    vec3 i = floor(p), f = fract(p);
-    f = f * f * (3. - 2. * f);
-    vec3 x = vec3(1,0,0), y = x.zxy, z = x.yzx;
-    return mix(mix(mix(hash(i), hash(i+x), f.x), mix(hash(i+y), hash(i+x+y), f.x), f.y),
-               mix(mix(hash(i+z), hash(i+x+z), f.x), mix(hash(i+y+z), hash(i+1.), f.x), f.y), f.z);
-  }
-  void main() {
-    vec3 dir = normalize(ray);
-    // Rasterize the far surface so free cameras inside the volume see smoke.
-    // Depth-test at the entry, not the far surface buried below the floor.
-    float span = min(length(ray), max(0., 2. * dot(exitPoint, dir)));
-    float ratio = 1. - span / length(ray);
-    gl_FragDepth = ratio > 0. ? max(0., .5 + .5 *
-      mix(projectionMatrix[3].z, exitClip.z, ratio) / (exitClip.w * ratio)) : 0.;
-    float stepSize = span / 20.;
-    vec3 p = exitPoint - dir * (span - stepSize * .5);
-    vec3 sum = vec3(0.);
-    float transmission = 1.;
-    for (int i = 0; i < 20; ++i) {
-      vec3 q = p * 3.5 - vec3(.06, .26, .09) * clock;
-      float detail = noise(q) * .68 + noise(q * 2.7 + clock * .19) * .32;
-      float edge = length(p * vec3(1., 1.2, 1.)) + .55 * (.5 - detail);
-      float density = (1. - smoothstep(.54, .98, edge)) * detail;
-      float absorb = 1. - exp(-density * opacity * stepSize * 12.);
-      vec3 n = normalize(p + .17 * (detail - .5));
-      vec3 ambient = mix(ground, sky, .5 + .5 * n.y);
-      // smoke_ray.wgsl: squared sun lobe, front-to-back accumulation, opaque stop.
-      float lobe = clamp(dot(n, lightDir) * .8 + .2, 0., 1.);
-      vec3 lit = ambient * (1. - .5 * density) + sun * lobe * lobe * detail;
-      sum += transmission * absorb * lit;
-      transmission *= 1. - absorb;
-      if (transmission < .005) break;
-      p += dir * stepSize;
-    }
-    gl_FragColor = vec4(sum * dye, 1. - transmission);
-  }`;
+const noise3 = Fn(([pIn]: [any]) => {
+  const pv = vec3(pIn);
+  const i = floor(pv);
+  const f = fract(pv).toVar();
+  f.assign(f.mul(f).mul(float(3).sub(f.mul(2))));
+  const x = vec3(1, 0, 0);
+  const y = vec3(0, 1, 0);
+  const z = vec3(0, 0, 1);
+  return mix(
+    mix(mix(hash3(i), hash3(i.add(x)), f.x), mix(hash3(i.add(y)), hash3(i.add(x).add(y)), f.x), f.y),
+    mix(mix(hash3(i.add(z)), hash3(i.add(x).add(z)), f.x), mix(hash3(i.add(y).add(z)), hash3(i.add(1)), f.x), f.y),
+    f.z,
+  );
+});
 
 export class Smoke extends Group {
   private readonly tint = new Color();
-  private readonly u = {
-    clock: { value: 0 }, opacity: { value: 0 }, dye: { value: new Color() },
-    sky: { value: new Color() }, ground: { value: new Color() },
-    sun: { value: new Color() }, lightDir: { value: new Vector3() },
-  };
+  private readonly uClock = uniform(0);
+  private readonly uOpacity = uniform(0);
+  private readonly uDye = uniform(new Color(0xffffff));
+  private readonly uSky = uniform(new Color(0x8899aa));
+  private readonly uGround = uniform(new Color(0x444444));
+  private readonly uSun = uniform(new Color(0xffffff));
+  private readonly uLightDir = uniform(new Vector3(0, 1, 0));
 
   constructor() {
     super();
-    const cloud = new Mesh(new SphereGeometry(1, 32, 20), new ShaderMaterial({
-      side: BackSide, transparent: true, premultipliedAlpha: true, depthWrite: false, uniforms: this.u,
-      vertexShader: `
-        varying vec3 exitPoint, ray;
-        varying vec4 exitClip;
-        void main() {
-          exitPoint = position;
-          vec4 world = modelMatrix * vec4(position, 1.);
-          ray = (world.xyz - cameraPosition) / length(modelMatrix[0].xyz);
-          exitClip = projectionMatrix * viewMatrix * world;
-          gl_Position = exitClip;
-        }`, fragmentShader,
-    }));
-    cloud.position.y = .36;
+    const { uClock, uOpacity, uDye, uSky, uGround, uSun, uLightDir } = this;
+
+    const smokeOut = Fn(() => {
+      const worldPos = modelWorldMatrix.mul(vec4(positionLocal, 1)).xyz;
+      const scaleLen = max(length(modelWorldMatrix.mul(vec4(1, 0, 0, 0)).xyz), float(1e-4));
+      const ray = worldPos.sub(cameraPosition).div(scaleLen);
+      const rayLen = max(length(ray), float(1e-4));
+      const dir = ray.div(rayLen);
+      const span = min(rayLen, max(float(0), dot(positionLocal, dir).mul(2)));
+      const stepSize = span.div(16);
+      const p = positionLocal.sub(dir.mul(span.sub(stepSize.mul(0.5)))).toVar();
+      const sum = vec3(0).toVar();
+      const transmission = float(1).toVar();
+
+      Loop({ start: int(0), end: int(16), type: 'int', condition: '<' }, () => {
+        const q = p.mul(3.5).sub(vec3(0.06, 0.26, 0.09).mul(uClock));
+        const detail = noise3(q).mul(0.68).add(noise3(q.mul(2.7).add(uClock.mul(0.19))).mul(0.32));
+        const edge = length(p.mul(vec3(1, 1.2, 1))).add(float(0.5).sub(detail).mul(0.55));
+        const density = float(1).sub(smoothstep(0.54, 0.98, edge)).mul(detail);
+        const absorb = float(1).sub(exp(density.mul(uOpacity).mul(stepSize).mul(-12)));
+        const n = normalize(p.add(detail.sub(0.5).mul(0.17)));
+        const ambient = mix(uGround, uSky, n.y.mul(0.5).add(0.5));
+        const lobe = clamp(dot(n, uLightDir).mul(0.8).add(0.2), 0, 1);
+        const lit = ambient.mul(float(1).sub(density.mul(0.5))).add(uSun.mul(lobe).mul(lobe).mul(detail));
+        sum.addAssign(lit.mul(transmission).mul(absorb));
+        transmission.mulAssign(float(1).sub(absorb));
+        p.addAssign(dir.mul(stepSize));
+        If(transmission.lessThan(0.01), () => {
+          // Remaining steps contribute negligibly.
+        });
+      });
+
+      const alpha = clamp(float(1).sub(transmission), 0, 1);
+      return vec4(sum.mul(uDye), alpha);
+    })();
+
+    const material = new MeshBasicNodeMaterial();
+    material.side = BackSide;
+    material.transparent = true;
+    material.premultipliedAlpha = true;
+    material.depthWrite = false;
+    material.colorNode = smokeOut.rgb;
+    material.opacityNode = smokeOut.a;
+
+    const cloud = new Mesh(new SphereGeometry(1, 24, 16), material);
+    cloud.position.y = 0.36;
     cloud.layers.set(TRANSLUCENT_LAYER);
     cloud.renderOrder = 2;
     this.add(cloud);
@@ -92,14 +100,13 @@ export class Smoke extends Group {
     key: DirectionalLight, fill: HemisphereLight) {
     transform.source2ToSandbox(smoke.position, this.position);
     this.scale.setScalar(smoke.radius * transform.scale);
-    const u = this.u;
-    u.clock.value = time + smoke.startTick / 100;
-    u.opacity.value = MathUtils.clamp(smoke.opacity, 0, 1);
-    u.dye.value.set(smoke.color ?? 0xffffff);
-    if (smoke.team) u.dye.value.lerp(this.tint.set(TEAM[smoke.team]), .13);
-    u.lightDir.value.copy(key.position).normalize();
-    u.sun.value.copy(key.color).multiplyScalar(key.intensity / Math.PI);
-    u.sky.value.copy(fill.color).multiplyScalar(fill.intensity / Math.PI);
-    u.ground.value.copy(fill.groundColor).multiplyScalar(fill.intensity / Math.PI);
+    this.uClock.value = time + smoke.startTick / 100;
+    this.uOpacity.value = MathUtils.clamp(smoke.opacity, 0, 1);
+    this.uDye.value.set(smoke.color ?? 0xffffff);
+    if (smoke.team) this.uDye.value.lerp(this.tint.set(TEAM[smoke.team]), 0.13);
+    this.uLightDir.value.copy(key.position).normalize();
+    this.uSun.value.copy(key.color).multiplyScalar(key.intensity / Math.PI);
+    this.uSky.value.copy(fill.color).multiplyScalar(fill.intensity / Math.PI);
+    this.uGround.value.copy(fill.groundColor).multiplyScalar(fill.intensity / Math.PI);
   }
 }

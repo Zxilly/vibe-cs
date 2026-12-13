@@ -1,10 +1,14 @@
 import {
-  AdditiveBlending, CatmullRomCurve3, Group, InstancedMesh, MathUtils, Mesh, MeshBasicMaterial,
-  PlaneGeometry, ShaderMaterial, SphereGeometry, Vector3,
-} from 'three';
-import { Line2 } from 'three/addons/lines/Line2.js';
+  AdditiveBlending, CatmullRomCurve3, Group, InstancedMesh, Line2NodeMaterial, MathUtils, Mesh,
+  MeshBasicMaterial, MeshBasicNodeMaterial, PlaneGeometry, SphereGeometry, Vector3,
+} from 'three/webgpu';
+import {
+  Fn, cameraProjectionMatrix, cos, float, fract, instanceIndex, length, max, mix,
+  modelViewMatrix, modelWorldMatrix, positionLocal, select, sin, smoothstep, uniform,
+  varying, vec2, vec3, vec4,
+} from 'three/tsl';
+import { Line2 } from 'three/addons/lines/webgpu/Line2.js';
 import { LineGeometry } from 'three/addons/lines/LineGeometry.js';
-import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import type { SandboxBomb, SandboxGrenade, SandboxTracer, Vec3 } from '../types/sandbox';
 import type { MapTransform } from './coords';
 import { ring } from './Operator';
@@ -20,7 +24,7 @@ function bead(radius: number) {
 // LineGeometry stores consecutive segments in a shared interleaved buffer.
 function ribbon(segments: number, linewidth: number) {
   const geometry = new LineGeometry().setPositions(new Float32Array((segments + 1) * 3));
-  const line = new Line2(geometry, new LineMaterial({ linewidth, transparent: true, depthWrite: false }));
+  const line = new Line2(geometry, new Line2NodeMaterial({ linewidth, transparent: true, depthWrite: false }));
   line.frustumCulled = false;
   return line;
 }
@@ -100,61 +104,73 @@ export class Tracer extends Group {
 // One draw per burning cell. As in fire_gpu, emit an origin glow and stagger
 // rising layers by a stable phase. Quads stay visible from directly overhead.
 export class Fire extends Group {
-  private readonly clock = { value: 0 };
+  private readonly uClock = uniform(0);
 
   constructor() {
     super();
-    const particles = new InstancedMesh(new PlaneGeometry(1, 1), new ShaderMaterial({
-      uniforms: { clock: this.clock }, transparent: true, blending: AdditiveBlending, depthWrite: false,
-      vertexShader: `
-        uniform float clock;
-        varying vec2 v;
-        varying float phase, layer;
-        void main() {
-          layer = float(gl_InstanceID);
-          float angle = layer * 2.39996;
-          phase = fract(clock * (.9 + .04 * layer) + angle);
-          vec2 radial = vec2(cos(angle), sin(angle));
-          vec3 p = vec3(0.);
-          float scale = length(modelMatrix[0].xyz);
-          v = position.xy * 2.;
-          if (layer == 0.) {
-            p = vec3(v.x * 55., 1., v.y * 55.);
-            gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.);
-            return;
-          }
-          bool ember = layer > 6.;
-          p.xz = radial * (ember ? 17. + phase * 14. : 14.);
-          p.x += sin(clock * 6. + angle) * phase * 5.;
-          p.y = ember ? phase * 95. : 13. + phase * 27.;
-          vec2 size = ember ? vec2(1.1, 2.) : vec2(16., 33.) * (1.3 - .65 * phase);
-          vec4 center = modelViewMatrix * vec4(p, 1.);
-          center.xy += v * size * scale;
-          gl_Position = projectionMatrix * center;
-        }`,
-      fragmentShader: `
-        uniform float clock;
-        varying vec2 v;
-        varying float phase, layer;
-        void main() {
-          vec3 warm = vec3(2.4, .36, .025);
-          float fade = sin(phase * 3.141593);
-          if (layer == 0.) {
-            float pool = max(0., 1. - length(v));
-            gl_FragColor = vec4(warm, pool * pool * (.34 + .06 * sin(clock * 25.)));
-          } else if (layer > 6.) {
-            gl_FragColor = vec4(5., 1.6, .16, fade * (1. - smoothstep(.2, 1., length(v))));
-          } else {
-            vec2 q = v;
-            q.x += .19 * sin(7. * v.y - clock * 13. + layer) * (v.y + 1.);
-            q.x *= 1.35 + .7 * v.y;
-            float r = length(q);
-            float core = 1. - smoothstep(.05, .55, r + .2 * v.y);
-            gl_FragColor = vec4(mix(warm, vec3(4., 2.2, .55), core),
-              fade * (1. - smoothstep(.15, 1., r)) * .58);
-          }
-        }`,
-    }), 14);
+    const uClock = this.uClock;
+    const layer = float(instanceIndex);
+    const angle = layer.mul(2.39996);
+    const phase = fract(uClock.mul(layer.mul(0.04).add(0.9)).add(angle));
+    const vCoord = positionLocal.xy.mul(2);
+
+    const vUv = varying(vCoord, 'vFireUv');
+    const vPhase = varying(phase, 'vFirePhase');
+    const vLayer = varying(layer, 'vFireLayer');
+
+    const vertexNode = Fn(() => {
+      const radial = vec2(cos(angle), sin(angle));
+      const scale = length(modelWorldMatrix.mul(vec4(1, 0, 0, 0)).xyz);
+      const isGround = layer.lessThan(0.5);
+      const isEmber = layer.greaterThan(6.5);
+
+      const groundPos = vec3(vCoord.x.mul(55), float(1), vCoord.y.mul(55));
+      const groundClip = cameraProjectionMatrix.mul(modelViewMatrix).mul(vec4(groundPos, 1));
+
+      const radDist = select(isEmber, phase.mul(14).add(17), float(14));
+      const px = radial.x.mul(radDist).add(sin(uClock.mul(6).add(angle)).mul(phase).mul(5));
+      const py = select(isEmber, phase.mul(95), phase.mul(27).add(13));
+      const pz = radial.y.mul(radDist);
+      const sz = select(isEmber, vec2(1.1, 2), vec2(16, 33).mul(float(1.3).sub(phase.mul(0.65))));
+      const center = modelViewMatrix.mul(vec4(px, py, pz, 1)).toVar();
+      center.xy.addAssign(vCoord.mul(sz).mul(scale));
+      const flameClip = cameraProjectionMatrix.mul(center);
+
+      return select(isGround, groundClip, flameClip);
+    })();
+
+    const fireOut = Fn(() => {
+      const warm = vec3(2.4, 0.36, 0.025);
+      const fade = sin(vPhase.mul(3.141593));
+
+      const pool = max(float(0), float(1).sub(length(vUv)));
+      const groundOut = vec4(warm, pool.mul(pool).mul(sin(uClock.mul(25)).mul(0.06).add(0.34)));
+
+      const emberOut = vec4(vec3(5, 1.6, 0.16), fade.mul(float(1).sub(smoothstep(0.2, 1, length(vUv)))));
+
+      const qx = vUv.x
+        .add(sin(vUv.y.mul(7).sub(uClock.mul(13)).add(vLayer)).mul(vUv.y.add(1)).mul(0.19))
+        .mul(vUv.y.mul(0.7).add(1.35));
+      const q = vec2(qx, vUv.y);
+      const r = length(q);
+      const core = float(1).sub(smoothstep(0.05, 0.55, r.add(vUv.y.mul(0.2))));
+      const flameOut = vec4(
+        mix(warm, vec3(4, 2.2, 0.55), core),
+        fade.mul(float(1).sub(smoothstep(0.15, 1, r))).mul(0.58),
+      );
+
+      return select(vLayer.lessThan(0.5), groundOut, select(vLayer.greaterThan(6.5), emberOut, flameOut));
+    })();
+
+    const mat = new MeshBasicNodeMaterial();
+    mat.transparent = true;
+    mat.blending = AdditiveBlending;
+    mat.depthWrite = false;
+    mat.vertexNode = vertexNode;
+    mat.colorNode = fireOut.rgb;
+    mat.opacityNode = fireOut.a;
+
+    const particles = new InstancedMesh(new PlaneGeometry(1, 1), mat, 14);
     particles.frustumCulled = false;
     this.add(particles);
   }
@@ -162,7 +178,7 @@ export class Fire extends Group {
   sync(position: Vec3, transform: MapTransform, time: number) {
     transform.source2ToSandbox(position, this.position);
     this.scale.setScalar(transform.scale);
-    this.clock.value = time + Math.sin(position.x + position.y) * 11;
+    this.uClock.value = time + Math.sin(position.x + position.y) * 11;
   }
 }
 

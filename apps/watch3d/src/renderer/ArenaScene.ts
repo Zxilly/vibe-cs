@@ -1,10 +1,9 @@
 import {
-  Color, DirectionalLight, FogExp2, HalfFloatType, HemisphereLight, MathUtils, PCFShadowMap, PMREMGenerator,
-  Scene, SRGBColorSpace, WebGLRenderer, WebGLRenderTarget,
-} from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { CopyPass, EffectComposer, RenderPass, Selection } from 'postprocessing';
-import { MapPostPass } from './MapPostPass';
+  ACESFilmicToneMapping, Color, DirectionalLight, FogExp2, HemisphereLight, MathUtils,
+  PCFShadowMap, RenderPipeline, Scene, SRGBColorSpace, WebGPURenderer,
+} from 'three/webgpu';
+import { mix, pass, uniform, vec3, vec4 } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { createPlinth } from './tabletop';
 import { sourceDirection } from './coords';
 import type { RendererEvents, Watch3DRendererHandle } from '../types/runtime';
@@ -18,16 +17,19 @@ import { MapSandbox } from './MapSandbox';
 import { TacticalOverlay } from './TacticalOverlay';
 
 export class ArenaScene implements Watch3DRendererHandle {
-  private readonly renderer = new WebGLRenderer({ alpha: true, powerPreference: 'high-performance' });
+  private readonly renderer = new WebGPURenderer({
+    alpha: true,
+    antialias: true,
+    powerPreference: 'high-performance',
+  });
   private readonly scene = new Scene();
-  private readonly environment: WebGLRenderTarget;
   private readonly key = new DirectionalLight();
   private readonly fill = new HemisphereLight();
-  private readonly post: MapPostPass;
-  private readonly bed = new CopyPass();
+  private readonly post: RenderPipeline;
+  private readonly uBloomStrength = uniform(0.18);
+  private readonly uFlash = uniform(0);
   private quality: RenderQuality = 'medium';
   private lighting?: MapLighting;
-  private readonly composer: EffectComposer;
   private readonly rig: CameraRig;
   private readonly xr: WebXRBridge;
   private readonly director = new DirectorTracker();
@@ -40,6 +42,7 @@ export class ArenaScene implements Watch3DRendererHandle {
   private readonly stage = document.createElement('div');
   private readonly observer: ResizeObserver;
   private lastTime = performance.now() / 1000;
+  private ready = false;
   private disposed = false;
 
   constructor(container: HTMLElement, video: HTMLVideoElement, events: RendererEvents) {
@@ -49,8 +52,9 @@ export class ArenaScene implements Watch3DRendererHandle {
       this.setDirectorMode(false);
       events.onManualCamera();
     });
-    renderer.localClippingEnabled = true;
     renderer.outputColorSpace = SRGBColorSpace;
+    renderer.toneMapping = ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = PCFShadowMap;
     renderer.domElement.style.display = 'block';
@@ -59,116 +63,94 @@ export class ArenaScene implements Watch3DRendererHandle {
     stage.append(renderer.domElement, this.tactical.labels.domElement);
     container.append(stage);
 
-    const studio = new Scene();
-    studio.fog = new FogExp2(new Color(0x090a0c), 0.007);
-    const room = new RoomEnvironment();
-    const pmrem = new PMREMGenerator(renderer);
-    this.environment = pmrem.fromScene(room, 0.04);
-    room.dispose();
-    pmrem.dispose();
-    studio.environment = this.environment.texture;
-    studio.environmentIntensity = 0.52;
-    const studioKey = new DirectionalLight(0xfff4df, 2.1);
+    scene.fog = new FogExp2(new Color(0x090a0c), 0.004);
+    const studioKey = new DirectionalLight(0xfff4df, 0.45);
     studioKey.position.set(-5, 11, 4);
-    const rim = new DirectionalLight(0x78c8ff, 1.65);
+    const rim = new DirectionalLight(0x78c8ff, 0.4);
     rim.position.set(3, 4, -7);
     const plinth = createPlinth();
-    studio.add(studioKey, rim, this.screen.root, plinth);
 
     key.shadow.autoUpdate = false;
-    Object.assign(key.shadow.camera, { left: -9, right: 9, top: 9, bottom: -9, near: 0.2, far: 32 });
+    Object.assign(key.shadow.camera, { left: -12, right: 12, top: 12, bottom: -12, near: 0.2, far: 36 });
     key.shadow.camera.updateProjectionMatrix();
     key.layers.enable(TRANSLUCENT_LAYER);
     this.fill.layers.enable(TRANSLUCENT_LAYER);
-    scene.add(key, this.fill, this.sandbox.root, this.tactical.root);
+    this.rig.camera.layers.enable(TRANSLUCENT_LAYER);
+
+    scene.add(studioKey, rim, this.screen.root, plinth, key, this.fill, this.sandbox.root, this.tactical.root);
     this.setVideoElement(video);
 
-    const hdr = renderer.extensions.has('EXT_color_buffer_float');
-    this.composer = new EffectComposer(renderer, {
-      frameBufferType: hdr ? HalfFloatType : undefined,
-    });
-    // Preserve studio depth for occlusion but keep the SDR stream out of map VPOST.
-    const background = new CopyPass();
-    const world = new RenderPass(scene, this.rig.camera);
-    world.clearPass.depth = false;
-    const backdrop = new RenderPass(studio, this.rig.camera);
-    backdrop.needsDepthBlit = false;
-    // Sample a stable copy of the opaque depth and color, never a bound attachment.
-    const translucent = new RenderPass(scene, this.rig.camera);
-    translucent.selection = new Selection([], TRANSLUCENT_LAYER);
-    translucent.clearPass.enabled = false;
-    translucent.skipShadowMapUpdate = true;
-    translucent.needsDepthBlit = false;
-    this.post = new MapPostPass(background.texture, hdr, this.rig, this.sandbox, this.tactical.root);
-    this.composer.addPass(backdrop);
-    this.composer.addPass(background);
-    this.composer.addPass(world);
-    this.composer.addPass(this.bed);
-    this.composer.addPass(translucent);
-    this.composer.addPass(this.post);
-    this.setQuality(this.quality);
+    // Three.js native TSL RenderPipeline (WebGPU + automatic WebGL2 fallback)
+    this.post = new RenderPipeline(renderer);
+    const scenePass = pass(scene, this.rig.camera);
+    const sceneColor = scenePass.getTextureNode('output');
+    const bloomPass = bloom(sceneColor, 0.22, 0.35, 1.05);
+    const combined = sceneColor.rgb.add(bloomPass.rgb.mul(this.uBloomStrength));
+    this.post.outputNode = vec4(mix(combined, vec3(1, 1, 1), this.uFlash), sceneColor.a);
 
-    // HUD overlays (<header>, <footer>, popovers) float strictly above the canvas
-    // and must never shift or resize the 3D camera viewport.
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = stage;
       if (!width || !height) return;
       this.rig.resize(width, height, 0, 0);
-      if (!renderer.xr.isPresenting) this.composer.setSize(width, height);
+      if (!renderer.xr.isPresenting) renderer.setSize(width, height, false);
       this.tactical.resize(width, height, 56, 76);
     };
     resize();
     this.observer = new ResizeObserver(resize);
     this.observer.observe(stage);
+
     this.xr = new WebXRBridge(renderer.xr, (supported, presenting) => {
-      // The desktop composer draws these in a separate pass. XR needs one scene.
-      if (presenting !== (plinth.parent === scene)) {
-        (presenting ? scene : studio).add(this.screen.root, plinth);
-        renderer.autoClear = presenting;
-        this.tactical.labels.domElement.style.visibility = presenting ? 'hidden' : '';
-        if (!presenting) {
-          this.setQuality(this.quality);
-          resize();
-        }
+      this.tactical.labels.domElement.style.visibility = presenting ? 'hidden' : '';
+      if (!presenting) {
+        this.setQuality(this.quality);
+        resize();
       }
       events.onXRChange(supported, presenting);
     });
     scene.add(this.xr.xrRig);
-    renderer.setAnimationLoop(() => {
-      const now = performance.now();
-      events.onFrame(now);
-      const time = now / 1000;
-      const dt = Math.min(time - this.lastTime, 0.1);
-      this.lastTime = time;
-      const immersive = renderer.xr.isPresenting;
-      if (!immersive) {
-        if (this.directing) this.rig.direct(this.shot, this.sandbox.mapTransform);
-        this.rig.update(dt);
-      }
-      this.sandbox.setCameraPosition(immersive ? this.xr.camera.position : this.rig.camera.position);
-      this.screen.update(time);
-      if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
-      this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
-      const fx = this.sandbox.effects;
-      this.bed.enabled = !immersive && fx.hasWater && this.quality !== 'low';
-      fx.uniforms.uBed.value = this.bed.enabled ? this.bed.texture : null;
-      fx.uniforms.uWaterView.value.set(time, this.bed.enabled ? this.sandbox.mapTransform.scale : 0,
-        this.rig.camera.near, this.rig.camera.far);
-      if (immersive) {
-        renderer.render(scene, this.xr.camera);
-        return;
-      }
-      this.composer.render(dt);
-      this.tactical.renderLabels(this.rig.camera);
+
+    void renderer.init().then(() => {
+      if (this.disposed) return;
+      this.ready = true;
+      this.setQuality(this.quality);
+      resize();
+      renderer.setAnimationLoop(() => {
+        if (this.disposed) return;
+        const now = performance.now();
+        events.onFrame(now);
+        const time = now / 1000;
+        const dt = Math.min(time - this.lastTime, 0.1);
+        this.lastTime = time;
+        const immersive = renderer.xr.isPresenting;
+        if (!immersive) {
+          if (this.directing) this.rig.direct(this.shot, this.sandbox.mapTransform);
+          this.rig.update(dt);
+        }
+        this.sandbox.setCameraPosition(immersive ? this.xr.camera.position : this.rig.camera.position);
+        this.sandbox.effects.uWaterTime.value = time;
+        this.screen.update(time);
+        if (this.lighting !== this.sandbox.lighting) this.setLighting(this.sandbox.lighting);
+        this.tactical.update(time, this.sandbox.mapTransform, key, this.fill);
+        if (immersive) {
+          renderer.render(scene, this.xr.camera);
+          return;
+        }
+        if (this.quality === 'low') {
+          renderer.render(scene, this.rig.camera);
+        } else {
+          this.post.render();
+        }
+        this.tactical.renderLabels(this.rig.camera);
+      });
+    }).catch((err) => {
+      if (!this.disposed) console.error('WebGPURenderer init failed', err);
     });
   }
 
   private setLighting(light?: MapLighting) {
     this.lighting = light;
-    this.post.setLighting(light);
     const { key, fill } = this;
     if (!light) {
-      // Neutral studio preview while the map is loading.
       key.position.set(-5, 11, 4);
       key.color.set(0xfff4df);
       key.intensity = 2.1;
@@ -178,18 +160,19 @@ export class ArenaScene implements Watch3DRendererHandle {
       fill.intensity = 1;
       return;
     }
-    sourceDirection(light.sunDirection, key.position).multiplyScalar(16);
+    sourceDirection(light.sunDirection, key.position).multiplyScalar(18);
     this.sandbox.effects.setLighting(light);
     key.color.fromArray(light.sunColor);
-    // Source diffuse and probes are E/pi; Three's Lambert BRDF divides by pi.
     key.intensity = Math.PI * light.sunIntensity;
     key.castShadow = light.sunShadow.cast_shadows;
     key.shadow.needsUpdate = true;
     const penumbra = Math.tan(MathUtils.degToRad(light.sunShadow.angular_diameter / 2));
-    key.shadow.radius = Math.max(1, penumbra * key.shadow.mapSize.x / 18);
+    key.shadow.radius = Math.max(1, penumbra * key.shadow.mapSize.x / 24);
     fill.color.fromArray(light.skyColor);
     fill.groundColor.fromArray(light.groundColor);
-    fill.intensity = Math.PI;
+    fill.intensity = Math.PI * 0.55;
+    this.renderer.toneMappingExposure = MathUtils.clamp(light.exposure || 1, 0.75, 1.35);
+    this.uBloomStrength.value = light.bloom ? Math.min(0.35, (light.bloom.add_strength || 0.16) * 1.1) : 0;
   }
 
   setVideoElement(video: HTMLVideoElement | null) { this.screen.setVideoElement(video); }
@@ -197,24 +180,24 @@ export class ArenaScene implements Watch3DRendererHandle {
   get isXRPresenting() { return this.xr.isXRPresenting; }
   enterXR() { return this.xr.enterXR(); }
   exitXR() { return this.xr.exitXR(); }
+
   setQuality(quality: RenderQuality) {
     this.quality = quality;
-    if (this.renderer.xr.isPresenting) return;
+    if (!this.ready || this.renderer.xr.isPresenting) return;
     const tier = TIERS[quality];
-    const { renderer, composer, key: { shadow } } = this;
+    const { renderer, key: { shadow } } = this;
     const dpr = Math.min(window.devicePixelRatio, tier.dpr);
     if (renderer.getPixelRatio() !== dpr) renderer.setPixelRatio(dpr);
-    composer.multisampling = Math.min(tier.samples, renderer.capabilities.maxSamples);
-    shadow.mapSize.setScalar(Math.min(tier.shadow, renderer.capabilities.maxTextureSize));
-    const texel = 18 / shadow.mapSize.x;
+    shadow.mapSize.setScalar(Math.min(tier.shadow, 2048));
+    const texel = 24 / shadow.mapSize.x;
     shadow.normalBias = texel;
     shadow.bias = -0.5 * texel / (shadow.camera.far - shadow.camera.near);
-    this.sandbox.setQuality(quality, renderer.capabilities.getMaxAnisotropy());
-    this.post.setQuality(quality);
+    this.sandbox.setQuality(quality, Math.min(tier.anisotropy, 16));
     this.setLighting(this.sandbox.lighting);
-    composer.setSize(this.stage.clientWidth, this.stage.clientHeight);
   }
+
   setMap(id: string) { return this.sandbox.setMap(id); }
+
   setDirectorMode(enabled: boolean) {
     if (enabled === this.directing) return;
     this.directing = enabled;
@@ -222,28 +205,37 @@ export class ArenaScene implements Watch3DRendererHandle {
     this.shot = enabled && this.frame ? this.director.track(this.frame) : undefined;
     this.rig.setDirectorMode(enabled);
   }
+
   setCameraPreset(preset: CameraPreset) {
     this.setDirectorMode(false);
     this.rig.setCameraPreset(preset);
   }
+
   resetCamera() {
     this.setDirectorMode(false);
     this.rig.resetCamera();
   }
+
   setRoofCut(enabled: boolean, z: number) {
     this.sandbox.setRoofCut(enabled, z);
     this.key.shadow.needsUpdate = true;
   }
+
   setTacticalVisibility(opts: { showLabels: boolean; showSightlines: boolean }) {
     this.tactical.setVisibility(opts.showLabels, opts.showSightlines);
   }
+
   pushFrame(frame: SandboxFrame | null) {
     this.frame = frame;
     if (!frame) this.director.reset();
     this.shot = this.directing && frame ? this.director.track(frame) : undefined;
     this.tactical.pushFrame(frame);
     this.sandbox.effects.pushFrame(frame);
-    this.post.pushFrame(frame);
+    const observerTarget = frame?.observer?.targetPlayerId;
+    const obsPlayer = observerTarget ? frame?.players.find(p => p.id === observerTarget) : undefined;
+    this.uFlash.value = obsPlayer && obsPlayer.flashDuration > 0
+      ? MathUtils.clamp(obsPlayer.flashDuration / 2.5, 0, 0.85)
+      : 0;
   }
 
   dispose() {
@@ -257,11 +249,8 @@ export class ArenaScene implements Watch3DRendererHandle {
     this.sandbox.dispose();
     this.tactical.dispose();
     this.key.shadow.dispose();
-    this.environment.dispose();
-    this.composer.dispose();
     this.scene.clear();
-    this.renderer.dispose();
-    this.renderer.forceContextLoss();
+    if (this.ready) this.renderer.dispose();
     this.stage.remove();
   }
 }

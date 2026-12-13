@@ -262,10 +262,11 @@ onmessage = ({data:[source, rid, did, tt]}) => {
 			document.documentElement.append(frame);
 		});
 	}
-	async function roomInfo(rid, signal) {
+	async function roomInfo(inputRid, signal) {
 		try {
-			const { room } = JSON.parse(await douyuText(`betard/${rid}`, signal));
+			const { room } = JSON.parse(await douyuText(`betard/${inputRid}`, signal));
 			if (room?.show_status != null) return {
+				rid: String(room.room_id ?? inputRid),
 				title: room.room_name,
 				live: Number(room.show_status) === 1,
 				html: ""
@@ -273,20 +274,34 @@ onmessage = ({data:[source, rid, did, tt]}) => {
 		} catch {
 			signal?.throwIfAborted();
 		}
-		const html = await douyuText(rid, signal).catch(() => "");
+		const html = await douyuText(inputRid, signal).catch(() => "");
 		const text = html.replaceAll("\\\"", "\"");
+		const rid = text.match(/(?:\$ROOM\.room_id|\broom_id)\s*[:=]\s*"?(\d{1,12})/)?.[1] ?? inputRid;
+		if (rid !== inputRid) try {
+			const { room } = JSON.parse(await douyuText(`betard/${rid}`, signal));
+			if (room?.show_status != null) return {
+				rid,
+				title: room.room_name,
+				live: Number(room.show_status) === 1,
+				html
+			};
+		} catch {
+			signal?.throwIfAborted();
+		}
 		const status = text.match(/(?:"show_status"|ROOM\.show_status)\s*[:=]\s*"?(\d+)/)?.[1];
 		return {
+			rid,
 			title: text.match(/"room_name"\s*:\s*"([^"]+)"/)?.[1] ?? html.match(/<title>([^<]+)/i)?.[1],
 			live: status == null ? void 0 : status === "1",
 			html
 		};
 	}
 	async function resolveDouyuStream(roomId, options = {}) {
-		const rid = String(roomId).trim();
-		if (!/^\d{1,12}$/.test(rid)) throw new Error("Invalid Douyu room ID");
+		const inputRid = String(roomId).trim();
+		if (!/^\d{1,12}$/.test(inputRid)) throw new Error("Invalid Douyu room ID");
 		const { signal, rate = 0, cdn = "" } = options;
-		const [room, script] = await Promise.all([roomInfo(rid, signal), douyuText(`swf_api/homeH5Enc?rids=${rid}`, signal).then((raw) => JSON.parse(raw).data?.[`room${rid}`]).catch(() => void 0)]);
+		const room = await roomInfo(inputRid, signal);
+		const rid = room.rid;
 		signal?.throwIfAborted();
 		const base = {
 			roomId: rid,
@@ -299,6 +314,8 @@ onmessage = ({data:[source, rid, did, tt]}) => {
 			...base,
 			isLive: false
 		};
+		const script = await douyuText(`swf_api/homeH5Enc?rids=${rid}`, signal).then((raw) => JSON.parse(raw).data?.[`room${rid}`]).catch(() => void 0);
+		signal?.throwIfAborted();
 		const source = script || (room.html || await douyuText(rid, signal)).match(/<script\b[^>]*>((?:(?!<\/script>)[\s\S])*?function ub98484234[\s\S]*?)<\/script>/i)?.[1];
 		if (!source) throw new Error("Missing Douyu room signer");
 		const signed = new URLSearchParams(await signRoom(source, rid, signal));

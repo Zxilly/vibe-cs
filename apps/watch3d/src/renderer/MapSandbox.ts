@@ -1,5 +1,8 @@
 import {
-  Box3, Color, DoubleSide, Group, Material, Mesh, MeshStandardMaterial, ShaderChunk, Vector3,
+  AdditiveBlending, Box3, Color, CustomBlending, DataTexture, DataUtils, DoubleSide, DstColorFactor,
+  EquirectangularReflectionMapping, Group, HalfFloatType, LinearFilter, LoadingManager, Mesh,
+  MeshDepthMaterial, MeshStandardMaterial, MultiplyBlending, RGBAFormat, RGBADepthPacking,
+  ShaderChunk, SrcColorFactor, SRGBColorSpace, Texture, Vector3, type WebGLProgramParametersWithUniforms,
 } from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
@@ -68,70 +71,274 @@ function backfaceColor(light?: MapLighting): Color {
   );
 }
 
-/**
- * CS2 map surface shading + architectural diorama presentation:
- * 1. Unpacks baked CS2 irradiance (`_vlight`) and surface PBR (`_surface`) matching `map_full.wgsl`.
- * 2. Smart ceiling-only cutout: discards downward-facing interior ceilings and non-playable rooftops
- *    without slicing playable walls/floors at waist height.
- * 3. DoubleSide with solid matte architectural backface coloring so single-sided Source 2 shells
- *    never look see-through or fragmented from outside.
- */
-function shadeMap(
-  material: MeshStandardMaterial,
-  light: MapLighting | undefined,
-  diorama: DioramaUniforms,
-) {
-  material.flatShading = true;
+interface Environment {
+  bufferView: number;
+  size: number;
+  yaw: number;
+  probe?: boolean;
+}
+
+interface Surface {
+  alpha: string;
+  overlay: boolean;
+  order: number;
+  noShadow: boolean;
+  mode: 'base' | 'paint' | 'decal' | 'decalMul' | 'glass';
+  glass: [number, number] | null;
+  water: boolean;
+  generic: boolean;
+  lightmap: boolean;
+  vertexLight: boolean;
+  metalAlpha: boolean;
+  unlit: boolean;
+  specular: [boolean, boolean];
+  layer: number | null;
+  third: number | null;
+  tones: number[][];
+}
+
+// Reproject the Source Z-up capture once, then let Three prefilter it for roughness-dependent IBL.
+function environmentMap({ size, probe, yaw }: Environment, buffer: ArrayBuffer) {
+  const cube = new Float32Array(buffer);
+  const packed = new Uint32Array(buffer);
+  const texel = (v: number) => Math.min(size - 1, Math.floor((v * 0.5 + 0.5) * size));
+  const width = 512, height = 256;
+  const data = new Uint16Array(width * height * 4);
+  for (let row = 0; row < height; row++) {
+    const latitude = Math.PI * ((row + 0.5) / height - 0.5);
+    const z = Math.sin(latitude), radius = Math.cos(latitude);
+    for (let col = 0; col < width; col++) {
+      const angle = ((col + 0.5) / width - 0.5) * Math.PI * 2 + yaw;
+      const x = radius * Math.cos(angle), y = -radius * Math.sin(angle);
+      const dst = (row * width + col) * 4;
+      if (probe) {
+        // map_full.octahedron_uv leaves a one-eighth border on each edge.
+        const sum = Math.abs(x) + Math.abs(y) + Math.abs(z);
+        const u = z < 0 ? (1 - Math.abs(y) / sum) * Math.sign(x) : x / sum;
+        const v = z < 0 ? (1 - Math.abs(x) / sum) * Math.sign(y) : y / sum;
+        const word = packed[texel(v * 0.75) * size + texel(u * 0.75)];
+        const scale = 2 ** ((word >>> 27) - 24);
+        for (let c = 0; c < 3; c++) data[dst + c] = DataUtils.toHalfFloat(((word >>> (c * 9)) & 511) * scale);
+      } else {
+        const major = Math.max(Math.abs(x), Math.abs(y), Math.abs(z));
+        const [face, u, v] = major === Math.abs(x) ? [x > 0 ? 0 : 1, x > 0 ? -z : z, -y]
+          : major === Math.abs(y) ? [y > 0 ? 2 : 3, x, y > 0 ? z : -z] : [z > 0 ? 4 : 5, z > 0 ? x : -x, -y];
+        const src = ((face * size + texel(v / major)) * size + texel(u / major)) * 4;
+        for (let c = 0; c < 3; c++) data[dst + c] = DataUtils.toHalfFloat(Math.min(65504, cube[src + c]));
+      }
+      data[dst + 3] = 0x3c00;
+    }
+  }
+  const map = new DataTexture(data, width, height, RGBAFormat, HalfFloatType);
+  map.mapping = EquirectangularReflectionMapping;
+  map.minFilter = map.magFilter = LinearFilter;
+  map.needsUpdate = true;
+  return map;
+}
+
+function cutRoof(shader: WebGLProgramParametersWithUniforms, uniforms: DioramaUniforms) {
+  Object.assign(shader.uniforms, uniforms);
+  shader.vertexShader = 'varying vec3 vSourcePos;\n' + shader.vertexShader.replace(
+    '#include <begin_vertex>', '#include <begin_vertex>\n vSourcePos = position;',
+  );
+  shader.fragmentShader = `varying vec3 vSourcePos;
+    uniform float uRoofCut, uRoofZ, uWallCapZ, uFloorMinZ;
+    uniform vec3 uBackfaceBase;
+  ` + shader.fragmentShader.replace('#include <clipping_planes_fragment>', `
+    #include <clipping_planes_fragment>
+    if (uRoofCut > 0.5) {
+      // Derivatives alone point toward the camera, including on ceiling backs.
+      vec3 face = normalize(cross(dFdx(vSourcePos), dFdy(vSourcePos))) * (gl_FrontFacing ? 1.0 : -1.0);
+      if (face.z < -0.55 || (face.z > 0.55 && vSourcePos.z > uRoofZ + 76.0)
+        || vSourcePos.z > uWallCapZ) discard;
+    }`);
+}
+
+const varyings = `
+  varying vec4 vLight;
+  #ifdef S2_LAYERS
+    varying vec4 vLayerUv;
+    varying vec2 vPaint;
+  #endif
+`;
+
+const applyLayers = `
+  #ifdef S2_PAINT
+    sampledDiffuseColor.rgb = correctTint(sampledDiffuseColor.rgb, 0);
+    #ifdef S2_LAYERS
+      vec4 upper = texture2D(uLayer, vLayerUv.xy);
+      upper.rgb = correctTint(upper.rgb, 3);
+      sampledDiffuseColor = mix(sampledDiffuseColor, upper, vPaint.x);
+      #ifdef S2_THIRD
+        vec4 topLayer = texture2D(uThird, vLayerUv.zw);
+        topLayer.rgb = correctTint(topLayer.rgb, 6);
+        sampledDiffuseColor = mix(sampledDiffuseColor, topLayer, vPaint.y);
+      #endif
+    #endif
+  #elif defined(S2_LAYERS)
+    vec4 decal = texture2D(uLayer, vLayerUv.xy);
+    #ifdef S2_DECAL_MUL
+      decal.rgb *= sampledDiffuseColor.rgb;
+    #endif
+    sampledDiffuseColor.rgb = mix(sampledDiffuseColor.rgb, decal.rgb, decal.a);
+  #elif defined(S2_GLASS_TINT)
+    sampledDiffuseColor.rgb *= texture2D(uLayer, vMapUv).rgb;
+  #endif
+  diffuseColor *= sampledDiffuseColor;
+`;
+
+// E/pi and sun visibility follow the native lightmap -> vertex -> hemisphere order.
+const bakedLight = `
+  vec4 baked = vLight;
+  if (uGeneric) baked.a = 1.0;
+  #ifdef USE_LIGHTMAP
+    baked = texture2D(lightMap, vLightMapUv);
+    baked.rgb *= baked.rgb * 25.0;
+    float peak = max(baked.r, max(baked.g, baked.b));
+    #if defined(S2_DIRECTIONAL) && defined(USE_NORMALMAP_TANGENTSPACE)
+      vec3 dir = texture2D(uDirection, vLightMapUv).rgb;
+      vec2 xy = dir.xy * 2.0 - 1.0;
+      xy *= 0.99619 / max(0.99619, length(xy));
+      float z = sqrt(max(1.0 - dot(xy, xy), 0.007604));
+      if (uGeneric) {
+        float curvature = length(fwidth(nonPerturbedNormal)) / max(length(fwidth(vSourcePos)), 1e-6);
+        float weight = 0.8 * (1.0 - smoothstep(0.01, 0.1, curvature));
+        z *= mix(1.0, mix(0.1, 2.0, saturate((1.0 - z) * 1.5)), weight);
+      }
+      vec3 tangentN = normalize(transpose(tbn) * normal);
+      baked.rgb *= mix(max(dot(vec3(xy,z), tangentN), 0.0) / z, 1.0, dir.b);
+    #endif
+    if (uVertexLight && !uGeneric) {
+      float vertexPeak = max(vLight.r, max(vLight.g, vLight.b));
+      float covered = smoothstep(1.0/1024.0, 1.0/256.0, peak / max(vertexPeak, 1e-6));
+      if (vertexPeak > 0.0) baked.rgb = mix(vLight.rgb, baked.rgb, covered);
+    }
+  #endif
+`;
+
+// Keep Three's shadow lookup and BRDF. The generic pass multiplies baked and runtime
+// visibility; environment materials use the darker of the two.
+const directLights = ShaderChunk.lights_fragment_begin.replace(
+  'getDirectionalLightInfo( directionalLight, directLight );',
+  '$&\n directLight.color *= baked.a;',
+).replace(/directLight.color \*= (.*getShadow\( directionalShadowMap.*);/, `
+  float runtimeSun = $1;
+  directLight.color *= uGeneric ? runtimeSun : min(1.0, runtimeSun / max(baked.a, 1e-6));`);
+
+function shadeMap(material: MeshStandardMaterial, surface: Surface, textures: Texture[],
+  scene: Group, environment: DataTexture, light: MapLighting, diorama: DioramaUniforms) {
+  const { layer, third, glass, alpha, overlay } = surface;
+  const layered = layer !== null && !glass;
+  const direction = textures[scene.userData.directional];
+  const toneRows = new Float32Array(36);
+  toneRows.set(surface.tones.flat());
   material.side = DoubleSide;
+  material.envMap = environment;
+  if (surface.lightmap) material.lightMap = textures[scene.userData.lightMap];
+  if (material.map) material.map.colorSpace = SRGBColorSpace;
+  for (const index of [layer, third]) if (index !== null) textures[index].colorSpace = SRGBColorSpace;
+  if (material.transparent || overlay) {
+    material.depthWrite = false;
+    material.forceSinglePass = true;
+  }
+  if (overlay) {
+    material.polygonOffset = true;
+    material.polygonOffsetFactor = material.polygonOffsetUnits = -1;
+  }
+  if (alpha === 'Additive') material.blending = AdditiveBlending;
+  if (alpha === 'Multiply') material.blending = MultiplyBlending;
+  if (alpha === 'Mod2x') {
+    material.blending = CustomBlending;
+    material.blendSrc = DstColorFactor;
+    material.blendDst = SrcColorFactor;
+  }
+  const flags = {
+    S2_LAYERS: layered, S2_PAINT: surface.mode === 'paint', S2_THIRD: third !== null,
+    S2_DECAL_MUL: surface.mode === 'decalMul', S2_GLASS_TINT: !!glass && layer !== null,
+    S2_GLASS: !!glass, S2_DIRECTIONAL: !!direction && surface.lightmap,
+    S2_METAL: surface.metalAlpha, S2_FILL: !material.transparent && !overlay,
+  };
+  material.defines ??= {};
+  for (const [name, enabled] of Object.entries(flags)) if (enabled) material.defines[name] = 1;
+  const unlit = surface.unlit || alpha === 'Multiply' || alpha === 'Mod2x';
+  const layerMap = layer !== null ? textures[layer] : null;
+  const thirdMap = third !== null ? textures[third] : null;
   material.onBeforeCompile = (shader) => {
-    shader.uniforms.sunRoughness = { value: light?.sunShadow.min_roughness ?? 0.25 };
-    shader.uniforms.uHasLight = { value: light ? 1 : 0 };
-    shader.uniforms.uRoofCut = diorama.uRoofCut;
-    shader.uniforms.uRoofZ = diorama.uRoofZ;
-    shader.uniforms.uWallCapZ = diorama.uWallCapZ;
-    shader.uniforms.uFloorMinZ = diorama.uFloorMinZ;
-    shader.uniforms.uBackfaceBase = diorama.uBackfaceBase;
-
-    const varyings = 'varying vec4 vLight, vSurface;\nvarying vec3 vSourcePos;\n';
-    shader.vertexShader = varyings + 'attribute vec4 _vlight, _surface;\n' + shader.vertexShader
-      .replace('#include <color_vertex>', `#include <color_vertex>
-        vLight = vec4(_vlight.rgb * _vlight.rgb * 25., _vlight.a);
-        vSurface = _surface;
-        vSourcePos = position;`);
-
-    const lights = ShaderChunk.lights_fragment_begin.replace(
-      'getDirectionalLightInfo( directionalLight, directLight );',
-      '$& directLight.color *= mix(1.0, vLight.a, uHasLight);',
-    );
-
-    const header = varyings
-      + 'uniform float sunRoughness, uHasLight, uRoofCut, uRoofZ, uWallCapZ, uFloorMinZ;\n'
-      + 'uniform vec3 uBackfaceBase;\n';
-
-    shader.fragmentShader = header + shader.fragmentShader
-      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-        vec3 s2FaceN = normalize(cross(dFdx(vSourcePos), dFdy(vSourcePos)));
-        if (uRoofCut > 0.5) {
-          // Discard interior ceilings (facing downward) and high non-playable rooftops,
-          // while preserving full architectural walls and elevated playable floors.
-          if (s2FaceN.z < -0.55) discard;
-          if (s2FaceN.z > 0.55 && vSourcePos.z > uRoofZ + 76.0) discard;
-          if (vSourcePos.z > uWallCapZ) discard;
-        }`)
-      .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = mix(roughness, max(vSurface.r, sunRoughness), uHasLight);')
-      .replace('#include <metalnessmap_fragment>', 'float metalnessFactor = mix(metalness, vSurface.b, uHasLight);')
-      .replace('#include <lights_fragment_begin>', lights)
-      .replace('#include <lights_fragment_end>', `
-        if (uHasLight > 0.5) {
-          irradiance = mix(irradiance, PI * vLight.rgb, vSurface.a) * vSurface.g;
-        }
-        #include <lights_fragment_end>`)
+    cutRoof(shader, diorama);
+    Object.assign(shader.uniforms, {
+      uSunRoughness: { value: light.sunShadow.min_roughness }, uVertexLight: { value: surface.vertexLight },
+      uGeneric: { value: surface.generic }, uDirection: { value: direction }, uUnlit: { value: unlit },
+      uLayer: { value: layerMap }, uThird: { value: thirdMap }, uTones: { value: toneRows },
+      uGlass: { value: glass }, uSpecular: { value: glass || surface.water ? [1, 1] : surface.specular.map(Number) },
+    });
+    shader.vertexShader = varyings + `
+      attribute vec4 _vlight;
+      #ifdef S2_LAYERS
+        attribute vec4 _layers, _paint;
+      #endif
+    ` + shader.vertexShader.replace('#include <color_vertex>', `#include <color_vertex>
+      vLight = vec4(_vlight.rgb * _vlight.rgb * 25.0, _vlight.a);
+      #ifdef S2_LAYERS
+        vLayerUv = _layers;
+        vPaint = _paint.rg;
+      #endif`);
+    shader.fragmentShader = varyings + `
+      uniform float uSunRoughness;
+      uniform bool uGeneric, uVertexLight, uUnlit;
+      uniform vec2 uGlass, uSpecular;
+      uniform sampler2D uLayer, uThird, uDirection;
+      uniform vec4 uTones[9];
+      vec3 correctTint(vec3 rgb, int row) {
+        vec4 c = vec4(rgb, 1.0);
+        return max(vec3(dot(c,uTones[row]), dot(c,uTones[row+1]), dot(c,uTones[row+2])), vec3(0.0));
+      }
+    ` + shader.fragmentShader
+      .replace('#include <map_fragment>', ShaderChunk.map_fragment.replace('diffuseColor *= sampledDiffuseColor;', applyLayers))
+      .replace('#include <roughnessmap_fragment>', `float roughnessFactor = roughness;
+        #ifdef USE_NORMALMAP
+          roughnessFactor *= texture2D(normalMap, vNormalMapUv).a;
+        #endif`)
+      .replace('#include <metalnessmap_fragment>', `float metalnessFactor = metalness;
+        #ifdef S2_METAL
+          metalnessFactor = sampledDiffuseColor.a;
+        #endif`)
+      .replace('#include <lights_fragment_begin>', `${bakedLight}
+        float surfaceRoughness = material.roughness;
+        material.roughness = max(surfaceRoughness, uSunRoughness);
+        ${directLights}
+        material.roughness = surfaceRoughness;`)
+      .replace('#include <lights_fragment_maps>', `
+        #ifdef USE_LIGHTMAP
+          irradiance = PI * baked.rgb;
+        #else
+          if (uVertexLight) irradiance = PI * baked.rgb;
+        #endif
+        #ifdef USE_ENVMAP
+          radiance = getIBLRadiance(geometryViewDir, geometryNormal, material.roughness);
+        #endif`)
+      .replace('#include <aomap_fragment>', `
+        reflectedLight.directSpecular *= uSpecular.x;
+        reflectedLight.indirectSpecular *= uSpecular.y;
+        #ifdef USE_AOMAP
+          float ao = texture2D(aoMap, vAoMapUv).r;
+          reflectedLight.indirectDiffuse *= ao;
+          reflectedLight.directSpecular *= ao;
+          reflectedLight.indirectSpecular *= ao;
+        #endif`)
       .replace('#include <opaque_fragment>', `
-        if (!gl_FrontFacing) {
-          float h = clamp((vSourcePos.z - uFloorMinZ) / 420.0, 0.0, 1.0);
-          float rim = mix(0.72, 1.22, h);
-          outgoingLight = uBackfaceBase * rim;
-        }
+        if (uUnlit) outgoingLight = diffuseColor.rgb;
+        #ifdef S2_GLASS
+          float fresnel = pow(1.0 - saturate(dot(normal, geometryViewDir)), 5.0);
+          float coverage = mix(uGlass.x, uGlass.y, saturate(diffuseColor.a));
+          diffuseColor.a = mix(max(coverage, 0.045), 1.0, fresnel);
+          outgoingLight = totalDiffuse + totalSpecular / diffuseColor.a;
+        #endif
+        #ifdef S2_FILL
+          if (uRoofCut > 0.5 && !gl_FrontFacing) {
+            float h = clamp((vSourcePos.z - uFloorMinZ) / 420.0, 0.0, 1.0);
+            outgoingLight = uBackfaceBase * mix(0.72, 1.22, h);
+          }
+        #endif
         #include <opaque_fragment>`);
   };
   material.needsUpdate = true;
@@ -171,14 +378,31 @@ function buildDioramaBase(transform: MapTransform, entry?: MapEntry): Mesh {
   return slab;
 }
 
+function disposeMap(scenes: Group[], textures: Texture[]) {
+  // disposeTree handles material slots, but not shader-only textures or custom depth passes.
+  const extra = new Set(textures);
+  const depths = new Set<MeshDepthMaterial>();
+  for (const scene of scenes) scene.traverse((node) => {
+    if (node.customDepthMaterial instanceof MeshDepthMaterial) depths.add(node.customDepthMaterial);
+    for (const material of materialsOf(node)) {
+      for (const value of Object.values(material)) if (value instanceof Texture) extra.delete(value);
+    }
+  });
+  for (const depth of depths) depth.dispose();
+  for (const texture of extra) {
+    if (texture.image instanceof ImageBitmap) texture.image.close();
+    texture.dispose();
+  }
+  disposeTree(...scenes);
+}
+
 export class MapSandbox {
   lighting?: MapLighting;
   readonly root = new Group();
   mapTransform = previewTransform();
   private readonly placeholder = createPlaceholder();
   private readonly model = new Group();
-  private readonly loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-  private readonly materials = new Set<Material>();
+  private textures: Texture[] = [];
   private readonly diorama: DioramaUniforms = {
     uRoofCut: { value: 1 },
     uRoofZ: { value: 260 },
@@ -212,27 +436,60 @@ export class MapSandbox {
 
   private async load(id: string, signal: AbortSignal) {
     const entry = await lookupMap(id, signal).catch(() => undefined);
-    if (signal.aborted) return;
+    if (signal.aborted || !entry) return;
     this.mapTransform = previewTransform(entry);
+    const manager = new LoadingManager();
+    const abort = () => manager.abort();
+    signal.addEventListener('abort', abort);
+    const textures: Texture[] = [];
     let gltf: GLTF | undefined;
     try {
-      const url = entry?.glbUrl || `/maps/${encodeURIComponent(id)}.glb`;
-      const response = await fetch(url, { signal });
+      const response = await fetch(entry.glbUrl, { signal });
       if (!response.ok || response.headers.get('content-type')?.includes('text/html')) return;
       const bytes = await response.arrayBuffer();
-      gltf = await this.loader.parseAsync(bytes, new URL('.', response.url).href);
-      // Meshopt decoding can't be aborted once handed to GLTFLoader.
-      if (signal.aborted) {
-        disposeTree(...gltf.scenes);
-        return;
-      }
+      signal.throwIfAborted();
+      const loader = new GLTFLoader(manager).setMeshoptDecoder(MeshoptDecoder);
+      loader.register((parser) => ({
+        name: 'Watch3DTextures',
+        async beforeRoot() {
+          // Include shader-only samplers and wait for late decodes before abort cleanup.
+          const results = await Promise.allSettled(Array.from({ length: parser.json.textures.length },
+            (_, i) => parser.getDependency('texture', i)));
+          for (const result of results) {
+            if (result.status === 'fulfilled' && result.value) textures.push(result.value);
+          }
+          signal.throwIfAborted();
+          if (textures.length !== results.length) throw new Error('Incomplete map textures');
+        },
+      }));
+      gltf = await loader.parseAsync(bytes, new URL('.', response.url).href);
+      signal.throwIfAborted();
+      const { scene } = gltf;
+      const capture: Environment = scene.userData.environment;
+      const buffer = await gltf.parser.getDependency('bufferView', capture.bufferView);
+      signal.throwIfAborted();
+      const env = environmentMap(capture, buffer);
+      textures.push(env);
+      textures[scene.userData.lightMap].channel = 1;
       const transform = fitMap(gltf, entry);
-      gltf.scene.traverse((node) => {
-        if (node instanceof Mesh) {
-          node.castShadow = node.receiveShadow = true;
-          if (!node.geometry.hasAttribute('normal')) node.geometry.computeVertexNormals();
+      const depths = new Map<MeshStandardMaterial, MeshDepthMaterial>();
+      scene.traverse((node) => {
+        if (!(node instanceof Mesh)) return;
+        if (!node.geometry.hasAttribute('normal')) node.geometry.computeVertexNormals();
+        const material = node.material as MeshStandardMaterial;
+        const surface = material.userData as Surface;
+        node.renderOrder = surface.order;
+        node.receiveShadow = true;
+        node.castShadow = !surface.noShadow;
+        let depth = depths.get(material);
+        if (!depth) {
+          shadeMap(material, surface, textures, scene, env, entry.lighting, this.diorama);
+          depth = new MeshDepthMaterial({ depthPacking: RGBADepthPacking, side: DoubleSide,
+            map: material.map, alphaTest: material.alphaTest });
+          depth.onBeforeCompile = (shader) => cutRoof(shader, this.diorama);
+          depths.set(material, depth);
         }
-        for (const material of materialsOf(node)) this.materials.add(material);
+        node.customDepthMaterial = depth;
       });
       this.lighting = entry?.lighting;
       const floorMinZ = entry?.playableBoundsMin?.[2] ?? entry?.boundsMin?.[2] ?? -200;
@@ -240,25 +497,23 @@ export class MapSandbox {
       this.diorama.uFloorMinZ.value = floorMinZ;
       this.diorama.uBackfaceBase.value.copy(backfaceColor(this.lighting));
       this.diorama.uWallCapZ.value = Math.max(this.roofZ, playableMaxZ) + 230;
-      for (const material of this.materials) {
-        if (material instanceof MeshStandardMaterial) {
-          shadeMap(material, this.lighting, this.diorama);
-        }
-      }
+      this.baseSlab = buildDioramaBase(transform, entry);
+      this.textures = textures;
       this.scenes = gltf.scenes;
       this.mapTransform = transform;
       this.model.matrix.copy(transform.mapMatrix);
       this.model.matrixWorldNeedsUpdate = true;
       this.model.add(gltf.scene);
 
-      this.baseSlab = buildDioramaBase(transform, entry);
       this.root.add(this.baseSlab);
 
       this.placeholder.visible = false;
       this.setRoofCut(this.roofEnabled, entry?.defaultRoofCutZ ?? this.roofZ);
     } catch (error) {
-      if (gltf) disposeTree(...gltf.scenes);
+      disposeMap(gltf?.scenes ?? [], textures);
       if (!signal.aborted) console.warn(`Unable to load map ${id}`, error);
+    } finally {
+      signal.removeEventListener('abort', abort);
     }
   }
 
@@ -273,14 +528,14 @@ export class MapSandbox {
   private clearMap() {
     this.lighting = undefined;
     this.request?.abort();
-    disposeTree(...this.scenes);
+    disposeMap(this.scenes, this.textures);
+    this.textures = [];
     this.scenes = [];
     if (this.baseSlab) {
       this.root.remove(this.baseSlab);
       disposeTree(this.baseSlab);
       this.baseSlab = undefined;
     }
-    this.materials.clear();
   }
 
   dispose() {

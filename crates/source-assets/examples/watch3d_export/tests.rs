@@ -1,46 +1,60 @@
 use serde_json::{Value, json};
 
-use super::{bounds::playable, glb::Writer};
-
-fn unpack(bytes: &[u8]) -> (Value, &[u8]) {
-    let word = |i| u32::from_le_bytes(bytes[i..i + 4].try_into().unwrap()) as usize;
-    assert_eq!(&bytes[..4], b"glTF");
-    assert_eq!(word(4), 2);
-    assert_eq!(word(8), bytes.len());
-    assert_eq!(&bytes[16..20], b"JSON");
-    let end = 20 + word(12);
-    assert_eq!(end % 4, 0);
-    let doc: Value = serde_json::from_slice(&bytes[20..end]).unwrap();
-    assert_eq!(&bytes[end + 4..end + 8], b"BIN\0");
-    let bin = &bytes[end + 8..];
-    assert_eq!(bin.len(), word(end));
-    assert_eq!(doc["buffers"][0]["byteLength"], bin.len());
-    (doc, bin)
-}
+use super::{
+    bounds::playable,
+    gltf::Writer,
+    textures::{self, Images, Kind},
+};
+use vibe_cs_source_assets::{Encoding, NativeMip, NativeTexture};
 
 #[test]
-fn raw_coordinates_and_color_seams_survive_packing() {
+fn texture_roles_preserve_linear_data_and_alpha() {
+    let mip = NativeMip {
+        width: 1,
+        height: 1,
+        data: vec![128, 128, 36, 123],
+    };
+    let pixel = textures::rgba(Encoding::Rgba8, &mip).unwrap()[0];
+    assert_eq!(textures::byte(textures::linear(pixel[0])), 55);
+    assert_eq!(textures::normal(pixel), [128, 128, 255, 36]);
+    let mut images = Images::default();
+    assert_eq!(images.add(0, Kind::Color), 0);
+    assert_eq!(images.add(0, Kind::Color), 0);
+    assert_eq!(images.add(0, Kind::Channel(3)), 1);
     let mut writer = Writer::default();
-    let a = ([-3.25, 1.5, 200.], [255, 0, 0, 255, 1, 2, 3, 4, 5, 6, 7, 8]);
-    let b = ([2., 0., -1.], a.1);
-    let c = ([9., 1., 0.], a.1);
-    let blue = (a.0, [0, 0, 255, 255, 1, 2, 3, 4, 5, 6, 7, 8]);
-    writer.triangle([a, b, c]);
-    writer.triangle([blue, c, b]);
-    writer.triangle([a, blue, b]);
-    let (bytes, _) = writer.finish("fixture").unwrap();
-    let (doc, bin) = unpack(&bytes);
-    assert_eq!(doc["accessors"][0]["count"], 4);
-    assert_eq!(doc["accessors"][0]["min"], json!([-3.25, 0., -1.]));
-    assert_eq!(doc["accessors"][0]["max"], json!([9., 1.5, 200.]));
-    assert_eq!(doc["accessors"][1]["normalized"], true);
-    assert_eq!(doc["accessors"][4]["count"], 6);
-    assert_eq!(doc["bufferViews"][1]["byteStride"], 12);
-    assert_eq!(doc["accessors"][2]["byteOffset"], 4);
-    assert_eq!(doc["accessors"][3]["byteOffset"], 8);
-    assert_eq!(&bin[..12], a.0.map(f32::to_le_bytes).as_flattened());
-    assert_eq!(&bin[48..60], &a.1);
-    assert_eq!(&bin[84..96], &blue.1);
+    images
+        .write(
+            &mut writer,
+            &[NativeTexture {
+                encoding: Encoding::Rgba8,
+                linear: true,
+                mips: vec![mip],
+            }],
+        )
+        .unwrap();
+    writer.primitives.push(json!({"attributes":{"POSITION":0}}));
+    writer.compressed(&[1, 2, 3], 3, 12, false).unwrap();
+    writer.compressed(&[4, 5], 3, 2, true).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    writer.finish(dir.path(), "fixture", &json!({})).unwrap();
+    let doc: Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("scene.gltf")).unwrap()).unwrap();
+    let bin = std::fs::read(dir.path().join("scene.bin")).unwrap();
+    assert_eq!(doc["buffers"][0]["byteLength"], bin.len());
+    assert_eq!(doc["buffers"][1]["byteLength"], 44);
+    for view in doc["bufferViews"].as_array().unwrap() {
+        assert_eq!(view["byteOffset"].as_u64().unwrap() % 4, 0);
+    }
+    for (i, expected) in [vec![188, 188, 105, 123], vec![123]].iter().enumerate() {
+        let view = &doc["bufferViews"][i];
+        let start = usize::try_from(view["byteOffset"].as_u64().unwrap()).unwrap();
+        let mut reader = png::Decoder::new(std::io::Cursor::new(&bin[start..]))
+            .read_info()
+            .unwrap();
+        let mut result = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut result).unwrap();
+        assert_eq!(&result, expected);
+    }
 }
 
 #[test]
@@ -52,24 +66,6 @@ fn sun_split_preserves_linear_radiance() {
             color.map(|v| (v * intensity).to_bits()),
             rgb.map(f32::to_bits)
         );
-    }
-}
-
-#[test]
-fn split_before_reserved_index_and_pad_odd_triangle_counts() {
-    let mut writer = Writer::default();
-    for i in 0..=u16::MAX / 3 {
-        let x = f32::from(i);
-        writer.triangle([[x, 0., 0.], [x, 1., 0.], [x, 0., 1.]].map(|v| (v, [255; 12])));
-    }
-    let (bytes, _) = writer.finish("fixture").unwrap();
-    let (doc, bin) = unpack(&bytes);
-    assert_eq!(doc["accessors"][0]["count"], 65535);
-    assert_eq!(doc["accessors"][5]["count"], 3);
-    assert_eq!(doc["meshes"][0]["primitives"][1]["indices"], 9);
-    assert_eq!(&bin[bin.len() - 8..], &[0, 0, 1, 0, 2, 0, 0, 0]);
-    for view in doc["bufferViews"].as_array().unwrap() {
-        assert_eq!(view["byteOffset"].as_u64().unwrap() % 4, 0);
     }
 }
 

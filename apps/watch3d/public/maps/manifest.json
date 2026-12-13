@@ -19,7 +19,7 @@
         878.9664306640625
       ],
       "defaultRoofCutZ": 252.0,
-      "fileSizeBytes": 20894156,
+      "fileSizeBytes": 221421069,
       "floors": [
         {
           "maxZ": 230.9999542236328,
@@ -27,7 +27,7 @@
           "name": "Main"
         }
       ],
-      "glbUrl": "/maps/de_ancient.glb",
+      "glbUrl": "/maps/de_ancient/scene.gltf",
       "id": "de_ancient",
       "lighting": {
         "bloom": {
@@ -155,16 +155,16 @@
       ],
       "boundsMin": [
         -3202.5,
-        -3470.534912109375,
+        -3474.989013671875,
         -687.21875
       ],
       "center": [
         -191.43896484375,
-        632.7325439453125,
+        630.5054931640625,
         162.390625
       ],
       "defaultRoofCutZ": 168.0,
-      "fileSizeBytes": 19397476,
+      "fileSizeBytes": 107348244,
       "floors": [
         {
           "maxZ": 156.00001525878906,
@@ -172,7 +172,7 @@
           "name": "Main"
         }
       ],
-      "glbUrl": "/maps/de_anubis.glb",
+      "glbUrl": "/maps/de_anubis/scene.gltf",
       "id": "de_anubis",
       "lighting": {
         "bloom": {
@@ -294,22 +294,22 @@
     },
     {
       "boundsMax": [
-        3846.00244140625,
+        3848.44580078125,
         3784.000732421875,
         2649.358642578125
       ],
       "boundsMin": [
         -2398.0,
-        -2280.0,
+        -2294.92919921875,
         1524.0
       ],
       "center": [
-        724.001220703125,
-        752.0003662109375,
+        725.222900390625,
+        744.5357666015625,
         2086.67919921875
       ],
       "defaultRoofCutZ": 1824.0,
-      "fileSizeBytes": 19290740,
+      "fileSizeBytes": 135033068,
       "floors": [
         {
           "maxZ": 1906.0,
@@ -317,7 +317,7 @@
           "name": "Main"
         }
       ],
-      "glbUrl": "/maps/de_cache.glb",
+      "glbUrl": "/maps/de_cache/scene.gltf",
       "id": "de_cache",
       "lighting": {
         "bloom": {
@@ -441,20 +441,20 @@
       "boundsMax": [
         3072.0,
         4496.0,
-        1046.0081787109375
+        1046.06103515625
       ],
       "boundsMin": [
-        -4469.22265625,
+        -4469.48193359375,
         -2496.0,
         -216.21400451660156
       ],
       "center": [
-        -698.611328125,
+        -698.740966796875,
         1000.0,
-        414.8970947265625
+        414.92352294921875
       ],
       "defaultRoofCutZ": 240.0,
-      "fileSizeBytes": 18140200,
+      "fileSizeBytes": 114032295,
       "floors": [
         {
           "maxZ": 196.00001525878906,
@@ -462,7 +462,7 @@
           "name": "Main"
         }
       ],
-      "glbUrl": "/maps/de_dust2.glb",
+      "glbUrl": "/maps/de_dust2/scene.gltf",
       "id": "de_dust2",
       "lighting": {
         "bloom": {
@@ -585,8 +585,8 @@
     {
       "boundsMax": [
         3960.44580078125,
-        4244.31640625,
-        1534.4779052734375
+        4244.6005859375,
+        1534.8250732421875
       ],
       "boundsMin": [
         -3548.25,
@@ -595,11 +595,11 @@
       ],
       "center": [
         206.097900390625,
-        728.5926513671875,
-        633.6793212890625
+        728.7347412109375,
+        633.8529052734375
       ],
       "defaultRoofCutZ": 304.0,
-      "fileSizeBytes": 19831068,
+      "fileSizeBytes": 217244133,
       "floors": [
         {
           "maxZ": 303.99993896484375,
@@ -607,7 +607,7 @@
           "name": "Main"
         }
       ],
-      "glbUrl": "/maps/de_inferno.glb",
+      "glbUrl": "/maps/de_inferno/scene.gltf",
       "id": "de_inferno",
       "lighting": {
         "bloom": {
@@ -731,7 +731,7 @@
       "boundsMax": [
         1824.5380859375,
         2050.490234375,
-        811.0875244140625
+        811.0878295898438
       ],
       "boundsMin": [
         -4168.697265625,
@@ -741,10 +741,10 @@
       "center": [
         -1172.07958984375,
         -906.7548828125,
-        181.54376220703125
+        181.54391479492188
       ],
       "defaultRoofCutZ": 16.0,
-      "fileSizeBytes": 19311828,
+      "fileSizeBytes": 54657491,
       "floors": [
         {
           "maxZ": 15.99998950958252,
@@ -752,7 +752,7 @@
           "name": "Main"
         }
       ],
-      "glbUrl": "/maps/de_mirage.glb",
+      "glbUrl": "/maps/de_mirage/scene.gltf",
       "id": "de_mirage",
       "lighting": {
         "bloom": {
@@ -889,7 +889,7 @@
         236.08984375
       ],
       "defaultRoofCutZ": -208.0,
-      "fileSizeBytes": 17728048,
+      "fileSizeBytes": 91885896,
       "floors": [
         {
           "maxZ": -495,
@@ -902,7 +902,7 @@
           "name": "Upper"
         }
       ],
-      "glbUrl": "/maps/de_nuke.glb",
+      "glbUrl": "/maps/de_nuke/scene.gltf",
       "id": "de_nuke",
       "lighting": {
         "bloom": {

@@ -60,8 +60,8 @@ export const BRIDGE_LATEST_VERSION = '0.1.2';
 
 export const BRIDGE_USERSCRIPT_PATH =
   import.meta.env.VITE_MAP_ASSET_BASE_URL
-    ? `${import.meta.env.VITE_MAP_ASSET_BASE_URL.replace(/\/$/, '')}/watch3d-bridge.user.js`
-    : '/watch3d-bridge.user.js';
+    ? `${import.meta.env.VITE_MAP_ASSET_BASE_URL.replace(/\/$/, '')}/watch3d-bridge.user.js?v=${BRIDGE_LATEST_VERSION}`
+    : `/watch3d-bridge.user.js?v=${BRIDGE_LATEST_VERSION}`;
 
 export function getWatch3DBridge(): Watch3DBridge | null {
   if (typeof window === 'undefined') {

@@ -24,12 +24,20 @@ interface DioramaUniforms {
   uBackfaceBase: { value: Color };
 }
 
+const MAP_ASSET_BASE = (import.meta.env.VITE_MAP_ASSET_BASE_URL || '').replace(/\/$/, '');
+
+function resolveMapAssetUrl(pathOrUrl: string): string {
+  if (/^https?:\/\//i.test(pathOrUrl)) return pathOrUrl;
+  const normalized = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+  return MAP_ASSET_BASE ? `${MAP_ASSET_BASE}${normalized}` : normalized;
+}
+
 async function lookupMap(id: string, signal: AbortSignal): Promise<MapEntry | undefined> {
-  const response = await fetch('/maps/manifest.json', { signal });
+  const response = await fetch(resolveMapAssetUrl('/maps/manifest.json'), { signal });
   if (!response.ok) return;
   const manifest: Partial<MapManifest> = await response.json();
   const entry = manifest.maps?.find((map) => map.id === id);
-  if (entry) return { ...entry, coordSystem: manifest.coordSystem };
+  if (entry) return { ...entry, glbUrl: resolveMapAssetUrl(entry.glbUrl), coordSystem: manifest.coordSystem };
 }
 
 function boxFromTuplePair(min?: Vec3Tuple, max?: Vec3Tuple): Box3 | undefined {

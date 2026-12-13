@@ -34,7 +34,12 @@ async function prepareEdgeoneBundle() {
 
   await rm(edgeoneOutputDir, { recursive: true, force: true });
   await mkdir(path.join(edgeoneOutputDir, 'assets'), { recursive: true });
-  await cp(distDir, path.join(edgeoneOutputDir, 'assets'), { recursive: true });
+  // Map assets (1.4 GB across 7 full-resolution CS2 maps) are hosted on Cloudflare R2
+  // (cs-watch-assets.zxilly.com) so EdgeOne Makers stays well under its deployment size cap.
+  await cp(distDir, path.join(edgeoneOutputDir, 'assets'), {
+    recursive: true,
+    filter: (src) => path.resolve(src) !== path.join(distDir, 'maps'),
+  });
   await cp(routesPath, path.join(edgeoneOutputDir, 'routes.json'));
 }
 

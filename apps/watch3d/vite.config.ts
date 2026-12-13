@@ -17,5 +17,18 @@ export default defineConfig({
     outDir: 'dist',
     sourcemap: false,
     target: 'es2022',
+    chunkSizeWarningLimit: 1100,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'three-engine', test: /node_modules[\\/]three[\\/]/, priority: 20 },
+            { name: 'media-mpegts', test: /node_modules[\\/]mpegts\.js[\\/]/, priority: 15 },
+            { name: 'media-hls', test: /node_modules[\\/]hls\.js[\\/]/, priority: 15 },
+            { name: 'react-vendor', test: /node_modules[\\/](react|react-dom|scheduler|zustand|lucide-react)[\\/]/, priority: 10 },
+          ],
+        },
+      },
+    },
   },
 });

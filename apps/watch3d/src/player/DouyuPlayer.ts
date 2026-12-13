@@ -1,4 +1,4 @@
-import Hls from 'hls.js';
+import type Hls from 'hls.js';
 import mpegts from 'mpegts.js';
 import { getWatch3DBridge } from '../types/bridge';
 import { flvLoader, hlsLoader } from './bridgeLoaders';
@@ -44,11 +44,14 @@ export class DouyuPlayer {
       });
       player.attachMediaElement(this.video);
       player.load();
-    } else if (hlsUrl && Hls.isSupported()) {
-      const hls = new Hls({ loader: hlsLoader(bridge, headers), backBufferLength: 360,
+    } else if (hlsUrl) {
+      const { default: HlsCtor } = await import('hls.js');
+      signal.throwIfAborted();
+      if (!HlsCtor.isSupported()) throw new Error('No supported Douyu playback format');
+      const hls = new HlsCtor({ loader: hlsLoader(bridge, headers), backBufferLength: 360,
         maxBufferLength: 200, maxBufferSize: 0, maxLiveSyncPlaybackRate: 1 });
       this.player = hls;
-      hls.on(Hls.Events.ERROR, (_, data) => {
+      hls.on(HlsCtor.Events.ERROR, (_, data) => {
         if (data.fatal && !signal.aborted) this.report(data.error);
       });
       hls.attachMedia(this.video);

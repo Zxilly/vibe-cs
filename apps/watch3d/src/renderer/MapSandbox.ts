@@ -28,6 +28,7 @@ interface DioramaUniforms {
   uNavMask: { value: Texture };
   uNavBoundsXY: { value: Vector4 };
   uNavRangeZ: { value: Vector2 };
+  uClipBoxXY: { value: Vector4 };
   uCamSourcePos: { value: Vector3 };
 }
 
@@ -38,13 +39,58 @@ const FALLBACK_NAV_MASK = (() => {
   return tex;
 })();
 
+const MAP_CACHE_NAME = 'watch3d-maps-v1';
+
+let mapCachePromise: Promise<Cache | undefined> | undefined;
+function openMapCache(): Promise<Cache | undefined> {
+  if (!mapCachePromise) {
+    mapCachePromise = typeof caches !== 'undefined'
+      ? caches.open(MAP_CACHE_NAME).catch(() => undefined)
+      : Promise.resolve(undefined);
+  }
+  return mapCachePromise;
+}
+
+async function fetchCachedBuffer(
+  url: string,
+  signal: AbortSignal,
+  onDelta?: (deltaBytes: number) => void,
+  contentType = 'application/octet-stream',
+): Promise<ArrayBuffer> {
+  const cache = await openMapCache();
+  signal.throwIfAborted();
+  if (cache) {
+    try {
+      const hit = await cache.match(url);
+      if (hit && hit.ok) {
+        const buf = await hit.arrayBuffer();
+        signal.throwIfAborted();
+        if (buf.byteLength > 0) {
+          onDelta?.(buf.byteLength);
+          return buf;
+        }
+      }
+    } catch {
+      // Ignore cache read errors and fall through to network.
+    }
+  }
+  const buf = await fetchBufferWithProgress(url, signal, onDelta ?? (() => {}));
+  if (cache && buf.byteLength > 0) {
+    void cache.put(
+      url,
+      new Response(buf.slice(0), {
+        headers: { 'Content-Type': contentType, 'Cache-Control': 'public, max-age=31536000, immutable' },
+      }),
+    ).catch(() => {});
+  }
+  return buf;
+}
+
 async function loadNavMask(url: string, signal: AbortSignal): Promise<Texture | undefined> {
   try {
-    const res = await fetch(url, { signal });
-    if (!res.ok) return undefined;
-    const blob = await res.blob();
+    const buf = await fetchCachedBuffer(url, signal, undefined, 'image/png');
     signal.throwIfAborted();
-    const objUrl = URL.createObjectURL(blob);
+    const objUrl = URL.createObjectURL(new Blob([buf], { type: 'image/png' }));
     try {
       const tex = await new TextureLoader().loadAsync(objUrl);
       tex.flipY = false;
@@ -203,7 +249,7 @@ function cutRoof(shader: WebGLProgramParametersWithUniforms, uniforms: DioramaUn
     uniform float uRoofCut, uRoofZ, uDefaultRoofZ, uWallCapZ, uFloorMinZ, uHasNavMask;
     uniform vec3 uBackfaceBase, uCamSourcePos;
     uniform sampler2D uNavMask;
-    uniform vec4 uNavBoundsXY;
+    uniform vec4 uNavBoundsXY, uClipBoxXY;
     uniform vec2 uNavRangeZ;
 
     vec4 sampleNavAt(vec2 xy) {
@@ -217,43 +263,37 @@ function cutRoof(shader: WebGLProgramParametersWithUniforms, uniforms: DioramaUn
       // Derivatives alone point toward the camera, including on ceiling backs.
       vec3 face = normalize(cross(dFdx(vSourcePos), dFdy(vSourcePos))) * (gl_FrontFacing ? 1.0 : -1.0);
       if (uHasNavMask > 0.5) {
+        // Trim far-outside floating skybox walls cleanly to the architectural diorama footprint.
+        if (vSourcePos.x < uClipBoxXY.x || vSourcePos.x > uClipBoxXY.z
+          || vSourcePos.y < uClipBoxXY.y || vSourcePos.y > uClipBoxXY.w) discard;
         float roofOffset = uRoofZ - uDefaultRoofZ;
         vec4 nav = sampleNavAt(vSourcePos.xy);
-        bool playable = nav.r > 0.35;
+        bool playable = nav.r > 0.52;
         if (playable) {
           float normLo = clamp(nav.g / max(nav.r, 0.001), 0.0, 1.0);
           float normHi = clamp(nav.b / max(nav.r, 0.001), 0.0, 1.0);
           float floorLo = uNavRangeZ.x + normLo * uNavRangeZ.y;
           float floorHi = uNavRangeZ.x + normHi * uNavRangeZ.y;
           float localFloor = (vSourcePos.z > floorLo + 135.0 && floorHi > floorLo + 96.0) ? floorHi : floorLo;
-          float cutZ = localFloor + 118.0 + roofOffset;
+          float cutZ = localFloor + 124.0 + roofOffset;
           if ((face.z < -0.45 && vSourcePos.z > localFloor + 64.0)
             || (face.z > 0.45 && vSourcePos.z > cutZ)
             || vSourcePos.z > cutZ + 8.0) discard;
         } else {
-          // Non-playable buildings keep their full roofs intact; only slice camera-side
-          // walls/overhangs that directly occlude a playable interior room behind them.
+          // Non-playable buildings keep their full roofs 100% solid and unbroken.
+          // Only slice immediate vertical front walls directly facing the camera into a playable room.
           vec2 toCamXY = uCamSourcePos.xy - vSourcePos.xy;
           float camDist = length(toCamXY);
           vec2 viewDirXY = camDist > 1.0 ? toCamXY / camDist : vec2(0.0, 1.0);
-          vec4 behind1 = sampleNavAt(vSourcePos.xy - viewDirXY * 42.0);
-          vec4 behind2 = sampleNavAt(vSourcePos.xy - viewDirXY * 92.0);
-          bool occludesPlayable = behind1.r > 0.35 || behind2.r > 0.35;
-          if (occludesPlayable) {
-            vec4 bNav = behind1.r > 0.35 ? behind1 : behind2;
-            float bNormLo = clamp(bNav.g / max(bNav.r, 0.001), 0.0, 1.0);
-            float bNormHi = clamp(bNav.b / max(bNav.r, 0.001), 0.0, 1.0);
+          vec4 behind = sampleNavAt(vSourcePos.xy - viewDirXY * 34.0);
+          if (behind.r > 0.52 && abs(face.z) < 0.25 && dot(face.xy, viewDirXY) > 0.45) {
+            float bNormLo = clamp(behind.g / max(behind.r, 0.001), 0.0, 1.0);
+            float bNormHi = clamp(behind.b / max(behind.r, 0.001), 0.0, 1.0);
             float bLo = uNavRangeZ.x + bNormLo * uNavRangeZ.y;
             float bHi = uNavRangeZ.x + bNormHi * uNavRangeZ.y;
             float bFloor = (vSourcePos.z > bLo + 135.0 && bHi > bLo + 96.0) ? bHi : bLo;
-            float bCutZ = bFloor + 118.0 + roofOffset;
-            bool camLookingIn = uCamSourcePos.z > bFloor + 80.0;
-            bool frontFacingWall = abs(face.z) <= 0.45 && dot(face.xy, viewDirXY) > 0.15;
-            bool ceilingEdge = face.z < -0.45 && vSourcePos.z > bFloor + 64.0;
-            bool roofEdge = face.z > 0.45 && behind1.r > 0.35;
-            if (camLookingIn && vSourcePos.z > bCutZ && (frontFacingWall || ceilingEdge || roofEdge)) {
-              discard;
-            }
+            float bCutZ = bFloor + 124.0 + roofOffset;
+            if (uCamSourcePos.z > bFloor + 96.0 && vSourcePos.z > bCutZ) discard;
           }
         }
       } else {
@@ -541,9 +581,7 @@ class MapDetail {
     const { signal } = request;
     const textures: Texture[] = [];
     try {
-      const response = await fetch(this.url, { signal });
-      if (!response.ok) throw new Error(`HTTP ${response.status}`);
-      const buffer = await response.arrayBuffer();
+      const buffer = await fetchCachedBuffer(this.url.href, signal);
       signal.throwIfAborted();
       const images = new Map<number, Texture>();
       const results = await Promise.allSettled(Array.from(this.views, async ([i, view]) => {
@@ -681,6 +719,7 @@ export class MapSandbox {
     uNavMask: { value: FALLBACK_NAV_MASK },
     uNavBoundsXY: { value: new Vector4(0, 0, 1, 1) },
     uNavRangeZ: { value: new Vector2(0, 1) },
+    uClipBoxXY: { value: new Vector4(-1e6, -1e6, 1e6, 1e6) },
     uCamSourcePos: { value: new Vector3(0, 0, 1000) },
   };
   private navMaskTexture?: Texture;
@@ -736,17 +775,14 @@ export class MapSandbox {
     let gltf: GLTF | undefined;
     try {
       const navMaskPromise = entry.navMaskUrl ? loadNavMask(entry.navMaskUrl, signal) : Promise.resolve(undefined);
-      const response = await fetch(entry.glbUrl, { signal });
-      if (!response.ok || response.headers.get('content-type')?.includes('text/html')) {
-        emit(null);
-        return;
-      }
-      const bytes = await response.arrayBuffer();
+      const gltfUrl = new URL(entry.glbUrl, window.location.href).href;
+      emit({ mapId: id, mapName, phase: 'downloading', loadedBytes: 0, totalBytes: entry.fileSizeBytes || 0, percent: 1 });
+      const bytes = await fetchCachedBuffer(gltfUrl, signal, undefined, 'model/gltf+json');
       signal.throwIfAborted();
 
-      // Pre-fetch required geometry/diffuse buffers with real byte-level download progress,
-      // skipping detail.glbuf (which MapDetail streams on demand for high/ultra tiers).
-      const baseDir = new URL('.', response.url);
+      // Pre-fetch required geometry/diffuse buffers with real byte-level download progress
+      // and persistent Cache API storage (survives reloads without re-downloading).
+      const baseDir = new URL('.', gltfUrl);
       let gltfJson: { buffers?: Array<{ uri?: string; byteLength?: number }> } | undefined;
       try {
         gltfJson = JSON.parse(new TextDecoder().decode(bytes));
@@ -761,11 +797,11 @@ export class MapSandbox {
         const totalBytes = requiredBuffers.reduce((sum, b) => sum + (b.byteLength || 0), 0);
         let loadedBytes = 0;
         let lastEmit = 0;
-        emit({ mapId: id, mapName, phase: 'downloading', loadedBytes: 0, totalBytes, percent: 0 });
+        emit({ mapId: id, mapName, phase: 'downloading', loadedBytes: 0, totalBytes, percent: 1 });
         const urlMap = new Map<string, string>();
         await Promise.all(requiredBuffers.map(async (b) => {
           const absUrl = new URL(b.uri, baseDir).href;
-          const buf = await fetchBufferWithProgress(absUrl, signal, (delta) => {
+          const buf = await fetchCachedBuffer(absUrl, signal, (delta) => {
             loadedBytes += delta;
             const now = performance.now();
             if (now - lastEmit >= 80 || loadedBytes >= totalBytes) {
@@ -807,13 +843,13 @@ export class MapSandbox {
           for (const result of results) if (result.status === 'rejected') throw result.reason;
         },
       }));
-      gltf = await loader.parseAsync(bytes, new URL('.', response.url).href);
+      gltf = await loader.parseAsync(bytes, baseDir.href);
       signal.throwIfAborted();
       const { scene } = gltf;
       textures[scene.userData.lightMap].channel = 1;
       tune(textures, this.anisotropy);
       const transform = fitMap(gltf, entry);
-      const detail = new MapDetail(gltf, slots, response.url, this.effects);
+      const detail = new MapDetail(gltf, slots, gltfUrl, this.effects);
       const depths = new Map<MeshStandardMaterial, MeshDepthMaterial>();
       scene.traverse((node) => {
         if (!(node instanceof Mesh)) return;
@@ -869,6 +905,8 @@ export class MapSandbox {
           1 / Math.max(1, maxY - minY),
         );
         this.diorama.uNavRangeZ.value.set(minZ, Math.max(1, maxZ - minZ));
+        const clipPad = 140;
+        this.diorama.uClipBoxXY.value.set(minX - clipPad, minY - clipPad, maxX + clipPad, maxY + clipPad);
         this.diorama.uHasNavMask.value = 1;
       } else {
         this.diorama.uHasNavMask.value = 0;

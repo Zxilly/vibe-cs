@@ -108,25 +108,18 @@ export class ArenaScene implements Watch3DRendererHandle {
     this.composer.addPass(this.post);
     this.setQuality(this.quality);
 
-    // The full-bleed stage can sit underneath a wrapping header and transport.
-    const shell = container.closest('main')?.parentElement;
-    const header = shell?.querySelector(':scope > header');
-    const footer = shell?.querySelector(':scope > footer');
+    // HUD overlays (<header>, <footer>, popovers) float strictly above the canvas
+    // and must never shift or resize the 3D camera viewport.
     const resize = () => {
       const { clientWidth: width, clientHeight: height } = stage;
       if (!width || !height) return;
-      const rect = stage.getBoundingClientRect();
-      const top = header ? Math.max(0, header.getBoundingClientRect().bottom - rect.top) : 0;
-      const bottom = footer ? Math.max(0, rect.bottom - footer.getBoundingClientRect().top) : 0;
-      this.rig.resize(width, height, top, bottom);
+      this.rig.resize(width, height, 0, 0);
       if (!renderer.xr.isPresenting) this.composer.setSize(width, height);
-      this.tactical.resize(width, height, top, bottom);
+      this.tactical.resize(width, height, 56, 76);
     };
     resize();
     this.observer = new ResizeObserver(resize);
     this.observer.observe(stage);
-    if (header) this.observer.observe(header);
-    if (footer) this.observer.observe(footer);
     this.xr = new WebXRBridge(renderer.xr, (supported, presenting) => {
       // The desktop composer draws these in a separate pass. XR needs one scene.
       if (presenting !== (plinth.parent === scene)) {

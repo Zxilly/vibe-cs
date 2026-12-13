@@ -162,8 +162,8 @@ export class CameraRig {
     const right = new Vector3().crossVectors(this.camera.up, back).normalize();
     const up = new Vector3().crossVectors(back, right);
     const tan = Math.tan(MathUtils.degToRad(this.camera.fov / 2));
-    // Frame the playable center, letting decorative outskirts extend under the dock.
-    const extent = MAP_WIDTH * (table ? 0.4 : 0.49);
+    // Frame the playable center boldly, letting decorative outskirts extend under the floating dock.
+    const extent = MAP_WIDTH * (table ? 0.34 : 0.42);
     let distance = 0;
     const fit = (x: number, y: number, z: number) => {
       const p = new Vector3(x, y, z).sub(target);

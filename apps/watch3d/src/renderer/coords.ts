@@ -1,8 +1,8 @@
 import { Box3, Matrix4, Vector3 } from 'three';
 import type { Vec3 } from '../types/sandbox';
 
-export const MAP_WIDTH = 16.4;
-export const TABLE_WIDTH = 17.4;
+export const MAP_WIDTH = 22.0;
+export const TABLE_WIDTH = 23.0;
 
 // crates/renderer/src/camera.rs: (x, y, z) -> (x, z, -y).
 const sourceBasis = new Matrix4().set(

@@ -6,9 +6,9 @@ import {
 import {
   Fn, If, Loop, attribute, clamp, cos, dot, exp, float, frontFacing, int,
   length, materialAlphaTest, materialColor, materialLightMap, materialMetalness,
-  materialOpacity, materialReference, materialRoughness, max, mix, normalLocal,
+  materialOpacity, materialReference, materialRoughness, max, mix,
   normalize, positionLocal, pow, reflect, screenUV, select, sin, smoothstep,
-  sqrt, texture, uv, vec2, vec3, vec4, viewportDepthTexture, viewportSharedTexture,
+  texture, uv, vec2, vec3, vec4, viewportDepthTexture, viewportSharedTexture,
 } from 'three/tsl';
 import type { MapLighting } from '../../types/sandbox';
 import type { MapEffects, Water } from '../MapEffects';
@@ -45,7 +45,6 @@ interface SharedNodes {
 
 const sharedDioramaMasks = new WeakMap<DioramaCutUniforms, ReturnType<typeof createDioramaMaskNode>>();
 const sharedSmokeVis = new WeakMap<MapEffects, ReturnType<typeof buildSmokeVisibilityNode>>();
-const sharedDirMod = new WeakMap<MapEffects, ReturnType<typeof buildDirectionModNode>>();
 const sharedVariantCache = new WeakMap<DioramaCutUniforms, Map<string, SharedNodes>>();
 
 function getDioramaMask(diorama: DioramaCutUniforms) {
@@ -92,29 +91,11 @@ function getSmokeVisibility(effects: MapEffects) {
   return node;
 }
 
-function buildDirectionModNode(effects: MapEffects) {
-  return Fn(() => {
-    const factor = float(1).toVar();
-    If(effects.uHasDirection.greaterThan(0.5), () => {
-      const dir = effects.uDirectionTex.sample(uv(1)).rgb;
-      const xy = dir.xy.mul(2).sub(1);
-      const len = max(float(0.99619), length(xy));
-      const xyClamped = xy.mul(float(0.99619).div(len));
-      const z = sqrt(max(float(1).sub(dot(xyClamped, xyClamped)), float(0.007604)));
-      const nDot = max(dot(vec3(xyClamped, z), normalize(normalLocal)), float(0)).div(z);
-      factor.assign(mix(nDot, float(1), dir.b));
-    });
-    return factor;
-  })();
-}
-
-function getDirectionMod(effects: MapEffects) {
-  let node = sharedDirMod.get(effects);
-  if (!node) {
-    node = buildDirectionModNode(effects);
-    sharedDirMod.set(effects, node);
-  }
-  return node;
+// Tangent-space directional lightmap modulation: for an unperturbed surface tangent normal
+// is (0, 0, 1), where dot(vec3(xy, z), (0, 0, 1)) / z == 1.0. Never dot tangent-space `dir`
+// with object-space `normalLocal` (which darkens vertical walls unevenly).
+function getDirectionMod(_effects: MapEffects) {
+  return float(1);
 }
 
 function buildWaterColorNode(water: Water, effects: MapEffects, bakedRgb: any, bakedAlpha: any, smokeVis: any) {
@@ -274,7 +255,6 @@ export function createSource2MapMaterial(
   mat.name = source.name;
   mat.side = DoubleSide;
   mat.color.copy(source.color);
-  mat.map = source.map;
   mat.roughness = Math.max(source.roughness, light.sunShadow.min_roughness);
   mat.metalness = source.metalness;
   mat.transparent = source.transparent;
@@ -290,7 +270,6 @@ export function createSource2MapMaterial(
   }
 
   const lightMapTex = surface.lightmap ? textures[scene.userData.lightMap] : undefined;
-  if (lightMapTex) mat.lightMap = lightMapTex;
 
   if (mat.transparent || overlay) {
     mat.depthWrite = false;
@@ -313,6 +292,8 @@ export function createSource2MapMaterial(
 
   const isSimpleShared = !layered && surface.mode !== 'paint' && !surface.water && !(glass && layer !== null);
   if (isSimpleShared) {
+    mat.map = source.map;
+    if (lightMapTex) mat.lightMap = lightMapTex;
     const key = [
       Boolean(source.map),
       Boolean(lightMapTex),
@@ -345,7 +326,8 @@ export function createSource2MapMaterial(
     return mat;
   }
 
-  // Specialized multi-layer paint, decal, tinted glass, or water materials (~5% of map materials)
+  // Specialized multi-layer paint, decal, tinted glass, or water materials (~5% of map materials).
+  // Keep mat.map = null here so `materialColor` is ONLY mat.color (avoiding albedo * albedo squaring!).
   const baseSample = source.map ? texture(source.map, uv(0)) : vec4(1, 1, 1, 1);
   let composedRgb: any = baseSample.rgb.mul(materialColor.rgb);
   let composedAlpha: any = baseSample.a;

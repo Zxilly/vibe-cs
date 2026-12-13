@@ -72,7 +72,7 @@ export function createDioramaMaskNode(d: DioramaCutUniforms) {
           const roofOffset = d.uRoofZ.sub(d.uDefaultRoofZ);
           const nav = sampleNavAt(pos.xy);
 
-          If(nav.r.greaterThan(0.65), () => {
+          If(nav.r.greaterThan(0.45), () => {
             const safeR = max(nav.r, float(0.001));
             const normLo = clamp(nav.g.div(safeR), float(0), float(1));
             const normHi = clamp(nav.b.div(safeR), float(0), float(1));
@@ -82,10 +82,10 @@ export function createDioramaMaskNode(d: DioramaCutUniforms) {
             const localFloor = select(upperStory, floorHi, floorLo);
             const cutZ = localFloor.add(124).add(roofOffset);
 
-            // Slice only horizontal ceilings and roofs above playable interiors;
-            // keep vertical walls, arches, doorways, and trees intact.
-            const cutCeiling = face.z.lessThan(-0.5).and(pos.z.greaterThan(localFloor.add(64)));
-            const cutRoofTop = face.z.greaterThan(0.5).and(pos.z.greaterThan(cutZ));
+            // Slice horizontal ceilings and roofs cleanly over playable interiors;
+            // keep vertical walls, arches, doorways, and non-playable building roofs intact.
+            const cutCeiling = face.z.lessThan(-0.45).and(pos.z.greaterThan(localFloor.add(64)));
+            const cutRoofTop = face.z.greaterThan(0.4).and(pos.z.greaterThan(cutZ));
             If(cutCeiling.or(cutRoofTop), () => {
               keep.assign(0);
             });

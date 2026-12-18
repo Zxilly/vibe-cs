@@ -1,4 +1,4 @@
-use crate::{RenderCombatEvent, RenderTracerState};
+use crate::{RenderCombatEvent, RenderTracerState, scene::RenderHitPose};
 
 use super::{
     Result,
@@ -106,8 +106,10 @@ impl Combat {
         let he = read_he(reader, fidelity)?;
         let mut traces = read_traces(reader, fidelity)?;
         let hurts = read_events(reader, fidelity, |reader, tick| {
-            let victim_id = replay.player_id(actor(reader, replay)?).to_owned();
-            let attacker_id = attacker(reader, replay)?;
+            let victim = actor(reader, replay)?;
+            let shooter = attacker(reader, replay)?;
+            let victim_id = replay.player_id(victim).to_owned();
+            let attacker_id = shooter.map(|id| replay.player_id(id).to_owned());
             let hitgroup = u32::from(reader.u8()?);
             Ok(RenderCombatEvent::Hurt {
                 tick,
@@ -116,6 +118,7 @@ impl Combat {
                 hitgroup,
                 damage: f32::from(reader.u16()?),
                 armor_damage: f32::from(reader.u16()?),
+                hit_pose: hit_pose(replay, tick, victim, shooter),
                 headshot: hitgroup == 1,
             })
         })?;
@@ -142,6 +145,37 @@ impl Combat {
     }
 }
 
+// Hurt ticks are server ticks, without the observer delay or camera grid.
+// Use the intervening packet if it was retained between two dense samples.
+fn hit_pose(
+    replay: &ReplayFrames,
+    tick: f64,
+    victim: u8,
+    shooter: Option<u8>,
+) -> Option<RenderHitPose> {
+    let frame = replay.frames.get(replay.frame_index(tick))?;
+    let sample = |actor| {
+        let player = frame.player(actor)?;
+        let eye = super::view::packet_eye((frame, tick), actor).map(|(_, eye)| eye);
+        Some((
+            eye.map_or(player.position, |e| e.position),
+            player.duck,
+            eye.map_or(player.yaw, |e| e.yaw),
+            eye.map(|e| e.eye_z).or(player.motion.eye_offset_z),
+        ))
+    };
+    let (victim_position, victim_duck, victim_yaw, _) = sample(victim)?;
+    let attacker = shooter.and_then(sample);
+    Some(RenderHitPose {
+        victim_position,
+        victim_duck,
+        victim_yaw,
+        attacker_position: attacker.map(|(position, ..)| position),
+        attacker_duck: attacker.map_or(0.0, |(_, duck, ..)| duck),
+        attacker_eye_z: attacker.and_then(|(.., eye_z)| eye_z),
+    })
+}
+
 fn actor(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<u8> {
     let actor = reader.u8()?;
     require(
@@ -151,7 +185,7 @@ fn actor(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<u8> {
     Ok(actor)
 }
 
-fn attacker(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<Option<String>> {
+fn attacker(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<Option<u8>> {
     let actor = reader.u8()?;
     if actor == u8::MAX {
         return Ok(None);
@@ -160,7 +194,7 @@ fn attacker(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<Option<Str
         usize::from(actor) < replay.roster.len(),
         "event attacker index",
     )?;
-    Ok(Some(replay.player_id(actor).to_owned()))
+    Ok(Some(actor))
 }
 
 fn read_fires(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<(Vec<Fire>, Vec<usize>)> {
@@ -340,7 +374,7 @@ fn read_death(
     tick: f64,
 ) -> Result<RenderCombatEvent> {
     let victim_id = replay.player_id(actor(reader, replay)?).to_owned();
-    let attacker_id = attacker(reader, replay)?;
+    let attacker_id = attacker(reader, replay)?.map(|id| replay.player_id(id).to_owned());
     let item = reader.u16()?;
     let hitgroup = reader.u8()?;
     let _penetrated = reader.u8()?;

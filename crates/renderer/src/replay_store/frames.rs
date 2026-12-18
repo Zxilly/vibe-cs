@@ -1,8 +1,11 @@
 use std::{collections::HashSet, sync::Arc};
 
+use crate::RenderPoseFrame;
+
 use super::{
     ReplayLookCosmetics, ReplayRosterEntry, ReplayStoreError, Result,
     motion::Motion,
+    pose::read_pose,
     wire::{
         CacheMetadata, Fidelity, MAX_EFFECT_RECORDS, MAX_FRAMES, MAX_LOOKS, MAX_PLAYER_RECORDS,
         MAX_PLAYERS, MAX_STRINGS, Reader, require,
@@ -46,6 +49,9 @@ pub(super) struct Player {
     pub(super) duck: f32,
     pub(super) secondary_fire: bool,
     pub(super) motion: Motion,
+    /// Recorded server animation inputs; `None` when the record carries none.
+    pub(super) pose: Option<RenderPoseFrame>,
+    pub(super) view: Option<Box<super::view::View>>,
 }
 
 #[derive(Debug)]
@@ -248,6 +254,8 @@ impl FrameReader<'_> {
             require(usize::from(look) < self.look_count, "look index")?;
             let duck = f32::from(reader.u8()?) / 255.0;
             let motion = Motion::read(reader, tick)?;
+            let pose = read_pose(reader, self.strings)?;
+            let view = super::view::read_view(reader, self.positions[usize::from(actor)])?;
             players.push(Player {
                 position,
                 yaw,
@@ -259,6 +267,8 @@ impl FrameReader<'_> {
                 look,
                 duck,
                 motion,
+                pose,
+                view,
                 secondary_fire: input != u16::MAX && input & 512 != 0,
             });
             self.hints.insert((actor, look));
@@ -357,7 +367,11 @@ impl FrameReader<'_> {
 }
 
 fn read_smoke(reader: &mut Reader<'_>, count: u16) -> Result<Arc<[SmokeKeyframe]>> {
-    const SMOKE_CELLS: usize = 32 * 32 * 32;
+    const CELLS: usize = 32 * 32 * 32;
+    // The most compact case is one two-byte descriptor per density,
+    // expanding from three bytes to five in the renderer's span layout.
+    let mut remaining = reader.count(reader.0.len() * 5 / 3, "smoke field byte count")?;
+    let mut last = vec![0_u8; if remaining > 0 { CELLS } else { 0 }];
     let mut previous_tick = None;
     let mut keyframes = Vec::new();
     for _ in 0..count {
@@ -368,25 +382,46 @@ fn read_smoke(reader: &mut Reader<'_>, count: u16) -> Result<Arc<[SmokeKeyframe]
         )?;
         previous_tick = Some(tick);
         let server_tick = reader.u32()?;
-        let len = reader.count(SMOKE_CELLS * 5, "smoke cell byte count")?;
-        let cells = reader.raw(len)?;
-        let mut spans = Reader(cells);
-        let mut end = 0;
-        while !spans.0.is_empty() {
-            let start = usize::from(spans.u16()? & 0x7fff);
-            let count = usize::from(spans.u16()?);
-            let values = spans.raw(count)?;
-            require(
-                start >= end && count != 0 && start + count <= SMOKE_CELLS && !values.contains(&0),
-                "smoke span",
-            )?;
-            end = start + count;
+        let spans = usize::from(reader.u16()?);
+        let density_count = usize::from(reader.u16()?);
+        let len = spans * 4 + density_count;
+        require(
+            spans <= density_count && density_count <= CELLS && len <= remaining,
+            "smoke sizes",
+        )?;
+        remaining -= len;
+        let mut deltas = Reader(reader.raw(density_count)?);
+        let mut cells = Vec::with_capacity(len);
+        let mut end = 0_u16;
+        for _ in 0..spans {
+            let code = reader.u8()?;
+            let (tagged, length) = if code == 0 {
+                (reader.u16()?, reader.u16()?)
+            } else {
+                let start = end + u16::from(reader.u8()?);
+                require(start < 0x8000, "smoke span gap")?;
+                (start | (u16::from(code & 128) << 8), u16::from(code & 127))
+            };
+            let start = tagged & 0x7fff;
+            let limit = usize::from(start) + usize::from(length);
+            require(start >= end && length > 0 && limit <= CELLS, "smoke span")?;
+            cells.extend_from_slice(&tagged.to_le_bytes());
+            cells.extend_from_slice(&length.to_le_bytes());
+            let residuals = deltas.raw(usize::from(length))?;
+            for (density, delta) in last[usize::from(start)..limit].iter_mut().zip(residuals) {
+                *density = density.wrapping_add(*delta);
+                require(*density != 0, "smoke density")?;
+                cells.push(*density);
+            }
+            end = start + length;
         }
+        require(deltas.0.is_empty(), "trailing smoke densities")?;
         keyframes.push(SmokeKeyframe {
             tick,
             server_tick,
-            cells: cells.into(),
+            cells: cells.into_boxed_slice(),
         });
     }
+    require(remaining == 0, "smoke field byte count")?;
     Ok(keyframes.into())
 }

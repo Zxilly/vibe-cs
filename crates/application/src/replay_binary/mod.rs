@@ -1,8 +1,14 @@
-//! ARPL v14, the only whole-replay wire: shared identities/strings, a palette of
+//! ARPL v17, the only whole-replay wire: shared identities/strings, a palette of
 //! player looks (side, character, active weapon item and paint) and a bounded
 //! zlib payload. Coordinates use 1/16-unit deltas; angles use 1/128 degree;
 //! the crouch amount uses 1/255 steps. Inferno flames are deltas chained from
-//! their effect position.
+//! their effect position. The player pose begins with a u8
+//! header whose low five bits are the sample count (a zero header alone means
+//! absent; count 0 never carries flags), bit 5 velocity, bit 6 `AimCS` pitch and
+//! bit 7 shooting clip. Then follow the samples (clip string index plus UNORM16
+//! phase and weight), the velocity as three i16 in 1/16 unit/s, the raw u16
+//! `AimCS` angles and weapon drop, then the shooting sample. Each player
+//! record ends with the spectator eye and recoil samples.
 
 mod sections;
 mod writer;
@@ -24,13 +30,13 @@ use vibe_cs_domain::{
 
 use crate::{ApiResult, ReplayPayload};
 
-use sections::{duck_step, input_mask, write_combat_events, write_motion};
+use sections::{duck_step, input_mask, write_combat_events, write_motion, write_pose};
 use writer::{Look, MAX_LOOKS, Strings, Writer, invalid, write_dynamic_props};
 
-/// Magic, wire version (14) and codec (1 = zlib) prefix of every encoded ARPL stream.
-pub const REPLAY_WIRE_HEADER: &[u8; 8] = b"ARPL\x0e\0\x01\0";
+/// Magic, wire version (17) and codec (1 = zlib) prefix of every encoded ARPL stream.
+pub const REPLAY_WIRE_HEADER: &[u8; 8] = b"ARPL\x11\0\x01\0";
 
-/// Encodes one replay payload into the ARPL v14 binary wire format.
+/// Encodes one replay payload into the ARPL v17 binary wire format.
 ///
 /// # Errors
 /// Returns [`vibe_cs_domain::DomainError::Internal`] when the payload violates wire bounds
@@ -126,6 +132,14 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
                 roster.push(player);
             }
             strings.add(&player.weapon)?;
+            if let Some(pose) = &player.pose {
+                if !pose.valid() {
+                    return Err(invalid("replay pose is invalid"));
+                }
+                for sample in pose.samples.iter().chain(&pose.fire) {
+                    strings.add(&sample.clip)?;
+                }
+            }
             let look = Look::of(player)?;
             if let std::collections::hash_map::Entry::Vacant(entry) = look_indices.entry(look) {
                 if looks.len() == MAX_LOOKS {
@@ -218,6 +232,8 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
             writer.u16(look_indices[&Look::of(player)?])?;
             writer.u8(duck_step(player.duck))?;
             write_motion(&mut writer, player.motion, frame.tick)?;
+            write_pose(&mut writer, &strings, player.pose.as_ref())?;
+            sections::write_view(&mut writer, player.view.as_deref(), player_positions[index])?;
         }
         writer.u16(
             u16::try_from(frame.projectiles.len())
@@ -269,12 +285,7 @@ fn encode_binary_replay(payload: &ReplayPayload) -> ApiResult<Vec<u8>> {
                         u16::try_from(field.len())
                             .map_err(|_| invalid("too many smoke keyframes"))?,
                     )?;
-                    for keyframe in field {
-                        writer.tick(keyframe.tick)?;
-                        writer.push(&keyframe.server_tick.to_le_bytes())?;
-                        writer.count(keyframe.cells.len())?;
-                        writer.push(&keyframe.cells)?;
-                    }
+                    sections::write_smoke(&mut writer, field)?;
                 }
             } else {
                 previous_smoke.remove(&id);

@@ -1,13 +1,13 @@
-# ARPL v14 · dense replay
+# ARPL v17 · dense replay
 
-ARPL v14 is the whole-match replay wire format. The application writer is
-`crates/application/src/replay_binary.rs`; the browser reader is
+ARPL v17 is the whole-match replay wire format. The application writer is
+`crates/application/src/replay_binary/mod.rs`; the browser reader is
 `apps/web/src/data/replayBinary.ts`.
 `GET /api/demos/{id}/replay.bin` reads the current Demo projection;
 `GET /api/analysis-runs/{id}/replay.bin` reads the exact completed producer used
 by camera planning and preview. Both use the same extraction/cache and ARPL
 writer/reader. The separate RRPL contract retains rich per-round Agent evidence
-including economy and equipment. RRPL v4 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 18. Whole-match and selected-round extraction share the same motion, combat and dynamic prop types. The selected round stores the prop tracks clipped to its sampled tick range.
+including economy and equipment. RRPL v4 stores a shared field dictionary and uses named MessagePack fields. Its sampling contract is version 20. Whole-match and selected-round extraction share the same motion, combat and dynamic prop types. The selected round stores the prop tracks clipped to its sampled tick range.
 
 ## Source and sampling
 
@@ -23,7 +23,7 @@ ties choose the earlier packet and duplicates collapse. Larger holes fail explic
 Round sampling extends through the same capturable tail used by recording:
 the next RoundStart minus one tick, or the verified Demo end for the final round.
 The statistical RoundEnd often occurs at the winning kill and must not truncate
-preview handles or post-kill footage. The dense replay cache namespace is `replay-cache-v21`.
+preview handles or post-kill footage. The dense replay cache namespace is `replay-cache-v27`.
 
 Whole-match and selected-round extraction share the player snapshot reader,
 including pitch. A separate bounded grenade pass is necessary because the vendored
@@ -75,7 +75,7 @@ All fixed-width numbers are little endian. The 16-byte header contains:
 | Offset | Type | Value |
 |---|---|---|
 | 0 | 4 bytes | `ARPL` |
-| 4 | u16 | version 14 |
+| 4 | u16 | version 17 |
 | 6 | u16 | flags 1: zlib |
 | 8 | u32 | exact inflated payload length |
 | 12 | u32 | CRC32 of inflated payload |
@@ -114,6 +114,32 @@ are accepted across a stream.
   defusing. Bits 5–6 represent the active weapon reload state (0 unavailable,
   1 idle, 2 reloading). Bit 7 is reserved. A nonzero motion byte is followed
   by a u16 motion mask and the corresponding fields below.
+- A u8 pose header follows the motion fields of every player record, including records without motion.
+  Zero means absent. Otherwise the low five bits give the number of base animation
+  samples (1–16). Each sample stores a u16 clip string index, u16 normalized phase
+  and nonzero u16 normalized weight. Clip names contain 1–96 ASCII letters, digits
+  or underscores. After the samples, read the optional fields in bit order.
+  Bit 5 adds three i16 velocity components in 1/16 Source unit per second steps.
+  Bit 6 adds the AimCS body-relative yaw and pitch (two u16 normalized
+  angles over [-90, 90] degrees) and weapon drop (u8 over [-10, 10] Source units).
+  Bit 7 adds a single firing sample using the same encoding and a `shoot_` clip.
+- A u8 observer header follows the pose data, even when the pose is absent.
+  Zero ends the player record. Bits 0–3 count intermediate eye samples (0–15).
+  Bit 4 indicates a recoil curve. Bits 5–7 must be zero.
+- Each eye sample starts with a strictly increasing u8 tick offset (1–15).
+  Its XYZ deltas use a private predictor initialized from the current player
+  position. This leaves the next world frame's predictor unchanged. Then read
+  a u16 eye height in 1/256 Source units, i16 pitch and i16 yaw.
+- For a recoil curve, read a u8 count (1–128). Each knot stores a u16 time in
+  1/256 tick steps (0–4096) followed by five signed deltas in 1/1024 degrees.
+  Each component starts at zero for this curve. The components are unscaled
+  aim pitch and yaw, then camera punch pitch, yaw and roll. Times never decrease.
+  Equal times encode a discontinuity. At that instant the last knot wins.
+  The browser and native renderer keep recoil and combat events on the live
+  Demo clock. Continuous remote pawns use the observer clock two ticks earlier.
+  For an edited shot, the start tick and capture rate determine which packets
+  the observer received on successive frames. A seek uses the same packet
+  interval as playback, even when a single capture frame spans two server ticks.
 - u16 projectile count (at most 512 in one frame).
 - For each projectile: u16 id index; u16 kind index; optional u16 owner index;
   u8 flags; three RGB bytes when bit 3 is set; XYZ deltas; f32 radius; u32
@@ -121,10 +147,19 @@ are accepted across a stream.
   (at most 64, non-zero only for ground-fire effects), then each flame's XYZ deltas
   chained from the effect's quantized position. A u16 smoke keyframe count follows.
   `0xffff` marks unavailable density and clears the reference for the projectile ID.
-  `0xfffe` reuses the last field for that ID. Each explicit keyframe has an
-  absolute u32 Demo tick, its corresponding u32 server tick, a u32 packed byte length and that many bytes. Ticks
-  increase strictly. A span contains a little-endian u16 tagged start, u16
-  nonzero count and one nonzero density byte per cell. The low 15 bits of the
+  `0xfffe` reuses the last field for that ID. An explicit field starts with the
+  total u32 byte length of its reconstructed spans. Each keyframe contains a u32
+  Demo tick, u32 server tick, u16 span count, u16 density count, one byte per
+  density and the span descriptors. Demo ticks increase strictly.
+  Each density byte stores the difference modulo 256 from the last explicit
+  density at that cell, initially zero. Gaps keep the predictor and contain no
+  smoke. An explicit field resets the predictor. Reconstructed densities must
+  be nonzero.
+  Each short descriptor stores a one-byte count (1–127, high bit for
+  expanded-only density) and a one-byte gap from the preceding span's end.
+  The first gap starts at zero. For longer spans or gaps a zero byte precedes
+  the original u16 tagged start and u16 count. A reconstructed span contains
+  those two u16 values followed by its density bytes. The low 15 bits of the
   start index encode `x + 32*y + 1024*z`. Bit 15 marks expanded-only density
   for a blocked cell. Other spans supply both core and expanded density.
   Spans are sorted and disjoint within the 32³ grid. A cell is 20 Source units per side,
@@ -152,7 +187,15 @@ carry zoom level (0, 1, or 2). Bits 6–7 carry silencer state (0 unavailable,
 The settings mask uses bits 0–1 for handedness (0 unavailable, 1 right, 2 left).
 Bit 2 adds u16 viewmodel FOV in 1/256 degree steps. Bit 3 adds three i16 camera
 view-punch angles in 1/128 degree steps. Bit 4 adds the u24 pawn handle. Handle
-values include the 14-bit entity slot and 10-bit serial.
+values include the 14-bit entity slot and 10-bit serial. Bit 5 adds the player's
+viewmodel offsets X, Y and Z as three signed i16 values in 1/256 Source units.
+Bit 6 appends the u8 age of the most recent active weapon change, measured in
+ticks from this sample. It requires an active handle and cannot predate tick 0.
+The first sighting of a pawn has no switch, and ages over 255 are omitted.
+Bit 7 appends a u16 cumulative gait phase in 1/65536 of a stride. The parser
+integrates horizontal packet velocity relative to weapon run speed. A cut
+subtracts the observer start phase, including movement during the pre-roll.
+Interpolate forward through the wrap, never between different pawns.
 
 ### Sparse tables
 
@@ -292,7 +335,7 @@ crouch, walk, reload, fire and secondary fire; `0xffff` means input unavailable.
 
 The desktop process starts one Demo Worker per task and exchanges one MessagePack
 request and response over inherited anonymous stdin and stdout pipes. The `VCMP`
-magic and version byte 3 precede each document. The sender closes its request pipe
+magic and version byte 4 precede each document. The sender closes its request pipe
 after flushing. The desktop decodes the result while polling worker exit, then
 requires both a complete document and a successful exit. Requests have an 8 MiB
 limit and responses have a 512 MiB limit. A timeout, cancellation, or transfer
@@ -302,9 +345,16 @@ For an isolated JSON and MessagePack comparison on the same replay artifact,
 run `cargo test --release -p vibe-cs-demo-worker compare_real_replay_worker_encodings -- --ignored --nocapture`
 with `VIBE_WORKER_BENCH_REPLAY` set to the output of `replay_probe`.
 
-The runtime cache key includes the `replay-cache-v21` salt and source/analysis identity.
+The runtime cache key includes the `replay-cache-v27` salt and source/analysis identity.
 The disk cache streams bounded MessagePack and retains the 512 MiB total eviction budget.
-The worker and disk cache share the same typed `frames` representation. It has
+The worker and disk cache share a compact frame representation. Each motion
+record uses four ordered tuples for the pawn, weapon, view and impulses. These
+tuples retain the original precision and avoid repeating keys for every player
+in every sample. If the worker still has to thin a long match, the retained
+packets carry intervening eyes and recoil steps within a 16-tick span. The
+worker keeps separate anchors at gaps between requested intervals.
+
+The `frames` object has
 `smoke_fields` and `inventories` tables plus a `samples` array. Smoke effects
 and players reference the corresponding zero-based table entries when that
 information is available. An empty density table entry preserves a known
@@ -325,8 +375,8 @@ published URL positions and editing boundaries remain integer ticks.
 
 ## Verification
 
-The committed synthetic `apps/web/src/data/test/fixtures/replay-v14.bin` is written
-by the production Rust encoder (`export_v14_browser_fixture` with `VIBE_ARPL_FIXTURE`).
+The committed synthetic `apps/web/src/data/test/fixtures/replay-v17.bin` is written
+by the production Rust encoder (`export_v17_browser_fixture` with `VIBE_ARPL_FIXTURE`).
 It covers negative/delta coordinates, pitch, wraparound yaw, input masks, both
 sides, a null agent and side, painted and unpainted weapons, partial crouch,
 flights, effects, smoke RGB and density, inferno flames, planted bomb state, POV
@@ -334,8 +384,8 @@ motion, combat events, and fixed-tick bullet traces. Browser tests
 read it and reject every truncated prefix, old versions, corruption and bad bounds.
 
 Real files stay under ignored `artifacts/`. Opt-in tests use
-`VIBE_REPLAY_V14_BIN` for browser decoding and `VIBE_DENSE_REPLAY_JSON`,
-`VIBE_DENSE_REPLAY_BINARY` for `export_real_v14_for_browser`. The Rust test
+`VIBE_REPLAY_V17_BIN` for browser and native decoding and `VIBE_DENSE_REPLAY_JSON`,
+`VIBE_DENSE_REPLAY_BINARY` for `export_real_v17_for_browser`. The Rust test
 checks Cologne Mirage's flash decay, original firearm and trace digests, event
 coverage, and compressed and inflated size bounds.
 `crates/demo/examples/replay_probe.rs` runs production extraction from a Demo and

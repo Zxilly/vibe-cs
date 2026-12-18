@@ -7,8 +7,8 @@ use crate::{
 
 use super::{
     NativeReplayStore, ReplayDecalCursor, ReplayViewControl, camera, event_tick,
-    frames::{Projectile, ReplayFrames},
-    interpolation::Bracket,
+    frames::{Player, Projectile, ReplayFrames},
+    interpolation::{Bracket, Remote},
     lerp_vec,
     supplements::{ReplayBombPhase, ReplayBombTransition, Rounds},
     tick_window,
@@ -33,7 +33,11 @@ impl NativeReplayStore {
         };
         let round = self.rounds.index(tick);
         let tick_rate = self.tick_rate();
-        let event_start = tick - tick_rate * 0.25;
+        let round_start = round.map(|index| self.rounds.start(index));
+        let window_start = |seconds: f64| {
+            (tick - tick_rate * seconds).max(round_start.unwrap_or(f64::NEG_INFINITY))
+        };
+        let event_start = window_start(0.25);
         let in_camera_mode = control.mode == Some(CameraMode::Camera);
         let mut snapshot = SceneFrameSnapshot {
             tick,
@@ -48,7 +52,11 @@ impl NativeReplayStore {
                 .camera_aspect_ratio
                 .filter(|ratio| ratio.is_finite() && *ratio > 0.0)
                 .or(self.camera_aspect_ratio),
-            camera_pose: camera::sample(&self.camera_samples, tick),
+            camera_pose: control
+                .live_pose
+                .map(crate::scene::ReplayCameraPose::sample)
+                .or_else(|| camera::sample(&self.camera_samples, tick)),
+            shot: control.shot,
             camera_path: if in_camera_mode {
                 Vec::new()
             } else {
@@ -56,32 +64,33 @@ impl NativeReplayStore {
             },
             flash_mode: Some(RenderFlashMode::Observer),
             round_number: round.and_then(|index| self.rounds.number(index)),
-            dropped_weapons: round
-                .and_then(|index| self.dropped_weapon_schedules.get(index))
-                .map_or_else(Vec::new, |schedule| schedule.weapons_at(tick)),
+            dropped_weapons: self.drops.at(round, tick),
             dynamic_props: self
+                .data
                 .props
                 .iter()
-                .map(|prop| prop.at(tick, &self.replay.strings))
+                .map(|prop| prop.at(tick, &self.data.replay.strings))
                 .collect(),
             ..Default::default()
         };
 
-        let fires =
-            &self.combat.fires[tick_window(&self.combat.fires, event_start, tick, |fire| {
-                f64::from(fire.tick)
-            })];
+        let fires = &self.data.combat.fires[tick_window(
+            &self.data.combat.fires,
+            event_start,
+            tick,
+            |fire| f64::from(fire.tick),
+        )];
         let mut firing_players = 0u64;
         for fire in fires {
             firing_players |= 1u64 << fire.actor;
-            snapshot.events.push(fire.event(&self.replay));
+            snapshot.events.push(fire.event(&self.data.replay));
         }
-        if let Some(bracket) = Bracket::new(&self.replay, &self.rounds, tick) {
-            self.sample_frame(&bracket, &mut snapshot, round, firing_players);
+        if let Some(bracket) = Bracket::new(&self.data.replay, &self.rounds, tick) {
+            self.sample_frame(&bracket, &mut snapshot, round, firing_players, control.shot);
         }
 
         let he_window = tick_rate * 0.45;
-        let he_events = &self.combat.he;
+        let he_events = &self.data.combat.he;
         for he in
             &he_events[tick_window(he_events, tick - he_window, tick, |he| f64::from(he.tick))]
         {
@@ -100,24 +109,22 @@ impl NativeReplayStore {
                 snapshot.events.push(he.event());
             }
         }
-        let traces = &self.combat.traces;
+        let traces = &self.data.combat.traces;
         let tracer_window = tick_window(traces, tick - tick_rate * 0.12, tick, |trace| {
             f64::from(trace.tick)
         });
         snapshot.tracers = traces[tracer_window]
             .iter()
-            .map(|trace| trace.tracer(&self.replay, &self.combat.fires, tick))
+            .map(|trace| trace.tracer(&self.data.replay, &self.data.combat.fires, tick))
             .collect();
         let impacts = tick_window(traces, event_start, tick, |trace| f64::from(trace.tick));
         snapshot
             .events
             .extend(traces[impacts].iter().map(super::combat::Trace::impact));
         for (events, start) in [
-            (&self.combat.hurts, Some(event_start)),
-            (
-                &self.combat.deaths,
-                round.map(|index| self.rounds.start(index)),
-            ),
+            // Screen splatter can live 0.75 s × the 1.5 high-damage scale.
+            (&self.data.combat.hurts, Some(window_start(1.125))),
+            (&self.data.combat.deaths, round_start),
             (&self.breakable_transitions, Some(event_start)),
         ] {
             if let Some(start) = start {
@@ -133,8 +140,67 @@ impl NativeReplayStore {
                 .map(ReplayBombTransition::render_event),
         );
         self.decals
-            .apply(&self.combat, bombs, decal_cursor, &mut snapshot, round);
+            .apply(&self.data.combat, bombs, decal_cursor, &mut snapshot, round);
         snapshot
+    }
+
+    fn player_state(
+        &self,
+        bracket: &Bracket<'_>,
+        player: &Player,
+        remote: Option<&Remote<'_>>,
+        tick: f64,
+    ) -> (RenderPlayerState, &'static str) {
+        let replay = &self.data.replay;
+        let equipment = bracket.equipment(player, tick);
+        let look = replay.look(equipment);
+        let weapon = replay.text(equipment.weapon);
+        let mut state = RenderPlayerState {
+            id: replay.player_id(player.actor).to_owned(),
+            alive: player.alive,
+            health: i32::from(player.health),
+            weapon: (!weapon.is_empty()).then(|| weapon.to_owned()),
+            secondary_fire: player.secondary_fire,
+            ..Default::default()
+        };
+        look.apply(&mut state);
+        equipment.motion.apply_weapon(&mut state);
+        player
+            .motion
+            .apply(&mut state, bracket.a.tick, tick, self.tick_rate());
+        bracket.player(player, remote, tick, self.tick_rate(), &mut state);
+        (state, look.side)
+    }
+
+    /// Seed a free camera from exactly the observer transform used by the
+    /// paused monitor. No separate JS replay or approximate height formula.
+    pub fn observer_pose(
+        &self,
+        control: &super::ReplayPlaybackControl,
+    ) -> Option<crate::scene::ReplayCameraPose> {
+        let view = &control.view;
+        if control.playing || view.live_pose.is_some() || !self.camera_samples.is_empty() {
+            return None;
+        }
+        let shot = view.shot?;
+        shot.pov?;
+        let replay = &self.data.replay;
+        let (start, end) = self.tick_bounds();
+        let tick = control.tick.clamp(start, end);
+        let bracket = Bracket::new(replay, &self.rounds, tick)?;
+        let selected = view.selected_player_id.as_deref()?;
+        let player = bracket
+            .a
+            .players
+            .iter()
+            .find(|p| p.alive && replay.player_id(p.actor) == selected)?;
+        let remote = Bracket::remote(replay, &self.rounds, tick, Some(shot));
+        let (state, _) = self.player_state(&bracket, player, remote.as_ref(), tick);
+        Some(crate::scene::ReplayCameraPose::observer(
+            &state,
+            tick,
+            Some(shot),
+        ))
     }
 
     fn sample_frame(
@@ -143,35 +209,25 @@ impl NativeReplayStore {
         snapshot: &mut SceneFrameSnapshot,
         round: Option<usize>,
         firing_players: u64,
+        clock: Option<super::ReplayShot>,
     ) {
         let tick = snapshot.tick;
         let tick_rate = snapshot.tick_rate;
-        let replay = &self.replay;
+        let replay = &self.data.replay;
         let carrier = bracket
             .a
             .bomb
             .as_ref()
             .and_then(|bomb| bomb.carrier)
             .map(|id| replay.text(id));
+        let remote = Bracket::remote(replay, &self.rounds, tick, clock);
         let mut teams = HashMap::with_capacity(bracket.a.players.len());
         for player in &bracket.a.players {
             let id = replay.player_id(player.actor);
-            let look = replay.look(player);
-            teams.insert(id, look.side);
-            let weapon = replay.text(player.weapon);
-            let mut state = RenderPlayerState {
-                id: id.to_owned(),
-                alive: player.alive,
-                health: i32::from(player.health),
-                weapon: (!weapon.is_empty()).then(|| weapon.to_owned()),
-                has_c4: carrier == Some(id),
-                firing: firing_players & (1u64 << player.actor) != 0,
-                secondary_fire: player.secondary_fire,
-                ..Default::default()
-            };
-            look.apply(&mut state);
-            player.motion.apply(&mut state, tick, tick_rate);
-            bracket.player(player, tick, &mut state);
+            let (mut state, team) = self.player_state(bracket, player, remote.as_ref(), tick);
+            teams.insert(id, team);
+            state.has_c4 = carrier == Some(id);
+            state.firing = firing_players & (1u64 << player.actor) != 0;
             snapshot.players.push(state);
         }
 
@@ -287,7 +343,11 @@ fn sample_utility(
         // Keyframe 0 blooms from an empty field (no previous frame). Keep its mix strictly positive so
         // the exact keyframe tick (and ticks before it) stay an empty bloom start instead of being read
         // by `smoke_gpu::resolve_field_mix` as a static single-snapshot field (`mix == 0` => full).
-        let min_mix = if index == 0 { f64::from(f32::EPSILON) } else { 0.0 };
+        let min_mix = if index == 0 {
+            f64::from(f32::EPSILON)
+        } else {
+            0.0
+        };
         state.smoke_field_mix = (since_frame * 10.0 / tick_rate).clamp(min_mix, 1.0) as f32;
         state.smoke_clock_sec =
             Some(((f64::from(frame.server_tick) + since_frame) / tick_rate) as f32);
@@ -297,7 +357,8 @@ fn sample_utility(
     }
     state.smoke_color = projectile
         .smoke_color
-        .map(|color| color.map(|v| (f32::from(v) / 255.0).powf(2.2)));
+        // The smoke shader normalizes the dye against incident luminance.
+        .map(|color| color.map(|v| f32::from(v) / 255.0));
     state
 }
 

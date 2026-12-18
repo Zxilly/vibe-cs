@@ -149,6 +149,8 @@ export function replayPlayerPov(player: ReplayPlayerRecord) {
     eyeOffsetZ: motion?.eye_offset_z ?? null,
     leftHanded: motion?.left_handed ?? null,
     viewmodelFov: motion?.viewmodel_fov ?? null,
+    viewmodelOffset: motion?.viewmodel_offset ?? null,
+    weaponSwitchTick: motion?.weapon_switch_tick ?? null,
   };
 }
 

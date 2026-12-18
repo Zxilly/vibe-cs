@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 import { describe, expect, it } from 'vitest';
@@ -10,15 +11,19 @@ import {
   dynamicPropTableOffset,
   firstMotionOffset,
   firstPlayerOffset,
+  appendString,
+  firstPose,
+  firstPoseOffset,
   firstXDelta,
   fixture,
   lookPaletteOffset,
   rewrite,
   smokeCellsOffset,
+  stringIndex,
   stringTableOffset,
 } from './test/replayBinaryHelpers';
 
-describe('ARPL v14 replay', () => {
+describe('ARPL v17 replay', () => {
   it('decodes sparse breakables and exact door rotations from the Rust fixture', async () => {
     const { fidelity } = await decodeReplayBinary(fixture());
     const [breakable, door] = fidelity.dynamic_props!;
@@ -63,6 +68,8 @@ describe('ARPL v14 replay', () => {
     const first = replay.frames[0]!.players[0]!;
     const next = replay.frames[1]!.players[0]!;
     expect(first.input).toBe(next.input);
+    expect(first.motion?.viewmodel_offset).toBe(next.motion?.viewmodel_offset);
+    expect(Object.isFrozen(first.motion?.viewmodel_offset)).toBe(true);
     expect(Object.isFrozen(first.input)).toBe(true);
     expect(() => { first.input!.forward = false; }).toThrow(TypeError);
     expect(next.input!.forward).toBe(true);
@@ -102,11 +109,96 @@ describe('ARPL v14 replay', () => {
   it('rejects a duplicate roster index within a frame', async () => {
     const binary = rewrite((payload) => {
       const first = firstPlayerOffset(payload);
-      const second = firstMotionOffset(payload) + 37;
+      const second = firstPoseOffset(payload) + 2;
       expect([payload[first], payload[second]]).toEqual([0, 1]);
       payload[second] = payload[first]!;
     });
     await expect(decodeReplayBinary(binary)).rejects.toThrow(INVALID);
+  });
+
+  it('decodes intervening observer packets without moving the next position predictor', async () => {
+    const { frames } = await decodeReplayBinary(fixture());
+    expect(frames[1]?.players[1]?.view).toEqual({
+      eyes: [{ offset: 1, position: [500.5, -249.75, 0.125], eye_z: 63.875, pitch: 15.625, yaw: -178.75 }],
+      kicks: [
+        { time: 256, angles: [0, 0, 0, 0, 0] },
+        { time: 256, angles: [-0.5, 1.25, -1.125, 0.25, 0] },
+      ],
+    });
+    expect(frames[2]?.players[1]?.view).toBeUndefined();
+  });
+
+  it('rejects unknown observer flags, invalid eye times and invalid recoil intervals', async () => {
+    const damaged = [
+      [32], [1, 0, 0, 0, 0, 0, 64, 0, 0, 0, 0], [1, 16, 0, 0, 0, 0, 64, 0, 0, 0, 0],
+      [16, 0], [16, 129], [16, 1, 1, 16, 0, 0, 0, 0, 0],
+      [16, 2, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+    ];
+    for (const bytes of damaged) {
+      await expect(decodeReplayBinary(rewrite((payload) => {
+        payload.set(bytes, firstPoseOffset(payload) + 1);
+      }))).rejects.toThrow(INVALID);
+    }
+  });
+
+  it('leaves the pose absent when a player record carries no samples', async () => {
+    const { frames } = await decodeReplayBinary(fixture());
+    for (const player of frames.flatMap((frame) => frame.players)) expect('pose' in player).toBe(false);
+  });
+
+  it('decodes recorded pose samples through the shared string palette', async () => {
+    const { frames } = await decodeReplayBinary(rewrite((payload) => {
+      const clip = stringIndex(payload, 'ak47'); const name = stringIndex(payload, 'Player');
+      return firstPose(payload, 2, [[clip, 0x4000, 0xffff], [name, 0xffff, 1]]);
+    }));
+    expect(frames[0]?.players[0]?.pose).toEqual({
+      samples: [
+        { clip: 'ak47', phase: 0x4000, weight: 0xffff },
+        { clip: 'Player', phase: 0xffff, weight: 1 },
+      ],
+      velocity: null, aim: null, fire: null,
+    });
+    expect(frames[0]?.players[0]?.weapon).toBe('ak47');
+    expect('pose' in frames[0]!.players[1]!).toBe(false);
+    expect(frames[1]?.players[0]?.pose).toBeUndefined();
+  });
+
+  it('decodes raw velocity, AimCS parameters and the shooting clip after the pose samples', async () => {
+    const { frames } = await decodeReplayBinary(rewrite((original) => {
+      const [payload, shot] = appendString(original, 'shoot_rifle');
+      return firstPose(payload, 0xe1, [[stringIndex(payload, 'ak47'), 0x4000, 0xffff]], [4000, -32768, 32767, 0x8100, 0x8000, { u8: 197 }, shot, 0x2000, 0xffff]);
+    }));
+    expect(frames[0]?.players[0]?.pose).toEqual({
+      samples: [{ clip: 'ak47', phase: 0x4000, weight: 0xffff }],
+      velocity: [250, -2048, 2047.9375], aim: { yaw: 0x8100, pitch: 0x8000, weapon_drop: 197 }, fire: { clip: 'shoot_rifle', phase: 0x2000, weight: 0xffff },
+    });
+    expect('pose' in frames[0]!.players[1]!).toBe(false);
+    const aimOnly = await decodeReplayBinary(rewrite((payload) => firstPose(payload, 0x41, [[stringIndex(payload, 'ak47'), 0, 1]], [2, 7, { u8: 170 }])));
+    expect(aimOnly.frames[0]?.players[0]?.pose).toEqual({
+      samples: [{ clip: 'ak47', phase: 0, weight: 1 }], velocity: null, aim: { yaw: 2, pitch: 7, weapon_drop: 170 }, fire: null,
+    });
+  });
+
+  it('rejects unbounded, unknown, malformed, flag-only and non-shooting poses', async () => {
+    const cases: ((payload: Uint8Array) => Uint8Array)[] = [
+      (payload) => firstPose(payload, 17, Array.from({ length: 17 }, () => [stringIndex(payload, 'ak47'), 0, 1] as const)),
+      (payload) => firstPose(payload, 1, [[0xfffe, 0, 1]]),
+      (payload) => firstPose(payload, 1, [[stringIndex(payload, 'projectile:42:3'), 0, 1]]),
+      (payload) => firstPose(payload, 1, [[stringIndex(payload, 'ak47'), 0x8000, 0]]),
+      (payload) => firstPose(payload, 2, [[stringIndex(payload, 'ak47'), 0, 1]]),
+      (payload) => firstPose(payload, 0xe0, []),
+      (payload) => firstPose(payload, 0x20, [], [0, 0, 0]),
+      (payload) => firstPose(payload, 0x81, [[stringIndex(payload, 'ak47'), 0, 1]], [stringIndex(payload, 'ak47'), 0, 1]),
+      (original) => {
+        const [payload, shot] = appendString(original, 'shoot_rifle');
+        return firstPose(payload, 0x81, [[stringIndex(payload, 'ak47'), 0, 1]], [shot, 0, 0]);
+      },
+      (original) => {
+        const [payload, shot] = appendString(original, 'shoot_/rifle');
+        return firstPose(payload, 0x81, [[stringIndex(payload, 'ak47'), 0, 1]], [shot, 0, 1]);
+      },
+    ];
+    for (const mutate of cases) await expect(decodeReplayBinary(rewrite(mutate))).rejects.toThrow(INVALID);
   });
 
   it('decodes per-sample side, agent, crouch, active weapon and paint through the shared look palette', async () => {
@@ -140,7 +232,7 @@ describe('ARPL v14 replay', () => {
       needs_bolt_action: true, pin_pulled: true, throw_strength: 128 / 255, active_weapon_ammo: 0,
       active_weapon_entity: 0x14321, pawn_entity: 0x40002, aim_punch_pitch: -2.125, aim_punch_yaw: 0.25,
       view_punch: [-0.5, 0, 1], flash_max_alpha: 193, flash_onset_tick: 7, eye_offset_z: 51.75,
-      left_handed: true, viewmodel_fov: 68,
+      weapon_switch_tick: 7, stride_phase: 15230, left_handed: true, viewmodel_fov: 68, viewmodel_offset: [1.25, -0.5, -1.75],
     });
     expect(player.inventory?.weapons[0]).toMatchObject({ item: 7, active: true, attributes: [[113, 5342]], name: 'Test AK' });
     expect(player.inventory).toBe(frames[1]!.players[0]!.inventory);
@@ -156,6 +248,7 @@ describe('ARPL v14 replay', () => {
       (view: DataView) => view.setUint8(1, view.getUint8(1) | 0xc0),
       (view: DataView) => { view.setUint16(7, 0xffff, true); view.setUint8(9, 0xff); },
       (view: DataView) => view.setUint32(19, 9, true),
+      (view: DataView) => view.setUint8(43, 9), // Weapon change before tick zero.
     ]) await expect(decodeReplayBinary(rewrite((bytes) => { mutate(motion(bytes)); }))).rejects.toThrow(INVALID);
   });
 
@@ -163,21 +256,24 @@ describe('ARPL v14 replay', () => {
     const count = 32 ** 3;
     const encoded = rewrite((payload) => {
       const start = smokeCellsOffset(payload);
-      const end = start + 11;
-      const extra = new Uint8Array(12 + 12 + 4 + count);
+      const end = start + 13;
+      const extra = new Uint8Array(12 + 12 + count + 5);
       const view = new DataView(extra.buffer);
       view.setUint32(0, 22, true);
       view.setUint32(4, 986, true);
       view.setUint32(12, 29, true);
       view.setUint32(16, 993, true);
-      view.setUint32(20, 4 + count, true);
-      view.setUint16(26, count, true);
-      extra.fill(255, 28);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, count, true);
+      extra.fill(255, 24, 24 + count);
+      view.setUint16(27 + count, count, true);
       const result = new Uint8Array(payload.length + extra.length);
       result.set(payload.subarray(0, end));
       result.set(extra, end);
       result.set(payload.subarray(end), end + extra.length);
-      new DataView(result.buffer).setUint16(start - 14, 3, true);
+      const header = new DataView(result.buffer);
+      header.setUint16(start - 18, 3, true);
+      header.setUint32(start - 16, 11 + 4 + count, true);
       return result;
     });
     const { frames } = await decodeReplayBinary(encoded);
@@ -185,6 +281,9 @@ describe('ARPL v14 replay', () => {
     expect(track.map((frame) => frame.tick)).toEqual([16, 22, 29]);
     expect(track[1]!.cells).toHaveLength(0);
     expect(track[2]!.cells).toHaveLength(count + 4);
+    expect(track[2]!.cells[4 + 512]).toBe(254);
+    expect(track[2]!.cells[4 + 513]).toBe(127);
+    expect(track[2]!.cells[4 + 1582]).toBe(31);
     expect((track[0]!.cells as Uint8Array).buffer).toBe((track[2]!.cells as Uint8Array).buffer);
     expect(frames[2]!.projectiles[0]!.smoke_field).toBe(track);
   });
@@ -192,12 +291,12 @@ describe('ARPL v14 replay', () => {
   it.each([16, 15])('rejects a subsequent keyframe at tick %s after tick 16', async (tick) => {
     const binary = rewrite((payload) => {
       const start = smokeCellsOffset(payload);
-      const end = start + 11;
+      const end = start + 13;
       const result = new Uint8Array(payload.length + 12);
       result.set(payload.subarray(0, end));
       result.set(payload.subarray(end), end + 12);
       const view = new DataView(result.buffer);
-      view.setUint16(start - 14, 2, true);
+      view.setUint16(start - 18, 2, true);
       view.setUint32(end, tick, true);
       view.setUint32(end + 4, 986, true);
       return result;
@@ -206,16 +305,18 @@ describe('ARPL v14 replay', () => {
   });
 
   it.each([
-    ['zero density', 4, 0],
-    ['zero length', 2, 0],
-    ['overlapping cells', 6, 513],
-    ['cells past the grid', 0, 32_767],
-    ['truncated density span', 8, 2],
+    ['zero density', 0, 0],
+    ['zero length', 6, 0],
+    ['overlapping cells', 9, 513],
+    ['cells past the grid', 4, 32_767],
+    ['truncated density span', 11, 2],
+    ['excess density count', -2, 32_769],
+    ['mismatched field length', -16, 12],
   ] as const)('rejects a smoke run with %s', async (_kind, offset, value) => {
     const invalid = rewrite((payload) => {
       const runs = smokeCellsOffset(payload);
       const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-      if (offset === 4) view.setUint8(runs + offset, value);
+      if (offset === 0) view.setUint8(runs + offset, value);
       else view.setUint16(runs + offset, value, true);
     });
     await expect(decodeReplayBinary(invalid)).rejects.toThrow(INVALID);
@@ -344,7 +445,7 @@ describe('ARPL v14 replay', () => {
     const bytes = fixture();
     for (let length = 0; length < 16; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow(INVALID);
     for (let length = 16; length < bytes.byteLength; length += 1) await expect(decodeReplayBinary(bytes.slice(0, length))).rejects.toThrow('二进制数据解压失败，请重试。');
-    const old = fixture(); new DataView(old).setUint16(4, 13, true);
+    const old = fixture(); new DataView(old).setUint16(4, 16, true);
     await expect(decodeReplayBinary(old)).rejects.toThrow('不支持的二进制回放格式');
     const extra = new Uint8Array(bytes.byteLength + 1); extra.set(new Uint8Array(bytes));
     await expect(decodeReplayBinary(extra.buffer)).rejects.toThrow('二进制数据解压失败，请重试。');
@@ -359,10 +460,24 @@ describe('ARPL v14 replay', () => {
     await expect(decodeReplayBinary(badTable)).rejects.toThrow(INVALID);
   });
 
-  it.runIf(process.env.VIBE_REPLAY_V14_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
-    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V14_BIN!));
+  it.runIf(process.env.VIBE_REPLAY_V17_BIN !== undefined)('decodes the real dense demo and keeps all measured records', async () => {
+    const bytes = Uint8Array.from(readFileSync(process.env.VIBE_REPLAY_V17_BIN!));
     const replay = await decodeReplayBinary(bytes.buffer);
-    expect(replay.frames.length).toBe(35_179);
+    expect(replay.frames.length).toBe(54_997);
+    const smoke = createHash('sha256');
+    const tracks = new Set(replay.frames.flatMap((frame) =>
+      frame.projectiles.map((projectile) => projectile.smoke_field).filter((field) => field != null)));
+    const header = Buffer.alloc(12);
+    for (const track of tracks) {
+      for (const { tick, server_tick, cells } of track) {
+        header.writeUInt32LE(tick);
+        header.writeUInt32LE(server_tick, 4);
+        header.writeUInt32LE(cells.length, 8);
+        smoke.update(header).update(cells as Uint8Array);
+      }
+    }
+    // Hash the same tick, server clock, byte count and spans as the source JSON.
+    expect(smoke.digest('hex')).toBe('4b3d31b5ba73ef3d29fac198d9cf391b92e3daed205460241d886b5af47c86c4');
     const props = replay.fidelity.dynamic_props!;
     expect(props).toHaveLength(4);
     for (const [x, breakTick, resetTick] of [[-1919, 1710, 4361], [-1336, 1590, 4361], [-1172, 6135, 9781], [-863.03125, 39002, 41011]]) {
@@ -390,8 +505,8 @@ describe('ARPL v14 replay', () => {
     expect(karrigan(2869)).toMatchObject({ flash_onset_tick: 2869, flash_max_alpha: 255 });
     expect(karrigan(2906)?.flash_remaining).toBeCloseTo(4.402216, 5);
     expect(replay.he_detonations.length).toBeGreaterThan(0);
-    expect(replay.frames.some((frame, index) => frame.weapon_fires?.some((fire) =>
-      fire.tick !== frame.tick && fire.tick > (replay.frames[index - 1]?.tick ?? -1)))).toBe(true);
+    // The dense sampler now includes the shot ticks themselves.
+    expect(replay.frames.every((frame) => frame.weapon_fires?.every((fire) => fire.tick === frame.tick) ?? true)).toBe(true);
     expect(replay.frames.some((frame) => frame.players.some((player) => player.motion?.reloading === true))).toBe(true);
     expect(replay.frames.reduce((total, frame) => total + frame.players.length, 0)).toBeGreaterThan(100_000);
     const inputs = replay.frames.flatMap((frame) => frame.players.map((player) => player.input)).filter((input) => input !== null);

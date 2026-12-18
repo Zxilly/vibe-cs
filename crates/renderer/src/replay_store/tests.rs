@@ -1,14 +1,55 @@
 use serde_json::json;
 
-use crate::{CameraMode, RenderCombatEvent, SceneFrameSnapshot};
+use crate::{
+    CameraMode, RenderAim, RenderCombatEvent, RenderPoseFrame, RenderPoseSample, SceneFrameSnapshot,
+};
 
 use super::{
     NativeReplayStore, ReplayDecalCursor, ReplayRound, ReplaySupplements, ReplayViewControl,
-    test_wire::{empty, envelope, payload},
+    test_wire::{POSE_CLIP, empty, envelope, payload},
 };
 
+fn decode(bytes: &[u8], supplements: ReplaySupplements) -> super::Result<NativeReplayStore> {
+    let data = super::NativeReplayData::decode(bytes)?;
+    NativeReplayStore::new(std::sync::Arc::new(data), supplements)
+}
+
+fn edit_frames(store: &mut NativeReplayStore) -> &mut [super::frames::Frame] {
+    &mut std::sync::Arc::get_mut(&mut store.data)
+        .unwrap()
+        .replay
+        .frames
+}
+
 fn replay(supplements: ReplaySupplements) -> NativeReplayStore {
-    NativeReplayStore::from_arpl_bytes(&envelope(&payload()), supplements).unwrap()
+    decode(&envelope(&payload()), supplements).unwrap()
+}
+
+#[test]
+#[ignore = "requires VIBE_REPLAY_V17_BIN from the Cologne Mirage replay"]
+fn real_mirage_smoke_matches_source_keyframes() {
+    let data = std::fs::read(std::env::var_os("VIBE_REPLAY_V17_BIN").unwrap()).unwrap();
+    let store = decode(&data, ReplaySupplements::default()).unwrap();
+    let mut seen = std::collections::HashSet::new();
+    let mut hash = flate2::Crc::new();
+    let mut count = 0;
+    for frame in &store.data.replay.frames {
+        for field in frame.projectiles.iter().filter_map(|p| p.smoke.as_deref()) {
+            if !seen.insert(field.as_ptr()) {
+                continue;
+            }
+            for step in field {
+                hash.update(&step.tick.to_le_bytes());
+                hash.update(&step.server_tick.to_le_bytes());
+                hash.update(&u32::try_from(step.cells.len()).unwrap().to_le_bytes());
+                hash.update(&step.cells);
+                count += 1;
+            }
+        }
+    }
+    // Computed over the original replay_probe JSON before compression.
+    assert_eq!(count, 26_586);
+    assert_eq!(hash.sum(), 0x1306_eea1);
 }
 
 fn rounds() -> Vec<ReplayRound> {
@@ -77,6 +118,8 @@ fn decodes_appearance_motion_and_world_sections() {
     assert!(player.left_handed && player.reloading && player.on_ladder && player.firing);
     assert!(player.needs_bolt_action && player.pin_pulled && player.secondary_fire);
     assert_eq!(player.viewmodel_fov, Some(68.0));
+    assert_eq!(player.weapon_switch_tick, Some(95.0));
+    assert_eq!(player.viewmodel_offset, Some([1.25, -0.5, -1.75]));
     assert_eq!(player.active_weapon_ammo, Some(27));
     assert_eq!(player.active_weapon_entity, Some(0x4107));
     assert_eq!(player.silencer_on, Some(true));
@@ -94,7 +137,7 @@ fn decodes_appearance_motion_and_world_sections() {
     );
     near(smoke.smoke_field_mix, 0.3125);
     near(smoke.smoke_clock_sec.unwrap(), 712.0 / 64.0);
-    near(smoke.smoke_color.unwrap()[1], (128.0_f32 / 255.0).powf(2.2));
+    near(smoke.smoke_color.unwrap()[1], 128.0_f32 / 255.0);
     let inferno = &frame.utilities[1];
     assert_eq!(inferno.kind, "incendiary");
     assert_eq!(inferno.team.as_deref(), Some("T"));
@@ -117,12 +160,10 @@ fn decodes_appearance_motion_and_world_sections() {
     assert!(frame.events.iter().any(|event| matches!(event,
         RenderCombatEvent::Fire { tick: 112.0, player_id, weapon_item_def: Some(7), silenced: true, .. }
         if player_id == "alpha")));
-    assert!(
-        !frame
-            .events
-            .iter()
-            .any(|event| matches!(event, RenderCombatEvent::Kill { .. }))
-    );
+    assert!(!frame.events.iter().any(|event| matches!(
+        event,
+        RenderCombatEvent::Kill { .. } | RenderCombatEvent::Hurt { .. }
+    )));
     assert!(frame.round_decal_events.iter().any(|event| matches!(event,
         RenderCombatEvent::GrenadeDetonate { extinguished_tick: Some(125.0), grenade, .. }
         if grenade == "incendiary")));
@@ -156,11 +197,77 @@ fn decodes_appearance_motion_and_world_sections() {
 }
 
 #[test]
+fn stride_interpolates_forward_through_the_phase_wrap() {
+    let replay = replay(ReplaySupplements::default());
+    assert_eq!(snapshot(&replay, 104.0).players[0].stride_phase, Some(0.0));
+    assert_eq!(
+        snapshot(&replay, 106.0).players[0].stride_phase,
+        Some(0.03125)
+    );
+}
+
+#[test]
+fn deploy_uses_packet_tick_without_leaking_next_health_or_flash() {
+    let mut replay = replay(ReplaySupplements::default());
+    let next = &mut edit_frames(&mut replay)[2].players[0];
+    next.motion.weapon_entity = Some(0x4108);
+    next.motion.weapon_switch_tick = Some(111);
+    next.health = 7;
+    let before = &snapshot(&replay, 110.99).players[0];
+    let draw = &snapshot(&replay, 111.0).players[0];
+    assert_eq!(before.active_weapon_entity, Some(0x4107));
+    assert_eq!(draw.active_weapon_entity, Some(0x4108));
+    assert_eq!(draw.weapon_switch_tick, Some(111.0));
+    assert_eq!(draw.health, before.health);
+    assert_eq!(draw.flash_remaining, 0.0);
+    assert_eq!(snapshot(&replay, 116.0).players[0].health, 7);
+}
+
+#[test]
+fn spectator_eye_and_remote_pawn_use_render_time_without_moving_events() {
+    let mut replay = replay(ReplaySupplements::default());
+    let pose = edit_frames(&mut replay)[1].players[0]
+        .pose
+        .as_mut()
+        .unwrap();
+    pose.velocity = Some([128.0, 0.0, 0.0]);
+    let pose = pose.clone();
+    let next = &mut edit_frames(&mut replay)[2].players[0];
+    next.pose = Some(pose);
+    next.health = 7;
+    next.motion.weapon_entity = Some(0x4108);
+
+    let frame = snapshot(&replay, 112.0);
+    let player = &frame.players[0];
+    assert!(player.firing);
+    assert_eq!(player.flash_capture_onset_tick, Some(114.0));
+    near(player.position[0], 12.0);
+    near(player.pose.as_ref().unwrap().alpha, 0.25);
+    near(player.yaw, 175.0);
+    let boundary = snapshot(&replay, 116.0);
+    near(boundary.players[0].position[0], 20.0);
+    assert_eq!(boundary.players[0].health, 7);
+    assert_eq!(boundary.players[0].active_weapon_entity, Some(0x4108));
+
+    for mode in [CameraMode::Pov, CameraMode::Camera] {
+        let view = ReplayViewControl {
+            mode: Some(mode),
+            ..Default::default()
+        };
+        let pov = replay.evaluate_snapshot(112.0, &view, &mut ReplayDecalCursor::default());
+        near(pov.players[0].position[0], 12.0);
+    }
+    edit_frames(&mut replay)[2].players[0].motion.pawn_entity = Some(0x810a);
+    near(snapshot(&replay, 116.0).players[0].position[0], 24.0);
+}
+
+#[test]
 fn interpolates_motion_inside_brackets_and_stops_at_boundaries() {
-    let replay = replay(ReplaySupplements {
+    let mut replay = replay(ReplaySupplements {
         rounds: Some(rounds()),
         ..Default::default()
     });
+    edit_frames(&mut replay)[1].players[0].pose = None;
     for (alpha, velocity) in [(0.25, 112.0), (0.5, 128.0), (0.75, 144.0)] {
         let frame = snapshot(&replay, 108.0 + f64::from(alpha) * 8.0);
         let player = &frame.players[0];
@@ -171,8 +278,8 @@ fn interpolates_motion_inside_brackets_and_stops_at_boundaries() {
         near(player.velocity[0], velocity);
         near(player.duck, alpha);
         near(player.eye_offset_z.unwrap(), 64.0 - 16.0 * alpha);
-        assert_eq!(player.aim_punch, [8.0 * alpha, 16.0 * alpha]);
-        assert_eq!(player.view_punch, [4.0 * alpha, -8.0 * alpha, 12.0 * alpha]);
+        assert_eq!(player.aim_punch, [0.0; 2]);
+        assert_eq!(player.view_punch, [0.0; 3]);
         assert_eq!(player.on_ground, alpha < 0.5);
         assert_eq!(frame.players[1].position, [2.0, 0.0, 0.0]);
     }
@@ -186,25 +293,26 @@ fn interpolates_motion_inside_brackets_and_stops_at_boundaries() {
 #[test]
 fn suppresses_interpolation_on_teleport_pawn_change_and_weapon_swap() {
     let mut replay = replay(ReplaySupplements::default());
-    replay.replay.frames[2].players[0].position[0] = 600.0;
+    edit_frames(&mut replay)[1].players[0].pose = None;
+    edit_frames(&mut replay)[2].players[0].position[0] = 600.0;
     let teleported = snapshot(&replay, 112.0);
     near(teleported.players[0].position[0], 8.0);
     near(teleported.players[0].velocity[0], 64.0);
     near(teleported.players[0].yaw, 170.0);
 
-    let next = &mut replay.replay.frames[2].players[0];
+    let next = &mut edit_frames(&mut replay)[2].players[0];
     next.position[0] = 24.0;
     next.motion.pawn_entity = Some(0x810a);
     let replaced = snapshot(&replay, 112.0);
     near(replaced.players[0].position[0], 8.0);
 
-    let next = &mut replay.replay.frames[2].players[0];
+    let next = &mut edit_frames(&mut replay)[2].players[0];
     next.motion.pawn_entity = Some(0x8109);
     next.motion.weapon_entity = Some(0x4108);
     let swapped = snapshot(&replay, 112.0);
     near(swapped.players[0].position[0], 16.0);
     assert_eq!(swapped.players[0].aim_punch, [0.0; 2]);
-    assert_eq!(swapped.players[0].view_punch, [2.0, -4.0, 6.0]);
+    assert_eq!(swapped.players[0].view_punch, [0.0; 3]);
 }
 
 #[test]
@@ -231,7 +339,12 @@ fn preserves_round_kills_and_tracks_decal_deltas() {
     assert!(unchanged.round_decal_append.is_none());
 
     let late = sample(138.0);
-    assert_eq!(late.events.len(), 2); // Full-round kill and recent C4 explosion.
+    assert_eq!(late.events.len(), 3); // Kill, C4 explosion and the fading damage overlay.
+    assert!(
+        late.events
+            .iter()
+            .any(|e| matches!(e, RenderCombatEvent::Hurt { .. }))
+    );
     assert!(
         late.events
             .iter()
@@ -255,12 +368,10 @@ fn preserves_round_kills_and_tracks_decal_deltas() {
     assert_eq!(next_round.round_decal_revision, Some(5));
     assert!(next_round.round_decal_events.is_empty());
     assert!(next_round.round_decal_base_count.is_none());
-    assert!(
-        !next_round
-            .events
-            .iter()
-            .any(|event| matches!(event, RenderCombatEvent::Kill { .. }))
-    );
+    assert!(!next_round.events.iter().any(|event| matches!(
+        event,
+        RenderCombatEvent::Kill { .. } | RenderCombatEvent::Hurt { .. }
+    )));
 
     cursor.reset();
     let reset = replay.evaluate_snapshot(146.0, &ReplayViewControl::default(), &mut cursor);
@@ -269,7 +380,7 @@ fn preserves_round_kills_and_tracks_decal_deltas() {
 }
 
 #[test]
-fn samples_supplementary_drops_and_camera_path() {
+fn samples_drops_from_packets_and_supplementary_camera_path() {
     let supplements = serde_json::from_value(json!({
         "rounds": [{"startTick": 100, "endTick": 139}, {"startTick": 140, "endTick": 148}],
         "cameraSamples": [
@@ -277,13 +388,7 @@ fn samples_supplementary_drops_and_camera_path() {
             {"tick": 116, "position": {"x": 8, "y": 16, "z": 72}, "quaternion": [0, 0, 1, 0], "fov": 100}
         ],
         "cameraDiagnostics": [{}, {"targetInView": false}],
-        "cameraAspectRatio": 1.5,
-        "droppedWeaponSchedules": [{
-            "startTick": 100, "endTick": 139, "changes": [
-                {"tick": 112, "weapons": [{"itemDef": 7, "position": [10, 20, 30]}]},
-                {"tick": 124, "weapons": []}
-            ]
-        }]
+        "cameraAspectRatio": 1.5
     })).unwrap();
     let replay = replay(supplements);
     let mut cursor = ReplayDecalCursor::default();
@@ -299,7 +404,7 @@ fn samples_supplementary_drops_and_camera_path() {
     let frame = replay.evaluate_snapshot(112.0, &control, &mut cursor);
     assert!(frame.show_players && frame.show_utilities && frame.show_bomb);
     assert_eq!(frame.selected_player_id.as_deref(), Some("alpha"));
-    assert_eq!(frame.dropped_weapons[0].item_def, Some(7));
+    assert!(frame.dropped_weapons.is_empty());
     assert_eq!(frame.camera_aspect_ratio, Some(1.5));
     assert!(!frame.cutaway);
     assert!(frame.camera_path.is_empty());
@@ -310,7 +415,9 @@ fn samples_supplementary_drops_and_camera_path() {
     assert!(camera.has_issue);
     assert_eq!(snapshot(&replay, 120.0).camera_path.len(), 2);
     assert_eq!(snapshot(&replay, 120.0).camera_pose.unwrap().tick, 116.0);
-    assert!(snapshot(&replay, 125.0).dropped_weapons.is_empty());
+    assert!(snapshot(&replay, 115.0).dropped_weapons.is_empty());
+    assert_eq!(snapshot(&replay, 116.0).dropped_weapons.len(), 1);
+    assert!(snapshot(&replay, 141.0).dropped_weapons.is_empty());
 }
 
 #[test]
@@ -319,56 +426,253 @@ fn rejects_malformed_envelopes_and_wire_sections() {
     let good = envelope(&payload);
     for length in [0, 7, 15, 16, good.len() / 2, good.len() - 4, good.len() - 1] {
         assert!(
-            NativeReplayStore::from_arpl_bytes(&good[..length], ReplaySupplements::default())
-                .is_err(),
+            decode(&good[..length], ReplaySupplements::default()).is_err(),
             "truncated envelope length {length}"
         );
     }
     for index in [0, 4, 6, 8, 11, 12] {
         let mut invalid = good.clone();
         invalid[index] ^= 0x80;
-        assert!(
-            NativeReplayStore::from_arpl_bytes(&invalid, ReplaySupplements::default()).is_err()
-        );
+        assert!(decode(&invalid, ReplaySupplements::default()).is_err());
     }
+    let mut previous_version = good.clone();
+    previous_version[4] = 0x10;
+    assert!(decode(&previous_version, ReplaySupplements::default()).is_err());
     let mut trailing = good.clone();
     trailing.extend_from_slice(&[0; 4]);
-    assert!(NativeReplayStore::from_arpl_bytes(&trailing, ReplaySupplements::default()).is_err());
+    assert!(decode(&trailing, ReplaySupplements::default()).is_err());
     for length in [1, 50, payload.len() / 2, payload.len() - 1] {
-        assert!(
-            NativeReplayStore::from_arpl_bytes(
-                &envelope(&payload[..length]),
-                ReplaySupplements::default()
-            )
-            .is_err()
-        );
+        assert!(decode(&envelope(&payload[..length]), ReplaySupplements::default()).is_err());
     }
     let mut malformed = payload.clone();
     let smoke_span = malformed
-        .windows(5)
-        .position(|bytes| bytes == [0, 128, 1, 0, 220])
+        .windows(7)
+        .position(|bytes| bytes == [1, 0, 1, 0, 120, 0x81, 0])
         .unwrap();
-    malformed[smoke_span + 4] = 0;
-    assert!(
-        NativeReplayStore::from_arpl_bytes(&envelope(&malformed), ReplaySupplements::default())
-            .is_err()
-    );
+    // Previous density 100 plus this residual wraps to zero.
+    malformed[smoke_span + 4] = 156;
+    assert!(decode(&envelope(&malformed), ReplaySupplements::default()).is_err());
     let mut trailing = payload;
     trailing.push(0);
-    assert!(
-        NativeReplayStore::from_arpl_bytes(&envelope(&trailing), ReplaySupplements::default())
-            .is_err()
+    assert!(decode(&envelope(&trailing), ReplaySupplements::default()).is_err());
+}
+
+#[test]
+fn decodes_recorded_pose_samples_after_motion() {
+    let replay = replay(ReplaySupplements::default());
+    let frames = &replay.data.replay.frames;
+    assert_eq!(
+        frames[1].players[0].pose,
+        Some(RenderPoseFrame {
+            samples: vec![
+                RenderPoseSample {
+                    clip: "planted_start_e_rifle".to_owned(),
+                    phase: 0x4000,
+                    weight: u16::MAX,
+                },
+                RenderPoseSample {
+                    clip: "ak47".to_owned(),
+                    phase: u16::MAX,
+                    weight: 1,
+                },
+            ],
+            velocity: Some([250.0, -2048.0, 2047.9375]),
+            aim: Some(RenderAim {
+                yaw: 0x8100,
+                pitch: 0x8000,
+                weapon_drop: 197
+            }),
+            fire: Some(RenderPoseSample {
+                clip: "shoot_rifle".to_owned(),
+                phase: 0x2000,
+                weight: u16::MAX,
+            }),
+        })
     );
+    for (index, frame) in frames.iter().enumerate() {
+        for player in &frame.players {
+            assert_eq!(
+                player.pose.is_none(),
+                index != 1 || player.actor != 0,
+                "frame {index} actor {}",
+                player.actor
+            );
+        }
+    }
+}
+
+#[test]
+fn rejects_malformed_pose_samples() {
+    type Mutation = (&'static str, fn(&mut Vec<u8>, usize));
+    let payload = payload();
+    let [clip_low, clip_high] = POSE_CLIP.to_le_bytes();
+    let start = payload
+        .windows(7)
+        .position(|bytes| bytes == [0xe2, clip_low, clip_high, 0x00, 0x40, 0xff, 0xff])
+        .unwrap();
+    // Header, two six-byte samples, velocity, AimCS and shooting sample.
+    let samples_end = start + 13;
+    let end = samples_end + 6 + 5 + 6;
+    let decode = |bytes: &[u8]| decode(&envelope(bytes), ReplaySupplements::default());
+
+    let mut absent = payload.clone();
+    absent[start] = 0;
+    absent.drain(start + 1..end);
+    let replay = decode(&absent).unwrap();
+    assert!(replay.data.replay.frames[1].players[0].pose.is_none());
+
+    let mut samples_only = payload.clone();
+    samples_only[start] = 2;
+    samples_only.drain(samples_end..end);
+    let replay = decode(&samples_only).unwrap();
+    let pose = replay.data.replay.frames[1].players[0]
+        .pose
+        .clone()
+        .unwrap();
+    assert_eq!(pose.samples.len(), 2);
+    assert_eq!((pose.velocity, pose.aim, pose.fire), (None, None, None));
+
+    let mut aim_only = payload.clone();
+    aim_only[start] = 2 | 0x40;
+    aim_only.drain(end - 6..end);
+    aim_only.drain(samples_end..samples_end + 6);
+    let pose = decode(&aim_only).unwrap().data.replay.frames[1].players[0]
+        .pose
+        .clone()
+        .unwrap();
+    assert_eq!(
+        (pose.velocity, pose.aim, pose.fire),
+        (
+            None,
+            Some(RenderAim {
+                yaw: 0x8100,
+                pitch: 0x8000,
+                weapon_drop: 197
+            }),
+            None
+        )
+    );
+
+    let mutations: [Mutation; 9] = [
+        ("count above the sample bound", |bytes, at| {
+            bytes[at] = 0xe0 | 0x11;
+        }),
+        ("flags without samples", |bytes, at| bytes[at] = 0xe0),
+        ("string index outside the table", |bytes, at| {
+            bytes[at + 1..at + 3].copy_from_slice(&18u16.to_le_bytes());
+        }),
+        ("clip outside the asset-name charset", |bytes, at| {
+            bytes[at + 1..at + 3].copy_from_slice(&6u16.to_le_bytes());
+        }),
+        ("zero weight", |bytes, at| bytes[at + 5..at + 7].fill(0)),
+        ("truncated sample", |bytes, at| bytes.truncate(at + 10)),
+        ("fire clip that is not a shooting clip", |bytes, at| {
+            bytes[at + 24..at + 26].copy_from_slice(&POSE_CLIP.to_le_bytes());
+        }),
+        ("zero-weight fire sample", |bytes, at| {
+            bytes[at + 28..at + 30].fill(0);
+        }),
+        ("truncated optional parts", |bytes, at| {
+            bytes.truncate(at + 23);
+        }),
+    ];
+    for (case, mutate) in mutations {
+        let mut malformed = payload.clone();
+        mutate(&mut malformed, start);
+        assert!(decode(&malformed).is_err(), "{case}");
+    }
 }
 
 #[test]
 fn accepts_an_empty_match() {
-    let replay =
-        NativeReplayStore::from_arpl_bytes(&empty(), ReplaySupplements::default()).unwrap();
+    let replay = decode(&empty(), ReplaySupplements::default()).unwrap();
     assert_eq!(replay.tick_bounds(), (0.0, 0.0));
     let snapshot = snapshot(&replay, 17.5);
     assert_eq!(snapshot.tick, 17.5);
     assert!(
         snapshot.players.is_empty() && snapshot.utilities.is_empty() && snapshot.events.is_empty()
     );
+}
+
+#[test]
+fn sampled_eyes_follow_the_pawn_while_recoil_steps_at_the_packet_boundary() {
+    use super::view::{Eye, Kick, View};
+    let mut replay = replay(ReplaySupplements::default());
+    let p = &mut edit_frames(&mut replay)[1].players[0];
+    p.view = Some(Box::new(View {
+        eyes: vec![Eye {
+            offset: 2,
+            position: [11.0, -3.0, 0.0],
+            eye_z: 57.0,
+            pitch: 2.0,
+            yaw: 174.0,
+        }]
+        .into(),
+        kicks: vec![
+            Kick {
+                time: 0,
+                angles: [0.0; 5],
+            },
+            Kick {
+                time: 1024,
+                angles: [0.0; 5],
+            },
+            Kick {
+                time: 1024,
+                angles: [-1.0, -2.0, -3.0, -4.0, 0.0],
+            },
+            Kick {
+                time: 1280,
+                angles: [0.0; 5],
+            },
+        ]
+        .into(),
+    }));
+    edit_frames(&mut replay)[2].players[0].pose =
+        replay.data.replay.frames[1].players[0].pose.clone();
+    let before = snapshot(&replay, 111.999);
+    assert_eq!(before.players[0].aim_punch, [0.0; 2]);
+    let frame = snapshot(&replay, 112.0);
+    let player = &frame.players[0];
+    assert_eq!(player.position, [11.0, -3.0, 0.0]);
+    assert_eq!(player.eye_offset_z, Some(57.0));
+    assert_eq!(player.aim_punch, [-1., -2.]);
+    assert_eq!(player.view_punch, [-3., -4., 0.]);
+    assert_eq!(
+        snapshot(&replay, 112.5).players[0].view_punch,
+        [-1.5, -2., 0.]
+    );
+}
+
+#[test]
+fn converting_pov_to_free_preserves_the_displayed_pose_and_lens() {
+    let replay = replay(ReplaySupplements::default());
+    let mut control: super::ReplayPlaybackControl = serde_json::from_value(json!({
+        "tick": 110.375, "rate": 1.0, "seekRevision": 1, "playing": false,
+        "view": {"mode": "camera", "selectedPlayerId": "alpha",
+            "shot": {"startTick": 100, "fps":60, "pov": {"cameraFov": 101.0, "viewmodelFov": 65.0, "flashAlpha":255}}}
+    })).unwrap();
+    let mut cursor = ReplayDecalCursor::default();
+    let frame = replay.evaluate_snapshot(control.tick, &control.view, &mut cursor);
+    let pose = replay.observer_pose(&control).unwrap();
+    let observed =
+        crate::scene::ReplayCameraPose::observer(&frame.players[0], frame.tick, frame.shot);
+    assert_eq!(pose, observed);
+    near(pose.fov, 101.0);
+    control.view.live_pose = Some(crate::scene::ReplayCameraPose { roll: 32.0, ..pose });
+    let encoded = serde_json::to_value(&control).unwrap();
+    assert_eq!(encoded["view"]["livePose"]["roll"], 32.0);
+    let updated: super::ReplayPlaybackControl = serde_json::from_value(encoded).unwrap();
+    assert!(replay.observer_pose(&updated).is_none());
+    let edited = replay.evaluate_snapshot(control.tick, &updated.view, &mut cursor);
+    let camera = edited.camera_pose.unwrap();
+    assert_eq!(camera.position, [pose.x, pose.y, pose.z]);
+    near(camera.fov, pose.fov);
+    let a = crate::scene::resolve_camera_sample(&camera);
+    let b = crate::scene::resolve_camera_sample(&pose.sample());
+    assert!(a.forward.dot(b.forward) > 0.99999);
+    assert!(a.up.dot(b.up) < 0.95);
+    control.view.live_pose = None;
+    control.playing = true;
+    assert!(replay.observer_pose(&control).is_none());
 }

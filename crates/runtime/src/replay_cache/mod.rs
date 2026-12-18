@@ -3,6 +3,7 @@
 mod disk;
 mod document;
 mod identity;
+mod indexed;
 #[cfg(test)]
 mod tests;
 mod validation;
@@ -58,8 +59,36 @@ impl ReplayCache {
         };
         self.lock_disk()
             .await
-            .resolve_document(identity, generate)
+            .resolve_document(identity, None, generate)
             .await
+    }
+
+    pub(crate) async fn resolve_frames<F, Fut>(
+        &self,
+        demo: &DemoRecord,
+        analysis: &MatchAnalysis,
+        start: u64,
+        end: u64,
+        generate: F,
+    ) -> Result<Vec<vibe_cs_domain::ReplayFrame>, DomainError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = Result<ReplayArtifact, DomainError>>,
+    {
+        if end < start {
+            return Err(DomainError::InvalidInput(
+                "invalid replay interval".to_owned(),
+            ));
+        }
+        let identity = CacheIdentity::for_demo(demo, analysis)?.ok_or_else(|| {
+            DomainError::DependencyUnavailable("missing replay fingerprint".to_owned())
+        })?;
+        Ok(self
+            .lock_disk()
+            .await
+            .resolve_document(identity, Some((start, end)), generate)
+            .await?
+            .frames)
     }
 }
 
@@ -67,6 +96,7 @@ impl LockedDisk {
     async fn resolve_document<F, Fut>(
         &self,
         identity: CacheIdentity,
+        window: Option<(u64, u64)>,
         generate: F,
     ) -> Result<ReplayPayload, DomainError>
     where
@@ -74,7 +104,7 @@ impl LockedDisk {
         Fut: Future<Output = Result<ReplayArtifact, DomainError>>,
     {
         match self
-            .run("read", move |dir| read_cached(dir, identity))
+            .run("read", move |dir| read_cached(dir, identity, window))
             .await?
         {
             Lookup::Hit(payload) => Ok(payload),

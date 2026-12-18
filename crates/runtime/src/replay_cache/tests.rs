@@ -91,6 +91,7 @@ fn analysis(demo_id: Uuid) -> MatchAnalysis {
         tick_rate: 64.0,
         duration_seconds: 1.0,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::new(),
         players: Vec::new(),
         rounds: Vec::new(),
@@ -118,6 +119,8 @@ fn frames() -> Vec<ReplayFrame> {
             duck: 0.0,
             weapon_item: None,
             weapon_paint: None,
+            pose: None,
+            view: None,
             motion: None,
             inventory: None,
         }],
@@ -352,10 +355,10 @@ async fn noncanonical_team_entry_is_removed_and_regenerated() {
         .join(format!("{key}.{CACHE_FILE_EXTENSION}"));
     let bytes = fs::read(&path).expect("cache document");
     let mut document: CacheDocument =
-        read_message(bytes.as_slice(), MAXIMUM_CACHE_FILE_BYTES).unwrap();
+        indexed::read_indexed(std::io::Cursor::new(&bytes), bytes.len() as u64, None).unwrap();
     document.frames[0].players[0].team = "T".to_owned();
     let mut invalid = Vec::new();
-    write_message(&mut invalid, MAXIMUM_CACHE_FILE_BYTES, &document).unwrap();
+    indexed::write_indexed(&mut invalid, &mut document).unwrap();
     fs::write(&path, invalid).expect("tamper cache team");
 
     let repaired = cache
@@ -491,4 +494,56 @@ async fn resolve_binary_caches_arpl_wire_on_disk_and_in_memory() {
         .expect("regenerate after clear");
     assert!(regenerated.starts_with(REPLAY_WIRE_HEADER));
     assert_eq!(generate_calls.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test]
+async fn indexed_preview_reads_only_the_required_chunks_with_bracketing_samples() {
+    let temporary = TempDir::new().unwrap();
+    let cache = ReplayCache::new(temporary.path().join("replay-cache"));
+    let demo = demo();
+    let analysis = analysis(demo.id);
+    let mut replay = artifact();
+    let sample = replay.frames[0].clone();
+    replay.frames = (1..=1024)
+        .map(|tick| ReplayFrame {
+            tick,
+            ..sample.clone()
+        })
+        .collect();
+    replay.fidelity.frame_count = 1024;
+    replay.fidelity.end_tick = 1024;
+    let bytes = cache
+        .resolve_binary(&demo, &analysis, || async { Ok(replay) })
+        .await
+        .unwrap();
+    drop(cache);
+    let cache = ReplayCache::new(temporary.path().join("replay-cache"));
+    let hit = cache
+        .resolve_binary(&demo, &analysis, || async {
+            panic!("unexpected second extraction")
+        })
+        .await
+        .unwrap();
+    assert_eq!(hit, bytes);
+    for (start, end, count) in [
+        (300, 340, 256),
+        (510, 520, 512),
+        (257, 512, 768),
+        (1, 10, 256),
+        (1024, 1024, 256),
+    ] {
+        let frames = cache
+            .resolve_frames(&demo, &analysis, start, end, || async {
+                panic!("unexpected second extraction")
+            })
+            .await
+            .unwrap();
+        assert_eq!(frames.len(), count);
+        let selected = crate::recording::capture_replay_frames(&frames, start, end);
+        assert_eq!(
+            selected.first().unwrap().tick,
+            start.saturating_sub(1).max(1)
+        );
+        assert_eq!(selected.last().unwrap().tick, (end + 1).min(1024));
+    }
 }

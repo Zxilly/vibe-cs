@@ -1,4 +1,4 @@
-/** ARPL v14 whole-replay decoder. */
+/** ARPL v17 whole-replay decoder. */
 import { t } from '@lingui/core/macro';
 
 import { inflateVerified, MAXIMUM_BINARY_BYTES } from './compressedBinary';
@@ -20,8 +20,10 @@ import {
   readDynamicProps,
   readInventory,
   readMotion,
+  readPose,
+  readView,
   sides,
-  validateSmokeSpans,
+  readSmokeField,
   type ReplayLook,
 } from './replayBinary/reader';
 import type {
@@ -37,7 +39,7 @@ import type {
 export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPayload> {
   if (buffer.byteLength < 16 || buffer.byteLength > MAXIMUM_BINARY_BYTES) invalid();
   const header = new DataView(buffer);
-  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 14 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
+  if (header.getUint32(0, true) !== 0x4c505241 || header.getUint16(4, true) !== 17 || header.getUint16(6, true) !== 1) throw new Error(t`不支持的二进制回放格式`);
   const reader = new Reader(await inflateVerified(new Uint8Array(buffer, 16), header.getUint32(8, true), header.getUint32(12, true)));
   const cache = cacheMetadata(reader.json());
   const fidelity = fidelityMetadata(reader.json());
@@ -116,6 +118,8 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
         inputs.set(mask, input);
       }
       const motion = readMotion(reader, tick);
+      const pose = readPose(reader, string);
+      const view = readView(reader, playerPositions[playerIndex]!);
       const playerFields: Omit<ReplayFrameRecord['players'][number], 'duck'> = {
         id: identity.id, name: identity.name, team: identity.team, position, yaw, pitch, health, armor, alive: alive === 1,
         weapon, input, side: look.side, character: look.character, weapon_item: look.weapon_item, weapon_paint: look.weapon_paint,
@@ -123,6 +127,8 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
       if (look.inventory !== undefined) playerFields.inventory = look.inventory;
       const player = Object.assign(playerFields, { duck });
       if (motion !== undefined) player.motion = motion;
+      if (pose !== undefined) player.pose = pose;
+      if (view !== undefined) player.view = view;
       players.push(player);
     }
     const effectCount = reader.u16(); effectRecords += effectCount;
@@ -171,17 +177,7 @@ export async function decodeReplayBinary(buffer: ArrayBuffer): Promise<ReplayPay
         let smoke = smokeTracks.get(idIndex);
         if (kind !== 'smoke' || projectile.phase !== 'effect') invalid();
         if (length !== 0xfffe) {
-          smoke = [];
-          let previousSmokeTick = -1;
-          for (let smokeIndex = 0; smokeIndex < length; smokeIndex++) {
-            const smokeTick = reader.u32();
-            if (smokeTick <= previousSmokeTick) invalid();
-            previousSmokeTick = smokeTick;
-            const server_tick = reader.u32();
-            const cells = reader.raw(reader.u32());
-            validateSmokeSpans(cells);
-            smoke.push({ tick: smokeTick, server_tick, cells });
-          }
+          smoke = readSmokeField(reader, length);
           smokeTracks.set(idIndex, smoke);
         }
         if (smoke === undefined) invalid();

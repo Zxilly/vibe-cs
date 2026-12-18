@@ -1,4 +1,5 @@
 mod cadence;
+mod pose;
 mod validation;
 
 use super::writer::MAX_BYTES;
@@ -112,6 +113,8 @@ pub(super) fn fixture() -> ReplayPayload {
             throw_strength: Some(0.5),
             active_weapon_ammo: Some(0),
             active_weapon_entity: Some(0x1_4321),
+            weapon_switch_tick: Some(7),
+            stride_phase: Some(15230),
             pawn_entity: Some(0x4_0002),
             aim_punch_pitch: -2.125,
             aim_punch_yaw: 0.25,
@@ -119,7 +122,10 @@ pub(super) fn fixture() -> ReplayPayload {
             eye_offset_z: Some(51.75),
             left_handed: Some(true),
             viewmodel_fov: Some(68.0),
+            viewmodel_offset: Some([1.25, -0.5, -1.75]),
         }),
+        pose: None,
+        view: None,
         inventory: Some(
             ReplayInventory {
                 weapons: vec![ReplayInventoryItem {
@@ -157,6 +163,8 @@ pub(super) fn fixture() -> ReplayPayload {
         weapon_item: Some(43),
         weapon_paint: None,
         motion: None,
+        pose: None,
+        view: None,
         inventory: None,
     };
     let flight = ReplayProjectile {
@@ -212,6 +220,25 @@ pub(super) fn fixture() -> ReplayPayload {
         weapon_fires: Vec::new(),
         bomb: None,
     }];
+    other.view = Some(Box::new(vibe_cs_domain::ReplayView {
+        eyes: vec![vibe_cs_domain::ReplayEyeSample {
+            offset: 1,
+            position: [500.5, -249.75, 0.125],
+            eye_z: 63.875,
+            pitch: 15.625,
+            yaw: -178.75,
+        }],
+        kicks: vec![
+            vibe_cs_domain::ReplayKickSample {
+                time: 256,
+                angles: [0.0; 5],
+            },
+            vibe_cs_domain::ReplayKickSample {
+                time: 256,
+                angles: [-0.5, 1.25, -1.125, 0.25, 0.],
+            },
+        ],
+    }));
     player.position = [-999.9375, 65.0, 31.9375];
     player.yaw = -179.0;
     player.pitch = 45.0;
@@ -252,6 +279,7 @@ pub(super) fn fixture() -> ReplayPayload {
         ],
         bomb: Some(bomb.clone()),
     });
+    other.view = None;
     player.duck = 1.0;
     player.motion.as_mut().unwrap().reloading = None;
     other.alive = false;
@@ -346,4 +374,14 @@ pub(super) fn fixture() -> ReplayPayload {
         },
         frames,
     })
+}
+
+pub(super) fn inflate(bytes: &[u8]) -> Vec<u8> {
+    use std::io::Read;
+
+    let mut out = Vec::new();
+    flate2::read::ZlibDecoder::new(&bytes[16..])
+        .read_to_end(&mut out)
+        .unwrap();
+    out
 }

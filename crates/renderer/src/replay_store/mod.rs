@@ -1,16 +1,19 @@
-//! Native ARPL v14 replay decoding and tick-addressed evaluation for the renderer.
+//! Native ARPL v17 replay decoding and tick-addressed evaluation for the renderer.
 
 mod cadence;
 mod camera;
 mod combat;
 mod decals;
+mod drops;
 mod frames;
 mod interpolation;
 mod looks;
 mod motion;
+mod pose;
 mod props;
 mod snapshot;
 mod supplements;
+mod view;
 mod wire;
 
 #[cfg(test)]
@@ -18,7 +21,7 @@ mod test_wire;
 #[cfg(test)]
 mod tests;
 
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -29,13 +32,14 @@ use decals::Decals;
 use frames::ReplayFrames;
 use props::Prop;
 use supplements::{Rounds, finite};
+pub(crate) use wire::MAX_PLAYERS;
 use wire::{Reader, require};
 
 pub use decals::ReplayDecalCursor;
 pub use looks::ReplayLookCosmetics;
 pub use supplements::{
     ReplayBombPhase, ReplayBombTransition, ReplayBreakableTransition, ReplayCameraDiagnostic,
-    ReplayDropChange, ReplayDropSchedule, ReplayRound, ReplaySupplements,
+    ReplayRound, ReplaySupplements,
 };
 
 /// Malformed data encountered while loading an ARPL replay or its metadata.
@@ -53,11 +57,8 @@ type Result<T> = std::result::Result<T, ReplayStoreError>;
 
 #[cfg(test)]
 pub(crate) fn playback_fixture() -> NativeReplayStore {
-    NativeReplayStore::from_arpl_bytes(
-        &test_wire::envelope(&test_wire::payload()),
-        ReplaySupplements::default(),
-    )
-    .unwrap()
+    let data = NativeReplayData::decode(&test_wire::envelope(&test_wire::payload())).unwrap();
+    NativeReplayStore::new(Arc::new(data), ReplaySupplements::default()).unwrap()
 }
 
 /// Stable roster identity. The active T/CT side is part of the per-sample look.
@@ -66,6 +67,16 @@ pub struct ReplayRosterEntry {
     pub id: String,
     pub name: String,
     pub team: &'static str,
+}
+
+/// Recording frame grid for resolving which server packets CS2 presented.
+/// Replay inspection outside an edited shot has no recording grid.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayShot {
+    pub start_tick: u64,
+    pub fps: u32,
+    pub pov: Option<crate::scene::RenderPovPresentation>,
 }
 
 /// Viewport controls independent of playback time and replay data.
@@ -79,6 +90,8 @@ pub struct ReplayViewControl {
     pub show_bomb: bool,
     pub cutaway: bool,
     pub camera_aspect_ratio: Option<f32>,
+    pub shot: Option<ReplayShot>,
+    pub live_pose: Option<crate::scene::ReplayCameraPose>,
 }
 
 /// An absolute seek anchor and the controls for a viewport's native replay clock.
@@ -115,6 +128,10 @@ mod playback_view {
         cutaway: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         camera_aspect_ratio: Option<f32>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        shot: Option<super::ReplayShot>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        live_pose: Option<crate::scene::ReplayCameraPose>,
     }
 
     fn all_layers() -> u8 {
@@ -141,6 +158,8 @@ mod playback_view {
                 | (u8::from(view.show_bomb) * BOMB),
             cutaway: view.cutaway,
             camera_aspect_ratio: view.camera_aspect_ratio,
+            shot: view.shot,
+            live_pose: view.live_pose,
         }
         .serialize(serializer)
     }
@@ -157,42 +176,71 @@ mod playback_view {
             show_bomb: view.layers & BOMB != 0,
             cutaway: view.cutaway,
             camera_aspect_ratio: view.camera_aspect_ratio,
+            shot: view.shot,
+            live_pose: view.live_pose,
         })
     }
 }
 
-/// Immutable decoded replay data shared by tick-addressed viewports.
+/// Immutable match data. Viewport cameras, cuts and round overlays are
+/// supplied separately so a lens change can keep the parsed samples.
 #[derive(Debug)]
-pub struct NativeReplayStore {
+pub struct NativeReplayData {
     replay: ReplayFrames,
     combat: Combat,
     props: Vec<Prop>,
+}
+
+/// A viewport's replay with its own camera and match annotations.
+#[derive(Debug)]
+pub struct NativeReplayStore {
+    data: Arc<NativeReplayData>,
     rounds: Rounds,
     decals: Decals,
     bomb_transitions: Vec<ReplayBombTransition>,
     bomb_plants: Vec<f64>,
     breakable_transitions: Vec<RenderCombatEvent>,
-    dropped_weapon_schedules: Vec<ReplayDropSchedule>,
+    drops: drops::Drops,
     camera_samples: Vec<RenderCameraSample>,
     camera_path: Vec<RenderCameraSample>,
     camera_aspect_ratio: Option<f32>,
 }
 
-impl NativeReplayStore {
-    /// Load a whole ARPL v14 replay and prepare its lookup tables.
-    pub fn from_arpl_bytes(bytes: &[u8], supplements: ReplaySupplements) -> Result<Self> {
+impl NativeReplayData {
+    /// Decode a whole ARPL v17 replay and validate its lookup tables.
+    ///
+    /// # Errors
+    /// Returns a replay error for an invalid envelope or data record.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
         let payload = wire::inflate(bytes)?;
         let mut reader = Reader(&payload);
         let replay = ReplayFrames::read(&mut reader)?;
         let combat = Combat::read(&mut reader, &replay)?;
         let props = props::read_props(&mut reader, &replay.fidelity, &replay.strings)?;
         require(reader.0.is_empty(), "trailing ARPL payload bytes")?;
-        drop(payload);
+        Ok(Self {
+            replay,
+            combat,
+            props,
+        })
+    }
+}
 
+impl NativeReplayStore {
+    /// Prepare shot-specific schedules against previously decoded samples.
+    ///
+    /// # Errors
+    /// Returns a replay error for invalid viewport supplements.
+    pub fn new(data: Arc<NativeReplayData>, supplements: ReplaySupplements) -> Result<Self> {
+        let NativeReplayData {
+            replay,
+            combat,
+            props,
+        } = data.as_ref();
         let rounds = Rounds::new(supplements.rounds.unwrap_or_default())?;
         let mut bomb_transitions = supplements
             .bomb_transitions
-            .unwrap_or_else(|| snapshot::bomb_transitions(&replay, &rounds));
+            .unwrap_or_else(|| snapshot::bomb_transitions(replay, &rounds));
         require(
             bomb_transitions
                 .iter()
@@ -222,12 +270,9 @@ impl NativeReplayStore {
             .into_iter()
             .map(RenderCombatEvent::from)
             .collect();
-        let decals = Decals::new(&replay, &combat, &bomb_transitions, &rounds);
+        let decals = Decals::new(replay, combat, &bomb_transitions, &rounds);
 
-        let mut dropped_weapon_schedules = supplements.dropped_weapon_schedules.unwrap_or_default();
-        for schedule in &mut dropped_weapon_schedules {
-            schedule.prepare()?;
-        }
+        let drops = drops::Drops::build(replay, &combat.deaths, &rounds);
         let camera_aspect_ratio = supplements.camera_aspect_ratio;
         require(
             camera_aspect_ratio.is_none_or(|ratio| ratio.is_finite() && ratio > 0.0),
@@ -249,15 +294,13 @@ impl NativeReplayStore {
         };
 
         Ok(Self {
-            replay,
-            combat,
-            props,
+            data,
             rounds,
             decals,
             bomb_transitions,
             bomb_plants,
             breakable_transitions,
-            dropped_weapon_schedules,
+            drops,
             camera_samples,
             camera_path,
             camera_aspect_ratio,
@@ -267,33 +310,37 @@ impl NativeReplayStore {
     /// Inclusive bounds of the recorded samples. An empty replay has bounds `(0, 0)`.
     pub fn tick_bounds(&self) -> (f64, f64) {
         (
-            f64::from(self.replay.fidelity.start_tick),
-            f64::from(self.replay.fidelity.end_tick),
+            f64::from(self.data.replay.fidelity.start_tick),
+            f64::from(self.data.replay.fidelity.end_tick),
         )
     }
 
     pub fn tick_rate(&self) -> f64 {
-        self.replay.fidelity.tick_rate
+        self.data.replay.fidelity.tick_rate
     }
 
     pub fn frame_count(&self) -> usize {
-        self.replay.fidelity.frame_count
+        self.data.replay.fidelity.frame_count
     }
 
     pub fn roster(&self) -> &[ReplayRosterEntry] {
-        &self.replay.roster
+        &self.data.replay.roster
     }
 
     /// All observed roster/look pairs, once per pair, including inventory cosmetics.
     pub fn all_roster_cosmetic_hints(
         &self,
     ) -> impl Iterator<Item = (&ReplayRosterEntry, &ReplayLookCosmetics)> {
-        self.replay.cosmetic_hints.iter().map(|&(actor, look)| {
-            (
-                &self.replay.roster[usize::from(actor)],
-                &self.replay.looks[usize::from(look)],
-            )
-        })
+        self.data
+            .replay
+            .cosmetic_hints
+            .iter()
+            .map(|&(actor, look)| {
+                (
+                    &self.data.replay.roster[usize::from(actor)],
+                    &self.data.replay.looks[usize::from(look)],
+                )
+            })
     }
 }
 

@@ -5,7 +5,7 @@ import { expect } from 'vitest';
 
 import { crc32 } from '../compressedBinary';
 
-export const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./fixtures/replay-v14.bin', import.meta.url))).buffer;
+export const fixture = (): ArrayBuffer => Uint8Array.from(readFileSync(new URL('./fixtures/replay-v17.bin', import.meta.url))).buffer;
 export const INVALID = '回放数据无效或超出限制，请重新生成。';
 
 export function rewrite(mutate: (payload: Uint8Array) => Uint8Array | void): ArrayBuffer {
@@ -62,6 +62,68 @@ export function firstMotionOffset(payload: Uint8Array): number {
   return offset + 14;
 }
 
+/** Offset of the first player's pose header, after its 46-byte motion record including the stride phase. */
+export function firstPoseOffset(payload: Uint8Array): number {
+  return firstMotionOffset(payload) + 46;
+}
+
+/** Index of `text` in the shared string table. */
+export function stringIndex(payload: Uint8Array, text: string): number {
+  let offset = stringTableOffset(payload);
+  const count = u16At(payload, offset); offset += 2;
+  const decoder = new TextDecoder();
+  for (let index = 0; index < count; index += 1) {
+    const length = u16At(payload, offset);
+    if (decoder.decode(payload.subarray(offset + 2, offset + 2 + length)) === text) return index;
+    offset += 2 + length;
+  }
+  throw new Error(`missing string ${text}`);
+}
+
+/**
+ * Replaces the first player's absent pose header with `header`, followed by `samples` ([clip, phase, weight] triples)
+ * and `tail` little-endian 16-bit words (velocity, AimCS pitch and shooting sample fields).
+ */
+export function firstPose(
+  payload: Uint8Array, header: number, samples: readonly (readonly [number, number, number])[], tail: readonly (number | { u8: number })[] = [],
+): Uint8Array {
+  const at = firstPoseOffset(payload);
+  expect(payload[at]).toBe(0);
+  const fields = [...samples.flat(), ...tail];
+  const size = fields.reduce<number>((n, v) => n + (typeof v === 'number' ? 2 : 1), 0);
+  const next = new Uint8Array(payload.length + size);
+  next.set(payload.subarray(0, at));
+  next[at] = header;
+  const view = new DataView(next.buffer);
+  let cursor = at + 1;
+  for (const field of fields) {
+    if (typeof field === 'number') {
+      view.setUint16(cursor, field, true);
+      cursor += 2;
+    } else {
+      view.setUint8(cursor++, field.u8);
+    }
+  }
+  next.set(payload.subarray(at + 1), cursor);
+  return next;
+}
+
+/** Appends `text` to the shared string table, returning the payload and the new string's index. */
+export function appendString(payload: Uint8Array, text: string): [Uint8Array, number] {
+  let offset = stringTableOffset(payload);
+  const count = u16At(payload, offset); offset += 2;
+  for (let index = 0; index < count; index += 1) offset += 2 + u16At(payload, offset);
+  const bytes = new TextEncoder().encode(text);
+  const next = new Uint8Array(payload.length + 2 + bytes.length);
+  next.set(payload.subarray(0, offset));
+  const view = new DataView(next.buffer);
+  view.setUint16(stringTableOffset(payload), count + 1, true);
+  view.setUint16(offset, bytes.length, true);
+  next.set(bytes, offset + 2);
+  next.set(payload.subarray(offset), offset + 2 + bytes.length);
+  return [next, count];
+}
+
 export function firstXDelta(payload: Uint8Array, encoding: readonly number[]): Uint8Array {
   const offset = firstPlayerOffset(payload) + 1;
   const end = afterDelta(payload, offset);
@@ -73,9 +135,9 @@ export function firstXDelta(payload: Uint8Array, encoding: readonly number[]): U
 }
 
 export function smokeCellsOffset(payload: Uint8Array): number {
-  const offset = Buffer.from(payload).indexOf(Buffer.from([1, 0, 16, 0, 0, 0, 212, 3, 0, 0, 11, 0, 0, 0, 0, 2, 2, 0, 255, 128, 46, 134, 1, 0, 32]));
+  const offset = Buffer.from(payload).indexOf(Buffer.from([1, 0, 11, 0, 0, 0, 16, 0, 0, 0, 212, 3, 0, 0, 2, 0, 3, 0, 255, 128, 32, 0, 0, 2, 2, 0, 0, 46, 134, 1, 0]));
   expect(offset).toBeGreaterThanOrEqual(0);
-  return offset + 14;
+  return offset + 18;
 }
 
 export function detonationTableOffset(payload: Uint8Array): number {

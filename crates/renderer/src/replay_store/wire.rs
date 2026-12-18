@@ -5,10 +5,10 @@ use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{ReplayStoreError, Result};
 
-pub(super) const HEADER: &[u8; 8] = b"ARPL\x0e\0\x01\0";
+pub(super) const HEADER: &[u8; 8] = b"ARPL\x11\0\x01\0";
 pub(super) const MAX_BYTES: usize = 128 * 1024 * 1024;
 pub(super) const MAX_FRAMES: usize = 100_000;
-pub(super) const MAX_PLAYERS: usize = 64;
+pub(crate) const MAX_PLAYERS: usize = 64;
 pub(super) const MAX_PLAYER_RECORDS: usize = 1_000_000;
 pub(super) const MAX_EFFECT_RECORDS: usize = 1_000_000;
 pub(super) const MAX_STRINGS: usize = 16_384;
@@ -34,7 +34,7 @@ pub(super) fn require(valid: bool, field: &'static str) -> Result<()> {
 pub(super) fn inflate(bytes: &[u8]) -> Result<Vec<u8>> {
     require(bytes.len() <= MAX_BYTES, "compressed replay size")?;
     let mut reader = Reader(bytes);
-    require(reader.raw(HEADER.len())? == HEADER, "ARPL v14 header")?;
+    require(reader.raw(HEADER.len())? == HEADER, "ARPL v17 header")?;
     let len = reader.count(MAX_BYTES, "inflated replay size")?;
     let checksum = reader.u32()?;
     let mut decoder = ZlibDecoder::new(reader.0);
@@ -123,7 +123,7 @@ impl<'a> Reader<'a> {
         Ok(serde_json::from_slice(self.raw(len)?)?)
     }
 
-    fn delta(&mut self) -> Result<i32> {
+    pub(super) fn delta(&mut self) -> Result<i32> {
         let mut encoded = 0;
         for shift in (0..=28).step_by(7) {
             let byte = self.u8()?;

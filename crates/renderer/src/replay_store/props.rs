@@ -132,3 +132,35 @@ impl Prop {
             })
     }
 }
+
+#[test]
+fn starting_on_broken_glass_does_not_replay_a_shatter() {
+    let prop = Prop {
+        id: 9,
+        door: false,
+        name: None,
+        origin: [0.; 3],
+        spawn_angles: [0.; 3],
+        states: [
+            (12, false),
+            (18, false),
+            (100, true),
+            (132, false),
+            (138, false),
+        ]
+        .into_iter()
+        .map(|(tick, intact)| PropState {
+            tick,
+            intact,
+            angles: [0.; 3],
+            interpolate: false,
+        })
+        .collect(),
+    };
+    assert!(!prop.at(12., &[]).visible);
+    assert!(prop.at(100., &[]).visible);
+    assert_eq!(
+        prop.breaks().map(|change| change.tick).collect::<Vec<_>>(),
+        [132.]
+    );
+}

@@ -66,7 +66,7 @@ impl ReplayCache {
         let (key, bytes) = if let Some(bytes) = cached {
             (identity.key, bytes)
         } else {
-            let payload = disk.resolve_document(identity, generate).await?;
+            let payload = disk.resolve_document(identity, None, generate).await?;
             let (key, bytes) = encode(payload).await?;
             let key = key.expect("cached replay has a key");
             disk.run("wire write", move |dir| {

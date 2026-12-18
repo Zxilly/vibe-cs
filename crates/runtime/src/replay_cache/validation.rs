@@ -124,6 +124,8 @@ pub(super) fn frames_are_valid(frames: &[ReplayFrame]) -> bool {
                 || !player.yaw.is_finite()
                 || !player.pitch.is_finite()
                 || !(0.0..=1.0).contains(&player.duck)
+                || player.pose.as_ref().is_some_and(|pose| !pose.valid())
+                || player.view.as_deref().is_some_and(|view| !view.valid())
                 || player
                     .motion
                     .is_some_and(|motion| !motion.valid_at_tick(frame.tick))

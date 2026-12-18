@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer};
 
-use crate::{RenderCameraSample, RenderCombatEvent, RenderDroppedWeapon};
+use crate::{RenderCameraSample, RenderCombatEvent};
 
 use super::{Result, wire::require};
 
@@ -11,7 +11,6 @@ pub struct ReplaySupplements {
     pub rounds: Option<Vec<ReplayRound>>,
     pub breakable_transitions: Option<Vec<ReplayBreakableTransition>>,
     pub bomb_transitions: Option<Vec<ReplayBombTransition>>,
-    pub dropped_weapon_schedules: Option<Vec<ReplayDropSchedule>>,
     #[serde(deserialize_with = "deserialize_samples")]
     pub camera_samples: Option<Vec<RenderCameraSample>>,
     pub camera_diagnostics: Option<Vec<ReplayCameraDiagnostic>>,
@@ -92,56 +91,6 @@ impl ReplayBombTransition {
             event: self.event.name().to_owned(),
             position: self.position,
         }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReplayDropSchedule {
-    pub start_tick: f64,
-    pub end_tick: f64,
-    pub changes: Vec<ReplayDropChange>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ReplayDropChange {
-    pub tick: f64,
-    pub weapons: Vec<RenderDroppedWeapon>,
-}
-
-impl ReplayDropSchedule {
-    pub(super) fn prepare(&mut self) -> Result<()> {
-        require(
-            valid_range(self.start_tick, self.end_tick),
-            "drop schedule range",
-        )?;
-        require(
-            self.changes.iter().all(|change| {
-                (self.start_tick..=self.end_tick).contains(&change.tick)
-                    && change.weapons.iter().all(|weapon| {
-                        finite(&weapon.position)
-                            && finite(&weapon.angles)
-                            && weapon
-                                .paint
-                                .as_ref()
-                                .is_none_or(|paint| (0.0..=1.0).contains(&paint.wear))
-                    })
-            }),
-            "drop schedule state",
-        )?;
-        self.changes.sort_by(|a, b| a.tick.total_cmp(&b.tick));
-        Ok(())
-    }
-
-    pub(super) fn weapons_at(&self, tick: f64) -> Vec<RenderDroppedWeapon> {
-        if !(self.start_tick..=self.end_tick).contains(&tick) {
-            return Vec::new();
-        }
-        let index = self.changes.partition_point(|change| change.tick <= tick);
-        index
-            .checked_sub(1)
-            .map_or_else(Vec::new, |index| self.changes[index].weapons.clone())
     }
 }
 

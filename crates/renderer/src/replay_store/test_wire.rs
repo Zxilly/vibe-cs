@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 pub(super) fn envelope(payload: &[u8]) -> Vec<u8> {
     let mut crc = Crc::new();
     crc.update(payload);
-    let mut header = b"ARPL\x0e\0\x01\0".to_vec();
+    let mut header = b"ARPL\x11\0\x01\0".to_vec();
     header.extend_from_slice(&(payload.len() as u32).to_le_bytes());
     header.extend_from_slice(&crc.sum().to_le_bytes());
     let mut encoder = ZlibEncoder::new(header, Compression::fast());
@@ -118,6 +118,27 @@ impl Fixture {
         } else {
             self.u8(0);
         }
+        if actor == 0 && frame == 1 {
+            // Two samples plus velocity, AimCS and shooting clip.
+            self.u8(2 | 0x20 | 0x40 | 0x80);
+            for (clip, phase, weight) in [(POSE_CLIP, 0x4000, u16::MAX), (4, u16::MAX, 1)] {
+                self.u16(clip);
+                self.u16(phase);
+                self.u16(weight);
+            }
+            for axis in [250 * 16, i16::MIN, i16::MAX] {
+                self.i16(axis);
+            }
+            self.u16(0x8100);
+            self.u16(0x8000);
+            self.u8(197);
+            self.u16(SHOOT_CLIP);
+            self.u16(0x2000);
+            self.u16(u16::MAX);
+        } else {
+            self.u8(0);
+        }
+        self.u8(0); // Spectator samples
     }
 
     fn motion(&mut self, frame: usize) {
@@ -135,12 +156,17 @@ impl Fixture {
             self.u32(114);
         }
         self.u16(if frame < 2 { 64 * 256 } else { 48 * 256 });
-        self.u8(30); // Left handed, viewmodel FOV, view punch and pawn handle
+        self.u8(254); // Left handed, FOV, view punch, pawn, offsets, draw age, stride
         self.u16(68 * 256);
         for angle in [4, -8, 12] {
             self.i16(if frame < 2 { 0 } else { angle * 128 });
         }
         self.0.extend_from_slice(&[9, 129, 0]);
+        for component in [320, -128, -448] {
+            self.i16(component);
+        }
+        self.u8(5 + frame as u8 * 8);
+        self.u16([61440, 4096, 12288][frame.min(2)]);
     }
 
     fn smoke(&mut self, frame: usize) {
@@ -156,11 +182,13 @@ impl Fixture {
         self.u8(0);
         if frame == 0 {
             self.u16(2);
-            for (tick, server_tick, cell) in [(100, 700, 100), (110, 710, 220)] {
+            self.u32(10); // two five-byte spans after reconstruction
+            for (tick, server_tick, delta) in [(100, 700, 100), (110, 710, 120)] {
                 self.u32(tick);
                 self.u32(server_tick);
-                self.u32(5);
-                self.0.extend_from_slice(&[0, 128, 1, 0, cell]);
+                self.u16(1);
+                self.u16(1);
+                self.0.extend_from_slice(&[delta, 0x81, 0]);
             }
         } else if frame < 5 {
             self.u16(0xfffe);
@@ -307,6 +335,11 @@ impl Fixture {
     }
 }
 
+/// String index of the recorded pose clip of actor 0 in frame 1.
+pub(super) const POSE_CLIP: u16 = 16;
+/// String index of the recorded shooting clip of actor 0 in frame 1.
+const SHOOT_CLIP: u16 = 17;
+
 pub(super) fn payload() -> Vec<u8> {
     let mut wire = Fixture::default();
     wire.metadata(7, 100, 148);
@@ -327,7 +360,11 @@ pub(super) fn payload() -> Vec<u8> {
         "planted",
         "exploded",
         "glass",
+        "planted_start_e_rifle",
+        "shoot_rifle",
     ];
+    assert_eq!(strings[usize::from(POSE_CLIP)], "planted_start_e_rifle");
+    assert_eq!(strings[usize::from(SHOOT_CLIP)], "shoot_rifle");
     wire.u16(strings.len() as u16);
     for string in strings {
         wire.text(string);

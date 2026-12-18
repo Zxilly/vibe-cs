@@ -230,6 +230,7 @@ impl Item {
                 299 => charm.id = raw,
                 300..=302 => anchor[(definition - 300) as usize] = Some(finite_float(raw)),
                 306 => charm.seed = raw,
+                321 => charm.sticker_id = (raw != 0).then_some(raw),
                 _ => {}
             }
         }
@@ -249,5 +250,42 @@ impl Item {
                 .collect(),
             charm: (charm.id != 0).then_some(charm),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recorded_slots_and_charm_sticker_are_independent() {
+        let item = Item {
+            item: 7,
+            active: true,
+            attributes: vec![
+                [113, 60],
+                [117, 60],
+                [121, 60],
+                [125, 60],
+                [290, 3],
+                [291, 2],
+                [292, 0],
+                [293, 1],
+                [299, 37],
+                [321, 1771],
+            ],
+            name: None,
+        }
+        .decode();
+        assert_eq!(
+            item.stickers
+                .iter()
+                .map(|s| s.schema_slot)
+                .collect::<Vec<_>>(),
+            [3, 2, 0, 1].map(Some)
+        );
+        let charm = item.charm.unwrap();
+        assert_eq!(charm.id, 37);
+        assert_eq!(charm.sticker_id, Some(1771));
     }
 }

@@ -9,6 +9,8 @@ pub(super) struct Motion {
     flags: u8,
     state: u16,
     pub(super) weapon_entity: Option<u32>,
+    pub(super) weapon_switch_tick: Option<u32>,
+    pub(super) stride_phase: Option<u16>,
     pub(super) pawn_entity: Option<u32>,
     ammo: Option<u16>,
     throw_strength: Option<u8>,
@@ -20,6 +22,7 @@ pub(super) struct Motion {
     pub(super) flash_onset: Option<u32>,
     left_handed: bool,
     viewmodel_fov: Option<f32>,
+    viewmodel_offset: Option<[i16; 3]>,
 }
 
 pub(super) fn bit(flags: u16, index: u32) -> bool {
@@ -69,7 +72,6 @@ impl Motion {
         let eye_offset_z = reader.optional(bit(state, 14), |r| Ok(f32::from(r.u16()?) / 256.0))?;
         require(eye_offset_z.is_none_or(|z| z <= 128.0), "eye height")?;
         let settings = reader.optional(bit(state, 15), Reader::u8)?.unwrap_or(0);
-        require(settings <= 31, "motion settings")?;
         let left_handed = nullable_flag(settings & 3)? == Some(true);
         let viewmodel_fov =
             reader.optional(settings & 4 != 0, |r| Ok(f32::from(r.u16()?) / 256.0))?;
@@ -81,10 +83,20 @@ impl Motion {
             Ok([r.angle()?, r.angle()?, r.angle()?])
         })?;
         let pawn_entity = reader.optional(settings & 16 != 0, Reader::handle)?;
+        let viewmodel_offset =
+            reader.optional(settings & 32 != 0, |r| Ok([r.i16()?, r.i16()?, r.i16()?]))?;
+        let weapon_switch_tick = reader.optional(settings & 64 != 0, |r| {
+            let age = u32::from(r.u8()?);
+            require(age <= tick && weapon_entity.is_some(), "weapon switch")?;
+            Ok(tick - age)
+        })?;
+        let stride_phase = reader.optional(settings & 128 != 0, Reader::u16)?;
         Ok(Self {
             flags,
             state,
             weapon_entity,
+            weapon_switch_tick,
+            stride_phase,
             pawn_entity,
             ammo,
             throw_strength,
@@ -96,11 +108,8 @@ impl Motion {
             flash_onset,
             left_handed,
             viewmodel_fov,
+            viewmodel_offset,
         })
-    }
-
-    pub(super) fn is_present(self) -> bool {
-        self.flags != 0
     }
 
     pub(super) fn airborne(self) -> Option<bool> {
@@ -108,27 +117,46 @@ impl Motion {
         (flag != 0).then_some(flag == 2)
     }
 
-    pub(super) fn apply(self, player: &mut RenderPlayerState, tick: f64, tick_rate: f64) {
-        player.on_ladder = bit(self.state, 1);
+    pub(super) fn apply_weapon(self, player: &mut RenderPlayerState) {
         player.needs_bolt_action = bit(self.state, 2);
         player.pin_pulled = bit(self.state, 3);
         player.zoom_level = ((self.state >> 4) & 3) as u8;
         let silencer = (self.state >> 6) & 3;
         player.silencer_on = (silencer != 0).then_some(silencer == 2);
-        player.planting = self.flags & 4 != 0;
-        player.defusing = self.flags & 8 != 0;
+
         player.reloading = (self.flags >> 5) & 3 == 2;
-        player.left_handed = self.left_handed;
-        player.viewmodel_fov = self.viewmodel_fov;
         player.active_weapon_ammo = self.ammo.map(u32::from);
         player.active_weapon_entity = self.weapon_entity.map(u64::from);
+        player.weapon_switch_tick = self.weapon_switch_tick.map(f64::from);
         player.throw_strength = self.throw_strength.map(|value| f32::from(value) / 255.0);
-        player.flash_remaining = self.flash_remaining;
+    }
+
+    pub(super) fn apply(
+        self,
+        player: &mut RenderPlayerState,
+        sample: u32,
+        tick: f64,
+        tick_rate: f64,
+    ) {
+        player.on_ladder = bit(self.state, 1);
+        player.planting = self.flags & 4 != 0;
+        player.defusing = self.flags & 8 != 0;
+        player.left_handed = self.left_handed;
+        player.viewmodel_fov = self.viewmodel_fov;
+        player.viewmodel_offset = self
+            .viewmodel_offset
+            .map(|v| v.map(|x| f32::from(x) / 256.0));
+        let elapsed = ((tick.floor() - f64::from(sample)) / tick_rate).max(0.0) as f32;
+        player.flash_remaining = (self.flash_remaining - elapsed).max(0.0);
         player.flash_max_alpha = f32::from(self.flash_alpha);
         player.flash_alpha = player.flash_max_alpha;
-        player.flash_onset_tick = self.flash_onset.map(f64::from);
+        player.flash_onset_tick = self
+            .flash_onset
+            .filter(|_| player.flash_remaining > 0.0)
+            .map(f64::from);
         player.flash_duration = player.flash_onset_tick.map_or(0.0, |onset| {
-            (f64::from(self.flash_remaining) + (tick - onset) / tick_rate).max(0.0) as f32
+            (f64::from(self.flash_remaining) + (f64::from(sample) - onset) / tick_rate).max(0.0)
+                as f32
         });
     }
 }

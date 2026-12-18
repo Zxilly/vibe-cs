@@ -2,6 +2,9 @@ import { t } from '@lingui/core/macro';
 import type { ReplayDynamicProp } from '../../shared/desktop/generated/ReplayDynamicProp';
 import type { ReplayDynamicPropState } from '../../shared/desktop/generated/ReplayDynamicPropState';
 import type { ReplayInventory } from '../../shared/desktop/generated/ReplayInventory';
+import type { ReplayView } from '../../shared/desktop/generated/ReplayView';
+import type { ReplayPose } from '../../shared/desktop/generated/ReplayPose';
+import type { ReplayPoseSample } from '../../shared/desktop/generated/ReplayPoseSample';
 import type { ReplayRagdoll } from '../../shared/desktop/generated/ReplayRagdoll';
 import type {
   ReplayCacheMetadata,
@@ -13,6 +16,7 @@ import type {
   ReplayMotion,
   ReplayPaint,
   ReplayPayload,
+  ReplayProjectileRecord,
   ReplaySide,
 } from '../../shared/desktop/dto';
 
@@ -29,6 +33,8 @@ export const maximumHeDetonations = 65_536;
 export const maximumCombatEventsPerKind = 100_000;
 export const maximumDynamicProps = 4_096;
 export const maximumDynamicPropStates = 1_000_000;
+export const maximumPoseSamples = 16;
+const poseClip = /^[A-Za-z0-9_]{1,96}$/;
 export const sides: readonly (ReplaySide | null)[] = [null, 'T', 'CT'];
 const grenadeKinds: readonly ReplayGrenadeKind[] = ['flash', 'he', 'smoke', 'molotov', 'decoy', 'incendiary'];
 
@@ -47,6 +53,7 @@ export function invalid(): never {
 
 export class Reader {
   private offset = 0;
+  private readonly viewmodelOffsets = new Map<number, [number, number, number]>();
   private readonly view: DataView;
   private readonly decoder = new TextDecoder('utf-8', { fatal: true });
   constructor(private readonly bytes: Uint8Array<ArrayBuffer>) {
@@ -61,6 +68,18 @@ export class Reader {
   u8(): number { return this.view.getUint8(this.take(1)); }
   u16(): number { return this.view.getUint16(this.take(2), true); }
   i16(): number { return this.view.getInt16(this.take(2), true); }
+  viewmodelOffset(): [number, number, number] {
+    // Offsets repeat across almost every sample. The three i16s fit exactly
+    // in a JS number and the small, per-replay cache expires with the reader.
+    const x = this.i16(), y = this.i16(), z = this.i16();
+    const key = (x * 65536 + y) * 65536 + z;
+    let offset = this.viewmodelOffsets.get(key);
+    if (offset) return offset;
+    offset = [x / 256, y / 256, z / 256];
+    Object.freeze(offset);
+    if (this.viewmodelOffsets.size < 64) this.viewmodelOffsets.set(key, offset);
+    return offset;
+  }
   handle(): number {
     const handle = this.u16() + this.u8() * 0x1_0000;
     if (handle === 0xff_ffff || (handle & 0x3fff) === 0) invalid();
@@ -101,6 +120,7 @@ export class Reader {
     previous[0] = x; previous[1] = y; previous[2] = z;
     return [x / 16, y / 16, z / 16];
   }
+  remaining(): number { return this.bytes.length - this.offset; }
   done(): boolean { return this.offset === this.bytes.length; }
 }
 
@@ -149,6 +169,71 @@ function nullableFlag(value: number): boolean | null {
   return value === 0 ? null : value === 2;
 }
 
+function readPoseSample(reader: Reader, string: (index: number) => string): ReplayPoseSample {
+  const clip = string(reader.u16()); const phase = reader.u16(); const weight = reader.u16();
+  if (weight === 0 || !poseClip.test(clip)) invalid();
+  return { clip, phase, weight };
+}
+
+/**
+ * Recorded animation inputs that follow a player's motion record; undefined when absent. The u8 header holds the
+ * sample count in its low five bits (a zero header alone means absent), bit 5 velocity (3 x i16, 1/16 unit/s),
+ * bit 6 AimCS (u16 yaw, u16 pitch, u8 weapon drop) and bit 7 a `shoot_*` sample, each following the samples in that order.
+ */
+export function readPose(reader: Reader, string: (index: number) => string): ReplayPose | undefined {
+  const header = reader.u8();
+  if (header === 0) return undefined;
+  const count = header & 0x1f;
+  if (count === 0 || count > maximumPoseSamples) invalid();
+  const samples = Array.from({ length: count }, () => readPoseSample(reader, string));
+  const velocity: [number, number, number] | null = header & 0x20 ? [reader.i16() / 16, reader.i16() / 16, reader.i16() / 16] : null;
+  const aim = header & 0x40 ? { yaw: reader.u16(), pitch: reader.u16(), weapon_drop: reader.u8() } : null;
+  const fire = header & 0x80 ? readPoseSample(reader, string) : null;
+  if (fire !== null && !fire.clip.startsWith('shoot_')) invalid();
+  return { samples, velocity, aim, fire };
+}
+
+export function readView(reader: Reader, origin: number[]): ReplayView | undefined {
+  const flags = reader.u8();
+  if (flags === 0) return undefined;
+  if (flags > 31) invalid();
+  const eyes: ReplayView['eyes'] = [];
+  const kicks: ReplayView['kicks'] = [];
+  const previous = origin.slice();
+  let last = 0;
+  for (let i = 0; i < (flags & 15); i += 1) {
+    const offset = reader.u8();
+    const position = reader.position(previous);
+    const eye_z = reader.u16() / 256;
+    const pitch = reader.i16() / 128;
+    const yaw = reader.i16() / 128;
+    if (offset <= last || offset >= 16 || position.some(v => Math.abs(v) > 16_384)
+      || eye_z < 1 || eye_z > 128 || Math.abs(pitch) > 180 || Math.abs(yaw) > 180) invalid();
+    eyes.push({ offset, position, eye_z, pitch, yaw });
+    last = offset;
+  }
+  if (flags & 16) {
+    const count = reader.u8();
+    if (count === 0 || count > 128) invalid();
+    const prior = [0, 0, 0, 0, 0];
+    last = 0;
+    for (let i = 0; i < count; i += 1) {
+      const time = reader.u16();
+      if (time < last || time > 4096) invalid();
+      const angles: ReplayView['kicks'][number]['angles'] = [0, 0, 0, 0, 0];
+      for (let k = 0; k < 5; k += 1) {
+        const v = prior[k]! + reader.delta();
+        if (Math.abs(v) > 256 * 1024) invalid();
+        prior[k] = v;
+        angles[k] = v / 1024;
+      }
+      kicks.push({ time, angles });
+      last = time;
+    }
+  }
+  return { eyes, kicks };
+}
+
 export function readMotion(reader: Reader, tick: number): ReplayMotion | undefined {
   const flags = reader.u8();
   if (flags === 0) return undefined;
@@ -180,19 +265,22 @@ export function readMotion(reader: Reader, tick: number): ReplayMotion | undefin
   const eye_offset_z = state & 0x4000 ? reader.u16() / 256 : null;
   if (eye_offset_z !== null && eye_offset_z > 128) invalid();
   const settings = state & 0x8000 ? reader.u8() : 0;
-  if ((settings & ~31) !== 0) invalid();
   const left_handed = nullableFlag(settings & 3);
   const viewmodel_fov = settings & 4 ? reader.u16() / 256 : null;
   if (viewmodel_fov !== null && (viewmodel_fov < 1 || viewmodel_fov > 180)) invalid();
   const view_punch: ReplayMotion['view_punch'] = settings & 8 ? [reader.i16() / 128, reader.i16() / 128, reader.i16() / 128] : null;
   const pawn_entity = settings & 16 ? reader.handle() : null;
+  const viewmodel_offset = settings & 32 ? reader.viewmodelOffset() : null;
+  const weapon_switch_tick = settings & 64 ? tick - reader.u8() : null;
+  const stride_phase = settings & 128 ? reader.u16() : null;
+  if (weapon_switch_tick !== null && (weapon_switch_tick < 0 || active_weapon_entity === null)) invalid();
   return {
     airborne, planting: Boolean(flags & 4), defusing: Boolean(flags & 8), flash_remaining,
     ...(reloading === null ? {} : { reloading }),
     scoped: Boolean(state & 1), on_ladder: Boolean(state & 2), needs_bolt_action: Boolean(state & 4), pin_pulled: Boolean(state & 8),
-    zoom_level, silencer_on, fov_override, throw_strength, active_weapon_ammo, active_weapon_entity, pawn_entity,
+    zoom_level, silencer_on, fov_override, throw_strength, active_weapon_ammo, active_weapon_entity, weapon_switch_tick, stride_phase, pawn_entity,
     aim_punch_pitch, aim_punch_yaw, view_punch,
-    flash_max_alpha, flash_onset_tick, eye_offset_z, left_handed, viewmodel_fov,
+    flash_max_alpha, flash_onset_tick, eye_offset_z, left_handed, viewmodel_fov, viewmodel_offset,
   };
 }
 
@@ -272,21 +360,52 @@ export function readCombatEvents(
   return { hurt_events, death_events, grenade_throw_events };
 }
 
-export function validateSmokeSpans(cells: Uint8Array): void {
-  const view = new DataView(cells.buffer, cells.byteOffset, cells.byteLength);
-  let end = 0;
-  for (let offset = 0; offset < cells.length;) {
-    if (offset + 4 > cells.length) invalid();
-    const start = view.getUint16(offset, true) & 0x7fff;
-    const length = view.getUint16(offset + 2, true);
-    offset += 4;
-    if (start < end || !length || start + length > maximumSmokeCells || offset + length > cells.length) invalid();
-    end = start + length;
-    const next = offset + length;
-    while (offset < next) {
-      if (cells[offset++] === 0) invalid();
+export function readSmokeField(reader: Reader, frameCount: number): NonNullable<ReplayProjectileRecord['smoke_field']> {
+  const size = reader.u32();
+  // Even a one-cell span needs two descriptor bytes and one density.
+  if (size > frameCount * maximumSmokeCells * 5 || size * 3 > reader.remaining() * 5) invalid();
+  const storage = new Uint8Array(size);
+  const view = new DataView(storage.buffer);
+  const last = new Uint8Array(size === 0 ? 0 : maximumSmokeCells);
+  const frames: NonNullable<ReplayProjectileRecord['smoke_field']> = [];
+  let offset = 0;
+  let previousTick = -1;
+  for (let i = 0; i < frameCount; i++) {
+    const tick = reader.u32();
+    if (tick <= previousTick) invalid();
+    previousTick = tick;
+    const serverTick = reader.u32();
+    const spans = reader.u16();
+    const densityCount = reader.u16();
+    const begin = offset;
+    if (spans > densityCount || densityCount > maximumSmokeCells || offset + spans * 4 + densityCount > size) invalid();
+    const deltas = reader.raw(densityCount);
+    let index = 0;
+    let end = 0;
+    for (let j = 0; j < spans; j++) {
+      const code = reader.u8();
+      const position = code === 0 ? reader.u16() : end + reader.u8();
+      if (code !== 0 && position >= maximumSmokeCells) invalid();
+      const tagged = position | ((code & 128) << 8);
+      const start = tagged & 0x7fff;
+      const count = code === 0 ? reader.u16() : code & 127;
+      if (start < end || count === 0 || start + count > maximumSmokeCells || index + count > densityCount) invalid();
+      end = start + count;
+      view.setUint16(offset, tagged, true);
+      view.setUint16(offset + 2, count, true);
+      offset += 4;
+      for (let cell = start; cell < end; cell++) {
+        const density = (last[cell]! + deltas[index++]!) & 255;
+        if (density === 0) invalid();
+        last[cell] = density;
+        storage[offset++] = density;
+      }
     }
+    if (index !== densityCount) invalid();
+    frames.push({ tick, server_tick: serverTick, cells: storage.subarray(begin, offset) });
   }
+  if (offset !== size) invalid();
+  return frames;
 }
 
 export function cacheMetadata(value: unknown): ReplayCacheMetadata {

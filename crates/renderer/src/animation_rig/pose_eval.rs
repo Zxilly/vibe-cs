@@ -6,10 +6,10 @@ use vibe_cs_source_assets::{
     NativeWeaponEntry,
 };
 
-use crate::ragdoll::RagdollHitZone;
+use crate::{ragdoll::RagdollHitZone, scene::RenderPose};
 
-use super::ik::{apply_left_hand_ik, capture_left_hand_grip};
-use super::layers::{apply_local_track, apply_spine_aim, apply_weapon_action};
+use super::ik::Grip;
+use super::layers::{apply_local_track, apply_spine_aim, apply_weapon_action, merge_pose};
 use super::math::{
     PoseAccum, angle_delta_deg, clip_phase, compose_skeleton, running_weight, smoothstep,
 };
@@ -34,6 +34,7 @@ pub(super) fn evaluate_animgraph_pose(
     aim_yaw_deg: f32,
     aim_pitch_deg: f32,
     gait_cycles: f32,
+    recorded_pose: Option<&RenderPose>,
     action: Option<PlayerActionSample>,
     weapon_action: Option<&WeaponActionSample>,
     flinch: Option<FlinchSample>,
@@ -47,9 +48,23 @@ pub(super) fn evaluate_animgraph_pose(
     let moving = smoothstep(MOVE_START_SPEED, MOVE_FULL_SPEED, speed);
     let running = running_weight(class_set, speed);
 
-    // 1. Full-body stance / ladder / death action base layer.
-    let action_cover = layer_base_action(rig, class_set, &mut acc, pose_class, action, duck);
-    let base_weight = (1.0 - action_cover).max(0.0);
+    // Reproduce the packet pose at a seek just as at a continuous playback
+    // tick. For demos without a usable pose, the rig infers the gait from motion.
+    let recorded = !matches!(
+        action.map(|a| a.kind),
+        Some(PlayerActionKind::Death | PlayerActionKind::Plant | PlayerActionKind::Defuse)
+    ) && recorded_pose
+        .is_some_and(|pose| accumulate_recorded_pose(rig, pose, &mut acc));
+    let action_cover = if recorded {
+        0.0
+    } else {
+        layer_base_action(rig, class_set, &mut acc, pose_class, action, duck)
+    };
+    let base_weight = if recorded {
+        0.0
+    } else {
+        (1.0 - action_cover).max(0.0)
+    };
 
     // 2. 8-direction Walk / Run / Crouch locomotion blend + Idle / IdleCrouch.
     let mut standing = (1.0 - duck) * (1.0 - moving);
@@ -154,11 +169,13 @@ pub(super) fn evaluate_animgraph_pose(
                 | PlayerActionKind::TurnRight
         )
     );
-    if allow_weapon_action
-        && let Some(w_entry) = weapon_entry
-        && let Some(w_act) = weapon_action
-    {
-        apply_weapon_action(rig, &mut local, w_entry, w_act, duck, weapon_tracks);
+    let packet = recorded_pose.filter(|_| recorded);
+    if allow_weapon_action && let Some(weapon) = weapon_entry {
+        let has_recorded_shot = packet
+            .is_some_and(|pose| apply_recorded_shot(rig, &mut local, weapon, pose, weapon_tracks));
+        if !has_recorded_shot && let Some(action) = weapon_action {
+            apply_weapon_action(rig, &mut local, weapon, action, duck, weapon_tracks);
+        }
     }
 
     // 6. Directional damage flinch overlay (head/neck when armed, upper body when unarmed).
@@ -203,20 +220,157 @@ pub(super) fn evaluate_animgraph_pose(
                     WeaponActionKind::Fire | WeaponActionKind::DualFire { .. }
                 )
             });
-        let left_grip = (pose_class == NativePoseClass::Rifle
-            && weapon_entry.is_some()
-            && action_keeps_weapon_grip
-            && !support_hand_busy)
-            .then(|| capture_left_hand_grip(rig, &world))
-            .flatten();
+        let aim = packet.and_then(recorded_aim);
+        let holds_weapon = weapon_entry.is_some() && action_keeps_weapon_grip && !support_hand_busy;
+        let grips = Grip::capture(
+            rig,
+            &world,
+            [
+                holds_weapon && pose_class == NativePoseClass::Rifle,
+                holds_weapon && aim.is_some(),
+            ],
+        );
+        let pitch = aim.as_ref().map_or(aim_pitch_deg, |a| a.pitch);
         let aim_yaw_delta = angle_delta_deg(body_yaw_deg, aim_yaw_deg);
-        apply_spine_aim(rig, &mut local, &mut world, aim_pitch_deg, aim_yaw_delta);
-        if let Some(grip) = left_grip {
-            apply_left_hand_ik(rig, &mut world, grip);
+        apply_spine_aim(rig, &mut local, &mut world, pitch, aim_yaw_delta);
+        if holds_weapon && let Some(aim) = aim {
+            let offset = aim.weapon_offset().extend(0.0);
+            for &bone in &rig.detached_weapon_bones {
+                world[bone].w_axis += offset;
+            }
+        }
+        for grip in grips.into_iter().flatten() {
+            grip.solve(&mut world);
         }
     }
 
     (local, world)
+}
+
+fn recorded_frames<'a>(rig: &'a AnimRig, name: &str) -> Option<&'a [Vec<NativeBoneTransform>]> {
+    if let Some(&idx) = rig.class_by_name.get(name) {
+        return Some(&rig.kit.class_clips[idx].frames);
+    }
+    let clip = rig.kit.action_clips.get(name)?;
+    (clip.skeleton_id == 0 && !clip.additive).then_some(clip.frames.as_slice())
+}
+
+/// Interpolate local transforms between sampled poses. Interpolating the phase
+/// instead would run backwards at a wrap and jump on a change of stance.
+pub(super) fn accumulate_recorded_pose(
+    rig: &AnimRig,
+    pose: &RenderPose,
+    acc: &mut PoseAccum,
+) -> bool {
+    let available = |samples: &[crate::RenderPoseSample]| {
+        !samples.is_empty()
+            && samples
+                .iter()
+                .all(|sample| recorded_frames(rig, &sample.clip).is_some())
+    };
+    if !available(&pose.from.samples) {
+        return false;
+    }
+    let target = pose.to.as_ref().filter(|frame| available(&frame.samples));
+    let alpha = if target.is_some() {
+        pose.alpha.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let next = target.map_or(&[][..], |frame| &frame.samples[..]);
+    for (samples, fraction) in [(&pose.from.samples[..], 1.0 - alpha), (next, alpha)] {
+        if fraction <= 0.0 {
+            continue;
+        }
+        for sample in samples {
+            let frames = recorded_frames(rig, &sample.clip).expect("checked complete pose");
+            acc.accumulate_frames(
+                frames,
+                f32::from(sample.phase) / f32::from(u16::MAX),
+                fraction * f32::from(sample.weight) / f32::from(u16::MAX),
+            );
+        }
+    }
+    true
+}
+
+pub(super) struct Aim {
+    pub yaw: f32,
+    pitch: f32,
+    drop: f32,
+}
+
+impl Aim {
+    /// AimCS retracts the gun along the player's forward axis as it lowers
+    /// it. At steep aim angles the authored pose already provides clearance.
+    fn weapon_offset(&self) -> glam::Vec3 {
+        let drop = self.drop * (1.0 - (self.pitch.abs() / 70.0).min(1.0));
+        glam::Vec3::new(-0.75 * drop.abs(), 0.0, -drop)
+    }
+}
+
+pub(super) fn recorded_aim(pose: &RenderPose) -> Option<Aim> {
+    let from = pose.from.aim?;
+    let to = pose.to.as_ref().and_then(|p| p.aim).unwrap_or(from);
+    let lerp = |a: f32, b: f32| a + (b - a) * pose.alpha;
+    let angle = |a, b| lerp(f32::from(a), f32::from(b)) * (180.0 / f32::from(u16::MAX)) - 90.0;
+    Some(Aim {
+        yaw: angle(from.yaw, to.yaw),
+        pitch: angle(from.pitch, to.pitch),
+        drop: lerp(f32::from(from.weapon_drop), f32::from(to.weapon_drop))
+            * (20.0 / f32::from(u8::MAX))
+            - 10.0,
+    })
+}
+
+/// A shooting track can outlast the event window and can restart before
+/// reaching its end. Never scrub backwards from the old shot into a new one.
+pub(super) fn apply_recorded_shot(
+    rig: &AnimRig,
+    local: &mut [NativeBoneTransform],
+    weapon: &NativeWeaponEntry,
+    pose: &RenderPose,
+    tracks: &mut ActiveWeaponTracks,
+) -> bool {
+    let Some(shot) = &pose.from.fire else {
+        return false;
+    };
+    if weapon.fire.as_ref() != Some(&shot.clip)
+        && !weapon.world_actions.values().any(|name| *name == shot.clip)
+    {
+        return false;
+    }
+    let Some(clip) = rig.kit.action_clips.get(&shot.clip) else {
+        return false;
+    };
+    if clip.skeleton_id != 0 || !clip.additive {
+        return false;
+    }
+    let unit = |v| f32::from(v) / f32::from(u16::MAX);
+    let first = unit(shot.phase);
+    let phase = pose
+        .to
+        .as_ref()
+        .and_then(|p| p.fire.as_ref())
+        .filter(|s| s.clip == shot.clip && s.phase >= shot.phase)
+        .map_or_else(
+            || (first + pose.elapsed / clip.duration.max(1e-5)).min(1.0),
+            |s| first + (unit(s.phase) - first) * pose.alpha,
+        );
+    let weight = unit(shot.weight);
+    let mut acc = PoseAccum::new(local.len());
+    acc.accumulate_frames(&clip.frames, phase, 1.0);
+    merge_pose(
+        local,
+        &acc.finalize_pose(true),
+        weight,
+        true,
+        Some(&rig.upper_mask),
+    );
+    tracks.first_clip = Some(shot.clip.clone());
+    tracks.first_phase = phase;
+    tracks.first_weight = weight;
+    true
 }
 
 pub(super) fn layer_base_action(

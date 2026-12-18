@@ -73,8 +73,8 @@ pub(super) fn material_of(
         linear_to_srgb(linear_tint[2]),
         instance_tint[3],
     ];
-    let cloth_sheen =
-        (surface.shader == "csgo_character" && params.enabled("F_CLOTH_SHADING")).then(|| {
+    let cloth_sheen = (surface.shader == "csgo_character" && params.enabled("F_CLOTH_SHADING"))
+        .then(|| {
             let [r, g, b] = params
                 .vector("g_flSheenTintColor", [1.0; 3])
                 .map(material::srgb_to_linear);
@@ -119,8 +119,7 @@ pub(super) fn material_of(
         _ => None,
     };
 
-    let (self_illum, detail) =
-        surface_features::resolve(source, &params, edge, indices, textures)?;
+    let (self_illum, detail) = surface_features::resolve(source, &params, edge, indices, textures)?;
     let base_material = NativeActorMaterial {
         albedo: None,
         normal: None,
@@ -158,7 +157,12 @@ pub(super) fn material_of(
         sticker_finishes: Vec::new(),
     };
 
-    let decals = if surface.shader == "csgo_weapon" && alpha_mode == NativeAlphaMode::Opaque {
+    // Accessories can share TEXCOORD2 with their housing or metal clip.
+    // Only the authored sticker receptor should receive colour and finish.
+    let decals = if surface.shader == "csgo_weapon"
+        && alpha_mode == NativeAlphaMode::Opaque
+        && params.enabled("F_STICKERS")
+    {
         decals
     } else {
         &[]
@@ -321,7 +325,14 @@ pub(super) fn material_of(
     ) = if surface.shader == "csgo_weapon" {
         let (packed, metalness_range, metalness_transition_bias) =
             weapon_roughness_metalness(&params);
-        let normal = load_texture(source, normal_path, TextureRole::Normal, edge, indices, textures)?;
+        let normal = load_texture(
+            source,
+            normal_path,
+            TextureRole::Normal,
+            edge,
+            indices,
+            textures,
+        )?;
         let painted = painted_surface.is_some();
         let packed = weapon_surface(source.package, packed, ao_path, painted_surface, paint_edge)?
             .map(|bake| {
@@ -342,7 +353,14 @@ pub(super) fn material_of(
     } else if surface.shader == "csgo_character" {
         let normal = match painted_normal {
             Some(index) => Some(index),
-            None => load_texture(source, normal_path, TextureRole::Normal, edge, indices, textures)?,
+            None => load_texture(
+                source,
+                normal_path,
+                TextureRole::Normal,
+                edge,
+                indices,
+                textures,
+            )?,
         };
         let ao_ch = layer.map_or(0, |l| match l.occlusion_channel {
             crate::map_scene::OcclusionChannel::R => 0,
@@ -380,9 +398,22 @@ pub(super) fn material_of(
         metal_from_albedo_alpha = true;
         (normal, normal.is_some(), None, None, 0, [0.0, 0.0], 2.0)
     } else {
-        let normal = load_texture(source, normal_path, TextureRole::Normal, edge, indices, textures)?;
-        let occlusion =
-            load_texture(source, ao_path, TextureRole::Occlusion, edge, indices, textures)?;
+        let normal = load_texture(
+            source,
+            normal_path,
+            TextureRole::Normal,
+            edge,
+            indices,
+            textures,
+        )?;
+        let occlusion = load_texture(
+            source,
+            ao_path,
+            TextureRole::Occlusion,
+            edge,
+            indices,
+            textures,
+        )?;
         let ao_ch = layer.map_or(0, |l| match l.occlusion_channel {
             crate::map_scene::OcclusionChannel::R => 0,
             crate::map_scene::OcclusionChannel::B => 2,

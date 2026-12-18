@@ -114,10 +114,7 @@ fn extracts_ranges_curves_and_renderer_fields_from_kv3() {
     assert_eq!(profile.radius, Some([16.0, 16.0]));
     assert_eq!(profile.color, Some([[255.0, 128.0, 0.0]; 2]));
     assert_eq!(profile.growth, Some([0.5, 2.0, 0.75]));
-    assert_eq!(
-        profile.velocity,
-        Some([[11.0, 2.0, 3.0], [24.0, 5.0, 6.0]])
-    );
+    assert_eq!(profile.velocity, Some([[11.0, 2.0, 3.0], [24.0, 5.0, 6.0]]));
     assert_eq!(profile.fade_out, Some([0.3, 0.6]));
     assert!(profile.fade_out_absolute);
     assert_eq!(profile.birth_times, vec![0.05]);
@@ -175,7 +172,50 @@ fn extracts_he_lens_distance_alpha_curve() {
 #[test]
 fn extracts_max_particles_budget_from_kv3() {
     let graph = obj(vec![("m_nMaxParticles", Kv3Value::Integer(9))]);
-    assert_eq!(ParticleProfile::from_kv3("heBriefDebris", &graph).max_particles, Some(9));
+    assert_eq!(
+        ParticleProfile::from_kv3("heBriefDebris", &graph).max_particles,
+        Some(9)
+    );
     let empty = obj(vec![]);
-    assert_eq!(ParticleProfile::from_kv3("heBriefDebris", &empty).max_particles, None);
+    assert_eq!(
+        ParticleProfile::from_kv3("heBriefDebris", &empty).max_particles,
+        None
+    );
+}
+
+#[test]
+fn extracts_standard_muzzle_light_and_screen_space_fade() {
+    let literal = |v| {
+        obj(vec![
+            ("m_nType", s("PF_TYPE_LITERAL")),
+            ("m_flLiteralValue", f(v)),
+        ])
+    };
+    let graph = obj(vec![(
+        "m_Renderers",
+        Kv3Value::Array(vec![
+            obj(vec![
+                ("_class", s("C_OP_RenderStandardLight")),
+                ("m_flIntensity", literal(0.2)),
+                ("m_flRadiusMultiplier", literal(0.5)),
+                (
+                    "m_vecColorScale",
+                    obj(vec![
+                        ("m_nType", s("PVEC_TYPE_LITERAL_COLOR")),
+                        ("m_LiteralColor", vec3([226., 125., 37.])),
+                    ]),
+                ),
+            ]),
+            obj(vec![
+                ("_class", s("C_OP_RenderSprites")),
+                ("m_flStartFadeSize", literal(0.1)),
+                ("m_flEndFadeSize", literal(0.65)),
+            ]),
+        ]),
+    )]);
+    let p = ParticleProfile::from_kv3("muzzleLight", &graph);
+    assert_eq!(p.light_color, Some([226., 125., 37.]));
+    assert_eq!(p.light_radius_scale, Some(0.5));
+    assert_eq!(p.light_intensity, Some(0.2));
+    assert_eq!(p.fade_size, Some([0.1, 0.65]));
 }

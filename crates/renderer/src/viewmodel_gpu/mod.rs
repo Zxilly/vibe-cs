@@ -4,14 +4,14 @@
 //! POV Optics & Flashbang Overlay pass (PovOverlayRenderer: sniper scope, AUG/SG553 red-dot
 //! \, and CS2 white flashbang blind + captured afterimage blend).
 
+mod depth_prepass;
 mod helpers;
+mod legs_pass;
 mod motion;
 mod optics;
 mod pov_overlay;
 mod pov_overlay_pass;
 mod render_pass;
-mod depth_prepass;
-mod legs_pass;
 mod renderer;
 mod screen_fx;
 #[cfg(test)]
@@ -21,10 +21,10 @@ mod tests_motion;
 
 use glam::{Mat4, Vec4};
 
+pub use self::legs_pass::{FirstPersonLegsParams, FirstPersonLegsPass};
 pub use self::motion::{
-    CL_BOBAMT_LAT, CL_BOBAMT_VERT, CL_BOBCYCLE, CL_BOBUP, CS2_EYE_HEIGHT_DUCKED, CS2_EYE_HEIGHT_STANDING,
-    ViewmodelMotionInput, ViewmodelMotionState, WEAPON_RECOIL_SCALE, cs2_bob_phase, cs2_duck_eye_height,
-    cs2_viewmodel_bob, pov_molotov_wick_light,
+    CS2_EYE_HEIGHT_DUCKED, CS2_EYE_HEIGHT_STANDING, ViewmodelMotionInput, ViewmodelMotionState,
+    WEAPON_RECOIL_SCALE, cs2_duck_eye_height, pov_molotov_wick_light,
 };
 pub use self::optics::{
     PovFlashMode, PovOverlayState, PovWeaponOptics, PovZoomTransition, ViewmodelBobAndSway,
@@ -32,11 +32,10 @@ pub use self::optics::{
     should_hide_viewmodel_for_zoom, solve_pov_camera_angles, solve_pov_eye_height,
 };
 pub use self::pov_overlay::{PovOverlayRenderer, PovOverlayUniforms};
-pub use self::screen_fx::{POV_LOW_HEALTH_THRESHOLD, PovScreenState, pov_screen_fx_params};
-pub(crate) use self::screen_fx::{CsgoFlashbangOverlayPass, CsgoFlashbangParams};
-pub use self::legs_pass::{FirstPersonLegsParams, FirstPersonLegsPass};
 pub use self::render_pass::build_viewmodel_root_matrix;
 pub use self::renderer::{ViewmodelFrameInput, ViewmodelRenderer};
+pub(crate) use self::screen_fx::{CsgoFlashbangOverlayPass, CsgoFlashbangParams};
+pub use self::screen_fx::{POV_LOW_HEALTH_THRESHOLD, PovScreenState, pov_screen_fx_params};
 /// Unzoomed CS2 horizontal 4:3 FOV in degrees.
 pub const POV_UNZOOMED_FOV: f32 = 90.0;
 // client.dll RVAs 0x126dfa and 0x126d5a register the viewmodel clip distances.
@@ -84,3 +83,14 @@ pub const CLASSIC_VIEWMODEL_PROFILE: ViewmodelProfile = ViewmodelProfile {
     offset_z: -1.5,
 };
 
+/// CS2 evaluates recoil as a change in Source yaw/pitch about the
+/// current view. Express the rotation in eye coordinates so a non-level
+/// camera also gets the corresponding roll about the viewing axis.
+pub(crate) fn weapon_kick([pitch, yaw]: [f32; 2], view_pitch: f32) -> glam::Quat {
+    const TRACKING: f32 = 0.65;
+    let pitch = pitch.to_radians() * TRACKING;
+    let yaw = yaw.to_radians() * TRACKING;
+    glam::Quat::from_rotation_x(view_pitch)
+        * glam::Quat::from_rotation_y(yaw)
+        * glam::Quat::from_rotation_x(-view_pitch - pitch)
+}

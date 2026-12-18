@@ -108,6 +108,14 @@ fn read_image(source: &Source, path: Option<&str>, edge: u32) -> Result<Option<I
     }
 }
 
+struct Placement {
+    id: u32,
+    offset: [f32; 2],
+    scale: f32,
+    rotation: f32,
+    wear: f32,
+}
+
 impl Sticker {
     pub(super) fn read(
         source: &Source<'_>,
@@ -124,6 +132,76 @@ impl Sticker {
         let active_layouts = layouts
             .iter()
             .filter(|layout| visible_meshes.iter().any(|mesh| mesh.name == layout.mesh));
+        let placements = slots.into_iter().flatten().filter_map(|spec| {
+            // The inventory index orders decals. The schema slot selects the
+            // projection anchor even when the sticker has no translation.
+            let layout = active_layouts
+                .clone()
+                .find(|layout| layout.slot == spec.schema_slot as usize)?;
+            let dynamic = [spec.offset_x, spec.offset_y];
+            let offset = if dynamic.iter().all(|value| (-0.65..=0.65).contains(value)) {
+                [layout.offset[0] + dynamic[0], layout.offset[1] + dynamic[1]]
+            } else {
+                layout.offset
+            };
+            let authored_scale = layout.scale;
+            let authored_rotation = layout.rotation;
+            let scale = authored_scale
+                * if (0.25..=4.0).contains(&spec.scale) {
+                    spec.scale.recip()
+                } else {
+                    1.0
+                };
+            let rotation = authored_rotation
+                + if spec.rotation.is_finite() {
+                    spec.rotation.rem_euclid(360.0)
+                } else {
+                    0.0
+                };
+            let wear = if spec.wear.is_finite() {
+                spec.wear.clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            Some(Placement {
+                id: spec.id,
+                offset,
+                scale,
+                rotation,
+                wear,
+            })
+        });
+        Self::project(source, visible_meshes, placements, edge)
+    }
+
+    pub(super) fn display_case(
+        source: &Source<'_>,
+        meshes: &[&Mesh],
+        sticker_id: u32,
+        edge: u32,
+    ) -> Result<Vec<Self>> {
+        // The case uses the whole second UV chart. Its installed weapon
+        // material uses slot zero with identity scale, rotation and offset.
+        Self::project(
+            source,
+            meshes,
+            [Placement {
+                id: sticker_id,
+                offset: [0.; 2],
+                scale: 1.,
+                rotation: 0.,
+                wear: 0.,
+            }],
+            edge,
+        )
+    }
+
+    fn project(
+        source: &Source<'_>,
+        visible_meshes: &[&Mesh],
+        placements: impl IntoIterator<Item = Placement>,
+        edge: u32,
+    ) -> Result<Vec<Self>> {
         let projection: Arc<[_]> = visible_meshes
             .iter()
             .flat_map(|mesh| &mesh.draws)
@@ -142,52 +220,18 @@ impl Sticker {
             .collect();
         let schema = source.schema()?;
         let mut stickers = Vec::new();
-        for (slot, spec) in slots.into_iter().enumerate() {
-            let Some(spec) = spec else {
+        for Placement {
+            id,
+            offset,
+            scale,
+            rotation,
+            wear,
+        } in placements
+        {
+            let Some(path) = schema.stickers.get(&id) else {
                 continue;
             };
-            let Some(path) = schema.stickers.get(&spec.id) else {
-                continue;
-            };
-            let dynamic = [spec.offset_x, spec.offset_y];
-            let custom = (spec.offset_x.to_bits() != 0 || spec.offset_y.to_bits() != 0)
-                && dynamic.iter().all(|value| (-0.65..=0.65).contains(value));
-            // A moved sticker uses the economy schema's authored anchor.
-            // This also gives the fifth sticker a home on the four-anchor AK.
-            let anchor = if custom {
-                spec.schema_slot as usize
-            } else {
-                slot
-            };
-            let Some(layout) = active_layouts.clone().find(|layout| layout.slot == anchor) else {
-                continue;
-            };
-            let offset = if custom {
-                [layout.offset[0] + dynamic[0], layout.offset[1] + dynamic[1]]
-            } else {
-                layout.offset
-            };
-            let authored_scale = layout.scale;
-            let authored_rotation = layout.rotation;
-            let scale = authored_scale
-                * if (0.25..=4.0).contains(&spec.scale) {
-                    spec.scale.recip()
-                } else {
-                    1.0
-                };
-            let angle = (authored_rotation
-                + if spec.rotation.is_finite() {
-                    spec.rotation.rem_euclid(360.0)
-                } else {
-                    0.0
-                })
-            .to_radians()
-            .sin_cos();
-            let wear = if spec.wear.is_finite() {
-                spec.wear.clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
+            let angle = rotation.to_radians().sin_cos();
             let material = match source
                 .read(&format!("stickers/{path}.vmat"))
                 .and_then(|bytes| decode_kv3(Resource::parse(&bytes)?.required(*b"DATA")?.data))

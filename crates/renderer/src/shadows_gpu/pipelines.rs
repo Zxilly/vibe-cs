@@ -11,7 +11,8 @@ use super::{LOCAL_ATLAS_TILE_COUNT, MAX_OMNI_SHADOW_CASTERS, omni_shadows::OmniS
 use super::{
     LOCAL_SHADOW_ATLAS_SIZE, MAX_LOCAL_SHADOW_SLOTS, MAX_SMOKE_SHADOW_CASTERS, MAX_SUN_CASCADES,
     SHADOW_CASTER_WGSL, SMOKE_SHADOW_TILE_EDGE, STATIC_SUN_LAYERS, SUN_CASCADE_0_SIZE,
-    SUN_CASCADE_SIZES, ShadowPassUniforms, ShadowSystem, ShadowSystemUniforms, create_shadow_sample_bgl,
+    SUN_CASCADE_SIZES, ShadowPassUniforms, ShadowSystem, ShadowSystemUniforms,
+    create_shadow_sample_bgl,
     sampling::{ShadowSampleTextures, create_white_sao_view},
     uniforms::{CascadeState, LocalShadowSlotState},
 };
@@ -375,6 +376,16 @@ impl ShadowSystem {
             cache,
         });
 
+        // The character mesh receives its own cascade. Bias the caster at rasterization
+        // so grazing triangles do not shadow themselves. Our depth runs near to far.
+        let actor_depth_state = wgpu::DepthStencilState {
+            bias: wgpu::DepthBiasState {
+                constant: 256,
+                slope_scale: 2.13,
+                clamp: 0.0,
+            },
+            ..depth_state
+        };
         let actor_opaque_pipeline =
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some("shadow-actor-opaque-pipeline"),
@@ -387,7 +398,7 @@ impl ShadowSystem {
                 },
                 fragment: None,
                 primitive: double_sided_primitive,
-                depth_stencil: Some(depth_state.clone()),
+                depth_stencil: Some(actor_depth_state.clone()),
                 multisample: single_sample,
                 multiview_mask: None,
                 cache,
@@ -410,7 +421,7 @@ impl ShadowSystem {
                     targets: &[],
                 }),
                 primitive: double_sided_primitive,
-                depth_stencil: Some(depth_state),
+                depth_stencil: Some(actor_depth_state),
                 multisample: single_sample,
                 multiview_mask: None,
                 cache,
@@ -431,8 +442,12 @@ impl ShadowSystem {
             local_depth_view,
             sun_pass_uniform_bufs: [sun_buf0, sun_buf1, sun_buf2, sun_buf3],
             sun_pass_bgs: [sun_bg0, sun_bg1, sun_bg2, sun_bg3],
-            local_pass_uniform_bufs: local_bufs.try_into().expect("local atlas tile pass buffers"),
-            local_pass_bgs: local_bgs.try_into().expect("local atlas tile pass bind groups"),
+            local_pass_uniform_bufs: local_bufs
+                .try_into()
+                .expect("local atlas tile pass buffers"),
+            local_pass_bgs: local_bgs
+                .try_into()
+                .expect("local atlas tile pass bind groups"),
             map_opaque_pipeline,
             map_cutout_pipeline,
             actor_opaque_pipeline,

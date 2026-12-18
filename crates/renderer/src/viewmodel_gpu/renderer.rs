@@ -24,8 +24,8 @@ pub struct ViewmodelFrameInput<'a> {
     pub camera_to_world: Mat4,
     /// Player foot position in Source Z-up (used for coarse probe fallback).
     pub player_source_pos: [f32; 3],
-    /// Camera-services view punch `[pitch, yaw, roll]` in Source degrees.
-    pub view_punch_deg: [f32; 3],
+    /// Weapon recoil relative to the camera.
+    pub weapon_kick: glam::Quat,
     pub bob_sway: ViewmodelBobAndSway,
     pub profile: ViewmodelProfile,
     /// Mirrors viewmodel horizontally (`cl_righthand 0`) with flipped triangle cull winding.
@@ -137,7 +137,12 @@ impl ViewmodelRenderer {
         });
 
         let frame_bg = pipelines.create_frame_bg(
-            device, &frame_buf, &fallbacks.cube_view, &samp_repeat, &samp_clamp, &skin_buf,
+            device,
+            &frame_buf,
+            &fallbacks.cube_view,
+            &samp_repeat,
+            &samp_clamp,
+            &skin_buf,
         );
         let active_sky_cube = fallbacks.cube_view.clone();
 
@@ -194,14 +199,24 @@ impl ViewmodelRenderer {
         pipelines: &ActorPbrPipelines,
         sky_cube: Option<&wgpu::TextureView>,
     ) {
-        self.active_sky_cube = sky_cube.cloned().unwrap_or_else(|| self.fallback_cube.clone());
+        self.active_sky_cube = sky_cube
+            .cloned()
+            .unwrap_or_else(|| self.fallback_cube.clone());
         self.rebuild_frame_bind_groups(device, pipelines);
     }
 
-    pub(super) fn rebuild_frame_bind_groups(&mut self, device: &wgpu::Device, pipelines: &ActorPbrPipelines) {
+    pub(super) fn rebuild_frame_bind_groups(
+        &mut self,
+        device: &wgpu::Device,
+        pipelines: &ActorPbrPipelines,
+    ) {
         self.frame_bg = pipelines.create_frame_bg(
-            device, &self.frame_buf, &self.active_sky_cube,
-            &self.samp_repeat, &self.samp_clamp, &self.skin_buf,
+            device,
+            &self.frame_buf,
+            &self.active_sky_cube,
+            &self.samp_repeat,
+            &self.samp_clamp,
+            &self.skin_buf,
         );
     }
 }

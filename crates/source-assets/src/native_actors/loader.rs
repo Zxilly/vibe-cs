@@ -12,7 +12,9 @@ use super::{
     types::{NativeModelRole, NativeSkinnedModel},
 };
 use crate::{
-    Resource, Result, VpkArchive, cosmetics::ItemSchema, decode_kv3,
+    Resource, Result, VpkArchive,
+    cosmetics::ItemSchema,
+    decode_kv3,
     map_render::model::{Mesh, Model, Skinning},
 };
 
@@ -388,6 +390,26 @@ struct Painted<'a> {
     stickers: &'a [stickers::Sticker],
     paint: Option<(&'a PaintKit<'a>, u32, f32)>,
     edge: u32,
+}
+
+pub(super) fn assemble_accessory(
+    source: &Source<'_>,
+    model: &Model,
+    meshes: &[&Mesh],
+    edge: u32,
+    sticker_id: Option<u32>,
+) -> Result<skinned::Assembled> {
+    let Some(sticker) = sticker_id else {
+        return assemble(source, model, meshes, true, edge, &Unpainted);
+    };
+    let stickers = stickers::Sticker::display_case(source, meshes, sticker, edge)?;
+    let colour = Painted {
+        source,
+        stickers: &stickers,
+        paint: None,
+        edge,
+    };
+    assemble(source, model, meshes, true, edge, &colour)
 }
 
 impl Colour for Painted<'_> {

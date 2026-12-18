@@ -11,9 +11,9 @@ use std::{
 
 use thiserror::Error;
 
-mod vulkan_init;
 #[cfg(test)]
 mod tests;
+mod vulkan_init;
 
 use vulkan_init::{VulkanInteropInfo, load_pipeline_cache};
 
@@ -101,7 +101,14 @@ impl GpuContext {
             device_limits(&adapter),
         )))
         .map_err(|e| GpuError::DeviceRequest(e.to_string()))?;
-        Ok(Self::assemble(instance, adapter, device, queue, cache_dir, VulkanInteropInfo::default()))
+        Ok(Self::assemble(
+            instance,
+            adapter,
+            device,
+            queue,
+            cache_dir,
+            VulkanInteropInfo::default(),
+        ))
     }
 
     /// Shared post-device setup (pipeline cache, MSAA capabilities, logging).
@@ -134,8 +141,12 @@ impl GpuContext {
                         .flags
                         .sample_count_supported(samples);
                     adapter_support
-                        && (enabled.contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
-                            || format.guaranteed_format_features(enabled).flags.sample_count_supported(samples))
+                        && (enabled
+                            .contains(wgpu::Features::TEXTURE_ADAPTER_SPECIFIC_FORMAT_FEATURES)
+                            || format
+                                .guaranteed_format_features(enabled)
+                                .flags
+                                .sample_count_supported(samples))
                 })
         };
         let supports_2x = supports_samples(2);
@@ -248,7 +259,11 @@ impl GpuContext {
 fn pick_best_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, GpuError> {
     // Prefer discrete Vulkan GPU first because Vulkan provides persistent PipelineCache on Windows.
     let mut best: Option<(i32, wgpu::Adapter)> = None;
-    for adapter in pollster_block_on(instance.enumerate_adapters(wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL)) {
+    for adapter in
+        pollster_block_on(instance.enumerate_adapters(
+            wgpu::Backends::VULKAN | wgpu::Backends::DX12 | wgpu::Backends::METAL,
+        ))
+    {
         let info = adapter.get_info();
         let mut score = match info.device_type {
             wgpu::DeviceType::DiscreteGpu => 1000,
@@ -262,13 +277,19 @@ fn pick_best_adapter(instance: &wgpu::Instance) -> Result<wgpu::Adapter, GpuErro
         } else if info.backend == wgpu::Backend::Dx12 {
             score += 100;
         }
-        if adapter.features().contains(wgpu::Features::TEXTURE_COMPRESSION_BC) {
+        if adapter
+            .features()
+            .contains(wgpu::Features::TEXTURE_COMPRESSION_BC)
+        {
             score += 200;
         }
         if adapter.features().contains(wgpu::Features::PIPELINE_CACHE) {
             score += 150;
         }
-        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
             best = Some((score, adapter));
         }
     }
@@ -333,4 +354,37 @@ pub(crate) fn pollster_block_on<F: std::future::Future>(future: F) -> F::Output 
             Poll::Pending => std::thread::yield_now(),
         }
     }
+}
+
+/// One upload per viewport for the color resolve and smoke integration.
+/// A 1x1 texture leaves the native resolve off when the asset is unavailable.
+pub(crate) fn upload_blue_noise(
+    gpu: &GpuContext,
+    mip: Option<&vibe_cs_source_assets::NativeMip>,
+) -> wgpu::TextureView {
+    use wgpu::util::DeviceExt as _;
+    let device = &gpu.device;
+    let (width, height, bytes): (u32, u32, &[u8]) =
+        mip.map_or((1, 1, &[0; 4]), |mip| (mip.width, mip.height, &mip.data));
+    let texture = device.create_texture_with_data(
+        &gpu.queue,
+        &wgpu::TextureDescriptor {
+            label: Some("cs2-blue-noise"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        bytes,
+    );
+    texture.create_view(&wgpu::TextureViewDescriptor::default())
 }

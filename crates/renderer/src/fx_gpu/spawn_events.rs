@@ -8,30 +8,36 @@ use super::{
     },
     he_blast::{blood_vpcf, burst},
     types::{
-        ActiveParticle, DynamicPointLight, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
-        KillEvent, SheetId,
+        ActiveParticle, DynamicPointLight, GrenadeDetonateEvent, GrenadeKind, HurtEvent, KillEvent,
+        SheetId,
     },
 };
 
 impl CombatFxSystem {
     pub(super) fn spawn_hurt_fx(&mut self, ev: &HurtEvent) {
         let dir = ev.shot_dir_world.normalize_or_zero();
-        let dir = if dir.length_squared() > 0.5 { dir } else { Vec3::Y };
+        let dir = if dir.length_squared() > 0.5 {
+            dir
+        } else {
+            Vec3::Y
+        };
         let (t, b) = ortho_basis(dir);
 
         // Blood drops driven by `particles/blood_impact/blood_impact_drops1.vpcf_c` (count, life,
         // radius x `m_flRadiusScale`, alpha, color, gravity, drag). The graph authors no velocity,
         // so the shot-direction cone speeds below stay renderer-chosen.
         let blood = self.profiles.get("bloodDrops");
-        let radius_scale = blood.and_then(|p| p.radius_scale).unwrap_or(blood_vpcf::RADIUS_SCALE);
+        let radius_scale = blood
+            .and_then(|p| p.radius_scale)
+            .unwrap_or(blood_vpcf::RADIUS_SCALE);
         let fallback_rgb = vpcf_rgb_to_linear(blood_vpcf::COLOR);
         for i in 0..burst(blood, blood_vpcf::COUNT) {
             let s = ev.seed.wrapping_add(i * 37);
             let vel = dir * (48.0 + hash01(s) * 62.0)
                 + t * ((hash01(s ^ 3) - 0.5) * 34.0)
                 + b * ((hash01(s ^ 5) - 0.5) * 34.0);
-            let size =
-                range_sample(blood.and_then(|p| p.radius), blood_vpcf::RADIUS, s ^ 0x0D) * radius_scale;
+            let size = range_sample(blood.and_then(|p| p.radius), blood_vpcf::RADIUS, s ^ 0x0D)
+                * radius_scale;
             let rgb = profile_rgb(blood, fallback_rgb, s ^ 0x0F);
             let alpha = range_sample(blood.and_then(|p| p.alpha), blood_vpcf::ALPHA, s ^ 0x11);
             self.particles.push(ActiveParticle {
@@ -107,7 +113,11 @@ impl CombatFxSystem {
                 // `.vpcf_c` ParticleProfiles + VPK sheets (`heFlare`, `heBriefFlare`, `heLens`, `heCore`, `heGround`).
                 let flare_p = self.profiles.get("heFlare");
                 let flare_life = range_sample(flare_p.and_then(|p| p.life), [0.20, 0.30], ev.seed);
-                let flare_r = range_sample(flare_p.and_then(|p| p.radius), [75.0, 120.0], ev.seed ^ 0x11);
+                let flare_r = range_sample(
+                    flare_p.and_then(|p| p.radius),
+                    [75.0, 120.0],
+                    ev.seed ^ 0x11,
+                );
                 let flare_gain = flare_p.and_then(|p| p.overbright).unwrap_or(4.0);
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 16.0,
@@ -121,8 +131,10 @@ impl CombatFxSystem {
                     ..Default::default()
                 });
                 let brief_p = self.profiles.get("heBriefFlare");
-                let brief_life = range_sample(brief_p.and_then(|p| p.life), [0.06, 0.10], ev.seed ^ 0x13);
-                let brief_r = range_sample(brief_p.and_then(|p| p.radius), [55.0, 85.0], ev.seed ^ 0x17);
+                let brief_life =
+                    range_sample(brief_p.and_then(|p| p.life), [0.06, 0.10], ev.seed ^ 0x13);
+                let brief_r =
+                    range_sample(brief_p.and_then(|p| p.radius), [55.0, 85.0], ev.seed ^ 0x17);
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 16.0,
                     life: brief_life,
@@ -135,8 +147,13 @@ impl CombatFxSystem {
                     ..Default::default()
                 });
                 let lens_p = self.profiles.get("heLens");
-                let lens_life = range_sample(lens_p.and_then(|p| p.life), [0.18, 0.26], ev.seed ^ 0x19);
-                let lens_r = range_sample(lens_p.and_then(|p| p.radius), [110.0, 180.0], ev.seed ^ 0x1D);
+                let lens_life =
+                    range_sample(lens_p.and_then(|p| p.life), [0.18, 0.26], ev.seed ^ 0x19);
+                let lens_r = range_sample(
+                    lens_p.and_then(|p| p.radius),
+                    [110.0, 180.0],
+                    ev.seed ^ 0x1D,
+                );
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world + Vec3::Y * 18.0,
                     life: lens_life,
@@ -149,8 +166,10 @@ impl CombatFxSystem {
                     ..Default::default()
                 });
                 let core_p = self.profiles.get("heCore");
-                let core_life = range_sample(core_p.and_then(|p| p.life), [0.45, 0.70], ev.seed ^ 0x21);
-                let core_r = range_sample(core_p.and_then(|p| p.radius), [34.0, 52.0], ev.seed ^ 0x25);
+                let core_life =
+                    range_sample(core_p.and_then(|p| p.life), [0.45, 0.70], ev.seed ^ 0x21);
+                let core_r =
+                    range_sample(core_p.and_then(|p| p.radius), [34.0, 52.0], ev.seed ^ 0x25);
                 // Fireball flame plumes.
                 for i in 0..5u32 {
                     let s = ev.seed.wrapping_add(i * 53);
@@ -158,7 +177,11 @@ impl CombatFxSystem {
                     self.particles.push(ActiveParticle {
                         pos: ev.position_world
                             + Vec3::new(ang.cos() * 14.0, 12.0 + i as f32 * 5.0, ang.sin() * 14.0),
-                        vel: Vec3::new(ang.cos() * 55.0, 85.0 + hash01(s ^ 3) * 65.0, ang.sin() * 55.0),
+                        vel: Vec3::new(
+                            ang.cos() * 55.0,
+                            85.0 + hash01(s ^ 3) * 65.0,
+                            ang.sin() * 55.0,
+                        ),
                         gravity: 25.0,
                         drag: 2.2,
                         life: core_life * (0.85 + hash01(s ^ 5) * 0.3),
@@ -176,13 +199,19 @@ impl CombatFxSystem {
                 }
                 // Dark HE blast smoke plumes & ground dust burst (`heGround`).
                 let ground_p = self.profiles.get("heGround");
-                let ground_life = range_sample(ground_p.and_then(|p| p.life), [1.4, 2.2], ev.seed ^ 0x29);
+                let ground_life =
+                    range_sample(ground_p.and_then(|p| p.life), [1.4, 2.2], ev.seed ^ 0x29);
                 for i in 0..7u32 {
                     let s = ev.seed.wrapping_add(200 + i * 31);
                     let ang = hash01(s) * std::f32::consts::TAU;
                     self.particles.push(ActiveParticle {
-                        pos: ev.position_world + Vec3::new(ang.cos() * 18.0, 18.0, ang.sin() * 18.0),
-                        vel: Vec3::new(ang.cos() * 80.0, 65.0 + hash01(s ^ 3) * 55.0, ang.sin() * 80.0),
+                        pos: ev.position_world
+                            + Vec3::new(ang.cos() * 18.0, 18.0, ang.sin() * 18.0),
+                        vel: Vec3::new(
+                            ang.cos() * 80.0,
+                            65.0 + hash01(s ^ 3) * 55.0,
+                            ang.sin() * 80.0,
+                        ),
                         gravity: -15.0,
                         drag: 1.9,
                         life: ground_life * (0.85 + hash01(s ^ 5) * 0.3),
@@ -199,13 +228,10 @@ impl CombatFxSystem {
                     });
                 }
                 self.spawn_he_debris_and_shockwave(ev.position_world, ev.seed);
-                let (he_l_rgb, he_l_rad, he_l_int) = profile_light(
-                    self.profiles.get("heLight"),
-                    [1.0, 0.48, 0.15],
-                    380.0,
-                    14.0,
-                );
+                let (he_l_rgb, he_l_rad, he_l_int) =
+                    profile_light(self.profiles.get("heLight"), [1.0, 0.48, 0.15], 380.0, 14.0);
                 self.point_lights.push(DynamicPointLight {
+                    inverse_square: false,
                     center_world: ev.position_world + Vec3::Y * 20.0,
                     color: he_l_rgb,
                     radius: he_l_rad.clamp(240.0, 520.0),
@@ -215,7 +241,8 @@ impl CombatFxSystem {
             GrenadeKind::Flashbang => {
                 let flash_p = self.profiles.get("flash");
                 let flash_life = range_sample(flash_p.and_then(|p| p.life), [0.18, 0.26], ev.seed);
-                let flash_r = range_sample(flash_p.and_then(|p| p.radius), [48.0, 96.0], ev.seed ^ 0x15);
+                let flash_r =
+                    range_sample(flash_p.and_then(|p| p.radius), [48.0, 96.0], ev.seed ^ 0x15);
                 self.particles.push(ActiveParticle {
                     pos: ev.position_world,
                     life: flash_life,
@@ -239,6 +266,7 @@ impl CombatFxSystem {
                     ..Default::default()
                 });
                 self.point_lights.push(DynamicPointLight {
+                    inverse_square: false,
                     center_world: ev.position_world,
                     color: [0.88, 0.94, 1.0],
                     radius: 440.0,
@@ -308,7 +336,11 @@ impl CombatFxSystem {
             let ang = hash01(s) * std::f32::consts::TAU;
             self.particles.push(ActiveParticle {
                 pos: pos + Vec3::new(ang.cos() * 28.0, 20.0, ang.sin() * 28.0),
-                vel: Vec3::new(ang.cos() * 140.0, 150.0 + hash01(s ^ 3) * 120.0, ang.sin() * 140.0),
+                vel: Vec3::new(
+                    ang.cos() * 140.0,
+                    150.0 + hash01(s ^ 3) * 120.0,
+                    ang.sin() * 140.0,
+                ),
                 gravity: 20.0,
                 drag: 1.5,
                 life: 1.4,
@@ -324,13 +356,10 @@ impl CombatFxSystem {
                 ..Default::default()
             });
         }
-        let (c4_l_rgb, c4_l_rad, c4_l_int) = profile_light(
-            self.profiles.get("c4Light"),
-            [1.0, 0.44, 0.16],
-            560.0,
-            24.0,
-        );
+        let (c4_l_rgb, c4_l_rad, c4_l_int) =
+            profile_light(self.profiles.get("c4Light"), [1.0, 0.44, 0.16], 560.0, 24.0);
         self.point_lights.push(DynamicPointLight {
+            inverse_square: false,
             center_world: pos + Vec3::Y * 24.0,
             color: c4_l_rgb,
             radius: c4_l_rad.clamp(380.0, 720.0),

@@ -3,6 +3,7 @@
 use glam::{Mat4, Quat, Vec3};
 use vibe_cs_source_assets::{NativeBoneTransform, NativeDirection, NativePoseTrack};
 
+#[cfg(test)]
 use super::Vec4;
 use super::rig::ClassClipSet;
 pub(super) struct PoseAccum {
@@ -251,8 +252,8 @@ impl PoseBlendState {
             }
             dst.rotation = q0.slerp(q1, weight_to).to_array();
             for axis in 0..3 {
-                dst.translation[axis] =
-                    src.translation[axis] + (dst.translation[axis] - src.translation[axis]) * weight_to;
+                dst.translation[axis] = src.translation[axis]
+                    + (dst.translation[axis] - src.translation[axis]) * weight_to;
             }
             dst.scale = src.scale + (dst.scale - src.scale) * weight_to;
         }
@@ -269,21 +270,28 @@ pub(super) fn update_action_and_blend(
     rig: &super::AnimRig,
 ) {
     let times = &rig.kit.transition_durations;
-    let (weapon_tag, weapon_blend_sec) = weapon_action_blend_tag(weapon_kind, times.weapon_switch, times.weapon_action);
+    let (weapon_tag, weapon_blend_sec) =
+        weapon_action_blend_tag(weapon_kind, times.weapon_switch, times.weapon_action);
     if desired_action != state.active_action {
         if alive {
             let dur = match desired_action {
-                Some(super::PlayerActionKind::Jump | super::PlayerActionKind::Land) => times.airborne,
+                Some(super::PlayerActionKind::Jump | super::PlayerActionKind::Land) => {
+                    times.airborne
+                }
                 _ => times.stance,
             };
-            state.pose_blend.start(state.last_live_local.as_deref(), dur);
+            state
+                .pose_blend
+                .start(state.last_live_local.as_deref(), dur);
         } else {
             state.pose_blend.clear();
         }
         state.active_action = desired_action;
         state.action_start_tick = tick;
     } else if alive && weapon_tag != state.last_weapon_action_tag {
-        state.pose_blend.start(state.last_live_local.as_deref(), weapon_blend_sec);
+        state
+            .pose_blend
+            .start(state.last_live_local.as_deref(), weapon_blend_sec);
     }
     state.last_weapon_action_tag = weapon_tag;
 }
@@ -337,6 +345,7 @@ pub(super) fn compose_skeleton(
     out
 }
 
+#[cfg(test)]
 pub(super) fn rows3x4_to_mat4(rows: [[f32; 4]; 3]) -> Mat4 {
     Mat4::from_cols(
         Vec4::new(rows[0][0], rows[1][0], rows[2][0], 0.0),
@@ -385,7 +394,10 @@ mod blend_tests {
         blend.start(Some(&from), 0.12);
         assert!(blend.apply(0.06, &mut cur));
         assert!((cur[0].translation[0] - 5.0).abs() < 0.2);
-        assert!(!blend.apply(0.08, &mut cur), "crossfade should complete cleanly");
+        assert!(
+            !blend.apply(0.08, &mut cur),
+            "crossfade should complete cleanly"
+        );
     }
 
     #[test]

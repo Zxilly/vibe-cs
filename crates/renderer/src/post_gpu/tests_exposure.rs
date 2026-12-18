@@ -15,10 +15,20 @@ fn f32_to_f16_bits(v: f32) -> u16 {
     sign | (exp << 10) | man
 }
 
-fn texture(gpu: &GpuContext, label: &str, size: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+fn texture(
+    gpu: &GpuContext,
+    label: &str,
+    size: u32,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
-        size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: size,
+            height: size,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -37,9 +47,27 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
     let mut stack = PostProcessStack::new(&gpu);
     stack.ensure_targets(&gpu, SIZE, SIZE, SIZE, SIZE);
 
-    let hdr = texture(&gpu, "expo-test-hdr", SIZE, HDR_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST);
-    let depth = texture(&gpu, "expo-test-depth", SIZE, DEPTH_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
-    let out = texture(&gpu, "expo-test-out", SIZE, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT);
+    let hdr = texture(
+        &gpu,
+        "expo-test-hdr",
+        SIZE,
+        HDR_FORMAT,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+    );
+    let depth = texture(
+        &gpu,
+        "expo-test-depth",
+        SIZE,
+        DEPTH_FORMAT,
+        wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
+    let out = texture(
+        &gpu,
+        "expo-test-out",
+        SIZE,
+        wgpu::TextureFormat::Rgba8Unorm,
+        wgpu::TextureUsages::RENDER_ATTACHMENT,
+    );
     let mut texels = Vec::with_capacity((SIZE * SIZE * 8) as usize);
     for y in 0..SIZE {
         let v = f32_to_f16_bits(if y < MID_GRAY_ROWS { 0.18 } else { 1000.0 });
@@ -52,8 +80,16 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
     gpu.queue.write_texture(
         hdr.as_image_copy(),
         &texels,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(SIZE * 8), rows_per_image: Some(SIZE) },
-        wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(SIZE * 8),
+            rows_per_image: Some(SIZE),
+        },
+        wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
     );
     let hdr_view = hdr.create_view(&wgpu::TextureViewDescriptor::default());
     let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
@@ -84,11 +120,14 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
         letterbox_enabled: false,
         dt_seconds: 0.016,
         reset_history: true,
+        exposure_pre_roll: 0,
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 1.0,
     };
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     stack.execute(&mut enc, &gpu.queue, &inputs, &out_view);
     gpu.queue.submit(Some(enc.finish()));
     let exposure = stack.read_adapted_exposure(&gpu);
@@ -118,7 +157,9 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
         },
         ..inputs
     };
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     stack.execute(&mut enc, &gpu.queue, &bounded_inputs, &out_view);
     gpu.queue.submit(Some(enc.finish()));
     let bounded_exposure = stack.read_adapted_exposure(&gpu);
@@ -130,22 +171,60 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
     // A reset seeds the current exposure from the native midpoint.
     // With adaptation enabled, subsequent samples move at the clamped EV rate.
     let render = |stack: &mut PostProcessStack, inputs: &PostProcessInputs<'_>| {
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         stack.execute(&mut encoder, &gpu.queue, inputs, &out_view);
         gpu.queue.submit(Some(encoder.finish()));
         stack.read_adapted_exposure(&gpu)
     };
     let adapt = PostProcessInputs {
-        exposure: NativeExposure { speed_up: 3.0, speed_down: 1.5, ..bounded_inputs.exposure },
+        exposure: NativeExposure {
+            speed_up: 3.0,
+            speed_down: 1.5,
+            ..bounded_inputs.exposure
+        },
         dt_seconds: 0.25,
         ..bounded_inputs
     };
     let previous = render(&mut stack, &adapt);
     assert!((previous - adapt.exposure.min.midpoint(adapt.exposure.max)).abs() < 1e-4);
-    let next = render(&mut stack, &PostProcessInputs { reset_history: false, ..adapt });
+    let next = render(
+        &mut stack,
+        &PostProcessInputs {
+            reset_history: false,
+            ..adapt
+        },
+    );
     let delta_ev = (previous.log2() - exposure.log2()).abs();
     let expected = (previous.log2() - 0.25 * (delta_ev * 0.5).min(1.5)).exp2();
     assert!((next - expected).abs() < 1e-4, "{next} vs {expected}");
+
+    let warmed = render(
+        &mut stack,
+        &PostProcessInputs {
+            exposure_pre_roll: 248,
+            ..adapt
+        },
+    );
+    let mut ev = previous.log2();
+    for _ in 0..248 {
+        ev -= ((ev - exposure.log2()) * 0.5).min(1.5) / 64.0;
+    }
+    assert!(
+        (warmed.log2() - ev).abs() < 1e-4,
+        "{warmed} vs {}",
+        ev.exp2()
+    );
+    let paused = render(
+        &mut stack,
+        &PostProcessInputs {
+            dt_seconds: 0.0,
+            reset_history: false,
+            ..adapt
+        },
+    );
+    assert_eq!(paused, warmed);
 }
 
 #[test]
@@ -159,7 +238,7 @@ fn native_ev_speed_and_history_constants_are_preserved() {
     assert!(shader.contains("f32(abs(i32(i) - 5)) * 0.2"));
     assert!(shader.contains("const ADAPTATION_ACCELERATION_THRESHOLD: f32 = 100.0;"));
     assert!(shader.contains("speed = min(speed, delta * 0.5);"));
-    assert!(shader.contains("exp2(previous_ev + rate * expo.frame_params.y)"));
+    assert!(shader.contains("exp2(previous_ev + rate * dt)"));
     assert!(!shader.contains("exp(-expo.frame_params.y"));
 }
 

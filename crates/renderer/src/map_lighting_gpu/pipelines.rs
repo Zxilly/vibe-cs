@@ -75,7 +75,10 @@ pub struct MapFullPipelines {
 impl std::fmt::Debug for MapFullPipelines {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("MapFullPipelines")
-            .field("compiled_sample_counts", &self.variants.keys().collect::<Vec<_>>())
+            .field(
+                "compiled_sample_counts",
+                &self.variants.keys().collect::<Vec<_>>(),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -105,8 +108,12 @@ impl MapFullPipelines {
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sky.wgsl").into()),
         });
         // Official `cables` port: rope.wgsl + shadow_sample.wgsl (@group(3) CSM), same order as map_full.
-        let rope_src = format!("{}
-{}", include_str!("../shaders/rope.wgsl"), crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
+        let rope_src = format!(
+            "{}
+{}",
+            include_str!("../shaders/rope.wgsl"),
+            crate::shadows_gpu::SHADOW_SAMPLE_WGSL
+        );
         let rope_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ambient-ropes-cables-shader"),
             source: wgpu::ShaderSource::Wgsl(rope_src.into()),
@@ -122,16 +129,17 @@ impl MapFullPipelines {
             },
             count: None,
         };
-        let tex2d = |binding: u32, vis: wgpu::ShaderStages, filterable: bool| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: vis,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
+        let tex2d =
+            |binding: u32, vis: wgpu::ShaderStages, filterable: bool| wgpu::BindGroupLayoutEntry {
+                binding,
+                visibility: vis,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            };
         let tex_cube = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -162,6 +170,7 @@ impl MapFullPipelines {
                 tex2d(6, wgpu::ShaderStages::FRAGMENT, true),
                 sampler_entry(7, wgpu::ShaderStages::VERTEX_FRAGMENT),
                 sampler_entry(8, wgpu::ShaderStages::FRAGMENT),
+                tex2d(9, wgpu::ShaderStages::FRAGMENT, false),
             ],
         });
 
@@ -297,12 +306,11 @@ impl MapFullPipelines {
                     },
                 ],
             });
-        let ambient_particle_pl =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("ambient-particle-pl"),
-                bind_group_layouts: &[None, None, None, Some(&ambient_particle_bgl)],
-                immediate_size: 0,
-            });
+        let ambient_particle_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("ambient-particle-pl"),
+            bind_group_layouts: &[None, None, None, Some(&ambient_particle_bgl)],
+            immediate_size: 0,
+        });
 
         Self {
             frame_bgl,

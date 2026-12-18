@@ -34,6 +34,19 @@ async fn map_port() -> (tempfile::TempDir, PathBuf, Arc<RuntimeSourceAssetPort>)
     (root, executable, port)
 }
 
+#[tokio::test]
+async fn parallel_cold_requests_share_one_asset_store() {
+    let (_root, _, port) = map_port().await;
+    let (a, b, c) = tokio::join!(
+        port.native_asset_store(),
+        port.native_asset_store(),
+        port.native_asset_store()
+    );
+    let a = a.unwrap();
+    assert!(Arc::ptr_eq(&a, &b.unwrap()));
+    assert!(Arc::ptr_eq(&a, &c.unwrap()));
+}
+
 fn cached_files(installation: &Path, extension: &str) -> Vec<PathBuf> {
     fs::read_dir(installation.join("cache/de_fixture"))
         .unwrap()

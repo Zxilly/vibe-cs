@@ -5,16 +5,13 @@ use vibe_cs_source_assets::{DynamicPropKind, NativeMapScene};
 use wgpu::util::DeviceExt;
 
 use crate::{
-    camera::source_to_world,
-    gpu::GpuContext,
-    map_lighting_gpu::GpuMapMaterialExtended,
-    pipelines::PipelineSet,
-    scene::RenderPropState,
+    camera::source_to_world, gpu::GpuContext, map_lighting_gpu::GpuMapMaterialExtended,
+    pipelines::PipelineSet, scene::RenderPropState,
 };
 
 use super::{
     GpuBatch, GpuDynamicProp, GpuMapScene,
-    prop_motion::{local_bounds, shatter_burst, spin_angles},
+    prop_motion::{local_bounds, spin_angles},
     vertices::pack_batch_vertices,
 };
 
@@ -26,78 +23,91 @@ pub(super) fn upload_dynamic_props(
     vol_cache: &mut HashMap<usize, wgpu::TextureView>,
 ) -> Vec<GpuDynamicProp> {
     let device = &gpu.device;
-        // Dynamic props (doors / breakables).
-        let mut dynamic_props = Vec::with_capacity(scene.dynamic_props.len());
-        for prop in &scene.dynamic_props {
-            let pivot_world = source_to_world(prop.pivot_origin);
-            let model_mat = prop_model_matrix(pivot_world, prop.initial_angles);
-            let mut prop_batches = Vec::with_capacity(prop.batches.len());
-            for (batch_index, batch) in prop.batches.iter().enumerate() {
-                let (verts, _, _) = pack_batch_vertices(batch);
-                if verts.is_empty() || batch.indices.is_empty() {
-                    continue;
-                }
-                if let Some(mat) = scene.materials.get(batch.material) {
-                    let material = GpuMapMaterialExtended::upload(
-                        gpu,
-                        &pipelines.map_full,
-                        scene,
-                        batch,
-                        mat,
-                        model_mat,
-                        false,
-                        true,
-                        tex_cache,
-                        vol_cache,
-                    );
-                    let vertex_buffer =
-                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("prop-batch-vb"),
-                            contents: bytemuck::cast_slice(&verts),
-                            usage: wgpu::BufferUsages::VERTEX,
-                        });
-                    let index_buffer =
-                        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("prop-batch-ib"),
-                            contents: bytemuck::cast_slice(&batch.indices),
-                            usage: wgpu::BufferUsages::INDEX,
-                        });
-                    prop_batches.push(GpuBatch {
-                        batch_index,
-                        order: batch.order,
-                        overlay: batch.overlay,
-                        vertex_buffer,
-                        index_buffer,
-                        index_count: batch.indices.len() as u32,
-                        first_index: 0,
-                        base_vertex: 0,
-                        material,
-                    });
-                }
+    // Dynamic props (doors / breakables).
+    let mut dynamic_props = Vec::with_capacity(scene.dynamic_props.len());
+    for prop in &scene.dynamic_props {
+        let pivot_world = source_to_world(prop.pivot_origin);
+        let model_mat = prop_model_matrix(pivot_world, prop.initial_angles);
+        let mut prop_batches = Vec::with_capacity(prop.batches.len());
+        for (batch_index, batch) in prop.batches.iter().enumerate() {
+            let (verts, _, _) = pack_batch_vertices(batch);
+            if verts.is_empty() || batch.indices.is_empty() {
+                continue;
             }
-            let (burst_center_local, burst_half_extents) = local_bounds(&prop.batches);
-            dynamic_props.push(GpuDynamicProp {
-                entity_index: prop.entity_index,
-                kind: prop.kind,
-                name: prop.name.clone(),
-                pivot_source: prop.pivot_origin,
-                pivot_world,
-                initially_visible: prop.initially_visible,
-                initial_angles: prop.initial_angles,
-                visible: prop.initially_visible,
-                current_angles: prop.initial_angles,
-                angular_velocity: prop.angular_velocity,
-                burst_center_local,
-                burst_half_extents,
-                batches: prop_batches,
-            });
+            if let Some(mat) = scene.materials.get(batch.material) {
+                let material = GpuMapMaterialExtended::upload(
+                    gpu,
+                    &pipelines.map_full,
+                    scene,
+                    batch,
+                    mat,
+                    model_mat,
+                    false,
+                    true,
+                    tex_cache,
+                    vol_cache,
+                );
+                let vertex_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("prop-batch-vb"),
+                    contents: bytemuck::cast_slice(&verts),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                let index_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("prop-batch-ib"),
+                    contents: bytemuck::cast_slice(&batch.indices),
+                    usage: wgpu::BufferUsages::INDEX,
+                });
+                prop_batches.push(GpuBatch {
+                    batch_index,
+                    order: batch.order,
+                    overlay: batch.overlay,
+                    vertex_buffer,
+                    index_buffer,
+                    index_count: batch.indices.len() as u32,
+                    first_index: 0,
+                    base_vertex: 0,
+                    material,
+                });
+            }
         }
+        let (burst_center_local, burst_half_extents) = local_bounds(&prop.batches);
+        dynamic_props.push(GpuDynamicProp {
+            entity_index: prop.entity_index,
+            kind: prop.kind,
+            name: prop.name.clone(),
+            pivot_source: prop.pivot_origin,
+            pivot_world,
+            initially_visible: prop.initially_visible,
+            initial_angles: prop.initial_angles,
+            visible: prop.initially_visible,
+            current_angles: prop.initial_angles,
+            angular_velocity: prop.angular_velocity,
+            burst_center_local,
+            burst_half_extents,
+            replay_entity: None,
+            batches: prop_batches,
+        });
+    }
     dynamic_props
 }
 
 impl GpuMapScene {
+    /// The timeline is the only source of break events. Matched geometry
+    /// supplies the pane centre and dimensions when the demo has only a pivot.
+    pub(crate) fn place_shards(&self, events: &mut [crate::fx_gpu::BreakableEvent]) {
+        for event in events {
+            if let Some(prop) = self.dynamic_props.iter().find(|prop| {
+                prop.kind == DynamicPropKind::Breakable && prop.replay_entity == Some(event.prop_id)
+            }) {
+                event.position_world = prop_model_matrix(prop.pivot_world, prop.current_angles)
+                    .transform_point3(prop.burst_center_local);
+                event.half_extents = prop.burst_half_extents.max(Vec3::ONE);
+            }
+        }
+    }
+
     /// Matches replay dynamic prop tracks to map dynamic props and applies visibility & transforms.
-    /// Spinning props follow `elapsed_sec`; breakables the replay hides queue a shard burst.
+    /// A hidden prop alone says nothing about when it broke.
     pub fn apply_dynamic_props(
         &mut self,
         queue: &wgpu::Queue,
@@ -217,25 +227,15 @@ impl GpuMapScene {
                 };
                 (visible, angles)
             } else {
-                let angles = prop.angular_velocity.map_or(prop.initial_angles, |velocity| {
-                    spin_angles(prop.initial_angles, velocity, elapsed_sec)
-                });
+                let angles = prop
+                    .angular_velocity
+                    .map_or(prop.initial_angles, |velocity| {
+                        spin_angles(prop.initial_angles, velocity, elapsed_sec)
+                    });
                 (prop.initially_visible, angles)
             };
 
-            let prop_id = matched_track[prop_idx].map_or(prop.entity_index, |t| tracks[t].entity_index);
-            let center = prop_model_matrix(prop.pivot_world, prop.current_angles)
-                .transform_point3(prop.burst_center_local);
-            if let Some(burst) = shatter_burst(
-                prop.kind,
-                prop.visible,
-                next_visible,
-                prop_id,
-                center,
-                prop.burst_half_extents,
-            ) {
-                self.pending_shatters.push(burst);
-            }
+            prop.replay_entity = matched_track[prop_idx].map(|idx| tracks[idx].entity_index);
             prop.visible = next_visible;
             if prop.current_angles != next_angles {
                 prop.current_angles = next_angles;

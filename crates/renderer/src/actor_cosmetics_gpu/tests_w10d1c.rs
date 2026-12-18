@@ -72,7 +72,9 @@ fn hair_dielectric_is_masked_before_both_direct_fresnel_terms() {
 #[test]
 fn hair_ibl_bends_the_two_normals_and_blends_radiance_before_brdf_and_ao() {
     // Hair PS :1399-1426, :1461, :1573-1575, :1607 and :1719-1771.
-    assert!(crate::shadows_gpu::SHADOW_SAMPLE_WGSL.contains("max(roughness * slope + intercept, 1.0)"));
+    assert!(
+        crate::shadows_gpu::SHADOW_SAMPLE_WGSL.contains("max(roughness * slope + intercept, 1.0)")
+    );
     for expression in [
         "let axis = mix(hair.t, hair.b, step(ratio.y, ratio.x));",
         "normalize(cross(cross(view_dir, axis), axis))",
@@ -91,7 +93,8 @@ fn hair_ibl_bends_the_two_normals_and_blends_radiance_before_brdf_and_ao() {
         "normalize(albedo + vec3<f32>(0.001000000047497451305389404296875)), vec3<f32>(hair_trans))",
         "var single = mix(vec3<f32>(endpoints.x), vec3<f32>(endpoints.y), env_f0);",
         "var radiance = mix(sampled[0], sampled[1], vec3<f32>(hair_trans));",
-        "indirect_fresnel * radiance * indirect_ao",
+        "env_spec = indirect_fresnel * radiance;",
+        "indirect = indirect + env_spec * indirect_ao;",
     ] {
         assert!(ACTOR_PBR.contains(expression), "missing {expression}");
     }

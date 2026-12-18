@@ -76,6 +76,7 @@ fn installed_agent_floor_clearance() {
                 let mut pose = manager.update_player(
                     &rig,
                     &PlayerAnimInput {
+                        recorded_pose: None,
                         player_id: "agent",
                         tick: f64::from(time) * 64.,
                         tick_rate: 64.,

@@ -43,7 +43,11 @@ fn hash_voxel_key<T: Hash>(value: &T) -> u64 {
 /// voxels in full instead.
 pub(crate) fn resolve_field_mix(has_previous: bool, field_mix: f32) -> f32 {
     let mix = field_mix.clamp(0.0, 1.0);
-    if !has_previous && mix <= 0.0 { 1.0 } else { mix }
+    if !has_previous && mix <= 0.0 {
+        1.0
+    } else {
+        mix
+    }
 }
 
 pub(crate) type SmokeVoxelRuns = (Vec<SmokeVoxelRun>, Vec<SmokeVoxelRun>);
@@ -61,14 +65,21 @@ impl VolumetricSmokeSystem {
     /// Stable slot assignment + per-slot voxel content hashing guarantees unchanged clouds perform
     /// zero staging-buffer writes, zero `queue.write_texture` uploads, and zero heap allocations.
     pub fn update_clouds(&mut self, queue: &wgpu::Queue, clouds: &[SmokeCloudInput]) {
-        self.update_clouds_from(queue, clouds.iter().map(|cloud| {
-            let fields = cloud.curr_voxels.as_ref().map(|current| {
-                let previous = cloud.prev_voxels.as_ref();
-                let voxel_key = hash_voxel_key(&(current, previous));
-                SmokeVoxelFields { current, previous, voxel_key }
-            });
-            (cloud, fields)
-        }));
+        self.update_clouds_from(
+            queue,
+            clouds.iter().map(|cloud| {
+                let fields = cloud.curr_voxels.as_ref().map(|current| {
+                    let previous = cloud.prev_voxels.as_ref();
+                    let voxel_key = hash_voxel_key(&(current, previous));
+                    SmokeVoxelFields {
+                        current,
+                        previous,
+                        voxel_key,
+                    }
+                });
+                (cloud, fields)
+            }),
+        );
     }
 
     pub(crate) fn update_clouds_from<'a>(
@@ -144,7 +155,8 @@ impl VolumetricSmokeSystem {
             let voxel_key = if let Some(fields) = fields {
                 fields.voxel_key
             } else {
-                let bloom_q = (smoothstep(0.0, 1.15, cloud.age_sec).max(0.18) * 100.0).round() as u32;
+                let bloom_q =
+                    (smoothstep(0.0, 1.15, cloud.age_sec).max(0.18) * 100.0).round() as u32;
                 let rad_q = cloud.radius.clamp(48.0, 220.0).round() as u32;
                 hash_voxel_key(&(3u8, cloud.id, rad_q, bloom_q))
             };
@@ -177,20 +189,15 @@ impl VolumetricSmokeSystem {
                     let (core, expanded) =
                         generate_procedural_smoke_voxels(cloud.id, cloud.radius, cloud.age_sec);
                     self.upload_slot(
-                        queue,
-                        slot,
-                        cloud.id,
-                        voxel_key,
-                        &core,
-                        &expanded,
-                        &core,
-                        &expanded,
+                        queue, slot, cloud.id, voxel_key, &core, &expanded, &core, &expanded,
                     )
                 };
                 self.slot_voxels[slot] = Some(uploaded);
             }
 
-            let cached = self.slot_voxels[slot].as_ref().expect("slot voxels populated");
+            let cached = self.slot_voxels[slot]
+                .as_ref()
+                .expect("slot voxels populated");
             let aabb_min = cached.aabb_min;
             let aabb_max = cached.aabb_max;
 
@@ -209,8 +216,9 @@ impl VolumetricSmokeSystem {
                 light_flags: [
                     if has_light_probe { 1.0 } else { 0.0 },
                     if has_networked_field { 1.0 } else { 0.0 },
-                    // vfx:820 m5.w dissolve: 1.0 keeps the full volume (no dissolve data yet).
-                    1.0,
+                    // Match the edge dissolution to the replay opacity ramp.
+                    // The residual utility marker may outlive all visible smoke.
+                    smoothstep(0.25, 1.0, *opacity),
                     // vfx:855 m5.z tint fade (tint mix = 0.5 * (1 - z)), prior CT/T dye law.
                     dye_fade(cloud.age_sec),
                 ],
@@ -256,7 +264,8 @@ impl VolumetricSmokeSystem {
         let field = if let Some(cached) = self.light_field_cache.get(&key) {
             cached.clone()
         } else {
-            let mut baked = vec![HALF_FLOAT_ONE; SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * 4];
+            let mut baked =
+                vec![HALF_FLOAT_ONE; SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * SMOKE_GRID_EDGE * 4];
             if !probes.volumes.is_empty() {
                 bake_smoke_light(&probes.volumes, origin_source, &mut baked);
             } else if let Some(grid) = &probes.grid {

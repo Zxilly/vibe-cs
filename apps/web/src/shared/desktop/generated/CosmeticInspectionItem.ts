@@ -12,7 +12,7 @@ import type { StablePlayerIdentity } from "./StablePlayerIdentity";
  */
 export type CosmeticInspectionItem = {
   /**
-   * Stable owner identity accepted by [`CosmeticTarget`].
+   * Stable owner identity accepted by [`super::CosmeticTarget`].
    */
   owner: StablePlayerIdentity;
   /**

@@ -166,6 +166,7 @@ pub struct ShadowSystemUniforms {
     pub point_pos_radius: [[f32; 4]; MAX_DYNAMIC_POINT_LIGHTS],
     /// 4 dynamic combat point lights: `rgb` = linear color, `w` = intensity.
     pub point_color_intensity: [[f32; 4]; MAX_DYNAMIC_POINT_LIGHTS],
+    pub point_inverse_square: [u32; MAX_DYNAMIC_POINT_LIGHTS],
     /// Up to 16 volumetric smoke spheres (analytic fallback): `xyz` = world center, `w` = radius.
     pub smoke_pos_radius: [[f32; 4]; MAX_SMOKE_SHADOW_CASTERS],
     /// Packed opacities for up to 16 smoke spheres: `[op0..3]`, `[op4..7]`, `[op8..11]`, `[op12..15]`.
@@ -213,6 +214,7 @@ impl Default for ShadowSystemUniforms {
             ],
             point_pos_radius: [[0.0; 4]; MAX_DYNAMIC_POINT_LIGHTS],
             point_color_intensity: [[0.0; 4]; MAX_DYNAMIC_POINT_LIGHTS],
+            point_inverse_square: [0; MAX_DYNAMIC_POINT_LIGHTS],
             smoke_pos_radius: [[0.0; 4]; MAX_SMOKE_SHADOW_CASTERS],
             smoke_opacities: [[0.0; 4]; 4],
             smoke_shadow_u: [1.0, 0.0, 0.0, 0.0],

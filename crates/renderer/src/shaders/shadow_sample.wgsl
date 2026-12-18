@@ -45,6 +45,7 @@ struct ShadowSystemUniforms {
     point_pos_radius: array<vec4<f32>, 4>,
     // 4 dynamic combat point lights: rgb = linear color, w = intensity
     point_color_intensity: array<vec4<f32>, 4>,
+    point_inverse_square: vec4<u32>,
     // Up to 16 volumetric smoke shadow spheres (analytic fallback): xyz = world center, w = radius
     smoke_pos_radius: array<vec4<f32>, 16>,
     // Packed opacities for up to 16 smoke spheres: [op0..3], [op4..7], [op8..11], [op12..15]
@@ -440,7 +441,11 @@ fn sample_dynamic_point_light(i: u32, world_pos: vec3<f32>, world_normal: vec3<f
     let ndotl = max(0.0, dot(world_normal, to_light) * inverseSqrt(max(d2, 0.01)));
     let ci = shadow_u.point_color_intensity[i];
     let radial = max(0.0, 1.0 - d2 / max(r2, 1e-6));
-    let radiance = ci.rgb * (ci.w * radial * radial / (1.0 + d2 * 0.002));
+    // Standard VPCF light intensity is referenced to one metre. Keep the
+    // same one-Source-unit near clamp as the static local light pass.
+    let distance_sq_m = max(d2, 1.0) * (0.0254 * 0.0254);
+    let denominator = select(1.0 + d2 * 0.002, distance_sq_m, shadow_u.point_inverse_square[i] != 0u);
+    let radiance = ci.rgb * (ci.w * radial * radial / denominator);
     let direction = to_light * inverseSqrt(max(d2, 1e-8));
     return DynamicPointLightSample(direction, ndotl, radiance);
 }

@@ -6,10 +6,11 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 
 use super::{
-    Source, Unpainted,
+    Source,
     cosmetics_spec::{CharmSpec, NativeStickerFinishKind},
+    loader::assemble_accessory,
     model_invalid, read_model,
-    skinned::{Assembled, assemble},
+    skinned::Assembled,
     types::NativeModelAttachment,
 };
 use crate::{
@@ -194,7 +195,9 @@ pub(super) fn assemble_weapon_accessories(
             mounted(&assembled.attachments, &transforms, name, legacy)
         {
             if let Some(path) = path {
-                let hangs = matches!(accessory, Accessory::Charm(_));
+                let charm = accessories
+                    .charm
+                    .filter(|_| matches!(accessory, Accessory::Charm(_)));
                 if let Some(offset) = offset {
                     // Economy coordinates are already in the weapon model's bind
                     // space. The selected body mount supplies rotation and parent.
@@ -205,7 +208,7 @@ pub(super) fn assemble_weapon_accessories(
                     path,
                     mount,
                     (parent, transforms[parent]),
-                    hangs,
+                    charm,
                     edge,
                     assembled,
                 ))?
@@ -257,7 +260,7 @@ fn append_accessory(
     path: &str,
     mount: Motion,
     (parent, parent_world): (usize, Motion),
-    hangs: bool,
+    charm: Option<CharmSpec>,
     edge: u32,
     target: &mut Assembled,
 ) -> Result<()> {
@@ -274,7 +277,14 @@ fn append_accessory(
         .iter()
         .filter(|mesh| mesh.shown)
         .collect::<Vec<_>>();
-    let mut part = assemble(source, &model, &meshes, true, edge, &Unpainted)?;
+    let mut part = assemble_accessory(
+        source,
+        &model,
+        &meshes,
+        edge,
+        charm.and_then(|c| c.sticker_id),
+    )?;
+    let hangs = charm.is_some();
     let placed = if hangs {
         // joint1 is the chain root of the installed pedestal model.
         let joint = model

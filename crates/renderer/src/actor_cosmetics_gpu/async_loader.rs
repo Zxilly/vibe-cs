@@ -16,7 +16,9 @@ use vibe_cs_source_assets::{Cs2AssetStore, NativeSkinnedModel};
 
 use crate::gpu::GpuContext;
 
-use super::{ActorCosmeticsCache, ActorPbrPipelines, AgentCacheKey, GpuCosmeticModel, WeaponCacheKey};
+use super::{
+    ActorCosmeticsCache, ActorPbrPipelines, AgentCacheKey, GpuCosmeticModel, WeaponCacheKey,
+};
 
 /// Maximum newly-decoded cosmetic models uploaded to the GPU per rendered frame so round-start
 /// bursts spread smoothly across adjacent frames instead of producing a single-frame upload spike.
@@ -33,6 +35,7 @@ enum CosmeticRequestKey {
 }
 
 enum WorkerCmd {
+    SetWake(Box<dyn Fn() + Send>),
     Load {
         store: Arc<Cs2AssetStore>,
         key: Box<CosmeticRequestKey>,
@@ -90,6 +93,15 @@ impl AsyncCosmeticsLoader {
         }
     }
 
+    /// Notify the host worker without polling while playback is paused.
+    pub(crate) fn set_wake(&self, wake: impl Fn() + Send + 'static) {
+        let _ = self.tx.send(WorkerCmd::SetWake(Box::new(wake)));
+    }
+
+    pub(crate) fn has_ready_models(&self) -> bool {
+        !self.ready_queue.is_empty()
+    }
+
     /// Queues an asynchronous VPK load for `key` if not already in-flight or known-failed.
     pub fn enqueue_agent(&mut self, store: Arc<Cs2AssetStore>, key: AgentCacheKey) {
         self.enqueue(store, CosmeticRequestKey::Agent(key));
@@ -126,10 +138,10 @@ impl AsyncCosmeticsLoader {
         max_uploads: usize,
     ) -> usize {
         while let Ok(res) = self.rx.try_recv() {
-            self.in_flight.remove(&res.key);
             if let Some(model) = res.model {
                 self.ready_queue.push_back((res.key, model));
             } else {
+                self.in_flight.remove(&res.key);
                 self.failed.insert(res.key);
             }
         }
@@ -140,6 +152,9 @@ impl AsyncCosmeticsLoader {
             let Some((key, native)) = self.ready_queue.pop_front() else {
                 break;
             };
+            // Keep queued keys in flight until upload so a redraw cannot schedule
+            // another decode of a model that is already waiting for its budget.
+            self.in_flight.remove(&key);
             match key {
                 CosmeticRequestKey::Agent(ak) => {
                     if cache.peek_agent(ak).is_none() {
@@ -167,7 +182,7 @@ impl AsyncCosmeticsLoader {
 
     #[must_use]
     pub fn pending_count(&self) -> usize {
-        self.in_flight.len() + self.ready_queue.len()
+        self.in_flight.len()
     }
 }
 
@@ -181,8 +196,10 @@ impl Drop for AsyncCosmeticsLoader {
 }
 
 fn run_cosmetic_worker(rx: &Receiver<WorkerCmd>, tx: &Sender<WorkerResult>) {
+    let mut wake: Option<Box<dyn Fn() + Send>> = None;
     while let Ok(cmd) = rx.recv() {
         match cmd {
+            WorkerCmd::SetWake(callback) => wake = Some(callback),
             WorkerCmd::Shutdown => break,
             WorkerCmd::Load { store, key } => {
                 let key = *key;
@@ -210,6 +227,9 @@ fn run_cosmetic_worker(rx: &Receiver<WorkerCmd>, tx: &Sender<WorkerResult>) {
                 };
                 if tx.send(WorkerResult { key, model }).is_err() {
                     break;
+                }
+                if let Some(notify) = &wake {
+                    notify();
                 }
             }
         }

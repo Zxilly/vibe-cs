@@ -121,6 +121,7 @@ fn render(
         letterbox_enabled: false,
         dt_seconds: 0.0,
         reset_history: true,
+        exposure_pre_roll: 0,
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 0.0,

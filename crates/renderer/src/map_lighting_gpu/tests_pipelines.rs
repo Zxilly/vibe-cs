@@ -2,10 +2,10 @@ use std::collections::HashMap;
 
 use glam::{Mat4, Vec3};
 use vibe_cs_source_assets::{
-    NativeAlphaMode, NativeAmbient, NativeBatch, NativeCableMaterial, NativeMapScene, NativeMaterial,
-    NativeRopeSegment, NativeSkyEffectAddress, NativeSkyEffectBlend, NativeSkyEffectFade,
-    NativeSkyEffectLayer, NativeSkyEffectMask, NativeSkyEffectParams, NativeSkyEffects,
-    NativeWind,
+    NativeAlphaMode, NativeAmbient, NativeBatch, NativeCableMaterial, NativeMapScene,
+    NativeMaterial, NativeRopeSegment, NativeSkyEffectAddress, NativeSkyEffectBlend,
+    NativeSkyEffectFade, NativeSkyEffectLayer, NativeSkyEffectMask, NativeSkyEffectParams,
+    NativeSkyEffects, NativeWind,
 };
 use wgpu::util::DeviceExt;
 
@@ -28,16 +28,22 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
     let variant = pipelines.variant(1);
 
     let lighting_data = synthetic_lighting();
-    let mut gpu_lighting = GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting_data, None, None, None);
+    let mut gpu_lighting =
+        GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting_data, None, None, None);
     assert!(gpu_lighting.has_local_ibl);
     assert!(gpu_lighting.has_brdf_lut);
     assert_eq!(gpu_lighting.probe_count, 1);
     assert_eq!(gpu_lighting.total_local_lights, 2);
 
     let proj = crate::camera::perspective_rh(65.0_f32.to_radians(), 16.0 / 9.0, 2.0, 10_000.0);
-    let view = crate::camera::look_at_rh(Vec3::new(0.0, 80.0, 260.0), Vec3::new(0.0, 32.0, 0.0), Vec3::Y);
+    let view = crate::camera::look_at_rh(
+        Vec3::new(0.0, 80.0, 260.0),
+        Vec3::new(0.0, 32.0, 0.0),
+        Vec3::Y,
+    );
     let view_proj = proj * view;
-    let active = gpu_lighting.update_local_lights(&gpu.queue, Vec3::new(0.0, 80.0, 260.0), view_proj);
+    let active =
+        gpu_lighting.update_local_lights(&gpu.queue, Vec3::new(0.0, 80.0, 260.0), view_proj);
     assert_eq!(active, 2);
 
     // Ambient ropes test
@@ -103,7 +109,11 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
     let sky_fx_src = NativeSkyEffects {
         layers: vec![NativeSkyEffectLayer {
             material: "test_cloud".to_owned(),
-            positions: vec![[-100.0, 0.0, 200.0], [100.0, 0.0, 200.0], [0.0, 100.0, 200.0]],
+            positions: vec![
+                [-100.0, 0.0, 200.0],
+                [100.0, 0.0, 200.0],
+                [0.0, 100.0, 200.0],
+            ],
             normals: vec![[0.0, 0.0, -1.0]; 3],
             uvs: vec![[0.0, 0.0], [1.0, 0.0], [0.5, 1.0]],
             tints: vec![[255, 255, 255, 200]; 3],
@@ -111,16 +121,31 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
             render_order: 1,
             params: NativeSkyEffectParams {
                 color_texture: None,
-                masks: [NativeSkyEffectMask { texture: None, pan_speed: [0.01, 0.0], scale: [1.0, 1.0] }; 3],
+                masks: [NativeSkyEffectMask {
+                    texture: None,
+                    pan_speed: [0.01, 0.0],
+                    scale: [1.0, 1.0],
+                }; 3],
                 tint_mask: None,
-                address: [NativeSkyEffectAddress::Repeat, NativeSkyEffectAddress::Clamp],
+                address: [
+                    NativeSkyEffectAddress::Repeat,
+                    NativeSkyEffectAddress::Clamp,
+                ],
                 color_scroll: [0.02, 0.0],
                 color_boost: 1.2,
                 color_tint: [1.0, 0.95, 0.9],
                 opacity_scale: 0.7,
-                fresnel: NativeSkyEffectFade { min: 0.2, max: 1.0, falloff: 1.0 },
+                fresnel: NativeSkyEffectFade {
+                    min: 0.2,
+                    max: 1.0,
+                    falloff: 1.0,
+                },
                 fresnel_exponent: 2.0,
-                fade: NativeSkyEffectFade { min: 0.0, max: 1.0, falloff: 1.0 },
+                fade: NativeSkyEffectFade {
+                    min: 0.0,
+                    max: 1.0,
+                    falloff: 1.0,
+                },
                 fade_distance: 2000.0,
                 fog_enabled: true,
                 blend: NativeSkyEffectBlend::Translucent,
@@ -139,13 +164,25 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         Some(&empty_scene.lighting.fog),
         16.0,
     );
-    sky_fx.update_camera(&gpu.queue, view_proj, proj.inverse(), Vec3::ZERO, 1.0, 128.0, 128.0);
+    sky_fx.update_camera(
+        &gpu.queue,
+        view_proj,
+        proj.inverse(),
+        Vec3::ZERO,
+        1.0,
+        128.0,
+        128.0,
+    );
     assert_eq!(sky_fx.layers.len(), 1);
 
     // Execute a real Vulkan render pass drawing sky effect + ropes into 128x128 HDR + Depth!
     let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("map-test-hdr"),
-        size: wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 128,
+            height: 128,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -156,7 +193,11 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
     });
     let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("map-test-depth"),
-        size: wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 128,
+            height: 128,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -170,8 +211,12 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
 
     // Also build a full map material + frame bind group and draw with `map_full.wgsl`!
     let fb = upload_fallback_textures(&gpu.device, &gpu.queue);
-    let samp_rep = gpu.device.create_sampler(&wgpu::SamplerDescriptor::default());
-    let samp_cl = gpu.device.create_sampler(&wgpu::SamplerDescriptor::default());
+    let samp_rep = gpu
+        .device
+        .create_sampler(&wgpu::SamplerDescriptor::default());
+    let samp_cl = gpu
+        .device
+        .create_sampler(&wgpu::SamplerDescriptor::default());
     let frame_u = FullFrameUniforms {
         view_proj: view_proj.to_cols_array_2d(),
         view: view.to_cols_array_2d(),
@@ -189,24 +234,57 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         opaque_flags: [0.0, 15.0, 1.0, 0.0],
         wind_dir_extra: [0.0, 0.0, 0.0, 0.0],
     };
-    let frame_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("test-full-frame-ubo"),
-        contents: bytemuck::bytes_of(&frame_u),
-        usage: wgpu::BufferUsages::UNIFORM,
-    });
+    let frame_buf = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("test-full-frame-ubo"),
+            contents: bytemuck::bytes_of(&frame_u),
+            usage: wgpu::BufferUsages::UNIFORM,
+        });
     let frame_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: Some("test-full-frame-bg"),
         layout: &pipelines.frame_bgl,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&fb.black_view) },
-            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&fb.flat_normal_view) },
-            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&fb.black_view) },
-            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&fb.cube_view) },
-            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&fb.black_view) },
-            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&fb.white_view) },
-            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&samp_rep) },
-            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&samp_cl) },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: frame_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&fb.black_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::TextureView(&fb.flat_normal_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: wgpu::BindingResource::TextureView(&fb.black_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: wgpu::BindingResource::TextureView(&fb.cube_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::TextureView(&fb.black_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::TextureView(&fb.white_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 7,
+                resource: wgpu::BindingResource::Sampler(&samp_rep),
+            },
+            wgpu::BindGroupEntry {
+                binding: 8,
+                resource: wgpu::BindingResource::Sampler(&samp_cl),
+            },
+            wgpu::BindGroupEntry {
+                binding: 9,
+                resource: wgpu::BindingResource::TextureView(&fb.black_view),
+            },
         ],
     });
     let test_mat = NativeMaterial {
@@ -292,27 +370,66 @@ fn map_full_pipelines_ibl_local_lights_sky_effects_and_ropes_compile_and_draw_on
         &mut vol_cache,
     );
     let map_verts = [
-        MapVertex { pos: [-32.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4], tangent: [0; 4] },
-        MapVertex { pos: [32.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4], tangent: [0; 4] },
-        MapVertex { pos: [0.0, 48.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.5, 1.0], uv2: [0.0; 2], lm_uv: [0.0; 2], tint: [255; 4], vlight: [128; 4], paint: [0; 4], vcolor: [255; 4], tangent: [0; 4] },
+        MapVertex {
+            pos: [-32.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.0, 0.0],
+            uv2: [0.0; 2],
+            lm_uv: [0.0; 2],
+            tint: [255; 4],
+            vlight: [128; 4],
+            paint: [0; 4],
+            vcolor: [255; 4],
+            tangent: [0; 4],
+        },
+        MapVertex {
+            pos: [32.0, 0.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [1.0, 0.0],
+            uv2: [0.0; 2],
+            lm_uv: [0.0; 2],
+            tint: [255; 4],
+            vlight: [128; 4],
+            paint: [0; 4],
+            vcolor: [255; 4],
+            tangent: [0; 4],
+        },
+        MapVertex {
+            pos: [0.0, 48.0, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            uv: [0.5, 1.0],
+            uv2: [0.0; 2],
+            lm_uv: [0.0; 2],
+            tint: [255; 4],
+            vlight: [128; 4],
+            paint: [0; 4],
+            vcolor: [255; 4],
+            tangent: [0; 4],
+        },
     ];
-    let map_vb = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("test-map-vb"),
-        contents: bytemuck::cast_slice(&map_verts),
-        usage: wgpu::BufferUsages::VERTEX,
-    });
-    let map_ib = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-        label: Some("test-map-ib"),
-        contents: bytemuck::cast_slice(&[0u32, 1, 2]),
-        usage: wgpu::BufferUsages::INDEX,
-    });
+    let map_vb = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("test-map-vb"),
+            contents: bytemuck::cast_slice(&map_verts),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+    let map_ib = gpu
+        .device
+        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("test-map-ib"),
+            contents: bytemuck::cast_slice(&[0u32, 1, 2]),
+            usage: wgpu::BufferUsages::INDEX,
+        });
 
     let shadows = crate::shadows_gpu::ShadowSystem::new(
         &gpu,
         &pipelines.material_bgl,
         &pipelines.material_bgl,
     );
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("map-lighting-smoke-pass"),
@@ -377,9 +494,14 @@ fn rope_wgsl_is_split_from_sky_and_samples_the_csm() {
     assert!(rope.contains("fn fs_rope(") && rope.contains("fn vs_rope("));
     assert!(!sky.contains("fn fs_rope(") && !sky.contains("RopeUniforms"));
     assert!(rope.contains("let csm = sample_sun_shadow_csm(in.world_center, n, in.clip_pos.xy);"));
-    assert!(rope.contains("shadow = min(shadow, particle_sun_visibility(csm, length(to_eye), in.clip_pos.xy));"));
+    assert!(rope.contains(
+        "shadow = min(shadow, particle_sun_visibility(csm, length(to_eye), in.clip_pos.xy));"
+    ));
     assert!(rope.contains("if (dot(l, cylinder) * shadow > 0.0)"));
-    assert!(!rope.contains("@group(3) @binding"), "group 3 belongs to shadow_sample.wgsl");
+    assert!(
+        !rope.contains("@group(3) @binding"),
+        "group 3 belongs to shadow_sample.wgsl"
+    );
 }
 
 /// Wave 9B-4: official `cables` env-map IBL (w9a_cables_vrf.vfx:1302-1434) and clustered barn lights
@@ -405,11 +527,21 @@ fn rope_wgsl_samples_local_ibl_and_clustered_local_lights() {
     assert!(rope.contains("let env_ibl = rope_env_ibl(in.world_center, n, v, roughness);"));
     assert!(rope.contains("sample_dynamic_ao(in.clip_pos, n) * sample_screen_sao(in.clip_pos.xy)"));
     assert!(rope.contains("min(lum / sh, csgo_env_normalization_cap(roughness))"));
-    for stale in ["let env_cap = 1.0", "coverage < 0.002", "let gust =", "let sway ="] {
+    for stale in [
+        "let env_cap = 1.0",
+        "coverage < 0.002",
+        "let gust =",
+        "let sway =",
+    ] {
         assert!(!rope.contains(stale));
     }
     let probes = include_str!("../actor_probes_gpu/mod.rs");
     assert!(probes.contains("mipmap_filter: wgpu::MipmapFilterMode::Linear"));
-    assert!(rope.contains("let local_out = rope_local_lights(in.world_center, n, v, roughness, f0);"));
-    assert!(!rope.contains("frame."), "rope pipeline has no @group(0) frame uniforms");
+    assert!(
+        rope.contains("let local_out = rope_local_lights(in.world_center, n, v, roughness, f0);")
+    );
+    assert!(
+        !rope.contains("frame."),
+        "rope pipeline has no @group(0) frame uniforms"
+    );
 }

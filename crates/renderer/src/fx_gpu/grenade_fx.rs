@@ -26,7 +26,9 @@ impl CombatFxSystem {
     pub(super) fn emit_grenade_trail_embers(&mut self, flying: &[FlyingGrenadeState], dt: f32) {
         const TRAIL_STEP: f32 = 1.0 / 48.0;
         let (molo_l_rgb, molo_l_rad, molo_l_int) = profile_light(
-            self.profiles.get("molotovThrownGlow").or_else(|| self.profiles.get("molotovLight")),
+            self.profiles
+                .get("molotovThrownGlow")
+                .or_else(|| self.profiles.get("molotovLight")),
             [1.0, 0.52, 0.14],
             132.0,
             3.4,
@@ -43,6 +45,7 @@ impl CombatFxSystem {
             match g.kind {
                 GrenadeKind::Molotov => {
                     self.point_lights.push(DynamicPointLight {
+                        inverse_square: false,
                         center_world: g.position_world + Vec3::Y * 4.0,
                         color: molo_l_rgb,
                         radius: molo_l_rad.min(180.0),
@@ -51,6 +54,7 @@ impl CombatFxSystem {
                 }
                 GrenadeKind::Incendiary => {
                     self.point_lights.push(DynamicPointLight {
+                        inverse_square: false,
                         center_world: g.position_world + Vec3::Y * 3.0,
                         color: inc_l_rgb,
                         radius: inc_l_rad.min(120.0),
@@ -65,8 +69,14 @@ impl CombatFxSystem {
             return;
         }
         self.trail_accum = (self.trail_accum + dt).min(0.12);
-        let molo_p = self.profiles.get("molotovThrown").or_else(|| self.profiles.get("molotovWarm"));
-        let inc_spark_p = self.profiles.get("incendiarySparks").or_else(|| self.profiles.get("incendiaryFlame"));
+        let molo_p = self
+            .profiles
+            .get("molotovThrown")
+            .or_else(|| self.profiles.get("molotovWarm"));
+        let inc_spark_p = self
+            .profiles
+            .get("incendiarySparks")
+            .or_else(|| self.profiles.get("incendiaryFlame"));
         let smoke_p = self.profiles.get("muzzleSmoke");
         while self.trail_accum >= TRAIL_STEP {
             self.trail_accum -= TRAIL_STEP;
@@ -76,9 +86,15 @@ impl CombatFxSystem {
                 let s = (g.id as u32).wrapping_mul(37) ^ step_seed;
                 match g.kind {
                     GrenadeKind::Molotov => {
-                        let spin_ang = g.age_sec * 6.8 + hash01(g.id as u32) * std::f32::consts::TAU;
-                        let neck = Vec3::new(spin_ang.cos() * 3.5, spin_ang.sin().abs() * 4.5 + 1.5, spin_ang.sin() * 3.5);
-                        let life = range_sample(molo_p.and_then(|p| p.life), [0.18, 0.28], s).clamp(0.10, 0.45);
+                        let spin_ang =
+                            g.age_sec * 6.8 + hash01(g.id as u32) * std::f32::consts::TAU;
+                        let neck = Vec3::new(
+                            spin_ang.cos() * 3.5,
+                            spin_ang.sin().abs() * 4.5 + 1.5,
+                            spin_ang.sin() * 3.5,
+                        );
+                        let life = range_sample(molo_p.and_then(|p| p.life), [0.18, 0.28], s)
+                            .clamp(0.10, 0.45);
                         let (sz0, sz1) = profile_size_pair(molo_p, [3.8, 5.2], 2.1, s ^ 1);
                         let rgb = profile_rgb(molo_p, [2.8, 1.05, 0.24], s ^ 2);
                         self.particles.push(ActiveParticle {
@@ -104,7 +120,12 @@ impl CombatFxSystem {
                                 vel: -g.velocity_world * 0.06 + Vec3::Y * 18.0,
                                 gravity: -8.0,
                                 drag: 2.2,
-                                life: range_sample(smoke_p.and_then(|p| p.life), [0.30, 0.42], s ^ 0x11).min(0.45),
+                                life: range_sample(
+                                    smoke_p.and_then(|p| p.life),
+                                    [0.30, 0.42],
+                                    s ^ 0x11,
+                                )
+                                .min(0.45),
                                 size_start: 3.4,
                                 size_end: 10.5,
                                 roll: hash01(s ^ 9) * std::f32::consts::TAU,
@@ -118,7 +139,12 @@ impl CombatFxSystem {
                             });
                             self.particles.push(ActiveParticle {
                                 pos: g.position_world + neck,
-                                vel: -g.velocity_world * 0.22 + Vec3::new((hash01(s ^ 0x17) - 0.5) * 32.0, 12.0 + hash01(s ^ 0x19) * 22.0, (hash01(s ^ 0x1B) - 0.5) * 32.0),
+                                vel: -g.velocity_world * 0.22
+                                    + Vec3::new(
+                                        (hash01(s ^ 0x17) - 0.5) * 32.0,
+                                        12.0 + hash01(s ^ 0x19) * 22.0,
+                                        (hash01(s ^ 0x1B) - 0.5) * 32.0,
+                                    ),
                                 gravity: GRENADE_GRAVITY_U_S2 * 0.55,
                                 drag: 1.4,
                                 life: 0.18,
@@ -138,14 +164,26 @@ impl CombatFxSystem {
                         }
                         let spark_rgb = profile_rgb(
                             inc_spark_p,
-                            if (s & 1) == 0 { [1.9, 2.35, 3.1] } else { [2.7, 2.0, 0.88] },
+                            if (s & 1) == 0 {
+                                [1.9, 2.35, 3.1]
+                            } else {
+                                [2.7, 2.0, 0.88]
+                            },
                             s,
                         );
-                        let spark_life = range_sample(inc_spark_p.and_then(|p| p.life), [0.12, 0.18], s ^ 1).clamp(0.08, 0.28);
+                        let spark_life =
+                            range_sample(inc_spark_p.and_then(|p| p.life), [0.12, 0.18], s ^ 1)
+                                .clamp(0.08, 0.28);
                         self.particles.push(ActiveParticle {
                             pos: g.position_world + Vec3::Y * 2.5,
-                            vel: -g.velocity_world * 0.18 + Vec3::new((hash01(s ^ 3) - 0.5) * 52.0, 18.0 + hash01(s ^ 5) * 36.0, (hash01(s ^ 7) - 0.5) * 52.0),
-                            gravity: profile_gravity_y(inc_spark_p, GRENADE_GRAVITY_U_S2 * 0.5).clamp(40.0, 320.0),
+                            vel: -g.velocity_world * 0.18
+                                + Vec3::new(
+                                    (hash01(s ^ 3) - 0.5) * 52.0,
+                                    18.0 + hash01(s ^ 5) * 36.0,
+                                    (hash01(s ^ 7) - 0.5) * 52.0,
+                                ),
+                            gravity: profile_gravity_y(inc_spark_p, GRENADE_GRAVITY_U_S2 * 0.5)
+                                .clamp(40.0, 320.0),
                             drag: profile_drag(inc_spark_p, 1.5).clamp(0.4, 4.0),
                             life: spark_life,
                             size_start: 0.62,
@@ -162,7 +200,12 @@ impl CombatFxSystem {
                                 vel: -g.velocity_world * 0.05 + Vec3::Y * 14.0,
                                 gravity: -6.0,
                                 drag: 2.6,
-                                life: range_sample(smoke_p.and_then(|p| p.life), [0.22, 0.34], s ^ 0x15).min(0.38),
+                                life: range_sample(
+                                    smoke_p.and_then(|p| p.life),
+                                    [0.22, 0.34],
+                                    s ^ 0x15,
+                                )
+                                .min(0.38),
                                 size_start: 2.8,
                                 size_end: 8.4,
                                 roll: hash01(s ^ 0x0D) * std::f32::consts::TAU,
@@ -285,7 +328,11 @@ impl CombatFxSystem {
         let life = range_sample(fp_p.and_then(|p| p.life), [0.075, 0.11], s ^ 3).clamp(0.06, 0.18);
         self.particles.push(ActiveParticle {
             pos,
-            vel: Vec3::new((hash01(s ^ 3) - 0.5) * 4.0, 14.0 + hash01(s ^ 5) * 6.0, (hash01(s ^ 7) - 0.5) * 4.0),
+            vel: Vec3::new(
+                (hash01(s ^ 3) - 0.5) * 4.0,
+                14.0 + hash01(s ^ 5) * 6.0,
+                (hash01(s ^ 7) - 0.5) * 4.0,
+            ),
             gravity: profile_gravity_y(fp_p, -18.0).clamp(-36.0, 12.0),
             drag: profile_drag(fp_p, 4.5).clamp(1.0, 8.0),
             life,
@@ -309,7 +356,8 @@ impl CombatFxSystem {
         let glass_p = self.profiles.get("molotovBrokenGlass");
         let flash_p = self.profiles.get("molotovExplodeFlash");
         let fb_p = self.profiles.get("fireball");
-        let glass_life = range_sample(glass_p.and_then(|p| p.life), [2.2, 3.0], ev.seed).clamp(1.0, 4.0);
+        let glass_life =
+            range_sample(glass_p.and_then(|p| p.life), [2.2, 3.0], ev.seed).clamp(1.0, 4.0);
         let tau = std::f32::consts::TAU;
         for i in 0..12u32 {
             let s = ev.seed.wrapping_add(300 + i * 31);
@@ -320,10 +368,27 @@ impl CombatFxSystem {
             }
             self.debris_shards.push(DebrisShard {
                 pos: ev.position_world + Vec3::new(ang.cos() * 4.0, 5.0, ang.sin() * 4.0),
-                vel: Vec3::new(ang.cos() * spd, 55.0 + hash01(s ^ 5) * 95.0, ang.sin() * spd),
-                rot: Quat::from_euler(EulerRot::XYZ, hash01(s ^ 7) * tau, hash01(s ^ 9) * tau, hash01(s ^ 0x0B) * tau),
-                ang_vel: Vec3::new((hash01(s ^ 0x0D) - 0.5) * 20.0, (hash01(s ^ 0x0F) - 0.5) * 20.0, (hash01(s ^ 0x11) - 0.5) * 20.0),
-                scale: Vec3::new(1.5 + hash01(s ^ 0x13) * 1.8, 0.35 + hash01(s ^ 0x15) * 0.45, 1.2 + hash01(s ^ 0x17) * 1.5),
+                vel: Vec3::new(
+                    ang.cos() * spd,
+                    55.0 + hash01(s ^ 5) * 95.0,
+                    ang.sin() * spd,
+                ),
+                rot: Quat::from_euler(
+                    EulerRot::XYZ,
+                    hash01(s ^ 7) * tau,
+                    hash01(s ^ 9) * tau,
+                    hash01(s ^ 0x0B) * tau,
+                ),
+                ang_vel: Vec3::new(
+                    (hash01(s ^ 0x0D) - 0.5) * 20.0,
+                    (hash01(s ^ 0x0F) - 0.5) * 20.0,
+                    (hash01(s ^ 0x11) - 0.5) * 20.0,
+                ),
+                scale: Vec3::new(
+                    1.5 + hash01(s ^ 0x13) * 1.8,
+                    0.35 + hash01(s ^ 0x15) * 0.45,
+                    1.2 + hash01(s ^ 0x17) * 1.5,
+                ),
                 age: 0.0,
                 life: glass_life,
                 bounces: 0,
@@ -337,7 +402,8 @@ impl CombatFxSystem {
         let fl_rgb = profile_rgb(flash_p, [5.2, 2.2, 0.55], ev.seed ^ 0x12);
         self.particles.push(ActiveParticle {
             pos: ev.position_world + Vec3::Y * 10.0,
-            life: range_sample(flash_p.and_then(|p| p.life), [0.14, 0.22], ev.seed ^ 0x13).clamp(0.10, 0.40),
+            life: range_sample(flash_p.and_then(|p| p.life), [0.14, 0.22], ev.seed ^ 0x13)
+                .clamp(0.10, 0.40),
             size_start: fl0.clamp(18.0, 48.0),
             size_end: fl1.clamp(36.0, 96.0),
             color: [fl_rgb[0], fl_rgb[1], fl_rgb[2], 0.95],
@@ -353,10 +419,15 @@ impl CombatFxSystem {
             let rgb = profile_rgb(fb_p, [3.2, 1.25, 0.28], s ^ 2);
             self.particles.push(ActiveParticle {
                 pos: ev.position_world + Vec3::new(ang.cos() * 10.0, 8.0, ang.sin() * 10.0),
-                vel: Vec3::new(ang.cos() * 55.0, 48.0 + hash01(s ^ 3) * 45.0, ang.sin() * 55.0),
+                vel: Vec3::new(
+                    ang.cos() * 55.0,
+                    48.0 + hash01(s ^ 3) * 45.0,
+                    ang.sin() * 55.0,
+                ),
                 gravity: profile_gravity_y(fb_p, 10.0).clamp(-40.0, 120.0),
                 drag: profile_drag(fb_p, 2.4).clamp(0.5, 5.0),
-                life: range_sample(fb_p.and_then(|p| p.life), [0.34, 0.50], s ^ 5).clamp(0.20, 0.90),
+                life: range_sample(fb_p.and_then(|p| p.life), [0.34, 0.50], s ^ 5)
+                    .clamp(0.20, 0.90),
                 size_start: sz0.clamp(12.0, 32.0),
                 size_end: sz1.clamp(28.0, 72.0),
                 roll: hash01(s ^ 7) * std::f32::consts::TAU,
@@ -374,7 +445,11 @@ impl CombatFxSystem {
             let ang = hash01(s) * std::f32::consts::TAU;
             self.particles.push(ActiveParticle {
                 pos: ev.position_world + Vec3::new(ang.cos() * 12.0, 12.0, ang.sin() * 12.0),
-                vel: Vec3::new(ang.cos() * 34.0, 40.0 + hash01(s ^ 3) * 24.0, ang.sin() * 34.0),
+                vel: Vec3::new(
+                    ang.cos() * 34.0,
+                    40.0 + hash01(s ^ 3) * 24.0,
+                    ang.sin() * 34.0,
+                ),
                 gravity: -12.0,
                 drag: 1.8,
                 life: 0.95,
@@ -390,9 +465,14 @@ impl CombatFxSystem {
                 ..Default::default()
             });
         }
-        let (l_rgb, l_rad, l_int) =
-            profile_light(self.profiles.get("molotovLight"), [1.0, 0.48, 0.14], 280.0, 11.0);
+        let (l_rgb, l_rad, l_int) = profile_light(
+            self.profiles.get("molotovLight"),
+            [1.0, 0.48, 0.14],
+            280.0,
+            11.0,
+        );
         self.point_lights.push(DynamicPointLight {
+            inverse_square: false,
             center_world: ev.position_world + Vec3::Y * 14.0,
             color: l_rgb,
             radius: l_rad.clamp(160.0, 380.0),
@@ -436,10 +516,15 @@ impl CombatFxSystem {
             let rgb = profile_rgb(inc_p, [3.0, 2.15, 1.15], s ^ 2);
             self.particles.push(ActiveParticle {
                 pos: ev.position_world + Vec3::new(ang.cos() * 8.0, 8.0, ang.sin() * 8.0),
-                vel: Vec3::new(ang.cos() * 48.0, 42.0 + hash01(s ^ 3) * 40.0, ang.sin() * 48.0),
+                vel: Vec3::new(
+                    ang.cos() * 48.0,
+                    42.0 + hash01(s ^ 3) * 40.0,
+                    ang.sin() * 48.0,
+                ),
                 gravity: profile_gravity_y(inc_p, 12.0).clamp(-40.0, 120.0),
                 drag: profile_drag(inc_p, 2.5).clamp(0.5, 5.0),
-                life: range_sample(inc_p.and_then(|p| p.life), [0.30, 0.42], s ^ 5).clamp(0.18, 0.85),
+                life: range_sample(inc_p.and_then(|p| p.life), [0.30, 0.42], s ^ 5)
+                    .clamp(0.18, 0.85),
                 size_start: sz0.clamp(12.0, 28.0),
                 size_end: sz1.clamp(24.0, 64.0),
                 roll: hash01(s ^ 7) * std::f32::consts::TAU,
@@ -452,9 +537,14 @@ impl CombatFxSystem {
                 ..Default::default()
             });
         }
-        let (l_rgb, l_rad, l_int) =
-            profile_light(self.profiles.get("incendiaryLight"), [0.85, 0.93, 1.0], 260.0, 12.0);
+        let (l_rgb, l_rad, l_int) = profile_light(
+            self.profiles.get("incendiaryLight"),
+            [0.85, 0.93, 1.0],
+            260.0,
+            12.0,
+        );
         self.point_lights.push(DynamicPointLight {
+            inverse_square: false,
             center_world: ev.position_world + Vec3::Y * 14.0,
             color: l_rgb,
             radius: l_rad.clamp(160.0, 380.0),
@@ -471,10 +561,15 @@ impl CombatFxSystem {
             let (sz0, sz1) = profile_size_pair(smoke_p, [14.0, 20.0], 2.8, s ^ 1);
             self.particles.push(ActiveParticle {
                 pos: ev.position_world + Vec3::new(ang.cos() * 8.0, 6.0, ang.sin() * 8.0),
-                vel: Vec3::new(ang.cos() * 44.0, 24.0 + hash01(s ^ 3) * 20.0, ang.sin() * 44.0),
+                vel: Vec3::new(
+                    ang.cos() * 44.0,
+                    24.0 + hash01(s ^ 3) * 20.0,
+                    ang.sin() * 44.0,
+                ),
                 gravity: profile_gravity_y(smoke_p, 10.0).clamp(-30.0, 80.0),
                 drag: profile_drag(smoke_p, 2.4).clamp(0.5, 5.0),
-                life: range_sample(smoke_p.and_then(|p| p.life), [0.58, 0.80], s ^ 5).clamp(0.35, 1.40),
+                life: range_sample(smoke_p.and_then(|p| p.life), [0.58, 0.80], s ^ 5)
+                    .clamp(0.35, 1.40),
                 size_start: sz0.clamp(10.0, 32.0),
                 size_end: sz1.clamp(28.0, 72.0),
                 roll: hash01(s ^ 7) * std::f32::consts::TAU,

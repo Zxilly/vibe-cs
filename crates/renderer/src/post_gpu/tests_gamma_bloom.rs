@@ -21,7 +21,11 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
     let make_hdr = |label: &str, w: u32, h: u32| {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some(label),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -36,7 +40,11 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
     let fire_bloom_tex = make_hdr("test-fire-bloom-hdr", fw, fh);
     let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-gamma-depth"),
-        size: wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: rw,
+            height: rh,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -47,7 +55,11 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
     });
     let out_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-gamma-out"),
-        size: wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: rw,
+            height: rh,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -63,7 +75,9 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
     let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     let clear_color_depth = |color: wgpu::Color, fire: wgpu::Color| {
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let _p = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear-hdr"),
@@ -71,11 +85,17 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
                     view: &hdr_view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(color),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.5),
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
                 ..Default::default()
@@ -88,7 +108,10 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
                     view: &fire_view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(fire), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(fire),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 ..Default::default()
@@ -121,6 +144,7 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
         letterbox_enabled: false,
         dt_seconds: 0.016,
         reset_history: true,
+        exposure_pre_roll: 0,
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 0.0,
@@ -130,7 +154,9 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
                           inputs: &PostProcessInputs<'_>,
                           opts: &PostProcessOptions<'_>|
      -> [u8; 3] {
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         stack.execute_with_options(&mut enc, &gpu.queue, inputs, opts, &out_view);
         gpu.queue.submit(Some(enc.finish()));
         let px = readback_rgba8(&gpu, &out_tex, rw, rh);
@@ -140,19 +166,30 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
 
     // 1. P2-1: `full_screen_gamma` scales display output via `pow(display, gamma / 2.2)`.
     clear_color_depth(
-        wgpu::Color { r: 0.04, g: 0.04, b: 0.04, a: 1.0 },
+        wgpu::Color {
+            r: 0.04,
+            g: 0.04,
+            b: 0.04,
+            a: 1.0,
+        },
         wgpu::Color::BLACK,
     );
     let mid_default = run_center_rgb(&mut stack, &base_inputs, &PostProcessOptions::default());
     let mid_bright = run_center_rgb(
         &mut stack,
         &base_inputs,
-        &PostProcessOptions { full_screen_gamma: 1.2, ..PostProcessOptions::default() },
+        &PostProcessOptions {
+            full_screen_gamma: 1.2,
+            ..PostProcessOptions::default()
+        },
     );
     let mid_dark = run_center_rgb(
         &mut stack,
         &base_inputs,
-        &PostProcessOptions { full_screen_gamma: 3.4, ..PostProcessOptions::default() },
+        &PostProcessOptions {
+            full_screen_gamma: 3.4,
+            ..PostProcessOptions::default()
+        },
     );
     assert!(
         mid_bright[0] > mid_default[0] + 15 && mid_default[0] > mid_dark[0] + 15,
@@ -162,7 +199,12 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
     // 2. P1-13: Isolated smoke-occluded `fire_bloom_view` injects warm fire glow into a dark scene!
     clear_color_depth(
         wgpu::Color::BLACK,
-        wgpu::Color { r: 0.40, g: 0.14, b: 0.02, a: 1.0 },
+        wgpu::Color {
+            r: 0.40,
+            g: 0.14,
+            b: 0.02,
+            a: 1.0,
+        },
     );
     let no_fire = run_center_rgb(&mut stack, &base_inputs, &PostProcessOptions::default());
     let with_fire = run_center_rgb(
@@ -174,7 +216,11 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
             ..PostProcessOptions::default()
         },
     );
-    assert_eq!(no_fire, [0, 0, 0], "dark scene without fire bloom must be black");
+    assert_eq!(
+        no_fire,
+        [0, 0, 0],
+        "dark scene without fire bloom must be black"
+    );
     assert!(
         with_fire[0] > 80 && with_fire[0] > with_fire[1] && with_fire[1] > with_fire[2],
         "isolated fire_bloom_view must composite warm orange bloom glow, got {with_fire:?}"
@@ -182,7 +228,12 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
 
     // 3. P2-2: Verify `exposure_bias = 2.0` matches doubling scene HDR once (never squared by tone_range).
     clear_color_depth(
-        wgpu::Color { r: 0.12, g: 0.12, b: 0.12, a: 1.0 },
+        wgpu::Color {
+            r: 0.12,
+            g: 0.12,
+            b: 0.12,
+            a: 1.0,
+        },
         wgpu::Color::BLACK,
     );
     let biased_inputs = PostProcessInputs {
@@ -195,7 +246,12 @@ fn post_process_gamma_fire_bloom_and_single_exposure_bias_verify_on_vulkan() {
     let biased_rgb = run_center_rgb(&mut stack, &biased_inputs, &PostProcessOptions::default());
 
     clear_color_depth(
-        wgpu::Color { r: 0.24, g: 0.24, b: 0.24, a: 1.0 },
+        wgpu::Color {
+            r: 0.24,
+            g: 0.24,
+            b: 0.24,
+            a: 1.0,
+        },
         wgpu::Color::BLACK,
     );
     let doubled_hdr_rgb = run_center_rgb(&mut stack, &base_inputs, &PostProcessOptions::default());
@@ -226,11 +282,20 @@ fn fire_only_bloom_ignores_map_blur_mode_when_scene_bloom_is_off() {
     let map = map_blur_bloom();
     // Scene bloom on: the authored VPOST blend mode drives the composite.
     assert_eq!(effective_bloom_strengths(&map, true, true), (0.0, 0.0, 0.6));
-    assert_eq!(effective_bloom_strengths(&map, true, false), (0.0, 0.0, 0.6));
+    assert_eq!(
+        effective_bloom_strengths(&map, true, false),
+        (0.0, 0.0, 0.6)
+    );
     // Scene bloom off but fire/HE glow present: additive unit strength, no `1 - blur` scene dimming.
-    assert_eq!(effective_bloom_strengths(&map, false, true), (1.0, 0.0, 0.0));
+    assert_eq!(
+        effective_bloom_strengths(&map, false, true),
+        (1.0, 0.0, 0.0)
+    );
     // Nothing to bloom.
-    assert_eq!(effective_bloom_strengths(&map, false, false), (0.0, 0.0, 0.0));
+    assert_eq!(
+        effective_bloom_strengths(&map, false, false),
+        (0.0, 0.0, 0.0)
+    );
 }
 
 #[test]
@@ -240,7 +305,15 @@ fn karis_resolve_scrubs_fp16_overflow_and_nan_samples() {
     let resolve = |samples: &[[f32; 3]], scrub: bool| -> [f32; 3] {
         let (mut sum, mut wsum) = ([0.0f32; 3], 0.0f32);
         for s in samples {
-            let rgb = s.map(|c| if !scrub { c.max(0.0) } else if c.is_nan() { 0.0 } else { c.clamp(0.0, HALF_MAX) });
+            let rgb = s.map(|c| {
+                if !scrub {
+                    c.max(0.0)
+                } else if c.is_nan() {
+                    0.0
+                } else {
+                    c.clamp(0.0, HALF_MAX)
+                }
+            });
             let w = 1.0 / (1.0 + rgb[0] * LUMA[0] + rgb[1] * LUMA[1] + rgb[2] * LUMA[2]);
             for (acc, c) in sum.iter_mut().zip(rgb) {
                 *acc += c * w;
@@ -253,7 +326,10 @@ fn karis_resolve_scrubs_fp16_overflow_and_nan_samples() {
     // Old contract: `Inf * (1 / (1 + Inf)) = Inf * 0 = NaN` poisons the resolved pixel.
     assert!(resolve(&samples, false)[0].is_nan());
     let fixed = resolve(&samples, true);
-    assert!(fixed.iter().all(|c| c.is_finite() && *c >= 0.0), "{fixed:?}");
+    assert!(
+        fixed.iter().all(|c| c.is_finite() && *c >= 0.0),
+        "{fixed:?}"
+    );
     // The overflowed highlight is Karis-suppressed (~2.85) instead of dominating the pixel the way an
     // equal-weight box resolve would ((3 * 0.5 + 65504) / 4 ~= 16k).
     assert!(fixed[0] > 0.5 && fixed[0] < 4.0, "{fixed:?}");
@@ -281,7 +357,13 @@ fn five_level_bloom(start_value: Option<f32>) -> vibe_cs_source_assets::NativeBl
     vibe_cs_source_assets::NativeBloom {
         start_value,
         weights: [0.1, 0.2, 0.3, 0.4, 0.5],
-        tints: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 1.0, 0.0], [0.0, 1.0, 1.0]],
+        tints: [
+            [1.0, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 1.0],
+        ],
         ..map_blur_bloom()
     }
 }
@@ -313,20 +395,27 @@ fn five_mip_pyramid_applies_each_blur_weight_and_tint_exactly_once() {
         let want = weighted_tint(&b, level);
         assert_eq!(*got, [want[0], want[1], want[2]], "level {level}");
     }
-    let total: [f32; 3] = chain.iter().fold([0.0; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
+    let total: [f32; 3] = chain
+        .iter()
+        .fold([0.0; 3], |a, c| [a[0] + c[0], a[1] + c[1], a[2] + c[2]]);
     assert!((total[0] - (0.1 + 0.4)).abs() < 1e-6 && (total[1] - (0.2 + 0.4 + 0.5)).abs() < 1e-6);
     assert!((total[2] - (0.3 + 0.5)).abs() < 1e-6, "{total:?}");
 }
 
-
 #[test]
 fn valve_composite_and_bloom_wgsl_validate() {
-    for source in [include_str!("../shaders/post.wgsl"), include_str!("../shaders/bloom.wgsl"), include_str!("../shaders/exposure.wgsl")] {
+    for source in [
+        include_str!("../shaders/post.wgsl"),
+        include_str!("../shaders/bloom.wgsl"),
+        include_str!("../shaders/exposure.wgsl"),
+    ] {
         let module = wgpu::naga::front::wgsl::parse_str(source).expect("parse WGSL");
         wgpu::naga::valid::Validator::new(
             wgpu::naga::valid::ValidationFlags::all(),
             wgpu::naga::valid::Capabilities::empty(),
-        ).validate(&module).expect("validate WGSL");
+        )
+        .validate(&module)
+        .expect("validate WGSL");
     }
 }
 

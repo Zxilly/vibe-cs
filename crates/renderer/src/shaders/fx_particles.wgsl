@@ -33,7 +33,7 @@ struct SpriteVertex {
     // x = soft_depth_range (0 disables soft fade)
     // y = mode (0 = VPK sprite texture, 1 = procedural fallback radial glow when VPK absent)
     // z = lit_factor (0 = emissive/unlit, 1 = hemisphere+sun lit smoke/dust/blood)
-    // w = reserved
+    // w = isolated bloom overbright relative to the regular flash
     @location(3) params: vec4<f32>,
 };
 
@@ -77,6 +77,30 @@ fn linearize_depth(raw_d: f32, z_near: f32, z_far: f32) -> f32 {
     return (z_near * z_far) / denom;
 }
 
+// Screen particles live in clip space after the viewmodel, with no world depth fade.
+struct ScreenVertex {
+    @builtin(position) position: vec4f,
+    @location(0) uv: vec2f,
+    @location(1) color: vec4f,
+    @location(2) atlas: vec4f,
+}
+
+@vertex
+fn vs_screen(in: SpriteVertex) -> ScreenVertex {
+    return ScreenVertex(vec4f(in.pos, 1.), in.uv, in.color, in.params);
+}
+
+@fragment
+fn fs_screen(in: ScreenVertex) -> @location(0) vec4f {
+    let p = in.uv * 2. - 1.;
+    let uv = p * 0.75 + 0.5;
+    let sheet = textureSample(sprite_tex, fx_sampler, mix(in.atlas.xy, in.atlas.zw, clamp(uv, vec2f(0.), vec2f(1.))));
+    let flecks = sheet.a * (1. - smoothstep(0.88, 1., max(abs(p.x), abs(p.y)) * 1.5));
+    let glow = exp(-dot(p, p) * 5.) * (1. - smoothstep(0.75, 1., length(p)));
+    let strength = in.color.a * (0.14 * glow + 0.65 * flecks);
+    return vec4f(in.color.rgb * strength * 3., strength * 0.35);
+}
+
 @vertex
 fn vs_sprite(in: SpriteVertex) -> SpriteOut {
     var out: SpriteOut;
@@ -92,6 +116,19 @@ fn vs_sprite(in: SpriteVertex) -> SpriteOut {
 
 @fragment
 fn fs_sprite(in: SpriteOut) -> @location(0) vec4<f32> {
+    return shade_sprite(in, in.clip_pos.xy);
+}
+
+@fragment
+fn fs_world_bloom(in: SpriteOut) -> @location(0) vec4<f32> {
+    let full = textureDimensions(scene_depth, 0);
+    let quarter = max(full / 4u, vec2<u32>(1u));
+    let pixel = in.clip_pos.xy * vec2<f32>(full) / vec2<f32>(quarter);
+    let color = shade_sprite(in, pixel);
+    return vec4<f32>(color.rgb * in.params.w, color.a);
+}
+
+fn shade_sprite(in: SpriteOut, pixel: vec2<f32>) -> vec4<f32> {
     if (dot(in.world_pos, frame.clip_plane.xyz) + frame.clip_plane.w < 0.0) {
         discard;
     }
@@ -114,7 +151,7 @@ fn fs_sprite(in: SpriteOut) -> @location(0) vec4<f32> {
     var depth_fade: f32 = 1.0;
     if (frame.flags.x > 0.5 && in.params.x > 0.05) {
         let dims = vec2<i32>(textureDimensions(scene_depth, 0));
-        let pix = clamp(vec2<i32>(in.clip_pos.xy), vec2<i32>(0), dims - vec2<i32>(1));
+        let pix = clamp(vec2<i32>(pixel), vec2<i32>(0), dims - vec2<i32>(1));
         let raw_d = textureLoad(scene_depth, pix, 0);
         if (raw_d < 0.9999) {
             let z_near = max(frame.sun_dir.w, 0.5);

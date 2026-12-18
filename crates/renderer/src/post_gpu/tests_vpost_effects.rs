@@ -13,10 +13,18 @@ use crate::{
 
 const SIZE: u32 = 64;
 
-fn texture(gpu: &GpuContext, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+fn texture(
+    gpu: &GpuContext,
+    format: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("vpost-test"),
-        size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -47,7 +55,9 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
     let hdr_view = hdr.create_view(&wgpu::TextureViewDescriptor::default());
     let depth_view = depth.create_view(&wgpu::TextureViewDescriptor::default());
     let out_view = out.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("vpost-clear"),
@@ -56,13 +66,21 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.06, g: 0.06, b: 0.06, a: 1.0 }),
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.06,
+                        g: 0.06,
+                        b: 0.06,
+                        a: 1.0,
+                    }),
                     store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.5),
+                    store: wgpu::StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             ..Default::default()
@@ -92,13 +110,22 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
         letterbox_enabled: false,
         dt_seconds: 0.016,
         reset_history: true,
+        exposure_pre_roll: 0,
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 1.0,
     };
     let render = |stack: &mut PostProcessStack, inputs: &PostProcessInputs<'_>| {
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        stack.execute_with_options(&mut enc, &gpu.queue, inputs, &PostProcessOptions::default(), &out_view);
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        stack.execute_with_options(
+            &mut enc,
+            &gpu.queue,
+            inputs,
+            &PostProcessOptions::default(),
+            &out_view,
+        );
         gpu.queue.submit(Some(enc.finish()));
         readback_rgba8(&gpu, &out, SIZE, SIZE)
     };
@@ -107,7 +134,10 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
     let plain = render(&mut stack, &base);
     let grey = pixel(&plain, mid, mid);
     assert_eq!(pixel(&plain, 0, 0), grey);
-    assert!((40..=215).contains(&grey[0]), "mid-tone input expected, got {grey:?}");
+    assert!(
+        (40..=215).contains(&grey[0]),
+        "mid-tone input expected, got {grey:?}"
+    );
 
     // Static 0, dynamic 0. Use the resolved half-float input when comparing output codes.
     let tone = base.tonemap;
@@ -120,9 +150,16 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
         - tone.toe_num / tone.toe_den)
         * tone.gain;
     let expected = (linear.powf(0.416_666_66) * 1.055 - 0.055) * 255.0;
-    assert!((f32::from(grey[0]) - expected).abs() <= 1.0, "{grey:?} vs {expected}");
+    assert!(
+        (f32::from(grey[0]) - expected).abs() <= 1.0,
+        "{grey:?} vs {expected}"
+    );
 
-    if gpu.device.features().contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE) {
+    if gpu
+        .device
+        .features()
+        .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
+    {
         // Constant channels make both random offsets immaterial. The two extremes
         // must straddle green, even with exposure applied before compression.
         let noise = vibe_cs_source_assets::NativeMip {
@@ -130,21 +167,34 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
             height: 256,
             data: [0, 128, 255, 0].repeat(256 * 256),
         };
-        stack.set_resolve_noise(&gpu, Some(&noise));
+        let noise_view = crate::gpu::upload_blue_noise(&gpu, Some(&noise));
+        stack.set_resolve_noise(&gpu, Some(&noise_view));
         let mut biased = PostProcessInputs { ..base };
         biased.quality.exposure_bias = 2.0;
         let rgb = pixel(&render(&mut stack, &biased), mid, mid);
         assert!(rgb[0] < rgb[1] && rgb[1] < rgb[2], "{rgb:?}");
-        let msaa = PostProcessInputs { depth_multisampled: true, ..biased };
+        let msaa = PostProcessInputs {
+            depth_multisampled: true,
+            ..biased
+        };
         let reference = pixel(&render(&mut stack, &msaa), mid, mid);
         assert_eq!(reference, [reference[0]; 3]);
-        assert!(reference[1].abs_diff(rgb[1]) <= 1, "{reference:?} vs {rgb:?}");
+        assert!(
+            reference[1].abs_diff(rgb[1]) <= 1,
+            "{reference:?} vs {rgb:?}"
+        );
         biased.quality.fsr_sharpness = 0.2;
         let sharpened = pixel(&render(&mut stack, &biased), mid, mid);
-        assert!(sharpened[1].abs_diff(rgb[1]) <= 1, "{sharpened:?} vs {rgb:?}");
+        assert!(
+            sharpened[1].abs_diff(rgb[1]) <= 1,
+            "{sharpened:?} vs {rgb:?}"
+        );
 
         // Change the reset midpoint on successive frames to exercise both history bindings.
-        let mut auto = PostProcessInputs { exposure: sample_exposure(true), ..base };
+        let mut auto = PostProcessInputs {
+            exposure: sample_exposure(true),
+            ..base
+        };
         for maximum in [3.75, 0.75] {
             auto.exposure.max = maximum;
             let adapted = pixel(&render(&mut stack, &auto), mid, mid);
@@ -164,11 +214,20 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
     data[7 * 4..7 * 4 + 3].copy_from_slice(&[255, 255, 255]);
     stack.upload_lut(&gpu, Some(&NativeColorLut { size: 2, data }));
     let bypass = render(&mut stack, &base);
-    let graded = render(&mut stack, &PostProcessInputs { color_correction_default_weight: 0.0, ..base });
+    let graded = render(
+        &mut stack,
+        &PostProcessInputs {
+            color_correction_default_weight: 0.0,
+            ..base
+        },
+    );
     let before = pixel(&bypass, mid, mid);
     let after = pixel(&graded, mid, mid);
     let trilinear = (f32::from(before[0]) / 255.0).powi(3) * 255.0;
-    assert!((f32::from(after[0]) - trilinear).abs() <= 2.0, "{after:?} vs {trilinear}");
+    assert!(
+        (f32::from(after[0]) - trilinear).abs() <= 2.0,
+        "{after:?} vs {trilinear}"
+    );
     assert!(after[0].abs_diff(after[1]) <= 1 && after[1].abs_diff(after[2]) <= 1);
 }
 
@@ -190,11 +249,20 @@ fn lut_color_range_maps_to_identity_lattice() {
         for step in 0..=20_u8 {
             let c = f32::from(step) / 20.0;
             let lattice = (c * scale + offset) * n - 0.5;
-            assert!((lattice - c * (n - 1.0)).abs() < 1e-4, "N {size}, c {c}: {lattice}");
+            assert!(
+                (lattice - c * (n - 1.0)).abs() < 1e-4,
+                "N {size}, c {c}: {lattice}"
+            );
             let identity = lattice / (n - 1.0);
-            assert!((identity - c).abs() < 1e-5, "identity LUT must return {c}, got {identity}");
+            assert!(
+                (identity - c).abs() < 1e-5,
+                "identity LUT must return {c}, got {identity}"
+            );
         }
     }
     let wgsl = include_str!("../shaders/post.wgsl");
-    assert!(wgsl.contains("* comp.lut_info.x + vec3<f32>(comp.lut_info.y)"), "lut range uniforms must be live");
+    assert!(
+        wgsl.contains("* comp.lut_info.x + vec3<f32>(comp.lut_info.y)"),
+        "lut range uniforms must be live"
+    );
 }

@@ -13,49 +13,178 @@ mod tests;
 pub(crate) const PARTICLE_GRAPHS: &[(&str, &str)] = &[
     ("flash", "particles/explosions_fx/explosion_flashbang"),
     ("heFlare", "particles/explosions_fx/explosion_hegrenade"),
-    ("heBriefFlare", "particles/explosions_fx/explosion_hegrenade_brief"),
-    ("heLens", "particles/explosions_fx/explosion_hegrenade_flash_ana"),
-    ("heCore", "particles/explosions_fx/explosion_hegrenade_smoke_core"),
-    ("heGround", "particles/explosions_fx/explosion_hegrenade_smoke_ground"),
-    ("fireball", "particles/inferno_fx/molotov_explosion_child_fireball2"),
-    ("incendiaryFlame", "particles/inferno_fx/incendiary_child_flame01a"),
-    ("incendiaryGas", "particles/inferno_fx/incendiary_child_flame03a"),
+    (
+        "heBriefFlare",
+        "particles/explosions_fx/explosion_hegrenade_brief",
+    ),
+    (
+        "heLens",
+        "particles/explosions_fx/explosion_hegrenade_flash_ana",
+    ),
+    (
+        "heCore",
+        "particles/explosions_fx/explosion_hegrenade_smoke_core",
+    ),
+    (
+        "heGround",
+        "particles/explosions_fx/explosion_hegrenade_smoke_ground",
+    ),
+    (
+        "fireball",
+        "particles/inferno_fx/molotov_explosion_child_fireball2",
+    ),
+    (
+        "incendiaryFlame",
+        "particles/inferno_fx/incendiary_child_flame01a",
+    ),
+    (
+        "incendiaryGas",
+        "particles/inferno_fx/incendiary_child_flame03a",
+    ),
     ("molotovWarm", "particles/inferno_fx/molotov_child_flame01a"),
     ("molotovGas", "particles/inferno_fx/molotov_child_flame03a"),
-    ("muzzleRifle", "particles/unified_weapon_fx/uweapon_muzflsh_ak47_primaryflash"),
-    ("muzzleAlternate", "particles/unified_weapon_fx/uweapon_muzflsh_ak47_primaryflash_alt"),
-    ("muzzleSniper", "particles/unified_weapon_fx/uweapon_muzflsh_awp_primaryflash"),
-    ("muzzlePistol", "particles/unified_weapon_fx/uweapon_muzzleflash_pist_fire"),
-    ("muzzleSmoke", "particles/unified_weapon_fx/uweapon_muzflsh_gen_smoke"),
-    ("muzzleCore", "particles/unified_weapon_fx/uweapon_muzflsh_ak47_compensator_flash"),
-    ("muzzleSpark", "particles/unified_weapon_fx/uweapon_muzflsh_gen_spark"),
-    ("tracerRifle", "particles/weapons/cs_weapon_fx/weapon_tracers_assrifle"),
-    ("tracerPistol", "particles/weapons/cs_weapon_fx/weapon_tracers_pistol"),
-    ("tracerSniper", "particles/weapons/cs_weapon_fx/weapon_tracers_rifle"),
-    ("impactConcrete", "particles/impact_fx/impact_concrete_child_smoke"),
-    ("molotovFpFire", "particles/weapons/cs_weapon_fx/weapon_molotov_fp_fire"),
-    ("molotovFpGlow", "particles/weapons/cs_weapon_fx/weapon_molotov_fp_glow"),
-    ("molotovThrown", "particles/weapons/cs_weapon_fx/weapon_molotov_thrown_child1"),
-    ("molotovThrownGlow", "particles/weapons/cs_weapon_fx/weapon_molotov_thrown_glow"),
-    ("molotovExplodeFlash", "particles/inferno_fx/molotov_explosion_child_flash"),
-    ("molotovBrokenGlass", "particles/impact_fx/molotov_broken_glass"),
-    ("incendiarySparks", "particles/inferno_fx/incendiary_groundfire_fillsparks"),
-    ("smokeInit", "particles/explosions_fx/explosion_smokegrenade_init"),
-    ("heLight", "particles/explosions_fx/explosion_hegrenade_light"),
+    (
+        "muzzleRifle",
+        "particles/unified_weapon_fx/uweapon_muzflsh_ak47_primaryflash",
+    ),
+    (
+        "muzzleAlternate",
+        "particles/unified_weapon_fx/uweapon_muzflsh_ak47_primaryflash_alt",
+    ),
+    (
+        "muzzleSniper",
+        "particles/unified_weapon_fx/uweapon_muzflsh_awp_primaryflash",
+    ),
+    (
+        "muzzlePistol",
+        "particles/unified_weapon_fx/uweapon_muzzleflash_pist_fire",
+    ),
+    (
+        "muzzleLight",
+        "particles/unified_weapon_fx/uweapon_muzflsh_fakelight",
+    ),
+    (
+        "muzzleSmoke",
+        "particles/unified_weapon_fx/uweapon_muzflsh_gen_smoke",
+    ),
+    (
+        "muzzleCore",
+        "particles/unified_weapon_fx/uweapon_muzflsh_ak47_compensator_flash",
+    ),
+    (
+        "muzzleSpark",
+        "particles/unified_weapon_fx/uweapon_muzflsh_gen_spark",
+    ),
+    (
+        "tracerRifle",
+        "particles/weapons/cs_weapon_fx/weapon_tracers_assrifle",
+    ),
+    (
+        "tracerPistol",
+        "particles/weapons/cs_weapon_fx/weapon_tracers_pistol",
+    ),
+    (
+        "tracerSniper",
+        "particles/weapons/cs_weapon_fx/weapon_tracers_rifle",
+    ),
+    (
+        "impactConcrete",
+        "particles/impact_fx/impact_concrete_child_smoke",
+    ),
+    (
+        "molotovFpFire",
+        "particles/weapons/cs_weapon_fx/weapon_molotov_fp_fire",
+    ),
+    (
+        "molotovFpGlow",
+        "particles/weapons/cs_weapon_fx/weapon_molotov_fp_glow",
+    ),
+    (
+        "molotovThrown",
+        "particles/weapons/cs_weapon_fx/weapon_molotov_thrown_child1",
+    ),
+    (
+        "molotovThrownGlow",
+        "particles/weapons/cs_weapon_fx/weapon_molotov_thrown_glow",
+    ),
+    (
+        "molotovExplodeFlash",
+        "particles/inferno_fx/molotov_explosion_child_flash",
+    ),
+    (
+        "molotovBrokenGlass",
+        "particles/impact_fx/molotov_broken_glass",
+    ),
+    (
+        "incendiarySparks",
+        "particles/inferno_fx/incendiary_groundfire_fillsparks",
+    ),
+    (
+        "smokeInit",
+        "particles/explosions_fx/explosion_smokegrenade_init",
+    ),
+    (
+        "heLight",
+        "particles/explosions_fx/explosion_hegrenade_light",
+    ),
     ("c4Light", "particles/explosions_fx/explosion_c4_light"),
-    ("molotovLight", "particles/inferno_fx/molotov_groundfire_lighting"),
-    ("incendiaryLight", "particles/inferno_fx/incendiary_groundfire_lighting"),
+    (
+        "molotovLight",
+        "particles/inferno_fx/molotov_groundfire_lighting",
+    ),
+    (
+        "incendiaryLight",
+        "particles/inferno_fx/incendiary_groundfire_lighting",
+    ),
     // Wave 4B: `explosion_hegrenade_brief` / groundfire / impact / blood child systems.
-    ("heBriefDebris", "particles/explosions_fx/explosion_hegrenade_brief_debris"),
-    ("heBriefEmbers", "particles/explosions_fx/explosion_hegrenade_brief_embers"),
-    ("heBriefSmokeBlasts", "particles/explosions_fx/explosion_hegrenade_brief_smoke_blasts"),
-    ("heBriefSmokeGround", "particles/explosions_fx/explosion_hegrenade_brief_smoke_ground"),
-    ("molotovEmbers", "particles/inferno_fx/molotov_groundfire_child_embers"),
-    ("molotovBase", "particles/inferno_fx/molotov_groundfire_child_base"),
-    ("molotovEndSmoke", "particles/inferno_fx/molotov_groundfire_endcap_groundsmoke"),
-    ("incendiaryNapalm", "particles/inferno_fx/incendiary_groundfire_filler_napalm"),
-    ("impactGlassBits", "particles/impact_fx/impact_glass_child_bits"),
-    ("impactConcreteBase", "particles/impact_fx/impact_concrete_child_base"),
+    (
+        "heBriefDebris",
+        "particles/explosions_fx/explosion_hegrenade_brief_debris",
+    ),
+    (
+        "heBriefEmbers",
+        "particles/explosions_fx/explosion_hegrenade_brief_embers",
+    ),
+    (
+        "heBriefSmokeBlasts",
+        "particles/explosions_fx/explosion_hegrenade_brief_smoke_blasts",
+    ),
+    (
+        "heBriefSmokeGround",
+        "particles/explosions_fx/explosion_hegrenade_brief_smoke_ground",
+    ),
+    (
+        "molotovEmbers",
+        "particles/inferno_fx/molotov_groundfire_child_embers",
+    ),
+    (
+        "molotovBase",
+        "particles/inferno_fx/molotov_groundfire_child_base",
+    ),
+    (
+        "molotovEndSmoke",
+        "particles/inferno_fx/molotov_groundfire_endcap_groundsmoke",
+    ),
+    (
+        "incendiaryNapalm",
+        "particles/inferno_fx/incendiary_groundfire_filler_napalm",
+    ),
+    (
+        "impactGlassBits",
+        "particles/impact_fx/impact_glass_child_bits",
+    ),
+    (
+        "impactConcreteBase",
+        "particles/impact_fx/impact_concrete_child_base",
+    ),
+    (
+        "screenHitFront",
+        "particles/blood_impact/blood_impact_localfrontenemy_splatter_lft",
+    ),
+    (
+        "screenHitRear",
+        "particles/blood_impact/blood_impact_localrearhit_splatter",
+    ),
     ("bloodDrops", "particles/blood_impact/blood_impact_drops1"),
 ];
 
@@ -88,7 +217,18 @@ pub struct ParticleProfile {
     pub color_fade: Option<ParticleVector>,
     pub color_fade_window: Option<ParticleRange>,
     pub radius_curve: Option<ParticleCurve>,
+    /// Control point scaling and normalized-age opacity for screen-space hits.
+    pub damage_radius: Option<ParticleCurve>,
+    pub damage_lifetime: Option<ParticleCurve>,
+    pub opacity_curve: Option<ParticleCurve>,
+    /// Per-burst multiplier of the particle's normalized index (attribute 18).
+    pub collection_scale: Option<ParticleRange>,
     pub frame_curve: Option<ParticleCurve>,
+    /// Manual sprite frame (field 38) initialized from a normalized random
+    /// value or burst coordinate, then advanced by a per-second ramp.
+    pub frame_remap: Option<ParticleRange>,
+    pub frame_random: Option<ParticleRange>,
+    pub frame_ramp: Option<f32>,
     pub life_curve: Option<ParticleRange>,
     pub radius_scale: Option<f32>,
     /// `[start_scale, end_scale, bias]` from `C_OP_InterpolateRadius`.
@@ -97,6 +237,7 @@ pub struct ParticleProfile {
     pub drag: Option<f32>,
     pub velocity: Option<[ParticleVector; 2]>,
     pub offset: Option<[ParticleVector; 2]>,
+    pub local_offset: Option<[ParticleVector; 2]>,
     pub fade_out: Option<ParticleRange>,
     pub fade_out_absolute: bool,
     pub birth_times: Vec<f32>,
@@ -106,12 +247,14 @@ pub struct ParticleProfile {
     pub overbright: Option<f32>,
     pub bloom_overbright: Option<f32>,
     pub render_tint: Option<ParticleVector>,
+    /// Projected sprite diameter as a fraction of the viewport height.
+    pub fade_size: Option<ParticleRange>,
     pub distance_alpha: Option<DistanceAlpha>,
-    /// Deferred/omni2 particle light radius scale (`C_OP_RenderDeferredLight` / `C_OP_RenderOmni2Light`).
+    /// Particle light radius scale (`C_OP_RenderDeferredLight` / `C_OP_RenderOmni2Light`).
     pub light_radius_scale: Option<f32>,
-    /// Deferred/omni2 particle light color (`m_vecColorScale` or `m_ColorScale`, 0..255 or 0..1).
+    /// Particle light color (`m_vecColorScale` or `m_ColorScale`, 0..255 or 0..1).
     pub light_color: Option<ParticleVector>,
-    /// Deferred/omni2 particle light brightness (`m_flBrightness` / `m_flAlphaScale`).
+    /// Particle light brightness (`m_flBrightness` / `m_flAlphaScale`).
     pub light_intensity: Option<f32>,
     /// Particle budget / burst size (`m_nMaxParticles`).
     #[serde(default)]
@@ -143,12 +286,13 @@ impl ParticleProfiles {
         let mut profiles = BTreeMap::new();
         for &(id, resource) in PARTICLE_GRAPHS {
             let bytes = package.read(&format!("{resource}.vpcf_c"))?;
-            let graph = decode_kv3(Resource::parse(&bytes)?.required(*b"DATA")?.data).map_err(
-                |error| SourceAssetError::InvalidResource {
-                    offset: 0,
-                    message: format!("{resource}: {error}"),
-                },
-            )?;
+            let graph =
+                decode_kv3(Resource::parse(&bytes)?.required(*b"DATA")?.data).map_err(|error| {
+                    SourceAssetError::InvalidResource {
+                        offset: 0,
+                        message: format!("{resource}: {error}"),
+                    }
+                })?;
             profiles.insert(id.to_owned(), ParticleProfile::from_kv3(id, &graph));
         }
         let profiles = Self(profiles);
@@ -185,7 +329,7 @@ impl ParticleProfile {
         let light_renderer = renderers.iter().find(|op| {
             matches!(
                 class(op),
-                "C_OP_RenderDeferredLight" | "C_OP_RenderOmni2Light"
+                "C_OP_RenderDeferredLight" | "C_OP_RenderOmni2Light" | "C_OP_RenderStandardLight"
             ) && !flag(op, "m_bDisableOperator")
         });
         let field = |index| {
@@ -202,6 +346,21 @@ impl ParticleProfile {
                 .filter_map(|op| op.get("m_InputValue"))
         };
         let authored_range = |index| field(index).find_map(float_range);
+        let damage_scale = |index| {
+            field(index).find_map(|value| {
+                (value.get("m_nType")?.string().ok()? == "PF_TYPE_CONTROL_POINT_COMPONENT")
+                    .then(|| curve(value))
+                    .flatten()
+            })
+        };
+        let animated_curve = |index| {
+            operators
+                .iter()
+                .filter(|op| {
+                    class(op) == "C_OP_SetFloat" && number(op, "m_nOutputField") == Some(index)
+                })
+                .find_map(|op| op.get("m_InputValue").and_then(curve))
+        };
         let growth = operator(operators, "C_OP_InterpolateRadius").map(|op| {
             [
                 number(op, "m_flStartScale").unwrap_or(1.0),
@@ -262,12 +421,38 @@ impl ParticleProfile {
                 ]
             }),
             radius_curve: field(3).find_map(curve),
-            frame_curve: operators
-                .iter()
-                .filter(|op| {
-                    class(op) == "C_OP_SetFloat" && number(op, "m_nOutputField") == Some(38.0)
-                })
-                .find_map(|op| op.get("m_InputValue").and_then(curve)),
+            damage_radius: damage_scale(3),
+            damage_lifetime: damage_scale(1),
+            opacity_curve: animated_curve(39.),
+            collection_scale: initializers.iter().find_map(|op| {
+                if class(op) != "C_INIT_InitFloatCollection"
+                    || op.get("m_nOutputField")?.integer().ok()? != 18
+                {
+                    return None;
+                }
+                float_range(op.get("m_InputValue")?)
+            }),
+            frame_remap: field(38).find_map(|value| {
+                if value.get("m_nMapType")?.string().ok()? != "PF_MAP_TYPE_REMAP" {
+                    return None;
+                }
+                pair(value, "m_flOutput0", "m_flOutput1")
+            }),
+            frame_random: field(38).find_map(|value| {
+                if value.get("m_nType")?.string().ok()? != "PF_TYPE_RANDOM_UNIFORM" {
+                    return None;
+                }
+                float_range(value)
+            }),
+            frame_ramp: operators.iter().find_map(|op| {
+                if class(op) != "C_OP_RampScalarLinearSimple"
+                    || op.get("m_nField")?.integer().ok()? != 38
+                {
+                    return None;
+                }
+                number(op, "m_Rate")
+            }),
+            frame_curve: animated_curve(38.),
             life_curve: field(1).find_map(|value| {
                 (value.get("m_nType")?.string().ok()? == "PF_TYPE_COLLECTION_AGE")
                     .then(|| pair(value, "m_flOutput0", "m_flOutput1"))
@@ -289,6 +474,9 @@ impl ParticleProfile {
                     .or(sphere_velocity)
             },
             offset,
+            local_offset: operator(initializers, "C_INIT_PositionOffset")
+                .filter(|op| flag(op, "m_bLocalCoords"))
+                .and_then(|op| vectors(op, "m_OffsetMin", "m_OffsetMax")),
             fade_out: fade_out
                 .and_then(|op| pair(op, "m_flFadeOutTimeMin", "m_flFadeOutTimeMax"))
                 .or_else(|| {
@@ -330,8 +518,11 @@ impl ParticleProfile {
                     })
                 })
                 .flatten(),
+            fade_size: renderer.and_then(|op| pair(op, "m_flStartFadeSize", "m_flEndFadeSize")),
             light_radius_scale: light_renderer.and_then(|op| {
-                number(op, "m_flRadiusScale").or_else(|| number(op, "m_flLightRange"))
+                number(op, "m_flRadiusMultiplier")
+                    .or_else(|| number(op, "m_flRadiusScale"))
+                    .or_else(|| number(op, "m_flLightRange"))
             }),
             light_color: light_renderer.and_then(|op| {
                 op.get("m_vecColorScale")
@@ -339,7 +530,9 @@ impl ParticleProfile {
                     .or_else(|| op.get("m_ColorScale").and_then(vector))
             }),
             light_intensity: light_renderer.and_then(|op| {
-                number(op, "m_flBrightness").or_else(|| number(op, "m_flAlphaScale"))
+                number(op, "m_flIntensity")
+                    .or_else(|| number(op, "m_flBrightness"))
+                    .or_else(|| number(op, "m_flAlphaScale"))
             }),
             max_particles: graph
                 .get("m_nMaxParticles")

@@ -25,10 +25,43 @@ pub(crate) struct SaoInputs<'a> {
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct SaoUniforms {
-    depth_proj: [f32; 4],
-    view_ray: [f32; 4],
-    viewport: [f32; 4],
+pub(super) struct SaoUniforms {
+    pub(super) depth_proj: [f32; 4],
+    pub(super) view_ray: [f32; 4],
+    pub(super) viewport: [f32; 4],
+}
+
+/// Packs the `ssao_scalable_ambient_obscurance` inputs for `sao.wgsl`.
+///
+/// scenesystem.dll 0x1822df..0x1825c8 binds `ScreenWidth` (viewport +0xc), `ScreenHeight`
+/// (+0x10), the projection terms and `ProjScale = ScreenWidth / tan(fov * 0.5 * pi / 180)`.
+/// The compiled VFX expressions then build `g_vProjInfo` from those terms and
+/// `g_vRadiusConsts.w = ProjScale * Radius`. The camera FOV field read there is not decoded, so
+/// its meaning is empirical: desktop A/B against native frames matched best with the vertical FOV
+/// our projection is built from, over the horizontal or 4:3 FOV. That makes `ProjScale` equal
+/// `viewport width / tan(fov_y / 2)` = `viewport width * p[1][1]`.
+pub(super) fn sao_uniforms(
+    projection: Mat4,
+    z_near: f32,
+    z_far: f32,
+    viewport: [u32; 4],
+) -> SaoUniforms {
+    let p = projection.to_cols_array_2d();
+    SaoUniforms {
+        depth_proj: [
+            z_near,
+            1.0 - z_near / z_far,
+            viewport[2] as f32 * p[1][1],
+            0.0,
+        ],
+        view_ray: [
+            1.0 / p[0][0],
+            1.0 / p[1][1],
+            p[2][0] / p[0][0],
+            p[2][1] / p[1][1],
+        ],
+        viewport: viewport.map(|value| value as f32),
+    }
 }
 
 #[derive(Default)]
@@ -145,23 +178,12 @@ impl PostProcessStack {
         } else {
             targets.proxy = None;
         }
-        let p = inputs.projection.to_cols_array_2d();
-        let uniforms = SaoUniforms {
-            depth_proj: [
-                inputs.z_near,
-                1.0 - inputs.z_near / inputs.z_far,
-                // scenesystem.dll 0x182596..0x1825c8: viewport height / tan(fov/2).
-                inputs.viewport[3] as f32 * p[1][1],
-                0.0,
-            ],
-            view_ray: [
-                1.0 / p[0][0],
-                1.0 / p[1][1],
-                p[2][0] / p[0][0],
-                p[2][1] / p[1][1],
-            ],
-            viewport: inputs.viewport.map(|value| value as f32),
-        };
+        let uniforms = sao_uniforms(
+            inputs.projection,
+            inputs.z_near,
+            inputs.z_far,
+            inputs.viewport,
+        );
         queue.write_buffer(&targets.uniforms, 0, bytemuck::bytes_of(&uniforms));
     }
 

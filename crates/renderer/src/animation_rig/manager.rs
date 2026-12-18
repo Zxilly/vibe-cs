@@ -11,7 +11,7 @@ use super::math::{
     PoseBlendState, angle_delta_deg, compose_skeleton, gait_stride, smoothstep,
     update_action_and_blend, wrap_deg,
 };
-use super::pose_eval::evaluate_animgraph_pose;
+use super::pose_eval::{evaluate_animgraph_pose, recorded_aim};
 use super::{
     ActiveWeaponTracks, AnimRig, BODY_YAW_MAX_LEAD_DEG, BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC,
     BODY_YAW_STANDING_DEADZONE_DEG, BODY_YAW_STANDING_FOLLOW_DEG_PER_SEC,
@@ -182,6 +182,7 @@ impl PlayerAnimManager {
             None,
             None,
             None,
+            None,
             &mut tracks,
         );
         local
@@ -249,7 +250,15 @@ impl PlayerAnimManager {
         let yaw_diff = angle_delta_deg(state.body_yaw_deg, input.yaw);
         let mut turn_action: Option<PlayerActionKind> = None;
 
-        if horiz_speed >= MOVE_START_SPEED {
+        if input.recorded_pose.is_some() {
+            // AimCS records the eye-to-body yaw difference. Reconstruct the
+            // planted body's facing directly, independently of seek history.
+            let yaw = input
+                .recorded_pose
+                .and_then(recorded_aim)
+                .map_or(0.0, |aim| aim.yaw);
+            state.body_yaw_deg = wrap_deg(input.yaw - yaw);
+        } else if horiz_speed >= MOVE_START_SPEED {
             let max_step = BODY_YAW_MOVING_FOLLOW_DEG_PER_SEC * dt_clamped;
             let step = yaw_diff.clamp(-max_step, max_step);
             state.body_yaw_deg = wrap_deg(state.body_yaw_deg + step);
@@ -273,7 +282,7 @@ impl PlayerAnimManager {
         }
         // Clamp residual torso lead to CS2's 55-degree limit.
         let lead = angle_delta_deg(state.body_yaw_deg, input.yaw);
-        if lead.abs() > BODY_YAW_MAX_LEAD_DEG {
+        if input.recorded_pose.is_none() && lead.abs() > BODY_YAW_MAX_LEAD_DEG {
             state.body_yaw_deg = wrap_deg(input.yaw - lead.signum() * BODY_YAW_MAX_LEAD_DEG);
         }
 
@@ -371,12 +380,17 @@ impl PlayerAnimManager {
             input.yaw,
             input.pitch,
             state.gait_cycles,
+            input.recorded_pose,
             action_sample,
             input.weapon_action.as_ref(),
             input.flinch,
             &mut weapon_tracks,
         );
-        if input.alive && state.pose_blend.apply(dt_clamped, &mut local_bones) {
+        // The packet already contains transitions. Blending again against the
+        // previous rendered frame would give a different pose after a seek.
+        if input.recorded_pose.is_some() {
+            state.pose_blend.clear();
+        } else if input.alive && state.pose_blend.apply(dt_clamped, &mut local_bones) {
             world_bones = compose_skeleton(&rig.world_skeleton().parents, &local_bones);
         }
 

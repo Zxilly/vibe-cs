@@ -80,6 +80,7 @@ fn real_fire_serpent_projects_five_recorded_stickers() {
             Some(crate::NametagText::new("FalleN")),
             Some(crate::CharmSpec {
                 id: 10,
+                sticker_id: None,
                 seed: 0,
                 anchor: Some(anchor),
             }),
@@ -114,7 +115,14 @@ fn real_ak47_emits_holo_glitter_and_foil_mask() {
             .iter()
             .find_map(|(&id, path)| (path == name).then_some(id))
             .unwrap_or_else(|| panic!("missing installed sticker {name}"));
-        slots[slot] = Some(StickerSlotSpec::from_raw_bits(id, 0, [0, 0], 0, 0, 0));
+        slots[slot] = Some(StickerSlotSpec::from_raw_bits(
+            id,
+            u32::try_from(slot).unwrap(),
+            [0, 0],
+            0,
+            0,
+            0,
+        ));
     }
     let model = store
         .load_native_weapon(
@@ -201,4 +209,43 @@ fn real_ak47_projects_native_sticker_finishes_and_scratches() {
             marked.textures[marked_texture].mips[0].data,
         );
     }
+}
+
+#[test]
+#[ignore = "requires VIBE_CS2_INSTALL"]
+fn recorded_ak_uses_all_schema_anchors_and_the_case_uses_its_own_sticker() {
+    let store = crate::Cs2AssetStore::open(std::env::var_os("VIBE_CS2_INSTALL").unwrap()).unwrap();
+    // Inferno tick 78742, four identical decals, no custom anchor overrides.
+    // The former [3, 2, 0, 1] values were stale entries past the live count.
+    let slots = [
+        Some(StickerSlotSpec::from_raw_bits(60, 0, [0, 0], 0, 0, 0)),
+        Some(StickerSlotSpec::from_raw_bits(60, 1, [0, 0], 0, 0, 0)),
+        Some(StickerSlotSpec::from_raw_bits(60, 2, [0, 0], 0, 0, 0)),
+        Some(StickerSlotSpec::from_raw_bits(60, 3, [0, 0], 0, 0, 0)),
+        None,
+    ];
+    super::super::with_source(&store, |source| {
+        let path = "weapons/models/ak47/weapon_rif_ak47.vmdl";
+        let model = super::super::read_model(source, path)?;
+        let meshes = super::super::weapon_body(&model, Some(true));
+        let stickers = Sticker::read(source, &source.read(path)?, &meshes, slots, 256)?;
+        assert_eq!(stickers.len(), 4);
+        for (i, a) in stickers.iter().enumerate() {
+            for b in &stickers[..i] {
+                assert!((a.offset[0] - b.offset[0]).hypot(a.offset[1] - b.offset[1]) > 0.02);
+            }
+        }
+        let model = super::super::read_model(source, &source.schema()?.charms[&37])?;
+        let meshes = model.meshes.iter().filter(|m| m.shown).collect::<Vec<_>>();
+        let case =
+            super::super::loader::assemble_accessory(source, &model, &meshes, 256, Some(1771))?;
+        let decorated = case
+            .materials
+            .iter()
+            .filter(|m| !m.sticker_finishes.is_empty())
+            .count();
+        assert_eq!(decorated, 1, "one holographic sticker inside the case");
+        Ok(())
+    })
+    .unwrap();
 }

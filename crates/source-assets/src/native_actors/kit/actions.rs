@@ -11,7 +11,9 @@ use crate::{
         Source,
         items::{DeltaClips, WORLD, bind_viewmodel_actions, world_action_paths},
         kit_invalid, nm,
-        types::{NativeDirection, NativeMotion, NativePoseClass, NativeWeaponEntry, NativeWeaponReload},
+        types::{
+            NativeDirection, NativeMotion, NativePoseClass, NativeWeaponEntry, NativeWeaponReload,
+        },
     },
 };
 
@@ -202,6 +204,20 @@ pub(super) fn extend_actions(
         else {
             continue;
         };
+        // The movement graph also samples direction changes and airborne
+        // clips. The four standing variants are already loaded by class_clips.
+        let locomotion = matches!(
+            folder,
+            "knife/_default_knife" | "rifle/_default_rifle" | "pistol/_default_pistol"
+        ) && file.rsplit_once('_').is_some_and(|(stem, _)| {
+            matches!(
+                stem.split('_').next(),
+                Some("planted" | "inair" | "turn" | "jump")
+            ) && !matches!(
+                stem,
+                "turn_left_loop_90" | "turn_right_loop_90" | "jump_stand" | "jump_crouch_stand"
+            ) && !stem.starts_with("jump_additive_")
+        });
         let ladder = file.starts_with("ladder_facing_") || file.starts_with("ladder_back_");
         let shared = folder == "shared"
             && ([
@@ -220,7 +236,7 @@ pub(super) fn extend_actions(
                     "death_poses_crouch_body",
                 ]
                 .contains(&file));
-        if (ladder || shared) && !file.contains('+') {
+        if (locomotion || ladder || shared) && !file.contains('+') {
             schedule(
                 file.to_owned(),
                 path.strip_suffix("_c").expect("compiled clip").to_owned(),

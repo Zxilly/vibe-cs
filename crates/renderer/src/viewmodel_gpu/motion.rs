@@ -1,21 +1,10 @@
-//! CS2 first-person motion: `cl_bob*` grounded viewmodel bob, exponential look lag, eased duck eye
-//! height, `weapon_recoil_scale` camera kick, and the POV muzzle-flash light.
+//! First-person motion in eye space, recoil, eye height and muzzle lighting.
 
-use std::f32::consts::PI;
-
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use super::optics::ViewmodelBobAndSway;
 use crate::shadows_gpu::DynamicPointLight;
 
-/// CS2 `cl_bobcycle` default (seconds per vertical bob cycle at full bob speed).
-pub const CL_BOBCYCLE: f32 = 0.98;
-/// CS2 `cl_bobup` default (fraction of the cycle spent on the up stroke).
-pub const CL_BOBUP: f32 = 0.5;
-/// CS2 `cl_bobamt_lat` default.
-pub const CL_BOBAMT_LAT: f32 = 0.40;
-/// CS2 `cl_bobamt_vert` default.
-pub const CL_BOBAMT_VERT: f32 = 0.25;
 /// CS2 `weapon_recoil_scale` default applied to the networked aim punch on the POV camera.
 pub const WEAPON_RECOIL_SCALE: f32 = 2.0;
 /// CS2 `C_CSPlayerPawn` standing view offset `64.093811` (Source units above the hull bottom).
@@ -23,45 +12,25 @@ pub const CS2_EYE_HEIGHT_STANDING: f32 = 64.093_81;
 /// CS2 `C_CSPlayerPawn` fully ducked view offset.
 pub const CS2_EYE_HEIGHT_DUCKED: f32 = 46.044_968;
 
-/// Horizontal speed mapped to full bob (`RemapVal(speed, 0, 320, 0, 1)`).
-const BOB_MAX_SPEED: f32 = 320.0;
-/// Source SDK `CBaseViewModel::CalcViewModelLag` facing catch-up rate (`5.0` 1/s).
-const LOOK_LAG_SPEED: f32 = 5.0;
-/// Source SDK `CBaseViewModel::CalcViewModelLag` unit-vector chord threshold (`|vDiff| > 1.5`,
-/// i.e. `2 * sin(theta / 2) > 1.5`) beyond which look lag catches up proportionally faster.
-const LOOK_LAG_CATCHUP_CHORD: f32 = 1.5;
-/// Viewmodel translation per unit of lagged facing difference (`cl_wpn_sway_scale`).
-const LOOK_LAG_SWAY_SCALE: f32 = 1.6;
+// A rapid turn changes the aim before the movement basis catches up.
+// Decay times are in seconds, independent of the display refresh rate.
+const MOVEMENT_HEADING_SEC: f32 = 0.20;
+const LOOK_LAG_SEC: f32 = 0.05;
+const VELOCITY_SEC: f32 = 0.017;
+const WEAPON_SEC: f32 = 0.033;
 /// Per-frame view-angle jump treated as a camera cut (degrees).
 const CAMERA_CUT_DEG: f32 = 60.0;
 /// Largest demo-time step integrated in one frame; anything larger is a seek.
 const MAX_STEP_SEC: f32 = 0.25;
 
-/// Source `CalcViewModelBob` phase in `[0, 2π)` for `bob_time` over a `cycle`-second period.
-#[must_use]
-pub fn cs2_bob_phase(bob_time: f32, cycle: f32) -> f32 {
-    let c = bob_time.rem_euclid(cycle) / cycle;
-    if c < CL_BOBUP {
-        PI * c / CL_BOBUP
-    } else {
-        PI + PI * (c - CL_BOBUP) / (1.0 - CL_BOBUP)
-    }
-}
-
-/// Source `CalcViewModelBob` `(vertical, lateral)` bob for accumulated `bob_time` and speed.
-#[must_use]
-pub fn cs2_viewmodel_bob(bob_time: f32, horizontal_speed: f32) -> (f32, f32) {
-    let amp = horizontal_speed.clamp(0.0, BOB_MAX_SPEED) * 0.005;
-    let wave = |phase: f32| (amp * 0.3 + amp * 0.7 * phase.sin()).clamp(-7.0, 4.0);
-    let vert = wave(cs2_bob_phase(bob_time, CL_BOBCYCLE)) * CL_BOBAMT_VERT;
-    let lat = wave(cs2_bob_phase(bob_time, CL_BOBCYCLE * 2.0)) * CL_BOBAMT_LAT;
-    (vert, lat)
-}
-
 /// CS2 eased stand↔duck view offset for `m_flDuckAmount` in `[0, 1]`.
 #[must_use]
 pub fn cs2_duck_eye_height(duck: f32) -> f32 {
-    let d = if duck.is_finite() { duck.clamp(0.0, 1.0) } else { 0.0 };
+    let d = if duck.is_finite() {
+        duck.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let eased = d * d * (3.0 - 2.0 * d);
     CS2_EYE_HEIGHT_STANDING + (CS2_EYE_HEIGHT_DUCKED - CS2_EYE_HEIGHT_STANDING) * eased
 }
@@ -80,24 +49,28 @@ pub struct ViewmodelMotionInput<'a> {
     pub wall_dt_sec: f32,
     pub yaw_deg: f32,
     pub pitch_deg: f32,
-    pub horizontal_speed: f32,
+    pub horizontal_velocity: [f32; 2],
+    pub left_handed: bool,
+    pub stride_phase: Option<f32>,
     pub vertical_speed: f32,
     pub on_ground: bool,
-    pub duck: f32,
 }
 
-/// Stateful CS2 viewmodel bob phase and exponential look-lag facing (one per viewport session).
+/// Filtered movement basis and optic lag for one observed player.
 #[derive(Debug, Clone, Default)]
 pub struct ViewmodelMotionState {
     player_id: Option<String>,
     last_tick: f64,
     last_angles: (f32, f32),
     lag_angles: (f32, f32),
-    bob_time: f32,
+    move_yaw: f32,
+    velocity: Vec2,
+    movement: Vec3,
+    stride: Vec2,
 }
 
 impl ViewmodelMotionState {
-    /// Forgets all history so the next step snaps lag to the view and restarts the bob phase.
+    /// Forgets all history so the next step settles immediately at the observed velocity.
     pub fn reset(&mut self) {
         *self = Self::default();
     }
@@ -137,44 +110,66 @@ impl ViewmodelMotionState {
         if cut {
             self.player_id = Some(input.player_id.to_owned());
             self.lag_angles = angles;
-            self.bob_time = 0.0;
+            self.move_yaw = angles.0;
+            self.velocity = Vec2::from(input.horizontal_velocity);
         }
         let dt = if cut { 0.0 } else { dt };
         self.last_tick = input.tick;
         self.last_angles = angles;
 
-        // Grounded bob phase advances with horizontal speed; airborne freezes it (no foot strike).
-        let bob_speed = if input.on_ground { input.horizontal_speed.max(0.0) } else { 0.0 };
-        self.bob_time += dt * (bob_speed / BOB_MAX_SPEED).min(1.0);
-        let (vert, lat) = cs2_viewmodel_bob(self.bob_time, bob_speed);
+        let approach = |seconds: f32| {
+            if cut {
+                1.0
+            } else {
+                1.0 - (-dt / seconds).exp()
+            }
+        };
+        self.move_yaw = wrap_deg(
+            self.move_yaw + wrap_deg(angles.0 - self.move_yaw) * approach(MOVEMENT_HEADING_SEC),
+        );
+        let (s, c) = self.move_yaw.to_radians().sin_cos();
+        self.velocity = self
+            .velocity
+            .lerp(input.horizontal_velocity.into(), approach(VELOCITY_SEC));
+        let lateral = self.velocity.dot(Vec2::new(s, -c));
+        let forward = self.velocity.dot(Vec2::new(c, s));
+        self.movement = self.movement.lerp(
+            Vec3::new(lateral, self.velocity.length(), forward.abs()) / 320.0,
+            approach(WEAPON_SEC),
+        );
 
-        // Exponential facing lag with Source SDK `CalcViewModelLag` unit-vector chord catch-up.
         let (dy, dp) = self.lag_delta_deg();
-        let diff_rad = dy.to_radians().hypot(dp.to_radians());
-        let diff_chord = 2.0 * (0.5 * diff_rad).sin();
-        let speed = LOOK_LAG_SPEED * (diff_chord / LOOK_LAG_CATCHUP_CHORD).max(1.0);
-        let k = 1.0 - (-speed * dt).exp();
-        self.lag_angles.0 = wrap_deg(self.lag_angles.0 + dy * k);
-        self.lag_angles.1 += dp * k;
+        self.lag_angles.0 = wrap_deg(self.lag_angles.0 + dy * approach(LOOK_LAG_SEC));
+        self.lag_angles.1 += dp * approach(LOOK_LAG_SEC);
         let (dy, dp) = self.lag_delta_deg();
-        let sway_x = dy.to_radians().sin() * LOOK_LAG_SWAY_SCALE;
-        let sway_y = dp.to_radians().sin() * LOOK_LAG_SWAY_SCALE;
-
-        let crouch = input.duck.clamp(0.0, 1.0);
+        let sway_x = dy.to_radians().sin();
+        let sway_y = dp.to_radians().sin();
         let air = if input.on_ground {
             0.0
         } else {
             (input.vertical_speed / 260.0).clamp(-1.0, 1.0)
         };
 
-        // Source `AddViewmodelBob` mapped into eye space (x right, y up, -z forward).
+        // One lateral swing and two vertical impulses per recorded stride.
+        // Filtering in Cartesian space keeps the wrap continuous at a cut.
+        let target = input.stride_phase.map_or(Vec2::ZERO, |phase| {
+            let angle = phase * std::f32::consts::TAU;
+            Vec2::new(-angle.sin(), (angle * 2.).sin()) * (self.velocity.length() / 215.).min(1.)
+        });
+        self.stride = self.stride.lerp(target, approach(0.04));
+        let [swing, step] = self.stride.to_array();
+
+        // Right, up, back in Source units. The root subsequently mirrors
+        // the mesh, so undo that mirror for observer-relative motion.
+        let sign = if input.left_handed { -1.0 } else { 1.0 };
+        let [side, speed, forward] = self.movement.to_array();
         ViewmodelBobAndSway {
-            x: lat * 0.8 + sway_x,
-            y: vert * 0.1 + sway_y - 0.55 * air - 0.14 * crouch,
-            z: -vert * 0.4,
-            pitch_deg: vert * 0.4 - 0.06 * dp.clamp(-10.0, 10.0) + 1.1 * air,
-            yaw_deg: -lat * 0.3 - 0.1 * dy.clamp(-30.0, 30.0),
-            roll_deg: vert * 0.5 - 0.04 * dy.clamp(-30.0, 30.0),
+            x: sign * (0.625 * side + 2.0 * sway_x + 0.155 * swing),
+            y: -0.75 * speed + 2.0 * sway_y - 0.55 * air + 0.065 * step,
+            z: 3.0 * forward + 0.10 * swing,
+            pitch_deg: -0.3 * speed + 1.1 * air + 0.026 * step,
+            yaw_deg: sign * (0.2 * side + 0.1 * sway_x + 0.05 * swing),
+            roll_deg: sign * (0.45 * speed - 0.04 * step),
         }
     }
 }
@@ -188,10 +183,10 @@ pub fn pov_molotov_wick_light(
     time_sec: f32,
 ) -> DynamicPointLight {
     let light_pos = wick_world + (eye_world - wick_world) * 0.35 + Vec3::Y * 1.5;
-    let flicker =
-        0.84 + 0.16 * ((time_sec * 19.0).sin() * 0.6 + (time_sec * 37.0).cos() * 0.4);
+    let flicker = 0.84 + 0.16 * ((time_sec * 19.0).sin() * 0.6 + (time_sec * 37.0).cos() * 0.4);
     DynamicPointLight {
         position: light_pos,
+        inverse_square: false,
         radius: 68.0,
         color: Vec3::new(1.0, 0.54, 0.16),
         intensity: 2.3 * flicker,

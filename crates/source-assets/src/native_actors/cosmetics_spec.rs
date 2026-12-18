@@ -163,6 +163,8 @@ impl StickerSlotKey {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CharmSpec {
     pub id: u32,
+    /// Economy attribute 321, the sticker inside the display case.
+    pub sticker_id: Option<u32>,
     pub seed: u32,
     pub anchor: Option<[f32; 3]>,
 }
@@ -172,6 +174,7 @@ impl CharmSpec {
     pub fn to_key(self) -> CharmCacheKey {
         CharmCacheKey {
             id: self.id,
+            sticker_id: self.sticker_id,
             seed: self.seed,
             anchor_bits: self.anchor.map(|a| a.map(f32::to_bits)),
         }
@@ -182,6 +185,7 @@ impl CharmSpec {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct CharmCacheKey {
     pub id: u32,
+    pub sticker_id: Option<u32>,
     pub seed: u32,
     pub anchor_bits: Option<[u32; 3]>,
 }
@@ -191,6 +195,7 @@ impl CharmCacheKey {
     pub fn to_spec(self) -> CharmSpec {
         CharmSpec {
             id: self.id,
+            sticker_id: self.sticker_id,
             seed: self.seed,
             anchor: self.anchor_bits.map(|a| a.map(f32::from_bits)),
         }

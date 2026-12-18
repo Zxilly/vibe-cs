@@ -18,6 +18,9 @@ pub struct DynamicPointLight {
     pub color: [f32; 3],
     pub radius: f32,
     pub intensity: f32,
+    /// Standard lights use inverse-square distance in metres. Other combat
+    /// effects supply an already scaled, soft near-field intensity.
+    pub inverse_square: bool,
 }
 
 /// Grenade / utility projectile type.
@@ -52,11 +55,26 @@ impl GrenadeKind {
     }
 }
 
+/// Viewmodel sprites share the world projection but keep the weapon's FOV.
+/// Both the local axis and the billboard radius must follow the socket.
+#[derive(Debug, Clone, Copy)]
+pub struct ProjectedMuzzle {
+    pub position: Vec3,
+    pub axis: Vec3,
+    pub radius_scale: f32,
+}
+
 /// Weapon firing event anchored to world-space MDAT muzzle transform.
 #[derive(Debug, Clone)]
 pub struct FireEvent {
+    /// Time elapsed on the demo clock, including fractional ticks on seek.
+    pub age_sec: f32,
+    /// Smoke, sparks and casings are emitted once. Flash follows the barrel.
+    pub newly_emitted: bool,
     pub weapon: String,
     pub muzzle_pos_world: Vec3,
+    /// Projected sprite coordinates only for the current first-person shooter.
+    pub pov: Option<ProjectedMuzzle>,
     pub muzzle_forward: Vec3,
     pub muzzle_right: Vec3,
     pub muzzle_up: Vec3,
@@ -67,8 +85,6 @@ pub struct FireEvent {
     pub seed: u32,
     /// World transform of the held weapon's `weapon_eject` / `shell_eject` attachment.
     pub eject_attachment_world: Option<Mat4>,
-    /// True when the local POV camera belongs to this shooter (uses viewmodel-scaled flash).
-    pub is_pov_shooter: bool,
 }
 
 /// Active flying bullet tracer evaluated deterministically per frame.
@@ -89,6 +105,15 @@ pub struct ImpactEvent {
     pub end_world: Vec3,
     pub normal_world: Vec3,
     pub material: SurfaceMaterialKind,
+    pub seed: u32,
+}
+
+/// A local hit sampled on the replay clock, independent of one-shot world emitters.
+#[derive(Debug, Clone, Copy)]
+pub struct ScreenHit {
+    pub age_sec: f32,
+    pub damage: f32,
+    pub rear: bool,
     pub seed: u32,
 }
 
@@ -183,9 +208,11 @@ pub struct CombatFrameInput {
     pub round_index: u32,
     pub tick: f64,
     pub tick_rate: f64,
+    pub light_delay_sec: f32,
     pub fire_events: Vec<FireEvent>,
     pub impact_events: Vec<ImpactEvent>,
     pub hurt_events: Vec<HurtEvent>,
+    pub screen_hits: Vec<ScreenHit>,
     pub kill_events: Vec<KillEvent>,
     pub grenade_detonates: Vec<GrenadeDetonateEvent>,
     pub mag_drops: Vec<MagDropEvent>,
@@ -238,9 +265,10 @@ pub(super) enum SheetId {
     FlashSprite = 13,
     Tracer = 14,
     MuzzleAlternate = 15,
+    ScreenBlood = 16,
 }
 
-pub(super) const SHEET_COUNT: usize = 16;
+pub(super) const SHEET_COUNT: usize = 17;
 
 #[derive(Debug, Clone)]
 pub(super) struct ActiveParticle {
@@ -260,6 +288,9 @@ pub(super) struct ActiveParticle {
     pub(super) mode: f32,
     pub(super) lit_factor: f32,
     pub(super) soft_depth: f32,
+    pub(super) bloom_ratio: f32,
+    pub(super) fade_out_sec: Option<f32>,
+    pub(super) manual_frame: Option<f32>,
     pub(super) ground_aligned: bool,
     /// Seed selecting one CS2 sprite-sheet sequence so multi-sequence atlases don't strobe.
     pub(super) seq_seed: u32,
@@ -267,7 +298,7 @@ pub(super) struct ActiveParticle {
     pub(super) velocity_streak: f32,
     /// Optional world-space barrel direction for elongated `muzzleTongue` flash orientation.
     pub(super) barrel_axis: Option<Vec3>,
-    /// True for POV viewmodel muzzle flash particles drawn after smoke & viewmodel (Pass 4c).
+    /// True for POV viewmodel muzzle flash particles drawn after smoke, behind the weapon.
     pub(super) pov_overlay: bool,
 }
 
@@ -290,6 +321,9 @@ impl Default for ActiveParticle {
             mode: 0.0,
             lit_factor: 0.0,
             soft_depth: 0.0,
+            bloom_ratio: 0.0,
+            fade_out_sec: None,
+            manual_frame: None,
             ground_aligned: false,
             seq_seed: 0,
             velocity_streak: 0.0,
@@ -349,6 +383,8 @@ pub(super) struct DrawBatch {
     pub(super) pov_overlay: bool,
     pub(super) index_start: u32,
     pub(super) index_count: u32,
+    /// Only the muzzle prefix of a sheet batch belongs in the isolated bloom target.
+    pub(super) muzzle_indices: u32,
 }
 
 /// Per-player held-weapon attachment transforms resolved from the weapon model each frame.

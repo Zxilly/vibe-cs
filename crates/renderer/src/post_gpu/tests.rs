@@ -50,7 +50,9 @@ pub(super) fn readback_rgba8(gpu: &GpuContext, tex: &wgpu::Texture, w: u32, h: u
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     enc.copy_texture_to_buffer(
         tex.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -107,7 +109,13 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
             }
         }
     }
-    stack.upload_lut(&gpu, Some(&NativeColorLut { size: lut_size, data: lut_data }));
+    stack.upload_lut(
+        &gpu,
+        Some(&NativeColorLut {
+            size: lut_size,
+            data: lut_data,
+        }),
+    );
 
     // Render resolution 160x90 -> Output resolution 320x180 (exercises FSR 1 EASU + RCAS + SAO + Bloom + Exposure + LUT + Letterbox)
     let (rw, rh, ow, oh) = (160u32, 90u32, 320u32, 180u32);
@@ -115,7 +123,11 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
 
     let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-hdr"),
-        size: wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: rw,
+            height: rh,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -126,7 +138,11 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
     });
     let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-depth"),
-        size: wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: rw,
+            height: rh,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -137,7 +153,11 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
     });
     let out_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-out"),
-        size: wgpu::Extent3d { width: ow, height: oh, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: ow,
+            height: oh,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -152,7 +172,9 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
     let out_view = out_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     // Clear HDR to bright mid-tone linear color (0.8, 0.5, 0.3) and depth to 0.5
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let _clear_pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("test-clear-hdr"),
@@ -161,7 +183,12 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
                 depth_slice: None,
                 resolve_target: None,
                 ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.8, g: 0.5, b: 0.3, a: 1.0 }),
+                    load: wgpu::LoadOp::Clear(wgpu::Color {
+                        r: 0.8,
+                        g: 0.5,
+                        b: 0.3,
+                        a: 1.0,
+                    }),
                     store: wgpu::StoreOp::Store,
                 },
             })],
@@ -210,6 +237,7 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
         letterbox_enabled: true,
         dt_seconds: 0.016,
         reset_history: true,
+        exposure_pre_roll: 0,
         fade_color: [0.0; 4],
         fade_mode: 0.0,
         color_correction_default_weight: 0.0,
@@ -219,7 +247,9 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
     gpu.queue.submit(Some(enc.finish()));
 
     // Run a second frame to test temporal EV adaptation path (reset_history = false)
-    let mut enc2 = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc2 = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let inputs2 = PostProcessInputs {
         reset_history: false,
         ..inputs
@@ -229,18 +259,29 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
 
     let pixels = readback_rgba8(&gpu, &out_tex, ow, oh);
     // Top row (y = 0) should be letterboxed black (0, 0, 0, 255)
-    assert_eq!(&pixels[0..4], &[0, 0, 0, 255], "letterbox top bar must be black");
+    assert_eq!(
+        &pixels[0..4],
+        &[0, 0, 0, 255],
+        "letterbox top bar must be black"
+    );
     // Center pixel should be non-black warm graded output (R > G > B)
     let center_idx = ((oh / 2) * ow + (ow / 2)) as usize * 4;
     let center = &pixels[center_idx..center_idx + 4];
-    assert!(center[0] > 40 && center[0] > center[1] && center[1] > center[2], "unexpected center pixel {center:?}");
+    assert!(
+        center[0] > 40 && center[0] > center[1] && center[1] > center[2],
+        "unexpected center pixel {center:?}"
+    );
 
     // Also exercise the MSAA depth path (`depth_multisampled = true`) when GPU supports 4x MSAA!
     let msaa = gpu.resolve_sample_count(4);
     if msaa > 1 {
         let msaa_depth = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test-depth-msaa"),
-            size: wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: rw,
+                height: rh,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: msaa,
             dimension: wgpu::TextureDimension::D2,
@@ -250,7 +291,9 @@ fn post_process_stack_compiles_and_executes_all_passes_on_vulkan() {
             texture_binding_view_dimension: None,
         });
         let msaa_depth_view = msaa_depth.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut enc_m = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut enc_m = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         {
             let _clear = enc_m.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("test-clear-msaa-depth"),

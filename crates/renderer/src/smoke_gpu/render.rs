@@ -4,9 +4,8 @@ use super::{
     VolumetricSmokeSystem,
     types::{
         HalfResTargets, MAX_SMOKE_BLAST_HOLES, MAX_SMOKE_BULLET_TUNNELS, MAX_SMOKE_POINT_LIGHTS,
-        ResolveUniforms, SMOKE_HE_CORE_RADIUS,
-        SmokeBlastHoleGpu, SmokeBulletTunnelGpu, SmokeFrameUniforms, SmokeRenderParams,
-        SmokeSceneBuffer,
+        ResolveUniforms, SMOKE_HE_CORE_RADIUS, SmokeBlastHoleGpu, SmokeBulletTunnelGpu,
+        SmokeFrameUniforms, SmokeRenderParams, SmokeSceneBuffer,
     },
 };
 use crate::pipelines::HDR_FORMAT;
@@ -31,8 +30,16 @@ impl VolumetricSmokeSystem {
         }
         self.ensure_targets(device, params.full_width, params.full_height);
         self.frame_index = self.frame_index.wrapping_add(1);
-        let half_width = self.targets.as_ref().expect("half-res targets initialized").half_width;
-        let half_height = self.targets.as_ref().expect("half-res targets initialized").half_height;
+        let half_width = self
+            .targets
+            .as_ref()
+            .expect("half-res targets initialized")
+            .half_width;
+        let half_height = self
+            .targets
+            .as_ref()
+            .expect("half-res targets initialized")
+            .half_height;
 
         let mut blasts = [SmokeBlastHoleGpu::zeroed(); MAX_SMOKE_BLAST_HOLES];
         let mut blast_count = 0usize;
@@ -184,6 +191,10 @@ impl VolumetricSmokeSystem {
                         resource: wgpu::BindingResource::TextureView(&self.noise_3d_view),
                     },
                     wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&self.blue_noise),
+                    },
+                    wgpu::BindGroupEntry {
                         binding: 5,
                         resource: wgpu::BindingResource::TextureView(scene_depth_view),
                     },
@@ -201,32 +212,36 @@ impl VolumetricSmokeSystem {
                     },
                 ],
             }));
-            targets.cached_resolve_bg = Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("smoke-resolve-bg"),
-                layout: &self.resolve_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: self.resolve_uniform_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&targets.color_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 2,
-                        resource: wgpu::BindingResource::TextureView(&targets.moments_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 3,
-                        resource: wgpu::BindingResource::TextureView(scene_depth_view),
-                    },
-                ],
-            }));
+            targets.cached_resolve_bg =
+                Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("smoke-resolve-bg"),
+                    layout: &self.resolve_bgl,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.resolve_uniform_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&targets.color_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(&targets.moments_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(scene_depth_view),
+                        },
+                    ],
+                }));
             targets.cached_depth_view = Some(scene_depth_view.clone());
         }
         let ray_bg = targets.cached_ray_bg.as_ref().expect("smoke ray bg cached");
-        let resolve_bg = targets.cached_resolve_bg.as_ref().expect("smoke resolve bg cached");
+        let resolve_bg = targets
+            .cached_resolve_bg
+            .as_ref()
+            .expect("smoke resolve bg cached");
 
         // Pass 1: Half-resolution volumetric raymarch.
         {

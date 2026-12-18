@@ -7,19 +7,19 @@
 //! MDAT attachments, and full Animgraph2 skeletons/clips directly from `pak01_dir.vpk`
 //! into Rust structs with zero intermediate `.vskm`/`.vpkt` container serialization.
 
+mod ao_proxy;
 mod cosmetics_spec;
 mod decorations;
 mod items;
 mod kit;
 mod loader;
+mod markup;
 mod nametag;
 mod nm;
 mod physics;
 mod skinned;
 mod skins;
 mod stickers;
-mod markup;
-mod ao_proxy;
 pub use ao_proxy::{NativeAoCapsule, NativeAoLut};
 #[cfg(test)]
 mod tests;
@@ -40,19 +40,20 @@ pub use physics::{
     NativeRagdollPhysics, NativeRagdollSphere,
 };
 pub use types::{
-    NativeActorDetailTexture, NativeActorSelfIllum,
-    NativeActorBone, NativeActorDraw, NativeActorMaterial, NativeActorPack, NativeAnimationKit,
-    NativeBoneTransform, NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams,
-    NativeIronsightOpacity, NativeKitSkeleton, NativeModelAttachment, NativeModelRole,
-    NativeMotion, NativePoseClass, NativePoseClip, NativePoseTrack, NativeSkinScattering,
-    NativeSkinnedModel, NativeWeaponDelta, NativeWeaponEntry, NativeWeaponLabel,
-    NativeWeaponReload,
+    NativeActorBone, NativeActorDetailTexture, NativeActorDraw, NativeActorMaterial,
+    NativeActorPack, NativeActorSelfIllum, NativeAnimationKit, NativeBoneTransform,
+    NativeClassClip, NativeClipEvent, NativeDirection, NativeEyeballParams, NativeIronsightOpacity,
+    NativeKitSkeleton, NativeModelAttachment, NativeModelRole, NativeMotion, NativePoseClass,
+    NativePoseClip, NativePoseTrack, NativeSkinScattering, NativeSkinnedModel, NativeWeaponDelta,
+    NativeWeaponEntry, NativeWeaponLabel, NativeWeaponReload,
 };
 
+pub(super) use loader::read_model;
 #[cfg(test)]
 use loader::{agent_groups, weapon_body};
-use loader::{agent_model_path, load_agent_from_source, load_default_agent, load_weapon_from_source};
-pub(super) use loader::{Unpainted, read_model};
+use loader::{
+    agent_model_path, load_agent_from_source, load_default_agent, load_weapon_from_source,
+};
 
 use crate::{Cs2AssetStore, Result, SourceAssetError, VpkArchive, read_compiled_resource};
 
@@ -221,14 +222,7 @@ impl Cs2AssetStore {
                 NativeModelRole::ThirdPerson
             };
             load_weapon_from_source(
-                source,
-                item_def,
-                paint,
-                stickers,
-                stattrak,
-                nametag,
-                charm,
-                role,
+                source, item_def, paint, stickers, stattrak, nametag, charm, role,
             )
         })
     }

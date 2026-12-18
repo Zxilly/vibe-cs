@@ -24,7 +24,9 @@ impl PostProcessStack {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         enc.copy_texture_to_buffer(
             tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -71,7 +73,8 @@ impl PostProcessStack {
         let device = &self.device;
 
         // 鈹€鈹€ 2. Auto-Exposure Histogram & Temporal Adaptation 鈹€鈹€
-        let use_auto_exposure = inputs.exposure.enabled && inputs.exposure.max > inputs.exposure.min;
+        let use_auto_exposure =
+            inputs.exposure.enabled && inputs.exposure.max > inputs.exposure.min;
         let user_bias = inputs.quality.exposure_bias.clamp(0.1, 8.0);
         let map_bias_scale = inputs.exposure.bias_scale.max(1e-4);
         // Apply the user exposure bias once, before the fixed shader curve factor.
@@ -92,8 +95,16 @@ impl PostProcessStack {
                 ],
                 frame_params: [
                     inputs.exposure.compensation,
-                    if reset { 0.0 } else { inputs.dt_seconds.max(0.0) },
-                    0.0,
+                    if reset {
+                        0.0
+                    } else {
+                        inputs.dt_seconds.max(0.0)
+                    },
+                    if reset {
+                        inputs.exposure_pre_roll.min(256) as f32
+                    } else {
+                        0.0
+                    },
                     0.0,
                 ],
             };
@@ -108,14 +119,27 @@ impl PostProcessStack {
                     label: Some("expo-hist-bg"),
                     layout: &self.expo_hist_bgl,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: self.expo_hist_buf.as_entire_binding() },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.expo_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(inputs.hdr_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: self.expo_hist_buf.as_entire_binding(),
+                        },
                     ],
                 });
                 targets.expo_hist_bg_cache = Some((inputs.hdr_view.clone(), bg));
             }
-            let hist_bg = &targets.expo_hist_bg_cache.as_ref().expect("expo hist bg cached").1;
+            let hist_bg = &targets
+                .expo_hist_bg_cache
+                .as_ref()
+                .expect("expo hist bg cached")
+                .1;
             encoder.clear_buffer(&self.expo_hist_buf, 0, None);
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -124,9 +148,19 @@ impl PostProcessStack {
                 });
                 pass.set_pipeline(&self.expo_hist_pipe);
                 pass.set_bind_group(0, hist_bg, &[]);
-                pass.dispatch_workgroups(targets.render_w.div_ceil(16), targets.render_h.div_ceil(16), 1);
+                pass.dispatch_workgroups(
+                    targets.render_w.div_ceil(16),
+                    targets.render_h.div_ceil(16),
+                    1,
+                );
             }
-            run_fs_pass(encoder, "expo-adapt", &self.expo_history[dst_idx].view, &self.expo_adapt_pipe, &[&targets.expo_adapt_bgs[src_idx]]);
+            run_fs_pass(
+                encoder,
+                "expo-adapt",
+                &self.expo_history[dst_idx].view,
+                &self.expo_adapt_pipe,
+                &[&targets.expo_adapt_bgs[src_idx]],
+            );
 
             self.expo_history_index = dst_idx;
             self.expo_initialized = true;

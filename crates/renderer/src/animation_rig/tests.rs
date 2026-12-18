@@ -22,16 +22,49 @@ fn synthetic_kit() -> NativeAnimationKit {
         "weapon_hand_r".to_owned(),
         "weapon_hand_l".to_owned(),
     ];
-    let parents = vec![None, Some(0), Some(1), Some(2), Some(3), Some(4), Some(0), Some(0)];
+    let parents = vec![
+        None,
+        Some(0),
+        Some(1),
+        Some(2),
+        Some(3),
+        Some(4),
+        Some(0),
+        Some(0),
+    ];
     let bind = vec![
-        NativeBoneTransform { translation: [0.0, 0.0, 38.0], ..NativeBoneTransform::IDENTITY },
-        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
-        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
-        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
-        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
-        NativeBoneTransform { translation: [0.0, 0.0, 6.0], ..NativeBoneTransform::IDENTITY },
-        NativeBoneTransform { translation: [14.0, -6.0, 14.0], ..NativeBoneTransform::IDENTITY },
-        NativeBoneTransform { translation: [14.0, 6.0, 14.0], ..NativeBoneTransform::IDENTITY },
+        NativeBoneTransform {
+            translation: [0.0, 0.0, 38.0],
+            ..NativeBoneTransform::IDENTITY
+        },
+        NativeBoneTransform {
+            translation: [0.0, 0.0, 6.0],
+            ..NativeBoneTransform::IDENTITY
+        },
+        NativeBoneTransform {
+            translation: [0.0, 0.0, 6.0],
+            ..NativeBoneTransform::IDENTITY
+        },
+        NativeBoneTransform {
+            translation: [0.0, 0.0, 6.0],
+            ..NativeBoneTransform::IDENTITY
+        },
+        NativeBoneTransform {
+            translation: [0.0, 0.0, 6.0],
+            ..NativeBoneTransform::IDENTITY
+        },
+        NativeBoneTransform {
+            translation: [0.0, 0.0, 6.0],
+            ..NativeBoneTransform::IDENTITY
+        },
+        NativeBoneTransform {
+            translation: [14.0, -6.0, 14.0],
+            ..NativeBoneTransform::IDENTITY
+        },
+        NativeBoneTransform {
+            translation: [14.0, 6.0, 14.0],
+            ..NativeBoneTransform::IDENTITY
+        },
     ];
     let skel = NativeKitSkeleton {
         path: "worldmodel.vnmskel".to_owned(),
@@ -97,7 +130,10 @@ fn synthetic_kit() -> NativeAnimationKit {
             duration: 0.6,
             fps: 30.0,
             speed: Some(220.0),
-            frames: vec![make_frame(36.0, shift + 10.0), make_frame(40.0, shift + 10.0)],
+            frames: vec![
+                make_frame(36.0, shift + 10.0),
+                make_frame(40.0, shift + 10.0),
+            ],
             secondary: Vec::new(),
             events: Vec::new(),
         });
@@ -173,6 +209,251 @@ fn synthetic_kit() -> NativeAnimationKit {
 }
 
 #[test]
+fn recorded_pose_samples_frames_before_blending_and_requires_complete_clips() {
+    use crate::{RenderPose, RenderPoseFrame, RenderPoseSample};
+
+    let mut kit = synthetic_kit();
+    let name = kit.class_clips[2].name.clone();
+    // A non-linear cycle whose endpoints are close but whose middle is not.
+    let mut peak = kit.class_clips[2].frames[0].clone();
+    peak[0].translation[2] = 100.0;
+    kit.class_clips[2].frames.insert(1, peak);
+    let rig = AnimRig::from_kit(kit).expect("build rig");
+    let sample = |phase| RenderPoseSample {
+        clip: name.clone(),
+        phase,
+        weight: u16::MAX,
+    };
+    let mut pose = RenderPose {
+        from: RenderPoseFrame {
+            samples: vec![sample(u16::MAX)],
+            ..Default::default()
+        },
+        to: Some(RenderPoseFrame {
+            samples: vec![sample(0)],
+            ..Default::default()
+        }),
+        alpha: 0.25,
+        elapsed: 0.01,
+    };
+    let evaluate = |pose: &RenderPose| {
+        let mut acc = super::math::PoseAccum::new(rig.world_skeleton().names.len());
+        super::pose_eval::accumulate_recorded_pose(&rig, pose, &mut acc)
+            .then(|| acc.finalize()[0].translation[2])
+    };
+    assert_eq!(evaluate(&pose), Some(38.5));
+    pose.to.as_mut().unwrap().samples[0].clip = "missing_clip".into();
+    assert_eq!(evaluate(&pose), Some(39.0));
+    pose.from
+        .samples
+        .push(pose.to.as_ref().unwrap().samples[0].clone());
+    assert_eq!(evaluate(&pose), None);
+}
+
+#[test]
+fn additive_weapon_tracks_move_the_bolt_without_resetting_the_magazine() {
+    let mut kit = synthetic_kit();
+    let at = |x| NativeBoneTransform {
+        translation: [x, 0.0, 0.0],
+        ..NativeBoneTransform::IDENTITY
+    };
+    let delta = |x| NativeBoneTransform {
+        scale: 0.0,
+        ..at(x)
+    };
+    let names = vec!["bolt".to_owned(), "clip".to_owned()];
+    kit.skeletons.push(NativeKitSkeleton {
+        path: "rifle.vnmskel".into(),
+        names: names.clone(),
+        parents: vec![None; 2],
+        bind: vec![at(5.0), at(4.0)],
+        secondary_mounts: BTreeMap::new(),
+    });
+    let mut shot = kit.action_clips["reload_ak47"].clone();
+    shot.secondary.push(NativePoseTrack {
+        skeleton_id: 1,
+        duration: 1.0,
+        fps: 30.0,
+        additive: true,
+        frames: vec![vec![delta(0.0), delta(0.0)], vec![delta(-2.0), delta(0.0)]],
+        secondary: Vec::new(),
+        events: Vec::new(),
+    });
+    kit.action_clips.insert("shoot_ak".into(), shot);
+    let rig = AnimRig::from_kit(kit).unwrap();
+    let tracks = ActiveWeaponTracks {
+        first_clip: Some("shoot_ak".into()),
+        first_phase: 0.5,
+        first_weight: 0.5,
+        ..Default::default()
+    };
+    let bones = rig.weapon_bones(
+        Some("rifle.vnmskel"),
+        &tracks,
+        &names,
+        &[None; 2],
+        &[at(8.0), at(9.0)],
+    );
+    assert_eq!(bones[0].w_axis.x, 7.5);
+    assert_eq!(bones[1].w_axis.x, 9.0);
+    assert_eq!(bones[1].x_axis.x, 1.0);
+}
+
+#[test]
+fn recorded_shot_is_seek_independent_and_does_not_rewind_at_a_new_shot() {
+    use crate::{RenderAim, RenderPose, RenderPoseFrame, RenderPoseSample};
+
+    let mut kit = synthetic_kit();
+    let mut peak = vec![NativeBoneTransform::IDENTITY; 8];
+    peak[3].translation[0] = 4.0;
+    kit.weapons[0].fire = Some("shoot_ak47".into());
+    kit.action_clips.insert(
+        "shoot_ak47".into(),
+        NativePoseTrack {
+            skeleton_id: 0,
+            duration: 0.5,
+            fps: 30.0,
+            additive: true,
+            frames: vec![vec![NativeBoneTransform::IDENTITY; 8], peak],
+            secondary: Vec::new(),
+            events: Vec::new(),
+        },
+    );
+    let rig = AnimRig::from_kit(kit).unwrap();
+    let frame = |phase| RenderPoseFrame {
+        samples: vec![RenderPoseSample {
+            clip: "idle_rifle".into(),
+            phase: 0,
+            weight: u16::MAX,
+        }],
+        aim: Some(RenderAim {
+            yaw: 43690,
+            pitch: 32399,
+            weapon_drop: 197,
+        }),
+        fire: Some(RenderPoseSample {
+            clip: "shoot_ak47".into(),
+            phase,
+            weight: u16::MAX,
+        }),
+        ..Default::default()
+    };
+    let packet = RenderPose {
+        from: frame(32768),
+        to: Some(frame(1)),
+        alpha: 0.5,
+        elapsed: 0.125,
+    };
+    let evaluate = |manager: &mut PlayerAnimManager, tick, yaw| {
+        manager.update_player(
+            &rig,
+            &PlayerAnimInput {
+                recorded_pose: Some(&packet),
+                player_id: "p1",
+                tick,
+                tick_rate: 64.0,
+                round_id: Some(1),
+                alive: true,
+                position: [0.0, 0.0, 12.0],
+                velocity: Some([0.0, 0.0, 0.0]),
+                yaw,
+                pitch: -10.0,
+                duck: 0.0,
+                on_ground: true,
+                on_ladder: false,
+                planting: false,
+                defusing: false,
+                flashed: false,
+                weapon_item: Some(7),
+                weapon_name: Some("weapon_ak47"),
+                weapon_action: None,
+                flinch: None,
+                corpse: None,
+                death_age_sec: 0.0,
+                death_hit_zone: crate::ragdoll::RagdollHitZone::Chest,
+            },
+        )
+    };
+    let direct = evaluate(&mut PlayerAnimManager::new(), 100.0, 30.0);
+    let mut playback = PlayerAnimManager::new();
+    let _ = evaluate(&mut playback, 99.0, -55.0);
+    let stepped = evaluate(&mut playback, 100.0, 30.0);
+    assert_eq!(
+        direct.weapon_tracks.first_clip.as_deref(),
+        Some("shoot_ak47")
+    );
+    assert!((direct.weapon_tracks.first_phase - 0.75).abs() < 0.0001);
+    assert!(direct.local_bones[3].translation[0] > 0.0);
+    assert!(
+        direct.body_yaw_deg.abs() < 1e-3,
+        "30-degree eye lead must not turn the feet"
+    );
+    assert_eq!(direct.body_yaw_deg, stepped.body_yaw_deg);
+    assert_eq!(direct.world_bones, stepped.world_bones);
+    for (a, b) in direct.local_bones.iter().zip(&stepped.local_bones) {
+        assert_eq!(a.translation, b.translation);
+        assert_eq!(a.rotation, b.rotation);
+    }
+}
+
+#[test]
+fn recorded_drop_survives_spine_recomposition_and_diminishes_at_steep_pitch() {
+    use crate::{RenderAim, RenderPose, RenderPoseFrame, RenderPoseSample};
+    let rig = AnimRig::from_kit(synthetic_kit()).unwrap();
+    let class = NativePoseClass::Rifle;
+    let mount = rig.weapon_hand_r.unwrap();
+    let position = |pitch, low, high| {
+        let frame = |weapon_drop| RenderPoseFrame {
+            samples: vec![RenderPoseSample {
+                clip: "idle_rifle".into(),
+                phase: 0,
+                weight: u16::MAX,
+            }],
+            aim: Some(RenderAim {
+                yaw: 32768,
+                pitch,
+                weapon_drop,
+            }),
+            ..Default::default()
+        };
+        let pose = RenderPose {
+            from: frame(low),
+            to: Some(frame(high)),
+            alpha: 0.5,
+            elapsed: 0.05,
+        };
+        let (_, world) = super::pose_eval::evaluate_animgraph_pose(
+            &rig,
+            &rig.classes[&class],
+            class,
+            rig.resolve_weapon_entry(Some(7), None),
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            35.0,
+            0.0,
+            Some(&pose),
+            None,
+            None,
+            None,
+            &mut ActiveWeaponTracks::default(),
+        );
+        world[mount].w_axis.truncate()
+    };
+    // 127.5 is exactly zero drop, 204 represents six units.
+    let delta = position(32768, 190, 218) - position(32768, 127, 128);
+    assert!(
+        delta.abs_diff_eq(glam::Vec3::new(-4.5, 0.0, -6.0), 0.001),
+        "{delta:?}"
+    );
+    for pitch in [0, u16::MAX] {
+        assert!(position(pitch, 190, 218).abs_diff_eq(position(pitch, 127, 128), 0.001));
+    }
+}
+
+#[test]
 fn animgraph2_8way_direction_stride_body_yaw_and_clip_events() {
     // 1. 8-way direction decomposition: facing +X (yaw=0), moving +X is N, moving -Y (right) is E.
     let (d_fwd, _, f_fwd) = decompose_8way_direction(200.0, 0.0, 0.0);
@@ -191,6 +472,7 @@ fn animgraph2_8way_direction_stride_body_yaw_and_clip_events() {
     let p0 = mgr.update_player(
         &rig,
         &PlayerAnimInput {
+            recorded_pose: None,
             player_id: "t1",
             tick: 64.0,
             tick_rate: 64.0,
@@ -225,6 +507,7 @@ fn animgraph2_8way_direction_stride_body_yaw_and_clip_events() {
     let p1 = mgr.update_player(
         &rig,
         &PlayerAnimInput {
+            recorded_pose: None,
             player_id: "t1",
             tick: 80.0,
             tick_rate: 64.0,
@@ -346,60 +629,86 @@ fn animgraph2_reload_and_bolt_fallback_phases_match_cs2_baseline() {
     });
 
     let rig = AnimRig::from_kit(kit).expect("build rig");
-    assert!((bolt_offset_seconds(rig.kit.action_clips.get("fire_awp_no_ev").unwrap()) - 1.6 * 0.375).abs() < 1e-5);
+    assert!(
+        (bolt_offset_seconds(rig.kit.action_clips.get("fire_awp_no_ev").unwrap()) - 1.6 * 0.375)
+            .abs()
+            < 1e-5
+    );
 
     let mut mgr = PlayerAnimManager::new();
-    let base_input = |player_id: &'static str, tick: f64, item: u16, kind: WeaponActionKind, age: f32| PlayerAnimInput {
-        player_id,
-        tick,
-        tick_rate: 64.0,
-        round_id: Some(1),
-        alive: true,
-        position: [0.0, 0.0, 0.0],
-        velocity: Some([0.0, 0.0, 0.0]),
-        yaw: 0.0,
-        pitch: 0.0,
-        duck: 0.0,
-        on_ground: true,
-        on_ladder: false,
-        planting: false,
-        defusing: false,
-        flashed: false,
-        weapon_item: Some(item),
-        weapon_name: None,
-        weapon_action: Some(WeaponActionSample {
-            kind,
-            age,
-            remaining: 2.0,
-            hold: false,
-        }),
-        flinch: None,
-        corpse: None,
-        death_age_sec: 0.0,
-        death_hit_zone: crate::ragdoll::RagdollHitZone::Chest,
-    };
+    let base_input =
+        |player_id: &'static str, tick: f64, item: u16, kind: WeaponActionKind, age: f32| {
+            PlayerAnimInput {
+                recorded_pose: None,
+                player_id,
+                tick,
+                tick_rate: 64.0,
+                round_id: Some(1),
+                alive: true,
+                position: [0.0, 0.0, 0.0],
+                velocity: Some([0.0, 0.0, 0.0]),
+                yaw: 0.0,
+                pitch: 0.0,
+                duck: 0.0,
+                on_ground: true,
+                on_ladder: false,
+                planting: false,
+                defusing: false,
+                flashed: false,
+                weapon_item: Some(item),
+                weapon_name: None,
+                weapon_action: Some(WeaponActionSample {
+                    kind,
+                    age,
+                    remaining: 2.0,
+                    hold: false,
+                }),
+                flinch: None,
+                corpse: None,
+                death_age_sec: 0.0,
+                death_hit_zone: crate::ragdoll::RagdollHitZone::Chest,
+            }
+        };
 
     // Pistol fallback drop phase = 0.16 (0.32s on 2.0s clip), magazine lifetime = 10.0s.
-    let g0 = mgr.update_player(&rig, &base_input("p_glock", 10.0, 4, WeaponActionKind::Reload, 0.2));
+    let g0 = mgr.update_player(
+        &rig,
+        &base_input("p_glock", 10.0, 4, WeaponActionKind::Reload, 0.2),
+    );
     assert_eq!(g0.emitted_events.len(), 0);
-    let g1 = mgr.update_player(&rig, &base_input("p_glock", 18.0, 4, WeaponActionKind::Reload, 0.36));
+    let g1 = mgr.update_player(
+        &rig,
+        &base_input("p_glock", 18.0, 4, WeaponActionKind::Reload, 0.36),
+    );
     assert_eq!(g1.emitted_events.len(), 1);
     assert_eq!(g1.emitted_events[0].event.name, "WPN_DROP_MAG");
     assert!((g1.emitted_events[0].event.start - FALLBACK_PISTOL_DROP_PHASE).abs() < 1e-5);
     assert!((g1.emitted_events[0].event.duration - MAGAZINE_LIFETIME_SEC).abs() < 1e-5);
 
     // Rifle fallback drop phase = 0.24 (0.48s on 2.0s clip).
-    let m0 = mgr.update_player(&rig, &base_input("p_m4", 18.0, 16, WeaponActionKind::Reload, 0.40));
+    let m0 = mgr.update_player(
+        &rig,
+        &base_input("p_m4", 18.0, 16, WeaponActionKind::Reload, 0.40),
+    );
     assert_eq!(m0.emitted_events.len(), 0);
-    let m1 = mgr.update_player(&rig, &base_input("p_m4", 24.0, 16, WeaponActionKind::Reload, 0.52));
+    let m1 = mgr.update_player(
+        &rig,
+        &base_input("p_m4", 24.0, 16, WeaponActionKind::Reload, 0.52),
+    );
     assert_eq!(m1.emitted_events.len(), 1);
     assert_eq!(m1.emitted_events[0].event.name, "WPN_DROP_MAG");
     assert!((m1.emitted_events[0].event.start - FALLBACK_RIFLE_DROP_PHASE).abs() < 1e-5);
 
     // Bolt-action sniper fallback bolt cycle phase = 0.375 (0.60s on 1.6s clip).
-    let a0 = mgr.update_player(&rig, &base_input("p_awp", 24.0, 9, WeaponActionKind::Fire, 0.48));
+    let a0 = mgr.update_player(
+        &rig,
+        &base_input("p_awp", 24.0, 9, WeaponActionKind::Fire, 0.48),
+    );
     assert_eq!(a0.emitted_events.len(), 0);
-    let a1 = mgr.update_player(&rig, &base_input("p_awp", 32.0, 9, WeaponActionKind::Fire, 0.64));
+    let a1 = mgr.update_player(
+        &rig,
+        &base_input("p_awp", 32.0, 9, WeaponActionKind::Fire, 0.64),
+    );
     assert_eq!(a1.emitted_events.len(), 1);
     assert_eq!(a1.emitted_events[0].event.name, "WPN_BOLT_CYCLE");
     assert!((a1.emitted_events[0].event.start - DEFAULT_BOLT_OFFSET_PHASE).abs() < 1e-5);
@@ -418,7 +727,9 @@ fn held_weapon_mount_prefers_secondary_mount_or_wpn_over_weapon_hand_r() {
     let hand_r_idx = 6;
     let alt_mount_idx = 7;
     let c4_rig_id = kit.skeletons.len();
-    kit.skeletons[0].secondary_mounts.insert(c4_rig_id, alt_mount_idx);
+    kit.skeletons[0]
+        .secondary_mounts
+        .insert(c4_rig_id, alt_mount_idx);
 
     kit.skeletons.push(NativeKitSkeleton {
         path: "weapons/rigs/c4.vmdl".to_owned(),
@@ -452,6 +763,7 @@ fn stair_climb_stays_grounded_live_pose_persists_and_flinch_direction_resolves()
     let pose = mgr.update_player(
         &rig,
         &PlayerAnimInput {
+            recorded_pose: None,
             player_id: "p1",
             tick: 100.0,
             tick_rate: 64.0,
@@ -481,8 +793,20 @@ fn stair_climb_stays_grounded_live_pose_persists_and_flinch_direction_resolves()
     assert_eq!(live_local.len(), pose.local_bones.len());
     assert!((live_yaw - pose.body_yaw_deg).abs() < 1e-4);
 
-    assert_eq!(FlinchDirection::from_relative_angle_deg(0.0), FlinchDirection::Front);
-    assert_eq!(FlinchDirection::from_relative_angle_deg(170.0), FlinchDirection::Rear);
-    assert_eq!(FlinchDirection::from_relative_angle_deg(90.0), FlinchDirection::Left);
-    assert_eq!(FlinchDirection::from_relative_angle_deg(-90.0), FlinchDirection::Right);
+    assert_eq!(
+        FlinchDirection::from_relative_angle_deg(0.0),
+        FlinchDirection::Front
+    );
+    assert_eq!(
+        FlinchDirection::from_relative_angle_deg(170.0),
+        FlinchDirection::Rear
+    );
+    assert_eq!(
+        FlinchDirection::from_relative_angle_deg(90.0),
+        FlinchDirection::Left
+    );
+    assert_eq!(
+        FlinchDirection::from_relative_angle_deg(-90.0),
+        FlinchDirection::Right
+    );
 }

@@ -51,6 +51,7 @@ struct AssetStoreCache {
 pub struct RuntimeSourceAssetPort {
     storage: vibe_cs_storage::Storage,
     cache: Arc<RwLock<AssetStoreCache>>,
+    store_generation: Arc<Mutex<()>>,
     radar_generation: Arc<Mutex<()>>,
     native_map_generation: Arc<Mutex<()>>,
     native_actor_generation: Arc<Mutex<()>>,
@@ -67,6 +68,7 @@ impl RuntimeSourceAssetPort {
         Self {
             storage,
             cache: Arc::new(RwLock::new(AssetStoreCache::default())),
+            store_generation: Arc::new(Mutex::new(())),
             radar_generation: Arc::new(Mutex::new(())),
             native_map_generation: Arc::new(Mutex::new(())),
             native_actor_generation: Arc::new(Mutex::new(())),
@@ -75,6 +77,19 @@ impl RuntimeSourceAssetPort {
             geometry_generation: Arc::new(Mutex::new(())),
             camera_geometry: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// Read the same display setting that CS2 loads from its isolated recording profile.
+    pub async fn preview_gamma(&self) -> Option<f32> {
+        let config = self.storage.get_config().await.ok()?.unwrap_or_default();
+        tokio::task::spawn_blocking(move || {
+            let steam = discover_paths(&config).steam?;
+            let source = vibe_cs_integrations::discover_active_cs2_user_config(&steam).ok()?;
+            crate::hlae_session::read_display_gamma(&source)
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Assembles a map directly from its locally installed CS2 VPK archives into a cached
@@ -110,7 +125,10 @@ impl RuntimeSourceAssetPort {
                 cache_path,
                 fingerprints,
                 &sources.map_name,
-                || load_native_map_scene_with_store(&load_store, &sources).map_err(map_source_asset_error),
+                || {
+                    load_native_map_scene_with_store(&load_store, &sources)
+                        .map_err(map_source_asset_error)
+                },
             )
         })
         .await
@@ -282,6 +300,9 @@ impl RuntimeSourceAssetPort {
                 ))
             })?;
 
+        // Parallel map, actor, and sprite loads must all observe the same
+        // store. Publishing another store would evict the first caller's data.
+        let _open = self.store_generation.lock().await;
         {
             let cache = self.cache.read().await;
             if cache.installation_root.as_ref() == Some(&installation_root)

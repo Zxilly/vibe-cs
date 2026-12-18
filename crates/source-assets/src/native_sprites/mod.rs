@@ -31,8 +31,8 @@ pub use snapshot::NativeFireTemplate;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Cs2AssetStore, Encoding, NativeMip, NativeTexture, Result, SourceAssetError, VpkArchive, VtexEncoding,
-    decode_vtex_mip_chain, vtex::decode_vtex_atlas_chain,
+    Cs2AssetStore, Encoding, NativeMip, NativeTexture, Result, SourceAssetError, VpkArchive,
+    VtexEncoding, decode_vtex_mip_chain, vtex::decode_vtex_atlas_chain,
 };
 
 use loader::{
@@ -81,6 +81,7 @@ const MUZZLE_ALTERNATE: &str = "materials/particle/simulated/steam/wispy_steam_b
 const MUZZLE_SMOKE: &str = "materials/particle/smoke/smokeburst/smokeloop_i_0_sc_hardedge.vtex_c";
 const IMPACT_SPARK: &str = "materials/particle/sparks/sparks.vtex_c";
 const IMPACT_DUST: &str = "materials/particle/smoke/smokeburst/smokeloop_i_0_sc.vtex_c";
+const SCREEN_BLOOD: &str = "materials/decals/blood/blood_particle_splatter.vtex_c";
 const BLOOD_SPRAY: &str = "materials/particle/fluids/blood/blood_spray_multi.vtex_c";
 const HEADSHOT_SHEET: &str = "materials/particle/headshot/headshot.vtex_c";
 
@@ -168,6 +169,7 @@ pub struct NativeUtilitySprites {
     pub impact_spark: NativeSpriteSheet,
     pub impact_dust: NativeSpriteSheet,
     pub blood_spray: NativeSpriteSheet,
+    pub screen_blood: NativeSpriteSheet,
     pub headshot: NativeSpriteSheet,
 
     // World decals, tracers, C4 glow, and sniper scope HUD textures.
@@ -244,6 +246,7 @@ impl Cs2AssetStore {
         let muzzle_smoke = read_sheet(&package, MUZZLE_SMOKE, SQUARE_ATLAS_EDGE, 2)?;
         let impact_spark = read_sheet(&package, IMPACT_SPARK, 256, 1)?;
         let impact_dust = read_sheet(&package, IMPACT_DUST, SQUARE_ATLAS_EDGE, 2)?;
+        let screen_blood = read_sheet(&package, SCREEN_BLOOD, SQUARE_ATLAS_EDGE, 1)?;
         let blood_spray = read_sheet(&package, BLOOD_SPRAY, ATLAS_EDGE, 2)?;
         let headshot = read_sheet(&package, HEADSHOT_SHEET, SQUARE_ATLAS_EDGE, 4)?;
 
@@ -289,6 +292,7 @@ impl Cs2AssetStore {
             impact_spark,
             impact_dust,
             blood_spray,
+            screen_blood,
             headshot,
             scope_circle,
             scope_lens,

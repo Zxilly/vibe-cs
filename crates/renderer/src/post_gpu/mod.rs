@@ -24,13 +24,13 @@ pub use iron_sight_blur::IronSightBlurPass;
 pub use overlay_smoke::OverlaySmokePass;
 pub use screen_particles::ScreenParticlesCombinePass;
 #[cfg(test)]
-mod tests_overlay_sight;
-#[cfg(test)]
 mod tests_actor_motion;
 #[cfg(test)]
 mod tests_exposure;
 #[cfg(test)]
 mod tests_fsr3;
+#[cfg(test)]
+mod tests_overlay_sight;
 #[cfg(test)]
 mod tests_upscaler_signs;
 pub use actor_motion::{ActorMotionPass, DynamicMotionPass};
@@ -53,21 +53,18 @@ mod tests_gamma_bloom;
 #[cfg(test)]
 mod tests_particle_shadows;
 #[cfg(test)]
+mod tests_post_order;
+#[cfg(test)]
 mod tests_sao;
 #[cfg(test)]
 mod tests_vpost_effects;
-#[cfg(test)]
-mod tests_post_order;
 
 use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
 use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativeTonemap};
 
-use crate::{
-    engine::RenderQuality,
-    gpu::GpuContext,
-};
+use crate::{engine::RenderQuality, gpu::GpuContext};
 
 use lut::LutGpu;
 use targets::{PostTargets, TexturePair};
@@ -91,27 +88,28 @@ fn overlay_pipeline(
     entry: &str,
     target: wgpu::ColorTargetState,
 ) -> wgpu::RenderPipeline {
-    gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(entry),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: shader,
-            entry_point: Some("vs_main"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            buffers: &[],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: shader,
-            entry_point: Some(entry),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            targets: &[Some(target)],
-        }),
-        primitive: wgpu::PrimitiveState::default(),
-        multisample: wgpu::MultisampleState::default(),
-        depth_stencil: None,
-        multiview_mask: None,
-        cache: gpu.pipeline_cache.as_ref(),
-    })
+    gpu.device
+        .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(entry),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: shader,
+                entry_point: Some("vs_main"),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                buffers: &[],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: shader,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                targets: &[Some(target)],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            multisample: wgpu::MultisampleState::default(),
+            depth_stencil: None,
+            multiview_mask: None,
+            cache: gpu.pipeline_cache.as_ref(),
+        })
 }
 
 fn overlay_group<const N: usize>(
@@ -136,11 +134,18 @@ fn draw_overlay(
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some(label),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: scene, depth_slice: None, resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+            view: scene,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Load,
+                store: wgpu::StoreOp::Store,
+            },
         })],
-        depth_stencil_attachment: None, timestamp_writes: None,
-        occlusion_query_set: None, multiview_mask: None,
+        depth_stencil_attachment: None,
+        timestamp_writes: None,
+        occlusion_query_set: None,
+        multiview_mask: None,
     });
     pass.set_pipeline(pipeline);
     pass.set_bind_group(0, group, &[]);
@@ -214,6 +219,8 @@ pub struct PostProcessInputs<'a> {
     pub dt_seconds: f32,
     /// Set true on camera cut / map switch to snap auto-exposure immediately.
     pub reset_history: bool,
+    /// Static 64 Hz exposure samples to integrate at a camera cut.
+    pub exposure_pre_roll: u32,
     /// Optional view-fade overlay color `[r, g, b, alpha]`.
     pub fade_color: [f32; 4],
     /// `0.0` = alpha blend toward `fade_color`, `1.0` = modulate scene by `fade_color`.
@@ -478,12 +485,18 @@ impl PostProcessStack {
         if let Some(pass) = &mut self.outlines {
             scene = pass.encode(&self.device, queue, encoder, &scene, &self.linear_clamp);
         }
-        let inputs = &PostProcessInputs { hdr_view: &scene, ..*inputs };
+        let inputs = &PostProcessInputs {
+            hdr_view: &scene,
+            ..*inputs
+        };
         let expo = self.run_exposure_pass(encoder, queue, inputs);
 
         // The histogram meters the original scene. Bloom and post consume the resolved color.
         let resolved = self.resolve_color(encoder, queue, inputs, &expo);
-        let inputs = &PostProcessInputs { hdr_view: &resolved, ..*inputs };
+        let inputs = &PostProcessInputs {
+            hdr_view: &resolved,
+            ..*inputs
+        };
 
         let bloom = self.run_bloom_pass(encoder, queue, inputs, options, &expo);
 

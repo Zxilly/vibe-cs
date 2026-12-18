@@ -109,7 +109,9 @@ impl CombatFxSystem {
             ],
         };
         queue.write_buffer(&self.frame_buf, 0, bytemuck::bytes_of(&u));
-        if self.prepared_frame_bg.is_none() || self.prepared_frame_depth.as_ref() != scene_depth_view {
+        if self.prepared_frame_bg.is_none()
+            || self.prepared_frame_depth.as_ref() != scene_depth_view
+        {
             self.prepared_frame_bg = Some(self.pipelines.create_frame_bind_group(
                 device,
                 &self.frame_buf,
@@ -118,8 +120,11 @@ impl CombatFxSystem {
             self.prepared_frame_depth = scene_depth_view.cloned();
         }
         if self.prepared_mesh_frame_bg.is_none() {
-            self.prepared_mesh_frame_bg =
-                Some(self.pipelines.create_frame_bind_group(device, &self.frame_buf, None));
+            self.prepared_mesh_frame_bg = Some(self.pipelines.create_frame_bind_group(
+                device,
+                &self.frame_buf,
+                None,
+            ));
         }
 
         // 1) Build sprite/ribbon batches grouped by `(sheet, additive)`.
@@ -135,8 +140,15 @@ impl CombatFxSystem {
                 }
                 for sheet_idx in 0..SHEET_COUNT {
                     let idx_start = self.cpu_sprite_indices.len() as u32;
-                    for p in &self.particles {
-                        if p.pov_overlay != pov_overlay
+                    let mut muzzle_indices = 0;
+                    for (i, p) in self
+                        .muzzle_flashes
+                        .iter()
+                        .chain(&self.particles)
+                        .enumerate()
+                    {
+                        if p.age >= p.life
+                            || p.pov_overlay != pov_overlay
                             || p.additive != additive
                             || (p.sheet as usize) != sheet_idx
                         {
@@ -147,10 +159,23 @@ impl CombatFxSystem {
                         }
                         let t = (p.age / p.life.max(1e-4)).clamp(0.0, 1.0);
                         let size = p.size_start + (p.size_end - p.size_start) * t;
-                        let fade = 1.0 - smoothstep(0.65, 1.0, t);
+                        let mut fade = p.fade_out_sec.map_or_else(
+                            || 1.0 - smoothstep(0.65, 1.0, t),
+                            |duration| ((p.life - p.age) / duration.max(1e-5)).clamp(0., 1.),
+                        );
+                        if matches!(p.sheet, SheetId::MuzzleSmoke)
+                            && let Some([start, end]) =
+                                self.profiles.get("muzzleSmoke").and_then(|p| p.fade_size)
+                        {
+                            // Large near-eye smoke sprites fade by projected size.
+                            let clip = params.view_proj * p.pos.extend(1.0);
+                            let scale = (params.view_proj * params.camera_up.extend(0.0)).y.abs();
+                            fade *= 1.0 - smoothstep(start, end, size * scale / clip.w.max(1e-4));
+                        }
                         let color = [p.color[0], p.color[1], p.color[2], p.color[3] * fade];
-                        let uv = self.sheets[sheet_idx].uv_at_seq(p.seq_seed, t);
-                        let vp = [p.soft_depth, p.mode, p.lit_factor, 0.0];
+                        let uv = self.sheets[sheet_idx]
+                            .uv_at_seq(p.seq_seed, p.manual_frame.unwrap_or(t));
+                        let vp = [p.soft_depth, p.mode, p.lit_factor, p.bloom_ratio];
                         if p.velocity_streak > 0.0 && p.vel.length_squared() > 1.0 {
                             let tail = p.pos - p.vel * p.velocity_streak;
                             append_tapered_ribbon_quad(
@@ -204,6 +229,9 @@ impl CombatFxSystem {
                                 vp,
                             );
                         }
+                        if !pov_overlay && i < self.muzzle_flashes.len() && p.bloom_ratio > 0.0 {
+                            muzzle_indices = self.cpu_sprite_indices.len() as u32 - idx_start;
+                        }
                     }
 
                     // Append bullet tracers & C4 LED/cookie in their world additive sheets.
@@ -225,12 +253,14 @@ impl CombatFxSystem {
                             pov_overlay,
                             index_start: idx_start,
                             index_count: idx_count,
+                            muzzle_indices,
                         });
                     }
                 }
             }
         }
 
+        self.append_screen_damage(params.viewport_width, params.viewport_height);
         if !self.cpu_sprite_verts.is_empty() {
             queue.write_buffer(
                 &self.sprite_vb,
@@ -283,7 +313,11 @@ impl CombatFxSystem {
         // Upload casing -> mag -> debris slices at running offsets (same order & clamp as
         // `render_opaque_meshes`) without a per-frame concatenation allocation.
         let stride = std::mem::size_of::<FxMeshInstance>();
-        let groups = [&self.casing_instances, &self.mag_instances, &self.debris_instances];
+        let groups = [
+            &self.casing_instances,
+            &self.mag_instances,
+            &self.debris_instances,
+        ];
         let ranges = mesh_instance_ranges(groups.map(Vec::len));
         for (group, (first, n)) in groups.into_iter().zip(ranges) {
             if n > 0 {
@@ -397,17 +431,45 @@ impl CombatFxSystem {
             });
             pass.set_bind_group(0, frame_bg, &[]);
             pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
-            pass.draw_indexed(batch.index_start..(batch.index_start + batch.index_count), 0, 0..1);
+            pass.draw_indexed(
+                batch.index_start..(batch.index_start + batch.index_count),
+                0,
+                0..1,
+            );
         }
     }
 
-    /// True when POV muzzle flash batches are ready for Pass 4c (after smoke & viewmodel).
+    #[must_use]
+    pub fn has_world_bloom(&self) -> bool {
+        self.draw_batches.iter().any(|b| b.muzzle_indices != 0)
+    }
+
+    /// The quarter-resolution target has no depth attachment. Sample the
+    /// resolved full-resolution world depth so a wall still hides the flash.
+    pub fn render_world_bloom<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
+        let Some(frame_bg) = &self.prepared_frame_bg else {
+            return;
+        };
+        pass.set_pipeline(&self.pipelines.sprite_world_bloom);
+        pass.set_bind_group(0, frame_bg, &[]);
+        pass.set_vertex_buffer(0, self.sprite_vb.slice(..));
+        pass.set_index_buffer(self.sprite_ib.slice(..), wgpu::IndexFormat::Uint32);
+        for batch in self.draw_batches.iter().filter(|b| b.muzzle_indices != 0) {
+            pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
+            pass.draw_indexed(
+                batch.index_start..batch.index_start + batch.muzzle_indices,
+                0,
+                0..1,
+            );
+        }
+    }
+
     #[must_use]
     pub fn has_pov_overlay(&self) -> bool {
         self.draw_batches.iter().any(|b| b.pov_overlay)
     }
 
-    /// Renders POV muzzle flash sprites over smoke and viewmodel on 1x `resolve_hdr_view` (Pass 4c).
+    /// Renders POV muzzle flash sprites after smoke on 1x `resolve_hdr_view`.
     pub fn render_pov_overlay<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>) {
         let Some(frame_bg) = &self.prepared_mesh_frame_bg else {
             return;
@@ -422,7 +484,11 @@ impl CombatFxSystem {
                 bound = true;
             }
             pass.set_bind_group(1, &self.sheets[batch.sheet_idx].bind_group, &[]);
-            pass.draw_indexed(batch.index_start..(batch.index_start + batch.index_count), 0, 0..1);
+            pass.draw_indexed(
+                batch.index_start..(batch.index_start + batch.index_count),
+                0,
+                0..1,
+            );
         }
     }
 }

@@ -25,6 +25,7 @@ mod he_blast_children;
 mod physics;
 mod pipeline;
 mod render;
+mod screen_damage;
 mod spawn_events;
 mod spawn_weapon;
 mod sprite_sheet;
@@ -58,18 +59,18 @@ pub use geometry::c4_led_blink_pulse;
 pub use he_blast::{HE_DEBRIS_CHUNKS, HE_SHOCKWAVE_DOME_RADIUS};
 pub(crate) use pipeline::FxFrameUniforms;
 pub use pipeline::{FxParticlePipelines, FxSpriteVertex};
-#[allow(unused_imports)]
-pub(crate) use sprite_sheet::{create_sheet_bind_group, make_soft_radial_texture};
 pub use sprite_sheet::{
     GpuSpriteSheet, append_barrel_aligned_quad, append_billboard_quad, append_oriented_quad,
     append_tapered_ribbon_quad, sample_sequence_frame,
 };
+#[allow(unused_imports)]
+pub(crate) use sprite_sheet::{create_sheet_bind_group, make_soft_radial_texture};
 pub use tracers::{combat_shot_has_tracer, evaluate_tracer_segment};
 pub use types::{
     BombEvent, BombEventKind, BreakableEvent, CombatFrameInput, DebrisShard, DynamicPointLight,
     FireEvent, FlyingGrenadeState, FxRenderParams, GrenadeDetonateEvent, GrenadeKind, HurtEvent,
-    ImpactEvent, KillEvent, MagDropEvent, PlantedC4State, RigidBodyProp, TracerInput,
-    WeaponAttachmentTransforms,
+    ImpactEvent, KillEvent, MagDropEvent, PlantedC4State, ProjectedMuzzle, RigidBodyProp,
+    ScreenHit, TracerInput, WeaponAttachmentTransforms,
 };
 
 /// Complete CS2 Combat FX, Particle, Ribbon, and 3D Projectile/Casing/Debris GPU System.
@@ -97,6 +98,10 @@ pub struct CombatFxSystem {
     trail_accum: f32,
     molotov_wick_accum: f32,
     particles: Vec<ActiveParticle>,
+    // Re-evaluated at the live attachment rather than integrated in world space.
+    muzzle_flashes: Vec<ActiveParticle>,
+    screen_hits: Vec<ScreenHit>,
+    screen_indices: std::ops::Range<u32>,
     casings_and_mags: Vec<RigidBodyProp>,
     debris_shards: Vec<DebrisShard>,
     flying_grenades: Vec<FlyingGrenadeState>,
@@ -157,6 +162,7 @@ impl CombatFxSystem {
             ),
             GpuSpriteSheet::from_texture_with_srgb(gpu, bgl, &sprites.tracer, false, "fx-tracer"),
             GpuSpriteSheet::from_native(gpu, bgl, &sprites.muzzle_alternate, "fx-muzzle-alt"),
+            GpuSpriteSheet::from_native(gpu, bgl, &sprites.screen_blood, "fx-screen-blood"),
         ];
         Self::from_parts(gpu, pipelines, sheets, sprites.particles.clone())
     }
@@ -227,6 +233,9 @@ impl CombatFxSystem {
             trail_accum: 0.0,
             molotov_wick_accum: 0.0,
             particles: Vec::with_capacity(512),
+            muzzle_flashes: Vec::with_capacity(12),
+            screen_hits: Vec::new(),
+            screen_indices: 0..0,
             casings_and_mags: Vec::with_capacity(128),
             debris_shards: Vec::with_capacity(192),
             flying_grenades: Vec::new(),
@@ -255,7 +264,10 @@ impl CombatFxSystem {
     }
 
     pub fn reset(&mut self) {
+        self.screen_hits.clear();
+        self.screen_indices = 0..0;
         self.particles.clear();
+        self.muzzle_flashes.clear();
         self.casings_and_mags.clear();
         self.debris_shards.clear();
         self.flying_grenades.clear();
@@ -293,7 +305,7 @@ impl CombatFxSystem {
     /// Active combat billboard particles.
     #[must_use]
     pub fn particle_count(&self) -> usize {
-        self.particles.len()
+        self.particles.len() + self.muzzle_flashes.len()
     }
 
     /// Advances all combat FX simulations for a replay frame with deterministic seek/round reset.
@@ -322,13 +334,11 @@ impl CombatFxSystem {
             }
             self.last_tick = input.tick;
         }
+        self.screen_hits.clone_from(&input.screen_hits);
         self.sim_time_sec += dt;
         self.point_lights.clear();
 
         // 1) Process structured combat events.
-        for ev in &input.fire_events {
-            self.spawn_muzzle_fx(ev);
-        }
         for ev in &input.impact_events {
             self.spawn_impact_fx(ev);
         }
@@ -369,12 +379,7 @@ impl CombatFxSystem {
         // 4) Step particles.
         if dt > 0.0 {
             for p in &mut self.particles {
-                p.age += dt;
-                p.vel.y -= p.gravity * dt;
-                let damp = (1.0 - p.drag * dt).clamp(0.0, 1.0);
-                p.vel *= damp;
-                p.pos += p.vel * dt;
-                p.roll += p.spin * dt;
+                p.advance(dt);
             }
             self.particles.retain(|p| p.age < p.life);
 
@@ -384,5 +389,23 @@ impl CombatFxSystem {
             // 6) Fixed 90Hz rigid-body physics for shattered breakable debris shards.
             self.step_debris_90hz(dt, bvh);
         }
+
+        // Fire packets already carry their sub-frame age. Applying dt a second
+        // time would skip their first image and replay a whole burst on a seek.
+        self.muzzle_flashes.clear();
+        for ev in &input.fire_events {
+            self.spawn_muzzle_fx(ev, input.light_delay_sec);
+        }
+        self.muzzle_flashes.retain(|p| p.age < p.life);
+    }
+}
+
+impl ActiveParticle {
+    fn advance(&mut self, dt: f32) {
+        self.age += dt;
+        self.vel.y -= self.gravity * dt;
+        self.vel *= (1.0 - self.drag * dt).clamp(0.0, 1.0);
+        self.pos += self.vel * dt;
+        self.roll += self.spin * dt;
     }
 }

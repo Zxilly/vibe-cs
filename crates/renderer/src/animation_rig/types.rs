@@ -113,6 +113,7 @@ pub struct FlinchSample {
 /// Rich per-player input consumed by [`PlayerAnimManager::update_player`].
 #[derive(Debug, Clone)]
 pub struct PlayerAnimInput<'a> {
+    pub recorded_pose: Option<&'a crate::scene::RenderPose>,
     pub player_id: &'a str,
     pub tick: f64,
     pub tick_rate: f64,
@@ -168,69 +169,76 @@ pub enum SecondaryMountSlot {
 #[derive(Debug, Clone, Copy)]
 pub(super) struct MountSpec {
     pub(super) bone: &'static str,
-    /// Authored agent bones/attachments, in preference order; the guessed offset below is only
-    /// applied when none of them exist on the agent model.
-    pub(super) authored: &'static [&'static str],
     pub(super) position: [f32; 3],
     pub(super) pitch: f32,
     pub(super) yaw: f32,
 }
 
 impl SecondaryMountSlot {
+    /// MDAT attachments include both the driving bone and the authored local
+    /// rotation. A same-named skeleton bone by itself is not a mount.
+    pub(crate) fn attachment(self, item: Option<u32>) -> &'static str {
+        match self {
+            Self::Primary if matches!(item, Some(17 | 19 | 23 | 24 | 26 | 33 | 34)) => {
+                "primary_smg"
+            }
+            Self::Primary => "primary",
+            Self::Pistol => "pistol",
+            Self::Knife => "knife",
+            Self::Bomb => "c4",
+            Self::Defuser => "defusekit",
+            Self::GrenadeLeft => "grenade0",
+            Self::GrenadeCenter => "grenade1",
+            Self::GrenadeRight => "grenade2",
+        }
+    }
+
     pub(super) const fn spec(self) -> MountSpec {
         match self {
             Self::Primary => MountSpec {
                 bone: "spine_1",
-                authored: &["jiggle_primary"],
                 position: [-3.0, 1.0, 2.0],
                 pitch: -0.98,
                 yaw: 2.6,
             },
             Self::Pistol => MountSpec {
                 bone: "leg_upper_r",
-                authored: &["jiggle_holster", "holster"],
                 position: [1.0, -5.0, -2.0],
                 pitch: 1.46,
                 yaw: 0.1,
             },
             Self::Knife => MountSpec {
                 bone: "pelvis",
-                authored: &["knife", "jiggle_knife"],
                 position: [-3.0, 9.0, -1.0],
                 pitch: 1.22,
                 yaw: -0.5,
             },
             Self::Bomb => MountSpec {
                 bone: "spine_0",
-                authored: &["c4", "jiggle_c4"],
                 position: [-9.0, 0.0, 1.0],
                 pitch: 0.0,
                 yaw: std::f32::consts::PI,
             },
             Self::Defuser => MountSpec {
                 bone: "pelvis",
-                authored: &["defuser", "jiggle_defuser"],
                 position: [-6.0, -6.0, -1.0],
                 pitch: 1.35,
                 yaw: std::f32::consts::FRAC_PI_2,
             },
             Self::GrenadeLeft => MountSpec {
                 bone: "pelvis",
-                authored: &["grenade0"],
                 position: [4.0, 8.0, -2.0],
                 pitch: 1.35,
                 yaw: 0.0,
             },
             Self::GrenadeCenter => MountSpec {
                 bone: "pelvis",
-                authored: &["grenade1"],
                 position: [6.0, 1.0, -2.0],
                 pitch: 1.35,
                 yaw: 0.0,
             },
             Self::GrenadeRight => MountSpec {
                 bone: "pelvis",
-                authored: &["grenade2"],
                 position: [3.0, -7.0, -3.0],
                 pitch: 1.35,
                 yaw: 0.0,

@@ -119,12 +119,17 @@ fn vs_actor_shadow(
     in: ActorShadowVertexInput,
     @builtin(instance_index) base_slot: u32,
 ) -> ActorShadowVertexOutput {
-    let w_sum = max(in.weights.x + in.weights.y + in.weights.z + in.weights.w, 1e-5);
-    let w = in.weights / w_sum;
-    let skin = skin_bones[base_slot + in.joints.x] * w.x
+    let raw_w_sum = in.weights.x + in.weights.y + in.weights.z + in.weights.w;
+    var skin: mat4x4<f32>;
+    if (raw_w_sum <= 1e-5) {
+        skin = skin_bones[base_slot];
+    } else {
+        let w = in.weights / raw_w_sum;
+        skin = skin_bones[base_slot + in.joints.x] * w.x
              + skin_bones[base_slot + in.joints.y] * w.y
              + skin_bones[base_slot + in.joints.z] * w.z
              + skin_bones[base_slot + in.joints.w] * w.w;
+    }
 
     let wp = (skin * vec4<f32>(in.pos, 1.0)).xyz;
     var out: ActorShadowVertexOutput;

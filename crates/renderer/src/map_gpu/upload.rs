@@ -40,13 +40,33 @@ impl GpuMapScene {
         // with GPU uploads of lightmaps, sky backdrop, IBL probes, local lights, and ambient effects.
         let (
             (
-                mut tex_cache, mut vol_cache, lm_tuple, sky_tuple, samp_repeat, samp_clamp,
-                frame_uniform_buf, water_frame_uniform_buf, sky_frame_uniform_buf,
-                sky_uniform_buf, frame_bg, sky_frame_bg, sky_bg, raw_actor_probes,
-                actor_probes, lighting, sky_effects, ambient_ropes, ambient_particles,
+                mut tex_cache,
+                mut vol_cache,
+                lm_tuple,
+                sky_tuple,
+                samp_repeat,
+                samp_clamp,
+                frame_uniform_buf,
+                water_frame_uniform_buf,
+                sky_frame_uniform_buf,
+                sky_uniform_buf,
+                frame_bg,
+                sky_frame_bg,
+                sky_bg,
+                raw_actor_probes,
+                actor_probes,
+                lighting,
+                sky_effects,
+                ambient_ropes,
+                ambient_particles,
                 sky_ambient_ropes,
             ),
-            CpuScenePrep { visibility, collision_bvh, packed_world, packed_sky },
+            CpuScenePrep {
+                visibility,
+                collision_bvh,
+                packed_world,
+                packed_sky,
+            },
         ) = rayon::join(
             || {
                 let fallbacks = FallbackViews::new(device, queue);
@@ -130,10 +150,28 @@ impl GpuMapScene {
                             shader[2].max(0.05),
                         )
                     } else {
-                        (fallbacks.cube_view.clone(), false, 0.0, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
+                        (
+                            fallbacks.cube_view.clone(),
+                            false,
+                            0.0,
+                            [1.0; 3],
+                            0.0,
+                            0.0,
+                            0.0,
+                            1.0,
+                        )
                     }
                 } else {
-                    (fallbacks.cube_view.clone(), false, 0.0, [1.0; 3], 0.0, 0.0, 0.0, 1.0)
+                    (
+                        fallbacks.cube_view.clone(),
+                        false,
+                        0.0,
+                        [1.0; 3],
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                    )
                 };
 
                 let zero_frame = FullFrameUniforms::zeroed();
@@ -177,15 +215,46 @@ impl GpuMapScene {
                         label: Some(label),
                         layout: &pipelines.map_full.frame_bgl,
                         entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&lm_tuple.0) },
-                            wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&lm_tuple.1) },
-                            wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&lm_tuple.2) },
-                            wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&sky_tuple.0) },
-                            wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&fallbacks.black_view) },
-                            wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&fallbacks.white_view) },
-                            wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&samp_repeat) },
-                            wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+                            wgpu::BindGroupEntry {
+                                binding: 0,
+                                resource: buf.as_entire_binding(),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 1,
+                                resource: wgpu::BindingResource::TextureView(&lm_tuple.0),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 2,
+                                resource: wgpu::BindingResource::TextureView(&lm_tuple.1),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 3,
+                                resource: wgpu::BindingResource::TextureView(&lm_tuple.2),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 4,
+                                resource: wgpu::BindingResource::TextureView(&sky_tuple.0),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 5,
+                                resource: wgpu::BindingResource::TextureView(&fallbacks.black_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 6,
+                                resource: wgpu::BindingResource::TextureView(&fallbacks.white_view),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 7,
+                                resource: wgpu::BindingResource::Sampler(&samp_repeat),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 8,
+                                resource: wgpu::BindingResource::Sampler(&samp_clamp),
+                            },
+                            wgpu::BindGroupEntry {
+                                binding: 9,
+                                resource: wgpu::BindingResource::TextureView(&fallbacks.black_view),
+                            },
                         ],
                     })
                 };
@@ -209,9 +278,18 @@ impl GpuMapScene {
                     label: Some("sky-bg"),
                     layout: &pipelines.sky_bgl,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: sky_uniform_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&sky_tuple.0) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp_clamp) },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: sky_uniform_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(&sky_tuple.0),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&samp_clamp),
+                        },
                     ],
                 });
 
@@ -229,21 +307,33 @@ impl GpuMapScene {
                         )
                     })
                     .unwrap_or_default();
-                let ambient_ropes = GpuAmbientRopes::upload(
-                    gpu,
-                    &pipelines.map_full,
-                    &scene.ambient,
-                );
+                let ambient_ropes =
+                    GpuAmbientRopes::upload(gpu, &pipelines.map_full, &scene.ambient);
                 let ambient_particles =
                     GpuAmbientParticles::upload(gpu, &pipelines.map_full, &scene.ambient);
                 let sky_ambient_ropes = scene.sky.as_ref().and_then(|sky| {
                     GpuAmbientRopes::upload(gpu, &pipelines.map_full, &sky.ambient)
                 });
                 (
-                    tex_cache, vol_cache, lm_tuple, sky_tuple, samp_repeat, samp_clamp,
-                    frame_uniform_buf, water_frame_uniform_buf, sky_frame_uniform_buf,
-                    sky_uniform_buf, frame_bg, sky_frame_bg, sky_bg, raw_actor_probes,
-                    actor_probes, lighting, sky_effects, ambient_ropes, ambient_particles,
+                    tex_cache,
+                    vol_cache,
+                    lm_tuple,
+                    sky_tuple,
+                    samp_repeat,
+                    samp_clamp,
+                    frame_uniform_buf,
+                    water_frame_uniform_buf,
+                    sky_frame_uniform_buf,
+                    sky_uniform_buf,
+                    frame_bg,
+                    sky_frame_bg,
+                    sky_bg,
+                    raw_actor_probes,
+                    actor_probes,
+                    lighting,
+                    sky_effects,
+                    ambient_ropes,
+                    ambient_particles,
                     sky_ambient_ropes,
                 )
             },
@@ -252,8 +342,14 @@ impl GpuMapScene {
         let (lm_irr_view, lm_dir_view, lm_sh_view, has_lm, has_dir_lm, has_sh_lm, shadow_mask) =
             lm_tuple;
         let (
-            sky_cube_view, has_sky_cube, sky_max_lod, backdrop_intensity,
-            backdrop_yaw_rad, backdrop_shader_rot_rad, backdrop_horizon, backdrop_gain,
+            sky_cube_view,
+            has_sky_cube,
+            sky_max_lod,
+            backdrop_intensity,
+            backdrop_yaw_rad,
+            backdrop_shader_rot_rad,
+            backdrop_horizon,
+            backdrop_gain,
         ) = sky_tuple;
 
         let mut world_min = Vec3::splat(f32::INFINITY);
@@ -265,7 +361,11 @@ impl GpuMapScene {
         let world_mega = super::mega_buffers::MegaBuffers::build(
             device,
             "map-world",
-            scene.batches.iter().zip(packed_world.iter()).map(|(b, (v, _, _))| (v.as_slice(), b.indices.as_slice())),
+            scene
+                .batches
+                .iter()
+                .zip(packed_world.iter())
+                .map(|(b, (v, _, _))| (v.as_slice(), b.indices.as_slice())),
         );
         for (batch_index, (batch, (verts, bmin, bmax))) in
             scene.batches.iter().zip(packed_world).enumerate()
@@ -292,7 +392,8 @@ impl GpuMapScene {
                     has_water = true;
                     water_bounds.push((bmin, bmax));
                 }
-                let (vertex_buffer, index_buffer, first_index, base_vertex) = world_mega.slot(batch_index);
+                let (vertex_buffer, index_buffer, first_index, base_vertex) =
+                    world_mega.slot(batch_index);
                 world_batches.push(GpuBatch {
                     batch_index,
                     order: batch.order,
@@ -311,7 +412,13 @@ impl GpuMapScene {
             world_max = Vec3::splat(512.0);
         }
 
-        world_batches.sort_by_key(|b| (extended_bucket_sort_key(b.material.bucket), b.overlay, b.order));
+        world_batches.sort_by_key(|b| {
+            (
+                extended_bucket_sort_key(b.material.bucket),
+                b.overlay,
+                b.order,
+            )
+        });
 
         // 3D Skybox batches.
         let mut sky_batches = Vec::new();
@@ -321,7 +428,10 @@ impl GpuMapScene {
             let sky_mega = super::mega_buffers::MegaBuffers::build(
                 device,
                 "map-sky",
-                sky.batches.iter().zip(packed_sky.iter()).map(|(b, (v, _, _))| (v.as_slice(), b.indices.as_slice())),
+                sky.batches
+                    .iter()
+                    .zip(packed_sky.iter())
+                    .map(|(b, (v, _, _))| (v.as_slice(), b.indices.as_slice())),
             );
             for (batch_index, (batch, (verts, _, _))) in
                 sky.batches.iter().zip(packed_sky).enumerate()
@@ -342,7 +452,8 @@ impl GpuMapScene {
                         &mut tex_cache,
                         &mut vol_cache,
                     );
-                    let (vertex_buffer, index_buffer, first_index, base_vertex) = sky_mega.slot(batch_index);
+                    let (vertex_buffer, index_buffer, first_index, base_vertex) =
+                        sky_mega.slot(batch_index);
                     sky_batches.push(GpuBatch {
                         batch_index,
                         order: batch.order,
@@ -356,10 +467,14 @@ impl GpuMapScene {
                     });
                 }
             }
-            sky_batches
-                .sort_by_key(|b| (extended_bucket_sort_key(b.material.bucket), b.overlay, b.order));
+            sky_batches.sort_by_key(|b| {
+                (
+                    extended_bucket_sort_key(b.material.bucket),
+                    b.overlay,
+                    b.order,
+                )
+            });
         }
-
 
         // Dynamic props (doors / breakables).
         let dynamic_props =
@@ -368,7 +483,10 @@ impl GpuMapScene {
         let sun_dir = source_dir_to_world(scene.lighting.sun_direction);
         let sun_color = Vec3::from_array(scene.lighting.sun_color);
         let (sky_sun_dir, sky_sun_color) = scene.sky.as_ref().map_or((sun_dir, sun_color), |sky| {
-            (source_dir_to_world(sky.sun_direction), Vec3::from_array(sky.sun_color))
+            (
+                source_dir_to_world(sky.sun_direction),
+                Vec3::from_array(sky.sun_color),
+            )
         });
         let sky_horizon_fog_dist = scene
             .lighting
@@ -427,7 +545,6 @@ impl GpuMapScene {
             backdrop_horizon,
             backdrop_gain,
             sky_ref_world,
-            pending_shatters: Vec::new(),
             sky_cube_view,
             lm_irr_view,
             lm_dir_view,

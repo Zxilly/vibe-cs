@@ -32,11 +32,38 @@ pub(super) fn range_sample(range: Option<[f32; 2]>, fallback: [f32; 2], seed: u3
     lo + (hi - lo) * hash01(seed)
 }
 
+/// VPCF Hermite knots store slope per unit input, not per segment.
+pub(super) fn particle_curve(knots: &[[f32; 4]], x: f32) -> f32 {
+    let Some(first) = knots.first() else {
+        return 1.0;
+    };
+    if x <= first[0] {
+        return first[1];
+    }
+    for pair in knots.windows(2) {
+        let [x0, y0, _, out] = pair[0];
+        let [x1, y1, incoming, _] = pair[1];
+        if x <= x1 {
+            let width = x1 - x0;
+            let t = (x - x0) / width;
+            let u = 1. - t;
+            return y0 * (1. + 2. * t) * u * u
+                + y1 * (1. + 2. * u) * t * t
+                + width * t * u * (out * u - incoming * t);
+        }
+    }
+    knots[knots.len() - 1][1]
+}
+
 /// Converts authored `.vpcf_c` 0..255 sRGB (or 0..1 linear) colors to linear RGB.
 pub(super) fn vpcf_rgb_to_linear(raw: [f32; 3]) -> [f32; 3] {
     let is_byte = raw[0] > 1.5 || raw[1] > 1.5 || raw[2] > 1.5;
     std::array::from_fn(|c| {
-        let v = if is_byte { (raw[c] / 255.0).clamp(0.0, 1.0) } else { raw[c].max(0.0) };
+        let v = if is_byte {
+            (raw[c] / 255.0).clamp(0.0, 1.0)
+        } else {
+            raw[c].max(0.0)
+        };
         if is_byte { v.powf(2.2) } else { v }
     })
 }
@@ -64,7 +91,11 @@ pub(super) fn profile_rgb(
         }
     }
     let overbright = p.overbright.unwrap_or(1.0).clamp(0.5, 10.0);
-    [rgb[0] * overbright, rgb[1] * overbright, rgb[2] * overbright]
+    [
+        rgb[0] * overbright,
+        rgb[1] * overbright,
+        rgb[2] * overbright,
+    ]
 }
 
 /// Samples `(size_start, size_end)` from an authored CS2 `.vpcf_c` [`ParticleProfile`]
@@ -76,7 +107,10 @@ pub(super) fn profile_size_pair(
     seed: u32,
 ) -> (f32, f32) {
     let base = range_sample(profile.and_then(|p| p.radius), fallback_radius, seed)
-        * profile.and_then(|p| p.radius_scale).unwrap_or(1.0).clamp(0.25, 4.0);
+        * profile
+            .and_then(|p| p.radius_scale)
+            .unwrap_or(1.0)
+            .clamp(0.25, 4.0);
     if let Some([s0, s1, _]) = profile.and_then(|p| p.growth) {
         ((base * s0).max(0.2), (base * s1).max(0.2))
     } else {
@@ -86,9 +120,7 @@ pub(super) fn profile_size_pair(
 
 /// Extracts downward renderer-Y gravity from Source Z-up `C_OP_BasicMovement::m_Gravity`.
 pub(super) fn profile_gravity_y(profile: Option<&ParticleProfile>, fallback: f32) -> f32 {
-    profile
-        .and_then(|p| p.gravity)
-        .map_or(fallback, |g| -g[2])
+    profile.and_then(|p| p.gravity).map_or(fallback, |g| -g[2])
 }
 
 /// Extracts linear drag from `C_OP_BasicMovement::m_fDrag`.
@@ -218,12 +250,45 @@ pub(super) fn build_box_mesh(device: &wgpu::Device, half: Vec3) -> StaticMeshGpu
     use wgpu::util::DeviceExt;
     let [hx, hy, hz] = half.to_array();
     let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        ([0.0, 0.0, 1.0], [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]]),
-        ([0.0, 0.0, -1.0], [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]]),
-        ([1.0, 0.0, 0.0], [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]]),
-        ([-1.0, 0.0, 0.0], [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]]),
-        ([0.0, 1.0, 0.0], [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]]),
-        ([0.0, -1.0, 0.0], [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]]),
+        (
+            [0.0, 0.0, 1.0],
+            [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]],
+        ),
+        (
+            [0.0, 0.0, -1.0],
+            [
+                [hx, -hy, -hz],
+                [-hx, -hy, -hz],
+                [-hx, hy, -hz],
+                [hx, hy, -hz],
+            ],
+        ),
+        (
+            [1.0, 0.0, 0.0],
+            [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]],
+        ),
+        (
+            [-1.0, 0.0, 0.0],
+            [
+                [-hx, -hy, -hz],
+                [-hx, -hy, hz],
+                [-hx, hy, hz],
+                [-hx, hy, -hz],
+            ],
+        ),
+        (
+            [0.0, 1.0, 0.0],
+            [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]],
+        ),
+        (
+            [0.0, -1.0, 0.0],
+            [
+                [-hx, -hy, -hz],
+                [hx, -hy, -hz],
+                [hx, -hy, hz],
+                [-hx, -hy, hz],
+            ],
+        ),
     ];
     let mut verts = Vec::with_capacity(24);
     let mut indices = Vec::with_capacity(36);

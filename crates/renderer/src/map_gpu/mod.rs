@@ -4,14 +4,14 @@
 //! WorldCollisionBvh).
 
 mod dynamic_props;
+mod mega_buffers;
 pub(crate) mod prop_motion;
 pub(crate) mod sky_camera;
-mod textures;
-mod mega_buffers;
-mod upload;
-mod vertices;
 #[cfg(test)]
 mod tests_tangent;
+mod textures;
+mod upload;
+mod vertices;
 
 use std::sync::Arc;
 
@@ -80,6 +80,7 @@ pub struct GpuDynamicProp {
     /// Centre and half extents of the geometry in the prop's Y-up model space.
     pub burst_center_local: Vec3,
     pub burst_half_extents: Vec3,
+    pub replay_entity: Option<usize>,
     pub batches: Vec<GpuBatch>,
 }
 
@@ -147,8 +148,6 @@ pub struct GpuMapScene {
     pub world_batches: Vec<GpuBatch>,
     pub sky_batches: Vec<GpuBatch>,
     pub dynamic_props: Vec<GpuDynamicProp>,
-    /// Breakables hidden since the last VFX step, waiting to burst into shards.
-    pub pending_shatters: Vec<crate::fx_gpu::BreakableEvent>,
     pub has_water: bool,
     /// Any world or dynamic-prop batch draws in `ExtendedDrawBucket::Glass` (screen-space refraction).
     /// World-space AABBs of water-surface batches (eye-submersion test for POV screen FX).
@@ -173,21 +172,28 @@ impl std::fmt::Debug for GpuMapScene {
 
 impl GpuMapScene {
     /// Creates a `@group(0)` frame bind group referencing a viewport's resolved opaque scene color
-    /// and copied opaque depth texture for water refraction, caustics, shore foam, and SSR.
-    pub fn create_water_frame_bg(
+    /// and depth. Water draws before smoke and uses its own camera buffer.
+    /// Forward transparency draws after smoke and reads this frame's depth slab.
+    pub fn create_surface_frame_bg(
         &self,
         device: &wgpu::Device,
         frame_bgl: &wgpu::BindGroupLayout,
         opaque_color_view: &wgpu::TextureView,
         opaque_depth_view: &wgpu::TextureView,
+        smoke_moments: Option<&wgpu::TextureView>,
     ) -> wgpu::BindGroup {
+        let uniform = if smoke_moments.is_some() {
+            &self.frame_uniform_buf
+        } else {
+            &self.water_frame_uniform_buf
+        };
         device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("map-water-frame-bg"),
+            label: Some("map-surface-frame-bg"),
             layout: frame_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: self.water_frame_uniform_buf.as_entire_binding(),
+                    resource: uniform.as_entire_binding(),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
@@ -220,6 +226,12 @@ impl GpuMapScene {
                 wgpu::BindGroupEntry {
                     binding: 8,
                     resource: wgpu::BindingResource::Sampler(&self.samp_clamp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(
+                        smoke_moments.unwrap_or(opaque_depth_view),
+                    ),
                 },
             ],
         })

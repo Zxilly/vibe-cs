@@ -1,6 +1,3 @@
-use vibe_cs_source_assets::NativeMip;
-use wgpu::util::DeviceExt;
-
 use crate::gpu::GpuContext;
 
 use super::{
@@ -34,36 +31,20 @@ impl PostProcessInputs<'_> {
 }
 
 impl PostProcessStack {
-    pub(crate) fn set_resolve_noise(&mut self, gpu: &GpuContext, mip: Option<&NativeMip>) {
+    pub(crate) fn set_resolve_noise(
+        &mut self,
+        gpu: &GpuContext,
+        noise: Option<&wgpu::TextureView>,
+    ) {
         let device = &self.device;
         self.resolve = None;
-        let Some(mip) = mip else { return };
+        let Some(noise) = noise else { return };
         if !device
             .features()
             .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE)
         {
             return;
         }
-        let texture = device.create_texture_with_data(
-            &gpu.queue,
-            &wgpu::TextureDescriptor {
-                label: Some("resolve-blue-noise"),
-                size: wgpu::Extent3d {
-                    width: mip.width,
-                    height: mip.height,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            wgpu::util::TextureDataOrder::LayerMajor,
-            &mip.data,
-        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("nonmsaa-resolve"),
             source: wgpu::ShaderSource::Wgsl(
@@ -87,7 +68,7 @@ impl PostProcessStack {
                 mapped_at_creation: false,
             }),
             target: None,
-            noise: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            noise: noise.clone(),
             sampler: device.create_sampler(&wgpu::SamplerDescriptor {
                 label: Some("resolve-point-wrap"),
                 address_mode_u: wgpu::AddressMode::Repeat,

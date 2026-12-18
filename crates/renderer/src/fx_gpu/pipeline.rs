@@ -140,8 +140,10 @@ impl FxMeshInstance {
 pub struct FxParticlePipelines {
     pub sprite_alpha: wgpu::RenderPipeline,
     pub sprite_additive: wgpu::RenderPipeline,
-    /// 1x depth-less additive pipeline for POV muzzle flash drawn after smoke & viewmodel (Pass 4c).
+    /// 1x depth-less additive pipeline for POV muzzle flash drawn after smoke, behind the weapon.
     pub sprite_additive_pov: wgpu::RenderPipeline,
+    pub sprite_world_bloom: wgpu::RenderPipeline,
+    pub screen_damage: wgpu::RenderPipeline,
     pub mesh_opaque: wgpu::RenderPipeline,
     pub frame_bgl: wgpu::BindGroupLayout,
     pub sheet_bgl: wgpu::BindGroupLayout,
@@ -152,7 +154,8 @@ pub struct FxParticlePipelines {
 
 impl std::fmt::Debug for FxParticlePipelines {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("FxParticlePipelines").finish_non_exhaustive()
+        f.debug_struct("FxParticlePipelines")
+            .finish_non_exhaustive()
     }
 }
 
@@ -283,13 +286,13 @@ impl FxParticlePipelines {
 
         let sprite_alpha = make_sprite("fx-sprite-alpha", wgpu::BlendState::ALPHA_BLENDING);
         let sprite_additive = make_sprite("fx-sprite-additive", additive_blend);
-        let sprite_additive_pov =
+        let overlay_pipeline = |label, vertex, fragment, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("fx-sprite-additive-pov"),
+                label: Some(label),
                 layout: Some(&sprite_pl),
                 vertex: wgpu::VertexState {
                     module: &shader,
-                    entry_point: Some("vs_sprite"),
+                    entry_point: Some(vertex),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     buffers: &[Some(FxSpriteVertex::LAYOUT)],
                 },
@@ -302,17 +305,36 @@ impl FxParticlePipelines {
                 multisample: wgpu::MultisampleState::default(),
                 fragment: Some(wgpu::FragmentState {
                     module: &shader,
-                    entry_point: Some("fs_sprite"),
+                    entry_point: Some(fragment),
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                     targets: &[Some(wgpu::ColorTargetState {
                         format: HDR_FORMAT,
-                        blend: Some(additive_blend),
+                        blend: Some(blend),
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
                 multiview_mask: None,
                 cache,
-            });
+            })
+        };
+        let sprite_additive_pov = overlay_pipeline(
+            "fx-sprite-additive-pov",
+            "vs_sprite",
+            "fs_sprite",
+            additive_blend,
+        );
+        let sprite_world_bloom = overlay_pipeline(
+            "fx-world-muzzle-bloom",
+            "vs_sprite",
+            "fs_world_bloom",
+            additive_blend,
+        );
+        let screen_damage = overlay_pipeline(
+            "fx-screen-damage",
+            "vs_screen",
+            "fs_screen",
+            wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+        );
 
         let mesh_opaque = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("fx-mesh-opaque"),
@@ -383,12 +405,15 @@ impl FxParticlePipelines {
             fallback_depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
         let white_view = make_soft_radial_texture(device, queue, 32);
-        let fallback_white_bg = create_sheet_bind_group(device, &sheet_bgl, &white_view, "fx-fallback-sheet");
+        let fallback_white_bg =
+            create_sheet_bind_group(device, &sheet_bgl, &white_view, "fx-fallback-sheet");
 
         Self {
             sprite_alpha,
             sprite_additive,
             sprite_additive_pov,
+            sprite_world_bloom,
+            screen_damage,
             mesh_opaque,
             frame_bgl,
             sheet_bgl,

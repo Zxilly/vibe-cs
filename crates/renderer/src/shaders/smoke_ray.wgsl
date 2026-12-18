@@ -1,32 +1,14 @@
-// Half-resolution CS2 32^3 voxel volumetric smoke raymarch pass.
-//
-// Wave 9B-5/9B-6: per-sample body is a direct transcription of the official CS2 `smoke_volume`
-// pixel shader (scratch/w9a_smoke_volume_vrf.vfx, mapped in official_cs2_shader_truth.md):
-// - march bounds: union AABB slab test, entry +6.0 (vfx:270-289), depth -2.0 (vfx:314-321);
-//   fixed-count march N = int(max(2, len*0.25)), step = delta/(N-1), no jitter (vfx:372-380, 903-905).
-// - bullet tunnels + cached ray state (vfx:407-559), TexA density/opacity (vfx:560-588).
-// - HE carve (vfx:594-692), 2-octave Worley 2.3/6.0 (vfx:694-817), dissolve (vfx:818-840).
-// - sun/LPV term (vfx:842-853), tint + HE tone + alpha (vfx:854-857), front-to-back over
-//   compositing (vfx:858), 0.991 opaque stop (vfx:864) and 1e-5 discard (vfx:923).
-// Wave 10C: 9B-5 multi-cloud interval skipping + blue-noise start jitter deleted. The smoke_volume PS
-// (source of this body) has no jitter. The smoke_volume_cs D_SMOKE_NEW_VISUALS variants do jitter
-// (w10c_smoke_volume_cs_vrf.vfx:125709) but scale it by engine globals g_flRayStepLength and
-// g_flSmokeNoiseStrength, whose values are not in the shader, so it is not ported (no invented constants).
-
+// Half-resolution observer smoke using the textured, high-quality
+// smoke_volume variant (D_SMOKE_NEW_VISUALS, D_SMOKE_USE_NOISE_TEXTURE).
+// The half-size moments are also read by forward map translucency.
 const MAX_CLOUDS: u32 = 8u;
 const MAX_BLAST_HOLES: u32 = 5u;
 const MAX_BULLET_TUNNELS: u32 = 16u;
 const BULLET_RADIUS: f32 = 20.0;
-// Wave 9B-5 exact (w9a_smoke_volume_vrf.vfx:289): t_start = max(t_near, 0.0) + 6.0.
-const SMOKE_ENTRY_OFFSET: f32 = 6.0;
-// Wave 9B-5 exact (vfx:314,321): march end = min(t_far, scene_depth - 2.0).
 const SMOKE_DEPTH_BIAS: f32 = 2.0;
 const SMOKE_SPAN: f32 = 640.0; // 32 cells * 20 units
 const SLOT_EDGE: f32 = 34.0;   // 32 inner voxels + 1 border on each side
-// Wave 10C exact (vfx:372-374): N = int(max(2.0, len * 0.25)) (uncapped), step = delta / (N - 1).
-const STEPS_PER_UNIT: f32 = 0.25;
-// Early ray termination once transmittance < 0.005 (dense CS2 core reads 100% opaque).
-// Wave 9B-5 exact (vfx:864-867): `if (acc.w > 0.991) { acc.w = 1.0; break; }`.
+const SMOKE_STEP: f32 = 6.0;
 const OPAQUE_STOP_ALPHA: f32 = 0.991;
 const LUMA: vec3<f32> = vec3<f32>(0.2125, 0.7154, 0.0721);
 
@@ -51,7 +33,7 @@ struct SmokeCloudGpu {
     aabb_max: vec4<f32>,       // xyz = world occupied max, w = opacity (0..1)
     state: vec4<f32>,          // x = age_sec, y = radius, z = extinction_scale, w = clock_sec
     dye_color: vec4<f32>,      // rgb = CT/T team dye tint, w = dye_strength
-    light_flags: vec4<f32>,    // x = has_light_probe, y = has_networked_field (0 or 1), zw = pad
+    light_flags: vec4<f32>,    // x = has_light_probe, y = has_networked_field (0 or 1), z = dissolve, w = dye fade
 };
 
 struct SmokeBlastHoleGpu {
@@ -75,6 +57,7 @@ struct SmokeSceneBuffer {
 @group(0) @binding(1) var<uniform> scene: SmokeSceneBuffer;
 @group(0) @binding(2) var smoke_atlas_3d: texture_3d<f32>;
 @group(0) @binding(3) var smoke_noise_3d: texture_3d<f32>;
+@group(0) @binding(4) var blue_noise: texture_2d<f32>;
 @group(0) @binding(5) var scene_depth: texture_depth_2d;
 @group(0) @binding(6) var linear_clamp: sampler;
 @group(0) @binding(7) var linear_repeat: sampler;
@@ -170,37 +153,99 @@ fn smoothstep_glsl(lo: f32, hi: f32, x: f32) -> f32 {
     return k * k * (3.0 - 2.0 * k);
 }
 
-// vfx:732-741 / 792-801: tiled cell hash + Worley F1 (min squared distance, seeded 1.0).
-fn worley_f1(p: vec3<f32>, period: f32) -> f32 {
-    let cell = floor(p);
-    let frac_p = fract(p);
-    var f1: f32 = 1.0;
-    for (var x: f32 = -1.0; x <= 1.0; x = x + 1.0) {
-        for (var y: f32 = -1.0; y <= 1.0; y = y + 1.0) {
-            for (var z: f32 = -1.0; z <= 1.0; z = z + 1.0) {
-                let o = vec3<f32>(x, y, z);
-                let c = cell + o;
-                let pv = vec3<f32>(period);
-                var h = fract((c - pv * trunc(c / pv)) * vec3<f32>(0.1031, 0.11369, 0.13787));
-                h = h + vec3<f32>(dot(h, h.yxz + vec3<f32>(19.19)));
-                let r = fract(vec3<f32>((h.x + h.y) * h.z, (h.x + h.z) * h.y, (h.y + h.z) * h.x));
-                let d = (o + ((vec3<f32>(-1.0) + r * 2.0) * 0.5 + vec3<f32>(0.5))) - frac_p;
-                let d2 = dot(d, d);
-                f1 = select(f1, d2, d2 < f1);
-            }
+// sm02a2.vfx:1335-1432: the LPV irradiance goes through RGB->HSV, S = saturate(S * 1.1), HSV->RGB
+// before the ambient term (sm02a2.vfx:1434 normalize(_14327 + 0.001) * min(length(_14327), 4)).
+fn smoke_lpv_ambient_rgb(c: vec3<f32>) -> vec3<f32> {
+    let v = max(c.x, max(c.y, c.z));
+    let chroma = v - min(c.x, min(c.y, c.z));
+    var h: f32 = 0.0;
+    var s: f32 = 0.0;
+    if (chroma != 0.0) {
+        s = chroma / v;
+        let d = (vec3<f32>(v) - c) / chroma;
+        let e = d - d.zxy;
+        let f = e.xy + vec2<f32>(2.0, 4.0);
+        var hue: f32 = f.y;
+        if (c.x >= v) {
+            hue = e.z;
+        } else if (c.y >= v) {
+            hue = f.x;
         }
+        h = fract(hue * 0.16666667163372039794921875);
     }
-    return f1;
+    let sat = saturate(s * 1.10000002384185791015625);
+    if (sat == 0.0) {
+        return vec3<f32>(v);
+    }
+    let h6 = h * 6.0;
+    let sector = floor(h6);
+    let frac_h = h6 - sector;
+    let p = v * (1.0 - sat);
+    let q = v * (1.0 - sat * frac_h);
+    let t = v * (1.0 - sat * (1.0 - frac_h));
+    if (sector == 0.0) {
+        return vec3<f32>(v, t, p);
+    } else if (sector == 1.0) {
+        return vec3<f32>(q, v, p);
+    } else if (sector == 2.0) {
+        return vec3<f32>(p, v, t);
+    } else if (sector == 3.0) {
+        return vec3<f32>(p, q, v);
+    } else if (sector == 4.0) {
+        return vec3<f32>(t, p, v);
+    }
+    return vec3<f32>(v, p, q);
 }
 
-// vfx:694-817: official 2-octave Worley (2.3 then 6.0) noise in source (Z-up) world space.
-fn worley_noise(world_pos: vec3<f32>, time: f32) -> f32 {
-    var p = world_to_source(world_pos) * 0.015; // vfx:694
-    p.z = p.z - time * 0.05; // vfx:695
-    let n_low = worley_f1(p * 2.3, 2.3); // vfx:698-755
-    p.z = p.z - time * 0.03; // vfx:757
-    let n_high = worley_f1(p * 6.0, 6.0); // vfx:758-815
-    return saturate(((1.0 - n_low) * 0.6 + (1.0 - n_high) * 0.28) + 0.12); // vfx:817
+// materials/dev/smoke_volume, high-quality textured volume. Sample the
+// recorded server clock, so a paused observer sees exactly the same eddies.
+struct SmokeShape {
+    noise: f32,
+    normal: vec3<f32>,
+    fine: f32,
+}
+
+fn smoke_height(coord: vec3<f32>) -> f32 {
+    let rg = textureSampleLevel(smoke_noise_3d, linear_repeat, coord * 0.07, 0.0).rg;
+    return dot(rg, vec2<f32>(1.0, 0.95)) * (1.05 * 4.6);
+}
+
+fn smoke_shape(uvw: vec3<f32>, camera: mat3x3<f32>, gradient: vec3<f32>, clock: f32, distance_weight: f32) -> SmokeShape {
+    let p = uvw - vec3<f32>(0.5);
+    let q = p * 7.0;
+    let t = clock * 1.5;
+    let phase = t + sin(t * 0.5) * 0.02;
+    let angle = t * 0.04 + (0.2 + (sin(q.z * 5.0) + 0.5) * 0.15)
+        * sin(t * 0.5 + 0.5) * sin(t * 0.187 + 0.5) * 0.2;
+    let cs = cos(angle);
+    let sn = sin(angle);
+    let rotated = mat2x2<f32>(vec2<f32>(cs, sn), vec2<f32>(-sn, cs)) * q.xy;
+    let x = rotated.x + 0.05 * sin(phase + q.z * 2.7);
+    let z = q.z + 0.05 * (cos(phase + rotated.x * 2.7)
+        + sin(x * 3.0 + t * 0.35) + sin(rotated.y * 2.84 + t * 0.235));
+    let low_uv = vec3<f32>(x, rotated.y, z) * 3.0;
+    let drift = vec3<f32>(2.0, 2.0, 4.5) * (t * 0.1);
+    let right = 0.2 * camera[0];
+    let up = 0.2 * camera[1];
+    let low = smoke_height(abs(low_uv) - drift);
+    let lo_slope = normalize(vec3<f32>(
+        low - smoke_height(abs(low_uv + right) - drift),
+        low - smoke_height(abs(low_uv + up) - drift), 0.8 / 3.0));
+
+    let warp = (camera * (lo_slope + gradient)) * pow(low, 0.1)
+        + vec3<f32>(2.0, 2.0, 4.5) * ((low - 1.0) * p.z);
+    let high_uv = (q - 0.06 * warp + vec3<f32>(sin(z + 0.25 * t) * 0.05, 0.0, 0.0)) * 7.0;
+    let high = smoke_height(high_uv);
+    let hi_slope = normalize(vec3<f32>(
+        high - smoke_height(high_uv + right), high - smoke_height(high_uv + up), 0.8 / 3.0)).xy
+        * mix(0.5, 1.0, saturate(low - 0.5));
+    let weight = 0.35 * distance_weight;
+    let height = mix(0.95, saturate(low), 0.5) + mix(0.95, saturate(high), weight) - 0.95;
+    let slope = (lo_slope.xy * 0.5 + hi_slope * weight)
+        * (1.0 + saturate(1.0 - length(p) * 3.2)) * 0.5;
+    let radial = p / max(length(p), 1e-6);
+    let n = 0.5 * (radial + camera * gradient) + camera * vec3<f32>(slope, 0.0);
+    return SmokeShape(height, n, high);
 }
 
 struct BulletState {
@@ -303,7 +348,6 @@ const SMOKE_CSM_POISSON_25: array<vec2<f32>, 25> = array<vec2<f32>, 25>(
     vec2<f32>(0.991882026195526123046875, -0.65733802318572998046875),
 );
 
-// Wave 10C-2a: live ShadowSystem CSM on the smoke volume, transcribed from the official
 // smoke_volume_cs (w10c_smoke_volume_cs_vrf.vfx:32205-32385). Bindings come from the appended
 // shared `shadow_sample.wgsl` @group(3) module (forward-Z, LessEqual compare, so Valve's
 // `saturate(z + bias)` becomes `saturate(z - bias)`; the bias is the ShadowSystem constant bias).
@@ -450,6 +494,7 @@ fn fs_main(in: VsOut) -> RayOut {
     let src_up = world_to_source(cam_up);
     let src_back = world_to_source(cam_back);
 
+    let basis = mat3x3<f32>(src_right, src_up, src_back);
     let along_z = max(dot(rd, cam_fwd), 0.05);
     // vfx:293 ray-length depth = linear_z / dot(view_fwd, dir); vfx:314 minus 2.0.
     let opaque_t = select(max(linear_z / along_z - SMOKE_DEPTH_BIAS, z_near), z_far, raw_d >= 0.9999);
@@ -472,21 +517,28 @@ fn fs_main(in: VsOut) -> RayOut {
         u_max = max(u_max, c.aabb_max.xyz);
     }
     let hit = intersect_aabb(ro, inv_rd, u_min, u_max);
-    let t_start = max(hit.x, 0.0) + SMOKE_ENTRY_OFFSET; // vfx:289
+    let noise_pixel = vec2<u32>(half_pix) % textureDimensions(blue_noise);
+    let blue = textureLoad(blue_noise, vec2<i32>(noise_pixel), 0).x;
+    // All networked clouds use the same server clock. UI redraws do not
+    // advance it, unlike the renderer frame index.
+    let clock = scene.clouds[0].state.w;
+    let jitter = SMOKE_STEP * fract(blue + clock * 0.61803399) * 0.8;
+    let t_start = max(hit.x, 4.0) + jitter * mix(0.1, 0.8, saturate((hit.x + 150.0) * 0.05));
     let t_end = min(hit.y, opaque_t); // vfx:314-321 min(t_far, depth - 2.0)
     if (hit.x > hit.y || t_start > t_end) { // vfx:286-288, vfx:316-318 discards
         return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, linear_z, 0.0));
     }
-    // vfx:372-374: fixed sample count over [entry, exit]; positions advance by delta/(N-1) (vfx:903-905).
-    let step_count = u32(max(2.0, (t_end - t_start) * STEPS_PER_UNIT));
-    let step_len = (t_end - t_start) / f32(step_count - 1u);
+    // The final step lands on the clipped end of the ray.
+    let step_count = u32(ceil((t_end - t_start) / SMOKE_STEP)) + 1u;
     var t: f32 = t_start;
 
     let time = frame.eye_pos.w; // SmokeConstantBuffer m15
-    // PerViewLightingConstantBufferGpu m0 (sun dir in volume axes) / m1 (sun color, vfx:853 saturate).
+    // PerViewLightingConstantBufferGpu m4 (sun dir in volume axes) / m5 (sun color, unclamped in sm02a2.vfx:1434).
     let src_sun = world_to_source(normalize(frame.sun_dir.xyz));
-    let sun_rgb = saturate(frame.sun_color.rgb);
+    let sun_rgb = frame.sun_color.rgb; // sm02a2.vfx:1434/2803 PVL.m5 unclamped (sm0122.vfx:840 clamps)
     let ray_end = ro + rd * t_end; // vfx:321 _4987
+    // sm02a2.vfx:209 _7391: unbiased scene surface on this ray, for the AO contact distance (:647).
+    let surface = ro + rd * (linear_z / along_z);
     let bullet_count = min(frame.counts.z, MAX_BULLET_TUNNELS);
     let has_blasts = frame.counts.y > 0u;
 
@@ -496,6 +548,8 @@ fn fs_main(in: VsOut) -> RayOut {
     var opaque: bool = false;
     var first_hit_t: f32 = 1e9;
     var last_hit_t: f32 = 0.0;
+    var ao_sum: f32 = 0.0; // sm02a2.vfx:1470 _16312
+    var sun_sum: f32 = 0.0; // sm02a2.vfx:1469 _13159
 
     for (var s: u32 = 0u; s < step_count; s = s + 1u) {
         if (opaque) {
@@ -520,13 +574,11 @@ fn fs_main(in: VsOut) -> RayOut {
             let sample_pos = pos + ((normalize(bullet.axis) * pow(bullet.hole, 3.0)) * 20.0); // vfx:559
             let uvw = saturate(world_to_source(sample_pos - c.origin_slot.xyz) / SMOKE_SPAN + vec3<f32>(0.5)); // vfx:560-561
             let dist_to_end = distance(sample_pos, ray_end); // vfx:570
-            let tex_a = field_density(c, uvw, smoothstep(10.0, 40.0, dist_to_end)); // vfx:564-580
+            let edge = smoothstep(10.0, 40.0, dist_to_end);
+            let tex_a = field_density(c, uvw, edge);
             let density = saturate(mix(tex_a, -0.05, bullet.hole)); // vfx:582
-            if (density <= 0.015) { // vfx:584
-                continue;
-            }
-            let lpv = sample_cloud_light(c, uvw); // vfx:586
-            let opacity = saturate(saturate((density - 0.015) * 1.0101009607) * max(0.5, saturate((abs(sin((uvw.x * 18.84) + (time * 0.7))) + abs(cos((uvw.y * 31.4) + (time * 0.5)))) * 0.5))) * saturate((c.aabb_max.w * 2.0) - 0.5); // vfx:587
+            if (density <= 0.01) { continue; }
+            let opacity = saturate((density - 0.01) * 1.010101) * c.aabb_max.w; // sm02a2.vfx:648
             let near_cam = saturate(opacity + ((1.0 - saturate(distance(ro, sample_pos) * 0.1)) * opacity)); // vfx:588
             var he = HeState(sample_pos, 1.0, time); // vfx:689-692
             var dens = near_cam;
@@ -534,9 +586,9 @@ fn fs_main(in: VsOut) -> RayOut {
                 he = eval_he(sample_pos, c.state.x, dist_to_end, time);
                 dens = mix(near_cam * 0.02, near_cam, he.keep); // vfx:683
             }
-            let noise = worley_noise(he.pos, he.time); // vfx:694-817
             var d = dens; // vfx:818-840 dissolve (m5.w = light_flags.z)
             let dissolve = c.light_flags.z;
+            if (dissolve <= 0.0001) { continue; }
             if (dissolve < 1.0) {
                 let k = clamp(dissolve, 9.9999997e-05, 0.9999);
                 let lo = smoothstep(0.0, 0.8, k);
@@ -549,26 +601,53 @@ fn fs_main(in: VsOut) -> RayOut {
                     d = dens * saturate(smoothstep_glsl(lo, hi, saturate(length(q))));
                 }
             }
-            let sun = pow(saturate((dot(normalize(uvw - vec3<f32>(0.5)), src_sun) * 0.8) + 0.2), 2.0); // vfx:842
-            // w10c_smoke_volume_cs_vrf.vfx:32198-32398: _22438 = sun * lpv.w; if > 0 multiply by the
-            // live CSM term _13517 sampled at the HE-displaced position _13734 (`he.pos`).
+            let right = field_density(c, uvw + src_right * 0.03, edge);
+            let down = field_density(c, uvw - src_up * 0.03, edge);
+            let gradient = normalize(vec3<f32>(density - right, down - density, 0.06));
+            let shape = smoke_shape(uvw, basis, gradient, c.state.w, along_z * saturate(t * 0.005));
+            let material = mix(d - (1.0 - shape.noise), d + shape.noise, d)
+                * saturate(c.aabb_max.w * dissolve * 8.0);
+            if (material < 1e-4) { continue; }
+            let p = uvw - vec3<f32>(0.5);
+            let radial = p / max(length(p), 1e-6);
+            let light_uv = clamp(uvw + shape.normal * 0.05 - radial * 0.025, vec3<f32>(0.03), vec3<f32>(0.97));
+            let lpv = sample_cloud_light(c, light_uv);
+            let ndl = dot(mix(radial, shape.normal, 0.5), src_sun);
+            let sun = pow(saturate(ndl * 0.8 + 0.2), 1.5) + pow(saturate(ndl * 1.4 - 0.5), 3.0);
             var sun_vis = sun; // _11659
             if (sun > 0.0) {
                 let sun_lpv = sun * lpv.w; // _22438
                 var csm_vis: f32 = 1.0; // _13517
                 if (sun_lpv > 0.0) {
-                    csm_vis = smoke_csm_visibility(he.pos, c.aabb_max.w);
+                    let displaced = he.pos + vec3<f32>(shape.normal.x, shape.normal.z, -shape.normal.y)
+                        * ((shape.fine - 1.0) * 8.0);
+                    csm_vis = smoke_csm_visibility(displaced, c.aabb_max.w);
                     // SID 0 dynamic 98/866: _11034.xy is integer dispatch XY, not the ray center.
-                    csm_vis = particle_sun_visibility(csm_vis, distance(he.pos, ro), vec2<f32>(half_pix));
+                    csm_vis = particle_sun_visibility(csm_vis, distance(displaced, ro), vec2<f32>(half_pix));
                 }
                 sun_vis = sun_lpv * csm_vis; // _12506
             }
-            let lit = (((lpv.xyz * (1.0 - d)) * 0.5) + (sun_rgb * (sun_vis * (1.0 - bullet.hole)))) * noise; // vfx:853
+            let lpv_rgb = smoke_lpv_ambient_rgb(lpv.xyz);
+            let ambient = normalize(lpv_rgb + vec3<f32>(0.001)) * min(length(lpv_rgb), 4.0); // sm02a2.vfx:1434
+            let darkening = (1.0 - min(0.25, material)) * saturate(1.0 - ((d * 2.4 - material) * 0.5));
+            let lit = ambient * darkening * shape.noise * (0.75 + sun_vis * 0.25)
+                * (1.0 + shape.normal.z * 0.5) * 0.6
+                + sun_rgb * sun_vis * (1.0 - bullet.hole) * 0.175;
             let tinted = lit * c.dye_color.rgb; // vfx:854
             let toned = mix(lit, tinted * (dot(lit, LUMA) / dot(tinted + vec3<f32>(0.001), LUMA)), vec3<f32>(0.5 * (1.0 - c.light_flags.w))); // vfx:855
             let he_toned = mix(toned, toned * he.keep, vec3<f32>(0.6)); // vfx:856
-            let a = smoothstep(0.0, 0.2, saturate(mix(d - (1.0 - noise), d + noise, d))); // vfx:857
-            acc = acc + (vec4<f32>(saturate((he_toned + ((he_toned * vec3<f32>(8.0, 4.0, 0.0)) * bullet.glow)) * a), a) * (1.0 - acc.w)); // vfx:858
+            let a = smoothstep(0.0, 0.2 / (0.85 * mix(0.5, 2.0, acc.w)), material);
+            let layer = vec4<f32>(he_toned * (vec3<f32>(1.0) + vec3<f32>(8.0, 4.0, 0.0) * bullet.glow), 1.0) * a;
+            // High quality integrates step_length * 0.25, i.e. one full
+            // sample plus half a sample at the remaining transmittance.
+            acc += layer * (1.0 - acc.w);
+            acc += layer * ((1.0 - acc.w) * 0.5);
+            // sm02a2.vfx:647 _17820 / :1438 _22660 (AOEffectDistance 16, AOEffectStrength 0.06),
+            // integrated like colour: one full sample plus half (sm02a2.vfx:1459-1470).
+            let ao_dist = max(0.0, dist_to_end - min(20.0, abs(world_to_source(surface - c.origin_slot.xyz).z) * 2.0));
+            let ao = smoothstep(0.0, 0.2, material + 0.3) * (saturate((16.0 - ao_dist) / 16.0) * d * 6.0 * 0.06);
+            ao_sum += ao * 1.5;
+            sun_sum += sun_vis * 1.5;
             first_hit_t = min(first_hit_t, t);
             last_hit_t = max(last_hit_t, t);
             if (acc.w > OPAQUE_STOP_ALPHA) { // vfx:864-867
@@ -577,10 +656,19 @@ fn fs_main(in: VsOut) -> RayOut {
                 break;
             }
         }
-        t = t + step_len; // vfx:903-905
+        t = min(t + SMOKE_STEP, t_end);
     }
 
-    if (acc.w < 9.9999997e-06) { // vfx:923
+    // sm02a2.vfx:2798-2803: contact AO folds into alpha, then the sun-facing rim light
+    // (RimLightStrength 0.25) scaled by the integrated sun visibility.
+    let ao_k = saturate(ao_sum - acc.w * 0.2);
+    let rim = pow(saturate(dot(world_to_source(rd), src_sun)), 4.0) * 0.25;
+    let rim_gain = (rim + pow(rim, 50.0) * 8.0) * (1.0 - sqrt(acc.w)) * acc.w;
+    acc = vec4<f32>(
+        acc.rgb * (1.0 - ao_k) * (vec3<f32>(1.0) + sun_rgb * sun_rgb * (rim_gain * sun_sum * 0.25)),
+        min(acc.w + ao_k, 1.0), // native clamps the output alpha to <= 0.99989 (sm02a2.vfx:2948)
+    );
+    if (acc.w < 9.9999997e-06) { // sm02a2.vfx:2811
         return RayOut(vec4<f32>(0.0), vec4<f32>(linear_z, linear_z, linear_z, 0.0));
     }
     let enter_z = select(linear_z, first_hit_t * along_z, first_hit_t < 1e8);

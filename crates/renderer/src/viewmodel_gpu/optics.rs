@@ -5,7 +5,9 @@ use vibe_cs_source_assets::NativeIronsightOpacity;
 
 use super::helpers::smoothstep01;
 use super::motion::{WEAPON_RECOIL_SCALE, cs2_duck_eye_height};
-use super::{ITEM_AUG, ITEM_AWP, ITEM_G3SG1, ITEM_SCAR20, ITEM_SG553, ITEM_SSG08, POV_UNZOOMED_FOV};
+use super::{
+    ITEM_AUG, ITEM_AWP, ITEM_G3SG1, ITEM_SCAR20, ITEM_SG553, ITEM_SSG08, POV_UNZOOMED_FOV,
+};
 // ---------------------------------------------------------------------------
 // POV Optics, Bob/Sway, Eye Height, Aim Punch, and Flash Math
 // ---------------------------------------------------------------------------
@@ -65,11 +67,7 @@ pub(super) fn zoom_progress(item_def: u16, to_level: u8, elapsed_sec: f32) -> f3
 
 /// Resolves CS2 horizontal 4:3 FOV for a zoomed weapon (with optional smooth zoom transition).
 #[must_use]
-pub fn pov_zoom_fov(
-    item_def: u16,
-    zoom_level: u8,
-    transition: Option<PovZoomTransition>,
-) -> f32 {
+pub fn pov_zoom_fov(item_def: u16, zoom_level: u8, transition: Option<PovZoomTransition>) -> f32 {
     let target_for = |lvl: u8| -> f32 {
         let Some(opt) = pov_weapon_optics(item_def) else {
             return POV_UNZOOMED_FOV;
@@ -113,7 +111,7 @@ pub fn solve_pov_eye_height(duck: f32, duck_view_offset: Option<f32>) -> f32 {
 }
 
 /// Resolves POV camera `(yaw, pitch, roll)` in Source degrees (+pitch down): networked aim punch
-/// scaled by CS2 `weapon_recoil_scale` plus the decaying `m_viewPunchAngle`.
+/// scaled by `weapon_recoil_scale * view_recoil_tracking` plus the decaying view punch.
 #[must_use]
 pub fn solve_pov_camera_angles(
     yaw_deg: f32,
@@ -121,8 +119,10 @@ pub fn solve_pov_camera_angles(
     aim_punch: [f32; 2],
     view_punch: [f32; 3],
 ) -> (f32, f32, f32) {
-    let kick_pitch = aim_punch[0] * WEAPON_RECOIL_SCALE + view_punch[0];
-    let kick_yaw = aim_punch[1] * WEAPON_RECOIL_SCALE + view_punch[1];
+    const VIEW_RECOIL_TRACKING: f32 = 0.45;
+    let tracking = WEAPON_RECOIL_SCALE * VIEW_RECOIL_TRACKING;
+    let kick_pitch = aim_punch[0] * tracking + view_punch[0];
+    let kick_yaw = aim_punch[1] * tracking + view_punch[1];
     let yaw = (yaw_deg + kick_yaw + 180.0).rem_euclid(360.0) - 180.0;
     let pitch = (pitch_deg + kick_pitch).clamp(-89.9, 89.9);
     (yaw, pitch, view_punch[2])
@@ -217,11 +217,18 @@ pub fn pov_flash_alphas(state: &PovOverlayState) -> (f32, f32) {
         }
         PovFlashMode::Observer => {
             let obs_opacity = state.observer_flash_opacity.unwrap_or(0.6).clamp(0.0, 1.0);
-            let obs = 0.12 * obs_opacity * peak;
-            let rem = (state.flash_remaining / duration.clamp(1e-4, 2.0)).clamp(0.0, 1.0);
-            let flash_a = obs * rem.powi(3);
-            let shot_a = obs * smoothstep01((state.flash_remaining / duration).clamp(0.0, 1.0));
-            (flash_a, shot_a)
+            let obs = obs_opacity * peak;
+            // GO TV advances both terms in discrete server ticks. The
+            // initial white pulse lasts 1/8 s. Then white fades quadratically
+            // over the final 3 s, independently of the linear afterimage.
+            let age = (duration - state.flash_remaining).max(0.0);
+            if age < 0.125 {
+                let pulse = obs * (age / (6.0 / 64.0)).min(1.0);
+                return (pulse, pulse);
+            }
+            let white = (state.flash_remaining / 3.0).min(1.0).powi(2);
+            let shot = (state.flash_remaining / duration).min(1.0);
+            (obs * white, obs * shot)
         }
     }
 }

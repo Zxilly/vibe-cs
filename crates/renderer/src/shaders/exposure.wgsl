@@ -11,7 +11,7 @@ struct ExposureUniforms {
     reset_history: vec4<f32>,
     // [min_exposure, max_exposure, speed_up, speed_down]
     adapt_params: vec4<f32>,
-    // [compensation, dt_seconds, 0.0, 0.0]
+    // [compensation, dt_seconds, pre_roll_frames, 0.0]
     frame_params: vec4<f32>,
 };
 
@@ -100,7 +100,7 @@ fn record_target(sample: f32) -> f32 {
 }
 
 // scenesystem.dll RVA 0x18d629. The configured speeds are EV per second.
-fn adapt_exposure(previous: f32, desired: f32) -> f32 {
+fn adapt_exposure(previous: f32, desired: f32, dt: f32) -> f32 {
     if (expo.adapt_params.z == 0.0) {
         return desired;
     }
@@ -113,7 +113,7 @@ fn adapt_exposure(previous: f32, desired: f32) -> f32 {
         speed = min(speed, delta * 0.5);
     }
     let rate = select(-speed, speed, brightening);
-    let exposure = exp2(previous_ev + rate * expo.frame_params.y);
+    let exposure = exp2(previous_ev + rate * dt);
     return select(max(exposure, desired), min(exposure, desired), rate >= 0.0);
 }
 
@@ -127,6 +127,8 @@ fn fs_adapt() -> @location(0) vec4<f32> {
     );
     if (reset) {
         targets.count = 0u;
+    } else if (expo.frame_params.y == 0.0 && expo.adapt_params.z != 0.0) {
+        return vec4<f32>(previous, 0.0, 0.0, 1.0);
     }
     var count = 0u;
     var bin_sum = 0u;
@@ -139,7 +141,21 @@ fn fs_adapt() -> @location(0) vec4<f32> {
     }
     let mean_bin = f32(bin_sum) / f32(count);
     let luminance = exp2((mean_bin * 0.003921569) * LOG_RANGE + LOG_MIN);
-    let desired = clamp(record_target(0.18 / luminance), expo.adapt_params.x, expo.adapt_params.y)
+    let sample = 0.18 / luminance;
+    let desired = clamp(record_target(sample), expo.adapt_params.x, expo.adapt_params.y)
         * expo.frame_params.x;
-    return vec4<f32>(adapt_exposure(previous, desired), 0.0, 0.0, 1.0);
+    var current = previous;
+    // The camera holds its first pose during the recording lead-in. Reuse
+    // the first histogram in this 1x1 pass instead of replaying the scene.
+    if (expo.frame_params.z > 0.0) {
+        let frames = u32(expo.frame_params.z);
+        targets.count = min(TARGET_COUNT, frames + 1u);
+        for (var i = 1u; i < targets.count; i += 1u) {
+            targets.samples[i] = sample;
+        }
+        for (var i = 0u; i < frames; i += 1u) {
+            current = adapt_exposure(current, desired, 1.0 / 64.0);
+        }
+    }
+    return vec4<f32>(adapt_exposure(current, desired, expo.frame_params.y), 0.0, 0.0, 1.0);
 }

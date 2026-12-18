@@ -1,4 +1,4 @@
-//! Analytic two-bone IK matching CS2 `CTwoBoneIKUpdateNode` usage: the left support hand is pinned
+//! Analytic two-bone IK matching CS2 `CTwoBoneIKUpdateNode` usage: both hands stay pinned
 //! to the held weapon after the aim matrix, and grounded legs are solved hip -> knee -> ankle so both
 //! boots sit on slopes and stairs.
 //!
@@ -14,8 +14,6 @@ use super::{AnimRig, EvaluatedPlayerPose};
 
 /// Largest pelvis drop toward the lower supporting foot (Source units).
 pub(super) const FOOT_IK_MAX_PELVIS_DROP: f32 = 18.0;
-/// Largest pelvis raise when the visual floor sits above the collision hull bottom.
-pub(super) const FOOT_IK_MAX_PELVIS_RAISE: f32 = 2.0;
 /// Largest per-foot lift solved through the leg chain on the higher foot.
 pub(super) const FOOT_IK_MAX_FOOT_LIFT: f32 = 18.0;
 /// Ground hits further than this above/below the hull bottom are treated as misses.
@@ -110,7 +108,8 @@ pub fn solve_two_bone(a: Vec3, b: Vec3, c: Vec3, target: Vec3, pole: Vec3) -> (V
 }
 
 fn rotate_subtree(world: &mut [Mat4], bones: &[usize], pivot: Vec3, rotation: Quat) {
-    let m = Mat4::from_translation(pivot) * Mat4::from_quat(rotation) * Mat4::from_translation(-pivot);
+    let m =
+        Mat4::from_translation(pivot) * Mat4::from_quat(rotation) * Mat4::from_translation(-pivot);
     for &i in bones {
         if let Some(w) = world.get_mut(i) {
             *w = m * *w;
@@ -134,17 +133,24 @@ pub fn apply_two_bone_ik(
     end_rotation: Option<Quat>,
 ) -> bool {
     let pos = |w: &[Mat4], i: usize| w[i].w_axis.truncate();
-    let (a, b, c) = (pos(world, chain.upper), pos(world, chain.lower), pos(world, chain.end));
+    let (a, b, c) = (
+        pos(world, chain.upper),
+        pos(world, chain.lower),
+        pos(world, chain.end),
+    );
     let upper_len = (b - a).length();
     if upper_len < 1e-4 || (c - b).length() < 1e-4 {
         return false;
     }
     let axis = (c - a).normalize_or(Vec3::X);
     let offset = (b - a) - axis * (b - a).dot(axis);
+    // Keep the elbow/knee plane attached to the limb as it swings. Using
+    // the old mid-joint position as a fixed pole rolls the forearm upward
+    // when AimCS retracts the weapon.
     let pole = if offset.length() > upper_len * 0.05 {
-        b
+        a + arc(c - a, target - a).unwrap_or(Quat::IDENTITY) * offset
     } else {
-        b + chain.pole_hint * upper_len
+        a + chain.pole_hint * upper_len
     };
     let (new_b, new_c) = solve_two_bone(a, b, c, target, pole);
 
@@ -163,25 +169,39 @@ pub fn apply_two_bone_ik(
     true
 }
 
-/// Captures the support-hand transform relative to the weapon grip anchor before the aim matrix.
-#[must_use]
-pub(super) fn capture_left_hand_grip(rig: &AnimRig, world: &[Mat4]) -> Option<Mat4> {
-    let arm = rig.left_arm.as_ref()?;
-    let anchor = rig.left_grip_anchor?;
-    Some(world.get(anchor)?.inverse() * *world.get(arm.end)?)
+/// Preserve each palm's authored offset from its weapon anchor. An action
+/// such as a reload may release the support hand independently.
+pub(super) struct Grip<'a> {
+    arm: &'a LimbChain,
+    anchor: usize,
+    relative: Mat4,
 }
 
-/// Re-pins `hand_l` to the (aim-adjusted) weapon grip anchor using the captured relative grip.
-pub(super) fn apply_left_hand_ik(rig: &AnimRig, world: &mut [Mat4], grip: Mat4) {
-    let (Some(arm), Some(anchor)) = (rig.left_arm.as_ref(), rig.left_grip_anchor) else {
-        return;
-    };
-    let Some(&anchor_m) = world.get(anchor) else {
-        return;
-    };
-    let target = anchor_m * grip;
-    let (_, rotation, translation) = target.to_scale_rotation_translation();
-    apply_two_bone_ik(world, arm, translation, Some(rotation));
+impl<'a> Grip<'a> {
+    pub(super) fn capture(
+        rig: &'a AnimRig,
+        world: &[Mat4],
+        enabled: [bool; 2],
+    ) -> [Option<Self>; 2] {
+        std::array::from_fn(|side| {
+            if !enabled[side] {
+                return None;
+            }
+            let arm = rig.arms[side].as_ref()?;
+            let anchor = rig.grip_anchors[side]?;
+            Some(Self {
+                arm,
+                anchor,
+                relative: world[anchor].inverse() * world[arm.end],
+            })
+        })
+    }
+
+    pub(super) fn solve(self, world: &mut [Mat4]) {
+        let target = world[self.anchor] * self.relative;
+        let (_, rotation, translation) = target.to_scale_rotation_translation();
+        apply_two_bone_ik(world, self.arm, translation, Some(rotation));
+    }
 }
 
 /// Plants both feet on the visual floor.
@@ -219,7 +239,9 @@ pub(super) fn plant_feet(
     let mut offsets = [None::<f32>; 2];
     for (slot, leg) in legs.iter().enumerate() {
         let Some(leg) = leg else { continue };
-        let Some(ankle) = world_bones.get(leg.end) else { continue };
+        let Some(ankle) = world_bones.get(leg.end) else {
+            continue;
+        };
         let ankle_w = player_world.transform_point3(ankle.w_axis.truncate());
         let column = Vec3::new(ankle_w.x, hull_floor_y, ankle_w.z);
         let offset = ground_height(column)
@@ -231,13 +253,20 @@ pub(super) fn plant_feet(
     let Some(lowest) = offsets.iter().flatten().copied().reduce(f32::min) else {
         return 0.0;
     };
-    let pelvis = lowest.clamp(-FOOT_IK_MAX_PELVIS_DROP, FOOT_IK_MAX_PELVIS_RAISE);
+    // The recorded origin is on the physics hull. A flat visual floor can
+    // sit below or above it (e.g. the tiles outside Tabaccheria on Inferno).
+    // Only the height difference between the feet should move the skeleton.
+    let highest = offsets.iter().flatten().copied().fold(lowest, f32::max);
+    let common = 0.0_f32.clamp(lowest, highest);
+    let pelvis = (lowest - common).max(-FOOT_IK_MAX_PELVIS_DROP);
     player_world.w_axis.y += pelvis;
 
     let to_model = player_world.inverse();
     for (slot, leg) in legs.iter().enumerate() {
-        let (Some(leg), Some(offset)) = (leg, offsets[slot]) else { continue };
-        let lift = (offset - pelvis).clamp(0.0, FOOT_IK_MAX_FOOT_LIFT);
+        let (Some(leg), Some(offset)) = (leg, offsets[slot]) else {
+            continue;
+        };
+        let lift = (offset - common - pelvis).clamp(0.0, FOOT_IK_MAX_FOOT_LIFT);
         if lift < 0.05 {
             continue;
         }

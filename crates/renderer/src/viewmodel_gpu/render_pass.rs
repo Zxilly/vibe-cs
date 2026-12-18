@@ -1,6 +1,6 @@
 //! Viewmodel animation evaluation, color pass, and transform matrix builders.
 
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use vibe_cs_source_assets::NativeAnimationKit;
 
 use crate::{
@@ -12,13 +12,12 @@ use crate::{
 };
 
 use super::helpers::{
-    compose_skeleton, draw_model_color, find_secondary, map_model_bones,
-    resolve_molotov_wick_eye, rifle_sight_shift, sample_track_frame, sample_viewmodel_skeleton,
+    compose_skeleton, draw_model_color, find_secondary, map_model_bones, resolve_molotov_wick_eye,
+    rifle_sight_shift, sample_track_frame, sample_viewmodel_skeleton,
 };
 use super::{
     CLASSIC_VIEWMODEL_PROFILE, ITEM_MOLOTOV, SOURCE_TO_EYE_MAT, VIEWMODEL_FAR, VIEWMODEL_NEAR,
-    Vec4, ViewmodelBobAndSway, ViewmodelFrameInput, ViewmodelProfile,
-    ViewmodelRenderer,
+    Vec4, ViewmodelBobAndSway, ViewmodelFrameInput, ViewmodelProfile, ViewmodelRenderer,
 };
 
 impl ViewmodelRenderer {
@@ -49,7 +48,7 @@ impl ViewmodelRenderer {
         self.left_handed = input.left_handed;
         let root_eye = build_viewmodel_root_matrix(
             input.left_handed,
-            input.view_punch_deg,
+            input.weapon_kick,
             input.profile,
             input.bob_sway,
         );
@@ -89,7 +88,13 @@ impl ViewmodelRenderer {
             }
         }
         let (item, branch) = (input.weapon_item, input.action_branch);
-        let blend_sec = kit.transition_durations.viewmodel_branch;
+        // Gunfire is already animated from the idle pose by the shot clip.
+        // A branch fade here suppresses the first kick only on continuous playback.
+        let blend_sec = if branch.starts_with("shoot") {
+            0.
+        } else {
+            kit.transition_durations.viewmodel_branch
+        };
         self.pose_blend
             .apply(item, branch, input.idle_age_sec, &mut vm_local, blend_sec);
 
@@ -148,8 +153,9 @@ impl ViewmodelRenderer {
                             let q_dst = Quat::from_array(wpn.bone_bind[i].rotation).normalize();
                             let q_src_b = Quat::from_array(sb.rotation).normalize();
                             let q_src_p = Quat::from_array(sp.rotation).normalize();
-                            wpn_local[i].rotation =
-                                ((q_dst * q_src_b.conjugate()) * q_src_p).normalize().to_array();
+                            wpn_local[i].rotation = ((q_dst * q_src_b.conjugate()) * q_src_p)
+                                .normalize()
+                                .to_array();
                         }
                     }
                 }
@@ -164,7 +170,8 @@ impl ViewmodelRenderer {
                     .parent_bone
                     .and_then(|p| wpn_world.get(p).copied())
                     .unwrap_or(Mat4::IDENTITY);
-                let delta = charm.evaluate_delta(input.camera_to_world * wpn_root_eye * parent_m, inertia);
+                let delta =
+                    charm.evaluate_delta(input.camera_to_world * wpn_root_eye * parent_m, inertia);
                 if let Some(slot) = wpn_world.get_mut(charm.bone_index) {
                     *slot = parent_m * delta * (parent_m.inverse() * *slot);
                 }
@@ -184,7 +191,6 @@ impl ViewmodelRenderer {
                 self.bone_scratch
                     .push((wpn_root_eye * *mw * *inv).to_cols_array_2d());
             }
-
         }
 
         // Grow GPU bone storage buffers if needed and upload current + previous palettes.
@@ -209,7 +215,11 @@ impl ViewmodelRenderer {
             .write_buffer(&self.skin_buf, 0, bytemuck::cast_slice(&self.bone_scratch));
 
         // Compute viewmodel perspective projection.
-        let h_fov = if (1.0..179.0).contains(&input.profile.fov) { input.profile.fov } else { CLASSIC_VIEWMODEL_PROFILE.fov };
+        let h_fov = if (1.0..179.0).contains(&input.profile.fov) {
+            input.profile.fov
+        } else {
+            CLASSIC_VIEWMODEL_PROFILE.fov
+        };
         let v_fov_rad = source_horizontal_to_vertical_fov_deg(h_fov).to_radians();
         let proj = perspective_rh(v_fov_rad, aspect.max(0.05), VIEWMODEL_NEAR, VIEWMODEL_FAR);
 
@@ -218,7 +228,11 @@ impl ViewmodelRenderer {
             || self.prev_weapon_item != input.weapon_item
             || self.prev_left_handed != input.left_handed;
         self.motion_reset_pending = false;
-        let prev_slice: &[[[f32; 4]; 4]] = if reset_vm { &self.bone_scratch } else { &self.prev_bones };
+        let prev_slice: &[[[f32; 4]; 4]] = if reset_vm {
+            &self.bone_scratch
+        } else {
+            &self.prev_bones
+        };
         gpu.queue
             .write_buffer(&self.prev_skin_buf, 0, bytemuck::cast_slice(prev_slice));
         self.cur_proj = proj;
@@ -241,10 +255,24 @@ impl ViewmodelRenderer {
             view_proj: proj.to_cols_array_2d(),
             viewmodel_to_world: vm_to_world_rot.to_cols_array_2d(),
             eye_pos: [eye_world.x, eye_world.y, eye_world.z, 1.0],
-            sun_dir: [input.sun_dir_world.x, input.sun_dir_world.y, input.sun_dir_world.z, input.sun_min_roughness],
+            sun_dir: [
+                input.sun_dir_world.x,
+                input.sun_dir_world.y,
+                input.sun_dir_world.z,
+                input.sun_min_roughness,
+            ],
             sun_color: [input.sun_color.x, input.sun_color.y, input.sun_color.z, 0.0],
-            sky_color: [input.sky_color.x, input.sky_color.y, input.sky_color.z, f32::from(u8::from(input.has_sky_cube))],
-            ground_color: [input.ground_color.x, input.ground_color.y, input.ground_color.z],
+            sky_color: [
+                input.sky_color.x,
+                input.sky_color.y,
+                input.sky_color.z,
+                f32::from(u8::from(input.has_sky_cube)),
+            ],
+            ground_color: [
+                input.ground_color.x,
+                input.ground_color.y,
+                input.ground_color.z,
+            ],
             mip_bias: input.mip_bias,
             backdrop_intensity: [
                 input.backdrop_intensity[0],
@@ -252,7 +280,12 @@ impl ViewmodelRenderer {
                 input.backdrop_intensity[2],
                 input.backdrop_yaw_rad,
             ],
-            viewmodel_anchor: [anchor_world.x, anchor_world.y, anchor_world.z, input.ironsight],
+            viewmodel_anchor: [
+                anchor_world.x,
+                anchor_world.y,
+                anchor_world.z,
+                input.ironsight,
+            ],
             clip_plane: [0.0, -1.0, 0.0, 1e9],
         };
         gpu.queue
@@ -322,7 +355,11 @@ impl ViewmodelRenderer {
 
         // Draw opaque passes first, then blended/additive glass scopes & lenses.
         for transparent_pass in [false, true] {
-            let lighting_bg = if transparent_pass { shadow_bg } else { contact_ao_bg };
+            let lighting_bg = if transparent_pass {
+                shadow_bg
+            } else {
+                contact_ao_bg
+            };
             pass.set_bind_group(3, lighting_bg, &[]);
             draw_model_color(
                 &mut pass,
@@ -348,30 +385,27 @@ impl ViewmodelRenderer {
     }
 }
 
-/// Builds the eye-space viewmodel root matrix composing left-hand mirror, view-punch kick,
+/// Builds the eye-space viewmodel root matrix composing left-hand mirror, weapon kick,
 /// profile offset, bob & sway, and Source-to-eye axis alignment.
 #[must_use]
 pub fn build_viewmodel_root_matrix(
     left_handed: bool,
-    view_punch_deg: [f32; 3],
+    weapon_kick: Quat,
     profile: ViewmodelProfile,
     bob_sway: ViewmodelBobAndSway,
 ) -> Mat4 {
     let sign = if left_handed { -1.0 } else { 1.0 };
     let mirror = Mat4::from_scale(Vec3::new(sign, 1.0, 1.0));
 
-    let punch_rot = Quat::from_euler(
-        EulerRot::YXZ,
-        sign * view_punch_deg[1].to_radians(),
-        -view_punch_deg[0].to_radians(),
-        -sign * view_punch_deg[2].to_radians(),
+    // The grip offset belongs to the camera. Only the bones rotate about it.
+    // Reflect angular axes as well so left and right track the same aim.
+    let punch_rot = Quat::from_xyzw(
+        weapon_kick.x,
+        sign * weapon_kick.y,
+        sign * weapon_kick.z,
+        weapon_kick.w,
     );
-    let punch_mat = Mat4::from_quat(punch_rot);
-    let offset = punch_mat.transform_vector3(Vec3::new(
-        profile.offset_x,
-        profile.offset_z,
-        -profile.offset_y,
-    ));
+    let offset = Vec3::new(profile.offset_x, profile.offset_z, -profile.offset_y);
     let sway = Mat4::from_rotation_translation(punch_rot, offset) * bob_sway.to_matrix();
     mirror * sway * SOURCE_TO_EYE_MAT
 }

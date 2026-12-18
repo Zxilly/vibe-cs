@@ -48,9 +48,15 @@ fn cs2_tracers_follow_cadence_suppressors_and_flying_segment_math() {
         evaluate_tracer_segment(start, end, 0.075, 18_000.0, Some(0.02), Some(360.0))
             .expect("late tracer visible");
     assert!(head_early.z < tail_early.z, "head leads tail along -Z");
-    assert!(head_late.z < head_early.z, "head advances toward target over time");
+    assert!(
+        head_late.z < head_early.z,
+        "head advances toward target over time"
+    );
     assert!(tail_late.z < tail_early.z, "tail follows behind head");
-    assert!(tail_early.distance(head_early) <= 360.5, "streak respects max trail length");
+    assert!(
+        tail_early.distance(head_early) <= 360.5,
+        "streak respects max trail length"
+    );
     assert!(fade_early > fade_late && fade_late > 0.0);
     assert!(evaluate_tracer_segment(start, end, 0.12, 18_000.0, None, None).is_none());
 
@@ -112,7 +118,10 @@ fn cs2_tracers_follow_cadence_suppressors_and_flying_segment_math() {
         .iter()
         .find(|b| b.additive && b.sheet_idx == SheetId::Tracer as usize)
         .expect("additive tracer batch present");
-    assert_eq!(tracer_batch.index_count, 6, "exactly one visible tracer quad emitted");
+    assert_eq!(
+        tracer_batch.index_count, 6,
+        "exactly one visible tracer quad emitted"
+    );
 }
 
 #[test]
@@ -127,6 +136,9 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
         tick: 100.0,
         tick_rate: 64.0,
         fire_events: vec![FireEvent {
+            age_sec: 0.0,
+            newly_emitted: true,
+            pov: None,
             weapon: "weapon_ak47".to_owned(),
             muzzle_pos_world: Vec3::new(0.0, 48.0, 0.0),
             muzzle_forward: Vec3::NEG_Z,
@@ -138,7 +150,6 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
             is_bolt_action: false,
             seed: 7,
             eject_attachment_world: None,
-            is_pov_shooter: false,
         }],
         impact_events: vec![
             ImpactEvent {
@@ -196,9 +207,20 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     };
     fx.step(&frame, Some(&bvh));
 
-    assert!(!fx.dynamic_point_lights().is_empty(), "C4 LED should emit a point light");
-    assert_eq!(fx.casings_and_mags().len(), 2, "1 ejected brass casing + 1 dropped mag");
-    assert_eq!(fx.debris_shards().len(), 18, "18 glass shards from shattered window");
+    assert!(
+        !fx.dynamic_point_lights().is_empty(),
+        "C4 LED should emit a point light"
+    );
+    assert_eq!(
+        fx.casings_and_mags().len(),
+        2,
+        "1 ejected brass casing + 1 dropped mag"
+    );
+    assert_eq!(
+        fx.debris_shards().len(),
+        18,
+        "18 glass shards from shattered window"
+    );
 
     // 2) Step forward 1.2s in 64Hz increments and verify 60Hz casings/mags & 90Hz debris bounce above floor y=0!
     frame.fire_events.clear();
@@ -215,8 +237,14 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
 
     let any_bounced_casing = fx.casings_and_mags().iter().any(|b| b.bounces > 0);
     let any_bounced_debris = fx.debris_shards().iter().any(|d| d.bounces > 0);
-    assert!(any_bounced_casing, "60Hz shell casing / mag should bounce off floor");
-    assert!(any_bounced_debris, "90Hz breakable debris should bounce off floor");
+    assert!(
+        any_bounced_casing,
+        "60Hz shell casing / mag should bounce off floor"
+    );
+    assert!(
+        any_bounced_debris,
+        "90Hz breakable debris should bounce off floor"
+    );
     for b in fx.casings_and_mags() {
         assert!(b.pos.y >= -0.5, "casing penetrated floor: y={}", b.pos.y);
     }
@@ -229,7 +257,11 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     let (w, h) = (128u32, 128u32);
     let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-fx-hdr"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -240,7 +272,11 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     });
     let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("test-fx-depth"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -280,10 +316,15 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
         Some(&depth_view),
     );
 
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("test-fx-enc"),
-    });
-    assert!(!fx.draw_batches.is_empty(), "sprites must sample the read-only scene depth");
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("test-fx-enc"),
+        });
+    assert!(
+        !fx.draw_batches.is_empty(),
+        "sprites must sample the read-only scene depth"
+    );
     // Mirrors the engine's 1x frame: depth-writing meshes in the opaque pass, then soft-depth
     // sprites in a pass that attaches the same depth read-only while sampling it.
     let scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
@@ -294,7 +335,10 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
                 view: &hdr_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth_view,
@@ -317,7 +361,10 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
                 view: &hdr_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth_view,
@@ -333,15 +380,24 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     gpu.queue.submit(Some(enc.finish()));
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     let err = crate::gpu::pollster_block_on(scope.pop());
-    assert!(err.is_none(), "read-only depth attachment + depth sampling hazard: {err:?}");
+    assert!(
+        err.is_none(),
+        "read-only depth attachment + depth sampling hazard: {err:?}"
+    );
 
-    // 5) POV shooter fires route muzzle flash sprites into Pass 4c overlay (post-smoke/viewmodel).
+    // 5) POV shooter fires route muzzle flash sprites into the first-person overlay.
     let pov_frame = CombatFrameInput {
         round_index: 1,
         tick: 178.0,
         tick_rate: 64.0,
         fire_events: vec![FireEvent {
-            is_pov_shooter: true,
+            age_sec: 0.0,
+            newly_emitted: true,
+            pov: Some(ProjectedMuzzle {
+                position: Vec3::new(0.0, 62.0, -24.0),
+                axis: Vec3::NEG_Z,
+                radius_scale: 1.0,
+            }),
             weapon: "weapon_m4a1".to_owned(),
             muzzle_pos_world: Vec3::new(0.0, 62.0, -24.0),
             muzzle_forward: Vec3::NEG_Z,
@@ -357,11 +413,19 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
         ..Default::default()
     };
     fx.step(&pov_frame, Some(&bvh));
-    assert!(fx.dynamic_point_lights().is_empty(), "a shot with no native point-light data must not emit a surrogate light");
+    assert!(
+        fx.dynamic_point_lights().is_empty(),
+        "a shot with no native point-light data must not emit a surrogate light"
+    );
     fx.prepare(&gpu.device, &gpu.queue, &params, Some(&depth_view));
-    assert!(fx.has_pov_overlay(), "POV shot must emit Pass 4c muzzle overlay batch");
+    assert!(
+        fx.has_pov_overlay(),
+        "POV shot must emit a muzzle overlay batch"
+    );
     let pov_scope = gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let mut pov_enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut pov_enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let mut pass = pov_enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("test-fx-pov-overlay-pass"),
@@ -369,7 +433,10 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
                 view: &hdr_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -378,7 +445,78 @@ fn combat_fx_60hz_casing_bounce_90hz_debris_c4_tempo_and_vulkan_render() {
     gpu.queue.submit(Some(pov_enc.finish()));
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     let pov_err = crate::gpu::pollster_block_on(pov_scope.pop());
-    assert!(pov_err.is_none(), "POV muzzle overlay validation error: {pov_err:?}");
+    assert!(
+        pov_err.is_none(),
+        "POV muzzle overlay validation error: {pov_err:?}"
+    );
+
+    // On a paused redraw only the live muzzle moves. No second shell,
+    // smoke cloud or second set of flashes is created.
+    let mut redraw = pov_frame;
+    let count = fx.particles.len();
+    let origin = fx.muzzle_flashes[0].pos;
+    let radius = fx.muzzle_flashes[0].size_start;
+    redraw.fire_events[0].newly_emitted = false;
+    redraw.fire_events[0].pov.as_mut().unwrap().position += Vec3::X * 4.0;
+    fx.step(&redraw, Some(&bvh));
+    assert_eq!(fx.particles.len(), count);
+    assert_eq!(fx.muzzle_flashes.len(), 3);
+    assert_eq!(fx.muzzle_flashes[0].pos, origin + Vec3::X * 4.0);
+    // With C_OP_RenderStandardLight metadata, light the true socket even
+    // when the projected sprite has moved to match the world FOV.
+    let projection = redraw.fire_events[0].pov.as_mut().unwrap();
+    projection.radius_scale = 1.8;
+    projection.axis = Vec3::X * 1.8;
+    let eye = projection.position;
+    fx.step(&redraw, Some(&bvh));
+    let flash = &fx.muzzle_flashes[0];
+    assert!((flash.size_start - radius * 1.8).abs() < 1e-6);
+    assert!((flash.pos - eye - Vec3::X * (1.5 * 1.8)).length() < 1e-5);
+    let socket = Vec3::new(7.0, 53.0, -20.0);
+    redraw.fire_events[0].muzzle_pos_world = socket;
+    fx.profiles.0.insert(
+        "muzzleLight".into(),
+        serde_json::from_value(serde_json::json!({
+            "fade_out_absolute": false, "birth_times": [],
+            "light_color": [226.0, 125.0, 37.0], "light_radius_scale": 0.5,
+            "life": [0.05, 0.05], "radius": [160.0, 160.0]
+        }))
+        .unwrap(),
+    );
+    fx.step(&redraw, Some(&bvh));
+    assert!(fx.dynamic_point_lights().is_empty(), "missing intensity");
+    fx.profiles
+        .0
+        .get_mut("muzzleLight")
+        .unwrap()
+        .light_intensity = Some(0.2);
+    fx.step(&redraw, Some(&bvh));
+    let [light] = fx.dynamic_point_lights() else {
+        panic!("expected one native light")
+    };
+    assert!(light.inverse_square);
+    assert_eq!(light.center_world, socket);
+    assert!((light.radius - 80.0).abs() < 1e-5);
+    assert!((light.intensity - 0.2).abs() < 1e-5);
+    // In capture mode the light grid follows the visible muzzle by one frame.
+    redraw.light_delay_sec = 1.0 / 60.0;
+    for (frame, lit) in [(0, false), (1, true), (3, true), (4, false), (0, false)] {
+        redraw.fire_events[0].age_sec = frame as f32 / 60.;
+        fx.step(&redraw, Some(&bvh));
+        assert_eq!(!fx.dynamic_point_lights().is_empty(), lit, "frame {frame}");
+    }
+    redraw.light_delay_sec = 0.;
+    redraw.fire_events[0].suppressed = true;
+    fx.step(&redraw, Some(&bvh));
+    assert!(fx.dynamic_point_lights().is_empty(), "suppressed fire");
+    redraw.fire_events[0].suppressed = false;
+    redraw.fire_events[0].age_sec = 0.2;
+    fx.step(&redraw, Some(&bvh));
+    assert!(fx.dynamic_point_lights().is_empty(), "expired light");
+    assert!(
+        fx.muzzle_flashes.is_empty(),
+        "expired burst must stay dark on seek"
+    );
 
     // 6) Deterministic backward-seek guard resets transient FX cleanly.
     frame.tick = 50.0;
@@ -406,7 +544,10 @@ fn rigid_mesh_fade_scale_dissolves_mags_and_debris_instead_of_popping() {
     for i in 0..=32 {
         let age = 6.15 + MAG_FADE_WINDOW_SEC * i as f32 / 32.0;
         let s = mesh_fade_scale(6.5, age, MAG_FADE_WINDOW_SEC);
-        assert!((0.0..=1.0).contains(&s) && s <= prev + 1e-6, "age {age}: {s} > {prev}");
+        assert!(
+            (0.0..=1.0).contains(&s) && s <= prev + 1e-6,
+            "age {age}: {s} > {prev}"
+        );
         prev = s;
     }
     // Lifetimes shorter than the window start shrinking at spawn instead of underflowing.
@@ -433,7 +574,11 @@ fn c4_led_and_cookie_quads_respect_sprite_buffer_capacity() {
     });
     fx.append_c4_led_quad(Vec3::X, Vec3::Y);
     fx.append_c4_cookie_quad();
-    assert_eq!(fx.cpu_sprite_indices.len(), 12, "LED + cookie quads with free capacity");
+    assert_eq!(
+        fx.cpu_sprite_indices.len(),
+        12,
+        "LED + cookie quads with free capacity"
+    );
 
     // With the sprite VB/IB already full, neither quad may overflow `write_buffer`.
     fx.cpu_sprite_indices.clear();
@@ -453,7 +598,14 @@ fn mesh_instance_upload_ranges_match_draw_order_and_clamp() {
     assert_eq!(mesh_instance_ranges([0, 0, 0]), [(0, 0), (0, 0), (0, 0)]);
     // Overflow: casings fill first, mags get the remainder, debris is dropped (never past the buffer).
     let r = mesh_instance_ranges([160, MAX_MESH_INSTANCES, 100]);
-    assert_eq!(r, [(0, 160), (160, MAX_MESH_INSTANCES - 160), (MAX_MESH_INSTANCES, 0)]);
+    assert_eq!(
+        r,
+        [
+            (0, 160),
+            (160, MAX_MESH_INSTANCES - 160),
+            (MAX_MESH_INSTANCES, 0)
+        ]
+    );
     assert!(r.iter().all(|&(first, n)| first + n <= MAX_MESH_INSTANCES));
 }
 
@@ -466,12 +618,30 @@ fn fx_particles_apply_map_gradient_fog_and_scene_lighting() {
     assert_eq!(std::mem::size_of::<FxFrameUniforms>(), 64 + 16 * 10);
     let wgsl = include_str!("../shaders/fx_particles.wgsl");
     let map = include_str!("../shaders/map_full.wgsl");
-    for line in ["let t = clamp(lighting.grad_fog.x + lighting.grad_fog.y * dist, 0.0, 1.0);",
-        "let altitude = world_pos.y * world_scale + lighting.grad_fog_color.w;"] {
+    for line in [
+        "let t = clamp(lighting.grad_fog.x + lighting.grad_fog.y * dist, 0.0, 1.0);",
+        "let altitude = world_pos.y * world_scale + lighting.grad_fog_color.w;",
+    ] {
         assert!(map.contains(line), "map fog drifted: {line}");
-        assert!(wgsl.contains(&line.replace("lighting.grad_fog_color", "frame.fog_color").replace("lighting.grad_fog", "frame.fog_grad")));
+        assert!(
+            wgsl.contains(
+                &line
+                    .replace("lighting.grad_fog_color", "frame.fog_color")
+                    .replace("lighting.grad_fog", "frame.fog_grad")
+            )
+        );
     }
     assert!(wgsl.contains("return vec4<f32>(final_rgb * fog.a + fog.rgb * lit_factor, final_a);"));
     assert!(wgsl.contains("return vec4<f32>(lit * fog.a + fog.rgb, 1.0);"));
     assert!(!wgsl.contains("* 0.72 + frame.sun_color.rgb * 0.35"));
+}
+
+#[test]
+fn particle_curve_uses_hermite_tangents_in_time_units_and_clamps_endpoints() {
+    use super::geometry::particle_curve;
+    let knots = [[0.25, 1., 0., 8.], [0.75, 3., 0., 0.]];
+    assert_eq!(particle_curve(&knots, 0.), 1.);
+    assert_eq!(particle_curve(&knots, 0.5), 2.5);
+    assert_eq!(particle_curve(&knots, 0.75), 3.);
+    assert_eq!(particle_curve(&knots, 1.), 3.);
 }

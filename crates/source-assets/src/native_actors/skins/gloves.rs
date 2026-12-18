@@ -11,7 +11,7 @@ use super::{
     material_params, procedures,
     recipe::{Composite, Params, Value},
     required,
-    texture::Image,
+    texture::{Image, linear_to_srgb, srgb_to_linear},
 };
 use crate::{
     Result, SourceAssetError, VpkArchive,
@@ -73,10 +73,20 @@ struct Glove {
     palette: [[f32; 3]; 8],
     metal: [f32; 4],
     damage: [f32; 4],
+    damage_saturation: [f32; 4],
+    detail_black_point: [f32; 4],
+    detail_black_point_compensation: [f32; 4],
+    detail_grunge: [f32; 4],
+    grime_saturation: [f32; 4],
+    grime_brightness: [f32; 4],
+    grunge_max: [f32; 4],
+    /// Textile and metallic albedo levels; absent from every inspected kit.
+    albedo_levels: Option<[[f32; 3]; 2]>,
     detail: [Option<Image>; 4],
     detail_normal: [Option<Image>; 4],
     damage_normal: [Option<Image>; 4],
     grunge: [Option<Image>; 4],
+    noise: Option<Image>,
     detail_scale: [f32; 4],
     detail_normal_contrast: [f32; 4],
     roughness_contrast: [f32; 4],
@@ -108,6 +118,8 @@ struct Glove {
     rotation: (f32, f32),
     flipped: bool,
     wear: f32,
+    /// One bake texel in UV, the CPU stand-in for screen-space derivatives.
+    texel: f32,
 }
 
 #[allow(
@@ -120,6 +132,7 @@ fn integer(value: f32) -> usize {
 }
 
 impl Glove {
+    #[allow(clippy::cast_precision_loss, reason = "small bounded bake edge")]
     fn read(source: &impl Source, params: &Params, wear: f32, edge: u32) -> Result<Self> {
         let scalar = |name: &str, default| vector(params, name, [default])[0];
         let texture = |name: &str| {
@@ -154,6 +167,13 @@ impl Glove {
         let levels: [[f32; 2]; 4] = std::array::from_fn(|layer| {
             vector(params, &format!("g_vDamageLevels{}", layer + 1), [0.0, 1.0])
         });
+        let albedo_levels = params.contains_key("g_vTextileAlbedoLevels").then(|| {
+            let textile = vector(params, "g_vTextileAlbedoLevels", [1.0; 3]);
+            [
+                textile,
+                vector(params, "g_vMetallicTextileAlbedoLevels", textile),
+            ]
+        });
         let pattern_palette = vector(params, "g_vPatternPaletteIndices", [1.0, 2.0, 3.0, 4.0])
             .map(|value| integer(value).clamp(1, 8) - 1);
         Ok(Self {
@@ -164,10 +184,19 @@ impl Glove {
             palette,
             metal: layer_values("g_fDetailMetalness", 0.0),
             damage: layer_values("g_fDamageBrightness", -0.3),
+            damage_saturation: layer_values("g_fDamageSaturation", 0.0),
+            detail_black_point: layer_values("g_fDetailBlackPoint", 0.0),
+            detail_black_point_compensation: layer_values("g_fDetailBlackPointCompensation", 1.0),
+            detail_grunge: layer_values("g_fDetailGrunge", 0.0),
+            grime_saturation: layer_values("g_fGrimeSaturation", 0.0),
+            grime_brightness: layer_values("g_fGrimeBrightness", 0.0),
+            grunge_max: layer_values("g_fGrungeMax", 0.0),
+            albedo_levels,
             detail: layer_textures("g_tDetail")?,
             detail_normal: layer_textures("g_tDetailNormal")?,
             damage_normal: layer_textures("g_tDamageNormal")?,
             grunge: layer_textures("g_tGrunge")?,
+            noise: texture("g_tNoise")?,
             detail_scale: layer_values("g_fDetailScale", 1.0),
             detail_normal_contrast: layer_values("g_fDetailNormalContrast", 1.0),
             roughness_contrast: layer_values("g_fDetailRoughnessContrast", 1.0),
@@ -193,6 +222,7 @@ impl Glove {
             pattern_palette,
             wear: wear.powf(scalar("g_fWearExponent", 1.0)),
             pattern_mode: integer(scalar("g_nPatternMode", 0.0)),
+            // Kits author the 1-based colour region; the shader indexes the 0-based coverage with it.
             pattern_region: integer(scalar("g_nPatternReplaceIndex", 8.0)).saturating_sub(1),
             pattern_metal: scalar("g_fPatternMetalness", 0.0),
             pattern_scale: scalar("g_fPatternTexCoordScale", 1.0),
@@ -201,48 +231,58 @@ impl Glove {
                 .to_radians()
                 .sin_cos(),
             flipped: scalar("g_bFlipFixup", 0.0) != 0.0,
+            texel: 1.0 / edge as f32,
         })
     }
 
     fn sample(&self, u: f32, v: f32) -> ([u8; 4], [u8; 4], [u8; 4]) {
         let mask = self.masks.sample(u, v);
-        let layer = |values: [f32; 4]| pick(values.map(|value| [value]), mask)[0];
-        let region_at = |u, v| integer(self.masks.nearest(u, v)[3] * 8.0).min(7);
-        let region = region_at(u, v);
+        let layer = |values: [f32; 4]| blend(values, mask);
+        // Alpha 1.0 lands on index 8, which selects no tint.
+        let region_at =
+            |u, v| Some(integer(self.masks.nearest(u, v)[3] * 8.0)).filter(|&index| index < 8);
         let blur = self.colour_mask_blur / 1024.0;
         let kernel = [0.319_728, 0.119_048, 0.051_02];
-        let mut colour = [0.0; 3];
+        let mut coverage = [0.0; 8];
         for y in -1_i16..=1 {
             for x in -1_i16..=1 {
-                let region = region_at(u + f32::from(x) * blur, v + f32::from(y) * blur);
-                let weight = kernel[usize::from(x.unsigned_abs() + y.unsigned_abs())];
-                for (out, tint) in colour.iter_mut().zip(self.palette[region]) {
-                    *out += weight * tint;
+                if let Some(region) = region_at(u + f32::from(x) * blur, v + f32::from(y) * blur) {
+                    coverage[region] += kernel[usize::from(x.unsigned_abs() + y.unsigned_abs())];
                 }
             }
         }
-        let mut metal = layer(self.metal);
-        if let Some(pattern) = &self.pattern
-            && (self.pattern_mode % 2 == 1 || region == self.pattern_region)
-        {
+        // The compositor blurs the authored sRGB tints, then works in linear.
+        let mut tint = [0.0; 3];
+        for (weight, colour) in coverage.iter().zip(&self.palette) {
+            for (out, channel) in tint.iter_mut().zip(colour) {
+                *out += weight * channel;
+            }
+        }
+        let tint = tint.map(srgb_to_linear);
+        let pattern = self.pattern.as_ref().map(|pattern| {
+            let weight = if self.pattern_mode % 2 == 1 {
+                1.0
+            } else {
+                coverage.get(self.pattern_region).copied().unwrap_or(0.0)
+            };
             let (sin, cos) = self.rotation;
             let x = if self.flipped { -u } else { u };
             let texel = pattern.sample(
                 (x * cos - v * sin) * self.pattern_scale + self.pattern_offset[0],
                 (x * sin + v * cos) * self.pattern_scale + self.pattern_offset[1],
             );
-            colour = if self.pattern_mode < 2 {
+            let colour = if self.pattern_mode < 2 {
                 pick(self.pattern_palette.map(|index| self.palette[index]), texel)
             } else {
                 [texel[0], texel[1], texel[2]]
             };
-            metal = self.pattern_metal;
-        }
-        let [curvature, cavity_ao, wear_mask, damage] = self
-            .surface
-            .as_ref()
-            .map_or([0.75, 1.0, 0.0, 0.0], |image| image.sample(u, v));
-        let curvature = curvature.powf(layer(self.curvature_power));
+            (colour.map(srgb_to_linear), weight)
+        });
+        let metal = pattern.map_or(layer(self.metal), |(_, weight)| {
+            lerp(layer(self.metal), self.pattern_metal, weight)
+        });
+        let [surface_r, cavity_ao, wear_mask, damage] = self.surface_at(u, v);
+        let curvature = surface_r.powf(layer(self.curvature_power));
         let grunge_u = u * self.grunge_scale + self.grunge_offset[0];
         let grunge_v = v * self.grunge_scale + self.grunge_offset[1];
         let grunge_at = |u, v| {
@@ -263,14 +303,7 @@ impl Glove {
         let damage_at = |alpha| smoothstep(lo, hi, region_damage(alpha) * self.wear);
         let worn = damage_at(grunge[3]);
         let scale = layer(self.detail_scale);
-        let detail = pick(
-            self.detail.each_ref().map(|image| {
-                image.as_ref().map_or([0.5, 0.5, 0.0, 0.5], |image| {
-                    image.sample(u * scale, v * scale)
-                })
-            }),
-            mask,
-        );
+        let detail = self.detail_at(u, v, mask);
         // csgo_customglove Vulkan 0-0, detail B weights the early wear.
         let wear4x_mask = smoothstep(lo, hi, region_damage(grunge[3]) * (4.0 * self.wear));
         let detail_wear = (worn + wear4x_mask * (1.0 - worn) * detail[2]).clamp(0.0, 1.0);
@@ -293,9 +326,26 @@ impl Glove {
             worn,
         )
         .clamp(0.0, 1.0);
-        let luminance = luma(colour);
-        let brightness = lerp(1.0, 1.0 + layer(self.damage), worn);
-        let colour = colour.map(|channel| lerp(channel, luminance, bleach) * brightness);
+        let colour = pattern.map_or(tint, |(pattern, weight)| {
+            mix(tint, mix(pattern, tint, detail_wear), weight)
+        });
+        // dFdx/dFdy of the curvature-weighted detail and summed surface, one bake texel apart.
+        let here = [
+            detail[1] * curvature,
+            detail[0] * curvature,
+            surface_r + cavity_ao + wear_mask,
+        ];
+        let across = self.edge_fields(u + self.texel, v);
+        let down = self.edge_fields(u, v + self.texel);
+        let slope = |index: usize| [across[index] - here[index], down[index] - here[index]];
+        let fibre = |[dx, dy]: [f32; 2]| {
+            (1.0 - dx.abs()) * (1.0 - dy.abs()) * (dx.abs() + dy.abs()).min(1.0)
+        };
+        let [across_delta, down_delta] = slope(2);
+        let fibre_edge = lerp(fibre(slope(0)), fibre(slope(1)), worn)
+            * (1.0 - across_delta.abs().min(1.0))
+            * (1.0 - down_delta.abs().min(1.0));
+        let detail_luminance = (lerp(detail[1], detail[0], detail_wear) + fibre_edge).min(1.0);
         let gloss = detail[3];
         // The installed compositor blends alpha as gloss, then shapes perceptual roughness.
         let detail_roughness = roughness(
@@ -356,12 +406,84 @@ impl Glove {
                 + edge_normal[1],
             base[2],
         ]));
+        let colour = Albedo {
+            colour,
+            curvature,
+            detail_luminance,
+            grunge: [grunge[0], grunge[1], grunge[2]],
+            noise: self
+                .noise
+                .as_ref()
+                .map_or([0.0; 4], |image| image.sample(u * 2.0, v * 2.0)),
+            surface: [surface_r, cavity_ao],
+            wear: self.wear,
+            worn,
+            bleach,
+            metal,
+            detail_grunge: layer(self.detail_grunge),
+            grime_saturation: layer(self.grime_saturation),
+            grime_brightness: layer(self.grime_brightness),
+            damage_saturation: layer(self.damage_saturation),
+            damage_brightness: layer(self.damage),
+            grunge_max: layer(self.grunge_max),
+            levels: self.albedo_levels,
+        }
+        .shade()
+        .map(linear_to_srgb);
         (
             [colour[0], colour[1], colour[2], metal].map(byte),
             // The actor shader applies g_tSurface.g cavity as AO from packed surface B.
             [roughness, metal, cavity_ao, cloth].map(byte),
             normal,
         )
+    }
+
+    fn surface_at(&self, u: f32, v: f32) -> [f32; 4] {
+        self.surface
+            .as_ref()
+            .map_or([0.75, 1.0, 0.0, 0.0], |image| image.sample(u, v))
+    }
+
+    /// Layer-blended detail with the black point applied per layer and then
+    /// again with the first layer's values, as `csgo_customglove` does. Detail
+    /// colour is read through an sRGB view (alpha gloss stays raw). The
+    /// shader's channel processor declares Detail linear; the decode is kept
+    /// because desktop full-hand captures measured it closer to native.
+    fn detail_at(&self, u: f32, v: f32, mask: [f32; 4]) -> [f32; 4] {
+        let scale = blend(self.detail_scale, mask);
+        let levels = |layer: usize, [r, g, b, a]: [f32; 4]| {
+            let black = self.detail_black_point[layer];
+            let compensation = self.detail_black_point_compensation[layer];
+            [black + r * compensation, black + g * compensation, b, a]
+        };
+        let detail = pick(
+            std::array::from_fn(|layer| {
+                levels(
+                    layer,
+                    self.detail[layer]
+                        .as_ref()
+                        .map_or([0.5, 0.5, 0.0, 0.5], |image| {
+                            image.sample_srgb(u * scale, v * scale, [false; 2])
+                        }),
+                )
+            }),
+            mask,
+        );
+        levels(0, detail)
+    }
+
+    /// The curvature-weighted detail G and R and the summed surface channels
+    /// whose derivatives brighten fibre edges.
+    fn edge_fields(&self, u: f32, v: f32) -> [f32; 3] {
+        let mask = self.masks.sample(u, v);
+        let [red, green, blue, _] = self.surface_at(u, v);
+        let curvature = red.powf(blend(self.curvature_power, mask));
+        let detail = self.detail_at(u, v, mask);
+        [
+            detail[1] * curvature,
+            detail[0] * curvature,
+            red + green + blue,
+        ]
     }
 
     #[allow(
@@ -402,6 +524,156 @@ fn luma([r, g, b]: [f32; 3]) -> f32 {
     0.2125 * r + 0.7154 * g + 0.0721 * b
 }
 
+/// Per-texel inputs of the `csgo_customglove` albedo (static combo 0, output
+/// mode 0), colours in linear space.
+struct Albedo {
+    /// Blurred tint, blended with the pattern where it applies.
+    colour: [f32; 3],
+    curvature: f32,
+    detail_luminance: f32,
+    grunge: [f32; 3],
+    noise: [f32; 4],
+    /// Raw `g_tSurface` R and G.
+    surface: [f32; 2],
+    wear: f32,
+    worn: f32,
+    bleach: f32,
+    metal: f32,
+    detail_grunge: f32,
+    grime_saturation: f32,
+    grime_brightness: f32,
+    damage_saturation: f32,
+    damage_brightness: f32,
+    grunge_max: f32,
+    levels: Option<[[f32; 3]; 2]>,
+}
+
+impl Albedo {
+    fn shade(&self) -> [f32; 3] {
+        let boosted = self
+            .colour
+            .map(|channel| channel.max(channel * (1.0 + self.curvature * 0.5)));
+        // The tint supplies the hue; the detail texture supplies the luminance.
+        let hue = unit(boosted.map(|channel| channel.max(0.001)));
+        let luminance = self.detail_luminance;
+        let level = (luminance / luma(hue)).min(3.0 * luminance * max_channel(boosted));
+        let albedo = hue.map(|channel| (channel * level).clamp(0.0, 1.0));
+        let grunged = product(albedo, self.grunge).map(|channel| channel * 2.0);
+        let grungy = mix(
+            albedo,
+            grunged,
+            self.detail_grunge * (1.0 + self.wear * self.detail_grunge) * (1.0 - self.worn),
+        );
+        let grime = tone(
+            self.grunge,
+            self.grunge,
+            luma(self.grunge),
+            self.grime_saturation,
+        )
+        .map(|channel| channel * (1.0 + self.grime_brightness) * luminance);
+        let bleached = mix(grungy, grime, self.bleach);
+        let damaged = tone(
+            bleached,
+            self.colour,
+            luma(bleached),
+            self.damage_saturation,
+        )
+        .map(|channel| channel * (1.0 + self.damage_brightness));
+        let damaged = mix(bleached, damaged, self.worn);
+        let [cavity, sheen] = self.surface;
+        let soiling = smoothstep(0.45, 0.75, (1.0 - cavity * sheen * sheen) * self.wear)
+            * (1.0 - luma(self.colour) * 0.5)
+            * self.grunge_max;
+        let soiled = mix(damaged, product(self.grunge, damaged), soiling);
+        let varied = vary(soiled, luma(self.colour), sheen.powi(8), self.noise);
+        let Some([textile, metallic]) = self.levels else {
+            return varied;
+        };
+        let [black, contrast, white] =
+            std::array::from_fn(|axis| lerp(textile[axis], metallic[axis], self.metal));
+        let hue = unit(varied.map(|channel| channel.max(0.0003)));
+        let target = lerp(
+            black.min(luma(mix(albedo, grunged, self.detail_grunge))),
+            white,
+            max_channel(varied).powf(contrast).clamp(0.0, 1.0),
+        ) / max_channel(hue);
+        mix(varied, hue.map(|channel| channel * target), self.wear)
+    }
+}
+
+/// Moves `colour` toward the hue of `hue` at `luminance` for positive
+/// amounts and toward grey for negative ones.
+fn tone(colour: [f32; 3], hue: [f32; 3], luminance: f32, amount: f32) -> [f32; 3] {
+    if amount <= 0.0 {
+        return mix(colour, [luma(colour); 3], -amount);
+    }
+    let offset = unit(hue.map(|channel| channel * luma(hue))).map(|channel| channel - 0.577);
+    let weight = (amount * (0.577 * offset.iter().sum::<f32>()).abs().powf(0.2)).clamp(0.0, 1.0);
+    if weight <= 0.0 {
+        return colour;
+    }
+    let target = unit(offset).map(|channel| (channel * 2.0 + 1.0).clamp(0.0, 1.0));
+    let scale = luminance / luma(target);
+    mix(colour, target.map(|channel| channel * scale), weight)
+}
+
+/// The compositor's hue variation, applied at every wear level: two
+/// half-luminance targets derived from the dominant channel, chosen by noise.
+fn vary(colour: [f32; 3], tint_luminance: f32, sheen: f32, noise: [f32; 4]) -> [f32; 3] {
+    let half = luma(colour) * 0.5;
+    let amount = (1.0 - tint_luminance).max(0.0).powf(3.5) * 0.3
+        + length(colour.map(|channel| channel - half)) * 0.15
+        + 0.05;
+    let [r, g, b] = colour;
+    let (warm, cool) = if r > g && r > b {
+        ([0.6 + b, 1.0 + r, g], [0.2 + b, 0.6 + g, 1.0 + r])
+    } else if g > r && g > b {
+        ([0.6 + b, 1.0 + r, g], [0.2 + g, 0.6 + b, 1.0 + r])
+    } else {
+        ([0.6, 1.0, 0.0], [0.2, 0.6, 1.0])
+    };
+    let shifted = mix(
+        tone(colour, cool, half, amount),
+        tone(colour, warm, half, amount),
+        (sheen * noise[0]).clamp(0.0, 1.0),
+    );
+    mix(
+        shifted,
+        colour,
+        (noise[2] * (0.5 + sheen * 0.5)).clamp(0.0, 1.0),
+    )
+    .map(|channel| channel.clamp(0.0, 1.0))
+}
+
+fn blend(values: [f32; 4], mask: [f32; 4]) -> f32 {
+    pick(values.map(|value| [value]), mask)[0]
+}
+
+fn mix(from: [f32; 3], to: [f32; 3], weight: f32) -> [f32; 3] {
+    std::array::from_fn(|axis| lerp(from[axis], to[axis], weight))
+}
+
+fn product(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
+    std::array::from_fn(|axis| left[axis] * right[axis])
+}
+
+fn length(vector: [f32; 3]) -> f32 {
+    vector.iter().map(|axis| axis * axis).sum::<f32>().sqrt()
+}
+
+fn unit(vector: [f32; 3]) -> [f32; 3] {
+    let length = length(vector);
+    if length > 0.0 {
+        vector.map(|axis| axis / length)
+    } else {
+        vector
+    }
+}
+
+fn max_channel([r, g, b]: [f32; 3]) -> f32 {
+    r.max(g).max(b)
+}
+
 fn smoothstep(lo: f32, hi: f32, value: f32) -> f32 {
     let t = ((value - lo) / (hi - lo).max(f32::EPSILON)).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -431,6 +703,12 @@ mod tests {
             let texels = match name {
                 "layers" => [0; 8],
                 "surface" => [255, 64, 0, 255, 255, 255, 0, 255],
+                // Colour-mask alpha 32/255 and 64/255 floor to coverage slots 1 and 2.
+                "region2" => [0, 0, 0, 32, 0, 0, 0, 32],
+                "region3" => [0, 0, 0, 64, 0, 0, 0, 64],
+                "pattern" => [255, 128, 0, 255, 255, 128, 0, 255],
+                // sRGB 188 decodes to 0.503, beside the 0.5 missing-detail default.
+                "detail" => [188, 188, 0, 128, 188, 188, 0, 128],
                 _ => panic!("unexpected glove texture {name}"),
             };
             Ok(Image::rgba8(2, 1, texels.to_vec()))
@@ -445,13 +723,156 @@ mod tests {
             ("g_vColorTint1".into(), Value::Numbers(vec![0.6, 0.4, 0.2])),
         ]);
         for (wear, expected_albedo, roughness) in
-            [(0.0, [153, 102, 51, 0], 92), (0.5, [130, 87, 43, 0], 110)]
+            [(0.0, [193, 140, 99, 0], 92), (0.5, [180, 130, 90, 0], 110)]
         {
             let glove = Glove::read(&GloveTextures, &params, wear, 2).unwrap();
             let (albedo, surface, normal) = glove.render(2);
             assert_eq!(albedo, expected_albedo.repeat(4));
-            assert_eq!(surface, [roughness, 0, 64, 0, roughness, 0, 255, 0].repeat(2));
+            assert_eq!(
+                surface,
+                [roughness, 0, 64, 0, roughness, 0, 255, 0].repeat(2)
+            );
             assert_eq!(&normal[..4], &normal[4..8]);
+        }
+    }
+
+    /// `g_nPatternReplaceIndex` is authored 1-based like the tints: `specialist_fade`'s
+    /// index 2 patterns tint-2 texels and leaves the navy tint-3 palm untouched.
+    #[test]
+    fn glove_pattern_replaces_authored_one_based_region() {
+        let bake = |mask: &str, pattern: f32| {
+            let params = Params::from([
+                ("g_tLayerMask".into(), Value::Text(mask.into())),
+                ("F_PATTERN".into(), Value::Numbers(vec![pattern])),
+                ("g_tPattern".into(), Value::Text("pattern".into())),
+                ("g_nPatternMode".into(), Value::Numbers(vec![2.0])),
+                ("g_nPatternReplaceIndex".into(), Value::Numbers(vec![2.0])),
+                (
+                    "g_vColorTint2".into(),
+                    Value::Numbers(vec![0.27, 0.27, 0.3]),
+                ),
+                (
+                    "g_vColorTint3".into(),
+                    Value::Numbers(vec![0.15, 0.15, 0.38]),
+                ),
+            ]);
+            let glove = Glove::read(&GloveTextures, &params, 0.0, 2).unwrap();
+            glove.render(2).0
+        };
+        assert_eq!(bake("region3", 1.0), bake("region3", 0.0));
+        assert_ne!(bake("region2", 1.0), bake("region2", 0.0));
+    }
+
+    /// Detail RGB is decoded from sRGB and gloss alpha is not: a detail texel of
+    /// sRGB 188 / alpha 128 bakes like the 0.5 default, where a raw read (0.737)
+    /// would brighten the albedo by tens of bytes.
+    #[test]
+    fn glove_detail_colour_reads_through_srgb_view() {
+        let bake = |detail: bool| {
+            let mut params = Params::from([
+                ("g_tLayerMask".into(), Value::Text("layers".into())),
+                ("g_tSurface".into(), Value::Text("surface".into())),
+                ("g_vColorTint1".into(), Value::Numbers(vec![0.6, 0.4, 0.2])),
+            ]);
+            if detail {
+                params.insert("g_tDetail1".into(), Value::Text("detail".into()));
+            }
+            let glove = Glove::read(&GloveTextures, &params, 0.0, 2).unwrap();
+            let (albedo, surface, _) = glove.render(2);
+            (albedo, surface)
+        };
+        let (decoded, decoded_surface) = bake(true);
+        let (default, default_surface) = bake(false);
+        for (left, right) in decoded
+            .iter()
+            .zip(&default)
+            .chain(decoded_surface.iter().zip(&default_surface))
+        {
+            assert!(left.abs_diff(*right) <= 1, "{decoded:?} vs {default:?}");
+        }
+    }
+
+    /// Expected values come from an independent evaluation of the
+    /// `csgo_customglove` static combo 0 GLSL (glove0.vfx main, output mode 0).
+    #[test]
+    fn glove_albedo_matches_customglove_combo0() {
+        let navy = [0.2, 0.2, 0.6].map(srgb_to_linear);
+        let cases = [
+            (
+                Albedo {
+                    colour: navy,
+                    curvature: 0.75,
+                    detail_luminance: 0.5,
+                    grunge: [0.5, 0.45, 0.3],
+                    noise: [0.3, 0.0, 0.4, 0.0],
+                    surface: [0.75, 0.9],
+                    wear: 0.0,
+                    worn: 0.0,
+                    bleach: 0.0,
+                    metal: 0.0,
+                    detail_grunge: 0.25,
+                    grime_saturation: 0.005,
+                    grime_brightness: 0.557,
+                    damage_saturation: 0.042,
+                    damage_brightness: 318.0 / 1000.0,
+                    grunge_max: 0.567,
+                    levels: None,
+                },
+                [0.056_646, 0.065_314, 0.493_829],
+            ),
+            (
+                Albedo {
+                    colour: [0.5, 0.2, 0.1],
+                    curvature: 0.6,
+                    detail_luminance: 0.7,
+                    grunge: [0.6, 0.5, 0.4],
+                    noise: [0.8, 0.1, 0.2, 0.0],
+                    surface: [0.4, 0.95],
+                    wear: 0.6,
+                    worn: 0.4,
+                    bleach: 0.3,
+                    metal: 0.25,
+                    detail_grunge: 0.615,
+                    grime_saturation: -0.369,
+                    grime_brightness: -0.4,
+                    damage_saturation: 0.08,
+                    damage_brightness: -0.124,
+                    grunge_max: 0.796,
+                    levels: Some([[0.2, 1.2, 0.8], [0.1, 0.9, 0.6]]),
+                },
+                [0.620_029, 0.330_604, 0.177_023],
+            ),
+            (
+                Albedo {
+                    colour: [0.1, 0.5, 0.2],
+                    curvature: 0.3,
+                    detail_luminance: 0.4,
+                    grunge: [0.3, 0.5, 0.2],
+                    noise: [0.5, 0.6, 0.1, 0.0],
+                    surface: [0.2, 0.7],
+                    wear: 0.9,
+                    worn: 0.2,
+                    bleach: 0.6,
+                    metal: 0.0,
+                    detail_grunge: 0.464,
+                    grime_saturation: 0.989,
+                    grime_brightness: 0.0,
+                    damage_saturation: -0.2,
+                    damage_brightness: 1.694,
+                    grunge_max: 1.085,
+                    levels: None,
+                },
+                [0.054_610, 0.234_254, 0.049_847],
+            ),
+        ];
+        for (albedo, expected) in cases {
+            let shaded = albedo.shade();
+            for (channel, expected) in shaded.into_iter().zip(expected) {
+                assert!(
+                    (channel - expected).abs() < 1e-4,
+                    "{shaded:?} != {expected:?}"
+                );
+            }
         }
     }
 }

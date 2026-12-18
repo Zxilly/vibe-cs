@@ -118,12 +118,18 @@ fn loads_installed_native_utility_sprites() {
 
     assert_eq!(sprites.he_flare.encoding, Encoding::Bc3);
     assert_eq!(
-        (sprites.he_flare.mips[0].width, sprites.he_flare.mips[0].height),
+        (
+            sprites.he_flare.mips[0].width,
+            sprites.he_flare.mips[0].height
+        ),
         (512, 512)
     );
     assert_eq!(sprites.he_lens.encoding, Encoding::Bc3);
     assert_eq!(
-        (sprites.he_lens.mips[0].width, sprites.he_lens.mips[0].height),
+        (
+            sprites.he_lens.mips[0].width,
+            sprites.he_lens.mips[0].height
+        ),
         (256, 256)
     );
     for (sheet, width, height, frames) in [
@@ -143,7 +149,14 @@ fn loads_installed_native_utility_sprites() {
         let noise = sprites.blue_noise.as_ref().unwrap();
         assert_eq!((noise.width, noise.height), (256, 256));
         assert_eq!(noise.data.len(), 256 * 256 * 4);
-        assert!(noise.data.as_chunks::<4>().0.iter().any(|p| p[0] != p[1] && p[1] != p[2]));
+        assert!(
+            noise
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .any(|p| p[0] != p[1] && p[1] != p[2])
+        );
         assert!(sprites.flash_sprite.is_some());
     } else {
         assert!(sprites.blue_noise.is_none());
@@ -184,6 +197,25 @@ fn loads_installed_native_utility_sprites() {
 
     // Wave 4B child systems: exact authored values consumed by renderer fallbacks.
     let profile = |id: &str| sprites.particles.get(id).unwrap();
+    assert_eq!(sprites.screen_blood.sequences.len(), 16);
+    for id in ["screenHitFront", "screenHitRear"] {
+        let hit = profile(id);
+        assert!(hit.opacity_curve.is_some());
+        assert!(hit.radius_curve.is_some());
+        assert!(hit.damage_lifetime.is_some());
+        assert!(hit.damage_radius.is_some());
+    }
+    assert_eq!(profile("screenHitFront").life, Some([0.35, 0.75]));
+    let alternate = profile("muzzleAlternate");
+    assert!(
+        alternate
+            .radius_curve
+            .as_ref()
+            .is_some_and(|knots| knots.iter().any(|k| k[1] > 1.0))
+    );
+    assert!(alternate.frame_ramp.is_some());
+    assert!(alternate.frame_random.is_some() || alternate.frame_remap.is_some());
+    assert!(profile("muzzleRifle").collection_scale.is_some());
     // explosion_hegrenade_brief_debris: InitFloat life/radius, RandomColor, VelocityRandom, BasicMovement.
     let debris = profile("heBriefDebris");
     assert_eq!(debris.max_particles, Some(9));
@@ -191,7 +223,10 @@ fn loads_installed_native_utility_sprites() {
     assert_eq!(debris.radius, Some([2.0, 3.0]));
     assert_eq!(debris.color, Some([[160.0; 3], [96.0; 3]]));
     assert_eq!(debris.gravity, Some([0.0, 0.0, -500.0]));
-    assert_eq!(debris.velocity, Some([[-300.0, -300.0, 100.0], [300.0, 300.0, 600.0]]));
+    assert_eq!(
+        debris.velocity,
+        Some([[-300.0, -300.0, 100.0], [300.0, 300.0, 600.0]])
+    );
     // explosion_hegrenade_brief_smoke_ground: RingWave speed, InterpolateRadius, BasicMovement drag.
     let ground = profile("heBriefSmokeGround");
     assert_eq!(ground.max_particles, Some(4));
@@ -203,9 +238,15 @@ fn loads_installed_native_utility_sprites() {
     assert_eq!(ground.speed, Some([25.0, 200.0]));
     assert_eq!(ground.drag, Some(0.1));
     let embers = profile("heBriefEmbers");
-    assert_eq!((embers.max_particles, embers.gravity), (Some(16), Some([0.0, 0.0, -250.0])));
+    assert_eq!(
+        (embers.max_particles, embers.gravity),
+        (Some(16), Some([0.0, 0.0, -250.0]))
+    );
     let blasts = profile("heBriefSmokeBlasts");
-    assert_eq!((blasts.max_particles, blasts.radius), (Some(1), Some([30.0, 60.0])));
+    assert_eq!(
+        (blasts.max_particles, blasts.radius),
+        (Some(1), Some([30.0, 60.0]))
+    );
     let molotov_embers = profile("molotovEmbers");
     assert_eq!(molotov_embers.max_particles, Some(200));
     assert_eq!(molotov_embers.life, Some([1.5, 2.0]));
@@ -215,5 +256,8 @@ fn loads_installed_native_utility_sprites() {
     assert_eq!(profile("incendiaryNapalm").max_particles, Some(900));
     assert_eq!(profile("impactGlassBits").gravity, Some([0.0, 0.0, -400.0]));
     assert_eq!(profile("impactConcreteBase").max_particles, Some(2));
-    assert_eq!(profile("bloodDrops").color, Some([[147.0, 2.0, 2.0], [97.0, 1.0, 1.0]]));
+    assert_eq!(
+        profile("bloodDrops").color,
+        Some([[147.0, 2.0, 2.0], [97.0, 1.0, 1.0]])
+    );
 }

@@ -9,8 +9,8 @@ use super::{
     ShadowActorRenderList, ShadowFrameInput, ShadowFrameReport, ShadowPassUniforms, ShadowQuality,
     ShadowSystem, ShadowSystemUniforms, VIEWMODEL_STATIC_LAYER,
     frustum::{
-        SUN_CASCADE_CROSSFADE, aabb_contains, build_light_basis,
-        fit_receiver_bounds, fit_texel_snapped_cascade, sun_cascade_split_distances,
+        SUN_CASCADE_CROSSFADE, aabb_contains, build_light_basis, fit_receiver_bounds,
+        fit_texel_snapped_cascade, sun_cascade_split_distances,
     },
     local_shadows::{
         draw_actor_shadow_list, draw_map_shadow_batches, select_dynamic_point_lights,
@@ -231,7 +231,9 @@ impl ShadowSystem {
 
         let mut point_pos_radius = [[0.0_f32; 4]; MAX_DYNAMIC_POINT_LIGHTS];
         let mut point_color_intensity = [[0.0_f32; 4]; MAX_DYNAMIC_POINT_LIGHTS];
+        let mut point_inverse_square = [0; MAX_DYNAMIC_POINT_LIGHTS];
         for (i, pt) in selected_points.iter().enumerate() {
+            point_inverse_square[i] = u32::from(pt.inverse_square);
             point_pos_radius[i] = [pt.position.x, pt.position.y, pt.position.z, pt.radius];
             point_color_intensity[i] = [pt.color.x, pt.color.y, pt.color.z, pt.intensity];
         }
@@ -278,6 +280,7 @@ impl ShadowSystem {
             ],
             point_pos_radius,
             point_color_intensity,
+            point_inverse_square,
             smoke_pos_radius,
             smoke_opacities,
             smoke_shadow_u,

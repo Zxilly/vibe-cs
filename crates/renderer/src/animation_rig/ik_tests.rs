@@ -28,7 +28,11 @@ fn leg_skeleton() -> (Vec<Option<usize>>, HashMap<String, usize>, Vec<Mat4>) {
             world.push(Mat4::from_translation(pos));
         }
     }
-    let index = names.iter().enumerate().map(|(i, n)| (n.clone(), i)).collect();
+    let index = names
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.clone(), i))
+        .collect();
     (parents, index, world)
 }
 
@@ -37,7 +41,11 @@ fn legs(parents: &[Option<usize>], index: &HashMap<String, usize>) -> [Option<Li
         LimbChain::resolve(
             index,
             parents,
-            [&format!("leg_upper_{s}"), &format!("leg_lower_{s}"), &format!("ankle_{s}")],
+            [
+                &format!("leg_upper_{s}"),
+                &format!("leg_lower_{s}"),
+                &format!("ankle_{s}"),
+            ],
             Vec3::X,
         )
     })
@@ -49,10 +57,17 @@ fn pos(m: Mat4) -> Vec3 {
 
 #[test]
 fn two_bone_reaches_target_and_preserves_lengths() {
-    let (a, b, c) = (Vec3::new(0.0, 0.0, 40.0), Vec3::new(2.0, 0.0, 20.0), Vec3::ZERO);
+    let (a, b, c) = (
+        Vec3::new(0.0, 0.0, 40.0),
+        Vec3::new(2.0, 0.0, 20.0),
+        Vec3::ZERO,
+    );
     let target = Vec3::new(3.0, 1.0, 8.0);
     let (nb, nc) = solve_two_bone(a, b, c, target, b);
-    assert!((nc - target).length() < EPS, "end must reach target: {nc:?}");
+    assert!(
+        (nc - target).length() < EPS,
+        "end must reach target: {nc:?}"
+    );
     assert!(((nb - a).length() - (b - a).length()).abs() < EPS);
     assert!(((nc - nb).length() - (c - b).length()).abs() < EPS);
     assert!(nb.x > 0.0, "knee must keep bending toward the forward pole");
@@ -60,7 +75,11 @@ fn two_bone_reaches_target_and_preserves_lengths() {
 
 #[test]
 fn two_bone_pole_selects_bend_side() {
-    let (a, b, c) = (Vec3::new(0.0, 0.0, 40.0), Vec3::new(0.0, 0.0, 20.0), Vec3::ZERO);
+    let (a, b, c) = (
+        Vec3::new(0.0, 0.0, 40.0),
+        Vec3::new(0.0, 0.0, 20.0),
+        Vec3::ZERO,
+    );
     let target = Vec3::new(0.0, 0.0, 12.0);
     let (forward, _) = solve_two_bone(a, b, c, target, a + Vec3::new(10.0, 0.0, -20.0));
     let (back, _) = solve_two_bone(a, b, c, target, a + Vec3::new(-10.0, 0.0, -20.0));
@@ -69,12 +88,19 @@ fn two_bone_pole_selects_bend_side() {
 
 #[test]
 fn two_bone_clamps_unreachable_target_to_full_extension() {
-    let (a, b, c) = (Vec3::new(0.0, 0.0, 40.0), Vec3::new(2.0, 0.0, 20.0), Vec3::ZERO);
+    let (a, b, c) = (
+        Vec3::new(0.0, 0.0, 40.0),
+        Vec3::new(2.0, 0.0, 20.0),
+        Vec3::ZERO,
+    );
     let l = (b - a).length() + (c - b).length();
     let target = Vec3::new(0.0, 0.0, -200.0);
     let (nb, nc) = solve_two_bone(a, b, c, target, b);
     let reach = (nc - a).length();
-    assert!(reach <= l + EPS && reach > l * 0.999, "reach {reach} vs {l}");
+    assert!(
+        reach <= l + EPS && reach > l * 0.999,
+        "reach {reach} vs {l}"
+    );
     assert!((nc - a).normalize().dot(Vec3::NEG_Z) > 0.9999);
     assert!(nb.is_finite() && ((nb - a).length() - (b - a).length()).abs() < EPS);
 }
@@ -86,12 +112,47 @@ fn chain_ik_moves_descendants_rigidly_and_keeps_end_rotation() {
     let ball = index["ball_l"];
     let toe_offset = pos(world[ball]) - pos(world[chain.end]);
     let target = pos(world[chain.end]) + Vec3::new(0.0, 0.0, 7.0);
-    assert!(apply_two_bone_ik(&mut world, &chain, target, Some(Quat::IDENTITY)));
+    assert!(apply_two_bone_ik(
+        &mut world,
+        &chain,
+        target,
+        Some(Quat::IDENTITY)
+    ));
     assert!((pos(world[chain.end]) - target).length() < EPS);
     assert!((pos(world[ball]) - pos(world[chain.end]) - toe_offset).length() < EPS);
     let (_, rot, _) = world[chain.end].to_scale_rotation_translation();
     assert!(rot.angle_between(Quat::IDENTITY) < 1e-3);
-    assert!(pos(world[chain.lower]).x > 1.5, "knee bends further forward");
+    assert!(
+        pos(world[chain.lower]).x > 1.5,
+        "knee bends further forward"
+    );
+}
+
+#[test]
+fn lowering_and_retracting_the_grip_carries_the_elbow_plane_with_it() {
+    let names = ["upper", "lower", "palm"];
+    let index = names
+        .iter()
+        .enumerate()
+        .map(|(i, name)| ((*name).to_owned(), i))
+        .collect();
+    let chain = LimbChain::resolve(&index, &[None, Some(0), Some(1)], names, Vec3::NEG_Z).unwrap();
+    let shoulder = Vec3::new(7.4, 8.1, 54.7);
+    let elbow = Vec3::new(18.2, 7.4, 50.0);
+    let palm = Vec3::new(22.7, -1.8, 54.4);
+    let mut world = [shoulder, elbow, palm].map(Mat4::from_translation);
+    let target = palm + Vec3::new(-4.0, 0.0, -5.3);
+    assert!(apply_two_bone_ik(
+        &mut world,
+        &chain,
+        target,
+        Some(Quat::IDENTITY)
+    ));
+    let bent = pos(world[1]);
+    assert!((pos(world[2]) - target).length() < EPS);
+    assert!(bent.z < elbow.z - 2.0);
+    assert!((bent.distance(shoulder) - elbow.distance(shoulder)).abs() < EPS);
+    assert!((bent.distance(target) - elbow.distance(palm)).abs() < EPS);
 }
 
 #[test]
@@ -103,11 +164,38 @@ fn foot_ik_drops_pelvis_to_lower_foot_and_lifts_higher_foot_on_stairs() {
     let ground = |column: Vec3| Some(if column.z < 0.0 { -6.0 } else { 2.0 });
     plant_feet(&legs, &mut world, &mut player_world, 0.0, ground);
 
-    assert!((player_world.w_axis.y + 6.0).abs() < EPS, "pelvis drops to the lower foot");
+    assert!(
+        (player_world.w_axis.y + 6.0).abs() < EPS,
+        "pelvis drops to the lower foot"
+    );
     let ankle_y = |i: usize| player_world.transform_point3(pos(world[i])).y;
     let (l, r) = (legs[0].as_ref().unwrap().end, legs[1].as_ref().unwrap().end);
-    assert!((ankle_y(l) - (-6.0 + 3.0)).abs() < EPS, "left boot flush: {}", ankle_y(l));
-    assert!((ankle_y(r) - (2.0 + 3.0)).abs() < EPS, "right boot flush: {}", ankle_y(r));
+    assert!(
+        (ankle_y(l) - (-6.0 + 3.0)).abs() < EPS,
+        "left boot flush: {}",
+        ankle_y(l)
+    );
+    assert!(
+        (ankle_y(r) - (2.0 + 3.0)).abs() < EPS,
+        "right boot flush: {}",
+        ankle_y(r)
+    );
+}
+
+#[test]
+fn flat_render_mesh_offset_keeps_the_recorded_hull_height() {
+    let (parents, index, mut world) = leg_skeleton();
+    let legs = legs(&parents, &index);
+    let before = world.clone();
+    let mut player_world = SOURCE_TO_WORLD_MAT;
+    for height in [88.0, 90.5] {
+        let pelvis = plant_feet(&legs, &mut world, &mut player_world, 89.0625, |_| {
+            Some(height)
+        });
+        assert_eq!(pelvis, 0.0);
+        assert_eq!(player_world, SOURCE_TO_WORLD_MAT);
+        assert_eq!(world, before);
+    }
 }
 
 #[test]
@@ -116,9 +204,16 @@ fn foot_ik_ignores_misses_and_out_of_range_hits() {
     let legs = legs(&parents, &index);
     let before = world.clone();
     let mut player_world = SOURCE_TO_WORLD_MAT;
-    plant_feet(&legs, &mut world, &mut player_world, 0.0, |c| (c.z < 0.0).then_some(-90.0));
+    plant_feet(&legs, &mut world, &mut player_world, 0.0, |c| {
+        (c.z < 0.0).then_some(-90.0)
+    });
     assert!(player_world.abs_diff_eq(SOURCE_TO_WORLD_MAT, 1e-6));
-    assert!(world.iter().zip(&before).all(|(a, b)| a.abs_diff_eq(*b, 1e-6)));
+    assert!(
+        world
+            .iter()
+            .zip(&before)
+            .all(|(a, b)| a.abs_diff_eq(*b, 1e-6))
+    );
 }
 
 #[test]
@@ -129,10 +224,15 @@ fn foot_ik_reports_applied_pelvis_offset_for_ragdoll_handoff() {
     let ground = |column: Vec3| Some(if column.z < 0.0 { -6.0 } else { 2.0 });
     let pelvis = plant_feet(&legs, &mut world, &mut player_world, 0.0, ground);
     assert!((pelvis + 6.0).abs() < EPS, "reported pelvis drop: {pelvis}");
-    assert!((player_world.w_axis.y - pelvis).abs() < EPS, "matches the rendered root");
+    assert!(
+        (player_world.w_axis.y - pelvis).abs() < EPS,
+        "matches the rendered root"
+    );
 
     let mut untouched = SOURCE_TO_WORLD_MAT;
-    let none = plant_feet(&[None, None], &mut world, &mut untouched, 0.0, |_| Some(-6.0));
+    let none = plant_feet(&[None, None], &mut world, &mut untouched, 0.0, |_| {
+        Some(-6.0)
+    });
     assert!(none.abs() < EPS && untouched.abs_diff_eq(SOURCE_TO_WORLD_MAT, 1e-6));
 }
 

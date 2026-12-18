@@ -85,7 +85,10 @@ fn planted_speed_calibrates_ground_stride_from_foot_motion() {
         events: Vec::new(),
     };
     let speed = planted_speed(&skeleton, &clip).expect("planted foot speed");
-    assert!((speed - 200.0).abs() < 1e-3, "expected ~200 u/s, got {speed}");
+    assert!(
+        (speed - 200.0).abs() < 1e-3,
+        "expected ~200 u/s, got {speed}"
+    );
 }
 
 #[test]
@@ -183,14 +186,28 @@ fn assembles_in_memory_animation_kit_with_secondary_tracks_deltas_and_events() {
     .expect("assemble synthetic animation kit");
 
     assert_eq!(kit.skeletons.len(), 3);
-    assert_eq!(kit.world_skeleton().unwrap().secondary_mounts.get(&2), Some(&3));
+    assert_eq!(
+        kit.world_skeleton().unwrap().secondary_mounts.get(&2),
+        Some(&3)
+    );
     assert_eq!(kit.viewmodel_skeleton().unwrap().path, VIEWMODEL);
     assert_eq!(kit.skeleton_by_path(wpn_path).unwrap().0, 2);
 
     let run = kit
-        .class_clip(NativePoseClass::Rifle, NativeMotion::Run, Some(NativeDirection::N))
+        .class_clip(
+            NativePoseClass::Rifle,
+            NativeMotion::Run,
+            Some(NativeDirection::N),
+        )
         .expect("run_n_rifle");
-    assert_eq!(run.name, clip_name(NativePoseClass::Rifle, NativeMotion::Run, Some(NativeDirection::N)));
+    assert_eq!(
+        run.name,
+        clip_name(
+            NativePoseClass::Rifle,
+            NativeMotion::Run,
+            Some(NativeDirection::N)
+        )
+    );
     assert!((run.speed.unwrap() - 250.0).abs() < 1e-3);
 
     assert!(kit.delta("ak").is_some());
@@ -246,11 +263,20 @@ fn weapon_body_selects_legacy_or_hd_mesh_groups() {
         make_mesh(1, "body_legacy", false, 1 << 1),
         make_mesh(2, "holster", true, 1 << 2),
     ];
-    let default_names: Vec<&str> = weapon_body(&model, None).iter().map(|m| m.name.as_str()).collect();
+    let default_names: Vec<&str> = weapon_body(&model, None)
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
     assert_eq!(default_names, vec!["body_hd"]);
-    let legacy_names: Vec<&str> = weapon_body(&model, Some(true)).iter().map(|m| m.name.as_str()).collect();
+    let legacy_names: Vec<&str> = weapon_body(&model, Some(true))
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
     assert_eq!(legacy_names, vec!["body_legacy"]);
-    let hd_names: Vec<&str> = weapon_body(&model, Some(false)).iter().map(|m| m.name.as_str()).collect();
+    let hd_names: Vec<&str> = weapon_body(&model, Some(false))
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
     assert_eq!(hd_names, vec!["body_hd"]);
 }
 
@@ -346,7 +372,11 @@ fn ragdoll_physics_reads_installed_ct_and_t() {
             assert!(joint.swing_limit_rad.is_none_or(valid_range));
         }
         let spheres: usize = physics.bodies.iter().map(|body| body.spheres.len()).sum();
-        let hulls: usize = physics.bodies.iter().map(|body| body.hull_points.len()).sum();
+        let hulls: usize = physics
+            .bodies
+            .iter()
+            .map(|body| body.hull_points.len())
+            .sum();
         println!("{path}: {bodies} bodies, {joints} joints, {pairs} disabled pairs");
         println!("  {capsules} capsules, {spheres} spheres, {hulls} hulls");
     }
@@ -391,7 +421,11 @@ fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
     assert_eq!(ak.pose_class, NativePoseClass::Rifle);
     assert_eq!(ak.delta.as_deref(), Some("ak"));
     assert!(kit.delta("ak").is_some());
-    assert!(ak.fire.as_deref().is_some_and(|f| kit.action_clip(f).is_some()));
+    assert!(
+        ak.fire
+            .as_deref()
+            .is_some_and(|f| kit.action_clip(f).is_some())
+    );
     assert!(ak.reload.is_some());
     assert!(!ak.viewmodel_actions.is_empty());
     assert!(
@@ -459,6 +493,7 @@ fn real_install_loads_animation_kit_agents_gloves_and_painted_weapons() {
             Some(crate::NametagText::new("vibe")),
             Some(crate::CharmSpec {
                 id: 10,
+                sticker_id: None,
                 seed: 0,
                 anchor: None,
             }),

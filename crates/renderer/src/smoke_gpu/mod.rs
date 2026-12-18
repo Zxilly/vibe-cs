@@ -2,7 +2,7 @@
 //!
 //! Renders up to 8 concurrent 32³ volumetric smoke clouds packed into a padded 3D GPU atlas
 //! (`34 × 34 × (34 * 8)` RGBA8), perturbed by CS2's 128³ 3D Worley-Perlin turbulence volume
-//! (no ray jitter: the official march has none). Supports:
+//! and jittered along the ray with the game's 2D blue noise. Supports:
 //! - Direct demo `smoke_field` RLE voxel keyframes OR procedural 32³ flood-fill expansion.
 //! - CT cool-slate vs T warm-beige dye tinting, smooth bloom-in, and dissipation lifecycle.
 //! - Decompiled CS2 HE blast cavities (179/239/250u core/feather/influence, 3.85s re-close) and bullet ray tunnels (20u radius, 1.0s re-close; see `types.rs`).
@@ -27,13 +27,13 @@ mod water_depth;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod tests_occlusion;
-#[cfg(test)]
 mod tests_csm;
 #[cfg(test)]
 mod tests_lpv;
 #[cfg(test)]
 mod tests_mixed;
+#[cfg(test)]
+mod tests_occlusion;
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -48,22 +48,22 @@ use types::{
 
 pub(crate) use clouds::{SmokeVoxelFields, SmokeVoxelRuns};
 pub use deferred::{DeferredParticleShadows, ParticleShadowBuffer, ParticleShadowParams};
-pub use depth_mask::{SmokeDepthMaskPass, SmokeDepthParams, SmokeDepthLevel, SmokeVolumeDepthParams};
-pub use mboit::{MboitBuffers, MboitSystem, MixedFilter, MixedDepth, MixedStage, MboitFinal};
-pub use water_depth::{SmokeWaterDepthPass, SmokeWaterDepthParams};
+pub use depth_mask::{
+    SmokeDepthLevel, SmokeDepthMaskPass, SmokeDepthParams, SmokeVolumeDepthParams,
+};
 pub use lighting::{bake_smoke_light, f16_to_f32, f32_to_f16};
+pub use mboit::{MboitBuffers, MboitFinal, MboitSystem, MixedDepth, MixedFilter, MixedStage};
 pub use particle_shadows::{ParticleShadowInputs, ParticleShadowSystem};
-pub use procedural::{
-    generate_procedural_smoke_voxels, smoke_lifecycle_opacity,
-};
+pub use procedural::{generate_procedural_smoke_voxels, smoke_lifecycle_opacity};
 pub use types::{
-    MAX_SMOKE_BLAST_HOLES, MAX_SMOKE_BULLET_TUNNELS, MAX_SMOKE_CLOUDS,
-    DEFAULT_HE_RECLOSE_SEC, MAX_SMOKE_POINT_LIGHTS, SMOKE_FIELD_TUNNEL_SYNC_SEC, SMOKE_HE_CORE_RADIUS,
-    SMOKE_HE_FEATHER_RADIUS, SMOKE_HE_INFLUENCE_RADIUS, SMOKE_HE_RESIDUAL_DENSITY, he_cavity_keep,
-    SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SMOKE_SLOT_EDGE, SMOKE_SPAN,
-    SmokeBlastHole, SmokeBloomSlot, SmokeBulletTunnel, SmokeCloudInput, SmokeRenderParams,
-    SmokeShadowSphere, SmokeTeam, SmokeVoxelRun, SmokeVoxelSnapshot, decode_smoke_field_cells,
+    DEFAULT_HE_RECLOSE_SEC, MAX_SMOKE_BLAST_HOLES, MAX_SMOKE_BULLET_TUNNELS, MAX_SMOKE_CLOUDS,
+    MAX_SMOKE_POINT_LIGHTS, SMOKE_CELL_SIZE, SMOKE_FIELD_TUNNEL_SYNC_SEC, SMOKE_GRID_EDGE,
+    SMOKE_HE_CORE_RADIUS, SMOKE_HE_FEATHER_RADIUS, SMOKE_HE_INFLUENCE_RADIUS,
+    SMOKE_HE_RESIDUAL_DENSITY, SMOKE_SLOT_EDGE, SMOKE_SPAN, SmokeBlastHole, SmokeBloomSlot,
+    SmokeBulletTunnel, SmokeCloudInput, SmokeRenderParams, SmokeShadowSphere, SmokeTeam,
+    SmokeVoxelRun, SmokeVoxelSnapshot, decode_smoke_field_cells, he_cavity_keep,
 };
+pub use water_depth::{SmokeWaterDepthParams, SmokeWaterDepthPass};
 
 /// Complete CS2 32³ volumetric smoke raymarching and bilateral resolve GPU subsystem.
 pub struct VolumetricSmokeSystem {
@@ -80,6 +80,7 @@ pub struct VolumetricSmokeSystem {
     atlas_view: wgpu::TextureView,
     light_atlas_tex: wgpu::Texture,
     light_atlas_view: wgpu::TextureView,
+    blue_noise: wgpu::TextureView,
     _noise_3d_tex: wgpu::Texture,
     noise_3d_view: wgpu::TextureView,
     noise_3d_dims: [u32; 3],
@@ -131,6 +132,19 @@ impl VolumetricSmokeSystem {
             return None;
         }
         self.targets.as_ref().map(|t| &t.color_view)
+    }
+
+    /// Scene, exit and entry view depths plus integrated opacity. Keep the
+    /// previous viewport allocation hidden while no cloud is active.
+    pub(crate) fn active_moments(&self) -> Option<&wgpu::TextureView> {
+        if self.gpu_cloud_count == 0 {
+            return None;
+        }
+        self.targets.as_ref().map(|t| &t.moments_view)
+    }
+
+    pub(crate) fn blue_noise_view(&self) -> Option<&wgpu::TextureView> {
+        (self.blue_noise.texture().width() > 1).then_some(&self.blue_noise)
     }
 
     /// Shared 128³ Worley-Perlin 3D noise texture view (also sampled by CS2 ground fire field).
@@ -194,7 +208,11 @@ impl VolumetricSmokeSystem {
         self.bullet_tunnels.push(SmokeBulletTunnel {
             start_world,
             end_world,
-            radius: if radius > 0.0 { radius } else { SMOKE_BULLET_RADIUS },
+            radius: if radius > 0.0 {
+                radius
+            } else {
+                SMOKE_BULLET_RADIUS
+            },
             age_sec: 0.0,
             duration_sec: if duration_sec > 0.0 {
                 duration_sec

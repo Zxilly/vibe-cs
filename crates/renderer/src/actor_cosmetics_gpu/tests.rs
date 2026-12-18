@@ -20,13 +20,18 @@ fn compiles_actor_and_viewmodel_pipelines_on_vulkan() {
         include_str!("../shaders/actor_pbr.wgsl"),
         crate::shadows_gpu::SHADOW_SAMPLE_WGSL
     );
-    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("actor-pbr-check"),
-        source: wgpu::ShaderSource::Wgsl(src.into()),
-    });
+    let module = gpu
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("actor-pbr-check"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
+        });
     let info = crate::gpu::pollster_block_on(module.get_compilation_info());
     for msg in &info.messages {
-        eprintln!("[WGSL {:?}] {:?}: {}", msg.message_type, msg.location, msg.message);
+        eprintln!(
+            "[WGSL {:?}] {:?}: {}",
+            msg.message_type, msg.location, msg.message
+        );
     }
     let err = crate::gpu::pollster_block_on(scope.pop());
     assert!(err.is_none(), "actor_pbr.wgsl validation error: {err:?}");
@@ -138,7 +143,10 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
     let mut cache = ActorCosmeticsCache::new(8);
     for i in 0..10u16 {
         let key = WeaponCacheKey::new(i, None, [None; 5], false, None, None, true);
-        cache.insert_weapon(key, GpuCosmeticModel::upload(&gpu, &pipelines, &synthetic, true));
+        cache.insert_weapon(
+            key,
+            GpuCosmeticModel::upload(&gpu, &pipelines, &synthetic, true),
+        );
     }
     assert_eq!(cache.len(), 8);
     let evicted = WeaponCacheKey::new(0, None, [None; 5], false, None, None, true);
@@ -155,6 +163,7 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
         None,
         Some(vibe_cs_source_assets::CharmSpec {
             id: 24,
+            sticker_id: None,
             seed: 101,
             anchor: None,
         }),
@@ -168,12 +177,16 @@ fn uploads_cosmetic_model_queries_mdat_attachments_and_lru_evicts() {
         None,
         Some(vibe_cs_source_assets::CharmSpec {
             id: 24,
+            sticker_id: None,
             seed: 202,
             anchor: None,
         }),
         true,
     );
     assert_ne!(charm_a, charm_b);
+    let mut holder = charm_a;
+    holder.charm.as_mut().unwrap().sticker_id = Some(1771);
+    assert_ne!(charm_a, holder);
 }
 
 #[test]
@@ -313,9 +326,15 @@ fn charm_inertia_tracker_reconstructs_turn_accel_recoil_and_rejects_teleports() 
     );
 
     let impulses = tracker.impulses_for_player("p1");
-    assert!(impulses.len() >= 3, "expected motion + recoil impulse samples");
+    assert!(
+        impulses.len() >= 3,
+        "expected motion + recoil impulse samples"
+    );
     let acc = tracker.accumulated_impulse("p1");
-    assert!(acc.length() > 0.1, "charm inertia must be non-zero after turn/stop/recoil: {acc:?}");
+    assert!(
+        acc.length() > 0.1,
+        "charm inertia must be non-zero after turn/stop/recoil: {acc:?}"
+    );
 
     // 2. Teleport (> 900 u/s) must be rejected from translational accel contribution.
     let mut out = Vec::new();
@@ -456,7 +475,9 @@ fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
         src.contains("albedo * pow(max(1.0 - metalness, 0.0), max(mat.surface_params.w, 0.01))")
     );
     assert!(src.contains("min(sqrt(max(albedo, vec3<f32>(0.0))) * 0.667, vec3<f32>(1.0))"));
-    assert!(src.contains("dielectric = mix(vec3<f32>(select(0.04, hair_dielectric, is_hair)), sheen, cloth);"));
+    assert!(src.contains(
+        "dielectric = mix(vec3<f32>(select(0.04, hair_dielectric, is_hair)), sheen, cloth);"
+    ));
     // envmap.slang:83-99 normalisation replaces the 0.12..2.5 / viewmodel 3.0 luminance clamps.
     assert!(src.contains(
         "fn env_map_normalization(roughness: f32, baked_luma: f32, irradiance: vec3<f32>) -> f32"
@@ -469,7 +490,9 @@ fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
     assert!(!src.contains("0.12, 2.5"));
     assert!(!src.contains("let max_gain = mix(1.0, 3.0"));
     // Env specular AO is plain `_13436` (w9c1_csgo_character_vrf.vfx:2347 / weapon :2256).
-    assert!(src.contains("indirect = indirect + indirect_fresnel * radiance * indirect_ao;"));
+    // The third-person probe rim (`_10306`) may replace it through a max before the same `* _13436`.
+    assert!(src.contains("env_spec = indirect_fresnel * radiance;"));
+    assert!(src.contains("indirect = indirect + env_spec * indirect_ao;"));
     assert!(!src.contains("compute_specular_ao"));
     // pbr.slang:461-479 + :297: one direct split, no (1 - F) on diffuse, no AO on sun specular.
     let direct = "direct = base_diffuse * diffuse_sun * sun_energy * sun_horizon;";

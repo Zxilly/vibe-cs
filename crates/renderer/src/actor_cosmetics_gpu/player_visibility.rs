@@ -1,17 +1,24 @@
-//! CS2 #23 Player Visibility Stencil Proxy (`player_visibility_stencil_proxy:9a0fd817`) and
-//! Screen-Space Silhouette Contrast Pass (`player_visibility:1e023bb5`).
+//! CS2 player visibility data and screen-space silhouette contrast.
 
 use bytemuck::{Pod, Zeroable};
 
 use crate::{
     pipelines::{DEPTH_FORMAT, HDR_FORMAT},
+    replay_store::MAX_PLAYERS,
     shadows_gpu::ShadowCosmeticDraw,
 };
 
 use super::ActorVertexFull;
 
-/// Official CS2 default for `g_flPlayerVisStrength` (`player_visibility_vulkan_50_ps.vcs`).
-pub const DEFAULT_PLAYER_VIS_STRENGTH: f32 = 0.8;
+/// CS2's r_player_visibility_strength at runtime, before map-specific overrides.
+pub const DEFAULT_PLAYER_VIS_STRENGTH: f32 = 1.1;
+
+#[repr(C)]
+#[derive(Clone, Copy, Pod, Zeroable)]
+struct VisibilityInstance {
+    origin: [f32; 3],
+    base_slot: u32,
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -19,9 +26,10 @@ struct PlayerVisUniforms {
     inv_size_and_strength: [f32; 4],
 }
 
-/// GPU pipeline set for CS2's player visibility stencil mask and contrast resolve.
+/// GPU pipeline set for CS2's player visibility data mask and contrast resolve.
 pub struct PlayerVisibilityPass {
-    proxy_pipeline: wgpu::RenderPipeline,
+    data_pipeline: wgpu::RenderPipeline,
+    instances: wgpu::Buffer,
     contrast_pipeline: wgpu::RenderPipeline,
     contrast_bgl: wgpu::BindGroupLayout,
     uniform_buf: wgpu::Buffer,
@@ -36,7 +44,7 @@ impl std::fmt::Debug for PlayerVisibilityPass {
 }
 
 impl PlayerVisibilityPass {
-    /// Creates both `player_visibility_stencil_proxy` (`Rgba8Unorm` mask) and
+    /// Creates both `player_visibility_data` (`Rgba8Unorm` mask) and
     /// `player_visibility` (`HDR_FORMAT` contrast resolve) pipelines.
     pub fn new(
         device: &wgpu::Device,
@@ -50,19 +58,26 @@ impl PlayerVisibilityPass {
             ),
         });
 
-        let proxy_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("player-visibility-proxy-pl"),
+        let data_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("player-visibility-data-pl"),
             bind_group_layouts: &[Some(actor_frame_bgl)],
             immediate_size: 0,
         });
-        let proxy_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("player-visibility-stencil-proxy"),
-            layout: Some(&proxy_pl),
+        let data_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("player-visibility-data"),
+            layout: Some(&data_pl),
             vertex: wgpu::VertexState {
                 module: &shader,
-                entry_point: Some("vs_stencil_proxy"),
+                entry_point: Some("vs_player_data"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(ActorVertexFull::LAYOUT)],
+                buffers: &[
+                    Some(ActorVertexFull::LAYOUT),
+                    Some(wgpu::VertexBufferLayout {
+                        array_stride: std::mem::size_of::<VisibilityInstance>() as u64,
+                        step_mode: wgpu::VertexStepMode::Instance,
+                        attributes: &wgpu::vertex_attr_array![9 => Float32x3, 10 => Uint32],
+                    }),
+                ],
             },
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
@@ -83,7 +98,7 @@ impl PlayerVisibilityPass {
             },
             fragment: Some(wgpu::FragmentState {
                 module: &shader,
-                entry_point: Some("fs_stencil_proxy"),
+                entry_point: Some("fs_player_data"),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: wgpu::TextureFormat::Rgba8Unorm,
@@ -159,8 +174,10 @@ impl PlayerVisibilityPass {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: HDR_FORMAT,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
+                    // The shader returns a candidate colour and a coverage weight.
+                    // Replacing HDR here would box-filter even zero-coverage pixels.
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::COLOR,
                 })],
             }),
             multiview_mask: None,
@@ -184,7 +201,13 @@ impl PlayerVisibilityPass {
         });
 
         Self {
-            proxy_pipeline,
+            data_pipeline,
+            instances: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("visibility-player-instances"),
+                size: std::mem::size_of::<[VisibilityInstance; MAX_PLAYERS]>() as u64,
+                usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
             contrast_pipeline,
             contrast_bgl,
             uniform_buf,
@@ -192,32 +215,48 @@ impl PlayerVisibilityPass {
         }
     }
 
-    /// Renders player coverage into the `g_tDataColor` mask (`player_visibility_stencil_proxy:9a0fd817`).
-    pub fn encode_stencil_proxy<'a>(
+    /// Only the third-person meshes of live players contribute to the data mask.
+    pub(crate) fn encode_data<'a>(
         &'a self,
+        queue: &wgpu::Queue,
         pass: &mut wgpu::RenderPass<'a>,
         actor_frame_bg: &'a wgpu::BindGroup,
         draws: &'a [ShadowCosmeticDraw<'a>],
     ) {
-        if draws.is_empty() {
-            return;
+        let players = draws
+            .iter()
+            .filter_map(|draw| draw.live_player_origin.map(|origin| (draw, origin)))
+            .take(MAX_PLAYERS);
+        let mut instances = [VisibilityInstance::zeroed(); MAX_PLAYERS];
+        let mut count = 0;
+        for (draw, origin) in players.clone() {
+            instances[count] = VisibilityInstance {
+                origin,
+                base_slot: draw.base_slot,
+            };
+            count += 1;
         }
-        pass.set_pipeline(&self.proxy_pipeline);
+        queue.write_buffer(
+            &self.instances,
+            0,
+            bytemuck::cast_slice(&instances[..count]),
+        );
+        pass.set_pipeline(&self.data_pipeline);
         pass.set_bind_group(0, actor_frame_bg, &[]);
-        for queued in draws {
+        pass.set_vertex_buffer(1, self.instances.slice(..));
+        for (index, (queued, _)) in players.enumerate() {
             let model = queued.model;
             pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
             pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for draw in &model.draws {
-                if draw.additive
-                    || draw.alpha_mode == vibe_cs_source_assets::NativeAlphaMode::Blend
+                if draw.additive || draw.alpha_mode == vibe_cs_source_assets::NativeAlphaMode::Blend
                 {
                     continue;
                 }
                 pass.draw_indexed(
                     draw.first_index..draw.first_index + draw.index_count,
                     0,
-                    queued.base_slot..queued.base_slot + 1,
+                    index as u32..index as u32 + 1,
                 );
             }
         }
@@ -236,6 +275,9 @@ impl PlayerVisibilityPass {
         data_color_view: &wgpu::TextureView,
         output_view: &wgpu::TextureView,
     ) {
+        if strength <= 0.0 {
+            return;
+        }
         let u = PlayerVisUniforms {
             inv_size_and_strength: [inv_render_size[0], inv_render_size[1], strength, 0.0],
         };
@@ -285,55 +327,4 @@ impl PlayerVisibilityPass {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{actor_cosmetics_gpu::ActorPbrPipelines, gpu::GpuContext};
-
-    #[test]
-    fn player_visibility_passes_compile_and_encode_on_vulkan() {
-        let gpu = GpuContext::new(None).expect("headless GPU");
-        let shadow_bgl = crate::shadows_gpu::create_shadow_sample_bgl(&gpu.device);
-        let actor_pipes = ActorPbrPipelines::new(&gpu, &shadow_bgl);
-        let vis = PlayerVisibilityPass::new(&gpu.device, &actor_pipes.frame_bgl, 1);
-
-        let make_tex = |label: &str, format: wgpu::TextureFormat| {
-            gpu.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: 16,
-                    height: 16,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            })
-        };
-        let with_players = make_tex("vis-src", HDR_FORMAT)
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let data_color = make_tex("vis-data", wgpu::TextureFormat::Rgba8Unorm)
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let output = make_tex("vis-out", HDR_FORMAT)
-            .create_view(&wgpu::TextureViewDescriptor::default());
-
-        let mut enc = gpu
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        vis.encode_contrast(
-            &gpu.device,
-            &gpu.queue,
-            &mut enc,
-            [1.0 / 16.0, 1.0 / 16.0],
-            DEFAULT_PLAYER_VIS_STRENGTH,
-            &with_players,
-            &data_color,
-            &output,
-        );
-        gpu.queue.submit(Some(enc.finish()));
-    }
-}
+mod tests;

@@ -646,6 +646,99 @@ fn evaluate_actor_probe(world_pos: vec3<f32>, world_normal: vec3<f32>, normals: 
     );
 }
 
+// Six probe faces reduced to the third-person rim gradient `_15330` (w10g2_character_vrf.vfx:2015):
+// (lum(-X) - lum(+X), lum(-Y) - lum(+Y), lum(+Z) - lum(-Z)) in Source axes. Linear in the faces, so the
+// volume blend, the 0.99 break and the residual basis carry over from `evaluate_actor_probe`.
+fn probe_face_gradient(pos: vec3<f32>, neg: vec3<f32>) -> vec3<f32> {
+    return vec3<f32>(neg.x - pos.x, neg.y - pos.y, pos.z - neg.z);
+}
+
+fn sample_actor_probe_box_gradient(b: ProbeBoxGpu, box_uv: vec3<f32>) -> vec3<f32> {
+    let size = b.dimensions.xyz;
+    let texel = b.atlas_offset.xyz + clamp(box_uv * size, vec3<f32>(0.5), max(size - vec3<f32>(0.5), vec3<f32>(0.5)));
+    let face_size = max(probe_params.face_size_and_count.xyz, vec3<f32>(1.0));
+    let inv_cube = vec3<f32>(1.0) / (face_size * vec3<f32>(3.0, 2.0, 1.0));
+    let uvw = texel * inv_cube;
+    let pos = vec3<f32>(
+        dot(sample_probe_face(uvw, vec3<f32>(0.0)), LUMA_REC709),
+        dot(sample_probe_face(uvw, vec3<f32>(1.0 / 3.0, 0.0, 0.0)), LUMA_REC709),
+        dot(sample_probe_face(uvw, vec3<f32>(2.0 / 3.0, 0.0, 0.0)), LUMA_REC709),
+    );
+    let neg = vec3<f32>(
+        dot(sample_probe_face(uvw, vec3<f32>(0.0, 0.5, 0.0)), LUMA_REC709),
+        dot(sample_probe_face(uvw, vec3<f32>(1.0 / 3.0, 0.5, 0.0)), LUMA_REC709),
+        dot(sample_probe_face(uvw, vec3<f32>(2.0 / 3.0, 0.5, 0.0)), LUMA_REC709),
+    );
+    return probe_face_gradient(pos, neg);
+}
+
+fn evaluate_actor_probe_gradient(world_pos: vec3<f32>) -> vec3<f32> {
+    let box_count = u32(probe_params.face_size_and_count.w + 0.5);
+    if (box_count == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let p = vec4<f32>(world_to_source(world_pos), 1.0);
+    var acc = vec3<f32>(0.0);
+    var acc_weight: f32 = 0.0;
+    var holders: u32 = 0u;
+    var selected: u32 = 0u;
+    var box_uv: vec3<f32> = vec3<f32>(0.5);
+    var nearest: f32 = 1e30;
+    let max_iter = min(box_count, 512u);
+    for (var i: u32 = 0u; i < max_iter; i = i + 1u) {
+        let b = probe_boxes[i];
+        let q = vec3<f32>(dot(p, b.axis_row0), dot(p, b.axis_row1), dot(p, b.axis_row2));
+        let outside_uv = q - clamp(q, vec3<f32>(0.0), vec3<f32>(1.0));
+        if (all(outside_uv == vec3<f32>(0.0))) {
+            let fade_w = actor_probe_box_fade(b, q);
+            if (fade_w == 0.0) {
+                continue;
+            }
+            let share = fade_w * (1.0 - acc_weight);
+            acc = acc + sample_actor_probe_box_gradient(b, q) * share;
+            acc_weight = acc_weight + share;
+            holders = holders + 1u;
+            if (acc_weight > 0.99000001 || holders >= ACTOR_PROBE_MAX_BLEND) {
+                break;
+            }
+            continue;
+        }
+        let outside = outside_uv * b.extents.xyz;
+        let dist_sq = dot(outside, outside);
+        if (holders == 0u && dist_sq < nearest) {
+            nearest = dist_sq;
+            selected = i;
+            box_uv = q;
+        }
+    }
+    if (holders > 0u) {
+        if (acc_weight < 0.99000001) {
+            // `residual_ambient_basis` faces: horizon on +-X/+-Y, sky on +Z, ground on -Z.
+            let horizon = dot((frame.sky_color.rgb + frame.ground_color.rgb) * 0.5, LUMA_REC709);
+            let residual = probe_face_gradient(
+                vec3<f32>(horizon, horizon, dot(frame.sky_color.rgb, LUMA_REC709)),
+                vec3<f32>(horizon, horizon, dot(frame.ground_color.rgb, LUMA_REC709)),
+            );
+            return acc + residual * (1.0 - acc_weight);
+        }
+        return acc / acc_weight;
+    }
+    return sample_actor_probe_box_gradient(probe_boxes[selected], box_uv);
+}
+
+// Third-person probe rim, lobe B of `_10306` (w10g2_character_vrf.vfx:2014-2025):
+// `_13159 * pow(1 - dot(normalize(N + V), N)^2, 2.170139) / (G + V' - G * V') * 0.7925341 * G` with
+// V' = saturate(max(0, N.V) + 0.001) and G = max(0, N . normalize(_15330)), +Z when the gradient is zero.
+// `irradiance` is the probe irradiance along the unsoftened shading normal; N, V and the gradient share axes.
+fn csgo_character_probe_rim(irradiance: vec3<f32>, n: vec3<f32>, v: vec3<f32>, gradient: vec3<f32>) -> vec3<f32> {
+    let nh = dot(normalize(n + v), n);
+    let grazing = max(1.0 - nh * nh, 0.0);
+    let nv = clamp(max(0.0, dot(v, n)) + 0.001, 0.0, 1.0);
+    let dir = select(gradient, vec3<f32>(0.0, 0.0, 1.0), length(gradient) == 0.0);
+    let g = max(0.0, dot(n, normalize(dir)));
+    return irradiance * (((pow(grazing, 2.170138835906982421875) / ((g + nv) - (g * nv))) * 0.7925341129302978515625) * g);
+}
+
 // Source 2 `HemiOctAnisoRoughness`: RG stores the hemi-octahedral encoding of `(rough_u, rough_v, 1)`,
 // so the per-axis roughness pair is the decoded vector's tangent components over its Z.
 fn decode_hemi_oct_aniso_roughness(rg: vec2<f32>) -> vec2<f32> {
@@ -1675,8 +1768,13 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
     }
 
     // Indirect diffuse (from 6-direction probe) + local parallax IBL / sky specular.
+    // `_10306` edge fade (w10g2_character_vrf.vfx:2017-2025): screen derivatives of the shading normal
+    // `_19251` and of the vertex normal `_10560`, taken here in uniform control flow.
+    let rim_dn = max(dot(dpdx(shade_n), dpdx(shade_n)), dot(dpdy(shade_n), dpdy(shade_n)));
+    let rim_dg = max(dot(dpdx(geom_n), dpdx(geom_n)), dot(dpdy(geom_n), dpdy(geom_n)));
     let indirect_ao = ao * (sample_dynamic_ao(in.clip_pos, geom_n) * sample_screen_sao(in.clip_pos.xy));
     var indirect = base_diffuse * diffuse_weight * diffuse_irradiance * indirect_ao;
+    var env_spec = vec3<f32>(0.0);
     if (ibl_params.ibl_flags.x > 0.5 || frame.sky_color.w > 0.5) {
         let native_character_ibl = is_hair || has_sss;
         // One IBL path for characters, weapons, knives, gloves and viewmodels (VRF lighting.slang:761-805).
@@ -1716,9 +1814,23 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
             let captured = dot(sample_actor_local_ibl(world_pos, shade_n, 1.0, shade_n, ambient_luma, false, false), LUMA_PLAYER_REC709);
             radiance = radiance * env_map_normalization(roughness, captured, probe.rgb);
         }
-        // Env specular `* _13436` (plain indirect AO): w9c1_csgo_character_vrf.vfx:2347 / w9c1_csgo_weapon_vrf.vfx:2256.
-        indirect = indirect + indirect_fresnel * radiance * indirect_ao;
+        env_spec = indirect_fresnel * radiance;
     }
+    // Third-person probe rim `_10306` (w10g2_character_vrf.vfx:1767-2025, under `!_6495`, which also
+    // switches the light-cluster lookup to the `_m16` reprojection, read here as the non-viewmodel pass):
+    // env specular becomes max(rim * mask, env) per channel before the shared `* _13436`, and the rim is
+    // not multiplied by albedo. Only lobe B is ported: lobe A needs `PerViewConstantBuffer_t._m8`, a
+    // camera vector with no other use in the shader, and the `_m31` distance scale. The rim mask
+    // `_17118 = g_tMetalness.a` is not uploaded (taken as 1) and `g_flAmbientOcclusionMasking` as 0, so
+    // the AO factor `saturate(_17476 - masking) / (1 - masking)` is the raw material AO.
+    if (!is_viewmodel && !is_weapon && !is_hair) {
+        let rim_gradient = evaluate_actor_probe_gradient(diffuse_pos);
+        let rim_edge = 1.0 - clamp(max(pow(clamp(rim_dg, 0.0, 1.0), 0.333000004291534423828125), rim_dn), 0.0, 1.0);
+        let rim = csgo_character_probe_rim(probe.rgb, world_to_source(shade_n), world_to_source(view_dir), rim_gradient);
+        env_spec = max(rim * (ao * rim_edge), env_spec);
+    }
+    // Env specular `* _13436` (plain indirect AO): w9c1_csgo_character_vrf.vfx:2347 / w9c1_csgo_weapon_vrf.vfx:2256.
+    indirect = indirect + env_spec * indirect_ao;
 
     // Direct sun lighting + anisotropic GGX + skin SSS + CSM.
     var visibility = probe.a;

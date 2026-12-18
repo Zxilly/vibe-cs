@@ -69,6 +69,7 @@ pub struct GpuCosmeticModel {
     pub bone_bind: Vec<NativeBoneTransform>,
     pub inverse_binds: Vec<Mat4>,
     pub attach_inv_bind: Mat4,
+    pub holster_inv_bind: Mat4,
     pub attachments: HashMap<String, NativeModelAttachment>,
     pub dual_grip: Option<DualGripSplit>,
     pub eye_rig: Option<EyeRigIndices>,
@@ -113,6 +114,12 @@ impl GpuCosmeticModel {
             .collect();
         let attach_inv_bind = rows3x4_to_mat4(model.attach_inv_bind);
 
+        let holster_inv_bind = model
+            .attachments
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case("weapon_holster_center"))
+            .and_then(|a| super::model_runtime::holster_inverse_bind(a, &inverse_binds))
+            .unwrap_or(attach_inv_bind);
         let eye_rig = detect_eye_rig(&bone_names, &inverse_binds, &model.materials);
 
         let mut tex_cache: HashMap<(usize, bool), wgpu::TextureView> = HashMap::new();
@@ -455,6 +462,7 @@ impl GpuCosmeticModel {
             bone_bind,
             inverse_binds,
             attach_inv_bind,
+            holster_inv_bind,
             attachments,
             dual_grip,
             eye_rig,

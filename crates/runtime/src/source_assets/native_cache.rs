@@ -20,13 +20,16 @@ use std::{
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MAGIC: [u8; 8] = *b"VCSNTV01";
-const CACHE_VERSION: u32 = 22;
+const CACHE_VERSION: u32 = 25;
 const MAX_HEADER_BYTES: usize = 1024 * 1024;
 const MAX_CACHED_MAP_FILES: usize = 3;
 
 pub(super) type PendingCacheWrite = (PathBuf, Vec<FileFingerprint>);
 
-#[allow(clippy::cast_precision_loss, reason = "display-only megabyte telemetry")]
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "display-only megabyte telemetry"
+)]
 fn bytes_to_mb(bytes: u64) -> f64 {
     bytes as f64 / (1024.0 * 1024.0)
 }
@@ -343,7 +346,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let cache = map_cache_path(dir.path(), "de_inferno");
         save_cached_sync(&cache, &[], &vec![1_u8], "test-map").unwrap();
-        assert_eq!(load_cached::<Vec<u8>>(&cache, &[], "test-map"), Some(vec![1]));
+        assert_eq!(
+            load_cached::<Vec<u8>>(&cache, &[], "test-map"),
+            Some(vec![1])
+        );
         let mut bytes = fs::read(&cache).unwrap();
         bytes[8..12].copy_from_slice(&21_u32.to_le_bytes());
         fs::write(&cache, bytes).unwrap();

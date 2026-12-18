@@ -240,7 +240,13 @@ fn pre_shading_sao_samples_independent_world_and_viewmodel_depth_with_white_fall
         assert_eq!(world[center + 4 * 24 + 1], 255);
         assert_eq!(vm[center + 1], 255);
         assert_eq!(off[center + 1], 255);
-        for (image, contact, clear) in [(&world, 22..31, 87..96), (&vm, 87..96, 22..31)] {
+        // Width-scaled vertical FOV and the two bilateral passes give 215/253 for
+        // the world depth step (45 -> 38) and 246/255 for the shallower
+        // viewmodel step (14 -> 12). Allow rounding at tap boundaries.
+        for (image, contact, clear, expected_contact, expected_clear) in [
+            (&world, 22..31, 87..96, 215, 253),
+            (&vm, 87..96, 22..31, 246, 255),
+        ] {
             let row_min = |xs: std::ops::Range<u32>| {
                 (30..67)
                     .flat_map(|y| {
@@ -252,9 +258,10 @@ fn pre_shading_sao_samples_independent_world_and_viewmodel_depth_with_white_fall
             };
             let contact_min = row_min(contact.start - 6..contact.end + 6);
             let clear_min = row_min(clear);
-            assert!(contact_min < 249, "{samples}x SAO contact");
             assert!(
-                clear_min >= 247 && clear_min > contact_min + 20,
+                contact_min.abs_diff(expected_contact) <= 3
+                    && clear_min.abs_diff(expected_clear) <= 3
+                    && clear_min > contact_min,
                 "{samples}x independent SAO layers: clear={clear_min} contact={contact_min}"
             );
             assert_eq!(image[0], 255, "{samples}x letterbox is unoccluded");
@@ -319,4 +326,64 @@ fn sao_and_sky_shader_contracts() {
     let sky = include_str!("../shaders/sky.wgsl");
     assert!(sky.contains("max(sampled * sky.intensity.rgb * sky.params.z, vec3<f32>(0.0))"));
     assert!(sky.contains("return vec4<f32>(apply_horizon_fog(lit, dir), 1.0);"));
+}
+
+#[test]
+fn sao_uniforms_scale_screen_width_by_vertical_fov_and_rebuild_view_space() {
+    use glam::{Vec2, Vec3};
+
+    // scenesystem.dll 0x182596..0x1825c8 feeds `ProjScale = ScreenWidth / tan(fov / 2)` into
+    // `g_vRadiusConsts.w = ProjScale * Radius`. Native captures matched `fov` = our vertical FOV,
+    // so on 16:9 this is 16/9 of the horizontal-FOV scale (2133 vs 1200 here).
+    let viewport = [13, 11, 1600, 900];
+    let aspect = 1600.0 / 900.0;
+    let fov_y = 73.74_f32.to_radians();
+    let projection = perspective_rh(fov_y, aspect, 4.0, 24_000.0);
+    let uniforms = super::sao::sao_uniforms(projection, 4.0, 24_000.0, viewport);
+    let native_scale = 1600.0 / (fov_y * 0.5).tan();
+    assert!(
+        (uniforms.depth_proj[2] - native_scale).abs() <= native_scale * 1e-5,
+        "ProjScale {} != {native_scale}",
+        uniforms.depth_proj[2]
+    );
+
+    // CPU copy of `position_at` in sao.wgsl.
+    let rebuild = |coord: Vec2, raw: f32| {
+        let z = uniforms.depth_proj[0] / (1.0 - uniforms.depth_proj[1] * raw);
+        let [x, y, width, height] = uniforms.viewport;
+        let ndc = (coord - Vec2::new(x, y)) / Vec2::new(width, height) * Vec2::new(2.0, -2.0)
+            + Vec2::new(-1.0, 1.0);
+        let [rx, ry, ox, oy] = uniforms.view_ray;
+        (ndc * Vec2::new(rx, ry) + Vec2::new(ox, oy)).extend(-1.0) * z
+    };
+    let project = |view: Vec3| {
+        let clip = projection * view.extend(1.0);
+        let ndc = clip.truncate() / clip.w;
+        let coord = Vec2::new(
+            viewport[0] as f32 + (ndc.x * 0.5 + 0.5) * viewport[2] as f32,
+            viewport[1] as f32 + (0.5 - ndc.y * 0.5) * viewport[3] as f32,
+        );
+        (coord, ndc.z)
+    };
+    for view in [
+        Vec3::new(0.0, 0.0, -100.0),
+        Vec3::new(-35.0, 18.0, -140.0),
+        Vec3::new(60.0, -42.0, -900.0),
+    ] {
+        let (coord, raw) = project(view);
+        let rebuilt = rebuild(coord, raw);
+        assert!(
+            (rebuilt - view).length() <= view.length() * 1e-3,
+            "{view} -> {rebuilt}"
+        );
+    }
+
+    // `cross(dpdy, dpdx)` on a camera-facing plane must point back at the viewer (+Z here), the
+    // same physical orientation as native `cross(dFdx, dFdy)` in its +depth view space.
+    let (coord, raw) = project(Vec3::new(5.0, -3.0, -200.0));
+    let center = rebuild(coord, raw);
+    let dx = rebuild(coord + Vec2::X, raw) - center;
+    let dy = rebuild(coord + Vec2::Y, raw) - center;
+    let normal = dy.cross(dx).normalize();
+    assert!(normal.z > 0.999, "SAO face normal {normal}");
 }

@@ -69,9 +69,7 @@ fn static_sun_cache_reuses_cascades_during_follow_camera_motion() {
     let sun_dir = Vec3::new(0.0, 0.2, 1.0);
     assert!(prepare(&mut shadows, 150.0, sun_dir, clip_plane).static_redraw_needed[0]);
     rebuild(&mut shadows);
-    assert!(
-        prepare(&mut shadows, 150.0, sun_dir, [1.0, 0.0, 0.0, 0.0]).static_redraw_needed[0]
-    );
+    assert!(prepare(&mut shadows, 150.0, sun_dir, [1.0, 0.0, 0.0, 0.0]).static_redraw_needed[0]);
 }
 
 pub(super) fn assert_full_cascade_coverage(
@@ -257,7 +255,8 @@ pub(super) fn readback_depth_slice(
 
 #[test]
 fn uniform_struct_sizes_match_wgsl_std140_layout() {
-    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 2784);
+    // point_inverse_square occupies one vec4<u32> after the point light array.
+    assert_eq!(std::mem::size_of::<ShadowSystemUniforms>(), 2800);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>(), 96);
     assert_eq!(std::mem::size_of::<ShadowSystemUniforms>() % 16, 0);
     assert_eq!(std::mem::size_of::<ShadowPassUniforms>() % 16, 0);
@@ -393,11 +392,29 @@ fn local_atlas_selects_top_4_by_distance_priority_and_culls_invalid() {
 #[test]
 fn non_dynamic_shadow_lights_never_claim_local_atlas_slots() {
     let down = [0.0, 0.0, -1.0];
-    let mut baked_only = make_local_light(NativeLocalLightKind::Omni, [0.0, 0.0, 64.0], down, 512.0, Some(1));
+    let mut baked_only = make_local_light(
+        NativeLocalLightKind::Omni,
+        [0.0, 0.0, 64.0],
+        down,
+        512.0,
+        Some(1),
+    );
     baked_only.dynamic_shadows = false;
-    let mut small = make_local_light(NativeLocalLightKind::Omni, [256.0, 0.0, 64.0], down, 512.0, None);
+    let mut small = make_local_light(
+        NativeLocalLightKind::Omni,
+        [256.0, 0.0, 64.0],
+        down,
+        512.0,
+        None,
+    );
     small.shadow_map_size = Some(1024);
-    let mut large = make_local_light(NativeLocalLightKind::Omni, [-256.0, 0.0, 64.0], down, 512.0, None);
+    let mut large = make_local_light(
+        NativeLocalLightKind::Omni,
+        [-256.0, 0.0, 64.0],
+        down,
+        512.0,
+        None,
+    );
     large.shadow_map_size = Some(2048);
     let lights = [baked_only, small, large];
     let eye = crate::camera::source_to_world([0.0, 0.0, 64.0]);

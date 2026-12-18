@@ -3,112 +3,179 @@ use glam::Vec3;
 use super::{
     CombatFxSystem,
     geometry::{
-        hash01, ortho_basis, profile_drag, profile_gravity_y, profile_rgb, range_sample, vpcf_drag,
-        vpcf_rgb_to_linear,
+        hash01, ortho_basis, particle_curve, profile_drag, profile_gravity_y, profile_rgb,
+        profile_size_pair, range_sample, vpcf_drag, vpcf_rgb_to_linear,
     },
-    types::{ActiveParticle, FireEvent, ImpactEvent, SheetId},
+    types::{ActiveParticle, DynamicPointLight, FireEvent, ImpactEvent, SheetId},
 };
 use crate::decals_gpu::SurfaceMaterialKind;
 
 impl CombatFxSystem {
-    pub(super) fn spawn_muzzle_fx(&mut self, ev: &FireEvent) {
+    pub(super) fn spawn_muzzle_fx(&mut self, ev: &FireEvent, light_delay_sec: f32) {
+        // The AK graph lists one primary and two alternate flash children.
+        // Use the stable fire seed because demo packets omit the cosmetic RNG.
+        let ak = ev.weapon.eq_ignore_ascii_case("AK-47")
+            || crate::scene::weapon_name_to_item_def(&ev.weapon) == Some(7);
         let profile_id = if ev.is_sniper {
             "muzzleSniper"
         } else if ev.is_pistol {
             "muzzlePistol"
+        } else if ak && !ev.seed.is_multiple_of(3) && self.profiles.get("muzzleAlternate").is_some()
+        {
+            "muzzleAlternate"
         } else {
             "muzzleRifle"
         };
         let profile = self.profiles.get(profile_id);
-        let life = range_sample(profile.and_then(|p| p.life), [0.060, 0.075], ev.seed)
-            .max(if ev.is_pov_shooter { 0.060 } else { 0.045 });
-        let base_r = range_sample(profile.and_then(|p| p.radius), [8.0, 14.0], ev.seed ^ 0x11)
-            * if ev.suppressed {
-                0.42
-            } else if ev.is_sniper {
-                1.45
-            } else {
-                1.0
-            };
-
+        let life = range_sample(profile.and_then(|p| p.life), [0.05; 2], ev.seed);
         let fwd = ev.muzzle_forward.normalize_or_zero();
+        let origin = ev.pov.map_or(ev.muzzle_pos_world, |p| p.position);
+        let sprite_axis = ev.pov.map_or(fwd, |p| p.axis);
         let right = ev.muzzle_right.normalize_or_zero();
         let up = ev.muzzle_up.normalize_or_zero();
 
-        // Muzzle flash barrel tongue + hot core glow + secondary gas (dimmed for suppressed M4A1-S / USP-S).
-        // POV muzzle flashes render in Pass 4c (after smoke & viewmodel) with FOV-locked muzzle position.
-        let pov_rad_scale = if ev.is_pov_shooter { 1.15 } else { 1.0 };
-        let pov_gain = if ev.is_pov_shooter { 1.35 } else { 1.0 };
-        let pov_soft = if ev.is_pov_shooter { 0.0 } else { 5.0 };
-        if !ev.suppressed {
-            let tongue_r = base_r * 0.90 * pov_rad_scale;
-            self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + fwd * (tongue_r * 0.42),
-                vel: fwd * 20.0,
-                drag: 2.5,
-                life,
-                size_start: tongue_r * 0.95,
-                size_end: tongue_r * 1.40,
-                color: [2.4 * pov_gain, 1.80 * pov_gain, 0.72 * pov_gain, 0.95],
-                sheet: SheetId::MuzzleFire,
-                additive: true,
-                soft_depth: pov_soft,
-                seq_seed: ev.seed,
-                barrel_axis: Some(fwd),
-                pov_overlay: ev.is_pov_shooter,
-                ..Default::default()
+        // The light and the sprite share a socket, but only the sprite
+        // needs projection into the world camera's field of view.
+        let light_age = ev.age_sec - light_delay_sec;
+        if !ev.suppressed
+            && let Some(light) = self.profiles.get("muzzleLight")
+            && let (Some(rgb), Some(radius), Some(scale), Some(intensity), Some(lifetime)) = (
+                light.light_color,
+                light.radius,
+                light.light_radius_scale,
+                light.light_intensity,
+                light.life,
+            )
+            && light_age >= -1e-6
+            && light_age + 1e-6 < range_sample(Some(lifetime), lifetime, ev.seed)
+        {
+            let offset = light.local_offset.map_or(Vec3::ZERO, |[a, b]| {
+                Vec3::from_array(a).lerp(Vec3::from_array(b), hash01(ev.seed))
             });
-            self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + fwd * (tongue_r * 0.18),
-                vel: fwd * 12.0,
-                drag: 3.0,
-                life: (life * 0.90).max(0.058),
-                size_start: tongue_r * 0.88,
-                size_end: tongue_r * 1.20,
-                roll: hash01(ev.seed ^ 0x22) * std::f32::consts::TAU,
-                color: [2.8 * pov_gain, 2.05 * pov_gain, 0.80 * pov_gain, 0.92],
-                sheet: if ev.seed & 1 == 0 {
-                    SheetId::MuzzleFlame
-                } else {
-                    SheetId::MuzzleAlternate
-                },
-                additive: true,
-                soft_depth: pov_soft,
-                seq_seed: ev.seed ^ 0x22,
-                pov_overlay: ev.is_pov_shooter,
-                ..Default::default()
-            });
-            // Hot golden muzzle flare core (`he_flare` texture, triggers authentic CS2 muzzle bloom).
-            self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + fwd * 1.5,
-                life: 0.060,
-                size_start: tongue_r * 1.10,
-                size_end: tongue_r * 0.65,
-                color: [2.6 * pov_gain, 1.95 * pov_gain, 0.72 * pov_gain, 0.88],
-                sheet: SheetId::HeFlare,
-                additive: true,
-                soft_depth: pov_soft,
-                pov_overlay: ev.is_pov_shooter,
-                ..Default::default()
+            let center = ev.muzzle_pos_world + fwd * offset.x - right * offset.y + up * offset.z;
+            self.point_lights.push(DynamicPointLight {
+                inverse_square: true,
+                center_world: center,
+                color: vpcf_rgb_to_linear(rgb),
+                radius: range_sample(Some(radius), radius, ev.seed) * scale,
+                intensity,
             });
         }
+        if !ev.suppressed && ev.age_sec <= life {
+            // The primary flash distributes its capped burst along local X.
+            // Keep the sequence stable across seeks and paused redraws.
+            let count = profile
+                .and_then(|p| p.max_particles)
+                .unwrap_or(3)
+                .clamp(1, 16);
+            let [near, far] = profile
+                .and_then(|p| p.offset)
+                .map_or([1.5, 7.5], |[a, b]| [a[0], b[0]]);
+            let length = range_sample(
+                profile.and_then(|p| p.collection_scale),
+                [0.5, 1.0],
+                ev.seed ^ 0x21,
+            );
+            let curve = profile.and_then(|p| p.radius_curve.as_deref());
+            // uweapon_muzflsh_ak47_fps sets the local scale in CP5.x.
+            let scale = if ak && ev.pov.is_some() && curve.is_some() {
+                0.35
+            } else {
+                1.0
+            };
+            let fade = profile
+                .filter(|p| p.fade_out_absolute)
+                .and_then(|p| p.fade_out);
+            let velocity = profile.and_then(|p| p.velocity).map(|[a, b]| [a[0], b[0]]);
+            let drag = profile_drag(profile, 0.);
+            let travel_time = if drag > 0. {
+                -(-drag * ev.age_sec).exp_m1() / drag
+            } else {
+                ev.age_sec
+            };
+            for i in 0..count {
+                let seed = ev.seed.wrapping_add(i * 97);
+                let fraction = length * i as f32 / count as f32;
+                let speed = range_sample(velocity, [0.; 2], seed ^ 0x81);
+                let distance = (near + (far - near) * fraction + speed * travel_time) * scale;
+                let radius = range_sample(profile.and_then(|p| p.radius), [1.0, 1.5], seed)
+                    * profile.and_then(|p| p.radius_scale).unwrap_or(1.0)
+                    * curve.map_or(1., |knots| particle_curve(knots, fraction))
+                    * scale
+                    * ev.pov.map_or(1., |p| p.radius_scale);
+                let color = profile_rgb(profile, [2.4, 1.8, 0.72], seed ^ 0x53);
+                let alpha = range_sample(profile.and_then(|p| p.alpha), [0.24, 0.59], seed ^ 0x13);
+                self.muzzle_flashes.push(ActiveParticle {
+                    age: ev.age_sec,
+                    pos: origin + sprite_axis * distance,
+                    life,
+                    size_start: radius,
+                    size_end: radius,
+                    roll: hash01(seed ^ 0x22) * std::f32::consts::TAU,
+                    color: [color[0], color[1], color[2], alpha],
+                    sheet: if profile_id == "muzzleAlternate" {
+                        SheetId::MuzzleAlternate
+                    } else if ak && curve.is_some() {
+                        SheetId::MuzzleFire
+                    } else if i == 0 {
+                        SheetId::MuzzleFlame
+                    } else if i % 2 == 1 {
+                        SheetId::MuzzleFire
+                    } else {
+                        SheetId::MuzzleAlternate
+                    },
+                    additive: true,
+                    soft_depth: if ev.pov.is_some() { 0.0 } else { 5.0 },
+                    bloom_ratio: profile.map_or(1.0, |p| {
+                        p.bloom_overbright.unwrap_or(0.0) / p.overbright.unwrap_or(1.0).max(0.5)
+                    }),
+                    seq_seed: seed,
+                    fade_out_sec: fade.map(|range| range_sample(Some(range), range, seed)),
+                    manual_frame: profile.and_then(|p| {
+                        let [start, end] = p.frame_remap?;
+                        let x = range_sample(p.frame_random, [fraction; 2], seed ^ 0x38);
+                        Some(
+                            (start + x * (end - start) + ev.age_sec * p.frame_ramp.unwrap_or(0.))
+                                .clamp(0., 1.),
+                        )
+                    }),
+                    barrel_axis: (i == 0 && curve.is_none()).then_some(fwd),
+                    pov_overlay: ev.pov.is_some(),
+                    ..Default::default()
+                });
+            }
+        }
 
+        if !ev.newly_emitted {
+            return;
+        }
+        let first = self.particles.len();
         // Muzzle smoke wisp.
         let smoke_prof = self.profiles.get("muzzleSmoke");
-        let smoke_life = range_sample(smoke_prof.and_then(|p| p.life), [0.35, 0.65], ev.seed ^ 0x33);
+        let smoke_life = range_sample(
+            smoke_prof.and_then(|p| p.life),
+            [0.35, 0.65],
+            ev.seed ^ 0x33,
+        );
         for i in 0..2u32 {
             let s = ev.seed.wrapping_add(i * 31);
+            let smoke_alpha = range_sample(smoke_prof.and_then(|p| p.alpha), [0.15, 0.30], s);
+            let rgb = profile_rgb(smoke_prof, [0.40, 0.40, 0.40], s);
+            let (size_start, size_end) = profile_size_pair(smoke_prof, [4.0, 7.0], 2.0, s);
+            let speed = smoke_prof
+                .and_then(|p| p.velocity)
+                .map_or([50., 350.], |[a, b]| [a[0], b[0]]);
             self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + fwd * (4.0 + i as f32 * 5.0),
-                vel: fwd * (42.0 + hash01(s) * 28.0) + Vec3::Y * 18.0 + right * ((hash01(s ^ 7) - 0.5) * 14.0),
-                gravity: -12.0,
-                drag: 2.8,
+                pos: origin + sprite_axis * (4.0 + i as f32 * 5.0),
+                vel: fwd * range_sample(None, speed, s),
+                gravity: profile_gravity_y(smoke_prof, -40.0),
+                drag: profile_drag(smoke_prof, 10.5),
                 life: smoke_life,
-                size_start: 4.0 * pov_rad_scale,
-                size_end: 16.0 * pov_rad_scale,
+                size_start,
+                size_end,
                 roll: hash01(s ^ 0x0D) * std::f32::consts::TAU,
                 spin: (hash01(s ^ 0x11) - 0.5) * 2.4,
-                color: [0.78, 0.78, 0.80, if ev.suppressed { 0.20 } else { 0.30 }],
+                color: [rgb[0], rgb[1], rgb[2], smoke_alpha],
                 sheet: SheetId::MuzzleSmoke,
                 additive: false,
                 lit_factor: 0.85,
@@ -126,14 +193,14 @@ impl CombatFxSystem {
             let spread_u = (hash01(s ^ 5) - 0.5) * 0.45;
             let dir = (fwd + right * spread_r + up * spread_u).normalize_or_zero();
             self.particles.push(ActiveParticle {
-                pos: ev.muzzle_pos_world + dir * 2.0,
+                pos: origin + dir * 2.0,
                 vel: dir * (180.0 + hash01(s ^ 9) * 160.0),
                 gravity: 220.0,
                 drag: 1.5,
                 life: 0.08 + hash01(s ^ 0x0B) * 0.06,
-                size_start: 0.52 * pov_rad_scale,
-                size_end: 0.22 * pov_rad_scale,
-                color: [2.5 * pov_gain, 1.14 * pov_gain, 0.34 * pov_gain, 0.70],
+                size_start: 0.52,
+                size_end: 0.22,
+                color: [2.5, 1.14, 0.34, 0.70],
                 sheet: SheetId::Tracer,
                 additive: true,
                 velocity_streak: 0.018,
@@ -141,7 +208,9 @@ impl CombatFxSystem {
             });
         }
 
-        // Eject a round-persistent brass casing from the weapon eject attachment.
+        for particle in &mut self.particles[first..] {
+            particle.advance(ev.age_sec);
+        }
         self.spawn_brass_casing(ev);
     }
 
@@ -157,11 +226,18 @@ impl CombatFxSystem {
                 // sibling `impact_concrete_child_smoke.vpcf_c` (`impactConcrete`).
                 let base = self.profiles.get("impactConcreteBase");
                 let smoke = self.profiles.get("impactConcrete");
-                let count = base.and_then(|p| p.max_particles).unwrap_or(concrete_base_vpcf::MAX_PARTICLES);
-                let [vmin, vmax] = base.and_then(|p| p.velocity).unwrap_or(concrete_base_vpcf::VELOCITY);
-                let [smin, smax] = smoke.and_then(|p| p.velocity).unwrap_or(concrete_base_vpcf::SMOKE_VELOCITY);
+                let count = base
+                    .and_then(|p| p.max_particles)
+                    .unwrap_or(concrete_base_vpcf::MAX_PARTICLES);
+                let [vmin, vmax] = base
+                    .and_then(|p| p.velocity)
+                    .unwrap_or(concrete_base_vpcf::VELOCITY);
+                let [smin, smax] = smoke
+                    .and_then(|p| p.velocity)
+                    .unwrap_or(concrete_base_vpcf::SMOKE_VELOCITY);
                 let dust_r = range_sample(smoke.and_then(|p| p.radius), [5.0, 9.0], ev.seed ^ 0x2B);
-                let fallback_rgb = vpcf_rgb_to_linear(concrete_base_vpcf::COLOR[0]).map(|c| c * concrete_base_vpcf::OVERBRIGHT);
+                let fallback_rgb = vpcf_rgb_to_linear(concrete_base_vpcf::COLOR[0])
+                    .map(|c| c * concrete_base_vpcf::OVERBRIGHT);
                 for i in 0..count {
                     let s = ev.seed.wrapping_add(i * 23);
                     let lerp = |a: f32, b: f32, h: f32| a + (b - a) * h;
@@ -176,12 +252,25 @@ impl CombatFxSystem {
                         gravity: profile_gravity_y(smoke, -concrete_base_vpcf::SMOKE_GRAVITY_Z),
                         drag: profile_drag(base, vpcf_drag(concrete_base_vpcf::DRAG)),
                         age: 0.0,
-                        life: range_sample(base.and_then(|p| p.life), concrete_base_vpcf::LIFE, s ^ 0x19),
+                        life: range_sample(
+                            base.and_then(|p| p.life),
+                            concrete_base_vpcf::LIFE,
+                            s ^ 0x19,
+                        ),
                         size_start: dust_r,
                         size_end: dust_r * 2.6,
                         roll: hash01(s ^ 9) * std::f32::consts::TAU,
                         spin: (hash01(s ^ 0x0B) - 0.5) * 3.0,
-                        color: [rgb[0], rgb[1], rgb[2], range_sample(base.and_then(|p| p.alpha), concrete_base_vpcf::ALPHA, s ^ 0x21)],
+                        color: [
+                            rgb[0],
+                            rgb[1],
+                            rgb[2],
+                            range_sample(
+                                base.and_then(|p| p.alpha),
+                                concrete_base_vpcf::ALPHA,
+                                s ^ 0x21,
+                            ),
+                        ],
                         sheet: SheetId::ImpactDust,
                         additive: false,
                         mode: 0.0,
@@ -211,8 +300,9 @@ impl CombatFxSystem {
                 // Wood splinters + warm tan sawdust.
                 for i in 0..5u32 {
                     let s = ev.seed.wrapping_add(i * 29);
-                    let dir = (n + t * ((hash01(s) - 0.5) * 1.2) + b * ((hash01(s ^ 3) - 0.5) * 1.2))
-                        .normalize();
+                    let dir =
+                        (n + t * ((hash01(s) - 0.5) * 1.2) + b * ((hash01(s ^ 3) - 0.5) * 1.2))
+                            .normalize();
                     self.particles.push(ActiveParticle {
                         pos: ev.end_world + n * 1.5,
                         vel: dir * (70.0 + hash01(s ^ 5) * 80.0),
@@ -241,8 +331,9 @@ impl CombatFxSystem {
                 let glass_drag = profile_drag(glass, vpcf_drag(0.05));
                 for i in 0..6u32 {
                     let s = ev.seed.wrapping_add(i * 37);
-                    let dir = (n + t * ((hash01(s) - 0.5) * 1.4) + b * ((hash01(s ^ 3) - 0.5) * 1.4))
-                        .normalize();
+                    let dir =
+                        (n + t * ((hash01(s) - 0.5) * 1.4) + b * ((hash01(s ^ 3) - 0.5) * 1.4))
+                            .normalize();
                     self.particles.push(ActiveParticle {
                         pos: ev.end_world + n * 1.5,
                         vel: dir * (80.0 + hash01(s ^ 5) * 110.0),
@@ -265,8 +356,9 @@ impl CombatFxSystem {
             SurfaceMaterialKind::Dirt => {
                 for i in 0..4u32 {
                     let s = ev.seed.wrapping_add(i * 41);
-                    let dir = (n + t * ((hash01(s) - 0.5) * 0.9) + b * ((hash01(s ^ 3) - 0.5) * 0.9))
-                        .normalize();
+                    let dir =
+                        (n + t * ((hash01(s) - 0.5) * 0.9) + b * ((hash01(s ^ 3) - 0.5) * 0.9))
+                            .normalize();
                     self.particles.push(ActiveParticle {
                         pos: ev.end_world + n * 2.0,
                         vel: dir * (45.0 + hash01(s ^ 5) * 55.0),
@@ -341,8 +433,8 @@ impl CombatFxSystem {
     ) {
         for i in 0..count {
             let s = seed.wrapping_add(i * 17);
-            let dir = (n + t * ((hash01(s) - 0.5) * 1.5) + b * ((hash01(s ^ 3) - 0.5) * 1.5))
-                .normalize();
+            let dir =
+                (n + t * ((hash01(s) - 0.5) * 1.5) + b * ((hash01(s ^ 3) - 0.5) * 1.5)).normalize();
             self.particles.push(ActiveParticle {
                 pos: origin + n * 1.2,
                 vel: dir * (120.0 + hash01(s ^ 5) * 165.0),

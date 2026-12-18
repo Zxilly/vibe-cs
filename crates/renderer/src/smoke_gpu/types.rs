@@ -52,7 +52,7 @@ pub enum SmokeTeam {
 }
 
 impl SmokeTeam {
-    /// Linear RGB dye color matching `08e0becc:smokeVolume.ts` (`defaultTint` / `neutralTint`).
+    /// Fallback RGB dye matching `08e0becc:smokeVolume.ts` (`defaultTint` / `neutralTint`).
     #[must_use]
     pub const fn dye_rgb(self) -> [f32; 3] {
         match self {
@@ -145,7 +145,7 @@ pub struct SmokeCloudInput {
     /// Overall opacity multiplier (`0.0..=1.0`).
     pub opacity: f32,
     pub team: SmokeTeam,
-    /// Optional custom linear RGB dye override.
+    /// Network m_vSmokeColor normalized to [0, 1], before luminance matching.
     pub custom_dye: Option<[f32; 3]>,
     /// Optional previous keyframe voxel runs (`core`, `expanded`).
     pub prev_voxels: Option<(Vec<SmokeVoxelRun>, Vec<SmokeVoxelRun>)>,
@@ -231,7 +231,10 @@ impl SmokeBlastHole {
     /// Smoke density multiplier at world position `pos_world`.
     #[must_use]
     pub fn density_keep(&self, pos_world: Vec3) -> f32 {
-        he_cavity_keep(pos_world.distance(self.position_world), self.carve_strength())
+        he_cavity_keep(
+            pos_world.distance(self.position_world),
+            self.carve_strength(),
+        )
     }
 }
 

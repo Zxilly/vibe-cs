@@ -1,18 +1,14 @@
 //! Agent skinning palette construction, weapon/dual-berettas skinning, and mount transforms.
 
 use glam::{EulerRot, Mat4, Quat, Vec3};
-use vibe_cs_source_assets::{
-    NativeBoneTransform, NativeKitSkeleton, NativeSkinnedModel, NativeWeaponEntry,
-};
+use vibe_cs_source_assets::{NativeBoneTransform, NativeKitSkeleton, NativeWeaponEntry};
 
 use crate::camera::source_to_world;
 
-use super::math::{
-    PoseAccum, compose_skeleton, find_secondary_track, motion_to_mat4, rows3x4_to_mat4,
-};
+use super::math::{PoseAccum, compose_skeleton, find_secondary_track, motion_to_mat4};
 use super::{
-    ActiveWeaponTracks, AnimRig, DualGripSplit, EvaluatedPlayerPose, NativePoseTrack,
-    SOURCE_TO_WORLD_MAT, SecondaryMountSlot,
+    ActiveWeaponTracks, AnimRig, DualGripSplit, EvaluatedPlayerPose, SOURCE_TO_WORLD_MAT,
+    SecondaryMountSlot,
 };
 
 impl AnimRig {
@@ -51,99 +47,77 @@ impl AnimRig {
         None
     }
 
-    /// Evaluates a secondary weapon rig (slide, bolt, magazine) from active [`ActiveWeaponTracks`],
-    /// returning per-bone skinning matrices in the weapon's local space.
-    #[must_use]
-    pub fn evaluate_weapon_skin(
+    /// Evaluate the held model's secondary rig in model space, shared by
+    /// single- and dual-grip weapons and muzzle/attachment queries.
+    pub(crate) fn weapon_bones(
         &self,
-        model: &NativeSkinnedModel,
+        rig_path: Option<&str>,
         tracks: &ActiveWeaponTracks,
-        weapon_world: Mat4,
-    ) -> Vec<[[f32; 4]; 4]> {
-        let bone_count = model.bones.len().max(1);
-        let inverse_binds: Vec<Mat4> = model
-            .inverse_binds
-            .iter()
-            .map(|r| rows3x4_to_mat4(*r))
-            .collect();
-
-        // Find matching weapon rig in kit skeletons if the model references one.
-        let rig_pair = model
-            .rig
-            .as_deref()
-            .and_then(|path| self.kit.skeleton_by_path(path));
-
-        let Some((rig_id, rig_skel)) = rig_pair else {
-            return vec![weapon_world.to_cols_array_2d(); bone_count];
+        bone_names: &[String],
+        parents: &[Option<usize>],
+        bind: &[NativeBoneTransform],
+    ) -> Vec<Mat4> {
+        let Some((id, skel)) = rig_path.and_then(|path| self.kit.skeleton_by_path(path)) else {
+            return compose_skeleton(parents, bind);
         };
-
-        let find_sec = |clip_name: &Option<String>| -> Option<&NativePoseTrack> {
-            let name = clip_name.as_deref()?;
-            let root = self.kit.action_clips.get(name)?;
-            find_secondary_track(root, rig_id)
-        };
-
-        let sec1 = find_sec(&tracks.first_clip);
-        let sec2 = find_sec(&tracks.second_clip);
-
-        if sec1.is_none() && sec2.is_none() {
-            return vec![weapon_world.to_cols_array_2d(); bone_count];
-        }
-
-        let rig_bones = rig_skel.names.len();
-        let mut acc = PoseAccum::new(rig_bones);
-        let mut total_w = 0.0f32;
-        if let Some(t1) = sec1
-            && tracks.first_weight > 0.0
-        {
-            acc.accumulate_frames(&t1.frames, tracks.first_phase, tracks.first_weight);
-            total_w += tracks.first_weight;
-        }
-        if let Some(t2) = sec2
-            && tracks.second_weight > 0.0
-        {
-            acc.accumulate_frames(&t2.frames, tracks.second_phase, tracks.second_weight);
-            total_w += tracks.second_weight;
-        }
-        let sampled_rig = if total_w > 1e-4 {
-            if total_w < 0.999 {
-                acc.accumulate_slice(&rig_skel.bind, 1.0 - total_w);
+        let mut mixed = None;
+        for (name, phase, weight) in [
+            (&tracks.first_clip, tracks.first_phase, tracks.first_weight),
+            (
+                &tracks.second_clip,
+                tracks.second_phase,
+                tracks.second_weight,
+            ),
+        ] {
+            let Some(track) = name
+                .as_ref()
+                .and_then(|name| self.kit.action_clips.get(name))
+                .and_then(|clip| find_secondary_track(clip, id))
+                .filter(|track| !track.frames.is_empty() && weight > 0.0)
+            else {
+                continue;
+            };
+            let acc = mixed.get_or_insert_with(|| PoseAccum::new(skel.bind.len()));
+            if track.additive {
+                // A zero delta on the magazine means keep its bind transform.
+                // Treating the delta as an absolute pose moves it to the origin.
+                let mut delta = PoseAccum::new(skel.bind.len());
+                delta.accumulate_frames(&track.frames, phase, 1.0);
+                let mut absolute = skel.bind.clone();
+                super::layers::merge_pose(
+                    &mut absolute,
+                    &delta.finalize_pose(true),
+                    1.0,
+                    true,
+                    None,
+                );
+                acc.accumulate_slice(&absolute, weight);
+            } else {
+                acc.accumulate_frames(&track.frames, phase, weight);
             }
-            acc.finalize()
-        } else {
-            rig_skel.bind.clone()
-        };
-
-        // Retarget VNMSKEL local deltas onto the VMDL bind pose so root offsets match once.
-        let mut local = Vec::with_capacity(bone_count);
-        for bone in &model.bones {
-            let mut m = bone.bind;
-            if let Some(rig_idx) = rig_skel.bone(&bone.name)
-                && let (Some(&src_bind), Some(&src_pose)) =
-                    (rig_skel.bind.get(rig_idx), sampled_rig.get(rig_idx))
-            {
-                for axis in 0..3 {
-                    m.translation[axis] += src_pose.translation[axis] - src_bind.translation[axis];
-                }
-                let q_dst_bind = Quat::from_array(bone.bind.rotation).normalize();
-                let q_src_bind = Quat::from_array(src_bind.rotation).normalize();
-                let q_src_pose = Quat::from_array(src_pose.rotation).normalize();
-                let corr = q_dst_bind * q_src_bind.conjugate();
-                m.rotation = (corr * q_src_pose).normalize().to_array();
-                let s_bind = src_bind.scale.max(1e-4);
-                m.scale = bone.bind.scale * src_pose.scale / s_bind;
-            }
-            local.push(m);
         }
+        let Some(mut mixed) = mixed else {
+            return compose_skeleton(parents, bind);
+        };
+        mixed.accumulate_slice(&skel.bind, 1.0 - mixed.total_weight);
+        let sampled = mixed.finalize();
 
-        let parents: Vec<Option<usize>> = model.bones.iter().map(|b| b.parent).collect();
-        let model_world = compose_skeleton(&parents, &local);
-        (0..bone_count)
-            .map(|i| {
-                let inv = inverse_binds.get(i).copied().unwrap_or(Mat4::IDENTITY);
-                (weapon_world * model_world[i] * inv).to_cols_array_2d()
-            })
-            .collect()
+        // Retarget the VNMSKEL motion onto the VMDL bind, applying its offset once.
+        let mut local = bind.to_vec();
+        for (bone, name) in local.iter_mut().zip(bone_names) {
+            let Some(i) = skel.bone(name) else { continue };
+            let src = skel.bind[i];
+            let pose = sampled[i];
+            for axis in 0..3 {
+                bone.translation[axis] += pose.translation[axis] - src.translation[axis];
+            }
+            let dst = Quat::from_array(bone.rotation).normalize();
+            let rest = Quat::from_array(src.rotation).normalize();
+            let current = Quat::from_array(pose.rotation).normalize();
+            bone.rotation = (dst * rest.conjugate() * current).normalize().to_array();
+            bone.scale *= pose.scale / src.scale.max(1e-4);
+        }
+        compose_skeleton(parents, &local)
     }
 
     /// Resolves the world-skeleton mount bone for a held third-person weapon: prefers the
@@ -188,75 +162,41 @@ impl AnimRig {
             let Some(hand_m) = hand_bone.and_then(|idx| pose.world_bones.get(idx).copied()) else {
                 return weapon_world;
             };
-            let inv = inverse_binds.get(attach_idx).copied().unwrap_or(Mat4::IDENTITY);
+            let inv = inverse_binds
+                .get(attach_idx)
+                .copied()
+                .unwrap_or(Mat4::IDENTITY);
             pose.player_world * hand_m * adj * inv
         };
-        let left = place_hand(self.wpnhand_l, self.dual_grip_adjustments[0], split.weapon_hand_l);
-        let right = place_hand(self.wpnhand_r, self.dual_grip_adjustments[1], split.weapon_hand_r);
+        let left = place_hand(
+            self.wpnhand_l,
+            self.dual_grip_adjustments[0],
+            split.weapon_hand_l,
+        );
+        let right = place_hand(
+            self.wpnhand_r,
+            self.dual_grip_adjustments[1],
+            split.weapon_hand_r,
+        );
         [left, weapon_world, right]
     }
 
-    /// Computes skinning matrices for Dual Berettas split across `wpnhand_l` and `wpnhand_r`.
-    #[must_use]
-    pub fn evaluate_dual_berettas_skin(
-        &self,
-        model: &NativeSkinnedModel,
-        split: &DualGripSplit,
-        pose: &EvaluatedPlayerPose,
-    ) -> Option<Vec<[[f32; 4]; 4]>> {
-        let attach_inv = rows3x4_to_mat4(model.attach_inv_bind);
-        let weapon_world = self.held_weapon_world_matrix(pose, model.rig.as_deref(), attach_inv);
-        let inverse_binds: Vec<Mat4> = model
-            .inverse_binds
-            .iter()
-            .map(|r| rows3x4_to_mat4(*r))
-            .collect();
-        let sides = self.dual_grip_side_matrices(pose, split, weapon_world, &inverse_binds);
-        let local_pal = self.evaluate_weapon_skin(model, &pose.weapon_tracks, Mat4::IDENTITY);
-
-        Some(
-            local_pal
-                .into_iter()
-                .enumerate()
-                .map(|(i, cols)| {
-                    let side = split.bone_sides.get(i).copied().unwrap_or(0);
-                    let prefix = sides[(side + 1).clamp(0, 2) as usize];
-                    (prefix * Mat4::from_cols_array_2d(&cols)).to_cols_array_2d()
-                })
-                .collect(),
-        )
-    }
-
-    /// Computes the renderer Y-up world matrix for a holstered/back secondary weapon or C4.
-    #[must_use]
-    pub fn secondary_mount_world_matrix(
+    /// Approximate a mount only if the agent has no matching MDAT attachment.
+    pub(crate) fn fallback_mount(
         &self,
         pose: &EvaluatedPlayerPose,
         slot: SecondaryMountSlot,
-        agent_model_world: Option<&[Mat4]>,
-        agent_bone_names: Option<&[String]>,
-        weapon_attach_inv_bind: Mat4,
     ) -> Mat4 {
         let spec = slot.spec();
-        let authored = agent_bone_names.zip(agent_model_world).and_then(|(names, worlds)| {
-            spec.authored.iter().find_map(|wanted| {
-                let idx = names.iter().position(|n| n.eq_ignore_ascii_case(wanted))?;
-                worlds.get(idx).copied()
-            })
-        });
-        // Authored agent mounts already carry the CS2 placement; the guessed body-bone offset is
-        // only a fallback for agents that do not ship the attachment.
-        let mount = authored.unwrap_or_else(|| {
-            let bone_mat = self
-                .bone_index
-                .get(spec.bone)
-                .and_then(|&idx| pose.world_bones.get(idx).copied())
-                .unwrap_or(Mat4::IDENTITY);
-            bone_mat
-                * Mat4::from_translation(Vec3::from_array(spec.position))
-                * Mat4::from_euler(EulerRot::ZYX, spec.yaw, spec.pitch, 0.0)
-        });
-        pose.player_world * mount * weapon_attach_inv_bind
+        let bone = self
+            .bone_index
+            .get(spec.bone)
+            .and_then(|&idx| pose.world_bones.get(idx).copied())
+            .unwrap_or(Mat4::IDENTITY);
+        pose.player_world
+            * bone
+            * Mat4::from_translation(Vec3::from_array(spec.position))
+            * Mat4::from_euler(EulerRot::ZYX, spec.yaw, spec.pitch, 0.0)
     }
 
     /// Builds GPU skinning matrices for a skinned third-person agent model from an evaluated pose.
@@ -306,8 +246,7 @@ pub fn dropped_weapon_world_matrix(
     let pitch = source_angles_deg[0].to_radians();
     let yaw = source_angles_deg[1].to_radians();
     let roll = source_angles_deg[2].to_radians();
-    let src_rot = Mat4::from_rotation_z(yaw)
-        * Mat4::from_rotation_y(pitch)
-        * Mat4::from_rotation_x(roll);
+    let src_rot =
+        Mat4::from_rotation_z(yaw) * Mat4::from_rotation_y(pitch) * Mat4::from_rotation_x(roll);
     Mat4::from_translation(world_pos) * SOURCE_TO_WORLD_MAT * src_rot * attach_inv_bind
 }

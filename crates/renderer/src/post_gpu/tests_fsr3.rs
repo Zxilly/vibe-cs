@@ -4,8 +4,25 @@ use glam::{Mat4, Vec3, Vec4};
 
 use crate::engine::{
     FsrMode, RenderQuality, UpscalerMethod,
-    jitter::{HistoryKey, halton, is_camera_cut, jitter_offset, jitter_phase_count, jitter_projection},
+    jitter::{
+        HistoryKey, halton, is_camera_cut, jitter_offset, jitter_phase_count, jitter_projection,
+    },
 };
+
+#[test]
+fn native_quality_uses_msaa_without_a_second_antialiasing_pass() {
+    let q = RenderQuality::default();
+    assert_eq!(q.effective_msaa_samples(), 4);
+    assert!(!q.cmaa2_active());
+    assert!(!q.temporal_upscaler_active());
+    assert!(
+        RenderQuality {
+            msaa_samples: 1,
+            ..q
+        }
+        .cmaa2_active()
+    );
+}
 
 #[test]
 fn halton_2_3_sequence_matches_reference() {
@@ -36,7 +53,12 @@ fn adaptive_phase_count_follows_ratio() {
 #[allow(clippy::many_single_char_names)]
 fn jitter_projection_shifts_by_exact_render_pixels() {
     let (w, h) = (1280_u32, 720_u32);
-    let (f, a, n, z) = (1.0 / 0.6_f32.tan(), w as f32 / h as f32, 4.0_f32, 24_000.0_f32);
+    let (f, a, n, z) = (
+        1.0 / 0.6_f32.tan(),
+        w as f32 / h as f32,
+        4.0_f32,
+        24_000.0_f32,
+    );
     let proj = Mat4::from_cols(
         Vec4::new(f / a, 0.0, 0.0, 0.0),
         Vec4::new(0.0, f, 0.0, 0.0),
@@ -47,7 +69,10 @@ fn jitter_projection_shifts_by_exact_render_pixels() {
     let to_px = |m: Mat4| {
         let c = m * p;
         let ndc = c.truncate() / c.w;
-        ((ndc.x * 0.5 + 0.5) * w as f32, (0.5 - ndc.y * 0.5) * h as f32)
+        (
+            (ndc.x * 0.5 + 0.5) * w as f32,
+            (0.5 - ndc.y * 0.5) * h as f32,
+        )
     };
     let (x0, y0) = to_px(proj);
     let (x1, y1) = to_px(jitter_projection(proj, [0.25, -0.375], w, h));
@@ -57,14 +82,56 @@ fn jitter_projection_shifts_by_exact_render_pixels() {
 
 #[test]
 fn camera_cut_detection() {
-    let base = HistoryKey { eye: Vec3::ZERO, forward: Vec3::X, dims: [853, 480, 1280, 720], map_generation: 1, view_tag: 0 };
+    let base = HistoryKey {
+        eye: Vec3::ZERO,
+        forward: Vec3::X,
+        dims: [853, 480, 1280, 720],
+        map_generation: 1,
+        view_tag: 0,
+    };
     assert!(is_camera_cut(None, &base));
-    assert!(!is_camera_cut(Some(&base), &HistoryKey { eye: Vec3::new(10.0, 0.0, 0.0), ..base }));
-    assert!(is_camera_cut(Some(&base), &HistoryKey { eye: Vec3::new(300.0, 0.0, 0.0), ..base }));
-    assert!(is_camera_cut(Some(&base), &HistoryKey { forward: Vec3::Y, ..base }));
-    assert!(is_camera_cut(Some(&base), &HistoryKey { dims: [640, 360, 1280, 720], ..base }));
-    assert!(is_camera_cut(Some(&base), &HistoryKey { map_generation: 2, ..base }));
-    assert!(is_camera_cut(Some(&base), &HistoryKey { view_tag: 3, ..base }));
+    assert!(!is_camera_cut(
+        Some(&base),
+        &HistoryKey {
+            eye: Vec3::new(10.0, 0.0, 0.0),
+            ..base
+        }
+    ));
+    assert!(is_camera_cut(
+        Some(&base),
+        &HistoryKey {
+            eye: Vec3::new(300.0, 0.0, 0.0),
+            ..base
+        }
+    ));
+    assert!(is_camera_cut(
+        Some(&base),
+        &HistoryKey {
+            forward: Vec3::Y,
+            ..base
+        }
+    ));
+    assert!(is_camera_cut(
+        Some(&base),
+        &HistoryKey {
+            dims: [640, 360, 1280, 720],
+            ..base
+        }
+    ));
+    assert!(is_camera_cut(
+        Some(&base),
+        &HistoryKey {
+            map_generation: 2,
+            ..base
+        }
+    ));
+    assert!(is_camera_cut(
+        Some(&base),
+        &HistoryKey {
+            view_tag: 3,
+            ..base
+        }
+    ));
 }
 
 #[test]
@@ -80,7 +147,8 @@ fn fsr_policy_render_dims_and_msaa() {
     q.fsr_mode = FsrMode::Performance;
     assert_eq!(q.render_dims(1920, 1080), (960, 540));
     let parsed: RenderQuality =
-        serde_json::from_str(r#"{"fsrMode":"ultra-quality","upscalerMethod":"spatial"}"#).expect("parse");
+        serde_json::from_str(r#"{"fsrMode":"ultra-quality","upscalerMethod":"spatial"}"#)
+            .expect("parse");
     assert_eq!(parsed.fsr_mode, FsrMode::UltraQuality);
     assert_eq!(parsed.upscaler_method, UpscalerMethod::Spatial);
 }
@@ -126,10 +194,20 @@ mod gpu {
         if h & 0x8000 != 0 { -mag } else { mag }
     }
 
-    fn tex(gpu: &GpuContext, w: u32, h: u32, format: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+    fn tex(
+        gpu: &GpuContext,
+        w: u32,
+        h: u32,
+        format: wgpu::TextureFormat,
+        usage: wgpu::TextureUsages,
+    ) -> wgpu::Texture {
         gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("fsr3-test-tex"),
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -141,7 +219,13 @@ mod gpu {
     }
 
     /// Uploads a constant or 4px-checker (`invert` flips phase) HDR pattern.
-    fn upload_hdr(gpu: &GpuContext, target: &wgpu::Texture, width: u32, height: u32, pattern: impl Fn(u32, u32) -> f32) {
+    fn upload_hdr(
+        gpu: &GpuContext,
+        target: &wgpu::Texture,
+        width: u32,
+        height: u32,
+        pattern: impl Fn(u32, u32) -> f32,
+    ) {
         let mut data = Vec::with_capacity((width * height * 8) as usize);
         for y in 0..height {
             for x in 0..width {
@@ -154,13 +238,27 @@ mod gpu {
         gpu.queue.write_texture(
             target.as_image_copy(),
             &data,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(width * 8), rows_per_image: Some(height) },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(width * 8),
+                rows_per_image: Some(height),
+            },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
     }
 
     fn checker(invert: bool) -> impl Fn(u32, u32) -> f32 {
-        move |x, y| if (((x / 4) + (y / 4)) % 2 == 0) ^ invert { 2.0 } else { 0.05 }
+        move |x, y| {
+            if (((x / 4) + (y / 4)) % 2 == 0) ^ invert {
+                2.0
+            } else {
+                0.05
+            }
+        }
     }
 
     struct Rig {
@@ -177,16 +275,33 @@ mod gpu {
             let u = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
             let hdr = tex(&gpu, RW, RH, HDR_FORMAT, u);
             let fire = tex(&gpu, RW / 4, RH / 4, HDR_FORMAT, u);
-            let depth = tex(&gpu, RW, RH, DEPTH_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
-            let out = tex(&gpu, OW, OH, wgpu::TextureFormat::Rgba8Unorm, wgpu::TextureUsages::RENDER_ATTACHMENT);
+            let depth = tex(
+                &gpu,
+                RW,
+                RH,
+                DEPTH_FORMAT,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
+            let out = tex(
+                &gpu,
+                OW,
+                OH,
+                wgpu::TextureFormat::Rgba8Unorm,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
             let dv = depth.create_view(&wgpu::TextureViewDescriptor::default());
-            let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let mut enc = gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("fsr3-test-depth-clear"),
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &dv,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.5),
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
                 timestamp_writes: None,
@@ -195,11 +310,23 @@ mod gpu {
             }));
             gpu.queue.submit([enc.finish()]);
             upload_hdr(&gpu, &fire, RW / 4, RH / 4, |_, _| 100.0);
-            Self { gpu, hdr, depth, fire, out }
+            Self {
+                gpu,
+                hdr,
+                depth,
+                fire,
+                out,
+            }
         }
 
         /// Runs one FSR 3 frame and returns the display-res history (luma per pixel).
-        fn frame(&self, stack: &mut PostProcessStack, idx: u32, reset: bool, reactive: bool) -> Vec<f32> {
+        fn frame(
+            &self,
+            stack: &mut PostProcessStack,
+            idx: u32,
+            reset: bool,
+            reactive: bool,
+        ) -> Vec<f32> {
             let vp = crate::camera::perspective_rh(1.2, 1.0, 4.0, 24_000.0)
                 * crate::camera::look_at_rh(Vec3::ZERO, Vec3::NEG_Z, Vec3::Y);
             stack.set_fsr3_frame(Some(Fsr3Frame {
@@ -236,12 +363,19 @@ mod gpu {
                 letterbox_enabled: false,
                 dt_seconds: 0.016,
                 reset_history: false,
+                exposure_pre_roll: 0,
                 fade_color: [0.0; 4],
                 fade_mode: 0.0,
                 color_correction_default_weight: 0.0,
             };
-            let options = PostProcessOptions { fire_bloom_view: reactive.then_some(&fv), ..PostProcessOptions::default() };
-            let mut enc = self.gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let options = PostProcessOptions {
+                fire_bloom_view: reactive.then_some(&fv),
+                ..PostProcessOptions::default()
+            };
+            let mut enc = self
+                .gpu
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             stack.execute_with_options(&mut enc, &self.gpu.queue, &inputs, &options, &ov);
             let buf = self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("fsr3-test-readback"),
@@ -250,18 +384,38 @@ mod gpu {
                 mapped_at_creation: false,
             });
             enc.copy_texture_to_buffer(
-                stack.fsr3_history_texture().expect("fsr3 history").as_image_copy(),
+                stack
+                    .fsr3_history_texture()
+                    .expect("fsr3 history")
+                    .as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
                     buffer: &buf,
-                    layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(OW * 8), rows_per_image: Some(OH) },
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(OW * 8),
+                        rows_per_image: Some(OH),
+                    },
                 },
-                wgpu::Extent3d { width: OW, height: OH, depth_or_array_layers: 1 },
+                wgpu::Extent3d {
+                    width: OW,
+                    height: OH,
+                    depth_or_array_layers: 1,
+                },
             );
             self.gpu.queue.submit([enc.finish()]);
             buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
             let _ = self.gpu.device.poll(wgpu::PollType::wait_indefinitely());
-            let bytes = buf.slice(..).get_mapped_range().expect("map readback").to_vec();
-            bytes.as_chunks::<8>().0.iter().map(|p| f16_to_f32(u16::from_le_bytes([p[2], p[3]]))).collect()
+            let bytes = buf
+                .slice(..)
+                .get_mapped_range()
+                .expect("map readback")
+                .to_vec();
+            bytes
+                .as_chunks::<8>()
+                .0
+                .iter()
+                .map(|p| f16_to_f32(u16::from_le_bytes([p[2], p[3]])))
+                .collect()
         }
     }
 
@@ -278,7 +432,10 @@ mod gpu {
         let mut last_delta = f32::MAX;
         for i in 0..16 {
             let cur = rig.frame(&mut stack, i, i == 0, false);
-            assert!(cur.iter().all(|v| v.is_finite() && *v >= 0.0), "non-finite / negative history at frame {i}");
+            assert!(
+                cur.iter().all(|v| v.is_finite() && *v >= 0.0),
+                "non-finite / negative history at frame {i}"
+            );
             if !prev.is_empty() {
                 last_delta = mean_abs_diff(&cur, &prev);
             }
@@ -286,10 +443,21 @@ mod gpu {
         }
         let mean = prev.iter().sum::<f32>() / prev.len() as f32;
         let std = (prev.iter().map(|v| (v - mean).powi(2)).sum::<f32>() / prev.len() as f32).sqrt();
-        eprintln!("[FSR3 GPU] converge mean={mean:.3} std={std:.3} last_frame_delta={last_delta:.4}");
-        assert!((0.6..1.5).contains(&mean), "accumulated mean {mean} drifted from checker mean ~1.0");
-        assert!(std > 0.4, "output lost the 4px checker (blurred), std={std}");
-        assert!(last_delta < 0.25, "history did not settle (delta {last_delta})");
+        eprintln!(
+            "[FSR3 GPU] converge mean={mean:.3} std={std:.3} last_frame_delta={last_delta:.4}"
+        );
+        assert!(
+            (0.6..1.5).contains(&mean),
+            "accumulated mean {mean} drifted from checker mean ~1.0"
+        );
+        assert!(
+            std > 0.4,
+            "output lost the 4px checker (blurred), std={std}"
+        );
+        assert!(
+            last_delta < 0.25,
+            "history did not settle (delta {last_delta})"
+        );
     }
 
     #[test]

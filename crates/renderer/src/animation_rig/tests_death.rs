@@ -66,6 +66,7 @@ fn authored_death_fallback_selects_matching_clip_and_holds_final_frame() {
             let pose = manager.update_player(
                 &rig,
                 &PlayerAnimInput {
+                    recorded_pose: None,
                     player_id: "victim",
                     tick: 64.0 * f64::from(age),
                     tick_rate: 64.0,
@@ -101,6 +102,7 @@ fn pause_clock_resync_keeps_gait_phase_while_real_backward_seek_resets() {
     let rig = AnimRig::from_kit(synthetic_kit()).unwrap();
     let mut manager = PlayerAnimManager::new();
     let input = |tick: f64, x: f32| PlayerAnimInput {
+        recorded_pose: None,
         player_id: "runner",
         tick,
         tick_rate: 64.0,
@@ -132,13 +134,19 @@ fn pause_clock_resync_keeps_gait_phase_while_real_backward_seek_resets() {
     // Pausing snaps the native clock half a tick back onto the UI timeline: not a seek.
     let _ = manager.update_player(&rig, &input(64.5, 1.953_125));
     let state = manager.state("runner").expect("state survives the resync");
-    assert!((state.gait_cycles - phase).abs() < 1e-6, "no leg pop on pause");
+    assert!(
+        (state.gait_cycles - phase).abs() < 1e-6,
+        "no leg pop on pause"
+    );
 
     // The ragdoll handoff only trusts a pelvis offset rendered right before the death tick.
     manager.record_live_pelvis_offset("runner", 64.5, -8.0);
     assert!((manager.last_live_pelvis_offset("runner", 65.0, 64.0) + 8.0).abs() < 1e-6);
     let stale = manager.last_live_pelvis_offset("runner", 64.5 + 640.0, 64.0);
-    assert!(stale.abs() < 1e-6, "forward scrub past the death ignores a stale offset");
+    assert!(
+        stale.abs() < 1e-6,
+        "forward scrub past the death ignores a stale offset"
+    );
 
     // A genuine backward scrub still resets deterministically.
     manager.sync_timeline(40.0, Some(1));

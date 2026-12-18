@@ -77,19 +77,30 @@ fn viewmodel_left_hand_bob_sway_scope_fov_and_flash_math_match_cs2() {
         wall_dt_sec: 0.0,
         yaw_deg: 0.0,
         pitch_deg: 0.0,
-        horizontal_speed: 250.0,
+        horizontal_velocity: [250.0, 0.0],
+        left_handed: false,
+        stride_phase: None,
         vertical_speed: 0.0,
         on_ground: true,
-        duck: 0.0,
     };
     let _ = motion.step(&input);
     input.tick = 110.0;
     input.yaw_deg = 20.0;
     let bob = motion.step(&input);
     assert!(bob.x.abs() > 0.05, "{bob:?}");
-    assert!(bob.yaw_deg < 0.0, "{bob:?}");
-    let rh = build_viewmodel_root_matrix(false, [2.0, -1.0, 0.5], CLASSIC_VIEWMODEL_PROFILE, bob);
-    let lh = build_viewmodel_root_matrix(true, [2.0, -1.0, 0.5], CLASSIC_VIEWMODEL_PROFILE, bob);
+    assert!(bob.yaw_deg > 0.0, "{bob:?}");
+    let rh = build_viewmodel_root_matrix(
+        false,
+        weapon_kick([2., -1.], 0.5),
+        CLASSIC_VIEWMODEL_PROFILE,
+        bob,
+    );
+    let lh = build_viewmodel_root_matrix(
+        true,
+        weapon_kick([2., -1.], 0.5),
+        CLASSIC_VIEWMODEL_PROFILE,
+        bob,
+    );
     assert!(rh.determinant() > 0.99);
     assert!(lh.determinant() < -0.99);
 
@@ -130,7 +141,32 @@ fn viewmodel_left_hand_bob_sway_scope_fov_and_flash_math_match_cs2() {
         ..PovOverlayState::default()
     });
     assert!(in_eye.0 > 0.95, "in_eye full blind={in_eye:?}");
-    assert!(observer.0 > 0.05 && observer.0 < 0.15, "observer={observer:?}");
+    assert!((observer.0 - 0.6 * (2.8_f32 / 3.0).powi(2)).abs() < 1e-5);
+    assert!((observer.1 - 0.56).abs() < 1e-5);
+}
+
+#[test]
+fn observer_flash_tracks_packet_rise_and_separate_afterimage_tail() {
+    let sample = |ticks: u32, duration: f32| {
+        pov_flash_alphas(&PovOverlayState {
+            flash_remaining: duration - ticks as f32 / 64.,
+            flash_max_alpha: 255.0,
+            flash_duration: Some(duration),
+            flash_mode: PovFlashMode::Observer,
+            ..Default::default()
+        })
+    };
+    for tick in 0..8 {
+        let (white, shot) = sample(tick, 0.866_33);
+        assert!((white - 0.1 * tick.min(6) as f32).abs() < 1e-5);
+        assert_eq!(white, shot);
+    }
+    for (duration, expected_white, expected_image) in [(0.866_33, 9., 131.), (0.959_406, 12., 133.)]
+    {
+        let (white, shot) = sample(8, duration);
+        assert!((white * 255. - expected_white).abs() < 0.6);
+        assert!((shot * 255. - expected_image).abs() < 0.6);
+    }
 }
 
 #[test]
@@ -145,9 +181,29 @@ fn viewmodel_ibl_shares_the_vrf_world_actor_path() {
         1
     );
     assert_eq!(
-        src.matches("indirect_fresnel * radiance * indirect_ao;").count(),
+        src.matches("indirect = indirect + env_spec * indirect_ao;")
+            .count(),
         1
     );
     assert!(!src.contains("compute_specular_ao"));
     assert!(!src.contains("indirect_fresnel * reflected"));
+}
+
+#[test]
+fn viewmodel_recoil_rotates_about_the_grip_and_follows_camera_pitch() {
+    let flat = weapon_kick([0., 4.], 0.);
+    let elevated = weapon_kick([0., 4.], 30_f32.to_radians());
+    assert!(flat.z.abs() < 1e-6);
+    assert!((elevated.z - flat.y * 0.5).abs() < 1e-5);
+    for left in [false, true] {
+        let root = |kick| {
+            build_viewmodel_root_matrix(
+                left,
+                kick,
+                CLASSIC_VIEWMODEL_PROFILE,
+                ViewmodelBobAndSway::default(),
+            )
+        };
+        assert_eq!(root(flat).w_axis, root(elevated).w_axis);
+    }
 }

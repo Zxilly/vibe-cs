@@ -4,6 +4,9 @@ use super::*;
 
 fn shot(seed: u32, eject: Option<Mat4>) -> FireEvent {
     FireEvent {
+        age_sec: 0.0,
+        newly_emitted: true,
+        pov: None,
         weapon: "weapon_ak47".to_owned(),
         muzzle_pos_world: Vec3::new(0.0, 48.0, 0.0),
         muzzle_forward: Vec3::NEG_Z,
@@ -15,7 +18,6 @@ fn shot(seed: u32, eject: Option<Mat4>) -> FireEvent {
         is_bolt_action: false,
         seed,
         eject_attachment_world: eject,
-        is_pov_shooter: false,
     }
 }
 
@@ -43,7 +45,11 @@ fn settled_brass_persists_for_the_round_in_a_bounded_ring() {
         frame.fire_events = vec![shot(i + 1, None)];
         fx.step(&frame, None);
     }
-    assert_eq!(fx.casings_and_mags().len(), MAX_ROUND_CASINGS, "ring is bounded");
+    assert_eq!(
+        fx.casings_and_mags().len(),
+        MAX_ROUND_CASINGS,
+        "ring is bounded"
+    );
 
     // Long after the shots (well past the old 1.8 s brass life) casings are still there.
     frame.fire_events.clear();
@@ -52,7 +58,11 @@ fn settled_brass_persists_for_the_round_in_a_bounded_ring() {
         let _ = i;
         fx.step(&frame, None);
     }
-    assert_eq!(fx.casings_and_mags().len(), MAX_ROUND_CASINGS, "brass persists for the round");
+    assert_eq!(
+        fx.casings_and_mags().len(),
+        MAX_ROUND_CASINGS,
+        "brass persists for the round"
+    );
 
     // Backward seek / round change clears the round's brass.
     frame.tick = 10.0;

@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
 use super::super::{WEAPON_EDGE, types::NativeWeaponLabel};
+use super::super::{loader::Unpainted, skinned::assemble};
 use super::*;
 use crate::{Cs2AssetStore, native_actors};
 
@@ -106,6 +107,7 @@ fn fallen_charm_stays_on_the_legacy_ak_handguard() {
                 name_tag: false,
                 charm: Some(crate::CharmSpec {
                     id: 10,
+                    sticker_id: None,
                     seed: 0,
                     anchor: Some(anchor),
                 }),
@@ -198,6 +200,7 @@ fn assembles_real_weapon_attachments() {
                 false,
                 Some(crate::CharmSpec {
                     id: 24,
+                    sticker_id: None,
                     seed: 0,
                     anchor: Some([4.0, 0.5, 1.5]),
                 }),

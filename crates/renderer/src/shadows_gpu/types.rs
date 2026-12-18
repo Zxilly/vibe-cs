@@ -109,6 +109,9 @@ pub struct DynamicPointLight {
     pub color: Vec3,
     /// Luminous intensity multiplier.
     pub intensity: f32,
+    /// Standard lights use inverse-square distance in metres. Other combat
+    /// effects supply an already scaled, soft near-field intensity.
+    pub inverse_square: bool,
 }
 
 impl DynamicPointLight {
@@ -119,6 +122,7 @@ impl DynamicPointLight {
             return None;
         }
         Some(Self {
+            inverse_square: false,
             position,
             radius: 72.0,
             color: Vec3::new(1.0, 0.08, 0.05),
@@ -133,6 +137,7 @@ impl DynamicPointLight {
             return None;
         }
         Some(Self {
+            inverse_square: false,
             position: position + Vec3::Y * 22.0,
             radius: (radius * 2.1).clamp(110.0, 320.0),
             color: Vec3::new(1.0, 0.36, 0.08),
@@ -147,6 +152,7 @@ impl DynamicPointLight {
             return None;
         }
         Some(Self {
+            inverse_square: false,
             position: position + Vec3::Y * 18.0,
             radius: (radius * 3.0).clamp(180.0, 460.0),
             color: Vec3::new(1.0, 0.72, 0.34),
@@ -243,6 +249,8 @@ pub struct ShadowFrameReport {
 /// One GPU-skinned cosmetic actor or weapon draw scheduled for shadow depth passes.
 #[derive(Debug, Clone, Copy)]
 pub struct ShadowCosmeticDraw<'a> {
+    /// World-space feet for the visibility pass. Never set on props or corpses.
+    pub live_player_origin: Option<[f32; 3]>,
     pub model: &'a GpuCosmeticModel,
     pub base_slot: u32,
 }

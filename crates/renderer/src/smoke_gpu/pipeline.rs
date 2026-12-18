@@ -17,17 +17,21 @@ impl VolumetricSmokeSystem {
     /// Creates a new volumetric smoke system uploading CS2's 128³ Worley-Perlin noise from
     /// `NativeUtilitySprites`.
     pub fn new(gpu: &GpuContext, sprites: &NativeUtilitySprites) -> Self {
-        Self::from_noise(gpu, &sprites.smoke_noise_3d)
+        Self::from_noise(gpu, &sprites.smoke_noise_3d, sprites.blue_noise.as_ref())
     }
 
     /// Creates a volumetric smoke system backed by a full-resolution `128³` procedural
     /// noise texture (cached once per process for headless tests or no-VPK fallback).
     pub fn new_procedural(gpu: &GpuContext) -> Self {
-        Self::from_noise(gpu, cached_procedural_smoke_noise())
+        Self::from_noise(gpu, cached_procedural_smoke_noise(), None)
     }
 
     /// Creates a volumetric smoke system from an explicit 3D noise volume.
-    pub fn from_noise(gpu: &GpuContext, noise_3d: &NativeNoiseVolume3d) -> Self {
+    fn from_noise(
+        gpu: &GpuContext,
+        noise_3d: &NativeNoiseVolume3d,
+        noise_2d: Option<&vibe_cs_source_assets::NativeMip>,
+    ) -> Self {
         let device = &gpu.device;
         let queue = &gpu.queue;
         let cache = gpu.pipeline_cache.as_ref();
@@ -48,6 +52,7 @@ impl VolumetricSmokeSystem {
                 uniform_entry(1),
                 tex_3d_entry(2),
                 tex_3d_entry(3),
+                tex_2d_entry(4, wgpu::TextureSampleType::Float { filterable: false }),
                 tex_2d_entry(5, wgpu::TextureSampleType::Depth),
                 sampler_entry(6),
                 sampler_entry(7),
@@ -234,6 +239,7 @@ impl VolumetricSmokeSystem {
             atlas_view,
             light_atlas_tex,
             light_atlas_view,
+            blue_noise: crate::gpu::upload_blue_noise(gpu, noise_2d),
             _noise_3d_tex: noise_3d_tex,
             noise_3d_view,
             noise_3d_dims,
@@ -264,8 +270,12 @@ impl VolumetricSmokeSystem {
 /// `smoke_ray.wgsl` composed with the shared `@group(3)` ShadowSystem sampling module, exactly
 /// as `rope.wgsl` / `map_full.wgsl` / `actor_pbr.wgsl` consume it.
 pub(crate) fn smoke_ray_wgsl_source() -> String {
-    format!("{}
-{}", include_str!("../shaders/smoke_ray.wgsl"), crate::shadows_gpu::SHADOW_SAMPLE_WGSL)
+    format!(
+        "{}
+{}",
+        include_str!("../shaders/smoke_ray.wgsl"),
+        crate::shadows_gpu::SHADOW_SAMPLE_WGSL
+    )
 }
 
 fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {

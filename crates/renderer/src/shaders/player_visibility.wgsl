@@ -1,6 +1,5 @@
-// Official CS2 Player Visibility Stencil Proxy & Contrast Boost:
-// - `player_visibility_stencil_proxy` (PS CRC32 9a0fd817)
-// - `player_visibility` (PS CRC32 1e023bb5)
+// Player data and silhouette contrast. The stencil proxy alone carries
+// no height or distance and cannot supply the colour resolve.
 
 struct ActorPbrFrameUniforms {
     view_proj: mat4x4<f32>,
@@ -43,21 +42,32 @@ fn actor_skin(in: VertexInput, base_slot: u32) -> mat4x4<f32> {
         + skin_bones[base_slot + in.joints.w] * w.w;
 }
 
+struct PlayerData {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) height: f32,
+    @location(1) @interpolate(flat) distance: f32,
+};
+
 @vertex
-fn vs_stencil_proxy(in: VertexInput, @builtin(instance_index) base_slot: u32) -> @builtin(position) vec4<f32> {
+fn vs_player_data(in: VertexInput, @location(9) origin: vec3<f32>, @location(10) base_slot: u32) -> PlayerData {
     let wp = (actor_skin(in, base_slot) * vec4<f32>(in.pos, 1.0)).xyz;
-    return frame.view_proj * vec4<f32>(wp, 1.0);
+    var out: PlayerData;
+    out.clip = frame.view_proj * vec4<f32>(wp, 1.0);
+    // Source +Z is world +Y in the renderer. Distances remain in Source units.
+    out.height = wp.y - origin.y;
+    out.distance = distance(frame.eye_pos.xyz, origin);
+    return out;
 }
 
-// `player_visibility_stencil_proxy_ps` (9a0fd817) line 54.
 @fragment
-fn fs_stencil_proxy() -> @location(0) vec4<f32> {
-    return vec4<f32>(1.0, 0.0, 0.0, 1.0);
+fn fs_player_data(in: PlayerData) -> @location(0) vec4<f32> {
+    let fade = saturate((in.distance - 80.0) / 40.0);
+    return vec4<f32>(fade, abs(in.height) / 64.0, 1.0 - in.distance / 800.0, 1.0);
 }
 
 // `player_visibility_ps` (1e023bb5): 4x4 neighborhood silhouette contrast resolve.
 struct PlayerVisUniforms {
-    // xy: 1.0 / render_size, z: g_flPlayerVisStrength (default 0.8), w: unused
+    // xy: 1.0 / render_size, z: g_flPlayerVisStrength, w: unused
     inv_size_and_strength: vec4<f32>,
 };
 
@@ -114,6 +124,9 @@ fn fs_contrast(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f3
         }
     }
 
+    if (max_x == 0.0 || max_y == 0.0 || min_w == 0.0) {
+        discard;
+    }
     let fg_avg = fg_sum / vec3<f32>(max(1.0, fg_count));
     let bg_avg = bg_sum / vec3<f32>(max(1.0, 16.0 - fg_count));
     let valid = min(min(1.0, fg_count), 1.0 - max_z);
@@ -140,7 +153,7 @@ fn fs_contrast(@builtin(position) frag_coord: vec4<f32>) -> @location(0) vec4<f3
         bg_dir * ((bg_luma + max(0.0, luma_diff * 4.0)) + min(0.0, luma_diff * 2.0)),
     );
     let contrast_falloff = pow(
-        1.0 - clamp(abs(luma_diff) * smoothstep(0.7, 0.25, bg_luma * fg_luma), 0.0, 1.0),
+        1.0 - clamp(abs(luma_diff) * (1.0 - smoothstep(0.25, 0.7, bg_luma * fg_luma)), 0.0, 1.0),
         8.0,
     );
     let halo_weight = mix(weighted_fg * weighted_fg, 1.0, min_w * valid)

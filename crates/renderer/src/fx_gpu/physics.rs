@@ -118,7 +118,11 @@ impl CombatFxSystem {
                         (hash01(s ^ 3) - 0.5) * ext.y,
                         (hash01(s ^ 5) - 0.5) * ext.z,
                     ),
-                vel: Vec3::new((hash01(s ^ 7) - 0.5) * 45.0, 22.0, (hash01(s ^ 9) - 0.5) * 45.0),
+                vel: Vec3::new(
+                    (hash01(s ^ 7) - 0.5) * 45.0,
+                    22.0,
+                    (hash01(s ^ 9) - 0.5) * 45.0,
+                ),
                 gravity: 10.0,
                 drag: 2.0,
                 age: 0.0,
@@ -147,6 +151,7 @@ impl CombatFxSystem {
             if (0.0..0.65).contains(&det_age) {
                 let power = (-det_age * 7.5).exp();
                 self.point_lights.push(DynamicPointLight {
+                    inverse_square: false,
                     center_world: c4.position_world + Vec3::Y * 18.0,
                     color: [1.0, 0.44, 0.16],
                     radius: 560.0,
@@ -161,6 +166,7 @@ impl CombatFxSystem {
             pulse,
         ) {
             self.point_lights.push(DynamicPointLight {
+                inverse_square: false,
                 center_world: led.position,
                 color: led.color.to_array(),
                 radius: led.radius,

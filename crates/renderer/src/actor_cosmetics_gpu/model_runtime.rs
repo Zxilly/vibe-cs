@@ -1,7 +1,7 @@
 //! Material bind-group creation and runtime updates (StatTrak, IBL rebind, eye rigs, attachments).
 
 use glam::{Mat4, Quat, Vec3};
-use vibe_cs_source_assets::NativeWeaponLabel;
+use vibe_cs_source_assets::{NativeModelAttachment, NativeWeaponLabel};
 
 use super::{ActorPbrPipelines, FLAG_HAS_EYEBALLS, GpuCosmeticModel};
 #[derive(Debug, Clone)]
@@ -124,6 +124,22 @@ pub(super) fn create_actor_material_bind_group(
     })
 }
 
+fn attachment_local(att: &NativeModelAttachment) -> Mat4 {
+    Mat4::from_rotation_translation(
+        Quat::from_array(att.local_rotation).normalize(),
+        Vec3::from_array(att.local_position),
+    )
+}
+
+/// The secondary item's origin is the authored holster center, which can
+/// belong to a different bone than the hand grip used by an active weapon.
+pub(super) fn holster_inverse_bind(
+    attachment: &NativeModelAttachment,
+    inverse_binds: &[Mat4],
+) -> Option<Mat4> {
+    Some(attachment_local(attachment).inverse() * *inverse_binds.get(attachment.bone_index)?)
+}
+
 impl GpuCosmeticModel {
     /// Queries the world-space transform of a named MDAT attachment (`muzzle_flash`, `weapon_eject`,
     /// `camera_buymenu`, `vibe_charm_swing`, etc.) given the model's posed bone world matrices.
@@ -139,11 +155,7 @@ impl GpuCosmeticModel {
             .get(att.bone_index)
             .copied()
             .unwrap_or(Mat4::IDENTITY);
-        let local = Mat4::from_rotation_translation(
-            Quat::from_array(att.local_rotation).normalize(),
-            Vec3::from_array(att.local_position),
-        );
-        Some(root_world * bone_mat * local)
+        Some(root_world * bone_mat * attachment_local(att))
     }
 
     /// Updates the StatTrak LED counter across all StatTrak material draws of this weapon.
@@ -215,5 +227,28 @@ impl GpuCosmeticModel {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn holstered_weapon_aligns_its_authored_center_to_the_player_socket() {
+        let bone =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(1.1), Vec3::new(1.0, 4.0, 8.0));
+        let center = NativeModelAttachment {
+            name: "weapon_holster_center".into(),
+            bone_index: 1,
+            local_position: [3.0, -5.0, 2.0],
+            local_rotation: Quat::from_rotation_x(-0.8).to_array(),
+        };
+        let inverse = holster_inverse_bind(&center, &[Mat4::IDENTITY, bone.inverse()]).unwrap();
+        let socket =
+            Mat4::from_rotation_translation(Quat::from_rotation_z(0.45), Vec3::new(25.0, 2.0, 5.0));
+        let mounted = socket * inverse * bone * attachment_local(&center);
+        assert!(mounted.abs_diff_eq(socket, 1e-4));
+        assert!(holster_inverse_bind(&center, &[Mat4::IDENTITY]).is_none());
     }
 }

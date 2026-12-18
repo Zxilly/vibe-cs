@@ -55,14 +55,14 @@ pub struct AnimRig {
     pub dual_grip_adjustments: [Mat4; 2],
     pub wpn_bone: Option<usize>,
     pub ragdoll_rig: Option<RagdollRig>,
-    /// `arm_upper_l -> arm_lower_l -> hand_l` support-arm chain for weapon left-hand IK.
-    pub left_arm: Option<LimbChain>,
-    /// Weapon bone the support hand is pinned to (`weapon_hand_l` when detached, else `weapon_hand_r`).
-    pub left_grip_anchor: Option<usize>,
+    /// Arm chains and detached weapon anchors for the left and right grips.
+    pub(super) arms: [Option<LimbChain>; 2],
+    pub(super) grip_anchors: [Option<usize>; 2],
     /// `leg_upper -> leg_lower -> ankle` chains, `[left, right]`, for slope/stair foot IK.
     pub legs: [Option<LimbChain>; 2],
     pub(super) aim_chain: Vec<AimJoint>,
     pub(super) classes: HashMap<NativePoseClass, ClassClipSet>,
+    pub(super) class_by_name: HashMap<String, usize>,
     pub(super) deltas_by_name: HashMap<String, usize>,
     pub(super) weapons_by_item: HashMap<u16, usize>,
     pub(super) weapons_by_name: HashMap<String, usize>,
@@ -119,7 +119,9 @@ impl AnimRig {
         let aim_chain: Vec<AimJoint> = AIM_CHAIN_SPEC
             .iter()
             .filter_map(|&(name, pitch, yaw)| {
-                bone_index.get(name).map(|&bone| AimJoint { bone, pitch, yaw })
+                bone_index
+                    .get(name)
+                    .map(|&bone| AimJoint { bone, pitch, yaw })
             })
             .collect();
 
@@ -267,15 +269,22 @@ impl AnimRig {
             })
         });
 
-        let left_arm = LimbChain::resolve(
-            &bone_index,
-            &world.parents,
-            ["arm_upper_l", "arm_lower_l", "hand_l"],
-            Vec3::new(-0.2, 0.6, -1.0),
-        );
-        let left_grip_anchor = weapon_hand_l
-            .filter(|i| detached_weapon_bones.contains(i))
-            .or(wpn_bone);
+        let arms = [
+            (["arm_upper_l", "arm_lower_l", "hand_l"], 0.6),
+            (["arm_upper_r", "arm_lower_r", "hand_r"], -0.6),
+        ]
+        .map(|(names, side)| {
+            LimbChain::resolve(
+                &bone_index,
+                &world.parents,
+                names,
+                Vec3::new(-0.2, side, -1.0),
+            )
+        });
+        let grip_anchors = [weapon_hand_l, weapon_hand_r].map(|hand| {
+            hand.filter(|i| detached_weapon_bones.contains(i))
+                .or_else(|| wpn_bone.filter(|i| detached_weapon_bones.contains(i)))
+        });
         let legs = [
             LimbChain::resolve(
                 &bone_index,
@@ -294,6 +303,12 @@ impl AnimRig {
         let ragdoll_rig = RagdollRig::from_kit_skeleton(&world);
 
         let mut rig = Self {
+            class_by_name: kit
+                .class_clips
+                .iter()
+                .enumerate()
+                .map(|(i, c)| (c.name.clone(), i))
+                .collect(),
             kit,
             bone_index,
             upper_mask,
@@ -306,8 +321,8 @@ impl AnimRig {
             dual_grip_adjustments: [Mat4::IDENTITY; 2],
             wpn_bone,
             ragdoll_rig,
-            left_arm,
-            left_grip_anchor,
+            arms,
+            grip_anchors,
             legs,
             aim_chain,
             classes,
@@ -327,7 +342,10 @@ impl AnimRig {
         let Some(wpn_idx) = self.wpn_bone else {
             return;
         };
-        let Some(entry) = self.resolve_weapon_entry(Some(DUAL_BERETTAS_ITEM_ID), None).cloned() else {
+        let Some(entry) = self
+            .resolve_weapon_entry(Some(DUAL_BERETTAS_ITEM_ID), None)
+            .cloned()
+        else {
             return;
         };
         let Some(class_set) = self
@@ -351,6 +369,7 @@ impl AnimRig {
             0.0,
             0.0,
             0.0,
+            None,
             None,
             None,
             None,

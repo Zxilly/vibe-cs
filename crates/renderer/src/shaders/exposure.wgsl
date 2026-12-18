@@ -172,16 +172,14 @@ fn fs_adapt() -> @location(0) vec4<f32> {
     let luminance = exp2((mean_bin * 0.003921569) * LOG_RANGE + LOG_MIN);
     var metering_scale = 1.0;
     if (expo.metering_bias.z > 0.5) {
-        let shadow_t = select(
-            0.0,
-            1.0 - smoothstep(expo.metering_lums.x, expo.metering_lums.y, luminance),
-            expo.metering_lums.y > expo.metering_lums.x,
-        );
-        let highlight_t = select(
-            0.0,
-            smoothstep(expo.metering_lums.z, expo.metering_lums.w, luminance),
-            expo.metering_lums.w > expo.metering_lums.z,
-        );
+        var shadow_t = 0.0;
+        if (expo.metering_lums.y > expo.metering_lums.x) {
+            shadow_t = 1.0 - smoothstep(expo.metering_lums.x, expo.metering_lums.y, luminance);
+        }
+        var highlight_t = 0.0;
+        if (expo.metering_lums.w > expo.metering_lums.z) {
+            highlight_t = smoothstep(expo.metering_lums.z, expo.metering_lums.w, luminance);
+        }
         metering_scale = exp2(shadow_t * expo.metering_bias.x + highlight_t * expo.metering_bias.y);
     }
     let sample = (0.18 / luminance) * metering_scale;

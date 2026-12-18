@@ -203,6 +203,33 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
         "negative highlight bias should darken bright frames: biased {biased_exposure} vs unbiased {exposure}"
     );
 
+    // Degenerate zero-width metering bounds (`min == max`) must stay guarded against smoothstep UB
+    // and leave the metered exposure finite and unbiased.
+    let degenerate_inputs = PostProcessInputs {
+        exposure: NativeExposure {
+            metering: Some(NativeExposureMetering {
+                min_shadow_lum: 0.0,
+                max_shadow_lum: 0.0,
+                min_highlight_lum: 2.0,
+                max_highlight_lum: 2.0,
+                exposure_bias_shadows: 1.5,
+                exposure_bias_highlights: -1.5,
+            }),
+            ..inputs.exposure
+        },
+        ..inputs
+    };
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    stack.execute(&mut enc, &gpu.queue, &degenerate_inputs, &out_view);
+    gpu.queue.submit(Some(enc.finish()));
+    let degenerate_exposure = stack.read_adapted_exposure(&gpu);
+    assert!(
+        degenerate_exposure.is_finite() && (degenerate_exposure - exposure).abs() / exposure < 0.02,
+        "degenerate metering bounds must stay finite and unbiased: {degenerate_exposure} vs {exposure}"
+    );
+
     // A zero-preroll reset snaps directly to `desired` instead of sticking at the midpoint;
     // with `exposure_pre_roll > 0`, adaptation seeds from `(min + max) * 0.5` and steps at the
     // native EV rate.

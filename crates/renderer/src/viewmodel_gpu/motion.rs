@@ -16,6 +16,8 @@ pub const CS2_EYE_HEIGHT_DUCKED: f32 = 46.044_968;
 // Decay times are in seconds, independent of the display refresh rate.
 const MOVEMENT_HEADING_SEC: f32 = 0.20;
 const LOOK_LAG_SEC: f32 = 0.05;
+/// Eye-space viewmodel translation per unit of lagged facing sine (`cl_wpn_sway_scale`).
+const LOOK_LAG_SWAY_SCALE: f32 = 1.65;
 const VELOCITY_SEC: f32 = 0.017;
 const WEAPON_SEC: f32 = 0.033;
 /// Per-frame view-angle jump treated as a camera cut (degrees).
@@ -164,8 +166,8 @@ impl ViewmodelMotionState {
         let sign = if input.left_handed { -1.0 } else { 1.0 };
         let [side, speed, forward] = self.movement.to_array();
         ViewmodelBobAndSway {
-            x: sign * (0.625 * side + 2.0 * sway_x + 0.155 * swing),
-            y: -0.75 * speed + 2.0 * sway_y - 0.55 * air + 0.065 * step,
+            x: sign * (0.625 * side + LOOK_LAG_SWAY_SCALE * sway_x + 0.155 * swing),
+            y: -0.75 * speed + LOOK_LAG_SWAY_SCALE * sway_y - 0.55 * air + 0.065 * step,
             z: 3.0 * forward + 0.10 * swing,
             pitch_deg: -0.3 * speed + 1.1 * air + 0.026 * step,
             yaw_deg: sign * (0.2 * side + 0.1 * sway_x + 0.05 * swing),

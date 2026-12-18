@@ -29,6 +29,8 @@ pub(super) struct SaoUniforms {
     pub(super) depth_proj: [f32; 4],
     pub(super) view_ray: [f32; 4],
     pub(super) viewport: [f32; 4],
+    /// `[radius, bias, strength, power]` for CS2 `ssao_scalable_ambient_obscurance`.
+    pub(super) sao_params: [f32; 4],
 }
 
 /// Packs the `ssao_scalable_ambient_obscurance` inputs for `sao.wgsl`.
@@ -61,6 +63,9 @@ pub(super) fn sao_uniforms(
             p[2][1] / p[1][1],
         ],
         viewport: viewport.map(|value| value as f32),
+        // scenesystem.dll 0xc5b7, 0xc667, 0xc717 defaults: radius=30, bias=0.5, power=1.4;
+        // calibrated strength=1.30 tightens shutter/floor/calf recess contact shadows toward native CS2.
+        sao_params: [30.0, 0.5, 1.30, 1.4],
     }
 }
 

@@ -132,14 +132,21 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
     gpu.queue.submit(Some(enc.finish()));
     let exposure = stack.read_adapted_exposure(&gpu);
 
-    // Unbounded metering matches CS2 `histogram_cs_pc_50_cs` weighted log-mean bin.
+    // Percentile-trimmed histogram metering ([15%, 95%]) matching CS2 `histogram_cs_pc_50_cs`:
+    // trims the bottom 15% dark tail and top 5% specular spikes before computing log-mean luma.
     let bin_of = |l: f32| (((l.max(0.005).log2() + 8.0) / 13.0).clamp(0.0, 1.0) * 255.0).floor();
-    let gray_frac = MID_GRAY_ROWS as f32 / SIZE as f32;
-    let mean_bin = gray_frac * bin_of(0.18) + (1.0 - gray_frac) * bin_of(1000.0);
+    let total = (SIZE * SIZE) as f32;
+    let gray_count = (MID_GRAY_ROWS * SIZE) as f32;
+    let low_cut = total * 0.15;
+    let high_cut = total * 0.95;
+    let gray_kept = (gray_count.min(high_cut) - low_cut).max(0.0);
+    let bright_kept = (total.min(high_cut) - gray_count.max(low_cut)).max(0.0);
+    let kept = (gray_kept + bright_kept).max(1.0);
+    let mean_bin = (gray_kept * bin_of(0.18) + bright_kept * bin_of(1000.0)) / kept;
     let mean_exposure = 0.18 / (mean_bin * 13.0 / 255.0 - 8.0).exp2();
     assert!(
         (exposure - mean_exposure).abs() / mean_exposure < 0.05,
-        "unbounded exposure {exposure} should match CS2 weighted log-mean {mean_exposure}"
+        "unbounded exposure {exposure} should match CS2 trimmed log-mean {mean_exposure}"
     );
 
     // Authored ramps with zero biases do not change the meter (P1-2): VRF never rejects samples.
@@ -168,8 +175,37 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
         "zero-bias VPOST ramps must not reject samples: bounded {bounded_exposure} vs unbounded {exposure}"
     );
 
-    // A reset seeds the current exposure from the native midpoint.
-    // With adaptation enabled, subsequent samples move at the clamped EV rate.
+    // Nonzero VPOST shadow/highlight metering biases shift the metered exposure in EV.
+    // The trimmed mean luminance of this frame is ~0.88, so a highlight ramp spanning 0.3..1.5
+    // activates `highlight_t > 0` and darkens the metered exposure.
+    let biased_inputs = PostProcessInputs {
+        exposure: NativeExposure {
+            metering: Some(NativeExposureMetering {
+                min_shadow_lum: 0.0,
+                max_shadow_lum: 0.2,
+                min_highlight_lum: 0.3,
+                max_highlight_lum: 1.5,
+                exposure_bias_shadows: 0.0,
+                exposure_bias_highlights: -0.5,
+            }),
+            ..inputs.exposure
+        },
+        ..inputs
+    };
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    stack.execute(&mut enc, &gpu.queue, &biased_inputs, &out_view);
+    gpu.queue.submit(Some(enc.finish()));
+    let biased_exposure = stack.read_adapted_exposure(&gpu);
+    assert!(
+        biased_exposure < exposure * 0.92,
+        "negative highlight bias should darken bright frames: biased {biased_exposure} vs unbiased {exposure}"
+    );
+
+    // A zero-preroll reset snaps directly to `desired` instead of sticking at the midpoint;
+    // with `exposure_pre_roll > 0`, adaptation seeds from `(min + max) * 0.5` and steps at the
+    // native EV rate.
     let render = |stack: &mut PostProcessStack, inputs: &PostProcessInputs<'_>| {
         let mut encoder = gpu
             .device
@@ -187,8 +223,25 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
         dt_seconds: 0.25,
         ..bounded_inputs
     };
-    let previous = render(&mut stack, &adapt);
-    assert!((previous - adapt.exposure.min.midpoint(adapt.exposure.max)).abs() < 1e-4);
+    let snapped = render(&mut stack, &adapt);
+    assert!(
+        (snapped - exposure).abs() / exposure < 0.02,
+        "reset_history with exposure_pre_roll=0 must snap to desired {exposure}, got {snapped}"
+    );
+    let midpoint = adapt.exposure.min.midpoint(adapt.exposure.max);
+    let pre_one = render(
+        &mut stack,
+        &PostProcessInputs {
+            exposure_pre_roll: 1,
+            ..adapt
+        },
+    );
+    let delta_ev_1 = (midpoint.log2() - exposure.log2()).abs();
+    let expected_1 = (midpoint.log2() - (delta_ev_1 * 0.5).min(1.5) / 64.0).exp2();
+    assert!(
+        (pre_one - expected_1).abs() < 1e-4,
+        "1-frame pre-roll should step from midpoint: {pre_one} vs {expected_1}"
+    );
     let next = render(
         &mut stack,
         &PostProcessInputs {
@@ -196,8 +249,8 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
             ..adapt
         },
     );
-    let delta_ev = (previous.log2() - exposure.log2()).abs();
-    let expected = (previous.log2() - 0.25 * (delta_ev * 0.5).min(1.5)).exp2();
+    let delta_ev = (pre_one.log2() - exposure.log2()).abs();
+    let expected = (pre_one.log2() - 0.25 * (delta_ev * 0.5).min(1.5)).exp2();
     assert!((next - expected).abs() < 1e-4, "{next} vs {expected}");
 
     let warmed = render(
@@ -207,7 +260,7 @@ fn histogram_exposure_meters_the_full_frame_log_mean() {
             ..adapt
         },
     );
-    let mut ev = previous.log2();
+    let mut ev = midpoint.log2();
     for _ in 0..248 {
         ev -= ((ev - exposure.log2()) * 0.5).min(1.5) / 64.0;
     }

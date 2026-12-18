@@ -8,8 +8,10 @@ use crate::{
 };
 
 use super::{
-    NativeSceneEngine, ViewportSession, post_passes::flash_prime_onset,
-    round_decals::RoundDecalHistory, smoke_fields::SmokeFieldCache,
+    NativeSceneEngine, ViewportSession,
+    post_passes::{flash_prime_capture_tick, flash_prime_onset},
+    round_decals::RoundDecalHistory,
+    smoke_fields::SmokeFieldCache,
     viewmodel_state::ViewmodelActionState,
 };
 
@@ -241,23 +243,32 @@ impl NativeSceneEngine {
         let pov = active_pov_player(session.camera.mode, &session.snapshot);
         let onset = pov.and_then(|p| p.flash_onset_tick);
         let view_id = pov.map(|p| p.id.clone());
-        let held = onset.is_some_and(|at| session.flash_afterimage.holds(at, view_id.as_deref()));
+        let held = onset.is_some_and(|at| session.flash_afterimage.holds(at, view_id.as_deref()))
+            && session.exposure_view.is_some();
         let remaining = pov.map_or(0.0, |p| p.flash_remaining);
         let Some(onset) = flash_prime_onset(onset, remaining, session.snapshot.tick, held) else {
             return false;
         };
+        let capture_tick = flash_prime_capture_tick(
+            onset,
+            session.snapshot.tick,
+            session.snapshot.tick_rate,
+            session.snapshot.shot,
+        );
         session.reset_replay_snapshot();
         session.flash_afterimage.request(onset, view_id);
         let snap = session
             .replay
             .as_mut()
             .expect("replay loaded")
-            .restart_at(onset);
+            .restart_at(capture_tick);
         self.ingest_snapshot(id, snap);
         true
     }
 
-    /// Returns to the requested tick after the hidden onset frame. TAA history from that frame is dropped.
+    /// Returns to the requested tick after the hidden onset frame. TAA history from that frame is
+    /// dropped, and exposure history carries forward from the onset frame so fast post-flash turns
+    /// on seek do not trigger a camera-cut exposure reset that diverges from sequential playback.
     pub(super) fn resume_after_flash_prime(&mut self, id: &str) {
         let session = self.sessions.get_mut(id).expect("session exists");
         session.temporal.clear();
@@ -266,6 +277,31 @@ impl NativeSceneEngine {
             .as_mut()
             .expect("replay loaded")
             .sample_current();
+        if let (Some(expo_view), Some(pov)) = (
+            session.exposure_view.as_mut(),
+            active_pov_player(session.camera.mode, &snap),
+        ) {
+            let rate = snap.tick_rate.max(1.0);
+            let elapsed = (snap.tick - expo_view.tick) / rate;
+            if (0.0..=2.0).contains(&elapsed) {
+                // Keep `elapsed` inside ExposureView's continuous adaptation window and align
+                // orientation/position so a fast turn away from the flash does not look like a cut.
+                let (yaw_s, yaw_c) = pov.yaw.to_radians().sin_cos();
+                let (pitch_s, pitch_c) = pov.pitch.to_radians().sin_cos();
+                expo_view.key.eye = crate::camera::source_to_world([
+                    pov.position[0],
+                    pov.position[1],
+                    pov.position[2]
+                        + crate::viewmodel_gpu::solve_pov_eye_height(pov.duck, pov.eye_offset_z),
+                ]);
+                expo_view.key.forward =
+                    glam::Vec3::new(yaw_c * pitch_c, -pitch_s, -yaw_s * pitch_c)
+                        .normalize_or_zero();
+                if elapsed > 0.25 {
+                    expo_view.tick = snap.tick - 0.25 * rate;
+                }
+            }
+        }
         self.ingest_snapshot(id, snap);
     }
 

@@ -84,8 +84,8 @@ fn look_lag_is_exponential_and_resets_on_seek_and_camera_cut() {
     let _ = motion.step(&input(100.0, 0.0));
     let first = motion.step(&input(104.0, 12.0));
     assert!(
-        first.x > 0.05,
-        "turning left trails the viewmodel right: {first:?}"
+        first.x > 0.05 && first.x < 0.11,
+        "turning left trails the viewmodel right at cl_wpn_sway_scale: {first:?}"
     );
     let mut prev = first.x;
     for i in 1..=6 {

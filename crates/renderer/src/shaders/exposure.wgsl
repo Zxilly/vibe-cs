@@ -6,6 +6,9 @@ const LOG_RANGE: f32 = 13.0;
 const TARGET_COUNT: u32 = 10u;
 const ADAPTATION_ACCELERATION_THRESHOLD: f32 = 100.0;
 const LUMA = vec3<f32>(0.2125, 0.7154, 0.0721);
+// Trim dark shadow outliers (e.g. foreground viewmodel/recesses) and extreme specular blowouts.
+const HIST_LOW_PERCENTILE: f32 = 0.15;
+const HIST_HIGH_PERCENTILE: f32 = 0.95;
 
 struct ExposureUniforms {
     reset_history: vec4<f32>,
@@ -13,6 +16,10 @@ struct ExposureUniforms {
     adapt_params: vec4<f32>,
     // [compensation, dt_seconds, pre_roll_frames, 0.0]
     frame_params: vec4<f32>,
+    // [min_shadow_lum, max_shadow_lum, min_highlight_lum, max_highlight_lum]
+    metering_lums: vec4<f32>,
+    // [exposure_bias_shadows, exposure_bias_highlights, has_metering, 0.0]
+    metering_bias: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> expo: ExposureUniforms;
@@ -130,20 +137,61 @@ fn fs_adapt() -> @location(0) vec4<f32> {
     } else if (expo.frame_params.y == 0.0 && expo.adapt_params.z != 0.0) {
         return vec4<f32>(previous, 0.0, 0.0, 1.0);
     }
-    var count = 0u;
-    var bin_sum = 0u;
+    var total_count = 0u;
     for (var i = 0u; i < BIN_COUNT; i += 1u) {
-        count += hist_bins[i];
-        bin_sum += hist_bins[i] * i;
+        total_count += hist_bins[i];
     }
-    if (count == 0u) {
+    if (total_count == 0u) {
         return vec4<f32>(previous, 0.0, 0.0, 1.0);
     }
-    let mean_bin = f32(bin_sum) / f32(count);
+    let total_f = f32(total_count);
+    let low_cut = total_f * HIST_LOW_PERCENTILE;
+    let high_cut = total_f * HIST_HIGH_PERCENTILE;
+    var accum = 0.0;
+    var trimmed_count = 0.0;
+    var bin_sum = 0.0;
+    for (var i = 0u; i < BIN_COUNT; i += 1u) {
+        let c = f32(hist_bins[i]);
+        if (c <= 0.0) {
+            continue;
+        }
+        let next = accum + c;
+        let lo = max(accum, low_cut);
+        let hi = min(next, high_cut);
+        if (hi > lo) {
+            let kept = hi - lo;
+            trimmed_count += kept;
+            bin_sum += kept * f32(i);
+        }
+        accum = next;
+    }
+    if (trimmed_count <= 0.0) {
+        return vec4<f32>(previous, 0.0, 0.0, 1.0);
+    }
+    let mean_bin = bin_sum / trimmed_count;
     let luminance = exp2((mean_bin * 0.003921569) * LOG_RANGE + LOG_MIN);
-    let sample = 0.18 / luminance;
+    var metering_scale = 1.0;
+    if (expo.metering_bias.z > 0.5) {
+        let shadow_t = select(
+            0.0,
+            1.0 - smoothstep(expo.metering_lums.x, expo.metering_lums.y, luminance),
+            expo.metering_lums.y > expo.metering_lums.x,
+        );
+        let highlight_t = select(
+            0.0,
+            smoothstep(expo.metering_lums.z, expo.metering_lums.w, luminance),
+            expo.metering_lums.w > expo.metering_lums.z,
+        );
+        metering_scale = exp2(shadow_t * expo.metering_bias.x + highlight_t * expo.metering_bias.y);
+    }
+    let sample = (0.18 / luminance) * metering_scale;
     let desired = clamp(record_target(sample), expo.adapt_params.x, expo.adapt_params.y)
         * expo.frame_params.x;
+    // On a cold cut with no recording lead-in (`pre_roll == 0`), snap directly to `desired`
+    // instead of leaving exposure pinned at `(min + max) * 0.5` with `dt == 0`.
+    if (reset && expo.frame_params.z <= 0.0) {
+        return vec4<f32>(desired, 0.0, 0.0, 1.0);
+    }
     var current = previous;
     // The camera holds its first pose during the recording lead-in. Reuse
     // the first histogram in this 1x1 pass instead of replaying the scene.

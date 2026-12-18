@@ -177,6 +177,10 @@ pub(super) struct ExposureUniforms {
     pub(super) reset_history: [f32; 4],
     pub(super) adapt_params: [f32; 4],
     pub(super) frame_params: [f32; 4],
+    /// `[min_shadow_lum, max_shadow_lum, min_highlight_lum, max_highlight_lum]` from `NativeExposureMetering`.
+    pub(super) metering_lums: [f32; 4],
+    /// `[exposure_bias_shadows, exposure_bias_highlights, has_metering, 0.0]`.
+    pub(super) metering_bias: [f32; 4],
 }
 
 #[repr(C)]

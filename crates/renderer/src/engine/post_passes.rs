@@ -699,9 +699,35 @@ pub(super) fn flash_prime_onset(
     onset.filter(|&at| remaining > 0.0 && tick.floor() > at && !held)
 }
 
+/// Resolves the exact replay tick to sample when priming a flash afterimage on seek.
+/// When rendering on a fixed-rate `ReplayShot` grid (e.g., 60 fps), sequential playback captures
+/// the first grid frame whose `tick.floor() == onset`. Matching that grid tick aligns the primed
+/// afterimage pose with sequential playback and native CS2 capture.
+pub(super) fn flash_prime_capture_tick(
+    onset: f64,
+    target_tick: f64,
+    tick_rate: f64,
+    shot: Option<crate::ReplayShot>,
+) -> f64 {
+    if let Some(shot) = shot
+        && shot.fps > 0
+        && tick_rate.is_finite()
+        && tick_rate > 0.0
+        && onset >= shot.start_tick as f64
+    {
+        let step = tick_rate / f64::from(shot.fps);
+        let n = ((onset - shot.start_tick as f64) / step).ceil().max(0.0);
+        let grid_tick = shot.start_tick as f64 + n * step;
+        if grid_tick.floor() == onset && grid_tick < target_tick {
+            return grid_tick;
+        }
+    }
+    onset
+}
+
 #[cfg(test)]
 mod tests {
-    use super::flash_prime_onset;
+    use super::{flash_prime_capture_tick, flash_prime_onset};
 
     const ONSET: f64 = 176_251.0;
 
@@ -710,6 +736,22 @@ mod tests {
         assert_eq!(
             flash_prime_onset(Some(ONSET), 0.70, 176_262.4, false),
             Some(ONSET)
+        );
+    }
+
+    #[test]
+    fn shot_grid_prime_aligns_with_sequential_onset_frame() {
+        let shot = Some(crate::ReplayShot {
+            start_tick: 176_240,
+            fps: 60,
+            pov: None,
+        });
+        let capture = flash_prime_capture_tick(ONSET, 176_262.4, 64.0, shot);
+        let expected = 176_240.0 + 11.0 * (64.0 / 60.0);
+        assert!((capture - expected).abs() < 1e-6, "{capture} vs {expected}");
+        assert_eq!(
+            flash_prime_capture_tick(ONSET, 176_262.4, 64.0, None),
+            ONSET
         );
     }
 

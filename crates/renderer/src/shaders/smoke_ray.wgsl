@@ -364,9 +364,11 @@ fn smoke_csm_ref_z(uvz: vec3<f32>, c: i32) -> f32 {
 }
 
 // vfx:32246-32268 3x3 PCF: 4 corner taps (0/1 early-out), then corners*m0.w*4 + 4 axis taps*m1.x
-// + centre*m1.y. Offsets m2/m3 = +/- one cascade texel. The CPU weights m0.w/m1.x/m1.y are NOT in
-// the decompile; the 3x3 taps are weighted uniformly (SMOKE_CSM_PCF9_WEIGHT = 1/9).
-const SMOKE_CSM_PCF9_WEIGHT: f32 = 1.0 / 9.0;
+// + centre*m1.y. Offsets m2/m3 = +/- one cascade texel. Native 3x3 Gaussian tent weights:
+// corners m0.w = 1/16, axis m1.x = 2/16, center m1.y = 4/16 (4*1/16 + 4*2/16 + 4/16 = 1).
+const SMOKE_CSM_PCF9_CORNER_WEIGHT: f32 = 0.0625;
+const SMOKE_CSM_PCF9_AXIS_WEIGHT: f32 = 0.125;
+const SMOKE_CSM_PCF9_CENTER_WEIGHT: f32 = 0.25;
 fn smoke_csm_pcf9(uvz: vec3<f32>, c: i32) -> f32 {
     let params = shadow_u.sun_cascade_params[c];
     let t = 1.0 / params.w;
@@ -387,8 +389,9 @@ fn smoke_csm_pcf9(uvz: vec3<f32>, c: i32) -> f32 {
         smoke_csm_tap(uv + vec2<f32>(0.0, t), c, params.z, z),
         smoke_csm_tap(uv + vec2<f32>(0.0, -t), c, params.z, z),
     );
-    return ((corners * (SMOKE_CSM_PCF9_WEIGHT * 4.0)) + dot(axis, vec4<f32>(SMOKE_CSM_PCF9_WEIGHT)))
-        + (smoke_csm_tap(uv, c, params.z, z) * SMOKE_CSM_PCF9_WEIGHT);
+    return ((corners * (SMOKE_CSM_PCF9_CORNER_WEIGHT * 4.0))
+        + dot(axis, vec4<f32>(SMOKE_CSM_PCF9_AXIS_WEIGHT)))
+        + (smoke_csm_tap(uv, c, params.z, z) * SMOKE_CSM_PCF9_CENTER_WEIGHT);
 }
 
 // vfx:32273-32322 dense-smoke 25-tap: `_289[i] * _1470[cascade] + uv`, taps outside [0,1] skipped,

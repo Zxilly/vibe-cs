@@ -190,7 +190,8 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
             "{sharpened:?} vs {rgb:?}"
         );
 
-        // Change the reset midpoint on successive frames to exercise both history bindings.
+        // Change the exposure ceiling on successive zero-preroll resets to exercise both history
+        // bindings and verify cold resets snap directly to the clamped metered target.
         let mut auto = PostProcessInputs {
             exposure: sample_exposure(true),
             ..base
@@ -199,7 +200,7 @@ fn vpost_filmic_curve_and_trilinear_lut_verify_on_vulkan() {
             auto.exposure.max = maximum;
             let adapted = pixel(&render(&mut stack, &auto), mid, mid);
             let mut fixed = PostProcessInputs { ..base };
-            fixed.quality.exposure_bias = auto.exposure.min.midpoint(maximum);
+            fixed.quality.exposure_bias = stack.read_adapted_exposure(&gpu);
             assert_eq!(adapted, pixel(&render(&mut stack, &fixed), mid, mid));
         }
         stack.set_resolve_noise(&gpu, None);

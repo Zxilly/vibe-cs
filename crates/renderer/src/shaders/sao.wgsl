@@ -4,6 +4,7 @@ struct SaoUniforms {
     depth_proj: vec4<f32>, // near, 1 - near / far, projection scale, padding
     view_ray: vec4<f32>,
     viewport: vec4<f32>,
+    sao_params: vec4<f32>, // radius, bias, strength, power
 };
 @group(0) @binding(0) var<uniform> sao: SaoUniforms;
 @group(0) @binding(2) var sao_input: texture_2d<f32>;
@@ -34,9 +35,10 @@ fn position_at(coord: vec2<f32>, raw: f32) -> vec3<f32> {
 
 @fragment fn fs_estimate(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32> {
     // scenesystem.dll 0xc5b7, 0xc667, 0xc717. g_flAngleBias defaults to 0.
-    let radius = 30.0;
-    let bias = 0.5;
-    let strength = 1.2;
+    let radius = sao.sao_params.x;
+    let bias = sao.sao_params.y;
+    let strength = sao.sao_params.z;
+    let power = sao.sao_params.w;
     let falloff = 1.0 / pow(radius, 2.4);
     let pixel = vec2i(pos.xy);
     let raw = load_depth_texel(pixel);
@@ -56,7 +58,7 @@ fn position_at(coord: vec2<f32>, raw: f32) -> vec3<f32> {
         let delta = position_at(vec2f(tap) + vec2(0.5), tap_depth) - center;
         sum += 4.0 * max(1.0 - dot(delta, delta) * falloff, 0.0) * max(dot(delta, normal) - bias, 0.0);
     }
-    let ao = pow(saturate(1.0 - strength * sum / (11.0 * radius)), 1.4);
+    let ao = pow(saturate(1.0 - strength * sum / (11.0 * radius)), power);
     return vec4(ao, saturate(abs(center.z) * 0.0002), 0.0, 1.0);
 }
 

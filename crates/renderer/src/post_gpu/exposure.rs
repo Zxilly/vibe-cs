@@ -85,6 +85,23 @@ impl PostProcessStack {
             let src_idx = self.expo_history_index;
             let dst_idx = 1 - src_idx;
 
+            let (metering_lums, metering_bias) =
+                inputs.exposure.metering.map_or(([0.0; 4], [0.0; 4]), |m| {
+                    (
+                        [
+                            m.min_shadow_lum,
+                            m.max_shadow_lum,
+                            m.min_highlight_lum,
+                            m.max_highlight_lum,
+                        ],
+                        [
+                            m.exposure_bias_shadows,
+                            m.exposure_bias_highlights,
+                            1.0,
+                            0.0,
+                        ],
+                    )
+                });
             let expo_u = ExposureUniforms {
                 reset_history: [f32::from(u8::from(reset)), 0.0, 0.0, 0.0],
                 adapt_params: [
@@ -107,6 +124,8 @@ impl PostProcessStack {
                     },
                     0.0,
                 ],
+                metering_lums,
+                metering_bias,
             };
             queue.write_buffer(&self.expo_buf, 0, bytemuck::bytes_of(&expo_u));
 

@@ -89,7 +89,7 @@ it('keeps same-round source evidence in descriptions and the selected source mon
     capture_intent: {
       demo_id: 'demo-a', highlight_id: null, player_id: 'player-a',
       start_tick: 10_000, end_tick: 10_384, pre_roll_seconds: 0, post_roll_seconds: 0,
-      victim_pov: false, camera_style: 'pov', presentation: null,
+      victim_pov: false, camera_keys: [], camera_style: 'pov', presentation: null,
     },
   };
   const second: TimelineClip = {
@@ -113,8 +113,10 @@ it('keeps same-round source evidence in descriptions and the selected source mon
   expect(props.onSelectTimelineClip).toHaveBeenCalledExactlyOnceWith('moment-b', 6);
   openSourcePreview();
   expect(within(screen.getByRole('region', {name: '源预览'})).getByText('时间线 00:06.000–00:12.000')).toBeTruthy();
-  fireEvent.click(screen.getByRole('button', {name: '录制片段 Mirage R1 · s1mple'}));
-  expect(props.onRequestRecording).toHaveBeenCalledExactlyOnceWith('moment-b');
+  expect(screen.queryByRole('button', {name: '录制片段 Mirage R1 · s1mple'})).toBeNull();
+  fireEvent.click(screen.getByRole('button', {name: '在节目监视器预览 Mirage R1 · s1mple'}));
+  expect(props.onSelectTimelineClip).toHaveBeenCalledTimes(2);
+  expect(props.onSelectTimelineClip).toHaveBeenLastCalledWith('moment-b', 6);
 
   fireEvent.click(screen.getByRole('radio', {name: '图标视图'}));
   expect(screen.getByRole('option', {name: '选择素材 Mirage R1 · s1mple', description: /时间线 00:06.000–00:12.000$/u}).getAttribute('aria-description')).toBe('时间线 00:06.000–00:12.000 · 未录制');
@@ -123,6 +125,55 @@ it('keeps same-round source evidence in descriptions and the selected source mon
   fireEvent.change(screen.getByRole('combobox', {name: '筛选素材状态'}), {target: {value: 'recorded'}});
   expect(screen.getAllByRole('option', {name: '选择素材 Mirage R1 · s1mple'})).toHaveLength(1);
   expect(screen.getByRole('option', {name: '选择素材 Mirage R1 · s1mple', description: /时间线 00:06.000–00:12.000$/u}).getAttribute('aria-description')).toBe('时间线 00:06.000–00:12.000 · 已录制');
+});
+
+it('browses planned and cached Demo clips first and previews unrecorded ones in the Program Monitor', () => {
+  const intent = {
+    demo_id: 'demo-a', highlight_id: null, player_id: 'player-a',
+    start_tick: 10_000, end_tick: 10_384, pre_roll_seconds: 0, post_roll_seconds: 0,
+    victim_pov: false, camera_keys: [], camera_style: 'pov' as const, presentation: null,
+  };
+  const planned: TimelineClip = {
+    ...timelineClipFromMediaAsset(ASSET, 'demo-planned', {sourceIn: 0, sourceOut: 4}),
+    name: 'Planned opener', material: {kind: 'planned'}, capture_intent: intent,
+  };
+  const cached: TimelineClip = {
+    ...timelineClipFromMediaAsset(ASSET, 'demo-cached', {sourceIn: 0, sourceOut: 4}),
+    name: 'Cached ace', capture_intent: {...intent, start_tick: 20_000, end_tick: 20_384},
+    placement: {...planned.placement, start: 4},
+  };
+  const imported: MediaAsset = {...ASSET, id: 'asset-b', name: 'Crowd b-roll', path: 'C:/fake/crowd.mp4'};
+  const props = panelProps({assets: [ASSET, imported], timelineTracks: [storyTrack([planned, cached])]});
+  renderInteractive(<WorkspaceHarness {...props} />);
+  const groups = within(screen.getByRole('listbox', {name: '项目素材列表'})).getAllByRole('group').map((group) => group.getAttribute('aria-label'));
+  expect(groups[0]).toBe('Demo 片段');
+  expect(within(screen.getByRole('group', {name: 'Demo 片段'})).getAllByRole('option').map((option) => option.getAttribute('aria-label')))
+    .toEqual(['选择素材 Planned opener', '选择素材 Cached ace']);
+  expect(within(screen.getByRole('group', {name: '导入素材'})).getByRole('option', {name: '选择素材 Crowd b-roll'})).toBeTruthy();
+
+  fireEvent.keyDown(screen.getByRole('button', {name: 'Planned opener 的更多操作'}), {key: 'Enter'});
+  expect(screen.queryByRole('menuitem', {name: /录制/u})).toBeNull();
+  fireEvent.click(screen.getByRole('menuitem', {name: '在节目监视器预览'}));
+  expect(props.onSelectTimelineClip).toHaveBeenCalledExactlyOnceWith('demo-planned', 0);
+  expect(screen.getByRole('option', {name: '选择素材 Planned opener'}).getAttribute('aria-selected')).toBe('true');
+
+  openSourcePreview();
+  const source = screen.getByRole('region', {name: '源预览'});
+  expect(within(source).getByText('3D 预演')).toBeTruthy();
+  expect(within(source).getByRole<HTMLButtonElement>('button', {name: '播放源素材'}).disabled).toBe(true);
+  expect(within(source).queryByRole('button', {name: /录制/u})).toBeNull();
+  fireEvent.click(within(source).getByRole('button', {name: '在节目监视器预览'}));
+  expect(props.onSelectTimelineClip).toHaveBeenCalledTimes(2);
+  expect(props.onSelectTimelineClip).toHaveBeenLastCalledWith('demo-planned', 0);
+  fireEvent.click(within(source).getByRole('button', {name: '在节目监视器预览 Planned opener'}));
+  expect(props.onSelectTimelineClip).toHaveBeenCalledTimes(3);
+
+  fireEvent.click(screen.getByRole('option', {name: '选择素材 Cached ace'}));
+  expect(props.onSelectTimelineClip).toHaveBeenCalledTimes(4);
+  expect(props.onSelectTimelineClip).toHaveBeenLastCalledWith('demo-cached', 4);
+  expect(within(source).queryByText('3D 预演')).toBeNull();
+  expect(within(source).queryByRole('button', {name: '在节目监视器预览 Cached ace'})).toBeNull();
+  expect(source.querySelector('[data-source-preview-asset-id="asset-a"]')).not.toBeNull();
 });
 
 it('shows real source In/Out for repeated imported footage and inserts the chosen range', () => {
@@ -221,6 +272,53 @@ it('opens the selected source frame from the explicit timeline match-frame comma
   expect(screen.getByRole('option', {name: '选择素材 Reusable source'}).getAttribute('aria-selected')).toBe('true');
 });
 
+it('quick-filters the media library by type, sorts by name and regroups by type without losing selection', () => {
+  const audio: MediaAsset = { ...ASSET, id: 'asset-b', kind: 'audio', name: 'Ambient bed', path: 'C:/fake/bed.wav' };
+  renderInteractive(<WorkspaceHarness {...panelProps({ assets: [ASSET, audio] })} />);
+  const optionNames = () => within(screen.getByRole('listbox', { name: '项目素材列表' })).getAllByRole('option').map((option) => option.getAttribute('aria-label'));
+  expect(optionNames()).toEqual(['选择素材 Reusable source', '选择素材 Ambient bed']);
+
+  const typeFilters = screen.getByRole('group', { name: '按类型筛选素材' });
+  fireEvent.click(within(typeFilters).getByRole('button', { name: /^音频/u }));
+  expect(within(typeFilters).getByRole('button', { name: /^音频/u }).getAttribute('aria-pressed')).toBe('true');
+  expect(optionNames()).toEqual(['选择素材 Ambient bed']);
+
+  fireEvent.click(within(typeFilters).getByRole('button', { name: /^全部/u }));
+  fireEvent.click(screen.getByRole('button', { name: '分组与排序' }));
+  fireEvent.change(screen.getByRole('combobox', { name: '素材排序' }), { target: { value: 'name' } });
+  expect(optionNames()).toEqual(['选择素材 Ambient bed', '选择素材 Reusable source']);
+
+  fireEvent.click(screen.getByRole('option', { name: '选择素材 Reusable source' }));
+  fireEvent.change(screen.getByRole('combobox', { name: '素材分组方式' }), { target: { value: 'kind' } });
+  expect(within(screen.getByRole('group', { name: '视频' })).getByRole('option', { name: '选择素材 Reusable source' }).getAttribute('aria-selected')).toBe('true');
+  expect(within(screen.getByRole('group', { name: '音频' })).getByRole('option', { name: '选择素材 Ambient bed' })).toBeTruthy();
+  expect(screen.getByRole('option', { name: '选择素材 Reusable source' }).draggable).toBe(true);
+});
+
+it('shows a filtered empty state that clears the quick type filter', () => {
+  renderInteractive(<WorkspaceHarness {...panelProps({ assets: [ASSET] })} />);
+  fireEvent.click(screen.getByRole('button', { name: /^图片/u }));
+  expect(screen.queryByRole('option', { name: '选择素材 Reusable source' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: '清空筛选' }));
+  expect(screen.getByRole('option', { name: '选择素材 Reusable source' })).toBeTruthy();
+});
+
+it('hover-scrubs real video thumbnails in the icon view and clears the scrub on leave', () => {
+  renderInteractive(<WorkspaceHarness {...panelProps({ assets: [ASSET] })} />);
+  fireEvent.click(screen.getByRole('radio', { name: '图标视图' }));
+  const option = screen.getByRole('option', { name: '选择素材 Reusable source' });
+  const scrub = option.querySelector<HTMLElement>('[data-media-hover-scrub]')!;
+  expect(scrub).not.toBeNull();
+  const restingSrc = option.querySelector('img')!.getAttribute('src');
+  vi.spyOn(scrub, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 100, height: 56, right: 100, bottom: 56, x: 0, y: 0, toJSON: () => ({}) });
+  fireEvent.pointerMove(scrub, { clientX: 60 });
+  expect(option.querySelector('[data-media-scrub-progress]')).not.toBeNull();
+  expect(option.querySelector('img')!.getAttribute('src')).not.toBe(restingSrc);
+  fireEvent.pointerLeave(scrub);
+  expect(option.querySelector('[data-media-scrub-progress]')).toBeNull();
+  expect(option.querySelector('img')!.getAttribute('src')).toBe(restingSrc);
+});
+
 function storyTrack(clips: TimelineClip[]): TimelineTrack {
   return {
     id: 'story', name: 'Story', kind: 'video', order: 0,
@@ -234,7 +332,7 @@ function panelProps(overrides: Partial<HarnessProps>): HarnessProps {
     matchedSourceFrame: null, pending: false, readOnly: false, busy: false,
     canEditAsset: () => true, sourcePatchTargets: () => ({video: 'Story', audio: 'Story'}),
     importAvailable: true, relinkAvailable: true, importing: false,
-    onCreateFromDemo: vi.fn(), onSelectTimelineClip: vi.fn(), onRequestRecording: vi.fn(),
+    onCreateFromDemo: vi.fn(), onSelectTimelineClip: vi.fn(),
     onImport: vi.fn(), onInsert: vi.fn(), onOverwrite: vi.fn(), canReplace: () => true,
     onReplace: vi.fn(), onRelink: vi.fn(), onDelete: vi.fn(), onReplaceAssetMarkers: vi.fn(),
     proxiesEnabled: false, generatingProxyAssetId: null, proxyCleanupBusy: false,

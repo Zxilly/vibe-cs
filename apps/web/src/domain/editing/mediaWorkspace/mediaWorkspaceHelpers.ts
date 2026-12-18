@@ -65,7 +65,7 @@ export function projectMediaItems(
       return {
         key: `clip:${clip.id}`,
         name: clip.name,
-        durationSeconds: sourceAsset === null
+        durationSeconds: clip.capture_intent !== null ? clip.placement.duration : sourceAsset === null
           ? clip.material.kind === 'planned' ? clip.placement.duration : clip.material.media_duration_seconds
           : mediaAssetEditDuration(sourceAsset),
         kind: track.kind === 'audio' ? 'audio' : 'video',
@@ -97,6 +97,16 @@ export function projectMediaItems(
       sourceAsset: asset,
     }));
   return [...timelineItems, ...importedItems];
+}
+
+/** A Demo clip is a timeline clip planned from a Demo capture intent, whether still unrecorded or already cached as a take. */
+export function isDemoClipItem(item: ProjectMediaItem): boolean {
+  return item.timelineClip?.capture_intent != null;
+}
+
+/** Unrecorded timeline clips have no source media; their 3D rehearsal plays in the Program Monitor instead of the source monitor. */
+export function previewsInProgram(item: ProjectMediaItem): boolean {
+  return item.state === 'planned' && item.timelineClip !== null;
 }
 
 export function formatDuration(seconds: number | null): string {

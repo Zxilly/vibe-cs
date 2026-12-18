@@ -7,6 +7,7 @@ import {
   CircleDashed,
   FileAudio2,
   Link2,
+  MonitorPlay,
   Pause,
   Play,
 } from 'lucide-react';
@@ -17,12 +18,12 @@ import { useNativeShell } from '../../../data/nativeShell';
 import { Drawer, Tooltip } from '../../../design/feedback';
 import { Button, cn } from '../../../design/primitives';
 import { DEFAULT_TIMELINE_MARKER_COLOR } from '../../../design/timeline';
-import type { EditorMarker, MediaAsset } from '../../../shared/desktop/dto';
+import type { EditorMarker, MediaAsset, TimelineClip } from '../../../shared/desktop/dto';
 import { MarkerEditorFields, normalizeEditorMarker } from '../MarkerEditorFields';
 import { formatDuration, formatSourceTime } from './mediaWorkspaceHelpers';
 import type { ProjectMediaItem, ProjectSourceRange } from './types';
 
-export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, busy, onSourceTimeChange, onSourceRangeChange, onReplaceAssetMarkers }: {
+export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, readOnly, busy, onSourceTimeChange, onSourceRangeChange, onReplaceAssetMarkers, onPreviewInProgram }: {
   readonly active: boolean;
   readonly item: ProjectMediaItem | null;
   readonly fps: number;
@@ -33,6 +34,7 @@ export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, read
   readonly onSourceTimeChange: (seconds: number) => void;
   readonly onSourceRangeChange: (range: ProjectSourceRange) => void;
   readonly onReplaceAssetMarkers: (asset: MediaAsset, markers: readonly EditorMarker[]) => void;
+  readonly onPreviewInProgram: (clip: TimelineClip) => void;
 }) {
   const shell = useNativeShell();
   const [mountedAssets, setMountedAssets] = useState<readonly {
@@ -164,7 +166,7 @@ export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, read
     : item.sourceAsset?.metadata_status.status === 'unavailable'
       ? t`源文件不可用，重新定位后才能播放`
       : item.state === 'planned'
-        ? t`未录制，暂不能播放`
+        ? t`3D 预演在节目监视器中播放`
         : item.isStillImage
           ? t`静态图片没有可播放的画面`
           : previewAssetId === null
@@ -271,7 +273,13 @@ export function SourceMonitor({ active, item, fps, sourceTime, sourceRange, read
             </div>
           ) : item.state === 'planned' ? (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-1 bg-media px-2 pt-6 text-center text-xs text-on-media-muted">
-              <span className="inline-flex items-center gap-1.5"><CircleDashed className="size-4" strokeWidth={1.2} aria-hidden="true" /><Trans>未录制</Trans></span>
+              <span className="inline-flex items-center gap-1.5"><CircleDashed className="size-4" strokeWidth={1.2} aria-hidden="true" /><Trans>3D 预演</Trans></span>
+              {item.timelineClip === null ? null : (
+                <Button variant="media" size="xs" onClick={() => { if (item.timelineClip !== null) onPreviewInProgram(item.timelineClip); }}>
+                  <MonitorPlay className="size-3.5" aria-hidden="true" />
+                  <Trans>在节目监视器预览</Trans>
+                </Button>
+              )}
             </div>
           ) : item.kind === 'audio' ? (
             <div className="pointer-events-none absolute inset-0 grid place-items-center bg-media text-on-media-muted">

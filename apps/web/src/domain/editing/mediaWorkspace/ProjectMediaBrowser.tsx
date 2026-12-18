@@ -1,5 +1,6 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { useMemo, useState } from 'react';
 import {
   Ellipsis,
   FileVideo2,
@@ -8,11 +9,12 @@ import {
   List,
   MonitorPlay,
   Search,
+  SlidersHorizontal,
 } from 'lucide-react';
 
 import { Empty } from '../../../design/data';
 import { OverflowMenu, type OverflowMenuItem } from '../../../design/layout';
-import { Button, Input, NativeSelect, Seg } from '../../../design/primitives';
+import { Button, Input, NativeSelect, Seg, cn } from '../../../design/primitives';
 import type { MediaAsset } from '../../../shared/desktop/dto';
 import {
   isStillImageMediaAsset,
@@ -20,6 +22,16 @@ import {
   projectMediaAssetKind,
 } from '../mediaDrag';
 import { MediaItemSection, ProjectMediaSkeleton } from './ProjectMediaListSection';
+import { isDemoClipItem, previewsInProgram } from './mediaWorkspaceHelpers';
+import {
+  MEDIA_KIND_FILTERS,
+  groupMediaItemsByKind,
+  mediaKindCounts,
+  organizeMediaItems,
+  type MediaGroupBy,
+  type MediaKindFilter,
+  type MediaSortKey,
+} from './mediaLibraryOrganize';
 import type {
   MediaStateFilter,
   ProjectMediaItem,
@@ -27,6 +39,19 @@ import type {
   ProjectSourcePatch,
   ProjectSourceRange,
 } from './types';
+
+function mediaKindLabel(kind: MediaKindFilter): string {
+  switch (kind) {
+    case 'all':
+      return t`全部`;
+    case 'video':
+      return t`视频`;
+    case 'audio':
+      return t`音频`;
+    case 'image':
+      return t`图片`;
+  }
+}
 
 export function ProjectMediaBrowser({
   query,
@@ -47,9 +72,6 @@ export function ProjectMediaBrowser({
   selected,
   selectedKey,
   filtered,
-  plannedItems,
-  recordedItems,
-  importedItems,
   repeatedNames,
   automateAssets,
   sourcePatches,
@@ -61,7 +83,6 @@ export function ProjectMediaBrowser({
   onShowSource,
   onCreateFromDemo,
   onSelectTimelineClip,
-  onRequestRecording,
   onImport,
   onInsert,
   onOverwrite,
@@ -91,9 +112,6 @@ export function ProjectMediaBrowser({
   readonly selected: ProjectMediaItem | null;
   readonly selectedKey: string | null;
   readonly filtered: readonly ProjectMediaItem[];
-  readonly plannedItems: readonly ProjectMediaItem[];
-  readonly recordedItems: readonly ProjectMediaItem[];
-  readonly importedItems: readonly ProjectMediaItem[];
   readonly repeatedNames: ReadonlySet<string>;
   readonly automateAssets: readonly MediaAsset[];
   readonly sourcePatches: Readonly<Record<string, ProjectSourcePatch>>;
@@ -105,7 +123,7 @@ export function ProjectMediaBrowser({
   readonly onShowSource: () => void;
   readonly onCreateFromDemo: () => void;
   readonly onSelectTimelineClip: (clipId: string, startSeconds: number) => void;
-  readonly onRequestRecording: (clipId: string) => void;
+
   readonly onImport: () => void;
   readonly onInsert: (asset: MediaAsset, sourceRange: ProjectSourceRange, sourcePatch: ProjectSourcePatch) => void;
   readonly onOverwrite: (asset: MediaAsset, sourceRange: ProjectSourceRange, sourcePatch: ProjectSourcePatch) => void;
@@ -117,6 +135,29 @@ export function ProjectMediaBrowser({
   readonly onOpenAutomate: () => void;
   readonly onOpenMulticam: () => void;
 }) {
+  const [optionsOpen, setOptionsOpen] = useState(false);
+  const [kindFilter, setKindFilter] = useState<MediaKindFilter>('all');
+  const [sortKey, setSortKey] = useState<MediaSortKey>('project');
+  const [groupBy, setGroupBy] = useState<MediaGroupBy>('state');
+  const kindCounts = useMemo(() => mediaKindCounts(filtered), [filtered]);
+  const organized = useMemo(() => organizeMediaItems(filtered, kindFilter, sortKey), [filtered, kindFilter, sortKey]);
+  const groups = groupBy === 'kind'
+    ? groupMediaItemsByKind(organized).map(({ kind, items }) => ({
+        label: mediaKindLabel(kind), tone: kind === 'audio' ? 'ok' as const : 'accent' as const, items,
+      }))
+    : [
+        { label: t`Demo 片段`, tone: 'warn', items: organized.filter(isDemoClipItem) },
+        { label: t`时间线片段`, tone: 'ok', items: organized.filter((item) => item.timelineClip !== null && !isDemoClipItem(item)) },
+        { label: t`导入素材`, tone: 'accent', items: organized.filter((item) => item.timelineClip === null) },
+      ] as const;
+  const noActiveFilters = normalizedQuery === '' && stateFilter === 'all' && kindFilter === 'all';
+  const selectItem = (item: ProjectMediaItem) => {
+    onSelectKey(item.key);
+    if (item.timelineClip !== null) {
+      onSelectTimelineClip(item.timelineClip.id, item.timelineClip.placement.start);
+    }
+  };
+
   const buildItemActions = (item: ProjectMediaItem): readonly OverflowMenuItem[] => {
     const asset = item.sourceAsset;
     const itemsList: OverflowMenuItem[] = [
@@ -132,14 +173,15 @@ export function ProjectMediaBrowser({
         },
       },
     ];
-    if ((item.state === 'planned' || item.state === 'stale') && item.timelineClip !== null) {
-      const clipId = item.timelineClip.id;
+    if (previewsInProgram(item) && item.timelineClip !== null) {
+      const clip = item.timelineClip;
       itemsList.push({
-        id: 'record',
-        label: t`录制此片段`,
-        disabled: readOnly || busy,
-        disabledReason: readOnly ? t`Agent 正在编辑` : busy ? t`请稍候` : undefined,
-        onSelect: () => onRequestRecording(clipId),
+        id: 'preview-program',
+        label: t`在节目监视器预览`,
+        onSelect: () => {
+          onSelectKey(item.key);
+          onSelectTimelineClip(clip.id, clip.placement.start);
+        },
       });
     }
     if (asset !== null) {
@@ -349,69 +391,96 @@ export function ProjectMediaBrowser({
           <option value="all">{t`全部状态`}</option>
           <option value="planned">{t`未录制`}</option>
           <option value="recorded">{t`已录制`}</option>
-          <option value="imported">{t`导入素材`}</option>
+          <option value="used">{t`已用`}</option>
+          <option value="imported">{t`未使用`}</option>
         </NativeSelect>
       </div>
 
+      <div
+        data-project-media-quick-filters
+        className="flex min-w-0 flex-none flex-wrap items-center gap-1 border-b border-divider bg-bg px-2 py-1.5"
+      >
+        <div role="group" aria-label={t`按类型筛选素材`} className="flex min-w-0 flex-1 items-center gap-0.5">
+          {MEDIA_KIND_FILTERS.map((kind) => (
+            <Button
+              key={kind}
+              size="xs"
+              variant="ghost"
+              aria-pressed={kindFilter === kind}
+              data-media-kind-filter={kind}
+              className={cn(
+                'min-w-0 flex-1 gap-1 rounded-md border-0 px-0.5 text-xs font-medium',
+                kindFilter === kind
+                  ? 'bg-accent-100 text-accent-900 hover:not-disabled:bg-accent-100'
+                  : 'border-divider text-neutral-600 hover:not-disabled:text-text',
+              )}
+              onClick={() => setKindFilter(kind)}
+            >
+              <span>{mediaKindLabel(kind)}</span>
+              <span className="hidden font-mono text-xs tabular-nums opacity-70 @min-[268px]:inline">{kindCounts[kind]}</span>
+            </Button>
+          ))}
+        </div>
+        <Button variant="ghost" size="xs" icon aria-expanded={optionsOpen} aria-label={t`分组与排序`} title={t`分组与排序`}
+          className={cn('size-6 flex-none rounded-sm', (optionsOpen || sortKey !== 'project' || groupBy !== 'state') && 'bg-accent-100 text-accent-700')}
+          onClick={() => setOptionsOpen((open) => !open)}>
+          <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+        </Button>
+        {optionsOpen && <div className="grid w-full grid-cols-2 gap-1">
+          <NativeSelect
+            size="sm"
+            value={groupBy}
+            aria-label={t`素材分组方式`}
+            onChange={(event) => setGroupBy(event.currentTarget.value as MediaGroupBy)}
+          >
+            <option value="state">{t`按状态分组`}</option>
+            <option value="kind">{t`按类型分组`}</option>
+          </NativeSelect>
+          <NativeSelect
+            size="sm"
+            value={sortKey}
+            aria-label={t`素材排序`}
+            onChange={(event) => setSortKey(event.currentTarget.value as MediaSortKey)}
+          >
+            <option value="project">{t`项目顺序`}</option>
+            <option value="name">{t`按名称`}</option>
+            <option value="duration">{t`按时长`}</option>
+            <option value="usage">{t`已用优先`}</option>
+          </NativeSelect>
+        </div>}
+      </div>
+
       <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" aria-live="polite" data-project-media-list>
-        {pending ? <ProjectMediaSkeleton view={view} /> : filtered.length > 0 ? (
+        {pending ? <ProjectMediaSkeleton view={view} /> : organized.length > 0 ? (
           <div role="listbox" aria-label={t`项目素材列表`}>
-            <MediaItemSection
-              label={t`未录制`}
-              tone="warn"
-              items={plannedItems}
-              view={view}
-              selectedKey={selectedKey}
-              repeatedNames={repeatedNames}
-              getItemActions={buildItemActions}
-              onSelect={(item) => {
-                onSelectKey(item.key);
-                if (item.timelineClip !== null) {
-                  onSelectTimelineClip(item.timelineClip.id, item.timelineClip.placement.start);
-                }
-              }}
-            />
-            <MediaItemSection
-              label={t`已录制`}
-              tone="ok"
-              items={recordedItems}
-              view={view}
-              selectedKey={selectedKey}
-              repeatedNames={repeatedNames}
-              getItemActions={buildItemActions}
-              onSelect={(item) => {
-                onSelectKey(item.key);
-                if (item.timelineClip !== null) {
-                  onSelectTimelineClip(item.timelineClip.id, item.timelineClip.placement.start);
-                }
-              }}
-            />
-            <MediaItemSection
-              label={t`导入素材`}
-              tone="accent"
-              items={importedItems}
-              view={view}
-              selectedKey={selectedKey}
-              repeatedNames={repeatedNames}
-              getItemActions={buildItemActions}
-              onSelect={(item) => onSelectKey(item.key)}
-            />
+            {groups.map((group) => (
+              <MediaItemSection
+                key={group.label}
+                {...group}
+                view={view}
+                selectedKey={selectedKey}
+                repeatedNames={repeatedNames}
+                getItemActions={buildItemActions}
+                onSelect={selectItem}
+              />
+            ))}
           </div>
         ) : (
           <Empty
             headingLevel={2}
             className="m-3 min-h-40 min-w-0 p-3"
-            title={normalizedQuery === '' && stateFilter === 'all' ? <Trans>项目还没有素材</Trans> : <Trans>没有匹配的素材</Trans>}
-            description={normalizedQuery === '' && stateFilter === 'all'
+            title={noActiveFilters ? <Trans>项目还没有素材</Trans> : <Trans>没有匹配的素材</Trans>}
+            description={noActiveFilters
               ? <Trans>时间线上未录制的片段、已录制的片段和导入素材都会显示在这里。</Trans>
               : <Trans>调整搜索词或素材状态筛选。</Trans>}
-            actions={normalizedQuery !== '' || stateFilter !== 'all' ? (
+            actions={!noActiveFilters ? (
               <Button
                 size="sm"
                 variant="secondary"
                 onClick={() => {
                   onQueryChange('');
                   onStateFilterChange('all');
+                  setKindFilter('all');
                 }}
               >
                 <Trans>清空筛选</Trans>

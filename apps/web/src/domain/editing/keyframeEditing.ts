@@ -140,20 +140,14 @@ export function evaluateEditorKeyframes(
   if (time >= last.time) return last.value;
   for (let index = 1; index < points.length; index += 1) {
     const right = points[index]!;
-    if (time > right.time) continue;
+    // The export expression uses a half-open interval, including for a held value.
+    if (time >= right.time) continue;
     const left = points[index - 1]!;
     const duration = right.time - left.time;
     const progress = (time - left.time) / duration;
     if (left.interpolation === 'hold') return left.value;
     if (left.interpolation === 'linear') return left.value + (right.value - left.value) * progress;
-    const slope = (right.value - left.value) / duration;
-    const [outTangent, inTangent] = left.interpolation === 'bezier'
-      ? [left.out_tangent, right.in_tangent]
-      : left.interpolation === 'ease_in'
-        ? [0, slope]
-        : left.interpolation === 'ease_out'
-          ? [slope, 0]
-          : [0, 0];
+    const { out: outTangent, in: inTangent } = effectiveSegmentTangents({ left, right });
     const p2 = progress * progress;
     const p3 = p2 * progress;
     return (2 * p3 - 3 * p2 + 1) * left.value
@@ -162,4 +156,102 @@ export function evaluateEditorKeyframes(
       + (p3 - p2) * duration * inTangent;
   }
   return last.value;
+}
+
+/** Normalized cubic Bezier view of one Hermite keyframe segment. Control x is fixed at 1/3 and 2/3. */
+export interface KeyframeSegmentHandles {
+  readonly p1y: number;
+  readonly p2y: number;
+}
+
+export interface KeyframeSegment {
+  readonly left: EditorKeyframe;
+  readonly right: EditorKeyframe;
+}
+
+export function keyframeSegmentStartingAt(
+  keyframes: readonly EditorKeyframe[],
+  keyframeId: string,
+): KeyframeSegment | null {
+  const left = keyframes.find((keyframe) => keyframe.id === keyframeId);
+  if (left === undefined) return null;
+  const right = keyframes
+    .filter((keyframe) => keyframe.property === left.property && keyframe.time > left.time)
+    .toSorted((a, b) => a.time - b.time)[0];
+  return right === undefined ? null : { left, right };
+}
+
+function segmentValueScale(segment: KeyframeSegment): number {
+  const delta = segment.right.value - segment.left.value;
+  return Math.abs(delta) > 1e-9 ? delta : 1;
+}
+
+/** Tangents (value per second) the runtime uses for this segment, per `evaluateEditorKeyframes`. */
+function effectiveSegmentTangents(segment: KeyframeSegment): { readonly out: number; readonly in: number } {
+  const { left, right } = segment;
+  const duration = right.time - left.time;
+  const slope = duration > 0 ? (right.value - left.value) / duration : 0;
+  switch (left.interpolation) {
+    case 'bezier': return { out: left.out_tangent, in: right.in_tangent };
+    case 'ease_in': return { out: 0, in: slope };
+    case 'ease_out': return { out: slope, in: 0 };
+    case 'linear': return { out: slope, in: slope };
+    default: return { out: 0, in: 0 };
+  }
+}
+
+/** Hermite tangents -> normalized Bezier handles (P1 = v0 + d*m0/3, P2 = v1 - d*m1/3). */
+export function segmentHandles(segment: KeyframeSegment): KeyframeSegmentHandles {
+  const duration = segment.right.time - segment.left.time;
+  const scale = segmentValueScale(segment);
+  const delta = segment.right.value - segment.left.value;
+  const tangents = effectiveSegmentTangents(segment);
+  return {
+    p1y: (duration * tangents.out) / 3 / scale,
+    p2y: (delta - (duration * tangents.in) / 3) / scale,
+  };
+}
+
+/** Normalized Bezier handles -> Hermite tangents in value per second. */
+export function segmentTangentsFromHandles(
+  segment: KeyframeSegment,
+  handles: KeyframeSegmentHandles,
+): { readonly out_tangent: number; readonly in_tangent: number } {
+  const duration = Math.max(1e-9, segment.right.time - segment.left.time);
+  const scale = segmentValueScale(segment);
+  const delta = segment.right.value - segment.left.value;
+  return {
+    out_tangent: (3 * handles.p1y * scale) / duration,
+    in_tangent: (3 * (delta - handles.p2y * scale)) / duration,
+  };
+}
+
+/** One canonical edit: the left keyframe becomes `bezier` and owns the segment's tangents. */
+export function applySegmentHandles(
+  clip: TimelineClip,
+  segment: KeyframeSegment,
+  handles: KeyframeSegmentHandles,
+): TimelineClip {
+  const tangents = segmentTangentsFromHandles(segment, handles);
+  return {
+    ...clip,
+    keyframes: clip.keyframes.map((keyframe) => {
+      if (keyframe.id === segment.left.id) {
+        return { ...keyframe, interpolation: 'bezier' as const, out_tangent: tangents.out_tangent };
+      }
+      if (keyframe.id === segment.right.id) return { ...keyframe, in_tangent: tangents.in_tangent };
+      return keyframe;
+    }),
+  };
+}
+
+export function applySegmentInterpolation(
+  clip: TimelineClip,
+  keyframeId: string,
+  interpolation: EditorKeyframe['interpolation'],
+): TimelineClip {
+  return {
+    ...clip,
+    keyframes: clip.keyframes.map((keyframe) => keyframe.id === keyframeId ? { ...keyframe, interpolation } : keyframe),
+  };
 }

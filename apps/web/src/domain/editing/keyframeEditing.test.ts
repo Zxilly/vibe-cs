@@ -11,6 +11,12 @@ import {
   setClipTransformAtTime,
   setClipVolumeAtTime,
   upsertClipKeyframe,
+  applySegmentHandles,
+  applySegmentInterpolation,
+  evaluateEditorKeyframes,
+  keyframeSegmentStartingAt,
+  segmentHandles,
+  segmentTangentsFromHandles,
 } from './keyframeEditing';
 
 const CLIP: TimelineClip = {
@@ -135,5 +141,73 @@ describe('canonical clip keyframe editing', () => {
       { id: 'pan-0', time: 0, property: 'pan', value: 0, interpolation: 'linear' as const, in_tangent: 0, out_tangent: 0  },
       { id: 'pan-1', time: 1, property: 'pan', value: 0.75, interpolation: 'linear' as const, in_tangent: 0, out_tangent: 0  },
     ]);
+  });
+});
+
+describe('keyframe segment bezier curve', () => {
+  const kf = (id: string, time: number, value: number, interpolation: 'linear' | 'bezier' | 'ease_in' | 'ease_out' | 'ease_in_out' | 'hold' = 'linear', out_tangent = 0, in_tangent = 0) => ({
+    id, time, property: 'x' as const, value, interpolation, out_tangent, in_tangent,
+  });
+  const clipWith = (keyframes: TimelineClip['keyframes']): TimelineClip => ({ ...CLIP, keyframes });
+
+  it('steps a hold on the exact interior keyframe, as in export', () => {
+    const keys = [kf('a', 0, 1, 'hold'), kf('b', 1, 2, 'hold'), kf('c', 2, 3)];
+    expect(evaluateEditorKeyframes(keys, 'x', 0.999, 0)).toBe(1);
+    expect(evaluateEditorKeyframes(keys, 'x', 1, 0)).toBe(2);
+    expect(evaluateEditorKeyframes(keys, 'x', 2, 0)).toBe(3);
+  });
+
+  it('finds the next keyframe of the same property as the segment end', () => {
+    const keyframes = [kf('a', 0, 0), { ...kf('o', 1, 5), property: 'y' as const }, kf('b', 2, 10)];
+    expect(keyframeSegmentStartingAt(keyframes, 'a')?.right.id).toBe('b');
+    expect(keyframeSegmentStartingAt(keyframes, 'b')).toBeNull();
+  });
+
+  it('maps runtime presets to the equivalent bezier handles without changing the curve', () => {
+    for (const interpolation of ['linear', 'ease_in', 'ease_out', 'ease_in_out'] as const) {
+      const segment = { left: kf('a', 0, 2, interpolation), right: kf('b', 2, 12) };
+      const handles = segmentHandles(segment);
+      const asBezier = applySegmentHandles(clipWith([segment.left, segment.right]), segment, handles);
+      for (const time of [0.25, 0.5, 1, 1.5, 1.9]) {
+        expect(evaluateEditorKeyframes(asBezier.keyframes, 'x', time, 0))
+          .toBeCloseTo(evaluateEditorKeyframes([segment.left, segment.right], 'x', time, 0), 9);
+      }
+    }
+    const linear = segmentHandles({ left: kf('a', 0, 0, 'linear'), right: kf('b', 1, 1) });
+    expect(linear.p1y).toBeCloseTo(1 / 3, 9);
+    expect(linear.p2y).toBeCloseTo(2 / 3, 9);
+    expect(segmentHandles({ left: kf('a', 0, 0, 'ease_in_out'), right: kf('b', 1, 1) })).toEqual({ p1y: 0, p2y: 1 });
+  });
+
+  it('round-trips handles and tangents, including flat segments', () => {
+    const segment = { left: kf('a', 1, 4, 'bezier', 3), right: kf('b', 3, -2, 'linear', 0, -1.5) };
+    const handles = segmentHandles(segment);
+    expect(segmentTangentsFromHandles(segment, handles).out_tangent).toBeCloseTo(3, 9);
+    expect(segmentTangentsFromHandles(segment, handles).in_tangent).toBeCloseTo(-1.5, 9);
+    const flat = { left: kf('a', 0, 5, 'bezier', 6), right: kf('b', 1, 5, 'linear', 0) };
+    expect(segmentTangentsFromHandles(flat, segmentHandles(flat)).out_tangent).toBeCloseTo(6, 9);
+  });
+
+  it('commits handles as one canonical bezier edit on the segment keyframes only', () => {
+    const left = kf('a', 0, 0, 'ease_in');
+    const right = kf('b', 2, 10);
+    const other = kf('c', 4, 0);
+    const next = applySegmentHandles(clipWith([left, right, other]), { left, right }, { p1y: 0, p2y: 1.3 });
+    expect(next.keyframes[0]).toMatchObject({ id: 'a', interpolation: 'bezier', out_tangent: 0 });
+    expect(next.keyframes[1]!.in_tangent).toBeCloseTo((3 * (10 - 13)) / 2, 9);
+    expect(next.keyframes[1]!.interpolation).toBe('linear');
+    expect(next.keyframes[2]).toEqual(other);
+    // overshoot: value exceeds the right key inside the segment
+    expect(evaluateEditorKeyframes(next.keyframes, 'x', 1.8, 0)).toBeGreaterThan(10);
+    expect(applySegmentInterpolation(next, 'a', 'hold').keyframes[0]!.interpolation).toBe('hold');
+  });
+
+  it('matches the cubic drawn at every quarter of a descending segment', () => {
+    const segment = { left: kf('a', 1, 4, 'bezier', 3), right: kf('b', 3, -2, 'linear', 0, -1.5) };
+    const { p1y, p2y } = segmentHandles(segment);
+    for (const u of [0, 0.25, 0.5, 0.75, 1]) {
+      const y = 3 * (1 - u) ** 2 * u * p1y + 3 * (1 - u) * u ** 2 * p2y + u ** 3;
+      expect(evaluateEditorKeyframes([segment.left, segment.right], 'x', 1 + 2 * u, 0)).toBeCloseTo(4 - 6 * y, 9);
+    }
   });
 });

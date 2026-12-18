@@ -1,7 +1,9 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { ChevronLeft, ChevronRight, Diamond } from 'lucide-react';
+import { useState } from 'react';
 
+import { formatMillisecondTimecode } from '../../../design/timeline/timeScale';
 import { Button, NativeSelect, cn } from '../../../design/primitives';
 import type {
   EditorKeyframeInterpolation,
@@ -14,12 +16,14 @@ import {
   canAnimateTransformProperty,
   clipKeyframeAtTime,
   evaluateClipKeyframeProperty,
+  applySegmentInterpolation,
   removeClipKeyframe,
   setClipPanAtTime,
   setClipVolumeAtTime,
   upsertClipKeyframe,
 } from '../keyframeEditing';
 import { keyframePropertyLabel } from './clipInspectorHelpers';
+import { KeyframeCurveEditor } from './KeyframeCurveEditor';
 
 export function ClipKeyframesAndTransformSection({
   clip,
@@ -41,7 +45,15 @@ export function ClipKeyframesAndTransformSection({
   readonly commitNumber: (apply: (value: number) => TimelineClip) => (text: string) => CommitResult;
 }) {
   const keyframeTimes = [...new Set(clip.keyframes.map((keyframe) => keyframe.time))].toSorted((left, right) => left - right);
-  const currentFrameKeyframes = clip.keyframes.filter((keyframe) => Math.abs(keyframe.time - localTime) <= 0.5 / fps);
+  const [chosenProperty, chooseProperty] = useState<EditorKeyframeProperty | null>(null);
+  const properties = [...new Set(clip.keyframes.map((point) => point.property))];
+  const activeProperty = chosenProperty && properties.includes(chosenProperty) ? chosenProperty
+    : clip.keyframes.find((point) => Math.abs(point.time - localTime) <= 0.5 / fps)?.property ?? properties[0];
+  const channel = clip.keyframes.filter((point) => point.property === activeProperty).toSorted((a, b) => a.time - b.time);
+  const index = Math.max(0, Math.min(channel.length - 2, channel.findLastIndex((point) => point.time <= localTime + 0.5 / fps)));
+  const keyframe = channel[index];
+  const end = channel[index + 1];
+  const propLabel = keyframe ? keyframePropertyLabel(keyframe.property) : '';
   const previousKeyframeTime = keyframeTimes.toReversed().find((time) => time < localTime - 0.5 / fps);
   const nextKeyframeTime = keyframeTimes.find((time) => time > localTime + 0.5 / fps);
   const visualProperties: Array<{
@@ -118,64 +130,53 @@ export function ClipKeyframesAndTransformSection({
           })}
         </section>
       )}
-      {currentFrameKeyframes.length === 0 ? null : (
-        <section className="mt-4 border-t border-divider pt-3" aria-label={t`关键帧插值`}>
-          <h2 className="mb-2 text-xs font-semibold"><Trans>关键帧插值</Trans></h2>
-          {currentFrameKeyframes.map((keyframe) => {
-            const propLabel = keyframePropertyLabel(keyframe.property);
-            return (
-              <div key={keyframe.id} className="mt-2 grid grid-cols-[minmax(0,1fr)_110px] items-center gap-2 text-xs">
-                <span className="truncate text-xs font-medium">{propLabel}</span>
-                <NativeSelect
-                  size="sm"
-                  aria-label={t`${propLabel} 插值`}
-                  disabled={readOnly}
-                  value={keyframe.interpolation}
-                  onChange={(event) => {
-                    const interpolation = event.currentTarget.value as EditorKeyframeInterpolation;
-                    commit({ ...clip, keyframes: clip.keyframes.map((candidate) => candidate.id === keyframe.id
-                      ? { ...candidate, interpolation }
-                      : candidate) });
-                  }}
-                >
-                  <option value="hold"><Trans>保持</Trans></option>
-                  <option value="linear"><Trans>线性</Trans></option>
-                  <option value="bezier">Bezier</option>
-                  <option value="ease_in">Ease In</option>
-                  <option value="ease_out">Ease Out</option>
-                  <option value="ease_in_out">Ease In/Out</option>
-                </NativeSelect>
-                {keyframe.interpolation !== 'bezier' ? null : (
-                  <div className="col-span-2 grid grid-cols-2 gap-2">
-                    {([
-                      ['in_tangent', t`入切线`],
-                      ['out_tangent', t`出切线`],
-                    ] as const).map(([field, label]) => (
-                      <label key={field} className="flex items-center gap-2">
-                        <span className="flex-1">{label}</span>
-                        <CommitInput
-                          type="number"
-                          step={0.1}
-                          mono
-                          ground="bg"
-                          className="w-20 px-2"
-                          aria-label={t`${propLabel} ${label}`}
-                          disabled={readOnly}
-                          value={keyframe[field]}
-                          onCommit={commitNumber((value) => ({
-                            ...clip,
-                            keyframes: clip.keyframes.map((candidate) => candidate.id === keyframe.id
-                              ? { ...candidate, [field]: value }
-                              : candidate),
-                          }))}
-                        />
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-            );
-          })}
+      {keyframe && (
+        <section className="mt-3 border-t border-divider pt-3" aria-label={t`关键帧插值`}>
+          <div className="mb-2 flex items-center justify-between gap-1">
+            <h2 className="text-xs font-semibold"><Trans>关键帧插值</Trans></h2>
+            <span className="font-mono text-xs text-neutral-500">
+              {keyframe.value.toFixed(2)}{end && ` → ${end.value.toFixed(2)}`}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 items-center gap-1.5 text-xs">
+            <NativeSelect size="sm" aria-label={t`曲线属性`} value={keyframe.property}
+              onChange={(event) => chooseProperty(event.currentTarget.value as EditorKeyframeProperty)}>
+              {properties.map((property) => <option key={property} value={property}>{keyframePropertyLabel(property)}</option>)}
+            </NativeSelect>
+            <NativeSelect size="sm" aria-label={t`${propLabel} 插值`} disabled={readOnly} value={keyframe.interpolation}
+              onChange={(event) => commit(applySegmentInterpolation(clip, keyframe.id, event.currentTarget.value as EditorKeyframeInterpolation))}>
+              <option value="hold"><Trans>保持</Trans></option>
+              <option value="linear"><Trans>线性</Trans></option>
+              <option value="bezier">Bézier</option>
+              <option value="ease_in"><Trans>缓入</Trans></option>
+              <option value="ease_out"><Trans>缓出</Trans></option>
+              <option value="ease_in_out"><Trans>缓入缓出</Trans></option>
+            </NativeSelect>
+            {[keyframe, end].map((point) => point && (
+              <Button key={point.id} variant="ghost" size="xs" className="px-0 font-mono text-xs text-neutral-600"
+                onClick={() => onSeek(clip.placement.start + point.time)}>
+                {point === keyframe && <ChevronLeft className="size-3" />}
+                {formatMillisecondTimecode(point.time)}
+                {point === end && <ChevronRight className="size-3" />}
+              </Button>
+            ))}
+            <KeyframeCurveEditor clip={clip} keyframe={keyframe} localTime={localTime} readOnly={readOnly} commit={commit} />
+            {keyframe.interpolation === 'bezier' && end && ([
+              [keyframe, 'out_tangent', t`出切线`],
+              [end, 'in_tangent', t`入切线`],
+            ] as const).map(([point, field, label]) => (
+              <label key={field} className="flex min-w-0 flex-col gap-1">
+                {label}
+                <CommitInput type="number" step={0.1} mono className="px-2" aria-label={t`${propLabel} ${label}`}
+                  disabled={readOnly} value={Number(point[field].toFixed(6))}
+                  onCommit={commitNumber((value) => ({
+                    ...clip,
+                    keyframes: clip.keyframes.map((candidate) => candidate.id === point.id ? { ...candidate, [field]: value } : candidate),
+                  }))}
+                />
+              </label>
+            ))}
+          </div>
         </section>
       )}
       {visualProperties.length === 0 ? null : (

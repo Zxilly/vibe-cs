@@ -1,5 +1,6 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { useState } from 'react';
 import { CircleDashed, Ellipsis, FileAudio2, FileVideo2, Gauge } from 'lucide-react';
 
 import { mediaAssetThumbnailPath } from '../../../data/mediaAssets';
@@ -22,6 +23,7 @@ import {
   mediaStateDotClass,
   stateLabel,
 } from './mediaWorkspaceHelpers';
+import { hoverScrubTime } from './mediaLibraryOrganize';
 import type { ProjectMediaItem, ProjectMediaView } from './types';
 
 export function ProjectMediaSkeleton({ view }: { readonly view: ProjectMediaView }) {
@@ -80,7 +82,6 @@ export function MediaItemSection({
   readonly getItemActions: (item: ProjectMediaItem) => readonly OverflowMenuItem[];
   readonly onSelect: (item: ProjectMediaItem) => void;
 }) {
-  const shell = useNativeShell();
   if (items.length === 0) return null;
   const headerDotClass = tone === 'ok' ? 'bg-ok' : tone === 'accent' ? 'bg-accent-500' : 'bg-warn';
   return (
@@ -98,7 +99,7 @@ export function MediaItemSection({
       </header>
       <div
         role="presentation"
-        className={view === 'icon' ? 'grid grid-cols-1 gap-2 p-2.5 @min-[240px]:grid-cols-2' : 'divide-y divide-divider/60'}
+        className={view === 'icon' ? 'grid grid-cols-1 gap-1 p-1.5 @min-[224px]:grid-cols-2 @min-[280px]:gap-2 @min-[280px]:p-2.5' : 'divide-y divide-divider/60'}
         data-project-media-view={view}
       >
         {items.map((item) => {
@@ -107,15 +108,8 @@ export function MediaItemSection({
           const sourceDetail = isRepeated ? mediaSourceDetail(item) : null;
           const disambiguator = isRepeated ? compactMediaDisambiguator(item) : null;
           const description = sourceDetail === null ? stateLabel(item.state) : `${sourceDetail} · ${stateLabel(item.state)}`;
-          const Icon = view === 'icon' && (item.state === 'planned' || item.state === 'stale')
-            ? CircleDashed
-            : item.kind === 'audio' ? FileAudio2 : FileVideo2;
           const draggableAsset = item.sourceAsset?.metadata_status.status === 'ready'
             ? item.sourceAsset
-            : null;
-          const sourceTime = item.timelineClip?.placement.source_in ?? 0;
-          const thumbnail = item.kind === 'video' && item.previewAssetId !== null
-            ? shell.mediaSrc(mediaAssetThumbnailPath(item.previewAssetId, sourceTime))
             : null;
           const actions = getItemActions(item);
           const mediaRow = (
@@ -131,8 +125,8 @@ export function MediaItemSection({
                 className={cn(
                   'h-auto min-w-0 justify-start border-0 text-left font-normal text-inherit hover:not-disabled:bg-transparent active:not-disabled:bg-transparent outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent-500',
                   view === 'icon'
-                    ? 'block w-full rounded-none p-2'
-                    : 'grid h-full min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2 rounded-none pl-2.5 pr-1.5 py-1',
+                    ? 'block w-full rounded-none p-1 @min-[280px]:p-2'
+                    : 'grid h-full min-w-0 flex-1 grid-cols-[auto_minmax(0,1fr)] @min-[290px]:grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-2.5 rounded-none pl-2 pr-1.5 py-1.5',
                   draggableAsset !== null && item.durationSeconds !== null && item.durationSeconds > 0
                     ? 'cursor-grab active:cursor-grabbing'
                     : 'cursor-default',
@@ -148,44 +142,8 @@ export function MediaItemSection({
                 }}
                 onDragEnd={clearProjectMediaDrag}
               >
-                {view === 'icon' ? (
-                  <span className="relative mb-1.5 grid aspect-video w-full place-items-center overflow-hidden rounded-sm bg-media text-on-media-muted">
-                    {thumbnail === null ? (
-                      <Icon className="size-6" aria-hidden="true" />
-                    ) : (
-                      <>
-                        <Icon className="absolute size-6" aria-hidden="true" />
-                        <img
-                          className="relative size-full object-cover"
-                          src={thumbnail}
-                          alt=""
-                          loading="lazy"
-                          decoding="async"
-                          draggable={false}
-                          aria-hidden="true"
-                          onLoad={(event) => { event.currentTarget.style.visibility = 'visible'; }}
-                          onError={(event) => { event.currentTarget.style.visibility = 'hidden'; }}
-                        />
-                      </>
-                    )}
-                    <span className={cn('absolute left-1.5 top-1.5 size-2 rounded-full ring-2 ring-media/80', mediaStateDotClass(item.state))} aria-hidden="true" />
-                    <span className="absolute bottom-1 right-1 rounded-sm bg-media/85 px-1.5 py-0.5 font-mono text-[11px] leading-none tabular-nums text-on-media">
-                      {formatDuration(item.durationSeconds)}
-                    </span>
-                  </span>
-                ) : (
-                  <span className="flex flex-none items-center gap-1.5">
-                    <span
-                      data-media-state-dot={item.state}
-                      className={cn('size-1.5 flex-none rounded-full', mediaStateDotClass(item.state))}
-                      aria-hidden="true"
-                    />
-                    <span className={cn('grid size-4 place-items-center', selected ? 'text-accent-700' : 'text-neutral-500')}>
-                      <Icon className="size-3.5" aria-hidden="true" />
-                    </span>
-                  </span>
-                )}
-                <span className={cn('min-w-0', view === 'list' && 'flex items-baseline gap-1.5')}>
+                <MediaThumbnail item={item} view={view} />
+                <span className={cn('min-w-0', view === 'list' && 'grid')}>
                   <span
                     className={cn(
                       'block truncate text-sm leading-5',
@@ -200,7 +158,7 @@ export function MediaItemSection({
                       data-media-disambiguator
                       className={cn(
                         'font-mono text-xs tabular-nums text-neutral-500',
-                        view === 'list' ? 'shrink-0' : 'block truncate',
+                        'block max-w-full truncate leading-4',
                       )}
                     >
                       {disambiguator}
@@ -210,7 +168,7 @@ export function MediaItemSection({
                 <span className={cn(
                   'flex min-w-0 items-center gap-1.5 text-xs',
                   selected ? 'text-accent-800' : 'text-neutral-500',
-                  view === 'icon' ? 'mt-0.5 flex-wrap' : 'justify-end whitespace-nowrap',
+                  view === 'icon' ? 'mt-0.5 flex-wrap' : 'col-start-2 flex-wrap @min-[290px]:col-start-auto @min-[290px]:justify-end',
                 )}>
                   {item.state !== 'stale' ? null : <span className="font-medium text-fail-text">{stateLabel(item.state)}</span>}
                   {item.sourceAsset?.metadata_status.status === 'unavailable' ? (
@@ -220,7 +178,7 @@ export function MediaItemSection({
                   {item.sourceAsset?.proxy_status.status === 'generating' ? <span className="text-warn-text"><Trans>代理生成中</Trans></span> : null}
                   {item.sourceAsset?.proxy_status.status === 'failed' ? <span className="text-fail-text"><Trans>代理失败</Trans></span> : null}
                   {view === 'icon' ? null : (
-                    <span className="min-w-[2.75rem] text-right font-mono tabular-nums" title={formatDuration(item.durationSeconds)}>
+                    <span className="min-w-6 text-right font-mono tabular-nums" title={formatDuration(item.durationSeconds)}>
                       {item.durationSeconds === null ? '—' : `${Number(item.durationSeconds.toFixed(1))}s`}
                     </span>
                   )}
@@ -313,5 +271,59 @@ export function AssetProxyButton({ asset, generating, busy, compact = false, onG
         </Button>
       </span>
     </Tooltip>
+  );
+}
+
+// Keep pointer updates local to one thumbnail, even in a large project.
+function MediaThumbnail({ item, view }: { readonly item: ProjectMediaItem; readonly view: ProjectMediaView }) {
+  const shell = useNativeShell();
+  const [scrub, setScrub] = useState<number | null>(null);
+  const grid = view === 'icon';
+  const Icon = item.state === 'planned' || item.state === 'stale' ? CircleDashed
+    : item.kind === 'audio' ? FileAudio2 : FileVideo2;
+  const start = item.timelineClip?.placement.source_in ?? 0;
+  const end = item.timelineClip?.placement.source_out ?? item.durationSeconds ?? 0;
+  const thumbnail = item.kind === 'video' && item.previewAssetId !== null
+    ? shell.mediaSrc(mediaAssetThumbnailPath(item.previewAssetId, scrub ?? start))
+    : null;
+  const scrubbable = thumbnail !== null && !item.isStillImage && end > start;
+  return (
+    <span
+      className={cn('relative grid place-items-center overflow-hidden bg-media text-on-media-muted',
+        grid ? 'mb-1.5 aspect-video w-full rounded-sm' : 'row-span-2 h-9 w-16 flex-none rounded-md @min-[290px]:row-span-1')}
+      data-media-hover-scrub={scrubbable ? '' : undefined}
+      onPointerMove={(event) => {
+        if (!scrubbable || event.buttons || event.pointerType === 'touch') return;
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (bounds.width > 0) setScrub(hoverScrubTime({ start, end }, (event.clientX - bounds.left) / bounds.width));
+      }}
+      onPointerLeave={() => setScrub(null)}
+      onPointerDown={() => setScrub(null)}
+    >
+      <Icon className={cn(grid ? 'size-6' : 'size-4', thumbnail !== null && 'absolute')} aria-hidden="true" />
+      {thumbnail !== null && (
+        <img className="relative size-full object-cover" src={thumbnail} alt="" loading="lazy" decoding="async"
+          draggable={false} aria-hidden="true"
+          onLoad={(event) => { event.currentTarget.style.visibility = 'visible'; }}
+          onError={(event) => { event.currentTarget.style.visibility = 'hidden'; }}
+        />
+      )}
+      <span data-media-state-dot={item.state} aria-hidden="true"
+        className={cn('absolute left-1 top-1 size-1.5 rounded-full ring-1 ring-media/80', mediaStateDotClass(item.state))} />
+      {grid && item.timelineClip !== null && (
+        <span data-media-usage-badge className="absolute bottom-1 left-1 rounded-sm bg-accent-600/90 px-1 py-0.5 text-xs font-medium leading-none text-on-media">
+          <Trans>已用</Trans>
+        </span>
+      )}
+      {grid && (
+        <span className="absolute bottom-1 right-1 rounded-sm bg-media/85 px-1 py-0.5 font-mono text-xs leading-none tabular-nums text-on-media">
+          {formatDuration(scrub ?? item.durationSeconds).split('.')[0]}
+        </span>
+      )}
+      {scrubbable && scrub !== null && (
+        <span data-media-scrub-progress aria-hidden="true" className="absolute inset-x-0 bottom-0 h-0.5 origin-left bg-accent-500"
+          style={{ transform: `scaleX(${Math.max(0.04, (scrub - start) / (end - start))})` }} />
+      )}
+    </span>
   );
 }

@@ -1,7 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { useEffect, useMemo, useState } from 'react';
 
-import type { MediaAsset, MulticamSyncMethod } from '../../shared/desktop/dto';
+import type { MediaAsset, MulticamSyncMethod, TimelineClip } from '../../shared/desktop/dto';
 import { mediaAssetEditDuration, projectMediaAssetKind } from './mediaDrag';
 import {
   isTextEditingTarget,
@@ -58,7 +58,6 @@ export function ProjectMediaWorkspace({
   children,
   onCreateFromDemo,
   onSelectTimelineClip,
-  onRequestRecording,
   onImport,
   onInsert,
   onOverwrite,
@@ -133,12 +132,9 @@ export function ProjectMediaWorkspace({
   const selected = items.find((item) => item.key === selectedKey) ?? null;
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const filtered = useMemo(() => items.filter((item) => (
-    (stateFilter === 'all' || item.state === stateFilter || (stateFilter === 'planned' && item.state === 'stale'))
+    (stateFilter === 'all' || (stateFilter === 'used' && item.timelineClip !== null) || item.state === stateFilter || (stateFilter === 'planned' && item.state === 'stale'))
     && (normalizedQuery === '' || item.name.toLocaleLowerCase().includes(normalizedQuery))
   )), [items, normalizedQuery, stateFilter]);
-  const plannedItems = filtered.filter((item) => item.state === 'planned' || item.state === 'stale');
-  const recordedItems = filtered.filter((item) => item.state === 'recorded');
-  const importedItems = filtered.filter((item) => item.timelineClip === null);
   const selectedSourceAsset = selected?.sourceAsset ?? null;
   const selectedSourceDetail = selected === null ? null
     : selected.timelineClip?.capture_intent != null ? mediaSourceDetail(selected)
@@ -215,6 +211,9 @@ export function ProjectMediaWorkspace({
     && !busy
     && canReplace(selectedSourceAsset, selectedSourceRange);
 
+  // Unrecorded Demo clips have no source media; the Program Monitor renders their 3D rehearsal at the clip's timeline position.
+  const previewInProgram = (clip: TimelineClip) => onSelectTimelineClip(clip.id, clip.placement.start);
+
   const openDeleteDialog = (asset: MediaAsset) => {
     setDeleteError(null);
     setDeleteCandidate(asset);
@@ -283,9 +282,6 @@ export function ProjectMediaWorkspace({
       selected={selected}
       selectedKey={selectedKey}
       filtered={filtered}
-      plannedItems={plannedItems}
-      recordedItems={recordedItems}
-      importedItems={importedItems}
       repeatedNames={repeatedNames}
       automateAssets={automateAssets}
       sourcePatches={sourcePatches}
@@ -297,7 +293,6 @@ export function ProjectMediaWorkspace({
       onShowSource={onShowSource}
       onCreateFromDemo={onCreateFromDemo}
       onSelectTimelineClip={onSelectTimelineClip}
-      onRequestRecording={onRequestRecording}
       onImport={onImport}
       onInsert={onInsert}
       onOverwrite={onOverwrite}
@@ -331,6 +326,7 @@ export function ProjectMediaWorkspace({
         readOnly={readOnly}
         busy={busy}
         onReplaceAssetMarkers={onReplaceAssetMarkers}
+        onPreviewInProgram={previewInProgram}
       />
       <SourceActionBar
         selected={selected}
@@ -339,7 +335,6 @@ export function ProjectMediaWorkspace({
         selectedSourceRange={selectedSourceRange}
         selectedSourcePatch={selectedSourcePatch}
         selectedSourcePatchTargets={selectedSourcePatchTargets}
-        readOnly={readOnly}
         busy={busy}
         relinkAvailable={relinkAvailable}
         relinkDisabledReason={relinkDisabledReason}
@@ -348,7 +343,7 @@ export function ProjectMediaWorkspace({
         canReplaceSource={canReplaceSource}
         generatingProxyAssetId={generatingProxyAssetId}
         onSetSourcePatch={setSelectedSourcePatch}
-        onRequestRecording={onRequestRecording}
+        onPreviewInProgram={previewInProgram}
         onRelink={onRelink}
         onOpenDeleteDialog={openDeleteDialog}
         onGenerateProxy={onGenerateProxy}

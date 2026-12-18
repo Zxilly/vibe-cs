@@ -32,7 +32,7 @@ export interface ProjectMediaWorkspaceProps {
   readonly children: (panels: { readonly project: ReactNode; readonly source: ReactNode }) => ReactNode;
   readonly onCreateFromDemo: () => void;
   readonly onSelectTimelineClip: (clipId: string, startSeconds: number) => void;
-  readonly onRequestRecording: (clipId: string) => void;
+  /** Not consumed: the media library no longer offers per-clip recording. Remove once the page caller stops passing it. */
   readonly onImport: () => void;
   readonly onInsert: (asset: MediaAsset, sourceRange: ProjectSourceRange, sourcePatch: ProjectSourcePatch) => void;
   readonly onOverwrite: (asset: MediaAsset, sourceRange: ProjectSourceRange, sourcePatch: ProjectSourcePatch) => void;
@@ -78,7 +78,7 @@ export interface ProjectSourcePatchTargets {
   readonly audio: string | null;
 }
 
-export type MediaStateFilter = 'all' | 'planned' | 'recorded' | 'imported';
+export type MediaStateFilter = 'all' | 'used' | 'planned' | 'recorded' | 'imported';
 export type ProjectMediaView = 'list' | 'icon';
 export const EMPTY_DELIVERY_STATES = new Map<string, TimelineClipMaterializationState>();
 

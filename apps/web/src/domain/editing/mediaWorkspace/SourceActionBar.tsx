@@ -1,10 +1,10 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { Link2, Trash2 } from 'lucide-react';
+import { Link2, MonitorPlay, Trash2 } from 'lucide-react';
 
 import { Tooltip } from '../../../design/feedback';
 import { Button, cn } from '../../../design/primitives';
-import type { MediaAsset } from '../../../shared/desktop/dto';
+import type { MediaAsset, TimelineClip } from '../../../shared/desktop/dto';
 import { AssetProxyButton } from './ProjectMediaListSection';
 import { formatSourceTime } from './mediaWorkspaceHelpers';
 import type {
@@ -21,7 +21,6 @@ export function SourceActionBar({
   selectedSourceRange,
   selectedSourcePatch,
   selectedSourcePatchTargets,
-  readOnly,
   busy,
   relinkAvailable,
   relinkDisabledReason,
@@ -30,7 +29,7 @@ export function SourceActionBar({
   canReplaceSource,
   generatingProxyAssetId,
   onSetSourcePatch,
-  onRequestRecording,
+  onPreviewInProgram,
   onRelink,
   onOpenDeleteDialog,
   onGenerateProxy,
@@ -44,7 +43,7 @@ export function SourceActionBar({
   readonly selectedSourceRange: ProjectSourceRange;
   readonly selectedSourcePatch: ProjectSourcePatch;
   readonly selectedSourcePatchTargets: ProjectSourcePatchTargets;
-  readonly readOnly: boolean;
+
   readonly busy: boolean;
   readonly relinkAvailable: boolean;
   readonly relinkDisabledReason: string | undefined;
@@ -53,7 +52,7 @@ export function SourceActionBar({
   readonly canReplaceSource: boolean;
   readonly generatingProxyAssetId: string | null;
   readonly onSetSourcePatch: (patch: ProjectSourcePatch) => void;
-  readonly onRequestRecording: (clipId: string) => void;
+  readonly onPreviewInProgram: (clip: TimelineClip) => void;
   readonly onRelink: (asset: MediaAsset) => void;
   readonly onOpenDeleteDialog: (asset: MediaAsset) => void;
   readonly onGenerateProxy: (asset: MediaAsset) => void;
@@ -69,18 +68,18 @@ export function SourceActionBar({
           <span className="whitespace-nowrap"><Trans>入点 {formatSourceTime(selectedSourceRange.sourceIn)} · 出点 {formatSourceTime(selectedSourceRange.sourceOut)}</Trans></span>
         </div>
       )}
-      {(selected?.state === 'planned' || selected?.state === 'stale') && selected.timelineClip !== null ? (
+      {selected?.state === 'planned' && selected.timelineClip !== null ? (
         <Button
           className="w-full"
           size="sm"
           variant="secondary"
-          disabled={readOnly || busy}
-          aria-label={t`录制片段 ${selected.name}`}
+          aria-label={t`在节目监视器预览 ${selected.name}`}
           onClick={() => {
-            if (selected.timelineClip !== null) onRequestRecording(selected.timelineClip.id);
+            if (selected.timelineClip !== null) onPreviewInProgram(selected.timelineClip);
           }}
         >
-          <Trans>录制此片段</Trans>
+          <MonitorPlay className="size-3.5" aria-hidden="true" />
+          <Trans>在节目监视器预览</Trans>
         </Button>
       ) : selectedSourceAsset === null ? (
         <p className="truncate px-0.5 py-2 text-xs text-neutral-500">

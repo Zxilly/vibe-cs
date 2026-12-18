@@ -368,19 +368,41 @@ impl NativeSceneEngine {
         // ── 2. Update Map Dynamic Props, Local Lights & VXVS PVS + Frustum Visibility ──
         if let Some(map) = &mut self.map {
             map.apply_dynamic_props(&self.gpu.queue, &snapshot.dynamic_props, elapsed_sec);
-            map.lighting
-                .update_local_lights(&self.gpu.queue, cam.eye, cam_unjit.view_proj);
-            let culled = map
-                .visibility
-                .cull(cam_unjit.view_proj, cam.eye, Some(clip_plane));
-            for batch in &mut map.world_batches {
-                if let Some(res) = culled.get(batch.batch_index) {
-                    batch
-                        .material
-                        .update_fade_opacity(&self.gpu.queue, res.fade_opacity);
+            let cull_key = (
+                [
+                    cam.eye.x.to_bits(),
+                    cam.eye.y.to_bits(),
+                    cam.eye.z.to_bits(),
+                ],
+                cam_unjit
+                    .view_proj
+                    .to_cols_array_2d()
+                    .map(|c| c.map(f32::to_bits)),
+                clip_plane.map(f32::to_bits),
+            );
+            if map.last_cull_key != Some(cull_key) {
+                map.lighting
+                    .update_local_lights(&self.gpu.queue, cam.eye, cam_unjit.view_proj);
+                let culled = map
+                    .visibility
+                    .cull(cam_unjit.view_proj, cam.eye, Some(clip_plane));
+                for batch in &mut map.world_batches {
+                    if map
+                        .batch_has_distance_fade
+                        .get(batch.batch_index)
+                        .copied()
+                        .unwrap_or(false)
+                        && let Some(res) = culled.get(batch.batch_index)
+                    {
+                        batch
+                            .material
+                            .update_fade_opacity(&self.gpu.queue, res.fade_opacity);
+                    }
                 }
+                map.water_in_view =
+                    map.has_water && map.water_intersects_frustum(cam_unjit.view_proj);
+                map.last_cull_key = Some(cull_key);
             }
-            map.water_in_view = map.has_water && map.water_intersects_frustum(cam_unjit.view_proj);
         }
 
         stage_marks[2] = Instant::now();

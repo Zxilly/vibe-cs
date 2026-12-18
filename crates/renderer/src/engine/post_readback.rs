@@ -125,6 +125,7 @@ impl NativeSceneEngine {
             // #25 Water forward.
             if let Some(map) = &self.map {
                 if draw_prep.has_water_bg
+                    && map.opaque_end < map.water_end
                     && let Some((_, _, _, wbg)) = &session.water_frame_bg_cache
                 {
                     draw_extended_batch_list(
@@ -133,7 +134,7 @@ impl NativeSceneEngine {
                         wbg,
                         &map.lighting.lighting_bg,
                         shadow_bg,
-                        &map.world_batches,
+                        &map.world_batches[map.opaque_end..map.water_end],
                         Some(world_vis_ranges),
                         BatchFilter::WaterOnly,
                     );
@@ -177,6 +178,7 @@ impl NativeSceneEngine {
             targets.post_passes.encode_player_visibility(
                 &self.gpu.device,
                 &self.gpu.queue,
+                &self.pipelines.actor_pbr.frame_bgl,
                 encoder,
                 aperture,
                 &targets.depth_view,
@@ -239,20 +241,8 @@ impl NativeSceneEngine {
                 point_color_intensity,
                 point_light_count,
             };
-            let water_in_view = self.map.as_ref().is_some_and(|m| m.water_in_view);
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let targets = session.targets.as_ref().expect("targets initialized");
-            let has_smoke = session.smoke_system.has_active_smoke();
-            if has_smoke {
-                targets.post_passes.encode_smoke_depth_mask(
-                    &self.gpu.device,
-                    &mut encoder,
-                    &smoke_vp,
-                    cam,
-                    &session.smoke_system,
-                    targets.sampled_depth_view(),
-                );
-            }
             session.smoke_system.render(
                 &self.gpu.device,
                 &self.gpu.queue,
@@ -262,14 +252,6 @@ impl NativeSceneEngine {
                 &targets.resolve_hdr_view,
                 self.shadows.bind_group(),
             );
-            if has_smoke {
-                targets.post_passes.encode_mboit_and_water_depth(
-                    &self.gpu.device,
-                    &mut encoder,
-                    cam,
-                    water_in_view,
-                );
-            }
         }
 
         // #32-#33 Post-smoke forward translucency & glass AFTER volumetric smoke.

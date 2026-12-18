@@ -84,6 +84,9 @@ pub struct GpuDynamicProp {
     pub batches: Vec<GpuBatch>,
 }
 
+/// Bit-exact cache key `(eye_bits, view_proj_bits, clip_plane_bits)` for map lighting and culling.
+pub type MapCullKey = ([u32; 3], [[u32; 4]; 4], [u32; 4]);
+
 pub struct GpuMapScene {
     pub generation: u64,
     pub world_min: Vec3,
@@ -108,6 +111,8 @@ pub struct GpuMapScene {
     pub color_correction: Option<NativeColorLut>,
     pub post_volumes: Vec<vibe_cs_source_assets::NativePostVolume>,
     pub baked_local_lights: Vec<NativeLocalLight>,
+    /// Precomputed `(world_center, cull_radius)` for each entry of `baked_local_lights`.
+    pub light_bounds_cache: Vec<(Vec3, f32)>,
     pub wind: Option<NativeWind>,
     pub wind_dir_world: Vec3,
     pub backdrop_intensity: [f32; 3],
@@ -146,6 +151,12 @@ pub struct GpuMapScene {
     pub collision_bvh: WorldCollisionBvh,
 
     pub world_batches: Vec<GpuBatch>,
+    /// Per `batch_index` flag indicating whether that static world batch has authored distance fade.
+    pub batch_has_distance_fade: Vec<bool>,
+    /// End index of opaque/cutout batches in `world_batches` (`0..opaque_end`).
+    pub opaque_end: usize,
+    /// End index of water batches in `world_batches` (`opaque_end..water_end`); transparent non-water is `water_end..`.
+    pub water_end: usize,
     pub sky_batches: Vec<GpuBatch>,
     pub dynamic_props: Vec<GpuDynamicProp>,
     pub has_water: bool,
@@ -154,6 +165,8 @@ pub struct GpuMapScene {
     pub water_bounds: Vec<(Vec3, Vec3)>,
     /// True when any water AABB intersects the current camera frustum (refreshed every cull).
     pub water_in_view: bool,
+    /// Cached `(eye_bits, view_proj_bits, clip_plane_bits)` of the last local-light + visibility cull.
+    pub last_cull_key: Option<MapCullKey>,
     pub upload_ms: f64,
 }
 
@@ -239,6 +252,15 @@ impl GpuMapScene {
 }
 
 impl GpuMapScene {
+    #[inline]
+    #[must_use]
+    pub fn batch_has_distance_fade(&self, batch_index: usize) -> bool {
+        self.batch_has_distance_fade
+            .get(batch_index)
+            .copied()
+            .unwrap_or(false)
+    }
+
     /// Conservative frustum test of the water AABBs (padded for wave displacement / TAA jitter).
     pub fn water_intersects_frustum(&self, view_proj: glam::Mat4) -> bool {
         const PAD: f32 = 32.0;

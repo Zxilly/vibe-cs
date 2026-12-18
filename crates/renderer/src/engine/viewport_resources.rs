@@ -49,7 +49,7 @@ impl NativeSceneEngine {
         });
         if needs_alloc {
             session.targets = Some(create_offscreen_targets(
-                &self.gpu.device,
+                &self.gpu,
                 &self.pipelines,
                 self.output_format,
                 render_w,
@@ -58,6 +58,7 @@ impl NativeSceneEngine {
                 output_h,
                 samples,
             ));
+            self.gpu.persist_pipeline_cache();
         }
     }
 }

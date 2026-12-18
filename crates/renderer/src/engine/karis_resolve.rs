@@ -12,7 +12,11 @@ pub(super) struct KarisResolve {
 }
 
 impl KarisResolve {
-    pub(super) fn new(device: &wgpu::Device, msaa_view: &wgpu::TextureView) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        msaa_view: &wgpu::TextureView,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("karis-resolve-shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/karis_resolve.wgsl").into()),
@@ -58,7 +62,7 @@ impl KarisResolve {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("karis-resolve-bg"),

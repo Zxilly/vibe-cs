@@ -1,11 +1,9 @@
 use std::{collections::HashSet, sync::Arc};
 
-use crate::RenderPoseFrame;
-
 use super::{
     ReplayLookCosmetics, ReplayRosterEntry, ReplayStoreError, Result,
     motion::Motion,
-    pose::read_pose,
+    pose::{CompactPose, CompactPoseSample, PoseStringFlags, read_pose},
     wire::{
         CacheMetadata, Fidelity, MAX_EFFECT_RECORDS, MAX_FRAMES, MAX_LOOKS, MAX_PLAYER_RECORDS,
         MAX_PLAYERS, MAX_STRINGS, Reader, require,
@@ -19,6 +17,7 @@ pub(super) struct ReplayFrames {
     pub(super) roster: Vec<ReplayRosterEntry>,
     pub(super) looks: Vec<ReplayLookCosmetics>,
     pub(super) frames: Vec<Frame>,
+    pub(super) pose_samples: Vec<CompactPoseSample>,
     pub(super) cosmetic_hints: Vec<(u8, u16)>,
 }
 
@@ -50,7 +49,7 @@ pub(super) struct Player {
     pub(super) secondary_fire: bool,
     pub(super) motion: Motion,
     /// Recorded server animation inputs; `None` when the record carries none.
-    pub(super) pose: Option<RenderPoseFrame>,
+    pub(super) pose: Option<CompactPose>,
     pub(super) view: Option<Box<super::view::View>>,
 }
 
@@ -115,8 +114,13 @@ impl ReplayFrames {
 
         let count = reader.count(MAX_FRAMES, "frame count")?;
         require(count == fidelity.frame_count, "frame count metadata")?;
+        let pose_string_flags = PoseStringFlags::build(&strings);
+        let dense_hints_len = roster.len().saturating_mul(look_count);
+        let use_dense_hints = dense_hints_len <= 131_072;
         let mut input = FrameReader {
             strings: &strings,
+            pose_string_flags: &pose_string_flags,
+            pose_samples: Vec::with_capacity(count.saturating_mul(16).min(1_048_576)),
             look_count,
             projectile_state: (0..strings.len())
                 .map(|_| ProjectileHistory::default())
@@ -125,10 +129,15 @@ impl ReplayFrames {
             bomb_position: [0; 3],
             players_read: 0,
             effects_read: 0,
-            hints: HashSet::new(),
+            dense_hints: if use_dense_hints {
+                vec![false; dense_hints_len]
+            } else {
+                Vec::new()
+            },
+            sparse_hints: HashSet::new(),
         };
 
-        let mut frames = Vec::new();
+        let mut frames = Vec::with_capacity(count);
         for index in 0..count {
             let frame = input.read(reader, index)?;
             require(
@@ -141,14 +150,33 @@ impl ReplayFrames {
             )?;
             frames.push(frame);
         }
-        let mut cosmetic_hints: Vec<_> = input.hints.into_iter().collect();
-        cosmetic_hints.sort_unstable();
+        let mut cosmetic_hints = if use_dense_hints {
+            let mut out = Vec::new();
+            for actor in 0..roster.len() {
+                let row = actor * look_count;
+                for look in 0..look_count {
+                    if input.dense_hints[row + look] {
+                        out.push((actor as u8, look as u16));
+                    }
+                }
+            }
+            out
+        } else {
+            let mut out: Vec<_> = input.sparse_hints.into_iter().collect();
+            out.sort_unstable();
+            out
+        };
+        if !use_dense_hints {
+            cosmetic_hints.sort_unstable();
+        }
+        let pose_samples = input.pose_samples;
         Ok(Self {
             fidelity,
             strings,
             roster,
             looks,
             frames,
+            pose_samples,
             cosmetic_hints,
         })
     }
@@ -175,13 +203,14 @@ impl ReplayFrames {
 fn read_strings(reader: &mut Reader<'_>) -> Result<Vec<String>> {
     let count = usize::from(reader.u16()?);
     require(count <= MAX_STRINGS, "string table size")?;
-    let strings = (0..count)
-        .map(|_| reader.text())
-        .collect::<Result<Vec<_>>>()?;
-    require(
-        strings.iter().collect::<HashSet<_>>().len() == count,
-        "duplicate string",
-    )?;
+    let mut strings = Vec::with_capacity(count);
+    for _ in 0..count {
+        strings.push(reader.text()?);
+    }
+    let mut unique = HashSet::with_capacity(count);
+    for s in &strings {
+        require(unique.insert(s.as_str()), "duplicate string")?;
+    }
     Ok(strings)
 }
 
@@ -213,13 +242,16 @@ struct ProjectileHistory {
 
 struct FrameReader<'a> {
     strings: &'a [String],
+    pose_string_flags: &'a PoseStringFlags,
+    pose_samples: Vec<CompactPoseSample>,
     look_count: usize,
     projectile_state: Vec<ProjectileHistory>,
     positions: Vec<[i32; 3]>,
     bomb_position: [i32; 3],
     players_read: usize,
     effects_read: usize,
-    hints: HashSet<(u8, u16)>,
+    dense_hints: Vec<bool>,
+    sparse_hints: HashSet<(u8, u16)>,
 }
 
 impl FrameReader<'_> {
@@ -254,7 +286,7 @@ impl FrameReader<'_> {
             require(usize::from(look) < self.look_count, "look index")?;
             let duck = f32::from(reader.u8()?) / 255.0;
             let motion = Motion::read(reader, tick)?;
-            let pose = read_pose(reader, self.strings)?;
+            let pose = read_pose(reader, self.pose_string_flags, &mut self.pose_samples)?;
             let view = super::view::read_view(reader, self.positions[usize::from(actor)])?;
             players.push(Player {
                 position,
@@ -271,7 +303,11 @@ impl FrameReader<'_> {
                 view,
                 secondary_fire: input != u16::MAX && input & 512 != 0,
             });
-            self.hints.insert((actor, look));
+            if self.dense_hints.is_empty() {
+                self.sparse_hints.insert((actor, look));
+            } else {
+                self.dense_hints[usize::from(actor) * self.look_count + usize::from(look)] = true;
+            }
         }
         let count = usize::from(reader.u16()?);
         self.effects_read += count;
@@ -373,7 +409,7 @@ fn read_smoke(reader: &mut Reader<'_>, count: u16) -> Result<Arc<[SmokeKeyframe]
     let mut remaining = reader.count(reader.0.len() * 5 / 3, "smoke field byte count")?;
     let mut last = vec![0_u8; if remaining > 0 { CELLS } else { 0 }];
     let mut previous_tick = None;
-    let mut keyframes = Vec::new();
+    let mut keyframes = Vec::with_capacity(usize::from(count));
     for _ in 0..count {
         let tick = reader.u32()?;
         require(

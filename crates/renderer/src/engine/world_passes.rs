@@ -3,13 +3,12 @@
 use std::sync::{Mutex, OnceLock};
 
 use glam::{Mat4, Vec3, Vec4};
-use wgpu::{Device, TextureFormat, TextureView, util::DeviceExt};
+use wgpu::{Device, TextureView};
 
 use crate::{
-    camera::{CameraMatrices, source_to_world},
+    camera::CameraMatrices,
     decals_gpu::{
-        CharacterDecalMesh, CharacterDecalParams, CharacterDecalProjector,
-        DepthNormalReconstructor, ReconstructNormalsParams,
+        CharacterDecalMesh, CharacterDecalParams, CharacterDecalProjector, ReconstructNormalsParams,
     },
     map_gpu::GpuMapScene,
     map_lighting_gpu::{
@@ -17,7 +16,7 @@ use crate::{
         CullItemGpu, DepthBinCullParamsGpu, GpuLightCullBits, GpuLocalLight, LightingUniforms,
         MAX_ACTIVE_LOCAL_LIGHTS, TileCullParamsGpu, pack_sphere_cull_item,
     },
-    pipelines::{HDR_FORMAT, PipelineSet},
+    pipelines::HDR_FORMAT,
     post_gpu::{OpaqueRefractDraw, OpaqueRefractPass, SkyOccluderDraw, SkyOccluderPass},
     smoke_gpu::{ParticleShadowParams, ParticleShadowSystem},
     viewmodel_gpu::FirstPersonLegsPass,
@@ -90,62 +89,36 @@ impl NativeSceneEngine {
 }
 
 pub(super) struct WorldFramePasses {
-    pub(super) lights: GpuLightCullBits,
-    pub(super) clusters: OnceLock<ClusterBuffers>,
-    pub(super) fog: Mutex<VolumetricFogPass>,
-    pub(super) particles: Mutex<ParticleShadowSystem>,
+    pub(super) render_size: wgpu::Extent3d,
+    pub(super) sample_count: u32,
+    pub(super) lights: OnceLock<GpuLightCullBits>,
+    pub(super) clusters: OnceLock<Mutex<ClusterBuffers>>,
+    pub(super) fog: Mutex<Option<VolumetricFogPass>>,
+    pub(super) particles: Mutex<Option<ParticleShadowSystem>>,
     pub(super) legs: OnceLock<FirstPersonLegsPass>,
-    pub(super) sky: SkyOccluderPass,
+    pub(super) sky: OnceLock<SkyOccluderPass>,
     pub(super) sky_layer: OnceLock<SkyLayer>,
-    pub(super) refract: OpaqueRefractPass,
+    pub(super) refract: OnceLock<OpaqueRefractPass>,
     // Each projector owns one queue-written UBO. Concurrent draws in a submission need distinct UBOs.
     pub(super) decals: Mutex<Vec<CharacterDecalProjector>>,
-    pub(super) reconstruct: DepthNormalReconstructor,
-    pub(super) linear_depth: TextureView,
-    pub(super) normals: TextureView,
-    pub(super) water: Mutex<WaterHooksPass>,
+    pub(super) water: Mutex<Option<WaterHooksPass>>,
 }
 
 impl WorldFramePasses {
-    pub(super) fn new(
-        device: &Device,
-        pipelines: &PipelineSet,
-        size: wgpu::Extent3d,
-        samples: u32,
-    ) -> Self {
-        let target = |label, format| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size,
-                    format,
-                    sample_count: 1,
-                    mip_level_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                })
-                .create_view(&wgpu::TextureViewDescriptor::default())
-        };
+    pub(super) fn new(size: wgpu::Extent3d, samples: u32) -> Self {
         Self {
-            lights: GpuLightCullBits::new(device),
+            render_size: size,
+            sample_count: samples,
+            lights: OnceLock::new(),
             clusters: OnceLock::new(),
-            fog: Mutex::new(VolumetricFogPass::new(device, HDR_FORMAT)),
-            particles: Mutex::new(ParticleShadowSystem::new(device, HDR_FORMAT)),
+            fog: Mutex::new(None),
+            particles: Mutex::new(None),
             legs: OnceLock::new(),
-            sky: SkyOccluderPass::new(device, size.width, size.height, samples),
+            sky: OnceLock::new(),
             sky_layer: OnceLock::new(),
-            refract: OpaqueRefractPass::new(device, HDR_FORMAT, samples),
-            decals: Mutex::new(vec![CharacterDecalProjector::new(
-                device,
-                &pipelines.actor_pbr.frame_bgl,
-            )]),
-            reconstruct: DepthNormalReconstructor::new(device),
-            linear_depth: target("world-linear-depth", TextureFormat::R32Float),
-            normals: target("world-normals", TextureFormat::Rg16Float),
-            water: Mutex::new(WaterHooksPass::new(device)),
+            refract: OnceLock::new(),
+            decals: Mutex::new(Vec::new()),
+            water: Mutex::new(None),
         }
     }
 }
@@ -247,9 +220,17 @@ fn pack(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) group
 }
 ";
 
+type ClusterCacheKey = (u64, usize, [u32; 3], [[u32; 4]; 4], [u32; 4]);
+
 pub(super) struct ClusterBuffers {
     gather: wgpu::ComputePipeline,
     pack: wgpu::ComputePipeline,
+    pack_bg: wgpu::BindGroup,
+    authored_buf: Option<wgpu::Buffer>,
+    authored_cap: usize,
+    gather_bg: Option<(u64, usize, wgpu::BindGroup)>,
+    all_scratch: Vec<CullItemGpu>,
+    last_key: Option<ClusterCacheKey>,
     pub(super) items: wgpu::Buffer,
     pub(super) planes: wgpu::Buffer,
     pub(super) tiles: wgpu::Buffer,
@@ -258,7 +239,7 @@ pub(super) struct ClusterBuffers {
 }
 
 impl ClusterBuffers {
-    pub(super) fn new(device: &Device) -> Self {
+    pub(super) fn new(device: &Device, cache: Option<&wgpu::PipelineCache>) -> Self {
         let src = format!(
             "const WORDS = {WORDS}u; const LIGHT_FIELDS = {}u; const GRID_X = {CLUSTER_X}u; const CELL_CAP = {CLUSTER_MAX_LIGHTS}u;\n{CLUSTER_IO}",
             std::mem::offset_of!(GpuLocalLight, weight_pad) / size_of::<[f32; 4]>()
@@ -274,7 +255,7 @@ impl ClusterBuffers {
                 module: &shader,
                 entry_point: Some(entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
+                cache,
             })
         };
         let buffer = |label, bytes: usize| {
@@ -286,82 +267,165 @@ impl ClusterBuffers {
             })
         };
         let stride = WORDS as usize * size_of::<u32>();
+        let gather = pipe("gather");
+        let pack = pipe("pack");
+        let items = buffer(
+            "active-items",
+            MAX_ACTIVE_LOCAL_LIGHTS * size_of::<CullItemGpu>(),
+        );
+        let planes = buffer(
+            "active-planes",
+            MAX_ACTIVE_LOCAL_LIGHTS * size_of::<[[f32; 4]; 4]>(),
+        );
+        let tiles = buffer("light-tiles", CLUSTER_X * CLUSTER_Y * stride);
+        let bins = buffer("light-bins", CLUSTER_Z * stride);
+        let grid = buffer("cluster-slots", CLUSTER_COUNT * size_of::<[u32; 4]>());
+        let pack_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("cluster-pack-bg"),
+            layout: &pack.get_bind_group_layout(0),
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: tiles.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: bins.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: grid.as_entire_binding(),
+                },
+            ],
+        });
         Self {
-            gather: pipe("gather"),
-            pack: pipe("pack"),
-            items: buffer(
-                "active-items",
-                MAX_ACTIVE_LOCAL_LIGHTS * size_of::<CullItemGpu>(),
-            ),
-            planes: buffer(
-                "active-planes",
-                MAX_ACTIVE_LOCAL_LIGHTS * size_of::<[[f32; 4]; 4]>(),
-            ),
-            tiles: buffer("light-tiles", CLUSTER_X * CLUSTER_Y * stride),
-            bins: buffer("light-bins", CLUSTER_Z * stride),
-            grid: buffer("cluster-slots", CLUSTER_COUNT * size_of::<[u32; 4]>()),
+            gather,
+            pack,
+            pack_bg,
+            authored_buf: None,
+            authored_cap: 0,
+            gather_bg: None,
+            all_scratch: Vec::new(),
+            last_key: None,
+            items,
+            planes,
+            tiles,
+            bins,
+            grid,
         }
     }
 
+    pub(super) fn is_up_to_date(&self, map: &GpuMapScene, eye: Vec3) -> bool {
+        self.last_key == Some(cluster_cache_key(map, eye))
+    }
+
     pub(super) fn gather(
-        &self,
+        &mut self,
         device: &Device,
+        queue: &wgpu::Queue,
         enc: &mut wgpu::CommandEncoder,
         map: &GpuMapScene,
+        eye: Vec3,
     ) -> (TileCullParamsGpu, DepthBinCullParamsGpu, u32) {
         let lighting = &map.lighting;
         let u = &lighting.uniforms;
         let view = Mat4::from_cols_array_2d(&u.cluster_view_proj);
-        let all: Vec<_> = map
-            .baked_local_lights
-            .iter()
-            .map(|light| {
-                let (center, radius) = light_bounds(light);
-                let Some(mut item) = pack_sphere_cull_item(view, center, radius) else {
-                    return CullItemGpu {
-                        depth_max: -1.0,
-                        ..Default::default()
-                    };
-                };
+        self.all_scratch.clear();
+        self.all_scratch.reserve(map.light_bounds_cache.len());
+        let inv_near = 1.0 / u.cluster_params[0];
+        let log_scale = u.cluster_params[1];
+        for &(center, radius) in &map.light_bounds_cache {
+            let item = if let Some(mut item) = pack_sphere_cull_item(view, center, radius) {
                 // Match LightClusterGrid's inclusive floor-and-clamp. Use bin centers so the
                 // shader's inclusive depth intervals don't also include an adjacent slice.
-                let tile = |xy: [f32; 2]| {
-                    std::array::from_fn(|i| {
-                        let n = [CLUSTER_X, CLUSTER_Y][i] as f32;
-                        ((xy[i] * 0.5 + 0.5) * n).floor().clamp(0.0, n - 1.0)
-                    })
-                };
+                let nx = CLUSTER_X as f32;
+                let ny = CLUSTER_Y as f32;
+                item.bounds_min_xy = [
+                    ((item.bounds_min_xy[0] * 0.5 + 0.5) * nx)
+                        .floor()
+                        .clamp(0.0, nx - 1.0),
+                    ((item.bounds_min_xy[1] * 0.5 + 0.5) * ny)
+                        .floor()
+                        .clamp(0.0, ny - 1.0),
+                ];
+                item.bounds_max_xy = [
+                    ((item.bounds_max_xy[0] * 0.5 + 0.5) * nx)
+                        .floor()
+                        .clamp(0.0, nx - 1.0),
+                    ((item.bounds_max_xy[1] * 0.5 + 0.5) * ny)
+                        .floor()
+                        .clamp(0.0, ny - 1.0),
+                ];
                 let slice = |w: f32| {
-                    ((w / u.cluster_params[0]).ln() * u.cluster_params[1])
+                    ((w * inv_near).ln() * log_scale)
                         .floor()
                         .clamp(0.0, (CLUSTER_Z - 1) as f32)
                         + 0.5
                 };
-                item.bounds_min_xy = tile(item.bounds_min_xy);
-                item.bounds_max_xy = tile(item.bounds_max_xy);
                 item.depth_min = slice(item.depth_min);
                 item.depth_max = slice(item.depth_max);
                 item
-            })
-            .collect();
-        let source = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("authored-light-items"),
-            contents: bytemuck::cast_slice(&all),
-            usage: wgpu::BufferUsages::STORAGE,
+            } else {
+                CullItemGpu {
+                    depth_max: -1.0,
+                    ..Default::default()
+                }
+            };
+            self.all_scratch.push(item);
+        }
+        let needed = self.all_scratch.len().max(1);
+        if needed > self.authored_cap || self.authored_buf.is_none() {
+            let cap = needed.next_power_of_two();
+            self.authored_buf = Some(device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("authored-light-items"),
+                size: (cap * size_of::<CullItemGpu>()) as u64,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }));
+            self.authored_cap = cap;
+            self.gather_bg = None;
+        }
+        let authored_buf = self.authored_buf.as_ref().expect("authored buffer");
+        if !self.all_scratch.is_empty() {
+            queue.write_buffer(authored_buf, 0, bytemuck::cast_slice(&self.all_scratch));
+        }
+        let bg_valid = self.gather_bg.as_ref().is_some_and(|(map_gen, cap, _)| {
+            *map_gen == map.generation && *cap == self.authored_cap
         });
+        if !bg_valid {
+            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cluster-gather-bg"),
+                layout: &self.gather.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: lighting.local_lights_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: authored_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.items.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: self.planes.as_entire_binding(),
+                    },
+                ],
+            });
+            self.gather_bg = Some((map.generation, self.authored_cap, bg));
+        }
         let count = lighting.active_local_light_count as u32;
-        dispatch(
-            device,
-            enc,
-            &self.gather,
-            [
-                &lighting.local_lights_buf,
-                &source,
-                &self.items,
-                &self.planes,
-            ],
-            [count, 1, 1],
-        );
+        let (_, _, gather_bg) = self.gather_bg.as_ref().expect("gather bg");
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&self.gather);
+            pass.set_bind_group(0, gather_bg, &[]);
+            pass.dispatch_workgroups(count, 1, 1);
+        }
+        self.last_key = Some(cluster_cache_key(map, eye));
         let words = WORDS;
         let mut categories = [CullCategoryGpu::default(); 3];
         categories[0] = CullCategoryGpu {
@@ -388,21 +452,26 @@ impl ClusterBuffers {
         (tile, depth, words)
     }
 
-    pub(super) fn publish(
-        &self,
-        device: &Device,
-        enc: &mut wgpu::CommandEncoder,
-        dst: &wgpu::Buffer,
-    ) {
-        dispatch(
-            device,
-            enc,
-            &self.pack,
-            [&self.tiles, &self.bins, &self.grid],
-            [1, CLUSTER_Y as u32, CLUSTER_Z as u32],
-        );
+    pub(super) fn publish(&self, enc: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer) {
+        {
+            let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
+            pass.set_pipeline(&self.pack);
+            pass.set_bind_group(0, &self.pack_bg, &[]);
+            pass.dispatch_workgroups(1, CLUSTER_Y as u32, CLUSTER_Z as u32);
+        }
         enc.copy_buffer_to_buffer(&self.grid, 0, dst, 0, self.grid.size());
     }
+}
+
+fn cluster_cache_key(map: &GpuMapScene, eye: Vec3) -> ClusterCacheKey {
+    let u = &map.lighting.uniforms;
+    (
+        map.generation,
+        map.lighting.active_local_light_count,
+        [eye.x.to_bits(), eye.y.to_bits(), eye.z.to_bits()],
+        u.cluster_view_proj.map(|col| col.map(f32::to_bits)),
+        u.cluster_params.map(f32::to_bits),
+    )
 }
 
 const WORDS: u32 = (MAX_ACTIVE_LOCAL_LIGHTS as u32).div_ceil(u32::BITS);
@@ -416,7 +485,11 @@ pub(super) struct SkyLayer {
 }
 
 impl SkyLayer {
-    pub(super) fn new(device: &Device, scene: &wgpu::Texture) -> Self {
+    pub(super) fn new(
+        device: &Device,
+        scene: &wgpu::Texture,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let hdr = device
             .create_texture(&wgpu::TextureDescriptor {
                 label: Some("sky-layer"),
@@ -475,7 +548,7 @@ impl SkyLayer {
                 ..Default::default()
             },
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("sky-layer"),
@@ -493,56 +566,9 @@ impl SkyLayer {
     }
 }
 
-fn dispatch<const N: usize>(
-    device: &Device,
-    enc: &mut wgpu::CommandEncoder,
-    pipe: &wgpu::ComputePipeline,
-    buffers: [&wgpu::Buffer; N],
-    [x, y, z]: [u32; 3],
-) {
-    let entries: [_; N] = std::array::from_fn(|i| wgpu::BindGroupEntry {
-        binding: i as u32,
-        resource: buffers[i].as_entire_binding(),
-    });
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("cluster-slot-io"),
-        layout: &pipe.get_bind_group_layout(0),
-        entries: &entries,
-    });
-    let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
-    pass.set_pipeline(pipe);
-    pass.set_bind_group(0, &group, &[]);
-    pass.dispatch_workgroups(x, y, z);
-}
-
-// Same authored illumination box or barn extent as map_lighting_gpu/local_lights.rs.
-fn light_bounds(light: &vibe_cs_source_assets::NativeLocalLight) -> (Vec3, f32) {
-    if let Some(planes) = light.illumination {
-        let mut center = Vec3::ZERO;
-        let mut radius_sq = 0.0;
-        for plane in planes {
-            let n = Vec4::from_array(plane).truncate();
-            let extent_sq = n.length_squared().max(1e-10).recip();
-            center -= n * plane[3] * extent_sq;
-            radius_sq += extent_sq;
-        }
-        return (source_to_world(center.to_array()), radius_sq.sqrt());
-    }
-    let range = light.range.max(1e-3);
-    let s = light.shape_size;
-    let radius = if light.kind == vibe_cs_source_assets::NativeLocalLightKind::Barn {
-        let scale = 1.0 + range * s.inverse_near;
-        let x = s.width * 0.5 * scale + s.shear[0].abs();
-        let y = s.height * 0.5 * scale + s.shear[1].abs();
-        (range * range + x * x + y * y).sqrt()
-    } else {
-        range
-    };
-    (source_to_world(light.position), radius)
-}
-
 #[test]
 fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
+    use crate::camera::source_to_world;
     use crate::map_lighting_gpu::{LightClusterGrid, fallback_native_lighting};
     use vibe_cs_source_assets::{NativeLocalLight, NativeLocalLightKind, NativeLocalLightShape};
     let mut engine = NativeSceneEngine::new_headless(None).unwrap();
@@ -631,11 +657,23 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
                 .water
                 .lock()
                 .unwrap()
+                .as_ref()
+                .unwrap()
                 .water_depth_copy_view()
                 .is_some()
         );
-        assert!(world.fog.lock().unwrap().fog_view().is_some());
-        let grid = &world.clusters.get().unwrap().grid;
+        assert!(
+            world
+                .fog
+                .lock()
+                .unwrap()
+                .as_ref()
+                .unwrap()
+                .fog_view()
+                .is_some()
+        );
+        let clusters = world.clusters.get().unwrap().lock().unwrap();
+        let grid = &clusters.grid;
         let read = engine.gpu.device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
             size: grid.size(),
@@ -643,6 +681,7 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         });
         encoder.copy_buffer_to_buffer(grid, 0, &read, 0, grid.size());
+        drop(clusters);
         engine.gpu.queue.submit([encoder.finish()]);
         read.slice(..)
             .map_async(wgpu::MapMode::Read, |r| r.unwrap());

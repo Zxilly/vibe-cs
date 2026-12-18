@@ -93,6 +93,16 @@ pub struct ViewportSession {
     /// Cached water frame bind group `(map_generation, opaque_color_view, opaque_depth_view, bg)`.
     pub(super) water_frame_bg_cache:
         Option<(u64, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
+    /// Cached post-smoke translucent frame bind group `(map_generation, opaque_color_view, opaque_depth_view, smoke_moments_view, bg)`.
+    pub(super) smoke_frame_bg_cache: Option<(
+        u64,
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::BindGroup,
+    )>,
+    /// Cached pre-recorded render bundles for static world opaque depth prepass & color pass.
+    pub(super) world_bundles: super::batch_draw::WorldBundleCache,
 }
 
 impl std::fmt::Debug for ViewportSession {
@@ -117,28 +127,54 @@ impl ViewportSession {
         probes_map_gen: u64,
     ) -> Self {
         let samples = gpu.resolve_sample_count(RenderQuality::default().msaa_samples);
-        let mut post = PostProcessStack::new_with_format(gpu, output_format);
-        let mut smoke_system = match sprites {
-            Some(s) => VolumetricSmokeSystem::new(gpu, s),
-            None => VolumetricSmokeSystem::new_procedural(gpu),
-        };
+        // Compile per-viewport shader/pipeline subsystems concurrently across CPU cores.
+        let (
+            (mut post, mut smoke_system),
+            ((fire_system, combat_fx), (mut decals, (viewmodel, mut pov_overlay))),
+        ) = rayon::join(
+            || {
+                rayon::join(
+                    || PostProcessStack::new_with_format(gpu, output_format),
+                    || match sprites {
+                        Some(s) => VolumetricSmokeSystem::new(gpu, s),
+                        None => VolumetricSmokeSystem::new_procedural(gpu),
+                    },
+                )
+            },
+            || {
+                rayon::join(
+                    || {
+                        rayon::join(
+                            || match sprites {
+                                Some(s) => GroundFireSystem::new(gpu, s, samples),
+                                None => GroundFireSystem::new_procedural(gpu, samples),
+                            },
+                            || match sprites {
+                                Some(s) => CombatFxSystem::new(gpu, s, samples),
+                                None => CombatFxSystem::new_procedural(gpu, samples),
+                            },
+                        )
+                    },
+                    || {
+                        rayon::join(
+                            || match sprites {
+                                Some(s) => WorldDecalSystem::new(gpu, s, samples),
+                                None => WorldDecalSystem::new_procedural(gpu, samples),
+                            },
+                            || {
+                                rayon::join(
+                                    || ViewmodelRenderer::new(gpu, &pipelines.actor_pbr),
+                                    || PovOverlayRenderer::new(gpu, output_format),
+                                )
+                            },
+                        )
+                    },
+                )
+            },
+        );
         post.set_resolve_noise(gpu, smoke_system.blue_noise_view());
         smoke_system.set_actor_probes(raw_actor_probes);
-        let fire_system = match sprites {
-            Some(s) => GroundFireSystem::new(gpu, s, samples),
-            None => GroundFireSystem::new_procedural(gpu, samples),
-        };
-        let combat_fx = match sprites {
-            Some(s) => CombatFxSystem::new(gpu, s, samples),
-            None => CombatFxSystem::new_procedural(gpu, samples),
-        };
-        let mut decals = match sprites {
-            Some(s) => WorldDecalSystem::new(gpu, s, samples),
-            None => WorldDecalSystem::new_procedural(gpu, samples),
-        };
         decals.set_actor_probes(raw_actor_probes);
-        let viewmodel = ViewmodelRenderer::new(gpu, &pipelines.actor_pbr);
-        let mut pov_overlay = PovOverlayRenderer::new(gpu, output_format);
         if let Some(s) = sprites {
             pov_overlay.set_scope_sprites(gpu, s);
         }
@@ -191,6 +227,8 @@ impl ViewportSession {
             prev_actor_bones: HashMap::new(),
             smoke_fields: SmokeFieldCache::default(),
             water_frame_bg_cache: None,
+            smoke_frame_bg_cache: None,
+            world_bundles: super::batch_draw::WorldBundleCache::default(),
         }
     }
 
@@ -219,20 +257,30 @@ impl ViewportSession {
             self.vfx_sprites_gen = sprites_gen;
         }
         if sprites_changed || samples_changed {
-            self.fire_system = match sprites {
-                Some(s) => GroundFireSystem::new(gpu, s, samples),
-                None => GroundFireSystem::new_procedural(gpu, samples),
-            };
-            self.combat_fx = match sprites {
-                Some(s) => CombatFxSystem::new(gpu, s, samples),
-                None => CombatFxSystem::new_procedural(gpu, samples),
-            };
-            self.decals = match sprites {
-                Some(s) => WorldDecalSystem::new(gpu, s, samples),
-                None => WorldDecalSystem::new_procedural(gpu, samples),
-            };
+            let (fire_system, (combat_fx, decals)) = rayon::join(
+                || match sprites {
+                    Some(s) => GroundFireSystem::new(gpu, s, samples),
+                    None => GroundFireSystem::new_procedural(gpu, samples),
+                },
+                || {
+                    rayon::join(
+                        || match sprites {
+                            Some(s) => CombatFxSystem::new(gpu, s, samples),
+                            None => CombatFxSystem::new_procedural(gpu, samples),
+                        },
+                        || match sprites {
+                            Some(s) => WorldDecalSystem::new(gpu, s, samples),
+                            None => WorldDecalSystem::new_procedural(gpu, samples),
+                        },
+                    )
+                },
+            );
+            self.fire_system = fire_system;
+            self.combat_fx = combat_fx;
+            self.decals = decals;
             self.round_decals.invalidate_drawn();
             self.vfx_sample_count = samples;
+            gpu.persist_pipeline_cache();
         }
         if sprites_changed || samples_changed || probes_changed {
             self.smoke_system.set_actor_probes(raw_actor_probes);

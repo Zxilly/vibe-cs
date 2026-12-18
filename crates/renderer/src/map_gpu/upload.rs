@@ -1,8 +1,15 @@
-use std::{collections::HashMap, sync::Arc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+    time::Instant,
+};
 
 use bytemuck::Zeroable;
-use glam::{Mat4, Vec3};
-use vibe_cs_source_assets::{NativeActorProbes, NativeMapScene};
+use glam::{Mat4, Vec3, Vec4};
+use vibe_cs_source_assets::{
+    NativeActorProbes, NativeAlphaMode, NativeBlend, NativeLocalLight, NativeLocalLightKind,
+    NativeMapScene, NativeWaterShader,
+};
 use wgpu::util::DeviceExt;
 
 use crate::{
@@ -19,9 +26,195 @@ use crate::{
 use super::{
     GpuBatch, GpuMapScene,
     dynamic_props::upload_dynamic_props,
-    textures::{FallbackViews, upload_backdrop_cube, upload_texture_2d},
-    vertices::{CpuScenePrep, extended_bucket_sort_key, prepare_cpu_scene},
+    textures::{FallbackViews, enter_fallback_cache, upload_backdrop_cube, upload_texture_2d},
+    vertices::{
+        CpuScenePrep, extended_bucket_sort_key, is_opaque_or_cutout_bucket, prepare_cpu_scene,
+    },
 };
+
+/// Precomputes the same world-space culling sphere as `engine/world_passes.rs::light_bounds`.
+fn precompute_light_bounds(light: &NativeLocalLight) -> (Vec3, f32) {
+    if let Some(planes) = light.illumination {
+        let mut center = Vec3::ZERO;
+        let mut radius_sq = 0.0;
+        for plane in planes {
+            let n = Vec4::from_array(plane).truncate();
+            let extent_sq = n.length_squared().max(1e-10).recip();
+            center -= n * plane[3] * extent_sq;
+            radius_sq += extent_sq;
+        }
+        return (source_to_world(center.to_array()), radius_sq.sqrt());
+    }
+    let range = light.range.max(1e-3);
+    let s = light.shape_size;
+    let radius = if light.kind == NativeLocalLightKind::Barn {
+        let scale = 1.0 + range * s.inverse_near;
+        let x = s.width * 0.5 * scale + s.shear[0].abs();
+        let y = s.height * 0.5 * scale + s.shear[1].abs();
+        (range * range + x * x + y * y).sqrt()
+    } else {
+        range
+    };
+    (source_to_world(light.position), radius)
+}
+
+/// Collects all unique `(texture_index, srgb)` pairs referenced by materials used in `scene`
+/// so texture uploads overlap with CPU BVH / PVS / vertex-packing work.
+fn collect_scene_texture_keys(scene: &NativeMapScene) -> Vec<(usize, bool)> {
+    let mut seen_mats = HashSet::with_capacity(scene.materials.len());
+    for b in &scene.batches {
+        if !b.positions.is_empty() && !b.indices.is_empty() {
+            seen_mats.insert(b.material);
+        }
+    }
+    if let Some(sky) = &scene.sky {
+        for b in &sky.batches {
+            if !b.positions.is_empty() && !b.indices.is_empty() {
+                seen_mats.insert(b.material);
+            }
+        }
+    }
+    for prop in &scene.dynamic_props {
+        for b in &prop.batches {
+            if !b.positions.is_empty() && !b.indices.is_empty() {
+                seen_mats.insert(b.material);
+            }
+        }
+    }
+
+    let mut seen = HashSet::with_capacity(scene.textures.len());
+    let mut keys = Vec::with_capacity(scene.textures.len());
+    let mut push = |idx: usize, srgb: bool| {
+        if seen.insert((idx, srgb)) {
+            keys.push((idx, srgb));
+        }
+    };
+
+    for mat_idx in seen_mats {
+        let Some(mat) = scene.materials.get(mat_idx) else {
+            continue;
+        };
+        let is_mod2x = mat.alpha == NativeAlphaMode::Mod2x;
+        let is_multiply = mat.alpha == NativeAlphaMode::Multiply;
+        if let Some(i) = mat.texture {
+            push(i, !(is_mod2x || is_multiply));
+        }
+        if let Some(i) = mat.tint_mask {
+            push(i, false);
+        }
+        if let Some(i) = mat.metalness_texture {
+            push(i, false);
+        }
+        if let Some(blend) = &mat.blend {
+            match blend {
+                NativeBlend::Height { layers, .. } => {
+                    if let Some(l0) = layers.first() {
+                        push(l0.height, false);
+                    }
+                    if let Some(l1) = layers.get(1) {
+                        push(l1.texture, true);
+                        push(l1.height, false);
+                    }
+                    if let Some(l2) = layers.get(2) {
+                        push(l2.texture, true);
+                        push(l2.height, false);
+                    }
+                    if let Some(ov) = mat.blend_color_overlay {
+                        push(ov.texture, true);
+                    }
+                }
+                NativeBlend::Mask {
+                    layer2,
+                    mask_texture,
+                    ..
+                } => {
+                    push(*layer2, true);
+                    if let Some(bm) = mat.blend_mask {
+                        push(bm.texture, false);
+                    } else if let Some(mt) = mask_texture {
+                        push(*mt, false);
+                    }
+                }
+                NativeBlend::Decal { texture, .. } => {
+                    push(*texture, true);
+                }
+            }
+        }
+        if let Some(tt) = mat.two_texture {
+            push(tt.texture, true);
+        }
+        if let Some((ni, ..)) = mat.normal0 {
+            push(ni, false);
+        }
+        if let Some(ni) = mat.normal1 {
+            push(ni, false);
+        }
+        if let Some((ni, ..)) = mat.normal2 {
+            push(ni, false);
+        }
+        if let Some((ai, ..)) = mat.ao0 {
+            push(ai, false);
+        }
+        if let Some((ai, ..)) = mat.ao1 {
+            push(ai, false);
+        }
+        if let Some((ai, ..)) = mat.ao2 {
+            push(ai, false);
+        }
+        if let Some(det) = mat.details.first() {
+            if let Some(ci) = det.color {
+                push(ci, false);
+            }
+            if let Some(ni) = det.normal {
+                push(ni, false);
+            }
+            if let Some(mi) = det.mask {
+                push(mi, false);
+            }
+        }
+        if let Some(si) = mat.self_illum
+            && let Some(mi) = si.mask_texture
+        {
+            push(mi, true);
+        }
+        if let Some(gl) = mat.glass
+            && let Some(ti) = gl.tint
+        {
+            push(ti, true);
+        }
+        if let Some(px) = mat.parallax {
+            push(px.mask, false);
+            push(px.layers[0].color, true);
+            push(px.layers[1].color, true);
+        }
+        let trans = mat
+            .transmissive
+            .or_else(|| mat.foliage.as_ref().and_then(|f| f.transmissive));
+        if let Some(tr) = trans
+            && let Some(ti) = tr.texture
+        {
+            push(ti, true);
+        }
+        if let Some(wet) = mat.wetness {
+            if let Some(wh) = wet.height {
+                push(wh.texture, false);
+            }
+            push(wet.waves, false);
+        }
+        if let Some(wat) = &mat.water {
+            push(wat.waves, false);
+            if let Some(di) = wat.debris {
+                push(di, true);
+            }
+            if let NativeWaterShader::Fancy(f) = wat.shader
+                && let Some(ssr) = f.ssr
+            {
+                push(ssr.blue_noise, false);
+            }
+        }
+    }
+    keys
+}
 
 impl GpuMapScene {
     /// Uploads an in-memory [`NativeMapScene`] directly onto the native `wgpu` device using the
@@ -36,10 +229,12 @@ impl GpuMapScene {
         let device = &gpu.device;
         let queue = &gpu.queue;
 
-        // Overlap CPU-heavy spatial index + vertex packing (BVH, VXVS PVS, world & sky vertices)
-        // with GPU uploads of lightmaps, sky backdrop, IBL probes, local lights, and ambient effects.
+        // Overlap CPU-heavy spatial index + parallel direct-mapped vertex packing (BVH, VXVS PVS,
+        // world & sky MegaBuffers) with GPU uploads of lightmaps, all map textures, sky backdrop,
+        // IBL probes, local lights, and ambient effects.
         let (
             (
+                fallbacks,
                 mut tex_cache,
                 mut vol_cache,
                 lm_tuple,
@@ -64,8 +259,9 @@ impl GpuMapScene {
             CpuScenePrep {
                 visibility,
                 collision_bvh,
-                packed_world,
-                packed_sky,
+                world_mega,
+                world_bounds,
+                sky_mega,
             },
         ) = rayon::join(
             || {
@@ -92,7 +288,8 @@ impl GpuMapScene {
                     ..Default::default()
                 });
 
-                let mut tex_cache: HashMap<(usize, bool), wgpu::TextureView> = HashMap::new();
+                let mut tex_cache: HashMap<(usize, bool), wgpu::TextureView> =
+                    HashMap::with_capacity(scene.textures.len());
                 let vol_cache: HashMap<usize, wgpu::TextureView> = HashMap::new();
 
                 let upload_lm = |idx: usize,
@@ -314,7 +511,20 @@ impl GpuMapScene {
                 let sky_ambient_ropes = scene.sky.as_ref().and_then(|sky| {
                     GpuAmbientRopes::upload(gpu, &pipelines.map_full, &sky.ambient)
                 });
+                // Pre-upload unique material textures concurrently with CPU BVH/PVS/mega-buffer work.
+                for (idx, srgb) in collect_scene_texture_keys(scene) {
+                    if tex_cache.contains_key(&(idx, srgb)) {
+                        continue;
+                    }
+                    if let Some(desc) = scene.textures.get(idx)
+                        && let Some(view) =
+                            upload_texture_2d(device, queue, desc, srgb, gpu.has_bc_compression)
+                    {
+                        tex_cache.insert((idx, srgb), view);
+                    }
+                }
                 (
+                    fallbacks,
                     tex_cache,
                     vol_cache,
                     lm_tuple,
@@ -337,7 +547,7 @@ impl GpuMapScene {
                     sky_ambient_ropes,
                 )
             },
-            || prepare_cpu_scene(scene),
+            || prepare_cpu_scene(device, scene),
         );
         let (lm_irr_view, lm_dir_view, lm_sh_view, has_lm, has_dir_lm, has_sh_lm, shadow_mask) =
             lm_tuple;
@@ -352,25 +562,17 @@ impl GpuMapScene {
             backdrop_gain,
         ) = sky_tuple;
 
+        let fallback_guard = enter_fallback_cache(&fallbacks);
         let mut world_min = Vec3::splat(f32::INFINITY);
         let mut world_max = Vec3::splat(f32::NEG_INFINITY);
         let mut world_batches = Vec::with_capacity(scene.batches.len());
         let mut has_water = false;
         let mut water_bounds = Vec::new();
 
-        let world_mega = super::mega_buffers::MegaBuffers::build(
-            device,
-            "map-world",
-            scene
-                .batches
-                .iter()
-                .zip(packed_world.iter())
-                .map(|(b, (v, _, _))| (v.as_slice(), b.indices.as_slice())),
-        );
-        for (batch_index, (batch, (verts, bmin, bmax))) in
-            scene.batches.iter().zip(packed_world).enumerate()
+        for (batch_index, (batch, (bmin, bmax))) in
+            scene.batches.iter().zip(world_bounds).enumerate()
         {
-            if verts.is_empty() || batch.indices.is_empty() {
+            if batch.positions.is_empty() || batch.indices.is_empty() {
                 continue;
             }
             world_min = world_min.min(bmin);
@@ -419,24 +621,19 @@ impl GpuMapScene {
                 b.order,
             )
         });
+        let opaque_end =
+            world_batches.partition_point(|b| is_opaque_or_cutout_bucket(b.material.bucket));
+        let water_end = opaque_end
+            + world_batches[opaque_end..]
+                .partition_point(|b| b.material.bucket == ExtendedDrawBucket::Water);
 
         // 3D Skybox batches.
         let mut sky_batches = Vec::new();
         let mut sky_ref_world = None;
-        if let Some(sky) = &scene.sky {
+        if let (Some(sky), Some(sky_mega)) = (&scene.sky, sky_mega) {
             sky_ref_world = Some((source_to_world(sky.reference), sky.camera));
-            let sky_mega = super::mega_buffers::MegaBuffers::build(
-                device,
-                "map-sky",
-                sky.batches
-                    .iter()
-                    .zip(packed_sky.iter())
-                    .map(|(b, (v, _, _))| (v.as_slice(), b.indices.as_slice())),
-            );
-            for (batch_index, (batch, (verts, _, _))) in
-                sky.batches.iter().zip(packed_sky).enumerate()
-            {
-                if verts.is_empty() || batch.indices.is_empty() {
+            for (batch_index, batch) in sky.batches.iter().enumerate() {
+                if batch.positions.is_empty() || batch.indices.is_empty() {
                     continue;
                 }
                 if let Some(mat) = scene.materials.get(batch.material) {
@@ -479,6 +676,7 @@ impl GpuMapScene {
         // Dynamic props (doors / breakables).
         let dynamic_props =
             upload_dynamic_props(gpu, pipelines, scene, &mut tex_cache, &mut vol_cache);
+        drop(fallback_guard);
 
         let sun_dir = source_dir_to_world(scene.lighting.sun_direction);
         let sun_color = Vec3::from_array(scene.lighting.sun_color);
@@ -536,6 +734,12 @@ impl GpuMapScene {
             bloom: scene.lighting.bloom,
             color_correction: scene.lighting.color_correction.clone(),
             post_volumes: scene.lighting.post_volumes.clone(),
+            light_bounds_cache: scene
+                .lighting
+                .baked_local_lights
+                .iter()
+                .map(precompute_light_bounds)
+                .collect(),
             baked_local_lights: scene.lighting.baked_local_lights.clone(),
             wind,
             wind_dir_world,
@@ -569,11 +773,19 @@ impl GpuMapScene {
             visibility,
             collision_bvh,
             world_batches,
+            batch_has_distance_fade: scene
+                .batches
+                .iter()
+                .map(|b| b.distance_fade.is_some())
+                .collect(),
+            opaque_end,
+            water_end,
             sky_batches,
             dynamic_props,
             has_water,
             water_bounds,
             water_in_view: has_water,
+            last_cull_key: None,
             upload_ms,
         }
     }

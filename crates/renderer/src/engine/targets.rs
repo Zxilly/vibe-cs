@@ -1,13 +1,14 @@
 //! Offscreen HDR/depth/water/bloom/readback target allocation and actor frame bind-group helper.
 
 use crate::{
+    gpu::GpuContext,
     pipelines::{DEPTH_FORMAT, HDR_FORMAT, OPAQUE_DEPTH_COPY_FORMAT, PipelineSet},
     post_gpu::PostProcessStack,
 };
 
 use super::{
-    depth_pyramid::DepthPyramidPass, karis_resolve::KarisResolve, post_passes::PostFramePasses,
-    viewmodel_pass::ViewmodelComposite, world_passes::WorldFramePasses,
+    karis_resolve::KarisResolve, post_passes::PostFramePasses, viewmodel_pass::ViewmodelComposite,
+    world_passes::WorldFramePasses,
 };
 
 pub(super) struct ViewmodelMsaaTargets {
@@ -38,8 +39,6 @@ pub(super) struct OffscreenTargets {
     pub(super) depth_view: wgpu::TextureView,
     /// Dedicated depth attachment for 3D skybox geometry so `#6` prepass depth is never clobbered.
     pub(super) sky_depth_view: wgpu::TextureView,
-    /// GPU Hi-Z depth pyramid (`depth_pyramid_cs:c120ced0`, audit #7) built right after depth prepass.
-    pub(super) depth_pyramid: DepthPyramidPass,
     /// Half-resolution early inferno influence surface (`inferno:7acbf73d`, audit #8).
     pub(super) inferno_influence_width: u32,
     pub(super) inferno_influence_height: u32,
@@ -62,10 +61,11 @@ impl OffscreenTargets {
     /// The material samples depth through a filtering sampler; the hook emits unfilterable R32F.
     pub(super) fn filterable_water_depth(
         &self,
-        device: &wgpu::Device,
+        gpu: &GpuContext,
         encoder: &mut wgpu::CommandEncoder,
         depth: &wgpu::TextureView,
     ) {
+        let device = &gpu.device;
         let (pipe, group) = self.water_filter.get_or_init(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                 label: Some("water-depth-r16"),
@@ -101,7 +101,7 @@ impl OffscreenTargets {
                 depth_stencil: None,
                 multisample: wgpu::MultisampleState::default(),
                 multiview_mask: None,
-                cache: None,
+                cache: gpu.pipeline_cache.as_ref(),
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("water-depth-r16"),
@@ -252,7 +252,7 @@ pub(super) fn resolve_msaa_depth(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn create_offscreen_targets(
-    device: &wgpu::Device,
+    gpu: &GpuContext,
     pipelines: &PipelineSet,
     output_format: wgpu::TextureFormat,
     render_width: u32,
@@ -261,6 +261,8 @@ pub(super) fn create_offscreen_targets(
     output_height: u32,
     sample_count: u32,
 ) -> OffscreenTargets {
+    let device = &gpu.device;
+    let cache = gpu.pipeline_cache.as_ref();
     let rw = render_width.max(2);
     let rh = render_height.max(2);
     let ow = output_width.max(2);
@@ -290,7 +292,9 @@ pub(super) fn create_offscreen_targets(
         });
         tex.create_view(&wgpu::TextureViewDescriptor::default())
     });
-    let karis_resolve = msaa_hdr_view.as_ref().map(|v| KarisResolve::new(device, v));
+    let karis_resolve = msaa_hdr_view
+        .as_ref()
+        .map(|v| KarisResolve::new(device, v, cache));
 
     let resolve_hdr_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("hdr-resolve"),
@@ -320,7 +324,7 @@ pub(super) fn create_offscreen_targets(
     });
     let opaque_color_view = opaque_color_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-    let world_passes = WorldFramePasses::new(device, pipelines, render_size, sample_count);
+    let world_passes = WorldFramePasses::new(render_size, sample_count);
     let opaque_depth_view = device
         .create_texture(&wgpu::TextureDescriptor {
             label: Some("water-opaque-depth"),
@@ -361,8 +365,6 @@ pub(super) fn create_offscreen_targets(
             texture_binding_view_dimension: None,
         })
         .create_view(&wgpu::TextureViewDescriptor::default());
-
-    let depth_pyramid = DepthPyramidPass::new(device, &depth_view, rw, rh, sample_count);
 
     let inferno_influence_width = rw.div_ceil(2).max(1);
     let inferno_influence_height = rh.div_ceil(2).max(1);
@@ -444,7 +446,7 @@ pub(super) fn create_offscreen_targets(
                 resource: wgpu::BindingResource::TextureView(&depth_view),
             }],
         });
-        let composite = ViewmodelComposite::new(device, &resolve_hdr_view);
+        let composite = ViewmodelComposite::new(device, &resolve_hdr_view, cache);
         ViewmodelMsaaTargets {
             hdr_view,
             resolve_hdr_view,
@@ -511,16 +513,7 @@ pub(super) fn create_offscreen_targets(
         mapped_at_creation: false,
     });
 
-    let post_passes = PostFramePasses::new(
-        device,
-        &pipelines.actor_pbr.frame_bgl,
-        output_format,
-        rw,
-        rh,
-        ow,
-        oh,
-        sample_count,
-    );
+    let post_passes = PostFramePasses::new(output_format, rw, rh, ow, oh, sample_count);
 
     OffscreenTargets {
         world_passes,
@@ -540,7 +533,6 @@ pub(super) fn create_offscreen_targets(
         opaque_depth_view,
         depth_view,
         sky_depth_view,
-        depth_pyramid,
         inferno_influence_width,
         inferno_influence_height,
         inferno_influence_view,

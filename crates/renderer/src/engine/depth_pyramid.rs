@@ -5,9 +5,11 @@
 //! after the opaque depth prepass.
 
 /// Maximum Hi-Z mip levels matching `depth_pyramid_cs_vulkan_50_cs.vcs` (`_5785[13]`).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) const MAX_DEPTH_PYRAMID_MIPS: u32 = 13;
 
 /// Per-viewport GPU Hi-Z depth pyramid pass and `R32Float` mip-chain targets.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) struct DepthPyramidPass {
     mip0_pipeline: wgpu::ComputePipeline,
     downsample_pipeline: wgpu::ComputePipeline,
@@ -19,6 +21,7 @@ pub(super) struct DepthPyramidPass {
     downsample_bgs: Vec<wgpu::BindGroup>,
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 impl DepthPyramidPass {
     /// Allocates the half-resolution-base `R32Float` Hi-Z pyramid for `(render_width, render_height)`.
     pub(super) fn new(
@@ -27,6 +30,7 @@ impl DepthPyramidPass {
         render_width: u32,
         render_height: u32,
         sample_count: u32,
+        cache: Option<&wgpu::PipelineCache>,
     ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("depth-pyramid-cs-wgsl"),
@@ -96,7 +100,7 @@ impl DepthPyramidPass {
                 module: &shader,
                 entry_point: Some(entry),
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
+                cache,
             })
         };
 
@@ -227,6 +231,7 @@ impl DepthPyramidPass {
     }
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn compute_mip_count(base_w: u32, base_h: u32) -> u32 {
     let max_dim = base_w.max(base_h).max(1);
     max_dim.bit_width().min(MAX_DEPTH_PYRAMID_MIPS)
@@ -272,7 +277,14 @@ mod tests {
                 texture_binding_view_dimension: None,
             });
             let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let pyramid = DepthPyramidPass::new(device, &depth_view, rw, rh, samples);
+            let pyramid = DepthPyramidPass::new(
+                device,
+                &depth_view,
+                rw,
+                rh,
+                samples,
+                gpu.pipeline_cache.as_ref(),
+            );
             assert_eq!(pyramid.mip_size(0), (16, 12));
             assert_eq!(pyramid.mip_count(), 5);
             let mut encoder =

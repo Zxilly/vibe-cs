@@ -1,5 +1,4 @@
 use glam::Vec3;
-use rayon::prelude::*;
 use vibe_cs_source_assets::{NativeBatch, NativeMapScene};
 
 use crate::{
@@ -9,7 +8,7 @@ use crate::{
     pipelines::MapVertex,
 };
 
-use super::DrawBucket;
+use super::{DrawBucket, mega_buffers::MegaBuffers};
 
 /// Returns `true` when `bucket` renders during the opaque/cutout pre-water stage.
 #[must_use]
@@ -62,13 +61,11 @@ pub(crate) fn pack_tangent(tangent: [f32; 4]) -> [i8; 4] {
     [snorm(dir.x), snorm(dir.y), snorm(dir.z), sign]
 }
 
-pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3, Vec3) {
-    let vc = batch.positions.len();
-    let mut verts = Vec::with_capacity(vc);
+pub(super) fn pack_batch_vertices_into(batch: &NativeBatch, out: &mut [MapVertex]) -> (Vec3, Vec3) {
     let mut bmin = Vec3::splat(f32::INFINITY);
     let mut bmax = Vec3::splat(f32::NEG_INFINITY);
 
-    for i in 0..vc {
+    for (i, dst) in out.iter_mut().enumerate() {
         let wp = source_to_world(batch.positions[i]);
         bmin = bmin.min(wp);
         bmax = bmax.max(wp);
@@ -86,7 +83,7 @@ pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3,
         let vcolor = batch.colors.get(i).copied().unwrap_or([255, 255, 255, 255]);
         let tangent = batch.tangents.get(i).copied().map_or([0; 4], pack_tangent);
 
-        verts.push(MapVertex {
+        *dst = MapVertex {
             pos: wp.to_array(),
             normal,
             uv,
@@ -97,35 +94,42 @@ pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3,
             paint,
             vcolor,
             tangent,
-        });
+        };
     }
 
+    (bmin, bmax)
+}
+
+pub(super) fn pack_batch_vertices(batch: &NativeBatch) -> (Vec<MapVertex>, Vec3, Vec3) {
+    let vc = batch.positions.len();
+    let mut verts = vec![bytemuck::Zeroable::zeroed(); vc];
+    let (bmin, bmax) = pack_batch_vertices_into(batch, &mut verts);
     (verts, bmin, bmax)
 }
 
 pub(super) struct CpuScenePrep {
     pub(super) visibility: MapVisibilityCuller,
     pub(super) collision_bvh: WorldCollisionBvh,
-    pub(super) packed_world: Vec<(Vec<MapVertex>, Vec3, Vec3)>,
-    pub(super) packed_sky: Vec<(Vec<MapVertex>, Vec3, Vec3)>,
+    pub(super) world_mega: MegaBuffers,
+    pub(super) world_bounds: Vec<(Vec3, Vec3)>,
+    pub(super) sky_mega: Option<MegaBuffers>,
 }
 
-/// Builds the VXVS PVS culler, parallel collision BVH, and packed world/sky vertex streams
-/// concurrently across CPU cores so GPU lightmap/IBL/lighting uploads overlap with CPU work.
-pub(super) fn prepare_cpu_scene(scene: &NativeMapScene) -> CpuScenePrep {
-    let (visibility, (collision_bvh, (packed_world, packed_sky))) = rayon::join(
+/// Builds the VXVS PVS culler, parallel collision BVH, and directly-packed GPU mega-buffers
+/// concurrently across CPU cores so GPU lightmap/texture/IBL/lighting uploads overlap with CPU work.
+pub(super) fn prepare_cpu_scene(device: &wgpu::Device, scene: &NativeMapScene) -> CpuScenePrep {
+    let (visibility, (collision_bvh, ((world_mega, world_bounds), sky_mega))) = rayon::join(
         || MapVisibilityCuller::new(scene.visibility.clone(), &scene.batches),
         || {
             rayon::join(
                 || WorldCollisionBvh::from_map_scene(scene),
                 || {
-                    let packed_world = scene.batches.par_iter().map(pack_batch_vertices).collect();
-                    let packed_sky = scene
-                        .sky
-                        .as_ref()
-                        .map(|sky| sky.batches.par_iter().map(pack_batch_vertices).collect())
-                        .unwrap_or_default();
-                    (packed_world, packed_sky)
+                    let world =
+                        MegaBuffers::build_from_native_batches(device, "map-world", &scene.batches);
+                    let sky = scene.sky.as_ref().map(|sky| {
+                        MegaBuffers::build_from_native_batches(device, "map-sky", &sky.batches).0
+                    });
+                    (world, sky)
                 },
             )
         },
@@ -133,7 +137,8 @@ pub(super) fn prepare_cpu_scene(scene: &NativeMapScene) -> CpuScenePrep {
     CpuScenePrep {
         visibility,
         collision_bvh,
-        packed_world,
-        packed_sky,
+        world_mega,
+        world_bounds,
+        sky_mega,
     }
 }

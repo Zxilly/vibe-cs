@@ -1,6 +1,4 @@
-use std::io::Read;
-
-use flate2::{Crc, read::ZlibDecoder};
+use flate2::{Crc, Decompress, FlushDecompress, Status};
 use serde::{Deserialize, de::DeserializeOwned};
 
 use super::{ReplayStoreError, Result};
@@ -32,23 +30,67 @@ pub(super) fn require(valid: bool, field: &'static str) -> Result<()> {
 }
 
 pub(super) fn inflate(bytes: &[u8]) -> Result<Vec<u8>> {
+    const CHUNK: usize = 256 * 1024;
     require(bytes.len() <= MAX_BYTES, "compressed replay size")?;
     let mut reader = Reader(bytes);
     require(reader.raw(HEADER.len())? == HEADER, "ARPL v17 header")?;
     let len = reader.count(MAX_BYTES, "inflated replay size")?;
     let checksum = reader.u32()?;
-    let mut decoder = ZlibDecoder::new(reader.0);
-    let mut payload = Vec::new();
-    (&mut decoder)
-        .take(len as u64 + 1)
-        .read_to_end(&mut payload)?;
+    let input = reader.0;
+    let mut decoder = Decompress::new(true);
+    let mut payload = Vec::with_capacity(len);
+    let mut crc = Crc::new();
+    let mut in_pos = 0usize;
+    let mut crc_pos = 0usize;
+    // Decompress directly into `payload`'s pre-allocated capacity in L2-friendly slices
+    // and feed each freshly written slice into CRC32 while it is still hot in cache.
+    loop {
+        let before_in = decoder.total_in() as usize;
+        let before_out = payload.len();
+        let target_cap = (before_out + CHUNK).min(len.saturating_add(1));
+        if payload.capacity() < target_cap {
+            payload.reserve(target_cap - payload.len());
+        }
+        let prev_total_out = decoder.total_out();
+        let status = decoder
+            .decompress_vec(&input[in_pos..], &mut payload, FlushDecompress::None)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        let produced = (decoder.total_out() - prev_total_out) as usize;
+        in_pos = decoder.total_in() as usize;
+        if payload.len() > len {
+            return Err(ReplayStoreError::Invalid("inflated replay length"));
+        }
+        if payload.len() > crc_pos {
+            crc.update(&payload[crc_pos..]);
+            crc_pos = payload.len();
+        }
+        match status {
+            Status::StreamEnd => break,
+            Status::Ok => {
+                if in_pos == before_in && produced == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "truncated zlib stream",
+                    )
+                    .into());
+                }
+            }
+            Status::BufError => {
+                if in_pos >= input.len() && produced == 0 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::UnexpectedEof,
+                        "truncated zlib stream",
+                    )
+                    .into());
+                }
+            }
+        }
+    }
     require(payload.len() == len, "inflated replay length")?;
     require(
-        decoder.total_in() == reader.0.len() as u64,
+        decoder.total_in() == input.len() as u64,
         "zlib trailing bytes",
     )?;
-    let mut crc = Crc::new();
-    crc.update(&payload);
     require(crc.sum() == checksum, "ARPL CRC32")?;
     Ok(payload)
 }

@@ -231,7 +231,7 @@ fn spectator_eye_and_remote_pawn_use_render_time_without_moving_events() {
         .as_mut()
         .unwrap();
     pose.velocity = Some([128.0, 0.0, 0.0]);
-    let pose = pose.clone();
+    let pose = *pose;
     let next = &mut edit_frames(&mut replay)[2].players[0];
     next.pose = Some(pose);
     next.health = 7;
@@ -462,7 +462,10 @@ fn decodes_recorded_pose_samples_after_motion() {
     let replay = replay(ReplaySupplements::default());
     let frames = &replay.data.replay.frames;
     assert_eq!(
-        frames[1].players[0].pose,
+        frames[1].players[0].pose.map(|pose| pose.materialize(
+            &replay.data.replay.strings,
+            &replay.data.replay.pose_samples
+        )),
         Some(RenderPoseFrame {
             samples: vec![
                 RenderPoseSample {
@@ -525,11 +528,8 @@ fn rejects_malformed_pose_samples() {
     samples_only[start] = 2;
     samples_only.drain(samples_end..end);
     let replay = decode(&samples_only).unwrap();
-    let pose = replay.data.replay.frames[1].players[0]
-        .pose
-        .clone()
-        .unwrap();
-    assert_eq!(pose.samples.len(), 2);
+    let pose = replay.data.replay.frames[1].players[0].pose.unwrap();
+    assert_eq!(pose.samples_len, 2);
     assert_eq!((pose.velocity, pose.aim, pose.fire), (None, None, None));
 
     let mut aim_only = payload.clone();
@@ -538,7 +538,6 @@ fn rejects_malformed_pose_samples() {
     aim_only.drain(samples_end..samples_end + 6);
     let pose = decode(&aim_only).unwrap().data.replay.frames[1].players[0]
         .pose
-        .clone()
         .unwrap();
     assert_eq!(
         (pose.velocity, pose.aim, pose.fire),
@@ -628,8 +627,7 @@ fn sampled_eyes_follow_the_pawn_while_recoil_steps_at_the_packet_boundary() {
         ]
         .into(),
     }));
-    edit_frames(&mut replay)[2].players[0].pose =
-        replay.data.replay.frames[1].players[0].pose.clone();
+    edit_frames(&mut replay)[2].players[0].pose = replay.data.replay.frames[1].players[0].pose;
     let before = snapshot(&replay, 111.999);
     assert_eq!(before.players[0].aim_punch, [0.0; 2]);
     let frame = snapshot(&replay, 112.0);

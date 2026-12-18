@@ -110,7 +110,7 @@ fn karis_resolve_suppresses_single_subsample_firefly_under_4x_msaa() {
         pass.set_pipeline(&firefly);
         pass.draw(0..3, 0..1);
     }
-    KarisResolve::new(device, &msaa_view).encode(&mut enc, &dst_view);
+    KarisResolve::new(device, &msaa_view, gpu.pipeline_cache.as_ref()).encode(&mut enc, &dst_view);
 
     let staging = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("karis-test-staging"),

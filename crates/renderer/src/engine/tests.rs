@@ -1,5 +1,7 @@
 //! Unit tests for `engine` viewmodel action scheduling and round-decal cache ingestion.
 
+#[path = "tests_perf.rs"]
+mod perf;
 #[path = "tests_render_passes.rs"]
 mod render_passes;
 

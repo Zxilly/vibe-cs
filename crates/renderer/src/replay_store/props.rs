@@ -52,7 +52,7 @@ pub(super) fn read_props(
             let state_count = reader.count(MAX_PROP_STATES - states_read, "prop state count")?;
             require(state_count != 0, "empty prop state table")?;
             states_read += state_count;
-            let mut states = Vec::<PropState>::new();
+            let mut states = Vec::<PropState>::with_capacity(state_count);
             for _ in 0..state_count {
                 let tick = reader.u32()?;
                 let flag = reader.flag()?;

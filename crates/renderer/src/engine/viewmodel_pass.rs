@@ -106,7 +106,7 @@ impl NativeSceneEngine {
     /// 1x resolved depth (`targets.sampled_depth_view()`), so foreground glass is not over-attenuated
     /// by volumetric smoke behind it.
     pub(super) fn encode_post_smoke_translucency(
-        &self,
+        &mut self,
         encoder: &mut wgpu::CommandEncoder,
         viewport_id: &str,
         aperture: ApertureRect,
@@ -114,25 +114,69 @@ impl NativeSceneEngine {
         let Some(map) = &self.map else {
             return;
         };
-        let session = self.sessions.get(viewport_id).expect("session exists");
+        let session = self.sessions.get_mut(viewport_id).expect("session exists");
         let targets = session
             .targets
             .as_ref()
             .expect("offscreen targets initialized");
+        let world_vis_ranges = map.visibility.last_results();
+        let transparent_world = &map.world_batches[map.water_end..];
+        let has_world_trans = transparent_world.iter().any(|b| {
+            world_vis_ranges
+                .get(b.batch_index)
+                .is_none_or(|v| v.visible && !v.index_ranges.is_empty())
+        });
+        let has_prop_trans = map.dynamic_props.iter().any(|p| {
+            p.visible
+                && p.batches.iter().any(|b| {
+                    !crate::map_gpu::is_opaque_or_cutout_bucket(b.material.bucket)
+                        && b.material.bucket != crate::map_lighting_gpu::ExtendedDrawBucket::Water
+                })
+        });
+        let has_decals = session.decals.counts().0 > 0;
+        if !has_decals && !has_world_trans && !has_prop_trans {
+            return;
+        }
         let map_variant_1x = self.pipelines.map_full.variant(1);
         let shadow_bg = self.shadows.bind_group();
-        let world_vis_ranges = map.visibility.last_results();
 
-        let smoke_bg = session.smoke_system.active_moments().map(|depth| {
-            map.create_surface_frame_bg(
-                &self.gpu.device,
-                &self.pipelines.map_full.frame_bgl,
-                &targets.opaque_color_view,
-                &targets.opaque_depth_view,
-                Some(depth),
-            )
-        });
-        let frame_bg = smoke_bg.as_ref().unwrap_or(&map.frame_bg);
+        if let Some(depth) = session.smoke_system.active_moments() {
+            let valid =
+                session
+                    .smoke_frame_bg_cache
+                    .as_ref()
+                    .is_some_and(|(map_gen, col, dep, mom, _)| {
+                        *map_gen == map.generation
+                            && *col == targets.opaque_color_view
+                            && *dep == targets.opaque_depth_view
+                            && *mom == *depth
+                    });
+            if !valid {
+                let bg = map.create_surface_frame_bg(
+                    &self.gpu.device,
+                    &self.pipelines.map_full.frame_bgl,
+                    &targets.opaque_color_view,
+                    &targets.opaque_depth_view,
+                    Some(depth),
+                );
+                session.smoke_frame_bg_cache = Some((
+                    map.generation,
+                    targets.opaque_color_view.clone(),
+                    targets.opaque_depth_view.clone(),
+                    depth.clone(),
+                    bg,
+                ));
+            }
+        }
+        let frame_bg = if session.smoke_system.active_moments().is_some() {
+            &session
+                .smoke_frame_bg_cache
+                .as_ref()
+                .expect("cached smoke frame bg")
+                .4
+        } else {
+            &map.frame_bg
+        };
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hdr-post-smoke-translucent-pass"),
@@ -163,30 +207,36 @@ impl NativeSceneEngine {
         pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
 
         // #32 Translucent-surface decals (glass bullet holes) before #33 forward translucency.
-        session.decals.render_translucent(&mut pass);
+        if has_decals {
+            session.decals.render_translucent(&mut pass);
+        }
         // #33 Forward translucency and glass AFTER volumetric smoke.
-        super::render_pass::draw_extended_batch_list(
-            &mut pass,
-            map_variant_1x,
-            frame_bg,
-            &map.lighting.lighting_bg,
-            shadow_bg,
-            &map.world_batches,
-            Some(world_vis_ranges),
-            super::render_pass::BatchFilter::TransparentNonWater,
-        );
-        for prop in &map.dynamic_props {
-            if prop.visible {
-                super::render_pass::draw_extended_batch_list(
-                    &mut pass,
-                    map_variant_1x,
-                    frame_bg,
-                    &map.lighting.lighting_bg,
-                    shadow_bg,
-                    &prop.batches,
-                    None,
-                    super::render_pass::BatchFilter::TransparentNonWater,
-                );
+        if has_world_trans {
+            super::render_pass::draw_extended_batch_list(
+                &mut pass,
+                map_variant_1x,
+                frame_bg,
+                &map.lighting.lighting_bg,
+                shadow_bg,
+                transparent_world,
+                Some(world_vis_ranges),
+                super::render_pass::BatchFilter::TransparentNonWater,
+            );
+        }
+        if has_prop_trans {
+            for prop in &map.dynamic_props {
+                if prop.visible {
+                    super::render_pass::draw_extended_batch_list(
+                        &mut pass,
+                        map_variant_1x,
+                        frame_bg,
+                        &map.lighting.lighting_bg,
+                        shadow_bg,
+                        &prop.batches,
+                        None,
+                        super::render_pass::BatchFilter::TransparentNonWater,
+                    );
+                }
             }
         }
     }
@@ -384,7 +434,11 @@ pub(super) struct ViewmodelComposite {
 }
 
 impl ViewmodelComposite {
-    pub(super) fn new(device: &wgpu::Device, source: &wgpu::TextureView) -> Self {
+    pub(super) fn new(
+        device: &wgpu::Device,
+        source: &wgpu::TextureView,
+        cache: Option<&wgpu::PipelineCache>,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("viewmodel-composite"),
             source: wgpu::ShaderSource::Wgsl(
@@ -421,7 +475,7 @@ impl ViewmodelComposite {
             depth_stencil: None,
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
-            cache: None,
+            cache,
         });
         let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("viewmodel-composite"),

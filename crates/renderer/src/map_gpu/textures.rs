@@ -1,5 +1,8 @@
+use std::cell::RefCell;
+
 use vibe_cs_source_assets::{Encoding, NativeBackdrop, NativeTexture};
 
+#[derive(Clone)]
 pub(crate) struct FallbackViews {
     pub(crate) white_view: wgpu::TextureView,
     pub(crate) flat_normal_view: wgpu::TextureView,
@@ -7,10 +10,36 @@ pub(crate) struct FallbackViews {
     pub(crate) cube_view: wgpu::TextureView,
 }
 
+thread_local! {
+    static SCOPED_FALLBACKS: RefCell<Option<FallbackViews>> = const { RefCell::new(None) };
+}
+
+/// RAII guard sharing a single set of fallback textures across all material uploads in one
+/// `GpuMapScene::upload` call without retaining GPU resources past the scope.
+pub(super) struct FallbackCacheGuard {
+    prev: Option<FallbackViews>,
+}
+
+impl Drop for FallbackCacheGuard {
+    fn drop(&mut self) {
+        SCOPED_FALLBACKS.with(|cell| {
+            *cell.borrow_mut() = self.prev.take();
+        });
+    }
+}
+
+pub(super) fn enter_fallback_cache(views: &FallbackViews) -> FallbackCacheGuard {
+    let prev = SCOPED_FALLBACKS.with(|cell| cell.borrow_mut().replace(views.clone()));
+    FallbackCacheGuard { prev }
+}
+
 pub(crate) fn upload_fallback_textures(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> FallbackViews {
+    if let Some(cached) = SCOPED_FALLBACKS.with(|cell| cell.borrow().clone()) {
+        return cached;
+    }
     FallbackViews::new(device, queue)
 }
 
@@ -181,7 +210,7 @@ pub(super) fn upload_texture_2d(
         return None;
     }
 
-    let valid_mips: Vec<_> = desc
+    let valid_count = desc
         .mips
         .iter()
         .enumerate()
@@ -193,8 +222,8 @@ pub(super) fn upload_texture_2d(
             let expected_bytes = (blocks_x * block_bytes * blocks_y) as usize;
             mip.width == expected_w && mip.height == expected_h && mip.data.len() >= expected_bytes
         })
-        .collect();
-    if valid_mips.is_empty() {
+        .count();
+    if valid_count == 0 {
         return None;
     }
 
@@ -205,7 +234,7 @@ pub(super) fn upload_texture_2d(
             height: top.height,
             depth_or_array_layers: 1,
         },
-        mip_level_count: valid_mips.len() as u32,
+        mip_level_count: valid_count as u32,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format,
@@ -214,7 +243,7 @@ pub(super) fn upload_texture_2d(
         texture_binding_view_dimension: None,
     });
 
-    for (level, mip) in valid_mips {
+    for (level, mip) in desc.mips.iter().take(valid_count).enumerate() {
         let blocks_x = mip.width.div_ceil(block_dim);
         let blocks_y = mip.height.div_ceil(block_dim);
         let bytes_per_row = blocks_x * block_bytes;

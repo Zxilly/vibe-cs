@@ -17,6 +17,7 @@ pub(super) struct Remote<'a> {
 }
 
 pub(super) struct Bracket<'a> {
+    replay: &'a ReplayFrames,
     pub(super) a: &'a Frame,
     pub(super) b: &'a Frame,
     pub(super) alpha: f64,
@@ -52,6 +53,7 @@ impl<'a> Bracket<'a> {
             .filter(|frame| rounds.index(f64::from(frame.tick)) == round_b)
             .map(|frame| (frame, f64::from(frame.tick - b.tick) / rate));
         Some(Self {
+            replay,
             a,
             b,
             alpha,
@@ -202,14 +204,16 @@ impl<'a> Bracket<'a> {
         let motion = player.motion;
         let alpha = self.alpha;
 
-        let current_pose = player.pose.as_ref();
-        let target_pose = following
-            .filter(|_| segment.is_some())
-            .and_then(|p| p.pose.as_ref());
+        let current_pose = player.pose;
+        let target_pose = following.filter(|_| segment.is_some()).and_then(|p| p.pose);
         if include_pose {
+            let strings = &self.replay.strings;
+            let arena = &self.replay.pose_samples;
             output.pose = current_pose.map(|from| RenderPose {
-                from: from.clone(),
-                to: target_pose.filter(|_| alpha > 0.0).cloned(),
+                from: from.materialize(strings, arena),
+                to: target_pose
+                    .filter(|_| alpha > 0.0)
+                    .map(|to| to.materialize(strings, arena)),
                 alpha: alpha as f32,
                 elapsed: if segment.is_some() {
                     (self.player_seconds * alpha) as f32

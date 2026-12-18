@@ -9,6 +9,7 @@ use crate::{
 
 use super::{
     NativeSceneEngine,
+    batch_draw::WorldBundleCache,
     render_pass::{BatchFilter, draw_extended_batch_list},
     targets::OffscreenTargets,
     types::{ApertureRect, RenderQuality},
@@ -60,10 +61,13 @@ impl NativeSceneEngine {
     }
 
     /// Pass 1.5 writes the depth of opaque world geometry, dynamic props and actors.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_opaque_depth(
         &self,
         encoder: &mut wgpu::CommandEncoder,
         targets: &OffscreenTargets,
+        world_bundles: &WorldBundleCache,
+        stable_vis_hash: Option<u64>,
         aperture: ApertureRect,
         samples: u32,
         world_vis_ranges: &[BatchVisibilityResult],
@@ -71,6 +75,19 @@ impl NativeSceneEngine {
     ) {
         let map_variant = self.pipelines.map_full.variant(samples);
         let shadow_bg = self.shadows.bind_group();
+        let depth_bundle = stable_vis_hash.and_then(|vh| {
+            self.map.as_ref().and_then(|map| {
+                world_bundles.depth_prepass_bundle(
+                    &self.gpu.device,
+                    map_variant,
+                    map,
+                    world_vis_ranges,
+                    shadow_bg,
+                    samples,
+                    vh,
+                )
+            })
+        });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hdr-opaque-depth-prepass"),
             color_attachments: &[],
@@ -94,16 +111,20 @@ impl NativeSceneEngine {
         );
         pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
         if let Some(map) = &self.map {
-            draw_extended_batch_list(
-                &mut pass,
-                map_variant,
-                &map.frame_bg,
-                &map.lighting.lighting_bg,
-                shadow_bg,
-                &map.world_batches,
-                Some(world_vis_ranges),
-                BatchFilter::OpaqueDepthPrepass,
-            );
+            if let Some(bundle) = depth_bundle.as_deref() {
+                pass.execute_bundles(std::iter::once(bundle));
+            } else if stable_vis_hash.is_none() {
+                draw_extended_batch_list(
+                    &mut pass,
+                    map_variant,
+                    &map.frame_bg,
+                    &map.lighting.lighting_bg,
+                    shadow_bg,
+                    &map.world_batches[..map.opaque_end],
+                    Some(world_vis_ranges),
+                    BatchFilter::OpaqueDepthPrepass,
+                );
+            }
             for prop in &map.dynamic_props {
                 if prop.visible {
                     draw_extended_batch_list(
@@ -120,10 +141,18 @@ impl NativeSceneEngine {
             }
         }
 
-        let actor_pbr = &self.pipelines.actor_pbr;
-        pass.set_bind_group(0, &self.actor_frame_bg, &[]);
-        for actor in actors {
-            actor_pbr.draw_opaque_depth(&mut pass, actor.model, actor.base_slot, samples, false);
+        if !actors.is_empty() {
+            let actor_pbr = &self.pipelines.actor_pbr;
+            pass.set_bind_group(0, &self.actor_frame_bg, &[]);
+            for actor in actors {
+                actor_pbr.draw_opaque_depth(
+                    &mut pass,
+                    actor.model,
+                    actor.base_slot,
+                    samples,
+                    false,
+                );
+            }
         }
     }
 }

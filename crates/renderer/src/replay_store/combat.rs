@@ -201,8 +201,8 @@ fn read_fires(reader: &mut Reader<'_>, replay: &ReplayFrames) -> Result<(Vec<Fir
     let count = reader.count(MAX_FIRES, "weapon fire count")?;
     replay.fidelity.check_table(count)?;
     let mut previous_tick = replay.fidelity.start_tick;
-    let mut fires = Vec::new();
-    let mut fire_frames = Vec::new();
+    let mut fires = Vec::with_capacity(count);
+    let mut fire_frames = Vec::with_capacity(count);
     let mut frame_index = 0;
     let mut in_frame = 0;
     for _ in 0..count {

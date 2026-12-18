@@ -36,19 +36,29 @@ impl NativeSceneEngine {
 
     /// Creates an engine using an initialized [`GpuContext`] and target RGBA8 format.
     pub fn from_gpu(gpu: GpuContext, output_format: wgpu::TextureFormat) -> Self {
-        let mut pipelines = PipelineSet::new(&gpu);
+        let (mut pipelines, actor_motion) = rayon::join(
+            || PipelineSet::new(&gpu),
+            || crate::post_gpu::ActorMotionPass::new(&gpu.device),
+        );
         pipelines.compile_variant_if_missing(&gpu, 1);
         pipelines
             .compile_variant_if_missing(&gpu, RenderQuality::default().effective_msaa_samples());
-        let shadows = ShadowSystem::new(
-            &gpu,
-            &pipelines.map_full.material_bgl,
-            &pipelines.actor_pbr.material_bgl,
+        let (shadows, (fallback_actor_lighting, fallbacks)) = rayon::join(
+            || {
+                ShadowSystem::new(
+                    &gpu,
+                    &pipelines.map_full.material_bgl,
+                    &pipelines.actor_pbr.material_bgl,
+                )
+            },
+            || {
+                rayon::join(
+                    || upload_fallback_actor_lighting(&gpu, &pipelines.map_full),
+                    || upload_fallback_textures(&gpu.device, &gpu.queue),
+                )
+            },
         );
         gpu.persist_pipeline_cache();
-        let fallback_actor_lighting = upload_fallback_actor_lighting(&gpu, &pipelines.map_full);
-
-        let fallbacks = upload_fallback_textures(&gpu.device, &gpu.queue);
         let actor_samp_repeat = gpu.device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("actor-samp-repeat"),
             address_mode_u: wgpu::AddressMode::Repeat,
@@ -87,7 +97,6 @@ impl NativeSceneEngine {
         let prev_actor_bones_buf = gpu
             .device
             .create_buffer(&bone_desc("actor-prev-skin-bones"));
-        let actor_motion = crate::post_gpu::ActorMotionPass::new(&gpu.device);
 
         let actor_frame_bg = pipelines.actor_pbr.create_frame_bg(
             &gpu.device,
@@ -199,37 +208,76 @@ impl NativeSceneEngine {
 
     /// Uploads an in-memory CS2 [`NativeActorPack`] (CT/T default agents + 3D weapons + Animgraph2 kit).
     pub fn load_actor_pack(&mut self, pack: &NativeActorPack) -> f64 {
+        use rayon::prelude::*;
+
         let start = Instant::now();
-        self.anim_rig = AnimRig::from_kit(pack.kit.clone()).map(Arc::new);
-        self.ao_proxies = crate::post_gpu::AoProxies::new(&self.gpu, pack.ao_lut.as_ref());
-        let rig = self
-            .anim_rig
-            .as_ref()
-            .and_then(|rig| rig.ragdoll_rig.as_ref());
-        let bind_physics = |native: Option<&_>| RagdollPhysicsSpec::from_native(native?, rig?);
-        self.ct_ragdoll_physics = bind_physics(pack.ct_ragdoll_physics.as_ref());
-        self.t_ragdoll_physics = bind_physics(pack.t_ragdoll_physics.as_ref());
+        let gpu = &self.gpu;
+        let actor_pbr = &self.pipelines.actor_pbr;
+
+        let (
+            (anim_rig, ct_ragdoll_physics, t_ragdoll_physics),
+            (ao_proxies, ct_agent, t_agent, weapons),
+        ) = rayon::join(
+            || {
+                let anim_rig = AnimRig::from_kit(pack.kit.clone()).map(Arc::new);
+                let rig = anim_rig.as_ref().and_then(|rig| rig.ragdoll_rig.as_ref());
+                let bind_physics =
+                    |native: Option<&_>| RagdollPhysicsSpec::from_native(native?, rig?);
+                let ct = bind_physics(pack.ct_ragdoll_physics.as_ref());
+                let t = bind_physics(pack.t_ragdoll_physics.as_ref());
+                (anim_rig, ct, t)
+            },
+            || {
+                let (ao_proxies, (ct_agent, (t_agent, weapons))) = rayon::join(
+                    || crate::post_gpu::AoProxies::new(gpu, pack.ao_lut.as_ref()),
+                    || {
+                        rayon::join(
+                            || GpuCosmeticModel::upload(gpu, actor_pbr, &pack.ct_agent, false),
+                            || {
+                                rayon::join(
+                                    || {
+                                        GpuCosmeticModel::upload(
+                                            gpu,
+                                            actor_pbr,
+                                            &pack.t_agent,
+                                            false,
+                                        )
+                                    },
+                                    || {
+                                        pack.weapons
+                                            .par_iter()
+                                            .map(|(name, wpn)| {
+                                                (
+                                                    name.to_ascii_lowercase(),
+                                                    GpuCosmeticModel::upload(
+                                                        gpu, actor_pbr, wpn, true,
+                                                    ),
+                                                )
+                                            })
+                                            .collect::<Vec<_>>()
+                                    },
+                                )
+                            },
+                        )
+                    },
+                );
+                (ao_proxies, ct_agent, t_agent, weapons)
+            },
+        );
+
+        self.anim_rig = anim_rig;
+        self.ao_proxies = ao_proxies;
+        self.ct_ragdoll_physics = ct_ragdoll_physics;
+        self.t_ragdoll_physics = t_ragdoll_physics;
         for session in self.sessions.values_mut() {
             session.camera.ragdoll_manager.clear();
         }
-        self.default_ct_agent = Some(GpuCosmeticModel::upload(
-            &self.gpu,
-            &self.pipelines.actor_pbr,
-            &pack.ct_agent,
-            false,
-        ));
-        self.default_t_agent = Some(GpuCosmeticModel::upload(
-            &self.gpu,
-            &self.pipelines.actor_pbr,
-            &pack.t_agent,
-            false,
-        ));
+        self.default_ct_agent = Some(ct_agent);
+        self.default_t_agent = Some(t_agent);
         self.default_weapons.clear();
-        for (name, wpn) in &pack.weapons {
-            let uploaded =
-                GpuCosmeticModel::upload(&self.gpu, &self.pipelines.actor_pbr, wpn, true);
-            self.default_weapons
-                .insert(name.to_ascii_lowercase(), uploaded);
+        self.default_weapons.reserve(weapons.len());
+        for (name, uploaded) in weapons {
+            self.default_weapons.insert(name, uploaded);
         }
         let upload_ms = start.elapsed().as_secs_f64() * 1000.0;
         tracing::info!(
@@ -338,6 +386,7 @@ impl NativeSceneEngine {
                 session.camera.frame_bounds(map.world_min, map.world_max);
                 session.framed_map.clone_from(&self.map_name);
             }
+            self.gpu.persist_pipeline_cache();
             self.sessions.insert(viewport_id.to_owned(), session);
         }
         self.sessions

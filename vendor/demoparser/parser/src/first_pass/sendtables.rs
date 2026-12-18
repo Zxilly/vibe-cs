@@ -339,6 +339,11 @@ pub struct VectorField {
     pub decoder: Decoder,
     /// Base type of the elements ("uint8", "CHandle", ...)
     pub element_base: String,
+    /// Flattened field name: send node and var name (`m_AttributeManager.m_Item.m_NetworkedDynamicAttributes.m_Attributes`)
+    pub name: String,
+    /// Prop id of the element count of a vector of structs (0: not stored). Vectors of values
+    /// carry their count through the element's prop id instead.
+    pub prop_id: u32,
 }
 #[derive(Debug, Clone, PartialEq)]
 pub struct ValueField {
@@ -355,6 +360,10 @@ pub struct ValueField {
     pub collect_vec: bool,
     /// The collected elements are uint8: keep them as Variant::Bytes (compact) instead of a List.
     pub vec_bytes: bool,
+    /// Axis (0..3) of a flattened networked `m_vecVelocity` component. Its var name alone
+    /// (`m_vecX`) is shared with other flattened vectors such as `m_vecViewOffset`, so only the
+    /// send node identifies velocity. Used only by `replay_anim_graph`.
+    pub velocity_axis: Option<u8>,
 }
 
 #[derive(Debug, Clone)]
@@ -407,15 +416,18 @@ impl ValueField {
             vec_depth: None,
             collect_vec: false,
             vec_bytes: false,
+            velocity_axis: None,
         }
     }
 }
 impl VectorField {
-    pub fn new(field_enum: Field, element_base: String) -> VectorField {
+    pub fn new(field_enum: Field, element_base: String, name: String) -> VectorField {
         VectorField {
             field_enum: Box::new(field_enum),
             decoder: UnsignedDecoder,
             element_base,
+            name,
+            prop_id: 0,
         }
     }
 }
@@ -555,6 +567,15 @@ pub fn get_propinfo(field: &Field, path: &FieldPath) -> Option<FieldInfo> {
                 vec_size: inner.collect_vec && inner.vec_depth.map_or(false, |d| path.last + 1 == d as usize),
                 vec_bytes: inner.vec_bytes,
             },
+            // Vector of structs: the path stops at the vector, so this is its element count.
+            Ok(Field::Serializer(_)) if v.prop_id != 0 => FieldInfo {
+                decoder: v.decoder,
+                should_parse: true,
+                prop_id: v.prop_id,
+                vec_index: None,
+                vec_size: false,
+                vec_bytes: false,
+            },
             _ => return None,
         },
         _ => return None,
@@ -587,6 +608,20 @@ pub fn get_propinfo(field: &Field, path: &FieldPath) -> Option<FieldInfo> {
             return None;
         }
         fi.prop_id += path.path[1] as u32;
+    }
+    {
+        use crate::first_pass::prop_controller::{ANIM_GRAPH_DYNAMIC, ANIM_GRAPH_MAX_DYNAMIC_BYTES, ANIM_GRAPH_MAX_SLOTS, ANIM_GRAPH_TOPOLOGY};
+        if fi.prop_id == ANIM_GRAPH_TOPOLOGY {
+            // [.., slots, slot, m_topology]: one id per recipe slot
+            let slot = u32::try_from(path.path[path.last.checked_sub(1)?]).ok()?;
+            if slot >= ANIM_GRAPH_MAX_SLOTS {
+                return None;
+            }
+            fi.prop_id += slot;
+        }
+        if fi.prop_id == ANIM_GRAPH_DYNAMIC && fi.vec_index.is_some_and(|i| i >= ANIM_GRAPH_MAX_DYNAMIC_BYTES) {
+            return None;
+        }
     }
     // index 14 seems to be for flashbang ammo...
     if fi.prop_id == GRENADE_AMMO_ID && path.path[2] == 14 {
@@ -637,16 +672,40 @@ fn create_field(
                 Field::Serializer(SerializerField::new(ser))
             }
         }
-        None => Field::Value(ValueField::new(fd.decoder, &fd.var_name)),
+        None => {
+            let mut value = ValueField::new(fd.decoder, &fd.var_name);
+            value.velocity_axis = velocity_axis(fd);
+            Field::Value(value)
+        }
     };
 
     let element_base = element_type.as_ref().map(|t| t.base_type.clone()).unwrap_or_default();
     let element_field = match fd.category {
         FieldCategory::Array => Field::Array(ArrayField::new(element_field, fd.field_type.count.unwrap_or(0) as usize, element_base)),
-        FieldCategory::Vector => Field::Vector(VectorField::new(element_field, element_base)),
+        FieldCategory::Vector => {
+            let name = if fd.send_node.is_empty() {
+                fd.var_name.clone()
+            } else {
+                format!("{}.{}", fd.send_node, fd.var_name)
+            };
+            Field::Vector(VectorField::new(element_field, element_base, name))
+        }
         _ => return Ok(element_field),
     };
     Ok(element_field)
+}
+
+/// Axis of a flattened `m_vecVelocity` component, identified by its send node.
+fn velocity_axis(fd: &ConstructorField) -> Option<u8> {
+    if fd.send_node != "m_vecVelocity" {
+        return None;
+    }
+    match fd.var_name.as_str() {
+        "m_vecX" => Some(0),
+        "m_vecY" => Some(1),
+        "m_vecZ" => Some(2),
+        _ => None,
+    }
 }
 
 fn find_field_type(name: &str, field_type_map: &mut AHashMap<String, FieldType>) -> Result<FieldType, DemoParserError> {
@@ -897,6 +956,7 @@ mod inferno_tests {
             vec_depth: None,
             collect_vec: false,
             vec_bytes: false,
+            velocity_axis: None,
         })
     }
 
@@ -958,5 +1018,77 @@ mod tests {
     fn resource_id_is_decoded_as_64_bit() {
         assert_eq!(decoder_for("ResourceId_t", ""), Unsigned64Decoder);
         assert_eq!(decoder_for("ResourceId_t", "fixed64"), Fixed64Decoder);
+    }
+}
+
+#[cfg(test)]
+mod econ_attribute_count_tests {
+    use super::*;
+    use crate::first_pass::prop_controller::{econ_attribute_count_id, ECON_GLOVE_ATTRIBUTE_COUNT, ECON_WEAPON_ATTRIBUTE_COUNT, ECON_WEAPON_DEFINITION};
+    use crate::second_pass::decoder::Decoder;
+
+    const DYNAMIC: &str = "m_AttributeManager.m_Item.m_NetworkedDynamicAttributes.m_Attributes";
+
+    /// `CAK47` with the dynamic attribute vector as its first flattened field, as the first pass
+    /// leaves it: the element definition has the econ id, the vector its count id.
+    fn weapon_class(count_id: u32) -> Serializer {
+        let definition = Field::Value(ValueField {
+            decoder: Decoder::UnsignedDecoder,
+            name: "m_iAttributeDefinitionIndex".to_owned(),
+            should_parse: true,
+            prop_id: ECON_WEAPON_DEFINITION,
+            full_name: "CAK47.CEconItemAttribute.m_iAttributeDefinitionIndex".to_owned(),
+            vec_depth: None,
+            collect_vec: false,
+            vec_bytes: false,
+            velocity_axis: None,
+        });
+        let element = Serializer {
+            name: "CEconItemAttribute".to_owned(),
+            fields: vec![Field::None, definition],
+        };
+        let mut vector = VectorField::new(
+            Field::Serializer(SerializerField::new(&element)),
+            "CEconItemAttribute".to_owned(),
+            DYNAMIC.to_owned(),
+        );
+        vector.prop_id = count_id;
+        Serializer {
+            name: "CAK47".to_owned(),
+            fields: vec![Field::Vector(vector)],
+        }
+    }
+
+    fn path(path: [i32; 7], last: usize) -> FieldPath {
+        FieldPath { path, last }
+    }
+
+    #[test]
+    fn only_the_top_level_dynamic_attribute_vector_has_a_count() {
+        const ATTRIBUTE: &str = "CEconItemAttribute";
+        const GLOVES: &str = "m_EconGloves.m_NetworkedDynamicAttributes.m_Attributes";
+        const STATIC: &str = "m_AttributeManager.m_Item.m_AttributeList.m_Attributes";
+        let id = econ_attribute_count_id;
+        assert_eq!(id("CAK47", 0, DYNAMIC, ATTRIBUTE), Some(ECON_WEAPON_ATTRIBUTE_COUNT));
+        assert_eq!(id("CCSPlayerPawn", 0, GLOVES, ATTRIBUTE), Some(ECON_GLOVE_ATTRIBUTE_COUNT));
+        assert_eq!(id("CAK47", 0, STATIC, ATTRIBUTE), None);
+        assert_eq!(id("CCSPlayerController", 1, DYNAMIC, ATTRIBUTE), None);
+        assert_eq!(id("CAK47", 0, DYNAMIC, "CEconItemView"), None);
+    }
+
+    #[test]
+    fn attribute_vector_length_update_is_the_live_count() {
+        let class = weapon_class(ECON_WEAPON_ATTRIBUTE_COUNT);
+        let length = path([0, 0, 0, 0, 0, 0, 0], 0);
+        let count = get_propinfo(find_field(&length, &class).unwrap(), &length).unwrap();
+        assert_eq!(count.prop_id, ECON_WEAPON_ATTRIBUTE_COUNT);
+        assert!(count.should_parse && !count.vec_size && count.vec_index.is_none());
+        // Elements keep their per-slot ids.
+        let element = path([0, 5, 1, 0, 0, 0, 0], 2);
+        let definition = get_propinfo(find_field(&element, &class).unwrap(), &element).unwrap();
+        assert_eq!(definition.prop_id, ECON_WEAPON_DEFINITION + 5);
+        // Other vectors of structs still drop their length update.
+        let other = weapon_class(0);
+        assert!(get_propinfo(find_field(&length, &other).unwrap(), &length).is_none());
     }
 }

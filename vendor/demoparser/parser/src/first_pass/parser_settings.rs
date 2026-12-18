@@ -71,6 +71,8 @@ pub struct FirstPassParser<'a> {
     /// All observed `CMsgPlayerInfo.userid` low bytes keyed by SteamID.
     /// `None` means the same SteamID was observed with conflicting user IDs.
     pub player_userids: BTreeMap<u64, Option<i32>>,
+    /// Animation-graph string tables, only for `replay_anim_graph`.
+    pub anim_graph: Option<crate::parse_demo::AnimGraphData>,
     pub qf_map_set: bool,
     pub ge_list_set: bool,
     pub cls_by_id_set: bool,
@@ -143,6 +145,7 @@ impl<'a> FirstPassParser<'a> {
             max_fullpacket_segments,
             max_decompressed_frame_bytes,
             string_table_budget,
+            anim_graph: inputs.wanted_events.iter().any(|e| e == "replay_anim_graph").then(Default::default),
             fallback_bytes: inputs.fallback_bytes.as_deref(),
             order_by_steamid: inputs.order_by_steamid,
             sendtable_message: None,

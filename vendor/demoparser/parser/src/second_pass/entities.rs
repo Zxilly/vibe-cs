@@ -1,6 +1,10 @@
 use crate::first_pass::parser_settings::ParserInputs;
 use crate::first_pass::prop_controller::is_grenade_or_weapon;
 use crate::first_pass::prop_controller::PropController;
+use crate::first_pass::prop_controller::{
+    ECON_ATTRIBUTE_SLOTS, ECON_GLOVE_ATTRIBUTE_COUNT, ECON_GLOVE_DEFINITION, ECON_WEAPON_ATTRIBUTE_COUNT, ECON_WEAPON_DEFINITION, GLOVE_PAINT_ID,
+    WEAPON_SKIN_ID,
+};
 use crate::first_pass::read_bits::Bitreader;
 use crate::first_pass::read_bits::DemoParserError;
 use crate::first_pass::sendtables::find_field;
@@ -167,7 +171,7 @@ pub fn compute_needed(pc: &PropController, settings: &ParserInputs) -> NeededSet
                     ranges.push(my_weapons);
                     ranges.push(weapon_skin);
                     ranges.push(glove);
-                    ids.extend([ECON_GLOVE_ITEM, ECON_MESH_GROUP_MASK]);
+                    ids.extend([ECON_GLOVE_ITEM, ECON_MESH_GROUP_MASK, ECON_WEAPON_ATTRIBUTE_COUNT, ECON_GLOVE_ATTRIBUTE_COUNT]);
                     ranges.push((ECON_WEAPON_DEFINITION, ECON_WEAPON_DEFINITION + ECON_ATTRIBUTE_SLOTS));
                     ranges.push((ECON_GLOVE_DEFINITION, ECON_GLOVE_DEFINITION + ECON_ATTRIBUTE_SLOTS));
                 }
@@ -231,6 +235,13 @@ pub fn compute_needed(pc: &PropController, settings: &ParserInputs) -> NeededSet
             }
         }
     }
+    if pc.capture_anim_graph {
+        use crate::first_pass::prop_controller::{ANIM_GRAPH_ACTIVE_SLOT, ANIM_GRAPH_DYNAMIC, ANIM_GRAPH_MAX_SLOTS, ANIM_GRAPH_TOPOLOGY, ANIM_GRAPH_VELOCITY, ANIM_GRAPH_VERSION};
+        ids.extend(ANIM_GRAPH_TOPOLOGY..ANIM_GRAPH_TOPOLOGY + ANIM_GRAPH_MAX_SLOTS);
+        ids.extend([ANIM_GRAPH_DYNAMIC, ANIM_GRAPH_ACTIVE_SLOT, ANIM_GRAPH_VERSION]);
+        ids.extend(ANIM_GRAPH_VELOCITY..ANIM_GRAPH_VELOCITY + 3);
+        ids.extend(pc.special_ids.life_state);
+    }
     if wants_event("replay_map_prop") {
         for (name, &id) in &pc.name_to_id {
             let class = name.split('.').next().unwrap_or("");
@@ -282,6 +293,24 @@ pub fn compute_needed(pc: &PropController, settings: &ParserInputs) -> NeededSet
     NeededSet::new(ids, ranges)
 }
 
+/// The econ attribute vector shrank (or was sized by the baseline): its elements at or past the
+/// new count are no longer part of the item. Drop their definition/value props so a later regrowth
+/// starts from absent (default) slots instead of a previous item's attributes.
+fn drop_econ_attributes_past_count(entity: &mut Entity, count_id: u32, count: &Variant) {
+    let Variant::U32(count) = *count else {
+        return;
+    };
+    let (definition, raw) = if count_id == ECON_GLOVE_ATTRIBUTE_COUNT {
+        (ECON_GLOVE_DEFINITION, GLOVE_PAINT_ID)
+    } else {
+        (ECON_WEAPON_DEFINITION, WEAPON_SKIN_ID)
+    };
+    for slot in count.min(ECON_ATTRIBUTE_SLOTS)..ECON_ATTRIBUTE_SLOTS {
+        entity.props.remove(&(definition + slot));
+        entity.props.remove(&(raw + slot));
+    }
+}
+
 #[inline(always)]
 fn prop_is_needed(needed: &NeededSet, id: u32) -> bool {
     needed.contains(id)
@@ -325,6 +354,10 @@ fn compute_bound(ser: &Serializer, needed: &NeededSet) -> Option<PathBound> {
                 path.pop();
             }
             Field::Vector(v) => {
+                // Element count of a vector of structs (econ attributes): the vector's own path.
+                if v.prop_id != 0 && prop_is_needed(needed, v.prop_id) && best.as_ref().map_or(true, |b| *path > *b) {
+                    *best = Some(path.clone());
+                }
                 path.push(i32::MAX);
                 walk(&v.field_enum, path, needed, best);
                 path.pop();
@@ -623,8 +656,9 @@ impl<'a> SecondPassParser<'a> {
             // base id means unneeded, without the get_propinfo call.
             let base_id = match field {
                 Field::Value(v) => Some(v.prop_id),
-                Field::Vector(_) => match field.get_inner(0) {
+                Field::Vector(v) => match field.get_inner(0) {
                     Ok(Field::Value(inner)) => Some(inner.prop_id),
+                    Ok(Field::Serializer(_)) if v.prop_id != 0 => Some(v.prop_id),
                     _ => None,
                 },
                 // No prop info (e.g. pointer presence): nothing to store.
@@ -638,7 +672,13 @@ impl<'a> SecondPassParser<'a> {
                 _ => (false, None),
             };
             if needed {
-                let result = bitreader.decode(&decoder, self.qf_mapper)?;
+                let result = match field_info {
+                    // AG2 pose-recipe topology is a CUtlBinaryBlock: raw bytes, not lossy UTF-8.
+                    Some(fi) if crate::first_pass::prop_controller::is_anim_graph_topology(fi.prop_id) => {
+                        Variant::Bytes(bitreader.read_binary_block(crate::first_pass::prop_controller::ANIM_GRAPH_MAX_TOPOLOGY_BYTES)?)
+                    }
+                    _ => bitreader.decode(&decoder, self.qf_mapper)?,
+                };
                 wrote_flash |= flash_duration.is_some_and(|id| field_info.is_some_and(|info| info.prop_id == id));
                 if field_info.is_some_and(|info| info.prop_id == crate::first_pass::prop_controller::SMOKE_VOXEL_JOURNAL) {
                     if self.parse_projectiles {
@@ -859,7 +899,13 @@ impl<'a> SecondPassParser<'a> {
             let field = find_field(&path, &class.serializer)?;
             let field_info = get_propinfo(&field, path);
             let decoder = get_decoder_from_field(field)?;
-            let result = bitreader.decode(&decoder, self.qf_mapper)?;
+            let result = match field_info {
+                // AG2 pose-recipe topology is a CUtlBinaryBlock: raw bytes, not lossy UTF-8.
+                Some(fi) if crate::first_pass::prop_controller::is_anim_graph_topology(fi.prop_id) => {
+                    Variant::Bytes(bitreader.read_binary_block(crate::first_pass::prop_controller::ANIM_GRAPH_MAX_TOPOLOGY_BYTES)?)
+                }
+                _ => bitreader.decode(&decoder, self.qf_mapper)?,
+            };
             wrote_flash |= flash_duration.is_some_and(|id| field_info.is_some_and(|info| info.prop_id == id));
 
             if field_info.is_some_and(|info| info.prop_id == crate::first_pass::prop_controller::SMOKE_VOXEL_JOURNAL) {
@@ -949,9 +995,9 @@ impl<'a> SecondPassParser<'a> {
                     entity.props.insert(
                         fi.prop_id,
                         if fi.vec_bytes {
-                            Variant::Bytes(Vec::with_capacity(n))
+                            Variant::Bytes(Vec::with_capacity(n.min(65537)))
                         } else {
-                            Variant::List(Vec::with_capacity(n))
+                            Variant::List(Vec::with_capacity(n.min(65537)))
                         },
                     );
                 }
@@ -994,6 +1040,9 @@ impl<'a> SecondPassParser<'a> {
                 list[idx] = result;
             }
             return;
+        }
+        if fi.prop_id == ECON_WEAPON_ATTRIBUTE_COUNT || fi.prop_id == ECON_GLOVE_ATTRIBUTE_COUNT {
+            drop_econ_attributes_past_count(entity, fi.prop_id, &result);
         }
         entity.props.insert(fi.prop_id, result);
     }
@@ -1198,4 +1247,74 @@ fn is_grenade_prop(full_name: &str) -> bool {
         }
     }
     false
+}
+
+#[cfg(test)]
+mod econ_attribute_count_tests {
+    use super::*;
+    use crate::second_pass::decoder::Decoder;
+
+    fn info(prop_id: u32) -> Option<FieldInfo> {
+        Some(FieldInfo {
+            decoder: Decoder::UnsignedDecoder,
+            should_parse: true,
+            prop_id,
+            vec_index: None,
+            vec_size: false,
+            vec_bytes: false,
+        })
+    }
+
+    fn entity() -> Entity {
+        Entity {
+            cls_id: 0,
+            entity_id: 1,
+            serial: 0,
+            props: AHashMap::default(),
+            entity_type: EntityType::Normal,
+        }
+    }
+
+    fn fill(entity: &mut Entity, count_id: u32, definition: u32, raw: u32, count: u32) {
+        SecondPassParser::insert_field(entity, Variant::U32(count), info(count_id));
+        for slot in 0..count {
+            SecondPassParser::insert_field(entity, Variant::U32(300 + slot), info(definition + slot));
+            SecondPassParser::insert_field(entity, Variant::U32(slot), info(raw + slot));
+        }
+    }
+
+    /// The class baseline (or the previous item) holds 22 attributes; the live item networks a
+    /// count of 16 and only its changed elements. Slots 16..22 must not survive as attributes.
+    #[test]
+    fn shrinking_attribute_count_drops_the_stale_tail() {
+        let mut ak = entity();
+        fill(&mut ak, ECON_WEAPON_ATTRIBUTE_COUNT, ECON_WEAPON_DEFINITION, WEAPON_SKIN_ID, 22);
+        SecondPassParser::insert_field(&mut ak, Variant::U32(16), info(ECON_WEAPON_ATTRIBUTE_COUNT));
+        assert!(matches!(ak.props.get(&ECON_WEAPON_ATTRIBUTE_COUNT), Some(Variant::U32(16))));
+        for slot in 0..16 {
+            assert!(ak.props.contains_key(&(ECON_WEAPON_DEFINITION + slot)));
+            assert!(ak.props.contains_key(&(WEAPON_SKIN_ID + slot)));
+        }
+        for slot in 16..22 {
+            assert!(!ak.props.contains_key(&(ECON_WEAPON_DEFINITION + slot)));
+            assert!(!ak.props.contains_key(&(WEAPON_SKIN_ID + slot)));
+        }
+        // Growing again starts from absent slots, not from the dropped tail.
+        SecondPassParser::insert_field(&mut ak, Variant::U32(18), info(ECON_WEAPON_ATTRIBUTE_COUNT));
+        assert!(!ak.props.contains_key(&(ECON_WEAPON_DEFINITION + 17)));
+    }
+
+    #[test]
+    fn glove_count_only_bounds_glove_slots() {
+        let mut pawn = entity();
+        fill(&mut pawn, ECON_GLOVE_ATTRIBUTE_COUNT, ECON_GLOVE_DEFINITION, GLOVE_PAINT_ID, 4);
+        fill(&mut pawn, ECON_WEAPON_ATTRIBUTE_COUNT, ECON_WEAPON_DEFINITION, WEAPON_SKIN_ID, 4);
+        SecondPassParser::insert_field(&mut pawn, Variant::U32(0), info(ECON_GLOVE_ATTRIBUTE_COUNT));
+        for slot in 0..4 {
+            assert!(!pawn.props.contains_key(&(ECON_GLOVE_DEFINITION + slot)));
+            assert!(!pawn.props.contains_key(&(GLOVE_PAINT_ID + slot)));
+            assert!(pawn.props.contains_key(&(ECON_WEAPON_DEFINITION + slot)));
+            assert!(pawn.props.contains_key(&(WEAPON_SKIN_ID + slot)));
+        }
+    }
 }

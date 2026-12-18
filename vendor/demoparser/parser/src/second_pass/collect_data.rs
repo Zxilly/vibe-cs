@@ -112,6 +112,18 @@ impl<'a> SecondPassParser<'a> {
                 continue;
             }
             self.collected_row_budget.claim()?;
+            if self.capture_anim_graph {
+                let life_state = self.prop_controller.special_ids.life_state;
+                if let Some((topology, dynamic, velocity)) = anim_graph_sample(&self.entities, *entity_id, life_state, &mut self.anim_topologies) {
+                    self.anim_samples.push(crate::parse_demo::AnimGraphSample {
+                        tick: self.tick,
+                        steamid: player_steamid,
+                        topology,
+                        dynamic,
+                        velocity,
+                    });
+                }
+            }
             let mut button_mask: Option<Option<u64>> = None;
             if self.order_by_steamid {
                 for prop_info in &self.prop_controller.prop_infos {
@@ -1067,16 +1079,24 @@ impl<'a> SecondPassParser<'a> {
                 _ => None,
             })
             .unwrap_or_default();
+        // Only the vector's live elements belong to this item; slots past the networked count
+        // hold a previous item's (or the class baseline's) attributes. No count: no elements.
+        let count = if gloves { ECON_GLOVE_ATTRIBUTE_COUNT } else { ECON_WEAPON_ATTRIBUTE_COUNT };
+        let count = match self.get_prop_from_ent(&count, entity) {
+            Ok(Variant::U32(count)) => count.min(ECON_ATTRIBUTE_SLOTS),
+            _ => 0,
+        };
         let start = words.len();
         words.extend([item, flags, 0, name.len() as u32]);
-        for slot in 0..ECON_ATTRIBUTE_SLOTS {
+        for slot in 0..count {
             let Ok(Variant::U32(definition)) = self.get_prop_from_ent(&(definition + slot), entity) else {
                 continue;
             };
+            // A live element whose raw value was never networked still holds the default 0.
             let value = match self.get_prop_from_ent(&(raw + slot), entity) {
                 Ok(Variant::F32(value)) => value.to_bits(),
                 Ok(Variant::U32(value)) => value,
-                _ => continue,
+                _ => 0,
             };
             if definition != 0 {
                 words.extend([definition, value]);
@@ -1608,4 +1628,49 @@ impl fmt::Display for PropCollectionError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:?}", self)
     }
+}
+
+/// Active-slot AG2 pose recipe of a living pawn with recipe version 2, plus its networked
+/// m_vecVelocity. Identical topologies share one allocation.
+fn anim_graph_sample(
+    entities: &[Option<Entity>],
+    entity_id: i32,
+    life_state: Option<u32>,
+    topologies: &mut ahash::AHashSet<std::sync::Arc<[u8]>>,
+) -> Option<(std::sync::Arc<[u8]>, Vec<u8>, Option<[f32; 3]>)> {
+    let small = |v: Option<&Variant>| match v? {
+        Variant::U32(x) => Some(*x),
+        Variant::I32(x) => u32::try_from(*x).ok(),
+        _ => None,
+    };
+    let props = &entities.get(usize::try_from(entity_id).ok()?)?.as_ref()?.props;
+    if small(props.get(&life_state?))? != 0 || small(props.get(&ANIM_GRAPH_VERSION))? != 2 {
+        return None;
+    }
+    let slot = small(props.get(&ANIM_GRAPH_ACTIVE_SLOT))?;
+    if slot >= ANIM_GRAPH_MAX_SLOTS {
+        return None;
+    }
+    let topology = match props.get(&(ANIM_GRAPH_TOPOLOGY + slot))? {
+        Variant::Bytes(b) if !b.is_empty() => b.as_slice(),
+        _ => return None,
+    };
+    let dynamic = match props.get(&ANIM_GRAPH_DYNAMIC) {
+        Some(Variant::Bytes(b)) => b.clone(),
+        _ => Vec::new(),
+    };
+    let topology = match topologies.get(topology) {
+        Some(t) => t.clone(),
+        None => {
+            let t: std::sync::Arc<[u8]> = topology.into();
+            topologies.insert(t.clone());
+            t
+        }
+    };
+    let axis = |axis: u32| match props.get(&(ANIM_GRAPH_VELOCITY + axis))? {
+        Variant::F32(x) if x.is_finite() => Some(*x),
+        _ => None,
+    };
+    let velocity = (|| Some([axis(0)?, axis(1)?, axis(2)?]))();
+    Some((topology, dynamic, velocity))
 }

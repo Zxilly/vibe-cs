@@ -46,7 +46,8 @@ impl<'a> Bitreader<'a> {
     #[inline(always)]
     fn consume(&mut self, n: u32) {
         self.bits_left -= n;
-        self.bits >>= n;
+        // An aligned skip can consume all 64 bits of the cache.
+        self.bits = self.bits.unbounded_shr(n);
         self.pos += n as usize;
     }
     #[inline(always)]
@@ -364,6 +365,16 @@ impl fmt::Display for DemoParserError {
 #[cfg(test)]
 mod allocation_guard_tests {
     use super::*;
+
+    #[test]
+    fn skipping_a_full_cache_refills_at_the_following_byte() {
+        let mut reader = Bitreader::new(&[0xff, 1, 2, 3, 4, 5, 6, 7, 0x59]);
+        reader.refill();
+        reader.skip(64).unwrap();
+        assert_eq!(reader.bit_pos(), 64);
+        assert_eq!(reader.read_nbits(8).unwrap(), 0x59);
+        assert!(matches!(reader.skip(1), Err(DemoParserError::OutOfBitsError)));
+    }
 
     #[test]
     fn byte_read_rejects_declared_size_above_remaining_before_allocation() {

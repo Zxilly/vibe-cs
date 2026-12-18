@@ -69,6 +69,7 @@ pub struct FirstPassOutput<'a> {
     pub order_by_steamid: bool,
     pub list_props: bool,
     pub(crate) string_table_budget: Arc<crate::first_pass::stringtables::StringTableBudget>,
+    pub anim_graph: crate::parse_demo::AnimGraphData,
 }
 #[derive(Debug)]
 pub struct Frame {
@@ -251,6 +252,7 @@ impl<'a> FirstPassParser<'a> {
             added_temp_props: self.added_temp_props.clone(),
             list_props: self.list_props,
             string_table_budget: Arc::clone(&self.string_table_budget),
+            anim_graph: self.anim_graph.clone().unwrap_or_default(),
         })
     }
     fn fallback_if_first_pass_missing_data(&mut self) -> Result<(), DemoParserError> {
@@ -305,6 +307,7 @@ impl<'a> FirstPassParser<'a> {
                 Some(&mut self.player_userids),
                 self.max_decompressed_frame_bytes,
                 &self.string_table_budget,
+                self.anim_graph.as_mut(),
             )?;
         }
         Ok(())

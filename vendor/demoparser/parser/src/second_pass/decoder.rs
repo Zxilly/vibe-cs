@@ -133,6 +133,16 @@ impl<'a> Bitreader<'a> {
         Ok(String::from_utf8_lossy(&bytes).to_string())
     }
 
+    /// Raw CUtlBinaryBlock bytes. Blocks longer than `max` are skipped and read as empty.
+    pub fn read_binary_block(&mut self, max: usize) -> Result<Vec<u8>, DemoParserError> {
+        let n = self.read_varint()?;
+        if n as usize > max {
+            self.skip(n.checked_mul(8).ok_or(DemoParserError::OutOfBitsError)?)?;
+            return Ok(Vec::new());
+        }
+        self.read_n_bytes(n as usize)
+    }
+
     pub fn decode_poly(&mut self) -> Result<bool, DemoParserError> {
         let b = self.read_boolean()?;
         let _idx = self.read_u_bit_var()?;

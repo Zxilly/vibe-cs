@@ -51,6 +51,7 @@ pub struct SecondPassOutput {
     pub df: AHashMap<u32, PropColumn>,
     pub game_events: Vec<GameEvent>,
     pub smoke_updates: Vec<crate::parse_demo::SmokeJournalUpdate>,
+    pub anim_samples: Vec<crate::parse_demo::AnimGraphSample>,
     pub skins: Vec<EconItem>,
     pub item_drops: Vec<EconItem>,
     pub chat_messages: Vec<ChatMessageRecord>,
@@ -453,6 +454,7 @@ impl<'a> SecondPassParser<'a> {
                 None,
                 self.max_decompressed_frame_bytes,
                 &self.string_table_budget,
+                None,
             )?;
         }
         Ok(())

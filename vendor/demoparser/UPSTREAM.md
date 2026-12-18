@@ -171,7 +171,19 @@ The following narrow changes are permitted in this snapshot:
     observations with slot and wire serial. Leave-PVS does not emit a delete.
     The observations use the parser's existing precise QAngle decoder, retain
     only spawn/lifecycle fields, and claim from the shared event budget.
+28. Replay animation graph (`replay_anim_graph` in `wanted_events`, exact name only): the first pass keeps `AnimTaskTypes` keys by index and the `AnimAssetData` value for `animation/graphs/worldmodel/worldmodel.vnmgraph`; player pawns give the AG2 pose-recipe topology (raw CUtlBinaryBlock bytes, per slot, max 64 slots / 4 KiB), dynamic uint8 vector (max 4 KiB, kept across deltas), active slot and version their own const ids so they are decoded only when requested. Each collected row of a living pawn with recipe version 2 adds a sample to `DemoOutput.anim_graph` (identical topologies share one `Arc`). Vector-count preallocation is capped. Each sample also carries `velocity`, the pawn's networked `m_vecVelocity` (Source units per second, as decoded, no differencing); it is `None` unless all three axes are present and finite. The flattened velocity axes share the name `CCSPlayerPawn.m_vecX/Y/Z` with `m_vecViewOffset`, so the field's send node (`m_vecVelocity`) tags them and, only when `replay_anim_graph` is requested, they get their own const ids instead of the shared name id.
 
+
+29. A byte-aligned 64-bit skip exhausts the bit reader cache. Use a zero-filling shift so that consuming the full word is defined in debug and optimized builds. Covered by the full-cache skip test and the Cologne Mirage replay.
+30. Econ attribute vectors are bounded by their live element count. The weapon entity's and the
+    pawn gloves' `m_NetworkedDynamicAttributes.m_Attributes` (a top-level flattened vector of
+    `CEconItemAttribute` structs, identified by send node and var name) keep their length update
+    under `ECON_WEAPON_ATTRIBUTE_COUNT` / `ECON_GLOVE_ATTRIBUTE_COUNT` instead of dropping it. A
+    shrinking count removes the definition/raw-value props of the slots past it, and replay
+    equipment emits only slots below the count (no count: no attributes; a live slot without a
+    networked raw value reads as 0). Without this, an item with fewer attributes than the class
+    baseline or the previous item kept that item's tail (duplicate definitions such as 287 and
+    290-294 after the real attributes). Covered by the count-path and shrink tests.
 
 Replay extraction can collect entity snapshots at explicitly requested ticks alongside game events. Event-only requests continue to skip entity snapshots.
 

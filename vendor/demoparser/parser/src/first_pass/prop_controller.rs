@@ -98,6 +98,10 @@ pub const ECON_WEAPON_DEFINITION: u32 = 710000000;
 pub const ECON_GLOVE_DEFINITION: u32 = 710000128;
 pub const ECON_GLOVE_ITEM: u32 = 710000256;
 pub const ECON_MESH_GROUP_MASK: u32 = 710000257;
+/// Live element count of the weapon entity's / pawn gloves' `m_NetworkedDynamicAttributes.m_Attributes`
+/// vector. Attribute slots at or past it are not part of the item (see `econ_attribute_count_id`).
+pub const ECON_WEAPON_ATTRIBUTE_COUNT: u32 = 710000258;
+pub const ECON_GLOVE_ATTRIBUTE_COUNT: u32 = 710000259;
 pub const ECON_ATTRIBUTE_SLOTS: u32 = 64;
 pub const GRENADE_TYPE_ID: u32 = 100100022;
 pub const GRENADE_X: u32 = 100100023;
@@ -114,6 +118,21 @@ pub const SMOKE_VOXEL_VALID_SIZE: u32 = 700000202;
 pub const SMOKE_DETONATION_POS: u32 = 700000203;
 pub const SMOKE_COLOR: u32 = 700000204;
 pub const SMOKE_EFFECT_TICK_BEGIN: u32 = 700000205;
+// Raw AG2 pose recipe of player pawns, decoded only for `replay_anim_graph`.
+// Topology ids are per recipe slot: ANIM_GRAPH_TOPOLOGY + slot.
+pub const ANIM_GRAPH_TOPOLOGY: u32 = 700000300;
+pub const ANIM_GRAPH_MAX_SLOTS: u32 = 64;
+pub const ANIM_GRAPH_DYNAMIC: u32 = 700000400;
+pub const ANIM_GRAPH_ACTIVE_SLOT: u32 = 700000401;
+pub const ANIM_GRAPH_VERSION: u32 = 700000402;
+/// Networked pawn `m_vecVelocity` axes: ANIM_GRAPH_VELOCITY + axis (0..3).
+pub const ANIM_GRAPH_VELOCITY: u32 = 700000403;
+pub const ANIM_GRAPH_MAX_TOPOLOGY_BYTES: usize = 4096;
+pub const ANIM_GRAPH_MAX_DYNAMIC_BYTES: u32 = 4096;
+
+pub fn is_anim_graph_topology(id: u32) -> bool {
+    (ANIM_GRAPH_TOPOLOGY..ANIM_GRAPH_TOPOLOGY + ANIM_GRAPH_MAX_SLOTS).contains(&id)
+}
 /// `CInferno` flame arrays are flattened per element: id = base + element index.
 pub const INFERNO_FIRE_POSITIONS: u32 = 700000000;
 pub const INFERNO_FIRE_BURNING: u32 = 700000100;
@@ -134,6 +153,8 @@ pub struct PropController {
     pub name_to_special_id: AHashMap<String, u32>,
     pub wanted_other_props: Vec<String>,
     pub event_with_velocity: bool,
+    /// `replay_anim_graph`: raw AG2 pose-recipe fields of player pawns get their own ids.
+    pub capture_anim_graph: bool,
     pub needs_velocity: bool,
     pub wanted_prop_states: AHashMap<String, Variant>,
     pub wanted_prop_state_infos: Vec<WantedPropStateInfo>,
@@ -188,6 +209,7 @@ impl PropController {
             wanted_other_props,
             real_name_to_og_name,
             event_with_velocity: !wanted_events.is_empty() && needs_velocty,
+            capture_anim_graph: wanted_events.iter().any(|e| e == "replay_anim_graph"),
             needs_velocity: needs_velocty,
             wanted_prop_states,
             wanted_prop_state_infos: vec![],
@@ -587,6 +609,27 @@ impl PropController {
         if f.prop_id != id_before_overrides {
             f.collect_vec = false;
         }
+        if self.capture_anim_graph && full_name.starts_with("CCSPlayerPawn.") {
+            let anim_id = if full_name.ends_with("AnimGraph2SerializedPoseRecipeSlot_t.m_topology") {
+                Some(ANIM_GRAPH_TOPOLOGY)
+            } else if full_name.ends_with(".m_SerializePoseRecipeAG2Dynamic") {
+                Some(ANIM_GRAPH_DYNAMIC)
+            } else if full_name.ends_with(".m_nSerializePoseRecipeAG2ActiveSlot") {
+                Some(ANIM_GRAPH_ACTIVE_SLOT)
+            } else if full_name.ends_with(".m_nSerializePoseRecipeVersionAG2") {
+                Some(ANIM_GRAPH_VERSION)
+            } else if full_name.split('.').count() == 2 {
+                // Top-level pawn m_vecVelocity, tagged by send node (its name collides with m_vecViewOffset).
+                f.velocity_axis.map(|axis| ANIM_GRAPH_VELOCITY + u32::from(axis))
+            } else {
+                None
+            };
+            if let Some(anim_id) = anim_id {
+                f.prop_id = anim_id;
+                // The dynamic block is a uint8 vector kept whole across deltas.
+                f.collect_vec = anim_id == ANIM_GRAPH_DYNAMIC && f.vec_depth.is_some() && f.vec_bytes;
+            }
+        }
         self.id += 1;
     }
 
@@ -673,6 +716,11 @@ impl PropController {
                 }
                 Field::Vector(x) => {
                     let is_bytes = x.element_base == "uint8";
+                    if let Field::Serializer(s) = x.field_enum.as_ref() {
+                        if let Some(id) = econ_attribute_count_id(name, depth, &x.name, &s.serializer.name) {
+                            x.prop_id = id;
+                        }
+                    }
                     if let Ok(inner) = f.get_inner_mut(0) {
                         match inner {
                             Field::Serializer(s) => {
@@ -703,6 +751,22 @@ impl PropController {
             name.truncate(name_len);
         }
     }
+}
+
+/// Count id for the econ attribute vector `m_NetworkedDynamicAttributes.m_Attributes` of a weapon
+/// entity or of the pawn's gloves. Its elements are flattened by element index (path[1]), so only the
+/// top-level vector qualifies. The vector is reused across items without clearing its storage: an
+/// item with fewer attributes than the previous one (or than the class baseline) shrinks the count
+/// and leaves the old elements behind it, so slots must be read only below this count.
+pub fn econ_attribute_count_id(class_name: &str, depth: usize, vector_name: &str, element_serializer: &str) -> Option<u32> {
+    if depth != 0 || element_serializer != "CEconItemAttribute" || !vector_name.ends_with("m_NetworkedDynamicAttributes.m_Attributes") {
+        return None;
+    }
+    Some(if class_name.starts_with("CCSPlayerPawn") {
+        ECON_GLOVE_ATTRIBUTE_COUNT
+    } else {
+        ECON_WEAPON_ATTRIBUTE_COUNT
+    })
 }
 
 fn push_segment(name: &mut String, segment: &str) {

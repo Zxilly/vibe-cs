@@ -1,3 +1,4 @@
+use crate::parse_demo::AnimGraphData;
 use super::read_bits::{Bitreader, DemoParserError};
 use crate::first_pass::parser_settings::FirstPassParser;
 use crate::second_pass::parser_settings::SecondPassParser;
@@ -111,8 +112,13 @@ pub struct UserInfo {
 const MAX_STRING_TABLE_ENTRIES: usize = 1 << 16;
 
 /// The tables whose contents we use.
-fn is_tracked(name: &str) -> bool {
-    name == "instancebaseline" || name == "userinfo" || name == "EntityNames"
+// Animation-graph tables, tracked only for `replay_anim_graph`.
+const ANIM_TASK_TYPES: &str = "AnimTaskTypes";
+const ANIM_ASSET_DATA: &str = "AnimAssetData";
+const WORLDMODEL_GRAPH: &str = "animation/graphs/worldmodel/worldmodel.vnmgraph";
+
+fn is_tracked(name: &str, anim: bool) -> bool {
+    name == "instancebaseline" || name == "userinfo" || name == "EntityNames" || (anim && (name == ANIM_TASK_TYPES || name == ANIM_ASSET_DATA))
 }
 
 impl StringTable {
@@ -225,6 +231,7 @@ fn apply_entry(
     mut player_userids: Option<&mut BTreeMap<u64, Option<i32>>>,
     per_blob_limit: usize,
     budget: &StringTableBudget,
+    mut anim: Option<&mut AnimGraphData>,
 ) -> Result<(), DemoParserError> {
     if table == "instancebaseline" {
         if let Ok(cls_id) = key.parse::<u32>() {
@@ -239,6 +246,10 @@ fn apply_entry(
                 }
                 players.insert(player.userid, player);
             }
+        }
+    } else if table == ANIM_ASSET_DATA && key == WORLDMODEL_GRAPH {
+        if let Some(anim) = anim.as_deref_mut() {
+            anim.worldmodel = bounded_string_table_bytes(value, per_blob_limit, budget)?;
         }
     }
     Ok(())
@@ -255,18 +266,24 @@ fn create_string_table(
     mut player_userids: Option<&mut BTreeMap<u64, Option<i32>>>,
     per_blob_limit: usize,
     budget: &StringTableBudget,
+    mut anim: Option<&mut AnimGraphData>,
 ) -> Result<(), DemoParserError> {
     let msg = CsvcMsgCreateStringTable::decode(bytes).map_err(|_| DemoParserError::MalformedMessage)?;
     let mut table = StringTable::from_create(&msg);
-    if is_tracked(&table.name) {
+    if is_tracked(&table.name, anim.is_some()) {
         let data = match msg.data_compressed() {
             true => bounded_string_table_decompress(msg.string_data(), per_blob_limit, budget)?,
             false => bounded_string_table_bytes(msg.string_data(), per_blob_limit, budget)?,
         };
         let name = table.name.clone();
         table.decode_entries(&data, msg.num_entries(), per_blob_limit, budget, |k, v| {
-            apply_entry(&name, k, v, baselines, players, player_userids.as_deref_mut(), per_blob_limit, budget)
+            apply_entry(&name, k, v, baselines, players, player_userids.as_deref_mut(), per_blob_limit, budget, anim.as_deref_mut())
         })?;
+        if name == ANIM_TASK_TYPES {
+            if let Some(anim) = anim {
+                anim.task_types = table.keys.clone();
+            }
+        }
     }
     match tables.iter().position(|t| t.name == table.name) {
         Some(i) => tables[i] = table,
@@ -284,19 +301,26 @@ fn update_string_table(
     mut player_userids: Option<&mut BTreeMap<u64, Option<i32>>>,
     per_blob_limit: usize,
     budget: &StringTableBudget,
+    mut anim: Option<&mut AnimGraphData>,
 ) -> Result<(), DemoParserError> {
     let msg = CsvcMsgUpdateStringTable::decode(bytes).map_err(|_| DemoParserError::MalformedMessage)?;
     let Some(table) = tables.get_mut(msg.table_id() as usize) else {
         return Ok(());
     };
-    if !is_tracked(&table.name) {
+    if !is_tracked(&table.name, anim.is_some()) {
         return Ok(());
     }
     let data = bounded_string_table_bytes(msg.string_data(), per_blob_limit, budget)?;
     let name = table.name.clone();
     table.decode_entries(&data, msg.num_changed_entries(), per_blob_limit, budget, |k, v| {
-        apply_entry(&name, k, v, baselines, players, player_userids.as_deref_mut(), per_blob_limit, budget)
-    })
+        apply_entry(&name, k, v, baselines, players, player_userids.as_deref_mut(), per_blob_limit, budget, anim.as_deref_mut())
+    })?;
+    if name == ANIM_TASK_TYPES {
+        if let Some(anim) = anim {
+            anim.task_types = table.keys.clone();
+        }
+    }
+    Ok(())
 }
 
 /// A FullPacket carries a snapshot of the tables: take the tracked ones' entries from it, so
@@ -309,22 +333,28 @@ pub(crate) fn apply_full_packet_string_tables(
     mut player_userids: Option<&mut BTreeMap<u64, Option<i32>>>,
     per_blob_limit: usize,
     budget: &StringTableBudget,
+    mut anim: Option<&mut AnimGraphData>,
 ) -> Result<(), DemoParserError> {
     for snap in &snapshot.tables {
         let name = snap.table_name();
-        if !is_tracked(name) {
+        if !is_tracked(name, anim.is_some()) {
             continue;
         }
         for item in &snap.items {
             if name == "userinfo" {
                 let retained = bounded_string_table_bytes(item.data(), per_blob_limit, budget)?;
-                apply_entry(name, item.str(), &retained, baselines, players, player_userids.as_deref_mut(), per_blob_limit, budget)?;
+                apply_entry(name, item.str(), &retained, baselines, players, player_userids.as_deref_mut(), per_blob_limit, budget, anim.as_deref_mut())?;
             } else {
-                apply_entry(name, item.str(), item.data(), baselines, players, player_userids.as_deref_mut(), per_blob_limit, budget)?;
+                apply_entry(name, item.str(), item.data(), baselines, players, player_userids.as_deref_mut(), per_blob_limit, budget, anim.as_deref_mut())?;
             }
         }
         if let Some(table) = tables.iter_mut().find(|t| t.name == name) {
             table.keys = snap.items.iter().map(|item| item.str().to_string()).collect();
+        }
+        if name == ANIM_TASK_TYPES {
+            if let Some(anim) = anim.as_deref_mut() {
+                anim.task_types = snap.items.iter().map(|item| item.str().to_string()).collect();
+            }
         }
     }
     Ok(())
@@ -340,6 +370,7 @@ impl<'a> FirstPassParser<'a> {
             Some(&mut self.player_userids),
             self.max_decompressed_frame_bytes,
             &self.string_table_budget,
+            self.anim_graph.as_mut(),
         )
     }
     pub fn update_string_table(&mut self, bytes: &[u8]) -> Result<(), DemoParserError> {
@@ -351,6 +382,7 @@ impl<'a> FirstPassParser<'a> {
             Some(&mut self.player_userids),
             self.max_decompressed_frame_bytes,
             &self.string_table_budget,
+            self.anim_graph.as_mut(),
         )
     }
 }
@@ -365,6 +397,7 @@ impl<'a> SecondPassParser<'a> {
             None,
             self.max_decompressed_frame_bytes,
             &self.string_table_budget,
+            None,
         )
     }
     pub fn update_string_table(&mut self, bytes: &[u8]) -> Result<(), DemoParserError> {
@@ -376,6 +409,7 @@ impl<'a> SecondPassParser<'a> {
             None,
             self.max_decompressed_frame_bytes,
             &self.string_table_budget,
+            None,
         )
     }
 }

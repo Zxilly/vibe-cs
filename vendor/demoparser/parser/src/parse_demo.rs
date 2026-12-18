@@ -52,11 +52,33 @@ pub fn frame_bytes(demo_bytes: &[u8]) -> &[u8] {
         demo_bytes
     }
 }
+/// AG2 inputs for replay pose reconstruction: the world-model graph resource, task type names by
+/// index, and per-sample pose recipes of living pawns. Empty unless `replay_anim_graph` is wanted.
+#[derive(Debug, Clone, Default)]
+pub struct AnimGraphData {
+    pub worldmodel: Vec<u8>,
+    pub task_types: Vec<String>,
+    pub samples: Vec<AnimGraphSample>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AnimGraphSample {
+    pub tick: i32,
+    pub steamid: u64,
+    pub topology: std::sync::Arc<[u8]>,
+    pub dynamic: Vec<u8>,
+    /// Networked pawn `m_vecVelocity` at this sample in Source units per second; None unless all
+    /// three axes are present and finite.
+    pub velocity: Option<[f32; 3]>,
+}
+
 #[derive(Debug)]
 pub struct DemoOutput {
     pub df: AHashMap<u32, PropColumn>,
     pub game_events: Vec<GameEvent>,
     pub smoke_updates: Vec<SmokeJournalUpdate>,
+    /// Raw AG2 animation-graph inputs, only for `replay_anim_graph`.
+    pub anim_graph: AnimGraphData,
     pub skins: Vec<EconItem>,
     pub item_drops: Vec<EconItem>,
     pub chat_messages: Vec<ChatMessageRecord>,
@@ -489,6 +511,10 @@ impl<'a> Parser<'a> {
                 player_userids: first_pass_output.player_userids.as_ref().clone(),
                 game_events: output.game_events,
                 smoke_updates: output.smoke_updates,
+                anim_graph: AnimGraphData {
+                    samples: output.anim_samples,
+                    ..first_pass_output.anim_graph
+                },
                 skins: output.skins,
                 convars: output.convars,
                 df: output.df,
@@ -511,6 +537,7 @@ impl<'a> Parser<'a> {
         let mut roster_by_sid: std::collections::BTreeMap<u64, PlayerEndMetaData> = std::collections::BTreeMap::new();
         let mut game_events = Vec::new();
         let mut smoke_updates = Vec::new();
+        let mut anim_samples = Vec::new();
         let mut skins = Vec::new();
         let mut convars = AHashMap::default();
         let mut projectiles = Vec::new();
@@ -552,6 +579,7 @@ impl<'a> Parser<'a> {
             }
             game_events.extend(output.game_events);
             smoke_updates.extend(output.smoke_updates);
+            anim_samples.extend(output.anim_samples);
             skins.extend(output.skins);
             convars.extend(output.convars);
             projectiles.extend(output.projectiles);
@@ -584,6 +612,10 @@ impl<'a> Parser<'a> {
             player_userids: first_pass_output.player_userids.as_ref().clone(),
             game_events,
             smoke_updates,
+            anim_graph: AnimGraphData {
+                samples: anim_samples,
+                ..first_pass_output.anim_graph
+            },
             skins,
             convars,
             df: all_dfs_combined,

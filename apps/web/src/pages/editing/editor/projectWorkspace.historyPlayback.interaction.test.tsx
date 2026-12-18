@@ -34,7 +34,7 @@ describe('unified project workspace — targeting, history and playback clock', 
     renderWorkspace({ applyProjectPatch });
     const restoredPlayhead = await screen.findByRole('slider', { name: '时间轴播放头' });
     await waitFor(() => expect(Number(restoredPlayhead.getAttribute('aria-valuenow'))).toBeCloseTo(5));
-    expect(screen.getByRole('button', { name: /B 5\.0s · 已录制/u }).className).toContain('after:border-accent');
+    expect(screen.getByRole('button', { name: /B 5\.0s · 已录制/u }).getAttribute('aria-pressed')).toBe('true');
     expect(screen.getByLabelText('入出点范围 00:03.000 到 00:05.000')).toBeTruthy();
     expect(screen.getByRole('button', { name: '关闭循环播放' }).getAttribute('aria-pressed')).toBe('true');
 

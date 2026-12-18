@@ -1,4 +1,4 @@
-import { applyMockPatch, mockProject, revertMockChangeGroup } from '../mockProjectEdits';
+import { applyMockPatch, mockChangeGroups, mockProject, revertMockChangeGroup } from '../mockProjectEdits';
 import { mockHudIcons } from '../mockHudIcons';
 import { PREVIEW_DELIVERY_GATE } from '../projectFixtures';
 import cameraFixture from '../fixtures/camera-preview';
@@ -380,7 +380,7 @@ export const ROUTES: Array<[string, string, Handler]> = [
   ['POST', '/projects/:id/change-groups/:group/revert', ({ params, body }) =>
     revertMockChangeGroup(params['group'] ?? '', (body as { expected_revision: number }).expected_revision)],
   ['GET', '/projects/:id/delivery-gate', () => ({ ...PREVIEW_DELIVERY_GATE, revision: mockProject().revision })],
-  ['GET', '/projects/:id/change-groups', () => []],
+  ['GET', '/projects/:id/change-groups', mockChangeGroups],
   ['GET', '/projects/:id/edit-lease', () => null],
   ['GET', '/projects/:id/render-previews', () => []],
   ['GET', '/projects/:id/nested-sequences', () => []],

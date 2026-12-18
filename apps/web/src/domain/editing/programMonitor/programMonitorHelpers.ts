@@ -86,6 +86,14 @@ export function programPreviewStreamPath(
     : mediaAssetStreamPath(assetId);
 }
 
+/**
+ * A Demo clip carries a Capture Intent, so the replay can always be projected
+ * as the live 3D scene, whether or not a recorded take exists yet.
+ */
+export function isLiveCameraClip(clip: TimelineClip): boolean {
+  return clip.placement.enabled && clip.capture_intent !== null && clip.material.kind !== 'sequence';
+}
+
 export function programSourceStatus(
   clip: TimelineClip | null,
   deliveryState: TimelineClipMaterializationState | undefined,
@@ -94,13 +102,14 @@ export function programSourceStatus(
 ): ProgramSourceStatusKind | null {
   if (renderPreviewActive) return 'rendered-preview';
   if (clip === null) return null;
+  if (cameraPreviewActive) return 'planned-preview';
   if (deliveryState === 'stale') return 'stale';
   if (deliveryState === 'unbound' || deliveryState === 'unrecorded') {
-    return cameraPreviewActive ? 'planned-preview' : 'planned';
+    return 'planned';
   }
   const state = resolveTimelineMaterial(clip.material, clip.placement).state;
   if (state === 'stale') return 'stale';
-  if (state === 'planned') return cameraPreviewActive ? 'planned-preview' : 'planned';
+  if (state === 'planned') return 'planned';
   return 'recorded';
 }
 

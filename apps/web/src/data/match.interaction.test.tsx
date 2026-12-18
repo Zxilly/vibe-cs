@@ -33,7 +33,6 @@ import {
   useMatchAnalysis,
   useMatchHeatPoints,
   useMatchReplay,
-  useCameraReplay,
   useRoundReview,
   useUpdateRoundReview,
 } from './match';
@@ -106,7 +105,7 @@ function emptyReplayBinary(): ArrayBuffer {
   body.setUint32(next, fidelity.length, true); payload.set(fidelity, next + 4);
   const compressed = deflateSync(payload);
   const bytes = new Uint8Array(16 + compressed.length); bytes.set(encoder.encode('ARPL')); bytes.set(compressed, 16);
-  const header = new DataView(bytes.buffer); header.setUint16(4, 14, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
+  const header = new DataView(bytes.buffer); header.setUint16(4, 17, true); header.setUint16(6, 1, true); header.setUint32(8, payload.length, true); header.setUint32(12, crc32(payload), true);
   return bytes.buffer;
 }
 
@@ -250,25 +249,6 @@ describe('the replay view’s reads', () => {
     expect(replay.calls()).toBe(1);
   });
 
-  it('loads camera actors from the preview producer and never from the latest demo replay', async () => {
-    const round = countingStub(emptyReplayBinary());
-    const analysis = countingStub({ rounds: [{ start_tick: 100, end_tick: 300 }] });
-    const latest = countingStub(emptyReplayBinary());
-    const source = { demoId: DEMO_ID, producerRunId: 'exact-run' };
-    let enabled = false;
-    const { result, rerender } = renderDataHook(() => useCameraReplay(enabled ? source : null), {
-      client: { getAnalysisRunReplayBinary: round.call, getAnalysisRunResult: analysis.call as never, getReplayBinary: latest.call },
-    });
-    expect(round.calls()).toBe(0);
-    enabled = true;
-    rerender();
-    await waitFor(() => expect(result.current.data?.fidelity.tick_rate).toBe(64));
-    expect(round.calls()).toBe(1);
-    expect(round.lastArgs()).toEqual(['exact-run', expect.any(AbortSignal)]);
-    expect(analysis.lastArgs()).toEqual(['exact-run', expect.any(AbortSignal)]);
-    expect(result.current.data?.rounds).toEqual([{ startTick: 100, endTick: 300 }]);
-    expect(latest.calls()).toBe(0);
-  });
 });
 
 describe('round review — the note on a round', () => {

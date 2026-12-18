@@ -2,6 +2,7 @@ import { fireEvent, screen } from '@testing-library/react';
 import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
+import { DesktopClientProvider, type DesktopClient } from '../../data/desktopClient';
 import type { TimelineClip, TimelineTrack } from '../../shared/desktop/dto';
 import { renderInteractive } from '../../test/render';
 import { ClipInspector } from './ClipInspector';
@@ -196,9 +197,11 @@ describe('ClipInspector direct edits', () => {
     expect(field('播放速度（倍）').disabled).toBe(true);
   });
 
-  it('writes each effect action as its own Human Edit', () => {
+  it('writes each effect action as its own Human Edit', async () => {
     const { onReplace } = renderInspector();
 
+    fireEvent.click(screen.getByText('效果与转场'));
+    await screen.findByRole('combobox', { name: '添加效果类型' });
     fireEvent.change(screen.getByRole('combobox', { name: '添加效果类型' }), { target: { value: 'color_adjust' } });
     fireEvent.click(screen.getByRole('button', { name: '添加效果' }));
     fireEvent.change(screen.getByRole('spinbutton', { name: '颜色调整 亮度' }), { target: { value: '0.25' } });
@@ -218,11 +221,12 @@ describe('ClipInspector direct edits', () => {
     }));
   });
 
-  it('authors transform and Volume keyframes at the shared playhead', () => {
+  it('authors transform and Volume keyframes at the shared playhead', async () => {
     const onReplace = vi.fn<(clip: TimelineClip) => void>();
     const { rerender } = renderInteractive(<Harness onReplace={onReplace} time={0} />);
 
-    fireEvent.change(screen.getByRole('spinbutton', { name: '位置 X' }), { target: { value: '100' } });
+    fireEvent.click(screen.getByText('变换与关键帧'));
+    fireEvent.change(await screen.findByRole('spinbutton', { name: '位置 X' }), { target: { value: '100' } });
     fireEvent.blur(screen.getByRole('spinbutton', { name: '位置 X' }));
     fireEvent.click(screen.getByRole('button', { name: '在播放头添加 位置 X 关键帧' }));
     fireEvent.click(screen.getByRole('button', { name: '在播放头添加 音量 关键帧' }));
@@ -244,6 +248,25 @@ describe('ClipInspector direct edits', () => {
         expect.objectContaining({ time: 1, property: 'volume', value: 2 }),
       ]),
     }));
+  });
+
+  it('edits one active segment between keys and assigns the incoming tangent to its right key', () => {
+    const points = [
+      { id: 'x-0', time: 0, property: 'x', value: 0 },
+      { id: 'y-0', time: 0, property: 'y', value: 20 },
+      { id: 'x-1', time: 1, property: 'x', value: 100 },
+      { id: 'y-1', time: 1, property: 'y', value: 50 },
+    ] as const;
+    const { onReplace } = renderInspector({ time: CLIP.placement.start + 0.5, initial: {
+      ...CLIP, keyframes: points.map((point) => ({ ...point, interpolation: 'bezier', in_tangent: 0, out_tangent: 0 })),
+    } });
+    expect(screen.getAllByTestId('keyframe-curve-svg')).toHaveLength(1);
+    fireEvent.change(screen.getByRole('combobox', { name: '曲线属性' }), { target: { value: 'y' } });
+    const input = screen.getByRole('spinbutton', { name: '位置 Y 入切线' });
+    fireEvent.change(input, { target: { value: '3' } });
+    fireEvent.blur(input);
+    expect(onReplace).toHaveBeenCalledTimes(1);
+    expect(onReplace.mock.calls[0]![0].keyframes.map((point) => point.in_tangent)).toEqual([0, 0, 0, 3]);
   });
 
   it('authors Bezier interpolation and tangents on the canonical keyframe', () => {
@@ -297,7 +320,7 @@ describe('ClipInspector direct edits', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: '启用' }).disabled).toBe(true);
   });
 
-  it('validates capture tick ordering and exposes delete clip action when wired', () => {
+  it('validates capture tick ordering and exposes delete clip action when wired', async () => {
     const onDelete = vi.fn();
     const onReplace = vi.fn();
     const captureClip: TimelineClip = {
@@ -305,7 +328,7 @@ describe('ClipInspector direct edits', () => {
       capture_intent: {
         demo_id: 'demo-1', highlight_id: null, player_id: 'p-1',
         start_tick: 1000, end_tick: 2000, pre_roll_seconds: 1, post_roll_seconds: 1,
-        victim_pov: false, camera_style: 'pov', presentation: null,
+        victim_pov: false, camera_keys: [], camera_style: 'pov', presentation: null,
       },
     };
     renderInteractive(
@@ -321,7 +344,8 @@ describe('ClipInspector direct edits', () => {
       />,
     );
 
-    const endTick = screen.getByRole<HTMLInputElement>('spinbutton', { name: '结束 tick' });
+    fireEvent.click(screen.getByText('镜头与运镜'));
+    const endTick = await screen.findByRole<HTMLInputElement>('spinbutton', { name: '结束 tick' });
     fireEvent.change(endTick, { target: { value: '900' } });
     fireEvent.blur(endTick);
     expect(screen.getByRole('alert').textContent).toBe('结束 tick 须大于开始 tick');
@@ -329,5 +353,62 @@ describe('ClipInspector direct edits', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '删除片段' }));
     expect(onDelete).toHaveBeenCalledExactlyOnceWith(captureClip.id);
+  });
+
+  it('edits the POV target and per-shot presentation as one Human Edit per control', async () => {
+    const onReplace = vi.fn();
+    const captureClip: TimelineClip = {
+      ...CLIP,
+      capture_intent: {
+        demo_id: 'demo-1', highlight_id: null, player_id: '76561198000000001',
+        start_tick: 1000, end_tick: 2000, pre_roll_seconds: 1, post_roll_seconds: 1,
+        victim_pov: false, camera_keys: [], camera_style: 'pov', presentation: null,
+      },
+    };
+    const client = {
+      getAnalysis: vi.fn(async () => ({ players: [
+        { id: '76561198000000001', name: 'alpha', team: 'A' },
+        { id: '76561198000000002', name: 'bravo', team: 'B' },
+      ] })),
+    } as unknown as DesktopClient;
+    function Harness() {
+      const [clip, setClip] = useState(captureClip);
+      return (
+        <DesktopClientProvider client={client}>
+          <ClipInspector
+            cameraPreview={null}
+            selected={{ track: { ...TRACK, clips: [clip] }, clip }}
+            readOnly={false}
+            timelineTimeSeconds={0}
+            fps={FPS}
+            onSeek={() => undefined}
+            onReplace={(next) => { onReplace(next); setClip(next); }}
+          />
+        </DesktopClientProvider>
+      );
+    }
+    renderInteractive(<Harness />);
+    fireEvent.click(screen.getByText('镜头与运镜'));
+    const target = await screen.findByRole<HTMLSelectElement>('combobox', { name: '玩家' });
+    await screen.findByRole('option', { name: 'bravo' });
+    fireEvent.change(target, { target: { value: '76561198000000002' } });
+    expect(onReplace).toHaveBeenCalledTimes(1);
+    expect(onReplace.mock.lastCall![0].capture_intent.player_id).toBe('76561198000000002');
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '自定义' }));
+    expect(onReplace).toHaveBeenCalledTimes(2);
+    expect(onReplace.mock.lastCall![0].capture_intent.presentation).toEqual({
+      camera_fov: 90, viewmodel_fov: 68, flash_alpha: 255, show_hud: true, show_radar: true, voice: 'all_players',
+    });
+
+    const fov = screen.getByRole<HTMLInputElement>('spinbutton', { name: 'FOV' });
+    fireEvent.change(fov, { target: { value: '200' } });
+    fireEvent.blur(fov);
+    expect(onReplace).toHaveBeenCalledTimes(3);
+    expect(onReplace.mock.lastCall![0].capture_intent.presentation.camera_fov).toBe(140);
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '自定义' }));
+    expect(onReplace).toHaveBeenCalledTimes(4);
+    expect(onReplace.mock.lastCall![0].capture_intent.presentation).toBeNull();
   });
 });

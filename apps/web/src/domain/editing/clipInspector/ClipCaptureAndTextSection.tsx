@@ -10,6 +10,8 @@ import {
 } from '../../../design/timeline';
 import type { TimelineClip } from '../../../shared/desktop/dto';
 import { CommitColorInput, CommitInput, type CommitResult } from '../CommitInput';
+import { CameraFields, useCameraEditor } from '../CameraEditor';
+import { ClipCaptureCameraFields } from './ClipCaptureCameraFields';
 import {
   htmlColorInputValue,
   parseInspectorNumber,
@@ -63,23 +65,24 @@ export function ClipCaptureAndTextSection({
   readonly commit: (next: TimelineClip) => CommitResult;
   readonly commitNumber: (apply: (value: number) => TimelineClip) => (text: string) => CommitResult;
 }) {
+  const editor = useCameraEditor(clip.id);
   const textStyle = clip.text;
   return (
     <>
       {clip.capture_intent === null ? null : (
-        <section className="mt-4 border-t border-divider pt-3" aria-label={t`录制范围`}>
-          <h2 className="text-xs font-semibold"><Trans>录制范围</Trans></h2>
+        <section aria-label={t`镜头与运镜`}>
           <label className="mt-2 flex flex-col gap-1 text-xs">
-            <Trans>录制视角</Trans>
+            <Trans>运镜方式</Trans>
             <NativeSelect
               size="sm"
               disabled={readOnly}
               value={clip.capture_intent.camera_style}
-              aria-label={t`录制视角`}
-              onChange={(event) => commit(updateCaptureIntent(clip, {
+              aria-label={t`运镜方式`}
+              onChange={(event) => event.currentTarget.value === 'free' ? editor?.activate() : commit(updateCaptureIntent(clip, {
                 camera_style: event.currentTarget.value as NonNullable<TimelineClip['capture_intent']>['camera_style'],
               }))}
             >
+              <option value="free" disabled={!editor?.pose || editor.disabled}><Trans>自由摄像机</Trans></option>
               <option value="pov"><Trans>第一人称</Trans></option>
               <option value="static"><Trans>固定机位</Trans></option>
               <option value="tracking"><Trans>跟随</Trans></option>
@@ -89,6 +92,8 @@ export function ClipCaptureAndTextSection({
               <option value="flyby"><Trans>掠过</Trans></option>
             </NativeSelect>
           </label>
+          {clip.capture_intent.camera_style === 'free' && <CameraFields editor={editor} />}
+          <ClipCaptureCameraFields clip={clip} intent={clip.capture_intent} readOnly={readOnly} commit={commit} />
           <div className="mt-2 grid grid-cols-2 gap-2">
             <CaptureIntentNumberField
               label={t`开始 tick`}
@@ -136,19 +141,18 @@ export function ClipCaptureAndTextSection({
                 const updated = commit({ ...clip, material: { kind: 'planned' } });
                 if (updated === true) {
                   toast.info(t`已标记「${clip.name}」为待重录`, {
-                    description: t`点击顶部「录制缺失片段」即可重新采集。`,
+                    description: t`原文件会保留，导出时将重新采集此镜头。`,
                   });
                 }
               }}
             >
-              <Trans>重新录制（保留旧文件）</Trans>
+              <Trans>下次导出时重新录制</Trans>
             </Button>
           )}
         </section>
       )}
       {textStyle === null ? null : (
-        <section className="mt-4 border-t border-divider pt-3" aria-label={t`文字样式`}>
-          <h2 className="text-xs font-semibold"><Trans>文字样式</Trans></h2>
+        <section aria-label={t`文字样式`}>
           <label className="mt-2 flex flex-col gap-1 text-xs">
             <Trans>文字内容</Trans>
             <CommitInput

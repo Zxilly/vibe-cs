@@ -85,7 +85,7 @@ describe('unified project workspace — slip, roll, trim mode and ripple tools',
     renderWorkspace({ project, applyProjectPatch });
 
     const story = await screen.findByRole('button', { name: /A 5\.0s · 已录制/u });
-    await waitFor(() => expect(screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u }).className).toContain('after:border-accent'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u }).getAttribute('aria-pressed')).toBe('true'));
     fireEvent.keyDown(screen.getByRole('region', { name: '时间轴' }), { key: 'y' });
     fireEvent.pointerDown(story, { pointerId: 112, button: 0, clientX: 400 });
     fireEvent.pointerMove(story, { pointerId: 112, clientX: 700 });

@@ -1,5 +1,6 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
+import { CircleAlert } from 'lucide-react';
 
 import { dataErrorMessage } from '../../../../data/errors';
 import { Alert, Dialog, Drawer } from '../../../../design/feedback';
@@ -11,13 +12,11 @@ import { resolveSourceMediaFit, type SourceMediaFitMode } from '../../../../doma
 import type { Project, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../../shared/desktop/viewModels';
 import { RouteLink } from '../../../shared/navigation/RouteLink';
-import { RecordingConfirmDialog } from '../RecordingConfirmDialog';
+import { recordingEstimate } from '../recordingEstimate';
 import type { ExternalConfirmation, PendingFitEdit, ProjectExportDraft } from './workspaceHelpers';
 
 export interface ProjectWorkspaceDialogsProps {
   readonly current: Project;
-  readonly clipById: ReadonlyMap<string, TimelineClip>;
-  readonly selectedClipIds: readonly string[];
   readonly pendingFitEdit: PendingFitEdit | null;
   readonly sourceFitMode: SourceMediaFitMode;
   readonly exportRangeStart: number | null;
@@ -26,9 +25,9 @@ export interface ProjectWorkspaceDialogsProps {
   readonly externalConfirm: ExternalConfirmation | null;
   readonly deliveryGatePending: boolean;
   readonly currentDeliveryGate: ProjectDeliveryGate | null;
-  readonly recordableClipIds: readonly string[];
-  readonly recordDisabledReason: string | undefined;
   readonly exportDisabledReason: string | undefined;
+  /** Missing or stale Demo clips the export confirmation records first; null when export needs no recording. */
+  readonly exportRecordClips: readonly TimelineClip[] | null;
   readonly startRecordingPending: boolean;
   readonly startRecordingError: unknown;
   readonly exportProjectPending: boolean;
@@ -51,8 +50,6 @@ export interface ProjectWorkspaceDialogsProps {
   readonly onChangeSourceFitMode: (mode: SourceMediaFitMode) => void;
   readonly onConfirmFitEdit: () => void;
   readonly onCloseFitEdit: () => void;
-  readonly onConfirmRecording: (clipIds: readonly string[]) => void;
-  readonly onCloseRecording: () => void;
   readonly onChangeExportDraft: (draft: ProjectExportDraft) => void;
   readonly onConfirmExport: () => void;
   readonly onCloseExport: () => void;
@@ -75,8 +72,6 @@ export interface ProjectWorkspaceDialogsProps {
 
 export function ProjectWorkspaceDialogs({
   current,
-  clipById,
-  selectedClipIds,
   pendingFitEdit,
   sourceFitMode,
   exportRangeStart,
@@ -85,9 +80,8 @@ export function ProjectWorkspaceDialogs({
   externalConfirm,
   deliveryGatePending,
   currentDeliveryGate,
-  recordableClipIds,
-  recordDisabledReason,
   exportDisabledReason,
+  exportRecordClips,
   startRecordingPending,
   startRecordingError,
   exportProjectPending,
@@ -110,8 +104,6 @@ export function ProjectWorkspaceDialogs({
   onChangeSourceFitMode,
   onConfirmFitEdit,
   onCloseFitEdit,
-  onConfirmRecording,
-  onCloseRecording,
   onChangeExportDraft,
   onConfirmExport,
   onCloseExport,
@@ -141,6 +133,14 @@ export function ProjectWorkspaceDialogs({
       });
   const mutationErrorDetail = dataErrorMessage(visibleMutationError);
   const queryErrorDetail = dataErrorMessage(visibleQueryError);
+  const exportRecordEstimate = exportRecordClips === null
+    ? null
+    : recordingEstimate(exportRecordClips.flatMap((clip) => clip.capture_intent ?? []));
+  const exportRecordCount = exportRecordClips?.length ?? 0;
+  const exportRecordMinutes = exportRecordEstimate?.wallMinutes ?? 0;
+  const exportBlockedReason = exportRecordClips === null
+    ? (currentDeliveryGate?.ready !== true ? t`时间线仍有未就绪素材` : undefined)
+    : exportDisabledReason;
 
   return (
     <>
@@ -202,38 +202,21 @@ export function ProjectWorkspaceDialogs({
           })}
         </div>
       </Dialog>
-      <RecordingConfirmDialog
-        projectId={current.id}
-        revision={current.revision}
-        open={externalConfirm?.kind === 'recording'}
-        clips={externalConfirm?.kind === 'recording'
-          ? externalConfirm.clipIds.flatMap((clipId) => clipById.get(clipId) ?? [])
-          : []}
-        selectedClipIds={selectedClipIds}
-        busy={startRecordingPending}
-        error={startRecordingError === null ? null : dataErrorMessage(startRecordingError) ?? t`启动录制失败，请检查录制环境后重试。`}
-        confirmDisabled={deliveryGatePending
-          || externalConfirm?.kind !== 'recording'
-          || externalConfirm.clipIds.some((clipId) => !recordableClipIds.includes(clipId))
-          || startRecordingPending}
-        confirmDisabledReason={deliveryGatePending ? t`正在检查交付状态` : undefined}
-        onConfirm={onConfirmRecording}
-        onClose={onCloseRecording}
-      />
       <Dialog
         open={externalConfirm?.kind === 'export'}
         title={<Trans>导出设置</Trans>}
-        confirmLabel={<Trans>开始导出</Trans>}
-        busy={exportProjectPending}
+        confirmLabel={exportRecordClips === null ? <Trans>开始导出</Trans> : <Trans>录制并导出</Trans>}
+        busy={exportProjectPending || (exportRecordClips !== null && startRecordingPending)}
         confirmDisabled={deliveryGatePending
-          || currentDeliveryGate?.ready !== true
+          || exportBlockedReason !== undefined
           || externalConfirm?.kind !== 'export'
           || (externalConfirm.draft.sourceRange === 'in_out' && !hasExportRange)
-          || exportProjectPending}
+          || exportProjectPending
+          || startRecordingPending}
         confirmDisabledReason={deliveryGatePending
           ? t`正在检查交付状态`
-          : currentDeliveryGate?.ready !== true
-            ? t`时间线仍有未就绪素材`
+          : exportBlockedReason !== undefined
+            ? exportBlockedReason
             : externalConfirm?.kind === 'export' && externalConfirm.draft.sourceRange === 'in_out' && !hasExportRange
               ? t`请先在时间轴上设置有效的入点和出点`
               : undefined}
@@ -242,6 +225,20 @@ export function ProjectWorkspaceDialogs({
       >
         {externalConfirm?.kind !== 'export' ? <span /> : (
           <div className="space-y-4 text-sm">
+            {exportRecordClips === null ? null : (
+              <section className="space-y-2 border-b border-divider pb-4" data-export-recording>
+                <p><Trans>导出前会先录制 {exportRecordCount} 个缺失或过期的片段（约 {exportRecordMinutes} 分钟），录制完成后自动开始导出。</Trans></p>
+                <p className="flex items-start gap-2 text-base text-warn-text">
+                  <CircleAlert className="mt-0.5 size-4 flex-none" aria-hidden="true" />
+                  <span><Trans>录制期间 CS2 会占用屏幕和声音，请不要操作电脑。可在「作品任务」里查看进度或取消录制。</Trans></span>
+                </p>
+                {startRecordingError === null ? null : (
+                  <Alert variant="danger" onDismiss={onDismissExportError}>
+                    {dataErrorMessage(startRecordingError) ?? t`启动录制失败，请检查录制环境后重试。`}
+                  </Alert>
+                )}
+              </section>
+            )}
             <section className="grid grid-cols-[112px_minmax(0,1fr)] gap-x-3 gap-y-2 border-b border-divider pb-4">
               <span className="text-neutral-500"><Trans>格式</Trans></span>
               <strong className="font-medium">H.264 · MP4</strong>
@@ -392,7 +389,7 @@ export function ProjectWorkspaceDialogs({
               onCancel={onCancelExecution}
               onOpenOutputs={onOpenOutputs}
               retryDisabled={isRetryExecutionDisabled(execution)}
-              retryDisabledReason={execution.kind === 'recording' ? recordDisabledReason : exportDisabledReason}
+              retryDisabledReason={exportDisabledReason}
               onRetry={onRetryExecution}
             />
           ))}

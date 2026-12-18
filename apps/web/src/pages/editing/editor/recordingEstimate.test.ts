@@ -8,7 +8,7 @@ function intent(startTick: number, endTick: number, pre = 1.5, post = 1): Captur
     demo_id: 'demo-1', highlight_id: null, player_id: '76561197960266729',
     start_tick: startTick, end_tick: endTick,
     pre_roll_seconds: pre, post_roll_seconds: post,
-    victim_pov: false, camera_style: 'pov', presentation: null,
+    victim_pov: false, camera_keys: [], camera_style: 'pov', presentation: null,
   };
 }
 

@@ -22,6 +22,8 @@ export default {
   },
   "preview": {
     "aspectRatio": 1.7777777777777777,
+    "captureFps": 60,
+    "pov": null,
     "endTick": 148,
     "mapName": "synthetic",
     "plan": {

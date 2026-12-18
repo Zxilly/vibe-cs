@@ -289,7 +289,7 @@ describe('unified project workspace — inspector, speed and time remapping', ()
               pre_roll_seconds: 1,
               post_roll_seconds: 1,
               victim_pov: false,
-              camera_style: 'dolly',
+              camera_keys: [], camera_style: 'dolly',
               presentation: null,
             },
           }),
@@ -299,12 +299,13 @@ describe('unified project workspace — inspector, speed and time remapping', ()
     renderWorkspace({ project, applyProjectPatch });
 
     fireEvent.doubleClick(await screen.findByRole('button', { name: /A 5\.0s · 未录制/u }));
-    fireEvent.change(await screen.findByRole('combobox', { name: '录制视角' }), { target: { value: 'pov' } });
+    fireEvent.click(await screen.findByText('镜头与运镜'));
+    fireEvent.change(await screen.findByRole('combobox', { name: '运镜方式' }), { target: { value: 'pov' } });
     await waitFor(() => expect(applyProjectPatch).toHaveBeenCalledWith(expect.objectContaining({
       operations: [expect.objectContaining({
         op: 'replace_track_clips',
         clips: expect.arrayContaining([
-          expect.objectContaining({ id: CLIP_A, capture_intent: expect.objectContaining({ camera_style: 'pov' }) }),
+          expect.objectContaining({ id: CLIP_A, capture_intent: expect.objectContaining({ camera_keys: [], camera_style: 'pov' }) }),
         ]),
       })],
     })));
@@ -342,7 +343,7 @@ describe('unified project workspace — inspector, speed and time remapping', ()
               pre_roll_seconds: 1,
               post_roll_seconds: 1,
               victim_pov: false,
-              camera_style: 'pov',
+              camera_keys: [], camera_style: 'pov',
               presentation: null,
             },
           }),
@@ -352,7 +353,8 @@ describe('unified project workspace — inspector, speed and time remapping', ()
     renderWorkspace({ project, applyProjectPatch });
 
     fireEvent.doubleClick(await screen.findByRole('button', { name: /B 5\.0s · 已录制/u }));
-    fireEvent.click(await screen.findByRole('button', { name: '重新录制（保留旧文件）' }));
+    fireEvent.click(await screen.findByText('镜头与运镜'));
+    fireEvent.click(await screen.findByRole('button', { name: '下次导出时重新录制' }));
 
     await waitFor(() => expect(applyProjectPatch).toHaveBeenCalledWith(expect.objectContaining({
       operations: [expect.objectContaining({

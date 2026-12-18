@@ -223,7 +223,7 @@ export const TERMINAL_ACTIVITY_STATUS: ReadonlySet<ActivityStatus> = new Set<Act
 
 /** Whether this record can still change on its own. */
 export function activityIsActive(item: ActivityItem): boolean {
-  return !TERMINAL_ACTIVITY_STATUS.has(item.status);
+  return item.attaching_takes === true || !TERMINAL_ACTIVITY_STATUS.has(item.status);
 }
 
 /**

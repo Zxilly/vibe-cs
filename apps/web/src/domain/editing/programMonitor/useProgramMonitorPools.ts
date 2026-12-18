@@ -17,6 +17,7 @@ import { resolveTimelineMaterial } from '../timelineMaterial';
 import {
   advanceTimelineTransport,
   clipIndexAtTimelineTime,
+  isLiveCameraClip,
   isStillImageTimelineClip,
   programPreviewStreamPath,
   programTextOverlays,
@@ -164,17 +165,18 @@ export function useProgramMonitorPools({
     const result: CameraPreviewEntry[] = [];
     if (storyOutputEnabled) for (const index of [selectedIndex - 1, selectedIndex, selectedIndex + 1]) {
       const clip = clips[index];
-      if (clip?.placement.enabled === true && clip.capture_intent !== null && clip.material.kind === 'planned') {
-        result.push({ key: JSON.stringify([project.id, project.revision, clip.id]), projectId: project.id, clip, revision: project.revision });
+      if (clip !== undefined && isLiveCameraClip(clip)) {
+        result.push({ key: JSON.stringify([project.id, clip.capture_intent?.camera_style === 'free' ? clip.capture_intent.demo_id : project.revision, clip.id]), projectId: project.id, clip, revision: project.revision });
       }
     }
     if (presentedCamera !== null && !result.some((entry) => entry.key === presentedCamera.key)) result.push(presentedCamera);
     return result;
   }, [clips, selectedIndex, project.id, project.revision, presentedCamera, storyOutputEnabled]);
 
-  const targetCameraKey = storyOutputEnabled && selected?.placement.enabled === true
-    && selected.material.kind === 'planned' && selected.capture_intent !== null
-    ? JSON.stringify([project.id, project.revision, selected.id]) : null;
+  // Demo clips always present the live scene, even when a recorded take exists:
+  // the take stays mounted underneath as the audio and transport clock.
+  const targetCameraKey = storyOutputEnabled && selected !== null && isLiveCameraClip(selected)
+    ? JSON.stringify([project.id, selected.capture_intent?.camera_style === 'free' ? selected.capture_intent.demo_id : project.revision, selected.id]) : null;
   const activeCameraKey = renderPreviewPresented || rollingActive || slideActive ? null : targetCameraKey;
   const targetCameraKeyRef = useRef(activeCameraKey);
   useLayoutEffect(() => {

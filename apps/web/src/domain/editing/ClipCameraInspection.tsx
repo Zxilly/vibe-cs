@@ -5,8 +5,9 @@ import { LoaderCircle } from 'lucide-react';
 import { dataErrorMessage } from '../../data/errors';
 import { useProjectCameraPreview } from '../../data/projects';
 import { Button } from '../../design/primitives';
-import type { CameraIssueInterval, HlaeCameraStyle } from '../../shared/desktop/dto';
+import type { CameraIssueInterval } from '../../shared/desktop/dto';
 import { CameraPreviewViewport } from '../scene3d/CameraPreviewViewport';
+import { cameraStyleLabel } from './cameraStyleLabel';
 
 export function ClipCameraInspection({ projectId, clipId, revision, sourceTimeSeconds, onSourceTimeChange, sourceRange,
   playing = false, seekRevision = 0,
@@ -103,17 +104,5 @@ function issueLabel(issue: CameraIssueInterval): string {
     case 'target_occluded': return t`${Math.round(issue.affectedFraction * 100)}% 的头胸视线被遮挡`;
     case 'target_out_of_view': return t`目标不在画面内`;
     case 'target_unobserved': return t`缺少目标位置，无法检查`;
-  }
-}
-
-function cameraStyleLabel(style: HlaeCameraStyle): string {
-  switch (style) {
-    case 'pov': return t`第一人称`;
-    case 'static': return t`固定`;
-    case 'tracking': return t`跟随`;
-    case 'dolly': return t`推轨`;
-    case 'orbit': return t`环绕`;
-    case 'crane': return t`升降`;
-    case 'flyby': return t`掠过`;
   }
 }

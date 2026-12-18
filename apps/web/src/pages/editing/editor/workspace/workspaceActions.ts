@@ -21,6 +21,7 @@ import type {
   TimelineTrack,
 } from '../../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../../shared/desktop/viewModels';
+import { exportReadiness } from './oneClickExport';
 import type { WorkspaceQueries } from './useWorkspaceQueries';
 import type { WorkspaceSession } from './useWorkspaceSession';
 import { expandClipSelection, findClip, type EditingLens } from './workspaceHelpers';
@@ -281,16 +282,15 @@ export function createWorkspaceActions({
       },
     );
   };
-  const retryExecution = (execution: ActivityItem) => {
+  // Recording only runs as part of an export, so retrying either kind reopens the export confirmation.
+  const retryExecution = () => {
     session.setTaskDetailsOpen(false);
     queries.startRecording.reset();
     queries.exportProject.reset();
-    session.setExternalConfirm(execution.kind === 'recording'
-      ? { kind: 'recording', clipIds: recordableClipIds }
-      : { kind: 'export', draft: { encoder: 'auto', quality: 80, sourceRange: hasExportRange ? 'in_out' : 'sequence' } });
+    session.setExternalConfirm({ kind: 'export', draft: { encoder: 'auto', quality: 80, sourceRange: hasExportRange ? 'in_out' : 'sequence' } });
   };
-  const isRetryExecutionDisabled = (execution: ActivityItem) => (
-    readOnly || deliveryGatePending || (execution.kind === 'recording' ? recordableClipIds.length === 0 : currentDeliveryGate?.ready !== true)
+  const isRetryExecutionDisabled = () => (
+    readOnly || deliveryGatePending || exportReadiness(currentDeliveryGate, recordableClipIds).kind === 'blocked'
   );
   const startNewAgentSession = () => {
     if (queries.agentChat.streaming || readOnly || queries.createAgentSession.isPending) return;

@@ -342,7 +342,7 @@ describe('unified project workspace — agent delivery review and edit lease', (
     expect(within(menu).getByRole('menuitem', { name: '删除所选片段' })).toBeTruthy();
   });
 
-  it('does not trigger an unsolicited agent message when a manual toolbar recording finishes', async () => {
+  it('does not trigger an unsolicited agent message when a user-confirmed export recording finishes', async () => {
     const streamAgentChat = vi.fn();
     const getActivity = vi.fn(() => Promise.resolve({
       id: 'recording:job-manual',
@@ -382,8 +382,8 @@ describe('unified project workspace — agent delivery review and edit lease', (
       getActivity,
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: '录制缺失片段' }));
-    fireEvent.click(screen.getByRole('button', { name: '开始录制' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出成片' }));
+    fireEvent.click(screen.getByRole('button', { name: '录制并导出' }));
     await waitFor(() => expect(executeRecordingPlan).toHaveBeenCalled());
     await waitFor(() => expect(getActivity).toHaveBeenCalled());
     expect(streamAgentChat).not.toHaveBeenCalled();

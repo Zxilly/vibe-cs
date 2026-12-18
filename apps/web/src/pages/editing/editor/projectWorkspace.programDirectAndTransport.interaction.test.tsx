@@ -223,6 +223,18 @@ describe('unified project workspace — direct manipulation and transport', () =
     clientWidth.mockRestore();
   });
 
+  it('shares one playhead between the Program seek bar and Timeline frame controls', async () => {
+    const applyProjectPatch = vi.fn();
+    renderWorkspace({ project: RECORDED_PROJECT, applyProjectPatch });
+    const playhead = await screen.findByRole('slider', { name: '时间轴播放头' });
+    const progress = screen.getByRole<HTMLInputElement>('slider', { name: '节目进度' });
+    fireEvent.change(progress, { target: { value: '4.5' } });
+    expect(Number(playhead.getAttribute('aria-valuenow'))).toBe(4.5);
+    fireEvent.click(screen.getByRole('button', { name: '下一帧' }));
+    expect(progress.valueAsNumber).toBeCloseTo(4.5 + 1 / RECORDED_PROJECT.document.fps);
+    expect(applyProjectPatch).not.toHaveBeenCalled();
+  });
+
   it('edits, switches and scrubs the playhead timecode', async () => {
     renderWorkspace({ project: RECORDED_PROJECT });
     const playhead = await screen.findByRole('slider', { name: '时间轴播放头' });
@@ -293,7 +305,7 @@ describe('unified project workspace — direct manipulation and transport', () =
     stepTimelineSeconds(playhead, 6);
     fireEvent.keyDown(timeline, { key: 'f' });
 
-    await waitFor(() => expect(clipB.className).toContain('after:border-accent'));
+    await waitFor(() => expect(clipB.getAttribute('aria-pressed')).toBe('true'));
     expect(screen.getByRole<HTMLInputElement>('slider', { name: '源素材播放头' }).value).toBe('2');
   }, 30_000);
 

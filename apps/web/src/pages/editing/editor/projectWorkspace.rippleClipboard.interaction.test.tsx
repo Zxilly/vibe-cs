@@ -225,8 +225,8 @@ describe('unified project workspace — ripple, sync lock and clipboard', () => 
     fireEvent.pointerDown(clipB, { pointerId: 31, button: 0, ctrlKey: true, clientX: 400 });
 
     await waitFor(() => {
-      expect(clipA.className).toContain('after:border-accent');
-      expect(clipB.className).toContain('after:border-accent');
+      expect(clipA.getAttribute('aria-pressed')).toBe('true');
+      expect(clipB.getAttribute('aria-pressed')).toBe('true');
     });
     expect(clipB.hasPointerCapture(31)).toBe(false);
 

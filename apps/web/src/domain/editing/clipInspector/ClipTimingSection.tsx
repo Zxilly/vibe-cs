@@ -66,16 +66,7 @@ export function ClipTimingSection({
 
   return (
     <>
-      <label className="flex flex-col gap-1 text-xs">
-        <Trans>名称</Trans>
-        <CommitInput
-          aria-label={t`名称`}
-          disabled={readOnly}
-          value={clip.name}
-          onCommit={(text) => text.trim() === '' ? t`名称不能为空` : commit({ ...clip, name: text.trim() })}
-        />
-      </label>
-      <div className="mt-3 grid grid-cols-1 gap-2 @min-[240px]/clip-inspector:grid-cols-2">
+      <div className="grid grid-cols-1 gap-2 @min-[198px]/clip-inspector:grid-cols-2">
         {([
           ['source_in', t`源入点`],
           ['source_out', t`源出点`],
@@ -84,6 +75,7 @@ export function ClipTimingSection({
             {label}
             <CommitInput
               aria-label={label}
+              className="px-1.5 text-center"
               mono
               inputMode="numeric"
               placeholder="00:00:00:00"
@@ -97,7 +89,7 @@ export function ClipTimingSection({
           </label>
         ))}
       </div>
-      <label className="mt-3 flex flex-col gap-1 text-xs">
+      <label className="mt-2 grid grid-cols-[minmax(0,1fr)_minmax(68px,42%)] items-center gap-1 text-xs">
         <Trans>播放速度（倍）</Trans>
         <CommitInput
           aria-label={t`播放速度（倍）`}
@@ -117,7 +109,7 @@ export function ClipTimingSection({
         <span className="font-mono text-text">{formatTimelinePosition(clip.placement.duration, fps, 'timecode')}</span>
       </p>
       {clip.text !== null || track.kind === 'text' || track.kind === 'caption' ? null : (
-        <div className={cn('mt-3 grid items-center gap-2', track.kind === 'audio' ? 'grid-cols-1' : 'grid-cols-2')}>
+        <div className={cn('mt-2 grid items-center gap-1', track.kind === 'audio' ? 'grid-cols-1' : 'grid-cols-2')}>
           <Checkbox
             size="sm"
             className="text-xs"
@@ -157,13 +149,13 @@ export function ClipTimingSection({
         </p>
       ) : null}
       {!canTimeRemap ? null : (
-        <section className="mt-4 border-t border-divider pt-3" aria-label={t`时间重映射`}>
+        <section className="mt-2" aria-label={t`时间重映射`}>
           <div className="flex items-center gap-2">
-            <h2 className="text-xs font-semibold"><Trans>时间重映射</Trans></h2>
+            <h2 className="text-xs"><Trans>时间重映射</Trans></h2>
             {clip.speed_segments.length === 0 ? (
               <Button
                 className="ml-auto"
-                size="sm"
+                size="xs"
                 variant="secondary"
                 disabled={enableTimeRemapDisabledReason !== undefined}
                 disabledReason={enableTimeRemapDisabledReason}
@@ -184,14 +176,12 @@ export function ClipTimingSection({
               </Button>
             )}
           </div>
-          {clip.speed_segments.length === 0 ? (
-            <p className="mt-2 text-base text-neutral-500"><Trans>启用后可在播放头添加速度关键帧，并分别调整片段各区间的速度。</Trans></p>
-          ) : (
+          {clip.speed_segments.length === 0 ? null : (
             <>
               <Button
                 className="mt-2 w-full"
                 block
-                size="sm"
+                size="xs"
                 variant="secondary"
                 disabled={addSpeedKeyframeDisabledReason !== undefined}
                 disabledReason={addSpeedKeyframeDisabledReason}

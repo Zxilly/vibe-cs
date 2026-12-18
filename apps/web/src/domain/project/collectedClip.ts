@@ -134,7 +134,7 @@ function captureIntentFor(source: ProjectCollectedClip): CaptureIntent | null {
     pre_roll_seconds: CAPTURE_PRE_ROLL_SECONDS,
     post_roll_seconds: CAPTURE_POST_ROLL_SECONDS,
     victim_pov: false,
-    camera_style: 'pov',
+    camera_keys: [], camera_style: 'pov',
     presentation: null,
   };
 }

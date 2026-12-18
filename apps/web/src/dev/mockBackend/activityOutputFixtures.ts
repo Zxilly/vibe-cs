@@ -221,7 +221,7 @@ function recordingRequest(id: string, title: string, startTick: number, endTick:
     pre_roll_seconds: 1.5,
     post_roll_seconds: 1,
     victim_pov: false,
-    camera_style: 'static',
+    camera_keys: [], camera_style: 'static',
     presentation: null,
   };
 }

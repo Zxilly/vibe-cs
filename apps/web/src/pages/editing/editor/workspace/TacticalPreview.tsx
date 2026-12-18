@@ -3,6 +3,7 @@ import { Trans } from '@lingui/react/macro';
 import { LoaderCircle, Star } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 
+import { Button } from '../../../../design/primitives';
 import { useDemo } from '../../../../data/demos';
 import { useMapRadarOverview, useMatchReplay } from '../../../../data/match';
 import { useNativeShell } from '../../../../data/nativeShell';
@@ -58,7 +59,8 @@ export const TacticalPreview = memo(function TacticalPreview({ selected, timelin
   const demo = useDemo(intent?.demo_id ?? null);
   const mapName = demo.data?.map_name ?? null;
   const radar = useMapRadarOverview(mapName);
-  const replay = useMatchReplay(intent?.demo_id ?? null, { enabled: intent !== null });
+  const [requested, setRequested] = useState(false);
+  const replay = useMatchReplay(intent?.demo_id ?? null, { enabled: requested && intent !== null });
   const shell = useNativeShell();
   const radarSrc = radar.data?.image_url === null || radar.data?.image_url === undefined
     ? null
@@ -191,6 +193,10 @@ export const TacticalPreview = memo(function TacticalPreview({ selected, timelin
       {selected === null || intent === null ? (
         <div className="grid min-h-0 flex-1 place-items-center px-5 text-center text-sm text-neutral-600">
           {selected === null ? <Trans>选择片段后显示路径与事件</Trans> : <Trans>这段素材没有可用的地图上下文</Trans>}
+        </div>
+      ) : !requested ? (
+        <div className="grid flex-1 place-items-center">
+          <Button variant="secondary" size="sm" onClick={() => setRequested(true)}><Trans>加载战术回放</Trans></Button>
         </div>
       ) : (
         <div className="relative min-h-0 flex-1 overflow-hidden bg-media">

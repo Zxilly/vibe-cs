@@ -42,6 +42,7 @@ import type {
 import { DEFAULT_AUDIO_ANALYSIS_OPTIONS } from './normalizers';
 import {
   DesktopError,
+  REPLAY_PREPARATION_TIMEOUT_MS,
   commandFailure,
   isDesktopCommandFailure,
   queryString,
@@ -89,7 +90,7 @@ export const projectCommands = {
     request<Project>(`/projects/${encodeURIComponent(projectId)}`, { signal }),
   getProjectCameraPreview: (projectId: string, clipId: string, revision: number, signal?: AbortSignal) =>
     request<ProjectCameraPreviewResponse>(`/projects/${encodeURIComponent(projectId)}/clips/${encodeURIComponent(clipId)}/camera-preview`, {
-      method: 'POST', body: { revision }, signal, timeoutMs: 60_000,
+      method: 'POST', body: { revision }, signal, timeoutMs: REPLAY_PREPARATION_TIMEOUT_MS,
     }),
   getProjectDeliveryGate: (projectId: string, signal?: AbortSignal) =>
     request<ProjectDeliveryGate>(`/projects/${encodeURIComponent(projectId)}/delivery-gate`, { signal }),

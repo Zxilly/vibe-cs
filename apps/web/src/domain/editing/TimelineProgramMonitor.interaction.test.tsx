@@ -38,8 +38,8 @@ function project(): Project {
   return result;
 }
 
-function tree(value: Project, time: number, renderPreviews: readonly ExportJobRecord[] = [], seekRevision = 0) {
-  return <DesktopClientProvider client={{ getProjectCameraPreview: sceneSeam.preview } as unknown as DesktopClient}><TimelineProgramMonitor project={value} timelineTimeSeconds={time} renderPreviews={renderPreviews} selectedClipId={null}
+function tree(value: Project, time: number, renderPreviews: readonly ExportJobRecord[] = [], seekRevision = 0, selectedClipId: string | null = null) {
+  return <DesktopClientProvider client={{ getProjectCameraPreview: sceneSeam.preview } as unknown as DesktopClient}><TimelineProgramMonitor project={value} timelineTimeSeconds={time} renderPreviews={renderPreviews} selectedClipId={selectedClipId}
     timeDisplayMode="timecode" readOnly={false} playing={false} playbackRate={1} rollingPreview={null} seekRevision={seekRevision}
     slidePreview={null} playbackRange={null} onTogglePlayback={() => {}} onShuttle={() => {}}
     onStepFrame={() => {}} onTimelineTimeChange={() => {}} onPlaybackEnd={() => {}} onReplaceClip={() => {}} /></DesktopClientProvider>;
@@ -140,6 +140,87 @@ it('waits for a newly mounted render preview when returning to a previously read
   Object.defineProperty(replacement, 'readyState', { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA });
   fireEvent.loadedData(replacement);
   expect(replacement.style.opacity).toBe('1');
+});
+
+function recordedDemo(): Project {
+  const value = project();
+  value.document.tracks[0]!.clips.forEach((clip, index) => {
+    clip.capture_intent = PREVIEW_PROJECT.document.tracks[0]!.clips[index]!.capture_intent;
+  });
+  return value;
+}
+
+function decode(video: HTMLVideoElement) {
+  Object.defineProperty(video, 'readyState', { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA });
+  fireEvent.loadedData(video);
+}
+
+it('previews Demo cameras and preloads their neighbors without a manual gate', async () => {
+  const value = planned();
+  renderInteractive(tree(value, 3));
+  expect(screen.queryByRole('button', { name: '加载镜头预演' })).toBeNull();
+  await waitFor(() => expect(sceneSeam.preview).toHaveBeenCalledTimes(2));
+  await screen.findByTestId(key(value, 0));
+});
+
+it('keeps a recorded Demo clip live in 3D over its take, which stays the audible clock', async () => {
+  const value = recordedDemo();
+  renderInteractive(tree(value, 3));
+  const scene = await screen.findByTestId(key(value, 0));
+  const video = document.querySelector<HTMLVideoElement>('video[data-preview-target="true"]')!;
+  decode(video);
+  frame(value, 0, 3);
+  expect(presented(value, 0)).toBe(true);
+  expect(scene.isConnected).toBe(true);
+  expect(video.dataset.previewActive).toBe('true');
+  expect(video.muted).toBe(false);
+});
+
+it('hands the selected recorded clip pointer to its free camera only once the camera is presented', async () => {
+  const value = recordedDemo();
+  const clip = value.document.tracks[0]!.clips[0]!;
+  clip.capture_intent = { ...clip.capture_intent!, camera_style: 'free' };
+  renderInteractive(tree(value, 3, [], 0, clip.id));
+  await screen.findByTestId(key(value, 0));
+  const video = document.querySelector<HTMLVideoElement>('video[data-preview-target="true"]')!;
+  decode(video);
+  const handles = () => document.querySelector('[aria-label^="在节目画布中移动"]');
+  expect(handles()).not.toBeNull();
+  frame(value, 0, 3);
+  expect(presented(value, 0)).toBe(true);
+  expect(handles()).toBeNull();
+  expect(video.dataset.previewActive).toBe('true');
+});
+
+it('hides the recorded Demo scene while a rolling trim preview owns the stage', async () => {
+  const value = recordedDemo();
+  const view = renderInteractive(tree(value, 3));
+  await screen.findByTestId(key(value, 0));
+  decode(document.querySelector<HTMLVideoElement>('video[data-preview-target="true"]')!);
+  frame(value, 0, 3);
+  expect(presented(value, 0)).toBe(true);
+  const [left, right] = value.document.tracks[0]!.clips;
+  view.rerender(
+    <DesktopClientProvider client={{ getProjectCameraPreview: sceneSeam.preview } as unknown as DesktopClient}>
+      <TimelineProgramMonitor project={value} timelineTimeSeconds={3} selectedClipId={null} timeDisplayMode="timecode" readOnly={false} playing={false}
+        playbackRate={1} rollingPreview={{ leftClipId: left!.id, rightClipId: right!.id, editTime: 3 }} slidePreview={null}
+        playbackRange={null} onTogglePlayback={() => {}} onShuttle={() => {}} onStepFrame={() => {}}
+        onTimelineTimeChange={() => {}} onPlaybackEnd={() => {}} onReplaceClip={() => {}} />
+    </DesktopClientProvider>,
+  );
+  // The frozen scene must not cover the trim slots: it is either unmounted or no longer presented.
+  expect(screen.queryByTestId(key(value, 0))?.dataset.presented ?? 'false').toBe('false');
+});
+
+it('falls back to the recorded take when a Demo clip cannot be projected', async () => {
+  sceneSeam.preview.mockReset().mockRejectedValue(new Error('analysis missing'));
+  const value = recordedDemo();
+  renderInteractive(tree(value, 3));
+  await waitFor(() => expect(sceneSeam.preview).toHaveBeenCalled());
+  const video = document.querySelector<HTMLVideoElement>('video[data-preview-target="true"]')!;
+  decode(video);
+  expect(video.dataset.previewActive).toBe('true');
+  expect(screen.queryByRole('alert')).toBeNull();
 });
 
 it('keeps clip-keyed scene instances and presents only the newest transport target', async () => {
@@ -295,13 +376,15 @@ it('uses the clip speed and the same visual transform, effects and transition wh
 it('distinguishes planned 3D preview from recorded playback in the 3-zone transport bar', () => {
   const plannedView = renderInteractive(tree(planned(), 1));
   const transport = plannedView.container.querySelector('[data-program-transport]')!;
-  const zones = [...transport.children];
+  // Slim seek bar on top, then the time / centered controls / status grid.
+  expect(transport.children[0]?.matches('[data-program-seek]')).toBe(true);
+  const zones = [...transport.children[1]!.children];
   expect(zones).toHaveLength(3);
-  expect(zones[0]?.querySelector('[data-program-timecode]')?.textContent).toBe('00:00:01:00');
+  expect(zones[0]?.querySelector('[data-program-timecode]')?.textContent).toMatch(/^00:00:01:00 \/ /u);
   expect(zones[1]?.matches('[data-program-transport-controls]')).toBe(true);
   const plannedPill = zones[2]?.querySelector('[data-program-source-status]');
   expect(plannedPill?.getAttribute('data-program-source-status')).toBe('planned-preview');
-  expect(plannedPill?.textContent).toBe('待录制 · 3D 预演');
+  expect(plannedPill?.textContent).toBe('3D 预演');
 
   plannedView.rerender(tree(project(), 1));
   const recordedPill = zones[2]?.querySelector('[data-program-source-status]');
@@ -313,7 +396,7 @@ it('suppresses the competing frame-seeking pill while a planned 3D preview is bo
   sceneSeam.preview.mockImplementation(() => new Promise(() => {}));
   const view = renderInteractive(tree(planned(), 1));
   expect(screen.getByRole('region', { name: '视频预览' }).className).toContain('@container/program');
-  expect(view.container.querySelector('[data-program-transport]')?.className).toContain('flex-wrap');
+  expect(view.container.querySelector('[data-program-transport] [data-program-seek]')).toBeTruthy();
   expect(screen.getByText('正在加载预演…')).toBeTruthy();
   expect(screen.queryByText('正在定位帧')).toBeNull();
 });

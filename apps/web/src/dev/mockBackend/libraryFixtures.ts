@@ -298,6 +298,7 @@ export function analysisOf(demoId: string): MatchAnalysisRecord {
     map_name: source.map_name ?? 'de_mirage',
     tick_rate: tickRate,
     duration_seconds: source.duration_seconds ?? 2_744,
+    timeline_events: {},
     verified_total_ticks: (source.duration_seconds ?? 2_744) * tickRate,
     teams: [
       { name: source.team_a_name ?? 'A 队', side: 'A', score: source.team_a_score ?? 13, players: teamA },

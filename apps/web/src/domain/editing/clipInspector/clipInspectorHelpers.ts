@@ -105,3 +105,41 @@ export function effectParameterLabel(key: string): string {
     default: return key;
   }
 }
+
+type CapturePresentation = NonNullable<NonNullable<TimelineClip['capture_intent']>['presentation']>;
+
+/** Mirrors `RecordingPresentation::default()` in the domain crate. */
+export const DEFAULT_CAPTURE_PRESENTATION: CapturePresentation = {
+  camera_fov: 90,
+  viewmodel_fov: 68,
+  flash_alpha: 255,
+  show_hud: true,
+  show_radar: true,
+  voice: 'all_players',
+};
+/** `RECORDING_CAMERA_FOV_MIN..=MAX`; POV shots only. */
+export const CAPTURE_CAMERA_FOV_RANGE = { min: 60, max: 140 } as const;
+/** `RECORDING_VIEWMODEL_FOV_MIN..=MAX`; POV shots only. */
+export const CAPTURE_VIEWMODEL_FOV_RANGE = { min: 54, max: 68 } as const;
+
+/** Overrides per-shot presentation; a `null` presentation expands from the neutral defaults first. */
+export function updateCapturePresentation(clip: TimelineClip, update: Partial<CapturePresentation>): TimelineClip {
+  if (clip.capture_intent === null) return clip;
+  return updateCaptureIntent(clip, {
+    presentation: { ...(clip.capture_intent.presentation ?? DEFAULT_CAPTURE_PRESENTATION), ...update },
+  });
+}
+
+export interface CaptureTargetOption {
+  readonly id: string;
+  readonly name: string;
+}
+
+/** Demo roster (analysis player ids are SteamID64s) as POV targets; the current SteamID64 stays selectable when the analysis is missing or lacks it. */
+export function captureTargetOptions(
+  currentId: string,
+  players: readonly CaptureTargetOption[] | undefined,
+): readonly CaptureTargetOption[] {
+  const options = (players ?? []).map(({ id, name }) => ({ id, name }));
+  return options.some((option) => option.id === currentId) ? options : [{ id: currentId, name: '' }, ...options];
+}

@@ -6,7 +6,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { useNativeShell } from '../../../data/nativeShell';
 import { activityIsActive } from '../../../data/tasks';
 import { toast } from '../../../design/feedback';
-import { Page } from '../../../design/layout';
+import { Page, TitleBarPortal } from '../../../design/layout';
 import { mediaAssetEditDuration } from '../../../domain/editing/mediaDrag';
 import { pendingDeliveryGroup } from '../../../domain/editing/projectAgentReview';
 import { projectHistoryCommands } from '../../../domain/editing/projectHistory';
@@ -26,6 +26,8 @@ import {
 } from './workspace/ProjectWorkspaceSkeleton';
 import { useWorkspaceQueries } from './workspace/useWorkspaceQueries';
 import { useWorkspaceSession, type WorkspaceShortcutState } from './workspace/useWorkspaceSession';
+import { deliveryForRange, exportReadiness } from './workspace/oneClickExport';
+import { useOneClickExport } from './workspace/useOneClickExport';
 import { createWorkspaceActions } from './workspace/workspaceActions';
 import { WorkspaceDockContent } from './workspace/WorkspaceDockContent';
 import {
@@ -131,6 +133,13 @@ export function ProjectWorkspacePage() {
     }).catch(() => reportedExecutionIds.current.delete(next.id));
   }, [queries.agentChat, agentSessionId, agentWorkspaceContext, queries.exportTask.data, queries.project.data?.id, queries.recordingTask.data]);
 
+  const oneClickExport = useOneClickExport({
+    queries,
+    canonicalId,
+    onReopenExport: (draft) => session.setExternalConfirm({ kind: 'export', draft }),
+    onOpenTasks: () => session.setTaskDetailsOpen(true),
+  });
+
   if (projectId === 'new' && queries.create.isError) {
     return <ProjectWorkspaceCreateError error={queries.create.error} onRetry={session.createNewProject} />;
   }
@@ -185,17 +194,12 @@ export function ProjectWorkspacePage() {
     return clip?.capture_intent === null || clip?.capture_intent === undefined ? [] : [blocker.clip_id];
   });
   const timelineEmpty = currentDeliveryGate !== null && !currentDeliveryGate.ready && deliveryBlockers.length === 0;
-  const recordDisabledReason = readOnly
-    ? t`Agent 正在编辑，完成后再录制`
-    : deliveryGatePending
-      ? t`正在检查交付状态`
-      : queries.startRecording.isPending
-        ? t`正在开始录制`
-        : currentDeliveryGate === null
-          ? t`没能检查交付状态`
-          : recordableClipIds.length === 0
-            ? (deliveryBlockers.length === 0 ? t`没有需要录制的片段` : t`这些片段不能录制，点「定位未就绪片段」逐个检查素材`)
-            : undefined;
+  const exportGate = deliveryForRange(current, currentDeliveryGate,
+    session.externalConfirm?.kind === 'export' && session.externalConfirm.draft.sourceRange === 'in_out'
+      && exportRangeStart !== null && exportRangeEnd !== null
+      ? { start: exportRangeStart, end: exportRangeEnd } : null);
+  const readiness = exportReadiness(exportGate, recordableClipIds);
+  const recordingActive = queries.externalExecutions.some((item) => item.kind === 'recording' && activityIsActive(item));
   const exportDisabledReason = readOnly
     ? t`Agent 正在编辑，完成后再导出`
     : deliveryGatePending
@@ -206,11 +210,13 @@ export function ProjectWorkspacePage() {
           ? t`没能检查交付状态`
           : timelineEmpty
             ? t`时间线还没有片段`
-            : currentDeliveryGate.ready
-              ? undefined
-              : recordableClipIds.length > 0
-                ? t`${recordableClipIds.length} 个片段需要录制，录制后再检查素材状态`
-                : t`${deliveryBlockers.length} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们`;
+            : oneClickExport.pending !== null
+              ? t`录制完成后会自动导出`
+              : readiness.kind === 'ready'
+                ? undefined
+                : readiness.kind === 'record_first'
+                  ? (recordingActive || queries.startRecording.isPending ? t`录制进行中，完成后再导出` : undefined)
+                  : t`${deliveryBlockers.length} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们`;
   /* Export blockers name clips the user has to find; one action selects
      them on the timeline and moves the playhead to the earliest one, so a
      disabled export never leaves the user hunting for red marks. */
@@ -252,8 +258,7 @@ export function ProjectWorkspacePage() {
     redo: actions.redoEdit,
   };
 
-  const suppressDialogMutationBanner = (session.externalConfirm?.kind === 'recording' && queries.startRecording.error !== null)
-    || (session.externalConfirm?.kind === 'export' && queries.exportProject.error !== null)
+  const suppressDialogMutationBanner = (session.externalConfirm?.kind === 'export' && (queries.exportProject.error !== null || queries.startRecording.error !== null))
     || (session.renameDialogOpen && queries.apply.error !== null)
     || (session.deleteDialogOpen && queries.deleteProject.error !== null);
   const visibleMutationError = suppressDialogMutationBanner ? null : queries.mutationError;
@@ -277,7 +282,8 @@ export function ProjectWorkspacePage() {
       <Page
         className="review-workbench"
         scroll={false}
-        toolbar={(
+      >
+        <TitleBarPortal>
           <ProjectWorkspaceHeader
             current={current}
             readOnly={readOnly}
@@ -287,8 +293,7 @@ export function ProjectWorkspacePage() {
             timelineEmpty={timelineEmpty}
             blockedClips={blockedClips}
             deliveryBlockers={deliveryBlockers}
-            recordableClipCount={recordableClipIds.length}
-            recordDisabledReason={recordDisabledReason}
+            exportReadiness={readiness.kind}
             exportDisabledReason={exportDisabledReason}
             pendingAgentReviewGroup={pendingAgentReviewGroup}
             activeExecutions={activeExecutions}
@@ -319,10 +324,6 @@ export function ProjectWorkspacePage() {
               queries.deleteProject.reset();
               session.setDeleteDialogOpen(true);
             }}
-            onOpenRecordingConfirm={() => {
-              queries.startRecording.reset();
-              session.setExternalConfirm({ kind: 'recording', clipIds: recordableClipIds });
-            }}
             onOpenExportConfirm={() => {
               queries.exportProject.reset();
               session.setExternalConfirm({
@@ -331,15 +332,16 @@ export function ProjectWorkspacePage() {
               });
             }}
           />
-        )}
-      >
-        <ProjectSequenceTabs
-          ids={session.sequenceTabIds}
-          activeId={current.id}
-          projects={queries.projects.data ?? []}
-          onOpen={actions.openSequenceWorkspace}
-          onClose={actions.closeSequenceWorkspace}
-        />
+        </TitleBarPortal>
+        {session.sequenceTabIds.length > 1 ? (
+          <ProjectSequenceTabs
+            ids={session.sequenceTabIds}
+            activeId={current.id}
+            projects={queries.projects.data ?? []}
+            onOpen={actions.openSequenceWorkspace}
+            onClose={actions.closeSequenceWorkspace}
+          />
+        ) : null}
         <WorkspaceDockContent
           current={current}
           previewProject={previewProject}
@@ -364,8 +366,6 @@ export function ProjectWorkspacePage() {
         />
         <ProjectWorkspaceDialogs
           current={current}
-          clipById={queries.clipById}
-          selectedClipIds={session.selectedClipIds}
           pendingFitEdit={session.pendingFitEdit}
           sourceFitMode={session.sourceFitMode}
           exportRangeStart={exportRangeStart}
@@ -373,10 +373,9 @@ export function ProjectWorkspacePage() {
           hasExportRange={hasExportRange}
           externalConfirm={session.externalConfirm}
           deliveryGatePending={deliveryGatePending}
-          currentDeliveryGate={currentDeliveryGate}
-          recordableClipIds={recordableClipIds}
-          recordDisabledReason={recordDisabledReason}
+          currentDeliveryGate={exportGate}
           exportDisabledReason={exportDisabledReason}
+          exportRecordClips={readiness.kind === 'record_first' ? readiness.clipIds.flatMap((clipId) => queries.clipById.get(clipId) ?? []) : null}
           startRecordingPending={queries.startRecording.isPending}
           startRecordingError={queries.startRecording.error}
           exportProjectPending={queries.exportProject.isPending}
@@ -404,27 +403,25 @@ export function ProjectWorkspacePage() {
             actions.addMediaAsset(edit.asset, edit.mode, undefined, edit.sourceRange, edit.sourcePatch, session.sourceFitMode);
           }}
           onCloseFitEdit={() => session.setPendingFitEdit(null)}
-          onConfirmRecording={(clipIds) => {
-            if (deliveryGatePending || queries.startRecording.isPending || clipIds.some((clipId) => !recordableClipIds.includes(clipId))) return;
-            void queries.startRecording.mutateAsync({ projectId: current.id, expectedRevision: current.revision, clipIds: [...clipIds] })
-              .then(() => {
-                session.setExternalConfirm(null);
-                toast.success(t`录制任务已启动`, {
-                  description: t`可在「作品任务」里查看进度与结果。`,
-                  action: { label: <Trans>查看任务</Trans>, onAction: () => session.setTaskDetailsOpen(true) },
-                });
-              }, () => undefined);
-          }}
-          onCloseRecording={() => {
-            if (queries.startRecording.isPending) return;
-            queries.startRecording.reset();
-            session.setExternalConfirm(null);
-          }}
           onChangeExportDraft={(draft) => session.setExternalConfirm({ kind: 'export', draft })}
           onConfirmExport={() => {
-            if (deliveryGatePending || queries.exportProject.isPending || currentDeliveryGate?.ready !== true || session.externalConfirm?.kind !== 'export') return;
+            if (deliveryGatePending || queries.exportProject.isPending || queries.startRecording.isPending || session.externalConfirm?.kind !== 'export') return;
             const draft = session.externalConfirm.draft;
             if (draft.sourceRange === 'in_out' && !hasExportRange) return;
+            if (readiness.kind === 'record_first') {
+              if (exportDisabledReason !== undefined) return;
+              void oneClickExport.start({
+                projectId: current.id,
+                revision: current.revision,
+                clipIds: readiness.clipIds,
+                draft,
+                range: draft.sourceRange === 'in_out' && exportRangeStart !== null && exportRangeEnd !== null
+                  ? { start: exportRangeStart, end: exportRangeEnd }
+                  : null,
+              }).then(() => session.setExternalConfirm(null), () => undefined);
+              return;
+            }
+            if (readiness.kind !== 'ready') return;
             void queries.exportProject.mutateAsync({
               projectId: current.id,
               expectedRevision: current.revision,
@@ -442,11 +439,15 @@ export function ProjectWorkspacePage() {
             }, () => undefined);
           }}
           onCloseExport={() => {
-            if (queries.exportProject.isPending) return;
+            if (queries.exportProject.isPending || queries.startRecording.isPending) return;
             queries.exportProject.reset();
+            queries.startRecording.reset();
             session.setExternalConfirm(null);
           }}
-          onDismissExportError={() => queries.exportProject.reset()}
+          onDismissExportError={() => {
+            queries.exportProject.reset();
+            queries.startRecording.reset();
+          }}
           onChangeRenameDraft={session.setRenameDraft}
           onConfirmRename={actions.confirmRenameProject}
           onCloseRename={() => {

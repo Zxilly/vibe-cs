@@ -17,8 +17,8 @@ describe('unified project workspace — delivery and export', () => {
     const unrecordedClip = await screen.findByRole('button', { name: /A 5\.0s · 未录制/u });
     expect(screen.getByRole('button', { name: /B 5\.0s · 已录制/u })).toBeTruthy();
     fireEvent.click(unrecordedClip, { ctrlKey: true });
-    expect(await screen.findByText('已录制 1')).toBeTruthy();
-    expect(within(screen.getByRole('region', { name: '时间轴' })).getByText('未录制 1')).toBeTruthy();
+    expect(await screen.findByText('序列时长：')).toBeTruthy();
+    expect(within(screen.getByRole('region', { name: '时间轴' })).queryByText('未录制 1')).toBeNull();
   });
 
   it('projects a recorded file that cannot cover source-out as needing another recording', async () => {
@@ -46,31 +46,25 @@ describe('unified project workspace — delivery and export', () => {
 
     expect(await screen.findByRole('button', { name: /B 5\.0s · 需要重录/u })).toBeTruthy();
     expect(screen.getByText('2 个素材未就绪')).toBeTruthy();
-    const exportButton = screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' });
+    const exportButton = await screen.findByRole<HTMLButtonElement>('button', { name: '导出成片' });
     expect(exportButton.disabled).toBe(true);
     expect(document.getElementById(exportButton.getAttribute('aria-describedby')!)?.textContent).toContain('2 个素材未就绪，点「定位未就绪片段」在时间线上找到它们');
-    const record = screen.getByRole<HTMLButtonElement>('button', { name: '录制缺失片段' });
-    expect(record.disabled).toBe(true);
-    expect(document.getElementById(record.getAttribute('aria-describedby')!)?.textContent).toContain('这些片段不能录制，点「定位未就绪片段」逐个检查素材');
     fireEvent.click(screen.getByRole('button', { name: '定位 2 个未就绪片段' }));
-    expect(screen.getByRole('button', { name: /A 5.0s · /u }).className).toContain('after:border-accent');
-    expect(screen.getByRole('button', { name: /B 5.0s · 需要重录/u }).className).toContain('after:border-accent');
+    expect(screen.getByRole('button', { name: /A 5.0s · /u }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /B 5.0s · 需要重录/u }).getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: '事件 B 00:05.000' }));
     expect(await screen.findByText('素材未就绪 · 当前显示可用帧')).toBeTruthy();
     const panel = screen.getByRole('region', { name: '项目素材' });
     expect(within(panel).getByRole('button', { name: 'Demo 选材' })).toBeTruthy();
     expect(within(panel).getByRole('option', { name: '选择素材 B' }).textContent).toContain('需要重录');
-    expect(within(panel).getByRole('group', {name: '未录制'}).querySelector('header')?.textContent).toBe('未录制2');
+    expect(within(panel).getByRole('group', {name: '时间线片段'}).querySelector('header')?.textContent).toBe('时间线片段2');
     expect(within(panel).queryByRole('region', {name: '已录制'})).toBeNull();
   });
 
 
   it('explains why the header actions are disabled and calls out an empty sequence', async () => {
     renderWorkspace({ project: RECORDED_PROJECT });
-    const record = await screen.findByRole<HTMLButtonElement>('button', { name: '录制缺失片段' });
-    expect(record.disabled).toBe(true);
-    expect(document.getElementById(record.getAttribute('aria-describedby')!)?.textContent).toContain('没有需要录制的片段');
-    const exportButton = screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' });
+    const exportButton = await screen.findByRole<HTMLButtonElement>('button', { name: '导出成片' });
     expect(exportButton.disabled).toBe(false);
     expect(exportButton.getAttribute('aria-describedby')).toBeNull();
     expect(screen.getByText('素材就绪')).toBeTruthy();
@@ -88,7 +82,7 @@ describe('unified project workspace — delivery and export', () => {
     renderWorkspace({ project: empty });
     expect(await screen.findByText('时间线还没有片段')).toBeTruthy();
     expect(screen.queryByText('素材就绪')).toBeNull();
-    const exportButton = screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' });
+    const exportButton = await screen.findByRole<HTMLButtonElement>('button', { name: '导出成片' });
     expect(exportButton.disabled).toBe(true);
     expect(document.getElementById(exportButton.getAttribute('aria-describedby')!)?.textContent).toContain('时间线还没有片段');
   });
@@ -98,10 +92,10 @@ describe('unified project workspace — delivery and export', () => {
     )));
     renderWorkspace({ project: RECORDABLE_PROJECT, createProjectRecordingPlan });
 
-    fireEvent.click(await screen.findByRole('button', { name: '录制缺失片段' }));
-    fireEvent.click(screen.getByRole('button', { name: '开始录制' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出成片' }));
+    fireEvent.click(screen.getByRole('button', { name: '录制并导出' }));
 
-    const dialog = screen.getByRole('dialog', { name: '录制缺失片段' });
+    const dialog = screen.getByRole('dialog', { name: '导出设置' });
     expect(
       await within(dialog).findByText(/this shot needs at least four spatial replay samples for camera movement/u),
     ).toBeTruthy();
@@ -141,8 +135,8 @@ describe('unified project workspace — delivery and export', () => {
       executeRecordingPlan,
     });
 
-    fireEvent.click(await screen.findByRole('button', { name: '录制缺失片段' }));
-    fireEvent.click(screen.getByRole('button', { name: '开始录制' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出成片' }));
+    fireEvent.click(screen.getByRole('button', { name: '录制并导出' }));
 
     await waitFor(() => expect(getActivity).toHaveBeenCalled());
     await waitFor(() => expect(getProject.mock.calls.length).toBeGreaterThanOrEqual(3));
@@ -174,22 +168,23 @@ describe('unified project workspace — delivery and export', () => {
     });
     renderWorkspace({
       project: before, getProject, getProjectDeliveryGate, getActivity, listMediaAssets, exportProject,
+      groups: [{
+        id: 'attach', project_id: before.id, from_revision: 3, to_revision: 4,
+        author: { kind: 'system', operation_id: 'job-a' }, status: 'completed', summary: 'Attach take',
+        operations: [], inverse_operations: [], reverts_change_group_id: null,
+        created_at: before.created_at, completed_at: after.updated_at,
+      }],
       createProjectRecordingPlan: vi.fn(() => Promise.resolve({ plan_id: 'plan-a' })),
       executeRecordingPlan: vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' })),
     });
-    fireEvent.click(await screen.findByRole('button', { name: '录制缺失片段' }));
-    fireEvent.click(screen.getByRole('button', { name: '开始录制' }));
+    fireEvent.click(await screen.findByRole('button', { name: '导出成片' }));
+    fireEvent.click(screen.getByRole('button', { name: '录制并导出' }));
     await waitFor(() => expect(getProject.mock.calls.length).toBeGreaterThanOrEqual(3));
     const gateReadsBeforeHead = getProjectDeliveryGate.mock.calls.length;
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(true);
+    expect(exportProject).not.toHaveBeenCalled();
     await act(async () => completeHeadRead());
-    await screen.findByRole('button', { name: /A 5\.0s · 已录制/u });
-    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(false));
-    expect(getProjectDeliveryGate.mock.calls.length).toBeGreaterThan(gateReadsBeforeHead);
-    expect(screen.queryByText('检查素材')).toBeNull();
+    await waitFor(() => expect(getProjectDeliveryGate.mock.calls.length).toBeGreaterThan(gateReadsBeforeHead));
     expect(listMediaAssets.mock.calls.length).toBeGreaterThanOrEqual(2);
-    fireEvent.click(screen.getByRole('button', { name: '导出成片' }));
-    fireEvent.click(screen.getByRole('button', { name: '开始导出' }));
     await waitFor(() => expect(exportProject).toHaveBeenCalledWith(PROJECT.id, {
       expected_revision: 4, encoder: 'auto', quality: 80,
     }));

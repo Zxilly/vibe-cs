@@ -32,7 +32,7 @@ describe('timelineClipFromCollected', () => {
       player_id: SOURCE.playerId,
       start_tick: SOURCE.startTick,
       end_tick: SOURCE.endTick,
-      camera_style: 'pov',
+      camera_keys: [], camera_style: 'pov',
     });
   });
 

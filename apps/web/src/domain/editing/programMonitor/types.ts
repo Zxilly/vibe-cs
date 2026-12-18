@@ -67,6 +67,8 @@ export interface TimelineProgramMonitorProps {
   readonly timeDisplayMode: TimelineTimeDisplayMode;
   readonly selectedClipId: string | null;
   readonly readOnly: boolean;
+  /** Unused: Demo clips preview live without a manual gate. Delete once callers stop passing it. */
+  readonly requestCameraPreview?: null;
   readonly playing: boolean;
   readonly playbackRate: number;
   readonly rollingPreview: TimelineRollingPreview | null;

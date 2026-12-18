@@ -27,7 +27,6 @@ export interface ProjectExportDraft {
 }
 
 export type ExternalConfirmation =
-  | { readonly kind: 'recording'; readonly clipIds: readonly string[] }
   | { readonly kind: 'export'; readonly draft: ProjectExportDraft };
 
 export interface PendingFitEdit {

@@ -55,9 +55,9 @@
  *
  * ## Backend gaps this file deliberately does not paper over
  *
- *   Camera previews receive an exact producer id from the native Capture
- *   Intent projection and use `useCameraReplay`. Match replay uses the current
- *   Demo projection; both reads share the same ARPL decoder and frame model.
+ *   The analysis page reads the current demo projection. The camera monitor
+ *   sends its immutable producer id to the desktop renderer, which owns the
+ *   dense frames, round boundaries and observer camera.
  *
  *   1. **No shot-accuracy data.** 「AK-47 16 杀 · 命中 34%」 on the players
  *      artboard needs shots fired; `TimelineEvent` has kills and damage and no
@@ -71,6 +71,7 @@
 import {
   skipToken,
   useMutation,
+  useQueries,
   useQuery,
   useQueryClient,
   type QueryClient,
@@ -86,7 +87,7 @@ import {
  */
 import { decodeReplayBinary } from './replayBinary';
 import type {
-  CameraReplaySource,
+  DemoTimelineEvents,
   LlmReviewRequest,
   ReplayPayload,
   ReviewMetadataUpdate,
@@ -94,6 +95,22 @@ import type {
 import { useDesktopClient } from './desktopClient';
 import { qk } from './keys';
 import { resolveQueryTuning, type DataQueryTuning } from './queryTuning';
+
+export function useTimelineEvents(demoIds: readonly string[]) {
+  const client = useDesktopClient();
+  return useQueries({
+    queries: demoIds.map((id) => ({
+      queryKey: qk.match.timelineEvents(id),
+      queryFn: ({ signal }: { signal: AbortSignal }) => client.getTimelineEvents(id, signal),
+      staleTime: Infinity,
+      retry: false,
+    })),
+    combine: (results) => ({
+      pending: results.some((result) => result.isPending),
+      data: Object.fromEntries<DemoTimelineEvents | undefined>(results.map((result, index) => [demoIds[index]!, result.data])),
+    }),
+  });
+}
 
 /* ── the shared analysis document ────────────────────────────────────────── */
 
@@ -222,25 +239,6 @@ export function useMatchReplay(demoId: string | null, tuning: DataQueryTuning = 
         ? skipToken
         : async ({ signal }) => decodeReplayBinary(await client.getReplayBinary(demoId, signal)),
     ...resolveQueryTuning(tuning, { enabled: wanted }),
-  });
-}
-
-/** Actors and round boundaries come from the exact run chosen by the camera preview. */
-export function useCameraReplay(source: CameraReplaySource | null, tuning: DataQueryTuning = {}) {
-  const client = useDesktopClient();
-  return useQuery({
-    queryKey: qk.match.producerReplay(source?.demoId ?? '', source?.producerRunId ?? ''),
-    queryFn: source === null ? skipToken : async ({ signal }) => {
-      const [bytes, analysis] = await Promise.all([
-        client.getAnalysisRunReplayBinary(source.producerRunId, signal),
-        client.getAnalysisRunResult(source.producerRunId, signal),
-      ]);
-      return {
-        ...await decodeReplayBinary(bytes),
-        rounds: analysis.rounds.map((round) => ({ startTick: round.start_tick, endTick: round.end_tick })),
-      };
-    },
-    ...resolveQueryTuning(tuning, { enabled: source !== null }),
   });
 }
 

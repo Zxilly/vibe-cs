@@ -21,6 +21,10 @@ export type RequestOptions = Omit<RequestInit, 'body' | 'signal' | 'headers'> & 
   signal?: AbortSignal | undefined;
 };
 
+// A cache miss can run the demo worker (12 min limit), followed by indexing
+// and encoding. A closed viewport can still cancel its wait via AbortSignal.
+export const REPLAY_PREPARATION_TIMEOUT_MS = 15 * 60_000;
+
 const RESOURCE_PREFIX = '/api';
 
 /** Build a URL owned by the desktop media protocol without accepting an arbitrary origin. */

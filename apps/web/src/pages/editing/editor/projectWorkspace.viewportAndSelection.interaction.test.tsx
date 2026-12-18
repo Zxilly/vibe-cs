@@ -11,7 +11,30 @@ vi.mock('flexlayout-react', async (importOriginal) => (await import('./test/flex
 registerWorkspaceTestHooks();
 
 describe('unified project workspace — viewport zoom and selection', () => {
-  it('uses Premiere-style wheel navigation and zooms around the pointer time', async () => {
+  it('scrubs anywhere on the ruler and keeps the released frame over a queued move', async () => {
+    const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1_000);
+    const applyProjectPatch = vi.fn();
+    renderWorkspace({ project: RECORDED_PROJECT, applyProjectPatch });
+    const ruler = await screen.findByRole('group', { name: '时间轴标尺' });
+    const viewport = screen.getByRole('region', { name: '时间轴内容' });
+    viewport.style.setProperty('--w-track-head', '200px');
+    const playhead = screen.getByRole('slider', { name: '时间轴播放头' });
+    const pps = Number(screen.getByRole('slider', { name: '时间轴缩放' }).dataset.timelinePixelsPerSecond);
+    const at = (seconds: number) => ({ pointerId: 5, button: 0, clientX: 200 + seconds * pps });
+    vi.spyOn(ruler, 'hasPointerCapture').mockReturnValue(true);
+    fireEvent.pointerDown(ruler, at(1));
+    expect(Number(playhead.getAttribute('aria-valuenow'))).toBe(1);
+    fireEvent.pointerMove(ruler, at(2));
+    await waitFor(() => expect(Number(playhead.getAttribute('aria-valuenow'))).toBe(2));
+    fireEvent.pointerMove(ruler, at(3));
+    fireEvent.pointerUp(ruler, at(4));
+    await new Promise(requestAnimationFrame);
+    expect(Number(playhead.getAttribute('aria-valuenow'))).toBe(4);
+    expect(applyProjectPatch).not.toHaveBeenCalled();
+    width.mockRestore();
+  });
+
+  it('zooms at the pointer, scrolls overflowing tracks vertically and pans with Shift', async () => {
     const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1_000);
     renderWorkspace({ project: RECORDED_PROJECT });
 
@@ -29,24 +52,24 @@ describe('unified project workspace — viewport zoom and selection', () => {
     const anchorViewportPx = 400;
     const anchorTime = anchorViewportPx / beforePixelsPerSecond;
 
-    fireEvent.wheel(viewport, { altKey: true, clientX: 600, deltaY: -120, deltaMode: WheelEvent.DOM_DELTA_PIXEL });
+    fireEvent.wheel(viewport, { ctrlKey: true, clientX: 600, deltaY: -120, deltaMode: WheelEvent.DOM_DELTA_PIXEL });
 
     await waitFor(() => expect(Number(zoom.dataset.timelinePixelsPerSecond)).toBeGreaterThan(beforePixelsPerSecond));
     const afterPixelsPerSecond = Number(zoom.dataset.timelinePixelsPerSecond);
     expect(anchorTime * afterPixelsPerSecond - viewport.scrollLeft).toBeCloseTo(anchorViewportPx, 4);
 
     const zoomedScrollLeft = viewport.scrollLeft;
-    fireEvent.wheel(viewport, { deltaY: 120, deltaMode: WheelEvent.DOM_DELTA_PIXEL });
+    fireEvent.wheel(viewport, { shiftKey: true, deltaY: 120, deltaMode: WheelEvent.DOM_DELTA_PIXEL });
     expect(viewport.scrollLeft).toBeGreaterThan(zoomedScrollLeft);
 
     const horizontalPosition = viewport.scrollLeft;
-    fireEvent.wheel(viewport, { ctrlKey: true, deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL });
+    fireEvent.wheel(viewport, { deltaY: 80, deltaMode: WheelEvent.DOM_DELTA_PIXEL });
     expect(viewport.scrollLeft).toBe(horizontalPosition);
     expect(viewport.scrollTop).toBe(80);
     clientWidth.mockRestore();
   });
 
-  it('consumes Ctrl-wheel at the vertical boundary without falling through to horizontal scrolling', async () => {
+  it('consumes wheel at the vertical boundary without falling through to horizontal scrolling', async () => {
     const clientWidth = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(1_000);
     renderWorkspace({ project: RECORDED_PROJECT });
 
@@ -70,7 +93,6 @@ describe('unified project workspace — viewport zoom and selection', () => {
     const wheel = new WheelEvent('wheel', {
       bubbles: true,
       cancelable: true,
-      ctrlKey: true,
       deltaY: 80,
       deltaMode: WheelEvent.DOM_DELTA_PIXEL,
     });
@@ -302,16 +324,18 @@ describe('unified project workspace — viewport zoom and selection', () => {
     expect(screen.getByRole('group', { name: 'Music' })).toBeTruthy();
     expect(screen.queryByRole('radio', { name: '快速剪辑' })).toBeNull();
     expect(screen.queryByRole('radio', { name: '多轨精剪' })).toBeNull();
-    expect(screen.getByRole('button', { name: '录制缺失片段' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '录制缺失片段' })).toBeNull();
     expect(screen.getByRole('button', { name: '导出成片' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Agent' })).toBeTruthy();
-    expect(screen.queryByRole('complementary', {name: 'Agent 面板'})).toBeNull();
+    // Studio preset: Agent is a left-column tab next to Project media.
+    expect(screen.queryByRole('complementary', {name: 'Agent 面板'})).not.toBeNull();
     expect(screen.queryByRole('button', { name: '阻塞显示' })).toBeNull();
     expect(screen.queryByRole('button', { name: '时间轴设置' })).toBeNull();
     expect(screen.queryByRole('button', { name: '网格视图' })).toBeNull();
     expect(screen.queryByRole('button', { name: '列表视图' })).toBeNull();
     const trackGrid = screen.getByRole('group', { name: '时间轴轨道网格' });
-    expect(trackGrid.style.gridTemplateRows).toBe('84px 64px 64px 32px 32px');
+    expect(screen.queryByRole('group', { name: '标记' })).toBeNull();
+    expect(trackGrid.style.gridTemplateRows).toBe('60px 48px 48px 28px');
     expect(screen.getByRole('region', { name: '时间轴内容' }).className).toContain('overflow-y-auto');
     expect(applyProjectPatch).not.toHaveBeenCalled();
   });
@@ -321,7 +345,7 @@ describe('unified project workspace — viewport zoom and selection', () => {
 
     const grid = await screen.findByRole('group', { name: '时间轴轨道网格' });
     fireEvent.click(screen.getByRole('button', { name: '折叠轨道 Music' }));
-    await waitFor(() => expect(grid.style.gridTemplateRows).toBe('84px 64px 32px 32px 32px'));
+    await waitFor(() => expect(grid.style.gridTemplateRows).toBe('60px 48px 32px 28px'));
     fireEvent.click(screen.getByRole('button', { name: '展开轨道 Music' }));
 
     const resize = screen.getByRole('separator', { name: '调整轨道高度 Music' });
@@ -329,8 +353,8 @@ describe('unified project workspace — viewport zoom and selection', () => {
     fireEvent.pointerMove(resize, { pointerId: 51, clientY: 140 });
     fireEvent.pointerUp(resize, { pointerId: 51, clientY: 140 });
     await waitFor(() => {
-      expect(resize.getAttribute('aria-valuenow')).toBe('104');
-      expect(grid.style.gridTemplateRows).toBe('84px 64px 104px 32px 32px');
+      expect(resize.getAttribute('aria-valuenow')).toBe('88');
+      expect(grid.style.gridTemplateRows).toBe('60px 48px 88px 28px');
     });
   });
 
@@ -341,8 +365,8 @@ describe('unified project workspace — viewport zoom and selection', () => {
     const clipB = screen.getByRole('button', { name: /B 5\.0s · 已录制/u });
     fireEvent.pointerDown(clipB, { pointerId: 52, button: 0, shiftKey: true, clientX: 400 });
     await waitFor(() => {
-      expect(clipA.className).toContain('after:border-accent');
-      expect(clipB.className).toContain('after:border-accent');
+      expect(clipA.getAttribute('aria-pressed')).toBe('true');
+      expect(clipB.getAttribute('aria-pressed')).toBe('true');
     });
     expect(clipB.hasPointerCapture(52)).toBe(false);
 
@@ -352,9 +376,9 @@ describe('unified project workspace — viewport zoom and selection', () => {
     fireEvent.keyDown(screen.getByRole('region', { name: '时间轴' }), { key: 'a', ctrlKey: true });
     const audio = screen.getByRole('button', { name: /Range audio 10\.0s · 已录制/u });
     await waitFor(() => {
-      expect(clipA.className).toContain('after:border-accent');
-      expect(clipB.className).toContain('after:border-accent');
-      expect(audio.className).toContain('after:border-accent');
+      expect(clipA.getAttribute('aria-pressed')).toBe('true');
+      expect(clipB.getAttribute('aria-pressed')).toBe('true');
+      expect(audio.getAttribute('aria-pressed')).toBe('true');
     });
   });
 
@@ -363,9 +387,9 @@ describe('unified project workspace — viewport zoom and selection', () => {
 
     const timeline = await screen.findByRole('region', { name: '时间轴' });
     const clipA = screen.getByRole('button', { name: /A 5\.0s · 未录制/u });
-    expect(clipA.className).toContain('after:border-accent');
+    expect(clipA.getAttribute('aria-pressed')).toBe('true');
     fireEvent.keyDown(timeline, { key: 'a', ctrlKey: true, shiftKey: true });
-    expect(clipA.className).not.toContain('after:border-accent');
+    expect(clipA.getAttribute('aria-pressed')).toBe('false');
   });
 
   it('toggles selected clip output with the Premiere Shift+E shortcut', async () => {
@@ -402,15 +426,15 @@ describe('unified project workspace — viewport zoom and selection', () => {
     });
     fireEvent.pointerDown(clipB, { pointerId: 122, button: 0, clientX: 200 });
     await waitFor(() => {
-      expect(clipA.className).not.toContain('after:border-accent');
-      expect(clipB.className).toContain('after:border-accent');
-      expect(audio.className).not.toContain('after:border-accent');
+      expect(clipA.getAttribute('aria-pressed')).toBe('false');
+      expect(clipB.getAttribute('aria-pressed')).toBe('true');
+      expect(audio.getAttribute('aria-pressed')).toBe('false');
     });
 
     fireEvent.pointerDown(clipB, { pointerId: 123, button: 0, clientX: 200, shiftKey: true });
     await waitFor(() => {
-      expect(clipB.className).toContain('after:border-accent');
-      expect(audio.className).toContain('after:border-accent');
+      expect(clipB.getAttribute('aria-pressed')).toBe('true');
+      expect(audio.getAttribute('aria-pressed')).toBe('true');
     });
     clientWidth.mockRestore();
   });
@@ -429,8 +453,8 @@ describe('unified project workspace — viewport zoom and selection', () => {
     });
     fireEvent.pointerDown(clipB, { pointerId: 124, button: 0, clientX: 200 });
     await waitFor(() => {
-      expect(clipA.className).toContain('after:border-accent');
-      expect(clipB.className).toContain('after:border-accent');
+      expect(clipA.getAttribute('aria-pressed')).toBe('true');
+      expect(clipB.getAttribute('aria-pressed')).toBe('true');
     });
     clientWidth.mockRestore();
   });

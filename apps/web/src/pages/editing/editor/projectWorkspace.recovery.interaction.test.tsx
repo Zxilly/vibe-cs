@@ -27,10 +27,10 @@ describe('timeline review recovery regressions', () => {
     expect(getProject).toHaveBeenCalledTimes(2);
   });
 
-  it('explains a failed delivery check on both recording and export controls', async () => {
+  it('explains a failed delivery check on the export control', async () => {
     renderWorkspace({ getProjectDeliveryGate: vi.fn().mockRejectedValue(new Error('delivery unavailable')) });
     await screen.findByText('素材状态暂时不可用');
-    for (const label of ['录制缺失片段', '导出成片']) {
+    for (const label of ['导出成片']) {
       const button = screen.getByRole('button', { name: label });
       expect(button).toHaveProperty('disabled', true);
       expect(document.getElementById(button.getAttribute('aria-describedby')!)?.textContent).toContain('没能检查交付状态');
@@ -233,7 +233,8 @@ describe('unified project workspace — layout, interchange and mixer', () => {
     expect(await screen.findByRole('region', { name: '视频预览' })).toBeTruthy();
     expect(screen.getByRole('region', { name: '战术示意' })).toBeTruthy();
     expect(screen.getByRole('region', { name: '时间轴' })).toBeTruthy();
-    expect(screen.queryByRole('complementary', {name: 'Agent 面板'})).toBeNull();
+    // Studio preset: Agent is a left-column tab next to Project media.
+    expect(screen.queryByRole('complementary', {name: 'Agent 面板'})).not.toBeNull();
     expect(screen.getByRole('tab', { name: '项目素材' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '成片预览' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '战术示意' })).toBeTruthy();
@@ -241,14 +242,14 @@ describe('unified project workspace — layout, interchange and mixer', () => {
     expect(screen.getByRole('tab', { name: '时间轴' })).toBeTruthy();
     expect(screen.queryByText('修改注释')).toBeNull();
     expect(screen.getByRole('tab', { name: '源预览' })).toBeTruthy();
-    expect(screen.queryByRole('tab', { name: 'Agent' })).toBeNull();
-    expect(screen.queryByRole('tab', { name: '音轨混音器' })).toBeNull();
+    expect(screen.getByRole('tab', { name: 'Agent' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: '音轨混音器' })).toBeTruthy();
     expect(document.querySelector('[data-dock-panel="project"]')).toBeTruthy();
     expect(document.querySelector('[data-dock-panel="inspector"]')).toBeTruthy();
     runWorkspaceLayoutCommand('显示与隐藏面板…');
     const panels = screen.getByRole('dialog', {name: '工作区面板'});
-    expect(within(panels).getByRole('button', {name: '显示 Agent'})).toBeTruthy();
-    expect(within(panels).getByRole('button', {name: '显示 音轨混音器'})).toBeTruthy();
+    expect(within(panels).getByRole('button', {name: '隐藏 Agent'})).toBeTruthy();
+    expect(within(panels).getByRole('button', {name: '隐藏 音轨混音器'})).toBeTruthy();
     expect(within(panels).getByRole('button', {name: '隐藏 项目素材'})).toBeTruthy();
     expect(within(panels).getByRole('button', {name: '隐藏 片段属性'})).toBeTruthy();
   });

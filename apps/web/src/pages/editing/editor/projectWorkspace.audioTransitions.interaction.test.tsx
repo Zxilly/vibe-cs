@@ -36,14 +36,14 @@ describe('unified project workspace — playhead, audio and transitions', () => 
       toJSON: () => ({}),
     });
 
-    expect(clipA.className).toContain('after:border-accent');
+    expect(clipA.getAttribute('aria-pressed')).toBe('true');
     expect(fireEvent.pointerDown(playhead, { clientX: 199, pointerId: 7, button: 0 })).toBe(false);
     fireEvent.pointerMove(playhead, { clientX: 199.2, pointerId: 7 });
     fireEvent.pointerUp(playhead, { clientX: 199.2, pointerId: 7 });
 
     await waitFor(() => expect(Number(screen.getByRole('slider', { name: '时间轴播放头' }).getAttribute('aria-valuenow'))).toBeGreaterThan(5));
-    expect(screen.getByRole('button', { name: /A 5\.0s · 未录制/u }).className).toContain('after:border-accent');
-    expect(screen.getByRole('button', { name: /B 5\.0s · 已录制/u }).className).not.toContain('after:border-accent');
+    expect(screen.getByRole('button', { name: /A 5\.0s · 未录制/u }).getAttribute('aria-pressed')).toBe('true');
+    expect(screen.getByRole('button', { name: /B 5\.0s · 已录制/u }).getAttribute('aria-pressed')).toBe('false');
     expect(screen.getByLabelText('B 视频预览')).toBeTruthy();
     expect(screen.getByRole('region', { name: '时间轴' }).classList.contains('select-none')).toBe(true);
   });
@@ -151,9 +151,9 @@ describe('unified project workspace — playhead, audio and transitions', () => 
     renderWorkspace({ applyProjectPatch: pointerPatch });
     const pointerGain = await screen.findByRole('slider', { name: '调整片段增益 A' });
     fireEvent.pointerDown(pointerGain, { pointerId: 71, button: 0, clientY: 100 });
-    fireEvent.pointerMove(pointerGain, { pointerId: 71, clientY: 94.65 });
+    fireEvent.pointerMove(pointerGain, { pointerId: 71, clientY: 96 });
     await waitFor(() => expect(pointerGain.getAttribute('aria-valuetext')).toBe('+6.0 dB'));
-    fireEvent.pointerUp(pointerGain, { pointerId: 71, clientY: 94.65 });
+    fireEvent.pointerUp(pointerGain, { pointerId: 71, clientY: 96 });
     await waitFor(() => expect(pointerPatch).toHaveBeenCalledTimes(1));
     expect(pointerPatch).toHaveBeenCalledWith(expect.objectContaining({
       operations: [expect.objectContaining({

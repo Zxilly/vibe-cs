@@ -1,9 +1,11 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Pause, Play } from 'lucide-react';
+import { ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Maximize, Minimize, Pause, Play } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 
 import { Button, cn } from '../../../design/primitives';
 import { formatTimelinePosition, type TimelineTimeDisplayMode } from '../../../design/timeline';
+import { Scene3DQualityPopover } from '../../scene3d/Scene3DQualityPopover';
 import type { TimelineClip, TimelineClipMaterializationState } from '../../../shared/desktop/dto';
 import { resolveTimelineMaterial } from '../timelineMaterial';
 import type { ProgramSourceStatusKind } from './types';
@@ -16,7 +18,7 @@ function ProgramSourceStatusPill({ status }: { readonly status: ProgramSourceSta
       : status === 'stale'
         ? 'border-fail-border bg-fail-surface text-fail-text'
         : status === 'planned-preview'
-          ? 'border-warn-border bg-warn-surface text-warn-text'
+          ? 'border-accent-300 bg-accent-100 text-accent-700'
           : 'border-divider bg-bg text-neutral-700';
   const dotClass = status === 'recorded'
     ? 'bg-ok'
@@ -25,7 +27,7 @@ function ProgramSourceStatusPill({ status }: { readonly status: ProgramSourceSta
       : status === 'stale'
         ? 'bg-fail'
         : status === 'planned-preview'
-          ? 'bg-warn'
+          ? 'bg-accent'
           : 'bg-neutral-400';
   return (
     <span
@@ -37,7 +39,7 @@ function ProgramSourceStatusPill({ status }: { readonly status: ProgramSourceSta
     >
       <span className={cn('size-1.5 flex-none rounded-full', dotClass)} aria-hidden="true" />
       {status === 'planned-preview'
-        ? <Trans>待录制 · 3D 预演</Trans>
+        ? <Trans>3D 预演</Trans>
         : status === 'planned'
           ? <Trans>待录制</Trans>
           : status === 'stale'
@@ -57,9 +59,11 @@ export function ProgramTransportBar({
   fps,
   timeDisplayMode,
   timeSeconds,
+  durationSeconds,
   onTogglePlayback,
   onShuttle,
   onStepFrame,
+  onSeek,
 }: {
   readonly title: string | undefined;
   readonly sourceStatus: ProgramSourceStatusKind | null;
@@ -68,100 +72,104 @@ export function ProgramTransportBar({
   readonly timeDisplayMode: TimelineTimeDisplayMode;
   readonly playbackRate: number;
   readonly timeSeconds: number;
+  readonly durationSeconds: number;
   readonly onTogglePlayback: () => void;
   readonly onShuttle: (direction: -1 | 0 | 1) => void;
   readonly onStepFrame: (direction: -1 | 1) => void;
+  readonly onSeek: (seconds: number) => void;
 }) {
+  const [fullscreen, setFullscreen] = useState(false);
+  const barRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const sync = () => {
+      const monitor = barRef.current?.closest('[data-program-monitor]') ?? null;
+      setFullscreen(monitor !== null && document.fullscreenElement === monitor);
+    };
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+  const toggleFullscreen = () => {
+    const monitor = barRef.current?.closest('[data-program-monitor]') ?? null;
+    if (monitor === null) return;
+    if (document.fullscreenElement === monitor) void document.exitFullscreen();
+    else void monitor.requestFullscreen?.();
+  };
+  const duration = Math.max(durationSeconds, 1 / fps);
+  const iconButton = 'rounded-sm';
   return (
     <div
+      ref={barRef}
       data-program-transport
-      className="flex min-h-[var(--h-bar)] flex-none flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-divider bg-surface-chrome/60 px-3 py-1.5 text-xs text-text @min-[460px]/program:grid @min-[460px]/program:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] @min-[460px]/program:items-center @min-[460px]/program:gap-x-3 @min-[460px]/program:py-1"
+      className="flex flex-none flex-col gap-0.5 border-t border-divider bg-surface-chrome px-3 pb-1 text-xs text-text"
     >
-      <div className="flex min-w-0 items-center gap-2 @min-[460px]/program:justify-self-start">
-        <span
-          data-program-timecode
-          className="flex-none whitespace-nowrap rounded-sm border border-divider/80 bg-bg px-2 py-0.5 font-mono text-xs font-medium tracking-tight tabular-nums text-text"
-        >
-          {formatTimelinePosition(timeSeconds, fps, timeDisplayMode)}
-        </span>
-        {title === undefined || title === '' ? null : (
+      <input
+        type="range"
+        data-program-seek
+        aria-label={t`节目进度`}
+        min={0}
+        max={duration}
+        step={1 / fps}
+        value={Math.min(timeSeconds, duration)}
+        onChange={(event) => onSeek(Number(event.currentTarget.value))}
+        className="timeline-zoom w-full cursor-pointer"
+      />
+      <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-2">
+        <div className="flex min-w-0 items-center gap-2">
           <span
-            className="hidden min-w-0 truncate font-medium text-neutral-600 @min-[520px]/program:block"
-            title={title}
+            data-program-timecode
+            className="flex-none whitespace-nowrap font-mono text-xs font-medium tracking-tight tabular-nums text-text"
           >
-            {title}
+            {formatTimelinePosition(timeSeconds, fps, timeDisplayMode)}
+            <span className="text-neutral-600"> / {formatTimelinePosition(durationSeconds, fps, timeDisplayMode)}</span>
           </span>
-        )}
-      </div>
-      <div
-        data-program-transport-controls
-        className="flex flex-none items-center justify-center gap-0.5 @min-[460px]/program:justify-self-center"
-      >
-        <Button
-          variant="ghost"
-          size="xs"
-          icon
-          className="rounded-sm"
-          aria-label={t`上一帧`}
-          onClick={() => onStepFrame(-1)}
-        >
-          <ChevronLeft className="size-4" aria-hidden="true" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          icon
-          className="hidden rounded-sm @min-[380px]/program:inline-flex"
-          aria-label={t`J 反向播放`}
-          onClick={() => onShuttle(-1)}
-        >
-          <ChevronsLeft className="size-4" aria-hidden="true" />
-        </Button>
-        <Button
-          variant={playing ? 'primary' : 'secondary'}
-          size="sm"
-          icon
-          className={cn(
-            'mx-0.5 rounded-md shadow-[var(--shadow-sm)]',
-            !playing && 'border-divider bg-bg text-text hover:not-disabled:bg-neutral-100',
+          {title === undefined || title === '' ? null : (
+            <span className="hidden min-w-0 truncate text-neutral-600 @min-[640px]/program:block" title={title}>
+              {title}
+            </span>
           )}
-          aria-label={playing ? t`K 暂停时间轴` : t`播放时间轴`}
-          onClick={playing ? () => onShuttle(0) : onTogglePlayback}
-        >
-          {playing ? <Pause className="size-4" aria-hidden="true" /> : <Play className="size-4 translate-x-[0.5px]" aria-hidden="true" />}
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          icon
-          className="hidden rounded-sm @min-[380px]/program:inline-flex"
-          aria-label={t`L 正向播放`}
-          onClick={() => onShuttle(1)}
-        >
-          <ChevronsRight className="size-4" aria-hidden="true" />
-        </Button>
-        <Button
-          variant="ghost"
-          size="xs"
-          icon
-          className="rounded-sm"
-          aria-label={t`下一帧`}
-          onClick={() => onStepFrame(1)}
-        >
-          <ChevronRight className="size-4" aria-hidden="true" />
-        </Button>
-      </div>
-      <div className="flex min-w-0 items-center justify-end gap-2 @min-[460px]/program:justify-self-end">
-        <span
-          className={
-            playing
-              ? 'flex-none whitespace-nowrap font-mono font-medium tabular-nums text-accent-700'
-              : 'hidden flex-none whitespace-nowrap tabular-nums text-neutral-500 @min-[540px]/program:inline'
-          }
-        >
-          {playing ? `${playbackRate.toFixed(1)}x` : <Trans>暂停</Trans>}
-        </span>
-        {sourceStatus === null ? null : <ProgramSourceStatusPill status={sourceStatus} />}
+        </div>
+        <div data-program-transport-controls className="flex flex-none items-center justify-center gap-0.5">
+          <Button variant="ghost" size="xs" icon className={cn('hidden @min-[380px]/program:inline-flex', iconButton)} aria-label={t`上一帧`} onClick={() => onStepFrame(-1)}>
+            <ChevronLeft className="size-4" aria-hidden="true" />
+          </Button>
+          <Button variant="ghost" size="xs" icon className={cn('hidden @min-[460px]/program:inline-flex', iconButton)} aria-label={t`J 反向播放`} onClick={() => onShuttle(-1)}>
+            <ChevronsLeft className="size-4" aria-hidden="true" />
+          </Button>
+          <Button
+            variant={playing ? 'primary' : 'secondary'}
+            size="sm"
+            icon
+            className="mx-0.5 rounded-md shadow-[var(--shadow-sm)]"
+            aria-label={playing ? t`K 暂停时间轴` : t`播放时间轴`}
+            onClick={playing ? () => onShuttle(0) : onTogglePlayback}
+          >
+            {playing ? <Pause className="size-4" aria-hidden="true" /> : <Play className="size-4 translate-x-[1px]" aria-hidden="true" />}
+          </Button>
+          <Button variant="ghost" size="xs" icon className={cn('hidden @min-[460px]/program:inline-flex', iconButton)} aria-label={t`L 正向播放`} onClick={() => onShuttle(1)}>
+            <ChevronsRight className="size-4" aria-hidden="true" />
+          </Button>
+          <Button variant="ghost" size="xs" icon className={cn('hidden @min-[380px]/program:inline-flex', iconButton)} aria-label={t`下一帧`} onClick={() => onStepFrame(1)}>
+            <ChevronRight className="size-4" aria-hidden="true" />
+          </Button>
+        </div>
+        <div className="flex min-w-0 items-center justify-end gap-1.5">
+          <span className="hidden flex-none whitespace-nowrap font-mono tabular-nums text-neutral-600 @min-[420px]/program:inline">
+            {playing ? `${playbackRate.toFixed(1)}x` : <Trans>暂停</Trans>}
+          </span>
+          {sourceStatus === 'planned-preview' && <Scene3DQualityPopover side="top" className="h-6 px-1.5" />}
+          {sourceStatus === null ? null : <span className="hidden @min-[520px]/program:inline-flex"><ProgramSourceStatusPill status={sourceStatus} /></span>}
+          <Button
+            variant="ghost"
+            size="xs"
+            icon
+            className={iconButton}
+            aria-label={fullscreen ? t`退出全屏` : t`全屏预览`}
+            aria-pressed={fullscreen}
+            onClick={toggleFullscreen}
+          >
+            {fullscreen ? <Minimize className="size-4" aria-hidden="true" /> : <Maximize className="size-4" aria-hidden="true" />}
+          </Button>
+        </div>
       </div>
     </div>
   );

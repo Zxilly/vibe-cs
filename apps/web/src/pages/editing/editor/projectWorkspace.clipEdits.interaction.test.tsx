@@ -33,8 +33,8 @@ describe('unified project workspace — clip edits and shortcuts', () => {
     const audioButton = screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u });
     fireEvent.pointerDown(audioButton, { pointerId: 41, button: 0, ctrlKey: true, clientX: 400 });
     await waitFor(() => {
-      expect(storyClip.className).toContain('after:border-accent');
-      expect(audioButton.className).toContain('after:border-accent');
+      expect(storyClip.getAttribute('aria-pressed')).toBe('true');
+      expect(audioButton.getAttribute('aria-pressed')).toBe('true');
     });
     runTimelineCommand('删除所选片段并闭合间隙');
 
@@ -122,6 +122,22 @@ describe('unified project workspace — clip edits and shortcuts', () => {
     expect(operations.some((operation: ProjectPatch['operations'][number]) => (
       operation.op === 'replace_track_clips' && operation.track_id === STORY_ID
     ))).toBe(false);
+  });
+
+  it.each(['Escape', 'blur'])('cancels a pending Story insertion on %s without committing a pointer-up', async (reason) => {
+    const applyProjectPatch = vi.fn();
+    renderWorkspace({ applyProjectPatch });
+    const clipButton = await screen.findByRole('button', { name: /A 5\.0s · 未录制/u });
+    fireEvent.pointerDown(clipButton, { clientX: 200, pointerId: 8, button: 0 });
+    fireEvent.pointerMove(clipButton, { clientX: 320, pointerId: 8 });
+    expect(document.querySelector('[data-timeline-drag-readout="move"]')).not.toBeNull();
+    expect(document.querySelector('[data-timeline-drop-target]')).not.toBeNull();
+    if (reason === 'Escape') fireEvent.keyDown(window, { key: 'Escape' });
+    else fireEvent.blur(window);
+    expect(document.querySelector('[data-timeline-drag-readout]')).toBeNull();
+    fireEvent.pointerUp(clipButton, { clientX: 320, pointerId: 8 });
+    fireEvent.mouseUp(window);
+    expect(applyProjectPatch).not.toHaveBeenCalled();
   });
 
   it('commits one clip replacement after a pointer drag and exposes trim handles on selection', async () => {

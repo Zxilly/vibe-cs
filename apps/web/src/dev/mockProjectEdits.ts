@@ -5,7 +5,7 @@
  * "project", so a design review could not add a clip, delete one or press
  * 撤销 without the page tripping over a missing `id`. It applies the closed
  * `ProjectEditOperation` vocabulary literally (the frontend already sends the
- * rippled track contents it wants), keeps a snapshot per change group for
+ * rippled track contents it wants), keeps inverse edits per change group for
  * revert, and never leaves `src/dev`.
  */
 
@@ -20,8 +20,11 @@ import type {
 import { PREVIEW_PROJECT } from './projectFixtures';
 
 let current: Project = structuredClone(PREVIEW_PROJECT);
-const before = new Map<string, { readonly document: EditingDocument; readonly name: string }>();
-let sequence = 0;
+const history = new Map<string, ProjectChangeGroup>();
+
+export function mockChangeGroups(): ProjectChangeGroup[] {
+  return [...history.values()];
+}
 
 export function mockProject(): Project {
   return current;
@@ -35,16 +38,33 @@ export function applyMockPatch(patch: ProjectPatch): ProjectPatchResult {
 }
 
 export function revertMockChangeGroup(changeGroupId: string, expectedRevision: number): ProjectPatchResult {
-  const snapshot = before.get(changeGroupId);
-  if (snapshot === undefined) throw { status: 404, code: 'CHANGE_GROUP_NOT_FOUND', message: '找不到这次修改。' };
+  const group = history.get(changeGroupId);
+  if (group === undefined) throw { status: 404, code: 'CHANGE_GROUP_NOT_FOUND', message: '找不到这次修改。' };
   if (expectedRevision !== current.revision) {
     throw { status: 409, code: 'REVISION_CONFLICT', message: '之后又有修改，无法直接撤销这一步。' };
   }
-  const restoredName = snapshot.name;
-  const restored = structuredClone(snapshot.document);
-  return commit('撤销', [], changeGroupId, { kind: 'human' }, () => {
-    current = { ...current, name: restoredName, document: restored };
+  return commit('撤销', group.inverse_operations, changeGroupId, { kind: 'human' });
+}
+
+// Edits are immutable. Retain only changed tracks, including their original order.
+function restoreOperations(previous: Project, next: Project): ProjectEditOperation[] {
+  const result: ProjectEditOperation[] = [];
+  const { settings, markers, tracks } = previous.document;
+  if (previous.name !== next.name) result.push({ op: 'rename_project', name: previous.name });
+  if (settings !== next.document.settings) result.push({ op: 'replace_settings', settings });
+  if (markers !== next.document.markers) result.push({ op: 'replace_markers', markers });
+  const updated = new Map(next.document.tracks.map((track) => [track.id, track]));
+  for (const id of updated.keys()) {
+    if (!tracks.some((track) => track.id === id)) result.push({ op: 'remove_track', track_id: id });
+  }
+  tracks.forEach((track, index) => {
+    if (!updated.has(track.id)) result.push({ op: 'insert_track', index, track });
+    else if (updated.get(track.id) !== track) result.push({ op: 'replace_track', track_id: track.id, track });
   });
+  if (tracks.some((track, index) => track.id !== next.document.tracks[index]?.id)) {
+    result.push({ op: 'reorder_tracks', track_ids: tracks.map((track) => track.id) });
+  }
+  return result;
 }
 
 function commit(
@@ -52,16 +72,11 @@ function commit(
   operations: readonly ProjectEditOperation[],
   revertsId: string | null,
   author: ProjectPatch['author'],
-  mutate: () => void = () => {
-    let next: Project = structuredClone(current);
-    for (const operation of operations) next = applyOperation(next, operation);
-    current = next;
-  },
 ): ProjectPatchResult {
-  const id = `mock-change-${String((sequence += 1))}`;
-  before.set(id, { document: structuredClone(current.document), name: current.name });
+  const id = `mock-change-${String(history.size + 1)}`;
   const fromRevision = current.revision;
-  mutate();
+  const previous = current;
+  current = operations.reduce(applyOperation, previous);
   const now = new Date().toISOString();
   current = {
     ...current,
@@ -79,10 +94,11 @@ function commit(
     summary,
     reverts_change_group_id: revertsId,
     operations: [...operations],
-    inverse_operations: [],
+    inverse_operations: restoreOperations(previous, current),
     created_at: now,
     completed_at: now,
   };
+  history.set(id, group);
   return { project: current, change_group: group };
 }
 

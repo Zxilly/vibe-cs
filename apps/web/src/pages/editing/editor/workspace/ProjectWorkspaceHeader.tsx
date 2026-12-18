@@ -2,13 +2,12 @@ import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import {
   CheckCircle2,
-  ChevronLeft,
   CircleAlert,
   Download,
   LoaderCircle,
+  MonitorPlay,
   MoreHorizontal,
   Sparkles,
-  Video,
 } from 'lucide-react';
 
 import { dataErrorMessage } from '../../../../data/errors';
@@ -20,6 +19,7 @@ import { ProjectWorkspaceLayoutMenu } from '../../../../domain/editing/ProjectWo
 import type { TimelineInterchangeFormat } from '../../../../domain/editing/timelineInterchange';
 import type { Project, ProjectChangeGroup, ProjectDeliveryBlocker, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../../shared/desktop/viewModels';
+import type { ExportReadiness } from './oneClickExport';
 
 export interface ProjectWorkspaceHeaderProps {
   readonly current: Project;
@@ -30,8 +30,8 @@ export interface ProjectWorkspaceHeaderProps {
   readonly timelineEmpty: boolean;
   readonly blockedClips: readonly TimelineClip[];
   readonly deliveryBlockers: readonly ProjectDeliveryBlocker[];
-  readonly recordableClipCount: number;
-  readonly recordDisabledReason: string | undefined;
+  /** `record_first`: every blocker is a Demo clip the export records, so the Timeline previews it live. */
+  readonly exportReadiness: ExportReadiness['kind'];
   readonly exportDisabledReason: string | undefined;
   readonly pendingAgentReviewGroup: ProjectChangeGroup | null;
   readonly activeExecutions: readonly ActivityItem[];
@@ -47,7 +47,6 @@ export interface ProjectWorkspaceHeaderProps {
   readonly onImportInterchange: () => Promise<void>;
   readonly onExportInterchange: (format: TimelineInterchangeFormat) => Promise<void>;
   readonly onOpenDeleteProject: () => void;
-  readonly onOpenRecordingConfirm: () => void;
   readonly onOpenExportConfirm: () => void;
 }
 
@@ -60,8 +59,7 @@ export function ProjectWorkspaceHeader({
   timelineEmpty,
   blockedClips,
   deliveryBlockers,
-  recordableClipCount,
-  recordDisabledReason,
+  exportReadiness,
   exportDisabledReason,
   pendingAgentReviewGroup,
   activeExecutions,
@@ -77,11 +75,13 @@ export function ProjectWorkspaceHeader({
   onImportInterchange,
   onExportInterchange,
   onOpenDeleteProject,
-  onOpenRecordingConfirm,
   onOpenExportConfirm,
 }: ProjectWorkspaceHeaderProps) {
   return (
-    <header className="flex min-h-[var(--h-topbar)] flex-none items-center gap-2 border-b border-divider bg-bg px-3 py-1.5 lg:gap-2.5">
+    <header
+      data-studio-topbar
+      className="pointer-events-none flex h-full min-w-0 flex-1 items-center gap-2 pl-2.5 pr-2 lg:gap-3 [&_[data-window-no-drag]]:pointer-events-auto [&_button]:pointer-events-auto"
+    >
       <div className="flex min-w-0 flex-1 items-center gap-2 lg:gap-2.5">
         <Button
           size="sm"
@@ -89,13 +89,13 @@ export function ProjectWorkspaceHeader({
           type="button"
           data-window-no-drag
           title={t`返回作品列表`}
-          className="flex-none gap-1 px-2 text-neutral-700"
+          className="h-8 flex-none gap-2 rounded-md px-1.5 text-text hover:not-disabled:bg-action-hover"
           onClick={onBack}
         >
-          <ChevronLeft className="size-4" strokeWidth={1.6} aria-hidden="true" />
-          <span className="max-lg:sr-only"><Trans>作品</Trans></span>
+          <img src="/favicon.svg" alt="" aria-hidden="true" className="size-6 flex-none" />
+          <span className="text-md font-semibold leading-none max-sm:sr-only">Vibe CS</span>
         </Button>
-        <span className="h-4 w-px flex-none bg-divider" aria-hidden="true" />
+        <span className="h-4 w-px flex-none bg-neutral-400" aria-hidden="true" />
         <h1 title={current.name} className="min-w-0 shrink truncate text-md font-semibold leading-5">
           <Button
             variant="ghost"
@@ -106,11 +106,11 @@ export function ProjectWorkspaceHeader({
             className="h-auto max-w-full justify-start truncate rounded-sm border-0 px-1 py-0.5 text-left text-md font-semibold leading-5 text-text hover:not-disabled:bg-action-hover active:not-disabled:bg-action-pressed disabled:no-underline"
             onClick={onOpenRename}
           >
-            {current.name}
+            <span className="truncate">{current.name}</span>
           </Button>
         </h1>
         <div className="flex flex-none items-center gap-1.5 text-xs tabular-nums">
-          <span className="whitespace-nowrap rounded-sm border border-divider/80 bg-surface-chrome px-1.5 py-0.5 font-medium leading-4 text-neutral-600">
+          <span className="whitespace-nowrap rounded-sm border border-divider/80 bg-surface-chrome px-1.5 py-0.5 font-medium leading-4 text-neutral-600 max-xl:sr-only">
             <Trans>第 {current.revision} 版</Trans>
           </span>
           {deliveryGatePending ? (
@@ -131,6 +131,15 @@ export function ProjectWorkspaceHeader({
             <span className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-divider/80 bg-surface-chrome px-2 py-0.5 leading-4 text-neutral-600">
               <CircleAlert className="size-3.5 flex-none" strokeWidth={1.6} aria-hidden="true" />
               <span><Trans>时间线还没有片段</Trans></span>
+            </span>
+          ) : exportReadiness === 'record_first' ? (
+            <span
+              data-live-demo-preview
+              title={t`编辑时使用 3D 预演，导出时自动录制`}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-sm border border-divider/80 bg-surface-chrome px-2 py-0.5 leading-4 text-neutral-600"
+            >
+              <MonitorPlay className="size-3.5 flex-none" strokeWidth={1.6} aria-hidden="true" />
+              <span className="tabular-nums"><Trans>{deliveryBlockers.length} 个 Demo 镜头</Trans></span>
             </span>
           ) : blockedClips.length > 0 ? (
             <Button
@@ -177,11 +186,11 @@ export function ProjectWorkspaceHeader({
             size="sm"
             variant="ghost"
             title={t`Agent`}
-            className="gap-1.5 max-lg:px-2"
+            className="gap-1.5 max-xl:px-2"
             onClick={onShowAgentPanel}
           >
             <Sparkles className="size-4" aria-hidden="true" />
-            <span className="max-lg:sr-only"><Trans>Agent</Trans></span>
+            <span className="max-xl:sr-only"><Trans>Agent</Trans></span>
           </Button>
           <span data-window-no-drag>
             <OverflowMenu
@@ -247,21 +256,7 @@ export function ProjectWorkspaceHeader({
         <div className="flex flex-none items-center gap-1.5">
           <Button
             size="sm"
-            variant={recordableClipCount > 0 ? 'primary' : 'secondary'}
-            type="button"
-            data-window-no-drag
-            title={t`录制缺失片段`}
-            className="gap-1.5 max-sm:px-2"
-            disabled={recordDisabledReason !== undefined}
-            disabledReason={recordDisabledReason}
-            onClick={onOpenRecordingConfirm}
-          >
-            <Video className="size-4" aria-hidden="true" />
-            <span className="max-sm:sr-only"><Trans>录制缺失片段</Trans></span>
-          </Button>
-          <Button
-            size="sm"
-            variant={currentDeliveryGate?.ready === true ? 'primary' : 'secondary'}
+            variant={exportReadiness === 'blocked' ? 'secondary' : 'primary'}
             type="button"
             data-window-no-drag
             className="gap-1.5"

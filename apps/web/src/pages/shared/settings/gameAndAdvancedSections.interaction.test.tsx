@@ -223,7 +223,7 @@ describe('高级与诊断', () => {
         available: false,
         executable: null,
         managed_release: {
-          version: 'v2.192.8',
+          version: 'v2.193.2',
           archive_sha256: 'a'.repeat(64),
           signing_fingerprint: '7707F418',
           prepared: false,
@@ -234,7 +234,7 @@ describe('高级与诊断', () => {
     });
 
     await waitFor(() => {
-      expect(document.querySelector('[data-hlae-version]')?.textContent).toBe('v2.192.8');
+      expect(document.querySelector('[data-hlae-version]')?.textContent).toBe('v2.193.2');
     });
     expect(document.querySelector('[data-setting-item="capture"]')?.textContent).toContain('缺失');
     expect(screen.queryByRole('button', { name: '准备采集组件' })).toBeNull();

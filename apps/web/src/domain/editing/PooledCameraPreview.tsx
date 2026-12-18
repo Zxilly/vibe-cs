@@ -1,7 +1,8 @@
+import { useCameraEditor } from './CameraEditor';
 import { Trans } from '@lingui/react/macro';
 import { t } from '@lingui/core/macro';
 import { LoaderCircle } from 'lucide-react';
-import { useCallback, useLayoutEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 
 import { dataErrorMessage } from '../../data/errors';
 import { useProjectCameraPreview } from '../../data/projects';
@@ -18,10 +19,12 @@ export interface CameraPreviewEntry {
   readonly revision: number;
 }
 
-/** One immutable Head/Clip slot. Time comes only from the existing transport. */
-export function PooledCameraPreview({ entry, target, presented, timelineTimeSeconds, readTimelineTime, playing, playbackRate, seekRevision, onReady, projectWidth, projectHeight }: {
+/** One stable clip slot across Head revisions. Time comes only from the existing transport. */
+export function PooledCameraPreview({ entry, target, recordedFallback, presented, timelineTimeSeconds, readTimelineTime, playing, playbackRate, seekRevision, onReady, onUnavailable, projectWidth, projectHeight }: {
   readonly entry: CameraPreviewEntry;
   readonly target: boolean;
+  /** The clip has a recorded take mounted underneath, which stays visible while this scene loads or fails. */
+  readonly recordedFallback: boolean;
   readonly presented: boolean;
   readonly timelineTimeSeconds: number;
   readonly readTimelineTime: () => number;
@@ -29,16 +32,21 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
   readonly playbackRate: number;
   readonly seekRevision: number;
   readonly onReady: () => void;
+  readonly onUnavailable: () => void;
   readonly projectWidth: number;
   readonly projectHeight: number;
 }) {
+  const editor = useCameraEditor(entry.clip.id);
   const query = useProjectCameraPreview(entry.projectId, entry.clip.id, entry.revision);
+  useEffect(() => {
+    if (target && query.isError) onUnavailable();
+  }, [target, query.isError, onUnavailable]);
   const frozenTime = useRef(entry.clip.placement.source_in);
   const frozenPreview = useRef<CameraPreview | undefined>(undefined);
   const lastLocalTime = useRef(0);
   const active = target && !query.isError;
   // oxlint-disable-next-line react/refs -- a presented slot that lost the target keeps its last decoded preview until the replacement is ready; freezing it must not schedule a render
-  const preview = active ? query.data?.preview : presented ? frozenPreview.current : undefined;
+  const preview = active && query.data ? query.data.preview : presented ? frozenPreview.current : undefined;
   // oxlint-disable-next-line react/refs -- the frozen slot keeps the local time of its last presented frame, written by reportReady without a render
   const localTime = active ? timelineTimeSeconds - entry.clip.placement.start : lastLocalTime.current;
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- an identity token: each listed input invalidates the in-flight frame report, so the deps are the point
@@ -72,12 +80,13 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
   }, [entry.clip, playing, preview, request]);
 
   return (
-    <div className="absolute inset-0" style={{ pointerEvents: target ? 'auto' : 'none', zIndex: target ? 1 : 0 }}
+    <div className="absolute inset-0" style={{ pointerEvents: target && !(recordedFallback && query.isError) ? 'auto' : 'none', zIndex: target ? 1 : 0 }}
       data-camera-pool-key={entry.key} data-camera-clip-id={entry.clip.id} data-camera-target={target}
       data-camera-presented={presented} aria-hidden={!target && !presented}>
       {/* oxlint-disable-next-line react/refs -- renders the frozen last-presented preview until the replacement is ready */}
       {preview !== undefined && (target || presented) && (
-        <CameraPreviewViewport preview={preview} sourceTimeSeconds={time} readSourceTime={readSourceTime}
+        <CameraPreviewViewport onObserverPose={target && !playing ? editor?.onObserverPose : undefined}
+          freeCamera={target && !playing ? editor?.control : undefined} preview={preview} sourceTimeSeconds={time} readSourceTime={readSourceTime}
           playing={active && playing} playbackRate={playbackRate * clipPlaybackSpeedAtLocalTime(entry.clip, localTime)}
           seekRevision={seekRevision}
           frameStyle={{
@@ -90,7 +99,7 @@ export function PooledCameraPreview({ entry, target, presented, timelineTimeSeco
           onFramePresented={reportReady} showControls={false} presented={presented} active={active} className="h-full" />
       )}
       {/* oxlint-disable-next-line react/refs -- its loading branch tests whether a live or frozen preview exists */}
-      {target && (query.isError ? (
+      {target && !recordedFallback && (query.isError ? (
         <div role="alert" className="absolute inset-x-3 top-1/2 flex -translate-y-1/2 flex-col items-center gap-3 rounded-md border border-media-divider bg-media/90 p-4 text-center text-sm text-on-media">
           <p>{dataErrorMessage(query.error) ?? t`预演暂时不可用，请重试。`}</p>
           <Button

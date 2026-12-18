@@ -132,10 +132,15 @@ export function TimelineProgramMonitor({
     hasProgramStage,
     readTimelineTime,
   } = pools;
+  // The recorded take can keep driving audio under a live camera. Its 2D
+  // transform handles must not intercept navigation on the 3D viewport.
+  const editingCamera = presentedCamera?.key === activeCameraKey
+    && selected?.capture_intent?.camera_style === 'free';
 
   return (
     <section
-      className="@container/program flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-divider bg-bg"
+      data-program-monitor
+      className="@container/program flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-divider bg-bg fullscreen:bg-media"
       aria-label={t`视频预览`}
       data-monitor-selected-clip-id={selectedClipId ?? ''}
       data-monitor-target-clip-id={targetId ?? (targetCameraKey === null ? '' : selected?.id ?? '')}
@@ -180,6 +185,8 @@ export function TimelineProgramMonitor({
             onTogglePlayback={onTogglePlayback}
             onShuttle={onShuttle}
             onStepFrame={onStepFrame}
+            durationSeconds={project.document.duration_seconds}
+            onSeek={(seconds) => onTimelineTimeChange(seconds)}
           />
         </div>
       ) : (
@@ -261,7 +268,7 @@ export function TimelineProgramMonitor({
                     presented={isPresented}
                     previewSlot={(slide !== null ? slide.ready : rolling !== null ? rolling.ready : false) ? previewSlot : null}
                     playing={slide === null && rolling === null && playing && isTarget && isPresented}
-                    editable={slide === null && rolling === null && role === 'program' && !playing && !readOnly && isTarget && isPresented && selectedClipId === clip.id}
+                    editable={!editingCamera && slide === null && rolling === null && role === 'program' && !playing && !readOnly && isTarget && isPresented && selectedClipId === clip.id}
                     transportRate={playbackRate}
                     readinessKey={slideSlot !== null
                       ? `slide:${slidePreviewKey}:${poolKey}`
@@ -302,7 +309,8 @@ export function TimelineProgramMonitor({
                         });
                       } else if (role === 'program' && clip.id === targetId && desired) {
                         setPresentedMediaKey(mediaKey);
-                        setPresentedCamera(null);
+                        // A Demo clip keeps its live scene on top; its take stays presented underneath for audio.
+                        if (targetCameraKey === null) setPresentedCamera(null);
                         setRetainedVideo((current) => current?.mediaKey === mediaKey && current.clip === clip
                           ? current : { clip, src, mediaKey, desired: false });
                       }
@@ -313,15 +321,21 @@ export function TimelineProgramMonitor({
               })}
               {cameraMedia.map((entry) => <PooledCameraPreview key={entry.key} entry={entry}
                 target={entry.key === activeCameraKey}
-                presented={storyOutputEnabled && entry.key === presentedCamera?.key}
+                recordedFallback={pooledMedia.some((item) => item.clip.id === entry.clip.id && item.desired)}
+                presented={storyOutputEnabled && rolling === null && slide === null && entry.key === presentedCamera?.key}
                 timelineTimeSeconds={targetTimelineTime} readTimelineTime={readTimelineTime}
                 playing={playing} playbackRate={playbackRate} seekRevision={seekRevision}
                 projectWidth={project.document.width} projectHeight={project.document.height}
                 onReady={() => {
                   if (targetCameraKeyRef.current !== entry.key) return;
                   setPresentedCamera((current) => current?.key === entry.key ? current : entry);
+                  if (targetMediaKey !== null) return;
                   setPresentedMediaKey(null);
                   setRetainedVideo(null);
+                }}
+                onUnavailable={() => {
+                  // A recorded Demo clip falls back to its take when the replay cannot be projected.
+                  if (targetCameraKeyRef.current === entry.key && targetMediaKey !== null) setPresentedCamera(null);
                 }} />)}
               {overlayMedia.map(({ track, clip, src }) => {
                 const active = timelineClipActiveAt(clip, targetTimelineTime);
@@ -422,7 +436,7 @@ export function TimelineProgramMonitor({
                   ))}
                 </aside>
               )}
-              {selectedDeliveryState !== 'stale' ? null : (
+              {targetCameraKey !== null || selectedDeliveryState !== 'stale' ? null : (
                 <span className="pointer-events-none absolute left-3 top-3 z-[60] rounded-sm border border-warn-border bg-warn-surface/95 px-2 py-1 text-xs font-medium text-warn-text shadow-sm">
                   <Trans>素材未就绪 · 当前显示可用帧</Trans>
                 </span>
@@ -468,6 +482,8 @@ export function TimelineProgramMonitor({
             onTogglePlayback={onTogglePlayback}
             onShuttle={onShuttle}
             onStepFrame={onStepFrame}
+            durationSeconds={project.document.duration_seconds}
+            onSeek={(seconds) => onTimelineTimeChange(seconds)}
           />
         </div>
       )}

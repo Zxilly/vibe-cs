@@ -1,11 +1,14 @@
+import { CameraEditorProvider } from '../../../../domain/editing/CameraEditor';
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { lazy, Suspense, type RefObject } from 'react';
+import { FolderOpen, MousePointerClick, Sparkles } from 'lucide-react';
+import { lazy, Suspense, useState, type RefObject } from 'react';
 import type { NavigateFunction } from 'react-router-dom';
 
 import type { NativeShell } from '../../../../data/nativeShell';
 import { Skeleton } from '../../../../design/data';
 import { toast } from '../../../../design/feedback';
+import { Button } from '../../../../design/primitives';
 import { AudioTrackMixer } from '../../../../domain/editing/AudioTrackMixer';
 import { planAutomateToSequence } from '../../../../domain/editing/automateSequence';
 import { ClipCameraInspection } from '../../../../domain/editing/ClipCameraInspection';
@@ -69,6 +72,8 @@ export function WorkspaceDockContent({
   readonly agentInitiatedJobIds: RefObject<Set<string>>;
   readonly panelLabels: Readonly<Record<ProjectWorkspacePanel, string>>;
 }) {
+  const [inspectingClip, setInspectingClip] = useState<string | null>(null);
+
   const renderMediaWorkspace = (children: ProjectMediaWorkspaceProps['children']) => (
     <ProjectMediaWorkspace
       previewEpoch={session.mediaPanelEpoch}
@@ -97,10 +102,6 @@ export function WorkspaceDockContent({
         session.setPlaying(false);
         session.setSelectedClipIds([clipId]);
         actions.seekTimeline(startSeconds);
-      }}
-      onRequestRecording={(clipId) => {
-        queries.startRecording.reset();
-        session.setExternalConfirm({ kind: 'recording', clipIds: [clipId] });
       }}
       onImport={() => void actions.importProjectMedia()}
       onInsert={(asset, sourceRange, sourcePatch) => actions.addMediaAsset(asset, 'insert', undefined, sourceRange, sourcePatch)}
@@ -159,6 +160,7 @@ export function WorkspaceDockContent({
 
   const programPanel = (
     <TimelineProgramMonitor
+      requestCameraPreview={null}
       showHeader={false}
       project={previewProject}
       deliveryStateByClipId={queries.deliveryStateByClipId}
@@ -325,11 +327,28 @@ export function WorkspaceDockContent({
     />
   );
 
+  const replaceClip = (clip: TimelineClip) => {
+    const track = selected?.track ?? null;
+    const currentClip = track?.clips.find((candidate) => candidate.id === clip.id);
+    if (track === null || track.locked || currentClip === undefined || sameTimelineClip(currentClip, clip)) return;
+    if (track.id === current.document.story_track_id) {
+      actions.mutateTrackClipUpdates([{ trackId: track.id, clips: trimRippleClip(track.clips, clip) }]);
+    } else {
+      actions.mutate(
+        `修改 ${clip.name}`,
+        { kind: 'track', track_id: track?.id ?? current.document.story_track_id },
+        [{ op: 'replace_clip', clip_id: clip.id, clip }],
+      );
+    }
+  };
   const inspectorPanel = (
     <section className="h-full min-h-0 overflow-y-auto p-3" aria-label={t`片段属性`}>
       <ClipInspector
-        cameraPreview={selected?.clip.capture_intent != null
-          ? (
+        cameraPreview={selected?.clip.capture_intent == null ? null : inspectingClip !== selected.clip.id ? (
+          <Button variant="secondary" size="sm" onClick={() => setInspectingClip(selected.clip.id)}>
+            <Trans>检查镜头</Trans>
+          </Button>
+        ) : (
             <ClipCameraInspection
               projectId={current.id}
               revision={current.revision}
@@ -340,28 +359,36 @@ export function WorkspaceDockContent({
               sourceRange={{ start: selected.clip.placement.source_in, end: selected.clip.placement.source_out }}
               onSourceTimeChange={(seconds) => actions.seekTimeline(selected.clip.placement.start + clipLocalTimeAtSourceTime(selected.clip, seconds))}
             />
-          )
-          : null}
+          )}
         selected={selected}
         readOnly={readOnly || selected?.track.locked === true}
         timelineTimeSeconds={transportTimeSeconds}
         fps={current.document.fps}
         onSeek={actions.seekTimeline}
         onDelete={actions.deleteClipById}
-        onReplace={(clip) => {
-          const track = selected?.track ?? null;
-          const currentClip = track?.clips.find((candidate) => candidate.id === clip.id);
-          if (track === null || track.locked || currentClip === undefined || sameTimelineClip(currentClip, clip)) return;
-          if (track.id === current.document.story_track_id) {
-            actions.mutateTrackClipUpdates([{ trackId: track.id, clips: trimRippleClip(track.clips, clip) }]);
-          } else {
-            actions.mutate(
-              `修改 ${clip.name}`,
-              { kind: 'track', track_id: track?.id ?? current.document.story_track_id },
-              [{ op: 'replace_clip', clip_id: clip.id, clip }],
-            );
-          }
-        }}
+        emptyActions={(
+          <>
+            <Button variant="primary" size="sm" className="w-full justify-center gap-1.5" onClick={() => workspaceDock.current?.showPanel('agent')}>
+              <Sparkles className="size-3.5" aria-hidden="true" /><Trans>询问 Agent</Trans>
+            </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              className="w-full justify-center gap-1.5"
+              disabled={queries.allClips.length === 0}
+              onClick={() => {
+                const first = queries.allClips[0];
+                if (first !== undefined) session.setSelectedClipIds([first.id]);
+              }}
+            >
+              <MousePointerClick className="size-3.5" aria-hidden="true" /><Trans>选择第一个片段</Trans>
+            </Button>
+            <Button variant="secondary" size="sm" className="w-full justify-center gap-1.5" onClick={() => workspaceDock.current?.showPanel('project')}>
+              <FolderOpen className="size-3.5" aria-hidden="true" /><Trans>打开项目素材</Trans>
+            </Button>
+          </>
+        )}
+        onReplace={replaceClip}
       />
     </section>
   );
@@ -376,6 +403,10 @@ export function WorkspaceDockContent({
   } as const;
 
   return renderMediaWorkspace((mediaPanels) => (
+    <CameraEditorProvider projectId={current.id} revision={current.revision}
+      clip={selected?.clip ?? null} activeId={transportClip?.id}
+      time={transportTimeSeconds} disabled={readOnly || session.playing || queries.apply.isPending || selected?.track.locked === true}
+      replace={replaceClip} seek={actions.seekTimeline}>
     <ProjectWorkspaceDock
       ref={workspaceDock}
       projectId={current.id}
@@ -383,5 +414,6 @@ export function WorkspaceDockContent({
       labels={panelLabels}
       onPanelVisibilityChange={session.handlePanelVisibilityChange}
     />
+    </CameraEditorProvider>
   ));
 }

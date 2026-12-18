@@ -134,7 +134,7 @@ describe('unified project workspace — tracks, text, captions, previews and nes
     showAdvancedTimeline();
     fireEvent.click(screen.getByRole('button', {name: '下一个字幕'}));
     await waitFor(() => expect(Number(screen.getByRole('slider', { name: '时间轴播放头' }).getAttribute('aria-valuenow'))).toBe(2));
-    expect(screen.getByRole('button', { name: /First cue 2\.0s/u }).className).toContain('after:border-accent');
+    expect(screen.getByRole('button', { name: /First cue 2\.0s/u }).getAttribute('aria-pressed')).toBe('true');
     fireEvent.click(screen.getByRole('button', { name: '下一个字幕' }));
     await waitFor(() => expect(Number(screen.getByRole('slider', { name: '时间轴播放头' }).getAttribute('aria-valuenow'))).toBe(5));
     fireEvent.click(screen.getByRole('button', { name: '上一个字幕' }));

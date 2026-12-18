@@ -120,7 +120,7 @@ export const RECORDABLE_PROJECT: Project = {
           pre_roll_seconds: 1,
           post_roll_seconds: 1,
           victim_pov: false,
-          camera_style: 'pov',
+          camera_keys: [], camera_style: 'pov',
           presentation: null,
         },
       }),

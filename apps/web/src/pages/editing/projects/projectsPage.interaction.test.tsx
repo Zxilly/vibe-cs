@@ -60,7 +60,7 @@ const PLANNED: TimelineClip = {
   capture_intent: {
     demo_id: 'demo-a', highlight_id: null, player_id: 'player-a',
     start_tick: 10_000, end_tick: 10_384, pre_roll_seconds: 0, post_roll_seconds: 0,
-    victim_pov: false, camera_style: 'pov', presentation: null,
+    victim_pov: false, camera_keys: [], camera_style: 'pov', presentation: null,
   },
 };
 

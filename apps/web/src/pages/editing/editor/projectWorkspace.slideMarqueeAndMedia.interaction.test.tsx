@@ -168,8 +168,8 @@ describe('unified project workspace — slide, marquee and project media', () =>
     fireEvent.pointerMove(grid, { pointerId: 63, clientX: 420, clientY: 200 });
     expect(screen.getByLabelText('框选范围')).toBeTruthy();
     await waitFor(() => {
-      expect(clipA.className).toContain('after:border-accent');
-      expect(clipB.className).toContain('after:border-accent');
+      expect(clipA.getAttribute('aria-pressed')).toBe('true');
+      expect(clipB.getAttribute('aria-pressed')).toBe('true');
     });
     fireEvent.pointerUp(grid, { pointerId: 63, clientX: 420, clientY: 200 });
     expect(screen.queryByLabelText('框选范围')).toBeNull();
@@ -234,8 +234,7 @@ describe('unified project workspace — slide, marquee and project media', () =>
     expect(within(panel).getByRole('option', { name: '选择素材 A' }).getAttribute('aria-description')).toBe('未录制');
     expect(within(panel).getByRole('option', { name: '选择素材 B' }).getAttribute('aria-description')).toBe('已录制');
     expect(within(panel).getByRole('option', { name: '选择素材 New angle' }).getAttribute('aria-description')).toBe('导入');
-    expect(within(panel).getByRole('group', { name: '未录制' })).toBeTruthy();
-    expect(within(panel).getByRole('group', { name: '已录制' })).toBeTruthy();
+    expect(within(panel).getByRole('group', { name: '时间线片段' })).toBeTruthy();
     expect(within(panel).getByRole('group', { name: '导入素材' })).toBeTruthy();
 
     fireEvent.change(within(panel).getByRole('combobox', { name: '筛选素材状态' }), { target: { value: 'planned' } });
@@ -244,8 +243,8 @@ describe('unified project workspace — slide, marquee and project media', () =>
     expect(within(panel).queryByRole('option', { name: '选择素材 New angle' })).toBeNull();
 
     fireEvent.click(within(panel).getByRole('option', { name: '选择素材 A' }));
-    fireEvent.click(within(screen.getByRole('region', {name: '源预览'})).getByRole('button', { name: '录制片段 A' }));
-    expect(screen.getByRole('dialog', { name: '录制缺失片段' }).textContent).toContain('本次录制 1 个片段');
+    expect(within(screen.getByRole('region', {name: '源预览'})).queryByRole('button', { name: '录制片段 A' })).toBeNull();
+    expect(screen.queryByRole('dialog', { name: '录制缺失片段' })).toBeNull();
   });
 
   it('edits one source-time Clip Marker and projects it onto every matching Timeline clip', async () => {

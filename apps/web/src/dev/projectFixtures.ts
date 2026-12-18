@@ -10,7 +10,7 @@ const clips: TimelineClip[] = Array.from({ length: 30 }, (_, index) => ({
     demo_id: DEMO_ID, highlight_id: null, player_id: '76561197960266729',
     start_tick: 10_000 + Math.floor(index / 2) * 7_400 + index % 2 * 512, end_tick: 10_384 + Math.floor(index / 2) * 7_400 + index % 2 * 512,
     pre_roll_seconds: 0, post_roll_seconds: 0, victim_pov: false,
-    camera_style: 'pov', presentation: null,
+    camera_keys: [], camera_style: 'pov', presentation: null,
   },
   material: { kind: 'planned' },
   placement: {

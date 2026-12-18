@@ -17,8 +17,8 @@ describe('unified project workspace — linking, grouping and cross-track moves'
     const story = await screen.findByRole('button', { name: /A 5\.0s · 未录制/u });
     const audio = screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u });
     await waitFor(() => {
-      expect(story.className).toContain('after:border-accent');
-      expect(audio.className).toContain('after:border-accent');
+      expect(story.getAttribute('aria-pressed')).toBe('true');
+      expect(audio.getAttribute('aria-pressed')).toBe('true');
     });
     fireEvent.pointerDown(audio, { pointerId: 94, button: 0, clientX: 300 });
     fireEvent.pointerUp(audio, { pointerId: 94, clientX: 300 });
@@ -66,11 +66,11 @@ describe('unified project workspace — linking, grouping and cross-track moves'
     const timeline = await screen.findByRole('region', { name: '时间轴' });
     const clipA = screen.getByRole('button', { name: /A 5\.0s · 未录制/u });
     const clipB = screen.getByRole('button', { name: /B 5\.0s · 已录制/u });
-    expect(clipA.className).toContain('after:border-accent');
-    expect(clipB.className).toContain('after:border-accent');
+    expect(clipA.getAttribute('aria-pressed')).toBe('true');
+    expect(clipB.getAttribute('aria-pressed')).toBe('true');
     runTimelineCommand('切换链接选择');
     fireEvent.click(clipA);
-    expect(clipB.className).toContain('after:border-accent');
+    expect(clipB.getAttribute('aria-pressed')).toBe('true');
     fireEvent.keyDown(timeline, { key: 'g', ctrlKey: true, shiftKey: true });
 
     await waitFor(() => expect(applyProjectPatch).toHaveBeenCalledWith(expect.objectContaining({
@@ -104,7 +104,7 @@ describe('unified project workspace — linking, grouping and cross-track moves'
     renderWorkspace({ project: linkedProject(), applyProjectPatch });
 
     const story = await screen.findByRole('button', { name: /A 5\.0s · 未录制/u });
-    await waitFor(() => expect(screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u }).className).toContain('after:border-accent'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u }).getAttribute('aria-pressed')).toBe('true'));
     fireEvent.pointerDown(story, { pointerId: 91, button: 0, clientX: 200 });
     fireEvent.pointerMove(story, { pointerId: 91, clientX: 600 });
     fireEvent.pointerUp(story, { pointerId: 91, clientX: 600 });
@@ -192,7 +192,7 @@ describe('unified project workspace — linking, grouping and cross-track moves'
     const targetRow = screen.getByRole('group', { name: 'Target V3' });
     elementFromPoint.mockReturnValue(targetRow);
     fireEvent.pointerMove(moving, { pointerId: 203, clientX: 500, clientY: 500, shiftKey: true });
-    expect(targetRow.className).not.toContain('after:border-accent');
+    expect(targetRow.classList.contains('ring-accent-500')).toBe(false);
     fireEvent.pointerUp(moving, { pointerId: 203, clientX: 500, clientY: 500, shiftKey: true });
     expect(applyProjectPatch).not.toHaveBeenCalled();
   });
@@ -302,7 +302,7 @@ describe('unified project workspace — linking, grouping and cross-track moves'
 
     const story = await screen.findByRole('button', { name: /A 5\.0s · 未录制/u });
     const audio = screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u });
-    await waitFor(() => expect(audio.className).toContain('after:border-accent'));
+    await waitFor(() => expect(audio.getAttribute('aria-pressed')).toBe('true'));
     fireEvent.pointerDown(story, { pointerId: 117, button: 0, clientX: 200 });
     fireEvent.pointerMove(story, { pointerId: 117, clientX: 600 });
     fireEvent.pointerUp(story, { pointerId: 117, clientX: 600 });
@@ -357,7 +357,7 @@ describe('unified project workspace — linking, grouping and cross-track moves'
     const applyProjectPatch = vi.fn();
     renderWorkspace({ project: linkedProject(), applyProjectPatch });
 
-    await waitFor(() => expect(screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u }).className).toContain('after:border-accent'));
+    await waitFor(() => expect(screen.getByRole('button', { name: /Bed 5\.0s · 已录制/u }).getAttribute('aria-pressed')).toBe('true'));
     const startHandle = screen.getByRole('separator', { name: '裁切片段起点' });
     fireEvent.pointerDown(startHandle, { pointerId: 93, button: 0, clientX: 200 });
     fireEvent.pointerMove(startHandle, { pointerId: 93, clientX: 250 });

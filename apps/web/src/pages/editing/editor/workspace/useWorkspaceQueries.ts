@@ -114,13 +114,12 @@ export function useWorkspaceQueries({
   );
   const startedRecordingId = startRecording.variables?.projectId === canonicalId ? startRecording.data?.job_id : undefined;
   const startedExportId = exportProject.variables?.projectId === canonicalId ? exportProject.data?.job_id : undefined;
-  const activeChainRecordingId = exportChains.data?.find((chain) => chain.status === 'waiting_for_recording')?.recording_job_id
-    ?? exportChains.data?.[0]?.recording_job_id;
+  const activeChainRecordingId = exportChains.data?.find((chain) => chain.status === 'waiting_for_recording')?.recording_job_id;
   const chainedExportId = exportChains.data?.find(
     (chain) => chain.status === 'export_started' && chain.export_job_id !== null && chain.export_job_id !== undefined,
   )?.export_job_id ?? undefined;
   const recordingTask = useTask('recording', startedRecordingId ?? activeChainRecordingId ?? projectTasks.data?.items.find((item) => item.kind === 'recording')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
-  const exportTask = useTask('export', startedExportId ?? chainedExportId ?? projectTasks.data?.items.find((item) => item.kind === 'export')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
+  const exportTask = useTask('export', startedExportId ?? projectTasks.data?.items.find((item) => item.kind === 'export')?.job_id ?? chainedExportId ?? null, { pollWhileActiveMs: 1_000 });
   const externalExecutions = useMemo(() => {
     const byId = new Map<string, ActivityItem>();
     for (const item of projectTasks.data?.items ?? []) {

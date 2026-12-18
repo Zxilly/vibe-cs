@@ -122,12 +122,20 @@ describe('unified project workspace — persistent one-click export chains', () 
     });
     const exportProject = vi.fn(() => Promise.resolve({ job_id: 'should-not-run', status: 'running' }));
     const getActivity = vi.fn(() => Promise.resolve(recordingActivity('running')));
+    const listActivities = vi.fn(() => Promise.resolve({
+      items: [recordingActivity('running')],
+      total: 1,
+      page: 1,
+      page_size: 20,
+      summary: { total: 1, active: 1, failed: 0, completed: 0, cancelled: 0 },
+    }));
 
     renderWorkspace({
       project: before,
       getProject: vi.fn(() => Promise.resolve(before)),
       getProjectDeliveryGate: vi.fn(() => Promise.resolve(deliveryGateFor(before))),
       getActivity,
+      listActivities,
       listMediaAssets: vi.fn(() => Promise.resolve({ items: [] })),
       listProjectExportChains,
       cancelProjectExportChain,
@@ -179,5 +187,48 @@ describe('unified project workspace — persistent one-click export chains', () 
     failed = true;
     await waitFor(() => expect(exportButton.disabled).toBe(false), { timeout: 5000 });
     expect(exportProject).not.toHaveBeenCalled();
+  });
+
+  it('does not let stale terminal export chains shadow newer recording or export tasks', async () => {
+    const ready: Project = { ...RECORDED_PROJECT, revision: 5 };
+    const newerRecording = { ...recordingActivity('running'), id: 'recording:job-newer', job_id: 'job-newer' };
+    const newerExport = {
+      ...recordingActivity('running'),
+      id: 'export:export-newer',
+      kind: 'export' as const,
+      job_id: 'export-newer',
+      subject: 'newer.mp4',
+    };
+    const getActivity = vi.fn((kind: string, id: string) => Promise.resolve(
+      kind === 'export'
+        ? { ...newerExport, id: `export:${id}`, job_id: id }
+        : { ...newerRecording, id: `recording:${id}`, job_id: id },
+    ));
+    const listActivities = vi.fn(() => Promise.resolve({
+      items: [newerRecording, newerExport],
+      total: 2,
+      page: 1,
+      page_size: 20,
+      summary: { total: 2, active: 2, failed: 0, completed: 0, cancelled: 0 },
+    }));
+    const listProjectExportChains = vi.fn(() => Promise.resolve([
+      exportChain({ recording_job_id: 'job-old', status: 'export_started', export_job_id: 'export-old' }),
+    ]));
+
+    renderWorkspace({
+      project: ready,
+      getProject: vi.fn(() => Promise.resolve(ready)),
+      getProjectDeliveryGate: vi.fn(() => Promise.resolve(deliveryGateFor(ready))),
+      getActivity,
+      listActivities,
+      listProjectExportChains,
+    });
+
+    await waitFor(() => {
+      expect(getActivity).toHaveBeenCalledWith('recording', 'job-newer', expect.anything());
+      expect(getActivity).toHaveBeenCalledWith('export', 'export-newer', expect.anything());
+    });
+    expect(getActivity).not.toHaveBeenCalledWith('recording', 'job-old', expect.anything());
+    expect(getActivity).not.toHaveBeenCalledWith('export', 'export-old', expect.anything());
   });
 });

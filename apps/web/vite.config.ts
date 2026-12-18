@@ -53,6 +53,8 @@ export default defineConfig({
             { name: 'i18n', test: /\/node_modules\/@lingui\//, priority: 30 },
             { name: 'state', test: /\/node_modules\/zustand\//, priority: 30 },
             { name: 'editor-layout', test: /\/node_modules\/flexlayout-react\//, priority: 20 },
+            { name: 'editor-media', test: /\/src\/domain\/editing\/(?:ProjectMediaWorkspace\.tsx|mediaWorkspace\/)/, priority: 10 },
+            { name: 'editor-inspector', test: /\/src\/domain\/editing\/(?:ClipInspector\.tsx|clipInspector\/)/, priority: 10 },
           ],
         },
       },

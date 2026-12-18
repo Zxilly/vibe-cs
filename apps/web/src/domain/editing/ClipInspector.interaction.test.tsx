@@ -411,4 +411,34 @@ describe('ClipInspector direct edits', () => {
     expect(onReplace).toHaveBeenCalledTimes(4);
     expect(onReplace.mock.lastCall![0].capture_intent.presentation).toBeNull();
   });
+
+  it('surfaces a clear FFmpeg tooltip when scale animation and rotation conflict', async () => {
+    const rotatedClip: TimelineClip = {
+      ...CLIP,
+      transform: { ...CLIP.transform, rotation: 15 },
+    };
+    const { view } = renderInspector({ initial: rotatedClip });
+    fireEvent.click(screen.getByText('变换与关键帧'));
+    const addScaleX = await screen.findByRole<HTMLButtonElement>('button', { name: '在播放头添加 水平缩放 关键帧' });
+    expect(addScaleX.disabled).toBe(true);
+    expect(addScaleX.getAttribute('title')).toContain('FFmpeg 导出不支持在非零旋转角度下启用缩放动画');
+    expect(screen.getByText(/FFmpeg 导出不支持将缩放动画与旋转同时用于同一片段/u)).toBeTruthy();
+
+    view.unmount();
+
+    const scaledClip: TimelineClip = {
+      ...CLIP,
+      keyframes: [{
+        id: 'kf-scale', time: 0, property: 'scale_x', value: 1.2,
+        interpolation: 'linear', in_tangent: 0, out_tangent: 0,
+      }],
+    };
+    renderInspector({ initial: scaledClip });
+    const rotationInput = screen.getByRole<HTMLInputElement>('spinbutton', { name: '旋转' });
+    const addRotation = screen.getByRole<HTMLButtonElement>('button', { name: '在播放头添加 旋转 关键帧' });
+    expect(rotationInput.disabled).toBe(true);
+    expect(rotationInput.getAttribute('title')).toContain('FFmpeg 导出不支持同时启用缩放动画与旋转动画');
+    expect(addRotation.disabled).toBe(true);
+    expect(addRotation.getAttribute('title')).toContain('FFmpeg 导出不支持同时启用缩放动画与旋转动画');
+  });
 });

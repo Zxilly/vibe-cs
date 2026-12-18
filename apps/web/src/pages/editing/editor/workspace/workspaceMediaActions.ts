@@ -98,7 +98,7 @@ export function createWorkspaceMediaActions({
   const addMediaAsset = (
     asset: MediaAsset,
     mode: 'insert' | 'overwrite',
-    placement?: { readonly trackId: string; readonly timeSeconds: number },
+    placement?: { readonly trackId: string | null; readonly timeSeconds: number },
     sourceRange?: ProjectSourceRange,
     sourcePatch: ProjectSourcePatch = {
       video: projectMediaAssetKind(asset) === 'video',
@@ -131,20 +131,39 @@ export function createWorkspaceMediaActions({
       current.document.fps,
     );
     const effectiveSourceRange = fit?.sourceRange ?? sourceRange;
-    const directTarget = placement === undefined ? null : mediaTargetTrack(asset, placement.trackId);
-    const effectivePatch = placement === undefined ? sourcePatch : {
-      video: directTarget?.kind === 'video',
-      audio: directTarget?.kind === 'audio'
-        || (directTarget?.kind === 'video' && asset.has_audio),
-    };
+    const autoCreateTrack = placement !== undefined && placement.trackId === null;
+    const directTarget = placement === undefined || placement.trackId === null
+      ? null
+      : mediaTargetTrack(asset, placement.trackId);
+    const assetKind = projectMediaAssetKind(asset);
+    const effectivePatch = placement === undefined
+      ? sourcePatch
+      : autoCreateTrack
+        ? {
+            video: assetKind === 'video',
+            audio: assetKind === 'audio' || (assetKind === 'video' && asset.has_audio),
+          }
+        : {
+            video: directTarget?.kind === 'video',
+            audio: directTarget?.kind === 'audio'
+              || (directTarget?.kind === 'video' && asset.has_audio),
+          };
     if (placement === undefined && !canApplySourcePatch(asset, effectivePatch)) return;
     const patchPlan = sourcePatchTrackPlan(asset, effectivePatch);
     const directAudioPlan = sourcePatchTrackPlan(asset, { video: false, audio: effectivePatch.audio });
-    const plan = placement === undefined ? patchPlan : {
-      videoTrack: directTarget?.kind === 'video' ? directTarget : null,
-      audioTrack: directTarget?.kind === 'audio' ? directTarget : directAudioPlan.audioTrack,
-      embeddedAudio: directTarget?.id === current.document.story_track_id && effectivePatch.audio,
-    };
+    const plan = placement === undefined
+      ? patchPlan
+      : autoCreateTrack
+        ? {
+            videoTrack: null,
+            audioTrack: assetKind === 'audio' ? null : directAudioPlan.audioTrack,
+            embeddedAudio: false,
+          }
+        : {
+            videoTrack: directTarget?.kind === 'video' ? directTarget : null,
+            audioTrack: directTarget?.kind === 'audio' ? directTarget : directAudioPlan.audioTrack,
+            embeddedAudio: directTarget?.id === current.document.story_track_id && effectivePatch.audio,
+          };
     const editPlan = planSourceMediaEdit({
       document: current.document,
       asset,
@@ -154,26 +173,45 @@ export function createWorkspaceMediaActions({
       editTimeSeconds,
       sourceRange: effectiveSourceRange,
       ...(fit === null ? {} : { timelineDurationSeconds: fit.timelineDurationSeconds, speed: fit.speed }),
+      ...(autoCreateTrack
+        ? { newVideoTrackName: t`视频轨道 ${current.document.tracks.filter((candidate) => candidate.kind === 'video').length + 1}` }
+        : {}),
       newAudioTrackName: t`音频轨道 ${current.document.tracks.filter((candidate) => candidate.kind === 'audio').length + 1}`,
       createId: () => globalThis.crypto.randomUUID(),
     });
     if (editPlan === null) return;
+    const needsInsertedTrackCallback = editPlan.insertedVideoTrackIndex !== null || editPlan.insertedAudioTrackIndex !== null;
     mutateTrackEdit(
       `${mode === 'insert' ? '插入' : '覆盖'}素材 ${asset.name}`,
       editPlan.operations,
-      editPlan.insertedAudioTrackIndex === null ? undefined : ({ project: updated }) => {
-        const insertedTrack = updated.document.tracks[editPlan.insertedAudioTrackIndex!];
-        const insertedClip = insertedTrack?.clips.find((clip) => (
+      !needsInsertedTrackCallback ? undefined : ({ project: updated }) => {
+        const insertedVideoTrack = editPlan.insertedVideoTrackIndex === null
+          ? undefined
+          : updated.document.tracks[editPlan.insertedVideoTrackIndex];
+        const insertedAudioTrack = editPlan.insertedAudioTrackIndex === null
+          ? undefined
+          : updated.document.tracks[editPlan.insertedAudioTrackIndex];
+        const primaryTrack = insertedVideoTrack ?? insertedAudioTrack;
+        const insertedClip = primaryTrack?.clips.find((clip) => (
           clip.material.kind === 'asset'
           && clip.material.asset_id === asset.id
           && Math.abs(clip.placement.start - editTimeSeconds) <= 1 / current.document.fps
         ));
-        if (insertedTrack === undefined || insertedClip === undefined) return;
-        session.setMediaTargetTrackIds((targets) => ({ ...targets, audio: insertedTrack.id }));
-        session.setSelectedClipIds([insertedClip.id]);
+        if (insertedVideoTrack !== undefined) {
+          session.setMediaTargetTrackIds((targets) => ({ ...targets, video: insertedVideoTrack.id }));
+        }
+        if (insertedAudioTrack !== undefined) {
+          session.setMediaTargetTrackIds((targets) => ({ ...targets, audio: insertedAudioTrack.id }));
+        }
+        if (insertedClip !== undefined) {
+          session.setSelectedClipIds([insertedClip.id]);
+        }
       },
     );
-    if (editPlan.selectedAudioTrackId !== null) {
+    if (editPlan.selectedVideoTrackId !== null && editPlan.insertedVideoTrackIndex === null) {
+      session.setMediaTargetTrackIds((targets) => ({ ...targets, video: editPlan.selectedVideoTrackId }));
+    }
+    if (editPlan.selectedAudioTrackId !== null && editPlan.insertedAudioTrackIndex === null) {
       session.setMediaTargetTrackIds((targets) => ({ ...targets, audio: editPlan.selectedAudioTrackId }));
     }
     session.setSelectedClipIds(editPlan.insertedClipIds);
@@ -200,24 +238,28 @@ export function createWorkspaceMediaActions({
     );
     session.setSelectedClipIds([replacement.id]);
   };
+  const importProjectMediaPaths = async (paths: readonly string[]) => {
+    if (!nativeShell.available || paths.length === 0) return;
+    const results = await Promise.allSettled(
+      paths.map((path) => queries.importMedia.mutateAsync({ path, projectId: current.id })),
+    );
+    const succeeded = results.filter((entry) => entry.status === 'fulfilled').length;
+    const failed = results.length - succeeded;
+    if (succeeded > 0 && failed === 0) {
+      toast.success(t`已导入 ${succeeded} 个项目素材`);
+    } else if (succeeded > 0 && failed > 0) {
+      toast.info(t`已导入 ${succeeded} 个素材，${failed} 个导入失败`);
+    } else if (failed > 0) {
+      const firstRejected = results.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
+      toast.error(t`导入项目素材失败`, { description: dataErrorMessage(firstRejected?.reason) ?? undefined });
+    }
+  };
   const importProjectMedia = async () => {
     if (!nativeShell.available) return;
     try {
       const paths = await nativeShell.chooseFiles({ title: t`导入项目素材` });
       if (paths.length === 0) return;
-      const results = await Promise.allSettled(
-        paths.map((path) => queries.importMedia.mutateAsync({ path, projectId: current.id })),
-      );
-      const succeeded = results.filter((entry) => entry.status === 'fulfilled').length;
-      const failed = results.length - succeeded;
-      if (succeeded > 0 && failed === 0) {
-        toast.success(t`已导入 ${succeeded} 个项目素材`);
-      } else if (succeeded > 0 && failed > 0) {
-        toast.info(t`已导入 ${succeeded} 个素材，${failed} 个导入失败`);
-      } else if (failed > 0) {
-        const firstRejected = results.find((entry): entry is PromiseRejectedResult => entry.status === 'rejected');
-        toast.error(t`导入项目素材失败`, { description: dataErrorMessage(firstRejected?.reason) ?? undefined });
-      }
+      await importProjectMediaPaths(paths);
     } catch (cause: unknown) {
       toast.error(t`未能打开素材选择器`, { description: dataErrorMessage(cause) ?? undefined });
     }
@@ -242,6 +284,7 @@ export function createWorkspaceMediaActions({
     replacementClipForAsset,
     replaceSelectedClipSource,
     importProjectMedia,
+    importProjectMediaPaths,
     relinkProjectMedia,
   };
 }

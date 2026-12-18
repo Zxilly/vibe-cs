@@ -153,6 +153,47 @@ export function useTimelineMarqueeAndDrop({
     });
   };
 
+  const previewEmptyAreaMediaDrop = (event: ReactDragEvent<HTMLElement>) => {
+    if (!hasProjectMediaDrag(event.dataTransfer)) return;
+    const payload = readProjectMediaDrag(event.dataTransfer);
+    if (readOnly || payload === null) {
+      event.dataTransfer.dropEffect = 'none';
+      if (mediaDropPreview?.trackId === null) setMediaDropPreview(null);
+      setSnapGuideTime(null);
+      return;
+    }
+    const rawTimeSeconds = timeAtClientX(event.clientX);
+    if (rawTimeSeconds === null) return;
+    const timeSeconds = snapEditTime(rawTimeSeconds, event.shiftKey);
+    event.preventDefault();
+    event.stopPropagation();
+    event.dataTransfer.dropEffect = 'copy';
+    setMediaDropPreview({
+      ...payload,
+      trackId: null,
+      timeSeconds,
+      mode: event.ctrlKey || event.metaKey ? 'insert' : 'overwrite',
+    });
+  };
+
+  const commitEmptyAreaMediaDrop = (event: ReactDragEvent<HTMLElement>) => {
+    const payload = readProjectMediaDrag(event.dataTransfer);
+    const rawTimeSeconds = timeAtClientX(event.clientX);
+    const timeSeconds = rawTimeSeconds === null ? null : snapEditTime(rawTimeSeconds, event.shiftKey);
+    setMediaDropPreview(null);
+    setSnapGuideTime(null);
+    clearProjectMediaDrag();
+    if (readOnly || payload === null || timeSeconds === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    onDropMediaAsset({
+      assetId: payload.assetId,
+      trackId: null,
+      timeSeconds,
+      mode: event.ctrlKey || event.metaKey ? 'insert' : 'overwrite',
+    });
+  };
+
   const marqueeContentPosition = (clientX: number, clientY: number) => {
     const viewport = viewportRef.current;
     if (viewport === null) return null;
@@ -373,6 +414,8 @@ export function useTimelineMarqueeAndDrop({
     marqueeBounds,
     previewMediaDrop,
     commitMediaDrop,
+    previewEmptyAreaMediaDrop,
+    commitEmptyAreaMediaDrop,
     gridPointerHandlers,
   };
 }

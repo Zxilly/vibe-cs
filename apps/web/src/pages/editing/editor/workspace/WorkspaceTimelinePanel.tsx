@@ -189,8 +189,13 @@ export function WorkspaceTimelinePanel({
         ),
         onDropMediaAsset: ({ assetId, trackId, timeSeconds, mode }) => {
           const asset = queries.mediaAssets.data?.items.find((candidate) => candidate.id === assetId);
+          if (asset === undefined) return;
+          if (trackId === null) {
+            actions.addMediaAsset(asset, mode, { trackId: null, timeSeconds });
+            return;
+          }
           const track = current.document.tracks.find((candidate) => candidate.id === trackId);
-          if (asset === undefined || track === undefined || track.locked || track.kind !== projectMediaAssetKind(asset)) return;
+          if (track === undefined || track.locked || track.kind !== projectMediaAssetKind(asset)) return;
           actions.addMediaAsset(asset, mode, { trackId, timeSeconds });
         },
       }}

@@ -368,6 +368,40 @@ it('keeps superseded managed recording takes out of Imported Media while preserv
   expect(within(screen.getByRole('group', { name: '按类型筛选素材' })).getAllByRole('button')).toHaveLength(4);
 });
 
+it('highlights ProjectMediaBrowser on OS file drag and invokes onImportPaths on drop while ignoring internal drags', () => {
+  const onImportPaths = vi.fn();
+  renderInteractive(<WorkspaceHarness {...panelProps({ assets: [ASSET], onImportPaths })} />);
+  const browser = screen.getByRole('region', { name: '项目素材' });
+
+  // Internal project media drags must not trigger the OS file drop overlay.
+  const internalTransfer = {
+    types: ['application/x-vibe-cs-media-asset', 'Files'],
+    files: [],
+    dropEffect: 'none',
+    getData: () => '',
+  };
+  fireEvent.dragEnter(browser, { dataTransfer: internalTransfer });
+  expect(browser.querySelector('[data-os-file-drop-overlay]')).toBeNull();
+
+  // External OS file drag shows the drop highlight overlay and imports dropped paths.
+  const droppedFile = Object.assign(new File(['demo'], 'highlight.mp4', { type: 'video/mp4' }), {
+    path: 'C:/Clips/highlight.mp4',
+  });
+  const externalTransfer = {
+    types: ['Files'],
+    files: [droppedFile],
+    dropEffect: 'none',
+    getData: (format: string) => (format === 'text/uri-list' ? 'file:///C:/Clips/music.wav\r\n' : ''),
+  };
+  fireEvent.dragEnter(browser, { dataTransfer: externalTransfer });
+  expect(browser.getAttribute('data-os-file-drop-active')).toBe('true');
+  expect(browser.querySelector('[data-os-file-drop-overlay]')?.textContent).toContain('释放以导入本地素材');
+
+  fireEvent.drop(browser, { dataTransfer: externalTransfer });
+  expect(browser.getAttribute('data-os-file-drop-active')).toBeNull();
+  expect(onImportPaths).toHaveBeenCalledExactlyOnceWith(['C:/Clips/highlight.mp4', 'C:/Clips/music.wav']);
+});
+
 function storyTrack(clips: TimelineClip[]): TimelineTrack {
   return {
     id: 'story', name: 'Story', kind: 'video', order: 0,

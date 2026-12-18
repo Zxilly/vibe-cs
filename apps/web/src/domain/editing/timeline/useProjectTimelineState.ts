@@ -1,4 +1,4 @@
-import { useTimelineEvents } from '../../../data/match';
+import { useMatchAnalyses, useTimelineEvents } from '../../../data/match';
 import { timelineCombatMarkers } from './combatMarkers';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
@@ -246,7 +246,8 @@ export function useProjectTimelineState({
     clip.capture_intent ? [clip.capture_intent.demo_id] : []
   ))], [capturedClips]);
   const { data: events, pending: eventsPending } = useTimelineEvents(demoIds);
-  const combatMarkers = useMemo(() => timelineCombatMarkers(capturedClips, events), [capturedClips, events]);
+  const analyses = useMatchAnalyses(demoIds);
+  const combatMarkers = useMemo(() => timelineCombatMarkers(capturedClips, events, analyses), [analyses, capturedClips, events]);
   // Automatic fire can supply a point every few pixels. Only snap to decisive events.
   const combatSnaps = useMemo(() => combatMarkers.filter((marker) => marker.kind !== 'shots'), [combatMarkers]);
   const snapPoints = useMemo(() => [

@@ -92,6 +92,7 @@ import type {
   ReplayPayload,
   ReviewMetadataUpdate,
 } from '../shared/desktop/dto';
+import type { AnalysisWorkspace } from '../shared/desktop/viewModels';
 import { useDesktopClient } from './desktopClient';
 import { qk } from './keys';
 import { resolveQueryTuning, type DataQueryTuning } from './queryTuning';
@@ -109,6 +110,23 @@ export function useTimelineEvents(demoIds: readonly string[]) {
       pending: results.some((result) => result.isPending),
       data: Object.fromEntries<DemoTimelineEvents | undefined>(results.map((result, index) => [demoIds[index]!, result.data])),
     }),
+  });
+}
+
+export function useMatchAnalyses(demoIds: readonly string[]) {
+  const client = useDesktopClient();
+  const canFetch = typeof client.getAnalysis === 'function';
+  return useQueries({
+    queries: demoIds.map((id) => ({
+      queryKey: qk.match.analysis(id),
+      queryFn: ({ signal }: { signal: AbortSignal }) => client.getAnalysis(id, signal),
+      enabled: canFetch,
+      staleTime: Infinity,
+      retry: false,
+    })),
+    combine: (results) => Object.fromEntries<AnalysisWorkspace | undefined>(
+      results.map((result, index) => [demoIds[index]!, result.data]),
+    ),
   });
 }
 

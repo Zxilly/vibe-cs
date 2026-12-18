@@ -175,4 +175,43 @@ describe('source media editing', () => {
       ]);
     }
   });
+
+  it('auto-creates a new unlocked video track and linked audio track in one atomic edit when dropped onto empty space', () => {
+    const videoOnlyDoc: EditingDocument = { ...DOCUMENT, tracks: [STORY] };
+    const plan = planSourceMediaEdit({
+      document: videoOnlyDoc,
+      asset: ASSET,
+      sourcePatch: { video: true, audio: true },
+      tracks: { videoTrack: null, audioTrack: null, embeddedAudio: false },
+      mode: 'overwrite',
+      editTimeSeconds: 2.5,
+      newVideoTrackName: '视频轨道 2',
+      newAudioTrackName: '音频轨道 1',
+      createId: ids(),
+    });
+
+    expect(plan?.operations).toHaveLength(2);
+    expect(plan?.insertedVideoTrackIndex).toBe(1);
+    expect(plan?.insertedAudioTrackIndex).toBe(2);
+    expect(plan?.operations[0]).toMatchObject({
+      op: 'insert_track',
+      index: 1,
+      track: {
+        name: '视频轨道 2',
+        kind: 'video',
+        locked: false,
+        clips: [expect.objectContaining({ name: 'AV source', placement: expect.objectContaining({ start: 2.5, volume: 0 }) })],
+      },
+    });
+    expect(plan?.operations[1]).toMatchObject({
+      op: 'insert_track',
+      index: 2,
+      track: {
+        name: '音频轨道 1',
+        kind: 'audio',
+        locked: false,
+        clips: [expect.objectContaining({ name: 'AV source', placement: expect.objectContaining({ start: 2.5, volume: 1 }) })],
+      },
+    });
+  });
 });

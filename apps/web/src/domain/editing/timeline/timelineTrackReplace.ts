@@ -138,7 +138,7 @@ export function resolveTrackClipReplace({
       };
     }));
   }
-  if (mode === 'volume' || mode === 'transition') {
+  if (mode === 'volume' || mode === 'transition' || mode === 'keyframes') {
     onReplaceClip(replacement);
     return true;
   }

@@ -7,10 +7,13 @@ import {
   clipLocalTimeAtTimeline,
   evaluateClipKeyframeProperty,
   evaluateCubicBezier2D,
+  moveClipKeyframeGroup,
   removeClipKeyframe,
+  removeClipKeyframeGroup,
   setClipPanAtTime,
   setClipTransformAtTime,
   setClipVolumeAtTime,
+  transformAnimationBlockReason,
   upsertClipKeyframe,
   applySegmentBezier,
   applySegmentHandles,
@@ -112,14 +115,45 @@ describe('canonical clip keyframe editing', () => {
     ]);
   });
 
-  it('mirrors the renderer animated-scale and rotation exclusion', () => {
+  it('mirrors the renderer animated-scale and rotation exclusion with explicit block reasons', () => {
     expect(canAnimateTransformProperty(CLIP, 'scale_x')).toBe(true);
-    expect(canAnimateTransformProperty({ ...CLIP, transform: { ...CLIP.transform, rotation: 5 } }, 'scale_x')).toBe(false);
+    expect(transformAnimationBlockReason(CLIP, 'scale_x')).toBeNull();
+    const staticallyRotated = { ...CLIP, transform: { ...CLIP.transform, rotation: 5 } };
+    expect(canAnimateTransformProperty(staticallyRotated, 'scale_x')).toBe(false);
+    expect(transformAnimationBlockReason(staticallyRotated, 'scale_x')).toBe('scale_blocked_by_static_rotation');
     const rotated = upsertClipKeyframe(CLIP, 'rotation', 0, 10, 'rotation', 60);
     expect(canAnimateTransformProperty(rotated, 'scale_y')).toBe(false);
+    expect(transformAnimationBlockReason(rotated, 'scale_y')).toBe('scale_blocked_by_rotation_keyframes');
     const scaled = upsertClipKeyframe(CLIP, 'scale_x', 0, 1.2, 'scale', 60);
     expect(canAnimateTransformProperty(scaled, 'rotation')).toBe(false);
+    expect(transformAnimationBlockReason(scaled, 'rotation')).toBe('rotation_blocked_by_scale_keyframes');
     expect(canAnimateTransformProperty(scaled, 'opacity')).toBe(true);
+  });
+
+  it('moves and removes a grouped frame of clip keyframes cleanly in one edit', () => {
+    const withX = upsertClipKeyframe(CLIP, 'x', 1, 20, 'x-1', 60);
+    const withBoth = upsertClipKeyframe(withX, 'opacity', 1, 0.5, 'op-1', 60);
+    const withLater = upsertClipKeyframe(withBoth, 'x', 3, 80, 'x-3', 60);
+
+    const moved = moveClipKeyframeGroup(withLater, 1, 2.5, 60);
+    expect(moved.keyframes).toEqual([
+      expect.objectContaining({ id: 'op-1', property: 'opacity', time: 2.5, value: 0.5 }),
+      expect.objectContaining({ id: 'x-1', property: 'x', time: 2.5, value: 20 }),
+      expect.objectContaining({ id: 'x-3', property: 'x', time: 3, value: 80 }),
+    ]);
+
+    // Dragging onto an existing keyframe frame overwrites the colliding property cleanly.
+    const overwritten = moveClipKeyframeGroup(moved, 2.5, 3, 60);
+    expect(overwritten.keyframes).toEqual([
+      expect.objectContaining({ id: 'op-1', property: 'opacity', time: 3, value: 0.5 }),
+      expect.objectContaining({ id: 'x-1', property: 'x', time: 3, value: 20 }),
+    ]);
+
+    // Clamps to clip duration bounds and removes whole group cleanly.
+    const clamped = moveClipKeyframeGroup(overwritten, 3, 99, 60);
+    expect(clamped.keyframes.every((keyframe) => keyframe.time === CLIP.placement.duration)).toBe(true);
+    const cleared = removeClipKeyframeGroup(clamped, CLIP.placement.duration, 60);
+    expect(cleared.keyframes).toEqual([]);
   });
 
   it('updates static volume or the current animated volume frame', () => {

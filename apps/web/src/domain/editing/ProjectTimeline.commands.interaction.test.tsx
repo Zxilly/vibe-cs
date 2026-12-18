@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { toast } from '../../design/feedback';
 import type { EditorTransitionKind, TimelineClip } from '../../shared/desktop/dto';
 import { renderPage } from '../../test/renderPage';
+import { PROJECT_MEDIA_DRAG_TYPE } from './mediaDrag';
 import { ProjectTimeline, type ProjectTimelineProps } from './ProjectTimeline';
 
 const CLIP: TimelineClip = {
@@ -380,5 +381,153 @@ describe('Project Timeline command hierarchy', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'wipe' }));
     expect(screen.getByRole('slider', { name: `视频出场转场 ${CLIP.name}` }).getAttribute('aria-valuetext')).toBe('wipe 0.500s');
+  });
+
+  it('drags clip keyframe diamonds with live readout and commits one Human Edit on pointer-up, plus deletes via Delete key', () => {
+    const props = timelineProps();
+    const keyedClip: TimelineClip = {
+      ...CLIP,
+      keyframes: [
+        { id: 'kf-x-1', time: 1, property: 'x', value: 10, interpolation: 'linear', in_tangent: 0, out_tangent: 0 },
+        { id: 'kf-op-1', time: 1, property: 'opacity', value: 0.5, interpolation: 'linear', in_tangent: 0, out_tangent: 0 },
+      ],
+    };
+    const [story] = props.project.document.tracks;
+    renderPage({
+      element: <ProjectTimeline
+        {...props}
+        project={{
+          ...props.project,
+          document: { ...props.project.document, duration_seconds: 10, tracks: [{ ...story!, clips: [keyedClip] }] },
+        }}
+      />,
+      client: {},
+    });
+
+    const diamond = document.querySelector<HTMLElement>('[data-clip-keyframe-time="1"]')!;
+    expect(diamond).not.toBeNull();
+    fireEvent.pointerDown(diamond, { pointerId: 1, button: 0, clientX: 50 });
+    fireEvent.pointerMove(diamond, { pointerId: 1, clientX: 110, shiftKey: true });
+    // Live readout appears while dragging, and ZERO commits happen during pointer-move.
+    expect(document.querySelector('[data-timeline-keyframe-drag-readout]')).not.toBeNull();
+    expect(props.editing.onReplaceClip).not.toHaveBeenCalled();
+
+    fireEvent.pointerUp(diamond, { pointerId: 1, clientX: 110, shiftKey: true });
+    expect(document.querySelector('[data-timeline-keyframe-drag-readout]')).toBeNull();
+    expect(props.editing.onReplaceClip).toHaveBeenCalledTimes(1);
+    const committed = (props.editing.onReplaceClip as ReturnType<typeof vi.fn>).mock.calls[0]![0] as TimelineClip;
+    expect(committed.keyframes).toHaveLength(2);
+    expect(committed.keyframes[0]!.time).toBeGreaterThan(1);
+    expect(committed.keyframes[1]!.time).toBe(committed.keyframes[0]!.time);
+
+    // Pressing Delete on a focused diamond removes the keyframe group without deleting the clip.
+    fireEvent.keyDown(diamond, { key: 'Delete' });
+    expect(props.editing.onReplaceClip).toHaveBeenCalledTimes(2);
+    const afterDelete = (props.editing.onReplaceClip as ReturnType<typeof vi.fn>).mock.calls[1]![0] as TimelineClip;
+    expect(afterDelete.keyframes).toEqual([]);
+    expect(props.editing.onReplaceTrackClipGroups).not.toHaveBeenCalled();
+  });
+
+  it('auto-creates a matching track when media is dropped onto empty timeline space below existing tracks', () => {
+    const props = timelineProps();
+    renderPage({ element: <ProjectTimeline {...props} />, client: {} });
+    const viewport = screen.getByRole('region', { name: '时间轴内容' });
+    vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+      left: 0, right: 600, top: 0, bottom: 300, width: 600, height: 300, x: 0, y: 0, toJSON: () => ({}),
+    });
+    const emptyZone = document.querySelector<HTMLElement>('[data-timeline-empty-drop-zone]')!;
+    expect(emptyZone).not.toBeNull();
+
+    const payload = JSON.stringify({ assetId: 'asset-new', kind: 'audio', durationSeconds: 4 });
+    const dataTransfer = {
+      types: [PROJECT_MEDIA_DRAG_TYPE],
+      dropEffect: 'none',
+      getData: (format: string) => (format === PROJECT_MEDIA_DRAG_TYPE ? payload : ''),
+    };
+    const dragEvent = (type: 'dragover' | 'drop') => {
+      const event = new MouseEvent(type, { bubbles: true, cancelable: true, clientX: 350 });
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      return event;
+    };
+    fireEvent(emptyZone, dragEvent('dragover'));
+    expect(emptyZone.getAttribute('data-timeline-empty-drop-active')).toBe('true');
+    expect(screen.getByLabelText('新建音频轨道落点')).toBeTruthy();
+
+    fireEvent(emptyZone, dragEvent('drop'));
+    expect(emptyZone.getAttribute('data-timeline-empty-drop-active')).toBeNull();
+    expect(props.editing.onDropMediaAsset).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      assetId: 'asset-new',
+      trackId: null,
+      mode: 'overwrite',
+    }));
+  });
+
+  it('renders headshot, multi-kill, weapon, and player matchup metadata on combat markers', async () => {
+    const props = timelineProps(true);
+    const track = props.project.document.tracks[0]!;
+    const clip: TimelineClip = {
+      ...CLIP,
+      capture_intent: {
+        demo_id: 'match-rich',
+        player_id: 'p-niko',
+        start_tick: 100,
+        end_tick: 2100,
+        pre_roll_seconds: 0,
+        post_roll_seconds: 0,
+        highlight_id: null,
+        victim_pov: false,
+        camera_keys: [],
+        camera_style: 'pov',
+        presentation: null,
+      },
+    };
+    const project = {
+      ...props.project,
+      document: { ...props.project.document, duration_seconds: 10, tracks: [{ ...track, clips: [clip] }] },
+    };
+    const getTimelineEvents = vi.fn().mockResolvedValue({
+      tick_rate: 100,
+      players: { 'p-niko': { shots: [1400], kills: [1400, 1600], deaths: [] } },
+    });
+    const getAnalysis = vi.fn().mockResolvedValue({
+      players: [
+        { id: 'p-niko', name: 'NiKo' },
+        { id: 'p-fallen', name: 'FalleN' },
+        { id: 'p-yuurih', name: 'yuurih' },
+      ],
+      rounds: [{
+        number: 1,
+        start_tick: 100,
+        end_tick: 2100,
+        winner: 'CT',
+        reason: 'elimination',
+        team_a_score: 1,
+        team_b_score: 0,
+        events: [
+          {
+            id: 'k1', tick: 1400, seconds: 14, kind: 'kill',
+            actor: 'p-niko', target: 'p-fallen', weapon: 'ak47',
+            headshot: true, penetrated: false, position: null, detail: {},
+          },
+          {
+            id: 'k2', tick: 1600, seconds: 16, kind: 'kill',
+            actor: 'p-niko', target: 'p-yuurih', weapon: 'deagle',
+            headshot: false, penetrated: true, position: null, detail: {},
+          },
+        ],
+      }],
+    });
+    renderPage({
+      element: <ProjectTimeline {...props} project={project} />,
+      client: { getTimelineEvents, getAnalysis },
+    });
+
+    const firstKill = await screen.findByRole('button', { name: /击杀 · 1K · 爆头 · AK-47 · NiKo → FalleN .*Tick 1400/u });
+    expect(firstKill.getAttribute('data-combat-headshot')).toBe('true');
+    expect(firstKill.getAttribute('data-combat-weapon')).toBe('AK-47');
+
+    const secondKill = await screen.findByRole('button', { name: /击杀 · 2K · 穿墙 · Desert Eagle · NiKo → yuurih .*Tick 1600/u });
+    expect(secondKill.getAttribute('data-combat-multikill')).toBe('2K');
+    expect(secondKill.getAttribute('data-combat-weapon')).toBe('Desert Eagle');
   });
 });

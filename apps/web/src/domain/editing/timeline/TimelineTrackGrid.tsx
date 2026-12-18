@@ -1,8 +1,10 @@
 import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
+import { Plus } from 'lucide-react';
 import type { DragEvent as ReactDragEvent, MutableRefObject, PointerEvent as ReactPointerEvent, RefObject } from 'react';
 
 import { cn } from '../../../design/primitives';
-import type { TimeScale } from '../../../design/timeline/timeScale';
+import { formatMillisecondTimecode, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
 import type {
   EditingDocument,
   EditorMarker,
@@ -130,6 +132,8 @@ export interface TimelineTrackGridProps {
   readonly onPreviewMediaDrop: (event: ReactDragEvent<HTMLElement>, track: RenderedTrack) => void;
   readonly onClearMediaDropPreview: () => void;
   readonly onCommitMediaDrop: (event: ReactDragEvent<HTMLElement>, track: RenderedTrack) => void;
+  readonly onPreviewEmptyAreaMediaDrop: (event: ReactDragEvent<HTMLElement>) => void;
+  readonly onCommitEmptyAreaMediaDrop: (event: ReactDragEvent<HTMLElement>) => void;
   readonly onSelectMarker: (markerId: string) => void;
   readonly onEditMarker: (marker: EditorMarker) => void;
   readonly onReplaceMarkers: (markers: readonly EditorMarker[]) => void;
@@ -215,6 +219,8 @@ export function TimelineTrackGrid({
   onPreviewMediaDrop,
   onClearMediaDropPreview,
   onCommitMediaDrop,
+  onPreviewEmptyAreaMediaDrop,
+  onCommitEmptyAreaMediaDrop,
   onSelectMarker,
   onEditMarker,
   onReplaceMarkers,
@@ -227,11 +233,12 @@ export function TimelineTrackGrid({
     ...(document.markers.length ? ['28px'] : []),
     ...(combatMarkers.length ? [compactRows ? '41px' : '48px'] : eventClips.length ? ['28px'] : []),
   ].join(' ');
+  const emptyAreaDropPreview = mediaDropPreview?.trackId === null ? mediaDropPreview : null;
   return (
     <div
       ref={viewportRef}
       className={cn(
-        'timeline-viewport min-h-0 flex-1 overscroll-contain overflow-y-auto',
+        'timeline-viewport flex min-h-0 flex-1 flex-col overscroll-contain overflow-y-auto',
         contentWidth <= viewportWidth + 0.5 ? 'overflow-x-hidden' : 'overflow-x-auto',
       )}
       role="region"
@@ -248,7 +255,7 @@ export function TimelineTrackGrid({
       }}
     >
       <div
-        className={cn('relative grid min-h-full content-start', !compactRows && 'pt-1', editTool === 'hand' && 'cursor-grab active:cursor-grabbing', editTool === 'zoom' && 'cursor-zoom-in')}
+        className={cn('relative grid flex-none content-start', !compactRows && 'pt-1', editTool === 'hand' && 'cursor-grab active:cursor-grabbing', editTool === 'zoom' && 'cursor-zoom-in')}
         role="group"
         aria-label={t`时间轴轨道网格`}
         style={{ minWidth: `calc(var(--w-track-head) + ${contentWidth}px)`, gridTemplateRows: rowTemplate }}
@@ -415,6 +422,65 @@ export function TimelineTrackGrid({
             aria-label={t`框选范围`}
           />
         )}
+      </div>
+      <div
+        data-timeline-empty-drop-zone
+        data-timeline-empty-drop-active={emptyAreaDropPreview !== null ? 'true' : undefined}
+        aria-label={t`拖放素材新建轨道区域`}
+        style={{ minWidth: `calc(var(--w-track-head) + ${contentWidth}px)` }}
+        className={cn(
+          'relative grid min-h-9 flex-1 grid-cols-[var(--w-track-head)_minmax(0,1fr)] transition-colors',
+          emptyAreaDropPreview !== null && 'bg-accent-100/45',
+        )}
+        onDragOver={onPreviewEmptyAreaMediaDrop}
+        onDragLeave={(event) => {
+          if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+          if (emptyAreaDropPreview !== null) onClearMediaDropPreview();
+          onSnapGuideChange(null);
+        }}
+        onDrop={onCommitEmptyAreaMediaDrop}
+      >
+        <div
+          className={cn(
+            'sticky left-0 z-30 flex items-center gap-1.5 border-r border-divider px-2 text-xs',
+            emptyAreaDropPreview !== null
+              ? 'bg-accent-100/80 font-medium text-accent-800'
+              : 'bg-surface-chrome/40 text-neutral-400',
+          )}
+        >
+          <Plus className="size-3.5 shrink-0" aria-hidden="true" />
+          <span className="truncate">
+            {emptyAreaDropPreview === null
+              ? <Trans>拖放新建轨道</Trans>
+              : emptyAreaDropPreview.kind === 'audio'
+                ? <Trans>新建音频轨道</Trans>
+                : <Trans>新建视频轨道</Trans>}
+          </span>
+        </div>
+        <div className="relative min-h-9 overflow-hidden" style={{ width: contentWidth }}>
+          {emptyAreaDropPreview === null ? (
+            readOnly ? null : (
+              <div className="pointer-events-none flex h-full min-h-9 items-center px-3">
+                <span className="rounded-sm border border-dashed border-divider/80 px-2 py-0.5 text-xs text-neutral-400">
+                  <Trans>将素材拖放到此处自动新建轨道</Trans>
+                </span>
+              </div>
+            )
+          ) : (
+            <div
+              className="pointer-events-none absolute inset-y-1 z-30 min-w-2 rounded-sm border-2 border-dashed border-accent-500 bg-accent-100/85"
+              style={{
+                left: timeToPx(scale, emptyAreaDropPreview.timeSeconds),
+                width: Math.max(8, timeToPx(scale, emptyAreaDropPreview.durationSeconds)),
+              }}
+              aria-label={emptyAreaDropPreview.kind === 'audio' ? t`新建音频轨道落点` : t`新建视频轨道落点`}
+            >
+              <span className="absolute left-1 top-1 whitespace-nowrap rounded-sm bg-accent-600 px-1.5 py-0.5 text-xs text-bg">
+                {emptyAreaDropPreview.kind === 'audio' ? t`新建音频轨道` : t`新建视频轨道`} · {formatMillisecondTimecode(emptyAreaDropPreview.durationSeconds)}
+              </span>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

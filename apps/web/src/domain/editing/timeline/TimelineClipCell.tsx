@@ -1,6 +1,6 @@
 import { useCameraEditor } from '../CameraEditor';
 import { t } from '@lingui/core/macro';
-import { memo, useMemo } from 'react';
+import { memo, useMemo, useState } from 'react';
 import type { RefObject } from 'react';
 
 import { cn } from '../../../design/primitives';
@@ -22,6 +22,8 @@ import {
   TimelineClipStatusBadges,
   TimelineClipTrimHandles,
   TimelineDerivedAudioClipCell,
+  TimelineKeyframeDragReadout,
+  type TimelineKeyframeDragState,
 } from './TimelineClipCellOverlays';
 import { TimelineClipChangeOverlay } from './TimelineReviewOverlays';
 import { TimelineSpeedBand } from './TimelineSpeedBand';
@@ -157,6 +159,8 @@ export const TimelineClipCell = memo(function TimelineClipCell({
     state: timelineClipMaterialState(clip, deliveryState),
   };
   const enabledEffectCount = clip.effects.filter((effect) => effect.enabled).length;
+  const [selectedKeyframeTime, setSelectedKeyframeTime] = useState<number | null>(null);
+  const [keyframeDrag, setKeyframeDrag] = useState<TimelineKeyframeDragState | null>(null);
   const keyframeGroups = useMemo(() => {
     const groups = new Map<number, number>();
     for (const keyframe of clip.keyframes) groups.set(keyframe.time, (groups.get(keyframe.time) ?? 0) + 1);
@@ -260,6 +264,7 @@ export const TimelineClipCell = memo(function TimelineClipCell({
     <>
     {dragFeedback && <TimelineClipDragReadout feedback={dragFeedback} clip={clip} storyClips={storyClips}
       selectedClipIds={selectedClipIds} scale={scale} left={visualLeft} width={visualWidth} />}
+    {keyframeDrag && <TimelineKeyframeDragReadout drag={keyframeDrag} scale={scale} clipLeft={visualLeft} />}
     <button
       type="button"
       className={cn(
@@ -383,7 +388,9 @@ export const TimelineClipCell = memo(function TimelineClipCell({
         visualClip={visualClip}
         kind={kind}
         scale={scale}
+        fps={fps}
         readOnly={readOnly}
+        localTime={localTime}
         outOfSyncFrames={outOfSyncFrames}
         enabledEffectCount={enabledEffectCount}
         slipDelta={slipDelta}
@@ -391,8 +398,19 @@ export const TimelineClipCell = memo(function TimelineClipCell({
         slideDelta={slideDelta}
         displayKeyframes={displaySettings.keyframes}
         keyframeGroups={keyframeGroups}
+        selectedKeyframeTime={selected ? selectedKeyframeTime : null}
+        keyframeDrag={keyframeDrag}
+        snapPoints={snapPoints}
+        snapThresholdSeconds={snapThresholdSeconds}
+        scrollLeftRef={scrollLeftRef}
         clipMarkers={clipMarkers}
         repeatedFrames={repeatedFrames}
+        onSelect={onSelect}
+        onSelectKeyframeTime={setSelectedKeyframeTime}
+        onKeyframeDragChange={setKeyframeDrag}
+        onSnapChange={onSnapChange}
+        onDragAutoScroll={onDragAutoScroll}
+        onReplace={onReplace}
         onRestoreSync={onRestoreSync}
         onSeek={onSeek}
       />

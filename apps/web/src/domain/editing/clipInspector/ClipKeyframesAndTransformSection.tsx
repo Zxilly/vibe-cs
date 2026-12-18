@@ -13,13 +13,14 @@ import type {
 } from '../../../shared/desktop/dto';
 import { CommitInput, type CommitResult } from '../CommitInput';
 import {
-  canAnimateTransformProperty,
   clipKeyframeAtTime,
   evaluateClipKeyframeProperty,
   applySegmentInterpolation,
   removeClipKeyframe,
   setClipPanAtTime,
   setClipVolumeAtTime,
+  transformAnimationBlockReason,
+  type TransformAnimationBlockReason,
   updateClipKeyframeTangent,
   upsertClipKeyframe,
 } from '../keyframeEditing';
@@ -28,6 +29,19 @@ import { keyframePropertyLabel } from './clipInspectorHelpers';
 const KeyframeCurveEditor = lazy(() =>
   import('./KeyframeCurveEditor').then(({ KeyframeCurveEditor }) => ({ default: KeyframeCurveEditor })),
 );
+
+function transformBlockTooltip(reason: TransformAnimationBlockReason | null): string | undefined {
+  switch (reason) {
+    case 'scale_blocked_by_rotation_keyframes':
+      return t`FFmpeg 导出不支持同时启用缩放动画与旋转动画，请先移除旋转关键帧`;
+    case 'scale_blocked_by_static_rotation':
+      return t`FFmpeg 导出不支持在非零旋转角度下启用缩放动画，请先将旋转归零`;
+    case 'rotation_blocked_by_scale_keyframes':
+      return t`FFmpeg 导出不支持同时启用缩放动画与旋转动画，请先移除缩放关键帧`;
+    case null:
+      return undefined;
+  }
+}
 
 export function ClipKeyframesAndTransformSection({
   clip,
@@ -211,7 +225,11 @@ export function ClipKeyframesAndTransformSection({
           {visualProperties.map(({ property, label, step, min, max }) => {
             const propertyKeyframes = clip.keyframes.filter((keyframe) => keyframe.property === property);
             const current = clipKeyframeAtTime(clip, property, localTime, fps);
-            const animationAllowed = canAnimateTransformProperty(clip, property);
+            const blockReason = transformAnimationBlockReason(clip, property);
+            const animationAllowed = blockReason === null;
+            const blockTooltip = transformBlockTooltip(blockReason);
+            const inputBlockedByExport = !animationAllowed && (property === 'rotation' || propertyKeyframes.length > 0);
+            const buttonBlockedByExport = current === null && !animationAllowed;
             const fallback = clip.transform[property];
             const value = evaluateClipKeyframeProperty(clip, property, localTime, fallback);
             return (
@@ -224,7 +242,8 @@ export function ClipKeyframesAndTransformSection({
                   {...(max === undefined ? {} : { max })}
                   mono
                   className="px-2"
-                  disabled={readOnly || (!animationAllowed && (property === 'rotation' || propertyKeyframes.length > 0))}
+                  disabled={readOnly || inputBlockedByExport}
+                  {...(!readOnly && inputBlockedByExport && blockTooltip !== undefined ? { title: blockTooltip } : {})}
                   value={value}
                   onCommit={commitNumber((nextValue) => propertyKeyframes.length === 0
                     ? { ...clip, transform: { ...clip.transform, [property]: nextValue } }
@@ -239,7 +258,10 @@ export function ClipKeyframesAndTransformSection({
                     'size-7 rounded-sm border-divider',
                     current !== null && 'border-accent-300 bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100',
                   )}
-                  disabled={readOnly || (current === null && !animationAllowed)}
+                  disabled={readOnly || buttonBlockedByExport}
+                  {...(!readOnly && buttonBlockedByExport && blockTooltip !== undefined
+                    ? { disabledReason: blockTooltip, title: blockTooltip }
+                    : {})}
                   aria-label={current === null ? t`在播放头添加 ${label} 关键帧` : t`删除播放头的 ${label} 关键帧`}
                   onClick={() => commit(current === null
                     ? upsertClipKeyframe(clip, property, localTime, value, globalThis.crypto.randomUUID(), fps)
@@ -250,8 +272,8 @@ export function ClipKeyframesAndTransformSection({
               </div>
             );
           })}
-          {clip.keyframes.some((keyframe) => ['scale_x', 'scale_y', 'rotation'].includes(keyframe.property))
-            ? <p className="mt-2 text-base text-neutral-500"><Trans>缩放动画与旋转动画不能同时启用。</Trans></p>
+          {visualProperties.some(({ property }) => transformAnimationBlockReason(clip, property) !== null)
+            ? <p className="mt-2 text-xs text-neutral-500"><Trans>FFmpeg 导出不支持将缩放动画与旋转同时用于同一片段。</Trans></p>
             : null}
         </section>
       )}

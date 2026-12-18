@@ -63,22 +63,53 @@ export const TimelineCombatRow = memo(function TimelineCombatRow(props: CombatRo
   );
 });
 
+function combatMarkerTitle(
+  marker: CombatMarker,
+  labels: Readonly<Record<CombatMarker['kind'], string>>,
+): string {
+  const parts: string[] = [labels[marker.kind]];
+  if (marker.multiKillIndex !== null) parts.push(`${marker.multiKillIndex}K`);
+  if (marker.headshot) parts.push(t`爆头`);
+  if (marker.penetrated) parts.push(t`穿墙`);
+  if (marker.weapon !== null) parts.push(marker.weapon);
+  if (marker.playerName !== null && marker.opponentName !== null) {
+    parts.push(marker.kind === 'deaths'
+      ? `${marker.opponentName} → ${marker.playerName}`
+      : `${marker.playerName} → ${marker.opponentName}`);
+  } else if (marker.playerName !== null) {
+    parts.push(marker.playerName);
+  } else {
+    parts.push(marker.name);
+  }
+  parts.push(formatMillisecondTimecode(marker.time));
+  parts.push(`Tick ${marker.tick}`);
+  return parts.join(' · ');
+}
+
 const CombatLane = memo(function CombatLane({ markers, shots, contentWidth, scale, onSelectClip, onSeek }:
   Omit<CombatRowProps, 'fps' | 'playheadSeconds'> & { readonly shots: boolean }) {
   const labels = { kills: t`击杀`, deaths: t`死亡`, shots: t`开火` };
   return (
     <div className={cn('relative overflow-hidden', shots && 'border-t border-divider/50 bg-surface-chrome/40')} style={{ width: contentWidth }}>
       {markers.map((marker, i) => {
-        const { kind, time, tick, clipId } = marker;
+        const { kind, time, tick, clipId, headshot, multiKillIndex, weapon } = marker;
         const x = timeToPx(scale, time);
         const next = markers[i + 1];
         const gap = next ? timeToPx(scale, next.time) - x : contentWidth - x;
-        const title = `${labels[kind]} · ${marker.name} · ${formatMillisecondTimecode(time)} · Tick ${tick}`;
+        const title = combatMarkerTitle(marker, labels);
         const Icon = kind === 'kills' ? Crosshair : Skull;
+        const showMultiKillChip = !shots && multiKillIndex !== null && multiKillIndex >= 2 && gap > 44;
+        const showDetailLabel = !shots && gap > 108;
         return (
           <Button
             variant="ghost" size="xs" key={marker.id} tabIndex={shots ? -1 : 0}
-            title={title} aria-label={title} data-combat-event={kind} data-event-time={time} data-event-tick={tick}
+            title={title} aria-label={title}
+            data-combat-event={kind}
+            data-event-time={time}
+            data-event-tick={tick}
+            data-combat-headshot={headshot ? 'true' : undefined}
+            data-combat-multikill={multiKillIndex !== null ? `${multiKillIndex}K` : undefined}
+            data-combat-weapon={weapon ?? undefined}
             className={cn(
               'group absolute inset-y-0 flex h-full items-center justify-start gap-0 rounded-sm border-0 p-0 hover:z-10 hover:bg-accent-100 focus-visible:z-10 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-accent',
               kind === 'kills' ? 'text-accent-700' : 'text-neutral-600',
@@ -88,8 +119,28 @@ const CombatLane = memo(function CombatLane({ markers, shots, contentWidth, scal
           >
             {shots ? <span className="mx-auto h-3 w-0.5 rounded-full bg-accent-600/70 group-hover:h-5 group-hover:bg-accent" /> : (
               <>
-                <Icon aria-hidden="true" className="size-3.5 shrink-0" />
-                {gap > 96 && <span className="pointer-events-none ml-1 whitespace-nowrap font-mono text-xs">{formatMillisecondTimecode(time)}</span>}
+                <span className="relative inline-flex shrink-0 items-center justify-center">
+                  <Icon aria-hidden="true" className="size-3.5 shrink-0" />
+                  {headshot ? (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        'pointer-events-none absolute -right-0.5 -top-0.5 size-1.5 rounded-full ring-1 ring-bg',
+                        kind === 'kills' ? 'bg-warn' : 'bg-fail-border',
+                      )}
+                    />
+                  ) : null}
+                </span>
+                {showMultiKillChip ? (
+                  <span className="pointer-events-none ml-1 shrink-0 rounded-sm bg-accent-100 px-1 font-mono text-xs font-semibold text-accent-800">
+                    {multiKillIndex}K
+                  </span>
+                ) : null}
+                {showDetailLabel ? (
+                  <span className="pointer-events-none ml-1 whitespace-nowrap font-mono text-xs">
+                    {weapon !== null ? `${weapon} · ${formatMillisecondTimecode(time)}` : formatMillisecondTimecode(time)}
+                  </span>
+                ) : null}
               </>
             )}
           </Button>

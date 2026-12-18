@@ -1,6 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { DragEvent as ReactDragEvent } from 'react';
 import {
   Ellipsis,
   FileVideo2,
@@ -13,10 +14,13 @@ import {
 } from 'lucide-react';
 
 import { Empty } from '../../../design/data';
+import { toast } from '../../../design/feedback';
 import { OverflowMenu, type OverflowMenuItem } from '../../../design/layout';
 import { Button, Input, NativeSelect, Seg, cn } from '../../../design/primitives';
+import { subscribeLocalFileDragDrop } from '../../../shared/desktop/dialog';
 import type { MediaAsset } from '../../../shared/desktop/dto';
 import {
+  hasProjectMediaDrag,
   isStillImageMediaAsset,
   mediaAssetEditDuration,
   projectMediaAssetKind,
@@ -53,6 +57,59 @@ function mediaKindLabel(kind: MediaKindFilter): string {
   }
 }
 
+function isExternalFileDrag(transfer: DataTransfer | null): boolean {
+  if (transfer === null || hasProjectMediaDrag(transfer)) return false;
+  return Array.from(transfer.types).includes('Files');
+}
+
+function decodeFileUriToPath(uri: string): string | null {
+  const trimmed = uri.trim();
+  if (!trimmed.toLocaleLowerCase().startsWith('file://')) return null;
+  try {
+    const parsed = new URL(trimmed);
+    const decoded = decodeURIComponent(parsed.pathname);
+    // Windows file URIs look like file:///C:/path/clip.mp4 -> C:/path/clip.mp4.
+    const normalized = /^\/[A-Za-z]:\//u.test(decoded) ? decoded.slice(1) : decoded;
+    return normalized.trim() === '' ? null : normalized;
+  } catch {
+    return null;
+  }
+}
+
+function extractDroppedFilePaths(transfer: DataTransfer): string[] {
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  const push = (candidate: string | null) => {
+    if (candidate === null) return;
+    const trimmed = candidate.trim();
+    if (trimmed === '' || seen.has(trimmed)) return;
+    seen.add(trimmed);
+    paths.push(trimmed);
+  };
+  for (const file of Array.from(transfer.files)) {
+    const maybePath = (file as File & { readonly path?: unknown }).path;
+    if (typeof maybePath === 'string') push(maybePath);
+  }
+  const uriList = transfer.getData('text/uri-list');
+  if (uriList !== '') {
+    for (const line of uriList.split(/\r?\n/u)) {
+      if (line.trim() === '' || line.startsWith('#')) continue;
+      push(decodeFileUriToPath(line));
+    }
+  }
+  return paths;
+}
+
+function pointInsideElement(element: HTMLElement | null, position: { readonly x: number; readonly y: number }): boolean {
+  if (element === null) return false;
+  const rect = element.getBoundingClientRect();
+  if (rect.width <= 0 || rect.height <= 0) return false;
+  const contains = (x: number, y: number) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+  if (contains(position.x, position.y)) return true;
+  const dpr = window.devicePixelRatio || 1;
+  return dpr !== 1 && contains(position.x / dpr, position.y / dpr);
+}
+
 export function ProjectMediaBrowser({
   query,
   normalizedQuery,
@@ -84,6 +141,7 @@ export function ProjectMediaBrowser({
   onCreateFromDemo,
   onSelectTimelineClip,
   onImport,
+  onImportPaths,
   onInsert,
   onOverwrite,
   onRelink,
@@ -125,6 +183,7 @@ export function ProjectMediaBrowser({
   readonly onSelectTimelineClip: (clipId: string, startSeconds: number) => void;
 
   readonly onImport: () => void;
+  readonly onImportPaths?: ((paths: readonly string[]) => void) | undefined;
   readonly onInsert: (asset: MediaAsset, sourceRange: ProjectSourceRange, sourcePatch: ProjectSourcePatch) => void;
   readonly onOverwrite: (asset: MediaAsset, sourceRange: ProjectSourceRange, sourcePatch: ProjectSourcePatch) => void;
   readonly onRelink: (asset: MediaAsset) => void;
@@ -139,6 +198,76 @@ export function ProjectMediaBrowser({
   const [kindFilter, setKindFilter] = useState<MediaKindFilter>('all');
   const [sortKey, setSortKey] = useState<MediaSortKey>('project');
   const [groupBy, setGroupBy] = useState<MediaGroupBy>('state');
+  const [osDropActive, setOsDropActive] = useState(false);
+  const containerRef = useRef<HTMLElement | null>(null);
+  const dragDepthRef = useRef(0);
+  const onImportPathsRef = useRef(onImportPaths);
+  // oxlint-disable-next-line react/refs -- latest callback ref for native WebView drag-drop listener
+  onImportPathsRef.current = onImportPaths;
+
+  useEffect(() => {
+    if (!importAvailable || importing) return;
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void subscribeLocalFileDragDrop((event) => {
+      if (disposed) return;
+      if (event.type === 'leave') {
+        setOsDropActive(false);
+        return;
+      }
+      const inside = pointInsideElement(containerRef.current, event.position);
+      if (event.type === 'enter' || event.type === 'over') {
+        setOsDropActive(inside);
+        return;
+      }
+      setOsDropActive(false);
+      if (inside && event.paths.length > 0) {
+        onImportPathsRef.current?.(event.paths);
+      }
+    }).then((stop) => {
+      if (disposed) stop();
+      else unlisten = stop;
+    }).catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [importAvailable, importing]);
+
+  const handleOsDragEnter = (event: ReactDragEvent<HTMLElement>) => {
+    if (!isExternalFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    dragDepthRef.current += 1;
+    setOsDropActive(true);
+  };
+
+  const handleOsDragOver = (event: ReactDragEvent<HTMLElement>) => {
+    if (!isExternalFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = importAvailable && !importing ? 'copy' : 'none';
+    if (!osDropActive) setOsDropActive(true);
+  };
+
+  const handleOsDragLeave = (event: ReactDragEvent<HTMLElement>) => {
+    if (!isExternalFileDrag(event.dataTransfer)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setOsDropActive(false);
+  };
+
+  const handleOsDrop = (event: ReactDragEvent<HTMLElement>) => {
+    if (!isExternalFileDrag(event.dataTransfer)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dragDepthRef.current = 0;
+    setOsDropActive(false);
+    if (!importAvailable || importing) return;
+    const paths = extractDroppedFilePaths(event.dataTransfer);
+    if (paths.length > 0) {
+      onImportPaths?.(paths);
+      return;
+    }
+    toast.info(t`无法读取拖入文件的本地路径，请点击「导入」选择文件`);
+  };
   const kindCounts = useMemo(() => mediaKindCounts(filtered), [filtered]);
   const organized = useMemo(() => organizeMediaItems(filtered, kindFilter, sortKey), [filtered, kindFilter, sortKey]);
   const groups = groupBy === 'kind'
@@ -259,9 +388,39 @@ export function ProjectMediaBrowser({
 
   return (
     <section
-      className="@container flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-bg"
+      ref={containerRef}
+      className="@container relative flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-bg"
       aria-label={t`项目素材`}
+      data-os-file-drop-active={osDropActive ? 'true' : undefined}
+      onDragEnter={handleOsDragEnter}
+      onDragOver={handleOsDragOver}
+      onDragLeave={handleOsDragLeave}
+      onDrop={handleOsDrop}
     >
+      {osDropActive ? (
+        <div
+          role="status"
+          data-os-file-drop-overlay
+          className={cn(
+            'pointer-events-none absolute inset-1.5 z-40 flex flex-col items-center justify-center gap-1.5 rounded-md border-2 border-dashed px-4 text-center backdrop-blur-[1px]',
+            importAvailable && !importing
+              ? 'border-accent bg-accent-100/85 text-accent-900'
+              : 'border-neutral-400 bg-surface-chrome/90 text-neutral-600',
+          )}
+        >
+          <FolderInput className={cn('size-6', importAvailable && !importing ? 'text-accent' : 'text-neutral-500')} aria-hidden="true" />
+          <p className="text-xs font-semibold">
+            {!importAvailable
+              ? <Trans>仅桌面端支持拖入本地素材</Trans>
+              : importing
+                ? <Trans>正在导入素材，请稍候…</Trans>
+                : <Trans>释放以导入本地素材</Trans>}
+          </p>
+          {importAvailable && !importing ? (
+            <p className="text-xs text-accent-800"><Trans>支持视频、音频与图片文件</Trans></p>
+          ) : null}
+        </div>
+      ) : null}
       <header data-project-media-toolbar className="min-w-0 flex-none border-b border-divider bg-surface-chrome/40 px-3 py-2">
         <div className="flex min-w-0 items-center gap-1.5">
           <Button

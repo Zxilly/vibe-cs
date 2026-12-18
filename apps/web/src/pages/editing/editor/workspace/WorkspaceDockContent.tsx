@@ -9,9 +9,7 @@ import type { NativeShell } from '../../../../data/nativeShell';
 import { Skeleton } from '../../../../design/data';
 import { toast } from '../../../../design/feedback';
 import { Button } from '../../../../design/primitives';
-import { AudioTrackMixer } from '../../../../domain/editing/AudioTrackMixer';
 import { planAutomateToSequence } from '../../../../domain/editing/automateSequence';
-import { ClipCameraInspection } from '../../../../domain/editing/ClipCameraInspection';
 import { ClipInspector } from '../../../../domain/editing/ClipInspector';
 import { ProjectMediaWorkspace, type ProjectMediaWorkspaceProps } from '../../../../domain/editing/ProjectMediaWorkspace';
 import { ProjectWorkspaceDock, type ProjectWorkspaceDockHandle } from '../../../../domain/editing/ProjectWorkspaceDock';
@@ -21,13 +19,15 @@ import { clipLocalTimeAtSourceTime, clipSourceTimeAtLocalTime } from '../../../.
 import { TimelineProgramMonitor } from '../../../../domain/editing/TimelineProgramMonitor';
 import { deliveryDecisionToolCallId } from '../../../../shared/desktop/deliveryReview';
 import type { Project, ProjectChangeGroup, ProjectDeliveryGate, TimelineClip, TimelineTrack } from '../../../../shared/desktop/dto';
-import { TacticalPreview } from './TacticalPreview';
 import type { WorkspaceQueries } from './useWorkspaceQueries';
 import type { WorkspaceSession } from './useWorkspaceSession';
 import type { WorkspaceActions } from './workspaceActions';
 import { WorkspaceTimelinePanel } from './WorkspaceTimelinePanel';
 
 const AgentPanel = lazy(() => import('../../../../domain/editing/ProjectAgentPanel').then((module) => ({ default: module.AgentPanel })));
+const AudioTrackMixer = lazy(() => import('../../../../domain/editing/AudioTrackMixer').then((module) => ({ default: module.AudioTrackMixer })));
+const ClipCameraInspection = lazy(() => import('../../../../domain/editing/ClipCameraInspection').then((module) => ({ default: module.ClipCameraInspection })));
+const TacticalPreview = lazy(() => import('./TacticalPreview').then((module) => ({ default: module.TacticalPreview })));
 
 export function WorkspaceDockContent({
   current,
@@ -104,6 +104,7 @@ export function WorkspaceDockContent({
         actions.seekTimeline(startSeconds);
       }}
       onImport={() => void actions.importProjectMedia()}
+      onImportPaths={(paths) => void actions.importProjectMediaPaths(paths)}
       onInsert={(asset, sourceRange, sourcePatch) => actions.addMediaAsset(asset, 'insert', undefined, sourceRange, sourcePatch)}
       onOverwrite={(asset, sourceRange, sourcePatch) => actions.addMediaAsset(asset, 'overwrite', undefined, sourceRange, sourcePatch)}
       canReplace={(asset, sourceRange) => actions.replacementClipForAsset(asset, sourceRange) !== null}
@@ -197,11 +198,17 @@ export function WorkspaceDockContent({
   );
 
   const tacticalPanel = (
-    <TacticalPreview
-      selected={transportClip}
-      timelineTimeSeconds={transportTimeSeconds}
-      showHeader={false}
-    />
+    <Suspense fallback={(
+      <div className="p-3" role="status" aria-label={t`加载中`} aria-busy="true">
+        <Skeleton className="h-20" />
+      </div>
+    )}>
+      <TacticalPreview
+        selected={transportClip}
+        timelineTimeSeconds={transportTimeSeconds}
+        showHeader={false}
+      />
+    </Suspense>
   );
 
   const timelinePanel = (
@@ -312,21 +319,27 @@ export function WorkspaceDockContent({
   );
 
   const mixerPanel = (
-    <AudioTrackMixer
-      tracks={current.document.tracks}
-      storyTrackId={current.document.story_track_id}
-      timelineTimeSeconds={transportTimeSeconds}
-      durationSeconds={current.document.duration_seconds}
-      fps={current.document.fps}
-      playing={session.playing}
-      readOnly={readOnly}
-      showHeader={false}
-      onReplaceTrack={(track) => actions.mutate(
-        `混音轨 ${track.name}`,
-        { kind: 'track', track_id: track.id },
-        [{ op: 'replace_track', track_id: track.id, track }],
-      )}
-    />
+    <Suspense fallback={(
+      <div className="p-3" role="status" aria-label={t`加载中`} aria-busy="true">
+        <Skeleton className="h-20" />
+      </div>
+    )}>
+      <AudioTrackMixer
+        tracks={current.document.tracks}
+        storyTrackId={current.document.story_track_id}
+        timelineTimeSeconds={transportTimeSeconds}
+        durationSeconds={current.document.duration_seconds}
+        fps={current.document.fps}
+        playing={session.playing}
+        readOnly={readOnly}
+        showHeader={false}
+        onReplaceTrack={(track) => actions.mutate(
+          `混音轨 ${track.name}`,
+          { kind: 'track', track_id: track.id },
+          [{ op: 'replace_track', track_id: track.id, track }],
+        )}
+      />
+    </Suspense>
   );
 
   const replaceClip = (clip: TimelineClip) => {
@@ -351,17 +364,21 @@ export function WorkspaceDockContent({
             <Trans>检查镜头</Trans>
           </Button>
         ) : (
+          <Suspense fallback={(
+            <div className="mt-3 border-t border-divider pt-3" role="status" aria-label={t`加载中`} aria-busy="true">
+              <Skeleton className="h-12" />
+            </div>
+          )}>
             <ClipCameraInspection
               projectId={current.id}
               revision={current.revision}
               clipId={selected.clip.id}
               sourceTimeSeconds={clipSourceTimeAtLocalTime(selected.clip, transportTimeSeconds - selected.clip.placement.start)}
-              playing={session.playing}
-              seekRevision={session.seekRevision}
-              sourceRange={{ start: selected.clip.placement.source_in, end: selected.clip.placement.source_out }}
               onSourceTimeChange={(seconds) => actions.seekTimeline(selected.clip.placement.start + clipLocalTimeAtSourceTime(selected.clip, seconds))}
+              onFocusProgramMonitor={() => workspaceDock.current?.showPanel('program')}
             />
-          )}
+          </Suspense>
+        )}
         selected={selected}
         readOnly={readOnly || selected?.track.locked === true}
         timelineTimeSeconds={transportTimeSeconds}

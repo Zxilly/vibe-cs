@@ -1,10 +1,13 @@
 import { t } from '@lingui/core/macro';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef } from 'react';
+import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 
 import { cn } from '../../../design/primitives';
-import { formatMillisecondTimecode, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
+import { formatMillisecondTimecode, pxToTime, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
 import type { EditorMarker, TimelineClip } from '../../../shared/desktop/dto';
+import { moveClipKeyframeGroup, removeClipKeyframeGroup } from '../keyframeEditing';
 import type { TimelineClipCompactLabel } from '../timelineClipLabel';
+import { resolveTimelineSnap, snapTimeToFrame } from '../timelineInteraction';
 import { resolveTimelineMaterial } from '../timelineMaterial';
 import type { TimelineEditTool } from '../TimelineToolStrip';
 import { formatSignedTimelineDelta } from './helpers';
@@ -18,8 +21,16 @@ import type {
   SelectedTimelineTransition,
   TimelineClipReplaceMode,
   TimelineDisplaySettings,
+  TimelineSnapPoint,
 } from './types';
 import type { ClipDragMode } from './useClipCellGesture';
+
+export interface TimelineKeyframeDragState {
+  readonly originTime: number;
+  readonly previewTime: number;
+  readonly snapTime: number | null;
+  readonly propertyCount: number;
+}
 
 export function TimelineDerivedAudioClipCell({
   clip,
@@ -124,12 +135,47 @@ export function TimelineDerivedAudioClipCell({
   );
 }
 
+export function TimelineKeyframeDragReadout({
+  drag,
+  scale,
+  clipLeft,
+}: {
+  readonly drag: TimelineKeyframeDragState;
+  readonly scale: TimeScale;
+  readonly clipLeft: number;
+}) {
+  const time = formatMillisecondTimecode(drag.previewTime);
+  const delta = formatSignedTimelineDelta(drag.previewTime - drag.originTime);
+  const snapped = drag.snapTime !== null;
+  const anchorPx = clipLeft + timeToPx(scale, drag.previewTime);
+  const summary = [
+    t`关键帧 ${time} ${delta}`,
+    snapped ? t`已吸附` : null,
+  ].filter((part) => part !== null).join(' · ');
+  return (
+    <span
+      role="status"
+      data-timeline-keyframe-drag-readout
+      aria-label={summary}
+      style={{ left: `clamp(0px, ${anchorPx}px - 88px, 100% - 210px)` }}
+      className="pointer-events-none absolute top-1 z-50 flex items-center gap-1.5 whitespace-nowrap rounded-md border border-media-divider bg-media/95 px-2 py-0.5 font-mono text-xs text-on-media shadow-sm"
+    >
+      <span className="font-sans">{t`关键帧`}</span>
+      <span>{time}</span>
+      <strong className="text-accent-200">{delta}</strong>
+      {snapped ? <span className="rounded-sm border border-accent-200 px-1 font-sans text-accent-200">{t`吸附`}</span> : null}
+    </span>
+  );
+}
+
 export function TimelineClipStatusBadges({
   clip,
   visualClip,
   kind,
   scale,
+  fps,
   readOnly,
+  localTime,
   outOfSyncFrames,
   enabledEffectCount,
   slipDelta,
@@ -137,8 +183,19 @@ export function TimelineClipStatusBadges({
   slideDelta,
   displayKeyframes,
   keyframeGroups,
+  selectedKeyframeTime,
+  keyframeDrag,
+  snapPoints,
+  snapThresholdSeconds,
+  scrollLeftRef,
   clipMarkers,
   repeatedFrames,
+  onSelect,
+  onSelectKeyframeTime,
+  onKeyframeDragChange,
+  onSnapChange,
+  onDragAutoScroll,
+  onReplace,
   onRestoreSync,
   onSeek,
 }: {
@@ -146,7 +203,9 @@ export function TimelineClipStatusBadges({
   readonly visualClip: TimelineClip;
   readonly kind: RenderedTrack['kind'];
   readonly scale: TimeScale;
+  readonly fps: number;
   readonly readOnly: boolean;
+  readonly localTime: number;
   readonly outOfSyncFrames: number;
   readonly enabledEffectCount: number;
   readonly slipDelta: number;
@@ -154,11 +213,176 @@ export function TimelineClipStatusBadges({
   readonly slideDelta: number;
   readonly displayKeyframes: boolean;
   readonly keyframeGroups: readonly { readonly timeSeconds: number; readonly propertyCount: number }[];
+  readonly selectedKeyframeTime: number | null;
+  readonly keyframeDrag: TimelineKeyframeDragState | null;
+  readonly snapPoints: readonly TimelineSnapPoint[];
+  readonly snapThresholdSeconds: number;
+  readonly scrollLeftRef: RefObject<number>;
   readonly clipMarkers: readonly { readonly marker: EditorMarker; readonly start: number; readonly duration: number }[];
   readonly repeatedFrames: boolean;
+  readonly onSelect: (additive: boolean, range: boolean) => void;
+  readonly onSelectKeyframeTime: (timeSeconds: number | null) => void;
+  readonly onKeyframeDragChange: (drag: TimelineKeyframeDragState | null) => void;
+  readonly onSnapChange: (time: number | null) => void;
+  readonly onDragAutoScroll: (clientX: number | null, onScroll?: (scrollLeft: number) => void) => void;
+  readonly onReplace: (clip: TimelineClip, mode: TimelineClipReplaceMode) => boolean;
   readonly onRestoreSync: () => void;
   readonly onSeek: (seconds: number) => void;
 }) {
+  const dragRef = useRef<{
+    readonly pointerId: number;
+    readonly startClientX: number;
+    readonly startScrollLeft: number;
+    readonly originTime: number;
+    readonly propertyCount: number;
+    lastClientX: number;
+    shiftKey: boolean;
+    moved: boolean;
+    previewTime: number;
+    snapTime: number | null;
+  } | null>(null);
+  const handledPointerClickRef = useRef(false);
+  const cleanupListenersRef = useRef<(() => void) | null>(null);
+
+  const detachDragListeners = () => {
+    const cleanup = cleanupListenersRef.current;
+    cleanupListenersRef.current = null;
+    cleanup?.();
+  };
+
+  useEffect(() => () => {
+    detachDragListeners();
+  }, []);
+
+  const computeDraggedKeyframeTime = (
+    active: NonNullable<typeof dragRef.current>,
+    clientX: number,
+    currentScrollLeft: number,
+    shiftKey: boolean,
+  ) => {
+    const deltaPx = clientX - active.startClientX + currentScrollLeft - active.startScrollLeft;
+    if (Math.abs(deltaPx) > 3) active.moved = true;
+    const rawTimelineTime = clip.placement.start + active.originTime + pxToTime(scale, deltaPx);
+    const otherKeyframeTimes = keyframeGroups
+      .filter((group) => Math.abs(group.timeSeconds - active.originTime) > 1e-6)
+      .map((group) => clip.placement.start + group.timeSeconds);
+    const candidateSnapTimes = [
+      ...snapPoints.map((point) => point.time),
+      ...otherKeyframeTimes,
+    ];
+    const snap = shiftKey
+      ? { anchorTime: rawTimelineTime, snapTime: null }
+      : resolveTimelineSnap(rawTimelineTime, [0], candidateSnapTimes, snapThresholdSeconds);
+    const localTarget = snapTimeToFrame(
+      Math.min(clip.placement.duration, Math.max(0, snap.anchorTime - clip.placement.start)),
+      fps,
+    );
+    const clampedSnapTime = snap.snapTime !== null
+      && Math.abs(snap.snapTime - (clip.placement.start + localTarget)) <= Math.max(snapThresholdSeconds, 1 / Math.max(1, fps))
+      ? snap.snapTime
+      : null;
+    active.previewTime = localTarget;
+    active.snapTime = clampedSnapTime;
+    onSnapChange(clampedSnapTime);
+    onKeyframeDragChange({
+      originTime: active.originTime,
+      previewTime: localTarget,
+      snapTime: clampedSnapTime,
+      propertyCount: active.propertyCount,
+    });
+  };
+
+  const cancelKeyframeDrag = () => {
+    dragRef.current = null;
+    detachDragListeners();
+    onDragAutoScroll(null);
+    onSnapChange(null);
+    onKeyframeDragChange(null);
+  };
+
+  const finishKeyframeDrag = () => {
+    const active = dragRef.current;
+    if (active === null) return;
+    dragRef.current = null;
+    detachDragListeners();
+    onDragAutoScroll(null);
+    onSnapChange(null);
+    onKeyframeDragChange(null);
+    handledPointerClickRef.current = true;
+    if (!active.moved) {
+      onSelect(false, false);
+      onSelectKeyframeTime(active.originTime);
+      onSeek(clip.placement.start + active.originTime);
+      return;
+    }
+    const nextClip = moveClipKeyframeGroup(clip, active.originTime, active.previewTime, fps);
+    if (nextClip !== clip) {
+      onReplace(nextClip, 'keyframes');
+    }
+    onSelect(false, false);
+    onSelectKeyframeTime(active.previewTime);
+    onSeek(clip.placement.start + active.previewTime);
+  };
+
+  const beginKeyframeDrag = (
+    event: ReactPointerEvent<HTMLElement>,
+    originTime: number,
+    propertyCount: number,
+  ) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (readOnly) {
+      handledPointerClickRef.current = true;
+      onSelect(false, false);
+      onSelectKeyframeTime(originTime);
+      onSeek(clip.placement.start + originTime);
+      return;
+    }
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    dragRef.current = {
+      pointerId: event.pointerId,
+      startClientX: event.clientX,
+      startScrollLeft: scrollLeftRef.current ?? 0,
+      originTime,
+      propertyCount,
+      lastClientX: event.clientX,
+      shiftKey: event.shiftKey,
+      moved: false,
+      previewTime: originTime,
+      snapTime: null,
+    };
+    onSelect(false, false);
+    onSelectKeyframeTime(originTime);
+    onDragAutoScroll(event.clientX, (nextScrollLeft) => {
+      const active = dragRef.current;
+      if (active !== null) {
+        computeDraggedKeyframeTime(active, active.lastClientX, nextScrollLeft, active.shiftKey);
+      }
+    });
+    detachDragListeners();
+    const onEscape = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape' || dragRef.current === null) return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      cancelKeyframeDrag();
+    };
+    const onBlur = () => {
+      if (dragRef.current !== null) cancelKeyframeDrag();
+    };
+    const onWindowMouseUp = () => finishKeyframeDrag();
+    window.addEventListener('keydown', onEscape, true);
+    window.addEventListener('blur', onBlur);
+    window.addEventListener('mouseup', onWindowMouseUp, { once: true });
+    cleanupListenersRef.current = () => {
+      window.removeEventListener('keydown', onEscape, true);
+      window.removeEventListener('blur', onBlur);
+      window.removeEventListener('mouseup', onWindowMouseUp);
+    };
+  };
+
+  const frameTolerance = 0.5 / Math.max(1, fps);
+
   return (
     <>
       {outOfSyncFrames === 0 ? null : (
@@ -206,31 +430,109 @@ export function TimelineClipStatusBadges({
           {formatSignedTimelineDelta(slideDelta)} · {formatMillisecondTimecode(visualClip.placement.start)}
         </span>
       )}
-      {displayKeyframes ? keyframeGroups.map(({ timeSeconds, propertyCount }) => (
-        <span
-          key={`keyframe:${timeSeconds}`}
-          role="button"
-          tabIndex={0}
-          className="absolute bottom-1 z-40 size-2 -translate-x-1/2 rotate-45 border border-accent-700 bg-accent-100 outline-none focus-visible:ring-1 focus-visible:ring-accent-500"
-          style={{ left: timeToPx(scale, timeSeconds) }}
-          aria-label={t`关键帧 ${formatMillisecondTimecode(timeSeconds)} ${propertyCount} 个属性`}
-          onPointerDown={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-          }}
-          onClick={(event) => {
-            event.preventDefault();
-            event.stopPropagation();
-            onSeek(clip.placement.start + timeSeconds);
-          }}
-          onKeyDown={(event) => {
-            if (event.key !== 'Enter' && event.key !== ' ') return;
-            event.preventDefault();
-            event.stopPropagation();
-            onSeek(clip.placement.start + timeSeconds);
-          }}
-        />
-      )) : null}
+      {displayKeyframes ? keyframeGroups.map(({ timeSeconds, propertyCount }) => {
+        const draggingThis = keyframeDrag !== null && Math.abs(keyframeDrag.originTime - timeSeconds) <= 1e-6;
+        const displayedTime = draggingThis ? keyframeDrag.previewTime : timeSeconds;
+        const isSelected = draggingThis
+          || (selectedKeyframeTime !== null && Math.abs(selectedKeyframeTime - timeSeconds) <= frameTolerance);
+        const atPlayhead = Math.abs(localTime - displayedTime) <= frameTolerance;
+        return (
+          <span
+            key={`keyframe:${timeSeconds}`}
+            role="button"
+            tabIndex={0}
+            data-clip-keyframe-time={displayedTime}
+            data-clip-keyframe-selected={isSelected ? 'true' : undefined}
+            aria-pressed={isSelected}
+            className={cn(
+              'absolute bottom-1 z-40 size-2.5 -translate-x-1/2 rotate-45 touch-none border outline-none transition-transform focus-visible:ring-1 focus-visible:ring-accent-500',
+              readOnly ? 'cursor-pointer' : 'cursor-ew-resize',
+              draggingThis || isSelected
+                ? 'scale-125 border-accent-700 bg-accent ring-1 ring-accent/40'
+                : atPlayhead
+                  ? 'border-accent-700 bg-accent-200 hover:scale-125'
+                  : 'border-accent-700 bg-accent-100 hover:scale-125 hover:bg-accent-200',
+            )}
+            style={{ left: timeToPx(scale, displayedTime) }}
+            aria-label={t`关键帧 ${formatMillisecondTimecode(displayedTime)} ${propertyCount} 个属性`}
+            title={readOnly
+              ? t`关键帧 ${formatMillisecondTimecode(displayedTime)} · ${propertyCount} 个属性`
+              : t`关键帧 ${formatMillisecondTimecode(displayedTime)} · ${propertyCount} 个属性 · 拖动调整时间，Delete 删除`}
+            onPointerDown={(event) => beginKeyframeDrag(event, timeSeconds, propertyCount)}
+            onPointerMove={(event) => {
+              const active = dragRef.current;
+              if (active === null || active.pointerId !== event.pointerId) return;
+              event.preventDefault();
+              event.stopPropagation();
+              active.lastClientX = event.clientX;
+              active.shiftKey = event.shiftKey;
+              onDragAutoScroll(event.clientX);
+              computeDraggedKeyframeTime(active, event.clientX, scrollLeftRef.current ?? 0, event.shiftKey);
+            }}
+            onPointerUp={(event) => {
+              const active = dragRef.current;
+              if (active === null || active.pointerId !== event.pointerId) return;
+              event.preventDefault();
+              event.stopPropagation();
+              finishKeyframeDrag();
+              event.currentTarget.releasePointerCapture?.(event.pointerId);
+            }}
+            onPointerCancel={(event) => {
+              if (dragRef.current?.pointerId !== event.pointerId) return;
+              event.preventDefault();
+              event.stopPropagation();
+              cancelKeyframeDrag();
+            }}
+            onClick={(event) => {
+              event.preventDefault();
+              event.stopPropagation();
+              if (handledPointerClickRef.current) {
+                handledPointerClickRef.current = false;
+                return;
+              }
+              onSelect(false, false);
+              onSelectKeyframeTime(timeSeconds);
+              onSeek(clip.placement.start + timeSeconds);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                event.stopPropagation();
+                onSelect(false, false);
+                onSelectKeyframeTime(timeSeconds);
+                onSeek(clip.placement.start + timeSeconds);
+                return;
+              }
+              if (readOnly) return;
+              if (event.key === 'Delete' || event.key === 'Backspace') {
+                event.preventDefault();
+                event.stopPropagation();
+                const nextClip = removeClipKeyframeGroup(clip, timeSeconds, fps);
+                if (nextClip !== clip) {
+                  onSelectKeyframeTime(null);
+                  onReplace(nextClip, 'keyframes');
+                }
+                return;
+              }
+              if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+                event.preventDefault();
+                event.stopPropagation();
+                const step = (event.key === 'ArrowRight' ? 1 : -1) * (event.shiftKey ? 5 : 1) / Math.max(1, fps);
+                const target = snapTimeToFrame(
+                  Math.min(clip.placement.duration, Math.max(0, timeSeconds + step)),
+                  fps,
+                );
+                const nextClip = moveClipKeyframeGroup(clip, timeSeconds, target, fps);
+                if (nextClip !== clip) {
+                  onSelectKeyframeTime(target);
+                  onReplace(nextClip, 'keyframes');
+                  onSeek(clip.placement.start + target);
+                }
+              }
+            }}
+          />
+        );
+      }) : null}
       {clipMarkers.map(({ marker, start, duration }) => (
         <span
           key={`source-marker:${marker.id}`}

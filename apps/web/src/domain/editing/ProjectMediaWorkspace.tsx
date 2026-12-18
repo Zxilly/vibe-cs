@@ -60,6 +60,7 @@ export function ProjectMediaWorkspace({
   onCreateFromDemo,
   onSelectTimelineClip,
   onImport,
+  onImportPaths,
   onInsert,
   onOverwrite,
   canReplace,
@@ -296,6 +297,7 @@ export function ProjectMediaWorkspace({
       onCreateFromDemo={onCreateFromDemo}
       onSelectTimelineClip={onSelectTimelineClip}
       onImport={onImport}
+      onImportPaths={onImportPaths}
       onInsert={onInsert}
       onOverwrite={onOverwrite}
       onRelink={onRelink}

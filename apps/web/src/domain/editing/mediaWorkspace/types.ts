@@ -34,6 +34,7 @@ export interface ProjectMediaWorkspaceProps {
   readonly onSelectTimelineClip: (clipId: string, startSeconds: number) => void;
   /** Not consumed: the media library no longer offers per-clip recording. Remove once the page caller stops passing it. */
   readonly onImport: () => void;
+  readonly onImportPaths?: ((paths: readonly string[]) => void) | undefined;
   readonly onInsert: (asset: MediaAsset, sourceRange: ProjectSourceRange, sourcePatch: ProjectSourcePatch) => void;
   readonly onOverwrite: (asset: MediaAsset, sourceRange: ProjectSourceRange, sourcePatch: ProjectSourcePatch) => void;
   readonly canReplace: (asset: MediaAsset, sourceRange: ProjectSourceRange) => boolean;

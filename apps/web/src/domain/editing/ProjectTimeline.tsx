@@ -370,7 +370,10 @@ export function ProjectTimeline({
           onToggleTrimModeEdit={trackAndMarkerCommands.toggleTrimModeEdit}
           onPreviewMediaDrop={marqueeAndDrop.previewMediaDrop}
           onClearMediaDropPreview={() => marqueeAndDrop.setMediaDropPreview(null)}
-          onCommitMediaDrop={marqueeAndDrop.commitMediaDrop} onSelectMarker={state.setSelectedMarkerId}
+          onCommitMediaDrop={marqueeAndDrop.commitMediaDrop}
+          onPreviewEmptyAreaMediaDrop={marqueeAndDrop.previewEmptyAreaMediaDrop}
+          onCommitEmptyAreaMediaDrop={marqueeAndDrop.commitEmptyAreaMediaDrop}
+          onSelectMarker={state.setSelectedMarkerId}
           onEditMarker={(marker) => { state.setSelectedMarkerId(marker.id); state.setMarkerDraft({ ...marker }); }}
           onReplaceMarkers={onReplaceMarkers}
         />

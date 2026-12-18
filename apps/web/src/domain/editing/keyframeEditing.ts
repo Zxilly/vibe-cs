@@ -63,6 +63,75 @@ export function removeClipKeyframe(
   };
 }
 
+export function moveClipKeyframeGroup(
+  clip: TimelineClip,
+  fromLocalTime: number,
+  toLocalTime: number,
+  fps: number,
+): TimelineClip {
+  const frameTolerance = 0.5 / Math.max(1, fps);
+  const moving = clip.keyframes.filter((keyframe) => Math.abs(keyframe.time - fromLocalTime) <= frameTolerance);
+  if (moving.length === 0) return clip;
+  const targetTime = snapTimeToFrame(
+    Math.min(clip.placement.duration, Math.max(0, toLocalTime)),
+    fps,
+  );
+  if (moving.every((keyframe) => Math.abs(keyframe.time - targetTime) <= 1e-9)) return clip;
+  const movingIds = new Set(moving.map((keyframe) => keyframe.id));
+  const movingProperties = new Set(moving.map((keyframe) => keyframe.property));
+  let metadata = clip.metadata;
+  const overwrittenIds = new Set<string>();
+  for (const keyframe of clip.keyframes) {
+    if (!movingIds.has(keyframe.id)
+      && movingProperties.has(keyframe.property)
+      && Math.abs(keyframe.time - targetTime) <= frameTolerance) {
+      overwrittenIds.add(keyframe.id);
+      metadata = writeStoredBezierHandles(metadata, keyframe.id, null);
+    }
+  }
+  const nextKeyframes = clip.keyframes
+    .filter((keyframe) => !overwrittenIds.has(keyframe.id))
+    .map((keyframe) => (movingIds.has(keyframe.id) ? { ...keyframe, time: targetTime } : keyframe))
+    .toSorted((left, right) => left.time - right.time || left.property.localeCompare(right.property));
+  for (const property of movingProperties) {
+    const before = clip.keyframes
+      .filter((keyframe) => keyframe.property === property)
+      .toSorted((left, right) => left.time - right.time)
+      .map((keyframe) => keyframe.id);
+    const after = nextKeyframes
+      .filter((keyframe) => keyframe.property === property)
+      .map((keyframe) => keyframe.id);
+    const orderChanged = before.length !== after.length || before.some((id, index) => id !== after[index]);
+    if (orderChanged) {
+      for (const id of after) metadata = writeStoredBezierHandles(metadata, id, null);
+    }
+  }
+  return {
+    ...clip,
+    metadata,
+    keyframes: nextKeyframes,
+  };
+}
+
+export function removeClipKeyframeGroup(
+  clip: TimelineClip,
+  localTime: number,
+  fps: number,
+): TimelineClip {
+  const frameTolerance = 0.5 / Math.max(1, fps);
+  const properties = [...new Set(
+    clip.keyframes
+      .filter((keyframe) => Math.abs(keyframe.time - localTime) <= frameTolerance)
+      .map((keyframe) => keyframe.property),
+  )];
+  if (properties.length === 0) return clip;
+  let next = clip;
+  for (const property of properties) {
+    next = removeClipKeyframe(next, property, localTime, fps);
+  }
+  return next;
+}
+
 /**
  * Updates one keyframe tangent and clears any stored 2D Bezier metadata for the
  * affected segment so manual tangent edits immediately take effect in preview.
@@ -143,17 +212,37 @@ export function setClipPanAtTime(
     : { ...clip, placement: { ...clip.placement, pan: constrained } };
 }
 
+export type TransformAnimationBlockReason =
+  | 'scale_blocked_by_static_rotation'
+  | 'scale_blocked_by_rotation_keyframes'
+  | 'rotation_blocked_by_scale_keyframes';
+
+/**
+ * Mirrors `crates/media/src/plan/validation.rs`: FFmpeg export uses per-frame
+ * `scale=eval=frame` for animated scale, which cannot combine with `rotate`.
+ */
+export function transformAnimationBlockReason(
+  clip: TimelineClip,
+  property: ClipTransformProperty,
+): TransformAnimationBlockReason | null {
+  const hasScaleKeyframes = clip.keyframes.some((keyframe) => keyframe.property === 'scale_x' || keyframe.property === 'scale_y');
+  const hasRotationKeyframes = clip.keyframes.some((keyframe) => keyframe.property === 'rotation');
+  if (property === 'scale_x' || property === 'scale_y') {
+    if (hasRotationKeyframes) return 'scale_blocked_by_rotation_keyframes';
+    if (Math.abs(clip.transform.rotation) > 1e-6) return 'scale_blocked_by_static_rotation';
+    return null;
+  }
+  if (property === 'rotation') {
+    return hasScaleKeyframes ? 'rotation_blocked_by_scale_keyframes' : null;
+  }
+  return null;
+}
+
 export function canAnimateTransformProperty(
   clip: TimelineClip,
   property: ClipTransformProperty,
 ): boolean {
-  const hasScaleKeyframes = clip.keyframes.some((keyframe) => keyframe.property === 'scale_x' || keyframe.property === 'scale_y');
-  const hasRotationKeyframes = clip.keyframes.some((keyframe) => keyframe.property === 'rotation');
-  if (property === 'scale_x' || property === 'scale_y') {
-    return Math.abs(clip.transform.rotation) <= 1e-6 && !hasRotationKeyframes;
-  }
-  if (property === 'rotation') return !hasScaleKeyframes;
-  return true;
+  return transformAnimationBlockReason(clip, property) === null;
 }
 
 export function evaluateClipKeyframeProperty(

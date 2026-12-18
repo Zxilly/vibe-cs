@@ -38,7 +38,8 @@ export interface TimelineDisplaySettings {
 
 export interface TimelineMediaDrop {
   readonly assetId: string;
-  readonly trackId: string;
+  /** `null` when dropped onto empty timeline space below existing tracks to auto-create a matching track. */
+  readonly trackId: string | null;
   readonly timeSeconds: number;
   readonly mode: 'insert' | 'overwrite';
 }
@@ -200,7 +201,7 @@ export interface ClipContextMenuState {
 }
 
 export interface TimelineMediaDropPreview extends ProjectMediaDragPayload {
-  readonly trackId: string;
+  readonly trackId: string | null;
   readonly timeSeconds: number;
   readonly mode: 'insert' | 'overwrite';
 }
@@ -217,7 +218,8 @@ export type TimelineClipReplaceMode =
   | 'rate_end'
   | 'volume'
   | 'transition'
-  | 'speed_remap';
+  | 'speed_remap'
+  | 'keyframes';
 
 export const MIN_TRACK_HEIGHT = 32;
 export const MAX_TRACK_HEIGHT = 180;

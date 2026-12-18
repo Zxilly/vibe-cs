@@ -22,7 +22,9 @@ export interface SourceMediaTrackPlan {
 export interface SourceMediaEditPlan {
   readonly operations: readonly ProjectEditOperation[];
   readonly insertedClipIds: readonly string[];
+  readonly insertedVideoTrackIndex: number | null;
   readonly insertedAudioTrackIndex: number | null;
+  readonly selectedVideoTrackId: string | null;
   readonly selectedAudioTrackId: string | null;
 }
 
@@ -123,6 +125,7 @@ export function planSourceMediaEdit({
   sourceRange,
   timelineDurationSeconds,
   speed,
+  newVideoTrackName,
   newAudioTrackName,
   createId,
 }: {
@@ -135,6 +138,7 @@ export function planSourceMediaEdit({
   readonly sourceRange?: { readonly sourceIn: number; readonly sourceOut: number } | undefined;
   readonly timelineDurationSeconds?: number | undefined;
   readonly speed?: number | undefined;
+  readonly newVideoTrackName?: string | undefined;
   readonly newAudioTrackName: string;
   readonly createId: () => string;
 }): SourceMediaEditPlan | null {
@@ -158,7 +162,9 @@ export function planSourceMediaEdit({
       : placeFreeClipAtTime(track.clips, clip, editTimeSeconds)
     : overwriteClipsAtTime(track.clips, clip, editTimeSeconds, createId());
 
-  if (sourcePatch.video && tracks.videoTrack !== null) {
+  let insertedVideoTrackIndex: number | null = null;
+  let selectedVideoTrackId: string | null = null;
+  if (sourcePatch.video) {
     const videoClip: TimelineClip = {
       ...baseClip,
       link_group_id: linked,
@@ -167,12 +173,37 @@ export function planSourceMediaEdit({
         volume: tracks.embeddedAudio ? 1 : 0,
       },
     };
-    insertedClipIds.push(videoClip.id);
-    operations.push({
-      op: 'replace_track_clips',
-      track_id: tracks.videoTrack.id,
-      clips: placeOnTrack(tracks.videoTrack, videoClip),
-    });
+    if (tracks.videoTrack !== null) {
+      selectedVideoTrackId = tracks.videoTrack.id;
+      insertedClipIds.push(videoClip.id);
+      operations.push({
+        op: 'replace_track_clips',
+        track_id: tracks.videoTrack.id,
+        clips: placeOnTrack(tracks.videoTrack, videoClip),
+      });
+    } else if (newVideoTrackName !== undefined) {
+      selectedVideoTrackId = createId();
+      insertedVideoTrackIndex = document.tracks.length;
+      insertedClipIds.push(videoClip.id);
+      operations.push({
+        op: 'insert_track',
+        index: insertedVideoTrackIndex,
+        track: {
+          id: selectedVideoTrackId,
+          name: newVideoTrackName,
+          kind: 'video',
+          order: insertedVideoTrackIndex,
+          muted: false,
+          solo: false,
+          volume: 1,
+          pan: 0,
+          keyframes: [],
+          locked: false,
+          hidden: false,
+          clips: placeFreeClipAtTime([], videoClip, editTimeSeconds),
+        },
+      });
+    }
   }
 
   let insertedAudioTrackIndex: number | null = null;
@@ -187,7 +218,7 @@ export function planSourceMediaEdit({
     insertedClipIds.push(audioClip.id);
     if (tracks.audioTrack === null) {
       selectedAudioTrackId = createId();
-      insertedAudioTrackIndex = document.tracks.length;
+      insertedAudioTrackIndex = document.tracks.length + (insertedVideoTrackIndex === null ? 0 : 1);
       operations.push({
         op: 'insert_track',
         index: insertedAudioTrackIndex,
@@ -220,7 +251,9 @@ export function planSourceMediaEdit({
   return {
     operations,
     insertedClipIds,
+    insertedVideoTrackIndex,
     insertedAudioTrackIndex,
+    selectedVideoTrackId,
     selectedAudioTrackId,
   };
 }

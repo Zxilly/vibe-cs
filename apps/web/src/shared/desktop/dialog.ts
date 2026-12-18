@@ -80,6 +80,23 @@ export async function subscribeLocalFileDrop(onDrop: (paths: string[]) => void):
   });
 }
 
+export type LocalFileDragDropEvent =
+  | { readonly type: 'enter'; readonly paths: readonly string[]; readonly position: { readonly x: number; readonly y: number } }
+  | { readonly type: 'over'; readonly position: { readonly x: number; readonly y: number } }
+  | { readonly type: 'drop'; readonly paths: readonly string[]; readonly position: { readonly x: number; readonly y: number } }
+  | { readonly type: 'leave' };
+
+/** Full Tauri WebView2 drag-and-drop stream with pointer position for target hit-testing. */
+export async function subscribeLocalFileDragDrop(
+  onEvent: (event: LocalFileDragDropEvent) => void,
+): Promise<() => void> {
+  if (!isDesktopShell()) return () => {};
+  const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+  return getCurrentWebview().onDragDropEvent((event) => {
+    onEvent(event.payload);
+  });
+}
+
 export async function saveLocalBytes(options: {
   title: string;
   defaultFileName: string;

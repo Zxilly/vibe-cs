@@ -59,7 +59,9 @@ impl raw_window_handle::HasDisplayHandle for WinDisplayHandle {
 
 #[cfg(windows)]
 mod interop {
-    use std::{cell::Cell, ffi::CStr, path::Path, rc::Rc, sync::Mutex};
+    #[cfg(has_dlss_sdk)]
+    use std::sync::Mutex;
+    use std::{cell::Cell, ffi::CStr, path::Path, rc::Rc};
 
     use ash::vk;
     use wgpu_hal::{api::Vulkan, vulkan as hv};
@@ -67,6 +69,7 @@ mod interop {
     use super::{super::GpuContext, VulkanInteropInfo};
 
     /// Interns extension names reported by NGX so they satisfy wgpu-hal's `&'static CStr` lists.
+    #[cfg(has_dlss_sdk)]
     pub(super) fn intern(name: &CStr) -> &'static CStr {
         static POOL: Mutex<Vec<&'static CStr>> = Mutex::new(Vec::new());
         let mut pool = POOL

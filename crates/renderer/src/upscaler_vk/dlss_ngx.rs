@@ -65,6 +65,7 @@ pub fn last_dlss_info() -> Option<String> {
         .clone()
 }
 
+#[cfg(all(windows, has_dlss_sdk))]
 pub(super) fn record_dlss_dispatch(reset: bool) {
     DLSS_DISPATCHES.fetch_add(1, Relaxed);
     if reset {
@@ -72,6 +73,7 @@ pub(super) fn record_dlss_dispatch(reset: bool) {
     }
 }
 
+#[cfg(all(windows, has_dlss_sdk))]
 pub(super) fn record_dlss_info(info: String) {
     *LAST_DLSS_INFO
         .lock()

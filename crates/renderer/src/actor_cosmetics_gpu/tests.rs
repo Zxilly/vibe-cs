@@ -507,4 +507,86 @@ fn actor_pbr_uses_unified_vrf_csgo_character_and_weapon_brdf() {
     assert!(src.contains("return d / ((ndotl + v) - ndotl * v) * 0.124999918 * ndotl;"));
     // No uncited 400..1400u distance-contrast gain.
     assert!(!src.contains("smoothstep(400.0, 1400.0"));
+    // Character SH-normalized local IBL uses the exact scenesystem.dll r_directional_lightmaps=1 cap
+    // (`intercept = 32.0`, capping smooth lenses at 1.0 for r >= 0.1) and holo stickers use `shade_n`.
+    assert!(src.contains("let norm_cap = max(roughness * -310.0 + 32.0, 1.0);"));
+    assert!(src.contains("base_spec_uv.x + dot(view_dir, shade_n) + dot(view_dir, sun_dir)"));
+}
+
+#[test]
+fn charm_swing_solver_pivots_at_ring_anchor_with_offset_parent_bone() {
+    // Parent bone offset `[3.0, -0.2, 3.0]` matching AK-47 `weapon`/`weapon_offset`,
+    // charm bone offset `[3.5, 0.9, -1.8]` in parent-local space -> model-space ring `[6.5, 0.7, 1.2]`.
+    let parent_t = Vec3::new(3.0, -0.2, 3.0);
+    let charm_local_t = Vec3::new(3.5, 0.9, -1.8);
+    let ring_model = parent_t + charm_local_t;
+    let identity_3x4 = [
+        [1.0, 0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0, 0.0],
+        [0.0, 0.0, 1.0, 0.0],
+    ];
+    let model = NativeSkinnedModel {
+        ao_capsules: Vec::new(),
+        model_path: String::new(),
+        role: NativeModelRole::FirstPerson,
+        rig: None,
+        positions: vec![
+            ring_model.to_array(),
+            (ring_model + Vec3::new(0.0, 0.0, -1.5)).to_array(),
+        ],
+        normals: vec![[0.0, 1.0, 0.0]; 2],
+        tangents: vec![],
+        uvs: vec![[0.0, 0.0]; 2],
+        uvs2: vec![],
+        sss_curvatures: vec![],
+        joints: vec![[1, 0, 0, 0]; 2],
+        weights: vec![[255, 0, 0, 0]; 2],
+        indices: vec![],
+        draws: vec![],
+        materials: vec![],
+        textures: vec![],
+        bones: vec![
+            NativeActorBone {
+                name: "weapon_offset".to_owned(),
+                parent: None,
+                bind: NativeBoneTransform {
+                    translation: parent_t.to_array(),
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                },
+            },
+            NativeActorBone {
+                name: "vibe_charm_swing".to_owned(),
+                parent: Some(0),
+                bind: NativeBoneTransform {
+                    translation: charm_local_t.to_array(),
+                    rotation: [0.0, 0.0, 0.0, 1.0],
+                    scale: 1.0,
+                },
+            },
+        ],
+        inverse_binds: vec![identity_3x4; 2],
+        attachments: vec![],
+        attach_inv_bind: identity_3x4,
+    };
+    let parent_bind = Mat4::from_translation(parent_t);
+    let charm_bind = Mat4::from_translation(ring_model);
+    let inv_binds = [parent_bind.inverse(), charm_bind.inverse()];
+    let solver = CharmSwingSolver::from_model(&model, 1, &inv_binds).expect("charm solver");
+
+    // Apply a non-trivial swing under lateral inertia via the exact caller transform:
+    // `*slot = parent_m * delta * (parent_m.inverse() * *slot)`.
+    let delta = solver.evaluate_delta(parent_bind, Vec3::new(0.6, 0.0, 0.0));
+    let swung_charm = parent_bind * delta * (parent_bind.inverse() * charm_bind);
+    let swung_ring = (swung_charm * inv_binds[1]).transform_point3(ring_model);
+    assert!(
+        swung_ring.distance(ring_model) < 1e-4,
+        "charm ring must stay pinned at mount anchor ({ring_model:?}), got {swung_ring:?}"
+    );
+    let tip_model = ring_model + Vec3::new(0.0, 0.0, -1.5);
+    let swung_tip = (swung_charm * inv_binds[1]).transform_point3(tip_model);
+    assert!(
+        swung_tip.distance(tip_model) > 0.1,
+        "charm body should actually swing under lateral inertia"
+    );
 }

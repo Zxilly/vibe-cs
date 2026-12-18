@@ -489,7 +489,11 @@ fn sample_actor_local_ibl(
         // _13144 / _16308 (or _13148 / _16311), then the corresponding normal in :1771.
         if (normalization_sh.w > 0.0) {
             let captured_luma = max(dot(vec4<f32>(world_to_source(env_normal), 1.0), normalization_sh / native_weight), 1e-5);
-            return radiance * min(ambient_luma / captured_luma, csgo_env_normalization_cap(roughness));
+            // Installed scenesystem.dll (`r_directional_lightmaps = 1`): linear ramp from 32.0 at r = 0.0
+            // to 1.0 at r = 0.1 (`slope = (32 - 1) / (0 - 0.1) = -310`, `intercept = 32 - slope * 0 = 32`),
+            // preventing dark reflection probes from over-amplifying smooth character lenses/visors.
+            let norm_cap = max(roughness * -310.0 + 32.0, 1.0);
+            return radiance * min(ambient_luma / captured_luma, norm_cap);
         }
         return radiance;
     }
@@ -1517,7 +1521,7 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
                 let interp = select(1.0, point_mask.a / max(point_mask.r, 1e-6), point_mask.r > 0.0);
                 let mask_rgb = mix(point_mask.rgb, filtered_mask.rgb, interp);
                 let base_spec_uv = mask_rgb.gb / max(mask_rgb.r, 1e-6);
-                let spec_uv = vec2<f32>(base_spec_uv.x + dot(view_dir, geom_n) + dot(view_dir, sun_dir), base_spec_uv.y);
+                let spec_uv = vec2<f32>(base_spec_uv.x + dot(view_dir, shade_n) + dot(view_dir, sun_dir), base_spec_uv.y);
                 let spec_size = max(st_meta.xy, vec2<f32>(1.0));
                 let wrapped_y = select(
                     fract(spec_uv.y),

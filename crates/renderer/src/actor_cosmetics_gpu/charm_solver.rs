@@ -29,19 +29,30 @@ impl CharmSwingSolver {
     ) -> Option<Self> {
         let inv = *inverse_binds.get(bone_index)?;
         let bind = inv.inverse();
-        let anchor = bind.w_axis.truncate();
-        let rest_dir = bind.transform_vector3(Vec3::NEG_Z).normalize_or_zero();
+        let parent_bone = model.bones.get(bone_index).and_then(|b| b.parent);
+        // `evaluate_delta` is applied in parent-bone local space:
+        // `*slot = parent_m * delta * (parent_m.inverse() * *slot)`.
+        // Transform bind-space anchor, rest direction, receiver mount plane, and
+        // protected charm vertices into parent-bone local space so the pendulum
+        // pivots around the physical ring even when the parent bone is offset.
+        let parent_inv_bind = parent_bone
+            .and_then(|p| inverse_binds.get(p).copied())
+            .unwrap_or(Mat4::IDENTITY);
+        let local_bind = parent_inv_bind * bind;
+        let anchor = local_bind.w_axis.truncate();
+        let rest_dir = local_bind
+            .transform_vector3(Vec3::NEG_Z)
+            .normalize_or_zero();
         if rest_dir.length_squared() < 1e-6 {
             return None;
         }
-        let parent_bone = model.bones.get(bone_index).and_then(|b| b.parent);
         let bone_u8 = u8::try_from(bone_index).ok()?;
 
         let mut protected_vertices = Vec::new();
         let ring_sq = CHARM_PROTECTED_RING_RADIUS * CHARM_PROTECTED_RING_RADIUS;
         for (vi, pos) in model.positions.iter().enumerate() {
             if model.joints.get(vi).is_some_and(|j| j[0] == bone_u8) {
-                let p = Vec3::from_array(*pos);
+                let p = parent_inv_bind.transform_point3(Vec3::from_array(*pos));
                 if p.distance_squared(anchor) > ring_sq {
                     protected_vertices.push(p);
                 }
@@ -63,9 +74,9 @@ impl CharmSwingSolver {
             ) else {
                 continue;
             };
-            let a = Vec3::from_array(p0);
-            let b = Vec3::from_array(p1);
-            let c = Vec3::from_array(p2);
+            let a = parent_inv_bind.transform_point3(Vec3::from_array(p0));
+            let b = parent_inv_bind.transform_point3(Vec3::from_array(p1));
+            let c = parent_inv_bind.transform_point3(Vec3::from_array(p2));
             let n = (b - a).cross(c - a);
             let n_len = n.length();
             if n_len < 1e-6 {

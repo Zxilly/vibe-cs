@@ -24,7 +24,9 @@ mod observer;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use self::aggregation::{build_rounds_and_players, build_teams, timeline_event};
+pub(crate) use self::aggregation::{
+    build_rounds_and_players, build_teams, collect_timeline_events, timeline_event,
+};
 pub(crate) use self::identities::spectator_slot_from_userid;
 use self::observer::{
     EventObserver, GameRulesRoundCapture, RoundRosterCapture, canonicalize_round_events,
@@ -227,6 +229,7 @@ fn analyze_source2_blocking(
         return Err(DemoError::Parse("no game events were decoded".to_owned()));
     }
 
+    let timeline_events = collect_timeline_events(&events, tick_rate, &observed_identities);
     let events = canonicalize_round_events(events, &game_rules_rounds, &round_rosters);
     let map_name = header_map_name
         .or(network_map_name)
@@ -242,6 +245,7 @@ fn analyze_source2_blocking(
         tick_rate,
         duration_seconds: playback_time,
         verified_total_ticks: Some(verified_total_ticks),
+        timeline_events,
         teams,
         players,
         rounds,

@@ -31,8 +31,17 @@ async fn result_availability_is_bound_to_the_exact_producer_attempt() {
         .mark_analysis_projection_started(first_id)
         .await
         .unwrap();
+    let mut first = analysis(demo_id);
+    first.timeline_events.insert(
+        "pov".to_owned(),
+        vibe_cs_domain::PlayerTimelineEvents {
+            shots: vec![101, 120],
+            kills: vec![120],
+            deaths: vec![330],
+        },
+    );
     storage
-        .complete_analysis_run(first_id, analysis(demo_id), fingerprint.clone())
+        .complete_analysis_run(first_id, first.clone(), fingerprint.clone())
         .await
         .unwrap();
     assert!(
@@ -44,7 +53,17 @@ async fn result_availability_is_bound_to_the_exact_producer_attempt() {
             .result_available
     );
 
+    let index = storage.get_timeline_events(demo_id).await.unwrap().unwrap();
+    assert_eq!(index.tick_rate, first.tick_rate);
+    assert_eq!(index.players, first.timeline_events);
     assert!(storage.delete_analysis(demo_id).await.unwrap());
+    assert!(
+        storage
+            .get_timeline_events(demo_id)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         !storage
             .get_analysis_run(first_id)

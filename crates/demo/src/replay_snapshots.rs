@@ -23,9 +23,11 @@ use crate::{
 };
 
 mod columns;
+mod pose;
 #[cfg(test)]
 mod tests;
 mod ticks;
+pub(crate) mod view;
 
 pub(crate) use self::ticks::{select_dense_ticks, select_snapshot_ticks};
 
@@ -63,7 +65,7 @@ const PROPERTIES: [&str; 21] = [
 
 // The parser resolves full pawn-service paths and concrete weapon leaves directly.
 // A field missing from a recording's serializers stays nullable.
-const MOTION_PROPERTIES: [&str; 24] = [
+const MOTION_PROPERTIES: [&str; 23] = [
     "is_airborne",
     "is_defusing",
     "replay_planting",
@@ -79,14 +81,13 @@ const MOTION_PROPERTIES: [&str; 24] = [
     "m_flThrowStrength",
     "active_weapon_ammo",
     "active_weapon",
-    "CCSPlayerPawn.CCSPlayer_AimPunchServices.m_predictableBaseAngle",
-    "CCSPlayerPawn.CCSPlayer_AimPunchServices.m_unpredictableBaseAngle",
-    "aim_punch_angle",
-    "CCSPlayerPawn.CCSPlayer_CameraServices.m_vecCsViewPunchAngle",
     "CCSPlayerPawn.CCSPlayer_MovementServices.m_flDuckViewOffset",
     "CCSPlayerPawn.m_vecViewOffset",
     "CCSPlayerPawn.m_bLeftHanded",
     "CCSPlayerPawn.m_flViewmodelFOV",
+    "CCSPlayerPawn.m_flViewmodelOffsetX",
+    "CCSPlayerPawn.m_flViewmodelOffsetY",
+    "CCSPlayerPawn.m_flViewmodelOffsetZ",
     "CCSPlayerController.m_hPlayerPawn",
 ];
 
@@ -112,6 +113,8 @@ pub(crate) struct PlayerSnapshot {
     pub weapon_item: Option<u16>,
     pub weapon_paint: Option<ReplayPaint>,
     pub motion: ReplayMotion,
+    pub pose: Option<vibe_cs_domain::ReplayPose>,
+    pub view: Option<Box<vibe_cs_domain::ReplayView>>,
     pub inventory: Option<Arc<ReplayInventory>>,
 }
 
@@ -168,6 +171,7 @@ pub(crate) fn read_player_snapshots(
             "player_death".into(),
             "grenade_thrown".into(),
             "replay_map_prop".into(),
+            "replay_anim_graph".into(),
             "entity_killed".into(),
             "round_start".into(),
         ],
@@ -362,6 +366,8 @@ pub(crate) fn read_player_snapshots(
                     .and_then(|item| u16::try_from(item).ok()),
                 weapon_paint,
                 motion,
+                pose: None,
+                view: None,
                 inventory,
             });
         }
@@ -375,6 +381,7 @@ pub(crate) fn read_player_snapshots(
             "duplicate selected-tick player snapshot".to_owned(),
         ));
     }
+    pose::attach(output.anim_graph, &mut snapshots);
     let fires = crate::replay_weapon_fire::collect(&output.game_events);
     let replay_roster = snapshots
         .iter()
@@ -395,7 +402,13 @@ pub(crate) fn read_player_snapshots(
             Vec::new(),
         ),
     };
-    crate::replay_deaths::attach(bytes, &mut combat.death, tick_rate, cancellation)?;
+    crate::replay_deaths::attach(
+        bytes,
+        &mut combat.death,
+        &mut snapshots,
+        tick_rate,
+        cancellation,
+    )?;
     Ok(ReplaySnapshots {
         dynamic_props,
         players: snapshots,

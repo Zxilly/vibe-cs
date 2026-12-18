@@ -174,6 +174,7 @@ async fn activity_feed_includes_only_ready_demos_with_a_persisted_analysis_as_co
             tick_rate: 64.0,
             duration_seconds: 120.0,
             verified_total_ticks: Some(7_680),
+            timeline_events: std::collections::BTreeMap::new(),
             teams: vec![],
             players: vec![],
             rounds: vec![],

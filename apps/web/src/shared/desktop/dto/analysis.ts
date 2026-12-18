@@ -134,6 +134,7 @@ export type { ReplayFidelityMode } from '../generated/ReplayFidelityMode';
 export type { ReplayFidelityMetadata } from '../generated/ReplayFidelityMetadata';
 export type { ReplayPayload } from '../generated/ReplayPayload';
 export type { ReplayBulletTrace } from '../generated/ReplayBulletTrace';
+export type { DemoTimelineEvents } from '../generated/DemoTimelineEvents';
 export type { ReplayDeathEvent } from '../generated/ReplayDeathEvent';
 export type { ReplayGrenadeKind } from '../generated/ReplayGrenadeKind';
 export type { ReplayGrenadeThrowEvent } from '../generated/ReplayGrenadeThrowEvent';

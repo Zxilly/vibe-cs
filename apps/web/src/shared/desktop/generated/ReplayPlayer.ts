@@ -3,7 +3,9 @@ import type { ReplayInputState } from "./ReplayInputState";
 import type { ReplayInventory } from "./ReplayInventory";
 import type { ReplayMotion } from "./ReplayMotion";
 import type { ReplayPaint } from "./ReplayPaint";
+import type { ReplayPose } from "./ReplayPose";
 import type { ReplaySide } from "./ReplaySide";
+import type { ReplayView } from "./ReplayView";
 
 export type ReplayPlayer = {
   id: string;
@@ -42,5 +44,7 @@ export type ReplayPlayer = {
    */
   weapon_paint: ReplayPaint | null;
   motion?: ReplayMotion;
+  pose?: ReplayPose;
+  view?: ReplayView;
   inventory?: ReplayInventory;
 };

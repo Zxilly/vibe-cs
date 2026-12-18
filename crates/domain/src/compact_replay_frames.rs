@@ -7,12 +7,14 @@ use std::{borrow::Cow, fmt, marker::PhantomData, sync::Arc};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de, ser};
 
 use crate::{
-    REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS,
-    REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayBomb, ReplayFrame, ReplayInputState, ReplayInventory,
-    ReplayMotion, ReplayPaint, ReplayPlayer, ReplayProjectile, ReplayProjectilePhase, ReplaySide,
-    ReplaySmokeKeyframe, ReplayWeaponFire, analysis::deserialize_required_nullable,
+    REPLAY_MAX_FLAMES, REPLAY_MAX_FRAMES, REPLAY_MAX_PLAYER_RECORDS, REPLAY_MAX_POSE_SAMPLES,
+    REPLAY_MAX_WEAPON_FIRES_PER_FRAME, ReplayBomb, ReplayEyeSample, ReplayFrame, ReplayInputState,
+    ReplayInventory, ReplayKickSample, ReplayMotion, ReplayPaint, ReplayPlayer, ReplayPose,
+    ReplayPoseSample, ReplayProjectile, ReplayProjectilePhase, ReplaySide, ReplaySmokeKeyframe,
+    ReplayView, ReplayWeaponFire, analysis::deserialize_required_nullable,
 };
 
+mod motion;
 pub(crate) mod round;
 mod tables;
 
@@ -76,8 +78,22 @@ struct Player<'a> {
     weapon_item: Option<u16>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     weapon_paint: Option<ReplayPaint>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none", with = "motion")]
     motion: Option<ReplayMotion>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "write_pose",
+        deserialize_with = "read_pose"
+    )]
+    pose: Option<Cow<'a, ReplayPose>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "write_view",
+        deserialize_with = "read_view"
+    )]
+    view: Option<Cow<'a, ReplayView>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -123,6 +139,124 @@ fn read_weapon_fires<'a, 'de, D: Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Cow<'a, [ReplayWeaponFire]>, D::Error> {
     bounded_vec::<_, _, REPLAY_MAX_WEAPON_FIRES_PER_FRAME>(deserializer).map(Cow::Owned)
+}
+
+// Tuples avoid repeating the keys on every bone-layer sample in a match.
+// Keep velocity at the original precision in the worker and indexed cache.
+#[allow(clippy::ref_option, reason = "serde passes a reference to the field")]
+fn write_view<S: Serializer>(
+    value: &Option<Cow<'_, ReplayView>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    struct Eyes<'a>(&'a [ReplayEyeSample]);
+    struct Kicks<'a>(&'a [ReplayKickSample]);
+    impl Serialize for Eyes<'_> {
+        fn serialize<T: Serializer>(&self, serializer: T) -> Result<T::Ok, T::Error> {
+            serializer.collect_seq(
+                self.0
+                    .iter()
+                    .map(|s| (s.offset, s.position, s.eye_z, s.pitch, s.yaw)),
+            )
+        }
+    }
+    impl Serialize for Kicks<'_> {
+        fn serialize<T: Serializer>(&self, serializer: T) -> Result<T::Ok, T::Error> {
+            serializer.collect_seq(self.0.iter().map(|s| (s.time, s.angles)))
+        }
+    }
+    let Some(view) = value else {
+        return serializer.serialize_none();
+    };
+    (Eyes(&view.eyes), Kicks(&view.kicks)).serialize(serializer)
+}
+
+fn read_view<'a, 'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Cow<'a, ReplayView>>, D::Error> {
+    type Eyes =
+        BoundedList<(u8, [f32; 3], f32, f32, f32), { crate::REPLAY_VIEW_TICKS as usize - 1 }>;
+    type Kicks = BoundedList<(u16, [f32; 5]), { crate::REPLAY_MAX_KICK_SAMPLES }>;
+    let (eyes, kicks) = <(Eyes, Kicks)>::deserialize(deserializer)?;
+    let view = ReplayView {
+        eyes: eyes
+            .0
+            .into_iter()
+            .map(|(offset, position, eye_z, pitch, yaw)| ReplayEyeSample {
+                offset,
+                position,
+                eye_z,
+                pitch,
+                yaw,
+            })
+            .collect(),
+        kicks: kicks
+            .0
+            .into_iter()
+            .map(|(time, angles)| ReplayKickSample { time, angles })
+            .collect(),
+    };
+    if !view.valid() {
+        return Err(de::Error::custom("invalid spectator samples"));
+    }
+    Ok(Some(Cow::Owned(view)))
+}
+
+#[allow(clippy::ref_option, reason = "serde passes a reference to the field")]
+fn write_pose<S: Serializer>(
+    value: &Option<Cow<'_, ReplayPose>>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    fn pack(s: &ReplayPoseSample) -> (&str, u16, u16) {
+        (&s.clip, s.phase, s.weight)
+    }
+    struct Samples<'a>(&'a [ReplayPoseSample]);
+    impl Serialize for Samples<'_> {
+        fn serialize<T: Serializer>(&self, serializer: T) -> Result<T::Ok, T::Error> {
+            serializer.collect_seq(self.0.iter().map(pack))
+        }
+    }
+    let Some(pose) = value else {
+        return serializer.serialize_none();
+    };
+    (
+        Samples(&pose.samples),
+        pose.velocity,
+        pose.aim.map(|a| (a.yaw, a.pitch, a.weapon_drop)),
+        pose.fire.as_ref().map(pack),
+    )
+        .serialize(serializer)
+}
+
+fn read_pose<'a, 'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Cow<'a, ReplayPose>>, D::Error> {
+    type Sample = (String, u16, u16);
+    type Packed = (
+        BoundedList<Sample, REPLAY_MAX_POSE_SAMPLES>,
+        Option<[f32; 3]>,
+        Option<(u16, u16, u8)>,
+        Option<Sample>,
+    );
+    let (samples, velocity, aim, fire) = Packed::deserialize(deserializer)?;
+    let unpack = |(clip, phase, weight)| ReplayPoseSample {
+        clip,
+        phase,
+        weight,
+    };
+    let pose = ReplayPose {
+        samples: samples.0.into_iter().map(unpack).collect(),
+        velocity,
+        aim: aim.map(|(yaw, pitch, weapon_drop)| crate::ReplayAim {
+            yaw,
+            pitch,
+            weapon_drop,
+        }),
+        fire: fire.map(unpack),
+    };
+    if !pose.valid() {
+        return Err(de::Error::custom("invalid player pose"));
+    }
+    Ok(Some(Cow::Owned(pose)))
 }
 
 fn read_index<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<u32>, D::Error> {
@@ -171,6 +305,8 @@ impl<'a> Player<'a> {
             weapon_item: value.weapon_item,
             weapon_paint: value.weapon_paint,
             motion: value.motion,
+            pose: value.pose.as_ref().map(Cow::Borrowed),
+            view: value.view.as_deref().map(Cow::Borrowed),
             inventory,
         }
     }
@@ -194,6 +330,8 @@ impl<'a> Player<'a> {
             weapon_item: self.weapon_item,
             weapon_paint: self.weapon_paint,
             motion: self.motion,
+            pose: self.pose.map(Cow::into_owned),
+            view: self.view.map(|v| Box::new(v.into_owned())),
             inventory,
         }
     }

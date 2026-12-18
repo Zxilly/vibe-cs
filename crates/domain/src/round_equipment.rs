@@ -289,6 +289,7 @@ mod tests {
             tick_rate: 64.0,
             duration_seconds: 6.25,
             verified_total_ticks: Some(400),
+            timeline_events: std::collections::BTreeMap::new(),
             teams,
             players,
             rounds,

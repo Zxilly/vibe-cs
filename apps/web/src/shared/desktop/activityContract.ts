@@ -1,20 +1,14 @@
 import type { ActivityAction, ActivityKind, ActivityStatus, JobFailureCode } from './dto';
 import type { ActivityFeed, ActivityItem } from './viewModels';
 
-/*
- * `failure` was added to the Rust `ActivityItem` by the 「close the six backend
- * gaps」 change and reached `generated/ActivityItem.ts`, but not this list —
- * and `recordWithExactKeys` demands *exactly* these keys, so every real
- * response has been rejected since. The feed is checked at one seam by design;
- * the cost of that is that a field the seam has not been told about takes the
- * whole page down rather than being ignored, which is what happened. The
- * generated file is the source of truth for this list.
- */
-const itemKeys = [
-  'id', 'kind', 'subtype', 'job_id', 'context_id', 'project_id', 'subject', 'status', 'stage',
-  'progress_percent', 'completed_units', 'total_units', 'unit', 'error', 'failure',
-  'created_at', 'updated_at', 'available_actions',
-] as const;
+// Keep the runtime allowlist exhaustive when the generated DTO changes.
+const itemKeys = Object.keys({
+  id: true, kind: true, subtype: true, job_id: true, context_id: true, project_id: true,
+  subject: true, status: true, stage: true, progress_percent: true, completed_units: true,
+  total_units: true, unit: true, error: true, failure: true, created_at: true, updated_at: true,
+  available_actions: true,
+} satisfies Record<Exclude<keyof ActivityItem, 'attaching_takes'>, true>);
+const completedRecordingKeys = [...itemKeys, 'attaching_takes'];
 const failureCodes = new Set<JobFailureCode>([
   'cancelled', 'interrupted', 'disk_full', 'input_missing', 'permission_denied',
   'dependency_missing', 'dependency_failed', 'invalid_input', 'timeout', 'unknown',
@@ -90,7 +84,13 @@ function actionsExactly(actual: ActivityAction[], expected: readonly ActivityAct
 }
 
 export function parseActivityItem(value: unknown): ActivityItem {
-  if (!recordWithExactKeys(value, itemKeys)) return invalid();
+  if (!recordWithExactKeys(value, itemKeys) && !recordWithExactKeys(value, completedRecordingKeys)) {
+    return invalid();
+  }
+  const projectRecording = value.kind === 'recording' && value.project_id !== null && value.status === 'completed';
+  if (projectRecording ? typeof value.attaching_takes !== 'boolean' : Object.hasOwn(value, 'attaching_takes')) {
+    return invalid();
+  }
   if (
     typeof value.id !== 'string'
     || typeof value.kind !== 'string'

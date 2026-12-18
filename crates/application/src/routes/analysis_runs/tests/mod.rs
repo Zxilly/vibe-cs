@@ -90,6 +90,7 @@ impl crate::AnalysisPort for BlockingAnalysis {
             tick_rate: 64.0,
             duration_seconds: 1.0,
             verified_total_ticks: None,
+            timeline_events: std::collections::BTreeMap::new(),
             teams: Vec::new(),
             players: Vec::new(),
             rounds: Vec::new(),
@@ -100,40 +101,6 @@ impl crate::AnalysisPort for BlockingAnalysis {
     async fn replay(&self, _: DemoRecord) -> Result<crate::ReplayPayload, DomainError> {
         unreachable!()
     }
-    async fn replay_from_run(&self, run_id: Uuid) -> Result<crate::ReplayPayload, DomainError> {
-        Ok(crate::ReplayPayload {
-            he_detonations: Vec::new(),
-            bullet_traces: Vec::new(),
-            hurt_events: Vec::new(),
-            death_events: Vec::new(),
-            grenade_throw_events: Vec::new(),
-            frames: vec![vibe_cs_domain::ReplayFrame {
-                tick: 100,
-                players: Vec::new(),
-                projectiles: Vec::new(),
-                weapon_fires: Vec::new(),
-                bomb: None,
-            }],
-            fidelity: vibe_cs_domain::ReplayFidelityMetadata {
-                dynamic_props: None,
-                mode: vibe_cs_domain::ReplayFidelityMode::EntitySnapshots,
-                tick_rate: 64.0,
-                frame_count: 1,
-                positioned_event_count: 0,
-                start_tick: 100,
-                end_tick: 100,
-            },
-            cache: crate::ReplayCacheMetadata {
-                state: crate::ReplayCacheState::Generated,
-                key: Some(run_id.to_string()),
-                bytes: 0,
-                generated_at: None,
-                repaired: false,
-                reason: None,
-            },
-        })
-    }
-
     async fn replay_round(
         &self,
         run_id: Uuid,

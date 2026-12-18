@@ -252,6 +252,7 @@ async fn replay_rejects_analysis_without_verified_tick_metadata() {
             tick_rate: 64.0,
             duration_seconds: 10.0,
             verified_total_ticks: None,
+            timeline_events: std::collections::BTreeMap::new(),
             teams: Vec::new(),
             players: vec![PlayerStats {
                 steam_id: "76561197960690195".to_owned(),

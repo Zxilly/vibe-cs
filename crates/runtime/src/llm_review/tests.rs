@@ -55,6 +55,7 @@ fn analysis() -> MatchAnalysis {
         tick_rate: 64.0,
         duration_seconds: 1_200.0,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: vec![TeamSummary {
             name: "Alpha".to_owned(),
             side: "A".to_owned(),

@@ -105,6 +105,7 @@ async fn cancel_route_is_idempotent_only_for_cancelled_and_rejects_other_exact_s
                 tick_rate: 64.0,
                 duration_seconds: 1.0,
                 verified_total_ticks: None,
+                timeline_events: std::collections::BTreeMap::new(),
                 teams: Vec::new(),
                 players: Vec::new(),
                 rounds: Vec::new(),

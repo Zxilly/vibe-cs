@@ -315,6 +315,32 @@ impl Storage {
         .await
     }
 
+    /// Read the compact index from the same committed analysis as the match.
+    pub async fn get_timeline_events(
+        &self,
+        demo_id: Uuid,
+    ) -> Result<Option<vibe_cs_domain::DemoTimelineEvents>> {
+        self.run(move |connection| {
+            let row = connection
+                .query_row(
+                    "SELECT json_extract(document_json, '$.tick_rate'),
+                            json_extract(document_json, '$.timeline_events')
+                     FROM analyses WHERE demo_id = ?1",
+                    [demo_id.to_string()],
+                    |row| Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?)),
+                )
+                .optional()?;
+            row.map(|(tick_rate, json)| {
+                Ok(vibe_cs_domain::DemoTimelineEvents {
+                    tick_rate,
+                    players: decode(&json)?,
+                })
+            })
+            .transpose()
+        })
+        .await
+    }
+
     pub async fn get_analysis(&self, demo_id: Uuid) -> Result<Option<MatchAnalysis>> {
         self.run(move |connection| {
             let json = connection

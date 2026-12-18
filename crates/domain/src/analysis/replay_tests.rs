@@ -34,6 +34,8 @@ fn current_replay_artifact() -> ReplayArtifact {
                     seed: 512,
                     wear: 0.25,
                 }),
+                pose: None,
+                view: None,
                 motion: None,
                 inventory: None,
             }],
@@ -255,6 +257,53 @@ fn whole_replay_rejects_invalid_smoke_references_and_runs() {
     let mut wrong_effect = good;
     wrong_effect["frames"]["samples"][0]["projectiles"][0]["kind"] = json!("flash");
     assert!(serde_json::from_value::<ReplayArtifact>(wrong_effect).is_err());
+}
+
+#[test]
+fn compact_pose_preserves_integer_phase_and_rejects_invalid_samples() {
+    let mut replay = current_replay_artifact();
+    let sample = ReplayPoseSample {
+        clip: "planted_start_w_rifle".into(),
+        phase: 21121,
+        weight: u16::MAX,
+    };
+    replay.frames[0].players[0].pose = Some(ReplayPose {
+        samples: vec![sample],
+        aim: Some(ReplayAim {
+            yaw: 29123,
+            pitch: 33416,
+            weapon_drop: 196,
+        }),
+        velocity: Some([-55.875, 32.0, 0.0]),
+        fire: Some(ReplayPoseSample {
+            clip: "shoot_ak".into(),
+            phase: 44_211,
+            weight: u16::MAX,
+        }),
+    });
+    let good = serde_json::to_value(&replay).unwrap();
+    assert_eq!(
+        serde_json::from_value::<ReplayArtifact>(good.clone()).unwrap(),
+        replay
+    );
+    let one = json!([["idle_rifle", 23, 65535]]);
+    for pose in [
+        json!([[], null, null, null]),
+        json!([
+            vec![("idle_rifle", 1, 1); REPLAY_MAX_POSE_SAMPLES + 1],
+            null,
+            null,
+            null
+        ]),
+        json!([[["../run_e_rifle", 0, 65535]], null, null, null]),
+        json!([[["walk_n_rifle", 23, 0]], null, null, null]),
+        json!([one, [1, 0, 2048], null, null]),
+        json!([one, null, 0, ["run_e_rifle", 1, 1]]),
+    ] {
+        let mut invalid = good.clone();
+        invalid["frames"]["samples"][0]["players"][0]["pose"] = pose;
+        assert!(serde_json::from_value::<ReplayArtifact>(invalid).is_err());
+    }
 }
 
 #[test]

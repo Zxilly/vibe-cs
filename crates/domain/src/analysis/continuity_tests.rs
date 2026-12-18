@@ -16,6 +16,7 @@ fn stable_team_continuity_follows_rosters_across_the_side_swap() {
         tick_rate: 64.0,
         duration_seconds: 2_958.062_5,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: vec![
             team_summary("T", 3, &team_b),
             team_summary("CT", 1, &team_a),
@@ -74,6 +75,7 @@ fn incomplete_round_rosters_never_create_claimed_team_scores() {
         tick_rate: 64.0,
         duration_seconds: 120.0,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: vec![
             team_summary("T", 1, &team_a),
             team_summary("CT", 0, &team_b),
@@ -102,6 +104,7 @@ fn normalized_team_continuity_is_idempotent() {
         tick_rate: 64.0,
         duration_seconds: 120.0,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: vec![
             team_summary("T", 1, &team_a),
             team_summary("CT", 1, &team_b),
@@ -151,6 +154,7 @@ fn major_final_mirage_round_evidence_reconstructs_eight_to_thirteen() {
         tick_rate: 64.0,
         duration_seconds: 2_958.062_5,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: vec![
             team_summary("T", 9, &falcons),
             team_summary("CT", 12, &furia),
@@ -199,6 +203,7 @@ fn verified_local_lineups_use_only_the_exact_five_player_rosters() {
         tick_rate: 64.0,
         duration_seconds: 120.0,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: vec![team_summary("A", 1, &team_a), team_summary("B", 2, &team_b)],
         players: team_a
             .iter()

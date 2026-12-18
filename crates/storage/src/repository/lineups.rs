@@ -377,6 +377,7 @@ mod tests {
             tick_rate: 64.0,
             duration_seconds: 120.0,
             verified_total_ticks: Some(10_000),
+            timeline_events: std::collections::BTreeMap::new(),
             teams: vec![team("A", 1, &a), team("B", 0, &b)],
             players,
             rounds: vec![RoundSummary {

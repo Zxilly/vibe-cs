@@ -2,6 +2,7 @@
 import type { AnalysisInsights } from "./AnalysisInsights";
 import type { Highlight } from "./Highlight";
 import type { PlayerStats } from "./PlayerStats";
+import type { PlayerTimelineEvents } from "./PlayerTimelineEvents";
 import type { RoundSummary } from "./RoundSummary";
 import type { TeamSummary } from "./TeamSummary";
 
@@ -23,5 +24,6 @@ export type MatchAnalysis = {
   players: Array<PlayerStats>;
   rounds: Array<RoundSummary>;
   highlights: Array<Highlight>;
+  timeline_events: { [key in string]: PlayerTimelineEvents };
   insights: AnalysisInsights;
 };

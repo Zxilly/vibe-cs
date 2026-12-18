@@ -20,6 +20,7 @@ async fn exact_recording_activity_reads_retryability_from_the_same_durable_linea
         post_roll_seconds: 0.0,
         victim_pov: false,
         camera_style: vibe_cs_domain::HlaeCameraStyle::default(),
+        camera_keys: Vec::new(),
         presentation: None,
     };
     let attempt = |id, retry_of| vibe_cs_domain::RecordingJob {
@@ -82,6 +83,7 @@ async fn recording_activity_names_its_owning_project_on_feed_and_exact_reads() {
             post_roll_seconds: 0.0,
             victim_pov: false,
             camera_style: vibe_cs_domain::HlaeCameraStyle::default(),
+            camera_keys: Vec::new(),
             presentation: None,
         }],
         current_index: 0,
@@ -273,6 +275,7 @@ async fn activity_recording_retryability_tracks_the_latest_durable_attempt() {
         post_roll_seconds: 0.0,
         victim_pov: false,
         camera_style: vibe_cs_domain::HlaeCameraStyle::default(),
+        camera_keys: Vec::new(),
         presentation: None,
     };
     let attempt = |id, retry_of| vibe_cs_domain::RecordingJob {

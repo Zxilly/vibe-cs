@@ -42,6 +42,7 @@ fn analysis(demo_id: Uuid) -> MatchAnalysis {
         tick_rate: 64.0,
         duration_seconds: 90.0,
         verified_total_ticks: Some(5_760),
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::new(),
         players: vec![PlayerStats {
             steam_id: PLAYER_ID.to_owned(),

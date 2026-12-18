@@ -36,6 +36,7 @@ fn capture_window_validation_is_independent_of_used_events_and_respects_camera_i
         post_roll_seconds: 0.0,
         victim_pov: false,
         camera_style: HlaeCameraStyle::Pov,
+        camera_keys: Vec::new(),
         presentation: None,
     });
     let event = |tick, actor: &str, target: &str| TimelineEvent {
@@ -57,6 +58,7 @@ fn capture_window_validation_is_independent_of_used_events_and_respects_camera_i
         tick_rate: 64.0,
         duration_seconds: 1562.5,
         verified_total_ticks: Some(100_000),
+        timeline_events: std::collections::BTreeMap::new(),
         players: Vec::new(),
         teams: Vec::new(),
         rounds: vec![
@@ -196,6 +198,7 @@ fn capture_bounds_come_from_matching_rounds_and_player_death_events_before_filte
         tick_rate: 64.0,
         duration_seconds: 30.0,
         verified_total_ticks: Some(1920),
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::new(),
         players: vec![PlayerStats {
             steam_id: "niko".to_owned(),

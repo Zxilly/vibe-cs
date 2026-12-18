@@ -31,7 +31,7 @@ use self::export::export_demos;
 use self::import::import_paths;
 use self::playback::{
     clear_replay_cache, get_analysis, get_heatmap, get_replay_binary, get_replay_cache_status,
-    play_demo, preflight_demo, stop_playback,
+    get_timeline_events, play_demo, preflight_demo, stop_playback,
 };
 use self::scan::scan_demos;
 
@@ -71,6 +71,7 @@ pub(crate) fn router() -> Router<AppState> {
             patch(update_review_tag).delete(delete_review_tag),
         )
         .route("/api/demos/{id}/analysis", get(get_analysis))
+        .route("/api/demos/{id}/timeline-events", get(get_timeline_events))
         .route("/api/demos/{id}/replay.bin", get(get_replay_binary))
         .route(
             "/api/replay-cache",

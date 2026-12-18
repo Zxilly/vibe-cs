@@ -168,3 +168,15 @@ fn playback_request(demo: &DemoRecord, request: &DemoPlaybackRequest) -> serde_j
         "timescale": request.timescale,
     })
 }
+
+pub(super) async fn get_timeline_events(
+    State(state): State<AppState>,
+    AxumPath(id): AxumPath<String>,
+) -> ApiResult<Json<vibe_cs_domain::DemoTimelineEvents>> {
+    state
+        .storage
+        .get_timeline_events(parse_id(&id)?)
+        .await?
+        .map(Json)
+        .ok_or_else(|| ApiError::not_found("timeline events"))
+}

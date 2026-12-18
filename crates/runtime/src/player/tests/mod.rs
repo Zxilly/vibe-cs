@@ -171,6 +171,7 @@ pub(super) async fn put_player_match(
             tick_rate: 64.0,
             duration_seconds: 60.0,
             verified_total_ticks: None,
+            timeline_events: std::collections::BTreeMap::new(),
             teams: vec![TeamSummary {
                 name: "T".to_owned(),
                 side: "T".to_owned(),

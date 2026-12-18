@@ -20,6 +20,10 @@ export type ActivityItem = {
   project_id: string | null;
   subject: string | null;
   status: ActivityStatus;
+  /**
+   * Completed Project recordings can still be attaching their last Takes.
+   */
+  attaching_takes?: boolean;
   stage: string | null;
   progress_percent: number | null;
   completed_units: number | null;

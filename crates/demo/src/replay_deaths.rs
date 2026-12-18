@@ -19,20 +19,21 @@ use crate::{
 pub(crate) fn attach(
     bytes: &[u8],
     deaths: &mut [ReplayDeathEvent],
+    snapshots: &mut [crate::replay_snapshots::PlayerSnapshot],
     tick_rate: f64,
     cancellation: &ParseCancellation,
 ) -> DemoResult<()> {
-    if deaths.is_empty() {
+    if deaths.is_empty() && snapshots.is_empty() {
         return Ok(());
     }
     // Source 2 decoding can exceed the Windows blocking pool's default stack
     // on a full match. The input stays borrowed for this bounded parser pass.
     std::thread::scope(|scope| {
         std::thread::Builder::new()
-            .name("replay-death-packets".to_owned())
+            .name("replay-actor-packets".to_owned())
             .stack_size(8 * 1024 * 1024)
             .spawn_scoped(scope, || {
-                capture_packets(bytes, deaths, tick_rate, cancellation)
+                capture_packets(bytes, deaths, snapshots, tick_rate, cancellation)
             })
             .map_err(|error| DemoError::Join(error.to_string()))?
             .join()
@@ -43,11 +44,16 @@ pub(crate) fn attach(
 fn capture_packets(
     bytes: &[u8],
     deaths: &mut [ReplayDeathEvent],
+    snapshots: &mut [crate::replay_snapshots::PlayerSnapshot],
     tick_rate: f64,
     cancellation: &ParseCancellation,
 ) -> DemoResult<()> {
-    let end = u32::try_from(deaths.last().expect("at least one death").tick)
-        .map_err(|_| DemoError::Parse("death tick exceeds Source range".to_owned()))?;
+    let last = deaths
+        .last()
+        .map_or(0, |v| v.tick)
+        .max(snapshots.last().map_or(0, |p| p.tick));
+    let end = u32::try_from(last)
+        .map_err(|_| DemoError::Parse("actor tick exceeds Source range".to_owned()))?;
     let packets = FrameParser::packet_ticks(bytes, 2_000_000).map_err(parser_decode_error)?;
     let mut schedule: BTreeMap<u32, Vec<Observation>> = BTreeMap::new();
     let mut records = Vec::with_capacity(deaths.len());
@@ -89,6 +95,9 @@ fn capture_packets(
     }
     let parser_error = |error: ParserError| DemoError::Parse(error.to_string());
     let mut parser = Parser::new(bytes).map_err(parser_error)?;
+    parser.add_observer(crate::replay_snapshots::view::ViewCapture::new(
+        snapshots, tick_rate,
+    ));
     let observer = parser.add_observer(DeathCapture {
         cancellation: cancellation.clone(),
         tick_rate,

@@ -62,10 +62,12 @@ async fn list_activities(
         .await?;
     let config = state.storage.get_config().await?.unwrap_or_default();
     let retry_account = valid_steam_download_account(&config.steam);
-    let mut items = Vec::with_capacity(page_result.items.len());
-    for source in page_result.items {
-        items.push(activity_item(source, retry_account));
-    }
+    let materializing = state.recording_materializations.lock().await;
+    let items = page_result
+        .items
+        .into_iter()
+        .map(|source| activity_item(source, retry_account, &materializing))
+        .collect();
     let summary = ActivitySummary {
         total: page_result.summary.total,
         active: page_result.summary.active,
@@ -100,9 +102,11 @@ async fn get_activity(
         .await?
         .ok_or_else(|| ApiError::not_found("activity"))?;
     let config = state.storage.get_config().await?.unwrap_or_default();
+    let materializing = state.recording_materializations.lock().await;
     Ok(Json(activity_item(
         source,
         valid_steam_download_account(&config.steam),
+        &materializing,
     )))
 }
 

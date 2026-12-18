@@ -107,7 +107,7 @@ export function replayMotion(overrides: Partial<ReplayMotion> = {}): ReplayMotio
     needs_bolt_action: false, pin_pulled: false, throw_strength: null, active_weapon_ammo: null,
     active_weapon_entity: null, pawn_entity: null, aim_punch_pitch: 0, aim_punch_yaw: 0,
     view_punch: null, flash_max_alpha: 0, flash_onset_tick: null, eye_offset_z: null,
-    left_handed: null, viewmodel_fov: null, ...overrides,
+    left_handed: null, viewmodel_fov: null, viewmodel_offset: null, weapon_switch_tick: null, stride_phase: null, ...overrides,
   };
 }
 

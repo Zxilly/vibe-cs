@@ -196,6 +196,8 @@ pub(super) fn snapshot_player(
         duck,
         weapon_item,
         weapon_paint,
+        pose: None,
+        view: None,
         motion: Some(motion),
         inventory: Some(equipment.into()),
     })

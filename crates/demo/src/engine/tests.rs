@@ -168,6 +168,17 @@ fn maps_actual_round_events_and_player_stats() {
         raw(3, "player_team", &json!({"userid": 9, "team": 3})),
         raw(10, "round_start", &json!({})),
         raw(
+            15,
+            "weapon_fire",
+            &json!({"userid": 7, "weapon": "weapon_ak47"}),
+        ),
+        raw(16, "weapon_fire", &json!({"userid": 7, "weapon": "knife"})),
+        raw(
+            17,
+            "weapon_fire",
+            &json!({"user_steamid": "76561198000000007", "weapon": "ak47"}),
+        ),
+        raw(
             20,
             "player_death",
             &json!({"attacker": 7, "userid": 8, "weapon": "ak47", "headshot": true}),
@@ -187,8 +198,13 @@ fn maps_actual_round_events_and_player_stats() {
             "round_end",
             &json!({"winner": 2, "reason": "target_bombed"}),
         ),
+        raw(52, "weapon_fire", &json!({"userid":7,"weapon":"ak47"})),
     ];
+    let timeline = super::collect_timeline_events(&events, 64.0, &identities);
     let (rounds, players) = build_rounds_and_players(&events, 64.0, &identities).unwrap();
+    assert_eq!(timeline["76561198000000007"].shots, [15, 17, 52]);
+    assert_eq!(timeline["76561198000000007"].kills, [20]);
+    assert_eq!(timeline["76561198000000008"].deaths, [20]);
     assert_eq!(rounds.len(), 1);
     assert_eq!(rounds[0].events.len(), 5);
     assert_eq!(rounds[0].winner, "T");

@@ -208,6 +208,10 @@ pub(super) struct ActivityItem {
     pub(super) project_id: Option<String>,
     pub(super) subject: Option<String>,
     pub(super) status: ActivityStatus,
+    /// Completed Project recordings can still be attaching their last Takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub(super) attaching_takes: Option<bool>,
     pub(super) stage: Option<String>,
     pub(super) progress_percent: Option<u8>,
     pub(super) completed_units: Option<u64>,

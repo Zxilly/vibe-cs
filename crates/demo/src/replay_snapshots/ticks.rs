@@ -8,7 +8,7 @@ use source2_demo::prelude::{
     Context, DemoRunner, Entity, EntityEvents, GameEvent, Interests, Observer, ObserverResult,
     Parser,
 };
-use vibe_cs_domain::{ReplayArtifact, ReplayRequest};
+use vibe_cs_domain::{REPLAY_VIEW_TICKS, ReplayArtifact, ReplayFrame, ReplayRequest};
 
 use crate::{
     DemoError, DemoResult, ParseCancellation,
@@ -168,6 +168,9 @@ impl DenseTicks {
             );
             self.required
                 .extend([replay.fidelity.start_tick, replay.fidelity.end_tick]);
+            // The observer codec carries a short, tick-relative curve.
+            // Keep its span encodable even if the worker has to thin twice.
+            protect_view_intervals(frames, &mut self.required);
             // Some bytes belong to shared tables, so the frame count must
             // shrink faster than the measured byte ratio when near the limit.
             let target =
@@ -183,10 +186,49 @@ impl DenseTicks {
             let candidates = frames.iter().map(|frame| frame.tick);
             let keep =
                 evenly_sample_ticks(candidates, &self.required, maximum - self.required.len());
-            frames.retain(|frame| keep.contains(&frame.tick));
+            retain_frames(frames, &keep);
             replay.fidelity.frame_count = frames.len() as u64;
         }
     }
+}
+
+fn protect_view_intervals(frames: &[ReplayFrame], required: &mut BTreeSet<u64>) {
+    let mut anchor = frames[0].tick;
+    for pair in frames.windows(2) {
+        let prev = pair[0].tick;
+        let next = pair[1].tick;
+        if next - anchor > u64::from(REPLAY_VIEW_TICKS) {
+            required.insert(prev);
+            anchor = prev;
+            if next - prev > u64::from(REPLAY_VIEW_TICKS) {
+                // Disjoint requested ranges must stay disjoint.
+                required.insert(next);
+                anchor = next;
+            }
+        }
+        if required.contains(&next) {
+            anchor = next;
+        }
+    }
+}
+
+fn retain_frames(frames: &mut Vec<ReplayFrame>, keep: &BTreeSet<u64>) {
+    let mut anchor = 0;
+    for i in 1..frames.len() {
+        if keep.contains(&frames[i].tick) {
+            anchor = i;
+            continue;
+        }
+        let (before, tail) = frames.split_at_mut(i);
+        let offset =
+            u8::try_from(tail[0].tick - before[anchor].tick).expect("bounded view interval");
+        for player in &mut before[anchor].players {
+            if let Some(sample) = tail[0].players.iter().find(|p| p.id == player.id) {
+                super::view::append_sample(player, sample, offset);
+            }
+        }
+    }
+    frames.retain(|frame| keep.contains(&frame.tick));
 }
 
 #[derive(Default)]
@@ -395,6 +437,82 @@ fn evenly_sample_ticks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn thinning_preserves_eye_packets_recoil_steps_and_gaps() {
+        use vibe_cs_domain::{
+            ReplayEyeSample, ReplayKickSample, ReplayMotion, ReplayPlayer, ReplayView,
+        };
+
+        let mut frames: Vec<_> = [100, 103, 106, 120, 229, 234]
+            .into_iter()
+            .map(|tick| ReplayFrame {
+                tick,
+                weapon_fires: vec![],
+                players: vec![ReplayPlayer {
+                    id: "7".into(),
+                    name: "A".into(),
+                    team: "T".into(),
+                    position: [1., 2., 3.],
+                    yaw: 20.,
+                    pitch: 30.,
+                    health: 100,
+                    armor: 20,
+                    alive: true,
+                    weapon: String::new(),
+                    input: None,
+                    side: None,
+                    character: None,
+                    duck: 0.,
+                    weapon_item: None,
+                    weapon_paint: None,
+                    pose: None,
+                    view: None,
+                    inventory: None,
+                    motion: Some(ReplayMotion {
+                        pawn_entity: Some(7),
+                        eye_offset_z: Some(63.),
+                        ..ReplayMotion::default()
+                    }),
+                }],
+                projectiles: vec![],
+                bomb: None,
+            })
+            .collect();
+        let kick = |time, angle| ReplayKickSample {
+            time,
+            angles: [angle; 5],
+        };
+        frames[0].players[0].view = Some(Box::new(ReplayView {
+            eyes: vec![],
+            kicks: vec![kick(768, 1.)],
+        }));
+        frames[1].players[0].view = Some(Box::new(ReplayView {
+            eyes: vec![ReplayEyeSample {
+                offset: 2,
+                position: [2., 3., 4.],
+                eye_z: 61.,
+                pitch: 2.,
+                yaw: 4.,
+            }],
+            kicks: vec![kick(0, 2.), kick(64, 1.5)],
+        }));
+        let mut keep = BTreeSet::from([100, 234]);
+        protect_view_intervals(&frames, &mut keep);
+        assert_eq!(keep, BTreeSet::from([100, 106, 120, 229, 234]));
+        retain_frames(&mut frames, &keep);
+        let view = frames[0].players[0].view.as_ref().unwrap();
+        assert!(view.valid());
+        assert_eq!(
+            view.eyes.iter().map(|eye| eye.offset).collect::<Vec<_>>(),
+            [3, 5]
+        );
+        assert_eq!(view.eyes[0].position, [1., 2., 3.]);
+        assert_eq!(view.kicks, [kick(768, 1.), kick(768, 2.), kick(832, 1.5)]);
+        let mut keep = BTreeSet::from([100, 234]);
+        protect_view_intervals(&frames, &mut keep);
+        assert_eq!(keep, BTreeSet::from([100, 106, 120, 229, 234]));
+    }
 
     #[test]
     fn a_two_tick_grid_keeps_off_grid_event_packets() {

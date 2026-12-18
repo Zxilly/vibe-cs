@@ -1,7 +1,9 @@
 use std::collections::{BTreeMap, HashMap};
 
 use serde_json::{Map, Value};
-use vibe_cs_domain::{EventKind, PlayerStats, RoundSummary, TeamSummary, TimelineEvent};
+use vibe_cs_domain::{
+    EventKind, PlayerStats, PlayerTimelineEvents, RoundSummary, TeamSummary, TimelineEvent,
+};
 
 use super::{
     ParsedEvent, PlayerIdentities,
@@ -22,6 +24,64 @@ struct PlayerAccumulator {
     assists: u32,
     headshots: u32,
     damage: u32,
+}
+
+type MatchEvents = BTreeMap<String, PlayerTimelineEvents>;
+
+// Recordings can extend past round_end. Index before filtering competitive rounds.
+pub(crate) fn collect_timeline_events(
+    parsed: &[ParsedEvent],
+    tick_rate: f64,
+    observed_identities: &PlayerIdentities,
+) -> MatchEvents {
+    let identities = collect_identities(parsed, observed_identities);
+    let mut timeline = MatchEvents::new();
+    for raw in parsed {
+        // Shots are indexed without copying their full raw payload into the match feed.
+        if raw.name == "weapon_fire" {
+            if field_string(&raw.fields, &["weapon"])
+                .as_deref()
+                .and_then(crate::replay_weapon_fire::firearm)
+                .is_some()
+                && let Some(player) = canonical_player_id(
+                    field_string(
+                        &raw.fields,
+                        &["user_steamid", "user_xuid", "userid", "user_id"],
+                    )
+                    .as_deref(),
+                    &identities,
+                )
+            {
+                timeline.entry(player).or_default().shots.push(raw.tick);
+            }
+            continue;
+        }
+        if raw.name == "player_death" {
+            let event = timeline_event(raw, EventKind::Kill, tick_rate, &identities);
+            if let Some(victim) = &event.target {
+                timeline
+                    .entry(victim.clone())
+                    .or_default()
+                    .deaths
+                    .push(event.tick);
+            }
+            if let Some(attacker) = &event.actor
+                && event.actor != event.target
+            {
+                timeline
+                    .entry(attacker.clone())
+                    .or_default()
+                    .kills
+                    .push(event.tick);
+            }
+        }
+    }
+    for events in timeline.values_mut() {
+        events.shots.sort_unstable();
+        events.kills.sort_unstable();
+        events.deaths.sort_unstable();
+    }
+    timeline
 }
 
 pub(crate) fn build_rounds_and_players(

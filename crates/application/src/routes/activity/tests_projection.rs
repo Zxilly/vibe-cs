@@ -34,6 +34,7 @@ async fn startup_materializes_terminal_recording_while_activity_remains_read_onl
         post_roll_seconds: 0.0,
         victim_pov: false,
         camera_style: vibe_cs_domain::HlaeCameraStyle::Pov,
+        camera_keys: Vec::new(),
         presentation: None,
     };
     storage
@@ -129,12 +130,21 @@ async fn startup_materializes_terminal_recording_while_activity_remains_read_onl
         .expect("Project recording binding");
     let state = AppState::new(storage.clone(), directory.path().to_path_buf());
 
-    let _ = get_activity(
-        State(state.clone()),
-        Path(("recording".to_owned(), job_id.to_string())),
-    )
-    .await
-    .expect("terminal recording activity");
+    // The worker can publish completion between two attachment polls.
+    state.recording_materializations.lock().await.insert(job_id);
+    let read = || {
+        get_activity(
+            State(state.clone()),
+            Path(("recording".to_owned(), job_id.to_string())),
+        )
+    };
+    let activity = read().await.expect("terminal recording activity").0;
+    assert_eq!(activity.attaching_takes, Some(true));
+    state
+        .recording_materializations
+        .lock()
+        .await
+        .remove(&job_id);
     assert_eq!(
         storage
             .get_project(project_id)
@@ -146,6 +156,13 @@ async fn startup_materializes_terminal_recording_while_activity_remains_read_onl
         "Activity reads do not mutate the Project Head"
     );
     state.recover_recording_materializations().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        while read().await.unwrap().0.attaching_takes != Some(false) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("recording settled");
 
     let project = storage
         .get_project(project_id)
@@ -200,6 +217,7 @@ fn recording_activity_names_its_project_owner_beside_its_demo_context() {
             post_roll_seconds: 0.0,
             victim_pov: false,
             camera_style: vibe_cs_domain::HlaeCameraStyle::default(),
+            camera_keys: Vec::new(),
             presentation: None,
         }],
         current_index: 0,
@@ -239,6 +257,7 @@ fn recording_retry_action_is_exposed_only_for_a_proven_latest_attempt() {
             post_roll_seconds: 0.0,
             victim_pov: false,
             camera_style: vibe_cs_domain::HlaeCameraStyle::default(),
+            camera_keys: Vec::new(),
             presentation: None,
         }],
         current_index: 0,

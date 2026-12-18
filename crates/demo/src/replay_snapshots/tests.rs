@@ -321,3 +321,114 @@ fn dense_selection_uses_every_recorded_tick_inside_overlapping_ranges() {
     request.highlights = vec![[20, 26]];
     assert!(select_dense_ticks(&bytes, &request, 10, &cancellation).is_err());
 }
+
+#[test]
+#[ignore = "requires VIBE_CS_REAL_DEMO_DIR and the Cologne final Inferno demo"]
+fn inferno_recorded_pose_matches_packet_phase() {
+    let directory = std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+    let bytes = std::fs::read(directory.join("furia-vs-falcons-m3-inferno.dem")).unwrap();
+    let ticks = (73642..=73802).collect::<Vec<_>>();
+    let sample = read_player_snapshots(
+        &bytes,
+        &ticks,
+        &[],
+        &ParseCancellation::default(),
+        2048,
+        64.,
+    )
+    .unwrap();
+    let pose = |tick| {
+        sample
+            .players
+            .iter()
+            .find(|p| p.tick == tick && p.steam_id == 76_561_198_041_683_378)
+            .unwrap()
+            .pose
+            .as_ref()
+            .unwrap()
+    };
+    let living = sample
+        .players
+        .iter()
+        .filter(|p| p.life_state == 0 && p.health > 0);
+    println!(
+        "recorded pose coverage {}/{}",
+        living.clone().filter(|p| p.pose.is_some()).count(),
+        living.count()
+    );
+    assert_eq!(
+        pose(73722).aim,
+        Some(vibe_cs_domain::ReplayAim {
+            yaw: 32768,
+            pitch: 32577,
+            weapon_drop: 146
+        })
+    );
+    assert!(pose(73722).fire.is_none());
+    let planted = &pose(73722).samples;
+    assert_eq!(planted.len(), 2);
+    assert_eq!(planted[0].clip, "planted_start_w_rifle");
+    assert_eq!(planted[0].phase, 21121);
+    assert_eq!(planted[1].clip, "planted_slow_w2e_rifle");
+    assert_eq!(planted[1].phase, 1920);
+    assert_eq!(
+        pose(73802).aim,
+        Some(vibe_cs_domain::ReplayAim {
+            yaw: 32768,
+            pitch: 32399,
+            weapon_drop: 197
+        })
+    );
+    let fire = pose(73802).fire.as_ref().unwrap();
+    assert_eq!(fire.clip, "shoot_ak");
+    assert_eq!(fire.phase, 46745);
+    let run = &pose(73802).samples;
+    assert_eq!(
+        run.iter().map(|s| s.clip.as_str()).collect::<Vec<_>>(),
+        ["walk_e_rifle", "run_e_rifle", "run_ne_rifle"]
+    );
+    assert!(run.iter().all(|s| s.phase == 28094));
+}
+
+#[test]
+#[ignore = "requires VIBE_CS_REAL_DEMO_DIR and the Cologne final Inferno demo"]
+fn inferno_spectator_packet_clock_survives_sparse_sampling() {
+    let directory = std::path::PathBuf::from(std::env::var_os("VIBE_CS_REAL_DEMO_DIR").unwrap());
+    let bytes = std::fs::read(directory.join("furia-vs-falcons-m3-inferno.dem")).unwrap();
+    let ticks = [
+        78_660, 78_664, 78_764, 78_768, 78_771, 78_775, 78_820, 78_824,
+    ];
+    let captured =
+        read_player_snapshots(&bytes, &ticks, &[], &ParseCancellation::default(), 512, 64.)
+            .unwrap();
+    let at = |tick| {
+        captured
+            .players
+            .iter()
+            .find(|p| p.tick == tick && p.steam_id == 76_561_198_041_683_378)
+            .unwrap()
+    };
+    let ready = at(78_660);
+    assert_eq!(ready.motion.aim_punch_pitch, 0.);
+    assert_eq!(ready.motion.view_punch, None);
+    let eyes = &ready.view.as_ref().expect("intervening eye packets").eyes;
+    assert_eq!(eyes.len(), 3);
+    let eye = &eyes[1];
+    assert_eq!(eye.offset, 2);
+    assert!((eye.position[2] + eye.eye_z - 239.9375).abs() < 0.001);
+    assert!((eye.yaw + 98.27957).abs() < 0.001);
+    let burst = &at(78_764).view.as_ref().unwrap().kicks;
+    assert_eq!(burst[0].time, 256);
+    assert_eq!(burst[0].angles, [0.; 5]);
+    assert_eq!(burst[1].time, 256);
+    assert!((burst[1].angles[2] + 1.09932).abs() < 0.001);
+    let hit = at(78_820);
+    assert!(hit.view.as_ref().unwrap().valid());
+    assert!(hit.motion.aim_punch_pitch < -4.0);
+    assert!(
+        captured
+            .players
+            .iter()
+            .all(|s| s.view.as_ref().is_none_or(|v| v.valid()))
+    );
+}

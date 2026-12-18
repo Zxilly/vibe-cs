@@ -69,7 +69,7 @@ impl<'a> PlayerSnapshotColumns<'a> {
     }
 }
 
-/// Named optional motion columns (replaces 24-slot positional array destructuring).
+/// Named motion columns. Camera impulses are sampled with the packet clock.
 #[derive(Clone, Copy)]
 pub(super) struct MotionColumns<'a> {
     pub airborne: Option<&'a PropColumn>,
@@ -87,14 +87,11 @@ pub(super) struct MotionColumns<'a> {
     pub strength: Option<&'a PropColumn>,
     pub ammo: Option<&'a PropColumn>,
     pub weapon_handle: Option<&'a PropColumn>,
-    pub predictable: Option<&'a PropColumn>,
-    pub unpredictable: Option<&'a PropColumn>,
-    pub legacy: Option<&'a PropColumn>,
-    pub camera_punch: Option<&'a PropColumn>,
     pub duck_view: Option<&'a PropColumn>,
     pub view_offset: Option<&'a PropColumn>,
     pub handedness: Option<&'a PropColumn>,
     pub viewmodel_fov: Option<&'a PropColumn>,
+    pub viewmodel_offset: [Option<&'a PropColumn>; 3],
     pub pawn_handle: Option<&'a PropColumn>,
 }
 
@@ -120,14 +117,15 @@ impl<'a> MotionColumns<'a> {
             strength: get("m_flThrowStrength"),
             ammo: get("active_weapon_ammo"),
             weapon_handle: get("active_weapon"),
-            predictable: get("CCSPlayerPawn.CCSPlayer_AimPunchServices.m_predictableBaseAngle"),
-            unpredictable: get("CCSPlayerPawn.CCSPlayer_AimPunchServices.m_unpredictableBaseAngle"),
-            legacy: get("aim_punch_angle"),
-            camera_punch: get("CCSPlayerPawn.CCSPlayer_CameraServices.m_vecCsViewPunchAngle"),
             duck_view: get("CCSPlayerPawn.CCSPlayer_MovementServices.m_flDuckViewOffset"),
             view_offset: get("CCSPlayerPawn.m_vecViewOffset"),
             handedness: get("CCSPlayerPawn.m_bLeftHanded"),
             viewmodel_fov: get("CCSPlayerPawn.m_flViewmodelFOV"),
+            viewmodel_offset: [
+                get("CCSPlayerPawn.m_flViewmodelOffsetX"),
+                get("CCSPlayerPawn.m_flViewmodelOffsetY"),
+                get("CCSPlayerPawn.m_flViewmodelOffsetZ"),
+            ],
             pawn_handle: get("CCSPlayerController.m_hPlayerPawn"),
         }
     }
@@ -150,14 +148,11 @@ pub(super) fn read_motion(columns: &MotionColumns<'_>, index: usize) -> ReplayMo
         strength,
         ammo,
         weapon_handle,
-        predictable,
-        unpredictable,
-        legacy,
-        camera_punch,
         duck_view,
         view_offset,
         handedness,
         viewmodel_fov,
+        viewmodel_offset,
         pawn_handle,
     } = *columns;
 
@@ -175,17 +170,6 @@ pub(super) fn read_motion(columns: &MotionColumns<'_>, index: usize) -> ReplayMo
         unsigned_at(column, index)
             .and_then(|value| u32::try_from(value).ok())
             .filter(|&value| vibe_cs_domain::valid_replay_weapon_entity(value))
-    };
-    let aim = match (
-        vector_at(predictable, index),
-        vector_at(unpredictable, index),
-    ) {
-        (None, None) => vector_at(legacy, index).unwrap_or_default(),
-        (predictable, unpredictable) => {
-            let a = predictable.unwrap_or_default();
-            let b = unpredictable.unwrap_or_default();
-            std::array::from_fn(|axis| a[axis] + b[axis])
-        }
     };
     let eye_offset_z = vector_at(view_offset, index)
         .map(|offset| offset[2])
@@ -216,12 +200,13 @@ pub(super) fn read_motion(columns: &MotionColumns<'_>, index: usize) -> ReplayMo
         active_weapon_ammo: unsigned_at(ammo, index).and_then(|value| u16::try_from(value).ok()),
         active_weapon_entity: handle(weapon_handle),
         pawn_entity: handle(pawn_handle),
-        aim_punch_pitch: aim[0].clamp(-256.0, 255.992_19),
-        aim_punch_yaw: aim[1].clamp(-256.0, 255.992_19),
-        view_punch: vector_at(camera_punch, index),
         eye_offset_z,
         left_handed: bool_at(handedness, index).ok(),
         viewmodel_fov: float_at(viewmodel_fov, index).filter(|value| (1.0..=180.0).contains(value)),
+        viewmodel_offset: match viewmodel_offset.map(|axis| float_at(axis, index)) {
+            [Some(x), Some(y), Some(z)] => Some([x, y, z]),
+            _ => None,
+        },
         ..ReplayMotion::default()
     }
 }

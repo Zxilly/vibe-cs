@@ -286,6 +286,8 @@ fn embedded_entity_frames_drive_movement_heatmap() {
                 duck: 0.0,
                 weapon_item: Some(7),
                 weapon_paint: None,
+                pose: None,
+                view: None,
                 motion: None,
                 inventory: None,
             }],

@@ -8,13 +8,23 @@ use super::types::{
     ActivityAction, ActivityFailure, ActivityItem, ActivityKind, ActivityStatus, ActivityUnit,
 };
 
-pub(super) fn activity_item(source: ActivitySource, retry_account: Option<&str>) -> ActivityItem {
+pub(super) fn activity_item(
+    source: ActivitySource,
+    retry_account: Option<&str>,
+    materializing: &std::collections::HashSet<Uuid>,
+) -> ActivityItem {
     match source {
         ActivitySource::Recording {
             job,
             retryable,
             project_id,
-        } => recording_activity(&job, retryable, project_id),
+        } => {
+            let mut item = recording_activity(&job, retryable, project_id);
+            if job.status == JobStatus::Completed && project_id.is_some() {
+                item.attaching_takes = Some(materializing.contains(&job.id));
+            }
+            item
+        }
         ActivitySource::Export {
             record,
             project_name,
@@ -65,6 +75,7 @@ pub(super) fn recording_activity(
         project_id: project_id.map(|id| id.to_string()),
         subject: job.items.first().map(|item| item.title.clone()),
         status: job_status(job.status),
+        attaching_takes: None,
         stage: message,
         // Recording progress is a verified five-stage ordinal. It is not an
         // elapsed-time percentage and must not be rendered as one.
@@ -113,6 +124,7 @@ fn export_activity(record: ExportJobRecord, project_name: &str) -> ActivityItem 
         project_id: Some(job.project_id.to_string()),
         subject: Some(format!("{project_name} · r{}", job.project_revision)),
         status: job_status(job.status),
+        attaching_takes: None,
         stage: None,
         progress_percent: trustworthy_percent(job.progress),
         completed_units: None,
@@ -152,6 +164,7 @@ fn download_activity(job: MatchDownloadJob, retryable: bool) -> ActivityItem {
         project_id: None,
         subject: Some(job.match_record_id),
         status: match_download_status(job.status),
+        attaching_takes: None,
         stage: None,
         progress_percent,
         completed_units: Some(job.downloaded_bytes),
@@ -189,6 +202,7 @@ pub(super) fn analysis_activity(
         project_id: None,
         subject: Some(subject),
         status: analysis_run_status(run.status),
+        attaching_takes: None,
         stage: Some(analysis_run_stage(run.stage).to_owned()),
         progress_percent: None,
         completed_units: None,

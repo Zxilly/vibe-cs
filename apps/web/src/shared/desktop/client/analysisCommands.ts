@@ -35,6 +35,7 @@ import type {
   DemoPlaybackStop,
   DemoQuery,
   DemoRecord,
+  DemoTimelineEvents,
   DemoUpdate,
   DemoWatchStatus,
   HeatPointRecord,
@@ -62,7 +63,7 @@ import type {
   ScanResult,
 } from '../dto';
 import { normalizeAnalysis, normalizeDemo } from './normalizers';
-import { desktopMediaUrl, queryString, request, requestBinary } from './transport';
+import { REPLAY_PREPARATION_TIMEOUT_MS, desktopMediaUrl, queryString, request, requestBinary } from './transport';
 
 export const analysisCommands = {
   listDemos: async (query: DemoQuery, signal?: AbortSignal) => {
@@ -403,15 +404,12 @@ export const analysisCommands = {
       body,
       timeoutMs: 600_000,
     }),
+  getTimelineEvents: (id: string, signal?: AbortSignal) =>
+    request<DemoTimelineEvents>(`/demos/${encodeURIComponent(id)}/timeline-events`, { signal }),
   getReplayBinary: (id: string, signal?: AbortSignal) =>
-    requestBinary(`/demos/${encodeURIComponent(id)}/replay.bin`, signal),
+    requestBinary(`/demos/${encodeURIComponent(id)}/replay.bin`, signal, { timeoutMs: REPLAY_PREPARATION_TIMEOUT_MS }),
   mapGeometryCache: (signal?: AbortSignal) => request<MapGeometryCacheSummary>('/source-assets/map-geometry', { signal, timeoutMs: null }),
   clearMapGeometryCache: () => request<void>('/source-assets/map-geometry', { method: 'DELETE', timeoutMs: null }),
-  getAnalysisRunReplayBinary: (runId: string, signal?: AbortSignal) =>
-    requestBinary(
-      `/analysis-runs/${encodeURIComponent(runId)}/replay.bin`,
-      signal,
-    ),
   replayCacheStatus: (signal?: AbortSignal) =>
     request<ReplayCacheStatus>('/replay-cache', { signal }),
   clearReplayCache: () =>

@@ -234,6 +234,8 @@ describe('desktop analysis, replay and playback client commands', () => {
       const replay = vi.fn();
       void commands.getReplayBinary('demo').catch(replay);
       await vi.advanceTimersByTimeAsync(60_000);
+      expect(replay).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(14 * 60_000);
       expect(replay).toHaveBeenCalledTimes(1);
       expect(replay).toHaveBeenCalledWith(expect.objectContaining({ code: 'REQUEST_ABORTED' }));
     } finally {
@@ -241,14 +243,22 @@ describe('desktop analysis, replay and playback client commands', () => {
     }
   });
 
-  it('loads dense replay through the exact producer replay route', async () => {
-    invokeMock.mockResolvedValue(new Uint8Array([1, 2, 3]).buffer);
-
-    await commands.getAnalysisRunReplayBinary('run/id');
-
-    expect(invokeMock).toHaveBeenCalledWith('desktop_binary', {
-      path: '/analysis-runs/run%2Fid/replay.bin',
-    });
+  it('keeps waiting for cold preview preparation but still honours cancellation', async () => {
+    vi.useFakeTimers();
+    try {
+      invokeMock.mockReturnValue(new Promise(() => undefined));
+      const caller = new AbortController();
+      const failure = vi.fn();
+      const pending = commands.getReplayBinary('demo', caller.signal).catch(failure);
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(failure).not.toHaveBeenCalled();
+      caller.abort();
+      await pending;
+      expect(failure).toHaveBeenCalledWith(expect.objectContaining({ code: 'REQUEST_ABORTED' }));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('encodes bounded playback commands and explicit stop', async () => {

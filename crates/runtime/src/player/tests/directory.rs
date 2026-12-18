@@ -70,6 +70,7 @@ async fn exact_player_heatmap_returns_source_bound_evidence_links() {
         tick_rate: 64.0,
         duration_seconds: 60.0,
         verified_total_ticks: Some(1_000),
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::new(),
         players: vec![PlayerStats {
             steam_id: PLAYER_ID.to_owned(),

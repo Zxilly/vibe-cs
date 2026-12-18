@@ -89,18 +89,24 @@ pub trait AnalysisPort: Send + Sync + std::fmt::Debug {
                 DomainError::Internal(format!("replay encoder task failed: {error}"))
             })?
     }
-    async fn replay_from_run(&self, _run_id: uuid::Uuid) -> Result<ReplayPayload, DomainError> {
+    async fn replay_from_run(
+        &self,
+        _run_id: uuid::Uuid,
+    ) -> Result<std::sync::Arc<ReplayPayload>, DomainError> {
         Err(DomainError::DependencyUnavailable(
             "producer-bound replay adapter".to_owned(),
         ))
     }
-    async fn replay_binary_from_run(&self, run_id: uuid::Uuid) -> Result<Bytes, DomainError> {
-        let payload = self.replay_from_run(run_id).await?;
-        tokio::task::spawn_blocking(move || crate::encode_replay_binary(&payload).map(Bytes::from))
-            .await
-            .map_err(|error| {
-                DomainError::Internal(format!("replay encoder task failed: {error}"))
-            })?
+    /// Dense camera samples with one bracketing frame on either side.
+    async fn replay_frames_from_run(
+        &self,
+        _run_id: uuid::Uuid,
+        _start_tick: u64,
+        _end_tick: u64,
+    ) -> Result<Vec<vibe_cs_domain::ReplayFrame>, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "indexed replay frames".to_owned(),
+        ))
     }
     /// Returns the selected round's full Agent evidence, including replay-timed map props.
     async fn replay_round(

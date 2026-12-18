@@ -35,10 +35,6 @@ pub(crate) fn router() -> Router<AppState> {
             "/api/analysis-runs/{id}/replay/rounds/{round}/replay.bin",
             get(get_analysis_run_round_replay),
         )
-        .route(
-            "/api/analysis-runs/{id}/replay.bin",
-            get(get_analysis_run_replay),
-        )
 }
 
 async fn cancel_analysis_run(
@@ -197,24 +193,6 @@ async fn get_analysis_run_round_replay(
     response.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/vnd.vibe-cs.round-replay"),
-    );
-    Ok(response)
-}
-
-async fn get_analysis_run_replay(
-    State(state): State<AppState>,
-    AxumPath(id): AxumPath<String>,
-) -> ApiResult<Response> {
-    let run_id = parse_id(&id, "analysis run id")?;
-    let body = state.analysis.replay_binary_from_run(run_id).await?;
-    let mut response = Response::new(Body::from(body));
-    response.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/vnd.vibe-cs.replay"),
-    );
-    response.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("private, no-store"),
     );
     Ok(response)
 }

@@ -89,6 +89,7 @@ impl StoryClipInput {
             post_roll_seconds: self.post_roll_seconds,
             victim_pov: false,
             camera_style: self.camera_style,
+            camera_keys: Vec::new(),
             presentation: self.presentation.map(Into::into),
         }
     }

@@ -72,6 +72,7 @@ async fn real_major_camera_preview_uses_the_production_round_worker_and_map() {
             post_roll_seconds: 0.0,
             victim_pov: false,
             camera_style: style,
+            camera_keys: Vec::new(),
             presentation: None,
         };
         let start = Instant::now();
@@ -148,7 +149,7 @@ async fn real_major_camera_preview_uses_the_production_round_worker_and_map() {
             let scene = to_bytes(response.into_body(), 16 * 1024 * 1024)
                 .await
                 .unwrap();
-            assert_eq!(&scene[..8], b"ARPL\x0e\0\x01\0");
+            assert_eq!(&scene[..8], b"ARPL\x11\0\x01\0");
             if let Ok(output) = std::env::var("VIBE_CAMERA_SCENE_OUTPUT") {
                 std::fs::write(output, &scene).unwrap();
             }

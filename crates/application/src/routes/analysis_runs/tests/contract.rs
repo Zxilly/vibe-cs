@@ -59,50 +59,6 @@ async fn exact_run_round_replay_route_returns_the_versioned_bounded_envelope() {
 }
 
 #[tokio::test]
-async fn exact_run_replay_uses_the_shared_arpl_encoder() {
-    let storage = vibe_cs_storage::Storage::open_in_memory().await.unwrap();
-    let directory = tempfile::TempDir::new().unwrap();
-    let run_id = Uuid::new_v4();
-    let response = crate::build_dispatcher(
-        AppState::new(storage, directory.path().join("data"))
-            .with_analysis(Arc::new(BlockingAnalysis::default())),
-    )
-    .oneshot(
-        Request::builder()
-            .uri(format!("/api/analysis-runs/{run_id}/replay.bin"))
-            .body(Body::empty())
-            .unwrap(),
-    )
-    .await
-    .unwrap();
-
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(
-        response.headers().get(header::CONTENT_TYPE).unwrap(),
-        "application/vnd.vibe-cs.replay"
-    );
-    let bytes = to_bytes(response.into_body(), 1024 * 1024).await.unwrap();
-    assert_eq!(&bytes[..8], b"ARPL\x0e\0\x01\0");
-    let mut decoded = Vec::new();
-    std::io::Read::read_to_end(
-        &mut flate2::read::ZlibDecoder::new(&bytes[16..]),
-        &mut decoded,
-    )
-    .unwrap();
-    let cache_len = u32::from_le_bytes(decoded[..4].try_into().unwrap()) as usize;
-    let cache: crate::ReplayCacheMetadata =
-        serde_json::from_slice(&decoded[4..4 + cache_len]).unwrap();
-    assert_eq!(cache.key, Some(run_id.to_string()));
-    let offset = 4 + cache_len;
-    let fidelity_len = u32::from_le_bytes(decoded[offset..offset + 4].try_into().unwrap()) as usize;
-    let fidelity: vibe_cs_domain::ReplayFidelityMetadata =
-        serde_json::from_slice(&decoded[offset + 4..offset + 4 + fidelity_len]).unwrap();
-    assert_eq!(fidelity.start_tick, 100);
-    assert_eq!(fidelity.end_tick, 100);
-    assert_eq!(fidelity.frame_count, 1);
-}
-
-#[tokio::test]
 async fn accepted_request_does_not_own_or_cancel_the_background_analysis() {
     let storage = vibe_cs_storage::Storage::open_in_memory().await.unwrap();
     let demo = demo();

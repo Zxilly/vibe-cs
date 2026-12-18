@@ -26,6 +26,22 @@ const item = () => ({
 });
 
 describe('activity wire contract', () => {
+  it('accepts the attachment state only on completed project recordings', () => {
+    const recording = {
+      ...item(), kind: 'recording', id: `recording:${jobId}`, subtype: null, project_id: jobId,
+      status: 'completed', progress_percent: null, available_actions: ['open_outputs'],
+    };
+    for (const attaching_takes of [true, false]) {
+      const result = { ...recording, attaching_takes };
+      expect(parseActivityItem(result)).toEqual(result);
+    }
+    expect(() => parseActivityItem(recording)).toThrow('current contract');
+    expect(() => parseActivityItem({ ...recording, attaching_takes: 1 })).toThrow('current contract');
+    expect(() => parseActivityItem({ ...recording, project_id: null, attaching_takes: true }))
+      .toThrow('current contract');
+    expect(() => parseActivityItem({ ...item(), attaching_takes: false })).toThrow('current contract');
+  });
+
   it('accepts only the complete exact current item shape', () => {
     expect(parseActivityItem(item())).toEqual(item());
     const { stage: _missing, ...incomplete } = item();

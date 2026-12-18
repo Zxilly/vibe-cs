@@ -23,6 +23,14 @@ export type ReplayMotion = {
    */
   active_weapon_entity: number | null;
   /**
+   * Most recent active weapon change in the preceding 255 ticks of this life.
+   */
+  weapon_switch_tick: number | null;
+  /**
+   * Distance travelled in normalized stride cycles modulo one, in 1/65536 turns.
+   */
+  stride_phase: number | null;
+  /**
    * The controller's current pawn handle, including its incarnation serial.
    */
   pawn_entity: number | null;
@@ -34,4 +42,5 @@ export type ReplayMotion = {
   eye_offset_z: number | null;
   left_handed: boolean | null;
   viewmodel_fov: number | null;
+  viewmodel_offset: [number, number, number] | null;
 };

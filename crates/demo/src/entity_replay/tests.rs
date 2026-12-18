@@ -59,6 +59,8 @@ fn frame(tick: u64) -> ReplayFrame {
             duck: 0.0,
             weapon_item: Some(7),
             weapon_paint: None,
+            pose: None,
+            view: None,
             motion: None,
             inventory: None,
         }],

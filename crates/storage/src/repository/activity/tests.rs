@@ -61,6 +61,7 @@ pub(super) async fn complete_analysis(storage: &Storage, demo_id: uuid::Uuid) ->
                 tick_rate: 64.0,
                 duration_seconds: 1.0,
                 verified_total_ticks: None,
+                timeline_events: std::collections::BTreeMap::new(),
                 teams: Vec::new(),
                 players: Vec::new(),
                 rounds: Vec::new(),

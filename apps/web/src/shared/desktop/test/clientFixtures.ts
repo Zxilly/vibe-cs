@@ -7,6 +7,7 @@ export function matchAnalysisRecord(): MatchAnalysisRecord {
     map_name: 'de_mirage',
     tick_rate: 64,
     duration_seconds: 90,
+    timeline_events: {},
     verified_total_ticks: null,
     teams: [],
     players: [{

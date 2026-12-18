@@ -274,6 +274,7 @@ async fn player_and_source_bound_round_review_metadata_share_public_tags() {
             tick_rate: 64.0,
             duration_seconds: 90.0,
             verified_total_ticks: Some(5_760),
+            timeline_events: std::collections::BTreeMap::new(),
             teams: Vec::new(),
             players: vec![PlayerStats {
                 steam_id: PLAYER_ID.to_owned(),

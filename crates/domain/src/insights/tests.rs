@@ -35,6 +35,7 @@ fn analysis(events: Vec<TimelineEvent>) -> MatchAnalysis {
         tick_rate: 64.0,
         duration_seconds: 30.0,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::<TeamSummary>::new(),
         players: [("alice", "T"), ("bob", "CT"), ("cara", "T")]
             .into_iter()

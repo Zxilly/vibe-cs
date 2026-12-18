@@ -5,6 +5,126 @@ use ts_rs::TS;
 
 use super::deserialize_required_nullable;
 
+/// One sample in a recorded world-model pose. Both numeric fields use
+/// unsigned normalized 16-bit units. The clip is an asset name, never a path.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayPoseSample {
+    pub clip: String,
+    pub phase: u16,
+    pub weight: u16,
+}
+
+pub const REPLAY_MAX_POSE_SAMPLES: usize = 16;
+
+impl ReplayPoseSample {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.weight != 0
+            && (1..=96).contains(&self.clip.len())
+            && self
+                .clip
+                .bytes()
+                .all(|ch| ch.is_ascii_alphanumeric() || ch == b'_')
+    }
+}
+
+/// `AimCS` parameters. Yaw relative to the body and pitch are UNORM16 over
+/// [-90, 90] degrees. Weapon drop is UNORM8 over [-10, 10] Source units.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayAim {
+    pub yaw: u16,
+    pub pitch: u16,
+    pub weapon_drop: u8,
+}
+
+/// Server animation inputs at one observed pawn tick. Locomotion and weapon
+/// action clocks are independent.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayPose {
+    pub samples: Vec<ReplayPoseSample>,
+    pub velocity: Option<[f32; 3]>,
+    pub aim: Option<ReplayAim>,
+    pub fire: Option<ReplayPoseSample>,
+}
+
+impl ReplayPose {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        (1..=REPLAY_MAX_POSE_SAMPLES).contains(&self.samples.len())
+            && self.samples.iter().all(ReplayPoseSample::valid)
+            && self.velocity.is_none_or(|v| {
+                v.into_iter()
+                    .all(|axis| (-2048.0..=2047.9375).contains(&axis))
+            })
+            && self
+                .fire
+                .as_ref()
+                .is_none_or(|shot| shot.valid() && shot.clip.starts_with("shoot_"))
+    }
+}
+
+/// Additional packet samples between two world snapshots. Offsets are relative
+/// to the snapshot, never to the start of the round or to the UI playhead.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayView {
+    pub eyes: Vec<ReplayEyeSample>,
+    pub kicks: Vec<ReplayKickSample>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayEyeSample {
+    pub offset: u8,
+    pub position: [f32; 3],
+    pub eye_z: f32,
+    pub pitch: f32,
+    pub yaw: f32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct ReplayKickSample {
+    /// Time in 1/256 of a demo tick. Two keys at the same time encode a step.
+    pub time: u16,
+    /// Unscaled aim pitch/yaw followed by view pitch/yaw/roll, in degrees.
+    pub angles: [f32; 5],
+}
+
+pub const REPLAY_VIEW_TICKS: u8 = 16;
+pub const REPLAY_MAX_KICK_SAMPLES: usize = 128;
+
+impl ReplayView {
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        !(self.eyes.is_empty() && self.kicks.is_empty())
+            && self.eyes.len() < usize::from(REPLAY_VIEW_TICKS)
+            && self.eyes.windows(2).all(|w| w[0].offset < w[1].offset)
+            && self.eyes.iter().all(|s| {
+                (1..REPLAY_VIEW_TICKS).contains(&s.offset)
+                    && s.position.iter().all(|v| v.abs() <= 16_384.0)
+                    && (1.0..=128.0).contains(&s.eye_z)
+                    && s.pitch.abs() <= 180.0
+                    && s.yaw.abs() <= 180.0
+            })
+            && self.kicks.len() <= REPLAY_MAX_KICK_SAMPLES
+            && self.kicks.windows(2).all(|w| w[0].time <= w[1].time)
+            && self.kicks.iter().all(|s| {
+                s.time <= u16::from(REPLAY_VIEW_TICKS) * 256
+                    && s.angles.iter().all(|v| v.is_finite() && v.abs() <= 256.0)
+            })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
 #[ts(export)]
@@ -42,6 +162,12 @@ pub struct ReplayPlayer {
     pub motion: Option<ReplayMotion>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
+    pub pose: Option<ReplayPose>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub view: Option<Box<ReplayView>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
     pub inventory: Option<Arc<ReplayInventory>>,
 }
 
@@ -72,6 +198,10 @@ pub struct ReplayMotion {
     pub active_weapon_ammo: Option<u16>,
     /// Full Source 2 network handle, including the entity slot's serial.
     pub active_weapon_entity: Option<u32>,
+    /// Most recent active weapon change in the preceding 255 ticks of this life.
+    pub weapon_switch_tick: Option<u64>,
+    /// Distance travelled in normalized stride cycles modulo one, in 1/65536 turns.
+    pub stride_phase: Option<u16>,
     /// The controller's current pawn handle, including its incarnation serial.
     pub pawn_entity: Option<u32>,
     pub aim_punch_pitch: f32,
@@ -82,6 +212,7 @@ pub struct ReplayMotion {
     pub eye_offset_z: Option<f32>,
     pub left_handed: Option<bool>,
     pub viewmodel_fov: Option<f32>,
+    pub viewmodel_offset: Option<[f32; 3]>,
 }
 
 impl ReplayMotion {
@@ -93,6 +224,12 @@ impl ReplayMotion {
             && self
                 .active_weapon_entity
                 .is_none_or(valid_replay_weapon_entity)
+            && self.weapon_switch_tick.is_none_or(|at| {
+                self.active_weapon_entity.is_some()
+                    && tick
+                        .checked_sub(at)
+                        .is_some_and(|age| u8::try_from(age).is_ok())
+            })
             && self.pawn_entity.is_none_or(valid_replay_weapon_entity)
             && [self.aim_punch_pitch, self.aim_punch_yaw]
                 .into_iter()
@@ -104,6 +241,11 @@ impl ReplayMotion {
                 onset <= tick && onset < u64::from(u32::MAX) && self.flash_remaining > 0.0
             })
             && self.eye_offset_z.is_none_or(|z| (0.0..=128.0).contains(&z))
+            && self
+                .viewmodel_offset
+                .into_iter()
+                .flatten()
+                .all(|v| (f32::from(i16::MIN)..=f32::from(i16::MAX)).contains(&(v * 256.0)))
             && self
                 .viewmodel_fov
                 .is_none_or(|fov| (1.0..=180.0).contains(&fov))

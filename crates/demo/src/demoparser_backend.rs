@@ -16,7 +16,10 @@ use vibe_cs_domain::MatchAnalysis;
 
 use crate::{
     DemoError, DemoResult, ParseCancellation,
-    engine::{DemoEngineConfig, build_rounds_and_players, build_teams, verified_replay_metadata},
+    engine::{
+        DemoEngineConfig, build_rounds_and_players, build_teams, collect_timeline_events,
+        verified_replay_metadata,
+    },
     entity_replay::attach_entity_replay,
     validate_demo,
 };
@@ -37,6 +40,7 @@ const FAST_EVENTS: &[&str] = &[
     "round_freeze_end",
     "round_end",
     "player_death",
+    "weapon_fire",
     "player_hurt",
     "bomb_planted",
     "bomb_defused",
@@ -160,6 +164,7 @@ pub(crate) fn analyze_fast(
         .map(|(sequence, event)| convert_event(sequence as u64, event))
         .filter(|event| !event_is_warmup(event))
         .collect::<Vec<_>>();
+    let timeline_events = collect_timeline_events(&events, tick_rate, &identities);
     events = competitive_events(events)?;
     attach_selected_tick_rosters(&mut events, &bytes, &huffman, config)?;
     if events.len() > config.maximum_events {
@@ -183,6 +188,7 @@ pub(crate) fn analyze_fast(
         tick_rate,
         duration_seconds: playback_time,
         verified_total_ticks: Some(verified_total_ticks),
+        timeline_events,
         teams,
         players,
         rounds,

@@ -12,9 +12,28 @@ pub use continuity::*;
 pub use replay_actors::*;
 pub use replay_events::*;
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize, Serializer};
 use ts_rs::TS;
 use uuid::Uuid;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct PlayerTimelineEvents {
+    pub shots: Vec<u64>,
+    pub kills: Vec<u64>,
+    pub deaths: Vec<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct DemoTimelineEvents {
+    pub tick_rate: f64,
+    pub players: BTreeMap<String, PlayerTimelineEvents>,
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct MatchAnalysis {
@@ -28,6 +47,7 @@ pub struct MatchAnalysis {
     pub players: Vec<crate::PlayerStats>,
     pub rounds: Vec<RoundSummary>,
     pub highlights: Vec<Highlight>,
+    pub timeline_events: BTreeMap<String, PlayerTimelineEvents>,
 }
 
 #[derive(Deserialize)]
@@ -42,6 +62,7 @@ struct MatchAnalysisInput {
     players: Vec<crate::PlayerStats>,
     rounds: Vec<RoundSummary>,
     highlights: Vec<Highlight>,
+    timeline_events: BTreeMap<String, PlayerTimelineEvents>,
     insights: crate::AnalysisInsights,
 }
 
@@ -87,6 +108,7 @@ impl<'de> Deserialize<'de> for MatchAnalysis {
             players: input.players,
             rounds: input.rounds,
             highlights: input.highlights,
+            timeline_events: input.timeline_events,
         };
         if input.insights != analysis.derived_insights() {
             return Err(serde::de::Error::custom(
@@ -115,6 +137,7 @@ struct MatchAnalysisWire<'a> {
     players: &'a [crate::PlayerStats],
     rounds: &'a [RoundSummary],
     highlights: &'a [Highlight],
+    timeline_events: &'a BTreeMap<String, PlayerTimelineEvents>,
     insights: crate::AnalysisInsights,
 }
 
@@ -133,6 +156,7 @@ impl Serialize for MatchAnalysis {
             players: &self.players,
             rounds: &self.rounds,
             highlights: &self.highlights,
+            timeline_events: &self.timeline_events,
             insights: self.derived_insights(),
         }
         .serialize(serializer)

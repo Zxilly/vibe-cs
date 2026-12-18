@@ -11,6 +11,7 @@ fn minimal_analysis(players: Vec<PlayerStats>) -> MatchAnalysis {
         tick_rate: 64.0,
         duration_seconds: 120.0,
         verified_total_ticks: None,
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::new(),
         players,
         rounds: Vec::new(),

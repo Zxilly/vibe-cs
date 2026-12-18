@@ -126,6 +126,8 @@ pub fn extract_replay(
                 duck: snapshot.duck,
                 weapon_item: snapshot.weapon_item,
                 weapon_paint: snapshot.weapon_paint,
+                pose: snapshot.pose,
+                view: snapshot.view,
                 motion: Some(snapshot.motion),
                 inventory: snapshot.inventory,
             });

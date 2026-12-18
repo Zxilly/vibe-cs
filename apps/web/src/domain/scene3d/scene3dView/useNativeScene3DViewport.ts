@@ -16,13 +16,13 @@ import type {
   ReplayHeDetonation,
 } from '../../../shared/desktop/dto';
 import type { TickRange } from '../../map/replayModel';
-import type { NativeRendererInfo, NativeReplayPlaybackControl, NativeReplaySupplements, NativeScene3DApi, ReplaySourceRef } from '../nativeScene3d';
+import type { NativeRendererInfo, NativeReplayPlaybackControl, NativeReplaySupplements, NativeScene3DApi, ReplayShot, ReplaySourceRef } from '../nativeScene3d';
 import { toNativeRenderQuality, type Scene3DQualitySettings } from '../scene3dQuality';
 import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from '../types';
 import { buildFrameSnapshot } from './buildFrameSnapshot';
 import { buildCameraPathSamples, SCENE3D_MODES } from './cameraMath';
 import { indexedTraces } from './combatEventIndex';
-import { buildDroppedWeaponSchedules } from './droppedWeapons';
+import type { FreeCameraKey } from '../freeCamera';
 import {
   buildBombTransitions,
   buildBreakableTransitions,
@@ -56,6 +56,9 @@ export interface UseNativeScene3DViewportParams {
   readonly selectedPlayerId: string | null;
   readonly cameraSamples: readonly CameraSample[] | null;
   readonly cameraAspectRatio: number | null;
+  readonly shot?: ReplayShot | undefined;
+  readonly livePose: FreeCameraKey | undefined;
+  readonly onObserverPose: ((pose: FreeCameraKey | null) => void) | undefined;
   readonly cameraDiagnostics: readonly CameraPoseDiagnostic[] | null;
   readonly showPlayers: boolean;
   readonly showUtilities: boolean;
@@ -104,6 +107,9 @@ export function useNativeScene3DViewport({
   selectedPlayerId,
   cameraSamples,
   cameraAspectRatio,
+  shot,
+  livePose,
+  onObserverPose,
   cameraDiagnostics,
   showPlayers,
   showUtilities,
@@ -145,6 +151,7 @@ export function useNativeScene3DViewport({
 
   const {
     viewportId,
+    registration,
     viewportRef,
     canvasRef,
     requestRender,
@@ -163,15 +170,10 @@ export function useNativeScene3DViewport({
     () => buildCameraPathSamples(cameraSamples, cameraDiagnostics),
     [cameraSamples, cameraDiagnostics],
   );
-  const droppedWeaponSchedules = useMemo(
-    () => buildDroppedWeaponSchedules(frames, replayEvents, rounds, tickRate),
-    [frames, replayEvents, rounds, tickRate],
-  );
   const supplements = useMemo<NativeReplaySupplements>(() => ({
     ...(rounds === undefined ? {} : { rounds }),
     ...(cameraPath.length === 0 ? {} : { cameraSamples: cameraPath }),
-    ...(droppedWeaponSchedules.length === 0 ? {} : { droppedWeaponSchedules }),
-  }), [rounds, cameraPath, droppedWeaponSchedules]);
+  }), [rounds, cameraPath]);
   const replayView = useMemo<NativeReplayPlaybackControl['view']>(() => {
     const layers = (showPlayers ? 1 : 0) | (showUtilities ? 2 : 0) | (showBomb ? 4 : 0);
     return {
@@ -180,13 +182,15 @@ export function useNativeScene3DViewport({
       ...(layers === 7 ? {} : { layers }),
       ...(cutaway ? { cutaway: true } : {}),
       ...(cameraAspectRatio === null ? {} : { cameraAspectRatio }),
+      ...(shot === undefined ? {} : { shot }),
+      ...(livePose === undefined ? {} : { livePose }),
     };
-  }, [mode, selectedPlayerId, showPlayers, showUtilities, showBomb, cutaway, cameraAspectRatio]);
+  }, [mode, selectedPlayerId, showPlayers, showUtilities, showBomb, cutaway, cameraAspectRatio, shot, livePose]);
   const replay = useNativeReplay({
     api, viewportId, source: nativeReplay ? replaySource : null, supplements,
-    mapKey: activeMapKey, mapReady: !mapPending && mapError === null,
+    registration, mapKey: activeMapKey, mapReady: !mapPending && mapError === null,
     tick, readTick, playing: playing && active, surfaceVisible, rate: playbackRate,
-    seekRevision: Math.max(0, seekRevision), view: replayView,
+    seekRevision: Math.max(0, seekRevision), view: replayView, onObserverPose,
     replayReadbackRef, requestRender,
   });
   const errorText = mapError ?? replay.error;
@@ -218,7 +222,6 @@ export function useNativeScene3DViewport({
     dynamicProps,
     replayEvents,
     rounds,
-    droppedWeaponSchedules,
     breakableTransitions,
     bombTransitions,
     roundDecalBuckets,
@@ -226,6 +229,7 @@ export function useNativeScene3DViewport({
     cameraDiagnostics,
     cameraPath,
     cameraAspectRatio,
+    shot,
     tickRate,
     mode,
     selectedPlayerId,
@@ -235,9 +239,9 @@ export function useNativeScene3DViewport({
     cutaway,
     seekRevision,
   }), [
-    frames, bulletTraces, heDetonations, dynamicProps, replayEvents, rounds, droppedWeaponSchedules,
+    frames, bulletTraces, heDetonations, dynamicProps, replayEvents, rounds,
     breakableTransitions, bombTransitions, roundDecalBuckets, cameraSamples, cameraDiagnostics, cameraPath,
-    cameraAspectRatio, tickRate, mode, selectedPlayerId, showPlayers, showUtilities, showBomb, cutaway, seekRevision,
+    cameraAspectRatio, shot, tickRate, mode, selectedPlayerId, showPlayers, showUtilities, showBomb, cutaway, seekRevision,
   ]);
   const inputsRef = useRef(snapshotInputs);
   const liveClockRef = useRef(liveClock);

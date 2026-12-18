@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use tauri::State;
+use tauri::{Manager, State};
 use uuid::Uuid;
 use vibe_cs_renderer::{
     CameraInput, RenderQuality, RendererInfo, SceneFrameSnapshot,
@@ -14,7 +14,9 @@ use vibe_cs_renderer::{
 };
 
 pub(crate) use crate::renderer_state::NativeRendererState;
+use crate::renderer_state::ReplaySlot;
 use crate::surface_hwnd::SurfaceBounds;
+use vibe_cs_renderer::scene::ReplayCameraPose;
 
 #[derive(Debug, Deserialize)]
 #[serde(
@@ -46,10 +48,45 @@ pub(crate) async fn scene3d_info(
 #[tauri::command]
 pub(crate) async fn scene3d_create_viewport(
     viewport_id: String,
+    on_models_ready: tauri::ipc::Channel<()>,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.ensure_host().await?.create_viewport(viewport_id);
+    let assets = state.source_assets()?;
+    state
+        .viewports
+        .lock()
+        .map_err(|e| e.to_string())?
+        .insert(viewport_id.clone());
+    let (host, gamma) = tokio::join!(state.ensure_host(), assets.preview_gamma());
+    let viewports = state.viewports.lock().map_err(|e| e.to_string())?;
+    if !viewports.contains(&viewport_id) {
+        return Ok(());
+    }
+    host?.create_viewport(
+        viewport_id,
+        gamma,
+        Some(Box::new(move || {
+            let _ = on_models_ready.send(());
+        })),
+    );
     Ok(())
+}
+
+/// A full document reload skips React's unmount effects. Retire its child
+/// HWNDs and canvas sessions, keeping shared GPU assets alive for the new page.
+pub(crate) fn release_page_viewports(window: tauri::WebviewWindow) {
+    let state = window.state::<NativeRendererState>();
+    let ids = std::mem::take(&mut *state.viewports.lock().expect("viewport registry"));
+    if ids.is_empty() {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        for id in ids {
+            if let Err(error) = scene3d_destroy_viewport(id, window.clone(), window.state()).await {
+                tracing::warn!(%error, "failed to release viewport on page reload");
+            }
+        }
+    });
 }
 
 #[tauri::command]
@@ -58,7 +95,12 @@ pub(crate) async fn scene3d_destroy_viewport(
     window: tauri::WebviewWindow,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    let _sync = state.surface_sync.lock().await;
+    let sync_guard = state.surface_sync.lock().await;
+    state
+        .viewports
+        .lock()
+        .map_err(|e| e.to_string())?
+        .remove(&viewport_id);
     state
         .replay_loads
         .lock()
@@ -75,7 +117,8 @@ pub(crate) async fn scene3d_destroy_viewport(
     } else {
         state.surfaces.destroy_surface(Some(&window), &viewport_id);
     }
-    Ok(())
+    drop(sync_guard);
+    state.release_idle_replay().await
 }
 
 #[tauri::command]
@@ -95,6 +138,14 @@ pub(crate) async fn scene3d_sync_surface(
     // Wait for background renderer warmup before creating a visible Win32 overlay HWND so the
     // WebView loading state is never covered by an unattached black surface.
     let host = state.ensure_host().await?;
+    if !state
+        .viewports
+        .lock()
+        .map_err(|e| e.to_string())?
+        .contains(&viewport_id)
+    {
+        return Ok(false);
+    }
     let bounds = SurfaceBounds {
         x,
         y,
@@ -154,19 +205,22 @@ pub(crate) async fn scene3d_load_replay(
         .replay_loads
         .lock()
         .map_err(|e| e.to_string())?
-        .insert(viewport_id.clone(), Arc::clone(&request));
+        .insert(
+            viewport_id.clone(),
+            ReplaySlot::Loading(Arc::clone(&request)),
+        );
     let store = async {
-        let bytes = replay_source.fetch(source).await?;
-        tokio::task::spawn_blocking(move || NativeReplayStore::from_arpl_bytes(&bytes, supplements))
+        let mut supplements = supplements;
+        let bytes = replay_source.fetch(source, &mut supplements).await?;
+        let data = state.replay_data(bytes).await?;
+        tokio::task::spawn_blocking(move || NativeReplayStore::new(data, supplements))
             .await
             .map_err(|e| e.to_string())?
             .map_err(|e| e.to_string())
     }
     .await;
     let mut loads = state.replay_loads.lock().map_err(|e| e.to_string())?;
-    if !loads
-        .get(&viewport_id)
-        .is_some_and(|active| Arc::ptr_eq(active, &request))
+    if !matches!(loads.get(&viewport_id), Some(ReplaySlot::Loading(active)) if Arc::ptr_eq(active, &request))
     {
         return Err("replay load was superseded".to_owned());
     }
@@ -179,7 +233,9 @@ pub(crate) async fn scene3d_load_replay(
         tick_rate: store.tick_rate(),
         frame_count: store.frame_count(),
     };
-    host.load_replay(viewport_id, Arc::new(store))?;
+    let store = Arc::new(store);
+    host.load_replay(viewport_id.clone(), Arc::clone(&store))?;
+    loads.insert(viewport_id, ReplaySlot::Ready(Arc::downgrade(&store)));
     Ok(info)
 }
 
@@ -190,12 +246,27 @@ pub(crate) async fn scene3d_set_replay_control(
     width: Option<u32>,
     height: Option<u32>,
     state: State<'_, NativeRendererState>,
-) -> Result<(), String> {
+) -> Result<Option<ReplayCameraPose>, String> {
     let host = state.ensure_host().await?;
     if let Some(size) = width.zip(height).filter(|&(w, h)| w >= 2 && h >= 2) {
         host.set_surface_size(viewport_id.clone(), Some(size));
     }
-    host.set_replay_control(viewport_id, control)
+    let observer = if !control.playing && control.view.shot.is_some_and(|shot| shot.pov.is_some()) {
+        let store = match state
+            .replay_loads
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&viewport_id)
+        {
+            Some(ReplaySlot::Ready(store)) => store.upgrade(),
+            _ => None,
+        };
+        store.and_then(|store| store.observer_pose(&control))
+    } else {
+        None
+    };
+    host.set_replay_control(viewport_id, control)?;
+    Ok(observer)
 }
 
 #[tauri::command]
@@ -259,109 +330,33 @@ pub(crate) async fn scene3d_load_map(
     state: State<'_, NativeRendererState>,
 ) -> Result<f64, String> {
     let _load_guard = state.load_lock.lock().await;
-    let host = state.ensure_host().await?;
-    if host.info().loaded_map.as_deref() == Some(map_name.as_str()) {
+    let current = state.try_host();
+    if current
+        .as_ref()
+        .is_some_and(|host| host.info().loaded_map.as_deref() == Some(map_name.as_str()))
+    {
         return Ok(0.0);
     }
     let started = std::time::Instant::now();
     tracing::info!(map = %map_name, "loading native 3D map directly from CS2 VPK");
     let source_assets = state.source_assets()?;
-    let need_actors = !host.has_actors();
-    let need_sprites = !host.has_sprites();
-    let need_store = !host.has_asset_store();
-    let (scene_res, actors_res, sprites_res, store_res) = tokio::join!(
+    let (host, scene_res) = tokio::join!(
+        state.ensure_scene_host(),
         source_assets.load_native_map_scene(&map_name),
-        async {
-            if need_actors {
-                Some(source_assets.load_native_actor_pack().await)
-            } else {
-                None
-            }
-        },
-        async {
-            if need_sprites {
-                Some(source_assets.load_native_utility_sprites().await)
-            } else {
-                None
-            }
-        },
-        async {
-            if need_store {
-                Some(source_assets.native_asset_store().await)
-            } else {
-                None
-            }
-        },
     );
+    let host = host?;
     let scene = scene_res.map_err(|e| {
         tracing::error!(map = %map_name, error = %e, "failed to load native 3D map from VPK");
         e.to_string()
     })?;
-    let parse_ms = started.elapsed().as_secs_f64() * 1000.0;
-    if let Some(store_res) = store_res {
-        match store_res {
-            Ok(store) => host.set_asset_store(store),
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to attach CS2 asset store for on-demand cosmetics");
-            }
-        }
-    }
-    if let Some(sprites_res) = sprites_res {
-        match sprites_res {
-            Ok(sprites) => {
-                let host_for_sprites = Arc::clone(&host);
-                match tokio::task::spawn_blocking(move || {
-                    host_for_sprites.load_utility_sprites(sprites)
-                })
-                .await
-                {
-                    Ok(Ok(())) => {
-                        tracing::info!("native CS2 utility & combat FX sprites ready on GPU");
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(error = %e, "failed to upload CS2 utility sprites to GPU");
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "utility sprites GPU upload task panicked");
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to load CS2 utility sprites from VPK; using procedural fallback");
-            }
-        }
-    }
-    if let Some(actors_res) = actors_res {
-        match actors_res {
-            Ok(pack) => {
-                let host_for_actors = Arc::clone(&host);
-                match tokio::task::spawn_blocking(move || host_for_actors.load_actors(pack)).await {
-                    Ok(Ok(ms)) => {
-                        tracing::info!(
-                            upload_ms = format!("{ms:.1}"),
-                            "native CS2 skinned agents & weapons ready on GPU"
-                        );
-                    }
-                    Ok(Err(e)) => {
-                        tracing::warn!(error = %e, "failed to upload CS2 actor pack to GPU");
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "actor pack GPU upload task panicked");
-                    }
-                }
-            }
-            Err(e) => {
-                tracing::warn!(error = %e, "failed to load CS2 actor pack from VPK; using fallback silhouettes");
-            }
-        }
-    }
+    let prepare_ms = started.elapsed().as_secs_f64() * 1000.0;
     let map_for_log = map_name.clone();
     let upload_ms = tokio::task::spawn_blocking(move || host.load_map(map_name, scene))
         .await
         .map_err(|e| format!("map upload task panicked: {e}"))??;
     tracing::info!(
         map = %map_for_log,
-        vpk_parse_ms = format!("{parse_ms:.1}"),
+        gpu_and_asset_prepare_ms = format!("{prepare_ms:.1}"),
         gpu_upload_ms = format!("{upload_ms:.1}"),
         "native 3D map ready on GPU"
     );
@@ -381,7 +376,10 @@ pub(crate) async fn scene3d_camera_input(
     input: CameraInput,
     state: State<'_, NativeRendererState>,
 ) -> Result<(), String> {
-    state.ensure_host().await?.send_camera_input(viewport_id, input);
+    state
+        .ensure_host()
+        .await?
+        .send_camera_input(viewport_id, input);
     Ok(())
 }
 

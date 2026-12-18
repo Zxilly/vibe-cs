@@ -50,6 +50,11 @@ afterEach(() => {
 describe('scene3dQuality', () => {
   it('defaults to the high native preset and detects custom overrides across controls', () => {
     expect(getScene3DQuality()).toEqual(DEFAULT_SCENE3D_QUALITY);
+    expect(toNativeRenderQuality(DEFAULT_SCENE3D_QUALITY)).toMatchObject({
+      resolutionScale: 1,
+      fsrMode: 'off',
+      msaaSamples: 4,
+    });
     expect(detectScene3DQualityPreset(getScene3DQuality())).toBe('high');
 
     setScene3DQuality(SCENE3D_QUALITY_PRESETS.ultra);

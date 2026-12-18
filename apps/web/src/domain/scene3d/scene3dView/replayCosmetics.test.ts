@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { ReplayBulletTrace, ReplayFrameRecord } from '../../../shared/desktop/dto';
-import { indexedTraces } from './combatEventIndex';
+import { indexedHurts, indexedTraces } from './combatEventIndex';
 import { buildActiveTracers, decodeInventoryItemCosmetics } from './replayCosmetics';
 import { sampleFrames } from './test/scene3dTestHarness';
 
@@ -12,6 +12,22 @@ function f32Bits(value: number): number {
 }
 
 describe('decodeInventoryItemCosmetics contract', () => {
+  it('retains schema slot zero and the sticker embedded in a display case', () => {
+    const decoded = decodeInventoryItemCosmetics({
+      item: 7,
+      active: true,
+      name: null,
+      attributes: [
+        [121, 60],
+        [292, 0],
+        [299, 37],
+        [321, 1771],
+      ],
+    });
+    expect(decoded.stickers).toMatchObject([{ slot: 2, stickerId: 60, schemaSlot: 0 }]);
+    expect(decoded.charm).toMatchObject({ charmId: 37, stickerId: 1771 });
+  });
+
   it('decodes paint kit/seed/wear, StatTrak, 5th sticker with custom offset + schema slot, and charm with seed', () => {
     const decoded = decodeInventoryItemCosmetics({
       item: 7,
@@ -94,4 +110,26 @@ it('indexes unordered impacts and precomputes cadence for nearby discharges on t
   expect(buildActiveTracers(indexed, 327, 64)).toMatchObject([
     { ageSec: 0, playerId: null, weaponItemDef: null, shotIndex: null },
   ]);
+});
+
+it('anchors a hurt to the intervening server packet and isolates frame slices', () => {
+  const frame = sampleFrames[0]!;
+  const pawn = frame.players[0]!;
+  const frames: ReplayFrameRecord[] = [
+    {
+      ...frame,
+      players: [{ ...pawn, view: {
+        eyes: [{ offset: 1, position: [110, 201, 10], eye_z: 64, pitch: 0, yaw: -97 }], kicks: [],
+      } }, { ...pawn, id: 'p2', position: [20, 30, 10] }],
+    },
+    { ...frame, tick: 104, players: [{ ...pawn, position: [150, 200, 10] }] },
+  ];
+  const hurts = [{ tick: 101, victim_player_id: 'p1', attacker_player_id: 'p2',
+    hitgroup: 2, damage: 25, headshot: false, armor_damage: 0 }];
+  const events = indexedHurts(frames, hurts);
+  expect(events[0]?.hitPose).toMatchObject({
+    victimPosition: [110, 201, 10], victimYaw: -97, attackerPosition: [20, 30, 10],
+  });
+  expect(indexedHurts(frames, hurts)).toBe(events);
+  expect(indexedHurts(frames.slice(1), hurts)[0]?.hitPose).toBeNull();
 });

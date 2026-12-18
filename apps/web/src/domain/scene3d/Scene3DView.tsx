@@ -12,7 +12,9 @@ import type {
   ReplayHeDetonation,
 } from '../../shared/desktop/dto';
 import { frameIndexAtTick, type TickRange } from '../map/replayModel';
-import { getNativeScene3DApi, type ReplaySourceRef } from './nativeScene3d';
+import type { FreeCameraControl, FreeCameraKey } from './freeCamera';
+import { FreeCameraOverlay } from './FreeCameraOverlay';
+import { getNativeScene3DApi, type ReplayShot, type ReplaySourceRef } from './nativeScene3d';
 import { Scene3DQualityPopover } from './Scene3DQualityPopover';
 import { useScene3DQuality } from './scene3dQuality';
 import { isScene3DMode, SCENE3D_MODES } from './scene3dView/cameraMath';
@@ -20,13 +22,17 @@ import { useNativeScene3DViewport } from './scene3dView/useNativeScene3DViewport
 import { useViewportInputHandlers } from './scene3dView/useViewportInputHandlers';
 import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from './types';
 
+const NO_RECORDS: readonly never[] = [];
+
 export interface Scene3DViewProps {
+  readonly onObserverPose?: ((pose: FreeCameraKey | null) => void) | undefined;
+  readonly freeCamera?: FreeCameraControl | undefined;
   readonly mapName: string | null;
   readonly replaySource?: ReplaySourceRef | null;
   readonly playbackRate?: number;
-  readonly frames: readonly ReplayFrameRecord[];
-  readonly bulletTraces: readonly ReplayBulletTrace[];
-  readonly heDetonations: readonly ReplayHeDetonation[];
+  readonly frames?: readonly ReplayFrameRecord[];
+  readonly bulletTraces?: readonly ReplayBulletTrace[];
+  readonly heDetonations?: readonly ReplayHeDetonation[];
   readonly dynamicProps?: Scene3DState['dynamicProps'];
   readonly replayEvents?: PlayerReplayEvents | undefined;
   readonly rounds?: readonly TickRange[] | undefined;
@@ -39,6 +45,7 @@ export interface Scene3DViewProps {
   readonly onSelectPlayer?: (playerId: string) => void;
   readonly cameraSamples?: readonly CameraSample[] | null;
   readonly cameraAspectRatio?: number | null;
+  readonly shot?: ReplayShot;
   readonly cameraDiagnostics?: readonly CameraPoseDiagnostic[] | null;
   readonly showPlayers?: boolean;
   readonly showUtilities?: boolean;
@@ -63,9 +70,10 @@ export function Scene3DView({
   mapName,
   replaySource = null,
   playbackRate = 1,
-  frames,
-  heDetonations,
-  bulletTraces,
+  onObserverPose,
+  frames = NO_RECORDS,
+  heDetonations = NO_RECORDS,
+  bulletTraces = NO_RECORDS,
   dynamicProps,
   replayEvents,
   rounds,
@@ -75,6 +83,7 @@ export function Scene3DView({
   onSelectPlayer,
   cameraSamples = null,
   cameraAspectRatio = null,
+  shot,
   cameraDiagnostics = null,
   showPlayers = true,
   showUtilities = true,
@@ -94,6 +103,7 @@ export function Scene3DView({
   presented = true,
   active = true,
   frameStyle,
+  freeCamera,
   playing = false,
   seekRevision = 0,
 }: Scene3DViewProps) {
@@ -107,7 +117,9 @@ export function Scene3DView({
 
   const api = getNativeScene3DApi();
   const isCameraMode = mode === SCENE3D_MODES.camera;
-  const hasTarget = frames[frameIndexAtTick(frames, tick)]?.players.some((player) => player.id === selectedPlayerId) === true;
+  const hasTarget = replaySource?.kind === 'run'
+    ? selectedPlayerId !== null
+    : frames[frameIndexAtTick(frames, tick)]?.players.some((player) => player.id === selectedPlayerId) === true;
   const hasCamera = cameraSamples !== null && cameraSamples.length > 0;
   const {
     viewportId,
@@ -142,6 +154,9 @@ export function Scene3DView({
     selectedPlayerId,
     cameraSamples,
     cameraAspectRatio,
+    shot,
+    livePose: freeCamera?.previewing ? freeCamera.pose : undefined,
+    onObserverPose,
     cameraDiagnostics,
     showPlayers,
     showUtilities,
@@ -150,7 +165,8 @@ export function Scene3DView({
     cutaway,
     resetToken,
     active,
-    surfaceVisible: presented && !(isCameraMode && !hasTarget && !hasCamera),
+    // A native child window would obscure the interactive camera overlay.
+    surfaceVisible: !freeCamera && presented && !(isCameraMode && !hasTarget && !hasCamera),
     onFramePresented,
     onRendererReadyChange,
   });
@@ -247,7 +263,7 @@ export function Scene3DView({
       <div
         ref={viewportRef}
         tabIndex={isCameraMode || !presented ? -1 : 0}
-        role={isCameraMode ? 'img' : 'application'}
+        role={freeCamera ? 'group' : isCameraMode ? 'img' : 'application'}
         aria-label={isCameraMode ? (hasCamera ? t`机位视角` : t`第一人称视角`) : t`3D 原生地图视图`}
         data-native-3d-viewport={api.available && shouldRender ? 'visible' : 'hidden'}
         className={cn(
@@ -271,6 +287,7 @@ export function Scene3DView({
           aria-hidden="true"
           data-scene3d-canvas=""
         />
+        {freeCamera && presented && api.available && <FreeCameraOverlay control={freeCamera} />}
 
         {!api.available && active && (
           <div className="absolute inset-0 grid place-items-center bg-media p-6 text-center text-sm text-on-media">

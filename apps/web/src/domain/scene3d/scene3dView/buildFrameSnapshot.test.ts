@@ -19,7 +19,6 @@ function snapshotParams(overrides: Partial<BuildFrameSnapshotParams>): BuildFram
     dynamicProps: undefined,
     replayEvents: undefined,
     rounds: undefined,
-    droppedWeaponSchedules: [],
     breakableTransitions: [],
     bombTransitions: [],
     roundDecalBuckets: [],
@@ -85,12 +84,86 @@ function playerSample(
         needs_bolt_action: false, pin_pulled: false, throw_strength: null, active_weapon_ammo: null,
         active_weapon_entity: 43, pawn_entity: 123, aim_punch_pitch: 2, aim_punch_yaw: 4,
         view_punch: [0, 2, 4], flash_max_alpha: 0, flash_onset_tick: null,
-        eye_offset_z: 64, left_handed: null, viewmodel_fov: null,
+        eye_offset_z: 64, left_handed: null, viewmodel_fov: null, viewmodel_offset: null, weapon_switch_tick: null, stride_phase: null,
         ...overrides,
       },
     }],
   };
 }
+
+it('interpolates forward through a wrapped movement cycle', () => {
+  const frames = [playerSample(8, [8, 0, 0], { stride_phase: 61440 }),
+    playerSample(16, [16, 0, 0], { stride_phase: 4096 })];
+  const at = (tick: number) => buildFrameSnapshot(snapshotParams({ frames, tick })).players[0];
+  expect(at(12)?.stridePhase).toBe(0);
+  expect(at(14)?.stridePhase).toBe(0.03125);
+});
+
+it('switches the active equipment at the packet tick while retaining the sampled health', () => {
+  const a = playerSample(8, [8, 0, 0]);
+  const b = playerSample(16, [16, 0, 0], { active_weapon_entity: 55, weapon_switch_tick: 11 });
+  const frames = [a, { ...b, players: [{ ...b.players[0]!, weapon_item: 9, health: 7 }] }];
+  const at = (tick: number) => buildFrameSnapshot(snapshotParams({ frames, tick })).players[0];
+  expect(at(10.99)?.activeWeaponEntity).toBe(43);
+  expect(at(11)).toMatchObject({ activeWeaponEntity: 55, weaponSwitchTick: 11,
+    weaponItemDef: 9, health: a.players[0]!.health });
+  expect(at(16)?.health).toBe(7);
+});
+
+it('keeps both packet poses across a phase wrap, and stops at a new pawn or round', () => {
+  const a = playerSample(8, [8, 0, 0]);
+  const b = playerSample(16, [16, 0, 0]);
+  const samples = [{ clip: 'run_e_rifle', phase: 65000, weight: 65535 }];
+  const next = [{ clip: 'run_e_rifle', phase: 1200, weight: 65535 }];
+  const first = { samples, velocity: null, fire: null, aim: { yaw: 32768, pitch: 32577, weapon_drop: 146 } };
+  const second = { samples: next, velocity: null, fire: null, aim: { yaw: 32768, pitch: 32399, weapon_drop: 197 } };
+  const from = { ...a, players: [{ ...a.players[0]!, pose: first }] };
+  const to = { ...b, players: [{ ...b.players[0]!, pose: second }] };
+  const frames = [from, to];
+  const atMidpoint = buildFrameSnapshot(snapshotParams({ frames, tick: 12 })).players[0];
+  expect(atMidpoint?.pose).toEqual({ from: first, to: second, alpha: 0.5, elapsed: 0.0625 });
+
+  const newPawn = playerSample(16, [16, 0, 0], { pawn_entity: 456 });
+  const respawn = { ...newPawn, players: [{ ...newPawn.players[0]!, pose: second }] };
+  for (const scenario of [
+    { frames: [from, respawn], rounds: undefined },
+    { frames, rounds: [{ startTick: 0, endTick: 15 }, { startTick: 16, endTick: 32 }] },
+  ]) {
+    const player = buildFrameSnapshot(snapshotParams({ ...scenario, tick: 12 })).players[0];
+    expect(player?.pose).toMatchObject({ from: first, to: null, elapsed: 0 });
+  }
+});
+
+it('uses recorded velocity through a change of direction between sparse player packets', () => {
+  function at(tick: number, vx: number) {
+    const frame = playerSample(tick, [50, 16, 3]);
+    const pose = {
+      samples: [{ clip: 'run_e_rifle', weight: 65535, phase: 0 }],
+      velocity: [vx, 0, 0] as [number, number, number],
+      aim: null,
+      fire: null,
+    };
+    return { ...frame, players: [{ ...frame.players[0]!, pose }] };
+  }
+  const frames = [at(8, 96), at(16, -96)];
+  const sample = (tick: number) => buildFrameSnapshot(snapshotParams({ frames, tick })).players[0];
+  expect(sample(8)).toMatchObject({ position: [50, 16, 3], velocity: [96, 0, 0] });
+  expect(sample(14)).toMatchObject({ position: [53, 16, 3], velocity: [0, 0, 0] });
+  expect(sample(18)).toMatchObject({ position: [50, 16, 3], velocity: [-96, 0, 0] });
+  const sparse = [frames[0]!, playerSample(16, [58, 16, 3])];
+  const unpaired = buildFrameSnapshot(snapshotParams({ frames: sparse, tick: 12 }));
+  expect(unpaired.players[0]?.position).toEqual([54, 16, 3]);
+  const pov = buildFrameSnapshot(snapshotParams({ frames, tick: 12, mode: 'camera' }));
+  expect(pov.players[0]).toMatchObject({ position: [52.25, 16, 3], velocity: [48, 0, 0] });
+
+  // Exactly on the next packet, use the old bracket for presentation only.
+  const next = { ...frames[1]!, players: [{ ...frames[1]!.players[0]!, health: 7 }] };
+  const boundary = buildFrameSnapshot(snapshotParams({ frames: [frames[0]!, next], tick: 16 }));
+  expect(boundary.players[0]).toMatchObject({ health: 7, position: [52.25, 16, 3], pose: { alpha: 0.75 } });
+  const respawn = { ...next, players: [{ ...next.players[0]!, motion: { ...next.players[0]!.motion!, pawn_entity: 456 } }] };
+  const reset = buildFrameSnapshot(snapshotParams({ frames: [frames[0]!, respawn], tick: 16 }));
+  expect(reset.players[0]).toMatchObject({ position: [50, 16, 3] });
+});
 
 it('samples continuous velocity from curved motion across and within entity frames', () => {
   // A quadratic Y curve has an analytic derivative of 16 * tick in units/sec.
@@ -102,7 +175,7 @@ it('samples continuous velocity from curved motion across and within entity fram
   }
 });
 
-it('interpolates eye height and both punch vectors and switches the airborne bit within the cell', () => {
+it('interpolates eye height without blending a future kick into the current packet', () => {
   const frames = [
     playerSample(8, [0, 0, 0]),
     playerSample(16, [8, 0, 3], {
@@ -112,7 +185,7 @@ it('interpolates eye height and both punch vectors and switches the airborne bit
   const params = snapshotParams({ frames });
   expect(buildFrameSnapshot({ ...params, tick: 11.99 }).players[0]?.onGround).toBe(true);
   expect(buildFrameSnapshot({ ...params, tick: 12 }).players[0]).toMatchObject({
-    eyeOffsetZ: 56, aimPunch: [4, 1], viewPunch: [2, 5, 8], onGround: false,
+    eyeOffsetZ: 56, aimPunch: [2, 4], viewPunch: [0, 2, 4], onGround: false,
   });
 });
 
@@ -158,4 +231,49 @@ it('retains exact ragdoll evidence for the current round on playback and seeks',
   expect(backwardSeek.events).toEqual([exact]);
   expect(backwardSeek.roundDecalEvents?.[0]).toBe(backwardSeek.events?.[0]);
   expect(buildFrameSnapshot({ ...params, tick: 101 }).events).toEqual([]);
+});
+
+it('reads eye knots on spectator time and a recoil step on the live clock', () => {
+  const a = playerSample(8, [0, 0, 0]);
+  const b = playerSample(16, [8, 0, 0]);
+  for (const f of [a, b]) {
+    f.players[0]!.pose = { samples: [{ clip: 'run_e_rifle', phase: 26, weight: 65535 }], velocity: [64, 0, 0], aim: null, fire: null };
+  }
+  a.players[0]!.view = {
+    eyes: [{ offset: 2, position: [1, 1, 0], eye_z: 57, pitch: 3, yaw: 2 }],
+    kicks: [
+      { time: 0, angles: [0, 0, 0, 0, 0] },
+      { time: 1024, angles: [0, 0, 0, 0, 0] },
+      { time: 1024, angles: [-1, -2, -3, -4, 0] },
+      { time: 1280, angles: [0, 0, 0, 0, 0] },
+    ],
+  };
+  const params = snapshotParams({ frames: [a, b] });
+  const sample = (tick: number) => buildFrameSnapshot({ ...params, tick }).players[0]!;
+  expect(sample(11.999).aimPunch).toEqual([0, 0]);
+  expect(sample(12)).toMatchObject({
+    position: [1, 1, 0], pitch: 3, yaw: 2, eyeOffsetZ: 57, aimPunch: [-1, -2], viewPunch: [-3, -4, 0],
+  });
+  expect(sample(12.5).viewPunch).toEqual([-1.5, -2, 0]);
+});
+
+it('skips the same observer packet as a 60 fps capture when seeking across a double tick', () => {
+  const frames = [playerSample(108, [0, 0, 0]), playerSample(116, [8, 0, 0])];
+  for (const f of frames) {
+    f.players[0]!.pose = { samples: [{ clip: 'run_e_rifle', phase: 26, weight: 65535 }], velocity: [64, 0, 0], aim: null, fire: null };
+  }
+  frames[0]!.players[0]!.view = {
+    eyes: [
+      { offset: 5, position: [4, 1, 0], eye_z: 62, pitch: 2, yaw: 10 },
+      { offset: 6, position: [5, 2, 0], eye_z: 63, pitch: 3, yaw: 11 },
+      { offset: 7, position: [8, 5, 0], eye_z: 64, pitch: 4, yaw: 18 },
+    ],
+    kicks: [],
+  };
+  const params = { ...snapshotParams({ frames }), tick: 116 };
+  const sample = (startTick: number, fps: number) =>
+    buildFrameSnapshot({ ...params, shot: { startTick, fps, pov: null } }).players[0]!;
+  expect(sample(100, 60)).toMatchObject({ position: [6, 3, 0], yaw: 14, eyeOffsetZ: 63 });
+  expect(sample(116, 60).position).toEqual([5, 2, 0]);
+  expect(sample(100, 120).position).toEqual([5, 2, 0]);
 });

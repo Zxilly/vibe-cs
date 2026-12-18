@@ -2,9 +2,7 @@
 
 use std::{collections::HashMap, path::Path, sync::Arc, time::Instant};
 
-use vibe_cs_source_assets::{
-    Cs2AssetStore, NativeActorPack, NativeMapScene, NativeUtilitySprites,
-};
+use vibe_cs_source_assets::{Cs2AssetStore, NativeActorPack, NativeMapScene, NativeUtilitySprites};
 use wgpu::util::DeviceExt;
 
 use crate::{
@@ -86,7 +84,9 @@ impl NativeSceneEngine {
             mapped_at_creation: false,
         };
         let actor_bones_buf = gpu.device.create_buffer(&bone_desc("actor-skin-bones"));
-        let prev_actor_bones_buf = gpu.device.create_buffer(&bone_desc("actor-prev-skin-bones"));
+        let prev_actor_bones_buf = gpu
+            .device
+            .create_buffer(&bone_desc("actor-prev-skin-bones"));
         let actor_motion = crate::post_gpu::ActorMotionPass::new(&gpu.device);
 
         let actor_frame_bg = pipelines.actor_pbr.create_frame_bg(
@@ -100,7 +100,10 @@ impl NativeSceneEngine {
         let actor_shadow_skin_bg = gpu.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("actor-shadow-skin-bg"),
             layout: shadows.actor_skin_bgl(),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: actor_bones_buf.as_entire_binding() }],
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: actor_bones_buf.as_entire_binding(),
+            }],
         });
 
         let prim_uniforms = PrimitiveUniformBuffer::new(&gpu.device, &pipelines.prim_bgl);
@@ -124,6 +127,8 @@ impl NativeSceneEngine {
             default_weapons: HashMap::new(),
             cosmetics_cache: ActorCosmeticsCache::new(COSMETICS_CACHE_CAPACITY),
             async_cosmetics: AsyncCosmeticsLoader::new(),
+            cosmetics_ready: false,
+            cosmetics_managed: false,
             sync_cosmetic_loads: false,
             fallback_actor_lighting,
             actor_frame_uniform_buf,
@@ -152,9 +157,7 @@ impl NativeSceneEngine {
 
     #[must_use]
     pub fn has_actor_models(&self) -> bool {
-        self.anim_rig.is_some()
-            && self.default_ct_agent.is_some()
-            && self.default_t_agent.is_some()
+        self.anim_rig.is_some() && self.default_ct_agent.is_some() && self.default_t_agent.is_some()
     }
 
     /// Projects a Source Z-up position onto the loaded map's BVH floor surface below it.
@@ -337,11 +340,16 @@ impl NativeSceneEngine {
             }
             self.sessions.insert(viewport_id.to_owned(), session);
         }
-        self.sessions.get_mut(viewport_id).expect("session inserted")
+        self.sessions
+            .get_mut(viewport_id)
+            .expect("session inserted")
     }
 
-    pub fn create_viewport(&mut self, viewport_id: &str) {
-        let _ = self.ensure_viewport(viewport_id);
+    pub fn create_viewport(&mut self, viewport_id: &str, gamma: Option<f32>) {
+        let session = self.ensure_viewport(viewport_id);
+        if let Some(gamma) = gamma {
+            session.post.set_full_screen_gamma(gamma);
+        }
     }
 
     pub fn destroy_viewport(&mut self, viewport_id: &str) {
@@ -402,7 +410,9 @@ impl NativeSceneEngine {
     }
 
     pub(super) fn prewarm_pipelines(&mut self, quality: RenderQuality) {
-        let samples = self.gpu.resolve_sample_count(quality.effective_msaa_samples());
+        let samples = self
+            .gpu
+            .resolve_sample_count(quality.effective_msaa_samples());
         self.pipelines.ensure_variant(&self.gpu, 1);
         self.pipelines.ensure_variant(&self.gpu, samples);
     }

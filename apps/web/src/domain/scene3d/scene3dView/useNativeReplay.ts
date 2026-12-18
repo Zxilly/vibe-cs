@@ -6,6 +6,7 @@ import type {
   NativeScene3DApi,
   ReplaySourceRef,
 } from '../nativeScene3d';
+import type { FreeCameraKey } from '../freeCamera';
 import type { NativeReplayReadback } from './useViewportCanvasPump';
 
 interface NativeReplayOptions {
@@ -15,6 +16,7 @@ interface NativeReplayOptions {
   readonly supplements: NativeReplaySupplements;
   readonly mapKey: string | null;
   readonly mapReady: boolean;
+  readonly registration: RefObject<Promise<string | null> | null>;
   readonly tick: number;
   readonly readTick: (() => number) | null;
   readonly playing: boolean;
@@ -24,12 +26,13 @@ interface NativeReplayOptions {
   readonly view: NativeReplayPlaybackControl['view'];
   readonly replayReadbackRef: RefObject<NativeReplayReadback | null>;
   readonly requestRender: () => void;
+  readonly onObserverPose: ((pose: FreeCameraKey | null) => void) | undefined;
 }
 
 export function useNativeReplay({
-  api, viewportId, source, supplements, mapKey, mapReady,
+  api, viewportId, source, supplements, mapKey, mapReady, registration,
   tick, readTick, playing, surfaceVisible, rate, seekRevision, view,
-  replayReadbackRef, requestRender,
+  replayReadbackRef, requestRender, onObserverPose,
 }: NativeReplayOptions) {
   const demoId = source?.kind === 'demo' ? source.demoId : null;
   const runId = source?.kind === 'run' ? source.runId : null;
@@ -41,9 +44,9 @@ export function useNativeReplay({
   }), [demoId, runId, supplements, mapKey]);
   const [loaded, setLoaded] = useState<{ request: typeof request; error: string | null } | null>(null);
   const [documentVisible, setDocumentVisible] = useState(() => typeof document === 'undefined' || !document.hidden);
-  const enabled = mapReady && request.source !== null && api.loadReplay !== undefined;
+  const enabled = request.source !== null && api.loadReplay !== undefined;
   const error = enabled && loaded?.request === request ? loaded.error : null;
-  const ready = enabled && loaded?.request === request && error === null;
+  const ready = mapReady && enabled && loaded?.request === request && error === null;
   const anchorRef = useRef({ tick, readTick });
   useLayoutEffect(() => {
     anchorRef.current = { tick, readTick };
@@ -63,17 +66,30 @@ export function useNativeReplay({
   }, [enabled]);
 
   useEffect(() => {
-    if (!enabled || request.source === null || api.loadReplay === undefined) return;
+    const source = request.source;
+    const load = api.loadReplay;
+    if (!enabled || source === null || load === undefined) return;
+    // The renderer can decode a replay while the map is being prepared.
+    // It must already own the viewport, and controls must wait for both.
     let cancelled = false;
-    void api.loadReplay(viewportId, request.source, request.supplements).then(
-      () => { if (!cancelled) setLoaded({ request, error: null }); },
-      (err) => { if (!cancelled) setLoaded({ request, error: String(err) }); },
-    );
+    let started = false;
+    void (async () => {
+      try {
+        const failure = await registration.current;
+        if (cancelled) return;
+        if (failure !== null) throw new Error(failure);
+        started = true;
+        await load(viewportId, source, request.supplements);
+        if (!cancelled) setLoaded({ request, error: null });
+      } catch (err) {
+        if (!cancelled) setLoaded({ request, error: String(err) });
+      }
+    })();
     return () => {
       cancelled = true;
-      void api.unloadReplay?.(viewportId).catch(() => undefined);
+      if (started) void api.unloadReplay?.(viewportId).catch(() => undefined);
     };
-  }, [api, enabled, request, viewportId]);
+  }, [api, enabled, request, viewportId, registration]);
 
   const pausedTick = playing ? null : tick;
   const driving = playing && surfaceVisible && documentVisible;
@@ -90,8 +106,9 @@ export function useNativeReplay({
       seekRevision,
       view,
     }).then(
-      () => {
+      (observer) => {
         if (cancelled) return;
+        onObserverPose?.(observer);
         replayReadbackRef.current = { tick: controlTick };
         requestRender();
       },
@@ -103,7 +120,7 @@ export function useNativeReplay({
       },
     );
     return () => { cancelled = true; };
-  }, [api, viewportId, ready, request, pausedTick, driving, rate, seekRevision, view, replayReadbackRef, requestRender]);
+  }, [api, viewportId, ready, request, pausedTick, driving, rate, seekRevision, view, replayReadbackRef, requestRender, onObserverPose]);
 
   return { error, ready };
 }

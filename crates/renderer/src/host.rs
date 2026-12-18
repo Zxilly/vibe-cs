@@ -65,6 +65,8 @@ pub enum CameraInput {
 pub(crate) enum RenderCmd {
     CreateViewport {
         viewport_id: String,
+        gamma: Option<f32>,
+        on_models_ready: Option<Box<dyn Fn() + Send>>,
     },
     DestroyViewport {
         viewport_id: String,
@@ -138,6 +140,7 @@ pub(crate) enum RenderCmd {
     },
     /// Wakes the render thread to drain the coalesced present mailbox.
     PresentWake,
+    CosmeticsReady,
     GetInfo(Sender<RendererInfo>),
     #[cfg(all(test, windows))]
     ReplayTick(String, Sender<Option<f64>>),
@@ -170,17 +173,21 @@ impl NativeViewportHost {
         let (init_tx, init_rx) = mpsc::channel::<Result<RendererInfo, GpuError>>();
         let presents = Arc::new(PresentMailbox::default());
         let worker_presents = Arc::clone(&presents);
+        let wake = tx.clone();
 
         let handle = thread::Builder::new()
             .name("vibe-cs-wgpu-render".to_owned())
             .spawn(move || {
-                let engine = match NativeSceneEngine::new_headless(cache_dir.as_deref()) {
+                let mut engine = match NativeSceneEngine::new_headless(cache_dir.as_deref()) {
                     Ok(engine) => engine,
                     Err(e) => {
                         let _ = init_tx.send(Err(e));
                         return;
                     }
                 };
+                engine.set_cosmetic_wake(move || {
+                    let _ = wake.send(RenderCmd::CosmeticsReady);
+                });
                 let init_info = RendererInfo {
                     adapter_name: engine.gpu.adapter_name.clone(),
                     backend: format!("{:?}", engine.gpu.backend),
@@ -253,8 +260,17 @@ impl NativeViewportHost {
         Ok(())
     }
 
-    pub fn create_viewport(&self, viewport_id: String) {
-        let _ = self.tx.send(RenderCmd::CreateViewport { viewport_id });
+    pub fn create_viewport(
+        &self,
+        viewport_id: String,
+        gamma: Option<f32>,
+        on_models_ready: Option<Box<dyn Fn() + Send>>,
+    ) {
+        let _ = self.tx.send(RenderCmd::CreateViewport {
+            viewport_id,
+            gamma,
+            on_models_ready,
+        });
     }
 
     pub fn destroy_viewport(&self, viewport_id: String) {

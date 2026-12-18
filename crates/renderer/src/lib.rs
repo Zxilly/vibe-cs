@@ -41,21 +41,21 @@ pub use camera::{
     source_quat_to_forward_up,
 };
 pub use engine::{
-    DEFAULT_VIEWPORT_ID, FsrMode, UpscalerMethod, NativeSceneEngine, QualityLevel, RenderQuality, ShadowMode,
-    ViewportSession,
+    DEFAULT_VIEWPORT_ID, FsrMode, NativeSceneEngine, QualityLevel, RenderQuality, ShadowMode,
+    UpscalerMethod, ViewportSession,
 };
 pub use gpu::{GpuContext, GpuError};
 pub use host::{CameraInput, NativeViewportHost, RendererInfo};
 pub use replay_store::{
     NativeReplayStore, ReplayBombPhase, ReplayBombTransition, ReplayBreakableTransition,
-    ReplayCameraDiagnostic, ReplayDecalCursor, ReplayDropChange, ReplayDropSchedule,
-    ReplayLookCosmetics, ReplayRosterEntry, ReplayRound, ReplayStoreError, ReplaySupplements,
-    ReplayViewControl,
+    ReplayCameraDiagnostic, ReplayDecalCursor, ReplayLookCosmetics, ReplayRosterEntry, ReplayRound,
+    ReplayShot, ReplayStoreError, ReplaySupplements, ReplayViewControl,
 };
 pub use scene::{
-    RenderBombState, RenderCameraSample, RenderCharmState, RenderCombatEvent, RenderDroppedWeapon,
-    RenderGloveState, RenderInventoryWeapon, RenderPaintState, RenderPlayerState, RenderPropState,
-    RenderStickerState, RenderTracerState, RenderUtilityState, SceneFrameSnapshot,
+    RenderAim, RenderBombState, RenderCameraSample, RenderCharmState, RenderCombatEvent,
+    RenderDroppedWeapon, RenderGloveState, RenderInventoryWeapon, RenderPaintState,
+    RenderPlayerState, RenderPose, RenderPoseFrame, RenderPoseSample, RenderPovPresentation,
+    RenderPropState, RenderStickerState, RenderTracerState, RenderUtilityState, SceneFrameSnapshot,
 };
 
 #[cfg(test)]

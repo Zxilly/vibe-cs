@@ -4,19 +4,18 @@ use crate::{
     replay_store::{
         NativeReplayStore, ReplayDecalCursor, ReplayPlaybackControl, ReplayViewControl,
     },
-    scene::SceneFrameSnapshot,
+    scene::{SceneFrameSnapshot, active_pov_player},
 };
 
 use super::{
-    NativeSceneEngine, ViewportSession,
-    round_decals::RoundDecalHistory,
-    smoke_fields::SmokeFieldCache,
-    viewmodel_state::{ViewmodelActionState, ViewmodelClock},
+    NativeSceneEngine, ViewportSession, post_passes::flash_prime_onset,
+    round_decals::RoundDecalHistory, smoke_fields::SmokeFieldCache,
+    viewmodel_state::ViewmodelActionState,
 };
 
 /// The store is immutable. Each viewport owns its seek anchor and decal delivery state.
 pub(crate) struct ReplayPlayback {
-    store: Arc<NativeReplayStore>,
+    pub(super) store: Arc<NativeReplayStore>,
     control: ReplayPlaybackControl,
     cursor: ReplayDecalCursor,
     tick: f64,
@@ -96,6 +95,19 @@ impl ReplayPlayback {
         )
     }
 
+    /// Samples `tick` with decal delivery restarted, leaving the playback clock untouched.
+    pub(super) fn restart_at(&mut self, tick: f64) -> SceneFrameSnapshot {
+        self.cursor.reset();
+        self.store
+            .evaluate_snapshot(tick, &self.control.view, &mut self.cursor)
+    }
+
+    /// Samples the playback clock, continuing decal delivery from the last sample.
+    pub(super) fn sample_current(&mut self) -> SceneFrameSnapshot {
+        self.store
+            .evaluate_snapshot(self.tick, &self.control.view, &mut self.cursor)
+    }
+
     pub(super) fn invalidate(&mut self) {
         self.cursor.reset();
         self.redraw = true;
@@ -111,7 +123,6 @@ impl ViewportSession {
         self.snapshot = Arc::default();
         self.last_round = None;
         self.last_processed_tick = None;
-        self.vm_clock = ViewmodelClock::default();
         self.vm_action = ViewmodelActionState::default();
         self.smoke_fields = SmokeFieldCache::default();
     }
@@ -166,6 +177,44 @@ impl NativeSceneEngine {
         }
     }
 
+    pub(crate) fn set_cosmetic_wake(&mut self, notify: impl Fn() + Send + 'static) {
+        self.cosmetics_managed = true;
+        self.async_cosmetics.set_wake(notify);
+    }
+
+    /// Upload a bounded batch after the loader wakes us. Paused swapchains
+    /// redraw at the existing tick. Canvas users request their own readback.
+    pub(crate) fn upload_ready_models(&mut self) {
+        if !self.cosmetics_ready {
+            return;
+        }
+        let uploaded =
+            self.drain_ready_cosmetics(crate::actor_cosmetics_gpu::MAX_COSMETIC_UPLOADS_PER_FRAME);
+        self.cosmetics_ready = self.async_cosmetics.has_ready_models();
+        if uploaded == 0 {
+            return;
+        }
+        for session in self.sessions.values_mut() {
+            // A paused afterimage may predate these models; the redraw re-primes it.
+            if session
+                .replay
+                .as_ref()
+                .is_some_and(|replay| !replay.advancing())
+            {
+                session.flash_afterimage.forget();
+            }
+            if let Some(replay) = session.replay.as_mut()
+                && session.surface_size.is_some()
+            {
+                if !replay.advancing() {
+                    replay.redraw = true;
+                }
+            } else if let Some(refresh) = &session.on_models_ready {
+                refresh();
+            }
+        }
+    }
+
     pub(crate) fn replay_present_targets(
         &self,
         timed_frame: bool,
@@ -175,6 +224,49 @@ impl NativeSceneEngine {
             let size = session.surface_size?;
             (replay.redraw || timed_frame && replay.advancing()).then_some((id.as_str(), size))
         })
+    }
+
+    /// #50: A frame inside a flash shows the scene drawn at the flash onset. When this viewport
+    /// never drew the onset (seek, scrub, POV switch, first paused readback) the replay restarts at
+    /// the onset tick and then plays forward to the requested tick, so decals, animation and combat
+    /// history match sequential playback. Returns whether the onset snapshot is ingested and needs
+    /// one hidden frame before [`Self::resume_after_flash_prime`].
+    pub(super) fn prime_flash_afterimage(&mut self, id: &str) -> bool {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return false;
+        };
+        if session.replay.is_none() {
+            return false;
+        }
+        let pov = active_pov_player(session.camera.mode, &session.snapshot);
+        let onset = pov.and_then(|p| p.flash_onset_tick);
+        let view_id = pov.map(|p| p.id.clone());
+        let held = onset.is_some_and(|at| session.flash_afterimage.holds(at, view_id.as_deref()));
+        let remaining = pov.map_or(0.0, |p| p.flash_remaining);
+        let Some(onset) = flash_prime_onset(onset, remaining, session.snapshot.tick, held) else {
+            return false;
+        };
+        session.reset_replay_snapshot();
+        session.flash_afterimage.request(onset, view_id);
+        let snap = session
+            .replay
+            .as_mut()
+            .expect("replay loaded")
+            .restart_at(onset);
+        self.ingest_snapshot(id, snap);
+        true
+    }
+
+    /// Returns to the requested tick after the hidden onset frame. TAA history from that frame is dropped.
+    pub(super) fn resume_after_flash_prime(&mut self, id: &str) {
+        let session = self.sessions.get_mut(id).expect("session exists");
+        session.temporal.clear();
+        let snap = session
+            .replay
+            .as_mut()
+            .expect("replay loaded")
+            .sample_current();
+        self.ingest_snapshot(id, snap);
     }
 
     pub(super) fn refresh_replay_snapshot(&mut self, id: &str, now: Instant, live_present: bool) {
@@ -219,7 +311,7 @@ mod tests {
             TestWindow(create_child_hwnd(0, bounds, &[]).expect("create hidden test surface"));
         let host = NativeViewportHost::new(None).expect("start render worker");
         let id = "autonomous-replay".to_owned();
-        host.create_viewport(id.clone());
+        host.create_viewport(id.clone(), None, None);
         host.attach_surface(id.clone(), window.0, 96, 54).unwrap();
         host.load_replay(id.clone(), Arc::new(playback_fixture()))
             .unwrap();

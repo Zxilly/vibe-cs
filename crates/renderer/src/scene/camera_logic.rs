@@ -152,29 +152,94 @@ pub fn follow_camera_target(player: &RenderPlayerState) -> Vec3 {
         + Vec3::Y * solve_pov_eye_height(player.duck, player.eye_offset_z)
 }
 
-fn build_pov_eye_override(player: &RenderPlayerState) -> EyeOverride {
-    let foot = source_to_world(player.position);
-    let eye_h = solve_pov_eye_height(player.duck, player.eye_offset_z);
-    let eye = foot + Vec3::Y * eye_h;
-    let (yaw, pitch, roll) = solve_pov_camera_angles(
-        player.yaw,
-        player.pitch,
-        player.aim_punch,
-        player.view_punch,
-    );
+/// Source coordinates, QAngles and 4:3 horizontal FOV at the playhead.
+/// This is also the paused free camera override sent during a drag.
+#[derive(Debug, Clone, Copy, PartialEq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReplayCameraPose {
+    pub tick: f64,
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub roll: f32,
+    pub fov: f32,
+}
+
+impl ReplayCameraPose {
+    pub(crate) fn sample(self) -> RenderCameraSample {
+        let rotation = Quat::from_euler(
+            glam::EulerRot::ZYX,
+            self.yaw.to_radians(),
+            self.pitch.to_radians(),
+            self.roll.to_radians(),
+        );
+        RenderCameraSample {
+            tick: self.tick,
+            position: [self.x, self.y, self.z],
+            quaternion: Some(rotation.to_array()),
+            yaw: self.yaw,
+            pitch: self.pitch,
+            fov: self.fov,
+            has_issue: false,
+        }
+    }
+
+    pub(crate) fn observer(
+        player: &RenderPlayerState,
+        tick: f64,
+        shot: Option<crate::ReplayShot>,
+    ) -> Self {
+        let [x, y, base] = player.position;
+        let z = base + solve_pov_eye_height(player.duck, player.eye_offset_z);
+        let (yaw, pitch, roll) = solve_pov_camera_angles(
+            player.yaw,
+            player.pitch,
+            player.aim_punch,
+            player.view_punch,
+        );
+        let item_def = player
+            .weapon_item_def
+            .and_then(|v| u16::try_from(v).ok())
+            .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def))
+            .unwrap_or(0);
+        let source_fov = pov_zoom_fov(item_def, player.zoom_level, None);
+        let fov = shot
+            .and_then(|s| s.pov)
+            .map_or(source_fov, |pov| pov.lenses(source_fov).0);
+        Self {
+            tick,
+            x,
+            y,
+            z,
+            yaw,
+            pitch,
+            roll,
+            fov,
+        }
+    }
+}
+
+fn build_pov_eye_override(player: &RenderPlayerState, snap: &SceneFrameSnapshot) -> EyeOverride {
+    let ReplayCameraPose {
+        x,
+        y,
+        z,
+        yaw,
+        pitch,
+        roll,
+        fov,
+        ..
+    } = ReplayCameraPose::observer(player, snap.tick, snap.shot);
+    let eye = source_to_world([x, y, z]);
     let fwd = source_angles_to_forward(yaw, pitch);
     let up = if roll.abs() > 1e-4 {
         Quat::from_axis_angle(fwd, roll.to_radians()) * Vec3::Y
     } else {
         Vec3::Y
     };
-    let item_def = player
-        .weapon_item_def
-        .and_then(|v| u16::try_from(v).ok())
-        .or_else(|| player.weapon.as_deref().and_then(weapon_name_to_item_def))
-        .unwrap_or(0);
-    let source_fov = pov_zoom_fov(item_def, player.zoom_level, None);
-    let fov_y_deg = source_horizontal_to_vertical_fov_deg(source_fov);
+    let fov_y_deg = source_horizontal_to_vertical_fov_deg(fov);
     EyeOverride {
         eye,
         target: eye + fwd * 256.0,
@@ -297,12 +362,12 @@ fn apply_live_camera(rig: &mut CameraRig, snap: &SceneFrameSnapshot) {
                     fov_y_deg: view.fov_y_deg,
                 });
             } else if let Some(player) = selected_or_first_alive(snap) {
-                rig.eye_override = Some(build_pov_eye_override(player));
+                rig.eye_override = Some(build_pov_eye_override(player, snap));
             }
         }
         CameraMode::Pov => {
             if let Some(player) = selected_or_first_alive(snap) {
-                rig.eye_override = Some(build_pov_eye_override(player));
+                rig.eye_override = Some(build_pov_eye_override(player, snap));
             }
         }
     }
@@ -438,4 +503,54 @@ pub fn pick_player(snap: &SceneFrameSnapshot, ray_origin: Vec3, ray_dir: Vec3) -
         }
     }
     best.map(|(_, id)| id.to_owned())
+}
+
+impl super::RenderPovPresentation {
+    /// Horizontal Source angles, before the 4:3 to viewport conversion.
+    /// CS2 adds the unscoped camera delta to the viewmodel lens. The
+    /// recorder leaves the zoomed weapon view alone below minUnzoomedFov.
+    pub(crate) fn lenses(self, source_fov: f32) -> (f32, f32) {
+        if source_fov < POV_UNZOOMED_FOV {
+            (source_fov, self.viewmodel_fov)
+        } else {
+            (
+                self.camera_fov,
+                self.viewmodel_fov + (self.camera_fov - POV_UNZOOMED_FOV),
+            )
+        }
+    }
+}
+
+#[test]
+fn pov_lens_override_preserves_the_scoped_weapon_projection() {
+    let mut player = RenderPlayerState {
+        weapon_item_def: Some(9),
+        ..Default::default()
+    };
+    let mut snap = SceneFrameSnapshot::default();
+    let check = |player: &RenderPlayerState, snap: &SceneFrameSnapshot, horizontal| {
+        let actual = build_pov_eye_override(player, snap).fov_y_deg;
+        assert!((actual - source_horizontal_to_vertical_fov_deg(horizontal)).abs() < 1e-5);
+    };
+    check(&player, &snap, 90.0);
+    snap.shot = Some(crate::ReplayShot {
+        start_tick: 1,
+        fps: 60,
+        pov: Some(super::RenderPovPresentation {
+            camera_fov: 105.0,
+            viewmodel_fov: 60.0,
+            flash_alpha: 96,
+        }),
+    });
+    check(&player, &snap, 105.0);
+    let mut pov = snap.shot.and_then(|shot| shot.pov).unwrap();
+    assert_eq!(pov.lenses(90.), (105., 75.));
+    assert_eq!(pov.lenses(40.), (40., 60.));
+    pov.camera_fov = 100.;
+    assert_eq!(pov.lenses(90.), (100., 70.));
+    pov.camera_fov = 90.;
+    pov.viewmodel_fov = 68.;
+    assert_eq!(pov.lenses(90.), (90., 68.));
+    player.zoom_level = 1;
+    check(&player, &snap, 40.0);
 }

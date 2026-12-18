@@ -8,9 +8,7 @@ use windows::{
     Win32::{
         Foundation::HWND,
         System::LibraryLoader::GetModuleHandleW,
-        UI::WindowsAndMessaging::{
-            CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_POPUP,
-        },
+        UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, WS_EX_NOACTIVATE, WS_POPUP},
     },
     core::PCWSTR,
 };
@@ -85,7 +83,7 @@ impl Drop for TestChildHwnd {
 fn native_win32_child_hwnd_presents_1x_and_4x_frames_and_resizes_cleanly() {
     let hwnd = TestChildHwnd::new(320, 180);
     let mut engine = NativeSceneEngine::new_headless(None).expect("headless engine");
-    engine.create_viewport("vp-surf");
+    engine.create_viewport("vp-surf", None);
     engine
         .attach_surface_for("vp-surf", hwnd.child, 320, 180)
         .expect("attach native Vulkan swapchain surface");
@@ -110,7 +108,12 @@ fn native_win32_child_hwnd_presents_1x_and_4x_frames_and_resizes_cleanly() {
         height: 270,
         visible: true,
     };
-    update_child_hwnd(hwnd.parent.0 as isize, hwnd.child, resized, &[[10, 10, 40, 20]]);
+    update_child_hwnd(
+        hwnd.parent.0 as isize,
+        hwnd.child,
+        resized,
+        &[[10, 10, 40, 20]],
+    );
     reposition_child_hwnd(hwnd.parent.0 as isize, hwnd.child, resized);
     engine
         .render_frame_to_surface_for("vp-surf", 480, 270, 0.016)
@@ -141,7 +144,7 @@ fn native_win32_child_hwnd_presents_1x_and_4x_frames_and_resizes_cleanly() {
 fn native_viewport_host_async_mailbox_presents_multiple_frames_without_stalling() {
     let hwnd = TestChildHwnd::new(256, 144);
     let host = NativeViewportHost::new(None).expect("spawn native viewport host");
-    host.create_viewport("vp-host".to_owned());
+    host.create_viewport("vp-host".to_owned(), None, None);
     host.set_quality(
         "vp-host".to_owned(),
         RenderQuality {

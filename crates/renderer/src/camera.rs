@@ -286,7 +286,14 @@ impl CameraRig {
         let (target, up) = apply_blast_shake(eye, target, up, self.blast_shake);
         let forward = (target - eye).normalize_or_zero();
         let view = look_at_rh(eye, target, up);
-        let fov_y_rad = fov_deg.clamp(10.0, 140.0).to_radians();
+        // Source horizontal FOV was already constrained before conversion.
+        // Orbit controls use a narrower range than an authored camera.
+        let fov_y_rad = if self.eye_override.is_some() {
+            fov_deg.clamp(5.0, 175.0)
+        } else {
+            fov_deg.clamp(10.0, 140.0)
+        }
+        .to_radians();
         let proj = perspective_rh(fov_y_rad, safe_aspect, 4.0, 24_000.0);
         CameraMatrices {
             view,

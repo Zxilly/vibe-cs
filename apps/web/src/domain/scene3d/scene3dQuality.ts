@@ -122,7 +122,7 @@ export const SCENE3D_QUALITY_PRESETS: Readonly<Record<Scene3DQualityPreset, Scen
       exposureBias: 1.0,
       fsr: 'off',
       upscalerMethod: 'dlss',
-      msaaSamples: 1,
+      msaaSamples: 4,
       aoLevel: 'high',
       shadowMode: 'all',
       pomLevel: 'high',

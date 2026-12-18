@@ -38,13 +38,14 @@ pub(crate) fn run_worker_loop(
     let mut next_replay_frame = Instant::now();
 
     loop {
-        let deadline = if engine.replay_present_targets(false).next().is_some() {
-            Some(Instant::now())
-        } else if engine.replay_present_targets(true).next().is_some() {
-            Some(next_replay_frame)
-        } else {
-            None
-        };
+        let deadline =
+            if engine.cosmetics_ready || engine.replay_present_targets(false).next().is_some() {
+                Some(Instant::now())
+            } else if engine.replay_present_targets(true).next().is_some() {
+                Some(next_replay_frame)
+            } else {
+                None
+            };
         let Ok(first_cmd) = receive_until(rx, deadline) else {
             return;
         };
@@ -91,6 +92,7 @@ pub(crate) fn run_worker_loop(
                 );
             }
         }
+        engine.upload_ready_models();
         let now = Instant::now();
         let timed_frame = now >= next_replay_frame;
         let mut replay_present_pending = false;
@@ -188,8 +190,13 @@ fn apply_cmd(
     render_order: &mut Vec<String>,
 ) -> bool {
     match cmd {
-        RenderCmd::CreateViewport { viewport_id } => {
-            engine.create_viewport(&viewport_id);
+        RenderCmd::CreateViewport {
+            viewport_id,
+            gamma,
+            on_models_ready,
+        } => {
+            engine.create_viewport(&viewport_id, gamma);
+            engine.session_mut(&viewport_id).on_models_ready = on_models_ready;
         }
         RenderCmd::DestroyViewport { viewport_id } => {
             engine.destroy_viewport(&viewport_id);
@@ -334,6 +341,7 @@ fn apply_cmd(
             }
         }
         RenderCmd::PresentWake => {}
+        RenderCmd::CosmeticsReady => engine.cosmetics_ready = true,
         RenderCmd::GetInfo(reply) => {
             let _ = reply.send(RendererInfo {
                 adapter_name: engine.gpu.adapter_name.clone(),

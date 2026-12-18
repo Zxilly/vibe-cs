@@ -2,6 +2,7 @@ import type { ReplayBulletTrace, ReplayFrameRecord, ReplayHeDetonation } from '.
 import type { ReplayHurtEvent } from '../../../shared/desktop/generated/ReplayHurtEvent';
 import { frameIndexAtTick } from '../../map/replayModel';
 import type { NativeCombatEvent, NativeTracerState } from '../nativeScene3d';
+import { packetEye } from './packetEye';
 import { isDeathEvent } from './replayCosmetics';
 import { partitionPoint, visitTickRange } from './tickRange';
 
@@ -12,7 +13,6 @@ type TraceAttribution = Required<Pick<NativeTracerState, 'playerId' | 'weaponIte
 export type IndexedTrace = Impact & TraceAttribution;
 
 const impactIndexes = new WeakMap<readonly ReplayBulletTrace[], readonly Impact[]>();
-const hurtIndexes = new WeakMap<readonly unknown[], readonly EventOf<'hurt'>[]>();
 const deathIndexes = new WeakMap<readonly unknown[], readonly EventOf<'kill'>[]>();
 const heIndexes = new WeakMap<readonly ReplayHeDetonation[], readonly EventOf<'grenadeDetonate'>[]>();
 
@@ -66,8 +66,29 @@ function isHurtEvent(v: unknown): v is ReplayHurtEvent {
   return typeof v === 'object' && v !== null && 'victim_player_id' in v && 'damage' in v && 'tick' in v;
 }
 
-export function indexedHurts(source: readonly unknown[] | undefined): readonly EventOf<'hurt'>[] {
-  return indexEvents(hurtIndexes, source, (raw) => isHurtEvent(raw) ? {
+function hitPose(frames: readonly ReplayFrameRecord[], hurt: ReplayHurtEvent): NonNullable<EventOf<'hurt'>['hitPose']> | null {
+  const frame = frames[frameIndexAtTick(frames, hurt.tick)];
+  const victim = frame?.players.find((p) => p.id === hurt.victim_player_id);
+  if (!frame || !victim) return null;
+  const attacker = frame.players.find((p) => p.id === hurt.attacker_player_id);
+  const offset = hurt.tick - frame.tick;
+  const victimEyes = victim.alive ? packetEye(victim, offset) : undefined;
+  const eyes = attacker?.alive ? packetEye(attacker, offset) : undefined;
+  return {
+    victimPosition: victimEyes?.position ?? victim.position,
+    victimYaw: victimEyes?.yaw ?? victim.yaw,
+    victimDuck: victim.duck,
+    attackerPosition: eyes?.position ?? attacker?.position ?? null,
+    attackerDuck: attacker?.duck ?? 0,
+    attackerEyeZ: eyes?.eye_z ?? attacker?.motion?.eye_offset_z ?? null,
+  };
+}
+
+export function indexedHurts(
+  frames: readonly ReplayFrameRecord[], source: readonly unknown[] | undefined,
+): readonly EventOf<'hurt'>[] {
+  return indexEvents(indexFires(frames).hurts, source, (raw) => isHurtEvent(raw) ? {
+    hitPose: hitPose(frames, raw),
     kind: 'hurt', tick: raw.tick, victimId: raw.victim_player_id, attackerId: raw.attacker_player_id,
     damage: raw.damage, hitgroup: raw.hitgroup, headshot: raw.headshot, armorDamage: raw.armor_damage,
   } : null);
@@ -115,6 +136,7 @@ interface IndexedFire {
 interface FireIndex {
   readonly fires: readonly IndexedFire[];
   readonly events: readonly Fire[];
+  readonly hurts: WeakMap<readonly unknown[], readonly EventOf<'hurt'>[]>;
   readonly traces: WeakMap<readonly ReplayBulletTrace[], readonly IndexedTrace[]>;
 }
 
@@ -148,7 +170,7 @@ function indexFires(frames: readonly ReplayFrameRecord[]): FireIndex {
     for (const shots of weapons.values()) shots.sort((a, b) => a.tick - b.tick);
   }
   fires.sort((a, b) => a.tick - b.tick);
-  const index: FireIndex = { fires, events: fires.map(({ event }) => event), traces: new WeakMap() };
+  const index: FireIndex = { fires, events: fires.map(({ event }) => event), hurts: new WeakMap(), traces: new WeakMap() };
   fireIndexes.set(frames, index);
   return index;
 }

@@ -28,7 +28,7 @@ const replayProps = {
 it('loads native ARPL once and sends playback controls without a snapshot pump', async () => {
   const loadReplay = vi.fn<NonNullable<NativeScene3DApi['loadReplay']>>()
     .mockResolvedValue({ startTick: 100, endTick: 500, tickRate: 64, frameCount: 200 });
-  const setReplayControl = vi.fn<NonNullable<NativeScene3DApi['setReplayControl']>>().mockResolvedValue(undefined);
+  const setReplayControl = vi.fn<NonNullable<NativeScene3DApi['setReplayControl']>>().mockResolvedValue(null);
   const unloadReplay = vi.fn<NonNullable<NativeScene3DApi['unloadReplay']>>().mockResolvedValue(undefined);
   const presentFrame = vi.fn<NonNullable<NativeScene3DApi['presentFrame']>>().mockResolvedValue(undefined);
   const renderFrame = vi.fn<NativeScene3DApi['renderFrame']>().mockResolvedValue(makeFramePacket());
@@ -75,7 +75,7 @@ it('loads native ARPL once and sends playback controls without a snapshot pump',
 it('prewarms a hidden camera viewport with one snapshot-free readback before attaching', async () => {
   const loadReplay = vi.fn<NonNullable<NativeScene3DApi['loadReplay']>>()
     .mockResolvedValue({ startTick: 100, endTick: 500, tickRate: 64, frameCount: 200 });
-  const setReplayControl = vi.fn<NonNullable<NativeScene3DApi['setReplayControl']>>().mockResolvedValue(undefined);
+  const setReplayControl = vi.fn<NonNullable<NativeScene3DApi['setReplayControl']>>().mockResolvedValue(null);
   const renderFrame = vi.fn<NativeScene3DApi['renderFrame']>().mockResolvedValue(makeFramePacket());
   const presented = vi.fn();
   setNativeScene3DApiForTests({
@@ -159,4 +159,51 @@ it('retains the pending snapshot when native present falls back to canvas readba
   await waitFor(() => expect(renderFrame.mock.lastCall?.[3]?.tick).toBe(110));
   expect(presentFrame.mock.calls.some(([, , , snapshot]) => snapshot?.tick === 110)).toBe(true);
   expect(presented.mock.calls.filter(([tick]) => tick === 110)).toHaveLength(1);
+});
+
+it('overlaps native match loading with map preparation and waits for both before displaying the shot', async () => {
+  let register!: () => void;
+  let mapReady!: (duration: number) => void;
+  const registered = new Promise<void>((resolve) => { register = resolve; });
+  const map = new Promise<number>((resolve) => { mapReady = resolve; });
+  const api = {
+    ...makeMockApi(),
+    createViewport: vi.fn().mockReturnValue(registered),
+    loadMap: vi.fn().mockReturnValue(map),
+    loadReplay: vi.fn().mockResolvedValue({ startTick: 100, endTick: 500, tickRate: 64, frameCount: 200 }),
+    setReplayControl: vi.fn().mockResolvedValue(null),
+    unloadReplay: vi.fn().mockResolvedValue(undefined),
+  };
+  setNativeScene3DApiForTests(api);
+  renderInteractive(<Scene3DView mapName="de_inferno" selectedPlayerId="target" initialMode="camera"
+    tick={102.375} tickRate={64} replaySource={{ kind: 'run', runId: 'exact-run' }} />);
+  await waitFor(() => expect(api.loadMap).toHaveBeenCalled());
+  expect(api.loadReplay).not.toHaveBeenCalled();
+  await act(async () => register());
+  await waitFor(() => expect(api.loadReplay).toHaveBeenCalledWith(expect.any(String), { kind: 'run', runId: 'exact-run' }, {}));
+  expect(api.setReplayControl).not.toHaveBeenCalled();
+  await act(async () => mapReady(30));
+  await waitFor(() => expect(api.setReplayControl.mock.lastCall?.[1].tick).toBe(102.375));
+  expect(api.loadReplay).toHaveBeenCalledTimes(1);
+  expect(snapshotBuilder).not.toHaveBeenCalled();
+});
+
+it('reports a native producer load failure, retains the slot and retries it on demand', async () => {
+  const api = {
+    ...makeMockApi(),
+    loadReplay: vi.fn().mockRejectedValueOnce(new Error('Missing producer'))
+      .mockResolvedValue({ startTick: 100, endTick: 500, tickRate: 64, frameCount: 200 }),
+    setReplayControl: vi.fn().mockResolvedValue(null),
+    unloadReplay: vi.fn().mockResolvedValue(undefined),
+  };
+  setNativeScene3DApiForTests(api);
+  const view = renderInteractive(<Scene3DView mapName="de_inferno" selectedPlayerId="target" initialMode="camera"
+    tick={105} tickRate={64} replaySource={{ kind: 'run', runId: 'exact-run' }} />);
+  expect((await view.findByRole('alert')).textContent).toContain('Missing producer');
+  expect(api.setReplayControl).not.toHaveBeenCalled();
+  act(() => view.getByRole('button', { name: '重试' }).click());
+  await waitFor(() => expect(api.setReplayControl.mock.lastCall?.[1].tick).toBe(105));
+  expect(api.loadReplay).toHaveBeenCalledTimes(2);
+  expect(api.loadReplay.mock.calls[1]![0]).toEqual(api.loadReplay.mock.calls[0]![0]);
+  expect(view.queryByRole('alert')).toBeNull();
 });

@@ -20,11 +20,11 @@ import type {
   NativeSceneFrameSnapshot,
   NativeStickerState,
   NativeUtilityState,
+  ReplayShot,
 } from '../nativeScene3d';
 import type { PlayerReplayEvents, Scene3DMode, Scene3DState } from '../types';
 import { sampleCameraAtTick, SCENE3D_MODES } from './cameraMath';
 import { indexedDeaths, indexedFires, indexedHeDetonations, indexedHurts, indexedImpacts, indexedTraces } from './combatEventIndex';
-import { droppedWeaponsAtTick, type RoundDropSchedule } from './droppedWeapons';
 import {
   buildActiveTracers,
   decodeInventoryItemCosmetics,
@@ -53,7 +53,6 @@ export interface BuildFrameSnapshotParams {
   readonly dynamicProps: Scene3DState['dynamicProps'];
   readonly replayEvents: PlayerReplayEvents | undefined;
   readonly rounds: readonly TickRange[] | undefined;
-  readonly droppedWeaponSchedules: readonly RoundDropSchedule[];
   readonly breakableTransitions: readonly BreakableTransition[];
   readonly bombTransitions: readonly BombTransition[];
   readonly roundDecalBuckets: readonly RoundDecalBucket[];
@@ -63,6 +62,7 @@ export interface BuildFrameSnapshotParams {
   readonly cameraDiagnostics: readonly CameraPoseDiagnostic[] | null;
   readonly cameraPath: readonly NativeCameraSample[];
   readonly cameraAspectRatio: number | null;
+  readonly shot?: ReplayShot | undefined;
   readonly tick: number;
   readonly tickRate: number;
   readonly mode: Scene3DMode;
@@ -80,7 +80,6 @@ export function buildFrameSnapshot({
   dynamicProps,
   replayEvents,
   rounds,
-  droppedWeaponSchedules,
   breakableTransitions,
   bombTransitions,
   roundDecalBuckets,
@@ -90,6 +89,7 @@ export function buildFrameSnapshot({
   cameraDiagnostics,
   cameraPath,
   cameraAspectRatio,
+  shot,
   tick,
   tickRate,
   mode,
@@ -104,8 +104,10 @@ export function buildFrameSnapshot({
   const events: NativeCombatEvent[] = [];
   let bomb: NativeBombState | null = null;
   const safeTickRate = Math.max(1, tickRate);
-  const eventStart = tick - safeTickRate * 0.25;
+  const cameraPose = sampleCameraAtTick(cameraSamples, cameraDiagnostics, tick);
   const roundIndex = resolveRoundIndex(rounds, tick);
+  const roundStart = rounds?.[roundIndex]?.startTick ?? -Infinity;
+  const eventStart = Math.max(roundStart, tick - safeTickRate * 0.25);
   const firingPlayers = new Set<string>();
   visitTickRange(indexedFires(frames), eventStart, tick, (fire) => {
     firingPlayers.add(fire.playerId);
@@ -120,7 +122,7 @@ export function buildFrameSnapshot({
     const alpha = span > 0 ? Math.max(0, Math.min(1, (tick - frameA.tick) / span)) : 0;
     const dtSec = span > 0 ? span / safeTickRate : 0;
     const interpolatePlayer = playerInterpolator(
-      frames[idx - 1], frameA, frameB, frames[idx + 2], rounds, safeTickRate, alpha,
+      frames, idx, rounds, safeTickRate, tick, alpha, shot,
     );
     const nextPlayersById = new Map(frameB.players.map((p) => [p.id, p]));
     const playerTeams = new Map<string, string>();
@@ -131,7 +133,12 @@ export function buildFrameSnapshot({
       playerTeams.set(p.id, team);
 
       const motion = p.motion;
-      const inv = p.inventory;
+      const switched = next?.motion?.weapon_switch_tick;
+      const equipment = next?.alive && p.alive && next.motion?.pawn_entity === motion?.pawn_entity
+        && switched != null && switched > frameA.tick && switched <= tick && dtSec <= 0.25
+        && resolveRoundIndex(rounds, frameB.tick) === roundIndex ? next : p;
+      const weaponMotion = equipment.motion;
+      const inv = equipment.inventory;
       const hasDefuser = team === 'CT' && inv?.weapons.some(({ item }) => item === DEFUSE_KIT_ITEM) === true;
       let glove: NativeGloveState | null = null;
       if (inv?.glove !== null && inv?.glove !== undefined) {
@@ -144,8 +151,8 @@ export function buildFrameSnapshot({
       let activeNametag: string | null = null;
       let activeCharm: NativeCharmState | null = null;
       let activePaint: NativePaintState | null =
-        p.weapon_paint !== null
-          ? { kit: p.weapon_paint.kit, seed: p.weapon_paint.seed, wear: p.weapon_paint.wear }
+        equipment.weapon_paint !== null
+          ? { kit: equipment.weapon_paint.kit, seed: equipment.weapon_paint.seed, wear: equipment.weapon_paint.wear }
           : null;
       if (inv !== undefined) {
         for (const item of inv.weapons) {
@@ -160,7 +167,7 @@ export function buildFrameSnapshot({
             nametag: item.name,
             charm: dec.charm,
           });
-          if (item.active || (p.weapon_item !== null && item.item === p.weapon_item)) {
+          if (item.active || (equipment.weapon_item !== null && item.item === equipment.weapon_item)) {
             if (activePaint === null && dec.paint !== null) activePaint = dec.paint;
             if (activeStickers.length === 0 && dec.stickers.length > 0) activeStickers = dec.stickers;
             if (activeStattrak === null && dec.stattrak !== null) activeStattrak = dec.stattrak;
@@ -169,12 +176,13 @@ export function buildFrameSnapshot({
           }
         }
       }
-      const flashRemaining = motion?.flash_remaining ?? 0;
+      const elapsed = Math.max(0, Math.floor(tick) - frameA.tick) / safeTickRate;
+      const flashRemaining = Math.max(0, (motion?.flash_remaining ?? 0) - elapsed);
       const flashMaxAlpha = motion?.flash_max_alpha ?? 0;
-      const flashOnsetTick = motion?.flash_onset_tick ?? null;
+      const flashOnsetTick = flashRemaining > 0 ? motion?.flash_onset_tick ?? null : null;
       const flashDuration =
         flashOnsetTick !== null
-          ? Math.max(0, flashRemaining + (tick - flashOnsetTick) / safeTickRate)
+          ? Math.max(0, flashRemaining + (Math.floor(tick) - flashOnsetTick) / safeTickRate)
           : 0;
       const nextFlashOnset = next?.motion?.flash_onset_tick ?? null;
       const flashCaptureOnsetTick =
@@ -186,11 +194,11 @@ export function buildFrameSnapshot({
         alive: p.alive,
         ...interpolatePlayer(p, next),
         health: p.health,
-        weapon: p.weapon || null,
+        weapon: equipment.weapon || null,
         hasC4: frameA.bomb?.carrier_id === p.id,
         hasDefuser,
         onLadder: motion?.on_ladder ?? false,
-        zoomLevel: motion?.zoom_level ?? (motion?.scoped === true ? 1 : 0),
+        zoomLevel: weaponMotion?.zoom_level ?? (weaponMotion?.scoped === true ? 1 : 0),
         flashAlpha: flashMaxAlpha,
         flashMaxAlpha,
         flashDuration,
@@ -199,21 +207,23 @@ export function buildFrameSnapshot({
         flashCaptureOnsetTick,
         leftHanded: motion?.left_handed ?? false,
         viewmodelFov: motion?.viewmodel_fov ?? null,
-        reloading: motion?.reloading ?? false,
+        viewmodelOffset: motion?.viewmodel_offset ?? null,
+        weaponSwitchTick: weaponMotion?.weapon_switch_tick ?? null,
+        reloading: weaponMotion?.reloading ?? false,
         firing: firingPlayers.has(p.id),
-        activeWeaponAmmo: motion?.active_weapon_ammo ?? null,
-        activeWeaponEntity: motion?.active_weapon_entity ?? null,
-        silencerOn: motion?.silencer_on ?? null,
-        throwStrength: motion?.throw_strength ?? null,
-        needsBoltAction: motion?.needs_bolt_action ?? false,
+        activeWeaponAmmo: weaponMotion?.active_weapon_ammo ?? null,
+        activeWeaponEntity: weaponMotion?.active_weapon_entity ?? null,
+        silencerOn: weaponMotion?.silencer_on ?? null,
+        throwStrength: weaponMotion?.throw_strength ?? null,
+        needsBoltAction: weaponMotion?.needs_bolt_action ?? false,
         secondaryFire: p.input?.secondary_fire ?? false,
-        pinPulled: motion?.pin_pulled ?? false,
+        pinPulled: weaponMotion?.pin_pulled ?? false,
         planting: motion?.planting ?? false,
         defusing: motion?.defusing ?? false,
         characterDef: p.character,
         meshGroupMask: inv?.mesh_group_mask ?? null,
         glove,
-        weaponItemDef: p.weapon_item,
+        weaponItemDef: equipment.weapon_item,
         weaponPaint: activePaint,
         weaponStickers: activeStickers,
         weaponStattrak: activeStattrak,
@@ -269,9 +279,9 @@ export function buildFrameSnapshot({
         const smokeColor: readonly [number, number, number] | null =
           proj.smoke_color !== undefined
             ? [
-              Math.pow(Math.max(0, Math.min(255, proj.smoke_color[0])) / 255, 2.2),
-              Math.pow(Math.max(0, Math.min(255, proj.smoke_color[1])) / 255, 2.2),
-              Math.pow(Math.max(0, Math.min(255, proj.smoke_color[2])) / 255, 2.2),
+              proj.smoke_color[0] / 255,
+              proj.smoke_color[1] / 255,
+              proj.smoke_color[2] / 255,
             ]
             : null;
         utilities.push({
@@ -332,9 +342,9 @@ export function buildFrameSnapshot({
 
   const tracers = buildActiveTracers(indexedTraces(frames, bulletTraces), tick, safeTickRate);
   visitTickRange(indexedImpacts(bulletTraces), eventStart, tick, (impact) => events.push(impact));
-  visitTickRange(indexedHurts(replayEvents?.hurtEvents), eventStart, tick, (hurt) => events.push(hurt));
+  // Match the maximum authored lifetime of the POV damage layer in the native renderer.
+  visitTickRange(indexedHurts(frames, replayEvents?.hurtEvents), Math.max(roundStart, tick - safeTickRate * 1.125), tick, (hurt) => events.push(hurt));
   if (roundIndex >= 0) {
-    const roundStart = rounds?.[roundIndex]?.startTick ?? -Infinity;
     visitTickRange(indexedDeaths(replayEvents?.deathEvents), roundStart, tick, (death) => events.push(death));
   }
 
@@ -345,7 +355,6 @@ export function buildFrameSnapshot({
     events.push({ kind: 'bomb', tick, event, position });
   });
 
-  const droppedWeapons = droppedWeaponsAtTick(droppedWeaponSchedules, rounds, tick);
   const roundDecals = queryRoundDecalHistory(roundDecalBuckets, roundIndex, tick, roundDecalCache, seekRevision);
 
   const propStates: NativePropState[] = [];
@@ -375,14 +384,14 @@ export function buildFrameSnapshot({
     showBomb,
     cutaway: mode === SCENE3D_MODES.camera ? false : cutaway,
     cameraAspectRatio,
-    cameraPose: sampleCameraAtTick(cameraSamples, cameraDiagnostics, tick),
+    shot: shot ?? null,
+    cameraPose,
     cameraPath: mode === SCENE3D_MODES.camera ? [] : cameraPath,
     players,
     utilities,
     tracers,
     bomb,
     dynamicProps: propStates,
-    droppedWeapons,
     events,
     roundDecalRevision: roundDecals.revision,
   }, roundDecals);

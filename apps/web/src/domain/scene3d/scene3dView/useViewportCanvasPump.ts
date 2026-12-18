@@ -1,6 +1,5 @@
 import {
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -62,11 +61,9 @@ export function computeAdaptiveViewportDims(
   };
 }
 
-let nextViewportSeq = 0;
-
 function allocateViewportId(): string {
-  nextViewportSeq += 1;
-  return `vp-${nextViewportSeq}`;
+  // Native surface teardown for the previous document can still be in flight.
+  return `vp-${globalThis.crypto.randomUUID()}`;
 }
 
 export interface PendingRenderSnapshot {
@@ -90,6 +87,7 @@ export interface UseViewportCanvasPumpParams {
 }
 
 export interface ViewportCanvasPumpHandle {
+  readonly registration: RefObject<Promise<string | null> | null>;
   readonly viewportId: string;
   readonly viewportRef: RefObject<HTMLDivElement | null>;
   readonly canvasRef: RefObject<HTMLCanvasElement | null>;
@@ -107,6 +105,7 @@ export function useViewportCanvasPump({
   replayReadbackRef,
 }: UseViewportCanvasPumpParams): ViewportCanvasPumpHandle {
   const [viewportId] = useState(allocateViewportId);
+  const registration = useRef<Promise<string | null> | null>(null);
 
   const viewportRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -193,13 +192,17 @@ export function useViewportCanvasPump({
   }, [api, viewportId, replayReadbackRef]);
 
   // Register and dispose this viewport session independently without unloading the shared GPU map.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const pump = pumpRef.current;
     pump.disposed = false;
     if (api.available) {
-      void api.createViewport(viewportId);
+      const generation = pump.generation;
+      registration.current = api.createViewport(viewportId, () => {
+        if (!pump.disposed && pump.generation === generation) requestRenderRef.current();
+      }).then(() => null, (error: unknown) => String(error));
     }
     return () => {
+      registration.current = null;
       pump.disposed = true;
       pump.generation += 1;
       pump.inFlight = false;
@@ -209,7 +212,11 @@ export function useViewportCanvasPump({
       surfaceReadyRef.current = false;
       surfaceAttachingRef.current = false;
       if (api.available) {
-        void api.destroyViewport(viewportId);
+        // A synchronous React effect remount retains this viewport. Detaching its
+        // surface asynchronously would otherwise destroy the newly loaded replay.
+        queueMicrotask(() => {
+          if (pump.disposed) void api.destroyViewport(viewportId);
+        });
       }
     };
   }, [api, viewportId]);
@@ -471,6 +478,7 @@ export function useViewportCanvasPump({
 
   return {
     viewportId,
+    registration,
     viewportRef,
     canvasRef,
     requestRender,

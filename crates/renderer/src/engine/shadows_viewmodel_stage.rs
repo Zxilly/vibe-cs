@@ -1,4 +1,4 @@
-//! Stage 5 (dynamic shadows) and Stage 6 (POV first-person viewmodel & optics/flash overlay).
+//! Stage 6 (dynamic shadows) and Stage 4 (POV first-person viewmodel & optics/flash overlay).
 
 use glam::Vec3;
 use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativeTonemap};
@@ -6,14 +6,14 @@ use vibe_cs_source_assets::{NativeBloom, NativeExposure, NativeTonemap};
 use crate::{
     camera::{CameraMatrices, CameraMode},
     scene::{
-        RenderCombatEvent, RenderFlashMode, SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def,
+        RenderCombatEvent, RenderFlashMode, RenderPlayerState, SceneFrameSnapshot,
+        active_pov_player, weapon_name_to_item_def,
     },
     shadows_gpu::{ShadowCasterBounds, ShadowFrameInput, ShadowQuality},
     viewmodel_gpu::{
-        CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553,
-        PovFlashMode, PovOverlayState, PovScreenState,
-        ViewmodelFrameInput, ViewmodelProfile, should_hide_viewmodel_for_zoom,
-        ViewmodelMotionInput,
+        CLASSIC_VIEWMODEL_PROFILE, ITEM_AUG, ITEM_SG553, PovFlashMode, PovOverlayState,
+        PovScreenState, ViewmodelFrameInput, ViewmodelMotionInput, ViewmodelProfile,
+        should_hide_viewmodel_for_zoom,
     },
 };
 
@@ -98,7 +98,7 @@ impl NativeSceneEngine {
         }
     }
 
-    /// Runs Stage 5: dual-cascade CSM, 2x2 local atlas, smoke voxel shadows, and 4 combat point lights.
+    /// Runs Stage 6: dual-cascade CSM, 2x2 local atlas, smoke voxel shadows, and 4 combat point lights.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_shadows_stage(
         &mut self,
@@ -123,10 +123,10 @@ impl NativeSceneEngine {
             )
         };
 
-        let (sun_shadow, local_lights, map_gen) = self.map.as_ref().map_or(
-            (None, &[][..], 0u64),
-            |m| (m.sun_shadow, m.baked_local_lights.as_slice(), m.generation),
-        );
+        let (sun_shadow, local_lights, map_gen) =
+            self.map.as_ref().map_or((None, &[][..], 0u64), |m| {
+                (m.sun_shadow, m.baked_local_lights.as_slice(), m.generation)
+            });
         let mut shadow_in = ShadowFrameInput::from_engine_mode(
             quality.shadow_mode,
             cam,
@@ -149,7 +149,7 @@ impl NativeSceneEngine {
         let _ = self.shadows.prepare_frame(&self.gpu.queue, &shadow_in);
     }
 
-    /// Runs Stage 6: POV first-person viewmodel (1024px FP arms + 2048px FP weapon) & overlay state.
+    /// Runs Stage 4: POV first-person viewmodel (1024px FP arms + 2048px FP weapon) & overlay state.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_viewmodel_stage(
         &mut self,
@@ -197,19 +197,19 @@ impl NativeSceneEngine {
 
             let horiz_speed = pov_p.velocity[0].hypot(pov_p.velocity[1]);
             let move_norm = (horiz_speed / 250.0).clamp(0.0, 1.0);
-            let motion = &mut self.sessions.get_mut(viewport_id).expect("session exists").vm_motion;
-            let bob_sway = motion.step(&ViewmodelMotionInput {
-                player_id: &pov_p.id,
-                tick,
-                tick_rate,
-                wall_dt_sec: dt_sec,
-                yaw_deg: pov_p.yaw,
-                pitch_deg: pov_p.pitch,
-                horizontal_speed: horiz_speed,
-                vertical_speed: pov_p.velocity[2],
-                on_ground: pov_p.on_ground,
-                duck: pov_p.duck,
-            });
+            let session = self.sessions.get_mut(viewport_id).expect("session exists");
+            let motion = &mut session.vm_motion;
+            if let (Some(replay), Some(shot)) = (&session.replay, snapshot.shot) {
+                // Re-anchor on the capture grid for every presentation, including cold
+                // seeks, slow scrubs and redraws after a cosmetic finishes loading.
+                motion.reset();
+                replay
+                    .store
+                    .visit_pov_history(shot, &pov_p.id, tick, 1.6, |time, sample| {
+                        motion.step(&motion_input(&pov_p.id, sample, time, tick_rate, 0.0));
+                    });
+            }
+            let bob_sway = motion.step(&motion_input(&pov_p.id, pov_p, tick, tick_rate, dt_sec));
             let look_sway = motion.look_sway();
             let flash_mode = match snapshot.flash_mode.unwrap_or_default() {
                 RenderFlashMode::Observer => PovFlashMode::Observer,
@@ -243,24 +243,33 @@ impl NativeSceneEngine {
                 scope_inaccuracy: if pov_p.on_ground { 0.0 } else { 1.0 },
                 look_sway,
                 flash_remaining,
-                flash_max_alpha,
+                flash_max_alpha: snapshot
+                    .shot
+                    .and_then(|shot| shot.pov)
+                    .map_or(flash_max_alpha, |pov| {
+                        flash_max_alpha * (f32::from(pov.flash_alpha) / 255.0)
+                    }),
                 flash_duration: (pov_p.flash_duration > 0.0).then_some(pov_p.flash_duration),
                 flash_onset_tick: pov_p.flash_onset_tick,
-                flash_capture_onset_tick: pov_p.flash_capture_onset_tick,
+                // The first unblinded scene at the actual onset replaces
+                // the pre-capture used when playback skips that packet.
+                flash_capture_onset_tick: pov_p
+                    .flash_onset_tick
+                    .filter(|&at| tick.floor() == at)
+                    .or(pov_p.flash_capture_onset_tick),
                 flash_view_id: Some(pov_p.id.clone()),
                 flash_mode,
                 ..PovOverlayState::default()
             };
             let eye = cam.eye;
-            let underwater = self.map.as_ref().is_some_and(|m| eye_under_water(&m.water_bounds, eye));
-            let smoke_density = self
-                .sessions
-                .get(viewport_id)
-                .map_or(0.0, |s| s.smoke_system.density_at_world(eye).clamp(0.0, 1.0));
+            let underwater = self
+                .map
+                .as_ref()
+                .is_some_and(|m| eye_under_water(&m.water_bounds, eye));
             pov_overlay_state.screen = PovScreenState {
                 health: pov_p.health,
                 underwater,
-                smoke_density,
+                smoke_density: 0.0, // filled after smoke simulation
                 time_sec: elapsed_sec,
             };
 
@@ -276,7 +285,12 @@ impl NativeSceneEngine {
                             tick: ev_tick,
                             player_id,
                             ..
-                        } if player_id == &pov_p.id && *ev_tick <= tick => Some(*ev_tick),
+                        } if player_id == &pov_p.id
+                            && *ev_tick <= tick
+                            && pov_p.weapon_switch_tick.is_none_or(|at| *ev_tick >= at) =>
+                        {
+                            Some(*ev_tick)
+                        }
                         _ => None,
                     })
                     .fold(None::<f64>, |acc, t| Some(acc.map_or(t, |a| a.max(t))));
@@ -290,11 +304,13 @@ impl NativeSceneEngine {
                             .and_then(|name| rig.kit.action_clip(name))
                             .map(|t| t.duration)
                     };
-                    let vm_now_sec = session.vm_clock.now_sec(tick, tick_rate, elapsed_sec);
+                    let vm_now_sec =
+                        super::viewmodel_state::viewmodel_time(tick, tick_rate, elapsed_sec);
                     let (branch, age) = session.vm_action.advance(
                         &ViewmodelActionInput {
                             item: item_def,
                             weapon_entity: pov_p.active_weapon_entity,
+                            weapon_switch_tick: pov_p.weapon_switch_tick,
                             alive: pov_p.alive,
                             firing: pov_p.firing,
                             secondary_fire: pov_p.secondary_fire,
@@ -310,6 +326,7 @@ impl NativeSceneEngine {
                             tick,
                             tick_rate,
                             last_fire_tick,
+                            shot: snapshot.shot,
                             now_sec: vm_now_sec,
                         },
                         clip_duration,
@@ -348,11 +365,29 @@ impl NativeSceneEngine {
                     });
                     if let (Some(arms_m), Some(rig)) = (arms_model, self.anim_rig.as_ref()) {
                         let session = self.sessions.get_mut(viewport_id).expect("session exists");
+                        let default = CLASSIC_VIEWMODEL_PROFILE;
+                        let [offset_x, offset_y, offset_z] = pov_p.viewmodel_offset.unwrap_or([
+                            default.offset_x,
+                            default.offset_y,
+                            default.offset_z,
+                        ]);
                         let profile = ViewmodelProfile {
-                            fov: pov_p
-                                .viewmodel_fov
-                                .unwrap_or(CLASSIC_VIEWMODEL_PROFILE.fov),
-                            ..CLASSIC_VIEWMODEL_PROFILE
+                            fov: snapshot
+                                .shot
+                                .and_then(|shot| shot.pov)
+                                .map(|pov| {
+                                    let source_fov = crate::viewmodel_gpu::pov_zoom_fov(
+                                        item_def.unwrap_or_default(),
+                                        pov_p.zoom_level,
+                                        None,
+                                    );
+                                    pov.lenses(source_fov).1
+                                })
+                                .or(pov_p.viewmodel_fov)
+                                .unwrap_or(default.fov),
+                            offset_x,
+                            offset_y,
+                            offset_z,
                         };
                         let camera_to_world = cam.view.inverse();
                         let charm_impulses = session.charm_inertia.impulses_for_player(&pov_p.id);
@@ -363,7 +398,12 @@ impl NativeSceneEngine {
                             idle_age_sec: vm_now_sec as f32,
                             camera_to_world,
                             player_source_pos: pov_p.position,
-                            view_punch_deg: pov_p.view_punch,
+                            // Camera shake is already in cam.view. The weapon
+                            // tracks the firing direction relative to that camera.
+                            weapon_kick: crate::viewmodel_gpu::weapon_kick(
+                                pov_p.aim_punch,
+                                camera_to_world.z_axis.y.clamp(-1., 1.).asin(),
+                            ),
                             bob_sway,
                             profile,
                             left_handed: pov_p.left_handed,
@@ -375,7 +415,9 @@ impl NativeSceneEngine {
                             sky_color: lighting.sky_color,
                             ground_color: lighting.ground_color,
                             mip_bias: session.targets.as_ref().map_or(0.0, |t| {
-                                session.quality.temporal_mip_bias(t.output_width, t.render_width)
+                                session
+                                    .quality
+                                    .temporal_mip_bias(t.output_width, t.render_width)
                             }),
                             has_sky_cube: lighting.has_sky_cube,
                             backdrop_intensity: lighting.backdrop_intensity,
@@ -391,11 +433,11 @@ impl NativeSceneEngine {
                             aperture.scene_aspect,
                             &vm_in,
                         );
-                        // Map 68-deg viewmodel eye coordinates into 90-deg world camera FOV so
-                        // world-rendered muzzle flash sprites, tracers, and ejected casings align
-                        // pixel-for-pixel with the viewmodel barrel tip and ejection port.
-                        let vm_vfov = crate::camera::source_horizontal_to_vertical_fov_deg(profile.fov)
-                            .to_radians();
+                        // Project sockets and sprite extents through the selected pair
+                        // of viewmodel and world lenses. Keep physical lights unscaled.
+                        let vm_vfov =
+                            crate::camera::source_horizontal_to_vertical_fov_deg(profile.fov)
+                                .to_radians();
                         let tan_vm = (vm_vfov * 0.5).tan().max(1e-4);
                         let tan_world = 1.0 / cam.proj.y_axis.y.abs().max(1e-4);
                         let fov_scale = (tan_world / tan_vm).clamp(0.5, 2.5);
@@ -406,11 +448,18 @@ impl NativeSceneEngine {
                                 p_eye.z,
                             ))
                         };
-                        let muzzle_eye = session.viewmodel.muzzle_attachment_eye.filter(|_| visible);
-                        session.pov_muzzle_world =
-                            muzzle_eye.map(|m| camera_to_world.transform_point3(m.w_axis.truncate()));
-                        session.pov_muzzle_fx_world =
-                            muzzle_eye.map(|m| match_eye_to_world(m.w_axis.truncate()));
+                        let muzzle_eye =
+                            session.viewmodel.muzzle_attachment_eye.filter(|_| visible);
+                        session.pov_muzzle_world = muzzle_eye.map(|m| camera_to_world * m);
+                        session.pov_muzzle_fx_world = muzzle_eye.map(|m| {
+                            let axis = m.x_axis.truncate().normalize_or_zero();
+                            crate::fx_gpu::ProjectedMuzzle {
+                                position: match_eye_to_world(m.w_axis.truncate()),
+                                axis: camera_to_world
+                                    .transform_vector3(axis * Vec3::new(fov_scale, fov_scale, 1.)),
+                                radius_scale: fov_scale,
+                            }
+                        });
                         session.pov_eject_world = session
                             .viewmodel
                             .shell_eject_attachment_eye
@@ -458,4 +507,26 @@ fn eye_under_water(water_bounds: &[(Vec3, Vec3)], eye: Vec3) -> bool {
             && eye.y < bmax.y
             && eye.y > bmin.y - WATER_SUBMERGE_DEPTH
     })
+}
+
+fn motion_input<'a>(
+    player_id: &'a str,
+    state: &RenderPlayerState,
+    tick: f64,
+    tick_rate: f64,
+    wall_dt_sec: f32,
+) -> ViewmodelMotionInput<'a> {
+    ViewmodelMotionInput {
+        player_id,
+        tick,
+        tick_rate,
+        wall_dt_sec,
+        yaw_deg: state.yaw,
+        pitch_deg: state.pitch,
+        horizontal_velocity: [state.velocity[0], state.velocity[1]],
+        left_handed: state.left_handed,
+        stride_phase: state.stride_phase,
+        vertical_speed: state.velocity[2],
+        on_ground: state.on_ground,
+    }
 }

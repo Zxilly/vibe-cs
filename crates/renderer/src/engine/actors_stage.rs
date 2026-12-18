@@ -26,9 +26,6 @@ use super::{
 };
 
 pub(super) struct ActorStageOutput {
-    pub(super) is_new_events_window: bool,
-    pub(super) round_changed: bool,
-    pub(super) seeked_back: bool,
     pub(super) queued_draws: Vec<QueuedCosmetic>,
     /// Dedicated first-person legs draw queue for the live local POV player (`csgo_legs_prepass:8ec206f3`).
     #[allow(dead_code)]
@@ -62,10 +59,10 @@ impl NativeSceneEngine {
         self.actor_bones_scratch.clear();
         self.ao_proxies.clear();
 
-        let (is_new_events_window, round_changed, seeked_back) = {
+        {
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
-            sync_timeline_and_combat_timers(session, snapshot, tick, tick_rate, round_num)
-        };
+            sync_timeline_and_combat_timers(session, snapshot, tick, tick_rate, round_num);
+        }
 
         // Evaluate all players (living + ragdoll corpses) when AnimRig is loaded.
         if snapshot.show_players
@@ -92,8 +89,7 @@ impl NativeSceneEngine {
             );
 
             for player in snapshot.render_players() {
-                let is_local_pov =
-                    player.alive && pov_player_id == Some(player.id.as_str());
+                let is_local_pov = player.alive && pov_player_id == Some(player.id.as_str());
                 let agent_ref = self.resolve_player_agent(player, false);
 
                 let (weapon_action, flinch) = {
@@ -120,6 +116,7 @@ impl NativeSceneEngine {
                     let pose = session.anim_manager.update_player(
                         &rig_clone,
                         &PlayerAnimInput {
+                            recorded_pose: player.pose.as_ref(),
                             player_id: &player.id,
                             tick,
                             tick_rate,
@@ -141,11 +138,10 @@ impl NativeSceneEngine {
                             flinch,
                             corpse: session.camera.ragdoll_manager.get(&player.id),
                             death_age_sec: death.map_or(0.0, |d| d.age(tick, tick_rate)),
-                            death_hit_zone: death
-                                .map_or(
-                            crate::ragdoll::RagdollHitZone::Chest,
-                            crate::ragdoll::RecordedPlayerDeath::hit_zone,
-                        ),
+                            death_hit_zone: death.map_or(
+                                crate::ragdoll::RagdollHitZone::Chest,
+                                crate::ragdoll::RecordedPlayerDeath::hit_zone,
+                            ),
                         },
                     );
                     (pose, death.map(|d| d.tick))
@@ -209,7 +205,7 @@ impl NativeSceneEngine {
                     continue;
                 }
 
-                let (agent_model_world, agent_bone_names) = self.queue_player_agent_draw(
+                let agent = self.queue_player_agent_draw(
                     &rig_clone,
                     &pose,
                     player,
@@ -244,8 +240,7 @@ impl NativeSceneEngine {
                     &rig_clone,
                     &pose,
                     player,
-                    agent_model_world.as_deref(),
-                    agent_bone_names.as_deref(),
+                    agent.as_ref(),
                     &mut queued_draws,
                 );
             }
@@ -256,9 +251,6 @@ impl NativeSceneEngine {
         self.upload_actor_bones();
 
         ActorStageOutput {
-            is_new_events_window,
-            round_changed,
-            seeked_back,
             queued_draws,
             local_pov_legs,
             dynamic_casters,
@@ -310,7 +302,7 @@ fn sync_timeline_and_combat_timers(
     tick: f64,
     tick_rate: f64,
     round_num: Option<u32>,
-) -> (bool, bool, bool) {
+) {
     let round_changed =
         round_num.is_some() && session.last_round.is_some() && round_num != session.last_round;
     let seeked_back = session
@@ -451,9 +443,4 @@ fn sync_timeline_and_combat_timers(
             _ => {}
         }
     }
-    (
-        tick > session.last_emitted_event_tick,
-        round_changed,
-        seeked_back,
-    )
 }

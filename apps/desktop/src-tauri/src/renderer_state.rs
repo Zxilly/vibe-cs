@@ -5,21 +5,39 @@
 //! arrives during warmup seamlessly awaits the single in-flight initialization.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
 };
 
+use axum::body::Bytes;
 use tokio::sync::{Mutex as AsyncMutex, OnceCell};
-use vibe_cs_renderer::NativeViewportHost;
+use vibe_cs_renderer::{
+    NativeViewportHost,
+    replay_store::{NativeReplayData, NativeReplayStore},
+};
 use vibe_cs_runtime::RuntimeSourceAssetPort;
 
 use crate::{ReplayBytesSource, surface_hwnd::SurfaceHwndRegistry};
 
+/// Keeps request identity during loading. A loaded viewport belongs to the
+/// renderer. Dropping it must also release its match, even during a page reload.
+#[derive(Debug)]
+pub(crate) enum ReplaySlot {
+    Loading(Arc<()>),
+    Ready(Weak<NativeReplayStore>),
+}
+
 type HostSlot = Mutex<Option<Arc<NativeViewportHost>>>;
+
+#[derive(Debug)]
+struct ReplayEntry {
+    bytes: Bytes,
+    data: Arc<NativeReplayData>,
+}
 
 #[derive(Debug, Default)]
 pub(crate) struct NativeRendererState {
@@ -27,9 +45,12 @@ pub(crate) struct NativeRendererState {
     shutting_down: Arc<AtomicBool>,
     cache_dir: OnceCell<PathBuf>,
     pub(crate) surfaces: SurfaceHwndRegistry,
+    pub(crate) viewports: Mutex<HashSet<String>>,
     source_assets: OnceCell<Arc<RuntimeSourceAssetPort>>,
     pub(crate) replay_source: OnceCell<ReplayBytesSource>,
-    pub(crate) replay_loads: Mutex<HashMap<String, Arc<()>>>,
+    replay_entry: AsyncMutex<Option<ReplayEntry>>,
+    pub(crate) replay_loads: Mutex<HashMap<String, ReplaySlot>>,
+    scene_assets_lock: AsyncMutex<()>,
     pub(crate) load_lock: AsyncMutex<()>,
     pub(crate) surface_sync: AsyncMutex<()>,
 }
@@ -74,6 +95,39 @@ async fn init_host_slot(
 }
 
 impl NativeRendererState {
+    /// The application returns a shared Bytes allocation on cache hits.
+    /// Share the last decode across shot switches. The previous shot may
+    /// unload before its replacement has requested the same match.
+    pub(crate) async fn replay_data(&self, bytes: Bytes) -> Result<Arc<NativeReplayData>, String> {
+        let mut entry = self.replay_entry.lock().await;
+        if let Some(previous) = entry.as_ref()
+            && std::ptr::eq(previous.bytes.as_ref(), bytes.as_ref())
+        {
+            return Ok(Arc::clone(&previous.data));
+        }
+        let source = bytes.clone();
+        let data = tokio::task::spawn_blocking(move || NativeReplayData::decode(&source))
+            .await
+            .map_err(|e| e.to_string())?
+            .map_err(|e| e.to_string())?;
+        let data = Arc::new(data);
+        if !self.viewports.lock().map_err(|e| e.to_string())?.is_empty() {
+            *entry = Some(ReplayEntry {
+                bytes,
+                data: Arc::clone(&data),
+            });
+        }
+        Ok(data)
+    }
+
+    pub(crate) async fn release_idle_replay(&self) -> Result<(), String> {
+        let mut entry = self.replay_entry.lock().await;
+        if self.viewports.lock().map_err(|e| e.to_string())?.is_empty() {
+            *entry = None;
+        }
+        Ok(())
+    }
+
     pub(crate) fn new() -> Self {
         Self {
             surfaces: SurfaceHwndRegistry::new(),
@@ -89,67 +143,109 @@ impl NativeRendererState {
         let _ = self.replay_source.set(source);
     }
 
-    /// Starts Vulkan/NGX/pipeline initialization in the background after the main window opens,
-    /// while concurrently pre-warming CS2 `pak01_dir.vpk`, actor pack, and utility sprites onto GPU.
-    pub(crate) fn start_background_init(&self, cache_dir: PathBuf) {
-        let _ = self.cache_dir.set(cache_dir.clone());
-        let slot = Arc::clone(&self.host_slot);
-        let shutting_down = Arc::clone(&self.shutting_down);
-        let source_assets = self.source_assets.get().cloned();
-        tauri::async_runtime::spawn(async move {
-            let assets_fut = async {
-                let assets = source_assets?;
-                // Wait for pak01 index once, then decode/load actor pack & utility sprites in parallel.
-                let store = assets.native_asset_store().await.ok()?;
-                let (actors, sprites) = tokio::join!(
-                    assets.load_native_actor_pack(),
-                    assets.load_native_utility_sprites(),
-                );
-                Some((store, actors.ok(), sprites.ok()))
-            };
-            let (host_res, prewarm) = tokio::join!(
-                init_host_slot(slot, Arc::clone(&shutting_down), Some(cache_dir)),
-                assets_fut,
-            );
-            let host = match host_res {
-                Ok(host) => host,
-                Err(error) => {
-                    tracing::error!(%error, "native wgpu renderer failed to initialize");
-                    return;
+    pub(crate) fn set_cache_dir(&self, cache_dir: PathBuf) {
+        let _ = self.cache_dir.set(cache_dir);
+    }
+
+    /// Cold startup and the first map share a single upload. The independent
+    /// map read and replay decode can proceed while the device is compiling.
+    pub(crate) async fn ensure_scene_host(&self) -> Result<Arc<NativeViewportHost>, String> {
+        let _guard = self.scene_assets_lock.lock().await;
+        let current = self.try_host();
+        let source_assets = self.source_assets()?;
+        let need_actors = current.as_ref().is_none_or(|host| !host.has_actors());
+        let need_sprites = current.as_ref().is_none_or(|host| !host.has_sprites());
+        let need_store = current.as_ref().is_none_or(|host| !host.has_asset_store());
+        // Reading the map and actor assets from disk does not require a GPU.
+        // Overlap those reads with device creation and pipeline compilation.
+        let (host, actors_res, sprites_res, store_res) = tokio::join!(
+            self.ensure_host(),
+            async {
+                if need_actors {
+                    Some(source_assets.load_native_actor_pack().await)
+                } else {
+                    None
                 }
-            };
-            if shutting_down.load(Ordering::SeqCst) {
-                return;
-            }
-            if let Some((store, actors, sprites)) = prewarm {
-                if !host.has_asset_store() {
-                    host.set_asset_store(store);
+            },
+            async {
+                if need_sprites {
+                    Some(source_assets.load_native_utility_sprites().await)
+                } else {
+                    None
                 }
-                if let Some(sprites) = sprites
-                    && !host.has_sprites()
-                {
-                    let h = Arc::clone(&host);
-                    if let Ok(Ok(())) =
-                        tokio::task::spawn_blocking(move || h.load_utility_sprites(sprites)).await
-                    {
-                        tracing::info!("pre-warmed CS2 utility & combat FX sprites on GPU");
-                    }
+            },
+            async {
+                if need_store {
+                    Some(source_assets.native_asset_store().await)
+                } else {
+                    None
                 }
-                if let Some(actors) = actors
-                    && !host.has_actors()
-                {
-                    let h = Arc::clone(&host);
-                    if let Ok(Ok(ms)) =
-                        tokio::task::spawn_blocking(move || h.load_actors(actors)).await
-                    {
-                        tracing::info!(
-                            upload_ms = format!("{ms:.1}"),
-                            "pre-warmed CS2 skinned agents & weapons on GPU"
-                        );
-                    }
+            },
+        );
+        let host = host?;
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Err("native 3D renderer has shut down".into());
+        }
+        if let Some(store_res) = store_res {
+            match store_res {
+                Ok(store) => host.set_asset_store(store),
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to attach CS2 asset store for on-demand cosmetics");
                 }
             }
-        });
+        }
+        if let Some(sprites_res) = sprites_res {
+            match sprites_res {
+                Ok(sprites) => {
+                    let host_for_sprites = Arc::clone(&host);
+                    match tokio::task::spawn_blocking(move || {
+                        host_for_sprites.load_utility_sprites(sprites)
+                    })
+                    .await
+                    {
+                        Ok(Ok(())) => {
+                            tracing::info!("native CS2 utility & combat FX sprites ready on GPU");
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(error = %e, "failed to upload CS2 utility sprites to GPU");
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "utility sprites GPU upload task panicked");
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to load CS2 utility sprites from VPK; using procedural fallback");
+                }
+            }
+        }
+        if let Some(actors_res) = actors_res {
+            match actors_res {
+                Ok(pack) => {
+                    let host_for_actors = Arc::clone(&host);
+                    match tokio::task::spawn_blocking(move || host_for_actors.load_actors(pack))
+                        .await
+                    {
+                        Ok(Ok(ms)) => {
+                            tracing::info!(
+                                upload_ms = format!("{ms:.1}"),
+                                "native CS2 skinned agents & weapons ready on GPU"
+                            );
+                        }
+                        Ok(Err(e)) => {
+                            tracing::warn!(error = %e, "failed to upload CS2 actor pack to GPU");
+                        }
+                        Err(e) => {
+                            tracing::warn!(error = %e, "actor pack GPU upload task panicked");
+                        }
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to load CS2 actor pack from VPK; using fallback silhouettes");
+                }
+            }
+        }
+        Ok(host)
     }
 
     pub(crate) fn reposition_surfaces(&self) {
@@ -198,5 +294,44 @@ impl NativeRendererState {
             .get()
             .cloned()
             .ok_or_else(|| "source asset store is not initialized".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vibe_cs_renderer::replay_store::{NativeReplayStore, ReplaySupplements};
+
+    #[tokio::test]
+    async fn concurrent_shots_share_one_decode_and_release_the_match() {
+        let state = NativeRendererState::new();
+        state.viewports.lock().unwrap().insert("monitor".into());
+        let bytes = Bytes::from_static(include_bytes!(
+            "../../../web/src/data/test/fixtures/replay-v17.bin"
+        ));
+        let (first, next) = tokio::join!(
+            state.replay_data(bytes.clone()),
+            state.replay_data(bytes.clone())
+        );
+        let (first, next) = (first.unwrap(), next.unwrap());
+        assert!(Arc::ptr_eq(&first, &next));
+        let previous = Arc::downgrade(&first);
+        let viewport = NativeReplayStore::new(first, ReplaySupplements::default()).unwrap();
+        drop(next);
+        drop(viewport);
+        state.release_idle_replay().await.unwrap();
+        // A different range of the same backing buffer must be revalidated.
+        assert!(
+            state
+                .replay_data(bytes.slice(..bytes.len() - 1))
+                .await
+                .is_err()
+        );
+        let reused = state.replay_data(bytes).await.unwrap();
+        assert!(Arc::ptr_eq(&previous.upgrade().unwrap(), &reused));
+        drop(reused);
+        state.viewports.lock().unwrap().clear();
+        state.release_idle_replay().await.unwrap();
+        assert!(previous.upgrade().is_none());
     }
 }

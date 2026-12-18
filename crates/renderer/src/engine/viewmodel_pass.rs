@@ -1,4 +1,4 @@
-//! Pass 4b viewmodel depth and color, followed by Pass 4c muzzle sprites.
+//! First-person muzzle sprites followed by viewmodel depth and color.
 
 use crate::{pipelines::HDR_FORMAT, post_gpu::SaoLayer, viewmodel_gpu::PovOverlayState};
 
@@ -24,6 +24,29 @@ impl NativeSceneEngine {
         let session = self.sessions.get(viewport_id).expect("session exists");
         let targets = session.targets.as_ref().expect("targets initialized");
         let rect = (aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
+
+        // Muzzle particles lie beyond the front sight. Compose them into
+        // the smoky scene first so the weapon and hands occlude their core.
+        // The isolated bloom contribution still wraps around silhouette edges.
+        if session.combat_fx.has_pov_overlay() {
+            let (x, y, w, h) = rect;
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("hdr-pov-muzzle-fx-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &targets.resolve_hdr_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
+            pass.set_scissor_rect(x, y, w, h);
+            session.combat_fx.render_pov_overlay(&mut pass);
+        }
 
         if session.viewmodel.visible {
             let actor_pbr = &self.pipelines.actor_pbr;
@@ -77,26 +100,6 @@ impl NativeSceneEngine {
                     .encode(encoder, &targets.resolve_hdr_view, rect);
             }
         }
-
-        if session.combat_fx.has_pov_overlay() {
-            let (x, y, w, h) = rect;
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("hdr-pov-muzzle-fx-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &targets.resolve_hdr_view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_viewport(x as f32, y as f32, w as f32, h as f32, 0.0, 1.0);
-            pass.set_scissor_rect(x, y, w, h);
-            session.combat_fx.render_pov_overlay(&mut pass);
-        }
     }
 
     /// CS2 #32-#33: Post-smoke forward translucency & glass on 1x `resolve_hdr_view` + read-only
@@ -119,6 +122,17 @@ impl NativeSceneEngine {
         let map_variant_1x = self.pipelines.map_full.variant(1);
         let shadow_bg = self.shadows.bind_group();
         let world_vis_ranges = map.visibility.last_results();
+
+        let smoke_bg = session.smoke_system.active_moments().map(|depth| {
+            map.create_surface_frame_bg(
+                &self.gpu.device,
+                &self.pipelines.map_full.frame_bgl,
+                &targets.opaque_color_view,
+                &targets.opaque_depth_view,
+                Some(depth),
+            )
+        });
+        let frame_bg = smoke_bg.as_ref().unwrap_or(&map.frame_bg);
 
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("hdr-post-smoke-translucent-pass"),
@@ -154,7 +168,7 @@ impl NativeSceneEngine {
         super::render_pass::draw_extended_batch_list(
             &mut pass,
             map_variant_1x,
-            &map.frame_bg,
+            frame_bg,
             &map.lighting.lighting_bg,
             shadow_bg,
             &map.world_batches,
@@ -166,7 +180,7 @@ impl NativeSceneEngine {
                 super::render_pass::draw_extended_batch_list(
                     &mut pass,
                     map_variant_1x,
-                    &map.frame_bg,
+                    frame_bg,
                     &map.lighting.lighting_bg,
                     shadow_bg,
                     &prop.batches,
@@ -203,9 +217,9 @@ impl NativeSceneEngine {
             .as_ref()
             .and_then(|map| map.ambient_particles.as_ref())
             .filter(|particles| quality.bloom_enabled && particles.has_effects_bloom());
-        let has_pov_bloom =
-            quality.bloom_enabled && is_pov && session.combat_fx.has_pov_overlay();
-        if !has_fire_reactive && ambient_bloom.is_none() && !has_pov_bloom {
+        let has_pov_bloom = quality.bloom_enabled && is_pov && session.combat_fx.has_pov_overlay();
+        let has_world_bloom = quality.bloom_enabled && session.combat_fx.has_world_bloom();
+        if !has_fire_reactive && ambient_bloom.is_none() && !has_pov_bloom && !has_world_bloom {
             return;
         }
 
@@ -231,7 +245,14 @@ impl NativeSceneEngine {
             depth_stencil_attachment: None,
             ..Default::default()
         });
-        pass.set_viewport(bvp_x as f32, bvp_y as f32, bvp_w as f32, bvp_h as f32, 0.0, 1.0);
+        pass.set_viewport(
+            bvp_x as f32,
+            bvp_y as f32,
+            bvp_w as f32,
+            bvp_h as f32,
+            0.0,
+            1.0,
+        );
         pass.set_scissor_rect(bvp_x, bvp_y, bvp_w, bvp_h);
         if has_fire_reactive {
             session.fire_system.render_bloom_isolated(&mut pass);
@@ -252,6 +273,9 @@ impl NativeSceneEngine {
                     aperture.vp_y as f32 - bvp_y as f32 * y,
                 ],
             );
+        }
+        if has_world_bloom {
+            session.combat_fx.render_world_bloom(&mut pass);
         }
         if has_pov_bloom {
             session.combat_fx.render_pov_overlay(&mut pass);
@@ -282,7 +306,14 @@ impl NativeSceneEngine {
         let targets = session.targets.as_mut().expect("targets initialized");
         let width_ratio = aperture.vp_w as f32 / render_w.max(1) as f32;
         targets.post_passes.encode_overlay_smoke_world(
-            &self.gpu, encoder, &targets.resolve_hdr_view, smoke_color, in_smoke, dt_sec, he_explosion, width_ratio,
+            &self.gpu,
+            encoder,
+            &targets.resolve_hdr_view,
+            smoke_color,
+            in_smoke,
+            dt_sec,
+            he_explosion,
+            width_ratio,
         );
     }
 
@@ -297,7 +328,12 @@ impl NativeSceneEngine {
         let session = self.sessions.get(viewport_id).expect("session exists");
         let targets = session.targets.as_ref().expect("targets initialized");
         let width_ratio = aperture.vp_w as f32 / render_w.max(1) as f32;
-        targets.post_passes.encode_overlay_smoke_viewmodel(&self.gpu, encoder, &targets.resolve_hdr_view, width_ratio);
+        targets.post_passes.encode_overlay_smoke_viewmodel(
+            &self.gpu,
+            encoder,
+            &targets.resolve_hdr_view,
+            width_ratio,
+        );
     }
 
     /// #40/#41/#42: Screen particles combine, iron-sight blur, and DOF2/OutlineGlows scheduling.
@@ -309,13 +345,15 @@ impl NativeSceneEngine {
         pov_overlay_state: &PovOverlayState,
     ) {
         let session = self.sessions.get_mut(viewport_id).expect("session exists");
-        let has_screen_particles = pov_overlay_state.screen.underwater
-            || pov_overlay_state.screen.smoke_density > 0.0
-            || (is_pov && session.combat_fx.has_pov_overlay());
         let targets = session.targets.as_mut().expect("targets initialized");
         targets.post_passes.encode_pre_post_effects(
-            &self.gpu, encoder, &targets.resolve_hdr_view, &mut session.post,
-            is_pov, has_screen_particles, pov_overlay_state,
+            &self.gpu,
+            encoder,
+            &targets.resolve_hdr_view,
+            &mut session.post,
+            is_pov,
+            &session.combat_fx,
+            pov_overlay_state,
         );
     }
 
@@ -329,7 +367,13 @@ impl NativeSceneEngine {
         let session = self.sessions.get_mut(viewport_id).expect("session exists");
         let targets = session.targets.as_mut().expect("targets initialized");
         targets.post_passes.encode_flashbang_overlay(
-            &self.gpu.device, &self.gpu.queue, encoder, &targets.output_tex, &targets.output_view, pov_overlay_state,
+            &self.gpu.device,
+            &self.gpu.queue,
+            encoder,
+            &targets.output_tex,
+            &targets.output_view,
+            pov_overlay_state,
+            &mut session.flash_afterimage,
         );
     }
 }

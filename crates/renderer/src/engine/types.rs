@@ -45,15 +45,6 @@ impl QualityLevel {
             Self::High => 1.0,
         }
     }
-
-    #[must_use]
-    pub const fn pom_shader_level(self) -> f32 {
-        match self {
-            Self::Off => 0.0,
-            Self::Medium => 1.0,
-            Self::High => 2.0,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,10 +61,10 @@ const fn default_exposure_bias() -> f32 {
     1.0
 }
 const fn default_msaa_samples() -> u32 {
-    1
+    4
 }
 const fn default_ao_level() -> QualityLevel {
-    QualityLevel::Medium
+    QualityLevel::High
 }
 const fn default_shadow_mode() -> ShadowMode {
     ShadowMode::All
@@ -151,7 +142,7 @@ pub struct FrameTiming {
     pub gpu_wait_ms: f64,
     /// Row-stride copy of the mapped readback buffer into the output packet.
     pub readback_copy_ms: f64,
-    /// CPU prep split by stage: [camera, map vis/props/lights, actors/anim, smoke/fire/fx/decals, shadows prep, viewmodel prep, uniform uploads].
+    /// CPU prep split by stage: [camera, map vis/props/lights, actors/anim, viewmodel prep, smoke/fire/fx/decals, shadows prep, uniform uploads].
     pub prep_stage_ms: [f64; 7],
 }
 
@@ -169,6 +160,7 @@ pub(super) enum ModelRef {
 }
 
 pub(super) struct QueuedCosmetic {
+    pub(super) live_player_origin: Option<[f32; 3]>,
     pub(super) model: ModelRef,
     pub(super) base_slot: u32,
     pub(super) bone_count: u32,

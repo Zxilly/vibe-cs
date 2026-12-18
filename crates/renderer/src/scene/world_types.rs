@@ -88,6 +88,19 @@ pub struct RenderDroppedWeapon {
     pub paint: Option<RenderPaintState>,
 }
 
+/// Server packet coordinates for a hurt. Replaying a round must never
+/// project an earlier hit from the players' current, interpolated poses.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderHitPose {
+    pub victim_position: [f32; 3],
+    pub victim_duck: f32,
+    pub victim_yaw: f32,
+    pub attacker_position: Option<[f32; 3]>,
+    pub attacker_duck: f32,
+    pub attacker_eye_z: Option<f32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum RenderCombatEvent {
@@ -122,6 +135,7 @@ pub enum RenderCombatEvent {
         headshot: bool,
         #[serde(default)]
         armor_damage: f32,
+        hit_pose: Option<RenderHitPose>,
     },
     #[serde(rename_all = "camelCase")]
     Kill {
@@ -210,6 +224,15 @@ pub struct RenderPropState {
     pub angles: [f32; 3],
 }
 
+/// Shot-local presentation applied by the recorder for in-eye captures.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenderPovPresentation {
+    pub camera_fov: f32,
+    pub viewmodel_fov: f32,
+    pub flash_alpha: u8,
+}
+
 /// Complete per-frame snapshot sent from the frontend / replay owner to the native renderer.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -223,6 +246,8 @@ pub struct SceneFrameSnapshot {
     pub show_bomb: bool,
     pub cutaway: bool,
     pub camera_aspect_ratio: Option<f32>,
+    /// One take clock for the lens, movement, action ages and delayed lights.
+    pub shot: Option<crate::ReplayShot>,
     pub camera_pose: Option<RenderCameraSample>,
     #[serde(default)]
     pub camera_path: Vec<RenderCameraSample>,

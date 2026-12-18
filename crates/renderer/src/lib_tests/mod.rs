@@ -53,11 +53,13 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
         return;
     };
     let store = std::sync::Arc::new(Cs2AssetStore::open(&cs2_root).expect("open CS2 store"));
-    let sources = store.map_scene_sources("de_inferno").expect("inferno sources");
+    let sources = store
+        .map_scene_sources("de_inferno")
+        .expect("inferno sources");
 
     let cache_dir = std::env::temp_dir().join("vibe-cs-renderer-inferno-cache");
-    let out_dir = std::env::var_os("VIBE_RENDERER_VERIFY_DIR")
-        .map_or_else(std::env::temp_dir, PathBuf::from);
+    let out_dir =
+        std::env::var_os("VIBE_RENDERER_VERIFY_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
     let _ = std::fs::create_dir_all(&out_dir);
 
     let t0 = Instant::now();
@@ -100,7 +102,11 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
         fov_y_deg: 68.0,
     });
     let pkt_1x = engine.render_frame_packet(1280, 720, 0.016);
-    assert_eq!(pkt_1x.len(), 8 + 1280 * 720 * 4, "1x MSAA Inferno overview frame");
+    assert_eq!(
+        pkt_1x.len(),
+        8 + 1280 * 720 * 4,
+        "1x MSAA Inferno overview frame"
+    );
     engine.set_quality_for(DEFAULT_VIEWPORT_ID, RenderQuality::default());
 
     let overview_png = out_dir.join("verify_inferno_overview.png");
@@ -199,8 +205,13 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
 
     log_inferno_diagnostics(&mut engine, &scene);
     let steady_avg_ms = run_inferno_benchmarks(&mut engine, a_eye, a_target);
-    let (fsr3_png, dlss_png) =
-        inferno_fsr3::run_inferno_upscalers_quality(&mut engine, &overview_snap, a_eye, a_target, &out_dir);
+    let (fsr3_png, dlss_png) = inferno_fsr3::run_inferno_upscalers_quality(
+        &mut engine,
+        &overview_snap,
+        a_eye,
+        a_target,
+        &out_dir,
+    );
 
     let total_ms = t0.elapsed().as_secs_f64() * 1000.0;
     eprintln!(
@@ -215,16 +226,29 @@ fn renders_real_inferno_directly_from_cs2_vpk_if_present() {
         pov_png.display()
     );
     eprintln!("[INFERNO POV GROUND] tpov={p_tpov:?} tmate1={p_tmate1:?} tmate2={p_tmate2:?}");
-    for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png, &rust_png] {
+    for png in [
+        &overview_png,
+        &closeup_png,
+        &pov_png,
+        &tspawn_png,
+        &rust_png,
+    ] {
         let (mean, p10, p50, p90) = png_srgb_luma_stats(png);
         eprintln!(
             "[INFERNO LUMA] {} mean={mean:.3} p10={p10:.3} p50={p50:.3} p90={p90:.3}",
             png.file_name().and_then(|n| n.to_str()).unwrap_or("?")
         );
     }
-    for png in [&overview_png, &closeup_png, &pov_png, &tspawn_png, &rust_png, &fsr3_png]
-        .into_iter()
-        .chain(dlss_png.as_ref())
+    for png in [
+        &overview_png,
+        &closeup_png,
+        &pov_png,
+        &tspawn_png,
+        &rust_png,
+        &fsr3_png,
+    ]
+    .into_iter()
+    .chain(dlss_png.as_ref())
     {
         assert!(png.exists(), "missing {}", png.display());
         let meta = std::fs::metadata(png).expect("png metadata");
@@ -286,8 +310,8 @@ fn camera_fov_roll_cutaway_letterbox_and_prop_rotation_match_source_math() {
 #[test]
 fn multi_viewport_sessions_render_independently_and_support_msaa_modes() {
     let mut engine = NativeSceneEngine::new_headless(None).expect("headless engine");
-    engine.create_viewport("vp-a");
-    engine.create_viewport("vp-b");
+    engine.create_viewport("vp-a", None);
+    engine.create_viewport("vp-b", None);
     assert_eq!(engine.viewport_count(), 2);
 
     engine.set_quality_for(

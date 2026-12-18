@@ -20,13 +20,9 @@ use crate::{
 };
 
 use super::{
-    replay_playback::ReplayPlayback,
-    round_decals::RoundDecalHistory,
-    smoke_fields::SmokeFieldCache,
-    surface::NativeViewportSurface,
-    targets::OffscreenTargets,
-    types::RenderQuality,
-    viewmodel_state::{ViewmodelActionState, ViewmodelClock},
+    replay_playback::ReplayPlayback, round_decals::RoundDecalHistory,
+    smoke_fields::SmokeFieldCache, surface::NativeViewportSurface, targets::OffscreenTargets,
+    types::RenderQuality, viewmodel_state::ViewmodelActionState,
 };
 
 /// Independent per-viewport rendering session with isolated transient GPU/VFX/post/animation state.
@@ -37,18 +33,20 @@ pub struct ViewportSession {
     pub snapshot: Arc<SceneFrameSnapshot>,
     pub(super) replay: Option<ReplayPlayback>,
     pub(super) surface_size: Option<(u32, u32)>,
+    pub(crate) on_models_ready: Option<Box<dyn Fn() + Send>>,
     pub quality: RenderQuality,
     pub(super) targets: Option<OffscreenTargets>,
+    /// #50: Flash onset afterimage; survives target reallocation between present and readback sizes.
+    pub(super) flash_afterimage: super::post_passes::FlashAfterimage,
     pub(super) surface: Option<NativeViewportSurface>,
     pub last_aspect: f32,
     pub last_aperture: [f32; 4],
     pub elapsed_sec: f32,
-    /// Breakables that already burst into shards this round (replay events or hides).
-    pub shattered_props: std::collections::HashSet<usize>,
     pub(super) framed_map: Option<String>,
 
     // Per-viewport isolated Wave 2 subsystems
     pub(super) post: PostProcessStack,
+    pub(super) exposure_view: Option<super::metering::ExposureView>,
     pub(super) lut_generation: u64,
     pub(super) anim_manager: PlayerAnimManager,
     pub(super) charm_inertia: CharmInertiaTracker,
@@ -66,21 +64,20 @@ pub struct ViewportSession {
     // Per-viewport timeline & action tracking for deterministic scrubbing
     pub(super) last_round: Option<u32>,
     pub(super) last_processed_tick: Option<f64>,
-    /// CS2 `cl_bob*` phase and exponential look-lag facing of the POV viewmodel.
+    /// POV movement and turn inertia.
     pub(super) vm_motion: ViewmodelMotionState,
-    /// Previous frame's first-person `muzzle_flash` attachment in world space (unscaled eye-space
+    /// Current first-person `muzzle_flash` attachment in world space (unscaled eye-space
     /// anchor for POV muzzle light shading on the viewmodel).
-    pub(super) pov_muzzle_world: Option<glam::Vec3>,
-    /// Previous frame's first-person `muzzle_flash` attachment projected into world-camera FOV for
+    pub(super) pov_muzzle_world: Option<glam::Mat4>,
+    /// Current first-person `muzzle_flash` attachment projected into world-camera FOV for
     /// screen-aligned muzzle flash sprites and tracers.
-    pub(super) pov_muzzle_fx_world: Option<glam::Vec3>,
-    /// Previous frame's first-person `weapon_eject` / `shell_eject` attachment in FOV-matched world space.
+    pub(super) pov_muzzle_fx_world: Option<crate::fx_gpu::ProjectedMuzzle>,
+    /// Current first-person `weapon_eject` / `shell_eject` attachment in FOV-matched world space.
     pub(super) pov_eject_world: Option<glam::Mat4>,
-    /// Previous frame's held Molotov wick position in world space (light) and FOV-matched FX space (flame).
+    /// Current held Molotov wick position in world space (light) and FOV-matched FX space (flame).
     pub(super) pov_molotov_wick_world: Option<glam::Vec3>,
     pub(super) pov_molotov_wick_fx_world: Option<glam::Vec3>,
     pub(super) vm_action: ViewmodelActionState,
-    pub(super) vm_clock: ViewmodelClock,
     /// Last seen `(active item, active weapon entity, alive)` per third-person player for `Deploy`.
     pub(super) third_person_loadout: HashMap<String, (Option<u16>, Option<u64>, bool)>,
     pub(super) action_timers: HashMap<String, (f64, WeaponActionKind)>,
@@ -121,11 +118,11 @@ impl ViewportSession {
     ) -> Self {
         let samples = gpu.resolve_sample_count(RenderQuality::default().msaa_samples);
         let mut post = PostProcessStack::new_with_format(gpu, output_format);
-        post.set_resolve_noise(gpu, sprites.and_then(|s| s.blue_noise.as_ref()));
         let mut smoke_system = match sprites {
             Some(s) => VolumetricSmokeSystem::new(gpu, s),
             None => VolumetricSmokeSystem::new_procedural(gpu),
         };
+        post.set_resolve_noise(gpu, smoke_system.blue_noise_view());
         smoke_system.set_actor_probes(raw_actor_probes);
         let fire_system = match sprites {
             Some(s) => GroundFireSystem::new(gpu, s, samples),
@@ -151,16 +148,18 @@ impl ViewportSession {
             snapshot: Arc::new(SceneFrameSnapshot::default()),
             replay: None,
             surface_size: None,
+            on_models_ready: None,
             quality: RenderQuality::default(),
             targets: None,
+            flash_afterimage: super::post_passes::FlashAfterimage::default(),
             surface: None,
             last_aspect: 16.0 / 9.0,
             last_aperture: [0.0, 0.0, 1.0, 1.0],
             elapsed_sec: 0.0,
-            shattered_props: std::collections::HashSet::new(),
             framed_map: None,
             post,
             temporal: super::jitter::TemporalHistory::default(),
+            exposure_view: None,
             lut_generation: 0,
             anim_manager: PlayerAnimManager::new(),
             charm_inertia: CharmInertiaTracker::new(),
@@ -183,7 +182,6 @@ impl ViewportSession {
             pov_molotov_wick_world: None,
             pov_molotov_wick_fx_world: None,
             vm_action: ViewmodelActionState::default(),
-            vm_clock: ViewmodelClock::default(),
             third_person_loadout: HashMap::new(),
             action_timers: HashMap::new(),
             dual_shot_parity: HashMap::new(),
@@ -209,11 +207,12 @@ impl ViewportSession {
         let samples_changed = self.vfx_sample_count != samples;
         let probes_changed = self.probes_map_gen != map_gen;
         if sprites_changed {
-            self.post.set_resolve_noise(gpu, sprites.and_then(|s| s.blue_noise.as_ref()));
             self.smoke_system = match sprites {
                 Some(s) => VolumetricSmokeSystem::new(gpu, s),
                 None => VolumetricSmokeSystem::new_procedural(gpu),
             };
+            self.post
+                .set_resolve_noise(gpu, self.smoke_system.blue_noise_view());
             if let Some(s) = sprites {
                 self.pov_overlay.set_scope_sprites(gpu, s);
             }
@@ -255,6 +254,7 @@ impl ViewportSession {
 
     pub(super) fn reset_combat_render_state(&mut self) {
         // Timeline seek / round change / map switch: snap FSR 3 history (no stale ghost frames).
+        self.exposure_view = None;
         self.temporal.request_reset();
         self.post.request_fsr3_reset();
         self.decals.reset_round();

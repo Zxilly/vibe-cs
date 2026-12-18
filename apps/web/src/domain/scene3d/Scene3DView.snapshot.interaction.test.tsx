@@ -97,7 +97,7 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
     });
   });
 
-  it('populates droppedWeapons, breakable/bomb events, roundDecalEvents, and observer flash fields', async () => {
+  it('populates breakable/bomb events, roundDecalEvents, and observer flash fields', async () => {
     const api = makeMockApi();
     setNativeScene3DApiForTests(api);
 
@@ -146,6 +146,8 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
               eye_offset_z: 64,
               left_handed: false,
               viewmodel_fov: 68,
+              viewmodel_offset: [1.25, -0.5, -1.75],
+              weapon_switch_tick: null, stride_phase: null,
             },
           },
           {
@@ -214,6 +216,8 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
               eye_offset_z: 64,
               left_handed: false,
               viewmodel_fov: 68,
+              viewmodel_offset: [1.25, -0.5, -1.75],
+              weapon_switch_tick: null, stride_phase: null,
             },
           },
           {
@@ -287,12 +291,7 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
     );
     const snap120 = (api.renderFrame as ReturnType<typeof vi.fn>).mock.lastCall![3];
     expect(snap120.flashMode).toBe('observer');
-    expect(snap120.droppedWeapons).toHaveLength(1);
-    expect(snap120.droppedWeapons[0]).toMatchObject({
-      itemDef: 9,
-      weapon: 'weapon_awp',
-      paint: { kit: 344, seed: 9, wear: 0.05 },
-    });
+    expect(snap120).not.toHaveProperty('droppedWeapons');
     expect(snap120.events.some((e: { kind: string; entityIndex?: number }) => e.kind === 'breakable' && e.entityIndex === 99)).toBe(true);
     expect(snap120.events.some((e: { kind: string; event?: string }) => e.kind === 'bomb' && e.event === 'exploded')).toBe(true);
     // Full round decals up to tick 120: impact@30 + hurt@40 + he@60 + kill@105 + bomb exploded@120 = 5.
@@ -334,7 +333,6 @@ describe('Scene3DView (frame snapshots and world dynamics)', () => {
     });
     const snap100 = (api.renderFrame as ReturnType<typeof vi.fn>).mock.lastCall![3];
     expect(snap100.roundDecalEvents).toHaveLength(3);
-    expect(snap100.droppedWeapons).toHaveLength(0);
     expect(snap100.players[0].flashMaxAlpha).toBe(255);
     expect(snap100.players[0].flashRemaining).toBe(2.5);
     expect(snap100.players[0].flashDuration).toBeCloseTo(3.0, 5);

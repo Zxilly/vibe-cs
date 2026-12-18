@@ -1,4 +1,4 @@
-//! Stage 4a: stepping volumetric smoke, ground fire, combat FX, and round decals.
+//! Stage 5a: stepping volumetric smoke, ground fire, combat FX, and round decals.
 
 use std::collections::HashMap;
 
@@ -13,21 +13,13 @@ use crate::{
     },
     scene::{SceneFrameSnapshot, active_pov_player, weapon_name_to_item_def},
     shadows_gpu::{DynamicPointLight as ShadowPointLight, ShadowSmokeSphere},
-    viewmodel_gpu::{
-        ITEM_MOLOTOV, pov_molotov_wick_light, solve_pov_eye_height,
-    },
-    smoke_gpu::{
-        SmokeBlastHole, SmokeBulletTunnel, SmokeCloudInput, SmokeTeam,
-    },
+    smoke_gpu::{SmokeBlastHole, SmokeBulletTunnel, SmokeCloudInput, SmokeTeam},
+    viewmodel_gpu::{ITEM_MOLOTOV, pov_molotov_wick_light, solve_pov_eye_height},
 };
 
 use super::{
-    NativeSceneEngine,
-    combat_events::emit_combat_events,
-    decals_stage::replay_decal_events,
-    round_decals::DecalUpdate,
-    smoke_fields::utility_id,
-    types::hash_u32,
+    NativeSceneEngine, combat_events::emit_combat_events, decals_stage::replay_decal_events,
+    round_decals::DecalUpdate, smoke_fields::utility_id, types::hash_u32,
 };
 
 pub(super) struct VfxStageOutput {
@@ -38,7 +30,7 @@ pub(super) struct VfxStageOutput {
 }
 
 impl NativeSceneEngine {
-    /// Runs Stage 4: volumetric smoke, ground fire, combat FX, and deterministic world decals.
+    /// Runs Stage 5: volumetric smoke, ground fire, combat FX, and deterministic world decals.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn prepare_vfx_stage(
         &mut self,
@@ -47,9 +39,6 @@ impl NativeSceneEngine {
         tick: f64,
         player_muzzle_transforms: &HashMap<String, crate::fx_gpu::WeaponAttachmentTransforms>,
         emitted_mag_drops: &mut Vec<MagDropEvent>,
-        is_new_events_window: bool,
-        round_changed: bool,
-        seeked_back: bool,
         elapsed_sec: f32,
         dt_sec: f32,
     ) -> VfxStageOutput {
@@ -61,12 +50,6 @@ impl NativeSceneEngine {
             elapsed_sec
         };
 
-        // Breakables the replay hid since the last step (`apply_dynamic_props`).
-        let hidden_breakables = self
-            .map
-            .as_mut()
-            .map(|m| std::mem::take(&mut m.pending_shatters))
-            .unwrap_or_default();
         let bvh = self.map.as_ref().map(|m| &m.collision_bvh);
         // Active map gradient fog for combat FX / decal fog parity with `map_full.wgsl::eval_map_fog`.
         let map_fog = self.map.as_ref().map_or([[0.0; 4]; 3], |m| {
@@ -87,6 +70,13 @@ impl NativeSceneEngine {
             round_index: round_num.unwrap_or(0),
             tick,
             tick_rate,
+            // The captured light grid trails the visible muzzle by one output frame.
+            // Use the shot clock so seeks and paused redraws sample the same state.
+            light_delay_sec: snapshot
+                .shot
+                .map(|shot| shot.fps)
+                .filter(|&fps| fps > 0)
+                .map_or(0., |fps| 1. / fps as f32),
             mag_drops: std::mem::take(emitted_mag_drops),
             ..CombatFrameInput::default()
         };
@@ -118,10 +108,18 @@ impl NativeSceneEngine {
                         Some(t) if t.eq_ignore_ascii_case("t") => SmokeTeam::T,
                         _ => SmokeTeam::Neutral,
                     };
-                    let age = if util.age_sec > 0.0 { util.age_sec } else { 3.5 };
-                    let clock_sec = util
-                        .smoke_clock_sec
-                        .unwrap_or_else(|| if tick > 0.0 { (tick / tick_rate) as f32 } else { age });
+                    let age = if util.age_sec > 0.0 {
+                        util.age_sec
+                    } else {
+                        3.5
+                    };
+                    let clock_sec = util.smoke_clock_sec.unwrap_or_else(|| {
+                        if tick > 0.0 {
+                            (tick / tick_rate) as f32
+                        } else {
+                            age
+                        }
+                    });
                     smoke_inputs.push(SmokeCloudInput {
                         id: uid,
                         origin_source: util.position,
@@ -138,9 +136,17 @@ impl NativeSceneEngine {
                     });
                 } else if kind_lower.contains("molotov") || kind_lower.contains("inc") {
                     let kind = FireKind::from_name(&kind_lower);
-                    let age = if util.age_sec > 0.0 { util.age_sec } else { 1.5 };
+                    let age = if util.age_sec > 0.0 {
+                        util.age_sec
+                    } else {
+                        1.5
+                    };
                     // Official CS2 inferno lifetimes: T Molotov = 7.0s, CT Incendiary = 5.5s (May 2024 patch).
-                    let default_dur = if kind == FireKind::Incendiary { 5.5 } else { 7.0 };
+                    let default_dur = if kind == FireKind::Incendiary {
+                        5.5
+                    } else {
+                        7.0
+                    };
                     let dur = util.duration_sec.unwrap_or(default_dur);
                     fire_inputs.push(GroundFireInput {
                         id: uid,
@@ -217,7 +223,12 @@ impl NativeSceneEngine {
                     session.decals.begin_round_rebuild();
                 }
                 replay_decal_events(
-                    &mut session.decals, bvh, events, snapshot, tick, tick_rate, decal_time_sec,
+                    &mut session.decals,
+                    bvh,
+                    events,
+                    tick,
+                    tick_rate,
+                    decal_time_sec,
                 );
                 if rebuild {
                     session.decals.end_round_rebuild();
@@ -225,28 +236,24 @@ impl NativeSceneEngine {
             });
         }
 
-        if is_new_events_window {
-            emit_combat_events(
-                session,
-                bvh,
-                snapshot,
-                player_muzzle_transforms,
-                &mut combat_input,
-                has_round_decal_stream,
-                tick,
-                tick_rate,
-                decal_time_sec,
-            );
-        }
-
-        if round_changed || seeked_back {
-            session.shattered_props.clear();
-        }
-        crate::map_gpu::prop_motion::merge_shatter_bursts(
-            &mut combat_input.breakables,
-            if is_new_events_window { hidden_breakables } else { Vec::new() },
-            &mut session.shattered_props,
+        // Muzzle sprites are attached each frame, including a paused redraw
+        // after the first-person model finishes loading. One-shot effects
+        // still use the event cursor in emit_combat_events.
+        emit_combat_events(
+            session,
+            bvh,
+            snapshot,
+            player_muzzle_transforms,
+            &mut combat_input,
+            has_round_decal_stream,
+            tick,
+            tick_rate,
+            decal_time_sec,
         );
+
+        if let Some(map) = &self.map {
+            map.place_shards(&mut combat_input.breakables);
+        }
         combat_input.flying_grenades = flying_grenades;
         let pov_molotov = pov_held_molotov_wick(
             session.camera.mode,
@@ -271,15 +278,10 @@ impl NativeSceneEngine {
                 let ray_dir = ray_delta / ray_len;
                 let start_world = if let Some(pid) = tr.player_id.as_deref() {
                     if pov_id == Some(pid) {
-                        session
-                            .pov_muzzle_fx_world
-                            .or(session.pov_muzzle_world)
-                            .unwrap_or_else(|| {
-                                let right = ray_dir.cross(Vec3::Y).normalize_or_zero();
-                                let up = right.cross(ray_dir).normalize_or_zero();
-                                let hand = if pov_player.is_some_and(|p| p.left_handed) { -1.0 } else { 1.0 };
-                                raw_start + ray_dir * ray_len.min(24.0) + right * (4.5 * hand) - up * 3.5
-                            })
+                        let Some(muzzle) = session.pov_muzzle_fx_world else {
+                            continue;
+                        };
+                        muzzle.position
                     } else if let Some(att) = player_muzzle_transforms.get(pid) {
                         att.muzzle.w_axis.truncate()
                     } else {
@@ -303,12 +305,12 @@ impl NativeSceneEngine {
         }
 
         // Update volumetric smoke clouds, ground fire (attenuated by smoke), and combat FX.
-        session
-            .smoke_system
-            .update_clouds_from(
-                &self.gpu.queue,
-                smoke_inputs.iter().map(|cloud| (cloud, session.smoke_fields.get(cloud.id))),
-            );
+        session.smoke_system.update_clouds_from(
+            &self.gpu.queue,
+            smoke_inputs
+                .iter()
+                .map(|cloud| (cloud, session.smoke_fields.get(cloud.id))),
+        );
         let bloom_smoke_slots = session.smoke_system.smoke_slots_for_fire_bloom();
         session
             .fire_system
@@ -337,6 +339,7 @@ impl NativeSceneEngine {
         for l in session.fire_system.dynamic_point_lights() {
             combined_point_lights.push(ShadowPointLight {
                 position: l.center_world,
+                inverse_square: false,
                 radius: l.radius,
                 color: Vec3::from_array(l.color),
                 intensity: l.intensity,
@@ -345,6 +348,7 @@ impl NativeSceneEngine {
         for l in session.combat_fx.dynamic_point_lights() {
             combined_point_lights.push(ShadowPointLight {
                 position: l.center_world,
+                inverse_square: l.inverse_square,
                 radius: l.radius,
                 color: Vec3::from_array(l.color),
                 intensity: l.intensity,
@@ -383,7 +387,8 @@ fn pov_held_molotov_wick(
     if item != Some(ITEM_MOLOTOV) {
         return None;
     }
-    let eye = source_to_world(pov.position) + Vec3::Y * solve_pov_eye_height(pov.duck, pov.eye_offset_z);
+    let eye =
+        source_to_world(pov.position) + Vec3::Y * solve_pov_eye_height(pov.duck, pov.eye_offset_z);
     let fwd = source_angles_to_forward(pov.yaw, pov.pitch);
     let right = fwd.cross(Vec3::Y).normalize_or_zero();
     let up = right.cross(fwd).normalize_or_zero();

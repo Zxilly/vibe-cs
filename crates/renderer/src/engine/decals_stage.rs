@@ -8,7 +8,7 @@ use crate::{
     camera::{source_dir_to_world, source_to_world},
     decals_gpu::{WorldCollisionBvh, WorldDecalSystem},
     fx_gpu::GrenadeKind,
-    scene::{RenderCombatEvent, SceneFrameSnapshot},
+    scene::{RenderCombatEvent, RenderHitPose},
     viewmodel_gpu::solve_pov_eye_height,
 };
 
@@ -67,46 +67,81 @@ pub(super) fn build_kill_dedup_set(
     kills
 }
 
-/// Resolves world-space `(impact_pos, shot_dir)` for a blood event using `hitgroupHeight`,
-/// victim duck / attacker eye offset, and matching replay bullet traces within ±1 tick
-/// (eye within 24u, segment impact within 22u, `968dc392:worldDecals.ts::bloodImpact`).
-#[allow(clippy::too_many_arguments)]
+/// Anchor both persistent decals and short-lived particles in the hit
+/// packet. A replay seek can rebuild events from minutes before this frame.
 pub(super) fn resolve_blood_impact_and_dir(
-    snapshot: &SceneFrameSnapshot,
+    event: &RenderCombatEvent,
     events: &[RenderCombatEvent],
-    ev_tick: f64,
-    current_tick: f64,
-    victim_id: &str,
-    attacker_id: Option<&str>,
-    victim_position: Option<[f32; 3]>,
-    attacker_position: Option<[f32; 3]>,
-    hitgroup: Option<u32>,
-    headshot: bool,
 ) -> Option<(Vec3, Vec3)> {
     const EYE_MATCH_RADIUS_SQ: f32 = 24.0 * 24.0;
     const IMPACT_MATCH_RADIUS_SQ: f32 = 22.0 * 22.0;
     const TRACE_OVERSHOOT: f32 = 12.0;
 
-    let victim_player = snapshot.players.iter().find(|p| p.id == victim_id);
-    let victim_feet = victim_position.or_else(|| victim_player.map(|p| p.position))?;
-    let victim_duck = victim_player.map_or(0.0, |p| p.duck);
-    let impact_src = Vec3::new(
-        victim_feet[0],
-        victim_feet[1],
-        victim_feet[2] + blood_hitgroup_height(hitgroup, headshot, victim_duck),
+    let (ev_tick, pose, hitgroup, headshot, exact_impact) = match event {
+        RenderCombatEvent::Hurt {
+            tick,
+            hit_pose: Some(pose),
+            hitgroup,
+            headshot,
+            damage,
+            ..
+        } if *damage > 0.0 => (*tick, *pose, Some(*hitgroup), *headshot, None),
+        RenderCombatEvent::Kill {
+            tick,
+            victim_id,
+            attacker_id,
+            victim_position,
+            attacker_position,
+            impact_position,
+            hitgroup,
+            headshot,
+            ..
+        } => {
+            let hurt = events.iter().find_map(|e| match e {
+                RenderCombatEvent::Hurt {
+                    tick: time,
+                    victim_id: victim,
+                    attacker_id: attacker,
+                    hit_pose,
+                    ..
+                } if (*time - *tick).abs() < 0.5
+                    && victim == victim_id
+                    && attacker == attacker_id =>
+                {
+                    *hit_pose
+                }
+                _ => None,
+            });
+            let pose = RenderHitPose {
+                victim_position: victim_position.or_else(|| hurt.map(|p| p.victim_position))?,
+                victim_duck: hurt.map_or(0.0, |p| p.victim_duck),
+                victim_yaw: hurt.map_or(0.0, |p| p.victim_yaw),
+                attacker_position: attacker_position
+                    .or_else(|| hurt.and_then(|p| p.attacker_position)),
+                attacker_duck: hurt.map_or(0.0, |p| p.attacker_duck),
+                attacker_eye_z: hurt.and_then(|p| p.attacker_eye_z),
+            };
+            (*tick, pose, *hitgroup, *headshot, *impact_position)
+        }
+        _ => return None,
+    };
+    // Generic damage (e.g. burning) has no directional hit on a body part.
+    if hitgroup == Some(0) && !headshot {
+        return None;
+    }
+    let impact_src = exact_impact.map_or_else(
+        || {
+            Vec3::from_array(pose.victim_position)
+                + Vec3::Z * blood_hitgroup_height(hitgroup, headshot, pose.victim_duck)
+        },
+        Vec3::from_array,
     );
-
-    let attacker_player = attacker_id.and_then(|aid| snapshot.players.iter().find(|p| p.id == aid));
-    let attacker_feet = attacker_position.or_else(|| attacker_player.map(|p| p.position));
-
     let mut final_impact_src = impact_src;
     let mut dir_src = Vec3::ZERO;
 
-    if let Some(af) = attacker_feet
-        && attacker_id != Some(victim_id)
-    {
-        let attacker_duck = attacker_player.map_or(0.0, |p| p.duck);
-        let attacker_eye_off = attacker_player.and_then(|p| p.eye_offset_z);
+    if let Some(af) = pose.attacker_position {
+        let attacker_duck = pose.attacker_duck;
+        let attacker_eye_off = pose.attacker_eye_z;
         let eye_src = Vec3::new(
             af[0],
             af[1],
@@ -152,14 +187,11 @@ pub(super) fn resolve_blood_impact_and_dir(
                 consider_trace(*start, *end);
             }
         }
-        if (ev_tick - current_tick).abs() < 0.5 {
-            for tr in &snapshot.tracers {
-                consider_trace(tr.start, tr.end);
-            }
-        }
 
         if let Some((_, matched_pos, matched_dir)) = best {
-            final_impact_src = matched_pos;
+            if exact_impact.is_none() {
+                final_impact_src = matched_pos;
+            }
             dir_src = matched_dir;
         } else {
             dir_src = (impact_src - eye_src).normalize_or_zero();
@@ -180,7 +212,6 @@ pub(super) fn replay_decal_events(
     decals: &mut WorldDecalSystem,
     bvh: &WorldCollisionBvh,
     events: &[RenderCombatEvent],
-    snapshot: &SceneFrameSnapshot,
     current_tick: f64,
     tick_rate: f64,
     decal_time_sec: f32,
@@ -241,7 +272,6 @@ pub(super) fn replay_decal_events(
                 victim_id,
                 attacker_id,
                 damage,
-                hitgroup,
                 headshot,
                 ..
             } if *ev_tick <= current_tick => {
@@ -256,18 +286,7 @@ pub(super) fn replay_decal_events(
                 {
                     continue;
                 }
-                if let Some((v_pos, shot_dir)) = resolve_blood_impact_and_dir(
-                    snapshot,
-                    events,
-                    *ev_tick,
-                    current_tick,
-                    victim_id,
-                    attacker_id.as_deref(),
-                    None,
-                    None,
-                    Some(*hitgroup),
-                    *headshot,
-                ) {
+                if let Some((v_pos, shot_dir)) = resolve_blood_impact_and_dir(ev, events) {
                     let birth_sec =
                         event_birth_sec(*ev_tick, current_tick, tick_rate, decal_time_sec);
                     let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
@@ -287,25 +306,10 @@ pub(super) fn replay_decal_events(
             RenderCombatEvent::Kill {
                 tick: ev_tick,
                 victim_id,
-                attacker_id,
                 headshot,
-                hitgroup,
-                victim_position,
-                attacker_position,
                 ..
             } if *ev_tick <= current_tick => {
-                if let Some((v_pos, shot_dir)) = resolve_blood_impact_and_dir(
-                    snapshot,
-                    events,
-                    *ev_tick,
-                    current_tick,
-                    victim_id,
-                    attacker_id.as_deref(),
-                    *victim_position,
-                    *attacker_position,
-                    *hitgroup,
-                    *headshot,
-                ) {
+                if let Some((v_pos, shot_dir)) = resolve_blood_impact_and_dir(ev, events) {
                     let birth_sec =
                         event_birth_sec(*ev_tick, current_tick, tick_rate, decal_time_sec);
                     let seed = hash_u32(&(ev_tick.to_bits(), e_idx as u32));
@@ -354,5 +358,37 @@ pub(super) fn replay_decal_events(
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn generic_damage_has_no_splatter_and_bullets_use_the_hit_packet() {
+        let hurt = |group| {
+            serde_json::from_value::<RenderCombatEvent>(json!({
+                "kind":"hurt", "tick":100, "victimId":"v", "attackerId":"a",
+                "hitgroup":group, "damage":5,
+                "hitPose":{
+                    "victimPosition":[15,25,60],"victimDuck":1.0, "victimYaw":0.0,
+                    "attackerPosition":[-10,25,60],"attackerDuck":0.0,"attackerEyeZ":64.0
+                }
+            }))
+            .unwrap()
+        };
+        assert!(resolve_blood_impact_and_dir(&hurt(0), &[]).is_none());
+        let (point, ray) = resolve_blood_impact_and_dir(&hurt(2), &[]).unwrap();
+        assert_eq!(point, source_to_world([15., 25., 95.]));
+        assert!(ray.length() > 0.99);
+        let kill = serde_json::from_value::<RenderCombatEvent>(json!({
+            "kind":"kill","tick":100,"victimId":"v","attackerId":"a",
+            "victimPosition":[15,25,60],"impactPosition":[14,23,103],"hitgroup":2
+        }))
+        .unwrap();
+        let (point, _) = resolve_blood_impact_and_dir(&kill, &[hurt(2)]).unwrap();
+        assert_eq!(point, source_to_world([14., 23., 103.]));
     }
 }

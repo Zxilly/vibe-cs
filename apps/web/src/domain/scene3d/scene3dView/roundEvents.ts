@@ -173,7 +173,7 @@ export function buildRoundDecalBuckets(
     targetForTick(he.tick)?.push(he);
   }
 
-  for (const hurt of indexedHurts(replayEvents?.hurtEvents)) {
+  for (const hurt of indexedHurts(frames, replayEvents?.hurtEvents)) {
     targetForTick(hurt.tick)?.push(hurt);
   }
   for (const death of indexedDeaths(replayEvents?.deathEvents)) {

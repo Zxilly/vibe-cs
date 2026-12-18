@@ -27,25 +27,22 @@ impl NativeSceneEngine {
         agent_ref: Option<ModelRef>,
         queued_draws: &mut Vec<QueuedCosmetic>,
         dynamic_casters: &mut Vec<ShadowCasterBounds>,
-    ) -> (Option<Vec<Mat4>>, Option<Vec<String>>) {
-        let Some(a_ref) = agent_ref else {
-            return (None, None);
-        };
-        let (parents, binds, invs, bone_names, capsules) = {
-            let m = self.resolve_model_ref(&a_ref).expect("agent model exists");
-            (
-                m.bone_parents.clone(),
-                m.bone_bind.clone(),
-                m.inverse_binds.clone(),
-                m.bone_names.clone(),
-                m.ao_capsules.clone(),
-            )
-        };
-        let skel_map: Vec<Option<usize>> = bone_names
+    ) -> Option<(ModelRef, Vec<Mat4>)> {
+        let a_ref = agent_ref?;
+        let agent = self.resolve_model_ref(&a_ref).expect("agent model exists");
+        let skel_map: Vec<_> = agent
+            .bone_names
             .iter()
             .map(|n| rig.bone_index.get(&n.to_ascii_lowercase()).copied())
             .collect();
-        let (mw, palette) = rig.build_agent_skin_palette(pose, &parents, &binds, &skel_map, &invs);
+        let (mw, palette) = rig.build_agent_skin_palette(
+            pose,
+            &agent.bone_parents,
+            &agent.bone_bind,
+            &skel_map,
+            &agent.inverse_binds,
+        );
+        let capsules = agent.ao_capsules.clone();
         self.ao_proxies.push(&capsules, pose.player_world, &mw);
 
         // Update raytraced eyeballs on the GPU model if applicable.
@@ -71,7 +68,10 @@ impl NativeSceneEngine {
         let base_slot = self.actor_bones_scratch.len() as u32;
         self.actor_bones_scratch.extend_from_slice(&palette);
         queued_draws.push(QueuedCosmetic {
-            model: a_ref,
+            live_player_origin: player
+                .alive
+                .then(|| source_to_world(player.position).to_array()),
+            model: a_ref.clone(),
             base_slot,
             bone_count: palette.len() as u32,
             entity_key: hash_u64(&("agent", &player.id)),
@@ -87,7 +87,7 @@ impl NativeSceneEngine {
             ),
             radius: 40.0,
         });
-        (Some(mw), Some(bone_names))
+        Some((a_ref, mw))
     }
 
     /// Queues active held weapon (including Dual Berettas) and extracts MDAT muzzle transform.
@@ -181,6 +181,7 @@ impl NativeSceneEngine {
             let base_slot = self.actor_bones_scratch.len() as u32;
             self.actor_bones_scratch.extend_from_slice(&wpn_palette);
             queued_draws.push(QueuedCosmetic {
+                live_player_origin: None,
                 model: w_ref,
                 base_slot,
                 bone_count: wpn_palette.len() as u32,
@@ -195,8 +196,7 @@ impl NativeSceneEngine {
         rig: &AnimRig,
         pose: &EvaluatedPlayerPose,
         player: &RenderPlayerState,
-        agent_model_world: Option<&[Mat4]>,
-        agent_bone_names: Option<&[String]>,
+        agent: Option<&(ModelRef, Vec<Mat4>)>,
         queued_draws: &mut Vec<QueuedCosmetic>,
     ) {
         let active_item_def = player
@@ -256,19 +256,32 @@ impl NativeSceneEngine {
             let Some(model) = self.resolve_model_ref(&model_ref) else {
                 continue;
             };
-            let mount_mat = rig.secondary_mount_world_matrix(
-                pose,
-                slot,
-                agent_model_world,
-                agent_bone_names,
-                model.attach_inv_bind,
-            );
+            let item_def = match item {
+                MountedItem::Inventory(index) => Some(player.inventory[index].item_def),
+                _ => None,
+            };
+            let mount = agent.and_then(|(key, bones)| {
+                let agent = self.resolve_model_ref(key)?;
+                let name = slot.attachment(item_def);
+                agent
+                    .world_attachment_matrix(name, bones, pose.player_world)
+                    .or_else(|| {
+                        if name == "primary_smg" {
+                            agent.world_attachment_matrix("primary", bones, pose.player_world)
+                        } else {
+                            None
+                        }
+                    })
+            });
+            let mount_mat =
+                mount.unwrap_or_else(|| rig.fallback_mount(pose, slot)) * model.holster_inv_bind;
             let bone_count = model.bone_names.len().max(1);
             let base_slot = self.actor_bones_scratch.len() as u32;
             for _ in 0..bone_count {
                 self.actor_bones_scratch.push(mount_mat.to_cols_array_2d());
             }
             queued_draws.push(QueuedCosmetic {
+                live_player_origin: None,
                 model: model_ref,
                 base_slot,
                 bone_count: bone_count as u32,
@@ -306,6 +319,7 @@ impl NativeSceneEngine {
                     self.actor_bones_scratch.push(mat.to_cols_array_2d());
                 }
                 queued_draws.push(QueuedCosmetic {
+                    live_player_origin: None,
                     model: w_ref,
                     base_slot,
                     bone_count: bone_count as u32,
@@ -340,6 +354,7 @@ impl NativeSceneEngine {
                 self.actor_bones_scratch.push(mat.to_cols_array_2d());
             }
             queued_draws.push(QueuedCosmetic {
+                live_player_origin: None,
                 model: c4_ref,
                 base_slot,
                 bone_count: bone_count as u32,
@@ -402,6 +417,7 @@ impl NativeSceneEngine {
                         self.actor_bones_scratch.push(mat.to_cols_array_2d());
                     }
                     queued_draws.push(QueuedCosmetic {
+                        live_player_origin: None,
                         model: g_ref,
                         base_slot,
                         bone_count: bone_count as u32,
@@ -474,8 +490,14 @@ mod grenade_tumble_tests {
         let a1 = grenade_tumble_angles_deg(Some([320.0, 40.0, 80.0]), 0.35, 42, true, false);
         assert!((a1[0] - a0[0]).abs() > 15.0 && (a1[2] - a0[2]).abs() > 15.0);
         let slow = grenade_tumble_angles_deg(Some([2.0, 1.0, 0.0]), 0.50, 42, true, false);
-        assert!(slow[0].abs() > 1.0 || slow[2].abs() > 1.0, "must not snap upright");
+        assert!(
+            slow[0].abs() > 1.0 || slow[2].abs() > 1.0,
+            "must not snap upright"
+        );
         let rest = grenade_tumble_angles_deg(None, 2.0, 42, false, false);
-        assert!((rest[0] - 88.0).abs() <= 4.0, "resting canister lies horizontally");
+        assert!(
+            (rest[0] - 88.0).abs() <= 4.0,
+            "resting canister lies horizontally"
+        );
     }
 }

@@ -61,18 +61,36 @@ pub(super) fn log_inferno_diagnostics(engine: &mut NativeSceneEngine, scene: &Na
     eprintln!("[INFERNO FOLIAGE VOL] count={} dims={dims:?}", dims.len());
     let probes = scene.lighting.actor_probes.as_ref();
     let mats = &scene.materials;
-    let cand: Vec<_> = scene.batches.iter().filter(|b| {
-        let m = &mats[b.material];
-        m.foliage.is_some() || m.transmissive.is_some() || (m.two_sided && !m.dont_flip_backface_normals)
-    }).collect();
+    let cand: Vec<_> = scene
+        .batches
+        .iter()
+        .filter(|b| {
+            let m = &mats[b.material];
+            m.foliage.is_some()
+                || m.transmissive.is_some()
+                || (m.two_sided && !m.dont_flip_backface_normals)
+        })
+        .collect();
     let no_lm: Vec<_> = cand.iter().filter(|b| !b.has_lightmap).collect();
     let vl: Vec<_> = no_lm.iter().filter(|b| !b.vlight.is_empty()).collect();
-    let opaque = vl.iter().filter(|b| mats[b.material].alpha == vibe_cs_source_assets::NativeAlphaMode::Opaque).count();
-    let unlit = scene.batches.iter().filter(|b| !b.has_lightmap && b.vlight.is_empty()).count();
+    let opaque = vl
+        .iter()
+        .filter(|b| mats[b.material].alpha == vibe_cs_source_assets::NativeAlphaMode::Opaque)
+        .count();
+    let unlit = scene
+        .batches
+        .iter()
+        .filter(|b| !b.has_lightmap && b.vlight.is_empty())
+        .count();
     eprintln!(
         "[INFERNO ACTOR PROBES] boxes={} grid={} cand={} no_lm={} vlight={} opaque={} no_lm_no_vlight={}",
-        probes.map_or(0, |p| p.volumes.len()), probes.is_some_and(|p| p.grid.is_some()),
-        cand.len(), no_lm.len(), vl.len(), opaque, unlit,
+        probes.map_or(0, |p| p.volumes.len()),
+        probes.is_some_and(|p| p.grid.is_some()),
+        cand.len(),
+        no_lm.len(),
+        vl.len(),
+        opaque,
+        unlit,
     );
     for (name, xy) in [
         ("tpov", [-1650.0f32, 400.0]),
@@ -100,9 +118,7 @@ pub(super) fn log_inferno_diagnostics(engine: &mut NativeSceneEngine, scene: &Na
         .render_headless_png(1280, 720, &ao_off_png)
         .expect("render ao-off diag png");
     let (mean, p10, p50, p90) = png_srgb_luma_stats(&ao_off_png);
-    eprintln!(
-        "[INFERNO A/B] tspawn ao_off mean={mean:.3} p10={p10:.3} p50={p50:.3} p90={p90:.3}"
-    );
+    eprintln!("[INFERNO A/B] tspawn ao_off mean={mean:.3} p10={p10:.3} p50={p50:.3} p90={p90:.3}");
     engine.set_quality_for(DEFAULT_VIEWPORT_ID, base_quality);
 }
 
@@ -199,7 +215,7 @@ pub(super) fn run_inferno_benchmarks(
         moving_frame_ms.last().copied().unwrap_or(0.0),
     );
     eprintln!(
-        "[INFERNO PERF PREP] camera={:.2} map_vis={:.2} actors_anim={:.2} smoke_fire_fx_decals={:.2} shadows_prep={:.2} viewmodel={:.2} uniforms={:.2}",
+        "[INFERNO PERF PREP] camera={:.2} map_vis={:.2} actors_anim={:.2} viewmodel={:.2} smoke_fire_fx_decals={:.2} shadows_prep={:.2} uniforms={:.2}",
         steady_stages[0],
         steady_stages[1],
         steady_stages[2],
@@ -225,9 +241,7 @@ pub(super) fn png_srgb_luma_stats(path: &std::path::Path) -> (f32, f32, f32, f32
         .chunks_exact(channels.max(1))
         .map(|px| {
             if channels >= 3 {
-                (0.2126 * f32::from(px[0])
-                    + 0.7152 * f32::from(px[1])
-                    + 0.0722 * f32::from(px[2]))
+                (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
                     / 255.0
             } else {
                 f32::from(px[0]) / 255.0

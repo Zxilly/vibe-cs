@@ -5,7 +5,7 @@ use std::time::Instant;
 use crate::{
     camera::CameraMatrices,
     map_lighting_gpu::BatchVisibilityResult,
-    post_gpu::{DEFAULT_FULL_SCREEN_GAMMA, DynamicMotionPass, PostProcessInputs, PostProcessOptions},
+    post_gpu::{DynamicMotionPass, PostProcessInputs, PostProcessOptions},
     shadows_gpu::ShadowCosmeticDraw,
     smoke_gpu::SmokeRenderParams,
     viewmodel_gpu::PovOverlayState,
@@ -14,6 +14,8 @@ use crate::{
 use super::{
     NativeSceneEngine,
     cosmetics::resolve_model_ref_parts,
+    jitter::HistoryKey,
+    metering::{ExposureView, pre_roll_frames},
     render_pass::{BatchFilter, draw_cosmetic_actors, draw_extended_batch_list},
     shadows_viewmodel_stage::MapLightingSummary,
     types::{ApertureRect, FrameTiming, ModelRef, QueuedCosmetic, RenderQuality},
@@ -59,7 +61,9 @@ impl NativeSceneEngine {
         let probes = self
             .map
             .as_ref()
-            .map_or(&self.fallback_actor_lighting.lighting_bg, |m| &m.lighting.lighting_bg);
+            .map_or(&self.fallback_actor_lighting.lighting_bg, |m| {
+                &m.lighting.lighting_bg
+            });
         let shadow_bg = self.shadows.bind_group();
 
         let session = self.sessions.get(viewport_id).expect("session exists");
@@ -136,7 +140,10 @@ impl NativeSceneEngine {
                 }
                 if let Some(particles) = &map.ambient_particles {
                     particles.render(
-                        &mut pass, &self.pipelines.map_full, samples, &self.gpu.device,
+                        &mut pass,
+                        &self.pipelines.map_full,
+                        samples,
+                        &self.gpu.device,
                         &targets.depth_view,
                     );
                 }
@@ -162,15 +169,23 @@ impl NativeSceneEngine {
             }
         }
 
-        // #23 Player visibility stencil proxy mask + post-resolve silhouette contrast boost.
-        targets.post_passes.encode_player_vis_proxy(
-            encoder, aperture, &targets.depth_view, &self.actor_frame_bg, shadow_cosmetic_draws,
-        );
         targets.resolve_msaa_hdr(encoder);
-        targets.post_passes.encode_player_vis_contrast(
-            &self.gpu.device, &self.gpu.queue, encoder,
-            &targets.resolve_hdr_tex, &targets.resolve_hdr_view, !shadow_cosmetic_draws.is_empty(),
-        );
+        if shadow_cosmetic_draws
+            .iter()
+            .any(|d| d.live_player_origin.is_some())
+        {
+            targets.post_passes.encode_player_visibility(
+                &self.gpu.device,
+                &self.gpu.queue,
+                encoder,
+                aperture,
+                &targets.depth_view,
+                &self.actor_frame_bg,
+                shadow_cosmetic_draws,
+                &targets.resolve_hdr_tex,
+                &targets.resolve_hdr_view,
+            );
+        }
     }
 
     /// Encodes Pass 4 (volumetric smoke), Pass 4b (POV viewmodel color), Pass 5 (post stack),
@@ -230,15 +245,30 @@ impl NativeSceneEngine {
             let has_smoke = session.smoke_system.has_active_smoke();
             if has_smoke {
                 targets.post_passes.encode_smoke_depth_mask(
-                    &self.gpu.device, &mut encoder, &smoke_vp, cam, &session.smoke_system, targets.sampled_depth_view(),
+                    &self.gpu.device,
+                    &mut encoder,
+                    &smoke_vp,
+                    cam,
+                    &session.smoke_system,
+                    targets.sampled_depth_view(),
                 );
             }
             session.smoke_system.render(
-                &self.gpu.device, &self.gpu.queue, &mut encoder, &smoke_params,
-                targets.sampled_depth_view(), &targets.resolve_hdr_view, self.shadows.bind_group(),
+                &self.gpu.device,
+                &self.gpu.queue,
+                &mut encoder,
+                &smoke_params,
+                targets.sampled_depth_view(),
+                &targets.resolve_hdr_view,
+                self.shadows.bind_group(),
             );
             if has_smoke {
-                targets.post_passes.encode_mboit_and_water_depth(&self.gpu.device, &mut encoder, cam, water_in_view);
+                targets.post_passes.encode_mboit_and_water_depth(
+                    &self.gpu.device,
+                    &mut encoder,
+                    cam,
+                    water_in_view,
+                );
             }
         }
 
@@ -247,18 +277,35 @@ impl NativeSceneEngine {
 
         // #36 Camera-in-smoke overlay: accumulate + draw_world before viewmodel, draw_viewmodel after.
         self.encode_world_smoke_overlay(
-            &mut encoder, viewport_id, cam.eye, aperture, render_w, dt_sec, pov_overlay_state,
+            &mut encoder,
+            viewport_id,
+            cam.eye,
+            aperture,
+            render_w,
+            dt_sec,
+            pov_overlay_state,
         );
         if is_pov {
             self.encode_viewmodel_and_muzzle(
-                &mut encoder, viewport_id, aperture, pov_arms_ref, pov_wpn_ref,
+                &mut encoder,
+                viewport_id,
+                aperture,
+                pov_arms_ref,
+                pov_wpn_ref,
             );
             self.encode_viewmodel_smoke_overlay(&mut encoder, viewport_id, aperture, render_w);
         }
 
         // #39 Isolated effects-bloom AFTER smoke volume and viewmodel (includes 1P viewmodel sprites).
         self.encode_isolated_effects_bloom(
-            &mut encoder, viewport_id, aperture, render_w, render_h, samples, quality, is_pov,
+            &mut encoder,
+            viewport_id,
+            aperture,
+            render_w,
+            render_h,
+            samples,
+            quality,
+            is_pov,
         );
         // #40/#41/#42 Screen particles combine, iron-sight blur, and DOF2/OutlineGlows scheduling.
         self.encode_pre_post_pass_effects(&mut encoder, viewport_id, is_pov, pov_overlay_state);
@@ -291,15 +338,41 @@ impl NativeSceneEngine {
             });
             let session = self.sessions.get_mut(viewport_id).expect("session exists");
             let has_fire_particles = !session.fire_system.particles().is_empty();
-            let has_ambient_bloom = self.map.as_ref()
+            let has_ambient_bloom = self
+                .map
+                .as_ref()
                 .and_then(|map| map.ambient_particles.as_ref())
                 .is_some_and(crate::map_lighting_gpu::GpuAmbientParticles::has_effects_bloom);
             let has_pov_bloom = is_pov && session.combat_fx.has_pov_overlay();
-            let has_effects_bloom =
-                quality.bloom_enabled && (has_fire_particles || has_ambient_bloom || has_pov_bloom);
+            let has_effects_bloom = quality.bloom_enabled
+                && (has_fire_particles
+                    || has_ambient_bloom
+                    || has_pov_bloom
+                    || session.combat_fx.has_world_bloom());
             let has_fire_reactive =
                 (quality.bloom_enabled || quality.temporal_upscaler_active()) && has_fire_particles;
             let targets = session.targets.as_ref().expect("targets initialized");
+            let snapshot = &session.snapshot;
+            let mut exposure_dt = Some(dt_sec);
+            let mut exposure_pre_roll = 0;
+            if snapshot.camera_pose.is_some() || is_pov {
+                let view = ExposureView {
+                    key: HistoryKey {
+                        eye: cam.eye,
+                        forward: cam.forward,
+                        dims: [render_w, render_h, output_w, output_h],
+                        map_generation: self.map_generation,
+                        view_tag: session.camera.mode as u64,
+                    },
+                    up: cam.up,
+                    fov: cam.fov_y_rad,
+                    tick: snapshot.tick,
+                };
+                exposure_dt = view.elapsed(session.exposure_view.replace(view), snapshot.tick_rate);
+                exposure_pre_roll = pre_roll_frames(snapshot.tick, snapshot.tick_rate, is_pov);
+            } else if session.exposure_view.take().is_some() {
+                exposure_dt = None;
+            }
             let post_inputs = PostProcessInputs {
                 hdr_view: &targets.resolve_hdr_view,
                 depth_view: &targets.depth_view,
@@ -314,14 +387,15 @@ impl NativeSceneEngine {
                 quality,
                 aperture: aperture.uv,
                 letterbox_enabled: aperture.letterboxed,
-                dt_seconds: dt_sec,
-                reset_history: false,
+                dt_seconds: exposure_dt.unwrap_or_default(),
+                reset_history: exposure_dt.is_none(),
+                exposure_pre_roll,
                 fade_color: [0.0; 4],
                 fade_mode: 0.0,
                 color_correction_default_weight: 1.0 - post_effects.color_correction_weight,
             };
             let post_options = PostProcessOptions {
-                full_screen_gamma: DEFAULT_FULL_SCREEN_GAMMA,
+                full_screen_gamma: session.post.full_screen_gamma(),
                 fire_bloom_view: has_effects_bloom.then_some(&targets.fire_bloom_view),
                 reactive_fire_view: has_fire_reactive.then_some(&targets.fire_bloom_view),
                 reactive_smoke_view: session.smoke_system.active_color_view(),
@@ -333,7 +407,11 @@ impl NativeSceneEngine {
             let vm_draws: Vec<_> = vm_arms
                 .into_iter()
                 .map(|m| (m, session.viewmodel.arms_base_slot))
-                .chain(vm_wpn.into_iter().map(|m| (m, session.viewmodel.weapon_base_slot)))
+                .chain(
+                    vm_wpn
+                        .into_iter()
+                        .map(|m| (m, session.viewmodel.weapon_base_slot)),
+                )
                 .collect();
             let vp_px = (aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
             session.post.set_fsr3_frame(temporal_frame);
@@ -345,35 +423,47 @@ impl NativeSceneEngine {
                 &targets.output_view,
                 |enc, motion_view| {
                     let Some(frame) = temporal_frame else { return };
-                    actor_motion.encode(&gpu.device, &gpu.queue, enc, &DynamicMotionPass {
-                        label: "actor-motion-3p",
-                        cur_vp_jittered: cam.view_proj,
-                        cur_vp_unjittered: frame.unjittered_view_proj,
-                        prev_vp_unjittered: frame.prev_unjittered_view_proj,
-                        aperture: aperture.uv,
-                        clip_plane,
-                        viewport_px: vp_px,
-                        cur_bones: cur_bones_buf,
-                        prev_bones: prev_bones_buf,
-                        depth_view: &targets.depth_view,
-                        motion_view,
-                        use_vm_slot: false,
-                    }, &actor_motion_draws);
-                    if let Some((vm_cur, vm_prev, vm_proj, vm_prev_proj)) = vm_motion {
-                        actor_motion.encode(&gpu.device, &gpu.queue, enc, &DynamicMotionPass {
-                            label: "actor-motion-vm",
-                            cur_vp_jittered: vm_proj,
-                            cur_vp_unjittered: vm_proj,
-                            prev_vp_unjittered: vm_prev_proj,
+                    actor_motion.encode(
+                        &gpu.device,
+                        &gpu.queue,
+                        enc,
+                        &DynamicMotionPass {
+                            label: "actor-motion-3p",
+                            cur_vp_jittered: cam.view_proj,
+                            cur_vp_unjittered: frame.unjittered_view_proj,
+                            prev_vp_unjittered: frame.prev_unjittered_view_proj,
                             aperture: aperture.uv,
-                            clip_plane: [0.0, -1.0, 0.0, 1e9],
+                            clip_plane,
                             viewport_px: vp_px,
-                            cur_bones: vm_cur,
-                            prev_bones: vm_prev,
-                            depth_view: &targets.vm_depth_view,
+                            cur_bones: cur_bones_buf,
+                            prev_bones: prev_bones_buf,
+                            depth_view: &targets.depth_view,
                             motion_view,
-                            use_vm_slot: true,
-                        }, &vm_draws);
+                            use_vm_slot: false,
+                        },
+                        &actor_motion_draws,
+                    );
+                    if let Some((vm_cur, vm_prev, vm_proj, vm_prev_proj)) = vm_motion {
+                        actor_motion.encode(
+                            &gpu.device,
+                            &gpu.queue,
+                            enc,
+                            &DynamicMotionPass {
+                                label: "actor-motion-vm",
+                                cur_vp_jittered: vm_proj,
+                                cur_vp_unjittered: vm_proj,
+                                prev_vp_unjittered: vm_prev_proj,
+                                aperture: aperture.uv,
+                                clip_plane: [0.0, -1.0, 0.0, 1e9],
+                                viewport_px: vp_px,
+                                cur_bones: vm_cur,
+                                prev_bones: vm_prev,
+                                depth_view: &targets.vm_depth_view,
+                                motion_view,
+                                use_vm_slot: true,
+                            },
+                            &vm_draws,
+                        );
                     }
                 },
             );

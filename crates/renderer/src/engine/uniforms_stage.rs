@@ -53,7 +53,6 @@ impl NativeSceneEngine {
         } else {
             0.0
         };
-        let pom_level = quality.pom_level.pom_shader_level();
         let a2c_flag = if samples > 1 { 1.0 } else { 0.0 };
         let output_w = self
             .sessions
@@ -67,9 +66,12 @@ impl NativeSceneEngine {
             // authored env_wind speed is divided by `foliageWindSpeedDivisor = 100`
             // (default strength 0.5 when no env_wind), and the direction is fed in
             // Source Z-up space because `eval_foliage_wind_offset` works on Source positions.
-            let wind_speed = map.wind.as_ref().map_or(DEFAULT_FOLIAGE_WIND_STRENGTH, |w| {
-                sample_map_wind(Some(w), elapsed_sec) / FOLIAGE_WIND_SPEED_DIVISOR
-            });
+            let wind_speed = map
+                .wind
+                .as_ref()
+                .map_or(DEFAULT_FOLIAGE_WIND_STRENGTH, |w| {
+                    sample_map_wind(Some(w), elapsed_sec) / FOLIAGE_WIND_SPEED_DIVISOR
+                });
             let wind_dir_src: [f32; 3] = map
                 .wind
                 .as_ref()
@@ -104,7 +106,7 @@ impl NativeSceneEngine {
                     if map.has_sky_cube { 1.0 } else { 0.0 },
                 ],
                 clip_plane,
-                render_params: [pom_level, shadow_mode_all, 0.0, map.sky_max_lod],
+                render_params: [0.0, shadow_mode_all, 0.0, map.sky_max_lod],
                 shadow_mask: map.shadow_mask,
                 backdrop_intensity: [
                     map.backdrop_intensity[0],
@@ -113,13 +115,13 @@ impl NativeSceneEngine {
                     map.backdrop_yaw_rad,
                 ],
                 opaque_info: [render_w as f32, render_h as f32, 4.0, 24_000.0],
-                opaque_flags: [
-                    has_opaque,
-                    wind_speed,
-                    wind_dir_src[0],
-                    wind_dir_src[1],
+                opaque_flags: [has_opaque, wind_speed, wind_dir_src[0], wind_dir_src[1]],
+                wind_dir_extra: [
+                    wind_dir_src[2],
+                    a2c_flag,
+                    mip_bias,
+                    lighting.sun_min_roughness,
                 ],
-                wind_dir_extra: [wind_dir_src[2], a2c_flag, mip_bias, lighting.sun_min_roughness],
             };
             let main_u = make_full_frame(0.0);
             self.gpu
@@ -181,7 +183,12 @@ impl NativeSceneEngine {
                     proj: cam.proj.to_cols_array_2d(),
                     eye_pos: [sky_eye.x, sky_eye.y, sky_eye.z, elapsed_sec],
                     sun_dir: [map.sky_sun_dir.x, map.sky_sun_dir.y, map.sky_sun_dir.z, 0.0],
-                    sun_color: [map.sky_sun_color.x, map.sky_sun_color.y, map.sky_sun_color.z, 0.0],
+                    sun_color: [
+                        map.sky_sun_color.x,
+                        map.sky_sun_color.y,
+                        map.sky_sun_color.z,
+                        0.0,
+                    ],
                     sky_color: [map.sky_color.x, map.sky_color.y, map.sky_color.z, 0.0],
                     ground_color: [
                         map.ground_color.x,
@@ -200,7 +207,12 @@ impl NativeSceneEngine {
                     ],
                     opaque_info: [render_w as f32, render_h as f32, 4.0, 24_000.0],
                     opaque_flags: [0.0, wind_speed, wind_dir_src[0], wind_dir_src[1]],
-                    wind_dir_extra: [wind_dir_src[2], a2c_flag, mip_bias, lighting.sun_min_roughness],
+                    wind_dir_extra: [
+                        wind_dir_src[2],
+                        a2c_flag,
+                        mip_bias,
+                        lighting.sun_min_roughness,
+                    ],
                 };
                 self.gpu.queue.write_buffer(
                     &map.sky_frame_uniform_buf,
@@ -264,7 +276,12 @@ impl NativeSceneEngine {
                 lighting.sun_dir.z,
                 lighting.sun_min_roughness,
             ],
-            sun_color: [lighting.sun_color.x, lighting.sun_color.y, lighting.sun_color.z, 0.0],
+            sun_color: [
+                lighting.sun_color.x,
+                lighting.sun_color.y,
+                lighting.sun_color.z,
+                0.0,
+            ],
             sky_color: [
                 lighting.sky_color.x,
                 lighting.sky_color.y,
@@ -303,7 +320,12 @@ impl NativeSceneEngine {
             let prim_u = PrimitiveFrameUniforms {
                 view_proj: cam.view_proj.to_cols_array_2d(),
                 eye_pos: [cam.eye.x, cam.eye.y, cam.eye.z, 1.0],
-                sun_dir: [lighting.sun_dir.x, lighting.sun_dir.y, lighting.sun_dir.z, 0.0],
+                sun_dir: [
+                    lighting.sun_dir.x,
+                    lighting.sun_dir.y,
+                    lighting.sun_dir.z,
+                    0.0,
+                ],
                 sun_color: [
                     lighting.sun_color.x,
                     lighting.sun_color.y,
@@ -330,12 +352,13 @@ impl NativeSceneEngine {
             let bytes = bytemuck::cast_slice(&opaque_prims);
             if bytes.len() > self.prim_opaque_cap {
                 let new_cap = bytes.len().next_power_of_two().max(4096);
-                self.prim_opaque_vb = Some(self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("prim-opaque-vb"),
-                    size: new_cap as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
+                self.prim_opaque_vb =
+                    Some(self.gpu.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("prim-opaque-vb"),
+                        size: new_cap as u64,
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }));
                 self.prim_opaque_cap = new_cap;
             }
             if let Some(vb) = &self.prim_opaque_vb {
@@ -441,11 +464,12 @@ impl NativeSceneEngine {
                             && dv == &targets.opaque_depth_view
                 );
                 if need_water_bg {
-                    let bg = map.create_water_frame_bg(
+                    let bg = map.create_surface_frame_bg(
                         &self.gpu.device,
                         &self.pipelines.map_full.frame_bgl,
                         &targets.opaque_color_view,
                         &targets.opaque_depth_view,
+                        None,
                     );
                     session.water_frame_bg_cache = Some((
                         map_gen,

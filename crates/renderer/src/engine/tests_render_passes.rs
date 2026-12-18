@@ -203,7 +203,7 @@ fn viewmodel_gpu_preserves_hardware_coverage_and_resolves_cutout_depth() {
                 idle_age_sec: 0.0,
                 camera_to_world: Mat4::IDENTITY,
                 player_source_pos: [0.0; 3],
-                view_punch_deg: [0.0; 3],
+                weapon_kick: glam::Quat::IDENTITY,
                 bob_sway: crate::viewmodel_gpu::ViewmodelBobAndSway::default(),
                 profile,
                 left_handed: false,

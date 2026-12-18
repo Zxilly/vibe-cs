@@ -16,19 +16,23 @@ mod world_types;
 
 pub(crate) use self::world_types::ResolvedDeathFrame;
 pub use self::{
-    blast_shake::{HE_SHAKE_DURATION_SEC, HE_SHAKE_RADIUS, he_blast_shake_angles, he_shake_envelope},
+    blast_shake::{
+        HE_SHAKE_DURATION_SEC, HE_SHAKE_RADIUS, he_blast_shake_angles, he_shake_envelope,
+    },
     camera_logic::{
-        CameraView, active_pov_player, apply_camera_for_snapshot, cutaway_clip_plane,
-        follow_camera_target, is_pov_mode, pick_player, reset_camera_for_snapshot,
-        resolve_camera_sample, weapon_name_to_item_def,
+        CameraView, ReplayCameraPose, active_pov_player, apply_camera_for_snapshot,
+        cutaway_clip_plane, follow_camera_target, is_pov_mode, pick_player,
+        reset_camera_for_snapshot, resolve_camera_sample, weapon_name_to_item_def,
     },
     player_types::{
-        RenderCharmState, RenderFlashMode, RenderGloveState, RenderInventoryWeapon,
-        RenderPaintState, RenderPlayerState, RenderStickerState,
+        RenderAim, RenderCharmState, RenderFlashMode, RenderGloveState, RenderInventoryWeapon,
+        RenderPaintState, RenderPlayerState, RenderPose, RenderPoseFrame, RenderPoseSample,
+        RenderStickerState,
     },
     primitives::build_dynamic_primitives,
     world_types::{
-        RenderBombState, RenderCameraSample, RenderCombatEvent, RenderDroppedWeapon,
-        RenderPropState, RenderTracerState, RenderUtilityState, SceneFrameSnapshot,
+        RenderBombState, RenderCameraSample, RenderCombatEvent, RenderDroppedWeapon, RenderHitPose,
+        RenderPovPresentation, RenderPropState, RenderTracerState, RenderUtilityState,
+        SceneFrameSnapshot,
     },
 };

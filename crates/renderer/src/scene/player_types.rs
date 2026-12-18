@@ -147,6 +147,8 @@ pub struct RenderCharmState {
     pub id: u32,
     #[serde(default)]
     pub seed: u32,
+    #[serde(default)]
+    pub sticker_id: Option<u32>,
     #[serde(default, alias = "offset")]
     pub anchor: Option<[f32; 3]>,
 }
@@ -181,9 +183,45 @@ pub struct RenderInventoryWeapon {
     pub charm: Option<RenderCharmState>,
 }
 
+/// Normalized integer samples from the server's animation graph.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RenderPoseSample {
+    pub clip: String,
+    pub phase: u16,
+    pub weight: u16,
+}
+
+/// Packed AimCS parameters from the replay. Keep the original quantization
+/// until the two frames either side of the playhead are known.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RenderAim {
+    pub yaw: u16,
+    pub pitch: u16,
+    pub weapon_drop: u8,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
+pub struct RenderPoseFrame {
+    pub samples: Vec<RenderPoseSample>,
+    pub velocity: Option<[f32; 3]>,
+    pub aim: Option<RenderAim>,
+    pub fire: Option<RenderPoseSample>,
+}
+
+/// Play the source and destination pose at their own phases before blending.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RenderPose {
+    pub from: RenderPoseFrame,
+    pub to: Option<RenderPoseFrame>,
+    pub alpha: f32,
+    pub elapsed: f32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RenderPlayerState {
+    #[serde(default)]
+    pub pose: Option<RenderPose>,
     pub id: String,
     pub team: String, // "CT" | "T"
     pub alive: bool,
@@ -229,6 +267,12 @@ pub struct RenderPlayerState {
     pub left_handed: bool,
     #[serde(default)]
     pub viewmodel_fov: Option<f32>,
+    #[serde(default)]
+    pub viewmodel_offset: Option<[f32; 3]>,
+    #[serde(default)]
+    pub weapon_switch_tick: Option<f64>,
+    #[serde(default)]
+    pub stride_phase: Option<f32>,
     #[serde(default)]
     pub reloading: bool,
     #[serde(default)]
@@ -309,6 +353,9 @@ impl Default for RenderPlayerState {
             flash_capture_onset_tick: None,
             left_handed: false,
             viewmodel_fov: None,
+            viewmodel_offset: None,
+            weapon_switch_tick: None,
+            stride_phase: None,
             reloading: false,
             active_weapon_ammo: None,
             active_weapon_entity: None,
@@ -330,6 +377,7 @@ impl Default for RenderPlayerState {
             weapon_nametag: None,
             weapon_charm: None,
             inventory: Vec::new(),
+            pose: None,
         }
     }
 }

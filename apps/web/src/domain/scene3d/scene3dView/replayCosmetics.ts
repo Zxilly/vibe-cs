@@ -41,6 +41,7 @@ export function decodeInventoryItemCosmetics(item: ReplayInventoryItem): Decoded
   }>();
   let charmId: number | null = null;
   let charmSeed = 0;
+  let charmSticker = 0;
   let charmOx: number | null = null;
   let charmOy: number | null = null;
   let charmOz: number | null = null;
@@ -93,6 +94,8 @@ export function decodeInventoryItemCosmetics(item: ReplayInventoryItem): Decoded
       charmOz = rawU32ToF32(raw);
     } else if (defIdx === 306) {
       charmSeed = raw >>> 0;
+    } else if (defIdx === 321) {
+      charmSticker = raw >>> 0;
     }
   }
 
@@ -120,6 +123,7 @@ export function decodeInventoryItemCosmetics(item: ReplayInventoryItem): Decoded
       ? {
         charmId,
         seed: charmSeed,
+        ...(charmSticker === 0 ? {} : { stickerId: charmSticker }),
         offset:
           charmOx !== null && charmOy !== null && charmOz !== null
             ? [charmOx, charmOy, charmOz]

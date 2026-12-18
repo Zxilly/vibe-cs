@@ -5,7 +5,7 @@ mod render_passes;
 
 mod viewmodel_action_tests {
     use super::super::viewmodel_state::{
-        ViewmodelActionInput, ViewmodelActionState, ViewmodelClock,
+        ViewmodelActionInput, ViewmodelActionState, viewmodel_time,
     };
 
     fn dur(branch: &str) -> Option<f32> {
@@ -37,6 +37,73 @@ mod viewmodel_action_tests {
     }
 
     #[test]
+    fn cut_mid_draw_includes_the_previous_server_clock_advance() {
+        let mut state = ViewmodelActionState::default();
+        let input = ViewmodelActionInput {
+            weapon_switch_tick: Some(176_221.0),
+            shot: Some(crate::ReplayShot {
+                start_tick: 176_240,
+                fps: 60,
+                pov: None,
+            }),
+            ..at(7, 176_240.0 / 64.)
+        };
+        assert_eq!(state.advance(&input, dur), ("draw", 20. / 64.));
+    }
+
+    #[test]
+    fn draw_clip_resumes_at_packet_age_on_a_cut_and_ignores_the_previous_weapon() {
+        let mut live = ViewmodelActionState::default();
+        live.advance(&at(43, 176_220.0 / 64.0), dur);
+        for n in [0, 1, 2, 19, 7, 19] {
+            let t = 176_221.0 / 64.0 + f64::from(n) / 60.0;
+            let input = ViewmodelActionInput {
+                weapon_switch_tick: Some(176_221.0),
+                shot: Some(crate::ReplayShot {
+                    start_tick: 176_221,
+                    fps: 60,
+                    pov: None,
+                }),
+                last_fire_tick: Some(176_220.0),
+                ..at(7, t)
+            };
+            let (branch, age) = live.advance(&input, dur);
+            let mut cold = ViewmodelActionState::default();
+            assert_eq!(branch, "draw");
+            assert!((age - (n + 1) as f32 / 60.0).abs() < 1e-5);
+            assert!((age - cold.advance(&input, dur).1).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn shot_clip_advances_before_the_first_capture_frame_and_matches_a_seek() {
+        let mut live = ViewmodelActionState::default();
+        let sample = |n: u32| {
+            let t = 78662. / 64. + f64::from(n) / 60.;
+            ViewmodelActionInput {
+                shot: Some(crate::ReplayShot {
+                    start_tick: 78662,
+                    fps: 60,
+                    pov: None,
+                }),
+                last_fire_tick: Some(if n >= 150 { 78822. } else { 78816. }),
+                ..at(7, t)
+            }
+        };
+        for n in [145, 146, 147, 148, 149, 150, 150, 151, 152, 149, 150] {
+            let input = sample(n);
+            let mut cold = ViewmodelActionState::default();
+            let (branch, age) = live.advance(&input, dur);
+            let (seek_branch, seek_age) = cold.advance(&input, dur);
+            assert_eq!(branch, seek_branch);
+            assert!(branch.starts_with("shoot"));
+            let frame = if n >= 150 { n - 150 } else { n - 145 };
+            assert!((age - (frame + 1) as f32 / 60.).abs() < 1e-5, "frame {n}");
+            assert!((age - seek_age).abs() < 1e-5);
+        }
+    }
+
+    #[test]
     fn cold_start_enters_idle_and_weapon_switch_plays_draw() {
         let mut st = ViewmodelActionState::default();
         assert_eq!(st.advance(&at(7, 10.0), dur), ("idle", 0.0));
@@ -46,6 +113,47 @@ mod viewmodel_action_tests {
         assert_eq!(b, "draw");
         assert!((age - 0.5).abs() < 1e-4);
         assert_eq!(st.advance(&at(1, 13.2), dur).0, "idle");
+    }
+
+    #[test]
+    fn idle_phase_after_a_draw_or_shot_matches_between_playback_and_seek() {
+        let shot = Some(crate::ReplayShot {
+            start_tick: 176_240,
+            fps: 60,
+            pov: None,
+        });
+        for fire_tick in [None, Some(176_300.0)] {
+            let mut live = ViewmodelActionState::default();
+            let mut idle_frames = 0;
+            for n in 0..240u32 {
+                let now = 176_240.0 / 64.0 + f64::from(n) / 60.0;
+                let input = ViewmodelActionInput {
+                    weapon_switch_tick: Some(176_221.0),
+                    last_fire_tick: fire_tick.filter(|&t| t <= now * 64.0),
+                    shot,
+                    ..at(7, now)
+                };
+                let played = live.advance(&input, dur);
+                let seeked = ViewmodelActionState::default().advance(&input, dur);
+                assert_eq!(played.0, seeked.0, "frame {n}");
+                assert!(
+                    (played.1 - seeked.1).abs() < 1e-4,
+                    "frame {n}: {played:?} vs {seeked:?}"
+                );
+                idle_frames += usize::from(played.0 == "idle");
+            }
+            assert!(idle_frames > 60, "{idle_frames}");
+        }
+    }
+
+    #[test]
+    fn idle_starts_when_the_finished_clip_ended_not_when_the_frame_noticed() {
+        let mut st = ViewmodelActionState::default();
+        st.advance(&at(7, 10.0), dur);
+        assert_eq!(st.advance(&at(1, 12.0), dur), ("draw", 0.0));
+        let (branch, age) = st.advance(&at(1, 13.25), dur);
+        assert_eq!(branch, "idle");
+        assert!((age - 0.25).abs() < 1e-4, "{age}");
     }
 
     #[test]
@@ -209,26 +317,12 @@ mod viewmodel_action_tests {
     }
 
     #[test]
-    fn clock_uses_ticks_once_live_and_freezes_on_pause() {
-        let mut c = ViewmodelClock::default();
-        assert!((c.now_sec(640.0, 64.0, 1.0) - 1.0).abs() < 1e-9);
-        assert!(
-            (c.now_sec(640.0, 64.0, 2.0) - 2.0).abs() < 1e-9,
-            "static tick falls back to wall clock"
-        );
-        assert!(
-            (c.now_sec(704.0, 64.0, 2.5) - 2.5).abs() < 1e-9,
-            "continuous hand-off"
-        );
-        assert!(
-            (c.now_sec(768.0, 64.0, 9.0) - 3.5).abs() < 1e-9,
-            "(tick - start_tick) / tick_rate"
-        );
-        assert!(
-            (c.now_sec(768.0, 64.0, 20.0) - 3.5).abs() < 1e-9,
-            "paused demo freezes"
-        );
-        assert!((c.now_sec(f64::NAN, 64.0, 7.0) - 7.0).abs() < 1e-9);
+    fn first_paused_frame_and_later_seeks_use_the_same_clock() {
+        assert!((viewmodel_time(640., 64., 1.) - 10.).abs() < 1e-9);
+        assert!((viewmodel_time(640., 64., 8.) - 10.).abs() < 1e-9);
+        assert!((viewmodel_time(768., 64., 9.) - 12.).abs() < 1e-9);
+        assert!((viewmodel_time(640., 64., 10.) - 10.).abs() < 1e-9);
+        assert!((viewmodel_time(f64::NAN, 64., 7.) - 7.).abs() < 1e-9);
     }
 }
 

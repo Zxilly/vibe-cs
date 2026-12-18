@@ -48,7 +48,7 @@ describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
     expect(screen.getByText(/Vulkan · NVIDIA GeForce RTX 5060 Ti/u)).toBeTruthy();
 
     unmount();
-    expect(api.destroyViewport).toHaveBeenCalledWith(viewportId);
+    await waitFor(() => expect(api.destroyViewport).toHaveBeenCalledWith(viewportId));
     expect(api.unloadMap).not.toHaveBeenCalled();
   });
 
@@ -173,7 +173,9 @@ describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
   });
 
   it('returns a stable Tauri API singleton and never loops loadMap or ready state on parent re-renders', async () => {
-    const invoke = vi.fn((cmd: string) => {
+    let models: { onmessage: () => void } | undefined;
+    const invoke = vi.fn((cmd: string, params?: { onModelsReady?: { onmessage: () => void } }) => {
+      if (cmd === 'scene3d_create_viewport') models = params?.onModelsReady;
       if (cmd === 'scene3d_load_map') return Promise.resolve(120);
       if (cmd === 'scene3d_render_frame') return Promise.resolve(makeFramePacket(4, 4));
       if (cmd === 'scene3d_info') {
@@ -188,9 +190,12 @@ describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
       }
       return Promise.resolve(undefined);
     });
-    const win = window as unknown as { __TAURI_INTERNALS__?: { invoke: typeof invoke } };
-    win.__TAURI_INTERNALS__ = { invoke };
+    const win = window as unknown as { __TAURI_INTERNALS__?: { invoke: typeof invoke, transformCallback: () => number } };
+    win.__TAURI_INTERNALS__ = { invoke, transformCallback: () => 1 };
     try {
+      expect(getNativeScene3DApi().available).toBe(false);
+      vi.stubGlobal('isTauri', true);
+      expect(getNativeScene3DApi().available).toBe(true);
       expect(getNativeScene3DApi()).toBe(getNativeScene3DApi());
 
       const readyChanges: boolean[] = [];
@@ -223,8 +228,13 @@ describe('Scene3DView (native Rust offscreen Vulkan canvas)', () => {
       expect(readyChanges).toEqual([false, true]);
       const renderCalls = invoke.mock.calls.filter(([cmd]) => cmd === 'scene3d_render_frame');
       expect(renderCalls.length).toBeGreaterThanOrEqual(1);
+      expect(models).toBeDefined();
+      models!.onmessage();
+      await waitFor(() => expect(invoke.mock.calls.filter(([cmd]) => cmd === 'scene3d_render_frame')).toHaveLength(renderCalls.length + 1));
+      expect(invoke.mock.calls.filter(([cmd]) => cmd === 'scene3d_load_map')).toHaveLength(1);
     } finally {
       delete win.__TAURI_INTERNALS__;
+      vi.unstubAllGlobals();
     }
   });
 });

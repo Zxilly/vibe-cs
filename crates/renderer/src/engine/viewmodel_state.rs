@@ -2,36 +2,13 @@
 
 use crate::animation_rig::{is_bolt_action_weapon, is_grenade_weapon, is_knife_weapon};
 
-/// Demo-tick clock for the first-person viewmodel. Once the snapshot tick advances, time is
-/// `tick / tick_rate` plus a constant offset fixed at the hand-off from the wall clock, so ages
-/// are exactly `(tick - start_tick) / tick_rate`: frozen while paused, rewound by backward seeks.
-/// The wall clock (`elapsed_sec`) is used only while the tick is static or unavailable.
-#[derive(Debug, Clone, Copy, Default)]
-pub(super) struct ViewmodelClock {
-    last_tick: Option<f64>,
-    tick_live: bool,
-    offset_sec: f64,
-}
-
-impl ViewmodelClock {
-    pub(super) fn now_sec(&mut self, tick: f64, tick_rate: f64, elapsed_sec: f32) -> f64 {
-        let wall = f64::from(elapsed_sec);
-        if !(tick.is_finite() && tick >= 0.0 && tick_rate.is_finite() && tick_rate > 0.0) {
-            *self = Self::default();
-            return wall;
-        }
-        let tick_sec = tick / tick_rate;
-        if !self.tick_live {
-            if self.last_tick.is_some_and(|t| (t - tick).abs() > 1e-6) {
-                self.tick_live = true;
-                self.offset_sec = wall - tick_sec;
-            } else {
-                self.last_tick = Some(tick);
-                return wall;
-            }
-        }
-        self.last_tick = Some(tick);
-        tick_sec + self.offset_sec
+/// Paused shots start on the demo clock, even on the first redraw after
+/// loading a model. Only a scene without a replay uses the viewport clock.
+pub(super) fn viewmodel_time(tick: f64, rate: f64, elapsed: f32) -> f64 {
+    if tick.is_finite() && tick > 0.0 && rate.is_finite() && rate > 0.0 {
+        tick / rate
+    } else {
+        f64::from(elapsed)
     }
 }
 
@@ -71,6 +48,7 @@ fn is_idle_branch(branch: &str) -> bool {
 pub(super) struct ViewmodelActionInput {
     pub(super) item: Option<u16>,
     pub(super) weapon_entity: Option<u64>,
+    pub(super) weapon_switch_tick: Option<f64>,
     pub(super) alive: bool,
     pub(super) firing: bool,
     pub(super) secondary_fire: bool,
@@ -85,6 +63,7 @@ pub(super) struct ViewmodelActionInput {
     pub(super) position: [f32; 3],
     pub(super) tick: f64,
     pub(super) tick_rate: f64,
+    pub(super) shot: Option<crate::ReplayShot>,
     /// Latest `RenderCombatEvent::Fire` tick (`<= tick`) for the POV player, driving exact
     /// per-shot retriggering during full-auto sprays and direct timeline scrubs.
     pub(super) last_fire_tick: Option<f64>,
@@ -92,7 +71,7 @@ pub(super) struct ViewmodelActionInput {
 }
 
 /// Per-viewport first-person viewmodel action state machine aligned with CS2 `viewmodel_*.vnmgraph`.
-/// Plays `draw` only on real in-play weapon switches or respawns (never on cold start or scrub),
+/// Resumes a recorded draw even when starting or scrubbing into a weapon switch,
 /// retriggers `shoot` / Dual Berettas alternation on every `Fire` event tick during full-auto
 /// sprays, handles staged shotgun reloads, silencer attach/detach, grenade pullpin/charge/throw,
 /// C4 plant, knife primary/secondary swings, and empty slide-back idle.
@@ -101,6 +80,7 @@ pub(super) struct ViewmodelActionState {
     initialized: bool,
     item: Option<u16>,
     weapon_entity: Option<u64>,
+    weapon_switch_tick: Option<f64>,
     branch: &'static str,
     start_sec: f64,
     last_sec: f64,
@@ -120,8 +100,8 @@ pub(super) struct ViewmodelActionState {
 impl ViewmodelActionState {
     /// Fallback one-shot length when the weapon has no clip for the branch.
     const FALLBACK_ACTION_SEC: f32 = 0.6;
-    /// Backward time steps larger than this are treated as a seek.
-    const SEEK_BACK_TOLERANCE_SEC: f64 = 0.05;
+    // A single-frame seek can cross a fire edge.
+    const SEEK_BACK_TOLERANCE_SEC: f64 = 1e-6;
     /// Per-frame displacement (Source units) treated as a teleport/respawn.
     const TELEPORT_DISTANCE: f32 = 256.0;
 
@@ -183,14 +163,23 @@ impl ViewmodelActionState {
         match ViewmodelWeaponFamily::of(input.item) {
             ViewmodelWeaponFamily::Grenade => {
                 if input.throw_strength.is_some_and(|s| s < 0.35) {
-                    Self::pick(clip_duration, &["throw_underhand", "throw_overhand", "throw"])
+                    Self::pick(
+                        clip_duration,
+                        &["throw_underhand", "throw_overhand", "throw"],
+                    )
                 } else {
-                    Self::pick(clip_duration, &["throw_overhand", "throw_underhand", "throw"])
+                    Self::pick(
+                        clip_duration,
+                        &["throw_overhand", "throw_underhand", "throw"],
+                    )
                 }
             }
             ViewmodelWeaponFamily::Knife => {
                 if input.secondary_fire {
-                    Self::pick(clip_duration, &["heavy_miss", "heavy_hit", "light_miss", "shoot"])
+                    Self::pick(
+                        clip_duration,
+                        &["heavy_miss", "heavy_hit", "light_miss", "shoot"],
+                    )
                 } else {
                     Self::pick(clip_duration, &["light_miss", "light_hit", "shoot"])
                 }
@@ -222,13 +211,26 @@ impl ViewmodelActionState {
         self.start_sec = at_sec;
     }
 
-    fn fire_age_sec(input: &ViewmodelActionInput, fire_tick: f64) -> f64 {
+    fn action_age_sec(input: &ViewmodelActionInput, event_tick: f64) -> f64 {
         let rate = if input.tick_rate.is_finite() && input.tick_rate > 0.0 {
             input.tick_rate
         } else {
             64.0
         };
-        ((input.tick - fire_tick) / rate).max(0.0)
+        let age = ((input.tick - event_tick) / rate).max(0.0);
+        // In a fixed-rate capture the client advances the action once
+        // before presenting the first frame that contains the event. Recover
+        // that interval from the shot clock even on a seek into a burst.
+        match input.shot {
+            // Observer warm-up runs one client frame per server tick
+            // until the capture clock takes over at the first output.
+            Some(shot) if event_tick < shot.start_tick as f64 => age + 1.0 / rate,
+            Some(shot) if shot.fps > 0 => {
+                let fps = f64::from(shot.fps);
+                ((age * fps + 1e-7).floor() + 1.) / fps
+            }
+            _ => age,
+        }
     }
 
     fn set_baseline(&mut self, input: &ViewmodelActionInput, branch: &'static str, start_sec: f64) {
@@ -236,6 +238,7 @@ impl ViewmodelActionState {
             initialized: true,
             item: input.item,
             weapon_entity: input.weapon_entity,
+            weapon_switch_tick: input.weapon_switch_tick,
             branch,
             start_sec,
             last_sec: input.now_sec,
@@ -274,11 +277,11 @@ impl ViewmodelActionState {
             && self.weapon_entity.is_some()
             && self.weapon_entity != input.weapon_entity;
         let redeploy = !reset_to_live
-            && ((input.alive && !self.was_alive)
-                || self.item != input.item
-                || entity_switched);
+            && ((input.alive && !self.was_alive) || self.item != input.item || entity_switched);
 
-        if reset_to_live {
+        let new_draw = input.weapon_switch_tick.is_some()
+            && self.weapon_switch_tick != input.weapon_switch_tick;
+        if reset_to_live || new_draw || (redeploy && input.weapon_switch_tick.is_some()) {
             self.reset_into_live_state(input, &clip_duration);
         } else if redeploy {
             self.set_baseline(input, "draw", now);
@@ -286,6 +289,7 @@ impl ViewmodelActionState {
             self.trigger(input, &clip_duration);
         }
 
+        self.weapon_switch_tick = input.weapon_switch_tick;
         self.was_firing = input.firing;
         self.was_reloading = input.reloading;
         self.was_pin_pulled = input.pin_pulled;
@@ -323,13 +327,31 @@ impl ViewmodelActionState {
                 start_sec =
                     now - f64::from(clip_duration("pullpin").unwrap_or(Self::FALLBACK_ACTION_SEC));
             }
-        } else if let Some(ft) = input.last_fire_tick {
-            let fire_age = Self::fire_age_sec(input, ft);
+        } else if let Some(ft) = input
+            .last_fire_tick
+            .filter(|&ft| input.weapon_switch_tick.is_none_or(|switch| ft >= switch))
+        {
+            let fire_age = Self::action_age_sec(input, ft);
             let shoot = Self::pick_shoot(input, false, clip_duration);
             let dur = f64::from(clip_duration(shoot).unwrap_or(Self::FALLBACK_ACTION_SEC));
+            start_sec = now - fire_age;
             if fire_age < dur {
                 branch = shoot;
-                start_sec = now - fire_age;
+            } else {
+                // Continuous playback entered idle when this shot ended.
+                start_sec += dur;
+            }
+        } else if input.alive
+            && let Some(switched) = input.weapon_switch_tick
+        {
+            let age = Self::action_age_sec(input, switched);
+            let draw = f64::from(clip_duration("draw").unwrap_or(0.0));
+            start_sec = now - age;
+            if age < draw {
+                branch = "draw";
+            } else {
+                // Continuous playback entered idle when the draw ended.
+                start_sec += draw;
             }
         }
 
@@ -351,7 +373,11 @@ impl ViewmodelActionState {
         if let (Some(prev_sil), Some(cur_sil)) = (self.was_silencer_on, input.silencer_on)
             && prev_sil != cur_sil
         {
-            let branch = if cur_sil { "silencer_attach" } else { "silencer_detach" };
+            let branch = if cur_sil {
+                "silencer_attach"
+            } else {
+                "silencer_detach"
+            };
             if clip_duration(branch).is_some() {
                 self.start(branch, now);
                 return;
@@ -366,7 +392,10 @@ impl ViewmodelActionState {
         if is_staged_shotgun(input.item) {
             if input.reloading
                 && self.branch == "reload_loop"
-                && input.ammo.zip(self.last_ammo).is_some_and(|(cur, prev)| cur > prev)
+                && input
+                    .ammo
+                    .zip(self.last_ammo)
+                    .is_some_and(|(cur, prev)| cur > prev)
             {
                 self.start("reload_loop", now);
                 return;
@@ -394,7 +423,7 @@ impl ViewmodelActionState {
             if input.item == Some(2) {
                 self.dual_left = !self.dual_left;
             }
-            let fire_start = now - Self::fire_age_sec(input, ft);
+            let fire_start = now - Self::action_age_sec(input, ft);
             let branch = Self::pick_shoot(input, self.dual_left, clip_duration);
             self.start(branch, fire_start);
             return;
@@ -468,14 +497,18 @@ impl ViewmodelActionState {
                     }
                     return ("pullpin", dur);
                 }
-                if self.branch == "reload_start" && input.reloading && is_staged_shotgun(input.item) {
+                if self.branch == "reload_start" && input.reloading && is_staged_shotgun(input.item)
+                {
                     self.start(Self::pick(clip_duration, &["reload_loop", "reload"]), now);
                     return (self.branch, 0.0);
                 }
                 if self.branch == "plant" && input.planting {
                     return ("plant", dur);
                 }
-                self.start(Self::pick_idle(input, clip_duration), now);
+                // Idle starts where the clip ended, not on the frame that noticed it,
+                // so its phase is independent of frame rate and seek history.
+                let ended = self.start_sec + f64::from(dur);
+                self.start(Self::pick_idle(input, clip_duration), ended);
             }
         }
         if is_idle_branch(self.branch) {

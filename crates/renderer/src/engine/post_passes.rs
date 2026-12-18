@@ -68,7 +68,10 @@ fn clear_color_view(
             view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(color), store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(color),
+                store: wgpu::StoreOp::Store,
+            },
         })],
         ..Default::default()
     });
@@ -111,11 +114,7 @@ pub(super) struct PostFramePasses {
     flashbang: CsgoFlashbangOverlayPass,
     flash_scene_copy_tex: wgpu::Texture,
     flash_scene_copy_view: wgpu::TextureView,
-    flash_capture_tex: wgpu::Texture,
-    flash_capture_view: wgpu::TextureView,
     flash_fallback_view: wgpu::TextureView,
-    flash_capture_onset_tick: Option<f64>,
-    flash_capture_view_id: Option<String>,
 }
 
 impl PostFramePasses {
@@ -140,29 +139,66 @@ impl PostFramePasses {
 
         let player_vis = PlayerVisibilityPass::new(device, actor_frame_bgl, sample_count);
         let player_vis_msaa_mask = (sample_count > 1).then(|| {
-            create_tex_2d(device, "player-vis-mask-msaa", r, sample_count, Fmt::Rgba8Unorm, U::RENDER_ATTACHMENT).1
+            create_tex_2d(
+                device,
+                "player-vis-mask-msaa",
+                r,
+                sample_count,
+                Fmt::Rgba8Unorm,
+                U::RENDER_ATTACHMENT,
+            )
+            .1
         });
-        let (_, player_vis_mask) = create_tex_2d(device, "player-vis-mask", r, 1, Fmt::Rgba8Unorm, rt_tex);
+        let (_, player_vis_mask) =
+            create_tex_2d(device, "player-vis-mask", r, 1, Fmt::Rgba8Unorm, rt_tex);
         let (player_vis_src_tex, player_vis_src_view) =
             create_tex_2d(device, "player-vis-src-hdr", r, 1, HDR_FORMAT, copy_tex);
 
         let smoke_depth_mask = SmokeDepthMaskPass::new(device, r);
         let mboit = MboitSystem::new(device, r);
         let smoke_water_depth = SmokeWaterDepthPass::new(device);
-        let (_, smoke_log_half) = create_tex_2d(device, "smoke-log-depth-half", half, 1, HDR_FORMAT, rt_tex);
-        let (_, smoke_log_quarter) = create_tex_2d(device, "smoke-log-depth-quarter", quarter, 1, HDR_FORMAT, rt_tex);
-        let (_, mboit_final_view) = create_tex_2d(device, "mboit-final-hdr", r, 1, HDR_FORMAT, rt_tex);
-        let (_, smoke_water_depth_view) = create_tex_2d(device, "smoke-water-depth", r, 1, DEPTH_FORMAT, rt_tex);
-        let (_, smoke_noise_2d) = create_tex_2d(device, "smoke-water-noise-2d", [1, 1], 1, HDR_FORMAT, U::TEXTURE_BINDING);
-        let (_, iron_sight_stencil_view) = create_tex_2d(device, "iron-sight-stencil", r, 1, Fmt::R8Uint, rt_tex);
+        let (_, smoke_log_half) =
+            create_tex_2d(device, "smoke-log-depth-half", half, 1, HDR_FORMAT, rt_tex);
+        let (_, smoke_log_quarter) = create_tex_2d(
+            device,
+            "smoke-log-depth-quarter",
+            quarter,
+            1,
+            HDR_FORMAT,
+            rt_tex,
+        );
+        let (_, mboit_final_view) =
+            create_tex_2d(device, "mboit-final-hdr", r, 1, HDR_FORMAT, rt_tex);
+        let (_, smoke_water_depth_view) =
+            create_tex_2d(device, "smoke-water-depth", r, 1, DEPTH_FORMAT, rt_tex);
+        let (_, smoke_noise_2d) = create_tex_2d(
+            device,
+            "smoke-water-noise-2d",
+            [1, 1],
+            1,
+            HDR_FORMAT,
+            U::TEXTURE_BINDING,
+        );
+        let (_, iron_sight_stencil_view) =
+            create_tex_2d(device, "iron-sight-stencil", r, 1, Fmt::R8Uint, rt_tex);
 
         let flashbang = CsgoFlashbangOverlayPass::new(device, output_format);
-        let (flash_scene_copy_tex, flash_scene_copy_view) =
-            create_tex_2d(device, "flashbang-scene-copy", o, 1, output_format, copy_tex);
-        let (flash_capture_tex, flash_capture_view) =
-            create_tex_2d(device, "flashbang-afterimage-capture", o, 1, output_format, copy_tex);
-        let (_, flash_fallback_view) =
-            create_tex_2d(device, "flashbang-fallback", [1, 1], 1, output_format, U::TEXTURE_BINDING);
+        let (flash_scene_copy_tex, flash_scene_copy_view) = create_tex_2d(
+            device,
+            "flashbang-scene-copy",
+            o,
+            1,
+            output_format,
+            copy_tex,
+        );
+        let (_, flash_fallback_view) = create_tex_2d(
+            device,
+            "flashbang-fallback",
+            [1, 1],
+            1,
+            output_format,
+            U::TEXTURE_BINDING,
+        );
 
         Self {
             render_size: r,
@@ -190,37 +226,39 @@ impl PostFramePasses {
             flashbang,
             flash_scene_copy_tex,
             flash_scene_copy_view,
-            flash_capture_tex,
-            flash_capture_view,
             flash_fallback_view,
-            flash_capture_onset_tick: None,
-            flash_capture_view_id: None,
         }
     }
 
-    /// #23a: Renders player coverage into the stencil proxy mask (`player_visibility_stencil_proxy`).
-    pub(super) fn encode_player_vis_proxy<'a>(
-        &'a self,
+    /// Render the depth-tested player data, then composite contrast onto resolved HDR.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn encode_player_visibility(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         aperture: ApertureRect,
-        depth_view: &'a wgpu::TextureView,
-        actor_frame_bg: &'a wgpu::BindGroup,
-        draws: &'a [ShadowCosmeticDraw<'a>],
+        depth_view: &wgpu::TextureView,
+        actor_frame_bg: &wgpu::BindGroup,
+        draws: &[ShadowCosmeticDraw<'_>],
+        resolve_hdr_tex: &wgpu::Texture,
+        resolve_hdr_view: &wgpu::TextureView,
     ) {
-        if draws.is_empty() {
-            return;
-        }
         let (view, resolve_target) = match &self.player_vis_msaa_mask {
             Some(msaa) => (msaa, Some(&self.player_vis_mask)),
             None => (&self.player_vis_mask, None),
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("player-visibility-stencil-proxy-pass"),
+            label: Some("player-visibility-data-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view,
                 depth_slice: None,
                 resolve_target,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                // Alpha is a minimum reduction. Empty samples must be neutral.
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth_view,
@@ -229,34 +267,36 @@ impl PostFramePasses {
             }),
             ..Default::default()
         });
-        pass.set_viewport(aperture.vp_x as f32, aperture.vp_y as f32, aperture.vp_w as f32, aperture.vp_h as f32, 0.0, 1.0);
+        pass.set_viewport(
+            aperture.vp_x as f32,
+            aperture.vp_y as f32,
+            aperture.vp_w as f32,
+            aperture.vp_h as f32,
+            0.0,
+            1.0,
+        );
         pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
-        self.player_vis.encode_stencil_proxy(&mut pass, actor_frame_bg, draws);
-    }
+        self.player_vis
+            .encode_data(queue, &mut pass, actor_frame_bg, draws);
+        drop(pass);
 
-    /// #23b: Runs the 4x4 neighborhood silhouette contrast pass (`player_visibility`) on 1x HDR.
-    pub(super) fn encode_player_vis_contrast(
-        &self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        encoder: &mut wgpu::CommandEncoder,
-        resolve_hdr_tex: &wgpu::Texture,
-        resolve_hdr_view: &wgpu::TextureView,
-        has_players: bool,
-    ) {
-        if !has_players {
-            return;
-        }
         encoder.copy_texture_to_texture(
             resolve_hdr_tex.as_image_copy(),
             self.player_vis_src_tex.as_image_copy(),
-            wgpu::Extent3d { width: self.render_size[0], height: self.render_size[1], depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: self.render_size[0],
+                height: self.render_size[1],
+                depth_or_array_layers: 1,
+            },
         );
         self.player_vis.encode_contrast(
             device,
             queue,
             encoder,
-            [1.0 / self.render_size[0] as f32, 1.0 / self.render_size[1] as f32],
+            [
+                1.0 / self.render_size[0] as f32,
+                1.0 / self.render_size[1] as f32,
+            ],
             DEFAULT_PLAYER_VIS_STRENGTH,
             &self.player_vis_src_view,
             &self.player_vis_mask,
@@ -287,16 +327,37 @@ impl PostFramePasses {
         params.inverse_view_projection = inv_vp.to_cols_array_2d();
         params.eye = [cam.eye.x, cam.eye.y, cam.eye.z, 0.0];
         params.forward = [cam.forward.x, cam.forward.y, cam.forward.z, 0.0];
-        params.depth = [0.0, 1.0, 1.0 / SMOKE_Z_FAR - 1.0 / SMOKE_Z_NEAR, 1.0 / SMOKE_Z_NEAR];
+        params.depth = [
+            0.0,
+            1.0,
+            1.0 / SMOKE_Z_FAR - 1.0 / SMOKE_Z_NEAR,
+            1.0 / SMOKE_Z_NEAR,
+        ];
         params.rays = [ray(-1.0, -1.0), ray(3.0, -1.0), ray(-1.0, 3.0)];
         let slots = smoke_system.smoke_slots_for_fire_bloom();
         let count = slots.len().min(16);
         for (i, slot) in slots.iter().take(count).enumerate() {
-            params.min[i] = [slot.aabb_min.x, slot.aabb_min.y, slot.aabb_min.z, if i == 0 { count as f32 } else { 0.0 }];
+            params.min[i] = [
+                slot.aabb_min.x,
+                slot.aabb_min.y,
+                slot.aabb_min.z,
+                if i == 0 { count as f32 } else { 0.0 },
+            ];
             params.max[i] = [slot.aabb_max.x, slot.aabb_max.y, slot.aabb_max.z, 0.0];
-            params.origin[i] = [slot.origin_world.x, slot.origin_world.y, slot.origin_world.z, slot.slot as f32];
+            params.origin[i] = [
+                slot.origin_world.x,
+                slot.origin_world.y,
+                slot.origin_world.z,
+                slot.slot as f32,
+            ];
         }
-        self.smoke_depth_mask.encode(device, encoder, &params, sampled_depth, smoke_system.density_atlas());
+        self.smoke_depth_mask.encode(
+            device,
+            encoder,
+            &params,
+            sampled_depth,
+            smoke_system.density_atlas(),
+        );
     }
 
     /// #29/#30/#31: Encodes MBOIT mixed combine/depth/upsample/final and smoke water depth.
@@ -307,21 +368,52 @@ impl PostFramePasses {
         cam: &CameraMatrices,
         water_in_view: bool,
     ) {
-        let empty = wgpu::Color { r: 2.0, g: 2.0, b: 2.0, a: 2.0 };
+        let empty = wgpu::Color {
+            r: 2.0,
+            g: 2.0,
+            b: 2.0,
+            a: 2.0,
+        };
         clear_color_view(encoder, "smoke-log-half-clear", &self.smoke_log_half, empty);
-        clear_color_view(encoder, "smoke-log-quarter-clear", &self.smoke_log_quarter, empty);
-        self.mboit.encode_mixed_combine(device, encoder, &self.mboit.full, &self.mboit.half);
-        self.mboit.encode_mixed_depth(device, encoder, &self.smoke_log_half, &self.smoke_log_quarter);
-        let filter = MixedFilter { near: SMOKE_Z_NEAR, far: SMOKE_Z_FAR, depth_threshold: 0.0, joined_sigma: 1.0 };
+        clear_color_view(
+            encoder,
+            "smoke-log-quarter-clear",
+            &self.smoke_log_quarter,
+            empty,
+        );
+        self.mboit
+            .encode_mixed_combine(device, encoder, &self.mboit.full, &self.mboit.half);
+        self.mboit.encode_mixed_depth(
+            device,
+            encoder,
+            &self.smoke_log_half,
+            &self.smoke_log_quarter,
+        );
+        let filter = MixedFilter {
+            near: SMOKE_Z_NEAR,
+            far: SMOKE_Z_FAR,
+            depth_threshold: 0.0,
+            joined_sigma: 1.0,
+        };
         for stage in [MixedStage::Moments, MixedStage::Color] {
             self.mboit.encode_mixed_upsample(
-                device, encoder, stage, &filter, &self.smoke_depth_mask,
-                &self.smoke_log_half, &self.smoke_log_quarter,
+                device,
+                encoder,
+                stage,
+                &filter,
+                &self.smoke_depth_mask,
+                &self.smoke_log_half,
+                &self.smoke_log_quarter,
             );
         }
         self.mboit.encode_final(
-            device, encoder, &self.mboit.resolved.output,
-            MboitFinal::Resolve { zeroth: &self.mboit.resolved.zeroth, high: None },
+            device,
+            encoder,
+            &self.mboit.resolved.output,
+            MboitFinal::Resolve {
+                zeroth: &self.mboit.resolved.zeroth,
+                high: None,
+            },
             &self.mboit_final_view,
         );
         if water_in_view {
@@ -331,14 +423,25 @@ impl PostFramePasses {
                 depth: [0.0, 1.0, SMOKE_Z_NEAR, SMOKE_Z_FAR],
                 eye: [cam.eye.x, cam.eye.y, cam.eye.z, 0.0],
                 forward: [cam.forward.x, cam.forward.y, cam.forward.z, 0.0],
-                coefficients: [SMOKE_Z_NEAR * SMOKE_Z_FAR / range, 1.0, -SMOKE_Z_FAR / range, 0.0],
+                coefficients: [
+                    SMOKE_Z_NEAR * SMOKE_Z_FAR / range,
+                    1.0,
+                    -SMOKE_Z_FAR / range,
+                    0.0,
+                ],
                 noise_mask: [0, 0],
                 force_mixed_resolution: 0,
                 padding: 0,
             };
             self.smoke_water_depth.encode(
-                device, encoder, &params, &self.mboit.resolved.zeroth, &self.smoke_noise_2d,
-                &self.smoke_log_half, &self.smoke_log_quarter, &self.smoke_water_depth_view,
+                device,
+                encoder,
+                &params,
+                &self.mboit.resolved.zeroth,
+                &self.smoke_noise_2d,
+                &self.smoke_log_half,
+                &self.smoke_log_quarter,
+                &self.smoke_water_depth_view,
             );
         }
     }
@@ -369,10 +472,29 @@ impl PostFramePasses {
             return;
         }
         self.overlay_smoke_active = true;
-        let depth_fill = wgpu::Color { r: 2.0, g: if in_smoke { -1.0 } else { 0.0 }, b: 0.0, a: 0.0 };
-        clear_color_view(encoder, "overlay-smoke-depth-clear", &self.smoke_log_quarter, depth_fill);
-        let pass = self.overlay_smoke.get_or_insert_with(|| OverlaySmokePass::new(gpu));
-        pass.update(gpu, encoder, &self.smoke_log_quarter, color_view, dt_sec, he_explosion);
+        let depth_fill = wgpu::Color {
+            r: 2.0,
+            g: if in_smoke { -1.0 } else { 0.0 },
+            b: 0.0,
+            a: 0.0,
+        };
+        clear_color_view(
+            encoder,
+            "overlay-smoke-depth-clear",
+            &self.smoke_log_quarter,
+            depth_fill,
+        );
+        let pass = self
+            .overlay_smoke
+            .get_or_insert_with(|| OverlaySmokePass::new(gpu));
+        pass.update(
+            gpu,
+            encoder,
+            &self.smoke_log_quarter,
+            color_view,
+            dt_sec,
+            he_explosion,
+        );
         pass.draw_world(gpu, encoder, resolve_hdr_view, width_ratio);
     }
 
@@ -400,14 +522,21 @@ impl PostFramePasses {
         resolve_hdr_view: &wgpu::TextureView,
         post: &mut PostProcessStack,
         is_pov: bool,
-        has_screen_particles: bool,
+        combat: &crate::fx_gpu::CombatFxSystem,
         pov_overlay_state: &PovOverlayState,
     ) {
-        if has_screen_particles {
-            let pass = self.screen_particles.get_or_insert_with(|| ScreenParticlesCombinePass::new(gpu, HDR_FORMAT));
-            pass.encode(gpu, encoder, resolve_hdr_view, |_enc, _half_view| {});
+        if is_pov && combat.has_screen_damage() {
+            let pass = self
+                .screen_particles
+                .get_or_insert_with(|| ScreenParticlesCombinePass::new(gpu, HDR_FORMAT));
+            pass.encode(gpu, encoder, resolve_hdr_view, |enc, half| {
+                combat.render_screen_damage(enc, half);
+            });
         }
-        let item = pov_overlay_state.scope_transition.map(|t| t.item_def).or(pov_overlay_state.weapon_item);
+        let item = pov_overlay_state
+            .scope_transition
+            .map(|t| t.item_def)
+            .or(pov_overlay_state.weapon_item);
         let iron_sight_amount = if is_pov && matches!(item, Some(ITEM_AUG | ITEM_SG553)) {
             if pov_overlay_state.scope_alpha > 0.0 {
                 pov_overlay_state.scope_alpha.clamp(0.0, 1.0)
@@ -418,8 +547,16 @@ impl PostFramePasses {
             0.0
         };
         if iron_sight_amount > 0.0 {
-            let pass = self.iron_sight_blur.get_or_insert_with(|| IronSightBlurPass::new(gpu));
-            pass.encode(gpu, encoder, resolve_hdr_view, &self.iron_sight_stencil_view, iron_sight_amount);
+            let pass = self
+                .iron_sight_blur
+                .get_or_insert_with(|| IronSightBlurPass::new(gpu));
+            pass.encode(
+                gpu,
+                encoder,
+                resolve_hdr_view,
+                &self.iron_sight_stencil_view,
+                iron_sight_amount,
+            );
         }
         if let Some(dof) = self.pending_dof2.take() {
             post.set_dof2_frame(dof);
@@ -428,8 +565,8 @@ impl PostFramePasses {
             post.set_outline_glows_frame(outlines);
         }
     }
-
-    /// #48: Official CS2 `csgo_flashbang_overlay:6a69fccf` with onset afterimage capture.
+    /// #48: Official CS2 `csgo_flashbang_overlay:6a69fccf` over the session's onset afterimage.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn encode_flashbang_overlay(
         &mut self,
         device: &wgpu::Device,
@@ -438,31 +575,152 @@ impl PostFramePasses {
         output_tex: &wgpu::Texture,
         output_view: &wgpu::TextureView,
         state: &PovOverlayState,
+        afterimage: &mut FlashAfterimage,
     ) {
         let [ow, oh] = self.output_size;
-        let extent = wgpu::Extent3d { width: ow, height: oh, depth_or_array_layers: 1 };
-        if let Some(onset) = state.flash_capture_onset_tick {
-            encoder.copy_texture_to_texture(output_tex.as_image_copy(), self.flash_capture_tex.as_image_copy(), extent);
-            self.flash_capture_onset_tick = Some(onset);
-            self.flash_capture_view_id.clone_from(&state.flash_view_id);
+        let extent = wgpu::Extent3d {
+            width: ow,
+            height: oh,
+            depth_or_array_layers: 1,
+        };
+        if let Some(onset) = afterimage.pending.take().or(state.flash_capture_onset_tick) {
+            afterimage.capture(
+                device,
+                encoder,
+                output_tex,
+                onset,
+                state.flash_view_id.clone(),
+            );
         }
         let (flash_alpha, screenshot_alpha) = pov_flash_alphas(state);
-        if flash_alpha <= 0.0 {
+        if flash_alpha <= 0.0 && screenshot_alpha <= 0.0 {
             return;
         }
-        encoder.copy_texture_to_texture(output_tex.as_image_copy(), self.flash_scene_copy_tex.as_image_copy(), extent);
-        let matches_capture = self.flash_capture_onset_tick.is_some_and(|cap_onset| {
-            state.flash_onset_tick.is_some_and(|o| (o - cap_onset).abs() < 1e-3)
-                && self.flash_capture_view_id == state.flash_view_id
-        });
-        let (flash_view, eff_shot_alpha) = if matches_capture {
-            (&self.flash_capture_view, screenshot_alpha)
-        } else {
-            (&self.flash_fallback_view, 0.0)
+        encoder.copy_texture_to_texture(
+            output_tex.as_image_copy(),
+            self.flash_scene_copy_tex.as_image_copy(),
+            extent,
+        );
+        let (flash_view, eff_shot_alpha) = match afterimage.view_for(state) {
+            Some(view) => (view, screenshot_alpha),
+            None => (&self.flash_fallback_view, 0.0),
         };
         let params = CsgoFlashbangParams::new(flash_alpha, eff_shot_alpha, ow, oh);
         self.flashbang.encode_srgb_composite(
-            device, queue, encoder, &params, flash_view, &self.flash_scene_copy_view, output_view,
+            device,
+            queue,
+            encoder,
+            &params,
+            flash_view,
+            &self.flash_scene_copy_view,
+            output_view,
         );
+    }
+}
+
+/// #50: The scene drawn at a flash onset, shown as the CS2 afterimage for the rest of that flash.
+/// It belongs to the viewport session rather than the size-keyed targets, so swapchain presents
+/// and readbacks at another size share one history. The composite samples it by normalized UV,
+/// so a capture taken at another output size stays valid.
+#[derive(Default)]
+pub(super) struct FlashAfterimage {
+    capture: Option<(wgpu::Texture, wgpu::TextureView)>,
+    key: Option<(f64, Option<String>)>,
+    /// Onset forced by the replay prime frame, independent of the replay's capture request.
+    pending: Option<f64>,
+}
+
+impl FlashAfterimage {
+    pub(super) fn holds(&self, onset: f64, view_id: Option<&str>) -> bool {
+        self.key
+            .as_ref()
+            .is_some_and(|(at, id)| (at - onset).abs() < 1e-3 && id.as_deref() == view_id)
+    }
+
+    /// The next POV overlay pass captures its scene as the afterimage of `onset`. The key is held
+    /// at once, so a flash primes at most once even if that pass never runs.
+    pub(super) fn request(&mut self, onset: f64, view_id: Option<String>) {
+        self.pending = Some(onset);
+        self.key = Some((onset, view_id));
+    }
+
+    /// A capture taken before streamed models arrived may miss them, so the next paused redraw re-primes.
+    pub(super) fn forget(&mut self) {
+        self.key = None;
+    }
+
+    fn capture(
+        &mut self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        source: &wgpu::Texture,
+        onset: f64,
+        view_id: Option<String>,
+    ) {
+        let size = source.size();
+        if self
+            .capture
+            .as_ref()
+            .is_none_or(|(tex, _)| tex.size() != size)
+        {
+            // The CS2 sampler returns linear RGB before the shader's pow(2.2).
+            // Preserve the original display bytes, decoding on sample only.
+            self.capture = Some(create_tex_2d(
+                device,
+                "flashbang-afterimage-capture",
+                [size.width, size.height],
+                1,
+                source.format().add_srgb_suffix(),
+                wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+            ));
+        }
+        let (tex, _) = self.capture.as_ref().expect("afterimage allocated");
+        encoder.copy_texture_to_texture(source.as_image_copy(), tex.as_image_copy(), size);
+        self.key = Some((onset, view_id));
+    }
+
+    fn view_for(&self, state: &PovOverlayState) -> Option<&wgpu::TextureView> {
+        let onset = state.flash_onset_tick?;
+        self.holds(onset, state.flash_view_id.as_deref())
+            .then(|| self.capture.as_ref().map(|(_, view)| view))
+            .flatten()
+    }
+}
+
+/// Onset to draw before a frame inside a flash. Sequential playback captures the onset itself
+/// (the replay requests it on the last frame before and on the frame at the onset tick), so only
+/// frames past the onset whose viewport never drew it need the replay sampled there.
+pub(super) fn flash_prime_onset(
+    onset: Option<f64>,
+    remaining: f32,
+    tick: f64,
+    held: bool,
+) -> Option<f64> {
+    onset.filter(|&at| remaining > 0.0 && tick.floor() > at && !held)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::flash_prime_onset;
+
+    const ONSET: f64 = 176_251.0;
+
+    #[test]
+    fn seek_into_an_unheld_flash_primes_its_onset() {
+        assert_eq!(
+            flash_prime_onset(Some(ONSET), 0.70, 176_262.4, false),
+            Some(ONSET)
+        );
+    }
+
+    #[test]
+    fn held_onset_frame_and_unflashed_frames_need_no_prime() {
+        assert_eq!(flash_prime_onset(Some(ONSET), 0.70, 176_262.4, true), None);
+        assert_eq!(
+            flash_prime_onset(Some(ONSET), 0.86, 176_251.73, false),
+            None
+        );
+        assert_eq!(flash_prime_onset(Some(ONSET), 0.0, 176_262.4, false), None);
+        assert_eq!(flash_prime_onset(None, 0.0, 176_250.67, false), None);
     }
 }

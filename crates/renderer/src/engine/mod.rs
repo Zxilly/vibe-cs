@@ -6,14 +6,16 @@ mod actor_prep_scratch;
 mod actors_ragdoll;
 mod actors_stage;
 mod actors_weapons;
+mod batch_draw;
 mod combat_events;
 mod cosmetics;
 mod decals_stage;
-mod batch_draw;
 mod depth_prepass;
 mod depth_pyramid;
+pub(crate) mod jitter;
 mod karis_resolve;
 mod lifecycle;
+mod metering;
 mod mount_select;
 mod post_passes;
 mod post_readback;
@@ -22,17 +24,16 @@ mod render_pass;
 pub(crate) mod replay_playback;
 mod round_decals;
 mod session;
+mod shadows_viewmodel_stage;
 mod smoke_fields;
 mod snapshot_ingest;
-mod shadows_viewmodel_stage;
 mod surface;
 mod targets;
 #[cfg(test)]
 mod tests;
 mod types;
-mod upscale;
-pub(crate) mod jitter;
 mod uniforms_stage;
+mod upscale;
 mod vfx_stage;
 mod viewmodel_pass;
 mod viewmodel_state;
@@ -45,8 +46,7 @@ use vibe_cs_source_assets::{Cs2AssetStore, NativeUtilitySprites};
 
 use crate::{
     actor_cosmetics_gpu::{
-        ActorCosmeticsCache, AsyncCosmeticsLoader, GpuCosmeticModel,
-        MAX_COSMETIC_UPLOADS_PER_FRAME,
+        ActorCosmeticsCache, AsyncCosmeticsLoader, GpuCosmeticModel, MAX_COSMETIC_UPLOADS_PER_FRAME,
     },
     animation_rig::AnimRig,
     gpu::GpuContext,
@@ -59,17 +59,17 @@ use crate::{
 };
 
 use self::cosmetics::resolve_model_ref_parts;
-pub use self::{
-    world_passes::{CharacterDecalDraw, ParticleCasters, WaterSmoke, WorldFrameInputs},
-    session::ViewportSession,
-    upscale::{FsrMode, UpscalerMethod},
-    types::{
-        DEFAULT_VIEWPORT_ID, FrameTiming, QualityLevel, RenderQuality, ShadowMode, camera_matrices,
-    },
-};
 #[allow(unused_imports)]
 pub(crate) use self::types::ApertureRect;
 pub(crate) use self::types::compute_aperture_rect;
+pub use self::{
+    session::ViewportSession,
+    types::{
+        DEFAULT_VIEWPORT_ID, FrameTiming, QualityLevel, RenderQuality, ShadowMode, camera_matrices,
+    },
+    upscale::{FsrMode, UpscalerMethod},
+    world_passes::{CharacterDecalDraw, ParticleCasters, WaterSmoke, WorldFrameInputs},
+};
 
 /// Core stateful native `wgpu` 3D renderer serving multiple independent [`ViewportSession`]s.
 pub struct NativeSceneEngine {
@@ -98,6 +98,8 @@ pub struct NativeSceneEngine {
     pub(super) default_weapons: HashMap<String, GpuCosmeticModel>,
     pub(super) cosmetics_cache: ActorCosmeticsCache,
     pub(super) async_cosmetics: AsyncCosmeticsLoader,
+    pub(crate) cosmetics_ready: bool,
+    pub(super) cosmetics_managed: bool,
     pub(super) sync_cosmetic_loads: bool,
     pub(super) fallback_actor_lighting: GpuMapLighting,
     pub(super) actor_frame_uniform_buf: wgpu::Buffer,
@@ -170,7 +172,14 @@ impl NativeSceneEngine {
         css_width: u32,
         css_height: u32,
         dt_sec: f32,
-    ) -> (wgpu::CommandEncoder, u32, u32, Instant, Instant, [Instant; 8]) {
+    ) -> (
+        wgpu::CommandEncoder,
+        u32,
+        u32,
+        Instant,
+        Instant,
+        [Instant; 8],
+    ) {
         self.encode_frame(viewport_id, css_width, css_height, dt_sec, false)
     }
 
@@ -181,8 +190,22 @@ impl NativeSceneEngine {
         css_height: u32,
         dt_sec: f32,
         live_present: bool,
-    ) -> (wgpu::CommandEncoder, u32, u32, Instant, Instant, [Instant; 8]) {
-        self.encode_world_frame(viewport_id, css_width, css_height, dt_sec, live_present, &WorldFrameInputs::default())
+    ) -> (
+        wgpu::CommandEncoder,
+        u32,
+        u32,
+        Instant,
+        Instant,
+        [Instant; 8],
+    ) {
+        self.encode_world_frame(
+            viewport_id,
+            css_width,
+            css_height,
+            dt_sec,
+            live_present,
+            &WorldFrameInputs::default(),
+        )
     }
 
     fn encode_world_frame(
@@ -193,11 +216,58 @@ impl NativeSceneEngine {
         dt_sec: f32,
         live_present: bool,
         world: &WorldFrameInputs<'_>,
-    ) -> (wgpu::CommandEncoder, u32, u32, Instant, Instant, [Instant; 8]) {
+    ) -> (
+        wgpu::CommandEncoder,
+        u32,
+        u32,
+        Instant,
+        Instant,
+        [Instant; 8],
+    ) {
         let t_frame_start = Instant::now();
-        let mut stage_marks = [t_frame_start; 8];
         let _ = self.ensure_viewport(viewport_id);
         self.refresh_replay_snapshot(viewport_id, t_frame_start, live_present);
+        if self.prime_flash_afterimage(viewport_id) {
+            // #50: The flash onset is drawn once, never shown, and only fills the afterimage.
+            let (encoder, ..) = self.encode_world_frame_body(
+                viewport_id,
+                css_width,
+                css_height,
+                0.0,
+                &WorldFrameInputs::default(),
+                Instant::now(),
+            );
+            self.gpu.queue.submit([encoder.finish()]);
+            self.resume_after_flash_prime(viewport_id);
+        }
+        self.encode_world_frame_body(
+            viewport_id,
+            css_width,
+            css_height,
+            dt_sec,
+            world,
+            t_frame_start,
+        )
+    }
+
+    /// Draws the snapshot already ingested for `viewport_id`; never samples the replay.
+    fn encode_world_frame_body(
+        &mut self,
+        viewport_id: &str,
+        css_width: u32,
+        css_height: u32,
+        dt_sec: f32,
+        world: &WorldFrameInputs<'_>,
+        t_frame_start: Instant,
+    ) -> (
+        wgpu::CommandEncoder,
+        u32,
+        u32,
+        Instant,
+        Instant,
+        [Instant; 8],
+    ) {
+        let mut stage_marks = [t_frame_start; 8];
 
         // ── 1. Step camera, compute render/output dimensions, aperture & mode ──
         let (output_w, output_h) = upscale::clamp_viewport_dims(css_width, css_height, 2);
@@ -222,7 +292,9 @@ impl NativeSceneEngine {
             }
 
             let (render_w, render_h) = session.quality.render_dims(output_w, output_h);
-            let samples = self.gpu.resolve_sample_count(session.quality.effective_msaa_samples());
+            let samples = self
+                .gpu
+                .resolve_sample_count(session.quality.effective_msaa_samples());
 
             let aperture = compute_aperture_rect(
                 session.camera.mode,
@@ -273,8 +345,11 @@ impl NativeSceneEngine {
         self.pipelines.ensure_variant(&self.gpu, samples);
         self.pipelines.ensure_variant(&self.gpu, 1);
 
-        // Drain up to 2 background-loaded cosmetics per frame (zero render-thread VPK stalls).
-        self.drain_ready_cosmetics(MAX_COSMETIC_UPLOADS_PER_FRAME);
+        // The host drains on worker notification. A headless engine without
+        // a command pump processes completed loads at its next explicit frame.
+        if !self.cosmetics_managed {
+            self.drain_ready_cosmetics(MAX_COSMETIC_UPLOADS_PER_FRAME);
+        }
 
         // Sync per-viewport offscreen targets, VFX sprite resources, 3D LUT, and viewmodel sky cube.
         self.sync_viewport_resources(viewport_id, render_w, render_h, output_w, output_h, samples);
@@ -314,36 +389,10 @@ impl NativeSceneEngine {
         let mut actors = self.prepare_actors_stage(viewport_id, &snapshot, camera_mode);
 
         stage_marks[3] = Instant::now();
-        // ── 4. Step Volumetric Smoke, Ground Fire, Combat FX & World Decals ──
-        let vfx = self.prepare_vfx_stage(
-            viewport_id,
-            &snapshot,
-            snapshot.tick,
-            &actors.player_muzzle_transforms,
-            &mut actors.emitted_mag_drops,
-            actors.is_new_events_window,
-            actors.round_changed,
-            actors.seeked_back,
-            elapsed_sec,
-            dt_sec,
-        );
-
-        stage_marks[4] = Instant::now();
-        // Stage 5: dynamic shadows (CSM + local atlas + smoke + point lights).
+        // ── 4. Prepare POV First-Person Viewmodel (1024px FP arms + 2048px FP weapon) ──
+        // Resolve this frame's attachments before sampling flashes and tracers.
         let lighting = self.extract_map_lighting();
-        self.prepare_shadows_stage(
-            viewport_id,
-            &cam_unjit,
-            &lighting,
-            quality,
-            clip_plane,
-            &actors.dynamic_casters,
-            &vfx,
-        );
-
-        stage_marks[5] = Instant::now();
-        // ── 6. Prepare POV First-Person Viewmodel (1024px FP arms + 2048px FP weapon) ──
-        let vm = self.prepare_viewmodel_stage(
+        let mut vm = self.prepare_viewmodel_stage(
             viewport_id,
             &snapshot,
             camera_mode,
@@ -353,6 +402,37 @@ impl NativeSceneEngine {
             &lighting,
             elapsed_sec,
             dt_sec,
+        );
+
+        stage_marks[4] = Instant::now();
+        // ── 5. Step Volumetric Smoke, Ground Fire, Combat FX & World Decals ──
+        let vfx = self.prepare_vfx_stage(
+            viewport_id,
+            &snapshot,
+            snapshot.tick,
+            &actors.player_muzzle_transforms,
+            &mut actors.emitted_mag_drops,
+            elapsed_sec,
+            dt_sec,
+        );
+
+        if is_pov && let Some(session) = self.sessions.get(viewport_id) {
+            vm.pov_overlay_state.screen.smoke_density = session
+                .smoke_system
+                .density_at_world(cam.eye)
+                .clamp(0.0, 1.0);
+        }
+
+        stage_marks[5] = Instant::now();
+        // Stage 6: dynamic shadows (CSM + local atlas + smoke + point lights).
+        self.prepare_shadows_stage(
+            viewport_id,
+            &cam_unjit,
+            &lighting,
+            quality,
+            clip_plane,
+            &actors.dynamic_casters,
+            &vfx,
         );
 
         stage_marks[6] = Instant::now();
@@ -373,7 +453,14 @@ impl NativeSceneEngine {
             elapsed_sec,
         );
         self.prepare_fire_heat_haze(viewport_id);
-        let run_depth_prepass = self.prepare_frame_sao(viewport_id, cam.proj, cam.view_proj, clip_plane, aperture, quality);
+        let run_depth_prepass = self.prepare_frame_sao(
+            viewport_id,
+            cam.proj,
+            cam.view_proj,
+            clip_plane,
+            aperture,
+            quality,
+        );
         let t_encode_start = Instant::now();
         stage_marks[7] = t_encode_start;
         let mut encoder = self
@@ -384,32 +471,34 @@ impl NativeSceneEngine {
             });
 
         {
-            let resolve_draws = |draws: &[types::QueuedCosmetic]| draws
-                .iter()
-                .filter_map(|q| {
-                    resolve_model_ref_parts(
-                        self.default_ct_agent.as_ref(),
-                        self.default_t_agent.as_ref(),
-                        &self.default_weapons,
-                        &self.cosmetics_cache,
-                        &q.model,
-                    )
-                    .map(|model| ShadowCosmeticDraw {
-                        model,
-                        base_slot: q.base_slot,
+            let resolve_draws = |draws: &[types::QueuedCosmetic]| {
+                draws
+                    .iter()
+                    .filter_map(|q| {
+                        resolve_model_ref_parts(
+                            self.default_ct_agent.as_ref(),
+                            self.default_t_agent.as_ref(),
+                            &self.default_weapons,
+                            &self.cosmetics_cache,
+                            &q.model,
+                        )
+                        .map(|model| ShadowCosmeticDraw {
+                            live_player_origin: q.live_player_origin,
+                            model,
+                            base_slot: q.base_slot,
+                        })
                     })
-                })
-                .collect::<Vec<_>>();
+                    .collect::<Vec<_>>()
+            };
             let shadow_cosmetic_draws = resolve_draws(&actors.queued_draws);
             let legs = resolve_draws(&actors.local_pov_legs);
 
             // Pass 0a: Dual-Cascade Sun CSM + 2x2 Local Shadow Atlas (borrows `self.shadows` mutably).
-            let actor_shadow_list = (!shadow_cosmetic_draws.is_empty()).then_some(
-                ShadowActorRenderList {
+            let actor_shadow_list =
+                (!shadow_cosmetic_draws.is_empty()).then_some(ShadowActorRenderList {
                     draws: &shadow_cosmetic_draws,
                     skin_bg: &self.actor_shadow_skin_bg,
-                },
-            );
+                });
             self.shadows
                 .render_map_shadows(&mut encoder, self.map.as_ref(), actor_shadow_list);
 
@@ -463,7 +552,14 @@ impl NativeSceneEngine {
             &vm.pov_overlay_state,
         );
         self.actor_prep.recycle(actors);
-        (encoder, output_w, output_h, t_frame_start, t_encode_start, stage_marks)
+        (
+            encoder,
+            output_w,
+            output_h,
+            t_frame_start,
+            t_encode_start,
+            stage_marks,
+        )
     }
 
     /// Convenience wrapper rendering the default viewport session.

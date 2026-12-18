@@ -1,5 +1,10 @@
 /** Typed Tauri IPC bridge to the offscreen native Rust Vulkan/DX12 wgpu 3D renderer. */
 
+import { Channel, isTauri } from '@tauri-apps/api/core';
+
+import type { FreeCameraKey } from './freeCamera';
+import type { CameraPreview } from '../../shared/desktop/generated/CameraPreview';
+import type { ReplayPose } from '../../shared/desktop/generated/ReplayPose';
 import { createSnapshotElisionTracker } from './scene3dView/snapshotElision';
 import type { Scene3DMode } from './types';
 
@@ -64,6 +69,7 @@ export interface NativeStickerState {
 
 export interface NativeCharmState {
   readonly charmId: number;
+  readonly stickerId?: number;
   readonly seed?: number;
   readonly offset?: readonly [number, number, number] | null;
 }
@@ -79,6 +85,12 @@ export interface NativeInventoryWeapon {
 }
 
 export interface NativePlayerState {
+  readonly pose?: {
+    readonly from: ReplayPose;
+    readonly to: ReplayPose | null;
+    readonly alpha: number;
+    readonly elapsed: number;
+  };
   readonly id: string;
   readonly team: string;
   readonly alive: boolean;
@@ -105,6 +117,9 @@ export interface NativePlayerState {
   readonly flashCaptureOnsetTick?: number | null;
   readonly leftHanded?: boolean;
   readonly viewmodelFov?: number | null;
+  readonly viewmodelOffset?: readonly [number, number, number] | null;
+  readonly weaponSwitchTick?: number | null;
+  readonly stridePhase?: number | null;
   readonly reloading?: boolean;
   readonly firing?: boolean;
   /** Rounds left in the active clip (`m_iClip1`); selects `reload_empty` / `shoot_empty`. */
@@ -173,15 +188,6 @@ export interface NativeBombState {
   readonly holderId?: string | null;
 }
 
-export interface NativeDroppedWeapon {
-  readonly id?: string | null;
-  readonly itemDef?: number | null;
-  readonly weapon?: string | null;
-  readonly position: readonly [number, number, number];
-  readonly angles?: readonly [number, number, number];
-  readonly paint?: NativePaintState | null;
-}
-
 export type NativeCombatEvent =
   | {
     readonly kind: 'fire';
@@ -206,6 +212,14 @@ export type NativeCombatEvent =
     readonly hitgroup?: number;
     readonly headshot?: boolean;
     readonly armorDamage?: number;
+    readonly hitPose?: {
+      readonly victimPosition: readonly [number, number, number];
+      readonly victimDuck: number;
+      readonly victimYaw: number;
+      readonly attackerPosition: readonly [number, number, number] | null;
+      readonly attackerDuck: number;
+      readonly attackerEyeZ: number | null;
+    } | null;
   }
   | {
     readonly kind: 'kill';
@@ -279,6 +293,7 @@ export interface NativeSceneFrameSnapshot {
   readonly showBomb: boolean;
   readonly cutaway: boolean;
   readonly cameraAspectRatio: number | null;
+  readonly shot?: ReplayShot | null;
   readonly cameraPose: NativeCameraSample | null;
   readonly cameraPath: readonly NativeCameraSample[];
   readonly players: readonly NativePlayerState[];
@@ -286,7 +301,6 @@ export interface NativeSceneFrameSnapshot {
   readonly tracers: readonly NativeTracerState[];
   readonly bomb: NativeBombState | null;
   readonly dynamicProps: readonly NativePropState[];
-  readonly droppedWeapons?: readonly NativeDroppedWeapon[];
   readonly events?: readonly NativeCombatEvent[];
   readonly roundDecalEvents?: readonly NativeCombatEvent[];
   /** Suffix for the current round, in tick order. Mutually exclusive with roundDecalEvents. */
@@ -312,11 +326,7 @@ export type ReplaySourceRef =
 export interface NativeReplaySupplements {
   readonly rounds?: readonly { readonly startTick: number; readonly endTick: number }[];
   readonly cameraSamples?: readonly NativeCameraSample[];
-  readonly droppedWeaponSchedules?: readonly {
-    readonly startTick: number;
-    readonly endTick: number;
-    readonly changes: readonly { readonly tick: number; readonly weapons: readonly NativeDroppedWeapon[] }[];
-  }[];
+
 }
 
 export interface NativeReplayLoadedInfo {
@@ -324,6 +334,12 @@ export interface NativeReplayLoadedInfo {
   readonly endTick: number;
   readonly tickRate: number;
   readonly frameCount: number;
+}
+
+export interface ReplayShot {
+  readonly pov: CameraPreview['pov'];
+  readonly startTick: number;
+  readonly fps: number;
 }
 
 export interface NativeReplayPlaybackControl {
@@ -338,13 +354,15 @@ export interface NativeReplayPlaybackControl {
     readonly layers?: number;
     readonly cutaway?: true;
     readonly cameraAspectRatio?: number;
+    readonly shot?: ReplayShot;
+    readonly livePose?: FreeCameraKey;
   };
 }
 
 export interface NativeScene3DApi {
   readonly available: boolean;
   readonly info: () => Promise<NativeRendererInfo>;
-  readonly createViewport: (viewportId: string) => Promise<void>;
+  readonly createViewport: (viewportId: string, onReady: () => void) => Promise<void>;
   readonly destroyViewport: (viewportId: string) => Promise<void>;
   readonly syncSurface?: (
     viewportId: string,
@@ -370,7 +388,7 @@ export interface NativeScene3DApi {
   readonly loadMap: (mapName: string) => Promise<number>;
   readonly unloadMap: () => Promise<void>;
   readonly loadReplay?: (viewportId: string, source: ReplaySourceRef, supplements: NativeReplaySupplements) => Promise<NativeReplayLoadedInfo>;
-  readonly setReplayControl?: (viewportId: string, control: NativeReplayPlaybackControl, width?: number, height?: number) => Promise<void>;
+  readonly setReplayControl?: (viewportId: string, control: NativeReplayPlaybackControl, width?: number, height?: number) => Promise<FreeCameraKey | null>;
   readonly unloadReplay?: (viewportId: string) => Promise<void>;
   readonly cameraInput: (viewportId: string, input: NativeCameraInput) => Promise<void>;
   readonly setQuality: (viewportId: string, quality: NativeRenderQuality) => Promise<void>;
@@ -382,7 +400,8 @@ interface TauriInternals {
 }
 
 function getTauriInternals(): TauriInternals | null {
-  if (typeof window === 'undefined') return null;
+  // The browser dev bridge also installs invoke, but has no native renderer.
+  if (typeof window === 'undefined' || !isTauri()) return null;
   const internals = (window as unknown as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
   return typeof internals?.invoke === 'function' ? internals : null;
 }
@@ -438,9 +457,10 @@ export function getNativeScene3DApi(): NativeScene3DApi {
   const api: NativeScene3DApi = {
     available: true,
     info: () => tauri.invoke<NativeRendererInfo>('scene3d_info'),
-    createViewport: (viewportId) => {
+    createViewport: (viewportId, onReady) => {
       tracker.resetViewport(viewportId);
-      return tauri.invoke<void>('scene3d_create_viewport', { viewportId });
+      const onModelsReady = new Channel<void>(onReady);
+      return tauri.invoke<void>('scene3d_create_viewport', { viewportId, onModelsReady });
     },
     destroyViewport: (viewportId) => {
       tracker.resetViewport(viewportId);
@@ -471,7 +491,7 @@ export function getNativeScene3DApi(): NativeScene3DApi {
     loadReplay: (viewportId, source, supplements) =>
       tauri.invoke<NativeReplayLoadedInfo>('scene3d_load_replay', { viewportId, source, supplements }),
     setReplayControl: (viewportId, control, width, height) =>
-      tauri.invoke<void>('scene3d_set_replay_control', { viewportId, control, width, height }),
+      tauri.invoke<FreeCameraKey | null>('scene3d_set_replay_control', { viewportId, control, width, height }),
     unloadReplay: (viewportId) => tauri.invoke<void>('scene3d_unload_replay', { viewportId }),
     cameraInput: (viewportId, input) => tauri.invoke<void>('scene3d_camera_input', { viewportId, input }),
     setQuality: (viewportId, quality) => tauri.invoke<void>('scene3d_set_quality', { viewportId, quality }),

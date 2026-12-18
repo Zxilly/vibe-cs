@@ -97,7 +97,7 @@ function createFakeAudioContext() {
     triggerEnded: () => void;
   }> = [];
   const gainNodes: Array<{ value: number; disconnected: boolean }> = [];
-  const panners: Array<{ pan: number }> = [];
+  const panners: Array<{ pan: number; disconnected: boolean }> = [];
 
   const makeParam = (initial = 0) => {
     const param = {
@@ -122,6 +122,9 @@ function createFakeAudioContext() {
   const resume = vi.fn(async () => {
     state = 'running';
   });
+  const close = vi.fn(async () => {
+    state = 'closed';
+  });
 
   const context: DemoAudioContextLike = {
     get currentTime() {
@@ -133,6 +136,7 @@ function createFakeAudioContext() {
     },
     destination: {} as AudioNode,
     resume,
+    close,
     createGain: () => {
       const param = makeParam(1);
       const record = { value: 1, disconnected: false };
@@ -233,7 +237,7 @@ function createFakeAudioContext() {
       } as unknown as AudioBufferSourceNode;
     },
     createStereoPanner: () => {
-      const panRecord = { pan: 0 };
+      const panRecord = { pan: 0, disconnected: false };
       panners.push(panRecord);
       return {
         pan: {
@@ -245,7 +249,9 @@ function createFakeAudioContext() {
           },
         },
         connect: vi.fn((dest: AudioNode) => dest),
-        disconnect: vi.fn(),
+        disconnect: vi.fn(() => {
+          panRecord.disconnected = true;
+        }),
       } as unknown as StereoPannerNode;
     },
   };
@@ -259,6 +265,7 @@ function createFakeAudioContext() {
     gainNodes,
     panners,
     resume,
+    close,
   };
 }
 
@@ -335,10 +342,11 @@ describe('DemoEventAudioEngine', () => {
     engine.sync({ timelineTimeSeconds: 3.02, playing: true, playbackRate: 1, masterGain: 0.8, masterMuted: false, cues });
     expect(fake.startedSources).toHaveLength(2);
 
-    // Pause immediately stops and disconnects all active voices (zero stuck oscillators).
+    // Pause immediately stops and disconnects all active voices + panners (zero stuck oscillators).
     engine.sync({ timelineTimeSeconds: 3.05, playing: false, playbackRate: 1, masterGain: 0.8, masterMuted: false, cues });
     expect(engine.activeVoiceCount).toBe(0);
     expect(fake.startedSources.every((source) => source.stoppedAt !== null && source.disconnected)).toBe(true);
+    expect(fake.panners[0]?.disconnected).toBe(true);
 
     // Play at 2x speed near c3 (headshot -> 2 oscillators); offset scales by 1/playbackRate.
     fake.advanceTime(1);
@@ -367,6 +375,7 @@ describe('DemoEventAudioEngine', () => {
 
     engine.dispose();
     expect(engine.activeVoiceCount).toBe(0);
+    expect(fake.close).toHaveBeenCalledTimes(1);
   });
 });
 

@@ -33,6 +33,7 @@ export interface DemoAudioContextLike {
   readonly state: AudioContextState;
   readonly destination: AudioNode;
   resume(): Promise<void>;
+  close?: () => Promise<void>;
   createGain(): GainNode;
   createOscillator(): OscillatorNode;
   createBiquadFilter(): BiquadFilterNode;
@@ -258,7 +259,13 @@ export class DemoEventAudioEngine {
     this.masterGainNode?.disconnect();
     this.masterGainNode = null;
     this.noiseBuffer = null;
+    const context = this.context;
     this.context = null;
+    if (context !== null && typeof context.close === 'function') {
+      void context.close().catch(() => {
+        // Ignore close errors on already-closed contexts.
+      });
+    }
   }
 
   private ensureContext(initialMasterGain: number): DemoAudioContextLike | null {
@@ -303,7 +310,10 @@ export class DemoEventAudioEngine {
     return buffer;
   }
 
-  private createCueBus(context: DemoAudioContextLike, cue: DemoAudioCue): AudioNode {
+  private createCueBus(
+    context: DemoAudioContextLike,
+    cue: DemoAudioCue,
+  ): { readonly input: GainNode; readonly nodes: readonly AudioNode[] } {
     const master = this.masterGainNode ?? context.destination;
     const cueGain = context.createGain();
     cueGain.gain.value = Math.min(2, Math.max(0, cue.gain));
@@ -312,10 +322,10 @@ export class DemoEventAudioEngine {
       panner.pan.value = Math.min(1, Math.max(-1, cue.pan));
       cueGain.connect(panner);
       panner.connect(master);
-    } else {
-      cueGain.connect(master);
+      return { input: cueGain, nodes: [cueGain, panner] };
     }
-    return cueGain;
+    cueGain.connect(master);
+    return { input: cueGain, nodes: [cueGain] };
   }
 
   private triggerCue(
@@ -335,13 +345,13 @@ export class DemoEventAudioEngine {
     const bus = this.createCueBus(context, cue);
 
     if (cue.kind === 'shot') {
-      this.spawnShotVoice(context, bus, startTime, timeScale);
+      this.spawnShotVoice(context, bus.input, bus.nodes, startTime, timeScale);
     } else if (cue.kind === 'headshot') {
-      this.spawnHeadshotVoice(context, bus, startTime, timeScale);
+      this.spawnHeadshotVoice(context, bus.input, bus.nodes, startTime, timeScale);
     } else if (cue.kind === 'kill') {
-      this.spawnKillVoice(context, bus, startTime, timeScale);
+      this.spawnKillVoice(context, bus.input, bus.nodes, startTime, timeScale);
     } else {
-      this.spawnDeathVoice(context, bus, startTime, timeScale);
+      this.spawnDeathVoice(context, bus.input, bus.nodes, startTime, timeScale);
     }
   }
 
@@ -398,7 +408,8 @@ export class DemoEventAudioEngine {
 
   private spawnShotVoice(
     context: DemoAudioContextLike,
-    bus: AudioNode,
+    busInput: AudioNode,
+    busNodes: readonly AudioNode[],
     startTime: number,
     timeScale: number,
   ): void {
@@ -417,7 +428,7 @@ export class DemoEventAudioEngine {
     noiseGain.gain.exponentialRampToValueAtTime(0.001, stopTime);
     noise.connect(filter);
     filter.connect(noiseGain);
-    noiseGain.connect(bus);
+    noiseGain.connect(busInput);
 
     // Subtle low-end punch transient.
     const body = context.createOscillator();
@@ -428,11 +439,11 @@ export class DemoEventAudioEngine {
     bodyGain.gain.setValueAtTime(0.22, startTime);
     bodyGain.gain.exponentialRampToValueAtTime(0.001, stopTime);
     body.connect(bodyGain);
-    bodyGain.connect(bus);
+    bodyGain.connect(busInput);
 
     this.registerVoice(
       [noise, body],
-      [noise, filter, noiseGain, body, bodyGain, bus],
+      [noise, filter, noiseGain, body, bodyGain, ...busNodes],
       [noiseGain, bodyGain],
     );
     noise.start(startTime);
@@ -443,7 +454,8 @@ export class DemoEventAudioEngine {
 
   private spawnKillVoice(
     context: DemoAudioContextLike,
-    bus: AudioNode,
+    busInput: AudioNode,
+    busNodes: readonly AudioNode[],
     startTime: number,
     timeScale: number,
   ): void {
@@ -460,16 +472,17 @@ export class DemoEventAudioEngine {
     chimeGain.gain.linearRampToValueAtTime(0.32, startTime + 0.008 * timeScale);
     chimeGain.gain.exponentialRampToValueAtTime(0.001, stopTime);
     chime.connect(chimeGain);
-    chimeGain.connect(bus);
+    chimeGain.connect(busInput);
 
-    this.registerVoice([chime], [chime, chimeGain, bus], [chimeGain]);
+    this.registerVoice([chime], [chime, chimeGain, ...busNodes], [chimeGain]);
     chime.start(startTime);
     chime.stop(stopTime);
   }
 
   private spawnHeadshotVoice(
     context: DemoAudioContextLike,
-    bus: AudioNode,
+    busInput: AudioNode,
+    busNodes: readonly AudioNode[],
     startTime: number,
     timeScale: number,
   ): void {
@@ -485,7 +498,7 @@ export class DemoEventAudioEngine {
     primaryGain.gain.setValueAtTime(0.34, startTime);
     primaryGain.gain.exponentialRampToValueAtTime(0.001, stopTime);
     primary.connect(primaryGain);
-    primaryGain.connect(bus);
+    primaryGain.connect(busInput);
 
     const overtone = context.createOscillator();
     overtone.type = 'triangle';
@@ -494,11 +507,11 @@ export class DemoEventAudioEngine {
     overtoneGain.gain.setValueAtTime(0.20, startTime);
     overtoneGain.gain.exponentialRampToValueAtTime(0.001, startTime + 0.095 * timeScale);
     overtone.connect(overtoneGain);
-    overtoneGain.connect(bus);
+    overtoneGain.connect(busInput);
 
     this.registerVoice(
       [primary, overtone],
-      [primary, primaryGain, overtone, overtoneGain, bus],
+      [primary, primaryGain, overtone, overtoneGain, ...busNodes],
       [primaryGain, overtoneGain],
     );
     primary.start(startTime);
@@ -509,7 +522,8 @@ export class DemoEventAudioEngine {
 
   private spawnDeathVoice(
     context: DemoAudioContextLike,
-    bus: AudioNode,
+    busInput: AudioNode,
+    busNodes: readonly AudioNode[],
     startTime: number,
     timeScale: number,
   ): void {
@@ -528,9 +542,9 @@ export class DemoEventAudioEngine {
     thudGain.gain.exponentialRampToValueAtTime(0.001, stopTime);
     thud.connect(filter);
     filter.connect(thudGain);
-    thudGain.connect(bus);
+    thudGain.connect(busInput);
 
-    this.registerVoice([thud], [thud, filter, thudGain, bus], [thudGain]);
+    this.registerVoice([thud], [thud, filter, thudGain, ...busNodes], [thudGain]);
     thud.start(startTime);
     thud.stop(stopTime);
   }

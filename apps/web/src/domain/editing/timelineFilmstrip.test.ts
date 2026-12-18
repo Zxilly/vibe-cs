@@ -280,4 +280,50 @@ describe('FilmstripBitmapCache & Canvas 2D renderer', () => {
     const fp2 = demoFilmstripCameraFingerprint(captureIntent({ camera_style: 'free' }));
     expect(fp1).not.toBe(fp2);
   });
+
+  it('does not let a late-settling aborted load evict or drop a newer re-request for the same key', async () => {
+    const cache = new FilmstripBitmapCache(4);
+    let rejectFirst!: (reason?: unknown) => void;
+    let resolveSecond!: (surface: FilmstripFrameSurface) => void;
+    let secondSignal: AbortSignal | undefined;
+
+    const firstUnsub = cache.request({
+      key: 'race-key',
+      groupKey: 'g1',
+      load: () => new Promise<FilmstripFrameSurface>((_resolve, reject) => {
+        rejectFirst = reject;
+      }),
+    }, () => {});
+
+    // Unsubscribe and abort flight1 before its promise settles.
+    firstUnsub();
+
+    const onReadySecond = vi.fn();
+    const secondSurface = fakeBitmap().bitmap;
+    const secondUnsub = cache.request({
+      key: 'race-key',
+      groupKey: 'g1',
+      load: (signal) => {
+        secondSignal = signal;
+        return new Promise<FilmstripFrameSurface>((resolve) => {
+          resolveSecond = resolve;
+        });
+      },
+    }, onReadySecond);
+
+    // Late rejection of flight1 must not evict flight2 or record a failure cooldown.
+    rejectFirst(new DOMException('Aborted', 'AbortError'));
+    await Promise.resolve();
+    await Promise.resolve();
+
+    // flight2 must still complete, cache its surface, and invoke onReadySecond.
+    resolveSecond(secondSurface);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onReadySecond).toHaveBeenCalledTimes(1);
+    expect(cache.get('race-key')).toBe(secondSurface);
+    expect(secondSignal?.aborted).toBe(false);
+    secondUnsub();
+  });
 });

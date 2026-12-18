@@ -291,6 +291,7 @@ function useDemoEventPreviewAudio({
 }) {
   const loadedRef = useRef<LoadedDemoAudioModule | null>(null);
   const loadingRef = useRef(false);
+  const unmountedRef = useRef(false);
   const cuesRef = useRef<{
     project: Project;
     demoEvents: Readonly<Record<string, DemoTimelineEvents | undefined>>;
@@ -352,6 +353,7 @@ function useDemoEventPreviewAudio({
     loadingRef.current = true;
     void import('./demoEventAudio').then((module) => {
       loadingRef.current = false;
+      if (unmountedRef.current) return;
       const loaded: LoadedDemoAudioModule = {
         engine: new module.DemoEventAudioEngine(),
         collectCues: module.collectUnrecordedDemoAudioCues,
@@ -363,9 +365,13 @@ function useDemoEventPreviewAudio({
     });
   }, [demoEvents, enabled, masterGain, masterMuted, playbackRate, playing, project, timelineTimeSeconds]);
 
-  useEffect(() => () => {
-    loadedRef.current?.engine.dispose();
-    loadedRef.current = null;
-    cuesRef.current = null;
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      loadedRef.current?.engine.dispose();
+      loadedRef.current = null;
+      cuesRef.current = null;
+    };
   }, []);
 }

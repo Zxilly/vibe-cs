@@ -196,34 +196,38 @@ export class FilmstripBitmapCache {
     if (flight === undefined) {
       const controller = new AbortController();
       const listeners = new Set<() => void>();
-      flight = { controller, listeners };
-      this.inFlight.set(tile.key, flight);
+      const currentFlight: InFlightEntry = { controller, listeners };
+      flight = currentFlight;
+      this.inFlight.set(tile.key, currentFlight);
       void tile.load(controller.signal).then(
         (surface) => {
-          const active = this.inFlight.get(tile.key);
-          this.inFlight.delete(tile.key);
+          const isCurrent = this.inFlight.get(tile.key) === currentFlight;
+          if (isCurrent) this.inFlight.delete(tile.key);
           if (controller.signal.aborted) {
             closeSurface(surface);
             return;
           }
           this.set(tile.key, tile.groupKey, surface);
-          if (active !== undefined) {
-            for (const listener of active.listeners) listener();
-          }
+          for (const listener of currentFlight.listeners) listener();
         },
         () => {
-          this.inFlight.delete(tile.key);
-          if (!controller.signal.aborted) {
+          const isCurrent = this.inFlight.get(tile.key) === currentFlight;
+          if (isCurrent) this.inFlight.delete(tile.key);
+          if (!controller.signal.aborted && isCurrent) {
             this.failedUntil.set(tile.key, Date.now() + FAILURE_COOLDOWN_MS);
           }
         },
       );
     }
 
-    flight.listeners.add(onReady);
+    const subscribedFlight = flight;
+    subscribedFlight.listeners.add(onReady);
     return () => {
       const active = this.inFlight.get(tile.key);
-      if (active === undefined) return;
+      if (active !== subscribedFlight) {
+        subscribedFlight.listeners.delete(onReady);
+        return;
+      }
       active.listeners.delete(onReady);
       if (active.listeners.size === 0) {
         this.inFlight.delete(tile.key);

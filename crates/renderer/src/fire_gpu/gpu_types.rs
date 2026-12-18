@@ -176,12 +176,11 @@ pub(super) fn create_fallback_views(
             depth_or_array_layers: 1,
         },
     );
-    let fallback_smoke_atlas_3d_view = fallback_smoke_atlas_tex.create_view(
-        &wgpu::TextureViewDescriptor {
+    let fallback_smoke_atlas_3d_view =
+        fallback_smoke_atlas_tex.create_view(&wgpu::TextureViewDescriptor {
             dimension: Some(wgpu::TextureViewDimension::D3),
             ..Default::default()
-        },
-    );
+        });
 
     (
         fallback_depth_view,

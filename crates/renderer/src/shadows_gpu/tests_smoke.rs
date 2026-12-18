@@ -2,10 +2,9 @@ use glam::Vec3;
 use vibe_cs_source_assets::NativeSunShadow;
 
 use super::{
-    LOCAL_SHADOW_ATLAS_SIZE, MAX_SMOKE_SHADOW_CASTERS, SHADOW_SAMPLE_WGSL,
-    SMOKE_SHADOW_TILE_BYTES, SUN_CASCADE_0_SIZE, ShadowFrameInput, ShadowSmokeSphere,
-    ShadowSmokeVoxelCaster, ShadowSystem, create_shadow_sample_bgl, project_smoke_voxels_to_tile,
-    tests::readback_depth_slice,
+    LOCAL_SHADOW_ATLAS_SIZE, MAX_SMOKE_SHADOW_CASTERS, SHADOW_SAMPLE_WGSL, SMOKE_SHADOW_TILE_BYTES,
+    SUN_CASCADE_0_SIZE, ShadowFrameInput, ShadowSmokeSphere, ShadowSmokeVoxelCaster, ShadowSystem,
+    create_shadow_sample_bgl, project_smoke_voxels_to_tile, tests::readback_depth_slice,
 };
 use crate::{
     actor_cosmetics_gpu::ActorPbrPipelines,
@@ -73,15 +72,9 @@ fn voxel_smoke_sun_shadow_16_casters_cavity_carve_and_single_occlusion_verify() 
 
     // 1. Verify CPU 48x48x2ch voxel projection produces dense center weight & valid depth,
     //    and that an HE SmokeBlastHole punches a transparent cavity through the center!
-    let (proj_solid, tile_solid) = project_smoke_voxels_to_tile(
-        origin_src,
-        &sphere_runs,
-        &sphere_runs,
-        sun_dir,
-        &[],
-        &[],
-    )
-    .expect("solid voxel tile");
+    let (proj_solid, tile_solid) =
+        project_smoke_voxels_to_tile(origin_src, &sphere_runs, &sphere_runs, sun_dir, &[], &[])
+            .expect("solid voxel tile");
     assert_eq!(tile_solid.len(), SMOKE_SHADOW_TILE_BYTES);
     let center_px = 2 * (24 + 48 * 24);
     assert!(
@@ -158,14 +151,8 @@ fn voxel_smoke_sun_shadow_16_casters_cavity_carve_and_single_occlusion_verify() 
     rig.set_orbit_target(Vec3::new(0.0, 20.0, 0.0), 0.0, 0.4, 120.0, false);
     let cam = rig.matrices(16.0 / 9.0);
 
-    let uploaded = shadows.update_smoke_voxel_casters(
-        &gpu.queue,
-        sun_dir,
-        Some(&cam),
-        &casters,
-        &[],
-        &[],
-    );
+    let uploaded =
+        shadows.update_smoke_voxel_casters(&gpu.queue, sun_dir, Some(&cam), &casters, &[], &[]);
     assert_eq!(uploaded, MAX_SMOKE_SHADOW_CASTERS);
     assert_eq!(shadows.active_smoke_voxel_count(), 16);
     assert_eq!(shadows.uniforms().smoke_shadow_u[3], 16.0);

@@ -31,8 +31,14 @@ pub(super) const OMNI_FACE_TILE_COUNT: usize = MAX_OMNI_SHADOW_CASTERS * OMNI_FA
 const _: () = assert!(MAX_LOCAL_SHADOW_SLOTS + OMNI_FACE_TILE_COUNT <= LOCAL_ATLAS_TILE_COUNT);
 
 /// Face forward axes in renderer (Y-up) world space; order matches `omni_shadow_face_index` in WGSL.
-pub(super) const OMNI_FACE_DIRS: [Vec3; OMNI_FACE_COUNT] =
-    [Vec3::X, Vec3::NEG_X, Vec3::Y, Vec3::NEG_Y, Vec3::Z, Vec3::NEG_Z];
+pub(super) const OMNI_FACE_DIRS: [Vec3; OMNI_FACE_COUNT] = [
+    Vec3::X,
+    Vec3::NEG_X,
+    Vec3::Y,
+    Vec3::NEG_Y,
+    Vec3::Z,
+    Vec3::NEG_Z,
+];
 const OMNI_FACE_UPS: [Vec3; OMNI_FACE_COUNT] =
     [Vec3::Y, Vec3::Y, Vec3::NEG_Z, Vec3::Z, Vec3::Y, Vec3::Y];
 

@@ -183,8 +183,7 @@ pub(super) fn resolve_player_action_and_flinch(
         let respawned = player.alive && !prev_alive;
         let entity_changed =
             entity_now.is_some() && prev_entity.is_some() && prev_entity != entity_now;
-        switched =
-            player.alive && item_now.is_some() && (prev_item != item_now || entity_changed);
+        switched = player.alive && item_now.is_some() && (prev_item != item_now || entity_changed);
         // Protect an active grenade throw follow-through (`< 0.28s`) from being immediately
         // clobbered by the auto-switch `Deploy` onto the primary weapon.
         let active_throw_follow_through = matches!(
@@ -458,7 +457,15 @@ mod tests {
 
         let gpu = GpuContext::new(None).expect("headless GPU");
         let pipelines = PipelineSet::new(&gpu);
-        let mut session = ViewportSession::new(&gpu, &pipelines, wgpu::TextureFormat::Rgba8UnormSrgb, None, 0, None, 0);
+        let mut session = ViewportSession::new(
+            &gpu,
+            &pipelines,
+            wgpu::TextureFormat::Rgba8UnormSrgb,
+            None,
+            0,
+            None,
+            0,
+        );
         let mut player = RenderPlayerState {
             id: "p1".to_owned(),
             alive: true,
@@ -473,11 +480,17 @@ mod tests {
         // Release pin on next tick -> transitions to underhand GrenadeThrow.
         player.pin_pulled = false;
         let (a2, _) = resolve_player_action_and_flinch(&mut session, &player, 102.0, 64.0);
-        assert_eq!(a2.unwrap().kind, WeaponActionKind::GrenadeThrow { underhand: true });
+        assert_eq!(
+            a2.unwrap().kind,
+            WeaponActionKind::GrenadeThrow { underhand: true }
+        );
 
         // Auto-switch to AK-47 2 ticks later (< 0.28s) must NOT clobber the active throw with Deploy.
         player.weapon_item_def = Some(7);
         let (a3, _) = resolve_player_action_and_flinch(&mut session, &player, 104.0, 64.0);
-        assert_eq!(a3.unwrap().kind, WeaponActionKind::GrenadeThrow { underhand: true });
+        assert_eq!(
+            a3.unwrap().kind,
+            WeaponActionKind::GrenadeThrow { underhand: true }
+        );
     }
 }

@@ -156,8 +156,16 @@ pub(crate) fn upload_native_texture_2d(
         let bh = mip.height.div_ceil(block_dim);
         let bpr = bw * bytes_per_block;
         let exp_bytes = (bpr * bh) as usize;
-        let copy_w = if block_dim > 1 { bw * block_dim } else { mip.width };
-        let copy_h = if block_dim > 1 { bh * block_dim } else { mip.height };
+        let copy_w = if block_dim > 1 {
+            bw * block_dim
+        } else {
+            mip.width
+        };
+        let copy_h = if block_dim > 1 {
+            bh * block_dim
+        } else {
+            mip.height
+        };
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
                 texture: &tex,

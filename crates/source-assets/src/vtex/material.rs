@@ -3,8 +3,8 @@ use std::ops::Range;
 use crate::{Kv3Value, Resource, Result, SourceAssetError, decode_kv3};
 
 use super::{
-    FLAG_LINEAR_API_TEXTURE, FLAG_YCOCG_DXT5, Shape, TextureMetadata, TextureUse, VtexDecodeLimits, VtexEncoding, VtexMip,
-    VtexMipChain,
+    FLAG_LINEAR_API_TEXTURE, FLAG_YCOCG_DXT5, Shape, TextureMetadata, TextureUse, VtexDecodeLimits,
+    VtexEncoding, VtexMip, VtexMipChain,
     archive::{texture_prefix, whole},
     browser::decode_material_pixels,
     header::{
@@ -166,7 +166,12 @@ pub(super) fn ycocg_to_rgb(rgba: &mut [u8]) {
         // Clamped to 0..=255 first, so the cast is exact.
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         let channel = |value: f32| value.round().clamp(0.0, 255.0) as u8;
-        *pixel = [channel(y + co - cg), channel(y + cg), channel(y - co - cg), 255];
+        *pixel = [
+            channel(y + co - cg),
+            channel(y + cg),
+            channel(y - co - cg),
+            255,
+        ];
     }
 }
 

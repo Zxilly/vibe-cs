@@ -131,7 +131,11 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
     let (w, h) = (64u32, 64u32);
     let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("ambient-particles-test-hdr"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -142,7 +146,11 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
     });
     let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("ambient-particles-test-depth"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -192,12 +200,21 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
     gpu.queue.submit(Some(enc.finish()));
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     let val_err = crate::gpu::pollster_block_on(scope.pop());
-    assert!(val_err.is_none(), "ambient particle Vulkan validation error: {val_err:?}");
+    assert!(
+        val_err.is_none(),
+        "ambient particle Vulkan validation error: {val_err:?}"
+    );
 
     // 2. Verify flow-water `csgo_water` material uniform packing & WGSL constants.
     let flow_shader = include_str!("../shaders/map_full.wgsl");
-    assert!(flow_shader.contains("0.02231119"), "missing WATER_CONFIG.flow reflectionNormalMix");
-    assert!(flow_shader.contains("0.9949874"), "missing WATER_CONFIG.flow reflectionRoughness");
+    assert!(
+        flow_shader.contains("0.02231119"),
+        "missing WATER_CONFIG.flow reflectionNormalMix"
+    );
+    assert!(
+        flow_shader.contains("0.9949874"),
+        "missing WATER_CONFIG.flow reflectionRoughness"
+    );
     assert!(flow_shader.contains("water_depth - 0.05") && flow_shader.contains("* 20.0"));
     assert!(flow_shader.contains("water_depth * 3.5"));
 
@@ -392,7 +409,11 @@ fn ambient_particles_and_flow_water_compile_and_draw_on_vulkan() {
         &mut HashMap::new(),
         &mut HashMap::new(),
     );
-    assert_ne!(gpu_flow.uniforms.flags[0] & 128, 0, "is_flow flag bit 7 must be set");
+    assert_ne!(
+        gpu_flow.uniforms.flags[0] & 128,
+        0,
+        "is_flow flag bit 7 must be set"
+    );
     assert!((gpu_flow.uniforms.water_decay[0] - 0.35).abs() < 1e-6);
     assert!((gpu_flow.uniforms.water_waves0[1] - 48.0).abs() < 1e-6);
     assert!((gpu_flow.uniforms.water_ssr[3] - 16.0).abs() < 1e-6);

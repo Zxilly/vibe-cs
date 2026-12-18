@@ -77,8 +77,8 @@ impl NativeViewportSurface {
         let hwnd = NonZeroIsize::new(raw_hwnd)
             .ok_or_else(|| "cannot attach surface to null HWND".to_owned())?;
         let mut win_handle = Win32WindowHandle::new(hwnd);
-        win_handle.hinstance = crate::win32_surface::current_module_hinstance()
-            .and_then(NonZeroIsize::new);
+        win_handle.hinstance =
+            crate::win32_surface::current_module_hinstance().and_then(NonZeroIsize::new);
         let target = wgpu::SurfaceTargetUnsafe::RawHandle {
             raw_display_handle: Some(RawDisplayHandle::Windows(WindowsDisplayHandle::new())),
             raw_window_handle: RawWindowHandle::Win32(win_handle),
@@ -97,7 +97,9 @@ impl NativeViewportSurface {
             .formats
             .iter()
             .copied()
-            .find(|f| *f == wgpu::TextureFormat::Bgra8Unorm || *f == wgpu::TextureFormat::Rgba8Unorm)
+            .find(|f| {
+                *f == wgpu::TextureFormat::Bgra8Unorm || *f == wgpu::TextureFormat::Rgba8Unorm
+            })
             .unwrap_or(caps.formats[0]);
         let present_mode = if caps.present_modes.contains(&wgpu::PresentMode::Mailbox) {
             wgpu::PresentMode::Mailbox
@@ -261,7 +263,9 @@ impl NativeViewportSurface {
                     | wgpu::CurrentSurfaceTexture::Suboptimal(tex) => tex,
                     other => {
                         queue.submit(Some(encoder.finish()));
-                        return Err(format!("swapchain acquire failed after reconfigure: {other:?}"));
+                        return Err(format!(
+                            "swapchain acquire failed after reconfigure: {other:?}"
+                        ));
                     }
                 }
             }
@@ -371,7 +375,9 @@ impl super::NativeSceneEngine {
             .get(viewport_id)
             .is_none_or(|s| s.surface.is_none())
         {
-            return Err(format!("viewport '{viewport_id}' has no attached native surface"));
+            return Err(format!(
+                "viewport '{viewport_id}' has no attached native surface"
+            ));
         }
         let (encoder, output_w, output_h, t_frame_start, t_encode_start, stage_marks) =
             self.encode_frame(viewport_id, css_width, css_height, dt_sec, true);
@@ -414,7 +420,9 @@ impl super::NativeSceneEngine {
             output_h,
         )?;
         let t_presented = std::time::Instant::now();
-        let ms = |a: std::time::Instant, b: std::time::Instant| b.duration_since(a).as_secs_f64() * 1000.0;
+        let ms = |a: std::time::Instant, b: std::time::Instant| {
+            b.duration_since(a).as_secs_f64() * 1000.0
+        };
         self.last_frame_timing = super::types::FrameTiming {
             cpu_prep_ms: ms(t_frame_start, t_encode_start),
             cpu_encode_ms: ms(t_encode_start, t_presented),

@@ -131,7 +131,10 @@ fn include_batch_for_mode(
             // write their own depth in the (depth-writing) A2C colour pipelines instead.
             !overlay
                 && is_opaque_or_cutout_bucket(bucket)
-                && !matches!(bucket, ExtendedDrawBucket::CutoutA2CFront | ExtendedDrawBucket::CutoutA2CDouble)
+                && !matches!(
+                    bucket,
+                    ExtendedDrawBucket::CutoutA2CFront | ExtendedDrawBucket::CutoutA2CDouble
+                )
         }
         BatchFilter::OpaqueAndCutout | BatchFilter::OpaqueAndCutoutPrepassed => {
             is_opaque_or_cutout_bucket(bucket)
@@ -179,7 +182,10 @@ fn draw_batch_list_with_overlay_mode<'a>(
             continue;
         }
 
-        let pipeline_key = (bucket, batch.overlay && filter != BatchFilter::OpaqueDepthPrepass);
+        let pipeline_key = (
+            bucket,
+            batch.overlay && filter != BatchFilter::OpaqueDepthPrepass,
+        );
         if current_pipeline != Some(pipeline_key) {
             let prepassed = filter == BatchFilter::OpaqueAndCutoutPrepassed;
             let pipeline = if filter == BatchFilter::OpaqueDepthPrepass {
@@ -190,7 +196,9 @@ fn draw_batch_list_with_overlay_mode<'a>(
                     ExtendedDrawBucket::Standard(DrawBucket::OpaqueDouble) => {
                         &pipelines.depth_prepass_double
                     }
-                    ExtendedDrawBucket::Standard(DrawBucket::CutoutFront) => &pipelines.depth_prepass_cutout_front,
+                    ExtendedDrawBucket::Standard(DrawBucket::CutoutFront) => {
+                        &pipelines.depth_prepass_cutout_front
+                    }
                     _ => &pipelines.depth_prepass_cutout_double,
                 }
             } else {
@@ -217,14 +225,28 @@ fn draw_batch_list_with_overlay_mode<'a>(
                     ExtendedDrawBucket::Standard(DrawBucket::CutoutDouble) => {
                         (&pipelines.cutout_double, &pipelines.overlay.cutout_double)
                     }
-                    ExtendedDrawBucket::CutoutA2CFront => (&pipelines.cutout_a2c_front, &pipelines.overlay.cutout_a2c_front),
-                    ExtendedDrawBucket::CutoutA2CDouble => (&pipelines.cutout_a2c_double, &pipelines.overlay.cutout_a2c_double),
+                    ExtendedDrawBucket::CutoutA2CFront => (
+                        &pipelines.cutout_a2c_front,
+                        &pipelines.overlay.cutout_a2c_front,
+                    ),
+                    ExtendedDrawBucket::CutoutA2CDouble => (
+                        &pipelines.cutout_a2c_double,
+                        &pipelines.overlay.cutout_a2c_double,
+                    ),
                     ExtendedDrawBucket::Water => (&pipelines.water, &pipelines.overlay.water),
                     ExtendedDrawBucket::Glass => (&pipelines.glass, &pipelines.overlay.glass),
-                    ExtendedDrawBucket::Standard(DrawBucket::Blend) => (&pipelines.blend, &pipelines.overlay.blend),
-                    ExtendedDrawBucket::Standard(DrawBucket::Additive) => (&pipelines.additive, &pipelines.overlay.additive),
-                    ExtendedDrawBucket::Standard(DrawBucket::Multiply) => (&pipelines.multiply, &pipelines.overlay.multiply),
-                    ExtendedDrawBucket::Standard(DrawBucket::Mod2x) => (&pipelines.mod2x, &pipelines.overlay.mod2x),
+                    ExtendedDrawBucket::Standard(DrawBucket::Blend) => {
+                        (&pipelines.blend, &pipelines.overlay.blend)
+                    }
+                    ExtendedDrawBucket::Standard(DrawBucket::Additive) => {
+                        (&pipelines.additive, &pipelines.overlay.additive)
+                    }
+                    ExtendedDrawBucket::Standard(DrawBucket::Multiply) => {
+                        (&pipelines.multiply, &pipelines.overlay.multiply)
+                    }
+                    ExtendedDrawBucket::Standard(DrawBucket::Mod2x) => {
+                        (&pipelines.mod2x, &pipelines.overlay.mod2x)
+                    }
                 };
                 if batch.overlay { overlay } else { world }
             };
@@ -305,7 +327,11 @@ mod tests {
                     BatchFilter::OpaqueAndCutout,
                     OverlayMode::StaticOverlaysOnly,
                 );
-                assert_eq!(combined, without || only, "partition must cover all opaque/cutout");
+                assert_eq!(
+                    combined,
+                    without || only,
+                    "partition must cover all opaque/cutout"
+                );
                 assert!(!(without && only), "partition must be disjoint");
                 if overlay && is_opaque_or_cutout_bucket(bucket) {
                     assert!(only && !without);

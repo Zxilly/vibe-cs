@@ -110,9 +110,9 @@ fn decodes_inline_rgb32_cookie_texels() {
 
 #[test]
 fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambient() {
+    use crate::SurfaceMaterial;
     use crate::map_render::sky::effects::SkyEffectParams;
     use crate::map_scene::shading::{MapMaterialResponse, ReflectionProbe};
-    use crate::SurfaceMaterial;
 
     let mut textures = Textures::default();
     let rgba_chain = || VtexMipChain {
@@ -129,7 +129,9 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
     textures.colors.insert("n0.vtex".into(), rgba_chain());
     textures.colors.insert("n1.vtex".into(), rgba_chain());
     textures.colors.insert("n2.vtex".into(), rgba_chain());
-    textures.colors.insert("sky_cloud.vtex".into(), rgba_chain());
+    textures
+        .colors
+        .insert("sky_cloud.vtex".into(), rgba_chain());
     textures
         .volumes
         .insert("foliage_noise.vtex".into(), ([2, 2, 2], vec![128; 32]));
@@ -405,7 +407,10 @@ fn assemble_native_scene_preserves_full_lighting_sky_props_visibility_and_ambien
     let foliage = mat.foliage.as_ref().expect("foliage");
     assert_eq!(foliage.noise_volume, Some(0));
     assert_eq!(scene.foliage_volumes.len(), 1);
-    assert_eq!(scene.batches[0].distance_fade, Some([0.0, 0.0, 0.0, 500.0, 1000.0]));
+    assert_eq!(
+        scene.batches[0].distance_fade,
+        Some([0.0, 0.0, 0.0, 500.0, 1000.0])
+    );
 
     let lighting = &scene.lighting;
     assert!(lighting.bloom.is_some());
@@ -443,7 +448,11 @@ fn loads_real_cs2_maps_with_full_lighting_ibl_probes_visibility_and_materials() 
     assert!(mirage.lighting.lightmap.is_some());
     assert!(mirage.lighting.bloom.is_some());
     assert!(mirage.lighting.environment_brdf.is_some());
-    let ibl = mirage.lighting.local_ibl.as_ref().expect("mirage local_ibl");
+    let ibl = mirage
+        .lighting
+        .local_ibl
+        .as_ref()
+        .expect("mirage local_ibl");
     assert_ne!(ibl.probes.len(), 0);
     assert_ne!(ibl.mips.len(), 0);
     assert!(ibl.environment_brdf.is_some());
@@ -461,12 +470,7 @@ fn loads_real_cs2_maps_with_full_lighting_ibl_probes_visibility_and_materials() 
     let sky = mirage.sky.as_ref().expect("mirage 3D sky");
     assert_ne!(sky.effects.layers.len(), 0);
     assert_ne!(mirage.dynamic_props.len(), 0);
-    assert!(
-        mirage
-            .dynamic_props
-            .iter()
-            .all(|p| !p.classname.is_empty())
-    );
+    assert!(mirage.dynamic_props.iter().all(|p| !p.classname.is_empty()));
     assert!(
         mirage
             .materials

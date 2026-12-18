@@ -127,7 +127,11 @@ impl SceneBuilder {
         idx
     }
 
-    pub(super) fn resolve_cutoffs(&mut self, texture: Option<usize>, alpha: AlphaMode) -> (f32, Vec<f32>) {
+    pub(super) fn resolve_cutoffs(
+        &mut self,
+        texture: Option<usize>,
+        alpha: AlphaMode,
+    ) -> (f32, Vec<f32>) {
         match alpha {
             AlphaMode::Cutout { reference } => {
                 let cutoffs = texture.map_or_else(Vec::new, |idx| {
@@ -157,7 +161,10 @@ impl SceneBuilder {
         }
     }
 
-    pub(super) fn convert_transmissive(&mut self, tr: &TransmissiveParams<String>) -> NativeTransmissive {
+    pub(super) fn convert_transmissive(
+        &mut self,
+        tr: &TransmissiveParams<String>,
+    ) -> NativeTransmissive {
         NativeTransmissive {
             texture: tr.texture.as_deref().and_then(|n| self.take_color(n)),
             use_albedo: tr.use_albedo,

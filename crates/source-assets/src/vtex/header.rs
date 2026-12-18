@@ -6,8 +6,7 @@ use crate::{Resource, Result, SourceAssetError};
 use super::{
     DataBlock, EXTRA_COMPRESSED_MIP_SIZE, EXTRA_ENTRY_LENGTH, EXTRA_METADATA, EXTRA_SPRITE_SHEET,
     FLAG_CUBE_TEXTURE, FLAG_TEXTURE_ARRAY, FLAG_VOLUME_TEXTURE, MipCompression, Shape,
-    TEXTURE_HEADER_LENGTH,
-    TextureMetadata, VtexDecodeLimits,
+    TEXTURE_HEADER_LENGTH, TextureMetadata, VtexDecodeLimits,
 };
 
 pub(super) fn parse_resource(bytes: &[u8], limits: VtexDecodeLimits) -> Result<DataBlock> {
@@ -331,7 +330,8 @@ pub(super) fn unpack_mip<'a>(
     if texture.compression != MipCompression::None && stored_size < raw_size {
         let decompression = |error: String| SourceAssetError::TextureDecompression(error);
         let output = if texture.compression == MipCompression::Zstd {
-            zstd::bulk::decompress(&stored, raw_size).map_err(|error| decompression(error.to_string()))?
+            zstd::bulk::decompress(&stored, raw_size)
+                .map_err(|error| decompression(error.to_string()))?
         } else {
             let mut output = vec![0_u8; raw_size];
             let written = lz4_flex::block::decompress_into(&stored, &mut output)

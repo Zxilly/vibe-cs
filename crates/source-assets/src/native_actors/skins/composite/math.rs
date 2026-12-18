@@ -56,7 +56,12 @@ pub(super) fn multiply(left: [f32; 3], right: [f32; 3]) -> [f32; 3] {
 }
 
 /// Worn paint follows the installed shader's dielectric and metallic albedo curves.
-pub(super) fn worn_albedo(gradient: [f32; 3], undirtied: [f32; 3], metal: f32, wear: f32) -> [f32; 3] {
+pub(super) fn worn_albedo(
+    gradient: [f32; 3],
+    undirtied: [f32; 3],
+    metal: f32,
+    wear: f32,
+) -> [f32; 3] {
     let floor = lerp(0.045, 0.08, metal).min(luminance(undirtied));
     let peak = gradient.into_iter().fold(0.0, f32::max);
     let adjusted = lerp(floor, 1.0, peak.powf(1.321_928_1).clamp(0.0, 1.0));
@@ -155,7 +160,12 @@ impl Projection {
 }
 
 impl Overlay {
-    pub(super) fn sample(&self, inputs: &Inputs, surface: &Surface, uv: [f32; 2]) -> Option<[f32; 4]> {
+    pub(super) fn sample(
+        &self,
+        inputs: &Inputs,
+        surface: &Surface,
+        uv: [f32; 2],
+    ) -> Option<[f32; 4]> {
         let (u, v) = self.placement.apply(uv[0], uv[1]);
         let mut sample = inputs.overlay.as_ref()?.sample_srgb(u, v, [false; 2]);
         let [red, green, blue, _] = surface.masks;

@@ -131,8 +131,7 @@ fn generate_fast_procedural_smoke_noise_128() -> NativeNoiseVolume3d {
 
 #[inline]
 fn hash_lattice_3d(x: u32, y: u32, z: u32, seed: u32) -> f32 {
-    let mut h = x
-        .wrapping_mul(0x27D4_EB2D)
+    let mut h = x.wrapping_mul(0x27D4_EB2D)
         ^ y.wrapping_mul(0x1656_67B1)
         ^ z.wrapping_mul(0x9E37_79B9)
         ^ seed;

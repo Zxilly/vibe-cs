@@ -119,7 +119,10 @@ fn fallback_particle_layers(emitter: &NativeParticleEmitter) -> Vec<VpcfLayer> {
     } else if basename.contains("fog") || basename.contains("sand") || basename.contains("haze") {
         style = AmbientParticleStyle::Sand;
     } else if basename.contains("smoke")
-        || emitter.texture.as_deref().is_some_and(|t| t.contains("/smoke"))
+        || emitter
+            .texture
+            .as_deref()
+            .is_some_and(|t| t.contains("/smoke"))
     {
         style = AmbientParticleStyle::Smoke;
     }
@@ -243,11 +246,23 @@ fn valid_vpcf_layer(layer: &VpcfLayer) -> bool {
     {
         return false;
     }
-    if layer.spawn_control_point.is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
-        || layer.visibility_control_point.is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
-        || layer.color_control.is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
-        || layer.radius_control.as_ref().is_some_and(|c| !valid_control_scalar(c))
-        || layer.alpha_control.as_ref().is_some_and(|c| !valid_control_scalar(c))
+    if layer
+        .spawn_control_point
+        .is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
+        || layer
+            .visibility_control_point
+            .is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
+        || layer
+            .color_control
+            .is_some_and(|p| p >= AMBIENT_MAX_CONTROL_POINTS)
+        || layer
+            .radius_control
+            .as_ref()
+            .is_some_and(|c| !valid_control_scalar(c))
+        || layer
+            .alpha_control
+            .as_ref()
+            .is_some_and(|c| !valid_control_scalar(c))
         || !opt_v3(layer.color_scale)
     {
         return false;
@@ -266,7 +281,11 @@ fn valid_vpcf_layer(layer: &VpcfLayer) -> bool {
                     return false;
                 }
             }
-            VpcfSpawn::Sphere { radius, bias, hemisphere } => {
+            VpcfSpawn::Sphere {
+                radius,
+                bias,
+                hemisphere,
+            } => {
                 if !(radius[0].is_finite()
                     && radius[1].is_finite()
                     && bias.iter().all(|x| x.is_finite())
@@ -315,8 +334,7 @@ pub(super) fn parse_particle_playback(emitter: &NativeParticleEmitter) -> VpcfPl
 }
 
 pub(super) fn is_valid_mask_hex(s: &str) -> bool {
-    s.len() == AMBIENT_MASK_HEX_LEN
-        && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    s.len() == AMBIENT_MASK_HEX_LEN && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 pub(super) fn sample_range(r: [f32; 2], t: f32) -> f32 {
@@ -343,7 +361,11 @@ pub(super) fn sample_spawn_point(
             let r = sample_range(*radius, next());
             Vec3::new(r * angle.cos(), r * angle.sin(), 0.0)
         }
-        Some(VpcfSpawn::Sphere { radius, bias, hemisphere }) => {
+        Some(VpcfSpawn::Sphere {
+            radius,
+            bias,
+            hemisphere,
+        }) => {
             let angle = std::f32::consts::TAU * next();
             let z = 2.0 * next() - 1.0;
             let r = (1.0 - z * z).max(0.0).sqrt();
@@ -351,17 +373,17 @@ pub(super) fn sample_spawn_point(
             let rad = r3.cbrt();
             let pt = [r * angle.cos(), r * angle.sin(), z];
             let axis = |i: usize| {
-                let c = if hemisphere[i] == 0.0 { pt[i] } else { pt[i].abs() };
+                let c = if hemisphere[i] == 0.0 {
+                    pt[i]
+                } else {
+                    pt[i].abs()
+                };
                 c * rad * bias[i]
             };
             Vec3::new(axis(0), axis(1), axis(2))
         }
         Some(VpcfSpawn::Box { bounds }) => sample_vec_range(bounds[0], bounds[1], next),
-        None => sample_vec_range(
-            [-extent[0], -extent[1], -extent[2]],
-            extent,
-            next,
-        ),
+        None => sample_vec_range([-extent[0], -extent[1], -extent[2]], extent, next),
     }
 }
 

@@ -40,9 +40,21 @@ impl WorldAabb {
     }
 
     fn intersects_clip_plane(&self, plane: [f32; 4]) -> bool {
-        let x = if plane[0] >= 0.0 { self.max.x } else { self.min.x };
-        let y = if plane[1] >= 0.0 { self.max.y } else { self.min.y };
-        let z = if plane[2] >= 0.0 { self.max.z } else { self.min.z };
+        let x = if plane[0] >= 0.0 {
+            self.max.x
+        } else {
+            self.min.x
+        };
+        let y = if plane[1] >= 0.0 {
+            self.max.y
+        } else {
+            self.min.y
+        };
+        let z = if plane[2] >= 0.0 {
+            self.max.z
+        } else {
+            self.min.z
+        };
         plane[0] * x + plane[1] * y + plane[2] * z + plane[3] >= 0.0
     }
 }
@@ -178,7 +190,10 @@ impl MapVisibilityCuller {
         Self {
             visibility,
             entries,
-            world_bounds: WorldAabb { min: world_min, max: world_max },
+            world_bounds: WorldAabb {
+                min: world_min,
+                max: world_max,
+            },
             union_row: vec![0u8; row_bytes],
             last_node: None,
             last_bit: None,
@@ -256,9 +271,13 @@ impl MapVisibilityCuller {
 
         let region_start = (first >> 1) as usize;
         for r_idx in region_start..region_start + region_count {
-            let Some(&reg) = vis.regions.get(r_idx) else { break };
+            let Some(&reg) = vis.regions.get(r_idx) else {
+                break;
+            };
             let mask_idx = (reg[1] >> 8) as usize;
-            let Some(&mask_bits) = vis.masks.get(mask_idx) else { continue };
+            let Some(&mask_bits) = vis.masks.get(mask_idx) else {
+                continue;
+            };
             if (mask_bits & (1u64 << bit)) == 0 {
                 continue;
             }
@@ -309,9 +328,21 @@ impl MapVisibilityCuller {
 
         // Disable PVS when cutaway clip plane actively cuts the world (matches `mapSceneVisibility.ts`).
         let cutaway_active = clip_plane.is_some_and(|p| {
-            let x = if p[0] < 0.0 { self.world_bounds.max.x } else { self.world_bounds.min.x };
-            let y = if p[1] < 0.0 { self.world_bounds.max.y } else { self.world_bounds.min.y };
-            let z = if p[2] < 0.0 { self.world_bounds.max.z } else { self.world_bounds.min.z };
+            let x = if p[0] < 0.0 {
+                self.world_bounds.max.x
+            } else {
+                self.world_bounds.min.x
+            };
+            let y = if p[1] < 0.0 {
+                self.world_bounds.max.y
+            } else {
+                self.world_bounds.min.y
+            };
+            let z = if p[2] < 0.0 {
+                self.world_bounds.max.z
+            } else {
+                self.world_bounds.min.z
+            };
             p[0] * x + p[1] * y + p[2] * z + p[3] < 0.0
         });
 
@@ -388,7 +419,12 @@ impl MapVisibilityCuller {
                         break;
                     };
                     let next = run.end_index.min(sec_end);
-                    if in_pvs(row, memberships, run.membership_offset as usize, run.membership_count as usize) {
+                    if in_pvs(
+                        row,
+                        memberships,
+                        run.membership_offset as usize,
+                        run.membership_count as usize,
+                    ) {
                         append_merged_range(&mut out.index_ranges, cursor, next);
                     }
                     if next == run.end_index {
@@ -443,7 +479,8 @@ fn in_pvs(row: &[u8], memberships: &[u16], start: usize, count: usize) -> bool {
 #[must_use]
 /// Reads bit `index` of a PVS cluster row; `None` when the index lies outside the row.
 fn row_bit(row: &[u8], index: usize) -> Option<bool> {
-    row.get(index >> 3).map(|&byte| byte & (1u8 << (index & 7)) != 0)
+    row.get(index >> 3)
+        .map(|&byte| byte & (1u8 << (index & 7)) != 0)
 }
 
 pub fn extract_frustum_planes(view_proj: Mat4) -> [Vec4; 6] {

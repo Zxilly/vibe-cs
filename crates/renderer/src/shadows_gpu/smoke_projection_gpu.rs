@@ -178,8 +178,14 @@ impl SmokeShadowProjector {
                 label: Some("smoke_shadow_project_bg"),
                 layout: &bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: cavity_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: cavity_buf.as_entire_binding(),
+                    },
                     wgpu::BindGroupEntry {
                         binding: 2,
                         resource: wgpu::BindingResource::TextureView(&density_view),
@@ -258,7 +264,13 @@ impl SmokeShadowProjector {
 
         fill_smoke_voxel_grid(&mut self.core_grid, core_runs);
         fill_smoke_voxel_grid(&mut self.expanded_grid, expanded_runs);
-        for (i, px) in self.density_bytes.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+        for (i, px) in self
+            .density_bytes
+            .as_chunks_mut::<2>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             px[0] = self.core_grid[i].round().clamp(0.0, 255.0) as u8;
             px[1] = self.expanded_grid[i].round().clamp(0.0, 255.0) as u8;
         }
@@ -267,7 +279,11 @@ impl SmokeShadowProjector {
             wgpu::TexelCopyTextureInfo {
                 texture: &self.density_tex,
                 mip_level: 0,
-                origin: wgpu::Origin3d { x: 0, y: 0, z: edge * layer as u32 },
+                origin: wgpu::Origin3d {
+                    x: 0,
+                    y: 0,
+                    z: edge * layer as u32,
+                },
                 aspect: wgpu::TextureAspect::All,
             },
             &self.density_bytes,
@@ -276,7 +292,11 @@ impl SmokeShadowProjector {
                 bytes_per_row: Some(edge * 2),
                 rows_per_image: Some(edge),
             },
-            wgpu::Extent3d { width: edge, height: edge, depth_or_array_layers: edge },
+            wgpu::Extent3d {
+                width: edge,
+                height: edge,
+                depth_or_array_layers: edge,
+            },
         );
         let [u, v, sun] = basis;
         let o = origin_source;
@@ -292,9 +312,11 @@ impl SmokeShadowProjector {
         };
         queue.write_buffer(&self.layer_bufs[layer], 0, bytemuck::bytes_of(&uniforms));
 
-        let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-            label: Some("smoke_shadow_project"),
-        });
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("smoke_shadow_project"),
+            });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("smoke_shadow_project_pass"),

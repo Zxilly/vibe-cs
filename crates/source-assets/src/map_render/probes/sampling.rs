@@ -6,10 +6,10 @@ use crate::{
 };
 
 use super::{
+    super::{BatchLight, MapRenderBatch, lighting::unusable},
     ACTOR_GRID_STEP, Blocks, DIAGONAL, PROBE_LIFT, Probes, Sample, UNPROBED_IRRADIANCE,
     atlas::Cache,
     encode, encode_grid, normals, rgb9e5,
-    super::{BatchLight, MapRenderBatch, lighting::unusable},
     volume::Volume,
 };
 
@@ -159,7 +159,6 @@ impl Probes {
         point: [f32; 3],
         normal: [f32; 3],
     ) -> Sample {
-
         // Atlas texel coordinates, held half a texel inside the volume so that
         // filtering never reaches a neighbour's probes.
         let local = volume.local(point);
@@ -227,7 +226,11 @@ impl Probes {
     /// Fill the per-vertex light of a lit batch, and say how many of its
     /// vertices lie outside every volume. Without volumes a lightmapped batch
     /// gets no probe light, so that its lightmap stands as it is.
-    pub(in crate::map_render) fn bake(&self, blocks: &mut Blocks, batch: &mut MapRenderBatch) -> u64 {
+    pub(in crate::map_render) fn bake(
+        &self,
+        blocks: &mut Blocks,
+        batch: &mut MapRenderBatch,
+    ) -> u64 {
         let light = match &mut batch.light {
             BatchLight::None => return 0,
             BatchLight::Lightmap { light, .. } if self.volumes.is_empty() => {
@@ -278,11 +281,12 @@ impl Probes {
             let face_depth = atlas.depth / 6;
             let count = volume.size[0] * volume.size[1] * volume.size[2];
             let mut irradiance_rgb9e5 = Vec::with_capacity(count * 6);
-            let mut sun = Vec::with_capacity(if volume.shadow.is_some() && self.channel.is_some() {
-                count
-            } else {
-                1
-            });
+            let mut sun =
+                Vec::with_capacity(if volume.shadow.is_some() && self.channel.is_some() {
+                    count
+                } else {
+                    1
+                });
             let shadow = volume.shadow.zip(self.channel);
             for z in 0..volume.size[2] {
                 for y in 0..volume.size[1] {
@@ -300,7 +304,9 @@ impl Probes {
                             irradiance_rgb9e5.push(color);
                         }
                         if let Some((shadow_atlas, channel)) = shadow {
-                            sun.push(255 - self.shadow_texel(&mut shadows, shadow_atlas, channel, at));
+                            sun.push(
+                                255 - self.shadow_texel(&mut shadows, shadow_atlas, channel, at),
+                            );
                         }
                     }
                 }
@@ -328,7 +334,10 @@ impl Probes {
                 sun_dimensions,
                 sun,
                 edge_fade_dists: volume.edge_fade,
-                #[allow(clippy::cast_possible_truncation, reason = "entity level is a small integer")]
+                #[allow(
+                    clippy::cast_possible_truncation,
+                    reason = "entity level is a small integer"
+                )]
                 priority: volume.level as i32,
             });
         }

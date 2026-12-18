@@ -7,8 +7,8 @@ use crate::{
 };
 
 use super::{
-    ModelBlocks, flag, semantic,
     super::{invalid, items},
+    ModelBlocks, flag, semantic,
 };
 
 // The largest decoded buffer in the shipped maps is a few MiB.

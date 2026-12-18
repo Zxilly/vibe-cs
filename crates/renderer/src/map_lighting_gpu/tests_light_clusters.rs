@@ -28,8 +28,14 @@ fn view_proj() -> Mat4 {
 
 /// Extracts `start..=end-of-block` from the production shader so the test runs the real lookup.
 fn shader_slice<'a>(src: &'a str, start: &str, end: &str) -> &'a str {
-    let i = src.find(start).unwrap_or_else(|| panic!("missing `{start}`"));
-    let j = src[i..].find(end).unwrap_or_else(|| panic!("missing `{end}`")) + i + end.len();
+    let i = src
+        .find(start)
+        .unwrap_or_else(|| panic!("missing `{start}`"));
+    let j = src[i..]
+        .find(end)
+        .unwrap_or_else(|| panic!("missing `{end}`"))
+        + i
+        + end.len();
     &src[i..j]
 }
 
@@ -79,7 +85,10 @@ fn cs_main(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn light_cluster_grid_bins_spheres_into_overlapping_cells_only() {
     let vp = view_proj();
     let mut grid = LightClusterGrid::default();
-    grid.build(vp, (0..LIGHT_COUNT).map(|i| (i, light_world(i), LIGHT_RANGE)));
+    grid.build(
+        vp,
+        (0..LIGHT_COUNT).map(|i| (i, light_world(i), LIGHT_RANGE)),
+    );
     let mut seen = [false; LIGHT_COUNT];
     let mut max_per_cell = 0;
     for z in 0..CLUSTER_Z {
@@ -93,10 +102,16 @@ fn light_cluster_grid_bins_spheres_into_overlapping_cells_only() {
             }
         }
     }
-    assert!(seen.iter().all(|s| *s), "every light (incl. slots >= 16) is binned: {seen:?}");
+    assert!(
+        seen.iter().all(|s| *s),
+        "every light (incl. slots >= 16) is binned: {seen:?}"
+    );
     assert!(max_per_cell <= CLUSTER_MAX_LIGHTS);
     // Well separated spheres: no cell needs more than a handful of lights.
-    assert!(max_per_cell < LIGHT_COUNT / 2, "culling must reduce per-cell lists ({max_per_cell})");
+    assert!(
+        max_per_cell < LIGHT_COUNT / 2,
+        "culling must reduce per-cell lists ({max_per_cell})"
+    );
 }
 
 #[test]
@@ -119,19 +134,29 @@ fn clustered_local_lights_shade_beyond_sixteen_on_vulkan() {
             lt
         })
         .collect();
-    let mut gpu_lighting = GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting, None, None, None);
+    let mut gpu_lighting =
+        GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting, None, None, None);
     let vp = view_proj();
-    assert_eq!(gpu_lighting.update_local_lights(&gpu.queue, EYE, vp), LIGHT_COUNT);
+    assert_eq!(
+        gpu_lighting.update_local_lights(&gpu.queue, EYE, vp),
+        LIGHT_COUNT
+    );
 
     let device = &gpu.device;
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("light-cluster-probe"),
-        source: wgpu::ShaderSource::Wgsl(probe_shader(include_str!("../shaders/map_full.wgsl")).into()),
+        source: wgpu::ShaderSource::Wgsl(
+            probe_shader(include_str!("../shaders/map_full.wgsl")).into(),
+        ),
     });
     let buffer_entry = |binding: u32, ty: wgpu::BufferBindingType| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
-        ty: wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None },
+        ty: wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
         count: None,
     };
     let io_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -163,7 +188,9 @@ fn clustered_local_lights_shade_beyond_sixteen_on_vulkan() {
         cache: None,
     });
 
-    let probes: Vec<[f32; 4]> = (0..LIGHT_COUNT).map(|i| light_world(i).extend(1.0).to_array()).collect();
+    let probes: Vec<[f32; 4]> = (0..LIGHT_COUNT)
+        .map(|i| light_world(i).extend(1.0).to_array())
+        .collect();
     let probe_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("probe-points"),
         contents: bytemuck::cast_slice(&probes),
@@ -186,17 +213,32 @@ fn clustered_local_lights_shade_beyond_sixteen_on_vulkan() {
         label: None,
         layout: &io_bgl,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: probe_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 1, resource: out_buf.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: probe_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: out_buf.as_entire_binding(),
+            },
         ],
     });
     let light_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &light_bgl,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: gpu_lighting.uniform_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 6, resource: gpu_lighting.local_lights_buf.as_entire_binding() },
-            wgpu::BindGroupEntry { binding: 15, resource: gpu_lighting.light_clusters_buf.as_entire_binding() },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: gpu_lighting.uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: gpu_lighting.local_lights_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 15,
+                resource: gpu_lighting.light_clusters_buf.as_entire_binding(),
+            },
         ],
     });
     let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
@@ -209,14 +251,26 @@ fn clustered_local_lights_shade_beyond_sixteen_on_vulkan() {
     }
     enc.copy_buffer_to_buffer(&out_buf, 0, &readback, 0, out_size);
     gpu.queue.submit([enc.finish()]);
-    readback.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map probe readback"));
+    readback
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, |r| r.expect("map probe readback"));
     let _ = device.poll(wgpu::PollType::wait_indefinitely());
-    let words: Vec<u32> = bytemuck::cast_slice(&readback.slice(..).get_mapped_range().expect("mapped probe range")).to_vec();
+    let words: Vec<u32> = bytemuck::cast_slice(
+        &readback
+            .slice(..)
+            .get_mapped_range()
+            .expect("mapped probe range"),
+    )
+    .to_vec();
 
     for i in 0..LIGHT_COUNT {
         let (mask, visited, cluster) = (words[i * 3], words[i * 3 + 1], words[i * 3 + 2] as i32);
         assert!(cluster >= 0, "probe {i} must resolve to a cluster cell");
-        assert_eq!(mask, 1 << i, "probe {i} is lit by exactly its own light (mask {mask:#x})");
+        assert_eq!(
+            mask,
+            1 << i,
+            "probe {i} is lit by exactly its own light (mask {mask:#x})"
+        );
         assert!(
             (visited as usize) < LIGHT_COUNT / 2,
             "probe {i} iterated {visited} lights; cluster culling must skip distant lights"

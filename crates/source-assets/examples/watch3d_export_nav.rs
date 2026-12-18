@@ -3,6 +3,13 @@
 //! (`R` = exact walkable nav polygon mask, `G` = min walkable floor Z, `B` = max walkable floor Z)
 //! and updates `manifest.json` with `navMaskUrl` + `navMaskBounds`.
 
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_precision_loss,
+    clippy::cast_sign_loss,
+    reason = "fixed 512px raster coordinates and clamped byte channels"
+)]
+
 use std::{
     env,
     error::Error,
@@ -38,7 +45,12 @@ struct NavMesh {
     max: [f32; 3],
 }
 
-fn parse_polygons(mut data: &[u8], polygon_count: usize, vertex_count: usize, trailing_u32: bool) -> Option<Vec<Vec<usize>>> {
+fn parse_polygons(
+    mut data: &[u8],
+    polygon_count: usize,
+    vertex_count: usize,
+    trailing_u32: bool,
+) -> Option<Vec<Vec<usize>>> {
     let mut polygons = Vec::with_capacity(polygon_count);
     for _ in 0..polygon_count {
         let count = byte(&mut data).ok()? as usize;
@@ -106,7 +118,12 @@ fn parse_nav_v36(mut data: &[u8]) -> io::Result<NavMesh> {
     let polygons = parse_polygons(data, polygon_count, vertex_count, false)
         .or_else(|| parse_polygons(data, polygon_count, vertex_count, true))
         .ok_or_else(invalid)?;
-    Ok(NavMesh { vertices, polygons, min, max })
+    Ok(NavMesh {
+        vertices,
+        polygons,
+        min,
+        max,
+    })
 }
 
 fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, px: f32, py: f32) -> f32 {
@@ -146,10 +163,18 @@ fn rasterize_nav(nav: &NavMesh) -> ([f32; 6], Vec<u8>) {
             let tri_min_y = a[1].min(b[1]).min(c[1]);
             let tri_max_y = a[1].max(b[1]).max(c[1]);
 
-            let gx0 = (((tri_min_x - min_x) / span_x) * GRID as f32).floor().clamp(0.0, (GRID - 1) as f32) as usize;
-            let gx1 = (((tri_max_x - min_x) / span_x) * GRID as f32).ceil().clamp(0.0, (GRID - 1) as f32) as usize;
-            let gy0 = (((tri_min_y - min_y) / span_y) * GRID as f32).floor().clamp(0.0, (GRID - 1) as f32) as usize;
-            let gy1 = (((tri_max_y - min_y) / span_y) * GRID as f32).ceil().clamp(0.0, (GRID - 1) as f32) as usize;
+            let gx0 = (((tri_min_x - min_x) / span_x) * GRID as f32)
+                .floor()
+                .clamp(0.0, (GRID - 1) as f32) as usize;
+            let gx1 = (((tri_max_x - min_x) / span_x) * GRID as f32)
+                .ceil()
+                .clamp(0.0, (GRID - 1) as f32) as usize;
+            let gy0 = (((tri_min_y - min_y) / span_y) * GRID as f32)
+                .floor()
+                .clamp(0.0, (GRID - 1) as f32) as usize;
+            let gy1 = (((tri_max_y - min_y) / span_y) * GRID as f32)
+                .ceil()
+                .clamp(0.0, (GRID - 1) as f32) as usize;
 
             for gy in gy0..=gy1 {
                 let py = min_y + ((gy as f32 + 0.5) / GRID as f32) * span_y;
@@ -204,7 +229,9 @@ fn main() -> Result<()> {
     );
     let manifest_path = maps_dir.join("manifest.json");
     let mut manifest: Value = serde_json::from_str(&fs::read_to_string(&manifest_path)?)?;
-    let maps = manifest["maps"].as_array_mut().ok_or("manifest.maps missing")?;
+    let maps = manifest["maps"]
+        .as_array_mut()
+        .ok_or("manifest.maps missing")?;
 
     for entry in maps.iter_mut() {
         let id = entry["id"].as_str().ok_or("map id missing")?.to_string();
@@ -214,7 +241,12 @@ fn main() -> Result<()> {
         let (bounds, rgba) = rasterize_nav(&nav);
         let out_path = maps_dir.join(&id).join("nav_mask.png");
         write_png(&out_path, &rgba)?;
-        let covered = rgba.chunks_exact(4).filter(|px| px[0] > 0).count();
+        let covered = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|px| px[0] > 0)
+            .count();
         println!(
             "{id}: {} verts, {} polys, {:.1}% playable mask -> {}",
             nav.vertices.len(),
@@ -223,7 +255,10 @@ fn main() -> Result<()> {
             out_path.display()
         );
         if let Some(obj) = entry.as_object_mut() {
-            obj.insert("navMaskUrl".into(), Value::String(format!("/maps/{id}/nav_mask.png?v=2")));
+            obj.insert(
+                "navMaskUrl".into(),
+                Value::String(format!("/maps/{id}/nav_mask.png?v=2")),
+            );
             obj.insert("navMaskBounds".into(), serde_json::json!(bounds));
         }
     }

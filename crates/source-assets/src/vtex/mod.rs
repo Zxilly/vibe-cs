@@ -21,10 +21,10 @@ pub(crate) use light::{
     lightmap_level, read_color_volume, read_rgba_volume, read_vtex_cube, read_vtex_lightmap,
     read_vtex_volume,
 };
-pub use material::{decode_vtex_mask_chain, decode_vtex_mip_chain};
 pub(crate) use material::{
     decode_model_rg, decode_vtex_atlas_chain, decode_vtex_linear_chain, mask_chain, material_chain,
 };
+pub use material::{decode_vtex_mask_chain, decode_vtex_mip_chain};
 
 const EXTRA_ENTRY_LENGTH: usize = 12;
 const TEXTURE_HEADER_LENGTH: usize = 40;
@@ -162,9 +162,10 @@ pub struct VtexMipChain {
 impl VtexMipChain {
     /// Pixels of one level, to inspect what compressed blocks hold.
     pub(crate) fn rgba8(&self, level: usize) -> Result<Vec<u8>> {
-        let mip = self.mips.get(level).ok_or_else(|| {
-            header::invalid_texture(0, format!("there is no mip level {level}"))
-        })?;
+        let mip = self
+            .mips
+            .get(level)
+            .ok_or_else(|| header::invalid_texture(0, format!("there is no mip level {level}")))?;
         let format = match self.encoding {
             VtexEncoding::Bc1 => 1,
             VtexEncoding::Bc5 => 21,

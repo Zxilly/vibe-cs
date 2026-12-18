@@ -356,8 +356,7 @@ impl FirstPersonLegsPass {
             pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
             pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for draw in &model.draws {
-                if draw.additive
-                    || draw.alpha_mode == vibe_cs_source_assets::NativeAlphaMode::Blend
+                if draw.additive || draw.alpha_mode == vibe_cs_source_assets::NativeAlphaMode::Blend
                 {
                     continue;
                 }

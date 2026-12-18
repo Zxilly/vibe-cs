@@ -49,9 +49,8 @@ impl GroundFireSystem {
                 if t >= 1.0 {
                     continue;
                 }
-                let seq_idx =
-                    ((rng.next() * self.seq_pool.molotov_warm.len() as f32) as usize)
-                        .min(self.seq_pool.molotov_warm.len() - 1);
+                let seq_idx = ((rng.next() * self.seq_pool.molotov_warm.len() as f32) as usize)
+                    .min(self.seq_pool.molotov_warm.len() - 1);
                 let birth_radius = lerp(28.0, 45.0, rng.next());
                 let progress = t / (1.0 + (1.0 / 0.8 - 2.0) * (1.0 - t));
                 let radius = birth_radius * lerp(1.5, 0.75, progress);
@@ -59,8 +58,7 @@ impl GroundFireSystem {
                 let distance = 8.0 * rng.next().sqrt();
                 let x = origin_world.x + distance * angle.cos();
                 let z = origin_world.z - distance * angle.sin();
-                let floor_y =
-                    project_to_ground(Vec3::new(x, origin_world.y, z), bvh).y;
+                let floor_y = project_to_ground(Vec3::new(x, origin_world.y, z), bvh).y;
                 let roll = lerp(-24.0_f32, 24.0, rng.next()).to_radians();
                 let tint = rng.next();
                 let alpha = 1.6
@@ -121,14 +119,12 @@ impl GroundFireSystem {
                     rng.next().cbrt() * lerp(5.0, 50.0, ((born - 2.0) / 6.0).clamp(0.0, 1.0));
                 let x = origin_world.x + reach * angle.cos();
                 let z = origin_world.z - reach * angle.sin();
-                let floor_y =
-                    project_to_ground(Vec3::new(x, origin_world.y, z), bvh).y;
+                let floor_y = project_to_ground(Vec3::new(x, origin_world.y, z), bvh).y;
                 let base = lerp(24.0, 55.0, (born % 0.65) / 0.65);
                 let radius = base * lerp(0.8, 1.2, t) * ignition_spread;
                 let rise = fire_movement(elapsed, 20.0 * rng.next(), 250.0, origin_damping);
-                let seq_idx =
-                    ((rng.next() * self.seq_pool.incendiary_gas.len() as f32) as usize)
-                        .min(self.seq_pool.incendiary_gas.len() - 1);
+                let seq_idx = ((rng.next() * self.seq_pool.incendiary_gas.len() as f32) as usize)
+                    .min(self.seq_pool.incendiary_gas.len() - 1);
                 let tint = rng.next();
                 let roll = lerp(-45.0_f32, 45.0, born.fract()).to_radians();
                 let alpha = gas_fade

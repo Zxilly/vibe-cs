@@ -19,7 +19,9 @@ pub(crate) mod bytes {
         serializer.serialize_bytes(data)
     }
 
-    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    pub(crate) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Vec<u8>, D::Error> {
         struct BytesVisitor;
         impl<'de> Visitor<'de> for BytesVisitor {
             type Value = Vec<u8>;
@@ -102,7 +104,9 @@ pub(crate) mod pod_vec {
             fn visit_bytes<E: de::Error>(self, v: &[u8]) -> Result<Vec<T>, E> {
                 let elem = std::mem::size_of::<T>();
                 if elem == 0 || !v.len().is_multiple_of(elem) {
-                    return Err(E::custom("POD byte buffer length is not aligned to element size"));
+                    return Err(E::custom(
+                        "POD byte buffer length is not aligned to element size",
+                    ));
                 }
                 let mut out = vec![T::zeroed(); v.len() / elem];
                 bytemuck::cast_slice_mut::<T, u8>(&mut out).copy_from_slice(v);

@@ -225,9 +225,10 @@ impl PostProcessStack {
                 .get_mut()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mode = inputs.quality.fsr_mode;
-            if dlss.as_ref().is_none_or(|d| {
-                d.render != render || d.display != (out_w, out_h) || d.mode != mode
-            }) {
+            if dlss
+                .as_ref()
+                .is_none_or(|d| d.render != render || d.display != (out_w, out_h) || d.mode != mode)
+            {
                 *dlss = None;
                 match DlssUpscaler::new(&device, queue, render, (out_w, out_h), mode, inverted) {
                     Ok(d) => {
@@ -240,7 +241,9 @@ impl PostProcessStack {
                         if std::env::var_os("VIBE_CS_NGX_LOG").is_some() {
                             #[allow(clippy::print_stderr)]
                             {
-                                eprintln!("[DLSS4 ERROR] render={render:?} out=({out_w},{out_h}) mode={mode:?}: {e}");
+                                eprintln!(
+                                    "[DLSS4 ERROR] render={render:?} out=({out_w},{out_h}) mode={mode:?}: {e}"
+                                );
                             }
                         }
                         state.dlss_error = Some(e);
@@ -383,9 +386,11 @@ impl PostProcessStack {
                 .dlss
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let res = dlss.as_mut().map_or(Err("dlss context missing".into()), |d| {
-                d.dispatch(queue, encoder, &dlss_in)
-            });
+            let res = dlss
+                .as_mut()
+                .map_or(Err("dlss context missing".into()), |d| {
+                    d.dispatch(queue, encoder, &dlss_in)
+                });
             drop(dlss);
             let dlss_out = out_view.clone();
             match res {

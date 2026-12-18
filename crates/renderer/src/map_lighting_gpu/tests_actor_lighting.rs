@@ -39,7 +39,11 @@ fn actor_pbr_wgsl_declares_map_lighting_group_and_reference_paths() {
             let at = src.find(name).expect(name);
             src[at..at + src[at..].find("};").expect("struct end")].to_string()
         };
-        assert_eq!(body(ACTOR_WGSL), body(map), "{name} diverged from map_full.wgsl");
+        assert_eq!(
+            body(ACTOR_WGSL),
+            body(map),
+            "{name} diverged from map_full.wgsl"
+        );
     }
 }
 
@@ -53,16 +57,30 @@ fn actor_pipelines_bind_map_lighting_and_fallback_on_vulkan() {
     let _ = actor_pipes.variant(gpu.sample_count);
     let probes_bgl = create_actor_probes_bgl(&gpu.device);
     let probes = ActorProbesGpu::upload(&gpu, &probes_bgl, &NativeActorProbes::default());
-    let real = GpuMapLighting::upload_parts(&gpu, &map_pipes, &synthetic_lighting(), None, None, Some(&probes));
+    let real = GpuMapLighting::upload_parts(
+        &gpu,
+        &map_pipes,
+        &synthetic_lighting(),
+        None,
+        None,
+        Some(&probes),
+    );
     let fallback = upload_fallback_actor_lighting(&gpu, &map_pipes);
     assert!(real.has_local_ibl);
     assert!(!fallback.has_local_ibl && fallback.active_local_light_count == 0);
     assert_eq!(fallback.total_local_lights, 0);
-    assert_eq!(fallback_native_lighting().fog, vibe_cs_source_assets::NativeAtmosphere::default());
+    assert_eq!(
+        fallback_native_lighting().fog,
+        vibe_cs_source_assets::NativeAtmosphere::default()
+    );
     // Bind both groups as actor @group(1) in a pass (layout shared via create_map_lighting_bgl).
     let tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("actor-lighting-target"),
-        size: wgpu::Extent3d { width: 4, height: 4, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 4,
+            height: 4,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -72,7 +90,9 @@ fn actor_pipelines_bind_map_lighting_and_fallback_on_vulkan() {
         texture_binding_view_dimension: None,
     });
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     {
         let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("actor-lighting-bind"),
@@ -80,7 +100,10 @@ fn actor_pipelines_bind_map_lighting_and_fallback_on_vulkan() {
                 view: &view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -90,5 +113,8 @@ fn actor_pipelines_bind_map_lighting_and_fallback_on_vulkan() {
     gpu.queue.submit([enc.finish()]);
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     let err = pollster_block_on(scope.pop());
-    assert!(err.is_none(), "actor map-lighting validation error: {err:?}");
+    assert!(
+        err.is_none(),
+        "actor map-lighting validation error: {err:?}"
+    );
 }

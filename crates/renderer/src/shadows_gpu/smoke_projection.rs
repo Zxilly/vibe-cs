@@ -7,12 +7,12 @@ use crate::smoke_gpu::{
 };
 
 use super::{
-    smoke_projection_gpu::build_smoke_shadow_basis,
     SMOKE_SHADOW_CHANNELS, SMOKE_SHADOW_TILE_BYTES, SMOKE_SHADOW_TILE_EDGE, SUN_DIR_LEN_SQ_EPS,
     SmokeVoxelShadowProjection,
     smoke_cavities::{
         carve_cavities_in_smoke_grid, fill_smoke_voxel_grid, fit_smoke_shadow_bounds,
     },
+    smoke_projection_gpu::build_smoke_shadow_basis,
 };
 
 // Exact SMOKE_SUN_SHADOW_CONFIG projection constants (968dc392:smokeSunShadows.ts).
@@ -126,7 +126,13 @@ pub(super) fn project_smoke_voxels_into_scratch(
         && core_runs.len() == expanded_runs.len();
 
     fill_smoke_voxel_grid(core_grid, core_runs);
-    carve_cavities_in_smoke_grid(core_grid, origin_source, &bounds, blast_holes, bullet_tunnels);
+    carve_cavities_in_smoke_grid(
+        core_grid,
+        origin_source,
+        &bounds,
+        blast_holes,
+        bullet_tunnels,
+    );
     if !same_channels {
         fill_smoke_voxel_grid(expanded_grid, expanded_runs);
         carve_cavities_in_smoke_grid(
@@ -185,34 +191,64 @@ pub(super) fn project_smoke_voxels_into_scratch(
             let ex0 = if step_x == 0.0 {
                 f32::NEG_INFINITY
             } else {
-                ((if step_x > 0.0 { bounds.min_x } else { bounds.max_x }) - origin_x) * inv_x
+                ((if step_x > 0.0 {
+                    bounds.min_x
+                } else {
+                    bounds.max_x
+                }) - origin_x)
+                    * inv_x
             };
             let ey0 = if step_y == 0.0 {
                 f32::NEG_INFINITY
             } else {
-                ((if step_y > 0.0 { bounds.min_y } else { bounds.max_y }) - origin_y) * inv_y
+                ((if step_y > 0.0 {
+                    bounds.min_y
+                } else {
+                    bounds.max_y
+                }) - origin_y)
+                    * inv_y
             };
             let ez0 = if step_z == 0.0 {
                 f32::NEG_INFINITY
             } else {
-                ((if step_z > 0.0 { bounds.min_z } else { bounds.max_z }) - origin_z) * inv_z
+                ((if step_z > 0.0 {
+                    bounds.min_z
+                } else {
+                    bounds.max_z
+                }) - origin_z)
+                    * inv_z
             };
             let entry = start_depth.max(ex0).max(ey0).max(ez0);
 
             let ex1 = if step_x == 0.0 {
                 f32::INFINITY
             } else {
-                ((if step_x > 0.0 { bounds.max_x } else { bounds.min_x }) - origin_x) * inv_x
+                ((if step_x > 0.0 {
+                    bounds.max_x
+                } else {
+                    bounds.min_x
+                }) - origin_x)
+                    * inv_x
             };
             let ey1 = if step_y == 0.0 {
                 f32::INFINITY
             } else {
-                ((if step_y > 0.0 { bounds.max_y } else { bounds.min_y }) - origin_y) * inv_y
+                ((if step_y > 0.0 {
+                    bounds.max_y
+                } else {
+                    bounds.min_y
+                }) - origin_y)
+                    * inv_y
             };
             let ez1 = if step_z == 0.0 {
                 f32::INFINITY
             } else {
-                ((if step_z > 0.0 { bounds.max_z } else { bounds.min_z }) - origin_z) * inv_z
+                ((if step_z > 0.0 {
+                    bounds.max_z
+                } else {
+                    bounds.min_z
+                }) - origin_z)
+                    * inv_z
             };
             let exit = depth_end.min(ex1).min(ey1).min(ez1);
             if exit <= entry {

@@ -13,11 +13,10 @@ mod survey;
 
 use std::collections::HashMap;
 
-pub(super) use mesh::{Assembled, baked_levels};
 #[cfg(test)]
 pub(super) use mesh::smooth_normals;
+pub(super) use mesh::{Assembled, baked_levels};
 
-use material::material_of;
 use super::{
     Source, model_invalid,
     skins::PaintBake,
@@ -31,6 +30,7 @@ use crate::{
         pose::{Bone, Motion, world},
     },
 };
+use material::material_of;
 
 /// How a draw's material is drawn: its own colour texture at `edge` or a bake
 /// in its place.
@@ -116,9 +116,13 @@ pub(super) fn assemble_parts(
                 .map_err(|_| model_invalid("vertex count"))?;
             assembled.positions.extend(&draw.positions);
             if draw.sss_curvatures.is_empty() {
-                assembled.sss_curvatures.resize(assembled.positions.len(), None);
+                assembled
+                    .sss_curvatures
+                    .resize(assembled.positions.len(), None);
             } else {
-                assembled.sss_curvatures.extend(draw.sss_curvatures.iter().copied().map(Some));
+                assembled
+                    .sss_curvatures
+                    .extend(draw.sss_curvatures.iter().copied().map(Some));
             }
             assembled
                 .normals

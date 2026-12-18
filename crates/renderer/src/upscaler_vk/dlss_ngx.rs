@@ -364,7 +364,9 @@ pub(super) mod imp {
             // SAFETY: NGX is initialized; valid out-pointer.
             let r = unsafe { NVSDK_NGX_VULKAN_AllocateParameters(&raw mut params) };
             if !succeeded(r) || params.is_null() {
-                return Err(format!("NVSDK_NGX_VULKAN_AllocateParameters failed: {r:#x}"));
+                return Err(format!(
+                    "NVSDK_NGX_VULKAN_AllocateParameters failed: {r:#x}"
+                ));
             }
 
             let (perf_quality, preset_label) = perf_quality_and_preset(mode);
@@ -375,10 +377,26 @@ pub(super) mod imp {
             }
             // SAFETY: `params` is a freshly allocated NGX parameter block; all keys are NUL-terminated.
             unsafe {
-                NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Hint.Render.Preset.DLAA".as_ptr(), NGX_DLSS_PRESET_K);
-                NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Hint.Render.Preset.Quality".as_ptr(), NGX_DLSS_PRESET_K);
-                NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Hint.Render.Preset.Balanced".as_ptr(), NGX_DLSS_PRESET_K);
-                NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Hint.Render.Preset.Performance".as_ptr(), NGX_DLSS_PRESET_M);
+                NVSDK_NGX_Parameter_SetUI(
+                    params,
+                    c"DLSS.Hint.Render.Preset.DLAA".as_ptr(),
+                    NGX_DLSS_PRESET_K,
+                );
+                NVSDK_NGX_Parameter_SetUI(
+                    params,
+                    c"DLSS.Hint.Render.Preset.Quality".as_ptr(),
+                    NGX_DLSS_PRESET_K,
+                );
+                NVSDK_NGX_Parameter_SetUI(
+                    params,
+                    c"DLSS.Hint.Render.Preset.Balanced".as_ptr(),
+                    NGX_DLSS_PRESET_K,
+                );
+                NVSDK_NGX_Parameter_SetUI(
+                    params,
+                    c"DLSS.Hint.Render.Preset.Performance".as_ptr(),
+                    NGX_DLSS_PRESET_M,
+                );
                 NVSDK_NGX_Parameter_SetUI(
                     params,
                     c"DLSS.Hint.Render.Preset.UltraPerformance".as_ptr(),

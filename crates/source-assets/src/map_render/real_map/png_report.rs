@@ -1,8 +1,8 @@
 //! Top-down orthographic rasterizer and backface breakdown for real-map audits.
 use std::collections::BTreeMap;
 
-use super::geometry::{Point, Triangle, bounds, normal};
 use super::super::MapRender;
+use super::geometry::{Point, Triangle, bounds, normal};
 
 /// Which materials make up the red of the picture.
 pub(super) fn report_backfaces(render: &MapRender, red: &[usize]) {

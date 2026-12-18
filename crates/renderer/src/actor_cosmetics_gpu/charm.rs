@@ -96,9 +96,8 @@ pub fn compute_charm_impulses(
     if !latest.alive {
         return;
     }
-    let equipped = |s: &CharmMotionSample| -> bool {
-        s.alive && s.weapon_item == latest.weapon_item
-    };
+    let equipped =
+        |s: &CharmMotionSample| -> bool { s.alive && s.weapon_item == latest.weapon_item };
 
     let mut first = last;
     let mut idx = last;
@@ -137,9 +136,7 @@ pub fn compute_charm_impulses(
         if idx >= 2 {
             let before_sample = motion_history[idx - 2];
             let prev_dt = ((prev.tick - before_sample.tick) / safe_rate) as f32;
-            if equipped(&before_sample)
-                && prev_dt > 0.0
-                && prev_dt <= CHARM_INERTIA_MAX_DT_SECONDS
+            if equipped(&before_sample) && prev_dt > 0.0 && prev_dt <= CHARM_INERTIA_MAX_DT_SECONDS
             {
                 let accel_axis = |axis: usize| -> f32 {
                     let vel = (cur.position[axis] - prev.position[axis]) / dt;
@@ -236,14 +233,12 @@ impl CharmInertiaTracker {
     }
 
     /// Appends a player motion sample and refreshes that player's cached impulse slice at `sample.tick`.
-    pub fn record_sample(
-        &mut self,
-        player_id: &str,
-        sample: CharmMotionSample,
-        tick_rate: f64,
-    ) {
+    pub fn record_sample(&mut self, player_id: &str, sample: CharmMotionSample, tick_rate: f64) {
         let safe_rate = tick_rate.max(1.0);
-        self.last_tick = Some(self.last_tick.map_or(sample.tick, |prev| prev.max(sample.tick)));
+        self.last_tick = Some(
+            self.last_tick
+                .map_or(sample.tick, |prev| prev.max(sample.tick)),
+        );
         let cutoff = sample.tick - f64::from(CHARM_INERTIA_HISTORY_SECONDS) * 2.0 * safe_rate;
         let hist = self.players.entry(player_id.to_owned()).or_default();
 
@@ -326,4 +321,3 @@ impl CharmInertiaTracker {
         CharmSwingSolver::accumulate_inertia(self.impulses_for_player(player_id))
     }
 }
-

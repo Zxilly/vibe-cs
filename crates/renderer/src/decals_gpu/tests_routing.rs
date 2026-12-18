@@ -152,7 +152,23 @@ fn character_decal_projector_and_normal_reconstructor_compile_and_encode() {
     let lin_v = lin_tex.create_view(&wgpu::TextureViewDescriptor::default());
     let n_v = n_tex.create_view(&wgpu::TextureViewDescriptor::default());
     recon.encode_linear_depth(&gpu.device, &gpu.queue, &mut enc, &params, &depth_v, &lin_v);
-    recon.encode_normals(&gpu.device, &gpu.queue, &mut enc, &params, &depth_v, &n_v, false);
-    recon.encode_normals(&gpu.device, &gpu.queue, &mut enc, &params, &depth_v, &n_v, true);
+    recon.encode_normals(
+        &gpu.device,
+        &gpu.queue,
+        &mut enc,
+        &params,
+        &depth_v,
+        &n_v,
+        false,
+    );
+    recon.encode_normals(
+        &gpu.device,
+        &gpu.queue,
+        &mut enc,
+        &params,
+        &depth_v,
+        &n_v,
+        true,
+    );
     gpu.queue.submit(Some(enc.finish()));
 }

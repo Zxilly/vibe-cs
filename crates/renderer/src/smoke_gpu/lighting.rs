@@ -160,9 +160,7 @@ fn sample_probe_cell(
             let kx = 2.0f32.powi(((wx >> 27) as i32) - 24) * weight_x * weight;
             let ky = 2.0f32.powi(((wy >> 27) as i32) - 24) * weight_y * weight;
             let kz = 2.0f32.powi(((wz >> 27) as i32) - 24) * weight_z * weight;
-            irr_r += (wx & 0x1ff) as f32 * kx
-                + (wy & 0x1ff) as f32 * ky
-                + (wz & 0x1ff) as f32 * kz;
+            irr_r += (wx & 0x1ff) as f32 * kx + (wy & 0x1ff) as f32 * ky + (wz & 0x1ff) as f32 * kz;
             irr_g += ((wx >> 9) & 0x1ff) as f32 * kx
                 + ((wy >> 9) & 0x1ff) as f32 * ky
                 + ((wz >> 9) & 0x1ff) as f32 * kz;
@@ -229,7 +227,16 @@ pub fn bake_smoke_light(
                         let hi = f64::from(probe.maxs[axis]) * f64::from(probe.scales[axis]);
                         (f64::from(l[axis]) - lo) / (hi - lo)
                     });
-                    sample_probe_cell(probe, uvw[0], uvw[1], uvw[2], cell, cell - z * slab_cells, dirs, slab);
+                    sample_probe_cell(
+                        probe,
+                        uvw[0],
+                        uvw[1],
+                        uvw[2],
+                        cell,
+                        cell - z * slab_cells,
+                        dirs,
+                        slab,
+                    );
                 }
             }
         });
@@ -248,11 +255,14 @@ pub(super) fn bake_smoke_light_from_grid(
     let half = (SMOKE_GRID_EDGE as f32 - 1.0) * 0.5;
     for z in 0..SMOKE_GRID_EDGE {
         let sz = center_source[2] + (z as f32 - half) * SMOKE_CELL_SIZE;
-        let gz = ((sz - grid.origin[2]) / grid.step).clamp(0.0, (nz - 1) as f32).round() as usize;
+        let gz = ((sz - grid.origin[2]) / grid.step)
+            .clamp(0.0, (nz - 1) as f32)
+            .round() as usize;
         for y in 0..SMOKE_GRID_EDGE {
             let sy = center_source[1] + (y as f32 - half) * SMOKE_CELL_SIZE;
-            let gy =
-                ((sy - grid.origin[1]) / grid.step).clamp(0.0, (ny - 1) as f32).round() as usize;
+            let gy = ((sy - grid.origin[1]) / grid.step)
+                .clamp(0.0, (ny - 1) as f32)
+                .round() as usize;
             for x in 0..SMOKE_GRID_EDGE {
                 let sx = center_source[0] + (x as f32 - half) * SMOKE_CELL_SIZE;
                 let gx = ((sx - grid.origin[0]) / grid.step)

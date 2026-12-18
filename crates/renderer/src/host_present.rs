@@ -38,7 +38,9 @@ impl PresentMailbox {
             *slot = (width, height);
             return Ok(false);
         }
-        state.pending.insert(viewport_id.to_owned(), (width, height));
+        state
+            .pending
+            .insert(viewport_id.to_owned(), (width, height));
         state.order.push(viewport_id.to_owned());
         Ok(true)
     }
@@ -92,7 +94,10 @@ mod tests {
         assert_eq!(mailbox.post("b", 10, 10), Ok(true));
         let mut out = Vec::new();
         mailbox.take_all(&mut out);
-        assert_eq!(out, vec![("a".to_owned(), 200, 80), ("b".to_owned(), 10, 10)]);
+        assert_eq!(
+            out,
+            vec![("a".to_owned(), 200, 80), ("b".to_owned(), 10, 10)]
+        );
         out.clear();
         mailbox.take_all(&mut out);
         assert_eq!(out, Vec::<(String, u32, u32)>::new());

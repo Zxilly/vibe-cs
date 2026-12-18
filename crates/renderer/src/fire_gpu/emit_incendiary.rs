@@ -38,9 +38,9 @@ impl GroundFireSystem {
                 if t >= 1.0 {
                     continue;
                 }
-                let seq_idx =
-                    ((rng.next() * self.seq_pool.ct_ignition_burst.len() as f32) as usize)
-                        .min(self.seq_pool.ct_ignition_burst.len() - 1);
+                let seq_idx = ((rng.next() * self.seq_pool.ct_ignition_burst.len() as f32)
+                    as usize)
+                    .min(self.seq_pool.ct_ignition_burst.len() - 1);
                 let ang = (i as f32 / 6.0) * std::f32::consts::TAU + (rng.next() - 0.5) * 0.65;
                 let reach = (8.0 + 36.0 * t) * (0.65 + 0.5 * rng.next());
                 let lift = 10.0 + fire_movement(age, 18.0 * rng.next(), 15.0, origin_damping);
@@ -50,7 +50,8 @@ impl GroundFireSystem {
                     fire_curve(IGNITION_BURST_FRAMES, t),
                 );
                 self.particles.push(FireParticle {
-                    pos_world: origin_world + Vec3::new(ang.cos() * reach, lift, -ang.sin() * reach),
+                    pos_world: origin_world
+                        + Vec3::new(ang.cos() * reach, lift, -ang.sin() * reach),
                     width: radius,
                     height: radius * 1.4,
                     roll_rad: (rng.next() - 0.5) * 0.8,
@@ -80,7 +81,8 @@ impl GroundFireSystem {
                     fire_curve(IGNITION_SPRAY_FRAMES, age),
                 );
                 self.particles.push(FireParticle {
-                    pos_world: origin_world + Vec3::new(ang.cos() * reach, lift, -ang.sin() * reach),
+                    pos_world: origin_world
+                        + Vec3::new(ang.cos() * reach, lift, -ang.sin() * reach),
                     width: 10.0 + 12.0 * age,
                     height: 18.0 + 22.0 * age,
                     roll_rad: (rng.next() - 0.5) * 1.0,
@@ -131,9 +133,8 @@ impl GroundFireSystem {
                 * smoothstep(0.0, 0.1, t)
                 * (1.0 - smoothstep(0.55, 1.0, t));
             if cycle % 2 == 0 && !self.seq_pool.incendiary_fire.is_empty() {
-                let seq_idx =
-                    ((rng.next() * self.seq_pool.incendiary_fire.len() as f32) as usize)
-                        .min(self.seq_pool.incendiary_fire.len() - 1);
+                let seq_idx = ((rng.next() * self.seq_pool.incendiary_fire.len() as f32) as usize)
+                    .min(self.seq_pool.incendiary_fire.len() - 1);
                 let frame = sample_sequence_frame(
                     &self.seq_pool.incendiary_fire[seq_idx],
                     fire_curve(MOLOTOV_ORIGIN_FRAMES, t),
@@ -152,9 +153,8 @@ impl GroundFireSystem {
                     angular_radius: radius,
                 });
             } else if !self.seq_pool.incendiary_gas.is_empty() {
-                let seq_idx =
-                    ((rng.next() * self.seq_pool.incendiary_gas.len() as f32) as usize)
-                        .min(self.seq_pool.incendiary_gas.len() - 1);
+                let seq_idx = ((rng.next() * self.seq_pool.incendiary_gas.len() as f32) as usize)
+                    .min(self.seq_pool.incendiary_gas.len() - 1);
                 let frame = sample_sequence_frame(
                     &self.seq_pool.incendiary_gas[seq_idx],
                     fire_curve(MOLOTOV_GAS_FRAMES, t),

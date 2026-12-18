@@ -38,10 +38,8 @@ fn treats_valve_zero_zoom_as_unspecified_without_relaxing_scale() {
 
     assert_eq!(transform.zoom, None);
     assert!(
-        parse_overview_text(
-            br#""invalid" { "pos_x" "0" "pos_y" "0" "scale" "0" "zoom" "0" }"#,
-        )
-        .is_err()
+        parse_overview_text(br#""invalid" { "pos_x" "0" "pos_y" "0" "scale" "0" "zoom" "0" }"#,)
+            .is_err()
     );
 }
 

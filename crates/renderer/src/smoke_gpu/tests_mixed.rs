@@ -15,7 +15,8 @@ fn mixed_shaders_validate() {
         include_str!("../shaders/mboit_final.wgsl"),
         include_str!("../shaders/smoke_water_depth.wgsl"),
     ] {
-        let module = wgpu::naga::front::wgsl::parse_str(src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
+        let module = wgpu::naga::front::wgsl::parse_str(src)
+            .unwrap_or_else(|e| panic!("{}", e.emit_to_string(src)));
         wgpu::naga::valid::Validator::new(
             wgpu::naga::valid::ValidationFlags::all(),
             wgpu::naga::valid::Capabilities::all(),
@@ -178,9 +179,10 @@ fn water_selects_nearer_log_depth_and_tests_noise_and_empty_sentinel() {
     gpu.queue.submit(Some(enc.finish()));
     let values = read(&gpu, &dst);
     let project = |d: f32| 64. / (d * 1.04 + 70.);
-    for (v, expected) in values
-        .iter()
-        .zip([project(2.), 1., project(1.), project(1.), 1., 1., 1., 1.])
+    for (v, expected) in
+        values
+            .iter()
+            .zip([project(2.), 1., project(1.), project(1.), 1., 1., 1., 1.])
     {
         assert!((v - expected).abs() < 1e-5, "{values:?}");
     }
@@ -267,7 +269,13 @@ fn clear(enc: &mut wgpu::CommandEncoder, view: &TextureView, [r, g, b, a]: [f64;
 }
 
 fn depth(gpu: &GpuContext, enc: &mut wgpu::CommandEncoder, size: [u32; 2], z: f32) -> TextureView {
-    let view = surface(&gpu.device, "test-z", size, DEPTH_FORMAT, Usage::RENDER_ATTACHMENT);
+    let view = surface(
+        &gpu.device,
+        "test-z",
+        size,
+        DEPTH_FORMAT,
+        Usage::RENDER_ATTACHMENT,
+    );
     {
         let _pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
@@ -322,7 +330,9 @@ fn read(gpu: &GpuContext, view: &TextureView) -> Vec<f32> {
     gpu.queue.submit(Some(enc.finish()));
     let slice = buf.slice(..);
     slice.map_async(wgpu::MapMode::Read, |r| r.unwrap());
-    gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+    gpu.device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .unwrap();
     let bytes = slice.get_mapped_range().unwrap();
     let mut result = vec![];
     let width = size.width as usize;
@@ -354,10 +364,18 @@ fn mixed_moments_and_color_add_across_odd_tile_boundaries() {
     let q = image(&gpu, [3, 2]);
     clear(&mut enc, &h, [-0.5, 0.5, 0., 0.]);
     clear(&mut enc, &q, [-1., 0., 0., 0.]);
-    for z in [&scene.linear_full, &scene.half.linear, &scene.quarter.linear] {
+    for z in [
+        &scene.linear_full,
+        &scene.half.linear,
+        &scene.quarter.linear,
+    ] {
         clear(&mut enc, z, [16.; 4]);
     }
-    for (level, value) in [(&system.full, 1.), (&system.half, 2.), (&system.quarter, 4.)] {
+    for (level, value) in [
+        (&system.full, 1.),
+        (&system.half, 2.),
+        (&system.quarter, 4.),
+    ] {
         clear(&mut enc, &level.zeroth, [value; 4]);
         clear(&mut enc, &level.moments, [-value, value, 0., 0.]);
         clear(&mut enc, &level.extra, [value, 0., -value, 1.]);
@@ -388,7 +406,10 @@ fn mixed_moments_and_color_add_across_odd_tile_boundaries() {
     assert_eq!(read(&gpu, &dst.zeroth), vec![7.; 63]);
     assert_eq!(read(&gpu, &dst.moments), [-7., 7., 0., 0.].repeat(63));
     assert_eq!(read(&gpu, &dst.extra), [7., 0., -7., 3.].repeat(63));
-    assert_eq!(read(&gpu, &system.merged_depth), [-1., 0.5, 0., 0.].repeat(20));
+    assert_eq!(
+        read(&gpu, &system.merged_depth),
+        [-1., 0.5, 0., 0.].repeat(20)
+    );
     assert_eq!(read(&gpu, &dst.output), [7., 14., 0., 7.].repeat(63));
     let a = 1.0 - (-7.0f32).exp();
     for pixel in read(&gpu, &color).as_chunks::<4>().0 {

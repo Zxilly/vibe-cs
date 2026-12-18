@@ -27,11 +27,7 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn classify(self, shader: &str) -> Result<ResolvedMaterial> {
-        fn list<T>(
-            items: Vec<(&str, T)>,
-            key: &str,
-            value: impl Fn(T) -> Kv3Value,
-        ) -> Kv3Value {
+        fn list<T>(items: Vec<(&str, T)>, key: &str, value: impl Fn(T) -> Kv3Value) -> Kv3Value {
             Kv3Value::Array(
                 items
                     .into_iter()

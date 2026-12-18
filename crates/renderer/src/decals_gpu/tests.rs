@@ -443,7 +443,10 @@ fn incremental_decal_emission_matches_round_rebuild_regardless_of_event_index() 
 /// 2x modulate: 0.5) using the map's gradient fog.
 #[test]
 fn decals_apply_map_gradient_fog_on_every_blend_path() {
-    assert_eq!(std::mem::size_of::<super::types::DecalFrameUniforms>(), 64 + 16 * 9);
+    assert_eq!(
+        std::mem::size_of::<super::types::DecalFrameUniforms>(),
+        64 + 16 * 9
+    );
     let wgsl = include_str!("../shaders/decals.wgsl");
     assert!(wgsl.contains("let fog = eval_map_gradient_fog(in.world_pos, frame.eye_pos.xyz);"));
     assert!(wgsl.contains("return vec4<f32>(lit * fog.a + fog.rgb, coverage);"));

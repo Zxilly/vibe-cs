@@ -7,7 +7,8 @@ use crate::{camera::source_dir_to_world, decals_gpu::upload_native_texture_2d, g
 
 use super::{
     AmbientParticleCpuData, AmbientParticleInstance, AmbientParticleUniforms, MapFullPipelines,
-    ambient_particle_styles::AMBIENT_MASK_EDGE, ambient_spritecard::{GlowBatch, Trails},
+    ambient_particle_styles::AMBIENT_MASK_EDGE,
+    ambient_spritecard::{GlowBatch, Trails},
     build_ambient_particle_data, sample_map_wind,
 };
 
@@ -130,7 +131,14 @@ impl GpuAmbientParticles {
                 pass.draw(0..6, 0..batch.count);
             }
         }
-        variant.ambient_glow.render(device, pass, depth, [1.0, 1.0, 0.0, 0.0], (&self.glow, &self.trails), false);
+        variant.ambient_glow.render(
+            device,
+            pass,
+            depth,
+            [1.0, 1.0, 0.0, 0.0],
+            (&self.glow, &self.trails),
+            false,
+        );
     }
 
     pub(crate) fn has_effects_bloom(&self) -> bool {
@@ -250,7 +258,9 @@ impl ProfileSprites {
             array_layer_count: Some(1),
             ..Default::default()
         });
-        let build_batch = |instances: &[AmbientParticleInstance], atlas: &wgpu::TextureView, frames: &[[f32; 4]]| {
+        let build_batch = |instances: &[AmbientParticleInstance],
+                           atlas: &wgpu::TextureView,
+                           frames: &[[f32; 4]]| {
             let storage = |label, contents| {
                 device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
@@ -258,39 +268,45 @@ impl ProfileSprites {
                     usage: wgpu::BufferUsages::STORAGE,
                 })
             };
-            let instance_buf = storage("ambient-particles-instances", bytemuck::cast_slice(instances));
+            let instance_buf = storage(
+                "ambient-particles-instances",
+                bytemuck::cast_slice(instances),
+            );
             let sprite_frames = storage("ambient-particle-frames", bytemuck::cast_slice(frames));
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ambient-particles-bg"),
-            layout: &pipelines.ambient_particle_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: instance_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(&mask_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 3,
-                    resource: wgpu::BindingResource::Sampler(&mask_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 4,
-                    resource: wgpu::BindingResource::TextureView(atlas),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: sprite_frames.as_entire_binding(),
-                },
-            ],
+                label: Some("ambient-particles-bg"),
+                layout: &pipelines.ambient_particle_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: instance_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&mask_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Sampler(&mask_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(atlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: sprite_frames.as_entire_binding(),
+                    },
+                ],
             });
-            SpriteBatch { bind_group, count: instances.len() as u32 }
+            SpriteBatch {
+                bind_group,
+                count: instances.len() as u32,
+            }
         };
         let mut batches = Vec::new();
         if !cpu.instances.is_empty() {
@@ -300,12 +316,20 @@ impl ProfileSprites {
             if let Some(sheet) = ambient.spritecards.get(path)
                 && let Some(sequence) = sheet.sequences.iter().find(|sequence| sequence.id == 0)
                 && let Some(atlas) = upload_native_texture_2d(
-                    device, queue, &sheet.texture, !sheet.texture.linear, gpu.has_bc_compression,
+                    device,
+                    queue,
+                    &sheet.texture,
+                    !sheet.texture.linear,
+                    gpu.has_bc_compression,
                 )
             {
                 let mut frames = vec![[sequence.total_time, 0.0, 0.0, 0.0]];
                 for frame in &sequence.frames {
-                    frames.extend([frame.cropped, frame.uncropped, [frame.duration, 0.0, 0.0, 0.0]]);
+                    frames.extend([
+                        frame.cropped,
+                        frame.uncropped,
+                        [frame.duration, 0.0, 0.0, 0.0],
+                    ]);
                 }
                 batches.push(build_batch(instances, &atlas, &frames));
             }

@@ -5,10 +5,16 @@ use crate::map_scene::{Bloom, ColorCorrection};
 fn installed_mirage_master_uses_its_prefab_curve_and_exposure() {
     use crate::{Cs2AssetStore, VpkArchive, map_render::Packages};
 
-    let Some(installation) = std::env::var_os("VIBE_CS2_INSTALL") else { return };
+    let Some(installation) = std::env::var_os("VIBE_CS2_INSTALL") else {
+        return;
+    };
     let store = Cs2AssetStore::open(installation).unwrap();
     let sources = store.map_scene_sources("de_mirage").unwrap();
-    let archives = sources.packages.iter().map(|path| VpkArchive::open(path).unwrap()).collect::<Vec<_>>();
+    let archives = sources
+        .packages
+        .iter()
+        .map(|path| VpkArchive::open(path).unwrap())
+        .collect::<Vec<_>>();
     let packages = archives.iter().collect::<Vec<_>>();
     let mut source = Packages(&packages);
     let world = source.data("maps/de_mirage/world.vwrld").unwrap().unwrap();
@@ -16,7 +22,15 @@ fn installed_mirage_master_uses_its_prefab_curve_and_exposure() {
     let (data, exposure) = master_post(&mut source, &entities).unwrap();
     let (_, bias) = tonemap(&data, f64::from(exposure.fixed())).unwrap();
     assert!(exposure.enabled);
-    assert_eq!([exposure.min, exposure.max, exposure.speed_up, exposure.speed_down], [0.8, 1.0, 1.0, 1.0]);
+    assert_eq!(
+        [
+            exposure.min,
+            exposure.max,
+            exposure.speed_up,
+            exposure.speed_down
+        ],
+        [0.8, 1.0, 1.0, 1.0]
+    );
     assert_eq!(exposure.compensation.to_bits(), 1.0_f32.to_bits());
     assert_eq!(bias.to_bits(), 1.0_f32.to_bits());
     let bloom = bloom(&data).unwrap().unwrap();
@@ -227,7 +241,10 @@ fn reads_enabled_exposure_and_asymmetric_rates_from_the_volume() {
 
 #[test]
 fn missing_speed_fields_use_the_native_auto_exposure_defaults() {
-    let volume = entity("post_processing_volume", &[("enableexposure", Kv3Value::Bool(true))]);
+    let volume = entity(
+        "post_processing_volume",
+        &[("enableexposure", Kv3Value::Bool(true))],
+    );
     let exposure = exposure(&volume);
     assert_eq!((exposure.min, exposure.max), (0.25, 8.0));
     assert_eq!((exposure.speed_up, exposure.speed_down), (0.0, 2.0));

@@ -3,9 +3,7 @@ use vibe_cs_source_assets::NativeBloom;
 
 use super::{
     BLOOM_MIN_EXTENT, BLOOM_MIP_COUNT, BloomUniforms, PostProcessInputs, PostProcessOptions,
-    PostProcessStack,
-    exposure::ExposurePassResult,
-    pass_helpers::run_fs_pass,
+    PostProcessStack, exposure::ExposurePassResult, pass_helpers::run_fs_pass,
 };
 
 // client.dll RVAs 0x11eda0c–0x11eda41, data RVA 0x1b07fbc.
@@ -61,12 +59,15 @@ impl PostProcessStack {
         } else {
             0.0
         };
-        let effects = options.fire_bloom_view.unwrap_or(&self.fallback_black_hdr.view);
+        let effects = options
+            .fire_bloom_view
+            .unwrap_or(&self.fallback_black_hdr.view);
         let first_mip_w = targets.bloom_mips[0].image.width;
         let first_mip_h = targets.bloom_mips[0].image.height;
         let mip_big_enough = first_mip_w >= BLOOM_MIN_EXTENT && first_mip_h >= BLOOM_MIN_EXTENT;
         let run_bloom = mip_big_enough
-            && ((inputs.quality.bloom_enabled && strongest_bloom >= MIN_NORMALIZED_BLOOM_STRENGTH) || has_fire_bloom);
+            && ((inputs.quality.bloom_enabled && strongest_bloom >= MIN_NORMALIZED_BLOOM_STRENGTH)
+                || has_fire_bloom);
 
         if run_bloom {
             let [offset, inverse_width] = if scene_bloom_strength > 0.0 {
@@ -76,12 +77,7 @@ impl PostProcessStack {
                 [0.0; 2]
             };
             let thresh_u = BloomUniforms {
-                thresh_params: [
-                    offset,
-                    inverse_width,
-                    scene_bloom_strength,
-                    0.0,
-                ],
+                thresh_params: [offset, inverse_width, scene_bloom_strength, 0.0],
                 exposure_params: [
                     fixed_exposure,
                     f32::from(inputs.pre_exposed()),
@@ -103,18 +99,44 @@ impl PostProcessStack {
                     label: Some("bloom-thresh-bg"),
                     layout: &self.color_exposure_bgl,
                     entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: self.bloom_thresh_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(inputs.hdr_view) },
-                        wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(effects) },
-                        wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
-                        wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.bloom_thresh_buf.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(inputs.hdr_view),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::TextureView(effects),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 3,
+                            resource: wgpu::BindingResource::TextureView(
+                                &self.expo_history[active_expo_idx].view,
+                            ),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 4,
+                            resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                        },
                     ],
                 });
                 targets.bloom_thresh_bg_cache[active_expo_idx] =
                     Some((inputs.hdr_view.clone(), effects.clone(), bg));
             }
-            let thresh_bg = &targets.bloom_thresh_bg_cache[active_expo_idx].as_ref().expect("bloom thresh cached").2;
-            run_fs_pass(encoder, "bloom-threshold", &targets.bloom_mips[0].image.view, &self.bloom_thresh_pipe, &[thresh_bg]);
+            let thresh_bg = &targets.bloom_thresh_bg_cache[active_expo_idx]
+                .as_ref()
+                .expect("bloom thresh cached")
+                .2;
+            run_fs_pass(
+                encoder,
+                "bloom-threshold",
+                &targets.bloom_mips[0].image.view,
+                &self.bloom_thresh_pipe,
+                &[thresh_bg],
+            );
 
             // Downsample + separable Gaussian blur per mip (using cached target bind groups)
             for level in 0..BLOOM_MIP_COUNT {
@@ -127,7 +149,6 @@ impl PostProcessStack {
                         &[&targets.bloom_down_bgs[level - 1]],
                     );
                 }
-
 
                 run_fs_pass(
                     encoder,
@@ -164,7 +185,13 @@ impl PostProcessStack {
                 } else {
                     &self.bloom_tent_pipe
                 };
-                run_fs_pass(encoder, "bloom-upsample", &mip.scratch.view, pipe, &[&targets.bloom_up_bgs[level]]);
+                run_fs_pass(
+                    encoder,
+                    "bloom-upsample",
+                    &mip.scratch.view,
+                    pipe,
+                    &[&targets.bloom_up_bgs[level]],
+                );
             }
         }
 
@@ -183,14 +210,22 @@ fn bloom_strengths(bloom: &NativeBloom) -> (f32, f32, f32) {
         Some(0) => (bloom.add_strength, 0.0, 0.0),
         Some(1) => (0.0, bloom.screen_strength, 0.0),
         Some(2) => (0.0, 0.0, bloom.blur_strength),
-        _ => (bloom.add_strength, bloom.screen_strength, bloom.blur_strength),
+        _ => (
+            bloom.add_strength,
+            bloom.screen_strength,
+            bloom.blur_strength,
+        ),
     }
 }
 
 /// Composite blend strengths. Without map scene bloom (quality toggle off or no VPOST bloom) the
 /// pyramid only holds the isolated fire/HE radiance, so it is added at unit strength: the map's
 /// blur/screen modes must not dim the whole scene by `1 - blur` or remap the fire glow.
-pub(super) fn effective_bloom_strengths(bloom: &NativeBloom, scene_bloom: bool, fire_bloom: bool) -> (f32, f32, f32) {
+pub(super) fn effective_bloom_strengths(
+    bloom: &NativeBloom,
+    scene_bloom: bool,
+    fire_bloom: bool,
+) -> (f32, f32, f32) {
     if scene_bloom {
         bloom_strengths(bloom)
     } else if fire_bloom {

@@ -24,8 +24,16 @@ pub struct SmokeWaterDepthPass(wgpu::RenderPipeline);
 
 impl SmokeWaterDepthPass {
     pub fn new(device: &wgpu::Device) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/smoke_water_depth.wgsl"));
-        Self(fullscreen(device, &shader, "vs_main", "water_depth", &[], true))
+        let shader =
+            device.create_shader_module(wgpu::include_wgsl!("../shaders/smoke_water_depth.wgsl"));
+        Self(fullscreen(
+            device,
+            &shader,
+            "vs_main",
+            "water_depth",
+            &[],
+            true,
+        ))
     }
 
     /// Write a dedicated full-size D32F surface. Half and quarter are log-space

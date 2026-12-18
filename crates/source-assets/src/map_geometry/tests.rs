@@ -155,9 +155,7 @@ fn surface_filter_fixture(materials: &[u64], surface: u64) -> Kv3Value {
                 ),
                 (
                     "m_Materials",
-                    Kv3Value::Array(
-                        materials.iter().copied().map(Kv3Value::Unsigned).collect(),
-                    ),
+                    Kv3Value::Array(materials.iter().copied().map(Kv3Value::Unsigned).collect()),
                 ),
             ]),
         ),
@@ -339,9 +337,8 @@ fn curved_shapes_are_closed_outward_surfaces_with_bounded_radial_error() {
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn extracts_real_competitive_maps() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"),
-    );
+    let root =
+        std::path::PathBuf::from(std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"));
     for map in [
         "de_mirage",
         "de_dust2",
@@ -392,9 +389,8 @@ fn extracts_real_competitive_maps() {
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn extracts_real_mirage_mesh_below_roadmap_size_budget() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"),
-    );
+    let root =
+        std::path::PathBuf::from(std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"));
     let archive = crate::VpkArchive::open(root.join("game/csgo/maps/de_mirage.vpk")).unwrap();
     let bytes = archive.read("maps/de_mirage/world_physics.vmdl_c").unwrap();
     let geometry = extract_world_geometry(&bytes).unwrap();

@@ -296,10 +296,10 @@ mod tests {
         let filler_desc = kv_desc(1, true);
         let filler_snap = raw_snap(&[
             10.0, -2.0, 0.5, // position
-            0.0, 0.0, 1.0, // normal
+            0.0, 0.0, 1.0,  // normal
             24.0, // radius
             0.75, // opacity
-            3.5, // scratch_float
+            3.5,  // scratch_float
         ]);
         let filler = parse_fire_template(&filler_desc, &filler_snap, true).unwrap();
         assert_eq!(filler.count(), 1);

@@ -29,7 +29,7 @@ mod imp {
             System::LibraryLoader::GetModuleHandleW,
             UI::WindowsAndMessaging::{
                 CS_OWNDC, CreateWindowExW, DefWindowProcW, DestroyWindow, GW_HWNDPREV, GWL_EXSTYLE,
-                GetWindow, GetWindowLongW, HWND_NOTOPMOST, HWND_TOP, HTTRANSPARENT, IsIconic,
+                GetWindow, GetWindowLongW, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOP, IsIconic,
                 IsWindowVisible, LWA_ALPHA, RegisterClassExW, SW_HIDE, SWP_HIDEWINDOW,
                 SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_SHOWWINDOW, SetLayeredWindowAttributes,
                 SetWindowPos, ShowWindow, WM_ERASEBKGND, WM_MOUSEACTIVATE, WM_NCHITTEST,
@@ -47,10 +47,27 @@ mod imp {
     static CLASS_REGISTERED: OnceLock<Result<(), String>> = OnceLock::new();
 
     const CLASS_NAME_UTF16: &[u16] = &[
-        b'V' as u16, b'i' as u16, b'b' as u16, b'e' as u16, b'C' as u16, b's' as u16,
-        b'S' as u16, b'c' as u16, b'e' as u16, b'n' as u16, b'e' as u16, b'3' as u16,
-        b'd' as u16, b'S' as u16, b'u' as u16, b'r' as u16, b'f' as u16, b'a' as u16,
-        b'c' as u16, b'e' as u16, 0,
+        b'V' as u16,
+        b'i' as u16,
+        b'b' as u16,
+        b'e' as u16,
+        b'C' as u16,
+        b's' as u16,
+        b'S' as u16,
+        b'c' as u16,
+        b'e' as u16,
+        b'n' as u16,
+        b'e' as u16,
+        b'3' as u16,
+        b'd' as u16,
+        b'S' as u16,
+        b'u' as u16,
+        b'r' as u16,
+        b'f' as u16,
+        b'a' as u16,
+        b'c' as u16,
+        b'e' as u16,
+        0,
     ];
 
     unsafe extern "system" fn surface_wndproc(
@@ -70,8 +87,8 @@ mod imp {
     fn ensure_class_registered() -> Result<(), String> {
         CLASS_REGISTERED
             .get_or_init(|| unsafe {
-                let hmodule = GetModuleHandleW(None)
-                    .map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
+                let hmodule =
+                    GetModuleHandleW(None).map_err(|e| format!("GetModuleHandleW failed: {e}"))?;
                 let wc = WNDCLASSEXW {
                     cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
                     style: CS_OWNDC,
@@ -174,11 +191,7 @@ mod imp {
             let show = bounds.visible && owner_can_show_overlay(owner);
             let flags = SWP_NOACTIVATE
                 | SWP_NOOWNERZORDER
-                | if show {
-                    SWP_SHOWWINDOW
-                } else {
-                    SWP_HIDEWINDOW
-                };
+                | if show { SWP_SHOWWINDOW } else { SWP_HIDEWINDOW };
             let insert_after = insert_after_for_owner(owner, hwnd);
             let _ = SetWindowPos(hwnd, Some(insert_after), sx, sy, w, h, flags);
             Ok(hwnd.0 as isize)
@@ -300,7 +313,12 @@ mod imp {
     ) {
     }
 
-    pub fn reposition_child_hwnd(_parent_raw: isize, _raw_hwnd: isize, _bounds: ChildSurfaceBounds) {}
+    pub fn reposition_child_hwnd(
+        _parent_raw: isize,
+        _raw_hwnd: isize,
+        _bounds: ChildSurfaceBounds,
+    ) {
+    }
 
     pub fn current_module_hinstance() -> Option<isize> {
         None
@@ -386,8 +404,24 @@ mod tests {
             .unwrap();
 
             // Place `cover` strictly above `owner` (simulating Terminal covering Vibe CS).
-            let _ = SetWindowPos(cover, Some(HWND_TOP), 120, 120, 400, 300, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-            let _ = SetWindowPos(owner, Some(cover), 100, 100, 400, 300, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            let _ = SetWindowPos(
+                cover,
+                Some(HWND_TOP),
+                120,
+                120,
+                400,
+                300,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
+            let _ = SetWindowPos(
+                owner,
+                Some(cover),
+                100,
+                100,
+                400,
+                300,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
 
             let bounds = ChildSurfaceBounds {
                 x: 20,
@@ -403,9 +437,8 @@ mod tests {
                 let overlay_rank = z_rank(cover, overlay).unwrap_or_else(|| {
                     panic!("{phase}: overlay must appear BELOW cover in Z-order")
                 });
-                let owner_rank = z_rank(cover, owner).unwrap_or_else(|| {
-                    panic!("{phase}: owner must appear BELOW cover in Z-order")
-                });
+                let owner_rank = z_rank(cover, owner)
+                    .unwrap_or_else(|| panic!("{phase}: owner must appear BELOW cover in Z-order"));
                 assert!(
                     overlay_rank > 0 && overlay_rank < owner_rank,
                     "{phase}: expected cover (0) < overlay ({overlay_rank}) < owner ({owner_rank})"

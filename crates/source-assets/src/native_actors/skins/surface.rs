@@ -41,7 +41,10 @@ pub(in crate::native_actors) fn weapon_surface(
     Ok(Some(surface_mips(edge, surface)))
 }
 
-pub(super) fn surface_edge<'a>(images: impl IntoIterator<Item = &'a Option<Image>>, max: u32) -> u32 {
+pub(super) fn surface_edge<'a>(
+    images: impl IntoIterator<Item = &'a Option<Image>>,
+    max: u32,
+) -> u32 {
     images
         .into_iter()
         .filter_map(|image| image.as_ref().map(Image::edge))

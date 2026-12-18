@@ -13,7 +13,6 @@ mod model_runtime;
 mod pipelines;
 mod player_visibility;
 mod surface_features;
-mod variants;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -25,6 +24,7 @@ mod tests_w10d1b;
 #[cfg(test)]
 mod tests_w10d1c;
 mod textures;
+mod variants;
 
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;

@@ -9,22 +9,22 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rayon::prelude::*;
 
-pub(super) use actions::ClassClip;
-use actions::{class_clips, extend_actions, used_rigs, weapon_actions};
 use super::{
     Source,
     items::{DeltaClips, WORLD, package_deltas, weapon_table},
     kit_invalid, nm,
     types::{
-        NativeAnimTransitionDurations, NativeAnimationKit, NativeBoneTransform, NativeClassClip, NativeDirection,
-        NativeKitSkeleton, NativeMotion, NativePoseClass, NativePoseTrack, NativeWeaponDelta,
-        NativeWeaponEntry,
+        NativeAnimTransitionDurations, NativeAnimationKit, NativeBoneTransform, NativeClassClip,
+        NativeDirection, NativeKitSkeleton, NativeMotion, NativePoseClass, NativePoseTrack,
+        NativeWeaponDelta, NativeWeaponEntry,
     },
 };
 use crate::{
     Result,
     map_render::pose::{Motion, world},
 };
+pub(super) use actions::ClassClip;
+use actions::{class_clips, extend_actions, used_rigs, weapon_actions};
 
 pub(super) const SKELETON: &str = "animation/skeletons/characters/worldmodel.vnmskel";
 pub(super) const VIEWMODEL: &str = "animation/skeletons/characters/viewmodel.vnmskel";
@@ -118,10 +118,7 @@ fn convert_frames(frames: Vec<Vec<Motion>>) -> Vec<Vec<NativeBoneTransform>> {
         .collect()
 }
 
-fn build_track(
-    clip: nm::Clip,
-    rigs: &BTreeMap<&str, (usize, usize)>,
-) -> Result<NativePoseTrack> {
+fn build_track(clip: nm::Clip, rigs: &BTreeMap<&str, (usize, usize)>) -> Result<NativePoseTrack> {
     let &(skeleton_id, bones) = rigs
         .get(clip.skeleton.as_str())
         .ok_or_else(|| kit_invalid(format!("unknown skeleton {}", clip.skeleton)))?;

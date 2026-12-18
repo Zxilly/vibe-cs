@@ -101,21 +101,21 @@ pub(super) fn apply_weapon_action(
             }
         }
         WeaponActionKind::Deploy => {
-            let branch = if duck > CROUCH_THRESHOLD && weapon.world_actions.contains_key("draw_crouch")
-            {
-                "draw_crouch"
-            } else {
-                "draw"
-            };
+            let branch =
+                if duck > CROUCH_THRESHOLD && weapon.world_actions.contains_key("draw_crouch") {
+                    "draw_crouch"
+                } else {
+                    "draw"
+                };
             apply_named_world_weapon_action(rig, local, weapon, branch, action, out_tracks);
         }
         WeaponActionKind::GrenadePullpin => {
-            let branch = if duck > CROUCH_THRESHOLD && weapon.world_actions.contains_key("pullpin_crouch")
-            {
-                "pullpin_crouch"
-            } else {
-                "pullpin"
-            };
+            let branch =
+                if duck > CROUCH_THRESHOLD && weapon.world_actions.contains_key("pullpin_crouch") {
+                    "pullpin_crouch"
+                } else {
+                    "pullpin"
+                };
             let held = WeaponActionSample {
                 hold: true,
                 ..action.clone()
@@ -234,7 +234,9 @@ pub(super) fn apply_spine_aim(
         return;
     }
     let world_skel = rig.world_skeleton();
-    let down = pitch_deg.clamp(-AIM_MAX_PITCH_DEG, AIM_MAX_PITCH_DEG).to_radians();
+    let down = pitch_deg
+        .clamp(-AIM_MAX_PITCH_DEG, AIM_MAX_PITCH_DEG)
+        .to_radians();
     let turn = yaw_deg.to_radians();
 
     for joint in &rig.aim_chain {
@@ -317,13 +319,8 @@ pub(super) fn merge_pose(
             if qa.w < 0.0 {
                 qa = -qa;
             }
-            let mixed = Quat::from_xyzw(
-                qa.x * w,
-                qa.y * w,
-                qa.z * w,
-                qa.w * w + (1.0 - w),
-            )
-            .normalize();
+            let mixed =
+                Quat::from_xyzw(qa.x * w, qa.y * w, qa.z * w, qa.w * w + (1.0 - w)).normalize();
             base[i].rotation = (qb * mixed).normalize().to_array();
         } else {
             let mut qt = ql;
@@ -341,4 +338,3 @@ pub(super) fn merge_pose(
         }
     }
 }
-

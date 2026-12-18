@@ -34,7 +34,10 @@ pub(super) fn detect_eye_rig(
     })
 }
 
-pub(super) fn compute_welded_smooth_normals(positions: &[[f32; 3]], indices: &[u32]) -> Vec<[f32; 3]> {
+pub(super) fn compute_welded_smooth_normals(
+    positions: &[[f32; 3]],
+    indices: &[u32],
+) -> Vec<[f32; 3]> {
     let mut places: HashMap<[u32; 3], usize> = HashMap::with_capacity(positions.len());
     let mut welded = Vec::with_capacity(positions.len());
     let mut vertex_to_welded = Vec::with_capacity(positions.len());
@@ -150,14 +153,21 @@ pub(super) fn resolve_vertex_tangents(
     indices: &[u32],
     authored: &[[f32; 4]],
 ) -> Vec<[f32; 4]> {
-    let present = |tangent: &[f32; 4]| Vec3::new(tangent[0], tangent[1], tangent[2]).length_squared() > 0.0;
+    let present =
+        |tangent: &[f32; 4]| Vec3::new(tangent[0], tangent[1], tangent[2]).length_squared() > 0.0;
     if authored.len() == positions.len() && authored.iter().all(present) {
         return authored.to_vec();
     }
     compute_vertex_tangents(positions, normals, uvs, indices)
         .into_iter()
         .enumerate()
-        .map(|(vertex, derived)| authored.get(vertex).copied().filter(present).unwrap_or(derived))
+        .map(|(vertex, derived)| {
+            authored
+                .get(vertex)
+                .copied()
+                .filter(present)
+                .unwrap_or(derived)
+        })
         .collect()
 }
 
@@ -169,4 +179,3 @@ pub(super) fn rows3x4_to_mat4(rows: [[f32; 4]; 3]) -> Mat4 {
         Vec4::new(rows[0][3], rows[1][3], rows[2][3], 1.0),
     )
 }
-

@@ -6,14 +6,13 @@ use crate::{
 };
 
 use super::{
-    Assembler, AssetSource, Transform,
     super::{
         BatchLight, DrawMembership, MAX_TRIANGLES, MapRenderBatch, SkippedMaterial, UNPAINTED,
         WorldVisibility,
         model::{Draw, Model},
         streams::Painted,
     },
-    invalid, too_many_triangles,
+    Assembler, AssetSource, Transform, invalid, too_many_triangles,
 };
 
 pub(in crate::map_render) struct Placement<'a> {
@@ -144,10 +143,14 @@ impl<S: AssetSource> Assembler<'_, S> {
             // Earlier draws of the batch that had none read as zero.
             batch.tangents.resize(first as usize, [0.0; 4]);
             if draw.tangents.is_empty() {
-                batch.tangents.extend(std::iter::repeat_n([0.0; 4], draw.positions.len()));
+                batch
+                    .tangents
+                    .extend(std::iter::repeat_n([0.0; 4], draw.positions.len()));
             } else {
                 batch.tangents.extend(
-                    draw.tangents.iter().map(|&tangent| transform.place_tangent(tangent, mirrored)),
+                    draw.tangents
+                        .iter()
+                        .map(|&tangent| transform.place_tangent(tangent, mirrored)),
                 );
             }
         }

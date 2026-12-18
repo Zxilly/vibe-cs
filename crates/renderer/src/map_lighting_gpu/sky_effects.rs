@@ -66,7 +66,12 @@ impl GpuSkyEffects {
             .map_or(([0.0; 4], [0.0, 0.0, 0.0, sky_scale]), |g| {
                 let span = (g.end - g.start).max(1e-3);
                 (
-                    [-g.start / span, 1.0 / span, g.max_opacity, g.exponent.max(1e-4)],
+                    [
+                        -g.start / span,
+                        1.0 / span,
+                        g.max_opacity,
+                        g.exponent.max(1e-4),
+                    ],
                     [g.color[0], g.color[1], g.color[2], sky_scale],
                 )
             });
@@ -86,7 +91,12 @@ impl GpuSkyEffects {
                         .map_or([0.0, 1.0, 0.0], |v| [v[0], v[2], -v[1]]);
                     let uv = layer.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
                     let tint = layer.tints.get(i).copied().unwrap_or([255, 255, 255, 255]);
-                    SkyEffectVertex { pos: wp.to_array(), normal: n, uv, tint }
+                    SkyEffectVertex {
+                        pos: wp.to_array(),
+                        normal: n,
+                        uv,
+                        tint,
+                    }
                 })
                 .collect();
 
@@ -102,15 +112,33 @@ impl GpuSkyEffects {
 
             let additive = p.blend == NativeSkyEffectBlend::Additive;
             let mut flags: u32 = 0;
-            if additive { flags |= 1; }
-            if p.fog_enabled { flags |= 2; }
-            if p.flip_backface_normals { flags |= 4; }
-            if m0.is_some() { flags |= 8; }
-            if m1.is_some() { flags |= 16; }
-            if m2.is_some() { flags |= 32; }
-            if tm.is_some() { flags |= 64; }
-            if p.fade_distance.abs() > 1e-4 { flags |= 128; }
-            if p.depth_feather.is_some() { flags |= 256; }
+            if additive {
+                flags |= 1;
+            }
+            if p.fog_enabled {
+                flags |= 2;
+            }
+            if p.flip_backface_normals {
+                flags |= 4;
+            }
+            if m0.is_some() {
+                flags |= 8;
+            }
+            if m1.is_some() {
+                flags |= 16;
+            }
+            if m2.is_some() {
+                flags |= 32;
+            }
+            if tm.is_some() {
+                flags |= 64;
+            }
+            if p.fade_distance.abs() > 1e-4 {
+                flags |= 128;
+            }
+            if p.depth_feather.is_some() {
+                flags |= 256;
+            }
 
             let to_addr = |a: NativeSkyEffectAddress| match a {
                 NativeSkyEffectAddress::Repeat => wgpu::AddressMode::Repeat,
@@ -132,13 +160,43 @@ impl GpuSkyEffects {
                 view_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 inv_proj: Mat4::IDENTITY.to_cols_array_2d(),
                 eye_time: [0.0; 4],
-                color_tint: [p.color_tint[0], p.color_tint[1], p.color_tint[2], p.color_boost],
-                scroll_opacity: [p.color_scroll[0], p.color_scroll[1], p.opacity_scale, flags as f32],
-                fresnel_params: [p.fresnel.min, p.fresnel.max, p.fresnel.falloff, p.fresnel_exponent],
+                color_tint: [
+                    p.color_tint[0],
+                    p.color_tint[1],
+                    p.color_tint[2],
+                    p.color_boost,
+                ],
+                scroll_opacity: [
+                    p.color_scroll[0],
+                    p.color_scroll[1],
+                    p.opacity_scale,
+                    flags as f32,
+                ],
+                fresnel_params: [
+                    p.fresnel.min,
+                    p.fresnel.max,
+                    p.fresnel.falloff,
+                    p.fresnel_exponent,
+                ],
                 fade_params: [p.fade.min, p.fade.max, p.fade.falloff, p.fade_distance],
-                mask0_params: [p.masks[0].scale[0], p.masks[0].scale[1], p.masks[0].pan_speed[0], p.masks[0].pan_speed[1]],
-                mask1_params: [p.masks[1].scale[0], p.masks[1].scale[1], p.masks[1].pan_speed[0], p.masks[1].pan_speed[1]],
-                mask2_params: [p.masks[2].scale[0], p.masks[2].scale[1], p.masks[2].pan_speed[0], p.masks[2].pan_speed[1]],
+                mask0_params: [
+                    p.masks[0].scale[0],
+                    p.masks[0].scale[1],
+                    p.masks[0].pan_speed[0],
+                    p.masks[0].pan_speed[1],
+                ],
+                mask1_params: [
+                    p.masks[1].scale[0],
+                    p.masks[1].scale[1],
+                    p.masks[1].pan_speed[0],
+                    p.masks[1].pan_speed[1],
+                ],
+                mask2_params: [
+                    p.masks[2].scale[0],
+                    p.masks[2].scale[1],
+                    p.masks[2].pan_speed[0],
+                    p.masks[2].pan_speed[1],
+                ],
                 feather_vp: [
                     p.depth_feather.map_or(0.0, |f| f.distance),
                     p.depth_feather.map_or(1.0, |f| f.falloff),
@@ -158,14 +216,46 @@ impl GpuSkyEffects {
                 label: Some("sky-fx-bg"),
                 layout: &pipelines.sky_effect_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&color_v) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(m0.as_ref().unwrap_or(&fallbacks.white_view)) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(m1.as_ref().unwrap_or(&fallbacks.white_view)) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(m2.as_ref().unwrap_or(&fallbacks.white_view)) },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(tm.as_ref().unwrap_or(&fallbacks.white_view)) },
-                    wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&fallback_depth) },
-                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::Sampler(&sampler) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&color_v),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(
+                            m0.as_ref().unwrap_or(&fallbacks.white_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(
+                            m1.as_ref().unwrap_or(&fallbacks.white_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(
+                            m2.as_ref().unwrap_or(&fallbacks.white_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(
+                            tm.as_ref().unwrap_or(&fallbacks.white_view),
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::TextureView(&fallback_depth),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::Sampler(&sampler),
+                    },
                 ],
             });
             let vertex_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -215,7 +305,11 @@ impl GpuSkyEffects {
             layer.base_uniforms.eye_time = [sky_eye.x, sky_eye.y, sky_eye.z, time_sec];
             layer.base_uniforms.feather_vp[2] = vp_w.max(1.0);
             layer.base_uniforms.feather_vp[3] = vp_h.max(1.0);
-            queue.write_buffer(&layer.uniform_buf, 0, bytemuck::bytes_of(&layer.base_uniforms));
+            queue.write_buffer(
+                &layer.uniform_buf,
+                0,
+                bytemuck::bytes_of(&layer.base_uniforms),
+            );
         }
     }
 }
@@ -223,7 +317,11 @@ impl GpuSkyEffects {
 fn create_fallback_r32f_depth(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sky-fx-fallback-depth"),
-        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -236,8 +334,16 @@ fn create_fallback_r32f_depth(device: &wgpu::Device, queue: &wgpu::Queue) -> wgp
     queue.write_texture(
         tex.as_image_copy(),
         bytemuck::bytes_of(&one),
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
-        wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
     );
     tex.create_view(&wgpu::TextureViewDescriptor::default())
 }

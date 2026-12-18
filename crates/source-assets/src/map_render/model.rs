@@ -21,8 +21,8 @@ mod buffers;
 mod decode;
 mod tangent_frame;
 
-pub(super) use buffers::{Input, Packing, Stored};
 use buffers::described;
+pub(super) use buffers::{Input, Packing, Stored};
 use decode::Buffers;
 pub(super) use decode::painted;
 

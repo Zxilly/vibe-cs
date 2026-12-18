@@ -15,7 +15,8 @@ use super::material_types::{
 };
 use crate::{MapRenderBatch, material::WaterShader};
 
-impl SceneBuilder {    #[allow(
+impl SceneBuilder {
+    #[allow(
         clippy::too_many_lines,
         reason = "single cohesive conversion from parsed Source 2 material into NativeMaterial"
     )]
@@ -61,7 +62,11 @@ impl SceneBuilder {    #[allow(
 
         let normal_slot = |index: usize| {
             surface_layers.get(index).and_then(|layer| {
-                Some((layer.normal_roughness?, layer.normal_uv, layer.normal_uv_set))
+                Some((
+                    layer.normal_roughness?,
+                    layer.normal_uv,
+                    layer.normal_uv_set,
+                ))
             })
         };
         let ao_slot = |index: usize| {
@@ -219,16 +224,18 @@ impl SceneBuilder {    #[allow(
                     specular_normal_multiple: fancy.specular_normal_multiple,
                     specular_bloom_threshold: fancy.specular_bloom_threshold,
                     specular_bloom_strength: fancy.specular_bloom_strength,
-                    ssr: fancy.ssr.and_then(|ssr| Some(NativeWaterSsr {
-                        blue_noise: self.take_color(crate::material::WATER_BLUE_NOISE)?,
-                        steps: ssr.steps,
-                        step_size: ssr.step_size,
-                        jitter: ssr.jitter,
-                        thickness: ssr.thickness,
-                        brightness: ssr.brightness,
-                        boost_threshold: ssr.boost_threshold,
-                        boost: ssr.boost,
-                    })),
+                    ssr: fancy.ssr.and_then(|ssr| {
+                        Some(NativeWaterSsr {
+                            blue_noise: self.take_color(crate::material::WATER_BLUE_NOISE)?,
+                            steps: ssr.steps,
+                            step_size: ssr.step_size,
+                            jitter: ssr.jitter,
+                            thickness: ssr.thickness,
+                            brightness: ssr.brightness,
+                            boost_threshold: ssr.boost_threshold,
+                            boost: ssr.boost,
+                        })
+                    }),
                 }),
                 WaterShader::Flow(flow) => NativeWaterShader::Flow(NativeFlowWater {
                     flow_map: self.take_color(&flow.flow_map)?,

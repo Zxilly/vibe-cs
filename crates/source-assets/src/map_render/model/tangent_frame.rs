@@ -8,7 +8,11 @@
 
 fn normalize(v: [f32; 3]) -> [f32; 3] {
     let length = v.iter().map(|value| value * value).sum::<f32>().sqrt();
-    if length > 0.0 { v.map(|value| value / length) } else { [0.0; 3] }
+    if length > 0.0 {
+        v.map(|value| value / length)
+    } else {
+        [0.0; 3]
+    }
 }
 
 fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
@@ -31,7 +35,13 @@ pub(super) fn r32_uint_frame(packed: u32) -> ([f32; 3], [f32; 4]) {
     let y = (y_bits / 1023.0) * 2.0 - 1.0;
     let derived_z = 1.0 - x.abs() - y.abs();
     let compensation = (-derived_z).clamp(0.0, 1.0);
-    let unfold = |value: f32| if value >= 0.0 { value - compensation } else { value + compensation };
+    let unfold = |value: f32| {
+        if value >= 0.0 {
+            value - compensation
+        } else {
+            value + compensation
+        }
+    };
     let normal = normalize([unfold(x), unfold(y), derived_z]);
     let tangent_sign = if normal[2] >= 0.0 { 1.0 } else { -1.0 };
     let rcp_tangent_z = 1.0 / (tangent_sign + normal[2]);

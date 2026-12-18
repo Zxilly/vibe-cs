@@ -74,28 +74,53 @@ mod tests {
         let mounts = select_secondary_mounts(&inventory, Some(7), false, false, true);
         assert!(mounts.contains(&(SecondaryMountSlot::Knife, MountedItem::Inventory(2))));
         assert!(mounts.contains(&(SecondaryMountSlot::Pistol, MountedItem::Inventory(1))));
-        assert!(!mounts.iter().any(|(s, _)| *s == SecondaryMountSlot::Primary));
+        assert!(
+            !mounts
+                .iter()
+                .any(|(s, _)| *s == SecondaryMountSlot::Primary)
+        );
 
         let held = [(7, false), (42, true)];
         let mounts = select_secondary_mounts(&held, Some(42), false, false, false);
-        assert_eq!(mounts, vec![(SecondaryMountSlot::Primary, MountedItem::Inventory(0))]);
+        assert_eq!(
+            mounts,
+            vec![(SecondaryMountSlot::Primary, MountedItem::Inventory(0))]
+        );
         for knife in [42, 59, 500, 599] {
             let mounts = select_secondary_mounts(&[(knife, false)], None, false, false, false);
-            assert_eq!(mounts, vec![(SecondaryMountSlot::Knife, MountedItem::Inventory(0))]);
+            assert_eq!(
+                mounts,
+                vec![(SecondaryMountSlot::Knife, MountedItem::Inventory(0))]
+            );
         }
     }
 
     #[test]
     fn defuser_mounts_on_ct_with_kit_only() {
         let ct = select_secondary_mounts(&[], None, false, true, true);
-        assert_eq!(ct, vec![(SecondaryMountSlot::Defuser, MountedItem::Defuser)]);
-        assert_eq!(select_secondary_mounts(&[], None, false, true, false).len(), 0);
-        assert_eq!(select_secondary_mounts(&[], None, false, false, true).len(), 0);
+        assert_eq!(
+            ct,
+            vec![(SecondaryMountSlot::Defuser, MountedItem::Defuser)]
+        );
+        assert_eq!(
+            select_secondary_mounts(&[], None, false, true, false).len(),
+            0
+        );
+        assert_eq!(
+            select_secondary_mounts(&[], None, false, false, true).len(),
+            0
+        );
     }
 
     #[test]
     fn c4_and_grenades_fill_distinct_slots() {
-        let inventory = [(43, false), (44, false), (45, false), (46, false), (49, false)];
+        let inventory = [
+            (43, false),
+            (44, false),
+            (45, false),
+            (46, false),
+            (49, false),
+        ];
         let mounts = select_secondary_mounts(&inventory, None, true, false, false);
         let slots: Vec<_> = mounts.iter().map(|(s, _)| *s).collect();
         assert_eq!(
@@ -109,6 +134,9 @@ mod tests {
         );
         let carried = select_secondary_mounts(&[], None, true, false, false);
         assert_eq!(carried, vec![(SecondaryMountSlot::Bomb, MountedItem::Bomb)]);
-        assert_eq!(select_secondary_mounts(&[], Some(49), true, false, false).len(), 0);
+        assert_eq!(
+            select_secondary_mounts(&[], Some(49), true, false, false).len(),
+            0
+        );
     }
 }

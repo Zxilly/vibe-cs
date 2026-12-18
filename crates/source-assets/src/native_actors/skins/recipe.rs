@@ -12,8 +12,8 @@ mod random;
 
 use std::collections::BTreeMap;
 
-use random::PaintRandom;
 use crate::{Kv3Value, Result, SourceAssetError};
+use random::PaintRandom;
 
 /// A material parameter or a loose variable.
 #[derive(Debug, Clone, PartialEq)]

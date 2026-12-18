@@ -8,10 +8,14 @@ const SHADER: &str = include_str!("../shaders/map_full.wgsl");
 fn map_full_with_lightmap_tail_validates_with_naga() {
     use wgpu::naga;
     let src = format!("{SHADER}\n{}", crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
-    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&module)
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    let module =
+        naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 #[test]
@@ -42,7 +46,10 @@ fn map_full_uses_valve_lightmap_combo_ibl_ao_tail_verbatim() {
         // Glass returns from its own shading path before this world-material tail.
         "return shade_glass(in, base_n, view_dir, sun_dir, backface_flip);",
     ] {
-        assert!(SHADER.contains(eq), "map_full.wgsl missing Valve LM tail term `{eq}`");
+        assert!(
+            SHADER.contains(eq),
+            "map_full.wgsl missing Valve LM tail term `{eq}`"
+        );
     }
     for stale in [
         "energy_keep",
@@ -55,13 +62,21 @@ fn map_full_uses_valve_lightmap_combo_ibl_ao_tail_verbatim() {
         "diffuse_albedo * sun_diff",
         "(sun_vis * ao * sun_gate)",
     ] {
-        assert!(!SHADER.contains(stale), "map_full.wgsl still contains non-Valve `{stale}`");
+        assert!(
+            !SHADER.contains(stale),
+            "map_full.wgsl still contains non-Valve `{stale}`"
+        );
     }
 }
 
 /// CPU mirror of `w10d1a2_env_lm_vrf.vfx:1668-1672` (scalar F0).
 fn valve_env_brdf(f0: f32, nov: f32, r: f32) -> f32 {
-    let c = [-r + 1.0, -0.0275 * r + 0.0425, -0.572 * r + 1.04, 0.022 * r - 0.04];
+    let c = [
+        -r + 1.0,
+        -0.0275 * r + 0.0425,
+        -0.572 * r + 1.04,
+        0.022 * r - 0.04,
+    ];
     let a004 = (c[0] * c[0]).min((-9.28 * nov.max(0.0)).exp2()) * c[0] + c[1];
     let ab = [-1.04 * a004 + c[2], 1.04 * a004 + c[3]];
     let (lo, hi) = (ab[1], ab[0] + ab[1]); // :1672 _11427
@@ -85,7 +100,9 @@ fn cubemap_normalisation_clamps_lit_length_to_1_75() {
     let norm = |d: [f32; 3]| {
         let e = [d[0] + 0.001, d[1] + 0.001, d[2] + 0.001];
         let el = (e[0] * e[0] + e[1] * e[1] + e[2] * e[2]).sqrt();
-        let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt().clamp(0.0, 1.75);
+        let dl = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2])
+            .sqrt()
+            .clamp(0.0, 1.75);
         [e[0] / el * dl, e[1] / el * dl, e[2] / el * dl]
     };
     let bright = norm([10.0, 10.0, 10.0]);

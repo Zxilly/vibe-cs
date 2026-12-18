@@ -54,11 +54,17 @@ pub(crate) mod visibility;
 mod water_depth;
 mod world_build;
 
+#[allow(
+    unused_imports,
+    reason = "shared across map_render submodules and tests"
+)]
+use model::Model;
 pub(crate) use probes::load_probe_volumes;
 pub(crate) use sky::SkyRender;
-#[allow(unused_imports, reason = "shared across map_render submodules and tests")]
-use model::Model;
-#[allow(unused_imports, reason = "shared across map_render submodules and tests")]
+#[allow(
+    unused_imports,
+    reason = "shared across map_render submodules and tests"
+)]
 use world_build::{
     Assembler, AssetSource, Packages, Placement, Transform, assemble, byte_tint, invalid,
     is_overlay, items, skin, text, too_many_triangles, word, world,

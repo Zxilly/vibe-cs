@@ -96,8 +96,7 @@ fn export_from_cs2(game_dir: &Path, output: &Path) -> Result<()> {
                 .and_then(|model| {
                     let baked = pose::bake_weapon(&model, &kit, *pose_class);
                     let manifest_path = format!("/actors/weapons/{id}.glb");
-                    glb::encode_model(&model, &baked, &manifest_path)
-                        .map_err(|err| err.to_string())
+                    glb::encode_model(&model, &baked, &manifest_path).map_err(|err| err.to_string())
                 });
             (id.clone(), res)
         })

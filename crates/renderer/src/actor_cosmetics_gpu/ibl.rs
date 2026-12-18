@@ -6,8 +6,8 @@ use wgpu::util::DeviceExt;
 
 use crate::map_lighting_gpu::GpuReflectionProbe;
 
-use super::textures::upload_actor_brdf_lut;
 use super::ActorIblUniforms;
+use super::textures::upload_actor_brdf_lut;
 /// GPU-resident split-sum BRDF LUT and local parallax IBL atlas/grid bound to actor materials.
 pub struct ActorIblResources {
     pub uniforms: ActorIblUniforms,
@@ -49,14 +49,19 @@ impl ActorIblResources {
         environment_brdf: Option<&NativeBrdfLut>,
         sky_max_lod: f32,
     ) -> Self {
-        let brdf_src = environment_brdf
-            .or_else(|| local_ibl.and_then(|ibl| ibl.environment_brdf.as_ref()));
+        let brdf_src =
+            environment_brdf.or_else(|| local_ibl.and_then(|ibl| ibl.environment_brdf.as_ref()));
         let (brdf_lut_view, has_brdf_lut) = upload_actor_brdf_lut(device, queue, brdf_src);
         let (ibl_atlas_view, ibl_grid_view, probe_indices_buf, probes_buf, meta) =
             upload_actor_local_ibl(device, queue, local_ibl);
 
         let uniforms = ActorIblUniforms {
-            ibl_origin_cell: [meta.origin[0], meta.origin[1], meta.origin[2], meta.cell_size],
+            ibl_origin_cell: [
+                meta.origin[0],
+                meta.origin[1],
+                meta.origin[2],
+                meta.cell_size,
+            ],
             ibl_grid_meta: [
                 meta.dims[0] as f32,
                 meta.dims[1] as f32,
@@ -313,9 +318,21 @@ fn upload_actor_local_ibl(
         .iter()
         .map(|pr| {
             let inv_fade = [
-                if pr.edge_fade[0] > 1e-4 { 1.0 / pr.edge_fade[0] } else { 1e6 },
-                if pr.edge_fade[1] > 1e-4 { 1.0 / pr.edge_fade[1] } else { 1e6 },
-                if pr.edge_fade[2] > 1e-4 { 1.0 / pr.edge_fade[2] } else { 1e6 },
+                if pr.edge_fade[0] > 1e-4 {
+                    1.0 / pr.edge_fade[0]
+                } else {
+                    1e6
+                },
+                if pr.edge_fade[1] > 1e-4 {
+                    1.0 / pr.edge_fade[1]
+                } else {
+                    1e6
+                },
+                if pr.edge_fade[2] > 1e-4 {
+                    1.0 / pr.edge_fade[2]
+                } else {
+                    1e6
+                },
             ];
             let is_identity = (pr.rows[0][0] - 1.0).abs() < 1e-4
                 && pr.rows[0][1].abs() < 1e-4
@@ -415,4 +432,3 @@ fn upload_actor_local_ibl(
         },
     )
 }
-

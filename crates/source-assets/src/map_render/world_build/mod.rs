@@ -9,7 +9,9 @@ use rayon::prelude::*;
 use crate::{
     Kv3Value, Resource, Result, SkipReason, SourceAssetError, VpkArchive, decode_kv3,
     map_scene::MapMaterialResponse,
-    material::{self as base_material, ResolvedMaterial, decode_compiled_texture, read_compiled_resource},
+    material::{
+        self as base_material, ResolvedMaterial, decode_compiled_texture, read_compiled_resource,
+    },
     vtex::{VtexBlocks, read_vtex_lightmap},
 };
 
@@ -32,8 +34,10 @@ pub(in crate::map_render) use assembler::{Assembler, skin};
 pub(in crate::map_render) use placement::Placement;
 pub(in crate::map_render) use transform::{Transform, byte_tint, is_overlay, word};
 
-pub(in crate::map_render) type PrefetchedMaterials =
-    Vec<(String, Result<(ResolvedMaterial, MapMaterialResponse<String>)>)>;
+pub(in crate::map_render) type PrefetchedMaterials = Vec<(
+    String,
+    Result<(ResolvedMaterial, MapMaterialResponse<String>)>,
+)>;
 
 /// The installed resources assembly asks for, by source name.
 pub(in crate::map_render) trait AssetSource {
@@ -50,7 +54,10 @@ pub(in crate::map_render) trait AssetSource {
             .transpose()
     }
     /// Optional parallel prefetch of compiled models (`Packages` overrides with `rayon`).
-    fn prefetch_models(&mut self, _names: &[String]) -> Option<Vec<(String, Result<Option<Model>>)>> {
+    fn prefetch_models(
+        &mut self,
+        _names: &[String],
+    ) -> Option<Vec<(String, Result<Option<Model>>)>> {
         None
     }
     /// Optional parallel prefetch of compiled material KV3 trees (`Packages` overrides with `rayon`).
@@ -101,7 +108,10 @@ impl AssetSource for Packages<'_> {
             .transpose()
     }
 
-    fn prefetch_models(&mut self, names: &[String]) -> Option<Vec<(String, Result<Option<Model>>)>> {
+    fn prefetch_models(
+        &mut self,
+        names: &[String],
+    ) -> Option<Vec<(String, Result<Option<Model>>)>> {
         let packages = self.0;
         let decoded = names
             .par_iter()

@@ -49,7 +49,10 @@ mod tests {
         let eye = Vec3::new(320.0, 64.0, -160.0);
         let reference = Vec3::new(32.0, 0.0, 16.0);
         let (sky_eye, forward, up) = sky_camera_view(eye, Vec3::X, Vec3::Y, reference, &camera);
-        assert!(close(sky_eye, (eye - reference) / 16.0 + source_to_world(camera.origin)));
+        assert!(close(
+            sky_eye,
+            (eye - reference) / 16.0 + source_to_world(camera.origin)
+        ));
         assert!(close(forward, Vec3::X));
         assert!(close(up, Vec3::Y));
     }

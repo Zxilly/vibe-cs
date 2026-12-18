@@ -14,9 +14,7 @@ use super::{
     },
 };
 use crate::{
-    camera::source_to_world,
-    decals_gpu::WorldCollisionBvh,
-    smoke_gpu::VolumetricSmokeSystem,
+    camera::source_to_world, decals_gpu::WorldCollisionBvh, smoke_gpu::VolumetricSmokeSystem,
 };
 
 impl GroundFireSystem {
@@ -58,7 +56,8 @@ impl GroundFireSystem {
 
             // 2) Collect projected Ground Inferno Field (`inferno_pc_50_ps`) for up to 64 sites.
             if self.active_fields.len() < MAX_ACTIVE_FIRE_FIELDS && age < 20.0 {
-                let mut field_sites = Vec::with_capacity(surviving_sites.len().min(INFERNO_MAX_SITES));
+                let mut field_sites =
+                    Vec::with_capacity(surviving_sites.len().min(INFERNO_MAX_SITES));
                 let mut bmin = Vec3::splat(f32::INFINITY);
                 let mut bmax = Vec3::splat(f32::NEG_INFINITY);
                 for (i, &(pos, _)) in surviving_sites.iter().take(INFERNO_MAX_SITES).enumerate() {
@@ -216,7 +215,10 @@ impl GroundFireSystem {
             for (_, p) in edge_bins.into_values() {
                 let rx = p[0] * c - p[1] * s;
                 let ry = p[0] * s + p[1] * c;
-                sites.push(project_to_ground(origin_world + Vec3::new(rx, p[2], -ry), bvh));
+                sites.push(project_to_ground(
+                    origin_world + Vec3::new(rx, p[2], -ry),
+                    bvh,
+                ));
             }
             if let Some(filler) = &self.filler_template {
                 let mut fill_bins: HashMap<i32, (f32, [f32; 3])> = HashMap::new();
@@ -238,7 +240,10 @@ impl GroundFireSystem {
                 for (_, p) in fill_bins.into_values() {
                     let rx = p[0] * c - p[1] * s;
                     let ry = p[0] * s + p[1] * c;
-                    sites.push(project_to_ground(origin_world + Vec3::new(rx, p[2], -ry), bvh));
+                    sites.push(project_to_ground(
+                        origin_world + Vec3::new(rx, p[2], -ry),
+                        bvh,
+                    ));
                 }
             }
             if !sites.is_empty() {

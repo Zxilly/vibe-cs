@@ -32,7 +32,8 @@ fn read_png_luma(path: &Path) -> (usize, usize, Vec<f32>) {
     };
     let mut luma = Vec::with_capacity((info.width * info.height) as usize);
     for px in buf[..info.buffer_size()].chunks_exact(stride) {
-        let l = (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2])) / 255.0;
+        let l = (0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
+            / 255.0;
         luma.push(l);
     }
     (info.width as usize, info.height as usize, luma)
@@ -65,7 +66,10 @@ fn psnr_and_laplacian_ratio(ref_png: &Path, cand_png: &Path) -> (f64, f64) {
         }
         acc / ((width - 2) * (height - 2)) as f64
     };
-    (psnr, lap_energy(&cand_luma) / lap_energy(&ref_luma).max(1e-12))
+    (
+        psnr,
+        lap_energy(&cand_luma) / lap_energy(&ref_luma).max(1e-12),
+    )
 }
 
 /// Renders native, official AMD FSR 3.1.6 Quality, and official NVIDIA DLSS 4 Quality
@@ -80,7 +84,12 @@ pub(super) fn run_inferno_upscalers_quality(
     engine.set_snapshot(overview_snap.clone());
     let session = engine.session_mut(DEFAULT_VIEWPORT_ID);
     session.camera.mode = CameraMode::Free;
-    session.camera.eye_override = Some(EyeOverride { eye: a_eye, target: a_target, up: Vec3::Y, fov_y_deg: 68.0 });
+    session.camera.eye_override = Some(EyeOverride {
+        eye: a_eye,
+        target: a_target,
+        up: Vec3::Y,
+        fov_y_deg: 68.0,
+    });
     let native_quality = session.quality;
 
     for _ in 0..3 {
@@ -88,7 +97,9 @@ pub(super) fn run_inferno_upscalers_quality(
     }
     let native_ms = steady_ms(engine, 10);
     let native_png = std::env::temp_dir().join("vibe_inferno_native_parity_ref.png");
-    engine.render_headless_png(1280, 720, &native_png).expect("render native parity reference");
+    engine
+        .render_headless_png(1280, 720, &native_png)
+        .expect("render native parity reference");
     let (n_mean, _, n_p50, _) = png_srgb_luma_stats(&native_png);
 
     // 1) Official AMD FidelityFX FSR 3.1.6 Quality
@@ -103,7 +114,9 @@ pub(super) fn run_inferno_upscalers_quality(
     }
     let fsr_ms = steady_ms(engine, 20);
     let fsr_png = out_dir.join("verify_inferno_fsr3_quality.png");
-    engine.render_headless_png(1280, 720, &fsr_png).expect("render verify_inferno_fsr3_quality.png");
+    engine
+        .render_headless_png(1280, 720, &fsr_png)
+        .expect("render verify_inferno_fsr3_quality.png");
     let (f_mean, _, f_p50, _) = png_srgb_luma_stats(&fsr_png);
     let (f_psnr, f_lap) = psnr_and_laplacian_ratio(&native_png, &fsr_png);
     eprintln!(
@@ -115,8 +128,14 @@ pub(super) fn run_inferno_upscalers_quality(
         f_p50 - n_p50,
     );
     assert_eq!((rw, rh), (853, 480), "FSR 3 Quality internal res");
-    assert!(f_mean.is_finite() && f_mean > 0.02, "FSR 3 output looks black (mean {f_mean})");
-    assert!((f_mean - n_mean).abs() < 0.12, "FSR 3 luma parity off: native {n_mean} vs fsr3 {f_mean}");
+    assert!(
+        f_mean.is_finite() && f_mean > 0.02,
+        "FSR 3 output looks black (mean {f_mean})"
+    );
+    assert!(
+        (f_mean - n_mean).abs() < 0.12,
+        "FSR 3 luma parity off: native {n_mean} vs fsr3 {f_mean}"
+    );
 
     // 2) Official NVIDIA DLSS 4 (v310.9.16, Transformer Preset K) Quality
     let dlss_png = if crate::upscaler_vk::dlss_available() {
@@ -129,7 +148,9 @@ pub(super) fn run_inferno_upscalers_quality(
         }
         let dlss_ms = steady_ms(engine, 20);
         let path = out_dir.join("verify_inferno_dlss_quality.png");
-        engine.render_headless_png(1280, 720, &path).expect("render verify_inferno_dlss_quality.png");
+        engine
+            .render_headless_png(1280, 720, &path)
+            .expect("render verify_inferno_dlss_quality.png");
         let (d_mean, _, d_p50, _) = png_srgb_luma_stats(&path);
         let (d_psnr, d_lap) = psnr_and_laplacian_ratio(&native_png, &path);
         let dlss_stats = crate::upscaler_vk::dlss_dispatch_stats();
@@ -140,9 +161,18 @@ pub(super) fn run_inferno_upscalers_quality(
             d_mean - n_mean,
             d_p50 - n_p50,
         );
-        assert!(dlss_stats.0 >= 20, "DLSS 4 must have dispatched live: {dlss_stats:?}");
-        assert!(d_mean.is_finite() && d_mean > 0.02, "DLSS 4 output looks black (mean {d_mean})");
-        assert!((d_mean - n_mean).abs() < 0.12, "DLSS 4 luma parity off: native {n_mean} vs dlss {d_mean}");
+        assert!(
+            dlss_stats.0 >= 20,
+            "DLSS 4 must have dispatched live: {dlss_stats:?}"
+        );
+        assert!(
+            d_mean.is_finite() && d_mean > 0.02,
+            "DLSS 4 output looks black (mean {d_mean})"
+        );
+        assert!(
+            (d_mean - n_mean).abs() < 0.12,
+            "DLSS 4 luma parity off: native {n_mean} vs dlss {d_mean}"
+        );
         Some(path)
     } else {
         eprintln!("[INFERNO DLSS4] skipped (DLSS unavailable on this GPU/env)");

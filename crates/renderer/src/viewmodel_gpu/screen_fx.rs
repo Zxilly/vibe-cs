@@ -37,7 +37,10 @@ pub fn pov_screen_fx_params(s: &PovScreenState) -> Option<[[f32; 4]; 2]> {
     if low_hp <= 0.0 && underwater <= 0.0 && smoke <= 0.0 {
         return None;
     }
-    Some([[low_hp, 0.0, underwater, smoke], [0.0, s.time_sec, 0.0, 0.0]])
+    Some([
+        [low_hp, 0.0, underwater, smoke],
+        [0.0, s.time_sec, 0.0, 0.0],
+    ])
 }
 
 impl PovOverlayRenderer {
@@ -59,7 +62,11 @@ impl PovOverlayRenderer {
         encoder.copy_texture_to_texture(
             target_tex.as_image_copy(),
             scene_copy.texture.as_image_copy(),
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
         let u = PovOverlayUniforms {
             screen_fx: params[0],
@@ -68,14 +75,22 @@ impl PovOverlayRenderer {
         };
         queue.write_buffer(&self.screen_fx_buf, 0, bytemuck::bytes_of(&u));
         let scene_view = self.scene_copy.as_ref().expect("scene copy").view.clone();
-        let bg = self.make_bind_group_with(device, &self.screen_fx_buf, &scene_view, &self.fallback_transparent);
+        let bg = self.make_bind_group_with(
+            device,
+            &self.screen_fx_buf,
+            &scene_view,
+            &self.fallback_transparent,
+        );
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("pov-screen-fx-pass"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: target_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -97,8 +112,15 @@ impl PovOverlayRenderer {
             .as_ref()
             .is_none_or(|c| c.width != width || c.height != height || c.format != format);
         if needs_realloc {
-            let (texture, view) = create_copy_texture(device, "pov-scene-copy", width, height, format);
-            self.scene_copy = Some(SceneCopyTarget { texture, view, width, height, format });
+            let (texture, view) =
+                create_copy_texture(device, "pov-scene-copy", width, height, format);
+            self.scene_copy = Some(SceneCopyTarget {
+                texture,
+                view,
+                width,
+                height,
+                format,
+            });
         }
         self.scene_copy.as_ref().expect("scene copy")
     }
@@ -141,7 +163,8 @@ pub(crate) struct CsgoFlashbangOverlayPass {
 
 impl std::fmt::Debug for CsgoFlashbangOverlayPass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("CsgoFlashbangOverlayPass").finish_non_exhaustive()
+        f.debug_struct("CsgoFlashbangOverlayPass")
+            .finish_non_exhaustive()
     }
 }
 
@@ -234,8 +257,16 @@ impl CsgoFlashbangOverlayPass {
                 operation: wgpu::BlendOperation::Add,
             },
         });
-        let additive_pipeline = make_pipe("csgo-flashbang-additive-pipe", "fs_flashbang_additive", additive_blend);
-        let srgb_composite_pipeline = make_pipe("csgo-flashbang-srgb-pipe", "fs_flashbang_srgb_composite", None);
+        let additive_pipeline = make_pipe(
+            "csgo-flashbang-additive-pipe",
+            "fs_flashbang_additive",
+            additive_blend,
+        );
+        let srgb_composite_pipeline = make_pipe(
+            "csgo-flashbang-srgb-pipe",
+            "fs_flashbang_srgb_composite",
+            None,
+        );
         let uniform_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("csgo-flashbang-overlay-ubo"),
             size: std::mem::size_of::<CsgoFlashbangParams>() as u64,
@@ -251,7 +282,13 @@ impl CsgoFlashbangOverlayPass {
             min_filter: wgpu::FilterMode::Nearest,
             ..Default::default()
         });
-        Self { bgl, additive_pipeline, srgb_composite_pipeline, uniform_buf, point_clamp }
+        Self {
+            bgl,
+            additive_pipeline,
+            srgb_composite_pipeline,
+            uniform_buf,
+            point_clamp,
+        }
     }
 
     /// Encodes the verbatim CS2 linear-additive flashbang overlay (`ONE + ONE`, zero scene copy).
@@ -321,10 +358,22 @@ impl CsgoFlashbangOverlayPass {
             label: Some(label),
             layout: &self.bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(flashbang_frame_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.point_clamp) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(scene_view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(flashbang_frame_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.point_clamp),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(scene_view),
+                },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -333,7 +382,10 @@ impl CsgoFlashbangOverlayPass {
                 view: target_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -351,19 +403,38 @@ mod tests {
     #[test]
     fn screen_fx_is_a_no_op_when_no_state_is_active() {
         assert_eq!(pov_screen_fx_params(&PovScreenState::default()), None);
-        let healthy = PovScreenState { health: 100, time_sec: 3.0, ..PovScreenState::default() };
+        let healthy = PovScreenState {
+            health: 100,
+            time_sec: 3.0,
+            ..PovScreenState::default()
+        };
         assert_eq!(pov_screen_fx_params(&healthy), None);
-        let replay_health = PovScreenState { health: 46, ..PovScreenState::default() };
+        let replay_health = PovScreenState {
+            health: 46,
+            ..PovScreenState::default()
+        };
         assert_eq!(pov_screen_fx_params(&replay_health), None);
     }
 
     #[test]
     fn screen_fx_activates_each_cs2_state() {
-        let low = pov_screen_fx_params(&PovScreenState { health: 20, ..PovScreenState::default() }).unwrap();
+        let low = pov_screen_fx_params(&PovScreenState {
+            health: 20,
+            ..PovScreenState::default()
+        })
+        .unwrap();
         assert!(low[0][0] > 0.4);
-        let water = pov_screen_fx_params(&PovScreenState { health: 90, underwater: true, ..PovScreenState::default() });
+        let water = pov_screen_fx_params(&PovScreenState {
+            health: 90,
+            underwater: true,
+            ..PovScreenState::default()
+        });
         assert_eq!(water.unwrap()[0][2], 1.0);
-        let smoke = pov_screen_fx_params(&PovScreenState { health: 90, smoke_density: 0.6, ..PovScreenState::default() });
+        let smoke = pov_screen_fx_params(&PovScreenState {
+            health: 90,
+            smoke_density: 0.6,
+            ..PovScreenState::default()
+        });
         assert_eq!(smoke.unwrap()[0][3], 0.6);
     }
 
@@ -377,7 +448,11 @@ mod tests {
         let make = |label: &str, usage| {
             let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: 8,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -394,10 +469,15 @@ mod tests {
         let (_o_t, o_v) = make("fb-out", wgpu::TextureUsages::RENDER_ATTACHMENT);
         let params = CsgoFlashbangParams::new(0.75, 0.5, 8, 8);
 
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         pass.encode_additive(&gpu.device, &gpu.queue, &mut enc, &params, &f_v, &o_v);
         pass.encode_srgb_composite(&gpu.device, &gpu.queue, &mut enc, &params, &f_v, &s_v, &o_v);
         gpu.queue.submit([enc.finish()]);
-        let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
     }
 }

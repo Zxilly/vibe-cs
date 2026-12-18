@@ -18,10 +18,8 @@ pub(super) const GOLDEN_STEP: f32 = 0.618_034;
 
 pub(super) const FIRE_SHEET_COUNT: usize = 6;
 
-pub(super) const FIRE_ANIMATION_CURVE: &[(f32, f32, f32)] = &[
-    (0.0, 0.0, 1.239_467),
-    (0.999_57, 1.0, 0.582_248),
-];
+pub(super) const FIRE_ANIMATION_CURVE: &[(f32, f32, f32)] =
+    &[(0.0, 0.0, 1.239_467), (0.999_57, 1.0, 0.582_248)];
 pub(super) const FIRE_RADIUS_END_CURVE: &[(f32, f32, f32)] = &[
     (6.0, 1.0, -0.195_962),
     (6.420_981, 0.917_504, -0.545_001),
@@ -139,7 +137,10 @@ pub enum FireShaderKind {
 impl FireShaderKind {
     #[must_use]
     pub const fn is_outline_alpha_pass(self) -> bool {
-        matches!(self, Self::MolotovOutline | Self::IncendiaryOutline | Self::Soot)
+        matches!(
+            self,
+            Self::MolotovOutline | Self::IncendiaryOutline | Self::Soot
+        )
     }
 
     #[must_use]

@@ -21,8 +21,8 @@ mod ambient_particles;
 mod ambient_ropes;
 mod ambient_spritecard;
 mod ibl;
-mod lighting;
 mod light_clusters;
+mod lighting;
 mod lighting_layout;
 mod local_lights;
 mod material_borders;
@@ -52,11 +52,11 @@ mod tests_pixel_probes;
 #[cfg(test)]
 mod tests_surface_detail;
 #[cfg(test)]
-mod tests_world_blend;
-#[cfg(test)]
 mod tests_water_ssr;
 #[cfg(test)]
 mod tests_wetness;
+#[cfg(test)]
+mod tests_world_blend;
 mod uniforms;
 mod visibility;
 
@@ -66,7 +66,6 @@ pub const MAX_ACTIVE_LOCAL_LIGHTS: usize = 128;
 pub use ambient_particle_builder::{AmbientParticleCpuData, build_ambient_particle_data};
 pub use ambient_particle_styles::AmbientParticleStyle;
 pub use ambient_particles::GpuAmbientParticles;
-pub use lighting_layout::{create_map_lighting_bgl, fallback_native_lighting, upload_fallback_actor_lighting};
 pub use ambient_ropes::{GpuAmbientRopes, rope_catenary, sample_map_wind};
 pub use light_clusters::{
     CLUSTER_COUNT, CLUSTER_MAX_LIGHTS, CLUSTER_X, CLUSTER_Y, CLUSTER_Z,
@@ -75,6 +74,9 @@ pub use light_clusters::{
     pack_sphere_cull_item,
 };
 pub use lighting::GpuMapLighting;
+pub use lighting_layout::{
+    create_map_lighting_bgl, fallback_native_lighting, upload_fallback_actor_lighting,
+};
 pub use material_upload::{ExtendedDrawBucket, GpuMapMaterialExtended};
 pub use pipelines::{MapFullPipelines, MapFullSampledPipelines};
 pub use sky_effects::{GpuSkyEffectLayer, GpuSkyEffects};
@@ -100,7 +102,11 @@ pub(super) fn color_matrix_rows(cm: &[f32; 12]) -> [[f32; 4]; 3] {
 
 /// Writes one height-blend layer's `correct` ColorMatrix rows (identity when absent),
 /// matching `mapSceneMaterials.ts` `correctRows: l.correct ?? identityColorMatrix`.
-pub(super) fn set_correct_rows(u: &mut MapMaterialUniforms, layer: usize, correct: Option<&[f32; 12]>) {
+pub(super) fn set_correct_rows(
+    u: &mut MapMaterialUniforms,
+    layer: usize,
+    correct: Option<&[f32; 12]>,
+) {
     const IDENTITY: [f32; 12] = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
     let rows = color_matrix_rows(correct.unwrap_or(&IDENTITY));
     u.correct_rows[layer * 3..layer * 3 + 3].copy_from_slice(&rows);

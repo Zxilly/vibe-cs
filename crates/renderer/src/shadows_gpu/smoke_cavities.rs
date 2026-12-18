@@ -3,8 +3,8 @@ use glam::Vec3;
 use crate::{
     camera::source_to_world,
     smoke_gpu::{
-        SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SMOKE_HE_INFLUENCE_RADIUS, SmokeBlastHole, SmokeBulletTunnel,
-        SmokeVoxelRun,
+        SMOKE_CELL_SIZE, SMOKE_GRID_EDGE, SMOKE_HE_INFLUENCE_RADIUS, SmokeBlastHole,
+        SmokeBulletTunnel, SmokeVoxelRun,
     },
 };
 

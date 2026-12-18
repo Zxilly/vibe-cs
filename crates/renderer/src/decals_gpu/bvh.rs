@@ -58,7 +58,11 @@ impl WorldCollisionBvh {
                     ) else {
                         continue;
                     };
-                    let (a, b, c) = (source_to_world(pa), source_to_world(pb), source_to_world(pc));
+                    let (a, b, c) = (
+                        source_to_world(pa),
+                        source_to_world(pb),
+                        source_to_world(pc),
+                    );
                     let cross = (b - a).cross(c - a);
                     if cross.length_squared() <= 1e-4 {
                         continue;
@@ -263,9 +267,12 @@ impl WorldCollisionBvh {
 
 #[inline]
 fn aabb_intersects(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3) -> bool {
-    a_min.x <= b_max.x && a_max.x >= b_min.x
-        && a_min.y <= b_max.y && a_max.y >= b_min.y
-        && a_min.z <= b_max.z && a_max.z >= b_min.z
+    a_min.x <= b_max.x
+        && a_max.x >= b_min.x
+        && a_min.y <= b_max.y
+        && a_max.y >= b_min.y
+        && a_min.z <= b_max.z
+        && a_max.z >= b_min.z
 }
 
 const BVH_PARALLEL_DEPTH: u32 = 4;
@@ -278,7 +285,12 @@ fn build_bvh_parallel(
 ) -> Vec<BvhNode> {
     if depth >= BVH_PARALLEL_DEPTH || tris.len() < BVH_PARALLEL_MIN_TRIS {
         let mut nodes = Vec::with_capacity(tris.len() / 2 + 1);
-        nodes.push(BvhNode { bmin: Vec3::ZERO, bmax: Vec3::ZERO, start: 0, count: 0 });
+        nodes.push(BvhNode {
+            bmin: Vec3::ZERO,
+            bmax: Vec3::ZERO,
+            start: 0,
+            count: 0,
+        });
         build_bvh_into(tris, &mut nodes, 0, 0, tris.len(), tri_offset);
         return nodes;
     }
@@ -286,7 +298,12 @@ fn build_bvh_parallel(
     let extent = cmax - cmin;
     let axis = longest_axis(extent);
     if tris.len() <= BVH_LEAF_TRIS || extent[axis] <= 1e-4 {
-        return vec![BvhNode { bmin, bmax, start: tri_offset as u32, count: tris.len() as u32 }];
+        return vec![BvhNode {
+            bmin,
+            bmax,
+            start: tri_offset as u32,
+            count: tris.len() as u32,
+        }];
     }
     let split = partition_tris(tris, axis, f32::midpoint(cmin[axis], cmax[axis]));
     let (left_tris, right_tris) = tris.split_at_mut(split);
@@ -307,7 +324,12 @@ fn build_bvh_parallel(
         }
     }
     let mut nodes = Vec::with_capacity(1 + left_nodes.len() + right_nodes.len());
-    nodes.push(BvhNode { bmin, bmax, start: 1, count: 0 });
+    nodes.push(BvhNode {
+        bmin,
+        bmax,
+        start: 1,
+        count: 0,
+    });
     nodes.push(left_nodes[0].clone());
     nodes.push(right_nodes[0].clone());
     nodes.extend(left_nodes.into_iter().skip(1));
@@ -331,7 +353,13 @@ fn bounds_and_centroids(tris: &[CollisionTriangle]) -> (Vec3, Vec3, Vec3, Vec3) 
 
 #[inline]
 fn longest_axis(extent: Vec3) -> usize {
-    if extent.x >= extent.y && extent.x >= extent.z { 0 } else if extent.y >= extent.z { 1 } else { 2 }
+    if extent.x >= extent.y && extent.x >= extent.z {
+        0
+    } else if extent.y >= extent.z {
+        1
+    } else {
+        2
+    }
 }
 
 fn partition_tris(tris: &mut [CollisionTriangle], axis: usize, mid_val: f32) -> usize {
@@ -342,7 +370,11 @@ fn partition_tris(tris: &mut [CollisionTriangle], axis: usize, mid_val: f32) -> 
             split += 1;
         }
     }
-    if split == 0 || split == tris.len() { tris.len() / 2 } else { split }
+    if split == 0 || split == tris.len() {
+        tris.len() / 2
+    } else {
+        split
+    }
 }
 
 fn build_bvh_into(
@@ -369,11 +401,26 @@ fn build_bvh_into(
     if extent[axis] <= 1e-4 {
         return;
     }
-    let split = start + partition_tris(&mut tris[start..end], axis, f32::midpoint(cmin[axis], cmax[axis]));
+    let split = start
+        + partition_tris(
+            &mut tris[start..end],
+            axis,
+            f32::midpoint(cmin[axis], cmax[axis]),
+        );
     let left_idx = nodes.len();
-    nodes.push(BvhNode { bmin: Vec3::ZERO, bmax: Vec3::ZERO, start: 0, count: 0 });
+    nodes.push(BvhNode {
+        bmin: Vec3::ZERO,
+        bmax: Vec3::ZERO,
+        start: 0,
+        count: 0,
+    });
     let right_idx = nodes.len();
-    nodes.push(BvhNode { bmin: Vec3::ZERO, bmax: Vec3::ZERO, start: 0, count: 0 });
+    nodes.push(BvhNode {
+        bmin: Vec3::ZERO,
+        bmax: Vec3::ZERO,
+        start: 0,
+        count: 0,
+    });
     nodes[node_idx].start = left_idx as u32;
     nodes[node_idx].count = 0;
     build_bvh_into(tris, nodes, left_idx, start, split, tri_offset);

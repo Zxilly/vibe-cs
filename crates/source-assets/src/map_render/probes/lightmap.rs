@@ -77,7 +77,11 @@ impl<'a> LightmapSampler<'a> {
     /// `probes`; the scene format's light bytes in and out. The probes stand in
     /// for the irradiance only: the share of the sun stays the lightmap's, as
     /// the probes are too coarse to place a shadow.
-    pub(in crate::map_render) fn vertex(&mut self, coordinates: [u16; 2], probes: [u8; 4]) -> [u8; 4] {
+    pub(in crate::map_render) fn vertex(
+        &mut self,
+        coordinates: [u16; 2],
+        probes: [u8; 4],
+    ) -> [u8; 4] {
         let baked = self.sample(coordinates);
         let probes = decode(probes).irradiance;
         let share = unbaked(largest(baked.irradiance), largest(probes));

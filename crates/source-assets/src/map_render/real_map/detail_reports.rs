@@ -1,9 +1,11 @@
 //! UV density, texture decoding, and clutter orientation audits for real maps.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use super::super::{
+    Assembler, AssetSource, MapRender, MapRenderReport, Packages, Transform, items, word,
+};
 use super::geometry::{Grid, bounds, dot, normal, percentile};
 use super::mib;
-use super::super::{Assembler, AssetSource, MapRender, MapRenderReport, Packages, Transform, items, word};
 use crate::{
     Kv3Value, VpkArchive, decode_vtex_atlas_chain, decode_vtex_mask_chain, decode_vtex_mip_chain,
     material::read_compiled_resource,

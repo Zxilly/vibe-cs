@@ -137,8 +137,11 @@ impl InfernoInfluencePipelines {
             })
         };
 
-        let influence_1x =
-            make_influence_pipe("inferno-influence-1x", &influence_1x_bgl, "fs_inferno_influence_1x");
+        let influence_1x = make_influence_pipe(
+            "inferno-influence-1x",
+            &influence_1x_bgl,
+            "fs_inferno_influence_1x",
+        );
         let influence_msaa = make_influence_pipe(
             "inferno-influence-msaa",
             &influence_msaa_bgl,
@@ -405,7 +408,11 @@ mod tests {
             device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some(label),
-                    size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                    size: wgpu::Extent3d {
+                        width: w,
+                        height: h,
+                        depth_or_array_layers: 1,
+                    },
                     mip_level_count: 1,
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
@@ -418,8 +425,20 @@ mod tests {
         };
         let rt_bind = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let depth_view = mk_tex("test-inferno-depth", rw, rh, DEPTH_FORMAT, rt_bind);
-        let influence_view = mk_tex("test-inferno-influence", rw / 2, rh / 2, HDR_FORMAT, rt_bind);
-        let hdr_view = mk_tex("test-inferno-hdr", rw, rh, HDR_FORMAT, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let influence_view = mk_tex(
+            "test-inferno-influence",
+            rw / 2,
+            rh / 2,
+            HDR_FORMAT,
+            rt_bind,
+        );
+        let hdr_view = mk_tex(
+            "test-inferno-hdr",
+            rw,
+            rh,
+            HDR_FORMAT,
+            wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
 
         let view_proj = perspective_rh(60.0_f32.to_radians(), 1.0, 4.0, 4000.0)
             * look_at_rh(Vec3::new(0.0, 64.0, 120.0), Vec3::ZERO, Vec3::Y);
@@ -440,7 +459,15 @@ mod tests {
             time_sec: 1.5,
             soft_depth_enabled: true,
         };
-        fire.prepare(device, &gpu.queue, &params, view_proj.inverse(), [0.0, 0.0, 32.0, 32.0], Some(&depth_view), None);
+        fire.prepare(
+            device,
+            &gpu.queue,
+            &params,
+            view_proj.inverse(),
+            [0.0, 0.0, 32.0, 32.0],
+            Some(&depth_view),
+            None,
+        );
         fire.prepare_inferno_upscale(device, &influence_view);
         assert!(fire.has_inferno_fields());
 
@@ -451,13 +478,24 @@ mod tests {
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.5),
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
                 ..Default::default()
             });
         }
-        fire.encode_inferno_influence(device, &mut encoder, &depth_view, false, None, &influence_view, (0, 0, rw / 2, rh / 2));
+        fire.encode_inferno_influence(
+            device,
+            &mut encoder,
+            &depth_view,
+            false,
+            None,
+            &influence_view,
+            (0, 0, rw / 2, rh / 2),
+        );
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("test-inferno-upscale-pass"),
@@ -465,7 +503,10 @@ mod tests {
                     view: &hdr_view,
                     depth_slice: None,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,

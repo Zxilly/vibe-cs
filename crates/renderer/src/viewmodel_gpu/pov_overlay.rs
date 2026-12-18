@@ -4,10 +4,7 @@ use bytemuck::{Pod, Zeroable};
 use vibe_cs_source_assets::NativeUtilitySprites;
 use wgpu::util::DeviceExt;
 
-use crate::{
-    gpu::GpuContext,
-    map_gpu::upload_native_texture_2d,
-};
+use crate::{gpu::GpuContext, map_gpu::upload_native_texture_2d};
 
 use super::helpers::create_1x1_rgba;
 // ---------------------------------------------------------------------------
@@ -238,13 +235,17 @@ impl PovOverlayRenderer {
         let device = &gpu.device;
         let queue = &gpu.queue;
         let has_bc = gpu.has_bc_compression;
-        if let Some(v) = upload_native_texture_2d(device, queue, &sprites.scope_circle, false, has_bc) {
+        if let Some(v) =
+            upload_native_texture_2d(device, queue, &sprites.scope_circle, false, has_bc)
+        {
             self.scope_circle_view = v;
         }
-        if let Some(v) = upload_native_texture_2d(device, queue, &sprites.scope_lens, false, has_bc) {
+        if let Some(v) = upload_native_texture_2d(device, queue, &sprites.scope_lens, false, has_bc)
+        {
             self.scope_lens_view = v;
         }
-        if let Some(v) = upload_native_texture_2d(device, queue, &sprites.scope_line_blur, false, has_bc)
+        if let Some(v) =
+            upload_native_texture_2d(device, queue, &sprites.scope_line_blur, false, has_bc)
         {
             self.scope_line_blur_view = v;
         }
@@ -303,4 +304,3 @@ impl PovOverlayRenderer {
         })
     }
 }
-

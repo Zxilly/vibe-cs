@@ -11,8 +11,7 @@ use crate::{
 
 use super::{
     CLUSTER_COUNT, GpuLocalLight, LightClusterGrid, LightingUniforms, MAX_ACTIVE_LOCAL_LIGHTS,
-    MapFullPipelines,
-    extract_frustum_planes,
+    MapFullPipelines, extract_frustum_planes,
     ibl::{upload_bc6h_cube, upload_brdf_lut, upload_local_ibl},
     local_lights::{build_lighting_uniforms, upload_local_lights_and_cookies},
     smooth_unit,
@@ -107,15 +106,19 @@ impl GpuMapLighting {
             upload_local_ibl(device, queue, lighting.local_ibl.as_ref());
 
         // 2. Environment BRDF LUT (RG16F)
-        let brdf_src = lighting
-            .environment_brdf
-            .as_ref()
-            .or_else(|| lighting.local_ibl.as_ref().and_then(|ibl| ibl.environment_brdf.as_ref()));
+        let brdf_src = lighting.environment_brdf.as_ref().or_else(|| {
+            lighting
+                .local_ibl
+                .as_ref()
+                .and_then(|ibl| ibl.environment_brdf.as_ref())
+        });
         let (brdf_view, has_brdf_lut) = upload_brdf_lut(device, queue, brdf_src);
 
         // 3. Baked Local Lights + 2D Array Cookie Texture
-        let (all_lights, cookies_view) = upload_local_lights_and_cookies(device, queue, &lighting.baked_local_lights);
-        let mut active_scratch = vec![GpuLocalLight::zeroed(); MAX_ACTIVE_LOCAL_LIGHTS].into_boxed_slice();
+        let (all_lights, cookies_view) =
+            upload_local_lights_and_cookies(device, queue, &lighting.baked_local_lights);
+        let mut active_scratch =
+            vec![GpuLocalLight::zeroed(); MAX_ACTIVE_LOCAL_LIGHTS].into_boxed_slice();
         let initial_count = all_lights.len().min(MAX_ACTIVE_LOCAL_LIGHTS);
         for (slot, (idx, src)) in active_scratch
             .iter_mut()
@@ -170,7 +173,8 @@ impl GpuMapLighting {
                 .as_ref()
                 .or(sky.fog.fog_backdrop.as_ref())
                 .or(backdrop);
-            let sky_cube = sky_bd.and_then(|bd| upload_bc6h_cube(device, queue, bd, gpu.has_bc_compression));
+            let sky_cube =
+                sky_bd.and_then(|bd| upload_bc6h_cube(device, queue, bd, gpu.has_bc_compression));
             let has_sky_cube = sky_cube.is_some();
             let view = sky_cube.unwrap_or_else(|| world_fog_cube_view.clone());
             let scale = sky.camera.scale.max(1e-4);
@@ -204,22 +208,70 @@ impl GpuMapLighting {
                 label: Some(label),
                 layout: &pipelines.lighting_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: u_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&ibl_atlas_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&ibl_grid_view) },
-                    wgpu::BindGroupEntry { binding: 3, resource: probe_indices_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: probes_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&brdf_view) },
-                    wgpu::BindGroupEntry { binding: 6, resource: local_lights_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&cookies_view) },
-                    wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(fog_view) },
-                    wgpu::BindGroupEntry { binding: 9, resource: probes.uniform_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 10, resource: probes.boxes_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&probes.cube_view) },
-                    wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&probes.sun_view) },
-                    wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&probes.grid_view) },
-                    wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::Sampler(&probes.sampler) },
-                    wgpu::BindGroupEntry { binding: 15, resource: light_clusters_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&ibl_atlas_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&ibl_grid_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: probe_indices_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: probes_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::TextureView(&brdf_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: local_lights_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 7,
+                        resource: wgpu::BindingResource::TextureView(&cookies_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 8,
+                        resource: wgpu::BindingResource::TextureView(fog_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 9,
+                        resource: probes.uniform_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 10,
+                        resource: probes.boxes_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 11,
+                        resource: wgpu::BindingResource::TextureView(&probes.cube_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 12,
+                        resource: wgpu::BindingResource::TextureView(&probes.sun_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 13,
+                        resource: wgpu::BindingResource::TextureView(&probes.grid_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 14,
+                        resource: wgpu::BindingResource::Sampler(&probes.sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 15,
+                        resource: light_clusters_buf.as_entire_binding(),
+                    },
                 ],
             })
         };
@@ -269,7 +321,11 @@ impl GpuMapLighting {
         for (idx, lt) in self.all_lights.iter().enumerate() {
             let mut clearance = f32::INFINITY;
             for p in &planes {
-                let d = p.x * lt.center_world.x + p.y * lt.center_world.y + p.z * lt.center_world.z + p.w + lt.radius;
+                let d = p.x * lt.center_world.x
+                    + p.y * lt.center_world.y
+                    + p.z * lt.center_world.z
+                    + p.w
+                    + lt.radius;
                 clearance = clearance.min(d);
             }
             let mut vis = if clearance >= 0.0 {
@@ -327,13 +383,21 @@ impl GpuMapLighting {
         let all_lights = &self.all_lights;
         self.cluster_grid.build(
             view_proj,
-            active.iter().enumerate().filter(|(_, lt)| lt.weight_pad[0] > 0.0).map(|(slot, lt)| {
-                let src = &all_lights[lt.weight_pad[2] as usize];
-                (slot, src.center_world, src.radius)
-            }),
+            active
+                .iter()
+                .enumerate()
+                .filter(|(_, lt)| lt.weight_pad[0] > 0.0)
+                .map(|(slot, lt)| {
+                    let src = &all_lights[lt.weight_pad[2] as usize];
+                    (slot, src.center_world, src.radius)
+                }),
         );
         debug_assert_eq!(self.cluster_grid.cells.len(), CLUSTER_COUNT);
-        queue.write_buffer(&self.light_clusters_buf, 0, bytemuck::cast_slice(&self.cluster_grid.cells));
+        queue.write_buffer(
+            &self.light_clusters_buf,
+            0,
+            bytemuck::cast_slice(&self.cluster_grid.cells),
+        );
         self.active_local_light_count = count;
         self.uniforms.ibl_flags[3] = count as f32;
         self.uniforms.cluster_view_proj = view_proj.to_cols_array_2d();

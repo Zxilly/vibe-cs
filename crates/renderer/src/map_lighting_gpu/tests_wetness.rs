@@ -5,8 +5,13 @@ const SHADER: &str = include_str!("../shaders/map_full.wgsl");
 
 /// The wetness block of `fs_main`.
 fn wet_block() -> &'static str {
-    let start = SHADER.find("    // 6. Environment Wetness: official csgo_environment F_WETNESS").expect("wetness block");
-    let end = start + SHADER[start..].find("    // 7. Interior Parallax Windows").expect("parallax block");
+    let start = SHADER
+        .find("    // 6. Environment Wetness: official csgo_environment F_WETNESS")
+        .expect("wetness block");
+    let end = start
+        + SHADER[start..]
+            .find("    // 7. Interior Parallax Windows")
+            .expect("parallax block");
     &SHADER[start..end]
 }
 
@@ -66,20 +71,30 @@ fn wetness_surface_outputs_match_official_equations() {
         "clamp(mat.wet_puddle.z, 0.03, 0.35)",
         "mix(shade_n, base_n, puddle * 0.85)",
     ] {
-        assert!(!SHADER.contains(stale), "map_full.wgsl still contains heuristic `{stale}`");
+        assert!(
+            !SHADER.contains(stale),
+            "map_full.wgsl still contains heuristic `{stale}`"
+        );
     }
 }
 
 #[test]
 fn wet_smoothstep_keeps_glsl_reversed_edges() {
-    assert!(SHADER.contains("let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);\n    return t * t * (3.0 - 2.0 * t);"));
+    assert!(SHADER.contains(
+        "let t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);\n    return t * t * (3.0 - 2.0 * t);"
+    ));
 }
 
 /// The `S_USE_NEW_BLENDING=1` blend branch (`w10a_env_blend_vrf.vfx:1051-1237`) inside the wetness block.
 fn new_blend_block() -> &'static str {
     let b = wet_block();
-    let start = b.find("if (has_wetness && nb_wet && wet_v1.z != 0.0)").expect("new-blending wet branch");
-    let end = start + b[start..].find("} else if (has_wetness && (mat.wet_puddle.x").expect("env branch");
+    let start = b
+        .find("if (has_wetness && nb_wet && wet_v1.z != 0.0)")
+        .expect("new-blending wet branch");
+    let end = start
+        + b[start..]
+            .find("} else if (has_wetness && (mat.wet_puddle.x")
+            .expect("env branch");
     &b[start..end]
 }
 
@@ -88,10 +103,20 @@ fn new_blending_wetness_params_pack_into_the_uniform_tail() {
     use super::MapMaterialUniforms;
     let size = std::mem::size_of::<MapMaterialUniforms>();
     assert_eq!(size % 16, 0);
-    assert_eq!(std::mem::offset_of!(MapMaterialUniforms, wet_blend), size - 16);
-    let border = SHADER.find("border_flags: vec4<f32>,").expect("border lane");
-    let lane = SHADER.find("wet_blend: vec4<f32>,").expect("wet_blend lane");
-    assert!(border < lane, "wet_blend must trail border_flags like the Rust struct");
+    assert_eq!(
+        std::mem::offset_of!(MapMaterialUniforms, wet_blend),
+        size - 16
+    );
+    let border = SHADER
+        .find("border_flags: vec4<f32>,")
+        .expect("border lane");
+    let lane = SHADER
+        .find("wet_blend: vec4<f32>,")
+        .expect("wet_blend lane");
+    assert!(
+        border < lane,
+        "wet_blend must trail border_flags like the Rust struct"
+    );
     let features = include_str!("material_features.rs");
     assert!(features.contains(
         "state.u.wet_blend = [wet.puddle_height, wet.edge_softness, wet.horizontal_tolerance, wet.underlying_height_influence];"
@@ -128,11 +153,23 @@ fn new_blending_wetness_matches_official_blend_equations() {
         "shade_n = source_to_world_vec(normalize(mix(wns, pn.xyz, sed))); // :1236",
         "dark * vec3<f32>(0.75, 0.62, 0.28), vec3<f32>(saturate((puddle * wneg) * 0.6))",
     ] {
-        assert!(b.contains(eq), "missing official blend wetness equation `{eq}`");
+        assert!(
+            b.contains(eq),
+            "missing official blend wetness equation `{eq}`"
+        );
     }
     // Env-only (`w9c2b`) terms must not leak into the blend branch.
-    for env_only in ["wet_smoothstep(", "pow(max(0.0, wn.z), 32.0)", "saturate(p_str * 4.0)", "wet_amount =", "puddle_n"] {
-        assert!(!b.contains(env_only), "env-only term `{env_only}` in the new-blending branch");
+    for env_only in [
+        "wet_smoothstep(",
+        "pow(max(0.0, wn.z), 32.0)",
+        "saturate(p_str * 4.0)",
+        "wet_amount =",
+        "puddle_n",
+    ] {
+        assert!(
+            !b.contains(env_only),
+            "env-only term `{env_only}` in the new-blending branch"
+        );
     }
 }
 
@@ -160,10 +197,14 @@ fn wet_dual_normal_routes_n2_into_specular_only() {
 fn map_full_with_wet_branches_validates_with_naga() {
     use wgpu::naga;
     let src = format!("{SHADER}\n{}", crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
-    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&module)
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    let module =
+        naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 /// Wave 10D-1a: Valve sun/barn lobe, wet sheen diffuse, 3-layer new-blending wet height and dynamic-light n2.
@@ -192,7 +233,10 @@ fn wave10d1a_valve_lobe_sheen_layer3_and_dynamic_spec_n() {
         assert!(SHADER.contains(eq), "missing Wave 10D-1a equation `{eq}`");
     }
     for gone in ["fres_sun", "a_prime", "let dist_g", "let vis_g"] {
-        assert!(!SHADER.contains(gone), "non-Valve residual `{gone}` still in map_full.wgsl");
+        assert!(
+            !SHADER.contains(gone),
+            "non-Valve residual `{gone}` still in map_full.wgsl"
+        );
     }
     assert!(shadow.contains("let ndoth = clamp(dot(spec_normal, half_vec), 0.0, 1.0);"));
 }

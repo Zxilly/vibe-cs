@@ -137,7 +137,11 @@ pub fn build_dynamic_primitives(
             }
         }
 
-        if let Some(pose) = snap.camera_pose.as_ref().or_else(|| snap.camera_path.first()) {
+        if let Some(pose) = snap
+            .camera_pose
+            .as_ref()
+            .or_else(|| snap.camera_path.first())
+        {
             let view = resolve_camera_sample(pose);
             let aspect = snap
                 .camera_aspect_ratio

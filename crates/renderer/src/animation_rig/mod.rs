@@ -144,7 +144,11 @@ pub fn reload_mag_drop_phase(track: &NativePoseTrack, is_pistol: bool) -> f32 {
     if let Some(ev) = track.events.iter().find(|e| e.name == "WPN_DROP_MAG") {
         return ev.start;
     }
-    if let Some(insert) = track.events.iter().find(|e| e.name == "WPN_RELOAD_ADD_AMMO") {
+    if let Some(insert) = track
+        .events
+        .iter()
+        .find(|e| e.name == "WPN_RELOAD_ADD_AMMO")
+    {
         return insert.start * 0.5;
     }
     if is_pistol {

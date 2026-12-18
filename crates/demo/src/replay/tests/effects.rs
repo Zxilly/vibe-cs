@@ -47,8 +47,20 @@ fn smoke_color_is_retained_independently_of_voxel_evidence() {
     });
     let smoke = SmokeEvidence {
         colors: HashMap::from([
-            (TickEntity { tick: 16, entity: 42 }, [180, 129, 50]),
-            (TickEntity { tick: 24, entity: 55 }, [75, 127, 155]),
+            (
+                TickEntity {
+                    tick: 16,
+                    entity: 42,
+                },
+                [180, 129, 50],
+            ),
+            (
+                TickEntity {
+                    tick: 24,
+                    entity: 55,
+                },
+                [75, 127, 155],
+            ),
         ]),
         ..SmokeEvidence::default()
     };
@@ -150,23 +162,38 @@ fn explicit_effect_lifecycles_span_only_evidenced_frames() {
 fn network_inferno_carries_only_observed_burning_samples_across_round_boundaries() {
     let burning = InfernoFlames::from([
         (
-            TickEntity { tick: 10, entity: 352 },
+            TickEntity {
+                tick: 10,
+                entity: 352,
+            },
             inferno_sample(9, 8, vec![[0.0, 3.0, 0.0]]),
         ),
         (
-            TickEntity { tick: 18, entity: 352 },
+            TickEntity {
+                tick: 18,
+                entity: 352,
+            },
             inferno_sample(9, 8, vec![[1.0, 3.0, 0.0]]),
         ),
         (
-            TickEntity { tick: 34, entity: 352 },
+            TickEntity {
+                tick: 34,
+                entity: 352,
+            },
             inferno_sample(9, 8, vec![[2.0, 3.0, 0.0]]),
         ),
         (
-            TickEntity { tick: 42, entity: 352 },
+            TickEntity {
+                tick: 42,
+                entity: 352,
+            },
             inferno_sample(10, 40, vec![[5.0, 0.0, 0.0]]),
         ),
         (
-            TickEntity { tick: 50, entity: 352 },
+            TickEntity {
+                tick: 50,
+                entity: 352,
+            },
             inferno_sample(10, 40, vec![[5.0, 0.0, 0.0], [6.0, 2.0, 2.0]]),
         ),
     ]);
@@ -202,11 +229,17 @@ fn inferno_network_fallback_retains_metadata_from_the_observed_start_event() {
     start.detail = json!({"entityid": 352, "radius": 124});
     let burning = InfernoFlames::from([
         (
-            TickEntity { tick: 10, entity: 352 },
+            TickEntity {
+                tick: 10,
+                entity: 352,
+            },
             inferno_sample(42, 10, vec![[1.0, 2.0, 3.0]]),
         ),
         (
-            TickEntity { tick: 18, entity: 352 },
+            TickEntity {
+                tick: 18,
+                entity: 352,
+            },
             inferno_sample(42, 10, vec![[1.0, 2.0, 3.0], [4.0, 4.0, 3.0]]),
         ),
     ]);
@@ -231,15 +264,24 @@ fn paired_inferno_expiry_prevents_disjoint_samples_from_reopening_the_effect() {
     expire.detail = json!({"entityid": 352});
     let burning = InfernoFlames::from([
         (
-            TickEntity { tick: 10, entity: 352 },
+            TickEntity {
+                tick: 10,
+                entity: 352,
+            },
             inferno_sample(42, 10, vec![position]),
         ),
         (
-            TickEntity { tick: 18, entity: 352 },
+            TickEntity {
+                tick: 18,
+                entity: 352,
+            },
             inferno_sample(42, 10, vec![position]),
         ),
         (
-            TickEntity { tick: 34, entity: 352 },
+            TickEntity {
+                tick: 34,
+                entity: 352,
+            },
             inferno_sample(42, 10, vec![position]),
         ),
     ]);
@@ -290,15 +332,24 @@ fn inferno_effects_carry_the_burning_flames_of_their_entity_at_each_frame_tick()
     smoke.detail = json!({"entityid": 109});
     let burning = InfernoFlames::from([
         (
-            TickEntity { tick: 10, entity: 109 },
+            TickEntity {
+                tick: 10,
+                entity: 109,
+            },
             inferno_sample(1, 10, vec![[1.0, 2.0, 3.0]]),
         ),
         (
-            TickEntity { tick: 20, entity: 109 },
+            TickEntity {
+                tick: 20,
+                entity: 109,
+            },
             inferno_sample(1, 10, vec![[1.0, 2.0, 3.0], [9.0, 8.0, 7.0]]),
         ),
         (
-            TickEntity { tick: 20, entity: 110 },
+            TickEntity {
+                tick: 20,
+                entity: 110,
+            },
             inferno_sample(2, 20, vec![[0.0; 3]]),
         ),
     ]);

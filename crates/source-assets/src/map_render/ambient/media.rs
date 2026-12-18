@@ -6,9 +6,12 @@ use super::{
 };
 use crate::{
     Encoding, NativeCableMaterial, NativeMip, NativeSpriteSheet, NativeTexture, Result,
-    VtexEncoding, decode_vtex_mask_chain, decode_vtex_mip_chain, native_sprites::read_sequences,
+    VtexEncoding, decode_vtex_mask_chain, decode_vtex_mip_chain,
     material::srgb_to_linear,
-    vtex::{decode_vtex_atlas_chain, decode_vtex_linear_chain, read_vtex_level, sprite_sheet_extra},
+    native_sprites::read_sequences,
+    vtex::{
+        decode_vtex_atlas_chain, decode_vtex_linear_chain, read_vtex_level, sprite_sheet_extra,
+    },
 };
 
 pub(super) fn read_spritecard(
@@ -27,11 +30,15 @@ pub(super) fn read_spritecard(
         texture: NativeTexture {
             encoding: Encoding::of_vtex(chain.encoding),
             linear: chain.linear,
-            mips: chain.mips.into_iter().map(|mip| NativeMip {
-                width: mip.width,
-                height: mip.height,
-                data: mip.data,
-            }).collect(),
+            mips: chain
+                .mips
+                .into_iter()
+                .map(|mip| NativeMip {
+                    width: mip.width,
+                    height: mip.height,
+                    data: mip.data,
+                })
+                .collect(),
         },
         sequences,
     }))
@@ -128,7 +135,10 @@ fn cable_mip(bytes: Option<Vec<u8>>) -> Result<Option<[f32; 4]>> {
         }
         _ => return Ok(None),
     }
-    #[allow(clippy::cast_precision_loss, reason = "averaging the stored mip into f32 channels")]
+    #[allow(
+        clippy::cast_precision_loss,
+        reason = "averaging the stored mip into f32 channels"
+    )]
     let rgba = sum.map(|value| value as f32 / (255.0 * pixels as f32));
     Ok(Some(rgba))
 }

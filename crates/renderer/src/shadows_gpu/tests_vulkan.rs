@@ -320,13 +320,22 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     rig.set_orbit_target(Vec3::new(0.0, 10.0, 0.0), 0.0, 0.45, 90.0, false);
     let cam = rig.matrices(16.0 / 9.0);
     let sun_dir = Vec3::new(0.15, 0.96, 0.22).normalize();
-    let local_lights = [make_local_light(
-        NativeLocalLightKind::Spot,
-        [0.0, 0.0, 120.0],
-        [0.0, 0.0, -1.0],
-        400.0,
-        Some(0),
-    ), make_local_light(NativeLocalLightKind::Omni, [0.0, 0.0, 120.0], [0.0, 0.0, -1.0], 400.0, None)];
+    let local_lights = [
+        make_local_light(
+            NativeLocalLightKind::Spot,
+            [0.0, 0.0, 120.0],
+            [0.0, 0.0, -1.0],
+            400.0,
+            Some(0),
+        ),
+        make_local_light(
+            NativeLocalLightKind::Omni,
+            [0.0, 0.0, 120.0],
+            [0.0, 0.0, -1.0],
+            400.0,
+            None,
+        ),
+    ];
     let casters = [ShadowCasterBounds {
         center: Vec3::new(0.0, 20.0, 0.0),
         radius: 45.0,
@@ -364,7 +373,10 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
     assert_eq!(report1.static_redraw_needed, [true; 4]);
     assert_eq!(report1.local_shadow_count, 1);
     assert_eq!(report1.local_light_indices[0], 0);
-    assert_eq!((report1.omni_shadow_count, report1.omni_light_indices[0]), (1, 1));
+    assert_eq!(
+        (report1.omni_shadow_count, report1.omni_light_indices[0]),
+        (1, 1)
+    );
     assert_eq!(report1.point_light_count, 2);
     assert_eq!(report1.smoke_sphere_count, 1);
     assert_full_cascade_coverage(&shadows.uniforms, &cam);
@@ -416,8 +428,14 @@ fn vulkan_shadow_pipelines_consumer_shader_cache_and_depth_readback_verify() {
         "expected caster depth < 1.0 in local atlas slot 0, got min={min_local_depth} count={written_local_texels}"
     );
     // Omni caster 0 face -Y (tile 4 + 3 = 7, pixel origin 1536x512) must receive the caster below the light.
-    let omni_written = (512..1024).flat_map(|y| (1536..2048).map(move |x| (x, y))).filter(|&(x, y)| local_depths[y * LOCAL_SHADOW_ATLAS_SIZE as usize + x] < 0.99).count();
-    assert!(omni_written > 50, "omni -Y face tile must receive caster depth, got {omni_written}");
+    let omni_written = (512..1024)
+        .flat_map(|y| (1536..2048).map(move |x| (x, y)))
+        .filter(|&(x, y)| local_depths[y * LOCAL_SHADOW_ATLAS_SIZE as usize + x] < 0.99)
+        .count();
+    assert!(
+        omni_written > 50,
+        "omni -Y face tile must receive caster depth, got {omni_written}"
+    );
 
     // Execute the consumer shader pass sampling `@group(3)` on Vulkan to validate runtime sampling!
     let probe_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {

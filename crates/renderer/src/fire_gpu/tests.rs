@@ -124,7 +124,9 @@ fn heat_haze_draws_active_sites_with_read_only_depth() {
         assert_eq!(instances[0].strength, 1.0);
         assert!((0.0..0.25).contains(&instances[2].strength));
 
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         drop(encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &depth,

@@ -167,7 +167,10 @@ pub(super) fn build_ibl_lookup_grid(probes: &[NativeReflectionProbe]) -> NativeI
         if let Some(&offset) = dedup.get(&list) {
             cells.push([offset, count]);
         } else {
-            #[allow(clippy::cast_possible_truncation, reason = "grid index buffer fits u32")]
+            #[allow(
+                clippy::cast_possible_truncation,
+                reason = "grid index buffer fits u32"
+            )]
             let offset = probe_indices.len() as u32;
             probe_indices.extend_from_slice(&list);
             dedup.insert(list, offset);

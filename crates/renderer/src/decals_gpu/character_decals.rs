@@ -245,7 +245,11 @@ impl CharacterDecalProjector {
                 params.basis_x[0],
                 params.basis_x[1],
                 params.basis_x[2],
-                if params.project_to_backfaces { 1.0 } else { 0.0 },
+                if params.project_to_backfaces {
+                    1.0
+                } else {
+                    0.0
+                },
             ],
             basis_y: [params.basis_y[0], params.basis_y[1], params.basis_y[2], 0.0],
             basis_z: [params.basis_z[0], params.basis_z[1], params.basis_z[2], 0.0],

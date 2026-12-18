@@ -12,11 +12,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    AssetSource, LightingFallback, LightingReport, baked_texture,
-    entities::Entity,
-    items,
-    probes::Probes,
-    reflections,
+    AssetSource, LightingFallback, LightingReport, baked_texture, entities::Entity, items,
+    probes::Probes, reflections,
 };
 use crate::{
     Kv3Value, Result, SourceAssetError,

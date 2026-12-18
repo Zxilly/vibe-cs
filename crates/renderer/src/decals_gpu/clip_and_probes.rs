@@ -71,10 +71,8 @@ pub(super) fn clip_decal_to_bvh(
     };
 
     let mut push_vert = |local: Vec3| -> u32 {
-        let world_pos = centre
-            + unit_t * local.x
-            + unit_b * local.y
-            + unit_n * (local.z + DECAL_NORMAL_OFFSET);
+        let world_pos =
+            centre + unit_t * local.x + unit_b * local.y + unit_n * (local.z + DECAL_NORMAL_OFFSET);
         let uv_u = 0.5 + (if mirror { -local.x } else { local.x }) / width;
         // Top of texture is v = 0 (+bitangent), bottom is v = 1 (-bitangent).
         let uv_v = 0.5 - local.y / height;

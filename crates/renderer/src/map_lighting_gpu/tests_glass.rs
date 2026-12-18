@@ -21,7 +21,13 @@ fn valve_glass_uses_cubemap_refraction_and_transmission_blending() {
     ] {
         assert!(glass.contains(formula), "missing {formula}");
     }
-    for stale in ["opaque_color", "opaque_depth", "g_thick", "glass_ior", "0.02, 1.0"] {
+    for stale in [
+        "opaque_color",
+        "opaque_depth",
+        "g_thick",
+        "glass_ior",
+        "0.02, 1.0",
+    ] {
         assert!(!glass.contains(stale), "unexpected {stale}");
     }
 }
@@ -33,7 +39,10 @@ fn rope_wgsl_parses_and_validates_with_naga() {
     let source = format!("{rope}\n{}", crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
     let module = naga::front::wgsl::parse_str(&source)
         .unwrap_or_else(|err| panic!("{}", err.emit_to_string(&source)));
-    naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
-        .validate(&module)
-        .unwrap_or_else(|err| panic!("{err:?}"));
+    naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|err| panic!("{err:?}"));
 }

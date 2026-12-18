@@ -9,9 +9,8 @@ use wgpu_hal::api::Vulkan;
 use super::{
     dlss_ngx::{self, DlssDispatchInputs, imp::DlssContext},
     ngx_abi::{
-        self as ngx, NVSDK_NGX_Parameter_SetF, NVSDK_NGX_Parameter_SetI,
-        NVSDK_NGX_Parameter_SetUI, NVSDK_NGX_Parameter_SetVoidPointer,
-        NVSDK_NGX_VULKAN_EvaluateFeature_C, ResourceVk,
+        self as ngx, NVSDK_NGX_Parameter_SetF, NVSDK_NGX_Parameter_SetI, NVSDK_NGX_Parameter_SetUI,
+        NVSDK_NGX_Parameter_SetVoidPointer, NVSDK_NGX_VULKAN_EvaluateFeature_C, ResourceVk,
     },
 };
 
@@ -161,7 +160,11 @@ pub(super) fn dispatch(
     // after `NVSDK_NGX_VULKAN_EvaluateFeature_C` returns below.
     unsafe {
         NVSDK_NGX_Parameter_SetVoidPointer(params, c"Color".as_ptr(), (&raw mut color_res).cast());
-        NVSDK_NGX_Parameter_SetVoidPointer(params, c"Output".as_ptr(), (&raw mut output_res).cast());
+        NVSDK_NGX_Parameter_SetVoidPointer(
+            params,
+            c"Output".as_ptr(),
+            (&raw mut output_res).cast(),
+        );
         NVSDK_NGX_Parameter_SetVoidPointer(params, c"Depth".as_ptr(), (&raw mut depth_res).cast());
         NVSDK_NGX_Parameter_SetVoidPointer(
             params,
@@ -179,17 +182,37 @@ pub(super) fn dispatch(
         NVSDK_NGX_Parameter_SetF(params, c"Jitter.Offset.Y".as_ptr(), inputs.jitter_px[1]);
         NVSDK_NGX_Parameter_SetF(params, c"Sharpness".as_ptr(), 0.0);
         NVSDK_NGX_Parameter_SetI(params, c"Reset".as_ptr(), i32::from(inputs.reset));
-        NVSDK_NGX_Parameter_SetF(params, c"MV.Scale.X".as_ptr(), inputs.motion_vector_scale[0]);
-        NVSDK_NGX_Parameter_SetF(params, c"MV.Scale.Y".as_ptr(), inputs.motion_vector_scale[1]);
-        NVSDK_NGX_Parameter_SetF(params, c"FrameTimeDeltaInMsec".as_ptr(), inputs.frame_time_ms);
+        NVSDK_NGX_Parameter_SetF(
+            params,
+            c"MV.Scale.X".as_ptr(),
+            inputs.motion_vector_scale[0],
+        );
+        NVSDK_NGX_Parameter_SetF(
+            params,
+            c"MV.Scale.Y".as_ptr(),
+            inputs.motion_vector_scale[1],
+        );
+        NVSDK_NGX_Parameter_SetF(
+            params,
+            c"FrameTimeDeltaInMsec".as_ptr(),
+            inputs.frame_time_ms,
+        );
         NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Input.Color.Subrect.Base.X".as_ptr(), 0);
         NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Input.Color.Subrect.Base.Y".as_ptr(), 0);
         NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Input.Depth.Subrect.Base.X".as_ptr(), 0);
         NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Input.Depth.Subrect.Base.Y".as_ptr(), 0);
         NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Input.MV.Subrect.Base.X".as_ptr(), 0);
         NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Input.MV.Subrect.Base.Y".as_ptr(), 0);
-        NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Input.Bias.Current.Color.Subrect.Base.X".as_ptr(), 0);
-        NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Input.Bias.Current.Color.Subrect.Base.Y".as_ptr(), 0);
+        NVSDK_NGX_Parameter_SetUI(
+            params,
+            c"DLSS.Input.Bias.Current.Color.Subrect.Base.X".as_ptr(),
+            0,
+        );
+        NVSDK_NGX_Parameter_SetUI(
+            params,
+            c"DLSS.Input.Bias.Current.Color.Subrect.Base.Y".as_ptr(),
+            0,
+        );
         NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Output.Subrect.Base.X".as_ptr(), 0);
         NVSDK_NGX_Parameter_SetUI(params, c"DLSS.Output.Subrect.Base.Y".as_ptr(), 0);
         NVSDK_NGX_Parameter_SetUI(
@@ -258,6 +281,8 @@ pub(super) fn dispatch(
     if ngx::succeeded(rc) {
         Ok(())
     } else {
-        Err(format!("NVSDK_NGX_VULKAN_EvaluateFeature(DLSS) failed: {rc:#x}"))
+        Err(format!(
+            "NVSDK_NGX_VULKAN_EvaluateFeature(DLSS) failed: {rc:#x}"
+        ))
     }
 }

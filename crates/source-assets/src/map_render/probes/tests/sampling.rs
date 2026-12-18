@@ -248,7 +248,8 @@ fn stores_vertex_irradiance_as_its_square_root_over_twenty_five() {
     assert_eq!(light([0.0, 1.0, 25.0], 1.0), [0, 51, 255, 255]);
     assert_eq!(light([4.0, 30.0, -1.0], 0.5), [102, 255, 0, 128]);
     // The actor grid keeps its own range of four.
-    let grid = |irradiance: [f32; 3], sun: f32| super::super::encode_grid(Sample { irradiance, sun });
+    let grid =
+        |irradiance: [f32; 3], sun: f32| super::super::encode_grid(Sample { irradiance, sun });
     assert_eq!(grid([0.0, 1.0, 4.0], 1.0), [0, 128, 255, 255]);
 }
 

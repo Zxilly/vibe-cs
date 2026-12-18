@@ -28,7 +28,9 @@ const _: () = assert!(std::mem::size_of::<ProbeBoxGpu>() == 96);
 /// `.w` lanes of [`ProbeBoxGpu`]; `0` keeps a hard edge.
 #[must_use]
 pub(super) fn probe_edge_fade_dists(volume: &NativeProbeVolume) -> [f32; 3] {
-    volume.edge_fade_dists.map(|d| if d.is_finite() { d.max(0.0) } else { 0.0 })
+    volume
+        .edge_fade_dists
+        .map(|d| if d.is_finite() { d.max(0.0) } else { 0.0 })
 }
 
 pub(super) const CUBE_FACE_COUNT: usize = 6;
@@ -254,9 +256,8 @@ impl ActorProbesGpu {
                     } else {
                         1e-6
                     };
-                    let origin_proj = row[0] * vol.origin[0]
-                        + row[1] * vol.origin[1]
-                        + row[2] * vol.origin[2];
+                    let origin_proj =
+                        row[0] * vol.origin[0] + row[1] * vol.origin[1] + row[2] * vol.origin[2];
                     axis_rows[axis] = [
                         row[0] / extent,
                         row[1] / extent,
@@ -325,7 +326,8 @@ impl ActorProbesGpu {
 
             let cube_w = w * CUBE_GRID_COLS;
             let cube_h = h * CUBE_GRID_ROWS;
-            let cube_tex = upload_cube_3d(device, queue, cube_format, cube_w, cube_h, d, &cube_words);
+            let cube_tex =
+                upload_cube_3d(device, queue, cube_format, cube_w, cube_h, d, &cube_words);
             let sun_tex = upload_r8_3d(device, queue, w, h, d, &sun_bytes);
             ([w, h, d], boxes, cube_tex, sun_tex)
         };

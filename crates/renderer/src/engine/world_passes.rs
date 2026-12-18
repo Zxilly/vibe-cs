@@ -7,12 +7,16 @@ use wgpu::{Device, TextureFormat, TextureView, util::DeviceExt};
 
 use crate::{
     camera::{CameraMatrices, source_to_world},
-    decals_gpu::{CharacterDecalMesh, CharacterDecalParams, CharacterDecalProjector,
-        DepthNormalReconstructor, ReconstructNormalsParams},
+    decals_gpu::{
+        CharacterDecalMesh, CharacterDecalParams, CharacterDecalProjector,
+        DepthNormalReconstructor, ReconstructNormalsParams,
+    },
     map_gpu::GpuMapScene,
-    map_lighting_gpu::{CLUSTER_COUNT, CLUSTER_MAX_LIGHTS, CLUSTER_X, CLUSTER_Y, CLUSTER_Z,
-        CullCategoryGpu, CullItemGpu, DepthBinCullParamsGpu, GpuLightCullBits, GpuLocalLight,
-        LightingUniforms, MAX_ACTIVE_LOCAL_LIGHTS, TileCullParamsGpu, pack_sphere_cull_item},
+    map_lighting_gpu::{
+        CLUSTER_COUNT, CLUSTER_MAX_LIGHTS, CLUSTER_X, CLUSTER_Y, CLUSTER_Z, CullCategoryGpu,
+        CullItemGpu, DepthBinCullParamsGpu, GpuLightCullBits, GpuLocalLight, LightingUniforms,
+        MAX_ACTIVE_LOCAL_LIGHTS, TileCullParamsGpu, pack_sphere_cull_item,
+    },
     pipelines::{HDR_FORMAT, PipelineSet},
     post_gpu::{OpaqueRefractDraw, OpaqueRefractPass, SkyOccluderDraw, SkyOccluderPass},
     smoke_gpu::{ParticleShadowParams, ParticleShadowSystem},
@@ -72,7 +76,12 @@ pub struct WorldFrameInputs<'a> {
 impl NativeSceneEngine {
     /// Render with frame-local GPU draws supplied alongside the viewport's replay data.
     pub fn render_frame_packet_with_world_inputs(
-        &mut self, viewport: &str, width: u32, height: u32, dt: f32, inputs: &WorldFrameInputs<'_>,
+        &mut self,
+        viewport: &str,
+        width: u32,
+        height: u32,
+        dt: f32,
+        inputs: &WorldFrameInputs<'_>,
     ) -> Vec<u8> {
         let (encoder, w, h, start, encode_start, marks) =
             self.encode_world_frame(viewport, width, height, dt, false, inputs);
@@ -98,13 +107,28 @@ pub(super) struct WorldFramePasses {
 }
 
 impl WorldFramePasses {
-    pub(super) fn new(device: &Device, pipelines: &PipelineSet, size: wgpu::Extent3d, samples: u32) -> Self {
-        let target = |label, format| device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(label), size, format, sample_count: 1, mip_level_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[], texture_binding_view_dimension: None,
-        }).create_view(&wgpu::TextureViewDescriptor::default());
+    pub(super) fn new(
+        device: &Device,
+        pipelines: &PipelineSet,
+        size: wgpu::Extent3d,
+        samples: u32,
+    ) -> Self {
+        let target = |label, format| {
+            device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some(label),
+                    size,
+                    format,
+                    sample_count: 1,
+                    mip_level_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
+                })
+                .create_view(&wgpu::TextureViewDescriptor::default())
+        };
         Self {
             lights: GpuLightCullBits::new(device),
             clusters: OnceLock::new(),
@@ -114,7 +138,10 @@ impl WorldFramePasses {
             sky: SkyOccluderPass::new(device, size.width, size.height, samples),
             sky_layer: OnceLock::new(),
             refract: OpaqueRefractPass::new(device, HDR_FORMAT, samples),
-            decals: Mutex::new(vec![CharacterDecalProjector::new(device, &pipelines.actor_pbr.frame_bgl)]),
+            decals: Mutex::new(vec![CharacterDecalProjector::new(
+                device,
+                &pipelines.actor_pbr.frame_bgl,
+            )]),
             reconstruct: DepthNormalReconstructor::new(device),
             linear_depth: target("world-linear-depth", TextureFormat::R32Float),
             normals: target("world-normals", TextureFormat::Rg16Float),
@@ -123,22 +150,31 @@ impl WorldFramePasses {
     }
 }
 
-pub(super) fn reconstruction(cam: &CameraMatrices, aperture: ApertureRect) -> ReconstructNormalsParams {
+pub(super) fn reconstruction(
+    cam: &CameraMatrices,
+    aperture: ApertureRect,
+) -> ReconstructNormalsParams {
     // The fullscreen shaders interpolate over the entire target, including the aperture bars.
     let [left, top, right, bottom] = aperture.uv;
     let scale = Vec3::new(right - left, bottom - top, 1.0);
     let offset = Vec3::new(left + right - 1.0, 1.0 - top - bottom, 0.0);
-    let inv_view_proj = cam.view_proj.inverse() * Mat4::from_scale(scale.recip())
-        * Mat4::from_translation(-offset);
+    let inv_view_proj =
+        cam.view_proj.inverse() * Mat4::from_scale(scale.recip()) * Mat4::from_translation(-offset);
     // perspective_rh: ndc_z = -proj[2].z + proj[3].z / linear_z.
     let z = cam.proj.w_axis.z.recip();
     ReconstructNormalsParams {
-        inv_view_proj, eye_pos: cam.eye, cam_forward: cam.forward,
-        depth_range: [0.0, 1.0], proj_zw: [z, cam.proj.z_axis.z * z],
+        inv_view_proj,
+        eye_pos: cam.eye,
+        cam_forward: cam.forward,
+        depth_range: [0.0, 1.0],
+        proj_zw: [z, cam.proj.z_axis.z * z],
     }
 }
 
-pub(super) fn gradient_fog(u: &LightingUniforms, view: &ReconstructNormalsParams) -> VolumetricFogParams {
+pub(super) fn gradient_fog(
+    u: &LightingUniforms,
+    view: &ReconstructNormalsParams,
+) -> VolumetricFogParams {
     let [bias, slope, opacity, exponent] = u.grad_fog;
     let [r, g, b, origin] = u.grad_fog_color;
     let [height_bias, height_slope, height_exp, scale] = u.grad_fog_height;
@@ -221,76 +257,148 @@ pub(super) struct ClusterBuffers {
 
 impl ClusterBuffers {
     pub(super) fn new(device: &Device) -> Self {
-        let src = format!("const WORDS = {WORDS}u; const LIGHT_FIELDS = {}u; const GRID_X = {CLUSTER_X}u; const CELL_CAP = {CLUSTER_MAX_LIGHTS}u;\n{CLUSTER_IO}",
-            std::mem::offset_of!(GpuLocalLight, weight_pad) / size_of::<[f32; 4]>());
+        let src = format!(
+            "const WORDS = {WORDS}u; const LIGHT_FIELDS = {}u; const GRID_X = {CLUSTER_X}u; const CELL_CAP = {CLUSTER_MAX_LIGHTS}u;\n{CLUSTER_IO}",
+            std::mem::offset_of!(GpuLocalLight, weight_pad) / size_of::<[f32; 4]>()
+        );
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("cluster-slot-io"), source: wgpu::ShaderSource::Wgsl(src.into()),
+            label: Some("cluster-slot-io"),
+            source: wgpu::ShaderSource::Wgsl(src.into()),
         });
-        let pipe = |entry| device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some(entry), layout: None, module: &shader, entry_point: Some(entry),
-            compilation_options: wgpu::PipelineCompilationOptions::default(), cache: None,
-        });
-        let buffer = |label, bytes: usize| device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some(label), size: bytes as u64, mapped_at_creation: false,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
-        });
+        let pipe = |entry| {
+            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &shader,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+                cache: None,
+            })
+        };
+        let buffer = |label, bytes: usize| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: bytes as u64,
+                mapped_at_creation: false,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            })
+        };
         let stride = WORDS as usize * size_of::<u32>();
         Self {
-            gather: pipe("gather"), pack: pipe("pack"),
-            items: buffer("active-items", MAX_ACTIVE_LOCAL_LIGHTS * size_of::<CullItemGpu>()),
-            planes: buffer("active-planes", MAX_ACTIVE_LOCAL_LIGHTS * size_of::<[[f32; 4]; 4]>()),
+            gather: pipe("gather"),
+            pack: pipe("pack"),
+            items: buffer(
+                "active-items",
+                MAX_ACTIVE_LOCAL_LIGHTS * size_of::<CullItemGpu>(),
+            ),
+            planes: buffer(
+                "active-planes",
+                MAX_ACTIVE_LOCAL_LIGHTS * size_of::<[[f32; 4]; 4]>(),
+            ),
             tiles: buffer("light-tiles", CLUSTER_X * CLUSTER_Y * stride),
             bins: buffer("light-bins", CLUSTER_Z * stride),
             grid: buffer("cluster-slots", CLUSTER_COUNT * size_of::<[u32; 4]>()),
         }
     }
 
-    pub(super) fn gather(&self, device: &Device, enc: &mut wgpu::CommandEncoder, map: &GpuMapScene)
-        -> (TileCullParamsGpu, DepthBinCullParamsGpu, u32) {
+    pub(super) fn gather(
+        &self,
+        device: &Device,
+        enc: &mut wgpu::CommandEncoder,
+        map: &GpuMapScene,
+    ) -> (TileCullParamsGpu, DepthBinCullParamsGpu, u32) {
         let lighting = &map.lighting;
         let u = &lighting.uniforms;
         let view = Mat4::from_cols_array_2d(&u.cluster_view_proj);
-        let all: Vec<_> = map.baked_local_lights.iter().map(|light| {
-            let (center, radius) = light_bounds(light);
-            let Some(mut item) = pack_sphere_cull_item(view, center, radius) else {
-                return CullItemGpu { depth_max: -1.0, ..Default::default() };
-            };
-            // Match LightClusterGrid's inclusive floor-and-clamp. Use bin centers so the
-            // shader's inclusive depth intervals don't also include an adjacent slice.
-            let tile = |xy: [f32; 2]| std::array::from_fn(|i| {
-                let n = [CLUSTER_X, CLUSTER_Y][i] as f32;
-                ((xy[i] * 0.5 + 0.5) * n).floor().clamp(0.0, n - 1.0)
-            });
-            let slice = |w: f32| ((w / u.cluster_params[0]).ln() * u.cluster_params[1])
-                .floor().clamp(0.0, (CLUSTER_Z - 1) as f32) + 0.5;
-            item.bounds_min_xy = tile(item.bounds_min_xy);
-            item.bounds_max_xy = tile(item.bounds_max_xy);
-            item.depth_min = slice(item.depth_min);
-            item.depth_max = slice(item.depth_max);
-            item
-        }).collect();
+        let all: Vec<_> = map
+            .baked_local_lights
+            .iter()
+            .map(|light| {
+                let (center, radius) = light_bounds(light);
+                let Some(mut item) = pack_sphere_cull_item(view, center, radius) else {
+                    return CullItemGpu {
+                        depth_max: -1.0,
+                        ..Default::default()
+                    };
+                };
+                // Match LightClusterGrid's inclusive floor-and-clamp. Use bin centers so the
+                // shader's inclusive depth intervals don't also include an adjacent slice.
+                let tile = |xy: [f32; 2]| {
+                    std::array::from_fn(|i| {
+                        let n = [CLUSTER_X, CLUSTER_Y][i] as f32;
+                        ((xy[i] * 0.5 + 0.5) * n).floor().clamp(0.0, n - 1.0)
+                    })
+                };
+                let slice = |w: f32| {
+                    ((w / u.cluster_params[0]).ln() * u.cluster_params[1])
+                        .floor()
+                        .clamp(0.0, (CLUSTER_Z - 1) as f32)
+                        + 0.5
+                };
+                item.bounds_min_xy = tile(item.bounds_min_xy);
+                item.bounds_max_xy = tile(item.bounds_max_xy);
+                item.depth_min = slice(item.depth_min);
+                item.depth_max = slice(item.depth_max);
+                item
+            })
+            .collect();
         let source = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("authored-light-items"), contents: bytemuck::cast_slice(&all),
+            label: Some("authored-light-items"),
+            contents: bytemuck::cast_slice(&all),
             usage: wgpu::BufferUsages::STORAGE,
         });
         let count = lighting.active_local_light_count as u32;
-        dispatch(device, enc, &self.gather, [&lighting.local_lights_buf, &source, &self.items, &self.planes], [count, 1, 1]);
+        dispatch(
+            device,
+            enc,
+            &self.gather,
+            [
+                &lighting.local_lights_buf,
+                &source,
+                &self.items,
+                &self.planes,
+            ],
+            [count, 1, 1],
+        );
         let words = WORDS;
         let mut categories = [CullCategoryGpu::default(); 3];
-        categories[0] = CullCategoryGpu { words_per_entry: words, item_end: count, ..Default::default() };
+        categories[0] = CullCategoryGpu {
+            words_per_entry: words,
+            item_end: count,
+            ..Default::default()
+        };
         let group_offsets = [0, words, words, 0];
         let tile = TileCullParamsGpu {
-            tile_count_x: CLUSTER_X as u32, tile_count_y: CLUSTER_Y as u32,
-            tile_step: [1.0; 2], categories, group_offsets, ..Default::default()
+            tile_count_x: CLUSTER_X as u32,
+            tile_count_y: CLUSTER_Y as u32,
+            tile_step: [1.0; 2],
+            categories,
+            group_offsets,
+            ..Default::default()
         };
         let depth = DepthBinCullParamsGpu {
-            bin_count: CLUSTER_Z as u32, depth_step: 1.0, categories, group_offsets, ..Default::default()
+            bin_count: CLUSTER_Z as u32,
+            depth_step: 1.0,
+            categories,
+            group_offsets,
+            ..Default::default()
         };
         (tile, depth, words)
     }
 
-    pub(super) fn publish(&self, device: &Device, enc: &mut wgpu::CommandEncoder, dst: &wgpu::Buffer) {
-        dispatch(device, enc, &self.pack, [&self.tiles, &self.bins, &self.grid], [1, CLUSTER_Y as u32, CLUSTER_Z as u32]);
+    pub(super) fn publish(
+        &self,
+        device: &Device,
+        enc: &mut wgpu::CommandEncoder,
+        dst: &wgpu::Buffer,
+    ) {
+        dispatch(
+            device,
+            enc,
+            &self.pack,
+            [&self.tiles, &self.bins, &self.grid],
+            [1, CLUSTER_Y as u32, CLUSTER_Z as u32],
+        );
         enc.copy_buffer_to_buffer(&self.grid, 0, dst, 0, self.grid.size());
     }
 }
@@ -307,12 +415,20 @@ pub(super) struct SkyLayer {
 
 impl SkyLayer {
     pub(super) fn new(device: &Device, scene: &wgpu::Texture) -> Self {
-        let hdr = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("sky-layer"), size: scene.size(), sample_count: scene.sample_count(),
-            mip_level_count: 1, dimension: wgpu::TextureDimension::D2, format: scene.format(),
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[], texture_binding_view_dimension: None,
-        }).create_view(&wgpu::TextureViewDescriptor::default());
+        let hdr = device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some("sky-layer"),
+                size: scene.size(),
+                sample_count: scene.sample_count(),
+                mip_level_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: scene.format(),
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            })
+            .create_view(&wgpu::TextureViewDescriptor::default());
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("sky-at-far-depth"), source: wgpu::ShaderSource::Wgsl(r"
                 @vertex fn vs(@builtin(vertex_index) i:u32) -> @builtin(position) vec4f {
@@ -330,37 +446,66 @@ impl SkyLayer {
         });
         let count = scene.sample_count();
         let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("sky-at-far-depth"), layout: None,
+            label: Some("sky-at-far-depth"),
+            layout: None,
             vertex: wgpu::VertexState {
-                module: &shader, entry_point: Some("vs"), buffers: &[], compilation_options: wgpu::PipelineCompilationOptions::default(),
+                module: &shader,
+                entry_point: Some("vs"),
+                buffers: &[],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
             },
             fragment: Some(wgpu::FragmentState {
-                module: &shader, entry_point: Some(if count > 1 { "fs_ms" } else { "fs" }),
-                targets: &[Some(HDR_FORMAT.into())], compilation_options: wgpu::PipelineCompilationOptions::default(),
+                module: &shader,
+                entry_point: Some(if count > 1 { "fs_ms" } else { "fs" }),
+                targets: &[Some(HDR_FORMAT.into())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
-                format: crate::pipelines::DEPTH_FORMAT, depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                depth_write_enabled: Some(false), stencil: wgpu::StencilState::default(), bias: wgpu::DepthBiasState::default(),
+                format: crate::pipelines::DEPTH_FORMAT,
+                depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                depth_write_enabled: Some(false),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
             }),
-            multisample: wgpu::MultisampleState { count, ..Default::default() },
-            multiview_mask: None, cache: None,
+            multisample: wgpu::MultisampleState {
+                count,
+                ..Default::default()
+            },
+            multiview_mask: None,
+            cache: None,
         });
         let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("sky-layer"), layout: &pipeline.get_bind_group_layout(0),
-            entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&hdr) }],
+            label: Some("sky-layer"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&hdr),
+            }],
         });
-        Self { hdr, pipeline, group }
+        Self {
+            hdr,
+            pipeline,
+            group,
+        }
     }
 }
 
-fn dispatch<const N: usize>(device: &Device, enc: &mut wgpu::CommandEncoder, pipe: &wgpu::ComputePipeline,
-    buffers: [&wgpu::Buffer; N], [x, y, z]: [u32; 3]) {
+fn dispatch<const N: usize>(
+    device: &Device,
+    enc: &mut wgpu::CommandEncoder,
+    pipe: &wgpu::ComputePipeline,
+    buffers: [&wgpu::Buffer; N],
+    [x, y, z]: [u32; 3],
+) {
     let entries: [_; N] = std::array::from_fn(|i| wgpu::BindGroupEntry {
-        binding: i as u32, resource: buffers[i].as_entire_binding(),
+        binding: i as u32,
+        resource: buffers[i].as_entire_binding(),
     });
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("cluster-slot-io"), layout: &pipe.get_bind_group_layout(0), entries: &entries,
+        label: Some("cluster-slot-io"),
+        layout: &pipe.get_bind_group_layout(0),
+        entries: &entries,
     });
     let mut pass = enc.begin_compute_pass(&wgpu::ComputePassDescriptor::default());
     pass.set_pipeline(pipe);
@@ -388,7 +533,9 @@ fn light_bounds(light: &vibe_cs_source_assets::NativeLocalLight) -> (Vec3, f32) 
         let x = s.width * 0.5 * scale + s.shear[0].abs();
         let y = s.height * 0.5 * scale + s.shear[1].abs();
         (range * range + x * x + y * y).sqrt()
-    } else { range };
+    } else {
+        range
+    };
     (source_to_world(light.position), radius)
 }
 
@@ -399,34 +546,77 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
     let mut engine = NativeSceneEngine::new_headless(None).unwrap();
     let mut lighting = fallback_native_lighting();
     lighting.fog.gradient = Some(vibe_cs_source_assets::NativeFogLayer {
-        enabled: true, start: 0.0, end: 256.0, max_opacity: 1.0, color: [1.0; 3],
-        height: None, exponent: 1.0, lod: 0.0,
+        enabled: true,
+        start: 0.0,
+        end: 256.0,
+        max_opacity: 1.0,
+        color: [1.0; 3],
+        height: None,
+        exponent: 1.0,
+        lod: 0.0,
     });
-    lighting.baked_local_lights = (0..33).map(|i| NativeLocalLight {
-        kind: NativeLocalLightKind::Omni, position: [i as f32 - 16.0, 64.0, 0.0],
-        direction: [0.0, 0.0, -1.0], right: [1.0, 0.0, 0.0], up: [0.0, 1.0, 0.0],
-        color: [1.0; 3], lumens: None, range: 4.0, falloff: [1.0, 0.0, 0.0],
-        shape_size: NativeLocalLightShape {
-            width: 0.0, height: 0.0, inverse_near: 0.0, shear: [0.0; 2], soft_x: 0.0, soft_y: 0.0,
-            skirt: 0.0, skirt_near: 0.0, roundness: 0.0, inner_angle: 180.0, outer_angle: 180.0,
-            angle_segment_half_length: 0.0,
-        },
-        baked_shadow_index: None, min_roughness: 0.0, distance_fade: None, priority: Some(i),
-        dynamic_shadows: false, shadow_map_size: None, render_diffuse: true, render_specular: true,
-        illumination: None, cookie: None, cookie_texture: None,
-    }).collect();
+    lighting.baked_local_lights = (0..33)
+        .map(|i| NativeLocalLight {
+            kind: NativeLocalLightKind::Omni,
+            position: [i as f32 - 16.0, 64.0, 0.0],
+            direction: [0.0, 0.0, -1.0],
+            right: [1.0, 0.0, 0.0],
+            up: [0.0, 1.0, 0.0],
+            color: [1.0; 3],
+            lumens: None,
+            range: 4.0,
+            falloff: [1.0, 0.0, 0.0],
+            shape_size: NativeLocalLightShape {
+                width: 0.0,
+                height: 0.0,
+                inverse_near: 0.0,
+                shear: [0.0; 2],
+                soft_x: 0.0,
+                soft_y: 0.0,
+                skirt: 0.0,
+                skirt_near: 0.0,
+                roundness: 0.0,
+                inner_angle: 180.0,
+                outer_angle: 180.0,
+                angle_segment_half_length: 0.0,
+            },
+            baked_shadow_index: None,
+            min_roughness: 0.0,
+            distance_fade: None,
+            priority: Some(i),
+            dynamic_shadows: false,
+            shadow_map_size: None,
+            render_diffuse: true,
+            render_specular: true,
+            illumination: None,
+            cookie: None,
+            cookie_texture: None,
+        })
+        .collect();
     let scene = vibe_cs_source_assets::NativeMapScene {
-        textures: vec![], foliage_volumes: vec![], materials: vec![], batches: vec![], visibility: None,
-        dynamic_props: vec![], lighting, sky: None, backdrop: None, ambient: vibe_cs_source_assets::NativeAmbient::default(),
+        textures: vec![],
+        foliage_volumes: vec![],
+        materials: vec![],
+        batches: vec![],
+        visibility: None,
+        dynamic_props: vec![],
+        lighting,
+        sky: None,
+        backdrop: None,
+        ambient: vibe_cs_source_assets::NativeAmbient::default(),
         report: vibe_cs_source_assets::MapSceneReport::default(),
     };
     engine.load_map_scene("test".into(), &scene);
     let map = engine.map.as_mut().unwrap();
     map.has_water = true;
-    map.water_bounds.push((Vec3::splat(-128.0), Vec3::splat(128.0)));
+    map.water_bounds
+        .push((Vec3::splat(-128.0), Vec3::splat(128.0)));
     let id = "world";
     engine.ensure_viewport(id).camera.eye_override = Some(crate::camera::EyeOverride {
-        eye: Vec3::ZERO, target: Vec3::NEG_Z, up: Vec3::Y, fov_y_deg: 90.0,
+        eye: Vec3::ZERO,
+        target: Vec3::NEG_Z,
+        up: Vec3::Y,
+        fov_y_deg: 90.0,
     });
     for samples in [1, 4] {
         engine.session_mut(id).quality.msaa_samples = samples;
@@ -434,20 +624,40 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
         let map = engine.map.as_ref().unwrap();
         assert_eq!(map.lighting.active_local_light_count, 33);
         let world = &engine.sessions[id].targets.as_ref().unwrap().world_passes;
-        assert!(world.water.lock().unwrap().water_depth_copy_view().is_some());
+        assert!(
+            world
+                .water
+                .lock()
+                .unwrap()
+                .water_depth_copy_view()
+                .is_some()
+        );
         assert!(world.fog.lock().unwrap().fog_view().is_some());
         let grid = &world.clusters.get().unwrap().grid;
         let read = engine.gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: None, size: grid.size(), mapped_at_creation: false,
+            label: None,
+            size: grid.size(),
+            mapped_at_creation: false,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         });
         encoder.copy_buffer_to_buffer(grid, 0, &read, 0, grid.size());
         engine.gpu.queue.submit([encoder.finish()]);
-        read.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
-        engine.gpu.device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        read.slice(..)
+            .map_async(wgpu::MapMode::Read, |r| r.unwrap());
+        engine
+            .gpu
+            .device
+            .poll(wgpu::PollType::wait_indefinitely())
+            .unwrap();
         let mut reference = LightClusterGrid::default();
-        reference.build(Mat4::from_cols_array_2d(&map.lighting.uniforms.cluster_view_proj),
-            map.baked_local_lights.iter().rev().enumerate().map(|(i, l)| (i, source_to_world(l.position), l.range)));
+        reference.build(
+            Mat4::from_cols_array_2d(&map.lighting.uniforms.cluster_view_proj),
+            map.baked_local_lights
+                .iter()
+                .rev()
+                .enumerate()
+                .map(|(i, l)| (i, source_to_world(l.position), l.range)),
+        );
         let mapped = read.slice(..).get_mapped_range().unwrap();
         let cells: &[[u32; 4]] = bytemuck::cast_slice(&mapped);
         for (actual, expected) in cells.iter().zip(&reference.cells) {

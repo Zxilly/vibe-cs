@@ -35,9 +35,14 @@ fn uniform_tail_matches_wgsl_field_order() {
         "border_color: array<vec4<f32>, 2>",
         "border_flags: vec4<f32>",
     ];
-    let mut at = SHADER.find("wet_height_u: vec4<f32>").expect("wet height row");
+    let mut at = SHADER
+        .find("wet_height_u: vec4<f32>")
+        .expect("wet height row");
     for field in tail {
-        let pos = SHADER[at..].find(field).unwrap_or_else(|| panic!("missing {field}")) + at;
+        let pos = SHADER[at..]
+            .find(field)
+            .unwrap_or_else(|| panic!("missing {field}"))
+            + at;
         at = pos;
     }
     // 8 trailing vec4 rows after `wet_height_v`.

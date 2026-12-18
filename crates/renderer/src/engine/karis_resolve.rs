@@ -68,7 +68,10 @@ impl KarisResolve {
                 resource: wgpu::BindingResource::TextureView(msaa_view),
             }],
         });
-        Self { pipeline, bind_group }
+        Self {
+            pipeline,
+            bind_group,
+        }
     }
 
     /// Resolves the bound multisampled HDR color into the single-sample `dst` view.

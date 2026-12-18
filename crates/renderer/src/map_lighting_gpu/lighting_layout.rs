@@ -29,16 +29,17 @@ pub fn create_map_lighting_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
         },
         count: None,
     };
-    let tex2d = |binding: u32, vis: wgpu::ShaderStages, filterable: bool| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility: vis,
-        ty: wgpu::BindingType::Texture {
-            sample_type: wgpu::TextureSampleType::Float { filterable },
-            view_dimension: wgpu::TextureViewDimension::D2,
-            multisampled: false,
-        },
-        count: None,
-    };
+    let tex2d =
+        |binding: u32, vis: wgpu::ShaderStages, filterable: bool| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility: vis,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            },
+            count: None,
+        };
     let tex3d = |binding: u32| wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::FRAGMENT,
@@ -74,10 +75,10 @@ pub fn create_map_lighting_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 },
                 count: None,
             }, // ibl_grid (Rg32Uint 3D)
-            storage_ro(3), // ibl_probe_indices
-            storage_ro(4), // ibl_probes
+            storage_ro(3),                                // ibl_probe_indices
+            storage_ro(4),                                // ibl_probes
             tex2d(5, wgpu::ShaderStages::FRAGMENT, true), // brdf_lut (Rg16Float)
-            storage_ro(6), // local_lights
+            storage_ro(6),                                // local_lights
             wgpu::BindGroupLayoutEntry {
                 binding: 7,
                 visibility: wgpu::ShaderStages::FRAGMENT,
@@ -88,7 +89,7 @@ pub fn create_map_lighting_bgl(device: &wgpu::Device) -> wgpu::BindGroupLayout {
                 },
                 count: None,
             }, // light_cookies (2D array)
-            tex_cube(8), // fog_cube
+            tex_cube(8),                                  // fog_cube
             // 6-direction actor light probes (pixel/foliage probes + no-lightmap props)
             ubo(9, wgpu::ShaderStages::FRAGMENT), // probe_params
             storage_ro(10),                       // probe_boxes
@@ -126,7 +127,17 @@ pub fn fallback_native_lighting() -> NativeLighting {
             compensation: 1.0,
             metering: None,
         },
-        tonemap: NativeTonemap { shoulder: 1.0, linear_strength: 0.30, linear_angle: 0.22 / 0.30, toe_strength: 0.06, toe_num: 0.0, toe_den: 1.0, scale: 2.8, white: 11.2, gain: 1.0 },
+        tonemap: NativeTonemap {
+            shoulder: 1.0,
+            linear_strength: 0.30,
+            linear_angle: 0.22 / 0.30,
+            toe_strength: 0.06,
+            toe_num: 0.0,
+            toe_den: 1.0,
+            scale: 2.8,
+            white: 11.2,
+            gain: 1.0,
+        },
         bloom: None,
         color_correction: None,
         local_ibl: None,
@@ -142,6 +153,16 @@ pub fn fallback_native_lighting() -> NativeLighting {
 }
 
 /// Uploads [`fallback_native_lighting`] so actor pipelines always have a valid lighting group.
-pub fn upload_fallback_actor_lighting(gpu: &GpuContext, pipelines: &MapFullPipelines) -> GpuMapLighting {
-    GpuMapLighting::upload_parts(gpu, pipelines, &fallback_native_lighting(), None, None, None)
+pub fn upload_fallback_actor_lighting(
+    gpu: &GpuContext,
+    pipelines: &MapFullPipelines,
+) -> GpuMapLighting {
+    GpuMapLighting::upload_parts(
+        gpu,
+        pipelines,
+        &fallback_native_lighting(),
+        None,
+        None,
+        None,
+    )
 }

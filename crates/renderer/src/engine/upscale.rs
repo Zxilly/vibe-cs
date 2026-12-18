@@ -159,7 +159,9 @@ impl RenderQuality {
 
 #[cfg(test)]
 mod tests {
-    use super::{clamp_viewport_dims, FsrMode, UpscalerMethod, MAX_VIEWPORT_EXTENT, MAX_VIEWPORT_PIXELS};
+    use super::{
+        FsrMode, MAX_VIEWPORT_EXTENT, MAX_VIEWPORT_PIXELS, UpscalerMethod, clamp_viewport_dims,
+    };
     use crate::engine::types::RenderQuality;
 
     #[test]
@@ -257,10 +259,15 @@ mod tests {
 
         let (sw, sh) = clamp_viewport_dims(6016, 3384, 2);
         assert!(sw <= MAX_VIEWPORT_EXTENT && sh <= MAX_VIEWPORT_EXTENT);
-        assert!(u64::from(sw) * u64::from(sh) <= MAX_VIEWPORT_PIXELS + u64::from(sw) + u64::from(sh));
+        assert!(
+            u64::from(sw) * u64::from(sh) <= MAX_VIEWPORT_PIXELS + u64::from(sw) + u64::from(sh)
+        );
         let in_aspect = 6016.0_f64 / 3384.0;
         let out_aspect = f64::from(sw) / f64::from(sh);
-        assert!((in_aspect - out_aspect).abs() < 0.01, "{in_aspect} vs {out_aspect}");
+        assert!(
+            (in_aspect - out_aspect).abs() < 0.01,
+            "{in_aspect} vs {out_aspect}"
+        );
     }
 
     #[test]

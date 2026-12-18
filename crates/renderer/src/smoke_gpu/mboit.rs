@@ -101,9 +101,12 @@ pub struct MboitSystem {
 impl MboitSystem {
     pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
         let half = size.map(|n| n.div_ceil(2));
-        let combine = device.create_shader_module(wgpu::include_wgsl!("../shaders/mboit_combine.wgsl"));
-        let upsample = device.create_shader_module(wgpu::include_wgsl!("../shaders/mboit_upsample.wgsl"));
-        let final_shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/mboit_final.wgsl"));
+        let combine =
+            device.create_shader_module(wgpu::include_wgsl!("../shaders/mboit_combine.wgsl"));
+        let upsample =
+            device.create_shader_module(wgpu::include_wgsl!("../shaders/mboit_upsample.wgsl"));
+        let final_shader =
+            device.create_shader_module(wgpu::include_wgsl!("../shaders/mboit_final.wgsl"));
         let compute = |entry| {
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
@@ -114,7 +117,16 @@ impl MboitSystem {
                 cache: None,
             })
         };
-        let finish = |entry| fullscreen(device, &final_shader, "vs_main", entry, &[HDR_FORMAT], false);
+        let finish = |entry| {
+            fullscreen(
+                device,
+                &final_shader,
+                "vs_main",
+                entry,
+                &[HDR_FORMAT],
+                false,
+            )
+        };
         let targets = [R16Float, Rg16Float, HDR_FORMAT];
         let storage = |label, format| surface(device, label, size, format, Usage::STORAGE_BINDING);
         Self {
@@ -141,8 +153,22 @@ impl MboitSystem {
             }),
             combine: fullscreen(device, &combine, "vs_flat", "combine", &targets, false),
             low_high: fullscreen(device, &combine, "vs_main", "low_high", &targets, false),
-            low_high_color: fullscreen(device, &combine, "vs_main", "low_high_output", &[HDR_FORMAT], false),
-            depth: fullscreen(device, &combine, "vs_flat", "upscale_depth", &[HDR_FORMAT], false),
+            low_high_color: fullscreen(
+                device,
+                &combine,
+                "vs_main",
+                "low_high_output",
+                &[HDR_FORMAT],
+                false,
+            ),
+            depth: fullscreen(
+                device,
+                &combine,
+                "vs_flat",
+                "upscale_depth",
+                &[HDR_FORMAT],
+                false,
+            ),
             moments: compute("moments_main"),
             color: compute("color_main"),
             resolve: finish("final_main"),
@@ -223,7 +249,11 @@ impl MboitSystem {
         let group = inputs(
             device,
             &self.depth.get_bind_group_layout(0),
-            &[(1, Sampler(&self.bilinear)), (7, Tex(quarter)), (9, Tex(half))],
+            &[
+                (1, Sampler(&self.bilinear)),
+                (7, Tex(quarter)),
+                (9, Tex(half)),
+            ],
         );
         draw(encoder, &self.depth, &group, &[&self.merged_depth], None);
     }

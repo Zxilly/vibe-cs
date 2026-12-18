@@ -4,12 +4,16 @@ use super::helpers::{create_copy_texture, smoothstep01};
 use super::optics::zoom_progress;
 use super::pov_overlay::FlashCaptureTarget;
 use super::screen_fx::pov_screen_fx_params;
-use super::{ITEM_AUG, ITEM_SG553, PovOverlayRenderer, PovOverlayState, PovOverlayUniforms, pov_flash_alphas, pov_weapon_optics};
+use super::{
+    ITEM_AUG, ITEM_SG553, PovOverlayRenderer, PovOverlayState, PovOverlayUniforms,
+    pov_flash_alphas, pov_weapon_optics,
+};
 
 impl PovOverlayRenderer {
     /// Renders active sniper scope, AUG/SG553 red-dot sight, and CS2 flashbang blind + afterimage
     /// over the tonemapped presentation target.
-    #[allow(clippy::too_many_arguments)]    pub fn render(
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
         device: &wgpu::Device,
@@ -74,7 +78,16 @@ impl PovOverlayRenderer {
         // 0. First-person screen states (low HP, damage, underwater, inside smoke) under the optics.
         if let Some(params) = screen_fx {
             let size = (width, height);
-            self.render_screen_fx(encoder, device, queue, target_tex, target_view, size, target_format, params);
+            self.render_screen_fx(
+                encoder,
+                device,
+                queue,
+                target_tex,
+                target_view,
+                size,
+                target_format,
+                params,
+            );
         }
 
         // 1. Scope or AUG/SG553 red-dot pass.
@@ -231,5 +244,4 @@ impl PovOverlayRenderer {
             pass.draw(0..3, 0..1);
         }
     }
-
 }

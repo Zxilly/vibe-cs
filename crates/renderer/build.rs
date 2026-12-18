@@ -8,8 +8,10 @@ fn main() {
     println!("cargo:rerun-if-env-changed=VIBE_CS_DLSS_DIR");
     println!("cargo:rerun-if-changed=build.rs");
     let manifest = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap_or_default());
-    let dlss_dir = env::var_os("VIBE_CS_DLSS_DIR")
-        .map_or_else(|| manifest.join("..").join("..").join(".deps").join("dlss"), PathBuf::from);
+    let dlss_dir = env::var_os("VIBE_CS_DLSS_DIR").map_or_else(
+        || manifest.join("..").join("..").join(".deps").join("dlss"),
+        PathBuf::from,
+    );
     let lib_dir = dlss_dir.join("lib");
     let lib = lib_dir.join("nvsdk_ngx_s.lib");
     println!("cargo:rerun-if-changed={}", lib.display());

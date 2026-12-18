@@ -91,7 +91,11 @@ impl VolumetricSmokeSystem {
             .map(|c| {
                 let center_world = (c.aabb_min + c.aabb_max) * 0.5;
                 let half_ext = (c.aabb_max - c.aabb_min) * 0.5;
-                let radius = half_ext.x.max(half_ext.y).max(half_ext.z).max(c.radius * 0.5);
+                let radius = half_ext
+                    .x
+                    .max(half_ext.y)
+                    .max(half_ext.z)
+                    .max(c.radius * 0.5);
                 let growth = smoothstep(0.0, 1.2, c.age_sec);
                 SmokeShadowSphere {
                     center_world,
@@ -135,8 +139,8 @@ impl VolumetricSmokeSystem {
             {
                 continue;
             }
-            let idx = (sx as usize)
-                + SMOKE_GRID_EDGE * ((sy as usize) + SMOKE_GRID_EDGE * (sz as usize));
+            let idx =
+                (sx as usize) + SMOKE_GRID_EDGE * ((sy as usize) + SMOKE_GRID_EDGE * (sz as usize));
             let base = f32::from(cached.density_grid[idx]) / 255.0 * cloud.opacity;
             total = total.max(base);
         }

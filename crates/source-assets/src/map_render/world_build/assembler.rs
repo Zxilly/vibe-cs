@@ -11,7 +11,6 @@ use crate::{
 };
 
 use super::{
-    AssetSource, BatchKey, Placement, Transform, invalid, is_overlay, items, text,
     super::{
         BASE_LAYER, MapRenderBatch, MapRenderReport, ModelSkip, SkippedModel, WorldVisibility,
         material,
@@ -19,6 +18,7 @@ use super::{
         streams::{self, Override, Painted, Tally},
         visibility,
     },
+    AssetSource, BatchKey, Placement, Transform, invalid, is_overlay, items, text,
 };
 
 pub(in crate::map_render) struct Assembler<'s, S> {
@@ -118,7 +118,12 @@ impl<S: AssetSource> Assembler<'_, S> {
         Ok(self.models[name].clone())
     }
 
-    pub(in crate::map_render) fn skip_model(&mut self, name: &str, reason: ModelSkip, placements: u64) {
+    pub(in crate::map_render) fn skip_model(
+        &mut self,
+        name: &str,
+        reason: ModelSkip,
+        placements: u64,
+    ) {
         let skipped = self
             .report
             .skipped_models
@@ -132,7 +137,11 @@ impl<S: AssetSource> Assembler<'_, S> {
 
     /// The model of a scene object or of clutter, `None` when it is not
     /// installed. Whatever of it cannot be drawn is counted for `placements`.
-    pub(super) fn placed_model(&mut self, name: &str, placements: u64) -> Result<Option<Rc<Model>>> {
+    pub(super) fn placed_model(
+        &mut self,
+        name: &str,
+        placements: u64,
+    ) -> Result<Option<Rc<Model>>> {
         let Some(model) = self.model(name)? else {
             self.skip_model(name, ModelSkip::NotInstalled, placements);
             return Ok(None);

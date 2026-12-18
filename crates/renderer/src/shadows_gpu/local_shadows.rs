@@ -8,8 +8,8 @@ use crate::{
 };
 
 use super::{
-    CLIP_TO_TEX_WGPU, DynamicPointLight, MAX_OMNI_SHADOW_CASTERS, LOCAL_SHADOW_TILE_SIZE,
-    MAX_DYNAMIC_POINT_LIGHTS, MAX_LOCAL_SHADOW_SLOTS, SUN_DIR_LEN_SQ_EPS, ShadowActorRenderList,
+    CLIP_TO_TEX_WGPU, DynamicPointLight, LOCAL_SHADOW_TILE_SIZE, MAX_DYNAMIC_POINT_LIGHTS,
+    MAX_LOCAL_SHADOW_SLOTS, MAX_OMNI_SHADOW_CASTERS, SUN_DIR_LEN_SQ_EPS, ShadowActorRenderList,
     ShadowCasterBounds, ShadowSystem,
     omni_shadows::{
         LocalShadowSelection, OMNI_FACE_COUNT, OMNI_FACE_FOV_DEG, OmniShadowSlotState,
@@ -334,11 +334,13 @@ pub(super) fn select_local_shadow_lights(
     // casters rendered as six 92-degree planar cube faces.
     let mut selection = LocalShadowSelection::default();
     for cand in candidates {
-        let near = (cand.light.range * LOCAL_NEAR_RANGE_SCALE).clamp(LOCAL_MIN_NEAR, LOCAL_MAX_NEAR);
+        let near =
+            (cand.light.range * LOCAL_NEAR_RANGE_SCALE).clamp(LOCAL_MIN_NEAR, LOCAL_MAX_NEAR);
         let far = cand.light.range.max(near + LOCAL_MIN_FAR_MARGIN);
         if !cand.is_directional {
             if selection.omni.len() < MAX_OMNI_SHADOW_CASTERS {
-                let slot = OmniShadowSlotState::new(cand.light_index as i32, cand.position, near, far);
+                let slot =
+                    OmniShadowSlotState::new(cand.light_index as i32, cand.position, near, far);
                 selection.omni.push(slot);
             }
             continue;
@@ -347,7 +349,11 @@ pub(super) fn select_local_shadow_lights(
             continue;
         }
         let d = source_dir_to_world(cand.light.direction);
-        let dir = if d.length_squared() < 1e-6 { Vec3::NEG_Y } else { d };
+        let dir = if d.length_squared() < 1e-6 {
+            Vec3::NEG_Y
+        } else {
+            d
+        };
         let up = if dir.y.abs() > LOCAL_UP_POLE_THRESHOLD {
             Vec3::X
         } else {
@@ -377,7 +383,9 @@ pub(super) fn stabilize_local_selection(
     prev_directional: &[i32; MAX_LOCAL_SHADOW_SLOTS],
     prev_omni: [i32; MAX_OMNI_SHADOW_CASTERS],
 ) {
-    stabilize_slots(&mut selection.directional, prev_directional, |s| s.light_index);
+    stabilize_slots(&mut selection.directional, prev_directional, |s| {
+        s.light_index
+    });
     stabilize_slots(&mut selection.omni, &prev_omni, |s| s.light_index);
 }
 
@@ -418,10 +426,7 @@ pub(super) fn select_dynamic_point_lights(
         .iter()
         .copied()
         .filter(|l| {
-            l.radius.is_finite()
-                && l.radius > 0.1
-                && l.intensity.is_finite()
-                && l.intensity > 0.001
+            l.radius.is_finite() && l.radius > 0.1 && l.intensity.is_finite() && l.intensity > 0.001
         })
         .map(|l| (l.position.distance_squared(camera_eye), l))
         .collect();
@@ -454,7 +459,10 @@ mod slot_stability_tests {
         };
         stabilize_local_selection(&mut sel, &[3, 7, 5, -1], [11, 22]);
         assert_eq!(
-            sel.directional.iter().map(|s| s.light_index).collect::<Vec<_>>(),
+            sel.directional
+                .iter()
+                .map(|s| s.light_index)
+                .collect::<Vec<_>>(),
             vec![3, 7, 9],
             "retained directional lights keep previous tiles; new light fills vacated slot 2"
         );

@@ -61,11 +61,16 @@ pub(super) struct OffscreenTargets {
 impl OffscreenTargets {
     /// The material samples depth through a filtering sampler; the hook emits unfilterable R32F.
     pub(super) fn filterable_water_depth(
-        &self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, depth: &wgpu::TextureView,
+        &self,
+        device: &wgpu::Device,
+        encoder: &mut wgpu::CommandEncoder,
+        depth: &wgpu::TextureView,
     ) {
         let (pipe, group) = self.water_filter.get_or_init(|| {
             let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("water-depth-r16"), source: wgpu::ShaderSource::Wgsl(r"
+                label: Some("water-depth-r16"),
+                source: wgpu::ShaderSource::Wgsl(
+                    r"
                     @group(0) @binding(0) var depth: texture_2d<f32>;
                     @vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
                         return vec4f(array(vec2f(-1,-1), vec2f(3,-1), vec2f(-1,3))[i], 0, 1);
@@ -73,33 +78,53 @@ impl OffscreenTargets {
                     @fragment fn fs(@builtin(position) p: vec4f) -> @location(0) f32 {
                         return textureLoad(depth, vec2i(p.xy), 0).x;
                     }
-                ".into()),
+                "
+                    .into(),
+                ),
             });
             let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("water-depth-r16"), layout: None,
+                label: Some("water-depth-r16"),
+                layout: None,
                 vertex: wgpu::VertexState {
-                    module: &shader, entry_point: None, buffers: &[],
+                    module: &shader,
+                    entry_point: None,
+                    buffers: &[],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader, entry_point: None, targets: &[Some(OPAQUE_DEPTH_COPY_FORMAT.into())],
+                    module: &shader,
+                    entry_point: None,
+                    targets: &[Some(OPAQUE_DEPTH_COPY_FORMAT.into())],
                     compilation_options: wgpu::PipelineCompilationOptions::default(),
                 }),
-                primitive: wgpu::PrimitiveState::default(), depth_stencil: None,
-                multisample: wgpu::MultisampleState::default(), multiview_mask: None, cache: None,
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
             });
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("water-depth-r16"), layout: &pipe.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(depth) }],
+                label: Some("water-depth-r16"),
+                layout: &pipe.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(depth),
+                }],
             });
             (pipe, group)
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water-depth-r16"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &self.opaque_depth_view, depth_slice: None, resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::WHITE), store: wgpu::StoreOp::Store },
-            })], ..Default::default()
+                view: &self.opaque_depth_view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            ..Default::default()
         });
         pass.set_pipeline(pipe);
         pass.set_bind_group(0, group, &[]);
@@ -109,41 +134,72 @@ impl OffscreenTargets {
     pub(super) fn copy_opaque_color(&self, encoder: &mut wgpu::CommandEncoder) {
         self.resolve_msaa_hdr(encoder);
         encoder.copy_texture_to_texture(
-            self.resolve_hdr_tex.as_image_copy(), self.opaque_color_tex.as_image_copy(),
+            self.resolve_hdr_tex.as_image_copy(),
+            self.opaque_color_tex.as_image_copy(),
             self.resolve_hdr_tex.size(),
         );
     }
 
     pub(super) fn world_pass<'a>(
-        &self, encoder: &'a mut wgpu::CommandEncoder, label: &str, aperture: super::ApertureRect,
-        sky: Option<&wgpu::TextureView>, clear: bool, load_z: bool,
+        &self,
+        encoder: &'a mut wgpu::CommandEncoder,
+        label: &str,
+        aperture: super::ApertureRect,
+        sky: Option<&wgpu::TextureView>,
+        clear: bool,
+        load_z: bool,
     ) -> wgpu::RenderPass<'a> {
         let (color, depth) = match sky {
             Some(layer) => (layer, &self.sky_depth_view),
-            None => (self.msaa_hdr_view.as_ref().unwrap_or(&self.resolve_hdr_view), &self.depth_view),
+            None => (
+                self.msaa_hdr_view
+                    .as_ref()
+                    .unwrap_or(&self.resolve_hdr_view),
+                &self.depth_view,
+            ),
         };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(label),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color, depth_slice: None, resolve_target: None,
+                view: color,
+                depth_slice: None,
+                resolve_target: None,
                 ops: wgpu::Operations {
-                    load: if clear { wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.08, g: 0.10, b: 0.13, a: 1.0,
-                    }) } else { wgpu::LoadOp::Load },
+                    load: if clear {
+                        wgpu::LoadOp::Clear(wgpu::Color {
+                            r: 0.08,
+                            g: 0.10,
+                            b: 0.13,
+                            a: 1.0,
+                        })
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
                     store: wgpu::StoreOp::Store,
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: depth,
                 depth_ops: Some(wgpu::Operations {
-                    load: if load_z { wgpu::LoadOp::Load } else { wgpu::LoadOp::Clear(1.0) },
+                    load: if load_z {
+                        wgpu::LoadOp::Load
+                    } else {
+                        wgpu::LoadOp::Clear(1.0)
+                    },
                     store: wgpu::StoreOp::Store,
-                }), stencil_ops: None,
+                }),
+                stencil_ops: None,
             }),
             ..Default::default()
         });
-        pass.set_viewport(aperture.vp_x as f32, aperture.vp_y as f32,
-            aperture.vp_w as f32, aperture.vp_h as f32, 0.0, 1.0);
+        pass.set_viewport(
+            aperture.vp_x as f32,
+            aperture.vp_y as f32,
+            aperture.vp_w as f32,
+            aperture.vp_h as f32,
+            0.0,
+            1.0,
+        );
         pass.set_scissor_rect(aperture.vp_x, aperture.vp_y, aperture.vp_w, aperture.vp_h);
         pass
     }
@@ -151,11 +207,15 @@ impl OffscreenTargets {
     /// Single-sample scene depth for depth-sampling passes (fire, combat FX, smoke): the scene
     /// depth itself at 1x, the MSAA resolve target otherwise.
     pub(super) fn sampled_depth_view(&self) -> &wgpu::TextureView {
-        self.resolved_depth_view.as_ref().unwrap_or(&self.depth_view)
+        self.resolved_depth_view
+            .as_ref()
+            .unwrap_or(&self.depth_view)
     }
 
     pub(super) fn viewmodel_depth_attachment(&self) -> &wgpu::TextureView {
-        self.vm_msaa.as_ref().map_or(&self.vm_depth_view, |msaa| &msaa.depth_view)
+        self.vm_msaa
+            .as_ref()
+            .map_or(&self.vm_depth_view, |msaa| &msaa.depth_view)
     }
 
     /// Karis-resolves the multisampled HDR color into `resolve_hdr_view`; no-op at 1x.
@@ -261,12 +321,19 @@ pub(super) fn create_offscreen_targets(
     let opaque_color_view = opaque_color_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
     let world_passes = WorldFramePasses::new(device, pipelines, render_size, sample_count);
-    let opaque_depth_view = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("water-opaque-depth"), size: render_size, mip_level_count: 1, sample_count: 1,
-        dimension: wgpu::TextureDimension::D2, format: OPAQUE_DEPTH_COPY_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[], texture_binding_view_dimension: None,
-    }).create_view(&wgpu::TextureViewDescriptor::default());
+    let opaque_depth_view = device
+        .create_texture(&wgpu::TextureDescriptor {
+            label: Some("water-opaque-depth"),
+            size: render_size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: OPAQUE_DEPTH_COPY_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        })
+        .create_view(&wgpu::TextureViewDescriptor::default());
 
     let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("scene-depth"),
@@ -328,7 +395,8 @@ pub(super) fn create_offscreen_targets(
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             })
@@ -358,7 +426,8 @@ pub(super) fn create_offscreen_targets(
                     sample_count,
                     dimension: wgpu::TextureDimension::D2,
                     format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                        | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                     texture_binding_view_dimension: None,
                 })
@@ -376,7 +445,13 @@ pub(super) fn create_offscreen_targets(
             }],
         });
         let composite = ViewmodelComposite::new(device, &resolve_hdr_view);
-        ViewmodelMsaaTargets { hdr_view, resolve_hdr_view, depth_view, depth_copy_bg, composite }
+        ViewmodelMsaaTargets {
+            hdr_view,
+            resolve_hdr_view,
+            depth_view,
+            depth_copy_bg,
+            composite,
+        }
     });
 
     let (fire_bloom_width, fire_bloom_height) = PostProcessStack::fire_bloom_target_size(rw, rh);

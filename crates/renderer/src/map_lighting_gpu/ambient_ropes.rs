@@ -3,10 +3,7 @@ use glam::{Mat4, Vec3};
 use vibe_cs_source_assets::{NativeAmbient, NativeCableMaterial, NativeWind};
 use wgpu::util::DeviceExt;
 
-use crate::{
-    camera::source_to_world,
-    gpu::GpuContext,
-};
+use crate::{camera::source_to_world, gpu::GpuContext};
 
 use super::{
     MapFullPipelines, RopeUniforms, RopeVertex, ambient_particle_vpcf::ambient_srgb_to_linear,
@@ -78,7 +75,11 @@ pub fn rope_catenary(horizontal: f32, rise: f32, slack: f32) -> (f32, f32, f32) 
     }
     let q = f32::midpoint(lo, hi);
     let offset = (rise / arc.max(1e-5)).clamp(-0.999_99, 0.999_99).atanh();
-    let scale = if q > 1e-6 { horizontal / (2.0 * q) } else { 0.0 };
+    let scale = if q > 1e-6 {
+        horizontal / (2.0 * q)
+    } else {
+        0.0
+    };
     (q, offset, scale)
 }
 
@@ -127,9 +128,9 @@ impl GpuAmbientRopes {
             let material = seg.cable_material.unwrap_or_default();
             let tint = Vec3::from_array(ambient_srgb_to_linear(seg.color))
                 * Vec3::from_array(material.albedo_tint);
-            let [start_color, end_color] = seg.node_colors.map(|color| {
-                Vec3::from_array(ambient_srgb_to_linear(color)) * tint
-            });
+            let [start_color, end_color] = seg
+                .node_colors
+                .map(|color| Vec3::from_array(ambient_srgb_to_linear(color)) * tint);
 
             let base_vert = verts.len() as u32;
             for step in 0..=subs {
@@ -219,7 +220,12 @@ impl GpuAmbientRopes {
             eye: [eye.x, eye.y, eye.z, 0.0],
             sun_dir_vp_w: [sun_dir.x, sun_dir.y, sun_dir.z, vp_w.max(1.0)],
             sun_col_vp_h: [sun_color.x, sun_color.y, sun_color.z, vp_h.max(1.0)],
-            ambient_col: [ambient_color.x, ambient_color.y, ambient_color.z, if probe_lit { 1.0 } else { 0.0 }],
+            ambient_col: [
+                ambient_color.x,
+                ambient_color.y,
+                ambient_color.z,
+                if probe_lit { 1.0 } else { 0.0 },
+            ],
         };
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&u));
     }

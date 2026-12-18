@@ -73,7 +73,10 @@ pub(super) fn pack_probe_volumes<'a>(volumes: &[&'a NativeProbeVolume]) -> Packe
             let width = used_x.max(1);
             let height = used_y.max(1);
             let cells = u64::from(width) * u64::from(height) * u64::from(depth);
-            if best.as_ref().is_none_or(|(best_cells, _)| cells < *best_cells) {
+            if best
+                .as_ref()
+                .is_none_or(|(best_cells, _)| cells < *best_cells)
+            {
                 best = Some((
                     cells,
                     PackedAtlas {

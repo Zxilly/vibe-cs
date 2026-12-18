@@ -49,7 +49,11 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     let (w, h) = (128u32, 64u32);
     let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("smoke-occ-hdr"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -60,7 +64,11 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     });
     let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("smoke-occ-depth"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -78,7 +86,9 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     let render_at = |sys: &mut VolumetricSmokeSystem, t: f32, red: f64| {
         let mut enc = gpu
             .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("smoke-occ-enc") });
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("smoke-occ-enc"),
+            });
         {
             let _clear = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("clear-bg"),
@@ -87,13 +97,21 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color { r: red, g: 0.0, b: 0.0, a: 1.0 }),
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: red,
+                            g: 0.0,
+                            b: 0.0,
+                            a: 1.0,
+                        }),
                         store: wgpu::StoreOp::Store,
                     },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.995), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.995),
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
                 ..Default::default()
@@ -132,7 +150,9 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut e = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut e = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         e.copy_texture_to_buffer(
             tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
@@ -143,12 +163,18 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
                     rows_per_image: Some(h),
                 },
             },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         gpu.queue.submit(Some(e.finish()));
         let s = buf.slice(..);
         let (tx, rx) = std::sync::mpsc::channel();
-        s.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+        s.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         rx.recv().expect("map recv").expect("map ok");
         let bytes = s.get_mapped_range().expect("mapped buffer").to_vec();
@@ -161,7 +187,8 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     render_at(&mut sys, 4.0, 0.0);
     let black_bg = read_tex(&hdr_tex, 1024);
     let center = (h as usize / 2) * 1024 + (w as usize / 2) * 8;
-    let red_at = |image: &[u8]| lighting::f16_to_f32(u16::from_le_bytes([image[center], image[center + 1]]));
+    let red_at =
+        |image: &[u8]| lighting::f16_to_f32(u16::from_le_bytes([image[center], image[center + 1]]));
     let background_leak = (red_at(&hdr_t0) - red_at(&black_bg)).abs();
     assert!(
         background_leak < 0.18,
@@ -172,7 +199,11 @@ fn networked_cs2_smoke_occludes_background_and_rolls_over_time() {
     sys.update_clouds(&gpu.queue, &[make_cloud(7.5)]);
     render_at(&mut sys, 7.5, 8.0);
     let hdr_t1 = read_tex(&hdr_tex, 1024);
-    let diff_bytes = hdr_t0.iter().zip(hdr_t1.iter()).filter(|(a, b)| a != b).count();
+    let diff_bytes = hdr_t0
+        .iter()
+        .zip(hdr_t1.iter())
+        .filter(|(a, b)| a != b)
+        .count();
     assert!(
         diff_bytes > 512,
         "advancing smoke clock_sec must visibly roll volumetric smoke turbulence, got only {diff_bytes} differing bytes"

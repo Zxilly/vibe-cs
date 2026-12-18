@@ -28,7 +28,11 @@ fn cmaa2_smooths_diagonal_staircase_and_keeps_flat_regions_bit_identical() {
     let source = cmaa2.source_view(device, SIZE, SIZE);
     let out = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("cmaa2-test-out"),
-        size: wgpu::Extent3d { width: SIZE, height: SIZE, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: SIZE,
+            height: SIZE,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -72,7 +76,10 @@ fn cmaa2_smooths_diagonal_staircase_and_keeps_flat_regions_bit_identical() {
                 view: &source,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -90,7 +97,10 @@ fn cmaa2_smooths_diagonal_staircase_and_keeps_flat_regions_bit_identical() {
             let src = staircase(x, y);
             let flat = (-2_i32..=2).all(|dy| {
                 (-2_i32..=2).all(|dx| {
-                    let (nx, ny) = ((x as i32 + dx).clamp(0, SIZE as i32 - 1), (y as i32 + dy).clamp(0, SIZE as i32 - 1));
+                    let (nx, ny) = (
+                        (x as i32 + dx).clamp(0, SIZE as i32 - 1),
+                        (y as i32 + dy).clamp(0, SIZE as i32 - 1),
+                    );
                     staircase(nx as u32, ny as u32) == src
                 })
             });
@@ -101,5 +111,8 @@ fn cmaa2_smooths_diagonal_staircase_and_keeps_flat_regions_bit_identical() {
             }
         }
     }
-    assert!(smoothed >= 12, "expected the staircase edge to be blended, only {smoothed} intermediate pixels");
+    assert!(
+        smoothed >= 12,
+        "expected the staircase edge to be blended, only {smoothed} intermediate pixels"
+    );
 }

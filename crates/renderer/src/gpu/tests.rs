@@ -16,7 +16,10 @@ fn vulkan_interop_context_exposes_raw_handles_and_upscaler_extensions() {
     {
         use ash::vk::Handle;
         if std::env::var_os("VIBE_CS_DISABLE_VK_INTEROP").is_some() {
-            assert!(!gpu.vulkan_interop, "the portable Vulkan path was requested");
+            assert!(
+                !gpu.vulkan_interop,
+                "the portable Vulkan path was requested"
+            );
             return;
         }
         assert!(

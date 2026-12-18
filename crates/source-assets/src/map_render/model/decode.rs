@@ -4,11 +4,10 @@ use std::collections::HashMap;
 use crate::{Kv3Value, Result, bc6h::half_to_f32};
 
 use super::{
+    super::{invalid, text},
     Draw, Skinning,
     buffers::{Buffer, Input, Stored, binding, load},
-    tangent_frame,
-    flag,
-    super::{invalid, text},
+    flag, tangent_frame,
 };
 
 // DXGI formats observed for these semantics in the shipped maps.
@@ -127,7 +126,10 @@ impl AttributeReader<'_, '_> {
                 let tangent: [f32; 4] = std::array::from_fn(|axis| {
                     f32::from_le_bytes(bytes[axis * 4..][..4].try_into().expect("four bytes"))
                 });
-                tangent.iter().all(|value| value.is_finite()).then_some(tangent)
+                tangent
+                    .iter()
+                    .all(|value| value.is_finite())
+                    .then_some(tangent)
             }
             R32_UINT => {
                 let packed = u32::from_le_bytes(self.bytes4(vertex)?);
@@ -232,7 +234,10 @@ impl<'a> Buffers<'a> {
                     &mut uv
                 } else if index == 1 && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut second_uv
-                } else if index == 2 && format == R32_FLOAT && semantic.eq_ignore_ascii_case("TEXCOORD") {
+                } else if index == 2
+                    && format == R32_FLOAT
+                    && semantic.eq_ignore_ascii_case("TEXCOORD")
+                {
                     &mut sss_curvature
                 } else if index == LIGHTMAP_SET && semantic.eq_ignore_ascii_case("TEXCOORD") {
                     &mut lightmap_uv
@@ -429,7 +434,8 @@ impl<'a> Buffers<'a> {
                     draw.normals.push(normal.normal(vertex)?);
                 }
                 if let Some(tangent) = tangent {
-                    draw.tangents.push(tangent.tangent(vertex)?.unwrap_or_default());
+                    draw.tangents
+                        .push(tangent.tangent(vertex)?.unwrap_or_default());
                 }
                 let coordinate = uv.map(|uv| uv.uv(vertex)).transpose()?;
                 draw.uvs.push(coordinate.unwrap_or_default());

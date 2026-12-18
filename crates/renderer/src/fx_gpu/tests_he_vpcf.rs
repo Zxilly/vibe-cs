@@ -31,7 +31,10 @@ fn he_blast_follows_vpcf_brief_debris_and_smoke_ground() {
         // Authored `m_Gravity` z=-500 drives the rigid shard, and life covers the ballistic arc.
         assert!((shard.gravity + debris_vpcf::GRAVITY_Z).abs() < 1e-3);
         let flight = 2.0 * shard.vel.y.max(0.0) / shard.gravity;
-        assert!(within([debris_vpcf::LIFE[0] + flight, debris_vpcf::LIFE[1] + flight], shard.life));
+        assert!(within(
+            [debris_vpcf::LIFE[0] + flight, debris_vpcf::LIFE[1] + flight],
+            shard.life
+        ));
         assert!(within(debris_vpcf::RADIUS, shard.scale.x));
         // Source Z-up `C_INIT_VelocityRandom` → renderer Y-up.
         assert!(within([vmin[0], vmax[0]], shard.vel.x));
@@ -61,7 +64,10 @@ fn he_blast_spawns_vpcf_brief_embers_and_smoke_blasts() {
     fx.spawn_he_debris_and_shockwave(Vec3::ZERO, 0x5EED);
     let spawned = &fx.particles[before..];
 
-    let embers: Vec<_> = spawned.iter().filter(|p| matches!(p.sheet, SheetId::Tracer)).collect();
+    let embers: Vec<_> = spawned
+        .iter()
+        .filter(|p| matches!(p.sheet, SheetId::Tracer))
+        .collect();
     assert_eq!(embers.len(), embers_vpcf::COUNT as usize);
     for e in embers {
         assert!(within(embers_vpcf::LIFE, e.life));
@@ -79,9 +85,15 @@ fn he_blast_spawns_vpcf_brief_embers_and_smoke_blasts() {
     assert_eq!(blasts.len(), blasts_vpcf::COUNT as usize);
     for b in blasts {
         assert!(within(blasts_vpcf::LIFE, b.life));
-        assert!(within([blasts_vpcf::VELOCITY[0][2], blasts_vpcf::VELOCITY[1][2]], b.vel.y));
         assert!(within(
-            [blasts_vpcf::RADIUS[0] * blasts_vpcf::GROWTH[0], blasts_vpcf::RADIUS[1] * blasts_vpcf::GROWTH[0]],
+            [blasts_vpcf::VELOCITY[0][2], blasts_vpcf::VELOCITY[1][2]],
+            b.vel.y
+        ));
+        assert!(within(
+            [
+                blasts_vpcf::RADIUS[0] * blasts_vpcf::GROWTH[0],
+                blasts_vpcf::RADIUS[1] * blasts_vpcf::GROWTH[0]
+            ],
             b.size_start
         ));
         // `m_vecColorScale` 64/255 darkens the 223 grey smoke.
@@ -111,7 +123,13 @@ fn hurt_blood_drops_follow_blood_impact_drops1_vpcf() {
     for d in drops {
         assert!(within(blood_vpcf::LIFE, d.life));
         assert!(within(blood_vpcf::ALPHA, d.color[3]));
-        assert!(within([rmin * blood_vpcf::RADIUS_SCALE, rmax * blood_vpcf::RADIUS_SCALE], d.size_start));
+        assert!(within(
+            [
+                rmin * blood_vpcf::RADIUS_SCALE,
+                rmax * blood_vpcf::RADIUS_SCALE
+            ],
+            d.size_start
+        ));
         assert!((d.gravity + blood_vpcf::GRAVITY_Z).abs() < 1e-3);
         assert!(d.color[0] > d.color[1] * 10.0);
     }
@@ -131,7 +149,10 @@ fn concrete_impact_follows_impact_concrete_child_base_vpcf() {
         material: SurfaceMaterialKind::Concrete,
         seed: 0x5EED,
     });
-    let dust: Vec<_> = fx.particles[before..].iter().filter(|p| p.sheet == SheetId::ImpactDust).collect();
+    let dust: Vec<_> = fx.particles[before..]
+        .iter()
+        .filter(|p| p.sheet == SheetId::ImpactDust)
+        .collect();
     assert_eq!(dust.len(), base::MAX_PARTICLES as usize);
     let [vmin, vmax] = base::VELOCITY;
     for p in dust {

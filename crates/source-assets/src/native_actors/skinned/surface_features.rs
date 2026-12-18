@@ -71,7 +71,10 @@ pub(super) fn resolve(
     edge: u32,
     indices: &mut HashMap<(String, TextureRole, u32), usize>,
     textures: &mut Vec<NativeTexture>,
-) -> Result<(Option<NativeActorSelfIllum>, Option<NativeActorDetailTexture>)> {
+) -> Result<(
+    Option<NativeActorSelfIllum>,
+    Option<NativeActorDetailTexture>,
+)> {
     let mut illum = self_illum(params);
     if let Some(illum) = illum.as_mut() {
         illum.mask = load_texture(

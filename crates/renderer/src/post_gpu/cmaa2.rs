@@ -64,11 +64,21 @@ impl Cmaa2Pass {
             multiview_mask: None,
             cache: None,
         });
-        Self { format, bgl, pipeline, source: None }
+        Self {
+            format,
+            bgl,
+            pipeline,
+            source: None,
+        }
     }
 
     /// Composite render target that CMAA2 reads; (re)allocated only when the output size changes.
-    pub(super) fn source_view(&mut self, device: &wgpu::Device, width: u32, height: u32) -> wgpu::TextureView {
+    pub(super) fn source_view(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> wgpu::TextureView {
         let stale = self
             .source
             .as_ref()
@@ -76,12 +86,17 @@ impl Cmaa2Pass {
         if stale {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("cmaa2-source"),
-                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: self.format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
@@ -89,15 +104,27 @@ impl Cmaa2Pass {
             let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("cmaa2-bg"),
                 layout: &self.bgl,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&view) }],
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
             });
-            self.source = Some(Cmaa2Source { width, height, view, bind_group });
+            self.source = Some(Cmaa2Source {
+                width,
+                height,
+                view,
+                bind_group,
+            });
         }
         self.source.as_ref().expect("cmaa2 source").view.clone()
     }
 
     /// Anti-aliases the source written by the composite into `output_view`.
-    pub(super) fn encode(&self, encoder: &mut wgpu::CommandEncoder, output_view: &wgpu::TextureView) {
+    pub(super) fn encode(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        output_view: &wgpu::TextureView,
+    ) {
         let Some(source) = &self.source else { return };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("cmaa2-pass"),

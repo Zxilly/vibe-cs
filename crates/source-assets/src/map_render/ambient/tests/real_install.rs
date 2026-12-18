@@ -1,6 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::super::{AssetSource, MapParticleKind, effect::load_effect, lump_entities, read, vpcf::string};
+use super::super::{
+    AssetSource, MapParticleKind, effect::load_effect, lump_entities, read, vpcf::string,
+};
 use crate::{
     Cs2AssetStore, Encoding, NativeCableMaterial, SkyPackage, VpkArchive,
     map_render::{Packages, sky},
@@ -38,8 +40,13 @@ fn ambient_real_install() {
         let mut source = Packages(&packages);
         let mut ambient = read(&mut source, map).unwrap();
         ambient.emitters.retain(|emitter| {
-            emitter.texture.as_deref().and_then(|texture| texture.split_once("#vpcf1="))
-                .is_none_or(|(_, json)| serde_json::from_str::<serde_json::Value>(json).unwrap()["glow"].is_null())
+            emitter
+                .texture
+                .as_deref()
+                .and_then(|texture| texture.split_once("#vpcf1="))
+                .is_none_or(|(_, json)| {
+                    serde_json::from_str::<serde_json::Value>(json).unwrap()["glow"].is_null()
+                })
         });
         let entities = lump_entities(
             &mut source,
@@ -134,7 +141,8 @@ fn ambient_real_install() {
                         let path = layer["texture"].as_str().expect("trail texture");
                         assert!(ambient.spritecards.contains_key(path), "{map}: {path}");
                         assert!(layer["life"].is_array(), "{map}: {}", emitter.effect_name);
-                        serde_json::from_value::<crate::NativeTrail>(layer["trail"].clone()).unwrap();
+                        serde_json::from_value::<crate::NativeTrail>(layer["trail"].clone())
+                            .unwrap();
                     }
                     assert!(
                         layer["radius"].is_array(),
@@ -183,23 +191,34 @@ fn ambient_real_install() {
                         && layer["velocity"]
                             == serde_json::json!([[0.0, 0.0, -420.0], [50.0, 50.0, -200.0]])
                 }));
-                let splash = playbacks.iter().find_map(|p| {
-                    let layer = &p["layers"][0];
-                    (layer["style"] == "ripple" && !layer["sheet"].is_null()).then_some(layer)
-                }).expect("ground rain uses the authored animated sheet");
-                assert_eq!(splash["sheet"], serde_json::json!({"animationRate": 1.0, "centerY": 1.0}));
+                let splash = playbacks
+                    .iter()
+                    .find_map(|p| {
+                        let layer = &p["layers"][0];
+                        (layer["style"] == "ripple" && !layer["sheet"].is_null()).then_some(layer)
+                    })
+                    .expect("ground rain uses the authored animated sheet");
+                assert_eq!(
+                    splash["sheet"],
+                    serde_json::json!({"animationRate": 1.0, "centerY": 1.0})
+                );
                 assert_eq!(splash["radiusScale"], serde_json::json!([0.0, 4.0]));
                 let atlas = &ambient.spritecards[splash["texture"].as_str().unwrap()];
-                let [sequence] = atlas.sequences.as_slice() else { panic!("one splash sequence") };
+                let [sequence] = atlas.sequences.as_slice() else {
+                    panic!("one splash sequence")
+                };
                 assert!(sequence.clamp);
                 assert_eq!(sequence.total_time.to_bits(), 63.0_f32.to_bits());
                 assert_eq!(sequence.frames.len(), 64);
                 assert!(playbacks.iter().any(|p| p["layers"][0]["style"] == "spark"));
-                assert!(rain.iter().all(|emitter| emitter.bounds
-                    == Some([[-70.0; 3], [70.0; 3]])
-                    && emitter.texture.as_deref().unwrap().starts_with(
-                        "materials/particle/glow_square_01_edgeblur.vtex#vpcf1="
-                    )));
+                assert!(rain.iter().all(|emitter| {
+                    emitter.bounds == Some([[-70.0; 3], [70.0; 3]])
+                        && emitter
+                            .texture
+                            .as_deref()
+                            .unwrap()
+                            .starts_with("materials/particle/glow_square_01_edgeblur.vtex#vpcf1=")
+                }));
             }
             "de_overpass" => {
                 assert_eq!(effects(MapParticleKind::DustMotes).count(), 8);
@@ -211,9 +230,11 @@ fn ambient_real_install() {
                 let drop = "materials/particle/water_drop.vtex";
                 assert!(playbacks.iter().all(|p| p["masks"].get(drop).is_none()));
                 assert!(playbacks.iter().any(|p| {
-                    p["layers"].as_array().unwrap().iter().any(|layer| {
-                        layer["texture"] == drop && layer["trail"].is_object()
-                    })
+                    p["layers"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|layer| layer["texture"] == drop && layer["trail"].is_object())
                 }));
                 let mip = &ambient.spritecards[drop].texture.mips[0];
                 assert!(mip.data.iter().any(|&byte| byte != 0));
@@ -296,35 +317,73 @@ fn ambient_real_glow_control_points_and_trail_parameters() {
     };
     let store = Cs2AssetStore::open(installation).unwrap();
     for (map, count, effect, override_texture) in [
-        ("de_inferno", 12, "particles/environment/env_light_glow_01.vpcf", None),
-        ("de_overpass", 2, "particles/environment/glow01.vpcf", Some("materials/sprites/glow04.vtex")),
+        (
+            "de_inferno",
+            12,
+            "particles/environment/env_light_glow_01.vpcf",
+            None,
+        ),
+        (
+            "de_overpass",
+            2,
+            "particles/environment/glow01.vpcf",
+            Some("materials/sprites/glow04.vtex"),
+        ),
         ("de_train", 0, "", None),
     ] {
         let paths = store.map_scene_sources(map).unwrap();
-        let archives = paths.packages.iter().map(|path| VpkArchive::open(path).unwrap()).collect::<Vec<_>>();
+        let archives = paths
+            .packages
+            .iter()
+            .map(|path| VpkArchive::open(path).unwrap())
+            .collect::<Vec<_>>();
         let packages = archives.iter().collect::<Vec<_>>();
         let mut source = Packages(&packages);
         let ambient = read(&mut source, map).unwrap();
-        let parsed = ambient.emitters.iter().filter_map(|emitter| {
-            let (_, json) = emitter.texture.as_deref()?.split_once("#vpcf1=")?;
-            Some((emitter, serde_json::from_str::<serde_json::Value>(json).unwrap()))
-        }).collect::<Vec<_>>();
-        let glows = parsed.iter().filter(|(_, playback)| playback["glow"].is_object()).collect::<Vec<_>>();
+        let parsed = ambient
+            .emitters
+            .iter()
+            .filter_map(|emitter| {
+                let (_, json) = emitter.texture.as_deref()?.split_once("#vpcf1=")?;
+                Some((
+                    emitter,
+                    serde_json::from_str::<serde_json::Value>(json).unwrap(),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let glows = parsed
+            .iter()
+            .filter(|(_, playback)| playback["glow"].is_object())
+            .collect::<Vec<_>>();
         assert_eq!(glows.len(), count, "{map}");
         for (emitter, playback) in glows {
             assert!(emitter.start_active);
             assert_eq!(emitter.effect_name, effect);
             assert!(emitter.snapshot.is_none());
-            assert_eq!(playback["glow"]["textureOverride"].as_str(), override_texture);
+            assert_eq!(
+                playback["glow"]["textureOverride"].as_str(),
+                override_texture
+            );
             let cp = &playback["controlPoints"];
             let expected = if map == "de_overpass" {
                 assert_eq!(cp["16"]["value"], serde_json::json!([255.0, 0.0, 0.0]));
-                assert!(cp.get("12").is_none(), "glow01 populates CP12 from the player");
+                assert!(
+                    cp.get("12").is_none(),
+                    "glow01 populates CP12 from the player"
+                );
                 [0.823_529_f32, 0.3, 1.0]
             } else if cp["16"]["value"] == serde_json::json!([255.0, 163.0, 87.0]) {
                 [0.6, 0.5, 1.0]
             } else {
-                [0.5, 0.25, if cp["16"]["value"] == serde_json::json!([255.0, 209.0, 131.0]) { 2.0 } else { 1.5 }]
+                [
+                    0.5,
+                    0.25,
+                    if cp["16"]["value"] == serde_json::json!([255.0, 209.0, 131.0]) {
+                        2.0
+                    } else {
+                        1.5
+                    },
+                ]
             };
             let cp17 = serde_json::from_value::<[f32; 3]>(cp["17"]["value"].clone()).unwrap();
             assert_eq!(cp17, expected, "{map}");
@@ -338,7 +397,11 @@ fn ambient_real_glow_control_points_and_trail_parameters() {
                 assert_eq!(glow["rotationCurve"]["knots"].as_array().unwrap().len(), 3);
                 (path, Encoding::Bc1, [45.0, 48.0])
             } else {
-                ("materials/particle/base_sprite.vtex", Encoding::Bc3, [48.0; 2])
+                (
+                    "materials/particle/base_sprite.vtex",
+                    Encoding::Bc3,
+                    [48.0; 2],
+                )
             };
             assert_eq!(glow["radius"], serde_json::json!(radius));
             let sprite = &ambient.spritecards[path];
@@ -351,7 +414,8 @@ fn ambient_real_glow_control_points_and_trail_parameters() {
             );
             for renderer in renderers {
                 assert_eq!(renderer["texture"], path);
-                let radius_scale = serde_json::from_value::<f32>(renderer["radiusScale"].clone()).unwrap();
+                let radius_scale =
+                    serde_json::from_value::<f32>(renderer["radiusScale"].clone()).unwrap();
                 assert_eq!(radius_scale.to_bits(), expected[1].to_bits());
                 assert_eq!(renderer["overbright"], serde_json::json!(expected[2] + 1.0));
             }
@@ -365,9 +429,12 @@ fn ambient_real_glow_control_points_and_trail_parameters() {
                     assert!(emitter.snapshot.is_none());
                     assert!(playback["snapshot"].is_null());
                     let layer = &playback["layers"][0];
-                    assert_eq!(layer["gravity"], serde_json::json!([0.0,0.0,-400.0]));
-                    assert_eq!(layer["trail"]["yaw"], serde_json::json!([180.0,180.0]));
-                    assert_eq!(layer["trail"]["varyingRate"], serde_json::json!([-5.0,3.0]));
+                    assert_eq!(layer["gravity"], serde_json::json!([0.0, 0.0, -400.0]));
+                    assert_eq!(layer["trail"]["yaw"], serde_json::json!([180.0, 180.0]));
+                    assert_eq!(
+                        layer["trail"]["varyingRate"],
+                        serde_json::json!([-5.0, 3.0])
+                    );
                     if emitter.effect_name.ends_with("smaller_area.vpcf") {
                         assert!(layer["trail"]["overbright"].is_null());
                     } else {
@@ -375,25 +442,43 @@ fn ambient_real_glow_control_points_and_trail_parameters() {
                     }
                 }
             }
-            assert!(parsed.iter().any(|(_, playback)| playback["layers"].as_array().unwrap().iter().any(|layer| {
-                layer["trail"]["maxLength"] == 16.0
-                    && serde_json::from_value::<[f32; 2]>(layer["trail"]["duration"].clone()).ok() == Some([0.1, 0.2])
-                    && layer["trail"]["flipUvBasedOnPitchYaw"] == true
-                    && layer["trail"]["featheringMode"] == "PARTICLE_DEPTH_FEATHERING_ON_OPTIONAL"
-                    && layer["trail"]["featheringMaxDist"] == 1.0
-            })));
+            assert!(parsed.iter().any(|(_, playback)| {
+                playback["layers"].as_array().unwrap().iter().any(|layer| {
+                    layer["trail"]["maxLength"] == 16.0
+                        && serde_json::from_value::<[f32; 2]>(layer["trail"]["duration"].clone())
+                            .ok()
+                            == Some([0.1, 0.2])
+                        && layer["trail"]["flipUvBasedOnPitchYaw"] == true
+                        && layer["trail"]["featheringMode"]
+                            == "PARTICLE_DEPTH_FEATHERING_ON_OPTIONAL"
+                        && layer["trail"]["featheringMaxDist"] == 1.0
+                })
+            }));
         }
         if map == "de_train" {
             let smoke = &ambient.spritecards["materials/particle/smoke/static/static_smoke.vtex"];
-            let trails = parsed.iter().flat_map(|(_, p)| p["layers"].as_array().unwrap())
-                .filter(|layer| layer["trail"].is_object()).collect::<Vec<_>>();
-            assert!(trails.iter().all(|layer| layer["texture"] != "materials/particle/warp1_normal.vtex"));
-            assert!(trails.iter().any(|layer| layer["trail"]["sequence"] == serde_json::json!([0,4])));
+            let trails = parsed
+                .iter()
+                .flat_map(|(_, p)| p["layers"].as_array().unwrap())
+                .filter(|layer| layer["trail"].is_object())
+                .collect::<Vec<_>>();
+            assert!(
+                trails
+                    .iter()
+                    .all(|layer| layer["texture"] != "materials/particle/warp1_normal.vtex")
+            );
+            assert!(
+                trails
+                    .iter()
+                    .any(|layer| layer["trail"]["sequence"] == serde_json::json!([0, 4]))
+            );
             assert!(trails.iter().any(|layer| {
                 let trail = &layer["trail"];
-                trail["effectsBloom"] == true && trail["clampV"] == true
-                    && trail["overbright"] == 2.0 && trail["bursts"].as_array().unwrap().len() == 3
-                    && trail["scaleOffsetV"] == serde_json::json!([-1.0,1.0])
+                trail["effectsBloom"] == true
+                    && trail["clampV"] == true
+                    && trail["overbright"] == 2.0
+                    && trail["bursts"].as_array().unwrap().len() == 3
+                    && trail["scaleOffsetV"] == serde_json::json!([-1.0, 1.0])
             }));
             assert!(smoke.total_frames() > 1);
             for path in [
@@ -402,9 +487,11 @@ fn ambient_real_glow_control_points_and_trail_parameters() {
             ] {
                 assert_eq!(ambient.spritecards[path].total_frames(), 0, "{path}");
             }
-            assert!(parsed.iter().any(|(_, playback)| playback["layers"].as_array().unwrap().iter().any(|layer| {
-                layer["trail"]["minLength"] == 30.0 && layer["trail"]["maxLength"] == 90.0
-            })));
+            assert!(parsed.iter().any(|(_, playback)| {
+                playback["layers"].as_array().unwrap().iter().any(|layer| {
+                    layer["trail"]["minLength"] == 30.0 && layer["trail"]["maxLength"] == 90.0
+                })
+            }));
         }
     }
 }

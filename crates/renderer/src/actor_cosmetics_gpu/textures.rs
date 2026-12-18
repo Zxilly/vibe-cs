@@ -43,7 +43,10 @@ pub(super) fn upload_actor_brdf_lut(
                     depth_or_array_layers: 1,
                 },
             );
-            return (tex.create_view(&wgpu::TextureViewDescriptor::default()), true);
+            return (
+                tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                true,
+            );
         }
     }
 
@@ -78,7 +81,10 @@ pub(super) fn upload_actor_brdf_lut(
             depth_or_array_layers: 1,
         },
     );
-    (tex.create_view(&wgpu::TextureViewDescriptor::default()), false)
+    (
+        tex.create_view(&wgpu::TextureViewDescriptor::default()),
+        false,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -337,7 +343,10 @@ fn upload_rgba_texture_array(
     }))
 }
 
-pub(super) fn create_fallback_2d_array(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
+pub(super) fn create_fallback_2d_array(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("fallback-2d-array"),
         size: wgpu::Extent3d {

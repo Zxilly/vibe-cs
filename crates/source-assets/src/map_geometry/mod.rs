@@ -4,10 +4,10 @@
 //! See ../../licenses/ValveResourceFormat-MIT.txt.
 use crate::{Kv3Value, Result, SourceAssetError, decode_physics_kv3};
 
-mod builder;
 #[cfg(test)]
 #[path = "../../examples/support/ground_alignment.rs"]
 mod alignment;
+mod builder;
 #[cfg(test)]
 mod tests;
 

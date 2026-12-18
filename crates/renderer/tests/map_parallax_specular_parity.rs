@@ -10,13 +10,21 @@ const MAP_FULL: &str = include_str!("../src/shaders/map_full.wgsl");
 const MAP_LIGHTING: &str = include_str!("../src/map_lighting_gpu/material_features.rs");
 
 /// CPU mirror of the `map_full.wgsl` sun lobe: `D_GGX * G_SchlickSmithGGX * NoL * F_Schlick`.
-fn vrf_sun_specular(f0: f32, roughness: f32, ndotl: f32, ndotv: f32, ndoth: f32, vdoth: f32) -> f32 {
+fn vrf_sun_specular(
+    f0: f32,
+    roughness: f32,
+    ndotl: f32,
+    ndotv: f32,
+    ndoth: f32,
+    vdoth: f32,
+) -> f32 {
     let alpha = (roughness * roughness).max(1e-4);
     let a = ndoth * alpha;
     let k = (alpha / ((1.0 - ndoth * ndoth) + a * a).max(1e-6)).min(453.5);
     let vis_rough = (roughness + 1.0) * (roughness + 1.0) / 8.0;
     let vis = 0.25
-        / ((ndotl * (1.0 - vis_rough) + vis_rough) * (ndotv * (1.0 - vis_rough) + vis_rough)).max(1e-4);
+        / ((ndotl * (1.0 - vis_rough) + vis_rough) * (ndotv * (1.0 - vis_rough) + vis_rough))
+            .max(1e-4);
     let fresnel = f0 + (1.0 - f0) * (1.0 - vdoth).powi(5);
     k * k * vis * fresnel * ndotl
 }
@@ -27,7 +35,9 @@ fn parallax_mask_is_not_bound_as_base_albedo() {
     assert!(!MAP_LIGHTING.contains("get_tex(px.mask, false) { state.tex_base = v; }"));
     assert!(!MAP_LIGHTING.contains("get_tex(px.mask, false) { tex_base = v; }"));
     assert!(MAP_LIGHTING.contains("get_tex(px.mask, false) { state.tex_height2 = v; }"));
-    assert!(MAP_FULL.contains("let mask = textureSampleBias(tex_height2, samp_repeat, uv, frame.wind_dir_extra.z).r;"));
+    assert!(MAP_FULL.contains(
+        "let mask = textureSampleBias(tex_height2, samp_repeat, uv, frame.wind_dir_extra.z).r;"
+    ));
     // Baseline: color = mix(mix(b, a.rgb, a.a), outside, mask); uv = mapUv + shift * shape.x.
     assert!(MAP_FULL.contains("r.color = mix(mix(b, a.rgb, a.a), outside, mask);"));
     assert!(MAP_FULL.contains("uv + shift * mat.parallax_l0.x"));
@@ -40,11 +50,17 @@ fn authored_specular_has_no_normal_map_gate() {
     assert!(!MAP_FULL.contains("map_specular_weight"));
     assert!(MAP_FULL.contains("sun_spec = f0 * (sun_r4 / (((sun_d * sun_d) * (ldoth * ldoth)) * ((roughness * 4.0) + 2.0)));"));
     // Wave 10D-1a2: Valve's analytic lightmap-combo env BRDF (w10d1a2_env_lm_vrf.vfx:1668-1672) on every surface.
-    assert!(MAP_FULL.contains("let env_brdf = mix(vec3<f32>(env_ab.y), vec3<f32>(env_ab.x + env_ab.y), f0);"));
+    assert!(
+        MAP_FULL.contains(
+            "let env_brdf = mix(vec3<f32>(env_ab.y), vec3<f32>(env_ab.x + env_ab.y), f0);"
+        )
+    );
     assert!(MAP_FULL.contains("let f0 = mix(vec3<f32>(reflectance), albedo, metalness);"));
     assert!(MAP_FULL.contains("let diffuse_albedo = albedo * (1.0 - metalness);"));
     assert!(MAP_FULL.contains("evaluate_dynamic_point_lights_pbr(in.world_pos, shade_n, view_dir, roughness, f0, 1.0, 0.0, 0.0, spec_n)"));
-    assert!(MAP_FULL.contains("let direct_specular = !is_generic || (flags1 & (1u << 27u)) != 0u;"));
+    assert!(
+        MAP_FULL.contains("let direct_specular = !is_generic || (flags1 & (1u << 27u)) != 0u;")
+    );
 }
 
 #[test]
@@ -62,6 +78,11 @@ fn sun_lobe_matches_vrf_pbr_without_pi() {
     // Sun diffuse is albedo * NoL * sun (no 1/pi), the lightmap's E/pi convention; Valve LM tail
     // (w10d1a2_env_lm_vrf.vfx:1363,1712): direct diffuse un-occluded, direct spec x `_20418`.
     assert!(MAP_FULL.contains("var direct_diffuse = sun_diff * sun_light + local_out.diffuse;"));
-    assert!(MAP_FULL.contains("var direct_spec = sun_spec * ndotl * sun_light + local_out.specular;"));
-    assert!(MAP_FULL.contains("var color = (direct_diffuse + indirect_diffuse * lm_ao) * diffuse_albedo"));
+    assert!(
+        MAP_FULL.contains("var direct_spec = sun_spec * ndotl * sun_light + local_out.specular;")
+    );
+    assert!(
+        MAP_FULL
+            .contains("var color = (direct_diffuse + indirect_diffuse * lm_ao) * diffuse_albedo")
+    );
 }

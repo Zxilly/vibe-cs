@@ -85,9 +85,21 @@ impl FallbackViews {
         });
 
         Self {
-            white_view: make_1x1("fallback-white", wgpu::TextureFormat::Rgba8Unorm, [255, 255, 255, 255]),
-            flat_normal_view: make_1x1("fallback-normal", wgpu::TextureFormat::Rgba8Unorm, [128, 128, 180, 255]),
-            black_view: make_1x1("fallback-black", wgpu::TextureFormat::Rgba8Unorm, [0, 0, 0, 255]),
+            white_view: make_1x1(
+                "fallback-white",
+                wgpu::TextureFormat::Rgba8Unorm,
+                [255, 255, 255, 255],
+            ),
+            flat_normal_view: make_1x1(
+                "fallback-normal",
+                wgpu::TextureFormat::Rgba8Unorm,
+                [128, 128, 180, 255],
+            ),
+            black_view: make_1x1(
+                "fallback-black",
+                wgpu::TextureFormat::Rgba8Unorm,
+                [0, 0, 0, 255],
+            ),
             cube_view,
         }
     }
@@ -161,7 +173,8 @@ pub(super) fn upload_texture_2d(
     has_bc: bool,
 ) -> Option<wgpu::TextureView> {
     let top = desc.mips.first()?;
-    let (format, block_dim, block_bytes) = wgpu_format(desc.encoding, srgb && !desc.linear, has_bc)?;
+    let (format, block_dim, block_bytes) =
+        wgpu_format(desc.encoding, srgb && !desc.linear, has_bc)?;
     let top_w = top.width.max(block_dim);
     let top_h = top.height.max(block_dim);
     if block_dim > 1 && (!top_w.is_multiple_of(block_dim) || !top_h.is_multiple_of(block_dim)) {
@@ -284,7 +297,11 @@ pub(super) fn upload_backdrop_cube(
                 wgpu::TexelCopyTextureInfo {
                     texture: &tex,
                     mip_level: level as u32,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: face,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 &data[start..start + face_bytes],

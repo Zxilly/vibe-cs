@@ -86,12 +86,14 @@ pub(super) fn convert_foliage_wind(w: &FoliageWind) -> NativeFoliageWind {
             layers,
             use_env_wind,
         } => NativeFoliageWind::Noise {
-            layers: layers.each_ref().map(|n: &FoliageNoise| NativeFoliageNoise {
-                scale: n.scale,
-                speed: n.speed,
-                strength: n.strength,
-                falloff: n.falloff,
-            }),
+            layers: layers
+                .each_ref()
+                .map(|n: &FoliageNoise| NativeFoliageNoise {
+                    scale: n.scale,
+                    speed: n.speed,
+                    strength: n.strength,
+                    falloff: n.falloff,
+                }),
             use_env_wind: *use_env_wind,
         },
     }
@@ -182,7 +184,10 @@ const fn convert_fog_layer(f: &FogLayer) -> NativeFogLayer {
     }
 }
 
-pub(super) fn convert_atmosphere(a: &Atmosphere, fog_backdrop: Option<NativeBackdrop>) -> NativeAtmosphere {
+pub(super) fn convert_atmosphere(
+    a: &Atmosphere,
+    fog_backdrop: Option<NativeBackdrop>,
+) -> NativeAtmosphere {
     NativeAtmosphere {
         gradient: a.gradient.as_ref().map(convert_fog_layer),
         cubemap: a.cubemap.as_ref().map(convert_fog_layer),

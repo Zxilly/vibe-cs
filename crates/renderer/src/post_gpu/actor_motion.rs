@@ -174,9 +174,18 @@ impl ActorMotionPass {
             label: Some(params.label),
             layout: &self.bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: ubo.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: params.cur_bones.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: params.prev_bones.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubo.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: params.cur_bones.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.prev_bones.as_entire_binding(),
+                },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -209,7 +218,8 @@ impl ActorMotionPass {
             pass.set_vertex_buffer(0, model.vertex_buffer.slice(..));
             pass.set_index_buffer(model.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
             for sub in &model.draws {
-                if sub.alpha_mode == NativeAlphaMode::Blend || sub.additive || sub.index_count == 0 {
+                if sub.alpha_mode == NativeAlphaMode::Blend || sub.additive || sub.index_count == 0
+                {
                     continue;
                 }
                 let end = sub.first_index + sub.index_count;
@@ -238,15 +248,28 @@ impl ActorMotionPass {
             aperture: params.aperture,
             clip_plane: params.clip_plane,
         };
-        let ubo = if params.use_vm_slot { &self.vm_buf } else { &self.world_buf };
+        let ubo = if params.use_vm_slot {
+            &self.vm_buf
+        } else {
+            &self.world_buf
+        };
         queue.write_buffer(ubo, 0, bytemuck::bytes_of(&u));
         let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(params.label),
             layout: &self.bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: ubo.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: params.cur_bones.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: params.prev_bones.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubo.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: params.cur_bones.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: params.prev_bones.as_entire_binding(),
+                },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -255,11 +278,17 @@ impl ActorMotionPass {
                 view: params.motion_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: params.depth_view,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             ..Default::default()

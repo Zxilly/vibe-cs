@@ -60,7 +60,8 @@ impl GpuSpriteSheet {
                 "failed to upload CS2 sprite sheet texture; falling back to procedural radial dot"
             );
         }
-        let view = uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
+        let view =
+            uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
         let frames: Vec<[f32; 4]> = sheet
             .sequences
             .iter()
@@ -107,7 +108,8 @@ impl GpuSpriteSheet {
         let uploaded =
             upload_native_texture_2d(&gpu.device, &gpu.queue, tex, srgb, gpu.has_bc_compression);
         let has_native_texture = uploaded.is_some();
-        let view = uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
+        let view =
+            uploaded.unwrap_or_else(|| make_soft_radial_texture(&gpu.device, &gpu.queue, 32));
         let bind_group = create_sheet_bind_group(&gpu.device, sheet_bgl, &view, label);
         Self {
             view,

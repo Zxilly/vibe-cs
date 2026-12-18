@@ -2,11 +2,11 @@
 
 use glam::{Quat, Vec3};
 
+use super::geometry::hash01;
 use super::{
     CombatFxSystem,
     types::{FireEvent, RigidBodyProp},
 };
-use super::geometry::hash01;
 
 /// Bounded ring of settled brass kept on the floor for the round (oldest casing evicted first).
 pub const MAX_ROUND_CASINGS: usize = 160;
@@ -25,7 +25,10 @@ pub fn brass_eject_origin(ev: &FireEvent) -> (Vec3, Vec3) {
     }
     let fwd = ev.muzzle_forward;
     let up = ev.muzzle_up;
-    (ev.muzzle_pos_world - fwd * 14.0 + right * 2.2 + up * 1.0, right)
+    (
+        ev.muzzle_pos_world - fwd * 14.0 + right * 2.2 + up * 1.0,
+        right,
+    )
 }
 
 impl CombatFxSystem {

@@ -4,19 +4,40 @@
 const SHADER: &str = include_str!("../shaders/map_full.wgsl");
 
 fn linear_to_srgb(c: f32) -> f32 {
-    if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 }
+    if c <= 0.003_130_8 {
+        c * 12.92
+    } else {
+        1.055 * c.powf(1.0 / 2.4) - 0.055
+    }
 }
 
 fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.040_45 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.040_45 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 fn detail_overlay(albedo: f32, detail: f32, gamma22: bool) -> f32 {
     let safe = albedo.max(0.0);
-    let enc = if gamma22 { safe.powf(1.0 / 2.2) } else { linear_to_srgb(safe) };
+    let enc = if gamma22 {
+        safe.powf(1.0 / 2.2)
+    } else {
+        linear_to_srgb(safe)
+    };
     let c = detail * 0.9961;
-    let ov = (if enc >= 0.5 { 1.0 - (1.0 - c) * (1.0 - enc) * 2.0 } else { c * enc * 2.0 }).max(0.0);
-    if gamma22 { ov.powf(2.2) } else { srgb_to_linear(ov) }
+    let ov = (if enc >= 0.5 {
+        1.0 - (1.0 - c) * (1.0 - enc) * 2.0
+    } else {
+        c * enc * 2.0
+    })
+    .max(0.0);
+    if gamma22 {
+        ov.powf(2.2)
+    } else {
+        srgb_to_linear(ov)
+    }
 }
 
 fn detail_amount(blend_factor: f32, blend_to_full: f32, mask: f32) -> f32 {
@@ -54,10 +75,16 @@ fn map_full_wgsl_uses_reference_detail_overlay() {
     ] {
         assert!(SHADER.contains(needle), "map_full.wgsl missing `{needle}`");
     }
-    assert!(!SHADER.contains("ov * mat.detail_tint.rgb"), "overlay detail must not apply the lightmapped-only tint");
+    assert!(
+        !SHADER.contains("ov * mat.detail_tint.rgb"),
+        "overlay detail must not apply the lightmapped-only tint"
+    );
     // Reference loads detail colour with `loadTexture(index, false)`: sampled values stay encoded.
     let features = include_str!("material_features.rs");
-    assert!(features.contains("get_tex(ci, false)"), "detail colour must bind a non-sRGB view");
+    assert!(
+        features.contains("get_tex(ci, false)"),
+        "detail colour must bind a non-sRGB view"
+    );
 }
 
 #[test]
@@ -94,16 +121,25 @@ fn map_full_wgsl_water_follows_reference() {
 fn map_full_wgsl_parses_and_validates_with_naga() {
     use wgpu::naga;
     let src = format!("{SHADER}\n{}", crate::shadows_gpu::SHADOW_SAMPLE_WGSL);
-    let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
-    wgpu::naga::valid::Validator::new(wgpu::naga::valid::ValidationFlags::all(), wgpu::naga::valid::Capabilities::all())
-        .validate(&module)
-        .unwrap_or_else(|e| panic!("{e:?}"));
+    let module =
+        naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
+    wgpu::naga::valid::Validator::new(
+        wgpu::naga::valid::ValidationFlags::all(),
+        wgpu::naga::valid::Capabilities::all(),
+    )
+    .validate(&module)
+    .unwrap_or_else(|e| panic!("{e:?}"));
 }
 
 /// The `fs_main` body from the lightmap branch to the end of the indirect selection.
 fn indirect_block() -> &'static str {
-    let start = SHADER.find("    if (use_lm) {\n        let lm_irr").expect("lightmap branch");
-    let end = start + SHADER[start..].find("    // 968dc392 pixelProbes").expect("probe override");
+    let start = SHADER
+        .find("    if (use_lm) {\n        let lm_irr")
+        .expect("lightmap branch");
+    let end = start
+        + SHADER[start..]
+            .find("    // 968dc392 pixelProbes")
+            .expect("probe override");
     &SHADER[start..end]
 }
 
@@ -113,7 +149,11 @@ fn map_full_wgsl_indirect_diffuse_follows_vrf_radiometry() {
     // Lightmap irradiance is used as baked (VRF lighting.slang:583-601); it already carries the
     // 1/pi of the diffuse BRDF (lighting.slang:563), so no pi or hemisphere fill is applied.
     assert!(block.contains("var irr = lm_irr;"));
-    assert!(block.contains("irr = generic_directional_irradiance(lm_irr, lm_dir, tangent_n, curvature);"));
+    assert!(
+        block.contains(
+            "irr = generic_directional_irradiance(lm_irr, lm_dir, tangent_n, curvature);"
+        )
+    );
     assert!(!block.contains("frame.sky_color.rgb, shade_n"));
     assert!(!block.contains("hemi"));
     assert!(!block.contains("3.14159"));
@@ -124,7 +164,9 @@ fn map_full_wgsl_indirect_diffuse_follows_vrf_radiometry() {
     assert!(!SHADER.contains("indirect_light = hemi * 0.55;"));
     // Valve LM tail (w10d1a2_env_lm_vrf.vfx:1363,1675-1677): material AO reaches sun specular via `_20418`,
     // never sun diffuse.
-    assert!(SHADER.contains("var direct_spec = sun_spec * ndotl * sun_light + local_out.specular;"));
+    assert!(
+        SHADER.contains("var direct_spec = sun_spec * ndotl * sun_light + local_out.specular;")
+    );
     assert!(!SHADER.contains("frame.sun_color.rgb * (ndotl * sun_vis * ao)"));
     // Geometric specular AA applies to every surface (surface_height_layers.slang:242).
     assert!(SHADER.contains("roughness = max(roughness, geom_r);"));
@@ -136,18 +178,40 @@ fn generic_lut_tail_shares_the_map_shader_without_the_old_heuristics() {
     // takes it only from Valve's BRDF LUT when S_SPECULAR_INDIRECT is enabled.
     assert!(SHADER.contains("if (is_generic && lighting.ibl_flags.z > 0.5) {"));
     assert!(SHADER.contains("indirect_diffuse = indirect_light * (vec3<f32>(1.0) - spec_weight);"));
-    for stale in ["energy_keep", "brdf.multi", "fn eval_env_brdf", "BrdfSplitSum", "compute_specular_ao", "spec_ao"] {
-        assert!(!SHADER.contains(stale), "map_full.wgsl still contains `{stale}`");
+    for stale in [
+        "energy_keep",
+        "brdf.multi",
+        "fn eval_env_brdf",
+        "BrdfSplitSum",
+        "compute_specular_ao",
+        "spec_ao",
+    ] {
+        assert!(
+            !SHADER.contains(stale),
+            "map_full.wgsl still contains `{stale}`"
+        );
     }
 }
 
 #[test]
 fn decal_blend_keeps_base_normal_metalness_and_detail_mask_uv_layer() {
-    let decal = SHADER.find("} else if (blend_kind == 5u) {").expect("decal branch");
-    let two_tex = SHADER[decal..].find("} else if (has_two_texture) {").expect("two-texture branch") + decal;
+    let decal = SHADER
+        .find("} else if (blend_kind == 5u) {")
+        .expect("decal branch");
+    let two_tex = SHADER[decal..]
+        .find("} else if (has_two_texture) {")
+        .expect("two-texture branch")
+        + decal;
     let body = &SHADER[decal..two_tex];
-    for needle in ["textureSampleBias(tex_metalness", "textureSampleBias(tex_normal0", "decode_hemi_oct_normal(dnr0.rg)"] {
-        assert!(body.contains(needle), "decal blend must evaluate `{needle}`");
+    for needle in [
+        "textureSampleBias(tex_metalness",
+        "textureSampleBias(tex_normal0",
+        "decode_hemi_oct_normal(dnr0.rg)",
+    ] {
+        assert!(
+            body.contains(needle),
+            "decal blend must evaluate `{needle}`"
+        );
     }
     for needle in [
         "let d_mask_uv = select(in.uv, in.uv2, mat.detail_v.w > 1.5);",

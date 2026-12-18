@@ -24,12 +24,48 @@ impl WorldDecalSystem {
         let device = &gpu.device;
         let queue = &gpu.queue;
         // Concrete and wood `csgo_decalmodulate` textures author neutral gray at linear byte 128.
-        let concrete = upload_decal_tex(device, queue, &sprites.concrete_decal, false, gpu.has_bc_compression);
-        let wood = upload_decal_tex(device, queue, &sprites.wood_decal, false, gpu.has_bc_compression);
-        let metal = upload_decal_tex(device, queue, &sprites.metal_decal, true, gpu.has_bc_compression);
-        let he_scorch = upload_decal_tex(device, queue, &sprites.he_scorch, true, gpu.has_bc_compression);
-        let molo_scorch = upload_decal_tex(device, queue, &sprites.molotov_scorch, true, gpu.has_bc_compression);
-        let blood_albedo = upload_decal_tex(device, queue, &sprites.blood_decal_albedo, true, gpu.has_bc_compression);
+        let concrete = upload_decal_tex(
+            device,
+            queue,
+            &sprites.concrete_decal,
+            false,
+            gpu.has_bc_compression,
+        );
+        let wood = upload_decal_tex(
+            device,
+            queue,
+            &sprites.wood_decal,
+            false,
+            gpu.has_bc_compression,
+        );
+        let metal = upload_decal_tex(
+            device,
+            queue,
+            &sprites.metal_decal,
+            true,
+            gpu.has_bc_compression,
+        );
+        let he_scorch = upload_decal_tex(
+            device,
+            queue,
+            &sprites.he_scorch,
+            true,
+            gpu.has_bc_compression,
+        );
+        let molo_scorch = upload_decal_tex(
+            device,
+            queue,
+            &sprites.molotov_scorch,
+            true,
+            gpu.has_bc_compression,
+        );
+        let blood_albedo = upload_decal_tex(
+            device,
+            queue,
+            &sprites.blood_decal_albedo,
+            true,
+            gpu.has_bc_compression,
+        );
         let (blood_normal, has_blood_normal) = match upload_native_texture_2d(
             device,
             queue,
@@ -186,7 +222,8 @@ impl WorldDecalSystem {
         };
 
         // 1) Alpha-blended pipeline (blood coverage + metal/glass bullets).
-        let pipeline_alpha = make_pipeline("decals-alpha-pipeline", wgpu::BlendState::ALPHA_BLENDING);
+        let pipeline_alpha =
+            make_pipeline("decals-alpha-pipeline", wgpu::BlendState::ALPHA_BLENDING);
 
         // 2) Multiply pipeline (`src = Dst, dst = Zero`) for concrete/wood/dirt `csgo_decalmodulate` bullets.
         let pipeline_bullet_multiply = make_pipeline(

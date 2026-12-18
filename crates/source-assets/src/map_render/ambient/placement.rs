@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    Entity, MapAmbientBundle, MapParticleEmitter, MapParticleKind, NativeRopeSegment, MapWind, Point,
-    basis,
+    Entity, MapAmbientBundle, MapParticleEmitter, MapParticleKind, MapWind, NativeRopeSegment,
+    Point, basis,
     effect::{ControlPoint, Effect},
     vpcf::unit_color,
 };

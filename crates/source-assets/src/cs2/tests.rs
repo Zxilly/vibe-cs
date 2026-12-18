@@ -379,9 +379,7 @@ fn selects_browser_resources_before_dds_and_vtex_without_mime_spoofing() {
     );
     assert_eq!(selected.mime_type, "application/octet-stream");
     assert!(!selected.browser_displayable);
-    assert!(
-        select_display_resource(&[radar_resource(RadarResourceKind::OverviewText)]).is_none()
-    );
+    assert!(select_display_resource(&[radar_resource(RadarResourceKind::OverviewText)]).is_none());
 }
 
 #[test]

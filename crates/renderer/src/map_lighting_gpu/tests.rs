@@ -44,8 +44,18 @@ pub(super) fn synthetic_lighting() -> NativeLighting {
             columns: 1,
             tile_edge: 8,
             mips: vec![
-                NativeIblMip { width: 8, height: 8, tile_edge: 8, data: vec![0u8; 8 * 8 * 4] },
-                NativeIblMip { width: 4, height: 4, tile_edge: 4, data: vec![0u8; 4 * 4 * 4] },
+                NativeIblMip {
+                    width: 8,
+                    height: 8,
+                    tile_edge: 8,
+                    data: vec![0u8; 8 * 8 * 4],
+                },
+                NativeIblMip {
+                    width: 4,
+                    height: 4,
+                    tile_edge: 4,
+                    data: vec![0u8; 4 * 4 * 4],
+                },
             ],
             probes: vec![NativeReflectionProbe {
                 slice: 0,
@@ -182,7 +192,6 @@ pub(super) fn synthetic_lighting() -> NativeLighting {
     }
 }
 
-
 #[test]
 fn visibility_culler_executes_vxvs_pvs_frustum_and_distance_fade() {
     // Synthetic single-leaf VXVS octree covering [-512, 512]^3 with cluster 1 visible to cluster 1 (not cluster 2).
@@ -239,9 +248,17 @@ fn visibility_culler_executes_vxvs_pvs_frustum_and_distance_fade() {
         }],
         visibility_runs: vec![
             // Triangles 0..3 belong to cluster 1 (visible)
-            NativeVisibilityRun { end_index: 3, membership_offset: 0, membership_count: 1 },
+            NativeVisibilityRun {
+                end_index: 3,
+                membership_offset: 0,
+                membership_count: 1,
+            },
             // Triangles 3..6 belong to cluster 2 (occluded by PVS!)
-            NativeVisibilityRun { end_index: 6, membership_offset: 1, membership_count: 1 },
+            NativeVisibilityRun {
+                end_index: 6,
+                membership_offset: 1,
+                membership_count: 1,
+            },
         ],
         has_lightmap: false,
         has_vertex_light: false,
@@ -255,7 +272,11 @@ fn visibility_culler_executes_vxvs_pvs_frustum_and_distance_fade() {
     assert_eq!(res.len(), 1);
     assert!(res[0].visible);
     assert!(res[0].used_pvs);
-    assert!((res[0].fade_opacity - 0.5).abs() < 1e-3, "fade={}", res[0].fade_opacity);
+    assert!(
+        (res[0].fade_opacity - 0.5).abs() < 1e-3,
+        "fade={}",
+        res[0].fade_opacity
+    );
     // Only run 0 (0..3) survives PVS; run 1 (3..6) is culled!
     assert_eq!(res[0].index_ranges, vec![0..3]);
 
@@ -269,7 +290,9 @@ fn visibility_culler_executes_vxvs_pvs_frustum_and_distance_fade() {
 fn height_blend_correct_rows_default_to_identity_and_pack_layer_major() {
     use bytemuck::Zeroable;
     let mut u = super::MapMaterialUniforms::zeroed();
-    let warm = [1.2, 0.0, 0.0, 0.01, 0.0, 1.1, 0.0, 0.02, 0.0, 0.0, 0.9, 0.03];
+    let warm = [
+        1.2, 0.0, 0.0, 0.01, 0.0, 1.1, 0.0, 0.02, 0.0, 0.0, 0.9, 0.03,
+    ];
     super::set_correct_rows(&mut u, 0, None);
     super::set_correct_rows(&mut u, 1, Some(&warm));
     super::set_correct_rows(&mut u, 2, None);
@@ -358,7 +381,10 @@ fn fog_height_band_is_full_at_ground_and_zero_above_end_altitude() {
         &ibl, false, 0, &fog, None, false, 1.0, 0.0, None,
     );
     let eval = |band: [f32; 4], alt: f32| -> f32 {
-        (band[0] + band[1] * alt).max(0.0).powf(band[2]).clamp(0.0, 1.0)
+        (band[0] + band[1] * alt)
+            .max(0.0)
+            .powf(band[2])
+            .clamp(0.0, 1.0)
     };
     // At ground (altitude = 0): full fog height weight (1.0).
     assert!((eval(u.grad_fog_height, 0.0) - 1.0).abs() < 1e-5);

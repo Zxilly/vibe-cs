@@ -1,5 +1,5 @@
-use vibe_cs_source_assets::NativeAlphaMode;
 use rayon::prelude::*;
+use vibe_cs_source_assets::NativeAlphaMode;
 
 use crate::{
     gpu::GpuContext,
@@ -145,7 +145,11 @@ impl ActorPbrPipelines {
             },
         });
 
-        let (ccw, cw, back) = (wgpu::FrontFace::Ccw, wgpu::FrontFace::Cw, Some(wgpu::Face::Back));
+        let (ccw, cw, back) = (
+            wgpu::FrontFace::Ccw,
+            wgpu::FrontFace::Cw,
+            Some(wgpu::Face::Back),
+        );
         let alpha = Some(wgpu::BlendState::ALPHA_BLENDING);
         let make = &make;
         let make_depth = &make_depth;
@@ -178,8 +182,7 @@ impl ActorPbrPipelines {
             additive_front,
             additive_double,
             additive_left_hand,
-        ]: [wgpu::RenderPipeline; 12] =
-            built.try_into().expect("12 actor PBR pipelines compiled");
+        ]: [wgpu::RenderPipeline; 12] = built.try_into().expect("12 actor PBR pipelines compiled");
         ActorPbrVariant {
             depth_front,
             depth_double,

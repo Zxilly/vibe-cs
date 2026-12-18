@@ -1,6 +1,8 @@
 use crate::{Kv3Value, Result, SourceAssetError};
 
-use super::{FoliageNoise, FoliageParams, FoliageWind, SelfIllumParams, TransmissiveParams, surface};
+use super::{
+    FoliageNoise, FoliageParams, FoliageWind, SelfIllumParams, TransmissiveParams, surface,
+};
 
 pub(crate) fn srgb_to_linear(encoded: f32) -> f32 {
     if encoded <= 0.040_45 {
@@ -16,9 +18,7 @@ pub(crate) struct Params<'a>(pub(crate) &'a Kv3Value);
 impl<'a> Params<'a> {
     pub(crate) fn self_illum(&self, shader: &str) -> Result<Option<SelfIllumParams<String>>> {
         // Any CS2 `csgo_*` world shader may enable `F_SELF_ILLUM` (e.g. `csgo_static_overlay`, `csgo_environment`).
-        if !shader.starts_with("csgo_")
-            || self.integer("m_intParams", "F_SELF_ILLUM")? != 1
-        {
+        if !shader.starts_with("csgo_") || self.integer("m_intParams", "F_SELF_ILLUM")? != 1 {
             return Ok(None);
         }
         Ok(Some(SelfIllumParams {

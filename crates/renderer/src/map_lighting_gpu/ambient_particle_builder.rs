@@ -10,10 +10,10 @@ use super::{
     ambient_particle_styles::{
         AMBIENT_DRAG_MULTIPLIER, AMBIENT_ENVELOPE_BASE_PADDING, AMBIENT_ENVELOPE_RADIUS_SCALE,
         AMBIENT_ENVELOPE_WIND_SCALE, AMBIENT_MASK_EDGE, AMBIENT_MASK_NIBBLE_TO_BYTE,
-        AMBIENT_MAX_MASK_LAYERS, AMBIENT_MIN_ACTIVE_FRACTION, AMBIENT_MIN_LIFE,
-        AMBIENT_MIN_RADIUS, AMBIENT_NOISE_SEED_STRIDE, AMBIENT_RAIN_ALPHA_THRESHOLD,
-        AMBIENT_RAIN_DENSITY_GAIN_CAP, AMBIENT_SAND_DENSITY_GAIN_CAP, AMBIENT_SEED_JITTER,
-        AmbientParticleStyle, VpcfControlPoint, VpcfControlScalar, VpcfSnapshotPoint, VpcfSpawn,
+        AMBIENT_MAX_MASK_LAYERS, AMBIENT_MIN_ACTIVE_FRACTION, AMBIENT_MIN_LIFE, AMBIENT_MIN_RADIUS,
+        AMBIENT_NOISE_SEED_STRIDE, AMBIENT_RAIN_ALPHA_THRESHOLD, AMBIENT_RAIN_DENSITY_GAIN_CAP,
+        AMBIENT_SAND_DENSITY_GAIN_CAP, AMBIENT_SEED_JITTER, AmbientParticleStyle, VpcfControlPoint,
+        VpcfControlScalar, VpcfSnapshotPoint, VpcfSpawn,
     },
     ambient_particle_vpcf::{
         Mulberry32, ambient_seed_of, ambient_srgb_to_linear, is_valid_mask_hex,
@@ -49,7 +49,11 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
             continue;
         }
         let playback = parse_particle_playback(emitter);
-        let mut layers = playback.layers.iter().filter(|layer| layer.trail.is_none()).peekable();
+        let mut layers = playback
+            .layers
+            .iter()
+            .filter(|layer| layer.trail.is_none())
+            .peekable();
         let Some(first_layer) = layers.peek() else {
             continue;
         };
@@ -140,7 +144,11 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                 } else if mask_ids.len() < AMBIENT_MAX_MASK_LAYERS {
                     let next_id = (mask_bytes.len() / mask_texels) as u32;
                     for b in mask_hex.bytes() {
-                        let nibble = if b.is_ascii_digit() { b - b'0' } else { b - b'a' + 10 };
+                        let nibble = if b.is_ascii_digit() {
+                            b - b'0'
+                        } else {
+                            b - b'a' + 10
+                        };
                         mask_bytes.push(nibble * AMBIENT_MASK_NIBBLE_TO_BYTE);
                     }
                     mask_ids.insert(mask_hex.clone(), next_id);
@@ -158,9 +166,7 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                 None => layer.rate,
                 Some(n) => Some(n.output[1].max(0.0) + layer.rate.unwrap_or(0.0)),
             };
-            if layer.noise.is_some()
-                && rate == Some(0.0)
-                && layer.initial.is_none_or(|v| v == 0.0)
+            if layer.noise.is_some() && rate == Some(0.0) && layer.initial.is_none_or(|v| v == 0.0)
             {
                 continue;
             }
@@ -185,7 +191,10 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                 .radius_control
                 .as_ref()
                 .map_or(1.0, |c| eval_control_scalar(c).max(0.0));
-            let growth = [base_growth[0] * control_radius, base_growth[1] * control_radius];
+            let growth = [
+                base_growth[0] * control_radius,
+                base_growth[1] * control_radius,
+            ];
             let velocity_range = layer.velocity.unwrap_or_else(|| {
                 if layer.gravity.is_some() {
                     [[0.0; 3], [0.0; 3]]
@@ -232,7 +241,9 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
             };
 
             for index in 0..count {
-                let point = points.filter(|p| !p.is_empty()).map(|p| &p[index % p.len()]);
+                let point = points
+                    .filter(|p| !p.is_empty())
+                    .map(|p| &p[index % p.len()]);
                 let mut pos_src = match point {
                     Some(pt) => Vec3::from_array(pt.position),
                     None => sample_spawn_point(layer.spawn.as_ref(), profile.extent, &mut random),
@@ -343,7 +354,10 @@ pub fn build_ambient_particle_data(ambient: &NativeAmbient) -> Option<AmbientPar
                     emission_noise,
                 };
                 if let Some((_, texture)) = sheet {
-                    sheet_instances.entry(texture.clone()).or_default().push(instance);
+                    sheet_instances
+                        .entry(texture.clone())
+                        .or_default()
+                        .push(instance);
                 } else {
                     instances.push(instance);
                 }

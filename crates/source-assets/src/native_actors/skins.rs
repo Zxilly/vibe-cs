@@ -27,8 +27,8 @@ use composite::{Inputs, Recipe};
 pub(super) use gloves::bake_glove_paint;
 use rayon::prelude::*;
 use recipe::{Composite, attribute_names, material_params, string_attribute};
-pub(super) use surface::{character_surface, surface_mips, weapon_surface};
 use surface::surface_edge;
+pub(super) use surface::{character_surface, surface_mips, weapon_surface};
 use texture::Image;
 
 use crate::{

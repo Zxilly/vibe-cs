@@ -36,17 +36,28 @@ fn throwables_flight_lights_detonations_bounces_and_pov_wick() {
         ..Default::default()
     };
     fx.step(&input, None);
-    assert_eq!(fx.dynamic_point_lights().len(), 2, "Molotov + Incendiary flight lights");
+    assert_eq!(
+        fx.dynamic_point_lights().len(),
+        2,
+        "Molotov + Incendiary flight lights"
+    );
     assert!(fx.dynamic_point_lights()[0].color[0] > fx.dynamic_point_lights()[0].color[2]);
     assert!(fx.dynamic_point_lights()[1].color[2] > fx.dynamic_point_lights()[1].color[0]);
-    assert!(fx.particles.iter().any(|p| p.pov_overlay && p.sheet == SheetId::HeFlame));
+    assert!(
+        fx.particles
+            .iter()
+            .any(|p| p.pov_overlay && p.sheet == SheetId::HeFlame)
+    );
 
     // Bounce detection on sharp velocity reversal.
     let before_bounce = fx.particle_count();
     input.tick = 104.0;
     input.flying_grenades[0].velocity_world = Vec3::new(-180.0, 90.0, 0.0);
     fx.step(&input, None);
-    assert!(fx.particle_count() > before_bounce + 3, "bounce should emit sparks + dust");
+    assert!(
+        fx.particle_count() > before_bounce + 3,
+        "bounce should emit sparks + dust"
+    );
 
     // Detonation FX for Molotov (glass shards + fire), Incendiary (flash + sparks), and Smoke.
     input.tick = 108.0;
@@ -73,6 +84,12 @@ fn throwables_flight_lights_detonations_bounces_and_pov_wick() {
         },
     ];
     fx.step(&input, None);
-    assert!(fx.debris_shards().len() >= 12, "Molotov detonation should shatter bottle glass");
-    assert!(fx.dynamic_point_lights().len() >= 2, "Molotov + Incendiary detonation lights");
+    assert!(
+        fx.debris_shards().len() >= 12,
+        "Molotov detonation should shatter bottle glass"
+    );
+    assert!(
+        fx.dynamic_point_lights().len() >= 2,
+        "Molotov + Incendiary detonation lights"
+    );
 }

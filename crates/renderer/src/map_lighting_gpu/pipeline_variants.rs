@@ -42,7 +42,11 @@ const MOD2X_BLEND: wgpu::BlendState = wgpu::BlendState {
 
 fn map_color_bias(overlay: bool) -> wgpu::DepthBiasState {
     if overlay {
-        wgpu::DepthBiasState { constant: -2, slope_scale: -1.5, clamp: 0.0 }
+        wgpu::DepthBiasState {
+            constant: -2,
+            slope_scale: -1.5,
+            clamp: 0.0,
+        }
     } else {
         wgpu::DepthBiasState::default()
     }
@@ -61,21 +65,75 @@ struct ColorSpec {
 
 /// Field order of [`MapFullColorPipelines`].
 /// `(label, cull, depth_write, blend, alpha_to_coverage)` as requested by a colour field.
-type ColorField = (&'static str, Option<wgpu::Face>, bool, Option<wgpu::BlendState>, bool);
+type ColorField = (
+    &'static str,
+    Option<wgpu::Face>,
+    bool,
+    Option<wgpu::BlendState>,
+    bool,
+);
 
 const COLOR_FIELDS: [ColorField; 12] = [
-    ("map-full-opaque-front", Some(wgpu::Face::Back), true, None, false),
+    (
+        "map-full-opaque-front",
+        Some(wgpu::Face::Back),
+        true,
+        None,
+        false,
+    ),
     ("map-full-opaque-double", None, true, None, false),
-    ("map-full-cutout-front", Some(wgpu::Face::Back), true, None, false),
+    (
+        "map-full-cutout-front",
+        Some(wgpu::Face::Back),
+        true,
+        None,
+        false,
+    ),
     ("map-full-cutout-double", None, true, None, false),
-    ("map-full-cutout-a2c-front", Some(wgpu::Face::Back), true, None, true),
+    (
+        "map-full-cutout-a2c-front",
+        Some(wgpu::Face::Back),
+        true,
+        None,
+        true,
+    ),
     ("map-full-cutout-a2c-double", None, true, None, true),
-    ("map-full-blend", None, false, Some(wgpu::BlendState::ALPHA_BLENDING), false),
-    ("map-full-additive", None, false, Some(ADDITIVE_BLEND), false),
-    ("map-full-multiply", None, false, Some(MULTIPLY_BLEND), false),
+    (
+        "map-full-blend",
+        None,
+        false,
+        Some(wgpu::BlendState::ALPHA_BLENDING),
+        false,
+    ),
+    (
+        "map-full-additive",
+        None,
+        false,
+        Some(ADDITIVE_BLEND),
+        false,
+    ),
+    (
+        "map-full-multiply",
+        None,
+        false,
+        Some(MULTIPLY_BLEND),
+        false,
+    ),
     ("map-full-mod2x", None, false, Some(MOD2X_BLEND), false),
-    ("map-full-water", None, false, Some(wgpu::BlendState::ALPHA_BLENDING), false),
-    ("map-full-glass", None, false, Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING), false),
+    (
+        "map-full-water",
+        None,
+        false,
+        Some(wgpu::BlendState::ALPHA_BLENDING),
+        false,
+    ),
+    (
+        "map-full-glass",
+        None,
+        false,
+        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        false,
+    ),
 ];
 
 /// Unique colour pipeline specs for `samples` plus, per `[world, overlay]` set, the index of the
@@ -84,7 +142,8 @@ fn unique_color_specs(samples: u32) -> (Vec<(String, ColorSpec)>, [[usize; 12]; 
     let mut unique: Vec<(String, ColorSpec)> = Vec::new();
     let mut index = [[0_usize; 12]; 2];
     for (set, overlay) in [false, true].into_iter().enumerate() {
-        for (field, (label, cull, depth_write, blend, a2c)) in COLOR_FIELDS.into_iter().enumerate() {
+        for (field, (label, cull, depth_write, blend, a2c)) in COLOR_FIELDS.into_iter().enumerate()
+        {
             let spec = ColorSpec {
                 cull,
                 depth_write: depth_write && !overlay,
@@ -92,11 +151,18 @@ fn unique_color_specs(samples: u32) -> (Vec<(String, ColorSpec)>, [[usize; 12]; 
                 blend,
                 alpha_to_coverage: a2c && samples > 1,
             };
-            index[set][field] = unique.iter().position(|(_, s)| *s == spec).unwrap_or_else(|| {
-                let label = if overlay { format!("{label}-overlay") } else { label.to_owned() };
-                unique.push((label, spec));
-                unique.len() - 1
-            });
+            index[set][field] = unique
+                .iter()
+                .position(|(_, s)| *s == spec)
+                .unwrap_or_else(|| {
+                    let label = if overlay {
+                        format!("{label}-overlay")
+                    } else {
+                        label.to_owned()
+                    };
+                    unique.push((label, spec));
+                    unique.len() - 1
+                });
         }
     }
     (unique, index)
@@ -152,45 +218,44 @@ impl MapFullPipelines {
         let device = &gpu.device;
         let cache = gpu.pipeline_cache.as_ref();
 
-        let make_depth_prepass =
-            |label: &str, cull_mode: Option<wgpu::Face>, cutout: bool| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&self.map_full_pl),
-                    vertex: wgpu::VertexState {
-                        module: &self.map_full_shader,
-                        entry_point: Some("vs_main"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        buffers: &[Some(MapVertex::LAYOUT)],
-                    },
-                    fragment: cutout.then(|| wgpu::FragmentState {
-                        module: &self.map_full_shader,
-                        entry_point: Some("fs_depth_cutout"),
-                        compilation_options: wgpu::PipelineCompilationOptions::default(),
-                        targets: &[],
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        front_face: wgpu::FrontFace::Ccw,
-                        cull_mode,
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                        stencil: wgpu::StencilState::default(),
-                        bias: wgpu::DepthBiasState::default(),
-                    }),
-                    multisample: wgpu::MultisampleState {
-                        count: samples,
-                        mask: !0,
-                        alpha_to_coverage_enabled: false,
-                    },
-                    multiview_mask: None,
-                    cache,
-                })
-            };
+        let make_depth_prepass = |label: &str, cull_mode: Option<wgpu::Face>, cutout: bool| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&self.map_full_pl),
+                vertex: wgpu::VertexState {
+                    module: &self.map_full_shader,
+                    entry_point: Some("vs_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(MapVertex::LAYOUT)],
+                },
+                fragment: cutout.then(|| wgpu::FragmentState {
+                    module: &self.map_full_shader,
+                    entry_point: Some("fs_depth_cutout"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache,
+            })
+        };
 
         let make_map = |label: &str, spec: ColorSpec, depth_compare: wgpu::CompareFunction| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -282,87 +347,91 @@ impl MapFullPipelines {
             })
         };
 
-        let make_ropes = || device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ambient-ropes-pipe"),
-            layout: Some(&self.rope_pl),
-            vertex: wgpu::VertexState {
-                module: &self.rope_shader,
-                entry_point: Some("vs_rope"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[Some(RopeVertex::LAYOUT)],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &self.rope_shader,
-                entry_point: Some("fs_rope"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: samples,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache,
-        });
+        let make_ropes = || {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ambient-ropes-pipe"),
+                layout: Some(&self.rope_pl),
+                vertex: wgpu::VertexState {
+                    module: &self.rope_shader,
+                    entry_point: Some("vs_rope"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[Some(RopeVertex::LAYOUT)],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.rope_shader,
+                    entry_point: Some("fs_rope"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache,
+            })
+        };
 
-        let make_particles = || device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ambient-particles-pipe"),
-            layout: Some(&self.ambient_particle_pl),
-            vertex: wgpu::VertexState {
-                module: &self.sky_shader,
-                entry_point: Some("vs_ambient_particle"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &self.sky_shader,
-                entry_point: Some("fs_ambient_particle"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: HDR_FORMAT,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::LessEqual),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState {
-                count: samples,
-                mask: !0,
-                alpha_to_coverage_enabled: false,
-            },
-            multiview_mask: None,
-            cache,
-        });
+        let make_particles = || {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ambient-particles-pipe"),
+                layout: Some(&self.ambient_particle_pl),
+                vertex: wgpu::VertexState {
+                    module: &self.sky_shader,
+                    entry_point: Some("vs_ambient_particle"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.sky_shader,
+                    entry_point: Some("fs_ambient_particle"),
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: HDR_FORMAT,
+                        blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::LessEqual),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: samples,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview_mask: None,
+                cache,
+            })
+        };
 
         let (unique, index) = unique_color_specs(samples);
         let make_map = &make_map;
@@ -375,23 +444,54 @@ impl MapFullPipelines {
             blend: None,
             alpha_to_coverage: false,
         };
-        let prepass_double_spec = ColorSpec { cull: None, ..prepass_front_spec };
+        let prepass_double_spec = ColorSpec {
+            cull: None,
+            ..prepass_front_spec
+        };
         let mut jobs: Vec<PipelineJob<'_>> = vec![
-            Box::new(|| make_depth_prepass("map-depth-prepass-front", Some(wgpu::Face::Back), false)),
+            Box::new(|| {
+                make_depth_prepass("map-depth-prepass-front", Some(wgpu::Face::Back), false)
+            }),
             Box::new(|| make_depth_prepass("map-depth-prepass-double", None, false)),
-            Box::new(|| make_depth_prepass("map-depth-prepass-cutout-front", Some(wgpu::Face::Back), true)),
+            Box::new(|| {
+                make_depth_prepass(
+                    "map-depth-prepass-cutout-front",
+                    Some(wgpu::Face::Back),
+                    true,
+                )
+            }),
             Box::new(|| make_depth_prepass("map-depth-prepass-cutout-double", None, true)),
-            Box::new(move || make_map("map-full-opaque-front-earlyz", prepass_front_spec, wgpu::CompareFunction::LessEqual)),
-            Box::new(move || make_map("map-full-opaque-double-earlyz", prepass_double_spec, wgpu::CompareFunction::LessEqual)),
+            Box::new(move || {
+                make_map(
+                    "map-full-opaque-front-earlyz",
+                    prepass_front_spec,
+                    wgpu::CompareFunction::LessEqual,
+                )
+            }),
+            Box::new(move || {
+                make_map(
+                    "map-full-opaque-double-earlyz",
+                    prepass_double_spec,
+                    wgpu::CompareFunction::LessEqual,
+                )
+            }),
             Box::new(|| make_sky_fx("sky-fx-trans", wgpu::BlendState::ALPHA_BLENDING, true)),
             Box::new(|| make_sky_fx("sky-fx-add", ADDITIVE_BLEND, true)),
-            Box::new(|| make_sky_fx("sky-fx-trans-nodepth", wgpu::BlendState::ALPHA_BLENDING, false)),
+            Box::new(|| {
+                make_sky_fx(
+                    "sky-fx-trans-nodepth",
+                    wgpu::BlendState::ALPHA_BLENDING,
+                    false,
+                )
+            }),
             Box::new(|| make_sky_fx("sky-fx-add-nodepth", ADDITIVE_BLEND, false)),
             Box::new(&make_ropes),
             Box::new(&make_particles),
         ];
         for (label, spec) in &unique {
-            jobs.push(Box::new(move || make_map(label, *spec, wgpu::CompareFunction::LessEqual)));
+            jobs.push(Box::new(move || {
+                make_map(label, *spec, wgpu::CompareFunction::LessEqual)
+            }));
         }
         // `wgpu::Device` / `PipelineCache` are `Send + Sync`: compile every unique descriptor
         // concurrently (Naga SPIR-V lowering + driver compile dominate startup).
@@ -478,10 +578,16 @@ mod tests {
                 assert_eq!(row[0], row[2], "opaque_front == cutout_front");
                 assert_eq!(row[1], row[3], "opaque_double == cutout_double");
                 assert_eq!(row[6], row[10], "blend == water");
-                assert_ne!(row[6], row[11], "glass adds radiance before destination attenuation");
+                assert_ne!(
+                    row[6], row[11],
+                    "glass adds radiance before destination attenuation"
+                );
                 assert_ne!(row[6], row[7]);
             }
-            assert!(index[0].iter().all(|i| !index[1].contains(i)), "overlay never aliases world");
+            assert!(
+                index[0].iter().all(|i| !index[1].contains(i)),
+                "overlay never aliases world"
+            );
         }
         assert_eq!(index_1x[0][4], index_1x[0][0], "a2c is inert at 1x");
         assert_ne!(index_4x[0][4], index_4x[0][0], "a2c stays distinct at 4x");

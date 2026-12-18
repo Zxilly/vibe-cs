@@ -23,7 +23,10 @@ fn transition(duration: f64) -> Kv3Value {
 fn synthetic_graph_transitions_yield_authored_durations() {
     let mut nodes = vec![node("CNmStateMachineNode::CDefinition", &[])];
     nodes.extend([0.0, 0.0, 0.2, 0.2, 0.2, 0.1, 0.5].map(transition));
-    let data = Kv3Value::Object(BTreeMap::from([("m_nodes".to_owned(), Kv3Value::Array(nodes))]));
+    let data = Kv3Value::Object(BTreeMap::from([(
+        "m_nodes".to_owned(),
+        Kv3Value::Array(nodes),
+    )]));
     let graph = read_graph(&data).unwrap();
     assert_eq!(graph.state_machines, 1);
     assert_eq!(graph.transitions.len(), 7);

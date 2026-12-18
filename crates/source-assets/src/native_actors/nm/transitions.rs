@@ -32,7 +32,10 @@ pub(in crate::native_actors) struct GraphTransitions {
     pub(in crate::native_actors) transitions: Vec<GraphTransition>,
 }
 
-#[allow(clippy::cast_possible_truncation, reason = "stored as single precision")]
+#[allow(
+    clippy::cast_possible_truncation,
+    reason = "stored as single precision"
+)]
 fn single(value: &Kv3Value) -> Result<f32> {
     Ok(value.float()? as f32)
 }
@@ -101,7 +104,10 @@ impl NativeAnimTransitionDurations {
     pub(in crate::native_actors) fn from_graph(graph: &GraphTransitions) -> Option<Self> {
         let mut counts: Vec<(f32, usize)> = Vec::new();
         for transition in graph.transitions.iter().filter(|t| t.duration > 1e-4) {
-            match counts.iter_mut().find(|(d, _)| (*d - transition.duration).abs() < 1e-4) {
+            match counts
+                .iter_mut()
+                .find(|(d, _)| (*d - transition.duration).abs() < 1e-4)
+            {
                 Some((_, count)) => *count += 1,
                 None => counts.push((transition.duration, 1)),
             }

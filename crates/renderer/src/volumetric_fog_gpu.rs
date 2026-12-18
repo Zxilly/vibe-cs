@@ -55,7 +55,10 @@ pub struct VolumetricFogPass {
 impl std::fmt::Debug for VolumetricFogPass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("VolumetricFogPass")
-            .field("target_size", &self.target.as_ref().map(|t| (t.width, t.height)))
+            .field(
+                "target_size",
+                &self.target.as_ref().map(|t| (t.width, t.height)),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -219,24 +222,42 @@ impl VolumetricFogPass {
     }
 
     /// Allocates or resizes the `Rgba16Float` fog attenuation/inscattering target.
-    pub fn ensure_target(&mut self, device: &wgpu::Device, width: u32, height: u32) -> &wgpu::TextureView {
+    pub fn ensure_target(
+        &mut self,
+        device: &wgpu::Device,
+        width: u32,
+        height: u32,
+    ) -> &wgpu::TextureView {
         let w = width.max(1);
         let h = height.max(1);
-        let realloc = self.target.as_ref().is_none_or(|t| t.width != w || t.height != h);
+        let realloc = self
+            .target
+            .as_ref()
+            .is_none_or(|t| t.width != w || t.height != h);
         if realloc {
             let texture = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("volumetric-fog-target"),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: HDR_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-            self.target = Some(FogTarget { width: w, height: h, _texture: texture, view });
+            self.target = Some(FogTarget {
+                width: w,
+                height: h,
+                _texture: texture,
+                view,
+            });
         }
         &self.target.as_ref().expect("fog target allocated").view
     }
@@ -265,8 +286,14 @@ impl VolumetricFogPass {
             label: Some("volumetric-fog-eval-bg"),
             layout: &self.eval_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(scene_depth_view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(scene_depth_view),
+                },
             ],
         });
         let target_view = &self.target.as_ref().expect("fog target allocated").view;
@@ -276,7 +303,10 @@ impl VolumetricFogPass {
                 view: target_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -301,8 +331,14 @@ impl VolumetricFogPass {
             label: Some("volumetric-fog-comp-bg"),
             layout: &self.comp_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&target.view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&target.view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -311,7 +347,10 @@ impl VolumetricFogPass {
                 view: target_hdr_view,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -334,7 +373,11 @@ mod tests {
         let mut fog = VolumetricFogPass::new(&gpu.device, HDR_FORMAT);
         let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test-fog-depth"),
-            size: wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -346,7 +389,11 @@ mod tests {
         let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
         let hdr_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test-fog-hdr"),
-            size: wgpu::Extent3d { width: 16, height: 16, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 16,
+                height: 16,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -357,11 +404,24 @@ mod tests {
         });
         let hdr_view = hdr_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        fog.encode_evaluate(&gpu.device, &gpu.queue, &mut enc, 16, 16, &VolumetricFogParams::default(), &depth_view);
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        fog.encode_evaluate(
+            &gpu.device,
+            &gpu.queue,
+            &mut enc,
+            16,
+            16,
+            &VolumetricFogParams::default(),
+            &depth_view,
+        );
         fog.encode_composite(&gpu.device, &mut enc, &hdr_view);
         gpu.queue.submit([enc.finish()]);
-        let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
         assert!(fog.fog_view().is_some());
     }
 }

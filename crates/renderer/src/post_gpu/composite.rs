@@ -1,8 +1,8 @@
 use crate::pipelines::PostUniforms;
 
 use super::{
-    CompositeUniforms, DEFAULT_FULL_SCREEN_GAMMA,
-    PostProcessInputs, PostProcessOptions, PostProcessStack,
+    CompositeUniforms, DEFAULT_FULL_SCREEN_GAMMA, PostProcessInputs, PostProcessOptions,
+    PostProcessStack,
     bloom::{BloomPassResult, MIN_NORMALIZED_BLOOM_STRENGTH},
     exposure::ExposurePassResult,
     pass_helpers::run_fs_pass,
@@ -60,15 +60,16 @@ impl PostProcessStack {
         };
         queue.write_buffer(&self.post_g0_buf, 0, bytemuck::bytes_of(&post_g0));
 
-        let (norm_add, norm_screen, norm_blur) = if strongest_bloom.abs() >= MIN_NORMALIZED_BLOOM_STRENGTH {
-            (
-                add_s / strongest_bloom,
-                screen_s / strongest_bloom,
-                blur_s / strongest_bloom,
-            )
-        } else {
-            (1.0, 0.0, 0.0)
-        };
+        let (norm_add, norm_screen, norm_blur) =
+            if strongest_bloom.abs() >= MIN_NORMALIZED_BLOOM_STRENGTH {
+                (
+                    add_s / strongest_bloom,
+                    screen_s / strongest_bloom,
+                    blur_s / strongest_bloom,
+                )
+            } else {
+                (1.0, 0.0, 0.0)
+            };
         let bw = first_mip_w as f32;
         let bh = first_mip_h as f32;
         let rw_f = targets.render_w as f32;
@@ -97,7 +98,12 @@ impl PostProcessStack {
 
         let comp_g1 = CompositeUniforms {
             bloom_uv,
-            bloom_weights: [norm_add, norm_screen, norm_blur, if run_bloom { blur_s } else { 0.0 }],
+            bloom_weights: [
+                norm_add,
+                norm_screen,
+                norm_blur,
+                if run_bloom { blur_s } else { 0.0 },
+            ],
             exposure_info: [
                 fixed_exposure,
                 bias_scale,
@@ -124,13 +130,21 @@ impl PostProcessStack {
                 label: Some("post-comp-g0-bg"),
                 layout: &self.comp_g0_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.post_g0_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(present_hdr_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.post_g0_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(present_hdr_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                    },
                 ],
             });
-            targets.comp_g0_bg_cache =
-                Some((present_hdr_view.clone(), bg));
+            targets.comp_g0_bg_cache = Some((present_hdr_view.clone(), bg));
         }
 
         let need_g1 = !matches!(
@@ -147,18 +161,37 @@ impl PostProcessStack {
                 label: Some("post-comp-g1-bg"),
                 layout: &self.comp_g1_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.comp_g1_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(bloom_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.expo_history[active_expo_idx].view) },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.lut.view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.comp_g1_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(bloom_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(
+                            &self.expo_history[active_expo_idx].view,
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(&self.lut.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                    },
                 ],
             });
-            targets.comp_g1_bg_cache[active_expo_idx] =
-                Some((run_bloom, bg));
+            targets.comp_g1_bg_cache[active_expo_idx] = Some((run_bloom, bg));
         }
         let comp_g0_bg = &targets.comp_g0_bg_cache.as_ref().expect("comp g0 cached").1;
-        let comp_g1_bg = &targets.comp_g1_bg_cache[active_expo_idx].as_ref().expect("comp g1 cached").1;
+        let comp_g1_bg = &targets.comp_g1_bg_cache[active_expo_idx]
+            .as_ref()
+            .expect("comp g1 cached")
+            .1;
 
         run_fs_pass(
             encoder,

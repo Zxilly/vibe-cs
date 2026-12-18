@@ -170,7 +170,11 @@ pub(in crate::native_actors) fn smooth_normals(
         ) else {
             continue;
         };
-        let (pa, pb, pc) = (welded[wa as usize], welded[wb as usize], welded[wc as usize]);
+        let (pa, pb, pc) = (
+            welded[wa as usize],
+            welded[wb as usize],
+            welded[wc as usize],
+        );
         let ab = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
         let ac = [pc[0] - pa[0], pc[1] - pa[1], pc[2] - pa[2]];
         let n = [

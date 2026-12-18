@@ -31,7 +31,11 @@ pub(super) fn upload_local_ibl(
     let Some(ibl) = ibl.filter(|i| !i.mips.is_empty() && !i.probes.is_empty()) else {
         let atlas = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ibl-fallback-atlas"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -44,12 +48,24 @@ pub(super) fn upload_local_ibl(
         queue.write_texture(
             atlas.as_image_copy(),
             bytemuck::bytes_of(&zero_u32),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(4),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
         let grid = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("ibl-fallback-grid"),
-            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D3,
@@ -62,8 +78,16 @@ pub(super) fn upload_local_ibl(
         queue.write_texture(
             grid.as_image_copy(),
             bytemuck::cast_slice(&zero_cell),
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(8), rows_per_image: Some(1) },
-            wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(8),
+                rows_per_image: Some(1),
+            },
+            wgpu::Extent3d {
+                width: 1,
+                height: 1,
+                depth_or_array_layers: 1,
+            },
         );
         let idx_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("ibl-fallback-indices"),
@@ -188,7 +212,11 @@ pub(super) fn upload_local_ibl(
     let probe_indices: Vec<u32> = if ibl.lookup_grid.probe_indices.is_empty() {
         vec![0u32]
     } else {
-        ibl.lookup_grid.probe_indices.iter().map(|&i| u32::from(i)).collect()
+        ibl.lookup_grid
+            .probe_indices
+            .iter()
+            .map(|&i| u32::from(i))
+            .collect()
     };
     let probe_indices_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("map-ibl-probe-indices"),
@@ -202,9 +230,21 @@ pub(super) fn upload_local_ibl(
         .iter()
         .map(|pr| {
             let inv_fade = [
-                if pr.edge_fade[0] > 1e-4 { 1.0 / pr.edge_fade[0] } else { 1e6 },
-                if pr.edge_fade[1] > 1e-4 { 1.0 / pr.edge_fade[1] } else { 1e6 },
-                if pr.edge_fade[2] > 1e-4 { 1.0 / pr.edge_fade[2] } else { 1e6 },
+                if pr.edge_fade[0] > 1e-4 {
+                    1.0 / pr.edge_fade[0]
+                } else {
+                    1e6
+                },
+                if pr.edge_fade[1] > 1e-4 {
+                    1.0 / pr.edge_fade[1]
+                } else {
+                    1e6
+                },
+                if pr.edge_fade[2] > 1e-4 {
+                    1.0 / pr.edge_fade[2]
+                } else {
+                    1e6
+                },
             ];
             let is_identity = (pr.rows[0][0] - 1.0).abs() < 1e-4
                 && pr.rows[0][1].abs() < 1e-4
@@ -343,14 +383,21 @@ pub(super) fn upload_brdf_lut(
                     depth_or_array_layers: 1,
                 },
             );
-            return (tex.create_view(&wgpu::TextureViewDescriptor::default()), true);
+            return (
+                tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                true,
+            );
         }
     }
 
     // 1x1 RG16F fallback
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("map-brdf-fallback"),
-        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -363,10 +410,21 @@ pub(super) fn upload_brdf_lut(
     queue.write_texture(
         tex.as_image_copy(),
         &zero_rg16,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
-        wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
     );
-    (tex.create_view(&wgpu::TextureViewDescriptor::default()), false)
+    (
+        tex.create_view(&wgpu::TextureViewDescriptor::default()),
+        false,
+    )
 }
 
 pub(super) fn upload_bc6h_cube(
@@ -408,7 +466,11 @@ pub(super) fn upload_bc6h_cube(
                 wgpu::TexelCopyTextureInfo {
                     texture: &tex,
                     mip_level: level as u32,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: face },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: face,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 &data[start..start + face_bytes],

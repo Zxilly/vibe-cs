@@ -229,7 +229,8 @@ pub(super) fn encode_model(
                         }
                         None => solid_png(src_mat.tint, opaque)?,
                     };
-                    let id = push_image(&mut bin, &mut views, &mut images, &mut textures, &png_bytes);
+                    let id =
+                        push_image(&mut bin, &mut views, &mut images, &mut textures, &png_bytes);
                     tex_map.insert((src_tex, opaque), id);
                     id
                 }

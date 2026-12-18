@@ -73,21 +73,60 @@ pub struct SmokeDepthMaskPass {
 
 impl SmokeDepthMaskPass {
     pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Self {
-        let shader = device.create_shader_module(wgpu::include_wgsl!("../shaders/smoke_depth_mask.wgsl"));
+        let shader =
+            device.create_shader_module(wgpu::include_wgsl!("../shaders/smoke_depth_mask.wgsl"));
         let level = |div| {
             let dims = size.map(|n| n.div_ceil(div));
             SmokeDepthLevel {
-                raw: surface(device, "scaled-z", dims, DEPTH_FORMAT, Usage::RENDER_ATTACHMENT),
-                linear: surface(device, "scaled-linear", dims, R32Float, Usage::RENDER_ATTACHMENT),
-                mask: surface(device, "smoke-coverage", dims, R32Float, Usage::RENDER_ATTACHMENT),
+                raw: surface(
+                    device,
+                    "scaled-z",
+                    dims,
+                    DEPTH_FORMAT,
+                    Usage::RENDER_ATTACHMENT,
+                ),
+                linear: surface(
+                    device,
+                    "scaled-linear",
+                    dims,
+                    R32Float,
+                    Usage::RENDER_ATTACHMENT,
+                ),
+                mask: surface(
+                    device,
+                    "smoke-coverage",
+                    dims,
+                    R32Float,
+                    Usage::RENDER_ATTACHMENT,
+                ),
             }
         };
         Self {
-            linear_full: surface(device, "full-linear", size, R32Float, Usage::RENDER_ATTACHMENT),
+            linear_full: surface(
+                device,
+                "full-linear",
+                size,
+                R32Float,
+                Usage::RENDER_ATTACHMENT,
+            ),
             half: level(2),
             quarter: level(4),
-            linear: fullscreen(device, &shader, "vs_scene", "linear_depth", &[R32Float], false),
-            reduce: fullscreen(device, &shader, "vs_scene", "scaled_depth_mask", &[R32Float; 2], true),
+            linear: fullscreen(
+                device,
+                &shader,
+                "vs_scene",
+                "linear_depth",
+                &[R32Float],
+                false,
+            ),
+            reduce: fullscreen(
+                device,
+                &shader,
+                "vs_scene",
+                "scaled_depth_mask",
+                &[R32Float; 2],
+                true,
+            ),
             volume: fullscreen(device, &shader, "vs_volume", "volume_depth", &[], true),
             clamp: device.create_sampler(&wgpu::SamplerDescriptor {
                 min_filter: wgpu::FilterMode::Linear,

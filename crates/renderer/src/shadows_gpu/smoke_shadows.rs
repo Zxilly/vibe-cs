@@ -6,8 +6,7 @@ use crate::{
 };
 
 use super::{
-    MAX_SMOKE_SHADOW_CASTERS, SUN_DIR_LEN_SQ_EPS,
-    ShadowSmokeVoxelCaster, ShadowSystem,
+    MAX_SMOKE_SHADOW_CASTERS, SUN_DIR_LEN_SQ_EPS, ShadowSmokeVoxelCaster, ShadowSystem,
     frustum::extract_shadow_frustum_planes,
     smoke_cavities::{smoke_volume_intersects_cavities, smoothstep_f32},
     smoke_projection_gpu::build_smoke_shadow_basis,
@@ -41,7 +40,11 @@ impl ShadowSystem {
         if !sun_len_sq.is_finite() || sun_len_sq < SUN_DIR_LEN_SQ_EPS || casters.is_empty() {
             self.active_smoke_voxel_count = 0;
             self.uniforms.smoke_shadow_u[3] = 0.0;
-            queue.write_buffer(&self.sample_uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+            queue.write_buffer(
+                &self.sample_uniform_buf,
+                0,
+                bytemuck::bytes_of(&self.uniforms),
+            );
             return 0;
         }
 
@@ -55,7 +58,11 @@ impl ShadowSystem {
             self.smoke_voxel_u = basis.u;
             self.smoke_voxel_v = basis.v;
         }
-        let basis = [self.smoke_voxel_u, self.smoke_voxel_v, self.smoke_voxel_sun_src];
+        let basis = [
+            self.smoke_voxel_u,
+            self.smoke_voxel_v,
+            self.smoke_voxel_sun_src,
+        ];
 
         // Collect valid casters with non-empty voxel runs and positive opacity.
         let mut eligible: Vec<usize> = casters
@@ -73,7 +80,11 @@ impl ShadowSystem {
         if eligible.is_empty() {
             self.active_smoke_voxel_count = 0;
             self.uniforms.smoke_shadow_u[3] = 0.0;
-            queue.write_buffer(&self.sample_uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+            queue.write_buffer(
+                &self.sample_uniform_buf,
+                0,
+                bytemuck::bytes_of(&self.uniforms),
+            );
             return 0;
         }
 
@@ -99,11 +110,7 @@ impl ShadowSystem {
                 .take(MAX_SMOKE_SHADOW_CASTERS)
                 .map(|(idx, score)| {
                     let w = if cutoff > 0.0 {
-                        smoothstep_f32(
-                            cutoff,
-                            cutoff * (1.0 + SMOKE_RANK_CAP_FADE_MARGIN),
-                            score,
-                        )
+                        smoothstep_f32(cutoff, cutoff * (1.0 + SMOKE_RANK_CAP_FADE_MARGIN), score)
                     } else {
                         1.0
                     };
@@ -123,18 +130,16 @@ impl ShadowSystem {
             }
         }
 
-        self.smoke_projector.upload_cavities(queue, blast_holes, bullet_tunnels);
+        self.smoke_projector
+            .upload_cavities(queue, blast_holes, bullet_tunnels);
         let mut rects = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_CASTERS];
         let mut depths = [[0.0_f32; 4]; MAX_SMOKE_SHADOW_CASTERS];
         let mut count = 0usize;
 
         for (idx, rank_weight) in selected.drain(..) {
             let caster = &casters[idx];
-            let has_cavities = smoke_volume_intersects_cavities(
-                caster.origin_source,
-                blast_holes,
-                bullet_tunnels,
-            );
+            let has_cavities =
+                smoke_volume_intersects_cavities(caster.origin_source, blast_holes, bullet_tunnels);
 
             let layer = if let Some(pos) = self
                 .smoke_tiles
@@ -215,7 +220,11 @@ impl ShadowSystem {
         ];
         self.uniforms.smoke_shadow_rects = rects;
         self.uniforms.smoke_shadow_depths = depths;
-        queue.write_buffer(&self.sample_uniform_buf, 0, bytemuck::bytes_of(&self.uniforms));
+        queue.write_buffer(
+            &self.sample_uniform_buf,
+            0,
+            bytemuck::bytes_of(&self.uniforms),
+        );
         count
     }
 }
@@ -246,7 +255,11 @@ fn smoke_caster_rank_score(
         let sz = if plane.z < 0.0 { min_w.z } else { max_w.z };
         visibility = visibility.min(plane.x * sx + plane.y * sy + plane.z * sz + plane.w);
     }
-    let in_view = smoothstep_f32(-SMOKE_RANK_VISIBILITY_FADE, SMOKE_RANK_VISIBILITY_FADE, visibility);
+    let in_view = smoothstep_f32(
+        -SMOKE_RANK_VISIBILITY_FADE,
+        SMOKE_RANK_VISIBILITY_FADE,
+        visibility,
+    );
     let dist_sq = center.distance_squared(cam_eye);
     density * (SMOKE_RANK_OFFSCREEN_BASE_WEIGHT + SMOKE_RANK_IN_VIEW_BONUS_WEIGHT * in_view)
         / (1.0 + dist_sq / SMOKE_RANK_DISTANCE_SCALE_SQ)

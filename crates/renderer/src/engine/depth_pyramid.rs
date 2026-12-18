@@ -71,7 +71,12 @@ impl DepthPyramidPass {
         } else {
             (0, "cs_mip0_single", "depth-pyramid-mip0-1x")
         };
-        let mip0_bgl = make_bgl(mip0_label, mip0_in_binding, wgpu::TextureSampleType::Depth, multisampled);
+        let mip0_bgl = make_bgl(
+            mip0_label,
+            mip0_in_binding,
+            wgpu::TextureSampleType::Depth,
+            multisampled,
+        );
         let downsample_bgl = make_bgl(
             "depth-pyramid-down-bgl",
             3,
@@ -230,7 +235,10 @@ pub(super) fn compute_mip_count(base_w: u32, base_h: u32) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{gpu::{GpuContext, pollster_block_on}, pipelines::DEPTH_FORMAT};
+    use crate::{
+        gpu::{GpuContext, pollster_block_on},
+        pipelines::DEPTH_FORMAT,
+    };
 
     #[test]
     fn depth_pyramid_mip_count_matches_dimensions_and_cap() {
@@ -249,12 +257,17 @@ mod tests {
             let (rw, rh) = (32u32, 24u32);
             let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some("test-hi-z-depth"),
-                size: wgpu::Extent3d { width: rw, height: rh, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: rw,
+                    height: rh,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: samples,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
@@ -262,7 +275,8 @@ mod tests {
             let pyramid = DepthPyramidPass::new(device, &depth_view, rw, rh, samples);
             assert_eq!(pyramid.mip_size(0), (16, 12));
             assert_eq!(pyramid.mip_count(), 5);
-            let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let mut encoder =
+                device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             {
                 let _clear = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("test-depth-clear"),

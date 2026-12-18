@@ -136,7 +136,8 @@ fn rig() -> AnimRig {
         class_clips: clips,
         deltas: Vec::new(),
         action_clips: BTreeMap::new(),
-        weapons: Vec::new(), transition_durations: <_>::default(),
+        weapons: Vec::new(),
+        transition_durations: <_>::default(),
     })
     .unwrap()
 }
@@ -491,7 +492,9 @@ fn ragdoll_bakes_both_native_teams_on_real_inferno() {
             );
         }
         let (model_path, local_triangles) = (&model.model_path, triangles.len());
-        eprintln!("[INFERNO VPHYS] {model_path} | 15 bodies, 14 joints, {local_triangles} local triangles | corpse bake and actor staging {bake_stage_ms:.2} ms");
+        eprintln!(
+            "[INFERNO VPHYS] {model_path} | 15 bodies, 14 joints, {local_triangles} local triangles | corpse bake and actor staging {bake_stage_ms:.2} ms"
+        );
         assert_eq!(
             engine.render_frame_packet(320, 180, 0.016).len(),
             8 + 320 * 180 * 4

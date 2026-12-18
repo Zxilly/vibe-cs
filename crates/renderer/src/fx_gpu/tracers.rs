@@ -63,7 +63,8 @@ pub fn combat_shot_has_tracer(
     suppressed: bool,
     shot_index: Option<u32>,
 ) -> bool {
-    let item_suppressed = weapon_item_def.is_some_and(|id| matches!(id, ITEM_M4A1S | ITEM_USPS | ITEM_MP5SD));
+    let item_suppressed =
+        weapon_item_def.is_some_and(|id| matches!(id, ITEM_M4A1S | ITEM_USPS | ITEM_MP5SD));
     if suppressed || item_suppressed {
         return false;
     }
@@ -95,14 +96,17 @@ pub fn evaluate_tracer_segment(
         return None;
     }
     let safe_speed = speed.max(500.0);
-    let lifetime = (length / safe_speed + TRACER_BASE_TAIL_SEC).clamp(TRACER_MIN_SEC, TRACER_MAX_SEC);
+    let lifetime =
+        (length / safe_speed + TRACER_BASE_TAIL_SEC).clamp(TRACER_MIN_SEC, TRACER_MAX_SEC);
     if age_sec >= lifetime {
         return None;
     }
     let tail_denom = (lifetime - TRACER_TAIL_DELAY_SEC).max(1e-4);
     let head_denom = (lifetime - TRACER_HEAD_LEAD_MARGIN_SEC).max(1e-4);
     let tail_t = ((age_sec - TRACER_TAIL_DELAY_SEC) / tail_denom).clamp(0.0, 1.0);
-    let head_t = (age_sec / head_denom).clamp(0.0, 1.0).max(TRACER_MIN_HEAD_FRAC);
+    let head_t = (age_sec / head_denom)
+        .clamp(0.0, 1.0)
+        .max(TRACER_MIN_HEAD_FRAC);
     if head_t <= tail_t + 1e-4 {
         return None;
     }
@@ -168,16 +172,18 @@ impl CombatFxSystem {
                 .and_then(|p| p.radius_scale)
                 .unwrap_or(TRACER_DEFAULT_RADIUS_SCALE)
                 * TRACER_WIDTH_SCALE;
-            let tint = profile.and_then(|p| p.color).map_or(TRACER_DEFAULT_TINT, |c| {
-                [
-                    TRACER_DEFAULT_TINT[0] * (c[0][0] / 255.0),
-                    TRACER_DEFAULT_TINT[1] * (c[0][1] / 255.0),
-                    TRACER_DEFAULT_TINT[2] * (c[0][2] / 255.0),
-                ]
+            let tint = profile
+                .and_then(|p| p.color)
+                .map_or(TRACER_DEFAULT_TINT, |c| {
+                    [
+                        TRACER_DEFAULT_TINT[0] * (c[0][0] / 255.0),
+                        TRACER_DEFAULT_TINT[1] * (c[0][1] / 255.0),
+                        TRACER_DEFAULT_TINT[2] * (c[0][2] / 255.0),
+                    ]
+                });
+            let alpha_scale = profile.and_then(|p| p.alpha).map_or(1.0, |r| {
+                range_sample(Some(r), [TRACER_ALPHA_REF, TRACER_ALPHA_REF], 0) / TRACER_ALPHA_REF
             });
-            let alpha_scale = profile
-                .and_then(|p| p.alpha)
-                .map_or(1.0, |r| range_sample(Some(r), [TRACER_ALPHA_REF, TRACER_ALPHA_REF], 0) / TRACER_ALPHA_REF);
             let alpha = (alpha_scale * fade).clamp(0.0, 1.0);
             append_tapered_ribbon_quad(
                 &mut self.cpu_sprite_verts,

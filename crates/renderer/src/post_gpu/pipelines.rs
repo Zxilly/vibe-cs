@@ -80,7 +80,8 @@ impl PostProcessStack {
         });
 
         let fallback_black_hdr = TexturePair::new(device, "post-fallback-black", 1, 1, HDR_FORMAT);
-        let fallback_vm_depth_one = create_init_depth_one(device, queue, "post-fallback-vm-depth-one");
+        let fallback_vm_depth_one =
+            create_init_depth_one(device, queue, "post-fallback-vm-depth-one");
         let expo_history = [
             create_init_r32f(device, queue, "post-expo-hist-0", 1.0),
             create_init_r32f(device, queue, "post-expo-hist-1", 1.0),
@@ -110,7 +111,12 @@ impl PostProcessStack {
         let fsr1_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fsr1-shader"),
             source: wgpu::ShaderSource::Wgsl(
-                format!("{}\n{}", include_str!("../shaders/fsr1.wgsl"), super::fsr1::DISPLAY_RCAS).into(),
+                format!(
+                    "{}\n{}",
+                    include_str!("../shaders/fsr1.wgsl"),
+                    super::fsr1::DISPLAY_RCAS
+                )
+                .into(),
             ),
         });
 
@@ -292,20 +298,29 @@ impl PostProcessStack {
 
         let bloom_thresh_buf = make_ubo("bloom-thresh-ubo", bytemuck::bytes_of(&zero_bloom));
         let bloom_down_bufs = std::array::from_fn(|i| {
-            make_ubo(&format!("bloom-down-ubo-{i}"), bytemuck::bytes_of(&zero_bloom))
+            make_ubo(
+                &format!("bloom-down-ubo-{i}"),
+                bytemuck::bytes_of(&zero_bloom),
+            )
         });
         // All mip levels use the same immutable blur directions.
         let make_blur_ubo = |label, pass_params| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
-                contents: bytemuck::bytes_of(&BloomUniforms { pass_params, ..zero_bloom }),
+                contents: bytemuck::bytes_of(&BloomUniforms {
+                    pass_params,
+                    ..zero_bloom
+                }),
                 usage: wgpu::BufferUsages::UNIFORM,
             })
         };
         let bloom_blur_h_buf = make_blur_ubo("bloom-blur-h-ubo", [1.0, 0.0, 0.0, 0.0]);
         let bloom_blur_v_buf = make_blur_ubo("bloom-blur-v-ubo", [0.0, 1.0, 0.0, 0.0]);
         let bloom_up_bufs = std::array::from_fn(|i| {
-            make_ubo(&format!("bloom-up-ubo-{i}"), bytemuck::bytes_of(&zero_bloom))
+            make_ubo(
+                &format!("bloom-up-ubo-{i}"),
+                bytemuck::bytes_of(&zero_bloom),
+            )
         });
         let expo_hist_buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("expo-hist-bins"),

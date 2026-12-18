@@ -13,30 +13,63 @@ use crate::{
 };
 
 fn two_sided() -> PixelProbeInputs {
-    PixelProbeInputs { two_sided: true, vertex_light: true, ..Default::default() }
+    PixelProbeInputs {
+        two_sided: true,
+        vertex_light: true,
+        ..Default::default()
+    }
 }
 
 #[test]
 fn pixel_probes_gate_matches_reference_material_rules() {
     assert_eq!(FLAG1_PIXEL_PROBES, 1 << 23);
     assert!(pixel_probe_gate(two_sided()));
-    assert!(pixel_probe_gate(PixelProbeInputs { foliage: true, vertex_light: true, ..Default::default() }));
-    assert!(pixel_probe_gate(PixelProbeInputs { transmissive: true, vertex_light: true, ..Default::default() }));
+    assert!(pixel_probe_gate(PixelProbeInputs {
+        foliage: true,
+        vertex_light: true,
+        ..Default::default()
+    }));
+    assert!(pixel_probe_gate(PixelProbeInputs {
+        transmissive: true,
+        vertex_light: true,
+        ..Default::default()
+    }));
     // Lightmapped surfaces keep their baked lighting.
-    assert!(!pixel_probe_gate(PixelProbeInputs { has_lightmap: true, ..two_sided() }));
+    assert!(!pixel_probe_gate(PixelProbeInputs {
+        has_lightmap: true,
+        ..two_sided()
+    }));
     // Reference requires a baked vertex-light term (`batch.light !== null`).
-    assert!(!pixel_probe_gate(PixelProbeInputs { vertex_light: false, ..two_sided() }));
+    assert!(!pixel_probe_gate(PixelProbeInputs {
+        vertex_light: false,
+        ..two_sided()
+    }));
     // Two-sided materials that keep backface normals do not flip, so no pixel probes.
-    assert!(!pixel_probe_gate(PixelProbeInputs { dont_flip_backface_normals: true, ..two_sided() }));
+    assert!(!pixel_probe_gate(PixelProbeInputs {
+        dont_flip_backface_normals: true,
+        ..two_sided()
+    }));
     for excluded in [
-        PixelProbeInputs { blend: true, ..two_sided() },
-        PixelProbeInputs { water: true, ..two_sided() },
-        PixelProbeInputs { glass: true, ..two_sided() },
+        PixelProbeInputs {
+            blend: true,
+            ..two_sided()
+        },
+        PixelProbeInputs {
+            water: true,
+            ..two_sided()
+        },
+        PixelProbeInputs {
+            glass: true,
+            ..two_sided()
+        },
     ] {
         assert!(!pixel_probe_gate(excluded), "{excluded:?}");
     }
     // Plain one-sided opaque materials never sample per-pixel probes.
-    assert!(!pixel_probe_gate(PixelProbeInputs { vertex_light: true, ..Default::default() }));
+    assert!(!pixel_probe_gate(PixelProbeInputs {
+        vertex_light: true,
+        ..Default::default()
+    }));
 }
 
 #[test]
@@ -50,7 +83,8 @@ fn map_full_lighting_group_binds_actor_probes_on_vulkan() {
     let lighting_data = synthetic_lighting();
     let with_probes =
         GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting_data, None, None, Some(&probes));
-    let placeholder = GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting_data, None, None, None);
+    let placeholder =
+        GpuMapLighting::upload_parts(&gpu, &pipelines, &lighting_data, None, None, None);
     assert!(with_probes.has_local_ibl && placeholder.has_local_ibl);
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
 }

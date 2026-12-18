@@ -101,7 +101,10 @@ pub struct WaterHooksPass {
 impl std::fmt::Debug for WaterHooksPass {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WaterHooksPass")
-            .field("target_size", &self.targets.as_ref().map(|t| (t.width, t.height)))
+            .field(
+                "target_size",
+                &self.targets.as_ref().map(|t| (t.width, t.height)),
+            )
             .finish_non_exhaustive()
     }
 }
@@ -245,29 +248,40 @@ impl WaterHooksPass {
     pub fn ensure_targets(&mut self, device: &wgpu::Device, width: u32, height: u32) {
         let w = width.max(1);
         let h = height.max(1);
-        let realloc = self.targets.as_ref().is_none_or(|t| t.width != w || t.height != h);
+        let realloc = self
+            .targets
+            .as_ref()
+            .is_none_or(|t| t.width != w || t.height != h);
         if !realloc {
             return;
         }
         let make_tex = |label: &str, format: wgpu::TextureFormat| {
             let tex = device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: w,
+                    height: h,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                    | wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             });
             let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
             (tex, view)
         };
-        let (reflection_color, reflection_color_view) = make_tex("water-reflection-color", HDR_FORMAT);
-        let (reflection_depth, reflection_depth_view) = make_tex("water-reflection-depth", DEPTH_FORMAT);
+        let (reflection_color, reflection_color_view) =
+            make_tex("water-reflection-color", HDR_FORMAT);
+        let (reflection_depth, reflection_depth_view) =
+            make_tex("water-reflection-depth", DEPTH_FORMAT);
         let (water_effects, water_effects_view) = make_tex("water-effects-map", HDR_FORMAT);
-        let (water_depth_copy, water_depth_copy_view) = make_tex("water-depth-copy-r32f", wgpu::TextureFormat::R32Float);
+        let (water_depth_copy, water_depth_copy_view) =
+            make_tex("water-depth-copy-r32f", wgpu::TextureFormat::R32Float);
         self.targets = Some(WaterTargets {
             width: w,
             height: h,
@@ -320,14 +334,21 @@ impl WaterHooksPass {
                 resource: wgpu::BindingResource::TextureView(src_depth_view),
             }],
         });
-        let dst = &self.targets.as_ref().expect("water targets").water_depth_copy_view;
+        let dst = &self
+            .targets
+            .as_ref()
+            .expect("water targets")
+            .water_depth_copy_view;
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("water-depth-copy"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: dst,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
@@ -335,7 +356,11 @@ impl WaterHooksPass {
         pass.set_bind_group(0, &bg, &[]);
         pass.draw(0..3, 0..1);
         drop(pass);
-        &self.targets.as_ref().expect("water targets").water_depth_copy_view
+        &self
+            .targets
+            .as_ref()
+            .expect("water targets")
+            .water_depth_copy_view
     }
 
     /// Writes smoke depth into `target_depth_view` (e.g. `reflection_depth_view`) via CS2's
@@ -358,11 +383,26 @@ impl WaterHooksPass {
             label: Some("water-smoke-depth-bg"),
             layout: &self.smoke_depth_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: self.uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(zeroth_moment) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(blue_noise) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(smoke_depth_half) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(smoke_depth_quarter) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: self.uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(zeroth_moment),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(blue_noise),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(smoke_depth_half),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(smoke_depth_quarter),
+                },
             ],
         });
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -410,7 +450,11 @@ mod tests {
         let make_r32 = |label: &str| {
             let t = gpu.device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
-                size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: 8,
+                    height: 8,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -424,7 +468,11 @@ mod tests {
         };
         let depth_tex = gpu.device.create_texture(&wgpu::TextureDescriptor {
             label: Some("test-water-src-depth"),
-            size: wgpu::Extent3d { width: 8, height: 8, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: 8,
+                height: 8,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -439,9 +487,14 @@ mod tests {
         let (_t2, v2) = make_r32("dh");
         let (_t3, v3) = make_r32("dq");
 
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         hooks.encode_depth_copy(&gpu.device, &mut enc, 8, 8, &depth_view);
-        let refl_depth = hooks.reflection_depth_view().expect("reflection depth").clone();
+        let refl_depth = hooks
+            .reflection_depth_view()
+            .expect("reflection depth")
+            .clone();
         hooks.encode_smoke_depth_for_reflection(
             &gpu.device,
             &gpu.queue,
@@ -454,7 +507,10 @@ mod tests {
             &refl_depth,
         );
         gpu.queue.submit([enc.finish()]);
-        let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: None });
+        let _ = gpu.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
         assert!(hooks.reflection_color_view().is_some());
         assert!(hooks.water_effects_view().is_some());
         assert!(hooks.water_depth_copy_view().is_some());

@@ -69,8 +69,14 @@ fn uploads_native_actor_probes_to_vulkan_and_evaluates_6_directions() {
     // Renderer Y-up point matching Source (100, 200, 50) is (100, 50, -200).
     let up_light = evaluate_probes_cpu(&probes, Vec3::new(100.0, 50.0, -200.0), Vec3::Y);
     let down_light = evaluate_probes_cpu(&probes, Vec3::new(100.0, 50.0, -200.0), Vec3::NEG_Y);
-    assert!(up_light[0] > 1.5, "expected warm ceiling light, got {up_light:?}");
-    assert!(down_light[0] < 0.1, "expected dark floor bounce, got {down_light:?}");
+    assert!(
+        up_light[0] > 1.5,
+        "expected warm ceiling light, got {up_light:?}"
+    );
+    assert!(
+        down_light[0] < 0.1,
+        "expected dark floor bounce, got {down_light:?}"
+    );
     assert_eq!(up_light[3], 0.0, "expected indoor zero sun visibility");
 }
 
@@ -102,11 +108,20 @@ fn probe_normal_does_not_move_the_volume_lookup() {
         grid: None,
     };
     let lit = evaluate_probes_cpu(&probes, Vec3::Y, Vec3::NEG_Y);
-    assert!((lit[0] - 1.0).abs() < 1e-2, "expected room irradiance, got {lit:?}");
-    assert!((lit[3] - 1.0).abs() < 1e-6, "expected room sun visibility, got {lit:?}");
+    assert!(
+        (lit[0] - 1.0).abs() < 1e-2,
+        "expected room irradiance, got {lit:?}"
+    );
+    assert!(
+        (lit[3] - 1.0).abs() < 1e-6,
+        "expected room sun visibility, got {lit:?}"
+    );
 
     let buried = evaluate_probes_cpu(&probes, Vec3::NEG_Y, Vec3::Y);
-    assert!(buried[0] < 1e-3, "expected floor cell irradiance, got {buried:?}");
+    assert!(
+        buried[0] < 1e-3,
+        "expected floor cell irradiance, got {buried:?}"
+    );
 }
 
 #[test]

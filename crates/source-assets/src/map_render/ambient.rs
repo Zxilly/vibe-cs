@@ -145,7 +145,10 @@ pub(super) fn read_entities(
         let mut control_points = control_points(entity, &named);
         let glow = glow::read(entity, effect.glow.as_ref(), &mut control_points);
         if let Some(glow) = &glow {
-            emitter.texture = glow.texture_override.clone().or_else(|| emitter.texture.clone());
+            emitter.texture = glow
+                .texture_override
+                .clone()
+                .or_else(|| emitter.texture.clone());
         }
         if let Some(control) = control_points.get(&0)
             && let Some(angles) = control.angles
@@ -170,7 +173,13 @@ pub(super) fn read_entities(
             .iter()
             .flat_map(|glow| glow.renderers.iter().map(|r| r.texture.as_str()))
             .chain(effect.layers.iter().flat_map(ParticleLayer::trail_textures))
-            .chain(effect.layers.iter().filter(|layer| layer.sheet.is_some()).filter_map(|layer| layer.texture.as_deref()))
+            .chain(
+                effect
+                    .layers
+                    .iter()
+                    .filter(|layer| layer.sheet.is_some())
+                    .filter_map(|layer| layer.texture.as_deref()),
+            )
         {
             if !bundle.spritecards.contains_key(path)
                 && let Some(texture) = read_spritecard(source, path)?

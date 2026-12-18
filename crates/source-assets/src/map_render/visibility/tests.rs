@@ -121,8 +121,9 @@ fn reads_installed_active_duty_visibility() {
             .collect::<Result<Vec<_>>>()
             .unwrap();
         let packages = packages.iter().collect::<Vec<_>>();
-        let bytes = read_compiled_resource(&packages, &format!("maps/{name}/world_visibility.vvis"))
-            .unwrap();
+        let bytes =
+            read_compiled_resource(&packages, &format!("maps/{name}/world_visibility.vvis"))
+                .unwrap();
         let v = Visibility::decode(&bytes).unwrap().unwrap();
         println!(
             "{name}: {} bytes, {} clusters, {} nodes, {} regions, {} masks, bounds {:?} to {:?}",

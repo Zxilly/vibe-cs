@@ -29,9 +29,7 @@ fn cosmetic_paths_are_strictly_namespaced() {
         .is_ok()
     );
     assert!(validate_cosmetic_image_path("../secret.vtex_c").is_err());
-    assert!(
-        validate_cosmetic_image_path("panorama/images/econ/../../secret_png.vtex_c").is_err()
-    );
+    assert!(validate_cosmetic_image_path("panorama/images/econ/../../secret_png.vtex_c").is_err());
 }
 
 #[test]

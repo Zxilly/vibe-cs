@@ -314,16 +314,33 @@ fn lump_classes(
         out.entry("<unreadable lump>".to_owned()).or_default();
         return;
     };
-    for entity in data.get("m_entityKeyValues").and_then(|v| v.array().ok()).unwrap_or_default() {
-        let values = entity.get("keyValues3Data").and_then(|data| data.get("values"));
+    for entity in data
+        .get("m_entityKeyValues")
+        .and_then(|v| v.array().ok())
+        .unwrap_or_default()
+    {
+        let values = entity
+            .get("keyValues3Data")
+            .and_then(|data| data.get("values"));
         let Some(Ok(values)) = values.map(Kv3Value::object) else {
-            out.entry("<legacy>".to_owned()).or_default().push(BTreeMap::new());
+            out.entry("<legacy>".to_owned())
+                .or_default()
+                .push(BTreeMap::new());
             continue;
         };
-        let class = values.get("classname").and_then(|v| v.string().ok()).unwrap_or("?");
-        out.entry(class.to_owned()).or_default().push(values.clone());
+        let class = values
+            .get("classname")
+            .and_then(|v| v.string().ok())
+            .unwrap_or("?");
+        out.entry(class.to_owned())
+            .or_default()
+            .push(values.clone());
     }
-    for child in data.get("m_childLumps").and_then(|v| v.array().ok()).unwrap_or_default() {
+    for child in data
+        .get("m_childLumps")
+        .and_then(|v| v.array().ok())
+        .unwrap_or_default()
+    {
         if let Ok(child) = child.string() {
             lump_classes(source, child, out);
         }
@@ -358,7 +375,11 @@ fn audits_volumetric_fog_entities_across_installed_maps() {
             continue;
         };
         let mut classes = BTreeMap::new();
-        for lump in world.get("m_entityLumps").and_then(|v| v.array().ok()).unwrap_or_default() {
+        for lump in world
+            .get("m_entityLumps")
+            .and_then(|v| v.array().ok())
+            .unwrap_or_default()
+        {
             lump_classes(&mut source, lump.string().expect("lump name"), &mut classes);
         }
         let all = classes.values().map(Vec::len).sum::<usize>();

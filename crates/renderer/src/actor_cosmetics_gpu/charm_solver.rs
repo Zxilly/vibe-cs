@@ -97,9 +97,7 @@ impl CharmSwingSolver {
         let world_to_bind = parent_to_world.inverse();
         let mut gravity = inertia_world;
         gravity.y = (gravity.y - 1.0).min(CHARM_MIN_GRAVITY_Y);
-        let desired = world_to_bind
-            .transform_vector3(gravity)
-            .normalize_or_zero();
+        let desired = world_to_bind.transform_vector3(gravity).normalize_or_zero();
         if desired.length_squared() < 1e-6 {
             return Mat4::IDENTITY;
         }
@@ -191,4 +189,3 @@ fn closest_point_on_triangle(pt: Vec3, v0: Vec3, v1: Vec3, v2: Vec3) -> Vec3 {
     let bary_w = vc * denom;
     v0 + ab * bary_v + ac * bary_w
 }
-

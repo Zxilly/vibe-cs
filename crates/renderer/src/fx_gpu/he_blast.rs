@@ -32,7 +32,8 @@ pub(super) mod debris_vpcf {
     /// `C_INIT_RandomColor` `m_ColorMin` / `m_ColorMax` (0..255).
     pub(in crate::fx_gpu) const COLOR: [[f32; 3]; 2] = [[160.0; 3], [96.0; 3]];
     /// `C_INIT_VelocityRandom` `m_LocalCoordinateSystemSpeedMin/Max` (Source Z-up, u/s).
-    pub(in crate::fx_gpu) const VELOCITY: [[f32; 3]; 2] = [[-300.0, -300.0, 100.0], [300.0, 300.0, 600.0]];
+    pub(in crate::fx_gpu) const VELOCITY: [[f32; 3]; 2] =
+        [[-300.0, -300.0, 100.0], [300.0, 300.0, 600.0]];
     /// `C_OP_BasicMovement` `m_Gravity` Z (Source Z-up, u/s^2).
     pub(in crate::fx_gpu) const GRAVITY_Z: f32 = -500.0;
 }

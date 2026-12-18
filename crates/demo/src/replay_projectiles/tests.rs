@@ -60,16 +60,56 @@ fn native_inferno_expiry_bounds_even_round_trimmed_samples() {
     assert_eq!(
         samples.keys().copied().collect::<Vec<_>>(),
         [
-            TickEntity { tick: 23, entity: 352 },
-            TickEntity { tick: 25, entity: 352 },
-            TickEntity { tick: 26, entity: 353 },
-            TickEntity { tick: 38, entity: 352 },
+            TickEntity {
+                tick: 23,
+                entity: 352
+            },
+            TickEntity {
+                tick: 25,
+                entity: 352
+            },
+            TickEntity {
+                tick: 26,
+                entity: 353
+            },
+            TickEntity {
+                tick: 38,
+                entity: 352
+            },
         ]
     );
-    assert_eq!(samples[&TickEntity { tick: 23, entity: 352 }].start_tick, Some(10));
-    assert_eq!(samples[&TickEntity { tick: 25, entity: 352 }].start_tick, Some(24));
-    assert_eq!(samples[&TickEntity { tick: 26, entity: 353 }].start_tick, None);
-    assert_eq!(samples[&TickEntity { tick: 38, entity: 352 }].start_tick, Some(38));
+    assert_eq!(
+        samples[&TickEntity {
+            tick: 23,
+            entity: 352
+        }]
+            .start_tick,
+        Some(10)
+    );
+    assert_eq!(
+        samples[&TickEntity {
+            tick: 25,
+            entity: 352
+        }]
+            .start_tick,
+        Some(24)
+    );
+    assert_eq!(
+        samples[&TickEntity {
+            tick: 26,
+            entity: 353
+        }]
+            .start_tick,
+        None
+    );
+    assert_eq!(
+        samples[&TickEntity {
+            tick: 38,
+            entity: 352
+        }]
+            .start_tick,
+        Some(38)
+    );
 }
 
 #[test]
@@ -99,7 +139,11 @@ fn real_mirage_samples_preserve_ground_fire_identity() {
     // The corresponding grenade_thrown events identify TeSeS's incendiary at 82063
     // and FalleN's Molotov at 82238. Both ground effects coexist at tick 82400.
     assert_eq!(
-        flames[&TickEntity { tick: 82_400, entity: 333 }].incendiary,
+        flames[&TickEntity {
+            tick: 82_400,
+            entity: 333
+        }]
+            .incendiary,
         Some(true)
     );
     for tick in ticks {

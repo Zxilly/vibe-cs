@@ -44,10 +44,20 @@ fn scene_luma(u: f32, v: f32) -> f32 {
     0.1 + 1.4 * wave.clamp(0.0, 1.0)
 }
 
-fn mk_tex(gpu: &GpuContext, w: u32, h: u32, fmt: wgpu::TextureFormat, usage: wgpu::TextureUsages) -> wgpu::Texture {
+fn mk_tex(
+    gpu: &GpuContext,
+    w: u32,
+    h: u32,
+    fmt: wgpu::TextureFormat,
+    usage: wgpu::TextureUsages,
+) -> wgpu::Texture {
     gpu.device.create_texture(&wgpu::TextureDescriptor {
         label: Some("sign-test"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
@@ -75,8 +85,16 @@ fn upload_color(gpu: &GpuContext, tex: &wgpu::Texture, jitter_px: [f32; 2], pan_
     gpu.queue.write_texture(
         tex.as_image_copy(),
         &data,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(RW * 8), rows_per_image: Some(RH) },
-        wgpu::Extent3d { width: RW, height: RH, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(RW * 8),
+            rows_per_image: Some(RH),
+        },
+        wgpu::Extent3d {
+            width: RW,
+            height: RH,
+            depth_or_array_layers: 1,
+        },
     );
 }
 
@@ -91,13 +109,23 @@ fn upload_motion(gpu: &GpuContext, tex: &wgpu::Texture, mv_uv: [f32; 2]) {
     gpu.queue.write_texture(
         tex.as_image_copy(),
         &data,
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(RW * 4), rows_per_image: Some(RH) },
-        wgpu::Extent3d { width: RW, height: RH, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(RW * 4),
+            rows_per_image: Some(RH),
+        },
+        wgpu::Extent3d {
+            width: RW,
+            height: RH,
+            depth_or_array_layers: 1,
+        },
     );
 }
 
 fn read_luma(gpu: &GpuContext, tex: &wgpu::Texture) -> Vec<f32> {
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     let buf = gpu.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("sign-readback"),
         size: u64::from(OW * OH * 8),
@@ -108,15 +136,28 @@ fn read_luma(gpu: &GpuContext, tex: &wgpu::Texture) -> Vec<f32> {
         tex.as_image_copy(),
         wgpu::TexelCopyBufferInfo {
             buffer: &buf,
-            layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(OW * 8), rows_per_image: Some(OH) },
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(OW * 8),
+                rows_per_image: Some(OH),
+            },
         },
-        wgpu::Extent3d { width: OW, height: OH, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: OW,
+            height: OH,
+            depth_or_array_layers: 1,
+        },
     );
     gpu.queue.submit([enc.finish()]);
     buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
     let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
     let bytes = buf.slice(..).get_mapped_range().expect("map").to_vec();
-    bytes.as_chunks::<8>().0.iter().map(|p| f16_to_f32(u16::from_le_bytes([p[2], p[3]]))).collect()
+    bytes
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|p| f16_to_f32(u16::from_le_bytes([p[2], p[3]])))
+        .collect()
 }
 
 fn eval_psnr(got: &[f32], pan_uv: [f32; 2]) -> f32 {
@@ -147,7 +188,13 @@ impl Targets {
     fn new(gpu: &GpuContext) -> Self {
         let ro = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
         let color = mk_tex(gpu, RW, RH, HDR_FORMAT, ro);
-        let depth = mk_tex(gpu, RW, RH, DEPTH_FORMAT, wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT);
+        let depth = mk_tex(
+            gpu,
+            RW,
+            RH,
+            DEPTH_FORMAT,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
         let motion = mk_tex(gpu, RW, RH, wgpu::TextureFormat::Rg16Float, ro);
         let reactive = mk_tex(gpu, RW, RH, wgpu::TextureFormat::R8Unorm, ro);
         let output = mk_tex(
@@ -162,13 +209,18 @@ impl Targets {
         );
         let dv = depth.create_view(&wgpu::TextureViewDescriptor::default());
         let ov_init = output.create_view(&wgpu::TextureViewDescriptor::default());
-        let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let mut enc = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
         drop(enc.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: None,
             color_attachments: &[],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                 view: &dv,
-                depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(0.5), store: wgpu::StoreOp::Store }),
+                depth_ops: Some(wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(0.5),
+                    store: wgpu::StoreOp::Store,
+                }),
                 stencil_ops: None,
             }),
             timestamp_writes: None,
@@ -181,7 +233,10 @@ impl Targets {
                 view: &ov_init,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
@@ -192,10 +247,24 @@ impl Targets {
         gpu.queue.write_texture(
             reactive.as_image_copy(),
             &vec![0u8; (RW * RH) as usize],
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(RW), rows_per_image: Some(RH) },
-            wgpu::Extent3d { width: RW, height: RH, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(RW),
+                rows_per_image: Some(RH),
+            },
+            wgpu::Extent3d {
+                width: RW,
+                height: RH,
+                depth_or_array_layers: 1,
+            },
         );
-        Self { color, depth, motion, reactive, output }
+        Self {
+            color,
+            depth,
+            motion,
+            reactive,
+            output,
+        }
     }
 }
 
@@ -209,23 +278,45 @@ fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
 
     // 1) AMD FSR 3.1.6 sign sweep (fresh context per case so auto-exposure/history are isolated)
     if crate::upscaler_vk::fsr3_available() {
-        let flags = ffx_abi::FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE | ffx_abi::FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
+        let flags = ffx_abi::FFX_UPSCALE_ENABLE_HIGH_DYNAMIC_RANGE
+            | ffx_abi::FFX_UPSCALE_ENABLE_AUTO_EXPOSURE;
         let mut best_static = ("", 0.0f32);
         let mut pos_static = 0.0f32;
-        for (label, js) in [("(+x,+y)", [1.0f32, 1.0]), ("(-x,-y)", [-1.0, -1.0]), ("(-x,+y)", [-1.0, 1.0]), ("(+x,-y)", [1.0, -1.0])] {
+        for (label, js) in [
+            ("(+x,+y)", [1.0f32, 1.0]),
+            ("(-x,-y)", [-1.0, -1.0]),
+            ("(-x,+y)", [-1.0, 1.0]),
+            ("(+x,-y)", [1.0, -1.0]),
+        ] {
             let mut ffx = FfxUpscaler::new(&gpu.device, (RW, RH), (OW, OH), flags).expect("ffx");
             upload_motion(&gpu, &t.motion, [0.0, 0.0]);
             for i in 0..18u32 {
                 let j = jitter_offset(i, 18);
                 upload_color(&gpu, &t.color, j, [0.0, 0.0]);
-                let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-                ffx.dispatch(&gpu.queue, &mut enc, &FfxDispatchInputs {
-                    color: &t.color, depth: &t.depth, motion: &t.motion, reactive: &t.reactive, output: &t.output,
-                    jitter_px: [j[0] * js[0], j[1] * js[1]],
-                    motion_vector_scale: [RW as f32, RH as f32],
-                    render_size: (RW, RH), sharpness: 0.0, frame_time_ms: 16.6, reset: i == 0,
-                    camera_near: 4.0, camera_far: 24_000.0, fov_y_rad: 1.2,
-                }).expect("ffx dispatch");
+                let mut enc = gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                ffx.dispatch(
+                    &gpu.queue,
+                    &mut enc,
+                    &FfxDispatchInputs {
+                        color: &t.color,
+                        depth: &t.depth,
+                        motion: &t.motion,
+                        reactive: &t.reactive,
+                        output: &t.output,
+                        jitter_px: [j[0] * js[0], j[1] * js[1]],
+                        motion_vector_scale: [RW as f32, RH as f32],
+                        render_size: (RW, RH),
+                        sharpness: 0.0,
+                        frame_time_ms: 16.6,
+                        reset: i == 0,
+                        camera_near: 4.0,
+                        camera_far: 24_000.0,
+                        fov_y_rad: 1.2,
+                    },
+                )
+                .expect("ffx dispatch");
                 gpu.queue.submit([enc.finish()]);
             }
             let got = read_luma(&gpu, &t.output);
@@ -239,8 +330,14 @@ fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
                 best_static = (label, psnr);
             }
         }
-        assert_eq!(best_static.0, "(+x,+y)", "FSR 3.1.6 static jitter sign must be (+x,+y); got {best_static:?}");
-        assert!(pos_static > 28.0, "FSR 3.1.6 static PSNR too low: {pos_static:.2}");
+        assert_eq!(
+            best_static.0, "(+x,+y)",
+            "FSR 3.1.6 static jitter sign must be (+x,+y); got {best_static:?}"
+        );
+        assert!(
+            pos_static > 28.0,
+            "FSR 3.1.6 static PSNR too low: {pos_static:.2}"
+        );
 
         // Moving pan: pan_uv increases by delta per frame => prev_uv - cur_uv = +delta_pan
         let dpan = [1.5 / RW as f32, 1.0 / RH as f32];
@@ -258,14 +355,30 @@ fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
                 pan = [dpan[0] * i as f32, dpan[1] * i as f32];
                 let j = jitter_offset(i, 18);
                 upload_color(&gpu, &t.color, j, pan);
-                let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-                ffx.dispatch(&gpu.queue, &mut enc, &FfxDispatchInputs {
-                    color: &t.color, depth: &t.depth, motion: &t.motion, reactive: &t.reactive, output: &t.output,
-                    jitter_px: [j[0] * js[0], j[1] * js[1]],
-                    motion_vector_scale: [RW as f32 * mvs[0], RH as f32 * mvs[1]],
-                    render_size: (RW, RH), sharpness: 0.0, frame_time_ms: 16.6, reset: i == 0,
-                    camera_near: 4.0, camera_far: 24_000.0, fov_y_rad: 1.2,
-                }).expect("ffx move");
+                let mut enc = gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                ffx.dispatch(
+                    &gpu.queue,
+                    &mut enc,
+                    &FfxDispatchInputs {
+                        color: &t.color,
+                        depth: &t.depth,
+                        motion: &t.motion,
+                        reactive: &t.reactive,
+                        output: &t.output,
+                        jitter_px: [j[0] * js[0], j[1] * js[1]],
+                        motion_vector_scale: [RW as f32 * mvs[0], RH as f32 * mvs[1]],
+                        render_size: (RW, RH),
+                        sharpness: 0.0,
+                        frame_time_ms: 16.6,
+                        reset: i == 0,
+                        camera_near: 4.0,
+                        camera_far: 24_000.0,
+                        fov_y_rad: 1.2,
+                    },
+                )
+                .expect("ffx move");
                 gpu.queue.submit([enc.finish()]);
             }
             let psnr = eval_psnr(&read_luma(&gpu, &t.output), pan);
@@ -274,27 +387,55 @@ fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
                 best_moving = (label, psnr);
             }
         }
-        assert_eq!(best_moving.0, "mv=+1 j=+1", "FSR 3.1.6 moving signs must be mv=+1 j=+1; got {best_moving:?}");
+        assert_eq!(
+            best_moving.0, "mv=+1 j=+1",
+            "FSR 3.1.6 moving signs must be mv=+1 j=+1; got {best_moving:?}"
+        );
     }
 
     // 2) NVIDIA DLSS 4 (v310.9.16, Preset K) sign sweep
     if crate::upscaler_vk::dlss_available() {
-        let mut dlss = DlssUpscaler::new(&gpu.device, &gpu.queue, (RW, RH), (OW, OH), FsrMode::Quality, false)
-            .expect("official DLSS 4 context");
+        let mut dlss = DlssUpscaler::new(
+            &gpu.device,
+            &gpu.queue,
+            (RW, RH),
+            (OW, OH),
+            FsrMode::Quality,
+            false,
+        )
+        .expect("official DLSS 4 context");
         eprintln!("[DLSS4] created: {dlss:?}");
         let mut best_static = ("", 0.0f32);
-        for (label, js) in [("(+x,+y)", [1.0f32, 1.0]), ("(-x,-y)", [-1.0, -1.0]), ("(-x,+y)", [-1.0, 1.0]), ("(+x,-y)", [1.0, -1.0])] {
+        for (label, js) in [
+            ("(+x,+y)", [1.0f32, 1.0]),
+            ("(-x,-y)", [-1.0, -1.0]),
+            ("(-x,+y)", [-1.0, 1.0]),
+            ("(+x,-y)", [1.0, -1.0]),
+        ] {
             upload_motion(&gpu, &t.motion, [0.0, 0.0]);
             for i in 0..18u32 {
                 let j = jitter_offset(i, 18);
                 upload_color(&gpu, &t.color, j, [0.0, 0.0]);
-                let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-                dlss.dispatch(&gpu.queue, &mut enc, &DlssDispatchInputs {
-                    color_view: &cv, depth_view: &dv, motion_view: &mv, reactive_view: &rv, output_view: &ov,
-                    jitter_px: [j[0] * js[0], j[1] * js[1]],
-                    motion_vector_scale: [RW as f32, RH as f32],
-                    render_size: (RW, RH), frame_time_ms: 16.6, reset: i == 0,
-                }).expect("dlss dispatch");
+                let mut enc = gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                dlss.dispatch(
+                    &gpu.queue,
+                    &mut enc,
+                    &DlssDispatchInputs {
+                        color_view: &cv,
+                        depth_view: &dv,
+                        motion_view: &mv,
+                        reactive_view: &rv,
+                        output_view: &ov,
+                        jitter_px: [j[0] * js[0], j[1] * js[1]],
+                        motion_vector_scale: [RW as f32, RH as f32],
+                        render_size: (RW, RH),
+                        frame_time_ms: 16.6,
+                        reset: i == 0,
+                    },
+                )
+                .expect("dlss dispatch");
                 gpu.queue.submit([enc.finish()]);
             }
             let psnr = eval_psnr(&read_luma(&gpu, &t.output), [0.0, 0.0]);
@@ -303,8 +444,15 @@ fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
                 best_static = (label, psnr);
             }
         }
-        assert_eq!(best_static.0, "(+x,+y)", "DLSS 4 static jitter sign must be (+x,+y); got {best_static:?}");
-        assert!(best_static.1 > 32.0, "DLSS 4 static PSNR too low: {:.2}", best_static.1);
+        assert_eq!(
+            best_static.0, "(+x,+y)",
+            "DLSS 4 static jitter sign must be (+x,+y); got {best_static:?}"
+        );
+        assert!(
+            best_static.1 > 32.0,
+            "DLSS 4 static PSNR too low: {:.2}",
+            best_static.1
+        );
 
         let dpan = [1.5 / RW as f32, 1.0 / RH as f32];
         let mut best_moving = ("", 0.0f32);
@@ -320,13 +468,26 @@ fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
                 pan = [dpan[0] * i as f32, dpan[1] * i as f32];
                 let j = jitter_offset(i, 18);
                 upload_color(&gpu, &t.color, j, pan);
-                let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-                dlss.dispatch(&gpu.queue, &mut enc, &DlssDispatchInputs {
-                    color_view: &cv, depth_view: &dv, motion_view: &mv, reactive_view: &rv, output_view: &ov,
-                    jitter_px: [j[0] * js[0], j[1] * js[1]],
-                    motion_vector_scale: [RW as f32 * mvs[0], RH as f32 * mvs[1]],
-                    render_size: (RW, RH), frame_time_ms: 16.6, reset: i == 0,
-                }).expect("dlss move");
+                let mut enc = gpu
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+                dlss.dispatch(
+                    &gpu.queue,
+                    &mut enc,
+                    &DlssDispatchInputs {
+                        color_view: &cv,
+                        depth_view: &dv,
+                        motion_view: &mv,
+                        reactive_view: &rv,
+                        output_view: &ov,
+                        jitter_px: [j[0] * js[0], j[1] * js[1]],
+                        motion_vector_scale: [RW as f32 * mvs[0], RH as f32 * mvs[1]],
+                        render_size: (RW, RH),
+                        frame_time_ms: 16.6,
+                        reset: i == 0,
+                    },
+                )
+                .expect("dlss move");
                 gpu.queue.submit([enc.finish()]);
             }
             let psnr = eval_psnr(&read_luma(&gpu, &t.output), pan);
@@ -335,7 +496,14 @@ fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
                 best_moving = (label, psnr);
             }
         }
-        assert_eq!(best_moving.0, "mv=+1 j=+1", "DLSS 4 moving signs must be mv=+1 j=+1; got {best_moving:?}");
-        assert!(best_moving.1 > 32.0, "DLSS 4 moving PSNR too low: {:.2}", best_moving.1);
+        assert_eq!(
+            best_moving.0, "mv=+1 j=+1",
+            "DLSS 4 moving signs must be mv=+1 j=+1; got {best_moving:?}"
+        );
+        assert!(
+            best_moving.1 > 32.0,
+            "DLSS 4 moving PSNR too low: {:.2}",
+            best_moving.1
+        );
     }
 }

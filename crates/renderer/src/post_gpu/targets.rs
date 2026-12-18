@@ -79,14 +79,20 @@ pub(super) struct PostTargets {
     pub(super) bloom_up_bgs: [wgpu::BindGroup; BLOOM_MIP_COUNT - 1],
     /// Cached external-view bind groups (rebuilt only when referenced TextureViews or flags change).
     pub(super) expo_hist_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
-    pub(super) bloom_thresh_bg_cache: [Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>; 2],
+    pub(super) bloom_thresh_bg_cache:
+        [Option<(wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>; 2],
     pub(super) comp_g0_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) comp_g1_bg_cache: [Option<(bool, wgpu::BindGroup)>; 2],
     pub(super) fsr1_easu_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     pub(super) fsr1_rcas_bg_cache: Option<(wgpu::TextureView, wgpu::BindGroup)>,
     #[allow(clippy::type_complexity)]
-    pub(super) fsr3_inputs_bg_cache:
-        Option<(wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::TextureView, wgpu::BindGroup)>,
+    pub(super) fsr3_inputs_bg_cache: Option<(
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::TextureView,
+        wgpu::BindGroup,
+    )>,
     /// FSR 3 render-res motion vectors (`Rg16Float`), allocated lazily when temporal is active.
     pub(super) fsr3_motion: Option<TexturePair>,
     /// FSR 3 render-res reactive mask (`R8Unorm`), allocated lazily when temporal is active.
@@ -106,7 +112,13 @@ impl PostProcessStack {
         self.ensure_targets_internal(render_w, render_h, out_w, out_h);
     }
 
-    pub(super) fn ensure_targets_internal(&mut self, render_w: u32, render_h: u32, out_w: u32, out_h: u32) {
+    pub(super) fn ensure_targets_internal(
+        &mut self,
+        render_w: u32,
+        render_h: u32,
+        out_w: u32,
+        out_h: u32,
+    ) {
         let rw = render_w.max(1);
         let rh = render_h.max(1);
         let ow = out_w.max(1);
@@ -125,8 +137,20 @@ impl PostProcessStack {
             let mw = (rw / div).max(1);
             let mh = (rh / div).max(1);
             BloomMipTargets {
-                image: TexturePair::new(device, &format!("post-bloom-mip-{level}"), mw, mh, HDR_FORMAT),
-                scratch: TexturePair::new(device, &format!("post-bloom-scratch-{level}"), mw, mh, HDR_FORMAT),
+                image: TexturePair::new(
+                    device,
+                    &format!("post-bloom-mip-{level}"),
+                    mw,
+                    mh,
+                    HDR_FORMAT,
+                ),
+                scratch: TexturePair::new(
+                    device,
+                    &format!("post-bloom-scratch-{level}"),
+                    mw,
+                    mh,
+                    HDR_FORMAT,
+                ),
             }
         });
 
@@ -135,10 +159,24 @@ impl PostProcessStack {
                 label: Some("expo-adapt-bg"),
                 layout: &self.expo_adapt_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.expo_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: self.expo_hist_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: self.expo_target_history.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&self.expo_history[src_idx].view) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.expo_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: self.expo_hist_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: self.expo_target_history.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::TextureView(
+                            &self.expo_history[src_idx].view,
+                        ),
+                    },
                 ],
             })
         });
@@ -147,10 +185,22 @@ impl PostProcessStack {
                 label: Some("bloom-down-bg"),
                 layout: &self.bloom_filter_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_down_bufs[idx].as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bloom_mips[idx].image.view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.bloom_down_bufs[idx].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&bloom_mips[idx].image.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                    },
                 ],
             })
         });
@@ -159,10 +209,22 @@ impl PostProcessStack {
                 label: Some("bloom-blur-h-bg"),
                 layout: &self.bloom_filter_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_h_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bloom_mips[level].image.view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.bloom_blur_h_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&bloom_mips[level].image.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                    },
                 ],
             })
         });
@@ -171,10 +233,24 @@ impl PostProcessStack {
                 label: Some("bloom-blur-v-bg"),
                 layout: &self.bloom_filter_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_blur_v_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&bloom_mips[level].scratch.view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.bloom_blur_v_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(
+                            &bloom_mips[level].scratch.view,
+                        ),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&self.fallback_black_hdr.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                    },
                 ],
             })
         });
@@ -189,10 +265,22 @@ impl PostProcessStack {
                 label: Some("bloom-up-bg"),
                 layout: &self.bloom_filter_bgl,
                 entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: self.bloom_up_bufs[level].as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(src_view) },
-                    wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&bloom_mips[level].image.view) },
-                    wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::Sampler(&self.linear_clamp) },
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: self.bloom_up_bufs[level].as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(src_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: wgpu::BindingResource::TextureView(&bloom_mips[level].image.view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::Sampler(&self.linear_clamp),
+                    },
                 ],
             })
         });
@@ -224,7 +312,12 @@ impl PostProcessStack {
     }
 }
 
-pub(super) fn create_init_r32f(device: &wgpu::Device, queue: &wgpu::Queue, label: &str, value: f32) -> TexturePair {
+pub(super) fn create_init_r32f(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    label: &str,
+    value: f32,
+) -> TexturePair {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some(label),
         size: wgpu::Extent3d {

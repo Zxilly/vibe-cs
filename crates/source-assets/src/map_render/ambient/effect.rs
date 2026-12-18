@@ -3,7 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::Serialize;
 
 use super::{
-    AssetSource, Point, glow::{Glow, GlowGraph}, optional_asset,
+    AssetSource, Point,
+    glow::{Glow, GlowGraph},
+    optional_asset,
     vpcf::{
         Color, Range, VectorRange, array, color, control_index, control_scalar, field_number, flag,
         operation, particle_style, read_spawn, read_velocity, renderer_texture, scalar_range,
@@ -221,7 +223,8 @@ impl Effect {
             .enumerate()
             .filter_map(|(index, renderer)| {
                 let keep = if string(renderer, "_class") == Some("C_OP_RenderTrails") {
-                    !flag(renderer, "m_bRefract") && !flag(renderer, "m_bOnlyRenderInEffectsWaterPass")
+                    !flag(renderer, "m_bRefract")
+                        && !flag(renderer, "m_bOnlyRenderInEffectsWaterPass")
                 } else {
                     is_color_pass(renderer) || (!color_only && index == 0)
                 };
@@ -292,7 +295,10 @@ fn is_color_pass(renderer: &Kv3Value) -> bool {
 impl ParticleLayer {
     pub(super) fn trail_textures(&self) -> impl Iterator<Item = &str> {
         self.trail.iter().flat_map(|trail| {
-            self.texture.iter().chain(trail.textures.iter()).map(String::as_str)
+            self.texture
+                .iter()
+                .chain(trail.textures.iter())
+                .map(String::as_str)
         })
     }
 
@@ -395,11 +401,13 @@ impl ParticleLayer {
             sheet: (texture == Some(RAIN_SPLASH_SHEET)
                 && string(renderer, "_class") == Some("C_OP_RenderSprites")
                 && string(renderer, "m_nAnimationType") == Some("ANIMATION_TYPE_FIT_LIFETIME"))
-                .then(|| Some(ParticleSheet {
+            .then(|| {
+                Some(ParticleSheet {
                     animation_rate: field_number(renderer, "m_flAnimationRate")?,
                     center_y: field_number(renderer, "m_flCenterYOffset")?,
-                }))
-                .flatten(),
+                })
+            })
+            .flatten(),
             spawn,
             offset: offset
                 .and_then(|op| vector_range(op, "m_OffsetMin", "m_OffsetMax", Some([0.0; 3]))),

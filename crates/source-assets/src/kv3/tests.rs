@@ -334,9 +334,8 @@ fn rejects_blocks_overlapping_resource_directory() {
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn decodes_real_mirage_physics() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"),
-    );
+    let root =
+        std::path::PathBuf::from(std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"));
     let archive = crate::VpkArchive::open(root.join("game/csgo/maps/de_mirage.vpk")).unwrap();
     let bytes = archive.read("maps/de_mirage/world_physics.vmdl_c").unwrap();
     let value = decode_physics_kv3(&bytes).unwrap();

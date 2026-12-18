@@ -1,8 +1,8 @@
 //! Collision-vs-render floor, nav-walkable, and transform placement audits.
 use std::collections::{BTreeMap, HashMap};
 
-use super::geometry::{Grid, Point, Random, Triangle, dot, normal, percentile, sub};
 use super::super::{AssetSource, Packages, Transform, items, text};
+use super::geometry::{Grid, Point, Random, Triangle, dot, normal, percentile, sub};
 use crate::VpkArchive;
 
 /// Sample upward-facing collision surfaces by area and measure how far the

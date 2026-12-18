@@ -138,11 +138,7 @@ impl SurfaceHwndRegistry {
 
     /// Destroys the Win32 child `HWND` for `viewport_id` AFTER the renderer has detached its surface.
     #[cfg(windows)]
-    pub(crate) fn destroy_surface(
-        &self,
-        window: Option<&tauri::WebviewWindow>,
-        viewport_id: &str,
-    ) {
+    pub(crate) fn destroy_surface(&self, window: Option<&tauri::WebviewWindow>, viewport_id: &str) {
         let removed = self
             .handles
             .lock()

@@ -31,7 +31,12 @@ impl WorldDecalSystem {
                 params.sun_color.z,
                 if self.has_blood_normal { 1.0 } else { 0.0 },
             ],
-            sky_color: [params.sky_color.x, params.sky_color.y, params.sky_color.z, 0.0],
+            sky_color: [
+                params.sky_color.x,
+                params.sky_color.y,
+                params.sky_color.z,
+                0.0,
+            ],
             ground_color: [
                 params.ground_color.x,
                 params.ground_color.y,
@@ -78,9 +83,9 @@ impl WorldDecalSystem {
         self.alpha_bullet_range = append_ring_entries(
             &mut self.cpu_vertices,
             &mut self.cpu_indices,
-            self.bullet_ring
-                .iter()
-                .filter(|e| !is_modulated_bullet_slot(e.decal.slot) && !is_glass_bullet_slot(e.decal.slot)),
+            self.bullet_ring.iter().filter(|e| {
+                !is_modulated_bullet_slot(e.decal.slot) && !is_glass_bullet_slot(e.decal.slot)
+            }),
         );
         self.translucent_bullet_range = append_ring_entries(
             &mut self.cpu_vertices,

@@ -22,7 +22,9 @@ fn readback_layer0(gpu: &GpuContext, shadows: &ShadowSystem) -> Vec<u8> {
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
         mapped_at_creation: false,
     });
-    let mut enc = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+    let mut enc = gpu
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
     enc.copy_texture_to_buffer(
         shadows.smoke_atlas_texture().as_image_copy(),
         wgpu::TexelCopyBufferInfo {
@@ -33,7 +35,11 @@ fn readback_layer0(gpu: &GpuContext, shadows: &ShadowSystem) -> Vec<u8> {
                 rows_per_image: Some(EDGE as u32),
             },
         },
-        wgpu::Extent3d { width: EDGE as u32, height: EDGE as u32, depth_or_array_layers: 1 },
+        wgpu::Extent3d {
+            width: EDGE as u32,
+            height: EDGE as u32,
+            depth_or_array_layers: 1,
+        },
     );
     gpu.queue.submit(Some(enc.finish()));
     buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
@@ -52,15 +58,21 @@ fn gpu_smoke_shadow_projection_matches_cpu_occlusion_contract_with_he_and_tunnel
     let shadow_bgl = create_shadow_sample_bgl(&gpu.device);
     let map_pipelines = MapFullPipelines::new(&gpu, &shadow_bgl);
     let actor_pipelines = ActorPbrPipelines::new(&gpu, &shadow_bgl);
-    let mut shadows =
-        ShadowSystem::new(&gpu, &map_pipelines.material_bgl, &actor_pipelines.material_bgl);
+    let mut shadows = ShadowSystem::new(
+        &gpu,
+        &map_pipelines.material_bgl,
+        &actor_pipelines.material_bgl,
+    );
 
     let sun_dir = Vec3::new(0.35, 1.0, 0.2);
     let runs = build_dense_smoke_sphere_runs(9.0);
     let origin_src = [40.0, -20.0, 200.0];
     let center_w = source_to_world(origin_src);
     // Off-center HE so the 200/240u feather crosses the cloud, plus a fresh bullet tunnel.
-    let blasts = [SmokeBlastHole { position_world: center_w + Vec3::new(150.0, 0.0, 0.0), age_sec: 0.12 }];
+    let blasts = [SmokeBlastHole {
+        position_world: center_w + Vec3::new(150.0, 0.0, 0.0),
+        age_sec: 0.12,
+    }];
     let tunnels = [SmokeBulletTunnel {
         start_world: center_w + Vec3::new(-200.0, 30.0, -60.0),
         end_world: center_w + Vec3::new(200.0, -30.0, 60.0),
@@ -89,8 +101,14 @@ fn gpu_smoke_shadow_projection_matches_cpu_occlusion_contract_with_he_and_tunnel
     let gpu_tile = readback_layer0(&gpu, &shadows);
 
     let weight_sum = |t: &[u8]| t.iter().step_by(2).map(|&b| u32::from(b)).sum::<u32>();
-    assert!(weight_sum(&cpu) < weight_sum(&cpu_solid), "CPU reference must carve the HE cavity");
-    assert!(weight_sum(&gpu_tile) > 0, "GPU projection produced an empty tile");
+    assert!(
+        weight_sum(&cpu) < weight_sum(&cpu_solid),
+        "CPU reference must carve the HE cavity"
+    );
+    assert!(
+        weight_sum(&gpu_tile) > 0,
+        "GPU projection produced an empty tile"
+    );
 
     let mut mismatched = 0usize;
     let mut abs_sum = 0u64;

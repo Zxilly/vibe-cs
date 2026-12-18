@@ -12,7 +12,9 @@ pub(super) const MOTION_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rg16F
 pub(super) const REACTIVE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 /// Builds the pre-pass bind group layout + MRT pipeline.
-pub(super) fn build_pipeline(device: &wgpu::Device) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
+pub(super) fn build_pipeline(
+    device: &wgpu::Device,
+) -> (wgpu::BindGroupLayout, wgpu::RenderPipeline) {
     let fs = wgpu::ShaderStages::FRAGMENT;
     let tex = |binding: u32, sample_type: wgpu::TextureSampleType| wgpu::BindGroupLayoutEntry {
         binding,
@@ -128,12 +130,30 @@ pub(super) fn run_inputs_pass(
             label: Some("fsr3-inputs-bg"),
             layout: bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: v.uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: tv(v.depth) },
-                wgpu::BindGroupEntry { binding: 2, resource: tv(v.reactive_src) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::Sampler(v.sampler) },
-                wgpu::BindGroupEntry { binding: 4, resource: tv(v.smoke_src) },
-                wgpu::BindGroupEntry { binding: 5, resource: tv(v.vm_depth) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: v.uniforms.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: tv(v.depth),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: tv(v.reactive_src),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::Sampler(v.sampler),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: tv(v.smoke_src),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: tv(v.vm_depth),
+                },
             ],
         });
         *cache = Some((
@@ -150,7 +170,10 @@ pub(super) fn run_inputs_pass(
             view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+            ops: wgpu::Operations {
+                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                store: wgpu::StoreOp::Store,
+            },
         })
     };
     let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {

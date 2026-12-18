@@ -13,7 +13,11 @@ pub(super) fn lpv_cell_half_diagonal() -> f32 {
 /// (world-to-volume rotation rows, Source units; the box is `mins * scales .. maxs * scales`).
 #[must_use]
 pub(super) fn probe_local(volume: &NativeProbeVolume, p: [f32; 3]) -> [f32; 3] {
-    let d = [p[0] - volume.origin[0], p[1] - volume.origin[1], p[2] - volume.origin[2]];
+    let d = [
+        p[0] - volume.origin[0],
+        p[1] - volume.origin[1],
+        p[2] - volume.origin[2],
+    ];
     volume.rows.map(|r| r[0] * d[0] + r[1] * d[1] + r[2] * d[2])
 }
 
@@ -39,7 +43,11 @@ pub(super) fn probe_box_distance(volume: &NativeProbeVolume, l: [f32; 3]) -> f32
 /// With `inside != best_inside`, an outside candidate is skipped and an inside one always wins.
 /// lpv:282 `uint(max(0, index))`: no accepted volume falls back to volume 0 (sampled clamped).
 #[must_use]
-pub(super) fn pick_probe_volume(volumes: &[NativeProbeVolume], p: [f32; 3], candidates: &[usize]) -> usize {
+pub(super) fn pick_probe_volume(
+    volumes: &[NativeProbeVolume],
+    p: [f32; 3],
+    candidates: &[usize],
+) -> usize {
     let half_diagonal = lpv_cell_half_diagonal();
     let mut best_metric = 9_999_999.0f32;
     let mut best_priority = -1i32;
@@ -50,7 +58,11 @@ pub(super) fn pick_probe_volume(volumes: &[NativeProbeVolume], p: [f32; 3], cand
         let l = probe_local(volume, p);
         let d = probe_box_distance(volume, l);
         let inside = d == 0.0;
-        let metric = if inside { (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt() } else { d };
+        let metric = if inside {
+            (l[0] * l[0] + l[1] * l[1] + l[2] * l[2]).sqrt()
+        } else {
+            d
+        };
         if inside == best_inside {
             if inside && volume.priority != best_priority {
                 if volume.priority < best_priority {
@@ -79,7 +91,11 @@ pub(super) fn pick_probe_volume(volumes: &[NativeProbeVolume], p: [f32; 3], cand
 /// original order and indices) leaves every pick unchanged. Mirrors the per-slot candidate list
 /// `LightProbeVolumeData_t._m0[slot]` the engine uploads.
 #[must_use]
-pub(super) fn probe_volume_candidates(volumes: &[NativeProbeVolume], centre: [f32; 3], half_extent: f32) -> Vec<usize> {
+pub(super) fn probe_volume_candidates(
+    volumes: &[NativeProbeVolume],
+    centre: [f32; 3],
+    half_extent: f32,
+) -> Vec<usize> {
     let half_diagonal = lpv_cell_half_diagonal();
     let mut out = Vec::new();
     for (index, volume) in volumes.iter().enumerate() {
@@ -90,7 +106,8 @@ pub(super) fn probe_volume_candidates(volumes: &[NativeProbeVolume], centre: [f3
             let r = half_extent * (row[0].abs() + row[1].abs() + row[2].abs());
             let lo = volume.mins[axis] * volume.scales[axis];
             let hi = volume.maxs[axis] * volume.scales[axis];
-            let gap = (lo.min(hi) - (centre_l + r)).max(0.0) + ((centre_l - r) - lo.max(hi)).max(0.0);
+            let gap =
+                (lo.min(hi) - (centre_l + r)).max(0.0) + ((centre_l - r) - lo.max(hi)).max(0.0);
             gap_sq += gap * gap;
         }
         if gap_sq.sqrt() <= half_diagonal {

@@ -426,8 +426,14 @@ mod tests {
             g_min = g_min.min(pair[1]);
             g_max = g_max.max(pair[1]);
         }
-        assert!(r_max - r_min > 80, "R channel spread too narrow: {r_min}..={r_max}");
-        assert!(g_max - g_min > 80, "G channel spread too narrow: {g_min}..={g_max}");
+        assert!(
+            r_max - r_min > 80,
+            "R channel spread too narrow: {r_min}..={r_max}"
+        );
+        assert!(
+            g_max - g_min > 80,
+            "G channel spread too narrow: {g_min}..={g_max}"
+        );
 
         // Tileable boundary check: average step across wrap boundary matches interior step.
         let mut seam_diff = 0_u64;
@@ -461,7 +467,10 @@ mod tests {
             / f64::from(u32::try_from(a.data.len()).unwrap());
         assert_eq!(min, 0);
         assert_eq!(max, 255);
-        assert!((mean - 127.5).abs() < 2.0, "expected uniform mean ~127.5, got {mean}");
+        assert!(
+            (mean - 127.5).abs() < 2.0,
+            "expected uniform mean ~127.5, got {mean}"
+        );
 
         // Blue noise suppresses low-frequency clumping: 4x4 block averages stay close to 127.5
         // and neighboring pixels are strongly anti-correlated (mean |a - b| > 85.3 white-noise baseline).

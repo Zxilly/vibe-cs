@@ -14,9 +14,7 @@ use crate::{
 
 use super::{
     MapFullPipelines, MapMaterialUniforms,
-    material_features::{
-        apply_blend_modes, apply_surface_and_water_features, resolve_draw_bucket,
-    },
+    material_features::{apply_blend_modes, apply_surface_and_water_features, resolve_draw_bucket},
 };
 
 pub(super) struct MaterialUploadState {
@@ -155,23 +153,54 @@ impl GpuMapMaterialExtended {
         let blend_kind: u32 = 0;
         let detail_mode: u32 = 0;
 
-        if mat.unlit { flags0 |= 1; }
-        if batch.has_lightmap && !is_sky { flags0 |= 2; }
-        if batch.has_vertex_light { flags0 |= 32; }
-        if mat.is_water || mat.water.is_some() { flags0 |= 64; }
-        if mat.glass.is_some() { flags0 |= 256; }
-        if mat.alpha == NativeAlphaMode::Cutout { flags0 |= 512; }
-        if is_mod2x { flags0 |= 1024; }
-        if is_multiply { flags0 |= 2048; }
-        if is_sky { flags0 |= 4096; }
-        if is_dynamic_prop { flags0 |= 8192; }
-        if mat.dont_flip_backface_normals { flags0 |= 536_870_912; }
-        if mat.alpha == NativeAlphaMode::Additive { flags1 |= 524_288; }
-        if super::material_features::has_pixel_probes(mat, batch.has_lightmap, batch.has_vertex_light) {
+        if mat.unlit {
+            flags0 |= 1;
+        }
+        if batch.has_lightmap && !is_sky {
+            flags0 |= 2;
+        }
+        if batch.has_vertex_light {
+            flags0 |= 32;
+        }
+        if mat.is_water || mat.water.is_some() {
+            flags0 |= 64;
+        }
+        if mat.glass.is_some() {
+            flags0 |= 256;
+        }
+        if mat.alpha == NativeAlphaMode::Cutout {
+            flags0 |= 512;
+        }
+        if is_mod2x {
+            flags0 |= 1024;
+        }
+        if is_multiply {
+            flags0 |= 2048;
+        }
+        if is_sky {
+            flags0 |= 4096;
+        }
+        if is_dynamic_prop {
+            flags0 |= 8192;
+        }
+        if mat.dont_flip_backface_normals {
+            flags0 |= 536_870_912;
+        }
+        if mat.alpha == NativeAlphaMode::Additive {
+            flags1 |= 524_288;
+        }
+        if super::material_features::has_pixel_probes(
+            mat,
+            batch.has_lightmap,
+            batch.has_vertex_light,
+        ) {
             flags1 |= super::material_features::FLAG1_PIXEL_PROBES;
         }
 
-        if matches!(mat.shader.as_str(), "csgo_lightmappedgeneric" | "csgo_vertexlitgeneric") {
+        if matches!(
+            mat.shader.as_str(),
+            "csgo_lightmappedgeneric" | "csgo_vertexlitgeneric"
+        ) {
             flags1 |= 1 << 26;
             if mat.specular[0] {
                 flags1 |= 1 << 27;
@@ -186,7 +215,10 @@ impl GpuMapMaterialExtended {
         u.model = model.to_cols_array_2d();
         u.alpha_params = [
             mat.alpha_cutoff,
-            if matches!(mat.alpha, NativeAlphaMode::Blend | NativeAlphaMode::Additive) {
+            if matches!(
+                mat.alpha,
+                NativeAlphaMode::Blend | NativeAlphaMode::Additive
+            ) {
                 mat.opacity
             } else {
                 1.0
@@ -196,8 +228,16 @@ impl GpuMapMaterialExtended {
         ];
         u.pbr_params = [mat.metalness, mat.reflectance, mat.model_tint_amount, 0.0];
         u.uv_xform = [
-            if mat.uv_scale[0] == 0.0 { 1.0 } else { mat.uv_scale[0] },
-            if mat.uv_scale[1] == 0.0 { 1.0 } else { mat.uv_scale[1] },
+            if mat.uv_scale[0] == 0.0 {
+                1.0
+            } else {
+                mat.uv_scale[0]
+            },
+            if mat.uv_scale[1] == 0.0 {
+                1.0
+            } else {
+                mat.uv_scale[1]
+            },
             mat.uv_offset[0],
             mat.uv_offset[1],
         ];
@@ -210,10 +250,18 @@ impl GpuMapMaterialExtended {
         let id_r0 = [1.0, 0.0, 0.0, 0.0];
         let id_r1 = [0.0, 1.0, 0.0, 0.0];
         let id_r2 = [0.0, 0.0, 1.0, 0.0];
-        u.tinted_m0_r0 = id_r0; u.tinted_m0_r1 = id_r1; u.tinted_m0_r2 = id_r2;
-        u.tinted_m1_r0 = id_r0; u.tinted_m1_r1 = id_r1; u.tinted_m1_r2 = id_r2;
-        u.tinted_m2_r0 = id_r0; u.tinted_m2_r1 = id_r1; u.tinted_m2_r2 = id_r2;
-        u.correct_rows = [id_r0, id_r1, id_r2, id_r0, id_r1, id_r2, id_r0, id_r1, id_r2];
+        u.tinted_m0_r0 = id_r0;
+        u.tinted_m0_r1 = id_r1;
+        u.tinted_m0_r2 = id_r2;
+        u.tinted_m1_r0 = id_r0;
+        u.tinted_m1_r1 = id_r1;
+        u.tinted_m1_r2 = id_r2;
+        u.tinted_m2_r0 = id_r0;
+        u.tinted_m2_r1 = id_r1;
+        u.tinted_m2_r2 = id_r2;
+        u.correct_rows = [
+            id_r0, id_r1, id_r2, id_r0, id_r1, id_r2, id_r0, id_r1, id_r2,
+        ];
         u.env_ao_levels = [[0.0, 1.0, 1.0, 0.0]; 3];
         u.env_ao_blend = [0.0, 1.0, 0.0, 1.0];
         if !mat.environment_ao.is_empty() {
@@ -232,12 +280,18 @@ impl GpuMapMaterialExtended {
         u.hmeta0 = [1.0, 0.0, 0.0, 0.0];
         u.hmeta1 = [1.0, 0.0, 0.0, 0.0];
         u.hmeta2 = [1.0, 0.0, 0.0, 0.0];
-        u.l0_u = [1.0, 0.0, 0.0, 1.0]; u.l0_v = [0.0, 1.0, 0.0, 0.0];
-        u.l1_u = [1.0, 0.0, 0.0, 1.0]; u.l1_v = [0.0, 1.0, 0.0, 0.0];
-        u.l2_u = [1.0, 0.0, 0.0, 1.0]; u.l2_v = [0.0, 1.0, 0.0, 0.0];
-        u.n0_u = [1.0, 0.0, 0.0, 1.0]; u.n0_v = [0.0, 1.0, 0.0, 0.0];
-        u.n1_u = [1.0, 0.0, 0.0, 1.0]; u.n1_v = [0.0, 1.0, 0.0, 0.0];
-        u.n2_u = [1.0, 0.0, 0.0, 1.0]; u.n2_v = [0.0, 1.0, 0.0, 0.0];
+        u.l0_u = [1.0, 0.0, 0.0, 1.0];
+        u.l0_v = [0.0, 1.0, 0.0, 0.0];
+        u.l1_u = [1.0, 0.0, 0.0, 1.0];
+        u.l1_v = [0.0, 1.0, 0.0, 0.0];
+        u.l2_u = [1.0, 0.0, 0.0, 1.0];
+        u.l2_v = [0.0, 1.0, 0.0, 0.0];
+        u.n0_u = [1.0, 0.0, 0.0, 1.0];
+        u.n0_v = [0.0, 1.0, 0.0, 0.0];
+        u.n1_u = [1.0, 0.0, 0.0, 1.0];
+        u.n1_v = [0.0, 1.0, 0.0, 0.0];
+        u.n2_u = [1.0, 0.0, 0.0, 1.0];
+        u.n2_v = [0.0, 1.0, 0.0, 0.0];
 
         // Animation
         if let Some(anim) = mat.animation {
@@ -289,26 +343,52 @@ impl GpuMapMaterialExtended {
             flags0 |= 1_048_576;
         }
         let mut state = MaterialUploadState {
-            u, flags0, flags1, blend_kind, detail_mode,
-            tex_base, tex_layer1, tex_layer2, tex_height0, tex_height1, tex_height2,
-            tex_normal0, tex_normal1, tex_normal2, tex_ao0, tex_ao1, tex_ao2,
-            tex_aux, tex_foliage_vol, tex_overlay, tex_detail_normal, tex_detail_color,
-            tex_metalness, tex_self_illum, tex_wet_waves,
+            u,
+            flags0,
+            flags1,
+            blend_kind,
+            detail_mode,
+            tex_base,
+            tex_layer1,
+            tex_layer2,
+            tex_height0,
+            tex_height1,
+            tex_height2,
+            tex_normal0,
+            tex_normal1,
+            tex_normal2,
+            tex_ao0,
+            tex_ao1,
+            tex_ao2,
+            tex_aux,
+            tex_foliage_vol,
+            tex_overlay,
+            tex_detail_normal,
+            tex_detail_color,
+            tex_metalness,
+            tex_self_illum,
+            tex_wet_waves,
         };
 
         apply_blend_modes(mat, &mut state, &mut get_tex);
 
         // `n*_v.w = 1.0` when normal carries roughness in `.b` (non-BC5), `0.0` for 2-ch BC5.
         let has_rough = |idx: usize| -> f32 {
-            f32::from(u8::from(scene.textures.get(idx).is_some_and(|t| t.encoding != vibe_cs_source_assets::Encoding::Bc5)))
+            f32::from(u8::from(scene.textures.get(idx).is_some_and(|t| {
+                t.encoding != vibe_cs_source_assets::Encoding::Bc5
+            })))
         };
-        if let Some((ni, uv, set)) = mat.normal0 && let Some(v) = get_tex(ni, false) {
+        if let Some((ni, uv, set)) = mat.normal0
+            && let Some(v) = get_tex(ni, false)
+        {
             state.tex_normal0 = v;
             state.u.n0_u = [uv[0], uv[1], uv[2], f32::from(set)];
             state.u.n0_v = [uv[3], uv[4], uv[5], has_rough(ni)];
             state.flags0 |= 4;
         }
-        if let Some(ni) = mat.normal1 && let Some(v) = get_tex(ni, false) {
+        if let Some(ni) = mat.normal1
+            && let Some(v) = get_tex(ni, false)
+        {
             state.tex_normal1 = v;
             if let Some((uv, set)) = mat.normal1_uv {
                 state.u.n1_u = [uv[0], uv[1], uv[2], f32::from(set)];
@@ -318,7 +398,9 @@ impl GpuMapMaterialExtended {
             }
             state.flags0 |= 8;
         }
-        if let Some((ni, uv, set)) = mat.normal2 && let Some(v) = get_tex(ni, false) {
+        if let Some((ni, uv, set)) = mat.normal2
+            && let Some(v) = get_tex(ni, false)
+        {
             state.tex_normal2 = v;
             state.u.n2_u = [uv[0], uv[1], uv[2], f32::from(set)];
             state.u.n2_v = [uv[3], uv[4], uv[5], has_rough(ni)];
@@ -352,7 +434,12 @@ impl GpuMapMaterialExtended {
 
         apply_surface_and_water_features(mat, &mut state, &mut get_tex, &mut get_vol);
 
-        state.u.flags = [state.flags0, state.flags1, state.blend_kind, state.detail_mode];
+        state.u.flags = [
+            state.flags0,
+            state.flags1,
+            state.blend_kind,
+            state.detail_mode,
+        ];
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("map-mat-ext-ubo"),
             contents: bytemuck::bytes_of(&state.u),
@@ -362,31 +449,99 @@ impl GpuMapMaterialExtended {
             label: Some("map-mat-ext-bg"),
             layout: &pipelines.material_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&state.tex_base) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&state.tex_layer1) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&state.tex_layer2) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&state.tex_height0) },
-                wgpu::BindGroupEntry { binding: 5, resource: wgpu::BindingResource::TextureView(&state.tex_height1) },
-                wgpu::BindGroupEntry { binding: 6, resource: wgpu::BindingResource::TextureView(&state.tex_height2) },
-                wgpu::BindGroupEntry { binding: 7, resource: wgpu::BindingResource::TextureView(&state.tex_normal0) },
-                wgpu::BindGroupEntry { binding: 8, resource: wgpu::BindingResource::TextureView(&state.tex_normal1) },
-                wgpu::BindGroupEntry { binding: 9, resource: wgpu::BindingResource::TextureView(&state.tex_normal2) },
-                wgpu::BindGroupEntry { binding: 10, resource: wgpu::BindingResource::TextureView(&state.tex_ao0) },
-                wgpu::BindGroupEntry { binding: 11, resource: wgpu::BindingResource::TextureView(&state.tex_ao1) },
-                wgpu::BindGroupEntry { binding: 12, resource: wgpu::BindingResource::TextureView(&state.tex_ao2) },
-                wgpu::BindGroupEntry { binding: 13, resource: wgpu::BindingResource::TextureView(&state.tex_aux) },
-                wgpu::BindGroupEntry { binding: 14, resource: wgpu::BindingResource::TextureView(&state.tex_foliage_vol) },
-                wgpu::BindGroupEntry { binding: 15, resource: wgpu::BindingResource::TextureView(&state.tex_overlay) },
-                wgpu::BindGroupEntry { binding: 16, resource: wgpu::BindingResource::TextureView(&state.tex_detail_normal) },
-                wgpu::BindGroupEntry { binding: 17, resource: wgpu::BindingResource::TextureView(&state.tex_detail_color) },
-                wgpu::BindGroupEntry { binding: 18, resource: wgpu::BindingResource::TextureView(&state.tex_metalness) },
-                wgpu::BindGroupEntry { binding: 19, resource: wgpu::BindingResource::TextureView(&state.tex_self_illum) },
-                wgpu::BindGroupEntry { binding: 20, resource: wgpu::BindingResource::TextureView(&state.tex_wet_waves) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_base),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_layer1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_layer2),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_height0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_height1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_height2),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_normal0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 8,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_normal1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 9,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_normal2),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 10,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_ao0),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 11,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_ao1),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 12,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_ao2),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 13,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_aux),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 14,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_foliage_vol),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 15,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_overlay),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 16,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_detail_normal),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 17,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_detail_color),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 18,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_metalness),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 19,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_self_illum),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 20,
+                    resource: wgpu::BindingResource::TextureView(&state.tex_wet_waves),
+                },
             ],
         });
         let bucket = resolve_draw_bucket(mat);
-        Self { bucket, uniform_buf, bind_group, uniforms: state.u }
+        Self {
+            bucket,
+            uniform_buf,
+            bind_group,
+            uniforms: state.u,
+        }
     }
 
     /// Updates dynamic distance-fade opacity (from [`MapVisibilityCuller`]) via a 4-byte partial write.
@@ -411,7 +566,11 @@ fn upload_foliage_volume_3d(
     }
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("foliage-wind-volume-3d"),
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
+        size: wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: d,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
@@ -428,7 +587,11 @@ fn upload_foliage_volume_3d(
             bytes_per_row: Some(w * 4),
             rows_per_image: Some(h),
         },
-        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: d },
+        wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: d,
+        },
     );
     Some(tex.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D3),
@@ -439,7 +602,11 @@ fn upload_foliage_volume_3d(
 fn create_fallback_volume_3d(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("foliage-fallback-vol-3d"),
-        size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        size: wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D3,
@@ -451,8 +618,16 @@ fn create_fallback_volume_3d(device: &wgpu::Device, queue: &wgpu::Queue) -> wgpu
     queue.write_texture(
         tex.as_image_copy(),
         &[128u8, 128, 128, 255],
-        wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(4), rows_per_image: Some(1) },
-        wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(4),
+            rows_per_image: Some(1),
+        },
+        wgpu::Extent3d {
+            width: 1,
+            height: 1,
+            depth_or_array_layers: 1,
+        },
     );
     tex.create_view(&wgpu::TextureViewDescriptor {
         dimension: Some(wgpu::TextureViewDimension::D3),

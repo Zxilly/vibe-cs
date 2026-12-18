@@ -47,7 +47,10 @@ pub struct LightClusterGrid {
 
 impl Default for LightClusterGrid {
     fn default() -> Self {
-        Self { cells: vec![[EMPTY_WORD; 4]; CLUSTER_COUNT], counts: vec![0; CLUSTER_COUNT] }
+        Self {
+            cells: vec![[EMPTY_WORD; 4]; CLUSTER_COUNT],
+            counts: vec![0; CLUSTER_COUNT],
+        }
     }
 }
 
@@ -106,8 +109,14 @@ impl LightClusterGrid {
         } else if hi.x < -1.0 || lo.x > 1.0 || hi.y < -1.0 || lo.y > 1.0 {
             return;
         }
-        let (x0, x1) = (tile(lo.x - EDGE_PAD, CLUSTER_X), tile(hi.x + EDGE_PAD, CLUSTER_X));
-        let (y0, y1) = (tile(lo.y - EDGE_PAD, CLUSTER_Y), tile(hi.y + EDGE_PAD, CLUSTER_Y));
+        let (x0, x1) = (
+            tile(lo.x - EDGE_PAD, CLUSTER_X),
+            tile(hi.x + EDGE_PAD, CLUSTER_X),
+        );
+        let (y0, y1) = (
+            tile(lo.y - EDGE_PAD, CLUSTER_Y),
+            tile(hi.y + EDGE_PAD, CLUSTER_Y),
+        );
         for z in z0..=z1 {
             for y in y0..=y1 {
                 for x in x0..=x1 {
@@ -127,8 +136,7 @@ impl LightClusterGrid {
 }
 
 /// Official CS2 `compute_tile_cullbits.cs` WGSL (`core/shaders_vulkan_dir.vpk` CRC `0xb69043b5`).
-pub const COMPUTE_TILE_CULLBITS_WGSL: &str =
-    include_str!("../shaders/compute_tile_cullbits.wgsl");
+pub const COMPUTE_TILE_CULLBITS_WGSL: &str = include_str!("../shaders/compute_tile_cullbits.wgsl");
 
 /// Official CS2 `compute_depthbin_cullbits.cs` WGSL (`core/shaders_vulkan_dir.vpk` CRC `0x99275a4a`).
 pub const COMPUTE_DEPTHBIN_CULLBITS_WGSL: &str =
@@ -310,10 +318,22 @@ impl GpuLightCullBits {
             label: Some("tile-cull-bg"),
             layout: &self.tile_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: ubo.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: cull_items.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: cull_planes.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: out_bits.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubo.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: cull_items.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: cull_planes.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: out_bits.as_entire_binding(),
+                },
             ],
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -351,9 +371,18 @@ impl GpuLightCullBits {
             label: Some("depthbin-cull-bg"),
             layout: &self.depthbin_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: ubo.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: cull_items.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: out_bits.as_entire_binding() },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: ubo.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: cull_items.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: out_bits.as_entire_binding(),
+                },
             ],
         });
         let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -413,16 +442,20 @@ mod gpu_cullbits_tests {
             [0.0_f32, 1.0, 1.0, 0.0],
             [0.0_f32, -1.0, 0.0, 0.0],
         ];
-        let items_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("test-cull-items"),
-            contents: bytemuck::cast_slice(&items),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let planes_buf = gpu.device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("test-cull-planes"),
-            contents: bytemuck::cast_slice(&planes),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
+        let items_buf = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("test-cull-items"),
+                contents: bytemuck::cast_slice(&items),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let planes_buf = gpu
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("test-cull-planes"),
+                contents: bytemuck::cast_slice(&planes),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
 
         let mk_buf = |label, bytes, usage| {
             gpu.device.create_buffer(&wgpu::BufferDescriptor {
@@ -441,7 +474,12 @@ mod gpu_cullbits_tests {
         let depth_read = mk_buf("test-depth-read", depth_bytes, read_dst);
 
         let cat = [
-            CullCategoryGpu { out_base_word: 0, words_per_entry: 1, item_start: 0, item_end: 2 },
+            CullCategoryGpu {
+                out_base_word: 0,
+                words_per_entry: 1,
+                item_start: 0,
+                item_end: 2,
+            },
             CullCategoryGpu::default(),
             CullCategoryGpu::default(),
         ];
@@ -463,9 +501,26 @@ mod gpu_cullbits_tests {
             categories: cat,
         };
 
-        let mut encoder = gpu.device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
-        cull.encode_tile_cull(&gpu.device, &mut encoder, &tile_params, &items_buf, &planes_buf, &tile_out, 1);
-        cull.encode_depthbin_cull(&gpu.device, &mut encoder, &depth_params, &items_buf, &depth_out, 1);
+        let mut encoder = gpu
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        cull.encode_tile_cull(
+            &gpu.device,
+            &mut encoder,
+            &tile_params,
+            &items_buf,
+            &planes_buf,
+            &tile_out,
+            1,
+        );
+        cull.encode_depthbin_cull(
+            &gpu.device,
+            &mut encoder,
+            &depth_params,
+            &items_buf,
+            &depth_out,
+            1,
+        );
         encoder.copy_buffer_to_buffer(&tile_out, 0, &tile_read, 0, tile_bytes as u64);
         encoder.copy_buffer_to_buffer(&depth_out, 0, &depth_read, 0, depth_bytes as u64);
         gpu.queue.submit(Some(encoder.finish()));
@@ -473,7 +528,9 @@ mod gpu_cullbits_tests {
         let read_u32 = |buf: &wgpu::Buffer| -> Vec<u32> {
             let slice = buf.slice(..);
             let (tx, rx) = std::sync::mpsc::channel();
-            slice.map_async(wgpu::MapMode::Read, move |r| { let _ = tx.send(r); });
+            slice.map_async(wgpu::MapMode::Read, move |r| {
+                let _ = tx.send(r);
+            });
             let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
             rx.recv().expect("map recv").expect("map ok");
             let view = slice.get_mapped_range().expect("mapped range");

@@ -16,7 +16,11 @@ fn overlay_factor(ov: f32, darkness: f32, brightness: f32) -> f32 {
 }
 
 fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 #[test]
@@ -32,7 +36,10 @@ fn overlay_contrast_matches_reference_math() {
     let grey = srgb_to_linear(0.5);
     assert!(grey < 0.22);
     let new = overlay_factor(grey, 0.5, 0.5);
-    assert!(new > grey * (1.0 + 0.5 - 0.5) * 2.0, "new factor {new} must not crush to the raw sample");
+    assert!(
+        new > grey * (1.0 + 0.5 - 0.5) * 2.0,
+        "new factor {new} must not crush to the raw sample"
+    );
     // ovAmt: positive mask strength follows the tint mask, negative inverts it, |m|=0 ignores it.
     assert!((overlay_amount(0.25, 1.0, 1.0, 1.0) - 0.25).abs() < 1e-6);
     assert!((overlay_amount(0.25, -1.0, 1.0, 1.0) - 0.75).abs() < 1e-6);
@@ -48,7 +55,10 @@ fn map_full_overlay_uses_reference_contrast_formula() {
         "return max(vec3<f32>(0.0), vec3<f32>(1.0) + bright_term + dark_term);",
         "hb_overlay_factor(ov_col, mat.mask_border.w, mat.mask_border_tint.w)",
     ] {
-        assert!(MAP_FULL_WGSL.contains(needle), "map_full.wgsl missing `{needle}`");
+        assert!(
+            MAP_FULL_WGSL.contains(needle),
+            "map_full.wgsl missing `{needle}`"
+        );
     }
     assert!(!MAP_FULL_WGSL.contains("ov_col * (1.0 + mat.mask_border_tint.w - mat.mask_border.w)"));
 }

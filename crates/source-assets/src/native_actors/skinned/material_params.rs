@@ -39,11 +39,7 @@ impl TextureRole {
                         .map(|mip| crate::VtexMip {
                             width: mip.width,
                             height: mip.height,
-                            data: mip
-                                .data
-                                .into_iter()
-                                .flat_map(|v| [v, v, v, 255])
-                                .collect(),
+                            data: mip.data.into_iter().flat_map(|v| [v, v, v, 255]).collect(),
                         })
                         .collect();
                     return Ok(native_texture(Encoding::Rgba8, mips));
@@ -51,7 +47,10 @@ impl TextureRole {
                 other => other?,
             },
         };
-        Ok(native_texture(Encoding::of_vtex(chain.encoding), chain.mips))
+        Ok(native_texture(
+            Encoding::of_vtex(chain.encoding),
+            chain.mips,
+        ))
     }
 }
 
@@ -160,10 +159,12 @@ pub(super) fn ironsight_opacity(data: &Kv3Value) -> Result<Option<NativeIronsigh
         };
         let value = f32::from_le_bytes([*a, *b, *c, *d]);
         return match tail {
-            [0x06, 0x15, 0, 0] => {
-                Ok(Some(NativeIronsightOpacity::IronsightPower { exponent: value }))
-            }
-            [0x15, 0] => Ok(Some(NativeIronsightOpacity::IronsightScale { scale: value })),
+            [0x06, 0x15, 0, 0] => Ok(Some(NativeIronsightOpacity::IronsightPower {
+                exponent: value,
+            })),
+            [0x15, 0] => Ok(Some(NativeIronsightOpacity::IronsightScale {
+                scale: value,
+            })),
             _ => Err(model_invalid("unsupported ironsight opacity operation")),
         };
     }
@@ -261,8 +262,22 @@ pub(super) fn resolve_character_extras(
                 params.texture("g_tDiffuseFalloff"),
             )
             && let (Some(mask), Some(diffuse_falloff)) = (
-                load_texture(source, Some(mask), TextureRole::Occlusion, edge, indices, textures)?,
-                load_texture(source, Some(falloff), TextureRole::Colour, edge, indices, textures)?,
+                load_texture(
+                    source,
+                    Some(mask),
+                    TextureRole::Occlusion,
+                    edge,
+                    indices,
+                    textures,
+                )?,
+                load_texture(
+                    source,
+                    Some(falloff),
+                    TextureRole::Colour,
+                    edge,
+                    indices,
+                    textures,
+                )?,
             )
         {
             skin_sss = Some(NativeSkinScattering {
@@ -276,7 +291,14 @@ pub(super) fn resolve_character_extras(
     let hair = shader == "csgo_character" && params.enabled("F_ANISOTROPIC_HAIR");
     // S_ANISOTROPIC_HAIR transmission mask g_tSssMask.x (w10d1b_char_hair_vrf.vfx:468-471).
     let hair_mask = if hair {
-        load_texture(source, params.texture("g_tSssMask"), TextureRole::Occlusion, edge, indices, textures)?
+        load_texture(
+            source,
+            params.texture("g_tSssMask"),
+            TextureRole::Occlusion,
+            edge,
+            indices,
+            textures,
+        )?
     } else {
         None
     };

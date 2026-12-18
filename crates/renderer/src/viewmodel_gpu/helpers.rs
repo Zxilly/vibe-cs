@@ -170,7 +170,10 @@ pub(super) fn map_model_bones(
     out
 }
 
-pub(super) fn compose_skeleton(parents: &[Option<usize>], local: &[NativeBoneTransform]) -> Vec<Mat4> {
+pub(super) fn compose_skeleton(
+    parents: &[Option<usize>],
+    local: &[NativeBoneTransform],
+) -> Vec<Mat4> {
     let mut out = vec![Mat4::IDENTITY; local.len()];
     for i in 0..local.len() {
         let m = motion_to_mat4(local[i]);
@@ -260,8 +263,8 @@ impl ViewmodelPoseBlend {
                     }
                     dst.rotation = q0.slerp(q1, w).to_array();
                     for axis in 0..3 {
-                        dst.translation[axis] =
-                            src.translation[axis] + (dst.translation[axis] - src.translation[axis]) * w;
+                        dst.translation[axis] = src.translation[axis]
+                            + (dst.translation[axis] - src.translation[axis]) * w;
                     }
                     dst.scale = src.scale + (dst.scale - src.scale) * w;
                 }
@@ -286,7 +289,14 @@ pub(super) fn resolve_molotov_wick_eye(
     wpn_world: &[Mat4],
     wpn_root_eye: Mat4,
 ) -> Mat4 {
-    for name in ["wick", "flame", "fire", "molotov_fire", "lighter", "muzzle_flash"] {
+    for name in [
+        "wick",
+        "flame",
+        "fire",
+        "molotov_fire",
+        "lighter",
+        "muzzle_flash",
+    ] {
         if let Some(mat) = wpn.world_attachment_matrix(name, wpn_world, wpn_root_eye) {
             return mat;
         }
@@ -301,7 +311,11 @@ pub(super) fn resolve_molotov_wick_eye(
     Mat4::from_translation(tip_eye)
 }
 
-pub(super) fn create_1x1_rgba(device: &wgpu::Device, queue: &wgpu::Queue, px: [u8; 4]) -> wgpu::TextureView {
+pub(super) fn create_1x1_rgba(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    px: [u8; 4],
+) -> wgpu::TextureView {
     let tex = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("pov-fallback-1x1"),
         size: wgpu::Extent3d {
@@ -359,4 +373,3 @@ pub(super) fn create_copy_texture(
     let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
     (tex, view)
 }
-

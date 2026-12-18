@@ -40,7 +40,12 @@ pub(crate) fn jitter_offset(frame_index: u32, phase_count: u32) -> [f32; 2] {
 /// Implemented as an NDC pre-translation so it is exact for any (RH/LH, perspective/ortho)
 /// projection: `ndc.x += 2 jx / w`, `ndc.y -= 2 jy / h`.
 #[must_use]
-pub(crate) fn jitter_projection(proj: Mat4, jitter: [f32; 2], render_w: u32, render_h: u32) -> Mat4 {
+pub(crate) fn jitter_projection(
+    proj: Mat4,
+    jitter: [f32; 2],
+    render_w: u32,
+    render_h: u32,
+) -> Mat4 {
     let dx = 2.0 * jitter[0] / render_w.max(1) as f32;
     let dy = -2.0 * jitter[1] / render_h.max(1) as f32;
     Mat4::from_translation(Vec3::new(dx, dy, 0.0)) * proj
@@ -66,7 +71,11 @@ pub(crate) fn is_camera_cut(prev: Option<&HistoryKey>, cur: &HistoryKey) -> bool
         || prev.map_generation != cur.map_generation
         || prev.view_tag != cur.view_tag
         || prev.eye.distance(cur.eye) > CUT_EYE_DELTA
-        || prev.forward.normalize_or_zero().dot(cur.forward.normalize_or_zero()) < CUT_MIN_DIR_DOT
+        || prev
+            .forward
+            .normalize_or_zero()
+            .dot(cur.forward.normalize_or_zero())
+            < CUT_MIN_DIR_DOT
 }
 
 /// Per-viewport FSR 3 temporal state (frame index, previous unjittered view-projection, cut key).
@@ -109,7 +118,11 @@ impl TemporalHistory {
             self.frame_index = self.frame_index.wrapping_add(1);
         }
         let unjittered_vp = cam.view_proj;
-        let prev_vp = if reset { unjittered_vp } else { self.prev_unjittered_vp.unwrap_or(unjittered_vp) };
+        let prev_vp = if reset {
+            unjittered_vp
+        } else {
+            self.prev_unjittered_vp.unwrap_or(unjittered_vp)
+        };
         let jitter = jitter_offset(self.frame_index, jitter_phase_count(ratio));
         let unjittered_proj = cam.proj;
         cam.proj = jitter_projection(cam.proj, jitter, viewport_px[0], viewport_px[1]);

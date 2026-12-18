@@ -216,7 +216,10 @@ impl ActorCosmeticsCache {
             let uploaded = GpuCosmeticModel::upload(gpu, pipelines, &native, false);
             self.insert_inner(ck, uploaded);
         }
-        Ok(self.entries.get_mut(&ck).expect("entry present after insert"))
+        Ok(self
+            .entries
+            .get_mut(&ck)
+            .expect("entry present after insert"))
     }
 
     /// Loads (or returns cached) a custom CS2 weapon with skins, 5-slot stickers, StatTrak,
@@ -244,7 +247,10 @@ impl ActorCosmeticsCache {
             let uploaded = GpuCosmeticModel::upload(gpu, pipelines, &native, true);
             self.insert_inner(ck, uploaded);
         }
-        Ok(self.entries.get_mut(&ck).expect("entry present after insert"))
+        Ok(self
+            .entries
+            .get_mut(&ck)
+            .expect("entry present after insert"))
     }
 
     fn touch(&mut self, key: CosmeticKey) {

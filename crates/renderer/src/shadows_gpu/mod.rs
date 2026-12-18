@@ -24,8 +24,8 @@ mod frustum;
 mod local_shadows;
 mod omni_shadows;
 pub use omni_shadows::OmniShadowUniforms;
-mod sampling;
 mod pipelines;
+mod sampling;
 mod smoke_cavities;
 #[cfg(test)]
 mod smoke_projection;
@@ -35,17 +35,17 @@ mod sun_csm;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod tests_local_bias;
+#[cfg(test)]
 mod tests_muzzle;
+#[cfg(test)]
+mod tests_omni;
 #[cfg(test)]
 mod tests_smoke;
 #[cfg(test)]
 mod tests_smoke_gpu;
 #[cfg(test)]
 mod tests_vulkan;
-#[cfg(test)]
-mod tests_local_bias;
-#[cfg(test)]
-mod tests_omni;
 mod types;
 mod uniforms;
 
@@ -68,7 +68,9 @@ use uniforms::{CascadeState, LocalShadowSlotState, SmokeShadowTileSlot};
 /// Shared WGSL shadow uniform definitions and sampling functions (`@group(3)`) for direct
 /// composition into `map.wgsl` and `actor.wgsl` / `actor_pbr.wgsl`.
 pub const SHADOW_SAMPLE_WGSL: &str = concat!(
-    include_str!("../shaders/ao_lights.wgsl"), "\n", include_str!("../shaders/shadow_sample.wgsl")
+    include_str!("../shaders/ao_lights.wgsl"),
+    "\n",
+    include_str!("../shaders/shadow_sample.wgsl")
 );
 
 /// Depth-only caster pipelines WGSL source (`shadow.wgsl`).

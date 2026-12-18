@@ -194,7 +194,10 @@ mod tests {
 
     #[test]
     fn nametag_text_normalises_and_truncates() {
-        assert_eq!(NametagText::new("  Ace_Of_Spades  ").as_str(), "ACE_OF_SPADES");
+        assert_eq!(
+            NametagText::new("  Ace_Of_Spades  ").as_str(),
+            "ACE_OF_SPADES"
+        );
         assert_eq!(NametagText::new("caf\u{e9}").as_str(), "CAF?");
         let long = NametagText::new(&"x".repeat(40));
         assert_eq!(long.as_str().len(), NAMETAG_MAX_CHARS);
@@ -226,6 +229,13 @@ mod tests {
         let b = rasterize_nametag(&NametagText::new("BRAVO"));
         let empty = rasterize_nametag(&NametagText::new(""));
         assert_ne!(a.mips[0].data, b.mips[0].data);
-        assert!(empty.mips[0].data.as_chunks::<4>().0.iter().all(|px| px[0] > 120));
+        assert!(
+            empty.mips[0]
+                .data
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .all(|px| px[0] > 120)
+        );
     }
 }

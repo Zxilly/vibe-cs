@@ -14,9 +14,9 @@ use super::{
 use crate::Kv3Value;
 
 mod brushes;
+mod fade;
 mod installed;
 mod placement;
-mod fade;
 
 struct BrushFixture {
     map: &'static str,

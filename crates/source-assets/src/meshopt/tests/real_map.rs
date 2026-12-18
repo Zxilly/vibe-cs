@@ -217,14 +217,16 @@ fn check_model(bytes: &[u8], name: &str, totals: &mut Totals) {
                 grow(&mut object_total, total[1]);
                 if let Some(stored) = draw_bounds.get(call_index) {
                     totals.draw_calls_with_bounds += 1;
-                    totals.largest_draw_bounds_gap = totals
-                        .largest_draw_bounds_gap
-                        .max(compare(total, bounds(stored), name));
+                    totals.largest_draw_bounds_gap =
+                        totals
+                            .largest_draw_bounds_gap
+                            .max(compare(total, bounds(stored), name));
                 }
             }
-            totals.largest_object_bounds_gap = totals
-                .largest_object_bounds_gap
-                .max(compare(object_total, bounds(object), name));
+            totals.largest_object_bounds_gap =
+                totals
+                    .largest_object_bounds_gap
+                    .max(compare(object_total, bounds(object), name));
         }
         assert!(
             covered.iter().flatten().all(|&used| used),
@@ -236,9 +238,8 @@ fn check_model(bytes: &[u8], name: &str, totals: &mut Totals) {
 #[test]
 #[ignore = "requires VIBE_CS2_INSTALL pointing at a real CS2 installation"]
 fn decodes_every_mesh_buffer_of_the_mirage_models() {
-    let root = std::path::PathBuf::from(
-        std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"),
-    );
+    let root =
+        std::path::PathBuf::from(std::env::var_os("VIBE_CS2_INSTALL").expect("VIBE_CS2_INSTALL"));
     let archive = crate::VpkArchive::open(root.join("game/csgo/maps/de_mirage.vpk")).unwrap();
     let models: Vec<String> = archive
         .entries()

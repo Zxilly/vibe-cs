@@ -26,7 +26,10 @@ fn decompresses_a_zstd_level_to_its_exact_size() {
     assert_eq!(chain.mips[0].data, large);
 
     // Bytes that are not a ZSTD frame are a decompression error, not a panic.
-    let junk = build_resource(&texture_header(16, 16, 1, 1, &mip_extra_with_method(16, 2)), &[0xab; 16]);
+    let junk = build_resource(
+        &texture_header(16, 16, 1, 1, &mip_extra_with_method(16, 2)),
+        &[0xab; 16],
+    );
     assert!(decode_vtex_mip_chain(&junk, 512).is_err());
     // Methods beyond ZSTD are refused.
     let unknown = build_resource(
@@ -47,7 +50,9 @@ fn converts_ycocg_texels_to_rgb() {
 #[test]
 fn decodes_ycocg_dxt5_chains_to_rgba() {
     // Alpha 200 everywhere, colour endpoint 0 pure red (Co 255, Cg 0, scale 0).
-    let block = [200, 200, 0, 0, 0, 0, 0, 0, 0x00, 0xf8, 0x00, 0x00, 0, 0, 0, 0];
+    let block = [
+        200, 200, 0, 0, 0, 0, 0, 0, 0x00, 0xf8, 0x00, 0x00, 0, 0, 0, 0,
+    ];
     let plain = build_resource(&shaped_header([4, 4, 1], 2, 1, 0), &block);
     let plain = decode_vtex_mip_chain(&plain, 512).expect("DXT5 chain");
     assert_eq!(plain.encoding, VtexEncoding::Bc3);
@@ -67,7 +72,11 @@ fn decodes_ycocg_dxt5_chains_to_rgba() {
 fn reports_the_linear_api_flag() {
     let texels = [10, 20, 30, 255].repeat(16);
     let srgb = build_resource(&shaped_header([4, 4, 1], 28, 1, 0), &texels);
-    assert!(!decode_vtex_mip_chain(&srgb, 512).expect("sRGB chain").linear);
+    assert!(
+        !decode_vtex_mip_chain(&srgb, 512)
+            .expect("sRGB chain")
+            .linear
+    );
     let linear = build_resource(&shaped_header([4, 4, 1], 28, 1, 1 << 9), &texels);
     let chain = decode_vtex_mip_chain(&linear, 512).expect("linear chain");
     assert!(chain.linear);

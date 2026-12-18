@@ -311,7 +311,11 @@ impl NativePostVolume {
             return 1.0;
         };
         let outside = (0..3)
-            .map(|axis| (mins[axis] - eye[axis]).max(eye[axis] - maxs[axis]).max(0.0))
+            .map(|axis| {
+                (mins[axis] - eye[axis])
+                    .max(eye[axis] - maxs[axis])
+                    .max(0.0)
+            })
             .map(|d| d * d)
             .sum::<f32>()
             .sqrt();

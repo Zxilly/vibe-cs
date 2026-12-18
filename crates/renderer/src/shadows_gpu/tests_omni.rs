@@ -110,7 +110,9 @@ fn tiled_atlas_layout_keeps_directional_and_omni_tiles_disjoint() {
     }
     assert_eq!(rects.len(), LOCAL_ATLAS_TILE_COUNT);
     for (i, a) in rects.iter().enumerate() {
-        assert!(a[0] >= 0.0 && a[1] >= 0.0 && a[0] + a[2] <= 1.0 + 1e-6 && a[1] + a[3] <= 1.0 + 1e-6);
+        assert!(
+            a[0] >= 0.0 && a[1] >= 0.0 && a[0] + a[2] <= 1.0 + 1e-6 && a[1] + a[3] <= 1.0 + 1e-6
+        );
         for b in &rects[i + 1..] {
             let overlap = a[0] < b[0] + b[2] - 1e-6
                 && b[0] < a[0] + a[2] - 1e-6
@@ -141,10 +143,34 @@ fn omni_uniform_packing_matches_face_tiles_and_slots() {
 fn omni_and_directional_lights_fill_separate_pools() {
     let down = [0.0, 0.0, -1.0];
     let lights = [
-        make_local_light(NativeLocalLightKind::Omni, [0.0, 0.0, 64.0], down, 512.0, None),
-        make_local_light(NativeLocalLightKind::Spot, [32.0, 0.0, 64.0], down, 512.0, None),
-        make_local_light(NativeLocalLightKind::Omni, [64.0, 0.0, 64.0], down, 512.0, None),
-        make_local_light(NativeLocalLightKind::Omni, [96.0, 0.0, 64.0], down, 512.0, None),
+        make_local_light(
+            NativeLocalLightKind::Omni,
+            [0.0, 0.0, 64.0],
+            down,
+            512.0,
+            None,
+        ),
+        make_local_light(
+            NativeLocalLightKind::Spot,
+            [32.0, 0.0, 64.0],
+            down,
+            512.0,
+            None,
+        ),
+        make_local_light(
+            NativeLocalLightKind::Omni,
+            [64.0, 0.0, 64.0],
+            down,
+            512.0,
+            None,
+        ),
+        make_local_light(
+            NativeLocalLightKind::Omni,
+            [96.0, 0.0, 64.0],
+            down,
+            512.0,
+            None,
+        ),
     ];
     let eye = crate::camera::source_to_world([0.0, 0.0, 0.0]);
     let sel = select_local_shadow_lights(&lights, eye, &[]);

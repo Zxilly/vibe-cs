@@ -4,11 +4,7 @@ use vibe_cs_source_assets::{
 
 use crate::camera::{source_dir_to_world, source_to_world};
 
-use super::{
-    GpuLocalLight, LightingUniforms,
-    ibl::IblMeta,
-    lighting::CachedLocalLight,
-};
+use super::{GpuLocalLight, LightingUniforms, ibl::IblMeta, lighting::CachedLocalLight};
 
 pub(super) fn upload_local_lights_and_cookies(
     device: &wgpu::Device,
@@ -20,13 +16,20 @@ pub(super) fn upload_local_lights_and_cookies(
     let mut cached = Vec::with_capacity(lights.len());
 
     for lt in lights {
-        let cookie_layer = if matches!(lt.kind, NativeLocalLightKind::Barn | NativeLocalLightKind::Rect)
-            && let Some(cookie) = &lt.cookie_texture
+        let cookie_layer = if matches!(
+            lt.kind,
+            NativeLocalLightKind::Barn | NativeLocalLightKind::Rect
+        ) && let Some(cookie) = &lt.cookie_texture
             && cookie.width > 0
             && cookie.height > 0
             && cookie.rgba8.len() >= (cookie.width * cookie.height * 4) as usize
         {
-            cookie_layers.push(resample_rgba8_to_square(&cookie.rgba8, cookie.width, cookie.height, COOKIE_EDGE));
+            cookie_layers.push(resample_rgba8_to_square(
+                &cookie.rgba8,
+                cookie.width,
+                cookie.height,
+                COOKIE_EDGE,
+            ));
             cookie_layers.len() as i32
         } else {
             0
@@ -74,7 +77,11 @@ pub(super) fn upload_local_lights_and_cookies(
             0.0
         };
         let far_skirt = if shape.skirt > 0.0 {
-            (1.0 + if barn { (1.0 - shape.skirt) * depth_scale } else { 0.0 }) / shape.skirt
+            (1.0 + if barn {
+                (1.0 - shape.skirt) * depth_scale
+            } else {
+                0.0
+            }) / shape.skirt
         } else {
             0.0
         };
@@ -133,7 +140,12 @@ pub(super) fn upload_local_lights_and_cookies(
             right_half_w: [right_w.x, right_w.y, right_w.z, shape.width * 0.5],
             up_half_h: [up_w.x, up_w.y, up_w.z, shape.height * 0.5],
             proj_seg: [near, shear_x, shear_y, shape.angle_segment_half_length],
-            soft_skirts: [1.0 - shape.soft_x, 1.0 - shape.soft_y, far_skirt, near_skirt],
+            soft_skirts: [
+                1.0 - shape.soft_x,
+                1.0 - shape.soft_y,
+                far_skirt,
+                near_skirt,
+            ],
             cone_rough: [angle_bias, angle_scale, shape.roundness, lt.min_roughness],
             illum_p0,
             illum_p1,
@@ -192,7 +204,11 @@ pub(super) fn upload_local_lights_and_cookies(
                 wgpu::TexelCopyTextureInfo {
                     texture: &cookie_tex,
                     mip_level: 0,
-                    origin: wgpu::Origin3d { x: 0, y: 0, z: layer as u32 },
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: layer as u32,
+                    },
                     aspect: wgpu::TextureAspect::All,
                 },
                 bytes,
@@ -223,9 +239,13 @@ fn resample_rgba8_to_square(src: &[u8], w: u32, h: u32, dst_edge: u32) -> Vec<u8
     }
     let mut out = vec![255u8; (dst_edge * dst_edge * 4) as usize];
     for y in 0..dst_edge {
-        let sy = ((y as f32 + 0.5) * h as f32 / dst_edge as f32).floor().clamp(0.0, (h - 1) as f32) as u32;
+        let sy = ((y as f32 + 0.5) * h as f32 / dst_edge as f32)
+            .floor()
+            .clamp(0.0, (h - 1) as f32) as u32;
         for x in 0..dst_edge {
-            let sx = ((x as f32 + 0.5) * w as f32 / dst_edge as f32).floor().clamp(0.0, (w - 1) as f32) as u32;
+            let sx = ((x as f32 + 0.5) * w as f32 / dst_edge as f32)
+                .floor()
+                .clamp(0.0, (w - 1) as f32) as u32;
             let si = ((sy * w + sx) * 4) as usize;
             let di = ((y * dst_edge + x) * 4) as usize;
             out[di..di + 4].copy_from_slice(&src[si..si + 4]);
@@ -259,25 +279,40 @@ pub(super) fn build_lighting_uniforms(
         [h_end / span, -1.0 / span, h_exp]
     };
 
-    let (grad_fog, grad_h, grad_col) = match fog.gradient.filter(|g| g.enabled && g.max_opacity > 0.0) {
-        Some(g) => {
-            let span = (g.end - g.start).max(1e-3);
-            let h = pack_height(g.height);
-            (
-                [-g.start / span, 1.0 / span, g.max_opacity, g.exponent.max(1e-4)],
-                [h[0], h[1], h[2], world_scale],
-                [g.color[0], g.color[1], g.color[2], world_origin_y],
-            )
-        }
-        None => ([0.0; 4], [0.0, 0.0, 0.0, world_scale], [0.0, 0.0, 0.0, world_origin_y]),
-    };
+    let (grad_fog, grad_h, grad_col) =
+        match fog.gradient.filter(|g| g.enabled && g.max_opacity > 0.0) {
+            Some(g) => {
+                let span = (g.end - g.start).max(1e-3);
+                let h = pack_height(g.height);
+                (
+                    [
+                        -g.start / span,
+                        1.0 / span,
+                        g.max_opacity,
+                        g.exponent.max(1e-4),
+                    ],
+                    [h[0], h[1], h[2], world_scale],
+                    [g.color[0], g.color[1], g.color[2], world_origin_y],
+                )
+            }
+            None => (
+                [0.0; 4],
+                [0.0, 0.0, 0.0, world_scale],
+                [0.0, 0.0, 0.0, world_origin_y],
+            ),
+        };
 
     let (cube_fog, cube_h) = match fog.cubemap.filter(|c| c.enabled && c.max_opacity > 0.0) {
         Some(c) => {
             let span = (c.end - c.start).max(1e-3);
             let h = pack_height(c.height);
             (
-                [-c.start / span, 1.0 / span, c.exponent.max(1e-4), c.max_opacity],
+                [
+                    -c.start / span,
+                    1.0 / span,
+                    c.exponent.max(1e-4),
+                    c.max_opacity,
+                ],
                 [h[0], h[1], h[2], c.lod],
             )
         }
@@ -306,13 +341,21 @@ pub(super) fn build_lighting_uniforms(
     };
 
     let (wet_vec, wet_dir) = match wet_weather {
-        Some(w) => ([w.coverage, w.drying, w.rain, w.ripples], w.direction.to_radians()),
+        Some(w) => (
+            [w.coverage, w.drying, w.rain, w.ripples],
+            w.direction.to_radians(),
+        ),
         None => ([0.0; 4], 0.0),
     };
 
     LightingUniforms {
         ibl_origin_cell: [ibl.origin[0], ibl.origin[1], ibl.origin[2], ibl.cell_size],
-        ibl_grid_meta: [ibl.dims[0] as f32, ibl.dims[1] as f32, ibl.dims[2] as f32, ibl.columns as f32],
+        ibl_grid_meta: [
+            ibl.dims[0] as f32,
+            ibl.dims[1] as f32,
+            ibl.dims[2] as f32,
+            ibl.columns as f32,
+        ],
         ibl_flags: [
             if ibl.has_ibl { 1.0 } else { 0.0 },
             ibl.max_mip,
@@ -324,7 +367,12 @@ pub(super) fn build_lighting_uniforms(
         grad_fog_color: grad_col,
         cube_fog,
         cube_fog_height: cube_h,
-        cube_fog_intensity: [fog_intensity[0], fog_intensity[1], fog_intensity[2], fog_max_lod],
+        cube_fog_intensity: [
+            fog_intensity[0],
+            fog_intensity[1],
+            fog_intensity[2],
+            fog_max_lod,
+        ],
         fog_cube_r0: fog_r0,
         fog_cube_r1: fog_r1,
         fog_cube_r2: fog_r2,
@@ -333,6 +381,11 @@ pub(super) fn build_lighting_uniforms(
         // Zero view-projection => every fragment takes the evaluate-all path until the first
         // `update_local_lights` builds the cluster grid.
         cluster_view_proj: [[0.0; 4]; 4],
-        cluster_params: [super::light_clusters::CLUSTER_NEAR, super::light_clusters::cluster_depth_scale(), 0.0, 0.0],
+        cluster_params: [
+            super::light_clusters::CLUSTER_NEAR,
+            super::light_clusters::cluster_depth_scale(),
+            0.0,
+            0.0,
+        ],
     }
 }

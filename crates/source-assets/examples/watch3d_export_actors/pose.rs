@@ -109,10 +109,7 @@ pub(super) fn translation(m: Mat4) -> [f32; 3] {
 }
 
 /// Composes parent-local bone transforms into world-space matrices.
-pub(super) fn compose_world(
-    parents: &[Option<usize>],
-    local: &[NativeBoneTransform],
-) -> Vec<Mat4> {
+pub(super) fn compose_world(parents: &[Option<usize>], local: &[NativeBoneTransform]) -> Vec<Mat4> {
     let mut world = vec![IDENTITY; parents.len()];
     for i in 0..parents.len() {
         let m = local.get(i).copied().map_or(IDENTITY, motion_to_mat4);
@@ -200,7 +197,10 @@ pub(super) fn bake_agent(model: &NativeSkinnedModel, kit: &NativeAnimationKit) -
                     if weight == 0.0 {
                         continue;
                     }
-                    let mat = palette.get(usize::from(j[lane])).copied().unwrap_or(IDENTITY);
+                    let mat = palette
+                        .get(usize::from(j[lane]))
+                        .copied()
+                        .unwrap_or(IDENTITY);
                     for col in 0..4 {
                         for row in 0..4 {
                             blended[col][row] += mat[col][row] * weight;

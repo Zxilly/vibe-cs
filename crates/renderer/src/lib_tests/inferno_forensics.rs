@@ -15,18 +15,44 @@ fn dump_inferno_lighting_and_height_blend_forensics() {
         return;
     };
     let store = Cs2AssetStore::open(&cs2_root).expect("open CS2 store");
-    let sources = store.map_scene_sources("de_inferno").expect("inferno sources");
+    let sources = store
+        .map_scene_sources("de_inferno")
+        .expect("inferno sources");
     let scene = load_native_map_scene(&sources).expect("load de_inferno");
     let l = &scene.lighting;
-    eprintln!("[FORENSICS] exposure={} params={:?}", l.exposure, l.exposure_params);
+    eprintln!(
+        "[FORENSICS] exposure={} params={:?}",
+        l.exposure, l.exposure_params
+    );
     eprintln!("[FORENSICS] tonemap={:?}", l.tonemap);
-    eprintln!("[FORENSICS] sun_dir={:?} sun_color={:?} lut={}", l.sun_direction, l.sun_color, l.color_correction.is_some());
-    eprintln!("[FORENSICS] backdrop={:?}", scene.backdrop.as_ref().map(|b| format!("{b:?}").chars().take(160).collect::<String>()));
-    eprintln!("[FORENSICS] baked_local_lights={}", l.baked_local_lights.len());
+    eprintln!(
+        "[FORENSICS] sun_dir={:?} sun_color={:?} lut={}",
+        l.sun_direction,
+        l.sun_color,
+        l.color_correction.is_some()
+    );
+    eprintln!(
+        "[FORENSICS] backdrop={:?}",
+        scene
+            .backdrop
+            .as_ref()
+            .map(|b| format!("{b:?}").chars().take(160).collect::<String>())
+    );
+    eprintln!(
+        "[FORENSICS] baked_local_lights={}",
+        l.baked_local_lights.len()
+    );
     for (i, ll) in l.baked_local_lights.iter().enumerate() {
         eprintln!(
             "[FORENSICS] light#{i} kind={:?} pos={:?} color={:?} lumens={:?} range={} shadow={:?} fade={:?} prio={:?}",
-            ll.kind, ll.position, ll.color, ll.lumens, ll.range, ll.baked_shadow_index, ll.distance_fade, ll.priority
+            ll.kind,
+            ll.position,
+            ll.color,
+            ll.lumens,
+            ll.range,
+            ll.baked_shadow_index,
+            ll.distance_fade,
+            ll.priority
         );
     }
 
@@ -41,7 +67,13 @@ fn dump_inferno_lighting_and_height_blend_forensics() {
         }
     }
     for (i, m) in scene.materials.iter().enumerate() {
-        let Some(NativeBlend::Height { new_blending, color_tint, model_tint_amount, layers }) = &m.blend else {
+        let Some(NativeBlend::Height {
+            new_blending,
+            color_tint,
+            model_tint_amount,
+            layers,
+        }) = &m.blend
+        else {
             continue;
         };
         if !used[i] {
@@ -56,8 +88,18 @@ fn dump_inferno_lighting_and_height_blend_forensics() {
             if n_height <= 12 {
                 eprintln!(
                     "[FORENSICS] mat#{i} {} new={} tint={:?} mta={} L{li} tint_mask={:?} correct={:?} tinted={:?} vcm={} model_tint={} under={} overlay={} replace={}",
-                    m.shader, new_blending, color_tint, model_tint_amount, layer.tint_mask, layer.correct, layer.tinted,
-                    layer.vertex_color_mode, layer.model_tint, layer.underlying, layer.color_overlay, layer.color_replace
+                    m.shader,
+                    new_blending,
+                    color_tint,
+                    model_tint_amount,
+                    layer.tint_mask,
+                    layer.correct,
+                    layer.tinted,
+                    layer.vertex_color_mode,
+                    layer.model_tint,
+                    layer.underlying,
+                    layer.color_overlay,
+                    layer.color_replace
                 );
             }
         }
@@ -72,7 +114,11 @@ fn dump_inferno_lighting_and_height_blend_forensics() {
         if !used[i] {
             continue;
         }
-        let (ao1, ov, si) = (m.ao1.is_some(), m.blend_color_overlay.is_some(), m.self_illum.is_some());
+        let (ao1, ov, si) = (
+            m.ao1.is_some(),
+            m.blend_color_overlay.is_some(),
+            m.self_illum.is_some(),
+        );
         ao1_overlay += usize::from(ao1 && ov);
         ao1_self_illum += usize::from(ao1 && si);
         overlay_self_illum += usize::from(ov && si);

@@ -313,7 +313,10 @@ pub(super) fn shaped_header(size: [u16; 3], format: u8, mip_levels: u8, flags: u
 }
 
 /// Serves `resource` and fails the test when asked for a byte past `end`.
-pub(super) fn strict(resource: &[u8], end: usize) -> impl FnOnce(Range<usize>) -> Result<Vec<u8>> + '_ {
+pub(super) fn strict(
+    resource: &[u8],
+    end: usize,
+) -> impl FnOnce(Range<usize>) -> Result<Vec<u8>> + '_ {
     move |range| {
         assert!(range.end <= end, "read {range:?} past the levels kept");
         Ok(resource[range].to_vec())

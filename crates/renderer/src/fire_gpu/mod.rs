@@ -123,7 +123,13 @@ impl GroundFireSystem {
                 }],
             });
         let sheets = vec![
-            GpuSpriteSheet::from_native_with_srgb(gpu, &dummy_bgl, &sprites.fire, true, "fire-main"),
+            GpuSpriteSheet::from_native_with_srgb(
+                gpu,
+                &dummy_bgl,
+                &sprites.fire,
+                true,
+                "fire-main",
+            ),
             GpuSpriteSheet::from_native_with_srgb(
                 gpu,
                 &dummy_bgl,

@@ -8,11 +8,7 @@ use std::{
 
 use rayon::prelude::*;
 
-use super::{
-    MapSceneReport, TextureSource,
-    native::Textures,
-    shading::Slot,
-};
+use super::{MapSceneReport, TextureSource, native::Textures, shading::Slot};
 use crate::{
     MapRender, Result, SkipReason, SkippedMaterial, SourceAssetError, VtexMip, VtexMipChain,
 };

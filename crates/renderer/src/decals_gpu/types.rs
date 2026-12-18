@@ -76,13 +76,7 @@ pub struct CollisionTriangle {
 impl CollisionTriangle {
     /// Constructs a collision triangle from 3 world-space vertices.
     #[must_use]
-    pub fn new(
-        a: Vec3,
-        b: Vec3,
-        c: Vec3,
-        two_sided: bool,
-        material: SurfaceMaterialKind,
-    ) -> Self {
+    pub fn new(a: Vec3, b: Vec3, c: Vec3, two_sided: bool, material: SurfaceMaterialKind) -> Self {
         let normal = (b - a).cross(c - a).normalize_or_zero();
         Self {
             a,

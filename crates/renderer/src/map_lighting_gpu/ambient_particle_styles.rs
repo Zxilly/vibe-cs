@@ -216,9 +216,17 @@ pub(super) struct AmbientParticleProfile {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "shape", rename_all = "lowercase")]
 pub(super) enum VpcfSpawn {
-    Box { bounds: [[f32; 3]; 2] },
-    Sphere { radius: [f32; 2], bias: [f32; 3], hemisphere: [f32; 3] },
-    Ring { radius: [f32; 2] },
+    Box {
+        bounds: [[f32; 3]; 2],
+    },
+    Sphere {
+        radius: [f32; 2],
+        bias: [f32; 3],
+        hemisphere: [f32; 3],
+    },
+    Ring {
+        radius: [f32; 2],
+    },
     Snapshot,
 }
 

@@ -165,8 +165,8 @@ impl GroundFireSystem {
                 let rim_pos = project_to_ground(raw_rim, bvh);
                 let seed = flame_seed(rim_pos, fire_id, (i * 16 + s) as u32);
                 let reach = 60.0;
-                let inward_probe = rim_pos
-                    + Vec3::new(-reach * heading.cos(), 0.0, reach * heading.sin());
+                let inward_probe =
+                    rim_pos + Vec3::new(-reach * heading.cos(), 0.0, reach * heading.sin());
                 let inward_floor_y = project_to_ground(inward_probe, bvh).y;
 
                 // Two overlapping rising trails per second per rim anchor (matching `molotovTrails`).
@@ -186,8 +186,7 @@ impl GroundFireSystem {
                     if t >= 1.0 {
                         continue;
                     }
-                    let seq_idx =
-                        ((rng.next() * seqs.len() as f32) as usize).min(seqs.len() - 1);
+                    let seq_idx = ((rng.next() * seqs.len() as f32) as usize).min(seqs.len() - 1);
                     let radius = lerp(20.0, 30.0, rng.next())
                         * lerp(0.5, 1.0, t / (1.0 + (1.0 / 0.85 - 2.0) * (1.0 - t)));
                     let drift = fire_movement(elapsed, 50.0, 0.0, trail_damping).min(reach);
@@ -195,8 +194,7 @@ impl GroundFireSystem {
                         + (inward_floor_y - rim_pos.y) * (drift / reach);
                     let horizontal = 5.0 + drift + 0.1 * elapsed / FIRE_MOTION_STEP;
                     let distance = horizontal.hypot(rise).max(1.0);
-                    let length =
-                        (1.18 * distance * lerp(0.75, 1.2, rng.next())).clamp(18.0, 80.0);
+                    let length = (1.18 * distance * lerp(0.75, 1.2, rng.next())).clamp(18.0, 80.0);
                     let width = (1.18 * radius).min(length * 0.5);
                     let fade_in = smoothstep(0.0, lerp(0.05, 0.10, rng.next()), t);
                     let fade_out = 1.0 - smoothstep(1.0 - lerp(0.80, 0.90, rng.next()), 1.0, t);

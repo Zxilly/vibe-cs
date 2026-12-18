@@ -127,7 +127,9 @@ pub(super) fn base_texture(surface: &SurfaceMaterial) -> Option<(&str, u32)> {
 
 /// Largest edge each texture is wanted at. A texture that several slots name is
 /// stored once, at the largest.
-pub(super) fn edges<'a>(batches: impl Iterator<Item = &'a MapRenderBatch>) -> BTreeMap<String, u32> {
+pub(super) fn edges<'a>(
+    batches: impl Iterator<Item = &'a MapRenderBatch>,
+) -> BTreeMap<String, u32> {
     let mut edges = BTreeMap::<String, u32>::new();
     for batch in batches {
         let surface = &batch.surface;

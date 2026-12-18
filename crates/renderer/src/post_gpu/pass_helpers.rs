@@ -12,152 +12,158 @@ pub(super) struct PostBindGroupLayouts {
 }
 
 pub(super) fn create_post_bind_group_layouts(device: &wgpu::Device) -> PostBindGroupLayouts {
-        // Bind group layouts
-        let ubo = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Uniform,
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let tex2d = |binding: u32, filterable: bool| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
-            count: None,
-        };
-        let depth_entry = |binding: u32, multisampled: bool| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Depth,
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled,
-            },
-            count: None,
-        };
-        let sampler_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::FRAGMENT,
-            ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-            count: None,
-        };
+    // Bind group layouts
+    let ubo = |binding: u32| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let tex2d = |binding: u32, filterable: bool| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable },
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled: false,
+        },
+        count: None,
+    };
+    let depth_entry = |binding: u32, multisampled: bool| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Depth,
+            view_dimension: wgpu::TextureViewDimension::D2,
+            multisampled,
+        },
+        count: None,
+    };
+    let sampler_entry = |binding: u32| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+        count: None,
+    };
 
-        let sao_est_single_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sao-est-single-bgl"),
-            entries: &[ubo(0), depth_entry(1, false)],
-        });
-        let sao_est_msaa_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sao-est-msaa-bgl"),
-            entries: &[ubo(0), depth_entry(1, true)],
-        });
-        let sao_blur_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("sao-blur-bgl"),
-            entries: &[ubo(0), tex2d(2, false)],
-        });
+    let sao_est_single_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sao-est-single-bgl"),
+        entries: &[ubo(0), depth_entry(1, false)],
+    });
+    let sao_est_msaa_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sao-est-msaa-bgl"),
+        entries: &[ubo(0), depth_entry(1, true)],
+    });
+    let sao_blur_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("sao-blur-bgl"),
+        entries: &[ubo(0), tex2d(2, false)],
+    });
 
-        let color_exposure_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("resolve-bloom-color-exposure-bgl"),
-            entries: &[ubo(0), tex2d(1, true), tex2d(2, true), tex2d(3, false), sampler_entry(4)],
-        });
-        let bloom_filter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("bloom-filter-bgl"),
-            entries: &[ubo(0), tex2d(1, true), tex2d(2, true), sampler_entry(4)],
-        });
-        let storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let expo_hist_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("expo-hist-bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
+    let color_exposure_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("resolve-bloom-color-exposure-bgl"),
+        entries: &[
+            ubo(0),
+            tex2d(1, true),
+            tex2d(2, true),
+            tex2d(3, false),
+            sampler_entry(4),
+        ],
+    });
+    let bloom_filter_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("bloom-filter-bgl"),
+        entries: &[ubo(0), tex2d(1, true), tex2d(2, true), sampler_entry(4)],
+    });
+    let storage = |binding, visibility, read_only| wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Storage { read_only },
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    };
+    let expo_hist_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("expo-hist-bgl"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
                 },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::COMPUTE,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::COMPUTE,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
                 },
-                storage(2, wgpu::ShaderStages::COMPUTE, false),
-            ],
-        });
-        let expo_adapt_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("expo-adapt-bgl"),
-            entries: &[
-                ubo(0),
-                tex2d(3, false),
-                storage(4, wgpu::ShaderStages::FRAGMENT, true),
-                storage(5, wgpu::ShaderStages::FRAGMENT, false),
-            ],
-        });
+                count: None,
+            },
+            storage(2, wgpu::ShaderStages::COMPUTE, false),
+        ],
+    });
+    let expo_adapt_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("expo-adapt-bgl"),
+        entries: &[
+            ubo(0),
+            tex2d(3, false),
+            storage(4, wgpu::ShaderStages::FRAGMENT, true),
+            storage(5, wgpu::ShaderStages::FRAGMENT, false),
+        ],
+    });
 
-        let fsr1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("fsr1-bgl"),
-            entries: &[ubo(0), tex2d(1, false)],
-        });
+    let fsr1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("fsr1-bgl"),
+        entries: &[ubo(0), tex2d(1, false)],
+    });
 
-        let comp_g0_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post-comp-g0-bgl"),
-            entries: &[ubo(0), tex2d(1, true), sampler_entry(2)],
-        });
-        let comp_g1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("post-comp-g1-bgl"),
-            entries: &[
-                ubo(0),
-                tex2d(1, true),
-                tex2d(2, false),
-                wgpu::BindGroupLayoutEntry {
-                    binding: 3,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
-                        multisampled: false,
-                    },
-                    count: None,
+    let comp_g0_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("post-comp-g0-bgl"),
+        entries: &[ubo(0), tex2d(1, true), sampler_entry(2)],
+    });
+    let comp_g1_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("post-comp-g1-bgl"),
+        entries: &[
+            ubo(0),
+            tex2d(1, true),
+            tex2d(2, false),
+            wgpu::BindGroupLayoutEntry {
+                binding: 3,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                    view_dimension: wgpu::TextureViewDimension::D3,
+                    multisampled: false,
                 },
-                sampler_entry(4),
-            ],
-        });
+                count: None,
+            },
+            sampler_entry(4),
+        ],
+    });
 
-        PostBindGroupLayouts {
-            sao_est_single_bgl,
-            sao_est_msaa_bgl,
-            sao_blur_bgl,
-            color_exposure_bgl,
-            bloom_filter_bgl,
-            expo_hist_bgl,
-            expo_adapt_bgl,
-            fsr1_bgl,
-            comp_g0_bgl,
-            comp_g1_bgl,
-        }
+    PostBindGroupLayouts {
+        sao_est_single_bgl,
+        sao_est_msaa_bgl,
+        sao_blur_bgl,
+        color_exposure_bgl,
+        bloom_filter_bgl,
+        expo_hist_bgl,
+        expo_adapt_bgl,
+        fsr1_bgl,
+        comp_g0_bgl,
+        comp_g1_bgl,
+    }
 }
 
 pub(super) fn prepend_depth_helpers(binding: u32, multisampled: bool, body: &str) -> String {

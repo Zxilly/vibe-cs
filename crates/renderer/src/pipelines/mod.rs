@@ -15,9 +15,7 @@ use std::{collections::HashMap, time::Instant};
 use crate::engine::RenderQuality;
 
 use crate::{
-    actor_cosmetics_gpu::ActorPbrPipelines,
-    gpu::GpuContext,
-    map_lighting_gpu::MapFullPipelines,
+    actor_cosmetics_gpu::ActorPbrPipelines, gpu::GpuContext, map_lighting_gpu::MapFullPipelines,
     shadows_gpu::create_shadow_sample_bgl,
 };
 
@@ -86,7 +84,9 @@ impl PipelineSet {
                     || {
                         device.create_shader_module(wgpu::ShaderModuleDescriptor {
                             label: Some("sky-backdrop-shader"),
-                            source: wgpu::ShaderSource::Wgsl(include_str!("../shaders/sky.wgsl").into()),
+                            source: wgpu::ShaderSource::Wgsl(
+                                include_str!("../shaders/sky.wgsl").into(),
+                            ),
                         })
                     },
                     || {
@@ -211,7 +211,10 @@ impl PipelineSet {
             || {
                 rayon::join(
                     || this.actor_pbr.compile_variant_if_missing(gpu, resolved),
-                    || (!this.variants.contains_key(&resolved)).then(|| this.compile_variant(gpu, resolved)),
+                    || {
+                        (!this.variants.contains_key(&resolved))
+                            .then(|| this.compile_variant(gpu, resolved))
+                    },
                 )
             },
         );

@@ -236,7 +236,9 @@ fn pack(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) group
         while (mask != 0u && k < CELL_CAP) {
             let slot = i * 32u + countTrailingZeros(mask);
             let shift = (k % 4u) * 8u;
-            cell[k / 4u] = (cell[k / 4u] & ~(255u << shift)) | (slot << shift);
+            // FXC cannot dynamically address a vector component for writes.
+            let updated = (cell & vec4u(~(255u << shift))) | vec4u(slot << shift);
+            cell = select(cell, updated, vec4u(0u, 1u, 2u, 3u) == vec4u(k / 4u));
             mask &= mask - 1u;
             k++;
         }

@@ -14,6 +14,13 @@ struct AoResult { @location(0) visibility: vec4<f32>, @location(1) depth: f32 };
     return vec4(triangle[i], 0.0, 1.0);
 }
 
+fn sample_cone(m: mat3x4<f32>, direction: vec3<f32>, inv_dist: f32, k: u32) -> f32 {
+    let light = normalize(vec4(normalize(AO_LIGHTS[k]), 0.0) * m);
+    let cosine = dot(light, direction);
+    let coord = vec3(fma(cosine, 0.5, 0.5), inv_dist, AO_ANGLES[k]);
+    return textureSampleLevel(cone, linear_clamp, coord, 0.0).r;
+}
+
 @fragment fn fs_main(@builtin(position) pos: vec4<f32>) -> AoResult {
     let depth = load_depth_texel(vec2<i32>(pos.xy));
     let uv = (pos.xy - camera.viewport.xy) / camera.viewport.zw;
@@ -32,12 +39,15 @@ struct AoResult { @location(0) visibility: vec4<f32>, @location(1) depth: f32 };
             let m = transforms[j];
             let p = vec4(world, 1.0) * m;
             let inv_dist = inverseSqrt(dot(p, p));
-            for (var k = 0u; k < 4u; k++) {
-                let light = normalize(vec4(normalize(AO_LIGHTS[k]), 0.0) * m);
-                let cosine = dot(light, -p * inv_dist);
-                let coord = vec3(fma(cosine, 0.5, 0.5), inv_dist, AO_ANGLES[k]);
-                cones[k] *= textureSampleLevel(cone, linear_clamp, coord, 0.0).r;
-            }
+            // FXC cannot address a vector component dynamically for writes inside
+            // these variable-length loops. Accumulate all four channels together.
+            let direction = -p * inv_dist;
+            cones *= vec4(
+                sample_cone(m, direction, inv_dist, 0u),
+                sample_cone(m, direction, inv_dist, 1u),
+                sample_cone(m, direction, inv_dist, 2u),
+                sample_cone(m, direction, inv_dist, 3u),
+            );
         }
         visibility *= mix(vec4(1.0), cones, fade);
     }

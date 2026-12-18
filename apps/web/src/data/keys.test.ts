@@ -8,6 +8,7 @@ describe('canonical query keys', () => {
     expect(isKeyPrefixOf(detail, qk.projects.changeGroups('project-1'))).toBe(true);
     expect(isKeyPrefixOf(detail, qk.projects.deliveryGate('project-1'))).toBe(true);
     expect(isKeyPrefixOf(detail, qk.projects.editLease('project-1'))).toBe(true);
+    expect(isKeyPrefixOf(detail, qk.projects.exportChains('project-1'))).toBe(true);
   });
 
   it('contains no retired Plan, Montage, or Editor namespace', () => {

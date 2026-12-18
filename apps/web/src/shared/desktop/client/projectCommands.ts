@@ -26,6 +26,7 @@ import type {
   ExportJobRecord,
   MulticamEditResponse,
   NestedSequenceMedia,
+  PendingExportChain,
   Project,
   ProjectCameraPreviewResponse,
   ProjectChangeGroup,
@@ -191,14 +192,41 @@ export const projectCommands = {
     request<AudioAnalysis>(`/media/assets/${encodeURIComponent(assetId)}/audio-analysis${queryString(options ?? DEFAULT_AUDIO_ANALYSIS_OPTIONS)}`),
   alignClipsToBeats: (body: BeatAlignmentRequest) =>
     request<BeatAlignmentDraft>('/media/audio/align-clips', { method: 'POST', body }),
-  executeRecordingPlan: (projectId: string, planId: string) =>
+  executeRecordingPlan: (
+    projectId: string,
+    planId: string,
+    options?: {
+      readonly auto_export?: {
+        readonly expected_revision: number;
+        readonly encoder: string;
+        readonly quality: number;
+        readonly range_start_seconds?: number | null;
+        readonly range_end_seconds?: number | null;
+      };
+    },
+  ) =>
     request<RecordingExecutionResponse>(
       `/projects/${encodeURIComponent(projectId)}/recording-plans/${encodeURIComponent(planId)}/execute`,
       {
         method: 'POST',
-        body: { offline_insecure_acknowledged: true },
+        body: {
+          offline_insecure_acknowledged: true,
+          ...(options?.auto_export === undefined
+            ? {}
+            : { auto_export: { confirm: true, ...options.auto_export } }),
+        },
         timeoutMs: null,
       },
+    ),
+  listProjectExportChains: (projectId: string, signal?: AbortSignal) =>
+    request<PendingExportChain[]>(
+      `/projects/${encodeURIComponent(projectId)}/export-chains`,
+      { signal },
+    ),
+  cancelProjectExportChain: (projectId: string, recordingJobId: string) =>
+    request<PendingExportChain>(
+      `/projects/${encodeURIComponent(projectId)}/export-chains/${encodeURIComponent(recordingJobId)}`,
+      { method: 'DELETE' },
     ),
   getRecordingJob: (id: string, signal?: AbortSignal) =>
     request<RecordingJob>(`/recording/jobs/${encodeURIComponent(id)}`, { signal }),

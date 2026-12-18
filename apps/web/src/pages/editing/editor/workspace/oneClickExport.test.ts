@@ -1,31 +1,30 @@
 import { describe, expect, it } from 'vitest';
 
-import { activityIsActive } from '../../../../data/tasks';
-import type { ActivityItem } from '../../../../shared/desktop/viewModels';
+import type { PendingExportChain } from '../../../../shared/desktop/dto';
 import { RECORDABLE_PROJECT, RECORDED_PROJECT, deliveryGateFor } from '../test/workspaceFixtures';
 import {
-  continuationDecision,
+  activeExportChain,
   deliveryForRange,
+  exportChainsByRecordingJobId,
+  exportDraftFromChain,
   exportReadiness,
-  pendingRecordingOutcome,
-  type PendingOneClickExport,
 } from './oneClickExport';
 
-const PENDING: PendingOneClickExport = {
-  projectId: RECORDABLE_PROJECT.id,
-  baseRevision: 3,
-  recordingJobId: 'job-a',
-  draft: { encoder: 'auto', quality: 80, sourceRange: 'sequence' },
-  range: null,
-};
-
-function recording(jobId: string, status: ActivityItem['status'], error: string | null = null): ActivityItem {
+function chain(overrides: Partial<PendingExportChain> = {}): PendingExportChain {
   return {
-    id: `recording:${jobId}`, kind: 'recording', subtype: null, job_id: jobId,
-    context_id: RECORDABLE_PROJECT.id, project_id: null, subject: 'clips', status,
-    stage: null, progress_percent: 0, completed_units: 0, total_units: 1, unit: 'stages',
-    error, failure: null, created_at: RECORDABLE_PROJECT.created_at, updated_at: RECORDABLE_PROJECT.updated_at,
-    available_actions: [],
+    recording_job_id: 'job-a',
+    project_id: RECORDABLE_PROJECT.id,
+    base_revision: 3,
+    encoder: 'auto',
+    quality: 80,
+    range_start_seconds: null,
+    range_end_seconds: null,
+    status: 'waiting_for_recording',
+    export_job_id: null,
+    error: null,
+    created_at: RECORDABLE_PROJECT.created_at,
+    updated_at: RECORDABLE_PROJECT.updated_at,
+    ...overrides,
   };
 }
 
@@ -51,29 +50,35 @@ describe('one-click export', () => {
     expect(exportReadiness({ ...gate, blockers: [] }, [])).toEqual({ kind: 'blocked' });
   });
 
-  it('follows only the recording job the confirmation started', () => {
-    expect(pendingRecordingOutcome(PENDING, [recording('job-old', 'completed')])).toEqual({ kind: 'waiting' });
-    expect(pendingRecordingOutcome(PENDING, [recording('job-a', 'running')])).toEqual({ kind: 'waiting' });
-    const attaching = { ...recording('job-a', 'completed'), attaching_takes: true };
-    expect(activityIsActive(attaching)).toBe(true);
-    expect(pendingRecordingOutcome(PENDING, [attaching])).toEqual({ kind: 'waiting' });
-    expect(pendingRecordingOutcome(PENDING, [{ ...attaching, attaching_takes: false }])).toEqual({ kind: 'completed' });
-    expect(pendingRecordingOutcome(PENDING, [recording('job-a', 'completed')])).toEqual({ kind: 'completed' });
-    expect(pendingRecordingOutcome(PENDING, [recording('job-a', 'failed', 'observer drifted')]))
-      .toEqual({ kind: 'stopped', status: 'failed', error: 'observer drifted' });
-    expect(pendingRecordingOutcome(PENDING, [recording('job-a', 'cancelled')]))
-      .toEqual({ kind: 'stopped', status: 'cancelled', error: null });
+  it('selects only an active waiting_for_recording chain belonging to the current project', () => {
+    const otherProject = chain({ recording_job_id: 'job-other', project_id: 'other-project' });
+    const started = chain({ recording_job_id: 'job-done', status: 'export_started', export_job_id: 'export-1' });
+    const waiting = chain({ recording_job_id: 'job-waiting', status: 'waiting_for_recording' });
+
+    expect(activeExportChain([otherProject, started], RECORDABLE_PROJECT.id)).toBeNull();
+    expect(activeExportChain([otherProject, started, waiting], RECORDABLE_PROJECT.id)).toEqual(waiting);
+    expect(activeExportChain([waiting], null)).toBeNull();
+
+    const byJob = exportChainsByRecordingJobId([started, waiting]);
+    expect(byJob.get('job-waiting')).toEqual(waiting);
+    expect(byJob.get('job-done')).toEqual(started);
   });
 
-  it('continues at the refreshed revision only when its gate is ready', () => {
-    const after = { ...RECORDED_PROJECT, revision: 4 };
-    expect(continuationDecision(PENDING, after, deliveryGateFor(after))).toEqual({ kind: 'export', expectedRevision: 4 });
-    expect(continuationDecision(PENDING, after, { ...deliveryGateFor(after), revision: 3 }).kind).toBe('not_ready');
-    const stillBlocked = { ...RECORDABLE_PROJECT, revision: 4 };
-    expect(continuationDecision(PENDING, stillBlocked, deliveryGateFor(stillBlocked)))
-      .toEqual({ kind: 'not_ready', blockerCount: deliveryGateFor(stillBlocked).blockers.length });
-    expect(continuationDecision({ ...PENDING, projectId: 'other' }, after, deliveryGateFor(after))).toEqual({ kind: 'project_changed' });
-    const range = { start: 0, end: after.document.duration_seconds + 5 };
-    expect(continuationDecision({ ...PENDING, range }, after, deliveryGateFor(after))).toEqual({ kind: 'range_outside' });
+  it('reconstructs export drafts from persisted chains', () => {
+    expect(exportDraftFromChain(chain({ encoder: 'auto', quality: 80 }))).toEqual({
+      encoder: 'auto',
+      quality: 80,
+      sourceRange: 'sequence',
+    });
+    expect(exportDraftFromChain(chain({
+      encoder: 'libopenh264',
+      quality: 92,
+      range_start_seconds: 1,
+      range_end_seconds: 4,
+    }))).toEqual({
+      encoder: 'libopenh264',
+      quality: 92,
+      sourceRange: 'in_out',
+    });
   });
 });

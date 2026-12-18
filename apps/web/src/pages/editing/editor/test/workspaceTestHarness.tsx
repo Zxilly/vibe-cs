@@ -179,6 +179,8 @@ export function renderWorkspace({
   createProjectRecordingPlan,
   executeRecordingPlan,
   exportProject,
+  listProjectExportChains,
+  cancelProjectExportChain,
   cancelExportJob,
   relinkMediaAsset,
   deleteMediaAsset,
@@ -219,6 +221,8 @@ export function renderWorkspace({
   readonly createProjectRecordingPlan?: ReturnType<typeof vi.fn> | undefined;
   readonly executeRecordingPlan?: ReturnType<typeof vi.fn> | undefined;
   readonly exportProject?: ReturnType<typeof vi.fn> | undefined;
+  readonly listProjectExportChains?: ReturnType<typeof vi.fn> | undefined;
+  readonly cancelProjectExportChain?: ReturnType<typeof vi.fn> | undefined;
   readonly cancelExportJob?: ReturnType<typeof vi.fn> | undefined;
   readonly relinkMediaAsset?: ReturnType<typeof vi.fn> | undefined;
   readonly deleteMediaAsset?: ReturnType<typeof vi.fn> | undefined;
@@ -252,6 +256,8 @@ export function renderWorkspace({
       ...(createProjectRecordingPlan === undefined ? {} : { createProjectRecordingPlan }),
       ...(executeRecordingPlan === undefined ? {} : { executeRecordingPlan }),
       ...(exportProject === undefined ? {} : { exportProject }),
+      listProjectExportChains: listProjectExportChains ?? (() => Promise.resolve([])),
+      ...(cancelProjectExportChain === undefined ? {} : { cancelProjectExportChain }),
       ...(cancelExportJob === undefined ? {} : { cancelExportJob }),
       listProjectChangeGroups: () => Promise.resolve(groups),
       listMediaAssets: listMediaAssets ?? (() => Promise.resolve({ items: assets })),

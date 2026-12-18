@@ -3,6 +3,7 @@ import { Trans } from '@lingui/react/macro';
 import { CheckCircle2, CircleAlert, CircleSlash, LoaderCircle } from 'lucide-react';
 
 import { Button, Surface } from '../../design/primitives';
+import type { PendingExportChain } from '../../shared/desktop/dto';
 import type { ActivityItem } from '../../shared/desktop/viewModels';
 import { TaskCancelButton } from '../task/TaskCancelButton';
 import { toTaskSummary } from '../task/taskModel';
@@ -20,10 +21,24 @@ export function executionStatusLabel(execution: ActivityItem): string {
 }
 
 /** One presentation of the host task, shared by the toolbar and conversation. */
-export function ProjectExecutionCard({ execution, pending, onCancel, onOpenOutputs, onRetry, retryDisabled = false, retryDisabledReason }: {
+export function ProjectExecutionCard({
+  execution,
+  pending,
+  exportChain,
+  cancelChainPending = false,
+  onCancel,
+  onCancelExportChain,
+  onOpenOutputs,
+  onRetry,
+  retryDisabled = false,
+  retryDisabledReason,
+}: {
   readonly execution: ActivityItem;
   readonly pending: boolean;
+  readonly exportChain?: PendingExportChain | undefined;
+  readonly cancelChainPending?: boolean;
   readonly onCancel: (execution: ActivityItem) => void | Promise<unknown>;
+  readonly onCancelExportChain?: ((recordingJobId: string) => void | Promise<unknown>) | undefined;
   readonly onOpenOutputs: () => void;
   readonly onRetry?: ((execution: ActivityItem) => void) | undefined;
   readonly retryDisabled?: boolean;
@@ -50,6 +65,37 @@ export function ProjectExecutionCard({ execution, pending, onCancel, onOpenOutpu
         ? <details className="text-sm text-neutral-600"><summary className="cursor-pointer"><Trans>文件信息</Trans></summary><p className="mt-2 break-all font-mono text-xs">{execution.subject}</p></details>
         : <p className="break-words text-base">{execution.subject}</p>}
       {execution.error === null ? null : <p className="break-words text-base text-fail-text">{execution.error}</p>}
+      {execution.kind === 'recording' && exportChain !== undefined ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-divider bg-surface-chrome px-2.5 py-1.5 text-xs"
+          data-export-chain-status={exportChain.status}
+        >
+          <span className={exportChain.status === 'failed' ? 'text-fail-text' : 'text-neutral-600'}>
+            {exportChain.status === 'waiting_for_recording' ? (
+              <Trans>录制完成后将自动导出</Trans>
+            ) : exportChain.status === 'export_started' ? (
+              <Trans>已自动启动导出</Trans>
+            ) : exportChain.status === 'cancelled' ? (
+              <Trans>自动导出已取消</Trans>
+            ) : (
+              <Trans>自动导出未启动</Trans>
+            )}
+          </span>
+          {exportChain.status === 'waiting_for_recording' && onCancelExportChain !== undefined ? (
+            <Button
+              size="xs"
+              variant="secondary"
+              disabled={cancelChainPending}
+              onClick={() => void onCancelExportChain(exportChain.recording_job_id)}
+            >
+              <Trans>取消自动导出</Trans>
+            </Button>
+          ) : null}
+          {exportChain.status === 'failed' && exportChain.error != null && exportChain.error !== '' ? (
+            <p className="w-full break-words text-fail-text">{exportChain.error}</p>
+          ) : null}
+        </div>
+      ) : null}
       <div className="flex flex-wrap gap-2">
         {cancelTaskSummary === null ? null : (
           <TaskCancelButton

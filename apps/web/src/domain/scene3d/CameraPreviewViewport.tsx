@@ -4,7 +4,7 @@ import { useCallback, useMemo, type CSSProperties } from 'react';
 
 import { Slider, cn } from '../../design/primitives';
 import type { CameraPreview } from '../../shared/desktop/dto';
-import type { FreeCameraControl, FreeCameraKey } from './freeCamera';
+import { sampleFreeCameraPath, type FreeCameraControl, type FreeCameraKey } from './freeCamera';
 import { Scene3DView } from './Scene3DView';
 import type { Scene3DMode } from './types';
 
@@ -31,15 +31,22 @@ export interface CameraPreviewViewportProps {
   readonly frameStyle?: CSSProperties;
   readonly onObserverPose?: ((pose: FreeCameraKey | null) => void) | undefined;
   readonly freeCamera?: FreeCameraControl | undefined;
+  readonly freeCameraKeys?: readonly FreeCameraKey[] | undefined;
 }
 
 /** The caller owns transport. This viewport only projects its source time. */
 export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTime, onSourceTimeChange,
   onFramePresented, showControls = true, className, sourceRange, presented = true, active = true, frameStyle,
-  playing = false, playbackRate = 1, seekRevision = 0, freeCamera, onObserverPose,
+  playing = false, playbackRate = 1, seekRevision = 0, freeCamera, freeCameraKeys, onObserverPose,
 }: CameraPreviewViewportProps) {
   const shot = useMemo(() => ({ startTick: preview.startTick, fps: preview.captureFps, pov: preview.pov }),
     [preview.startTick, preview.captureFps, preview.pov]);
+  const effectiveCameraSamples = useMemo(
+    () => (freeCameraKeys !== undefined && freeCameraKeys.length > 0
+      ? sampleFreeCameraPath(freeCameraKeys, preview.startTick, preview.endTick, preview.tickRate)
+      : preview.plan?.samples ?? null),
+    [freeCameraKeys, preview.endTick, preview.plan?.samples, preview.startTick, preview.tickRate],
+  );
   const editing = active && !playing ? freeCamera : undefined;
   const duration = (preview.endTick - preview.startTick) / preview.tickRate;
   const start = Math.min(duration, Math.max(0, sourceRange?.start ?? 0));
@@ -58,7 +65,7 @@ export function CameraPreviewViewport({ preview, sourceTimeSeconds, readSourceTi
         tick={preview.startTick + time * preview.tickRate}
         readTick={readTick} tickRate={preview.tickRate} selectedPlayerId={preview.playerId}
         playing={active && playing} seekRevision={active ? seekRevision : CAMERA_PREVIEW_CONFIG.inactiveSeekRevision}
-        cameraSamples={preview.plan?.samples ?? null} cameraAspectRatio={preview.aspectRatio} shot={shot}
+        cameraSamples={effectiveCameraSamples} cameraAspectRatio={preview.aspectRatio} shot={shot}
         cameraDiagnostics={preview.plan?.diagnostics ?? null}
         initialMode={CAMERA_PREVIEW_CONFIG.initialMode} showControls={showControls} onFramePresented={reportPresented}
         presented={presented} active={active} frameStyle={frameStyle} className="min-h-0 flex-1" />

@@ -12,6 +12,7 @@ import {
 } from '../../../../data/mediaAssets';
 import {
   useApplyProjectPatch,
+  useCancelProjectExportChain,
   useClearProjectRenderPreviews,
   useCreateMulticam,
   useCreateNestedSequence,
@@ -23,6 +24,7 @@ import {
   useProjectChangeGroups,
   useProjectDeliveryGate,
   useProjectEditLease,
+  useProjectExportChains,
   useProjectRenderPreviews,
   useProjects,
   useRefreshNestedSequence,
@@ -86,6 +88,8 @@ export function useWorkspaceQueries({
   const revertChange = useRevertProjectChangeGroup(canonicalId ?? '');
   const startRecording = useStartProjectRecording();
   const exportProject = useExportProject();
+  const exportChains = useProjectExportChains(canonicalId);
+  const cancelExportChain = useCancelProjectExportChain(canonicalId ?? '');
   const renderPreviews = useProjectRenderPreviews(canonicalId);
   const renderPreview = useRenderProjectPreview(canonicalId ?? '');
   const clearRenderPreviews = useClearProjectRenderPreviews(canonicalId ?? '');
@@ -110,8 +114,13 @@ export function useWorkspaceQueries({
   );
   const startedRecordingId = startRecording.variables?.projectId === canonicalId ? startRecording.data?.job_id : undefined;
   const startedExportId = exportProject.variables?.projectId === canonicalId ? exportProject.data?.job_id : undefined;
-  const recordingTask = useTask('recording', startedRecordingId ?? projectTasks.data?.items.find((item) => item.kind === 'recording')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
-  const exportTask = useTask('export', startedExportId ?? projectTasks.data?.items.find((item) => item.kind === 'export')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
+  const activeChainRecordingId = exportChains.data?.find((chain) => chain.status === 'waiting_for_recording')?.recording_job_id
+    ?? exportChains.data?.[0]?.recording_job_id;
+  const chainedExportId = exportChains.data?.find(
+    (chain) => chain.status === 'export_started' && chain.export_job_id !== null && chain.export_job_id !== undefined,
+  )?.export_job_id ?? undefined;
+  const recordingTask = useTask('recording', startedRecordingId ?? activeChainRecordingId ?? projectTasks.data?.items.find((item) => item.kind === 'recording')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
+  const exportTask = useTask('export', startedExportId ?? chainedExportId ?? projectTasks.data?.items.find((item) => item.kind === 'export')?.job_id ?? null, { pollWhileActiveMs: 1_000 });
   const externalExecutions = useMemo(() => {
     const byId = new Map<string, ActivityItem>();
     for (const item of projectTasks.data?.items ?? []) {
@@ -152,15 +161,18 @@ export function useWorkspaceQueries({
     void Promise.all([
       project.refetch().then(() => deliveryGate.refetch({ cancelRefetch: true })),
       mediaAssets.refetch(),
+      exportChains.refetch(),
+      projectTasks.refetch(),
     ]);
   // oxlint-disable-next-line react-hooks/exhaustive-deps -- TanStack Query keeps each `refetch` stable; the deps name them directly
-  }, [deliveryGate.refetch, mediaAssets.refetch, project.refetch, recordingTask.data]);
+  }, [deliveryGate.refetch, exportChains.refetch, mediaAssets.refetch, project.refetch, projectTasks.refetch, recordingTask.data]);
 
   const mutationError = [
     apply.error,
     revertChange.error,
     startRecording.error,
     exportProject.error,
+    cancelExportChain.error,
     renderPreview.error,
     clearRenderPreviews.error,
     createNestedSequence.error,
@@ -182,6 +194,7 @@ export function useWorkspaceQueries({
     revertChange.reset();
     startRecording.reset();
     exportProject.reset();
+    cancelExportChain.reset();
     renderPreview.reset();
     clearRenderPreviews.reset();
     createNestedSequence.reset();
@@ -200,16 +213,18 @@ export function useWorkspaceQueries({
 
   const queryError = [
     deliveryGate.error,
+    exportChains.error,
     renderPreviews.error,
     nestedSequenceMedia.error,
   ].find((error) => error !== null) ?? null;
 
   const queryErrorKey = queryError === null
     ? null
-    : `${deliveryGate.errorUpdatedAt}:${renderPreviews.errorUpdatedAt}:${nestedSequenceMedia.errorUpdatedAt}`;
+    : `${deliveryGate.errorUpdatedAt}:${exportChains.errorUpdatedAt}:${renderPreviews.errorUpdatedAt}:${nestedSequenceMedia.errorUpdatedAt}`;
 
   const retryFailedQueries = () => {
     if (deliveryGate.error !== null) void deliveryGate.refetch();
+    if (exportChains.error !== null) void exportChains.refetch();
     if (renderPreviews.error !== null) void renderPreviews.refetch();
     if (nestedSequenceMedia.error !== null) void nestedSequenceMedia.refetch();
   };
@@ -238,6 +253,8 @@ export function useWorkspaceQueries({
     revertChange,
     startRecording,
     exportProject,
+    exportChains,
+    cancelExportChain,
     renderPreviews,
     renderPreview,
     clearRenderPreviews,

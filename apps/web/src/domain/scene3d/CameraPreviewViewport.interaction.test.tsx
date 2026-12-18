@@ -73,3 +73,25 @@ it('keeps a frozen camera mounted without replaying the last drag', () => {
     replaySource: { kind: 'run', runId: fixture.preview.replay.producerRunId },
   });
 });
+
+it('samples authored cubic free-camera keys directly for live 3D preview', () => {
+  const linearKeys = [
+    { tick: 100, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, fov: 90 },
+    { tick: 148, x: 100, y: 0, z: 0, yaw: 90, pitch: 0, roll: 0, fov: 70 },
+  ];
+  const cubicKeys = linearKeys.map((key) => ({ ...key, interpolation: 'cubic' as const }));
+
+  const { rerender } = renderInteractive(
+    <CameraPreviewViewport preview={fixture.preview} freeCameraKeys={linearKeys} sourceTimeSeconds={0.25} />,
+  );
+  const linearSamples = (seam.scene.mock.lastCall![0] as Parameters<typeof Scene3DView>[0]).cameraSamples!;
+  const linearQuarter = linearSamples.find((sample) => Math.abs(sample.tick - 112) < 1.5)!;
+
+  rerender(
+    <CameraPreviewViewport preview={fixture.preview} freeCameraKeys={cubicKeys} sourceTimeSeconds={0.25} />,
+  );
+  const cubicSamples = (seam.scene.mock.lastCall![0] as Parameters<typeof Scene3DView>[0]).cameraSamples!;
+  const cubicQuarter = cubicSamples.find((sample) => Math.abs(sample.tick - 112) < 1.5)!;
+
+  expect(cubicQuarter.position.x).toBeLessThan(linearQuarter.position.x - 5);
+});

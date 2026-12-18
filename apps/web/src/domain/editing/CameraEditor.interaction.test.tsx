@@ -221,4 +221,88 @@ describe('Interactive 3D camera markers and smooth free-camera activation', () =
     fireEvent.click(screen.getByRole('button', { name: '定位到片段' }));
     expect(seek).toHaveBeenCalledWith(4);
   });
+
+  it('toggles free-camera path interpolation between linear and cubic and evaluates cubic poses live', async () => {
+    const clip = demoClip('free');
+    const replace = vi.fn();
+
+    const { rerender } = renderInteractive(
+      <DesktopClientProvider client={mockClient(true)}>
+        <CameraEditorProvider
+          projectId="proj-1"
+          revision={1}
+          clip={clip}
+          activeId={clip.id}
+          disabled={false}
+          time={4 + (1096 - 1000) / 64}
+          replace={replace}
+          seek={vi.fn()}
+        >
+          <ClipCaptureAndTextSection
+            clip={clip}
+            readOnly={false}
+            readOnlyReason={undefined}
+            cameraPreview={null}
+            commit={() => true}
+            commitNumber={() => () => true}
+          />
+        </CameraEditorProvider>
+      </DesktopClientProvider>,
+    );
+
+    const linearRadio = await screen.findByRole('radio', { name: '线性' });
+    const cubicRadio = screen.getByRole('radio', { name: '平滑曲线' });
+    expect(linearRadio.getAttribute('aria-checked')).toBe('true');
+    expect(cubicRadio.getAttribute('aria-checked')).toBe('false');
+
+    // Linear quarter point between tick 1064 (x=10) and tick 1192 (x=40) is x=17.5.
+    const xInput = await screen.findByLabelText<HTMLInputElement>('X');
+    expect(Number(xInput.value)).toBeCloseTo(17.5, 2);
+
+    fireEvent.click(cubicRadio);
+    expect(replace).toHaveBeenCalledOnce();
+    const cubicClip = replace.mock.calls[0]![0] as TimelineClip;
+    expect(cubicClip.capture_intent!.camera_keys.every((key) => key.interpolation === 'cubic')).toBe(true);
+
+    rerender(
+      <DesktopClientProvider client={mockClient(true)}>
+        <CameraEditorProvider
+          projectId="proj-1"
+          revision={2}
+          clip={cubicClip}
+          activeId={cubicClip.id}
+          disabled={false}
+          time={4 + (1096 - 1000) / 64}
+          replace={replace}
+          seek={vi.fn()}
+        >
+          <ClipCaptureAndTextSection
+            clip={cubicClip}
+            readOnly={false}
+            readOnlyReason={undefined}
+            cameraPreview={null}
+            commit={() => true}
+            commitNumber={() => () => true}
+          />
+        </CameraEditorProvider>
+      </DesktopClientProvider>,
+    );
+
+    // Smoothstep at t=0.25 => 10 + 30 * 0.15625 = 14.6875 -> displayed as 14.688.
+    await waitFor(() => expect(Number(screen.getByLabelText<HTMLInputElement>('X').value)).toBeCloseTo(14.688, 3));
+    expect(screen.getByRole('radio', { name: '平滑曲线' }).getAttribute('aria-checked')).toBe('true');
+
+    // Adding a keyframe while cubic is active preserves cubic interpolation on all keys.
+    fireEvent.click(screen.getByRole('button', { name: '添加机位关键帧' }));
+    expect(replace).toHaveBeenCalledTimes(2);
+    const addedClip = replace.mock.calls[1]![0] as TimelineClip;
+    expect(addedClip.capture_intent!.camera_keys).toHaveLength(3);
+    expect(addedClip.capture_intent!.camera_keys.every((key) => key.interpolation === 'cubic')).toBe(true);
+
+    // Toggling back to linear strips interpolation.
+    fireEvent.click(screen.getByRole('radio', { name: '线性' }));
+    expect(replace).toHaveBeenCalledTimes(3);
+    const linearAgain = replace.mock.calls[2]![0] as TimelineClip;
+    expect(linearAgain.capture_intent!.camera_keys.every((key) => !('interpolation' in key))).toBe(true);
+  });
 });

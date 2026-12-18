@@ -86,7 +86,9 @@ export function PooledCameraPreview({ entry, target, recordedFallback, presented
       {/* oxlint-disable-next-line react/refs -- renders the frozen last-presented preview until the replacement is ready */}
       {preview !== undefined && (target || presented) && (
         <CameraPreviewViewport onObserverPose={target && !playing ? editor?.onObserverPose : undefined}
-          freeCamera={target && !playing ? editor?.control : undefined} preview={preview} sourceTimeSeconds={time} readSourceTime={readSourceTime}
+          freeCamera={target && !playing ? editor?.control : undefined}
+          freeCameraKeys={entry.clip.capture_intent?.camera_style === 'free' ? entry.clip.capture_intent.camera_keys : undefined}
+          preview={preview} sourceTimeSeconds={time} readSourceTime={readSourceTime}
           playing={active && playing} playbackRate={playbackRate * clipPlaybackSpeedAtLocalTime(entry.clip, localTime)}
           seekRevision={seekRevision}
           frameStyle={{

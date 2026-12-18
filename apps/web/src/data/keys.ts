@@ -283,6 +283,8 @@ export const qk = {
       [QUERY_NAMESPACE.projects, DETAIL, projectId, 'render-previews'] as const,
     nestedSequences: (projectId: string) =>
       [QUERY_NAMESPACE.projects, DETAIL, projectId, 'nested-sequences'] as const,
+    exportChains: (projectId: string) =>
+      [QUERY_NAMESPACE.projects, DETAIL, projectId, 'export-chains'] as const,
   },
 
   /**

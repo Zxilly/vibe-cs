@@ -1,10 +1,18 @@
 import { t } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
 import { createContext, useCallback, useContext, useState, type ReactNode } from 'react';
 import { useProjectCameraPreview } from '../../data/projects';
-import { Button } from '../../design/primitives';
-import type { TimelineClip } from '../../shared/desktop/dto';
+import { Button, cn } from '../../design/primitives';
+import type { FreeCameraInterpolation, TimelineClip } from '../../shared/desktop/dto';
 import { sampleCameraAtTick } from '../scene3d/scene3dView/cameraMath';
-import { poseFromSample, type FreeCameraControl, type FreeCameraKey } from '../scene3d/freeCamera';
+import {
+  applyFreeCameraInterpolation,
+  effectiveFreeCameraInterpolation,
+  evaluateFreeCameraPoseAtTick,
+  poseFromSample,
+  type FreeCameraControl,
+  type FreeCameraKey,
+} from '../scene3d/freeCamera';
 import { CommitInput } from './CommitInput';
 import { updateCaptureIntent } from './clipInspector/clipInspectorHelpers';
 import { clipLocalTimeAtSourceTime, clipSourceTimeAtLocalTime } from './timelineInteraction';
@@ -37,10 +45,27 @@ function useEditor({ projectId, revision, clip, activeId, disabled, playing = fa
   if (!clip || !intent) return null;
 
   const keys = intent.camera_keys;
+  const interpolation = effectiveFreeCameraInterpolation(keys);
   const structuralDisabled = disabled && !playing;
   const seekToClip = () => {
     onPause?.();
     seek(clip.placement.start);
+  };
+  const saveKeys = (
+    next: readonly FreeCameraKey[],
+    options?: { readonly allowWhilePlaying?: boolean; readonly mode?: FreeCameraInterpolation },
+  ) => {
+    const blocked = options?.allowWhilePlaying ? structuralDisabled : disabled;
+    if (!blocked && next.length > 0 && next.length <= 4093) {
+      const mode = options?.mode ?? interpolation;
+      const ordered = applyFreeCameraInterpolation(next.toSorted((a, b) => a.tick - b.tick), mode);
+      replace(updateCaptureIntent(clip, { camera_style: 'free', camera_keys: ordered }));
+    }
+  };
+  const setInterpolation = (mode: FreeCameraInterpolation) => {
+    if (structuralDisabled || keys.length === 0 || mode === interpolation) return;
+    onPause?.();
+    saveKeys(keys, { allowWhilePlaying: true, mode });
   };
 
   if (!preview) {
@@ -57,10 +82,13 @@ function useEditor({ projectId, revision, clip, activeId, disabled, playing = fa
       visible: keys,
       exact: undefined,
       disabled,
+      structuralDisabled,
       playing,
       playheadInsideClip,
       canActivate: canActivateWithoutPreview,
       freeDisabledReason,
+      interpolation,
+      setInterpolation,
       control: undefined,
       go: () => seekToClip(),
       seekToClip,
@@ -71,7 +99,7 @@ function useEditor({ projectId, revision, clip, activeId, disabled, playing = fa
         if (!canActivateWithoutPreview) return;
         onPause?.();
         if (!playheadInsideClip) seek(clip.placement.start);
-        replace(updateCaptureIntent(clip, { camera_style: 'free', camera_keys: keys.toSorted((a, b) => a.tick - b.tick) }));
+        saveKeys(keys, { allowWhilePlaying: true });
       },
       remove: () => {},
       move: () => false,
@@ -86,8 +114,10 @@ function useEditor({ projectId, revision, clip, activeId, disabled, playing = fa
   const exact = playheadInsideClip ? keys.find((k) => k.tick === tick) : undefined;
 
   function poseAtTick(targetTick: number): FreeCameraKey | null {
-    const matchingKey = keys.find((k) => k.tick === targetTick);
-    if (intent?.camera_style === 'free' && matchingKey) return matchingKey;
+    if (intent?.camera_style === 'free' && keys.length > 0) {
+      const evaluated = evaluateFreeCameraPoseAtTick(keys, targetTick, tickRate);
+      if (evaluated !== null) return evaluated;
+    }
     const sample = sampleCameraAtTick(plan?.samples ?? null, null, targetTick);
     if (sample?.quaternion) {
       const [x, y, z] = sample.position;
@@ -116,16 +146,10 @@ function useEditor({ projectId, revision, clip, activeId, disabled, playing = fa
     onPause?.();
     seek(clip.placement.start + local(at));
   };
-  const save = (next: FreeCameraKey[], allowWhilePlaying = false) => {
-    const blocked = allowWhilePlaying ? structuralDisabled : disabled;
-    if (!blocked && next.length > 0 && next.length <= 4093) {
-      replace(updateCaptureIntent(clip, { camera_style: 'free', camera_keys: next.toSorted((a, b) => a.tick - b.tick) }));
-    }
-  };
   const commit = (key: FreeCameraKey) => {
     const targetTick = Math.round(key.tick);
     if (targetTick >= startTick && targetTick <= endTick) {
-      save([...keys.filter((k) => k.tick !== targetTick), { ...key, tick: targetTick }]);
+      saveKeys([...keys.filter((k) => k.tick !== targetTick), { ...key, tick: targetTick }]);
     }
   };
   const canActivate = !structuralDisabled && (keys.length > 0 || seedPose !== null);
@@ -145,10 +169,13 @@ function useEditor({ projectId, revision, clip, activeId, disabled, playing = fa
     visible,
     exact,
     disabled,
+    structuralDisabled,
     playing,
     playheadInsideClip,
     canActivate,
     freeDisabledReason,
+    interpolation,
+    setInterpolation,
     control,
     go,
     seekToClip,
@@ -160,15 +187,15 @@ function useEditor({ projectId, revision, clip, activeId, disabled, playing = fa
       onPause?.();
       if (!playheadInsideClip) seek(clip.placement.start);
       const nextKeys = keys.length > 0 ? keys : (seedPose !== null ? [seedPose] : []);
-      if (nextKeys.length > 0) save(nextKeys, true);
+      if (nextKeys.length > 0) saveKeys(nextKeys, { allowWhilePlaying: true });
     },
-    remove: () => save(keys.filter((k) => k.tick !== tick)),
+    remove: () => saveKeys(keys.filter((k) => k.tick !== tick)),
     move: (at: number) => {
       const seconds = (at - startTick) / tickRate;
       if (!exact || !Number.isInteger(at) || at < startTick || at > endTick
         || seconds < clip.placement.source_in || seconds > clip.placement.source_out
         || keys.some((k) => k !== exact && k.tick === at)) return false;
-      save(keys.map((k) => k === exact ? { ...k, tick: at } : k));
+      saveKeys(keys.map((k) => k === exact ? { ...k, tick: at } : k));
       go(at);
       return true;
     },
@@ -186,12 +213,72 @@ export function useCameraEditor(id: string) {
   return editor?.id === id ? editor : null;
 }
 
+function FreeCameraInterpolationControl({
+  value,
+  disabled,
+  onChange,
+}: {
+  readonly value: FreeCameraInterpolation;
+  readonly disabled: boolean;
+  readonly onChange: (mode: FreeCameraInterpolation) => void;
+}) {
+  const options: readonly { readonly mode: FreeCameraInterpolation; readonly label: string }[] = [
+    { mode: 'linear', label: t`线性` },
+    { mode: 'cubic', label: t`平滑曲线` },
+  ];
+  return (
+    <div className="flex flex-col gap-1">
+      <span className="text-xs text-neutral-600"><Trans>路径插值</Trans></span>
+      <div className="grid grid-cols-2 gap-1" role="radiogroup" aria-label={t`路径插值`}>
+        {options.map((option) => (
+          <Button
+            key={option.mode}
+            size="xs"
+            variant="ghost"
+            role="radio"
+            aria-checked={value === option.mode}
+            disabled={disabled}
+            className={cn(
+              'h-7 rounded-sm border border-divider text-xs',
+              value === option.mode && 'border-accent-300 bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100',
+            )}
+            onClick={() => onChange(option.mode)}
+          >
+            {option.label}
+          </Button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 export function CameraFields({ editor }: { editor: Editor }) {
   if (!editor) return <p className="mt-2 text-xs text-neutral-500">{t`将播放头移到此片段，暂停后调整机位`}</p>;
-  const { pose, control, exact, keys, visible, go, playheadInsideClip, playing, seekToClip } = editor;
+  const {
+    pose,
+    control,
+    exact,
+    keys,
+    visible,
+    go,
+    playheadInsideClip,
+    playing,
+    seekToClip,
+    interpolation,
+    setInterpolation,
+    structuralDisabled,
+  } = editor;
+  const interpolationControl = (
+    <FreeCameraInterpolationControl
+      value={interpolation}
+      disabled={structuralDisabled || keys.length === 0}
+      onChange={setInterpolation}
+    />
+  );
   if (!pose) {
     return (
       <div className="mt-2 flex flex-col gap-2 text-xs">
+        {interpolationControl}
         {visible.length > 0 && (
           <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-auto">
             {visible.map((k) => (
@@ -217,6 +304,7 @@ export function CameraFields({ editor }: { editor: Editor }) {
     );
   }
   return <div className="mt-2 flex flex-col gap-2 text-xs">
+    {interpolationControl}
     <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-auto">
       {visible.map(k => <Button key={k.tick} size="sm" variant={exact === k ? 'primary' : 'secondary'}
         onClick={() => go(k.tick)}>{k.tick}</Button>)}

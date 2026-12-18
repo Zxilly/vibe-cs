@@ -1,7 +1,7 @@
-import { screen, waitFor, within, fireEvent } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { Project, ProjectChangeGroup } from '../../../shared/desktop/dto';
+import type { PendingExportChain, Project } from '../../../shared/desktop/dto';
 import { PROJECT, RECORDABLE_PROJECT, RECORDED_PROJECT, deliveryGateFor } from './test/workspaceFixtures';
 import { registerWorkspaceTestHooks, renderWorkspace } from './test/workspaceTestHarness';
 
@@ -12,34 +12,28 @@ registerWorkspaceTestHooks();
 function recordingActivity(status: 'running' | 'completed' | 'failed', error: string | null = null) {
   return {
     id: 'recording:job-a', kind: 'recording', subtype: null, job_id: 'job-a',
-    context_id: PROJECT.id, project_id: null, subject: 'Recorded clips', status,
+    context_id: PROJECT.id, project_id: PROJECT.id, subject: 'Recorded clips', status,
     stage: null, progress_percent: status === 'completed' ? 100 : 40, completed_units: 0, total_units: 1, unit: 'clips',
     error, failure: null, created_at: PROJECT.created_at, updated_at: PROJECT.updated_at,
     available_actions: [],
   };
 }
 
-/** Head and gate advance to `after` once the recording job reports a terminal state. */
-function recordingBackend(before: Project, after: Project, status: 'completed' | 'failed') {
-  let finished = false;
-  const head = () => (finished ? after : before);
+function exportChain(overrides: Partial<PendingExportChain> = {}): PendingExportChain {
   return {
-    groups: [{
-      id: 'attach', project_id: before.id, from_revision: before.revision, to_revision: after.revision,
-      author: { kind: 'system', operation_id: 'job-a' }, status: 'completed', summary: 'Attach take',
-      operations: [], inverse_operations: [], reverts_change_group_id: null,
-      created_at: before.created_at, completed_at: after.updated_at,
-    }] as ProjectChangeGroup[],
-    getProject: vi.fn(() => Promise.resolve(head())),
-    getProjectDeliveryGate: vi.fn(() => Promise.resolve(deliveryGateFor(head()))),
-    getActivity: vi.fn(async () => {
-      finished = true;
-      return recordingActivity(status, status === 'failed' ? 'observer drifted' : null);
-    }),
-    listMediaAssets: vi.fn(() => Promise.resolve({ items: [] })),
-    createProjectRecordingPlan: vi.fn(() => Promise.resolve({ plan_id: 'plan-a' })),
-    executeRecordingPlan: vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' })),
-    exportProject: vi.fn(() => Promise.resolve({ job_id: 'export-a', status: 'running' })),
+    recording_job_id: 'job-a',
+    project_id: PROJECT.id,
+    base_revision: 3,
+    encoder: 'auto',
+    quality: 80,
+    range_start_seconds: null,
+    range_end_seconds: null,
+    status: 'waiting_for_recording',
+    export_job_id: null,
+    error: null,
+    created_at: PROJECT.created_at,
+    updated_at: PROJECT.updated_at,
+    ...overrides,
   };
 }
 
@@ -52,87 +46,138 @@ async function confirmOneClickExport() {
   fireEvent.click(within(dialog).getByRole('button', { name: '录制并导出' }));
 }
 
-describe('unified project workspace — one-click export', () => {
-  it('records the missing clips after one confirmation and continues the export at the recorded revision', async () => {
-    const before = { ...RECORDABLE_PROJECT, revision: 3 };
-    const after = { ...RECORDED_PROJECT, revision: 4 };
-    const backend = recordingBackend(before, after, 'completed');
-    renderWorkspace({ project: before, ...backend });
+describe('unified project workspace — persistent one-click export chains', () => {
+  it('passes auto_export to executeRecordingPlan and never double-triggers client exportProject on settlement', async () => {
+    const before: Project = { ...RECORDABLE_PROJECT, revision: 3 };
+    const after: Project = { ...RECORDED_PROJECT, revision: 4 };
+    let phase: 'idle' | 'waiting' | 'settled' = 'idle';
+    const head = () => (phase === 'settled' ? after : before);
 
-    await confirmOneClickExport();
-
-    const missing = deliveryGateFor(before).blockers.map((blocker) => blocker.clip_id);
-    await waitFor(() => expect(backend.createProjectRecordingPlan).toHaveBeenCalledWith(PROJECT.id, 3, missing));
-    await waitFor(() => expect(backend.exportProject).toHaveBeenCalledWith(PROJECT.id, {
-      expected_revision: 4, encoder: 'auto', quality: 80,
-    }));
-    expect(backend.exportProject).toHaveBeenCalledTimes(1);
-    expect(backend.createProjectRecordingPlan).toHaveBeenCalledTimes(1);
-  });
-
-  it('never exports when the recording fails', async () => {
-    const before = { ...RECORDABLE_PROJECT, revision: 3 };
-    const backend = recordingBackend(before, before, 'failed');
-    renderWorkspace({ project: before, ...backend });
-
-    await confirmOneClickExport();
-
-    await waitFor(() => expect(backend.getActivity).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(false));
-    expect(backend.exportProject).not.toHaveBeenCalled();
-    expect(backend.createProjectRecordingPlan).toHaveBeenCalledTimes(1);
-  });
-
-  it('stops without exporting or recording again when the refreshed gate is still blocked', async () => {
-    const before = { ...RECORDABLE_PROJECT, revision: 3 };
-    const stillBlocked = { ...RECORDABLE_PROJECT, revision: 4 };
-    const backend = recordingBackend(before, stillBlocked, 'completed');
-    renderWorkspace({ project: before, ...backend });
-
-    await confirmOneClickExport();
-
-    await waitFor(() => expect(backend.getProject.mock.calls.length).toBeGreaterThanOrEqual(3));
-    await waitFor(() => expect(backend.getProjectDeliveryGate.mock.calls.length).toBeGreaterThanOrEqual(3));
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(backend.exportProject).not.toHaveBeenCalled();
-    expect(backend.createProjectRecordingPlan).toHaveBeenCalledTimes(1);
-  });
-
-  it('prevents a second export while its recording job runs', async () => {
-    const before = { ...RECORDABLE_PROJECT, revision: 3 };
-    const after = { ...RECORDED_PROJECT, revision: 4 };
-    let finished = false;
-    const head = () => (finished ? after : before);
-    const getActivity = vi.fn(async () => recordingActivity(finished ? 'completed' : 'running'));
-    const exportProject = vi.fn(() => Promise.resolve({ job_id: 'export-a', status: 'running' }));
     const createProjectRecordingPlan = vi.fn(() => Promise.resolve({ plan_id: 'plan-a' }));
+    const executeRecordingPlan = vi.fn(() => {
+      phase = 'waiting';
+      return Promise.resolve({ job_id: 'job-a', status: 'running' });
+    });
+    const listProjectExportChains = vi.fn(() => Promise.resolve(
+      phase === 'idle'
+        ? []
+        : phase === 'waiting'
+          ? [exportChain({ status: 'waiting_for_recording' })]
+          : [exportChain({ status: 'export_started', export_job_id: 'export-a' })],
+    ));
+    const exportProject = vi.fn(() => Promise.resolve({ job_id: 'client-dup', status: 'running' }));
+    const getActivity = vi.fn((kind: string) => Promise.resolve(
+      kind === 'export'
+        ? { ...recordingActivity('running'), id: 'export:export-a', kind: 'export', job_id: 'export-a' }
+        : recordingActivity(phase === 'settled' ? 'completed' : 'running'),
+    ));
+
     renderWorkspace({
       project: before,
-      groups: [{
-      id: 'attach', project_id: before.id, from_revision: before.revision, to_revision: after.revision,
-      author: { kind: 'system', operation_id: 'job-a' }, status: 'completed', summary: 'Attach take',
-      operations: [], inverse_operations: [], reverts_change_group_id: null,
-      created_at: before.created_at, completed_at: after.updated_at,
-    }] as ProjectChangeGroup[],
-    getProject: vi.fn(() => Promise.resolve(head())),
+      getProject: vi.fn(() => Promise.resolve(head())),
       getProjectDeliveryGate: vi.fn(() => Promise.resolve(deliveryGateFor(head()))),
       getActivity,
       listMediaAssets: vi.fn(() => Promise.resolve({ items: [] })),
       createProjectRecordingPlan,
-      executeRecordingPlan: vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' })),
+      executeRecordingPlan,
+      listProjectExportChains,
       exportProject,
     });
 
     await confirmOneClickExport();
-    await waitFor(() => expect(getActivity).toHaveBeenCalled());
-    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(true));
-    expect(exportProject).not.toHaveBeenCalled();
 
-    finished = true;
-    await waitFor(() => expect(exportProject).toHaveBeenCalledWith(PROJECT.id, {
-      expected_revision: 4, encoder: 'auto', quality: 80,
-    }), { timeout: 5000 });
-    expect(exportProject).toHaveBeenCalledTimes(1);
+    const missing = deliveryGateFor(before).blockers.map((blocker) => blocker.clip_id);
+    await waitFor(() => expect(createProjectRecordingPlan).toHaveBeenCalledWith(PROJECT.id, 3, missing));
+    expect(executeRecordingPlan).toHaveBeenCalledWith(PROJECT.id, 'plan-a', {
+      auto_export: {
+        expected_revision: 3,
+        encoder: 'auto',
+        quality: 80,
+      },
+    });
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(true));
+
+    // Backend finishes recording and settles the persisted chain to export_started.
+    phase = 'settled';
+    await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: '导出成片' }).disabled).toBe(false), { timeout: 5000 });
+    // Critical invariant: client must NEVER call exportProject itself (no double export).
+    expect(exportProject).not.toHaveBeenCalled();
     expect(createProjectRecordingPlan).toHaveBeenCalledTimes(1);
+    expect(executeRecordingPlan).toHaveBeenCalledTimes(1);
+  });
+
+  it('recovers a persisted waiting_for_recording chain after restart and lets the user cancel it via DELETE export-chains', async () => {
+    const before: Project = { ...RECORDABLE_PROJECT, revision: 3 };
+    let chains: PendingExportChain[] = [exportChain({ status: 'waiting_for_recording' })];
+
+    const listProjectExportChains = vi.fn(() => Promise.resolve(chains));
+    const cancelProjectExportChain = vi.fn((_projectId: string, recordingJobId: string) => {
+      const cancelled = exportChain({
+        recording_job_id: recordingJobId,
+        status: 'cancelled',
+        error: 'Chained export was cancelled by user',
+      });
+      chains = [cancelled];
+      return Promise.resolve(cancelled);
+    });
+    const exportProject = vi.fn(() => Promise.resolve({ job_id: 'should-not-run', status: 'running' }));
+    const getActivity = vi.fn(() => Promise.resolve(recordingActivity('running')));
+
+    renderWorkspace({
+      project: before,
+      getProject: vi.fn(() => Promise.resolve(before)),
+      getProjectDeliveryGate: vi.fn(() => Promise.resolve(deliveryGateFor(before))),
+      getActivity,
+      listMediaAssets: vi.fn(() => Promise.resolve({ items: [] })),
+      listProjectExportChains,
+      cancelProjectExportChain,
+      exportProject,
+    });
+
+    // Even with zero clicks in this session, the recovered chain locks the export button.
+    const exportButton = await screen.findByRole<HTMLButtonElement>('button', { name: '导出成片' });
+    await waitFor(() => expect(exportButton.disabled).toBe(true));
+
+    // Open the tasks drawer and cancel the persisted auto-export chain.
+    const tasksButton = await screen.findByRole('button', { name: /作品任务|等待自动导出/u });
+    fireEvent.click(tasksButton);
+
+    const cancelChainButton = await screen.findByRole('button', { name: '取消自动导出' });
+    expect(screen.getByText('录制完成后将自动导出')).toBeTruthy();
+    fireEvent.click(cancelChainButton);
+
+    await waitFor(() => expect(cancelProjectExportChain).toHaveBeenCalledWith(PROJECT.id, 'job-a'));
+    await waitFor(() => expect(screen.getByText('自动导出已取消')).toBeTruthy());
+    expect(exportProject).not.toHaveBeenCalled();
+  });
+
+  it('never exports when a persisted chain settles to failed', async () => {
+    const before: Project = { ...RECORDABLE_PROJECT, revision: 3 };
+    let failed = false;
+
+    const listProjectExportChains = vi.fn(() => Promise.resolve([
+      failed
+        ? exportChain({ status: 'failed', error: 'observer drifted' })
+        : exportChain({ status: 'waiting_for_recording' }),
+    ]));
+    const getActivity = vi.fn(() => Promise.resolve(recordingActivity(failed ? 'failed' : 'running', failed ? 'observer drifted' : null)));
+    const exportProject = vi.fn(() => Promise.resolve({ job_id: 'should-not-run', status: 'running' }));
+
+    renderWorkspace({
+      project: before,
+      getProject: vi.fn(() => Promise.resolve(before)),
+      getProjectDeliveryGate: vi.fn(() => Promise.resolve(deliveryGateFor(before))),
+      getActivity,
+      listMediaAssets: vi.fn(() => Promise.resolve({ items: [] })),
+      listProjectExportChains,
+      exportProject,
+    });
+
+    const exportButton = await screen.findByRole<HTMLButtonElement>('button', { name: '导出成片' });
+    await waitFor(() => expect(exportButton.disabled).toBe(true));
+
+    failed = true;
+    await waitFor(() => expect(exportButton.disabled).toBe(false), { timeout: 5000 });
+    expect(exportProject).not.toHaveBeenCalled();
   });
 });

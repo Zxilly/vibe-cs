@@ -36,6 +36,8 @@ export type { RevertProjectChangeGroupRequest } from '../generated/RevertProject
 /* ── recording ────────────────────────────────────────────────────────────── */
 
 export type { HlaeCameraStyle } from '../generated/HlaeCameraStyle';
+export type { FreeCameraInterpolation } from '../generated/FreeCameraInterpolation';
+export type { FreeCameraKey } from '../generated/FreeCameraKey';
 export type { RecordingVoicePolicy } from '../generated/RecordingVoicePolicy';
 export type { RecordingPresentation } from '../generated/RecordingPresentation';
 
@@ -96,6 +98,8 @@ export type { RecordedClipDto as RecordedClipRecord } from '../generated/Recorde
 export type { WaveformResponse } from '../generated/WaveformResponse';
 export type { ExportJob } from '../generated/ExportJob';
 export type { ExportJobRecord } from '../generated/ExportJobRecord';
+export type { PendingExportChain } from '../generated/PendingExportChain';
+export type { PendingExportChainStatus } from '../generated/PendingExportChainStatus';
 export type { ProjectRenderPreviewCleanup } from '../generated/ProjectRenderPreviewCleanup';
 export type { CreateNestedSequenceRequest } from '../generated/CreateNestedSequenceRequest';
 export type { CreateNestedSequenceResponse } from '../generated/CreateNestedSequenceResponse';

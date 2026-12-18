@@ -166,6 +166,7 @@ describe('unified project workspace — delivery and export', () => {
         available_actions: [],
       };
     });
+    const executeRecordingPlan = vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' }));
     renderWorkspace({
       project: before, getProject, getProjectDeliveryGate, getActivity, listMediaAssets, exportProject,
       groups: [{
@@ -175,19 +176,21 @@ describe('unified project workspace — delivery and export', () => {
         created_at: before.created_at, completed_at: after.updated_at,
       }],
       createProjectRecordingPlan: vi.fn(() => Promise.resolve({ plan_id: 'plan-a' })),
-      executeRecordingPlan: vi.fn(() => Promise.resolve({ job_id: 'job-a', status: 'running' })),
+      executeRecordingPlan,
     });
     fireEvent.click(await screen.findByRole('button', { name: '导出成片' }));
     fireEvent.click(screen.getByRole('button', { name: '录制并导出' }));
+    await waitFor(() => expect(executeRecordingPlan).toHaveBeenCalledWith(PROJECT.id, 'plan-a', {
+      auto_export: { expected_revision: 3, encoder: 'auto', quality: 80 },
+    }));
     await waitFor(() => expect(getProject.mock.calls.length).toBeGreaterThanOrEqual(3));
     const gateReadsBeforeHead = getProjectDeliveryGate.mock.calls.length;
     expect(exportProject).not.toHaveBeenCalled();
     await act(async () => completeHeadRead());
     await waitFor(() => expect(getProjectDeliveryGate.mock.calls.length).toBeGreaterThan(gateReadsBeforeHead));
     expect(listMediaAssets.mock.calls.length).toBeGreaterThanOrEqual(2);
-    await waitFor(() => expect(exportProject).toHaveBeenCalledWith(PROJECT.id, {
-      expected_revision: 4, encoder: 'auto', quality: 80,
-    }));
+    expect(await screen.findByText('素材就绪')).toBeTruthy();
+    expect(exportProject).not.toHaveBeenCalled();
   });
 
   it('offers the backend export actions in the Agent execution card', async () => {

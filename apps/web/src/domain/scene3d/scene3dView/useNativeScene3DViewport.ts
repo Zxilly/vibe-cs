@@ -183,7 +183,20 @@ export function useNativeScene3DViewport({
       ...(cutaway ? { cutaway: true } : {}),
       ...(cameraAspectRatio === null ? {} : { cameraAspectRatio }),
       ...(shot === undefined ? {} : { shot }),
-      ...(livePose === undefined ? {} : { livePose }),
+      ...(livePose === undefined
+        ? {}
+        : {
+            livePose: {
+              tick: livePose.tick,
+              x: livePose.x,
+              y: livePose.y,
+              z: livePose.z,
+              yaw: livePose.yaw,
+              pitch: livePose.pitch,
+              roll: livePose.roll,
+              fov: livePose.fov,
+            },
+          }),
     };
   }, [mode, selectedPlayerId, showPlayers, showUtilities, showBomb, cutaway, cameraAspectRatio, shot, livePose]);
   const replay = useNativeReplay({

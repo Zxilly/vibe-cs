@@ -163,6 +163,8 @@ export type DesktopClient = Pick<
   | 'deleteProject'
   | 'createProjectRecordingPlan'
   | 'exportProject'
+  | 'listProjectExportChains'
+  | 'cancelProjectExportChain'
   | 'listProjectRenderPreviews'
   | 'renderProjectPreview'
   | 'clearProjectRenderPreviews'

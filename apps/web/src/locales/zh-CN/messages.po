@@ -156,7 +156,7 @@ msgid "{0} · 新作品"
 msgstr "{0} · 新作品"
 
 #. placeholder {0}: deliveryBlockers.length
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:142
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:144
 msgid "{0} 个 Demo 镜头"
 msgstr "{0} 个 Demo 镜头"
 
@@ -184,13 +184,13 @@ msgid "{0} 个回合的首杀无法核实，首杀与首死总数暂不可用。
 msgstr "{0} 个回合的首杀无法核实，首杀与首死总数暂不可用。"
 
 #. placeholder {0}: deliveryBlockers.length
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:156
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:161
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:158
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:163
 msgid "{0} 个素材未就绪"
 msgstr "{0} 个素材未就绪"
 
 #. placeholder {0}: deliveryBlockers.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:229
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:228
 msgid "{0} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们"
 msgstr "{0} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们"
 
@@ -562,7 +562,7 @@ msgstr "{winnerName} 胜"
 
 #. placeholder {0}: current.name
 #. placeholder {0}: deleteTarget?.name ?? ''
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:360
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:368
 #: src/pages/editing/projects/ProjectsPage.tsx:230
 msgid "「{0}」及其时间轴编辑记录会被永久删除，无法恢复。"
 msgstr "「{0}」及其时间轴编辑记录会被永久删除，无法恢复。"
@@ -673,9 +673,9 @@ msgid "ADR"
 msgstr "ADR"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:156
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:290
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:188
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:193
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:289
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:192
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:197
 msgid "Agent"
 msgstr "Agent"
 
@@ -716,12 +716,12 @@ msgstr "Agent 正在回复"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:346
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:357
 #: src/domain/editing/ProjectAgentPanel.tsx:294
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:210
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:218
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:225
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:232
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:239
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:248
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:214
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:222
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:229
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:236
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:243
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:252
 msgid "Agent 正在编辑"
 msgstr "Agent 正在编辑"
 
@@ -729,7 +729,7 @@ msgstr "Agent 正在编辑"
 msgid "Agent 正在编辑 · 你暂时只能查看"
 msgstr "Agent 正在编辑 · 你暂时只能查看"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:214
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:213
 msgid "Agent 正在编辑，完成后再导出"
 msgstr "Agent 正在编辑，完成后再导出"
 
@@ -749,12 +749,12 @@ msgstr "Agent 正在编辑，完成后才能继续对话"
 msgid "Agent 正在编辑，完成后才能调整"
 msgstr "Agent 正在编辑，完成后才能调整"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:105
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:107
 #: src/pages/editing/editor/workspace/workspaceActions.ts:382
 msgid "Agent 正在编辑，完成后才能重命名"
 msgstr "Agent 正在编辑，完成后才能重命名"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:166
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:168
 msgid "Agent 编辑中 · 只读"
 msgstr "Agent 编辑中 · 只读"
 
@@ -1285,7 +1285,7 @@ msgstr "与 {0} 比较"
 msgid "专业"
 msgstr "专业"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:149
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:157
 msgid "两个选段时长不同"
 msgstr "两个选段时长不同"
 
@@ -1403,10 +1403,10 @@ msgstr "人数"
 msgid "仅太阳"
 msgstr "仅太阳"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:218
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:225
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:232
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:239
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:222
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:229
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:236
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:243
 msgid "仅桌面端支持"
 msgstr "仅桌面端支持"
 
@@ -1616,13 +1616,13 @@ msgstr "作品、时间轴、录制与成品"
 msgid "作品：{scopeLabel}"
 msgstr "作品：{scopeLabel}"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:371
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:203
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:379
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:207
 msgid "作品任务"
 msgstr "作品任务"
 
 #. placeholder {0}: activeExecutions.length
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:180
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:184
 msgid "作品任务 {0}"
 msgstr "作品任务 {0}"
 
@@ -1630,8 +1630,8 @@ msgstr "作品任务 {0}"
 msgid "作品可能已被修改，请在作品的修订历史里撤销。"
 msgstr "作品可能已被修改，请在作品的修订历史里撤销。"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:324
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:331
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:332
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:339
 #: src/pages/editing/projects/ProjectsPage.tsx:189
 #: src/pages/editing/projects/ProjectsPage.tsx:196
 msgid "作品名称"
@@ -1665,7 +1665,7 @@ msgstr "作品版本已变化，请拒绝后让 Agent 重新请求"
 msgid "作品版本已变化，这次请求已经过期。请拒绝后让 Agent 重新请求。"
 msgstr "作品版本已变化，这次请求已经过期。请拒绝后让 Agent 重新请求。"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:420
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:453
 msgid "作品状态读取失败"
 msgstr "作品状态读取失败"
 
@@ -1730,7 +1730,7 @@ msgstr "保存中…"
 msgid "保存为视图"
 msgstr "保存为视图"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:315
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:323
 #: src/pages/editing/projects/ProjectsPage.tsx:180
 msgid "保存名称"
 msgstr "保存名称"
@@ -1862,11 +1862,11 @@ msgstr "修改注释"
 msgid "修改筛选"
 msgstr "修改筛选"
 
-#: src/domain/editing/CameraEditor.tsx:228
+#: src/domain/editing/CameraEditor.tsx:316
 msgid "俯仰"
 msgstr "俯仰"
 
-#: src/domain/editing/CameraEditor.tsx:228
+#: src/domain/editing/CameraEditor.tsx:316
 msgid "偏航"
 msgstr "偏航"
 
@@ -2159,8 +2159,8 @@ msgstr "关键帧"
 msgid "关键帧 {0} {propertyCount} 个属性"
 msgstr "关键帧 {0} {propertyCount} 个属性"
 
-#: src/domain/editing/CameraEditor.tsx:240
-#: src/domain/editing/CameraEditor.tsx:242
+#: src/domain/editing/CameraEditor.tsx:328
+#: src/domain/editing/CameraEditor.tsx:330
 msgid "关键帧 tick"
 msgstr "关键帧 tick"
 
@@ -2666,17 +2666,17 @@ msgstr "创建第一份作品"
 msgid "删除"
 msgstr "删除"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:353
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:361
 #: src/pages/editing/projects/ProjectsPage.tsx:222
 msgid "删除作品"
 msgstr "删除作品"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:244
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:248
 #: src/pages/editing/projects/ProjectsPage.tsx:336
 msgid "删除作品…"
 msgstr "删除作品…"
 
-#: src/domain/editing/CameraEditor.tsx:250
+#: src/domain/editing/CameraEditor.tsx:338
 msgid "删除关键帧"
 msgstr "删除关键帧"
 
@@ -2787,7 +2787,7 @@ msgstr "删除轨道「{0}」？"
 msgid "删除轨道关键帧"
 msgstr "删除轨道关键帧"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:352
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:360
 #: src/pages/editing/projects/ProjectsPage.tsx:221
 msgid "删除这个作品？"
 msgstr "删除这个作品？"
@@ -3126,11 +3126,11 @@ msgstr "取消定格"
 msgid "取消定格当前帧后才能启用时间重映射"
 msgstr "取消定格当前帧后才能启用时间重映射"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:59
+#: src/domain/editing/ProjectExecutionCard.tsx:105
 msgid "取消导出任务"
 msgstr "取消导出任务"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:59
+#: src/domain/editing/ProjectExecutionCard.tsx:105
 msgid "取消录制任务"
 msgstr "取消录制任务"
 
@@ -3150,6 +3150,11 @@ msgstr "取消聚焦 {0}"
 #: src/domain/match/MatchContextBar.tsx:232
 msgid "取消聚焦选手"
 msgstr "取消聚焦选手"
+
+#: src/domain/editing/ProjectExecutionCard.tsx:91
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:407
+msgid "取消自动导出"
+msgstr "取消自动导出"
 
 #: src/pages/shared/library/history/HistoryPage.tsx:271
 #: src/pages/shared/library/LibrarySelectionBar.tsx:66
@@ -3237,14 +3242,14 @@ msgstr "可以导出"
 msgid "可以画进 2D 回放的事件"
 msgstr "可以画进 2D 回放的事件"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:450
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:123
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:453
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:106
 msgid "可在「作品任务」里查看进度，完成后可在成品文件中查看。"
 msgstr "可在「作品任务」里查看进度，完成后可在成品文件中查看。"
 
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:51
-msgid "可在「作品任务」里查看进度或取消录制。"
-msgstr "可在「作品任务」里查看进度或取消录制。"
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:67
+msgid "可在「作品任务」里查看进度或取消自动导出。"
+msgstr "可在「作品任务」里查看进度或取消自动导出。"
 
 #: src/pages/shared/settings/SteamSettingsBlock.tsx:227
 msgid "可填写 1 到 100 场。"
@@ -3399,7 +3404,7 @@ msgstr "启动"
 msgid "启动导出失败"
 msgstr "启动导出失败"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:306
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:314
 msgid "启动导出失败，请检查编码环境和交付状态后重试。"
 msgstr "启动导出失败，请检查编码环境和交付状态后重试。"
 
@@ -3407,7 +3412,7 @@ msgstr "启动导出失败，请检查编码环境和交付状态后重试。"
 msgid "启动录制失败"
 msgstr "启动录制失败"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:237
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:245
 msgid "启动录制失败，请检查录制环境后重试。"
 msgstr "启动录制失败，请检查录制环境后重试。"
 
@@ -3969,7 +3974,7 @@ msgstr "完成时间"
 msgid "完整参数 JSON"
 msgstr "完整参数 JSON"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:294
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:302
 msgid "完整序列"
 msgstr "完整序列"
 
@@ -3988,11 +3993,11 @@ msgid "定位"
 msgstr "定位"
 
 #. placeholder {0}: blockedClips.length
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:151
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:153
 msgid "定位 {0} 个未就绪片段"
 msgstr "定位 {0} 个未就绪片段"
 
-#: src/domain/editing/CameraEditor.tsx:213
+#: src/domain/editing/CameraEditor.tsx:300
 msgid "定位到此片段"
 msgstr "定位到此片段"
 
@@ -4014,7 +4019,7 @@ msgstr "定位到第 {0} 回合的首杀"
 msgid "定位文件"
 msgstr "定位文件"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:150
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:152
 msgid "定位未就绪片段"
 msgstr "定位未就绪片段"
 
@@ -4022,7 +4027,7 @@ msgstr "定位未就绪片段"
 msgid "定格当前帧"
 msgstr "定格当前帧"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:174
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:176
 msgid "审阅 Agent 修改"
 msgstr "审阅 Agent 修改"
 
@@ -4134,7 +4139,7 @@ msgstr "导入 Demo 失败"
 msgid "导入 Demo 文件"
 msgstr "导入 Demo 文件"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:215
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:219
 msgid "导入 OTIO / XML / EDL…"
 msgstr "导入 OTIO / XML / EDL…"
 
@@ -4182,15 +4187,15 @@ msgstr "导入项目素材失败"
 msgid "导出"
 msgstr "导出"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:237
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:241
 msgid "导出 CMX3600 EDL…"
 msgstr "导出 CMX3600 EDL…"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:230
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:234
 msgid "导出 Final Cut Pro XML…"
 msgstr "导出 Final Cut Pro XML…"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:223
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:227
 msgid "导出 OpenTimelineIO…"
 msgstr "导出 OpenTimelineIO…"
 
@@ -4203,7 +4208,7 @@ msgstr "导出 SRT 字幕"
 msgid "导出不可用"
 msgstr "导出不可用"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:449
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:452
 #: src/pages/editing/editor/workspace/WorkspaceDockContent.tsx:280
 msgid "导出任务已启动"
 msgstr "导出任务已启动"
@@ -4212,11 +4217,11 @@ msgstr "导出任务已启动"
 msgid "导出元数据"
 msgstr "导出元数据"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:230
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:238
 msgid "导出前会先录制 {exportRecordCount} 个缺失或过期的片段（约 {exportRecordMinutes} 分钟），录制完成后自动开始导出。"
 msgstr "导出前会先录制 {exportRecordCount} 个缺失或过期的片段（约 {exportRecordMinutes} 分钟），录制完成后自动开始导出。"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:14
+#: src/domain/editing/ProjectExecutionCard.tsx:15
 #: src/pages/editing/delivery/OutputCard.tsx:42
 msgid "导出失败"
 msgstr "导出失败"
@@ -4229,7 +4234,7 @@ msgstr "导出字幕"
 msgid "导出字幕失败"
 msgstr "导出字幕失败"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:13
+#: src/domain/editing/ProjectExecutionCard.tsx:14
 msgid "导出完成"
 msgstr "导出完成"
 
@@ -4241,12 +4246,12 @@ msgstr "导出对话记录"
 msgid "导出对话记录失败，请重试"
 msgstr "导出对话记录失败，请重试"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:15
+#: src/domain/editing/ProjectExecutionCard.tsx:16
 msgid "导出已取消"
 msgstr "导出已取消"
 
 #: src/pages/editing/delivery/OutputsView.tsx:33
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:268
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:272
 msgid "导出成片"
 msgstr "导出成片"
 
@@ -4266,11 +4271,11 @@ msgstr "导出时间轴互换文件"
 msgid "导出没有完成：{exportError}"
 msgstr "导出没有完成：{exportError}"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:285
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:293
 msgid "导出源范围"
 msgstr "导出源范围"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:207
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:215
 msgid "导出设置"
 msgstr "导出设置"
 
@@ -4286,7 +4291,7 @@ msgstr "导出诊断包"
 msgid "导出诊断报告"
 msgstr "导出诊断报告"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:272
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:280
 msgid "导出质量"
 msgstr "导出质量"
 
@@ -4338,7 +4343,7 @@ msgstr "将所选片段合并为嵌套片段，双击可继续编辑。"
 msgid "将按保留策略删除超出范围的对话。"
 msgstr "将按保留策略删除超出范围的对话。"
 
-#: src/domain/editing/CameraEditor.tsx:190
+#: src/domain/editing/CameraEditor.tsx:256
 msgid "将播放头移到此片段，暂停后调整机位"
 msgstr "将播放头移到此片段，暂停后调整机位"
 
@@ -4470,10 +4475,6 @@ msgstr "已入库"
 msgid "已准备好编辑。"
 msgstr "已准备好编辑。"
 
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:96
-msgid "已切换作品，录制完成后没有自动导出"
-msgstr "已切换作品，录制完成后没有自动导出"
-
 #. placeholder {0}: nested.name
 #: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:213
 msgid "已创建嵌套序列「{0}」"
@@ -4518,6 +4519,10 @@ msgstr "已发送取消请求"
 #: src/pages/shared/tasks/TaskCenterPage.tsx:120
 msgid "已取消"
 msgstr "已取消"
+
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:77
+msgid "已取消自动导出"
+msgstr "已取消自动导出"
 
 #: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:190
 msgid "已启用 {enabledEffectCount} 个效果"
@@ -4745,6 +4750,10 @@ msgstr "已经有一个同名的视图"
 msgid "已缓存 {0} 个地图文件 · 占用 {1}"
 msgstr "已缓存 {0} 个地图文件 · 占用 {1}"
 
+#: src/domain/editing/ProjectExecutionCard.tsx:77
+msgid "已自动启动导出"
+msgstr "已自动启动导出"
+
 #: src/domain/editing/ClipCameraInspection.tsx:60
 msgid "已自动调整机位，录制会使用调整后的路径。"
 msgstr "已自动调整机位，录制会使用调整后的路径。"
@@ -4855,6 +4864,10 @@ msgstr "带坐标证据"
 msgid "平台"
 msgstr "平台"
 
+#: src/domain/editing/CameraEditor.tsx:227
+msgid "平滑曲线"
+msgstr "平滑曲线"
+
 #: src/domain/scene3d/Scene3DQualityPopover.tsx:94
 msgid "平衡"
 msgstr "平衡"
@@ -4863,11 +4876,11 @@ msgstr "平衡"
 msgid "平衡 (59%)"
 msgstr "平衡 (59%)"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:245
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:253
 msgid "序列"
 msgstr "序列"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:296
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:304
 msgid "序列入点到出点"
 msgstr "序列入点到出点"
 
@@ -4893,7 +4906,7 @@ msgctxt "dialog-confirm"
 msgid "应用"
 msgstr "应用"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:150
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:158
 msgid "应用四点编辑"
 msgstr "应用四点编辑"
 
@@ -4934,7 +4947,7 @@ msgstr "开始准备回放"
 msgid "开始分析"
 msgstr "开始分析"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:208
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:216
 msgid "开始导出"
 msgstr "开始导出"
 
@@ -5013,6 +5026,10 @@ msgstr "当前帧中未找到所选选手，无法开启屋顶剖切"
 msgid "当前帧已定格；取消定格后可重新编辑入出点与速度。"
 msgstr "当前帧已定格；取消定格后可重新编辑入出点与速度。"
 
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:78
+msgid "当前录制任务会继续完成，结束后不再自动导出。"
+msgstr "当前录制任务会继续完成，结束后不再自动导出。"
+
 #: src/domain/scene3d/Scene3DView.tsx:334
 msgid "当前时刻缺少选手位置，无法预演第一人称画面。"
 msgstr "当前时刻缺少选手位置，无法预演第一人称画面。"
@@ -5076,8 +5093,8 @@ msgstr "当前统计：这场比赛的全部位置事件。"
 msgid "当前聚焦：{0}"
 msgstr "当前聚焦：{0}"
 
-#: src/domain/editing/CameraEditor.tsx:49
-#: src/domain/editing/CameraEditor.tsx:133
+#: src/domain/editing/CameraEditor.tsx:74
+#: src/domain/editing/CameraEditor.tsx:157
 msgid "当前轨道或项目为只读"
 msgstr "当前轨道或项目为只读"
 
@@ -5126,49 +5143,20 @@ msgstr "录制前始终由你确认"
 msgid "录制和导出的文件会出现在这里。"
 msgstr "录制和导出的文件会出现在这里。"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:14
+#: src/domain/editing/ProjectExecutionCard.tsx:15
 #: src/pages/editing/delivery/OutputCard.tsx:42
 msgid "录制失败"
 msgstr "录制失败"
 
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:74
-msgid "录制失败，没有导出"
-msgstr "录制失败，没有导出"
-
-#: src/domain/editing/ProjectExecutionCard.tsx:13
+#: src/domain/editing/ProjectExecutionCard.tsx:14
 msgid "录制完成"
 msgstr "录制完成"
 
-#. placeholder {0}: decision.blockerCount
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:100
-msgid "录制完成，但仍有 {0} 个片段未就绪，没有导出"
-msgstr "录制完成，但仍有 {0} 个片段未就绪，没有导出"
-
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:104
-msgid "录制完成，但导出范围已超出时间线，请重新确认导出"
-msgstr "录制完成，但导出范围已超出时间线，请重新确认导出"
-
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:109
-msgid "录制完成，但录制期间作品有其他修改，没有自动导出"
-msgstr "录制完成，但录制期间作品有其他修改，没有自动导出"
-
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:126
-msgid "录制完成，但没能开始导出"
-msgstr "录制完成，但没能开始导出"
-
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:87
-msgid "录制完成，但没能读取最新作品，没有导出"
-msgstr "录制完成，但没能读取最新作品，没有导出"
-
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:122
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:105
 msgid "录制完成，导出任务已启动"
 msgstr "录制完成，导出任务已启动"
 
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:91
-msgid "录制完成。Agent 正在编辑，请在编辑结束后再导出"
-msgstr "录制完成。Agent 正在编辑，请在编辑结束后再导出"
-
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:224
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:223
 msgid "录制完成后会自动导出"
 msgstr "录制完成后会自动导出"
 
@@ -5176,19 +5164,20 @@ msgstr "录制完成后会自动导出"
 msgid "录制完成后会自动抽帧；也可以先在时间轴上按时间预览。"
 msgstr "录制完成后会自动抽帧；也可以先在时间轴上按时间预览。"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:15
+#: src/domain/editing/ProjectExecutionCard.tsx:75
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:400
+msgid "录制完成后将自动导出"
+msgstr "录制完成后将自动导出"
+
+#: src/domain/editing/ProjectExecutionCard.tsx:16
 msgid "录制已取消"
 msgstr "录制已取消"
 
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:74
-msgid "录制已取消，没有导出"
-msgstr "录制已取消，没有导出"
-
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:50
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:66
 msgid "录制已开始，完成后会自动导出"
 msgstr "录制已开始，完成后会自动导出"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:208
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:216
 msgid "录制并导出"
 msgstr "录制并导出"
 
@@ -5200,7 +5189,7 @@ msgstr "录制或导出完成后，文件会出现在这里。"
 msgid "录制文件目录"
 msgstr "录制文件目录"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:233
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:241
 msgid "录制期间 CS2 会占用屏幕和声音，请不要操作电脑。可在「作品任务」里查看进度或取消录制。"
 msgstr "录制期间 CS2 会占用屏幕和声音，请不要操作电脑。可在「作品任务」里查看进度或取消录制。"
 
@@ -5236,7 +5225,7 @@ msgstr "录制范围"
 msgid "录制语音"
 msgstr "录制语音"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:228
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:227
 msgid "录制进行中，完成后再导出"
 msgstr "录制进行中，完成后再导出"
 
@@ -5291,11 +5280,11 @@ msgstr "循环播放"
 msgid "必填"
 msgstr "必填"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:161
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:169
 msgid "忽略时间线入点"
 msgstr "忽略时间线入点"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:162
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:170
 msgid "忽略时间线出点"
 msgstr "忽略时间线出点"
 
@@ -5407,7 +5396,7 @@ msgstr "成片画面里保留左上角的小地图。"
 msgid "成片画面里保留游戏的 HUD 界面元素。"
 msgstr "成片画面里保留游戏的 HUD 界面元素。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:285
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:284
 msgid "成片预览"
 msgstr "成片预览"
 
@@ -5421,7 +5410,7 @@ msgstr "我已接管这组 Agent 修改，改为手动编辑。"
 msgid "战术回放缓存元数据无效"
 msgstr "战术回放缓存元数据无效"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:287
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:286
 #: src/pages/editing/editor/workspace/TacticalPreview.tsx:189
 #: src/pages/editing/editor/workspace/TacticalPreview.tsx:191
 msgid "战术示意"
@@ -6008,7 +5997,7 @@ msgstr "播放头居中连续滚动"
 msgid "播放头帧计数"
 msgstr "播放头帧计数"
 
-#: src/domain/editing/CameraEditor.tsx:206
+#: src/domain/editing/CameraEditor.tsx:293
 msgid "播放头当前不在此片段内，定位后可调整机位"
 msgstr "播放头当前不在此片段内，定位后可调整机位"
 
@@ -6072,7 +6061,7 @@ msgstr "操作未生效，请重试。"
 msgid "操作未能完成"
 msgstr "操作未能完成"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:409
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:442
 msgid "操作没有完成"
 msgstr "操作没有完成"
 
@@ -6186,7 +6175,7 @@ msgstr "文件不在原位"
 msgid "文件与资料库"
 msgstr "文件与资料库"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:50
+#: src/domain/editing/ProjectExecutionCard.tsx:65
 msgid "文件信息"
 msgstr "文件信息"
 
@@ -6430,7 +6419,7 @@ msgstr "无法检查视频编码器，请重试。"
 msgid "无法访问剪贴板，请选择上方完整路径手动复制。"
 msgstr "无法访问剪贴板，请选择上方完整路径手动复制。"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:396
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:429
 msgid "无法读取作品任务。"
 msgstr "无法读取作品任务。"
 
@@ -6460,7 +6449,7 @@ msgstr "无法读取设置，请重试。"
 msgid "无法读取运行状态：{runtimeError}"
 msgstr "无法读取运行状态：{runtimeError}"
 
-#: src/shared/desktop/client/projectCommands.ts:63
+#: src/shared/desktop/client/projectCommands.ts:64
 #: src/shared/desktop/client/transport.ts:53
 #: src/shared/desktop/client/transport.ts:80
 #: src/shared/desktop/client/transport.ts:110
@@ -6544,7 +6533,7 @@ msgid "时间线上正在使用"
 msgstr "时间线上正在使用"
 
 #: src/domain/editing/agentPanel/ToolCallCard.tsx:114
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:142
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:150
 msgid "时间线仍有未就绪素材"
 msgstr "时间线仍有未就绪素材"
 
@@ -6556,8 +6545,8 @@ msgstr "时间线仍有未就绪素材；先录制、重录或重新链接后才
 msgid "时间线片段"
 msgstr "时间线片段"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:222
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:133
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:221
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:135
 msgid "时间线还没有片段"
 msgstr "时间线还没有片段"
 
@@ -6567,17 +6556,17 @@ msgstr "时间耗尽"
 
 #: src/domain/editing/ProjectTimeline.tsx:168
 #: src/domain/editing/timeline/TimelineToolbar.tsx:104
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:288
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:287
 msgid "时间轴"
 msgstr "时间轴"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:219
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:223
 msgid "时间轴互换文件导入失败"
 msgstr "时间轴互换文件导入失败"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:226
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:233
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:240
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:230
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:237
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:244
 msgid "时间轴互换文件导出失败"
 msgstr "时间轴互换文件导出失败"
 
@@ -6705,7 +6694,7 @@ msgstr "暂不支持重新定位 Demo 文件"
 msgid "暂停"
 msgstr "暂停"
 
-#: src/domain/editing/CameraEditor.tsx:208
+#: src/domain/editing/CameraEditor.tsx:295
 msgid "暂停播放后可调整机位关键帧"
 msgstr "暂停播放后可调整机位关键帧"
 
@@ -6762,7 +6751,7 @@ msgstr "曲线预设"
 msgid "更多"
 msgstr "更多"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:197
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:201
 msgid "更多作品操作"
 msgstr "更多作品操作"
 
@@ -6801,7 +6790,7 @@ msgstr "更改"
 msgid "更改仅影响之后的录制。"
 msgstr "更改仅影响之后的录制。"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:158
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:166
 msgid "更改片段速度（Fit to Fill）"
 msgstr "更改片段速度（Fit to Fill）"
 
@@ -7050,8 +7039,9 @@ msgid "查看 {title} 的完整路径"
 msgstr "查看 {title} 的完整路径"
 
 #: src/pages/editing/delivery/OutputCard.tsx:206
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:451
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:52
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:454
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:68
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:107
 #: src/pages/editing/editor/workspace/WorkspaceDockContent.tsx:266
 #: src/pages/editing/editor/workspace/WorkspaceDockContent.tsx:281
 msgid "查看任务"
@@ -7076,7 +7066,7 @@ msgid "查看全部 {0} 条"
 msgstr "查看全部 {0} 条"
 
 #: src/domain/task/ActivityDrawer.tsx:67
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:378
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:386
 #: src/pages/shared/tasks/TaskCenterPage.tsx:161
 #: src/pages/shared/tasks/TaskCenterPage.tsx:190
 msgid "查看全部任务"
@@ -7126,9 +7116,9 @@ msgstr "查看对位"
 msgid "查看工具详情"
 msgstr "查看工具详情"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:63
+#: src/domain/editing/ProjectExecutionCard.tsx:109
 #: src/domain/task/useTaskActions.tsx:270
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:204
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:208
 msgid "查看成品"
 msgstr "查看成品"
 
@@ -7229,7 +7219,7 @@ msgstr "标记源出点"
 msgid "校验输入"
 msgstr "校验输入"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:243
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:251
 msgid "格式"
 msgstr "格式"
 
@@ -7255,7 +7245,7 @@ msgstr "档案"
 msgid "检查交付状态"
 msgstr "检查交付状态"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:406
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:439
 msgid "检查作品版本、录制环境和交付状态后重试。"
 msgstr "检查作品版本、录制环境和交付状态后重试。"
 
@@ -7270,7 +7260,7 @@ msgstr "检查本机可用的视频编码器。"
 msgid "检查源片段"
 msgstr "检查源片段"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:119
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:121
 msgid "检查素材"
 msgstr "检查素材"
 
@@ -7331,7 +7321,7 @@ msgstr "模型连接失败：{testError}"
 msgid "模糊"
 msgstr "模糊"
 
-#: src/domain/editing/CameraEditor.tsx:228
+#: src/domain/editing/CameraEditor.tsx:316
 msgid "横滚"
 msgstr "横滚"
 
@@ -7462,15 +7452,15 @@ msgstr "正在加载回放数据"
 msgid "正在加载成品文件…"
 msgstr "正在加载成品文件…"
 
-#: src/domain/editing/CameraEditor.tsx:51
+#: src/domain/editing/CameraEditor.tsx:76
 msgid "正在加载镜头预演，请稍候…"
 msgstr "正在加载镜头预演，请稍候…"
 
-#: src/domain/editing/PooledCameraPreview.tsx:117
+#: src/domain/editing/PooledCameraPreview.tsx:119
 msgid "正在加载预演…"
 msgstr "正在加载预演…"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:16
+#: src/domain/editing/ProjectExecutionCard.tsx:17
 msgid "正在取消"
 msgstr "正在取消"
 
@@ -7504,7 +7494,7 @@ msgstr "正在处理"
 msgid "正在处理…"
 msgstr "正在处理…"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:69
+#: src/domain/editing/ProjectExecutionCard.tsx:115
 msgid "正在处理上一个请求"
 msgstr "正在处理上一个请求"
 
@@ -7529,15 +7519,15 @@ msgstr "正在导入…"
 msgid "正在导入素材…"
 msgstr "正在导入素材…"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:18
+#: src/domain/editing/ProjectExecutionCard.tsx:19
 msgid "正在导出"
 msgstr "正在导出"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:218
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:217
 msgid "正在开始导出"
 msgstr "正在开始导出"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:18
+#: src/domain/editing/ProjectExecutionCard.tsx:19
 #: src/pages/shared/settings/AdvancedSection.tsx:106
 msgid "正在录制"
 msgstr "正在录制"
@@ -7618,8 +7608,8 @@ msgid "正在检查主轨道…"
 msgstr "正在检查主轨道…"
 
 #: src/domain/editing/agentPanel/ToolCallCard.tsx:114
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:216
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:217
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:215
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:225
 msgid "正在检查交付状态"
 msgstr "正在检查交付状态"
 
@@ -7688,7 +7678,7 @@ msgstr "正在生成点评…"
 msgid "正在生成缩略图"
 msgstr "正在生成缩略图"
 
-#: src/domain/editing/CameraEditor.tsx:209
+#: src/domain/editing/CameraEditor.tsx:296
 msgid "正在等待当前帧机位信息…"
 msgstr "正在等待当前帧机位信息…"
 
@@ -7705,7 +7695,7 @@ msgstr "正在读取 {0} 的档案"
 msgid "正在读取下载任务"
 msgstr "正在读取下载任务"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:397
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:430
 msgid "正在读取任务…"
 msgstr "正在读取任务…"
 
@@ -7794,7 +7784,7 @@ msgstr "正在重新读取分析结果"
 msgid "正在重试…"
 msgstr "正在重试…"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:397
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:430
 msgid "此作品尚无录制或导出任务。"
 msgstr "此作品尚无录制或导出任务。"
 
@@ -8166,7 +8156,7 @@ msgstr "没有选手数据，请重新分析比赛。"
 msgid "没有需要清理的暂存文件"
 msgstr "没有需要清理的暂存文件"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:364
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:372
 #: src/pages/editing/projects/ProjectsPage.tsx:237
 msgid "没能删除作品，请重试。"
 msgstr "没能删除作品，请重试。"
@@ -8175,6 +8165,10 @@ msgstr "没能删除作品，请重试。"
 #: src/pages/editing/editor/workspace/workspaceActions.ts:283
 msgid "没能取消任务"
 msgstr "没能取消任务"
+
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:82
+msgid "没能取消自动导出"
+msgstr "没能取消自动导出"
 
 #: src/domain/task/TaskCancelButton.tsx:102
 msgid "没能取消这条任务，请重试。"
@@ -8216,7 +8210,7 @@ msgstr "没能撤销加入"
 msgid "没能新建作品"
 msgstr "没能新建作品"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:220
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:219
 msgid "没能检查交付状态"
 msgstr "没能检查交付状态"
 
@@ -8236,7 +8230,7 @@ msgstr "没能记录接受修改"
 msgid "没能记录接管编辑"
 msgstr "没能记录接管编辑"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:344
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:352
 #: src/pages/editing/projects/ProjectsPage.tsx:212
 msgid "没能重命名作品，请重试。"
 msgstr "没能重命名作品，请重试。"
@@ -8343,7 +8337,7 @@ msgstr "添加文字轨道"
 msgid "添加更多"
 msgstr "添加更多"
 
-#: src/domain/editing/CameraEditor.tsx:248
+#: src/domain/editing/CameraEditor.tsx:336
 msgid "添加机位关键帧"
 msgstr "添加机位关键帧"
 
@@ -8590,12 +8584,12 @@ msgstr "源素材播放头"
 msgid "源素材预览"
 msgstr "源素材预览"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:283
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:291
 msgid "源范围"
 msgstr "源范围"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:318
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:286
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:285
 msgid "源预览"
 msgstr "源预览"
 
@@ -8673,7 +8667,7 @@ msgstr "点击回合、击杀事件或设置入/出点以加入作品"
 msgid "点击放大，Alt 点击缩小；以点击位置为锚点"
 msgstr "点击放大，Alt 点击缩小；以点击位置为锚点"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:105
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:107
 msgid "点击重命名作品"
 msgstr "点击重命名作品"
 
@@ -8783,7 +8777,7 @@ msgstr "片段右键菜单"
 msgid "片段名称"
 msgstr "片段名称"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:289
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:288
 #: src/pages/editing/editor/workspace/WorkspaceDockContent.tsx:347
 msgid "片段属性"
 msgstr "片段属性"
@@ -9354,7 +9348,7 @@ msgstr "第 {0} 回合高光的 2D 回放"
 
 #. placeholder {0}: current.revision
 #. placeholder {0}: project.revision
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:114
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:116
 #: src/pages/editing/projects/ProjectsPage.tsx:322
 msgid "第 {0} 版"
 msgstr "第 {0} 版"
@@ -9401,7 +9395,7 @@ msgstr "第一人称视角"
 msgid "等待你确认"
 msgstr "等待你确认"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:17
+#: src/domain/editing/ProjectExecutionCard.tsx:18
 msgid "等待执行"
 msgstr "等待执行"
 
@@ -9412,6 +9406,11 @@ msgstr "等待比赛分析加载完成"
 #: src/domain/editing/agentPanel/ToolCallCard.tsx:78
 msgid "等待确认"
 msgstr "等待确认"
+
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:397
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:183
+msgid "等待自动导出"
+msgstr "等待自动导出"
 
 #: src/domain/task/taskVocabulary.tsx:63
 msgid "等待超时"
@@ -9456,7 +9455,7 @@ msgstr "素材分组方式"
 msgid "素材尚未就绪"
 msgstr "素材尚未就绪"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:128
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:130
 msgid "素材就绪"
 msgstr "素材就绪"
 
@@ -9472,7 +9471,7 @@ msgstr "素材未就绪 · 当前显示可用帧"
 msgid "素材状态待更新"
 msgstr "素材状态待更新"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:123
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:125
 #: src/pages/editing/projects/ProjectsPage.tsx:349
 msgid "素材状态暂时不可用"
 msgstr "素材状态暂时不可用"
@@ -9482,7 +9481,7 @@ msgstr "素材状态暂时不可用"
 msgid "素材落点 {0}"
 msgstr "素材落点 {0}"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:155
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:163
 msgid "素材选段与时间线选段长度不同，请选择处理方式。"
 msgstr "素材选段与时间线选段长度不同，请选择处理方式。"
 
@@ -9496,6 +9495,7 @@ msgstr "索引中"
 msgid "索引失败"
 msgstr "索引失败"
 
+#: src/domain/editing/CameraEditor.tsx:226
 #: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:153
 #: src/domain/editing/clipInspector/KeyframeCurveEditor.tsx:42
 msgid "线性"
@@ -9590,8 +9590,8 @@ msgstr "缓存未能完全清理，请重试。"
 msgid "编码"
 msgstr "编码"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:249
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:251
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:257
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:259
 msgid "编码性能"
 msgstr "编码性能"
 
@@ -9599,7 +9599,7 @@ msgstr "编码性能"
 msgid "编辑所选标记"
 msgstr "编辑所选标记"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:138
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:140
 msgid "编辑时使用 3D 预演，导出时自动录制"
 msgstr "编辑时使用 3D 预演，导出时自动录制"
 
@@ -9676,7 +9676,7 @@ msgstr "胜方"
 msgid "胜方未知"
 msgstr "胜方未知"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:259
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:267
 msgid "自动（硬件优先，软件回退）"
 msgstr "自动（硬件优先，软件回退）"
 
@@ -9692,6 +9692,16 @@ msgstr "自动启动"
 #: src/pages/shared/settings/FilesSection.tsx:184
 msgid "自动导入这些目录中的新 Demo。"
 msgstr "自动导入这些目录中的新 Demo。"
+
+#: src/domain/editing/ProjectExecutionCard.tsx:79
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:114
+msgid "自动导出已取消"
+msgstr "自动导出已取消"
+
+#: src/domain/editing/ProjectExecutionCard.tsx:81
+#: src/pages/editing/editor/workspace/useOneClickExport.ts:110
+msgid "自动导出未启动"
+msgstr "自动导出未启动"
 
 #: src/pages/shared/settings/GameSection.tsx:385
 msgid "自动检测到"
@@ -9765,7 +9775,7 @@ msgstr "花费"
 msgid "若作品已创建，可从作品列表打开并继续添加素材。"
 msgstr "若作品已创建，可从作品列表打开并继续添加素材。"
 
-#: src/domain/editing/CameraEditor.tsx:234
+#: src/domain/editing/CameraEditor.tsx:322
 msgid "范围为 {min} 到 {max}"
 msgstr "范围为 {min} 到 {max}"
 
@@ -9795,11 +9805,11 @@ msgctxt "duel-column"
 msgid "被击杀"
 msgstr "被击杀"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:159
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:167
 msgid "裁切片段头部（左侧）"
 msgstr "裁切片段头部（左侧）"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:160
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:168
 msgid "裁切片段尾部（右侧）"
 msgstr "裁切片段尾部（右侧）"
 
@@ -9819,7 +9829,7 @@ msgstr "装备价值"
 msgid "装备差额"
 msgstr "装备差额"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:302
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:310
 msgid "要导出部分序列，请先在时间轴上用 I 和 O 设置入点、出点。"
 msgstr "要导出部分序列，请先在时间轴上用 I 和 O 设置入点、出点。"
 
@@ -10004,7 +10014,7 @@ msgstr "请先停用不支持的效果"
 msgid "请先停用不支持的效果，再修改片段。"
 msgstr "请先停用不支持的效果，再修改片段。"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:221
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:229
 msgid "请先在时间轴上设置有效的入点和出点"
 msgstr "请先在时间轴上设置有效的入点和出点"
 
@@ -10012,7 +10022,7 @@ msgstr "请先在时间轴上设置有效的入点和出点"
 msgid "请先在时间重映射中恢复恒定速度"
 msgstr "请先在时间重映射中恢复恒定速度"
 
-#: src/domain/editing/CameraEditor.tsx:135
+#: src/domain/editing/CameraEditor.tsx:159
 msgid "请先将播放头移到此片段内以获取初始机位"
 msgstr "请先将播放头移到此片段内以获取初始机位"
 
@@ -10092,10 +10102,6 @@ msgstr "请求录制片段"
 #: src/shared/desktop/client/transport.ts:101
 msgid "请求超时或已取消，请稍后重试。"
 msgstr "请求超时或已取消，请稍后重试。"
-
-#: src/pages/editing/editor/workspace/useOneClickExport.ts:110
-msgid "请确认当前时间线后重新导出。"
-msgstr "请确认当前时间线后重新导出。"
 
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:199
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:238
@@ -10184,7 +10190,7 @@ msgstr "请输入用于同步的标记名称"
 msgid "请选择可用素材"
 msgstr "请选择可用素材"
 
-#: src/domain/editing/CameraEditor.tsx:243
+#: src/domain/editing/CameraEditor.tsx:331
 msgid "请选择片段内未占用的 tick"
 msgstr "请选择片段内未占用的 tick"
 
@@ -10345,11 +10351,11 @@ msgstr "警告"
 msgid "贝塞尔控制点"
 msgstr "贝塞尔控制点"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:264
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:272
 msgid "质量"
 msgstr "质量"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:303
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:311
 msgid "质量越高，画质越好，文件通常越大。"
 msgstr "质量越高，画质越好，文件通常越大。"
 
@@ -10445,6 +10451,11 @@ msgstr "跟随选手"
 msgid "路径、进程与编码器的逐项检查。"
 msgstr "路径、进程与编码器的逐项检查。"
 
+#: src/domain/editing/CameraEditor.tsx:231
+#: src/domain/editing/CameraEditor.tsx:232
+msgid "路径插值"
+msgstr "路径插值"
+
 #: src/domain/media/FilmStrip.tsx:165
 msgid "跳到 {stamp}"
 msgstr "跳到 {stamp}"
@@ -10528,7 +10539,7 @@ msgstr "轨道音量 {0}"
 msgid "转场"
 msgstr "转场"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:260
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:268
 msgid "软件编码"
 msgstr "软件编码"
 
@@ -10566,7 +10577,7 @@ msgstr "返回 Demo 资料库"
 msgid "返回「{name}」"
 msgstr "返回「{name}」"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:91
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:93
 #: src/pages/editing/editor/workspace/ProjectWorkspaceSkeleton.tsx:28
 #: src/pages/editing/editor/workspace/ProjectWorkspaceSkeleton.tsx:55
 msgid "返回作品列表"
@@ -10576,7 +10587,7 @@ msgstr "返回作品列表"
 msgid "返回全部对位"
 msgstr "返回全部对位"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:72
+#: src/domain/editing/ProjectExecutionCard.tsx:118
 msgid "返回导出设置"
 msgstr "返回导出设置"
 
@@ -11323,7 +11334,7 @@ msgstr "道具伤害归因不可用"
 msgid "道具投掷统计不可用"
 msgstr "道具投掷统计不可用"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:416
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:449
 msgid "部分作品状态暂时无法读取，可以重试加载。"
 msgstr "部分作品状态暂时无法读取，可以重试加载。"
 
@@ -11373,12 +11384,12 @@ msgstr "重做上一次剪辑"
 msgid "重做上一次剪辑 (Ctrl/Cmd+Shift+Z)"
 msgstr "重做上一次剪辑 (Ctrl/Cmd+Shift+Z)"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:314
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:322
 #: src/pages/editing/projects/ProjectsPage.tsx:179
 msgid "重命名作品"
 msgstr "重命名作品"
 
-#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:207
+#: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:211
 #: src/pages/editing/projects/ProjectsPage.tsx:335
 msgid "重命名作品…"
 msgstr "重命名作品…"
@@ -11460,8 +11471,8 @@ msgstr "重新分析未能完成，请查看任务详情或重试。"
 #: src/domain/task/TaskActivityList.tsx:58
 #: src/domain/task/TaskDetail.tsx:350
 #: src/pages/editing/delivery/OutputsView.tsx:172
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:396
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:417
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:429
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:450
 #: src/pages/editing/editor/workspace/ProjectWorkspaceSkeleton.tsx:54
 #: src/pages/editing/projects/ProjectsPage.tsx:131
 #: src/pages/editing/workspace/ActiveProjectsPanel.tsx:23
@@ -11510,7 +11521,7 @@ msgstr "重新定位素材 {0}"
 msgid "重新定位素材失败"
 msgstr "重新定位素材失败"
 
-#: src/domain/editing/ProjectExecutionCard.tsx:72
+#: src/domain/editing/ProjectExecutionCard.tsx:118
 msgid "重新录制"
 msgstr "重新录制"
 
@@ -11551,7 +11562,7 @@ msgstr "重置筛选"
 
 #: src/app/boundary/RouteBoundary.tsx:140
 #: src/domain/editing/mediaWorkspace/ProjectMediaDialogs.tsx:264
-#: src/domain/editing/PooledCameraPreview.tsx:110
+#: src/domain/editing/PooledCameraPreview.tsx:112
 #: src/domain/editing/ProjectWorkspaceDock.tsx:132
 #: src/domain/match/MatchContextBar.tsx:361
 #: src/domain/match/RoundTimeline.tsx:203
@@ -11576,8 +11587,8 @@ msgstr "重置筛选"
 #: src/pages/analysis/players/PlayerTrend.tsx:110
 #: src/pages/editing/delivery/DeleteOutputDialog.tsx:55
 #: src/pages/editing/delivery/DeliveryPage.tsx:32
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:343
-#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:363
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:351
+#: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:371
 #: src/pages/editing/editor/workspace/ProjectWorkspaceSkeleton.tsx:27
 #: src/pages/editing/projects/ProjectsPage.tsx:136
 #: src/pages/editing/projects/ProjectsPage.tsx:210
@@ -11862,7 +11873,7 @@ msgstr "面板渲染失败"
 
 #: src/domain/editing/AudioTrackMixer.tsx:43
 #: src/domain/editing/AudioTrackMixer.tsx:44
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:291
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:290
 msgid "音轨混音器"
 msgstr "音轨混音器"
 
@@ -11945,7 +11956,7 @@ msgid "页面根节点 #root 不存在，应用无法启动"
 msgstr "页面根节点 #root 不存在，应用无法启动"
 
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:263
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:284
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:283
 msgid "项目素材"
 msgstr "项目素材"
 
@@ -11973,16 +11984,16 @@ msgstr "项目顺序"
 msgid "预备"
 msgstr "预备"
 
-#: src/domain/scene3d/CameraPreviewViewport.tsx:53
+#: src/domain/scene3d/CameraPreviewViewport.tsx:60
 msgid "预演"
 msgstr "预演"
 
-#: src/domain/scene3d/CameraPreviewViewport.tsx:67
-#: src/domain/scene3d/CameraPreviewViewport.tsx:70
+#: src/domain/scene3d/CameraPreviewViewport.tsx:74
+#: src/domain/scene3d/CameraPreviewViewport.tsx:77
 msgid "预演位置"
 msgstr "预演位置"
 
-#: src/domain/editing/PooledCameraPreview.tsx:104
+#: src/domain/editing/PooledCameraPreview.tsx:106
 msgid "预演暂时不可用，请重试。"
 msgstr "预演暂时不可用，请重试。"
 

@@ -9,6 +9,7 @@ import {
 import type {
   CreateMulticamRequest,
   CreateProjectRequest,
+  PendingExportChain,
   ProjectChangeGroup,
   ProjectPatch,
 } from '../shared/desktop/dto';
@@ -133,18 +134,71 @@ export function useStartProjectRecording() {
   const client = useDesktopClient();
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async ({ projectId, expectedRevision, clipIds = [] }: {
+    mutationFn: async ({ projectId, expectedRevision, clipIds = [], autoExport }: {
       readonly projectId: string;
       readonly expectedRevision: number;
       readonly clipIds?: string[];
+      readonly autoExport?: {
+        readonly encoder: string;
+        readonly quality: number;
+        readonly rangeStartSeconds?: number;
+        readonly rangeEndSeconds?: number;
+      };
     }) => {
       const plan = await client.createProjectRecordingPlan(projectId, expectedRevision, clipIds);
-      return client.executeRecordingPlan(projectId, plan.plan_id);
+      return client.executeRecordingPlan(
+        projectId,
+        plan.plan_id,
+        autoExport === undefined
+          ? undefined
+          : {
+              auto_export: {
+                expected_revision: expectedRevision,
+                encoder: autoExport.encoder,
+                quality: autoExport.quality,
+                ...(autoExport.rangeStartSeconds === undefined ? {} : { range_start_seconds: autoExport.rangeStartSeconds }),
+                ...(autoExport.rangeEndSeconds === undefined ? {} : { range_end_seconds: autoExport.rangeEndSeconds }),
+              },
+            },
+      );
     },
     onSuccess: (_job, input) => Promise.all([
       queryClient.invalidateQueries({ queryKey: qk.projects.detail(input.projectId) }),
       queryClient.invalidateQueries({ queryKey: qk.tasks.all }),
     ]).then(() => undefined),
+  });
+}
+
+export function useProjectExportChains(projectId: string | null, tuning: DataQueryTuning = {}) {
+  const client = useDesktopClient();
+  return useQuery({
+    queryKey: qk.projects.exportChains(projectId ?? ''),
+    queryFn: projectId === null
+      ? skipToken
+      : ({ signal }: { signal: AbortSignal }) => client.listProjectExportChains(projectId, signal),
+    ...resolveQueryTuning(tuning, { enabled: projectId !== null }),
+    refetchInterval: (query) => (
+      query.state.data?.some((chain) => chain.status === 'waiting_for_recording') ? 1_000 : false
+    ),
+  });
+}
+
+export function useCancelProjectExportChain(projectId: string) {
+  const client = useDesktopClient();
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (recordingJobId: string) => client.cancelProjectExportChain(projectId, recordingJobId),
+    onSuccess: (updated) => {
+      queryClient.setQueryData(
+        qk.projects.exportChains(projectId),
+        (current: readonly PendingExportChain[] | undefined) => (
+          current === undefined
+            ? [updated]
+            : current.map((chain) => chain.recording_job_id === updated.recording_job_id ? updated : chain)
+        ),
+      );
+      return queryClient.invalidateQueries({ queryKey: qk.projects.exportChains(projectId) });
+    },
   });
 }
 

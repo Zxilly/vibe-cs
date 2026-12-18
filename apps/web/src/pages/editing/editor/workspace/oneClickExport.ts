@@ -1,23 +1,19 @@
-import type { Project, ProjectChangeGroup, ProjectDeliveryGate } from '../../../../shared/desktop/dto';
-import type { ActivityItem } from '../../../../shared/desktop/viewModels';
+import type {
+  PendingExportChain,
+  Project,
+  ProjectDeliveryGate,
+} from '../../../../shared/desktop/dto';
 import type { ProjectExportDraft } from './workspaceHelpers';
 
 /*
  * One-click export: when the only thing between the Timeline and a final
  * export is Demo footage that is missing or stale, the export confirmation
- * records exactly those clips through the existing recording job, then
- * continues the export against the Project Head the recording produced.
+ * passes `auto_export` to `POST /api/projects/{project_id}/recording-plans/{id}/execute`.
+ * The backend persists a `PendingExportChain` and settles it automatically when
+ * the recording finishes (including across desktop restarts).
  */
 
-/** What the export confirmation the human just approved still needs. */
-export interface PendingOneClickExport {
-  readonly projectId: string;
-  /** Project Head revision the human confirmed the export against. */
-  readonly baseRevision: number;
-  readonly recordingJobId: string;
-  readonly draft: ProjectExportDraft;
-  readonly range: { readonly start: number; readonly end: number } | null;
-}
+export type ExportRange = { readonly start: number; readonly end: number } | null;
 
 export type ExportReadiness =
   | { readonly kind: 'ready' }
@@ -29,7 +25,7 @@ export type ExportReadiness =
 export function deliveryForRange(
   project: Project,
   gate: ProjectDeliveryGate | null,
-  range: PendingOneClickExport['range'],
+  range: ExportRange,
 ): ProjectDeliveryGate | null {
   if (range === null || !gate || !gate.blockers.length) return gate;
   const ids = new Set(project.document.tracks.flatMap((track) => track.clips
@@ -51,68 +47,34 @@ export function exportReadiness(
   return { kind: 'blocked' };
 }
 
-export type PendingRecordingOutcome =
-  | { readonly kind: 'waiting' }
-  | { readonly kind: 'completed' }
-  | { readonly kind: 'stopped'; readonly status: 'failed' | 'cancelled'; readonly error: string | null };
-
-/** Only the recording job this confirmation started may continue the export. */
-export function pendingRecordingOutcome(
-  pending: PendingOneClickExport,
-  executions: readonly ActivityItem[],
-): PendingRecordingOutcome {
-  const task = executions.find((item) => item.kind === 'recording' && item.job_id === pending.recordingJobId);
-  if (task === undefined || task.attaching_takes) return { kind: 'waiting' };
-  if (task.status === 'completed') return { kind: 'completed' };
-  if (task.status === 'failed' || task.status === 'cancelled') {
-    return { kind: 'stopped', status: task.status, error: task.error };
-  }
-  return { kind: 'waiting' };
+/** Returns the active persisted record -> export chain for this Project, if any. */
+export function activeExportChain(
+  chains: readonly PendingExportChain[] | undefined,
+  projectId: string | null,
+): PendingExportChain | null {
+  if (projectId === null || chains === undefined) return null;
+  return chains.find(
+    (chain) => chain.project_id === projectId && chain.status === 'waiting_for_recording',
+  ) ?? null;
 }
 
-export type ContinuationDecision =
-  | { readonly kind: 'export'; readonly expectedRevision: number }
-  | { readonly kind: 'not_ready'; readonly blockerCount: number }
-  | { readonly kind: 'project_changed' }
-  | { readonly kind: 'range_outside' };
-
-/** Decides from a freshly read Head and gate; the backend re-checks the revision on export. */
-export function continuationDecision(
-  pending: PendingOneClickExport,
-  project: Project,
-  gate: ProjectDeliveryGate,
-): ContinuationDecision {
-  if (project.id !== pending.projectId || gate.project_id !== pending.projectId) return { kind: 'project_changed' };
-  if (gate.revision !== project.revision || !deliveryForRange(project, gate, pending.range)?.ready) {
-    return { kind: 'not_ready', blockerCount: gate.blockers.length };
-  }
-  if (pending.range !== null && pending.range.end > project.document.duration_seconds + 0.001) {
-    return { kind: 'range_outside' };
-  }
-  return { kind: 'export', expectedRevision: project.revision };
+/** Indexes persisted export chains by the recording job that owns them. */
+export function exportChainsByRecordingJobId(
+  chains: readonly PendingExportChain[] | undefined,
+): ReadonlyMap<string, PendingExportChain> {
+  return new Map((chains ?? []).map((chain) => [chain.recording_job_id, chain] as const));
 }
 
-/**
- * Recording attaches its Takes as System change groups authored by the
- * recording job, possibly in several commits while capture runs. The export
- * may only continue when the change history from the confirmed revision up to
- * the refreshed Head is exactly that chain; any human, Agent or other system
- * edit in between (or a gap in the listed history) would otherwise be exported
- * without the human having seen it.
- */
-export function onlyRecordingAttachedSince(
-  pending: PendingOneClickExport,
-  groups: readonly ProjectChangeGroup[],
-  headRevision: number,
-): boolean {
-  const since = groups
-    .filter((group) => group.to_revision > pending.baseRevision && group.to_revision <= headRevision)
-    .toSorted((left, right) => left.to_revision - right.to_revision);
-  let revision = pending.baseRevision;
-  for (const group of since) {
-    if (group.from_revision !== revision) return false;
-    if (group.author.kind !== 'system' || group.author.operation_id !== pending.recordingJobId) return false;
-    revision = group.to_revision;
-  }
-  return revision === headRevision;
+/** Reconstructs an export dialog draft from a persisted export chain. */
+export function exportDraftFromChain(chain: PendingExportChain): ProjectExportDraft {
+  const encoder: ProjectExportDraft['encoder'] = chain.encoder === 'libopenh264' ? 'libopenh264' : 'auto';
+  const hasRange = chain.range_start_seconds !== null
+    && chain.range_start_seconds !== undefined
+    && chain.range_end_seconds !== null
+    && chain.range_end_seconds !== undefined;
+  return {
+    encoder,
+    quality: chain.quality,
+    sourceRange: hasRange ? 'in_out' : 'sequence',
+  };
 }

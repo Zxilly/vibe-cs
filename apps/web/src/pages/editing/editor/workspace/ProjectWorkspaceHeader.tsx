@@ -17,7 +17,7 @@ import { Button } from '../../../../design/primitives';
 import type { ProjectWorkspacePanel } from '../../../../domain/editing/projectWorkspaceLayout';
 import { ProjectWorkspaceLayoutMenu } from '../../../../domain/editing/ProjectWorkspaceManager';
 import type { TimelineInterchangeFormat } from '../../../../domain/editing/timelineInterchange';
-import type { Project, ProjectChangeGroup, ProjectDeliveryBlocker, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
+import type { PendingExportChain, Project, ProjectChangeGroup, ProjectDeliveryBlocker, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../../shared/desktop/viewModels';
 import type { ExportReadiness } from './oneClickExport';
 
@@ -35,6 +35,7 @@ export interface ProjectWorkspaceHeaderProps {
   readonly exportDisabledReason: string | undefined;
   readonly pendingAgentReviewGroup: ProjectChangeGroup | null;
   readonly activeExecutions: readonly ActivityItem[];
+  readonly pendingExportChain?: PendingExportChain | null;
   readonly panelLabels: Readonly<Record<ProjectWorkspacePanel, string>>;
   readonly nativeShellAvailable: boolean;
   readonly deletePending: boolean;
@@ -63,6 +64,7 @@ export function ProjectWorkspaceHeader({
   exportDisabledReason,
   pendingAgentReviewGroup,
   activeExecutions,
+  pendingExportChain = null,
   panelLabels,
   nativeShellAvailable,
   deletePending,
@@ -174,10 +176,12 @@ export function ProjectWorkspaceHeader({
             <Trans>审阅 Agent 修改</Trans>
           </Button>
         )}
-        {activeExecutions.length > 0 ? (
+        {activeExecutions.length > 0 || pendingExportChain !== null ? (
           <Button size="sm" variant="ghost" className="gap-1.5" onClick={onOpenTasks}>
             <LoaderCircle className="size-3.5 animate-spin" aria-hidden="true" />
-            <Trans>作品任务 {activeExecutions.length}</Trans>
+            {pendingExportChain !== null && activeExecutions.length === 0
+              ? <Trans>等待自动导出</Trans>
+              : <Trans>作品任务 {activeExecutions.length}</Trans>}
           </Button>
         ) : null}
         <div className="flex flex-none items-center gap-1">

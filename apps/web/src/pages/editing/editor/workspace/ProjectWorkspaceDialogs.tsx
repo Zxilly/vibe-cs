@@ -9,7 +9,7 @@ import { formatMillisecondTimecode } from '../../../../design/timeline/timeScale
 import { mediaAssetEditDuration } from '../../../../domain/editing/mediaDrag';
 import { ProjectExecutionCard } from '../../../../domain/editing/ProjectExecutionCard';
 import { resolveSourceMediaFit, type SourceMediaFitMode } from '../../../../domain/editing/sourceMediaEditing';
-import type { Project, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
+import type { PendingExportChain, Project, ProjectDeliveryGate, TimelineClip } from '../../../../shared/desktop/dto';
 import type { ActivityItem } from '../../../../shared/desktop/viewModels';
 import { RouteLink } from '../../../shared/navigation/RouteLink';
 import { recordingEstimate } from '../recordingEstimate';
@@ -42,6 +42,9 @@ export interface ProjectWorkspaceDialogsProps {
   readonly deleteError: unknown;
   readonly taskDetailsOpen: boolean;
   readonly externalExecutions: readonly ActivityItem[];
+  readonly exportChainsByRecordingJobId: ReadonlyMap<string, PendingExportChain>;
+  readonly pendingExportChain: PendingExportChain | null;
+  readonly cancelExportChainPending: boolean;
   readonly projectTasksPending: boolean;
   readonly projectTasksError: boolean;
   readonly cancelTaskPending: boolean;
@@ -61,6 +64,7 @@ export interface ProjectWorkspaceDialogsProps {
   readonly onCloseDelete: () => void;
   readonly onCloseTasks: () => void;
   readonly onCancelExecution: (execution: ActivityItem) => Promise<void> | undefined;
+  readonly onCancelExportChain: (recordingJobId: string) => Promise<void>;
   readonly onOpenOutputs: () => void;
   readonly isRetryExecutionDisabled: (execution: ActivityItem) => boolean;
   readonly onRetryExecution: (execution: ActivityItem) => void;
@@ -96,6 +100,9 @@ export function ProjectWorkspaceDialogs({
   deleteError,
   taskDetailsOpen,
   externalExecutions,
+  exportChainsByRecordingJobId,
+  pendingExportChain,
+  cancelExportChainPending,
   projectTasksPending,
   projectTasksError,
   cancelTaskPending,
@@ -115,6 +122,7 @@ export function ProjectWorkspaceDialogs({
   onCloseDelete,
   onCloseTasks,
   onCancelExecution,
+  onCancelExportChain,
   onOpenOutputs,
   isRetryExecutionDisabled,
   onRetryExecution,
@@ -381,12 +389,37 @@ export function ProjectWorkspaceDialogs({
         }
       >
         <div className="space-y-4">
+          {pendingExportChain !== null
+            && !externalExecutions.some((execution) => execution.kind === 'recording' && execution.job_id === pendingExportChain.recording_job_id) ? (
+              <Surface asChild padding="md">
+                <section
+                  className="min-w-0 space-y-3 rounded-sm"
+                  aria-label={t`等待自动导出`}
+                  data-export-chain-status={pendingExportChain.status}
+                >
+                  <p className="text-sm font-medium"><Trans>录制完成后将自动导出</Trans></p>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    disabled={cancelExportChainPending}
+                    onClick={() => void onCancelExportChain(pendingExportChain.recording_job_id)}
+                  >
+                    <Trans>取消自动导出</Trans>
+                  </Button>
+                </section>
+              </Surface>
+            ) : null}
           {externalExecutions.map((execution) => (
             <ProjectExecutionCard
               key={execution.id}
               execution={execution}
               pending={cancelTaskPending}
+              exportChain={execution.kind === 'recording' && execution.job_id !== null
+                ? exportChainsByRecordingJobId.get(execution.job_id)
+                : undefined}
+              cancelChainPending={cancelExportChainPending}
               onCancel={onCancelExecution}
+              onCancelExportChain={onCancelExportChain}
               onOpenOutputs={onOpenOutputs}
               retryDisabled={isRetryExecutionDisabled(execution)}
               retryDisabledReason={exportDisabledReason}
@@ -394,7 +427,7 @@ export function ProjectWorkspaceDialogs({
             />
           ))}
           {projectTasksError ? <Alert variant="danger" action={{ label: <Trans>重新加载</Trans>, onAction: onRefetchProjectTasks }}><Trans>无法读取作品任务。</Trans></Alert>
-            : externalExecutions.length === 0 ? <p className="text-sm text-neutral-600">{projectTasksPending ? <Trans>正在读取任务…</Trans> : <Trans>此作品尚无录制或导出任务。</Trans>}</p> : null}
+            : externalExecutions.length === 0 && pendingExportChain === null ? <p className="text-sm text-neutral-600">{projectTasksPending ? <Trans>正在读取任务…</Trans> : <Trans>此作品尚无录制或导出任务。</Trans>}</p> : null}
         </div>
       </Drawer>
       {visibleMutationError === null ? null : (

@@ -141,7 +141,6 @@ export function ProjectWorkspacePage() {
   const oneClickExport = useOneClickExport({
     queries,
     canonicalId,
-    onReopenExport: (draft) => session.setExternalConfirm({ kind: 'export', draft }),
     onOpenTasks: () => session.setTaskDetailsOpen(true),
   });
 
@@ -311,6 +310,7 @@ export function ProjectWorkspacePage() {
             exportDisabledReason={exportDisabledReason}
             pendingAgentReviewGroup={pendingAgentReviewGroup}
             activeExecutions={activeExecutions}
+            pendingExportChain={oneClickExport.pending}
             panelLabels={panelLabels}
             nativeShellAvailable={nativeShell.available}
             deletePending={queries.deleteProject.isPending}
@@ -404,6 +404,9 @@ export function ProjectWorkspacePage() {
           deleteError={queries.deleteProject.error}
           taskDetailsOpen={session.taskDetailsOpen}
           externalExecutions={queries.externalExecutions}
+          exportChainsByRecordingJobId={oneClickExport.chainsByRecordingJobId}
+          pendingExportChain={oneClickExport.pending}
+          cancelExportChainPending={queries.cancelExportChain.isPending}
           projectTasksPending={queries.projectTasks.isPending}
           projectTasksError={queries.projectTasks.isError}
           cancelTaskPending={queries.cancelTask.isPending}
@@ -476,6 +479,7 @@ export function ProjectWorkspacePage() {
           }}
           onCloseTasks={() => session.setTaskDetailsOpen(false)}
           onCancelExecution={actions.cancelExecution}
+          onCancelExportChain={oneClickExport.cancel}
           onOpenOutputs={() => void navigate(`/delivery?project=${encodeURIComponent(current.id)}`)}
           isRetryExecutionDisabled={actions.isRetryExecutionDisabled}
           onRetryExecution={actions.retryExecution}

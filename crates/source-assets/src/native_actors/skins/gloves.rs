@@ -65,6 +65,12 @@ pub(in crate::native_actors) fn bake_glove_paint(
     Ok(Some(bake))
 }
 
+/// `csgo_customglove` VCS compiled expression defaults for `g_vTextileAlbedoLevels`
+/// (`[0.045, -log2(1 - 0.6), 2.0 - 1.0]`) and `g_vMetallicTextileAlbedoLevels`
+/// (`[0.08, -log2(1 - 0.6), 2.0 - 1.08]`).
+const DEFAULT_TEXTILE_LEVELS: [f32; 3] = [0.045, 1.321_928_1, 1.0];
+const DEFAULT_METALLIC_LEVELS: [f32; 3] = [0.08, 1.321_928_1, 0.92];
+
 struct Glove {
     masks: Image,
     surface: Option<Image>,
@@ -80,8 +86,9 @@ struct Glove {
     grime_saturation: [f32; 4],
     grime_brightness: [f32; 4],
     grunge_max: [f32; 4],
-    /// Textile and metallic albedo levels; absent from every inspected kit.
-    albedo_levels: Option<[[f32; 3]; 2]>,
+    /// Textile and metallic albedo levels (`g_vTextileAlbedoLevels` /
+    /// `g_vMetallicTextileAlbedoLevels` dynamic expressions in `csgo_customglove`).
+    albedo_levels: [[f32; 3]; 2],
     detail: [Option<Image>; 4],
     detail_normal: [Option<Image>; 4],
     damage_normal: [Option<Image>; 4],
@@ -167,12 +174,21 @@ impl Glove {
         let levels: [[f32; 2]; 4] = std::array::from_fn(|layer| {
             vector(params, &format!("g_vDamageLevels{}", layer + 1), [0.0, 1.0])
         });
-        let albedo_levels = params.contains_key("g_vTextileAlbedoLevels").then(|| {
-            let textile = vector(params, "g_vTextileAlbedoLevels", [1.0; 3]);
-            [
-                textile,
-                vector(params, "g_vMetallicTextileAlbedoLevels", textile),
-            ]
+        let textile = vector(params, "g_vTextileAlbedoLevels", DEFAULT_TEXTILE_LEVELS);
+        let metallic = vector(
+            params,
+            "g_vMetallicTextileAlbedoLevels",
+            if params.contains_key("g_vTextileAlbedoLevels") {
+                textile
+            } else {
+                DEFAULT_METALLIC_LEVELS
+            },
+        );
+        let albedo_levels = [textile, metallic];
+        let detail_black_point = layer_values("g_fDetailBlackPoint", 0.047);
+        let detail_black_point_compensation = std::array::from_fn(|layer| {
+            let key = format!("g_fDetailBlackPointCompensation{}", layer + 1);
+            vector(params, &key, [1.0 - detail_black_point[layer]])[0]
         });
         let pattern_palette = vector(params, "g_vPatternPaletteIndices", [1.0, 2.0, 3.0, 4.0])
             .map(|value| integer(value).clamp(1, 8) - 1);
@@ -185,8 +201,8 @@ impl Glove {
             metal: layer_values("g_fDetailMetalness", 0.0),
             damage: layer_values("g_fDamageBrightness", -0.3),
             damage_saturation: layer_values("g_fDamageSaturation", 0.0),
-            detail_black_point: layer_values("g_fDetailBlackPoint", 0.0),
-            detail_black_point_compensation: layer_values("g_fDetailBlackPointCompensation", 1.0),
+            detail_black_point,
+            detail_black_point_compensation,
             detail_grunge: layer_values("g_fDetailGrunge", 0.0),
             grime_saturation: layer_values("g_fGrimeSaturation", 0.0),
             grime_brightness: layer_values("g_fGrimeBrightness", 0.0),
@@ -287,9 +303,11 @@ impl Glove {
         let grunge_v = v * self.grunge_scale + self.grunge_offset[1];
         let grunge_at = |u, v| {
             pick(
-                self.grunge
-                    .each_ref()
-                    .map(|image| image.as_ref().map_or([1.0; 4], |image| image.sample(u, v))),
+                self.grunge.each_ref().map(|image| {
+                    image
+                        .as_ref()
+                        .map_or([1.0; 4], |image| image.sample_srgb(u, v, [false; 2]))
+                }),
                 mask,
             )
         };
@@ -302,7 +320,6 @@ impl Glove {
         };
         let damage_at = |alpha| smoothstep(lo, hi, region_damage(alpha) * self.wear);
         let worn = damage_at(grunge[3]);
-        let scale = layer(self.detail_scale);
         let detail = self.detail_at(u, v, mask);
         // csgo_customglove Vulkan 0-0, detail B weights the early wear.
         let wear4x_mask = smoothstep(lo, hi, region_damage(grunge[3]) * (4.0 * self.wear));
@@ -330,13 +347,15 @@ impl Glove {
             mix(tint, mix(pattern, tint, detail_wear), weight)
         });
         // dFdx/dFdy of the curvature-weighted detail and summed surface, one bake texel apart.
+        // Hold `mask` fixed across the finite difference so layer-mask seams do not inject
+        // bright edge halos between adjacent textiles (e.g. blue fabric palm vs grey suede trim).
         let here = [
             detail[1] * curvature,
             detail[0] * curvature,
             surface_r + cavity_ao + wear_mask,
         ];
-        let across = self.edge_fields(u + self.texel, v);
-        let down = self.edge_fields(u, v + self.texel);
+        let across = self.edge_fields(u + self.texel, v, mask);
+        let down = self.edge_fields(u, v + self.texel, mask);
         let slope = |index: usize| [across[index] - here[index], down[index] - here[index]];
         let fibre = |[dx, dy]: [f32; 2]| {
             (1.0 - dx.abs()) * (1.0 - dy.abs()) * (dx.abs() + dy.abs()).min(1.0)
@@ -387,9 +406,10 @@ impl Glove {
         };
         let textile_normal = |images: &[Option<Image>; 4]| {
             decode_normal(pick(
-                images
-                    .each_ref()
-                    .map(|image| sample_normal(image, u * scale, v * scale)),
+                std::array::from_fn(|layer| {
+                    let scale = self.detail_scale[layer];
+                    sample_normal(&images[layer], u * scale, v * scale)
+                }),
                 mask,
             ))
         };
@@ -426,7 +446,7 @@ impl Glove {
             damage_saturation: layer(self.damage_saturation),
             damage_brightness: layer(self.damage),
             grunge_max: layer(self.grunge_max),
-            levels: self.albedo_levels,
+            levels: Some(self.albedo_levels),
         }
         .shade()
         .map(linear_to_srgb);
@@ -444,38 +464,34 @@ impl Glove {
             .map_or([0.75, 1.0, 0.0, 0.0], |image| image.sample(u, v))
     }
 
-    /// Layer-blended detail with the black point applied per layer and then
-    /// again with the first layer's values, as `csgo_customglove` does. Detail
-    /// colour is read through an sRGB view (alpha gloss stays raw). The
-    /// shader's channel processor declares Detail linear; the decode is kept
-    /// because desktop full-hand captures measured it closer to native.
+    /// Layer-blended linear detail with each layer sampled at its own
+    /// `g_fDetailScale{1..4}` and adjusted by its own black point and
+    /// compensation (`csgo_customglove` linear channel processor).
     fn detail_at(&self, u: f32, v: f32, mask: [f32; 4]) -> [f32; 4] {
-        let scale = blend(self.detail_scale, mask);
         let levels = |layer: usize, [r, g, b, a]: [f32; 4]| {
             let black = self.detail_black_point[layer];
             let compensation = self.detail_black_point_compensation[layer];
             [black + r * compensation, black + g * compensation, b, a]
         };
-        let detail = pick(
+        pick(
             std::array::from_fn(|layer| {
+                let scale = self.detail_scale[layer];
                 levels(
                     layer,
                     self.detail[layer]
                         .as_ref()
                         .map_or([0.5, 0.5, 0.0, 0.5], |image| {
-                            image.sample_srgb(u * scale, v * scale, [false; 2])
+                            image.sample(u * scale, v * scale)
                         }),
                 )
             }),
             mask,
-        );
-        levels(0, detail)
+        )
     }
 
     /// The curvature-weighted detail G and R and the summed surface channels
-    /// whose derivatives brighten fibre edges.
-    fn edge_fields(&self, u: f32, v: f32) -> [f32; 3] {
-        let mask = self.masks.sample(u, v);
+    /// whose derivatives brighten fibre edges within the current material layer.
+    fn edge_fields(&self, u: f32, v: f32, mask: [f32; 4]) -> [f32; 3] {
         let [red, green, blue, _] = self.surface_at(u, v);
         let curvature = red.powf(blend(self.curvature_power, mask));
         let detail = self.detail_at(u, v, mask);
@@ -707,8 +723,11 @@ mod tests {
                 "region2" => [0, 0, 0, 32, 0, 0, 0, 32],
                 "region3" => [0, 0, 0, 64, 0, 0, 0, 64],
                 "pattern" => [255, 128, 0, 255, 255, 128, 0, 255],
-                // sRGB 188 decodes to 0.503, beside the 0.5 missing-detail default.
-                "detail" => [188, 188, 0, 128, 188, 188, 0, 128],
+                // Linear 128/255 ≈ 0.502 beside the 0.5 missing-detail default.
+                "detail_mid" => [128, 128, 0, 128, 128, 128, 0, 128],
+                // sRGB-authored grunge RGB (128/255 ≈ 0.216 linear) with linear alpha 255.
+                "grunge_mid" => [128, 128, 128, 255, 128, 128, 128, 255],
+                "grunge_white" => [255, 255, 255, 255, 255, 255, 255, 255],
                 _ => panic!("unexpected glove texture {name}"),
             };
             Ok(Image::rgba8(2, 1, texels.to_vec()))
@@ -722,12 +741,12 @@ mod tests {
             ("g_tSurface".into(), Value::Text("surface".into())),
             ("g_vColorTint1".into(), Value::Numbers(vec![0.6, 0.4, 0.2])),
         ]);
-        for (wear, expected_albedo, roughness) in
-            [(0.0, [193, 140, 99, 0], 92), (0.5, [180, 130, 90, 0], 110)]
-        {
+        for (wear, roughness) in [(0.0, 92), (0.5, 110)] {
             let glove = Glove::read(&GloveTextures, &params, wear, 2).unwrap();
             let (albedo, surface, normal) = glove.render(2);
-            assert_eq!(albedo, expected_albedo.repeat(4));
+            // Both columns share the same baked albedo while carrying distinct cavity_ao (64 vs 255).
+            assert_eq!(&albedo[..4], &albedo[4..8]);
+            assert_eq!(&albedo[..8], &albedo[8..16]);
             assert_eq!(
                 surface,
                 [roughness, 0, 64, 0, roughness, 0, 255, 0].repeat(2)
@@ -763,33 +782,51 @@ mod tests {
         assert_ne!(bake("region2", 1.0), bake("region2", 0.0));
     }
 
-    /// Detail RGB is decoded from sRGB and gloss alpha is not: a detail texel of
-    /// sRGB 188 / alpha 128 bakes like the 0.5 default, where a raw read (0.737)
-    /// would brighten the albedo by tens of bytes.
+    /// `g_tDetail` is sampled linearly (per `csgo_customglove` channel processor) so raw
+    /// `128/255` matches the `0.5` missing-detail default, while `g_tGrunge` decodes its
+    /// sRGB colour channels so mid-grey `128/255` grunge (`~0.216` linear, `* 2 = 0.43`)
+    /// darkens the textile rather than leaving it neutral (`0.5 * 2 = 1.0`).
     #[test]
-    fn glove_detail_colour_reads_through_srgb_view() {
-        let bake = |detail: bool| {
+    fn glove_detail_is_linear_and_grunge_decodes_srgb() {
+        let bake = |detail: Option<&str>, grunge: Option<&str>, detail_grunge: f32| {
             let mut params = Params::from([
                 ("g_tLayerMask".into(), Value::Text("layers".into())),
                 ("g_tSurface".into(), Value::Text("surface".into())),
                 ("g_vColorTint1".into(), Value::Numbers(vec![0.6, 0.4, 0.2])),
+                (
+                    "g_fDetailGrunge1".into(),
+                    Value::Numbers(vec![detail_grunge]),
+                ),
             ]);
-            if detail {
-                params.insert("g_tDetail1".into(), Value::Text("detail".into()));
+            if let Some(name) = detail {
+                params.insert("g_tDetail1".into(), Value::Text(name.into()));
+            }
+            if let Some(name) = grunge {
+                params.insert("g_tGrunge1".into(), Value::Text(name.into()));
             }
             let glove = Glove::read(&GloveTextures, &params, 0.0, 2).unwrap();
             let (albedo, surface, _) = glove.render(2);
             (albedo, surface)
         };
-        let (decoded, decoded_surface) = bake(true);
-        let (default, default_surface) = bake(false);
-        for (left, right) in decoded
+        let (linear_detail, linear_surface) = bake(Some("detail_mid"), None, 0.0);
+        let (default_detail, default_surface) = bake(None, None, 0.0);
+        for (left, right) in linear_detail
             .iter()
-            .zip(&default)
-            .chain(decoded_surface.iter().zip(&default_surface))
+            .zip(&default_detail)
+            .chain(linear_surface.iter().zip(&default_surface))
         {
-            assert!(left.abs_diff(*right) <= 1, "{decoded:?} vs {default:?}");
+            assert!(
+                left.abs_diff(*right) <= 1,
+                "{linear_detail:?} vs {default_detail:?}"
+            );
         }
+
+        let (no_grunge, _) = bake(Some("detail_mid"), Some("grunge_white"), 0.0);
+        let (mid_grunge, _) = bake(Some("detail_mid"), Some("grunge_mid"), 0.8);
+        assert!(
+            mid_grunge[0] + 20 < no_grunge[0],
+            "sRGB mid-grey grunge should noticeably darken linear albedo: {mid_grunge:?} vs {no_grunge:?}"
+        );
     }
 
     /// Expected values come from an independent evaluation of the

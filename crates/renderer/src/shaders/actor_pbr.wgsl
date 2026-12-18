@@ -262,6 +262,7 @@ const FLAG_EYE_POINT_AT_TARGET: u32 = 524288u;
 const FLAG_IS_HAIR: u32 = 1048576u;
 const FLAG_HAS_SELF_ILLUM: u32 = 2097152u;
 const FLAG_HAS_DETAIL: u32 = 4194304u;
+const FLAG_HAS_RIM_MASK: u32 = 8388608u;
 // World Mod2X detail gain (`map_full.wgsl` detail branch, `968dc392 mapSurfaceResponse.ts`):
 // the encoded detail sample gain copied verbatim from the world Mod2X branch.
 const DETAIL_MOD2X_SCALE: f32 = 1.9922;
@@ -487,7 +488,7 @@ fn sample_actor_local_ibl(
         let radiance = result / native_weight;
         // _13144 / _16308 (or _13148 / _16311), then the corresponding normal in :1771.
         if (normalization_sh.w > 0.0) {
-            let captured_luma = dot(vec4<f32>(world_to_source(env_normal), 1.0), normalization_sh / native_weight);
+            let captured_luma = max(dot(vec4<f32>(world_to_source(env_normal), 1.0), normalization_sh / native_weight), 1e-5);
             return radiance * min(ambient_luma / captured_luma, csgo_env_normalization_cap(roughness));
         }
         return radiance;
@@ -1769,14 +1770,18 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
 
     // Indirect diffuse (from 6-direction probe) + local parallax IBL / sky specular.
     // `_10306` edge fade (w10g2_character_vrf.vfx:2017-2025): screen derivatives of the shading normal
-    // `_19251` and of the vertex normal `_10560`, taken here in uniform control flow.
+    // `_19251` and of the vertex normal `_10560`, plus the optional `g_tMetalness.a` rim mask sample,
+    // taken here in uniform control flow.
     let rim_dn = max(dot(dpdx(shade_n), dpdx(shade_n)), dot(dpdy(shade_n), dpdy(shade_n)));
     let rim_dg = max(dot(dpdx(geom_n), dpdx(geom_n)), dot(dpdy(geom_n), dpdy(geom_n)));
+    let rim_mask_sample = textureSampleBias(tex_ao, samp_repeat, in.uv, frame.mip_bias).a;
     let indirect_ao = ao * (sample_dynamic_ao(in.clip_pos, geom_n) * sample_screen_sao(in.clip_pos.xy));
     var indirect = base_diffuse * diffuse_weight * diffuse_irradiance * indirect_ao;
     var env_spec = vec3<f32>(0.0);
     if (ibl_params.ibl_flags.x > 0.5 || frame.sky_color.w > 0.5) {
-        let native_character_ibl = is_hair || has_sss;
+        // Every `csgo_character` material (not only hair/SSS) uses the native SH-normalized local IBL path
+        // when local probes exist (w9c1_csgo_character_vrf.vfx:2347); sky-only maps keep the fallback.
+        let native_character_ibl = (is_hair || has_sss) || (!is_weapon && ibl_params.ibl_flags.x > 0.5);
         // One IBL path for characters, weapons, knives, gloves and viewmodels (VRF lighting.slang:761-805).
         var env_normals = array(shade_n, shade_n);
         var env_roughness = vec2<f32>(roughness);
@@ -1816,18 +1821,18 @@ fn fs_main(in: VertexOutput, @builtin(front_facing) front_facing: bool) -> @loca
         }
         env_spec = indirect_fresnel * radiance;
     }
-    // Third-person probe rim `_10306` (w10g2_character_vrf.vfx:1767-2025, under `!_6495`, which also
-    // switches the light-cluster lookup to the `_m16` reprojection, read here as the non-viewmodel pass):
+    // Third-person probe rim `_10306` (w10g2_character_vrf.vfx:1767-2025, under `!_6495`):
     // env specular becomes max(rim * mask, env) per channel before the shared `* _13436`, and the rim is
-    // not multiplied by albedo. Only lobe B is ported: lobe A needs `PerViewConstantBuffer_t._m8`, a
-    // camera vector with no other use in the shader, and the `_m31` distance scale. The rim mask
-    // `_17118 = g_tMetalness.a` is not uploaded (taken as 1) and `g_flAmbientOcclusionMasking` as 0, so
-    // the AO factor `saturate(_17476 - masking) / (1 - masking)` is the raw material AO.
+    // not multiplied by albedo. Applies `g_tMetalness.a` rim mask (`_17118`) and `g_flAmbientOcclusionMasking`
+    // (`saturate(_17476 - masking) / (1 - masking)`).
     if (!is_viewmodel && !is_weapon && !is_hair) {
         let rim_gradient = evaluate_actor_probe_gradient(diffuse_pos);
         let rim_edge = 1.0 - clamp(max(pow(clamp(rim_dg, 0.0, 1.0), 0.333000004291534423828125), rim_dn), 0.0, 1.0);
+        let rim_mask = select(1.0, rim_mask_sample, (flags & FLAG_HAS_RIM_MASK) != 0u);
+        let ao_masking = mat.detail_u.w;
+        let ao_mask = clamp(ao - ao_masking, 0.0, 1.0) / max(1.0 - ao_masking, 1e-4);
         let rim = csgo_character_probe_rim(probe.rgb, world_to_source(shade_n), world_to_source(view_dir), rim_gradient);
-        env_spec = max(rim * (ao * rim_edge), env_spec);
+        env_spec = max(rim * (rim_mask * ao_mask * rim_edge), env_spec);
     }
     // Env specular `* _13436` (plain indirect AO): w9c1_csgo_character_vrf.vfx:2347 / w9c1_csgo_weapon_vrf.vfx:2256.
     indirect = indirect + env_spec * indirect_ao;

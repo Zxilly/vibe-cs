@@ -8,7 +8,9 @@ use vibe_cs_source_assets::{NativeActorDetailTexture, NativeActorSelfIllum};
 use super::surface_features::{
     DETAIL_MODE_MOD2X, apply_surface_features, pack_detail, pack_self_illum, srgb_to_linear,
 };
-use super::{ActorPbrMaterialUniforms, FLAG_HAS_DETAIL, FLAG_HAS_SELF_ILLUM, FLAG_IS_HAIR};
+use super::{
+    ActorPbrMaterialUniforms, FLAG_HAS_DETAIL, FLAG_HAS_RIM_MASK, FLAG_HAS_SELF_ILLUM, FLAG_IS_HAIR,
+};
 
 const ACTOR_PBR: &str = include_str!("../shaders/actor_pbr.wgsl");
 const MAP_FULL: &str = include_str!("../shaders/map_full.wgsl");
@@ -83,10 +85,14 @@ fn material_uniform_layout_appends_surface_feature_lanes() {
 fn feature_flags_are_distinct_and_mirrored_in_wgsl() {
     assert_eq!(FLAG_HAS_SELF_ILLUM, FLAG_IS_HAIR << 1);
     assert_eq!(FLAG_HAS_DETAIL, FLAG_IS_HAIR << 2);
+    assert_eq!(FLAG_HAS_RIM_MASK, FLAG_IS_HAIR << 3);
     assert!(ACTOR_PBR.contains(&format!(
         "const FLAG_HAS_SELF_ILLUM: u32 = {FLAG_HAS_SELF_ILLUM}u;"
     )));
     assert!(ACTOR_PBR.contains(&format!("const FLAG_HAS_DETAIL: u32 = {FLAG_HAS_DETAIL}u;")));
+    assert!(ACTOR_PBR.contains(&format!(
+        "const FLAG_HAS_RIM_MASK: u32 = {FLAG_HAS_RIM_MASK}u;"
+    )));
     assert!(ACTOR_PBR.contains("@group(2) @binding(18) var tex_self_illum: texture_2d<f32>;"));
     assert!(ACTOR_PBR.contains("@group(2) @binding(19) var tex_detail: texture_2d<f32>;"));
 }

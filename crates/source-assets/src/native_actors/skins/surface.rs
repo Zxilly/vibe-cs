@@ -64,8 +64,16 @@ pub(in crate::native_actors) fn surface_mips(edge: u32, surface: Vec<u8>) -> Pai
     }
 }
 
+/// Packed `csgo_character` surface channels plus an optional `g_tMetalness.a` rim mask
+/// when the material masks out third-person probe rim on any texel.
+pub(in crate::native_actors) struct CharacterSurface {
+    pub(in crate::native_actors) packed: PaintBake,
+    pub(in crate::native_actors) rim_mask: Option<PaintBake>,
+}
+
 /// CS2 character material channels: normal B carries isotropic roughness,
-/// metalness G is metal coverage, and metalness B is the cloth lobe mask.
+/// metalness G is metal coverage, metalness B is the cloth lobe mask, and
+/// metalness A is the third-person probe rim mask (`_17118`).
 /// The VSKM packed surface uses R/G/B/A for roughness/metalness/AO/cloth.
 pub(in crate::native_actors) fn character_surface(
     package: &VpkArchive,
@@ -75,7 +83,7 @@ pub(in crate::native_actors) fn character_surface(
     ao_channel: usize,
     baked_colour: Option<&[u8]>,
     max_edge: u32,
-) -> Result<PaintBake> {
+) -> Result<CharacterSurface> {
     let source = Package(package);
     let params = SurfaceParams::read(material)?;
     let read = |name: Option<&str>| -> Result<Option<Image>> {
@@ -95,8 +103,13 @@ pub(in crate::native_actors) fn character_surface(
     } else {
         surface_edge([&roughness, &metallic, &occlusion], max_edge)
     };
+    let has_rim_alpha = metallic.as_ref().is_some_and(Image::has_alpha);
     let mut pixels = vec![0; edge as usize * edge as usize * 4];
-    let rows = pixels.par_chunks_mut(edge as usize * 4).enumerate();
+    let mut rim_pixels = if has_rim_alpha {
+        vec![255u8; edge as usize * edge as usize * 4]
+    } else {
+        Vec::new()
+    };
     let sample = |image: &Option<Image>, uv: [f32; 2], default| {
         image
             .as_ref()
@@ -108,36 +121,91 @@ pub(in crate::native_actors) fn character_surface(
     } else {
         ao_channel.min(3)
     };
-    rows.for_each(|(y, row)| {
-        for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            #[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
-            let uv = [
-                (x as f32 + 0.5) / edge as f32,
-                (y as f32 + 0.5) / edge as f32,
-            ];
-            let [rx, ry, isotropic, _] = sample(&roughness, uv, [0.75; 4]);
-            let roughness = if aniso {
-                f32::midpoint(rx, ry)
-            } else if roughness_has_blue {
-                isotropic
-            } else {
-                // 2-channel BC5 normal maps have B == 0; fall back to CS2 default roughness.
-                0.75
-            };
-            let [_, base_metal, cloth_mask, _] = sample(&metallic, uv, [0.0; 4]);
-            let metal = baked_colour.map_or(base_metal, |bake| {
-                f32::from(bake[4 * (y * edge as usize + x) + 3]) / 255.0
+    let row_bytes = edge as usize * 4;
+    if has_rim_alpha {
+        pixels
+            .par_chunks_mut(row_bytes)
+            .zip(rim_pixels.par_chunks_mut(row_bytes))
+            .enumerate()
+            .for_each(|(y, (row, rim_row))| {
+                for (x, (texel, rim_texel)) in row
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(rim_row.as_chunks_mut::<4>().0)
+                    .enumerate()
+                {
+                    #[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
+                    let uv = [
+                        (x as f32 + 0.5) / edge as f32,
+                        (y as f32 + 0.5) / edge as f32,
+                    ];
+                    let [rx, ry, isotropic, _] = sample(&roughness, uv, [0.75; 4]);
+                    let roughness = if aniso {
+                        f32::midpoint(rx, ry)
+                    } else if roughness_has_blue {
+                        isotropic
+                    } else {
+                        // 2-channel BC5 normal maps have B == 0; fall back to CS2 default roughness.
+                        0.75
+                    };
+                    let [_, base_metal, cloth_mask, rim_mask] =
+                        sample(&metallic, uv, [0.0, 0.0, 0.0, 1.0]);
+                    let metal = baked_colour.map_or(base_metal, |bake| {
+                        f32::from(bake[4 * (y * edge as usize + x) + 3]) / 255.0
+                    });
+                    let ao = sample(&occlusion, uv, [1.0; 4])[ao_ch];
+                    let cloth = if cloth {
+                        cloth_mask * (1.0 - metal)
+                    } else {
+                        0.0
+                    };
+                    *texel = [roughness, metal, ao, cloth].map(composite::byte);
+                    let r = composite::byte(rim_mask);
+                    *rim_texel = [r, r, r, r];
+                }
             });
-            let ao = sample(&occlusion, uv, [1.0; 4])[ao_ch];
-            let cloth = if cloth {
-                cloth_mask * (1.0 - metal)
-            } else {
-                0.0
-            };
-            *texel = [roughness, metal, ao, cloth].map(composite::byte);
-        }
-    });
-    Ok(surface_mips(edge, pixels))
+    } else {
+        pixels
+            .par_chunks_mut(row_bytes)
+            .enumerate()
+            .for_each(|(y, row)| {
+                for (x, texel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    #[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]
+                    let uv = [
+                        (x as f32 + 0.5) / edge as f32,
+                        (y as f32 + 0.5) / edge as f32,
+                    ];
+                    let [rx, ry, isotropic, _] = sample(&roughness, uv, [0.75; 4]);
+                    let roughness = if aniso {
+                        f32::midpoint(rx, ry)
+                    } else if roughness_has_blue {
+                        isotropic
+                    } else {
+                        // 2-channel BC5 normal maps have B == 0; fall back to CS2 default roughness.
+                        0.75
+                    };
+                    let [_, base_metal, cloth_mask, _] =
+                        sample(&metallic, uv, [0.0, 0.0, 0.0, 1.0]);
+                    let metal = baked_colour.map_or(base_metal, |bake| {
+                        f32::from(bake[4 * (y * edge as usize + x) + 3]) / 255.0
+                    });
+                    let ao = sample(&occlusion, uv, [1.0; 4])[ao_ch];
+                    let cloth = if cloth {
+                        cloth_mask * (1.0 - metal)
+                    } else {
+                        0.0
+                    };
+                    *texel = [roughness, metal, ao, cloth].map(composite::byte);
+                }
+            });
+    }
+    let rim_mask = (has_rim_alpha && rim_pixels.iter().any(|&v| v < 255))
+        .then(|| surface_mips(edge, rim_pixels));
+    Ok(CharacterSurface {
+        packed: surface_mips(edge, pixels),
+        rim_mask,
+    })
 }
 
 #[allow(clippy::cast_precision_loss, reason = "bounded texture dimensions")]

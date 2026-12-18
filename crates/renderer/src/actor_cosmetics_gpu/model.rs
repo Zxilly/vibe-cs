@@ -24,10 +24,10 @@ use super::textures::{create_fallback_2d_array, upload_sticker_arrays};
 use super::{
     ActorPbrMaterialUniforms, ActorPbrPipelines, ActorVertexFull, CharmSwingSolver,
     FLAG_EYE_POINT_AT_TARGET, FLAG_HAS_ANISO, FLAG_HAS_AO, FLAG_HAS_CLOTH_SHEEN,
-    FLAG_HAS_DISTANCE_CONTRAST, FLAG_HAS_EYEBALLS, FLAG_HAS_NORMAL, FLAG_HAS_RM, FLAG_HAS_SKIN_SSS,
-    FLAG_HAS_SPHERICAL_ANISO, FLAG_HAS_STICKERS, FLAG_IS_ADDITIVE, FLAG_IS_BLEND, FLAG_IS_CUTOUT,
-    FLAG_IS_HAIR, FLAG_IS_STATTRAK, FLAG_IS_UNLIT, FLAG_IS_WEAPON, FLAG_METAL_FROM_ALPHA,
-    FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE,
+    FLAG_HAS_DISTANCE_CONTRAST, FLAG_HAS_EYEBALLS, FLAG_HAS_NORMAL, FLAG_HAS_RIM_MASK, FLAG_HAS_RM,
+    FLAG_HAS_SKIN_SSS, FLAG_HAS_SPHERICAL_ANISO, FLAG_HAS_STICKERS, FLAG_IS_ADDITIVE,
+    FLAG_IS_BLEND, FLAG_IS_CUTOUT, FLAG_IS_HAIR, FLAG_IS_STATTRAK, FLAG_IS_UNLIT, FLAG_IS_WEAPON,
+    FLAG_METAL_FROM_ALPHA, FLAG_NORMAL_ROUGHNESS_BLUE, FLAG_PACKED_SURFACE,
 };
 /// One draw call within a [`GpuCosmeticModel`].
 #[derive(Debug)]
@@ -226,6 +226,12 @@ impl GpuCosmeticModel {
                 flags |= FLAG_HAS_RM;
                 if mat.ao.is_some() && mat.ao_channel == 2 {
                     flags |= FLAG_PACKED_SURFACE;
+                    if !is_weapon && mat.ao != mat.roughness_metalness {
+                        flags |= FLAG_HAS_RIM_MASK;
+                    }
+                    if !is_weapon && (0.0..1.0).contains(&mat.metalness_transition_bias) {
+                        uniforms.detail_u[3] = mat.metalness_transition_bias;
+                    }
                 }
             }
             if mat.metal_from_albedo_alpha {

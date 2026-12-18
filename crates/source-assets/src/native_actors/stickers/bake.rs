@@ -80,6 +80,7 @@ pub(in crate::native_actors) fn bake(
     material: &str,
     base_colour: Option<&str>,
     base_normal: Option<&str>,
+    opaque_refract: Option<(&str, f32)>,
     paint: Option<PaintBake>,
     surface: Option<PaintBake>,
     metalness_range: [f32; 2],
@@ -92,6 +93,12 @@ pub(in crate::native_actors) fn bake(
     } else {
         read_image(source, base_colour, edge)?
     };
+    let refract_mask = opaque_refract
+        .map(|(path, opacity)| {
+            Ok::<_, crate::SourceAssetError>((read_image(source, Some(path), edge)?, opacity))
+        })
+        .transpose()?
+        .and_then(|(img, opacity)| img.map(|img| (img, opacity)));
     let base_normal = read_image(source, base_normal, edge)?;
     let base_surface = surface.map(|surface| {
         let pixels = surface.mips.into_iter().next().expect("surface base level");
@@ -158,6 +165,14 @@ pub(in crate::native_actors) fn bake(
                 .as_ref()
                 .map_or([1.0; 4], |image| image.sample_srgb(u, v, [false; 2]));
             let mut rgb = [red, green, blue];
+            if let Some((ref mask_img, refract_opacity)) = refract_mask {
+                // `F_OPAQUE_REFRACT` (e.g. `kc_sticker_display_case` clear acrylic slab):
+                // replace milky opaque diffuse base with dark refractive acrylic where
+                // `g_tOpaqueRefractMask` is active so specular IBL & crisp bevels dominate.
+                let mask = sample_linear(mask_img, u, v, [false; 2])[0];
+                let atten = (1.0 - mask * refract_opacity).clamp(0.0, 1.0);
+                rgb = rgb.map(|c| c * atten);
+            }
             let mut encoded = base_normal.as_ref().map_or([128.0 / 255.0; 2], |image| {
                 let [r, g, ..] = sample_linear(image, u, v, [false; 2]);
                 [r, g]

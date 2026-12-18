@@ -194,6 +194,17 @@ pub(super) fn material_of(
             name,
             surface.color_texture.as_deref(),
             layer.and_then(|layer| layer.normal_roughness.as_deref()),
+            params
+                .enabled("F_OPAQUE_REFRACT")
+                .then(|| {
+                    params.texture("g_tOpaqueRefractMask").map(|mask| {
+                        (
+                            mask,
+                            params.vector("g_flRefractOpacity", [0.9])[0].clamp(0.0, 1.0),
+                        )
+                    })
+                })
+                .flatten(),
             bake,
             packed,
             metalness_range,
@@ -367,11 +378,11 @@ pub(super) fn material_of(
             crate::map_scene::OcclusionChannel::B => 2,
             crate::map_scene::OcclusionChannel::A => 3,
         });
-        let packed = if let Some(surface) = painted_surface {
-            surface_mips(edge, surface)
+        let (packed, rim_mask) = if let Some(surface) = painted_surface {
+            (surface_mips(edge, surface), None)
         } else {
             let colour = baked_colour.map(|index| textures[index].mips[0].data.as_slice());
-            character_surface(
+            let built = character_surface(
                 source.package,
                 &data,
                 normal_path,
@@ -379,11 +390,30 @@ pub(super) fn material_of(
                 ao_ch,
                 colour,
                 edge,
-            )?
+            )?;
+            (built.packed, built.rim_mask)
         };
         let index = textures.len();
         textures.push(native_texture(Encoding::Rgba8, baked_levels(packed)));
-        (normal, false, Some(index), Some(index), 2, [0.0, 1.0], 2.0)
+        let ao_or_rim = if let Some(rim_mask) = rim_mask {
+            let rim_index = textures.len();
+            textures.push(native_texture(Encoding::Rgba8, baked_levels(rim_mask)));
+            rim_index
+        } else {
+            index
+        };
+        // `csgo_character` never uses weapon `metalness_transition_bias`, so carry
+        // `g_flAmbientOcclusionMasking` in `[0.0, 0.999]` on that channel.
+        let ao_masking = params.vector("g_flAmbientOcclusionMasking", [0.0])[0].clamp(0.0, 0.999);
+        (
+            normal,
+            false,
+            Some(index),
+            Some(ao_or_rim),
+            2,
+            [0.0, 1.0],
+            ao_masking,
+        )
     } else if surface.shader == "csgo_simple_liquid" {
         // Glass keeps its own shader layout: colour A is metalness and the
         // same sample provides its normal (RG) and surface roughness (B).

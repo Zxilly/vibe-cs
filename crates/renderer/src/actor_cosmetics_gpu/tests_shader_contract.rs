@@ -220,7 +220,7 @@ fn skin_sss_matches_official_csgo_character_sss_combo() {
     assert!(ACTOR_PBR.contains("sample_actor_local_ibl(probe_pos,"));
     assert!(ACTOR_PBR.contains("min(world_csm, smoke_occ)"));
     assert!(ACTOR_PBR.contains("visibility * sun_shadow, has_sss)"));
-    assert!(ACTOR_PBR.contains("let native_character_ibl = is_hair || has_sss;"));
+    assert!(ACTOR_PBR.contains("let native_character_ibl = (is_hair || has_sss) || (!is_weapon && ibl_params.ibl_flags.x > 0.5);"));
     assert!(ACTOR_PBR.contains("(q - center) * 0.8500000238418579 + center, is_viewmodel"));
     assert!(ACTOR_PBR.contains("falloff * 0.5 - vec3<f32>(0.25)"));
 }
@@ -451,12 +451,20 @@ fn third_person_probe_rim_lobe_matches_official_character_ps() {
         .find("if (!is_viewmodel && !is_weapon && !is_hair) {")
         .expect("third-person rim gate");
     let max = fs
-        .find("env_spec = max(rim * (ao * rim_edge), env_spec);")
+        .find("env_spec = max(rim * (rim_mask * ao_mask * rim_edge), env_spec);")
         .expect("rim max");
     let add = fs
         .find("indirect = indirect + env_spec * indirect_ao;")
         .expect("env add");
     assert!(gate < max && max < add);
+    assert!(fs.contains(
+        "let rim_mask = select(1.0, rim_mask_sample, (flags & FLAG_HAS_RIM_MASK) != 0u);"
+    ));
+    assert!(
+        fs.contains(
+            "let ao_mask = clamp(ao - ao_masking, 0.0, 1.0) / max(1.0 - ao_masking, 1e-4);"
+        )
+    );
     assert!(fs.contains("let rim = csgo_character_probe_rim(probe.rgb, world_to_source(shade_n), world_to_source(view_dir), rim_gradient);"));
     assert!(fs.contains("pow(clamp(rim_dg, 0.0, 1.0), 0.333000004291534423828125), rim_dn)"));
     assert!(!fs.contains("indirect_fresnel * radiance * indirect_ao"));

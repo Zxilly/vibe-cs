@@ -70,6 +70,8 @@ pub const FLAG_IS_HAIR: u32 = 1 << 20;
 pub const FLAG_HAS_SELF_ILLUM: u32 = 1 << 21;
 /// `F_DETAIL_TEXTURE == 1` (Mod2X) albedo detail.
 pub const FLAG_HAS_DETAIL: u32 = 1 << 22;
+/// `csgo_character` `g_tMetalness.a` rim mask bound in `tex_ao` (`@binding(3)`).
+pub const FLAG_HAS_RIM_MASK: u32 = 1 << 23;
 
 pub(super) const MAX_STICKER_FINISHES: usize = 8;
 

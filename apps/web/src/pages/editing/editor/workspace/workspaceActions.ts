@@ -350,15 +350,16 @@ export function createWorkspaceActions({
     const nextSelection = remaining[0] ?? null;
     mutateTrackClipUpdates(updates);
     if (nextSelection !== null) selectTimelineClip(nextSelection.id, false);
+    else selectTimelineClips([]);
   };
-  const splitAtPlayhead = () => {
+  const splitAtPlayhead = (allTracks = false) => {
     if (readOnly) return;
     const plan = planTimelineAddEdit({
       tracks: current.document.tracks,
       targetTrackIds: session.targetTrackIds,
       timelineTime: snapTimeToFrame(transportTimeSeconds, current.document.fps),
       fps: current.document.fps,
-      allTracks: false,
+      allTracks,
       followLinkedClips: true,
       createId: () => globalThis.crypto.randomUUID(),
     });

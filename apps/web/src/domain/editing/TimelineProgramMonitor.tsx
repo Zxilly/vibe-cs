@@ -441,6 +441,8 @@ export function TimelineProgramMonitor({
                   playing={playing}
                   playbackRate={playbackRate}
                   presented={renderPreviewPresented}
+                  audioGain={monitorGain}
+                  forceMuted={monitorMuted}
                   onReady={() => setPresentedRenderPreviewId(activeRenderPreview.job.id)}
                   onTimelineTimeChange={(seconds) => onTimelineTimeChange(seconds, 'playback')}
                 />

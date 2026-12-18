@@ -3,7 +3,7 @@ import { memo, useEffect, useRef } from 'react';
 
 import { Button, cn } from '../../../design/primitives';
 import type { TimelineClip } from '../../../shared/desktop/dto';
-import { resumeMediaAudioOutput } from '../mediaAudioOutput';
+import { resumeMediaAudioOutput, useMediaAudioOutput } from '../mediaAudioOutput';
 import { evaluatePreviewFilter, evaluatePreviewTransform, evaluatePreviewTransition } from '../programVisual';
 import { MAX_TIMELINE_CLIP_SPEED } from '../timelineInteraction';
 import { usePreviewVideoSeek } from '../usePreviewVideoSeek';
@@ -181,6 +181,8 @@ export const RenderPreviewVideo = memo(function RenderPreviewVideo({
   playing,
   playbackRate,
   presented,
+  audioGain = 1,
+  forceMuted = false,
   onReady,
   onTimelineTimeChange,
 }: {
@@ -192,6 +194,8 @@ export const RenderPreviewVideo = memo(function RenderPreviewVideo({
   readonly playing: boolean;
   readonly playbackRate: number;
   readonly presented: boolean;
+  readonly audioGain?: number;
+  readonly forceMuted?: boolean;
   readonly onReady: () => void;
   readonly onTimelineTimeChange: (seconds: number) => void;
 }) {
@@ -201,6 +205,8 @@ export const RenderPreviewVideo = memo(function RenderPreviewVideo({
   // oxlint-disable-next-line react/refs -- latest-callback ref so the video timeupdate and ended handlers report through the current parent callback without rebinding
   onTimelineTimeChangeRef.current = onTimelineTimeChange;
   const playingForward = playing && playbackRate > 0 && presented;
+  const outputMuted = forceMuted || !presented;
+  useMediaAudioOutput(videoRef, audioGain, 0, 0, outputMuted);
 
   usePreviewVideoSeek({ videoRef, sourceTime: desiredTime, fps, seekEnabled: !playingForward, onReady });
 
@@ -239,7 +245,8 @@ export const RenderPreviewVideo = memo(function RenderPreviewVideo({
       src={src}
       preload="auto"
       playsInline
-      muted={!presented}
+      muted={outputMuted}
+      data-render-preview-audio-gain={audioGain}
       aria-label={t`已渲染时间轴预览`}
       data-render-preview-video
       onTimeUpdate={(event) => {

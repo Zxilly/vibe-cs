@@ -49,7 +49,48 @@ export function removeClipKeyframe(
 ): TimelineClip {
   const existing = clipKeyframeAtTime(clip, property, localTime, fps);
   if (existing === null) return clip;
-  return { ...clip, keyframes: clip.keyframes.filter((keyframe) => keyframe.id !== existing.id) };
+  const preceding = clip.keyframes
+    .filter((keyframe) => keyframe.property === property && keyframe.time < existing.time)
+    .toSorted((left, right) => right.time - left.time)[0];
+  let metadata = writeStoredBezierHandles(clip.metadata, existing.id, null);
+  if (preceding !== undefined) {
+    metadata = writeStoredBezierHandles(metadata, preceding.id, null);
+  }
+  return {
+    ...clip,
+    metadata,
+    keyframes: clip.keyframes.filter((keyframe) => keyframe.id !== existing.id),
+  };
+}
+
+/**
+ * Updates one keyframe tangent and clears any stored 2D Bezier metadata for the
+ * affected segment so manual tangent edits immediately take effect in preview.
+ */
+export function updateClipKeyframeTangent(
+  clip: TimelineClip,
+  keyframeId: string,
+  field: 'in_tangent' | 'out_tangent',
+  value: number,
+): TimelineClip {
+  const target = clip.keyframes.find((keyframe) => keyframe.id === keyframeId);
+  if (target === undefined) return clip;
+  let metadata = clip.metadata;
+  if (field === 'out_tangent') {
+    metadata = writeStoredBezierHandles(metadata, target.id, null);
+  } else {
+    const preceding = clip.keyframes
+      .filter((keyframe) => keyframe.property === target.property && keyframe.time < target.time)
+      .toSorted((left, right) => right.time - left.time)[0];
+    if (preceding !== undefined) {
+      metadata = writeStoredBezierHandles(metadata, preceding.id, null);
+    }
+  }
+  return {
+    ...clip,
+    metadata,
+    keyframes: clip.keyframes.map((candidate) => candidate.id === keyframeId ? { ...candidate, [field]: value } : candidate),
+  };
 }
 
 type ClipTransformProperty = Exclude<EditorKeyframeProperty, 'volume' | 'pan'>;

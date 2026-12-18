@@ -20,6 +20,7 @@ import {
   removeClipKeyframe,
   setClipPanAtTime,
   setClipVolumeAtTime,
+  updateClipKeyframeTangent,
   upsertClipKeyframe,
 } from '../keyframeEditing';
 import { keyframePropertyLabel } from './clipInspectorHelpers';
@@ -174,10 +175,7 @@ export function ClipKeyframesAndTransformSection({
                 {label}
                 <CommitInput type="number" step={0.1} mono className="px-2" aria-label={t`${propLabel} ${label}`}
                   disabled={readOnly} value={Number(point[field].toFixed(6))}
-                  onCommit={commitNumber((value) => ({
-                    ...clip,
-                    keyframes: clip.keyframes.map((candidate) => candidate.id === point.id ? { ...candidate, [field]: value } : candidate),
-                  }))}
+                  onCommit={commitNumber((value) => updateClipKeyframeTangent(clip, point.id, field, value))}
                 />
               </label>
             ))}

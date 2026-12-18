@@ -97,10 +97,12 @@ export interface ProjectTimelineTransport {
   readonly rangeOutSeconds: number | null;
   readonly playing: boolean;
   readonly loopPlaybackEnabled: boolean;
+  readonly snapEnabled?: boolean;
   readonly onSeek: (seconds: number) => void;
   readonly onRangeChange: (rangeInSeconds: number | null, rangeOutSeconds: number | null) => void;
   readonly onTogglePlayback: () => void;
   readonly onToggleLoopPlayback: () => void;
+  readonly onToggleSnap?: () => void;
   readonly onShuttle: (direction: -1 | 0 | 1) => void;
 }
 

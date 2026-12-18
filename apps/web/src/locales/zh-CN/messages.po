@@ -190,7 +190,7 @@ msgid "{0} 个素材未就绪"
 msgstr "{0} 个素材未就绪"
 
 #. placeholder {0}: deliveryBlockers.length
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:228
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:229
 msgid "{0} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们"
 msgstr "{0} 个素材未就绪，点「定位未就绪片段」在时间线上找到它们"
 
@@ -381,12 +381,12 @@ msgstr "{0}% 的头胸视线被遮挡"
 #. placeholder {0}: next.kind === 'recording' ? '录制' : '导出'
 #. placeholder {1}: next.status === 'cancelled' ? '已取消' : '失败'
 #. placeholder {2}: next.error ?? '未提供错误详情'
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:131
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:132
 msgid "{0}任务{1}：{2}。请说明影响和下一步。"
 msgstr "{0}任务{1}：{2}。请说明影响和下一步。"
 
 #. placeholder {0}: next.kind === 'recording' ? '录制' : '导出'
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:130
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:131
 msgid "{0}任务已完成。请重新读取作品和交付状态，然后继续。"
 msgstr "{0}任务已完成。请重新读取作品和交付状态，然后继续。"
 
@@ -443,11 +443,11 @@ msgstr "{minWeight} 次"
 msgid "{playerName} 在 {mapName} 的位置热图"
 msgstr "{playerName} 在 {mapName} 的位置热图"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:175
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:176
 msgid "{propLabel} {label}"
 msgstr "{propLabel} {label}"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:149
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:150
 msgid "{propLabel} 插值"
 msgstr "{propLabel} 插值"
 
@@ -673,7 +673,7 @@ msgid "ADR"
 msgstr "ADR"
 
 #: src/domain/editing/ProjectAgentPanel.tsx:156
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:288
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:290
 #: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:188
 #: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:193
 msgid "Agent"
@@ -729,7 +729,7 @@ msgstr "Agent 正在编辑"
 msgid "Agent 正在编辑 · 你暂时只能查看"
 msgstr "Agent 正在编辑 · 你暂时只能查看"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:213
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:214
 msgid "Agent 正在编辑，完成后再导出"
 msgstr "Agent 正在编辑，完成后再导出"
 
@@ -750,7 +750,7 @@ msgid "Agent 正在编辑，完成后才能调整"
 msgstr "Agent 正在编辑，完成后才能调整"
 
 #: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:105
-#: src/pages/editing/editor/workspace/workspaceActions.ts:381
+#: src/pages/editing/editor/workspace/workspaceActions.ts:382
 msgid "Agent 正在编辑，完成后才能重命名"
 msgstr "Agent 正在编辑，完成后才能重命名"
 
@@ -1069,7 +1069,7 @@ msgstr "上一个修改"
 msgid "上一个修改还在保存，稍后再改"
 msgstr "上一个修改还在保存，稍后再改"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:197
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:195
 msgid "上一个关键帧"
 msgstr "上一个关键帧"
 
@@ -1152,7 +1152,7 @@ msgstr "上移轨道"
 msgid "下一个修改"
 msgstr "下一个修改"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:206
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:204
 msgid "下一个关键帧"
 msgstr "下一个关键帧"
 
@@ -1574,14 +1574,14 @@ msgid "位置"
 msgstr "位置"
 
 #: src/domain/editing/clipInspector/clipInspectorHelpers.ts:88
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:72
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:77
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:73
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:78
 msgid "位置 X"
 msgstr "位置 X"
 
 #: src/domain/editing/clipInspector/clipInspectorHelpers.ts:89
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:73
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:78
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:74
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:79
 msgid "位置 Y"
 msgstr "位置 Y"
 
@@ -1800,7 +1800,7 @@ msgstr "保存的视图只保留到关闭应用为止"
 msgid "保存面板的位置、大小和分组，可用于其他作品。切换布局会载入已保存的位置；切换前请保存需要保留的调整。"
 msgstr "保存面板的位置、大小和分组，可用于其他作品。切换布局会载入已保存的位置；切换前请保存需要保留的调整。"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:151
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:152
 #: src/domain/editing/clipInspector/KeyframeCurveEditor.tsx:46
 msgid "保持"
 msgstr "保持"
@@ -2002,7 +2002,7 @@ msgstr "先配置 Agent 模型"
 msgid "入出点范围 {0} 到 {1}"
 msgstr "入出点范围 {0} 到 {1}"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:171
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:172
 msgid "入切线"
 msgstr "入切线"
 
@@ -2010,7 +2010,7 @@ msgstr "入切线"
 msgid "入库时间"
 msgstr "入库时间"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:481
+#: src/domain/editing/TimelineProgramMonitor.tsx:483
 msgid "入点"
 msgstr "入点"
 
@@ -2164,8 +2164,8 @@ msgstr "关键帧 {0} {propertyCount} 个属性"
 msgid "关键帧 tick"
 msgstr "关键帧 tick"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:137
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:139
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:138
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:140
 msgid "关键帧插值"
 msgstr "关键帧插值"
 
@@ -2347,11 +2347,11 @@ msgstr "冻结结束装备价值（$）"
 msgid "准备回放"
 msgstr "准备回放"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:170
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:171
 msgid "出切线"
 msgstr "出切线"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:480
+#: src/domain/editing/TimelineProgramMonitor.tsx:482
 msgid "出点"
 msgstr "出点"
 
@@ -2727,8 +2727,8 @@ msgstr "删除所选片段 (Delete)"
 msgid "删除所选片段并闭合间隙"
 msgstr "删除所选片段并闭合间隙"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:124
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:245
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:125
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:243
 msgid "删除播放头的 {label} 关键帧"
 msgstr "删除播放头的 {label} 关键帧"
 
@@ -2825,7 +2825,7 @@ msgstr "刷新所选嵌套序列"
 msgid "剃刀工具 (C)"
 msgstr "剃刀工具 (C)"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:472
+#: src/domain/editing/TimelineProgramMonitor.tsx:474
 msgid "前 Out"
 msgstr "前 Out"
 
@@ -3177,13 +3177,13 @@ msgstr "受害者被闪"
 msgid "受管文件"
 msgstr "受管文件"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:190
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:188
 #: src/domain/editing/timeline/TimelineDialogsAndMenus.tsx:154
 msgid "变换"
 msgstr "变换"
 
 #: src/domain/editing/ClipInspector.tsx:159
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:188
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:186
 msgid "变换与关键帧"
 msgstr "变换与关键帧"
 
@@ -3237,7 +3237,7 @@ msgstr "可以导出"
 msgid "可以画进 2D 回放的事件"
 msgstr "可以画进 2D 回放的事件"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:448
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:450
 #: src/pages/editing/editor/workspace/useOneClickExport.ts:123
 msgid "可在「作品任务」里查看进度，完成后可在成品文件中查看。"
 msgstr "可在「作品任务」里查看进度，完成后可在成品文件中查看。"
@@ -3317,12 +3317,12 @@ msgstr "名称"
 msgid "名称不能为空"
 msgstr "名称不能为空"
 
-#: src/pages/editing/editor/workspace/workspaceActions.ts:379
+#: src/pages/editing/editor/workspace/workspaceActions.ts:380
 #: src/pages/editing/projects/ProjectsPage.tsx:57
 msgid "名称没有变化"
 msgstr "名称没有变化"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:475
+#: src/domain/editing/TimelineProgramMonitor.tsx:477
 msgid "后 In"
 msgstr "后 In"
 
@@ -3700,8 +3700,8 @@ msgstr "在播放头标记入点"
 msgid "在播放头标记出点"
 msgstr "在播放头标记出点"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:124
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:245
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:125
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:243
 msgid "在播放头添加 {label} 关键帧"
 msgstr "在播放头添加 {label} 关键帧"
 
@@ -3812,7 +3812,7 @@ msgid "均值 {0}"
 msgstr "均值 {0}"
 
 #: src/domain/editing/clipInspector/clipInspectorHelpers.ts:91
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:80
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:81
 msgid "垂直缩放"
 msgstr "垂直缩放"
 
@@ -3829,7 +3829,7 @@ msgid "填写一个目录的完整路径"
 msgstr "填写一个目录的完整路径"
 
 #: src/domain/editing/clipInspector/clipInspectorHelpers.ts:95
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:87
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:88
 msgid "声像"
 msgstr "声像"
 
@@ -3892,7 +3892,7 @@ msgstr "外部文件"
 msgid "多机位源序列已创建"
 msgstr "多机位源序列已创建"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:449
+#: src/domain/editing/TimelineProgramMonitor.tsx:451
 msgid "多机位视图"
 msgstr "多机位视图"
 
@@ -4109,7 +4109,7 @@ msgstr "对话记录未能导出"
 msgid "对齐"
 msgstr "对齐"
 
-#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:139
+#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:152
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:291
 msgid "导入"
 msgstr "导入"
@@ -4203,7 +4203,7 @@ msgstr "导出 SRT 字幕"
 msgid "导出不可用"
 msgstr "导出不可用"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:447
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:449
 #: src/pages/editing/editor/workspace/WorkspaceDockContent.tsx:280
 msgid "导出任务已启动"
 msgstr "导出任务已启动"
@@ -4475,7 +4475,7 @@ msgid "已切换作品，录制完成后没有自动导出"
 msgstr "已切换作品，录制完成后没有自动导出"
 
 #. placeholder {0}: nested.name
-#: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:211
+#: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:213
 msgid "已创建嵌套序列「{0}」"
 msgstr "已创建嵌套序列「{0}」"
 
@@ -4489,7 +4489,7 @@ msgstr "已创建并应用标签「{0}」"
 msgid "已删除作品「{0}」"
 msgstr "已删除作品「{0}」"
 
-#: src/pages/editing/editor/workspace/workspaceActions.ts:404
+#: src/pages/editing/editor/workspace/workspaceActions.ts:405
 msgid "已删除作品「{deletedName}」"
 msgstr "已删除作品「{deletedName}」"
 
@@ -4574,7 +4574,7 @@ msgstr "已就绪"
 msgid "已应用到时间线"
 msgstr "已应用到时间线"
 
-#: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:220
+#: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:222
 msgid "已开始刷新嵌套序列"
 msgstr "已开始刷新嵌套序列"
 
@@ -4587,11 +4587,11 @@ msgstr "已开始或完成「{0}」的代理生成"
 msgid "已开始新的 Agent 对话"
 msgstr "已开始新的 Agent 对话"
 
-#: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:200
+#: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:202
 msgid "已开始渲染入点到出点预览"
 msgstr "已开始渲染入点到出点预览"
 
-#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:138
+#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:151
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:393
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:64
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
@@ -4682,7 +4682,7 @@ msgstr "已清空 {cleared} 条记录"
 msgid "已清除 {count} 个标记"
 msgstr "已清除 {count} 个标记"
 
-#: src/domain/editing/programMonitor/ProgramMediaOverlays.tsx:243
+#: src/domain/editing/programMonitor/ProgramMediaOverlays.tsx:250
 msgid "已渲染时间轴预览"
 msgstr "已渲染时间轴预览"
 
@@ -4825,7 +4825,7 @@ msgstr "已选择 {0} 个片段"
 msgid "已选满 {selectionLimit} 项，先取消一项再选"
 msgstr "已选满 {selectionLimit} 项，先取消一项再选"
 
-#: src/pages/editing/editor/workspace/workspaceActions.ts:396
+#: src/pages/editing/editor/workspace/workspaceActions.ts:397
 #: src/pages/editing/projects/ProjectsPage.tsx:84
 msgid "已重命名为「{nextName}」"
 msgstr "已重命名为「{nextName}」"
@@ -5168,7 +5168,7 @@ msgstr "录制完成，导出任务已启动"
 msgid "录制完成。Agent 正在编辑，请在编辑结束后再导出"
 msgstr "录制完成。Agent 正在编辑，请在编辑结束后再导出"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:223
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:224
 msgid "录制完成后会自动导出"
 msgstr "录制完成后会自动导出"
 
@@ -5236,7 +5236,7 @@ msgstr "录制范围"
 msgid "录制语音"
 msgstr "录制语音"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:227
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:228
 msgid "录制进行中，完成后再导出"
 msgstr "录制进行中，完成后再导出"
 
@@ -5407,7 +5407,7 @@ msgstr "成片画面里保留左上角的小地图。"
 msgid "成片画面里保留游戏的 HUD 界面元素。"
 msgstr "成片画面里保留游戏的 HUD 界面元素。"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:283
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:285
 msgid "成片预览"
 msgstr "成片预览"
 
@@ -5421,7 +5421,7 @@ msgstr "我已接管这组 Agent 修改，改为手动编辑。"
 msgid "战术回放缓存元数据无效"
 msgstr "战术回放缓存元数据无效"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:285
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:287
 #: src/pages/editing/editor/workspace/TacticalPreview.tsx:189
 #: src/pages/editing/editor/workspace/TacticalPreview.tsx:191
 msgid "战术示意"
@@ -5435,11 +5435,11 @@ msgstr "所属作品"
 msgid "所有记录都能找到文件"
 msgstr "所有记录都能找到文件"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:473
+#: src/domain/editing/TimelineProgramMonitor.tsx:475
 msgid "所选 In"
 msgstr "所选 In"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:474
+#: src/domain/editing/TimelineProgramMonitor.tsx:476
 msgid "所选 Out"
 msgstr "所选 Out"
 
@@ -6256,7 +6256,7 @@ msgstr "文字颜色"
 #: src/app/AppShell.tsx:202
 #: src/domain/project/AddToProjectDialog.tsx:68
 #: src/domain/project/createDemoProject.ts:58
-#: src/pages/editing/editor/workspace/useWorkspaceSession.ts:161
+#: src/pages/editing/editor/workspace/useWorkspaceSession.ts:163
 #: src/pages/editing/projects/ProjectsPage.tsx:38
 msgid "新作品"
 msgstr "新作品"
@@ -6337,7 +6337,7 @@ msgstr "方法"
 
 #: src/domain/editing/clipInspector/ClipEffectsAndTransitionsSection.tsx:170
 #: src/domain/editing/clipInspector/clipInspectorHelpers.ts:92
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:81
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:82
 msgid "旋转"
 msgstr "旋转"
 
@@ -6510,7 +6510,7 @@ msgstr "时长 {duration}"
 msgid "时长待解析"
 msgstr "时长待解析"
 
-#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:123
+#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:136
 msgid "时长未知"
 msgstr "时长未知"
 
@@ -6556,7 +6556,7 @@ msgstr "时间线仍有未就绪素材；先录制、重录或重新链接后才
 msgid "时间线片段"
 msgstr "时间线片段"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:221
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:222
 #: src/pages/editing/editor/workspace/ProjectWorkspaceHeader.tsx:133
 msgid "时间线还没有片段"
 msgstr "时间线还没有片段"
@@ -6565,9 +6565,9 @@ msgstr "时间线还没有片段"
 msgid "时间耗尽"
 msgstr "时间耗尽"
 
-#: src/domain/editing/ProjectTimeline.tsx:166
+#: src/domain/editing/ProjectTimeline.tsx:168
 #: src/domain/editing/timeline/TimelineToolbar.tsx:104
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:286
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:288
 msgid "时间轴"
 msgstr "时间轴"
 
@@ -6638,7 +6638,7 @@ msgstr "时间轴缩放"
 msgid "时间轴轨道网格"
 msgstr "时间轴轨道网格"
 
-#: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:203
+#: src/pages/editing/editor/workspace/WorkspaceTimelinePanel.tsx:205
 msgid "时间轴预览文件已删除"
 msgstr "时间轴预览文件已删除"
 
@@ -6750,7 +6750,7 @@ msgstr "暂时无法读取缓存占用。"
 msgid "暂未发现镜头问题。"
 msgstr "暂未发现镜头问题。"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:145
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:146
 msgid "曲线属性"
 msgstr "曲线属性"
 
@@ -6889,7 +6889,7 @@ msgstr "未归属选手"
 msgid "未归队"
 msgstr "未归队"
 
-#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:136
+#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:149
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:392
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:307
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
@@ -7050,7 +7050,7 @@ msgid "查看 {title} 的完整路径"
 msgstr "查看 {title} 的完整路径"
 
 #: src/pages/editing/delivery/OutputCard.tsx:206
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:449
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:451
 #: src/pages/editing/editor/workspace/useOneClickExport.ts:52
 #: src/pages/editing/editor/workspace/WorkspaceDockContent.tsx:266
 #: src/pages/editing/editor/workspace/WorkspaceDockContent.tsx:281
@@ -7516,7 +7516,7 @@ msgstr "正在处理上一次操作"
 msgid "正在处理确认请求"
 msgstr "正在处理确认请求"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:494
+#: src/domain/editing/TimelineProgramMonitor.tsx:496
 msgid "正在定位帧"
 msgstr "正在定位帧"
 
@@ -7533,7 +7533,7 @@ msgstr "正在导入素材…"
 msgid "正在导出"
 msgstr "正在导出"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:217
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:218
 msgid "正在开始导出"
 msgstr "正在开始导出"
 
@@ -7618,7 +7618,7 @@ msgid "正在检查主轨道…"
 msgstr "正在检查主轨道…"
 
 #: src/domain/editing/agentPanel/ToolCallCard.tsx:114
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:215
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:216
 #: src/pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx:217
 msgid "正在检查交付状态"
 msgstr "正在检查交付状态"
@@ -7989,7 +7989,7 @@ msgid "水平拖动预览；方向键调整 1 帧，Shift 调整 5 帧"
 msgstr "水平拖动预览；方向键调整 1 帧，Shift 调整 5 帧"
 
 #: src/domain/editing/clipInspector/clipInspectorHelpers.ts:90
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:79
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:80
 msgid "水平缩放"
 msgstr "水平缩放"
 
@@ -8216,7 +8216,7 @@ msgstr "没能撤销加入"
 msgid "没能新建作品"
 msgstr "没能新建作品"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:219
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:220
 msgid "没能检查交付状态"
 msgstr "没能检查交付状态"
 
@@ -8595,7 +8595,7 @@ msgid "源范围"
 msgstr "源范围"
 
 #: src/domain/editing/ProjectMediaWorkspace.tsx:318
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:284
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:286
 msgid "源预览"
 msgstr "源预览"
 
@@ -8771,7 +8771,7 @@ msgctxt "task-progress"
 msgid "片段"
 msgstr "片段"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:211
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:209
 msgid "片段内"
 msgstr "片段内"
 
@@ -8783,7 +8783,7 @@ msgstr "片段右键菜单"
 msgid "片段名称"
 msgstr "片段名称"
 
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:287
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:289
 #: src/pages/editing/editor/workspace/WorkspaceDockContent.tsx:347
 msgid "片段属性"
 msgstr "片段属性"
@@ -9464,7 +9464,7 @@ msgstr "素材就绪"
 msgid "素材排序"
 msgstr "素材排序"
 
-#: src/domain/editing/TimelineProgramMonitor.tsx:467
+#: src/domain/editing/TimelineProgramMonitor.tsx:469
 msgid "素材未就绪 · 当前显示可用帧"
 msgstr "素材未就绪 · 当前显示可用帧"
 
@@ -9496,7 +9496,7 @@ msgstr "索引中"
 msgid "索引失败"
 msgstr "索引失败"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:152
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:153
 #: src/domain/editing/clipInspector/KeyframeCurveEditor.tsx:42
 msgid "线性"
 msgstr "线性"
@@ -9566,17 +9566,17 @@ msgstr "继续剪辑"
 msgid "继续编辑"
 msgstr "继续编辑"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:154
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:155
 #: src/domain/editing/clipInspector/KeyframeCurveEditor.tsx:43
 msgid "缓入"
 msgstr "缓入"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:156
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:157
 #: src/domain/editing/clipInspector/KeyframeCurveEditor.tsx:45
 msgid "缓入缓出"
 msgstr "缓入缓出"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:155
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:156
 #: src/domain/editing/clipInspector/KeyframeCurveEditor.tsx:44
 msgid "缓出"
 msgstr "缓出"
@@ -9619,7 +9619,7 @@ msgstr "缩小时间轴"
 msgid "缩放"
 msgstr "缩放"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:256
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:254
 msgid "缩放动画与旋转动画不能同时启用。"
 msgstr "缩放动画与旋转动画不能同时启用。"
 
@@ -10155,7 +10155,7 @@ msgstr "请输入 时:分:秒:帧 时间码"
 msgid "请输入以 http:// 或 https:// 开头的 API 地址"
 msgstr "请输入以 http:// 或 https:// 开头的 API 地址"
 
-#: src/pages/editing/editor/workspace/workspaceActions.ts:377
+#: src/pages/editing/editor/workspace/workspaceActions.ts:378
 #: src/pages/editing/projects/ProjectsPage.tsx:55
 msgid "请输入作品名称"
 msgstr "请输入作品名称"
@@ -11270,8 +11270,8 @@ msgid "选段"
 msgstr "选段"
 
 #: src/domain/editing/clipInspector/clipInspectorHelpers.ts:93
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:74
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:82
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:75
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:83
 msgid "透明度"
 msgstr "透明度"
 
@@ -11383,7 +11383,7 @@ msgstr "重命名作品"
 msgid "重命名作品…"
 msgstr "重命名作品…"
 
-#: src/pages/editing/editor/workspace/workspaceActions.ts:392
+#: src/pages/editing/editor/workspace/workspaceActions.ts:393
 #: src/pages/editing/projects/ProjectsPage.tsx:81
 msgid "重命名作品为 {nextName}"
 msgstr "重命名作品为 {nextName}"
@@ -11820,7 +11820,7 @@ msgstr "需要至少 2 个就绪视频素材"
 msgid "需要配置"
 msgstr "需要配置"
 
-#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:137
+#: src/domain/editing/mediaWorkspace/mediaWorkspaceHelpers.ts:150
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:61
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:306
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:309
@@ -11862,12 +11862,12 @@ msgstr "面板渲染失败"
 
 #: src/domain/editing/AudioTrackMixer.tsx:43
 #: src/domain/editing/AudioTrackMixer.tsx:44
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:289
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:291
 msgid "音轨混音器"
 msgstr "音轨混音器"
 
 #: src/domain/editing/clipInspector/clipInspectorHelpers.ts:94
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:86
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:87
 msgid "音量"
 msgstr "音量"
 
@@ -11913,7 +11913,7 @@ msgstr "音频波形，全长 {total}"
 msgid "音频波形，全长 {total}，已选 {from} 至 {to}"
 msgstr "音频波形，全长 {total}，已选 {from} 至 {to}"
 
-#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:93
+#: src/domain/editing/clipInspector/ClipKeyframesAndTransformSection.tsx:94
 msgid "音频自动化"
 msgstr "音频自动化"
 
@@ -11945,7 +11945,7 @@ msgid "页面根节点 #root 不存在，应用无法启动"
 msgstr "页面根节点 #root 不存在，应用无法启动"
 
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:263
-#: src/pages/editing/editor/ProjectWorkspacePage.tsx:282
+#: src/pages/editing/editor/ProjectWorkspacePage.tsx:284
 msgid "项目素材"
 msgstr "项目素材"
 

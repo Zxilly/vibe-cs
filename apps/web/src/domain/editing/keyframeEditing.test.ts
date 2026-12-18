@@ -21,6 +21,7 @@ import {
   segmentHandles,
   segmentTangentsFromBezier,
   segmentTangentsFromHandles,
+  updateClipKeyframeTangent,
 } from './keyframeEditing';
 
 const CLIP: TimelineClip = {
@@ -233,5 +234,19 @@ describe('keyframe segment bezier curve', () => {
     // Resetting back to a named interpolation clears stored custom X metadata.
     const reset = applySegmentInterpolation(next, 'a', 'ease_in');
     expect((reset.metadata as Record<string, unknown>).keyframe_curves).toBeUndefined();
+
+    // Manual tangent edits clear stale stored 2D bezier metadata so preview uses the edited tangent.
+    const editedOut = updateClipKeyframeTangent(next, 'a', 'out_tangent', 0);
+    expect((editedOut.metadata as Record<string, unknown>).keyframe_curves).toBeUndefined();
+    expect(evaluateClipKeyframeProperty(editedOut, 'x', 1, 0)).not.toBeCloseTo(midpoint, 2);
+
+    const editedIn = updateClipKeyframeTangent(next, 'b', 'in_tangent', 0);
+    expect((editedIn.metadata as Record<string, unknown>).keyframe_curves).toBeUndefined();
+
+    // Deleting a keyframe prunes its stored curve entry and any preceding segment's stale curve.
+    const removedRight = removeClipKeyframe(next, 'x', 2, 60);
+    expect((removedRight.metadata as Record<string, unknown>).keyframe_curves).toBeUndefined();
+    const removedLeft = removeClipKeyframe(next, 'x', 0, 60);
+    expect((removedLeft.metadata as Record<string, unknown>).keyframe_curves).toBeUndefined();
   });
 });

@@ -100,13 +100,26 @@ export function projectMediaItems(
 }
 
 /**
- * Managed recording takes live in Vibe CS's `recordings/` cache directory and belong to a project's
- * capture cache rather than user-imported source media.
+ * Managed recording takes live as direct-child MP4s in Vibe CS's managed
+ * `<app-data>/recordings/` directory (and `recording_materialization` inserts
+ * them with `width: null, height: null, metadata_status: ready`). User-imported
+ * videos from an arbitrary `recordings/` folder (e.g. `D:\CS2\recordings\clip.mp4`)
+ * do not live under a Vibe CS app-data root and carry probed dimensions, so
+ * they remain visible in `导入素材`.
  */
 export function isManagedRecordingTakeAsset(asset: MediaAsset): boolean {
-  if (asset.project_id === null || !asset.kind.toLowerCase().startsWith('video')) return false;
+  if (asset.project_id === null || asset.kind.toLowerCase() !== 'video') return false;
   const segments = asset.path.split(/[\\/]/u).filter(Boolean);
-  return segments.length >= 2 && segments[segments.length - 2]?.toLowerCase() === 'recordings';
+  if (segments.length < 2) return false;
+  const fileName = segments[segments.length - 1]?.toLowerCase() ?? '';
+  const parentDir = segments[segments.length - 2]?.toLowerCase() ?? '';
+  if (parentDir !== 'recordings' || !fileName.endsWith('.mp4')) return false;
+  const grandparentDir = segments[segments.length - 3]?.toLowerCase() ?? '';
+  const underManagedAppData = /^(?:app\.vibecs(?:\.|$)|vibe-?cs$)/iu.test(grandparentDir);
+  const materializedTakeShape = asset.width === null
+    && asset.height === null
+    && asset.metadata_status.status === 'ready';
+  return underManagedAppData || materializedTakeShape;
 }
 
 /** A Demo clip is a timeline clip planned from a Demo capture intent, whether still unrecorded or already cached as a take. */

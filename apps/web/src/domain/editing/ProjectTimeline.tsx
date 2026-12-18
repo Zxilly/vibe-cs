@@ -65,7 +65,8 @@ export function ProjectTimeline({
   },
   transport: {
     timelineTimeSeconds, timeDisplayMode, onTimeDisplayModeChange, rangeInSeconds, rangeOutSeconds,
-    playing: transportPlaying, loopPlaybackEnabled, onSeek, onRangeChange, onTogglePlayback, onToggleLoopPlayback, onShuttle,
+    playing: transportPlaying, loopPlaybackEnabled, snapEnabled: controlledSnapEnabled,
+    onSeek, onRangeChange, onTogglePlayback, onToggleLoopPlayback, onToggleSnap: controlledOnToggleSnap, onShuttle,
   },
   editing: {
     onReplaceClip, onReplaceTrack, onReplaceTrackClips, onReplaceTrackClipGroups, onApplyCrossTrackMove, onReplaceClips,
@@ -80,6 +81,7 @@ export function ProjectTimeline({
   const state = useProjectTimelineState({
     projectId, document, readOnly, nestedSequenceMediaByClipId, nestedSequencePending,
     reviewGroup, selectedClipId, selectedClipIds, targetTrackIds, syncLockedTrackIds, timelineTimeSeconds,
+    snapEnabled: controlledSnapEnabled, onToggleSnap: controlledOnToggleSnap,
     onSelectClip, onSeek, onPreviewClips, onPreviewRollingEdit, onPreviewSlideEdit,
   });
   const { selectionState } = state;

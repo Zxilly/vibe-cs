@@ -55,6 +55,8 @@ export function useProjectTimelineState({
   targetTrackIds,
   syncLockedTrackIds,
   timelineTimeSeconds,
+  snapEnabled: controlledSnapEnabled,
+  onToggleSnap: controlledOnToggleSnap,
   onSelectClip,
   onSeek,
   onPreviewClips,
@@ -72,6 +74,8 @@ export function useProjectTimelineState({
   readonly targetTrackIds: readonly string[];
   readonly syncLockedTrackIds: readonly string[];
   readonly timelineTimeSeconds: number;
+  readonly snapEnabled?: boolean | undefined;
+  readonly onToggleSnap?: (() => void) | undefined;
   readonly onSelectClip: (clipId: string, additive?: boolean, range?: boolean) => void;
   readonly onSeek: (seconds: number) => void;
   readonly onPreviewClips: (clips: readonly TimelineClip[]) => void;
@@ -89,7 +93,16 @@ export function useProjectTimelineState({
   const [smoothScrollEnabled, setSmoothScrollEnabled] = useState(false);
   const [advancedOperationsOpen, setAdvancedOperationsOpen] = useState(false);
   const [editTool, setEditTool] = useState<TimelineEditTool>('selection');
-  const [snapEnabled, setSnapEnabled] = useState(true);
+  const [localSnapEnabled, setLocalSnapEnabled] = useState(true);
+  const snapEnabled = controlledSnapEnabled ?? localSnapEnabled;
+  const setSnapEnabled = (updater: boolean | ((current: boolean) => boolean)) => {
+    if (controlledOnToggleSnap !== undefined) {
+      const next = typeof updater === 'function' ? updater(snapEnabled) : updater;
+      if (next !== snapEnabled) controlledOnToggleSnap();
+      return;
+    }
+    setLocalSnapEnabled(updater);
+  };
   const [rollingPreviewTime, setRollingPreviewTime] = useState<number | null>(null);
   const [ratePreviewDuration, setRatePreviewDuration] = useState<number | null>(null);
   const [slidePreviewTime, setSlidePreviewTime] = useState<number | null>(null);

@@ -338,6 +338,12 @@ it('keeps superseded managed recording takes out of Imported Media while preserv
     name: 'Crowd b-roll',
     path: 'C:/Users/demo/Videos/crowd.mp4',
   };
+  const userRecordingsFolderImport: MediaAsset = {
+    ...ASSET,
+    id: 'user-recordings-folder',
+    name: 'ShadowPlay clip',
+    path: 'D:/CS2/recordings/shadowplay.mp4',
+  };
   const demoClip: TimelineClip = {
     ...timelineClipFromMediaAsset(activeTake, 'demo-r9', { sourceIn: 0, sourceOut: 3 }),
     name: 'NiKo · R9',
@@ -348,12 +354,15 @@ it('keeps superseded managed recording takes out of Imported Media while preserv
     },
   };
   renderInteractive(
-    <WorkspaceHarness {...panelProps({ assets: [activeTake, oldTake, userImport], timelineTracks: [storyTrack([demoClip])] })} />,
+    <WorkspaceHarness {...panelProps({ assets: [activeTake, oldTake, userImport, userRecordingsFolderImport], timelineTracks: [storyTrack([demoClip])] })} />,
   );
   const demoGroup = screen.getByRole('group', { name: 'Demo 片段' });
   expect(within(demoGroup).getAllByRole('option')).toHaveLength(1);
   const importedGroup = screen.getByRole('group', { name: '导入素材' });
-  expect(within(importedGroup).getAllByRole('option').map((el) => el.getAttribute('aria-label'))).toEqual(['选择素材 Crowd b-roll']);
+  expect(within(importedGroup).getAllByRole('option').map((el) => el.getAttribute('aria-label'))).toEqual([
+    '选择素材 Crowd b-roll',
+    '选择素材 ShadowPlay clip',
+  ]);
   // Filter bar keeps the sort/group toggle visible alongside all 4 type pills.
   expect(screen.getByRole('button', { name: '分组与排序' })).toBeTruthy();
   expect(within(screen.getByRole('group', { name: '按类型筛选素材' })).getAllByRole('button')).toHaveLength(4);

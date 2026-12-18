@@ -419,17 +419,31 @@ describe('unified project workspace — clip edits and shortcuts', () => {
     })));
   });
 
-  it('wires global S (split) outside timeline focus while ignoring editable controls', async () => {
+  it('wires global S (snap toggle) and Ctrl+K (split) outside timeline focus while ignoring editable controls', async () => {
     const splitPatch = vi.fn();
     renderWorkspace({ applyProjectPatch: splitPatch });
     await screen.findByRole('region', { name: '时间轴' });
     fireEvent.change(screen.getByRole('slider', { name: '节目进度' }), { target: { value: '2' } });
     const search = screen.getByRole('searchbox', { name: '搜索项目素材' });
+    const snap = screen.getByRole('button', { name: '切换时间轴吸附' });
+    expect(snap.getAttribute('aria-pressed')).toBe('true');
+
+    // Editable controls must ignore global shortcuts.
     fireEvent.keyDown(search, { key: 's' });
+    fireEvent.keyDown(search, { key: 'k', ctrlKey: true });
     fireEvent.keyDown(search, { key: 'Delete' });
+    expect(snap.getAttribute('aria-pressed')).toBe('true');
     expect(splitPatch).not.toHaveBeenCalled();
 
+    // Global S toggles Snap (matching Timeline S) without creating an edit.
     fireEvent.keyDown(window, { key: 's' });
+    expect(snap.getAttribute('aria-pressed')).toBe('false');
+    fireEvent.keyDown(window, { key: 's' });
+    expect(snap.getAttribute('aria-pressed')).toBe('true');
+    expect(splitPatch).not.toHaveBeenCalled();
+
+    // Global Ctrl+K splits at the playhead (matching the visible Split control).
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     await waitFor(() => expect(splitPatch).toHaveBeenCalledWith(expect.objectContaining({
       operations: [expect.objectContaining({
         op: 'replace_track_clips',

@@ -494,3 +494,20 @@ it('supports loop toggle, playback speed selection, mute/volume, and canvas zoom
   expect(Number(video.getAttribute('data-preview-audio-gain'))).toBe(0);
   expect(screen.getByRole('button', { name: '取消静音' }).getAttribute('aria-pressed')).toBe('true');
 });
+
+it('applies monitor volume and mute controls to RenderPreviewVideo', () => {
+  const value = project();
+  renderInteractive(tree(value, 1, [renderPreview(value)]));
+  const renderVideo = screen.getByLabelText<HTMLVideoElement>('已渲染时间轴预览');
+  Object.defineProperty(renderVideo, 'readyState', { configurable: true, value: HTMLMediaElement.HAVE_CURRENT_DATA });
+  fireEvent.loadedData(renderVideo);
+  expect(renderVideo.muted).toBe(false);
+  expect(Number(renderVideo.getAttribute('data-render-preview-audio-gain'))).toBe(1);
+
+  fireEvent.keyDown(screen.getByRole('slider', { name: '预览音量' }), { key: 'ArrowLeft' });
+  expect(Number(renderVideo.getAttribute('data-render-preview-audio-gain'))).toBeCloseTo(0.95, 4);
+
+  fireEvent.click(screen.getByRole('button', { name: '静音预览' }));
+  expect(renderVideo.muted).toBe(true);
+  expect(Number(renderVideo.getAttribute('data-render-preview-audio-gain'))).toBe(0);
+});

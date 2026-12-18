@@ -111,6 +111,7 @@ export function WorkspaceTimelinePanel({
         rangeOutSeconds: session.rangeOutSeconds,
         playing: session.playing,
         loopPlaybackEnabled: session.loopPlaybackEnabled,
+        snapEnabled: session.snapEnabled,
         onSeek: (seconds) => {
           session.setPlaying(false);
           actions.seekTimeline(seconds);
@@ -121,6 +122,7 @@ export function WorkspaceTimelinePanel({
         },
         onTogglePlayback: actions.togglePlayback,
         onToggleLoopPlayback: () => session.setLoopPlaybackEnabled((enabled) => !enabled),
+        onToggleSnap: () => session.setSnapEnabled((enabled) => !enabled),
         onShuttle: actions.shuttlePlayback,
       }}
       editing={{

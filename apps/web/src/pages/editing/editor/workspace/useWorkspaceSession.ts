@@ -34,7 +34,8 @@ export interface WorkspaceShortcutState {
   readonly canRedo: boolean;
   readonly canDelete: boolean;
   readonly togglePlayback: () => void;
-  readonly splitAtPlayhead: () => void;
+  readonly toggleSnap: () => void;
+  readonly splitAtPlayhead: (allTracks?: boolean) => void;
   readonly deleteSelected: () => void;
   readonly undo: () => void;
   readonly redo: () => void;
@@ -103,6 +104,7 @@ export function useWorkspaceSession({
   const [playbackRate, setPlaybackRate] = useState(1);
   const [timeDisplayMode, setTimeDisplayMode] = useState<TimelineTimeDisplayMode>('timecode');
   const [loopPlaybackEnabled, setLoopPlaybackEnabled] = useState(false);
+  const [snapEnabled, setSnapEnabled] = useState(true);
   const [timelineSessionReadyProjectId, setTimelineSessionReadyProjectId] = useState<string | null>(null);
   const [timelinePreviewClips, setTimelinePreviewClips] = useState<readonly TimelineClip[]>([]);
   const [timelineRollingPreview, setTimelineRollingPreview] = useState<TimelineRollingPreview | null>(null);
@@ -364,9 +366,14 @@ export function useWorkspaceSession({
         state.togglePlayback();
         return;
       }
-      if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !state.readOnly) {
+      if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
         event.preventDefault();
-        state.splitAtPlayhead();
+        state.toggleSnap();
+        return;
+      }
+      if (event.key.toLowerCase() === 'k' && (event.ctrlKey || event.metaKey) && !event.altKey && !state.readOnly) {
+        event.preventDefault();
+        state.splitAtPlayhead(event.shiftKey);
         return;
       }
       if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey && !state.readOnly && state.canDelete) {
@@ -408,6 +415,7 @@ export function useWorkspaceSession({
     playbackRate, setPlaybackRate,
     timeDisplayMode, setTimeDisplayMode,
     loopPlaybackEnabled, setLoopPlaybackEnabled,
+    snapEnabled, setSnapEnabled,
     timelinePreviewClips, setTimelinePreviewClips,
     timelineRollingPreview, setTimelineRollingPreview,
     timelineSlidePreview, setTimelineSlidePreview,

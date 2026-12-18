@@ -2,7 +2,7 @@ import { t } from '@lingui/core/macro';
 import type { DragEvent as ReactDragEvent, MutableRefObject, PointerEvent as ReactPointerEvent, RefObject } from 'react';
 
 import { cn } from '../../../design/primitives';
-import type { rulerTicks, TimeScale } from '../../../design/timeline/timeScale';
+import type { TimeScale } from '../../../design/timeline/timeScale';
 import type {
   EditingDocument,
   EditorMarker,
@@ -15,6 +15,8 @@ import type { TimelineRollingPreview, TimelineSlidePreview } from '../timelineIn
 import { timelineTrackSelection } from '../timelineSelection';
 import type { TimelineEditTool } from '../TimelineToolStrip';
 import { defaultTrackHeight, timelineDurationWithTrack } from './helpers';
+import type { CombatMarker } from './combatMarkers';
+import { TimelineCombatRow } from './TimelineCombatRow';
 import { TimelineEventRow, TimelineMarkerRow } from './TimelineMarkerAndEventRows';
 import { TimelineTrackRow } from './TimelineTrackRow';
 import {
@@ -40,11 +42,12 @@ export interface TimelineTrackGridProps {
   readonly thumbnailWindowStartPx: number;
   readonly thumbnailWindowEndPx: number;
   readonly scale: TimeScale;
-  readonly ticks: ReturnType<typeof rulerTicks>;
-  readonly rowTemplate: string;
+  readonly compactRows: boolean;
   readonly editTool: TimelineEditTool;
   readonly renderedTracks: readonly RenderedTrack[];
-  readonly clips: readonly TimelineClip[];
+  readonly eventsPending: boolean;
+  readonly combatMarkers: readonly CombatMarker[];
+  readonly eventClips: readonly TimelineClip[];
   readonly selectedClipId: string | null;
   readonly selectedClipIdSet: ReadonlySet<string>;
   readonly selectedTransition: SelectedTimelineTransition | null;
@@ -143,11 +146,12 @@ export function TimelineTrackGrid({
   thumbnailWindowStartPx,
   thumbnailWindowEndPx,
   scale,
-  ticks,
-  rowTemplate,
+  compactRows,
   editTool,
   renderedTracks,
-  clips,
+  eventsPending,
+  combatMarkers,
+  eventClips,
   selectedClipId,
   selectedClipIdSet,
   selectedTransition,
@@ -215,6 +219,14 @@ export function TimelineTrackGrid({
   onEditMarker,
   onReplaceMarkers,
 }: TimelineTrackGridProps) {
+  const heights = renderedTracks.map((track) => collapsedTrackRows.has(track.id)
+    ? MIN_TRACK_HEIGHT
+    : trackHeights[track.id] ?? defaultTrackHeight(track, compactRows));
+  const rowTemplate = [
+    ...heights.map((height) => `${height}px`),
+    ...(document.markers.length ? ['28px'] : []),
+    ...(combatMarkers.length ? [compactRows ? '41px' : '48px'] : eventClips.length ? ['28px'] : []),
+  ].join(' ');
   return (
     <div
       ref={viewportRef}
@@ -236,7 +248,7 @@ export function TimelineTrackGrid({
       }}
     >
       <div
-        className={cn('relative grid min-h-full', editTool === 'hand' && 'cursor-grab active:cursor-grabbing', editTool === 'zoom' && 'cursor-zoom-in')}
+        className={cn('relative grid min-h-full content-start', !compactRows && 'pt-1', editTool === 'hand' && 'cursor-grab active:cursor-grabbing', editTool === 'zoom' && 'cursor-zoom-in')}
         role="group"
         aria-label={t`时间轴轨道网格`}
         style={{ minWidth: `calc(var(--w-track-head) + ${contentWidth}px)`, gridTemplateRows: rowTemplate }}
@@ -252,7 +264,7 @@ export function TimelineTrackGrid({
         }}
         {...gridPointerHandlers}
       >
-        {renderedTracks.map((track) => (
+        {renderedTracks.map((track, index) => (
           <TimelineTrackRow
             key={track.id}
             track={track}
@@ -329,9 +341,7 @@ export function TimelineTrackGrid({
             onToggleSyncLock={onToggleSyncLock}
             onCrossTrackPreview={(candidateTrackId) => onPreviewCrossTrackTarget(track.track.id, candidateTrackId)}
             onMoveCrossTrack={(targetTrackId, clipId, start) => onMoveSelectionAcrossTrack(track.track.id, targetTrackId, clipId, start)}
-            height={collapsedTrackRows.has(track.id)
-              ? MIN_TRACK_HEIGHT
-              : trackHeights[track.id] ?? defaultTrackHeight(track)}
+            height={heights[index]!}
             collapsed={collapsedTrackRows.has(track.id)}
             onHeightChange={(height) => onUpdateTrackHeight(track.id, height)}
             onToggleCollapse={() => onToggleTrackCollapse(track.id)}
@@ -364,12 +374,11 @@ export function TimelineTrackGrid({
             onMediaDrop={(event) => onCommitMediaDrop(event, track)}
           />
         ))}
-        <TimelineMarkerRow
+        {document.markers.length === 0 ? null : <TimelineMarkerRow
           markers={document.markers}
           selectedMarkerId={selectedMarkerId}
           scale={scale}
           contentWidth={contentWidth}
-          ticks={ticks}
           durationSeconds={document.duration_seconds}
           fps={document.fps}
           readOnly={readOnly}
@@ -382,15 +391,23 @@ export function TimelineTrackGrid({
           onMoveMarker={(markerId, time) => onReplaceMarkers(document.markers.map((marker) => (
             marker.id === markerId ? { ...marker, time } : marker
           )))}
-        />
-        <TimelineEventRow
-          clips={clips}
+        />}
+        {combatMarkers.length > 0 ? <TimelineCombatRow
+          playheadSeconds={playheadSeconds}
+          fps={document.fps}
+          markers={combatMarkers}
           scale={scale}
           contentWidth={contentWidth}
-          ticks={ticks}
           onSelectClip={onSelectClip}
           onSeek={onSeek}
-        />
+        /> : eventClips.length === 0 ? null : <TimelineEventRow
+          pending={eventsPending}
+          clips={eventClips}
+          scale={scale}
+          contentWidth={contentWidth}
+          onSelectClip={onSelectClip}
+          onSeek={onSeek}
+        />}
         {marqueeBounds === null ? null : (
           <span
             className="pointer-events-none absolute z-50 border border-accent-500 bg-accent-100/45"

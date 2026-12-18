@@ -347,6 +347,8 @@ export const TimelineTrackRow = memo(function TimelineTrackRow({
             onDragAutoScroll={onDragAutoScroll}
             onPreviewSlip={(requestedSourceDelta) => previewSlip(clip, requestedSourceDelta)}
             storyTrack={track.track.id === storyTrackId}
+            storyClips={track.track.id === storyTrackId ? track.track.clips : null}
+            selectedClipIds={selectedClipIds}
             canSlide={slidePoints.some((point) => point.clip.id === clip.id)}
             onPreviewRateStretch={(edge, timelineTime) => previewRateStretch(clip, edge, timelineTime)}
             onPreviewRipple={(edge, timelineTime) => previewRipple(clip, edge, timelineTime)}

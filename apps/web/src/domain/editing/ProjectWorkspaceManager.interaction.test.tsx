@@ -108,7 +108,8 @@ describe('Workspace layout editing through the real Dock', () => {
     await screen.findByRole('textbox', { name: 'agent local state' });
     expect(workspace.openPanels.has('agent')).toBe(true);
     await menuAction('我的剪辑布局');
-    expect(workspace.openPanels.has('agent')).toBe(false);
+    // The studio editing preset keeps Agent as a left-column tab, so the saved layout restores it.
+    expect(workspace.openPanels.has('agent')).toBe(true);
     act(() => dock.current!.showPanel('tactical'));
     expect(workspace.openPanels.has('tactical')).toBe(true);
     await menuAction('恢复已保存布局');
@@ -170,7 +171,7 @@ describe('Workspace layout editing through the real Dock', () => {
       act(() => dock.current!.hidePanel(panel));
     }
     await menuAction('恢复已保存布局');
-    expect(workspace.openPanels).toEqual(new Set(['project', 'program', 'source', 'tactical', 'inspector', 'timeline']));
+    expect(workspace.openPanels).toEqual(new Set(['project', 'agent', 'program', 'source', 'tactical', 'inspector', 'mixer', 'timeline']));
   });
 
   it('parks every panel from the native Close All context action without unmounting source content', async () => {
@@ -196,6 +197,7 @@ describe('Workspace layout editing through the real Dock', () => {
     await menuAction('显示与隐藏面板…');
     // Close the default Inspector first so opening Agent exercises creating a brand-new support group.
     fireEvent.click(screen.getByRole('button', { name: '隐藏 片段属性' }));
+    fireEvent.click(screen.getByRole('button', { name: '隐藏 Agent' }));
     storage.setItem.mockClear();
     fireEvent.click(screen.getByRole('button', { name: '显示 Agent' }));
     await screen.findByRole('textbox', { name: 'agent local state' });

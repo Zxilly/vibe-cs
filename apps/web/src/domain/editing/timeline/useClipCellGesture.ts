@@ -10,6 +10,7 @@ import {
   trimTimelineClip,
 } from '../timelineInteraction';
 import type { TimelineEditTool } from '../TimelineToolStrip';
+import { resolveClipDragFeedback } from './clipDragFeedback';
 import { pressFraction } from './helpers';
 import type { TimelineClipReplaceMode, TimelineSnapPoint } from './types';
 
@@ -108,6 +109,19 @@ export function useClipCellGesture({
     /** Where along the clip the press landed, 0–1, for a click that seeks. */
     readonly pressFraction: number;
   } | null>(null);
+  /** Render-visible gesture telemetry that drives the floating drag readout. */
+  const [dragTelemetry, setDragTelemetry] = useState<{
+    readonly base: TimelineClip;
+    readonly mode: ClipDragMode;
+    readonly snapTime: number | null;
+    readonly targetTrackId: string | null;
+  } | null>(null);
+  const cancelListenersRef = useRef<(() => void) | null>(null);
+  const detachCancelListeners = () => {
+    const detach = cancelListenersRef.current;
+    cancelListenersRef.current = null;
+    detach?.();
+  };
 
   useEffect(() => {
     // oxlint-disable-next-line react/set-state-in-effect -- adopts the committed clip after a commit or undo; a gesture writes the same state
@@ -117,15 +131,13 @@ export function useClipCellGesture({
 
   useEffect(() => () => {
     if (windowMouseUpRef.current !== null) window.removeEventListener('mouseup', windowMouseUpRef.current);
+    cancelListenersRef.current?.();
+    cancelListenersRef.current = null;
   }, []);
 
-  // oxlint-disable-next-line react/refs -- the base clip of the gesture in flight; each visual update of it re-renders
-  const gestureBaseClip = gesture.current?.clip ?? clip;
-  // oxlint-disable-next-line react/refs -- the delta of the gesture in flight; updateVisualGesture re-renders each step
-  const slipDelta = visualClip.placement.source_in - gestureBaseClip.placement.source_in;
-  // oxlint-disable-next-line react/refs -- the delta of the gesture in flight; updateVisualGesture re-renders each step
-  const slideDelta = visualClip.placement.start - gestureBaseClip.placement.start;
-  // oxlint-disable-next-line react/refs -- the delta of the gesture in flight; updateVisualGesture re-renders each step
+  const gestureBaseClip = dragTelemetry?.base ?? clip;
+  const slipDelta = dragTelemetry?.mode === 'slip' ? visualClip.placement.source_in - gestureBaseClip.placement.source_in : 0;
+  const slideDelta = dragTelemetry?.mode === 'slide' ? visualClip.placement.start - gestureBaseClip.placement.start : 0;
   const rateStretching = Math.abs(visualClip.placement.speed - gestureBaseClip.placement.speed) > 1e-9;
 
   const updateVisualGesture = (
@@ -144,8 +156,12 @@ export function useClipCellGesture({
     const markMoved = () => {
       if (Math.abs(clientX - active.clientX + currentScrollLeft - active.scrollLeft) > 5) active.moved = true;
     };
+    const reportSnap = (snapTime: number | null) => {
+      onSnapChange(snapTime);
+      setDragTelemetry((current) => (current === null || current.snapTime === snapTime ? current : { ...current, snapTime }));
+    };
     if (active.mode === 'slip') {
-      onSnapChange(null);
+      reportSnap(null);
       const next = onPreviewSlip(-deltaSeconds);
       visualClipRef.current = next;
       setVisualClip(next);
@@ -158,7 +174,7 @@ export function useClipCellGesture({
         ? { anchorTime: rawStart, snapTime: null }
         : resolveTimelineSnap(rawStart, [0, active.clip.placement.duration], otherSnapTimes(), snapThresholdSeconds);
       const next = onPreviewSlide(snap.anchorTime);
-      onSnapChange(snap.snapTime);
+      reportSnap(snap.snapTime);
       visualClipRef.current = next;
       setVisualClip(next);
       markMoved();
@@ -172,7 +188,7 @@ export function useClipCellGesture({
         ? { anchorTime: rawAnchor, snapTime: null }
         : resolveTimelineSnap(rawAnchor, [0], otherSnapTimes(), snapThresholdSeconds);
       const next = onPreviewRateStretch(active.mode === 'rate_end' ? 'end' : 'start', snap.anchorTime);
-      onSnapChange(snap.snapTime);
+      reportSnap(snap.snapTime);
       visualClipRef.current = next;
       setVisualClip(next);
       markMoved();
@@ -187,7 +203,7 @@ export function useClipCellGesture({
         ? { anchorTime: rawAnchor, snapTime: null }
         : resolveTimelineSnap(rawAnchor, [0], otherSnapTimes(), snapThresholdSeconds);
       const next = onPreviewRipple(edge, snap.anchorTime);
-      onSnapChange(snap.snapTime);
+      reportSnap(snap.snapTime);
       visualClipRef.current = next;
       setVisualClip(next);
       markMoved();
@@ -204,7 +220,7 @@ export function useClipCellGesture({
           otherSnapTimes(),
           snapThresholdSeconds,
         );
-    onSnapChange(snap.snapTime);
+    reportSnap(snap.snapTime);
     const next = active.mode === 'move'
       ? moveTimelineClip(active.clip, snap.anchorTime, fps)
       : trimTimelineClip(
@@ -223,6 +239,8 @@ export function useClipCellGesture({
     const active = gesture.current;
     if (active === null) return;
     gesture.current = null;
+    detachCancelListeners();
+    setDragTelemetry(null);
     if (windowMouseUpRef.current !== null) {
       window.removeEventListener('mouseup', windowMouseUpRef.current);
       windowMouseUpRef.current = null;
@@ -288,6 +306,24 @@ export function useClipCellGesture({
     const finishFromWindow = () => finishGestureCore();
     windowMouseUpRef.current = finishFromWindow;
     window.addEventListener('mouseup', finishFromWindow, { once: true });
+    // Escape or losing window focus abandons the gesture: the preview reverts and nothing commits.
+    detachCancelListeners();
+    const cancelOnEscape = (keyEvent: KeyboardEvent) => {
+      if (keyEvent.key !== 'Escape' || gesture.current === null) return;
+      keyEvent.preventDefault();
+      keyEvent.stopPropagation();
+      cancelGesture();
+    };
+    const cancelOnBlur = () => {
+      if (gesture.current !== null) cancelGesture();
+    };
+    window.addEventListener('keydown', cancelOnEscape, true);
+    window.addEventListener('blur', cancelOnBlur);
+    cancelListenersRef.current = () => {
+      window.removeEventListener('keydown', cancelOnEscape, true);
+      window.removeEventListener('blur', cancelOnBlur);
+    };
+    setDragTelemetry({ base: clip, mode, snapTime: null, targetTrackId: null });
   };
 
   const updateGesture = (event: ReactPointerEvent<HTMLElement>) => {
@@ -302,6 +338,10 @@ export function useClipCellGesture({
         ?.dataset.timelineTrackId ?? null;
       active.targetTrackId = onCrossTrackPreview(target);
       if (active.targetTrackId !== null) active.moved = true;
+      const targetTrackId = active.targetTrackId;
+      setDragTelemetry((current) => (
+        current === null || current.targetTrackId === targetTrackId ? current : { ...current, targetTrackId }
+      ));
     }
     onDragAutoScroll(event.clientX);
     updateVisualGesture(active, event.clientX, scrollLeftRef.current ?? 0, event.shiftKey);
@@ -316,7 +356,12 @@ export function useClipCellGesture({
   };
 
   const cancelGesture = () => {
+    const active = gesture.current;
     gesture.current = null;
+    detachCancelListeners();
+    setDragTelemetry(null);
+    // A cancelled drag must not fall through to the click that seeks or selects.
+    if (active !== null) lastGestureWasDragRef.current = active.moved;
     if (windowMouseUpRef.current !== null) window.removeEventListener('mouseup', windowMouseUpRef.current);
     windowMouseUpRef.current = null;
     visualClipRef.current = clip;
@@ -424,5 +469,14 @@ export function useClipCellGesture({
     cancelGesture,
     handleClipPointerDown,
     handleClipKeyDown,
+    dragFeedback: dragTelemetry === null
+      ? null
+      : resolveClipDragFeedback({
+          mode: dragTelemetry.mode,
+          base: gestureBaseClip,
+          visual: visualClip,
+          snapTime: dragTelemetry.snapTime,
+          targetTrackId: dragTelemetry.targetTrackId,
+        }),
   };
 }

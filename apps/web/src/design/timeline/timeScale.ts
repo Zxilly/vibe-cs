@@ -207,6 +207,8 @@ export interface RulerTickOptions {
   minMajorGapPx?: number;
   /** Below this a subdivision is not drawn at all. */
   minMinorGapPx?: number;
+  /** Align the ruler to whole project frames. */
+  fps?: number;
   /** Hard stop, so a bad `toSeconds` cannot lock the tab up. */
   maxTicks?: number;
 }
@@ -219,11 +221,6 @@ export function chooseTickStep(minSeconds: number): number {
 /** One day, the top of the ladder for fitted multi-day capture timelines. */
 const COARSEST_STEP = 86400;
 
-function stepBelow(step: number): number | null {
-  const index = STEP_LADDER.indexOf(step as (typeof STEP_LADDER)[number]);
-  return index > 0 ? (STEP_LADDER[index - 1] ?? null) : null;
-}
-
 /** Kills the drift of repeated `+= step` on a float. */
 function roundTime(seconds: number): number {
   return Math.round(seconds * 1e6) / 1e6;
@@ -234,22 +231,25 @@ export function rulerTicks(scale: TimeScale, options: RulerTickOptions): RulerTi
   if (!(toSeconds > fromSeconds)) return [];
 
   const pps = scale.pixelsPerSecond;
-  const major = chooseTickStep(minMajorGapPx / pps);
-  const candidate = stepBelow(major);
-  const minor = candidate !== null && candidate * pps >= minMinorGapPx ? candidate : null;
-  const step = minor ?? major;
-
+  const interval = chooseTickStep(minMajorGapPx / pps);
+  const { fps } = options;
+  const frames = fps === undefined ? 0 : Math.ceil(interval * fps - TIME_EPSILON);
+  const major = fps === undefined ? interval : frames / fps;
+  // Subdivide the major interval itself so non-integral ladder ratios (15s/10s)
+  // never skip a label. Subdivisions must also land on whole frames.
+  const divisions = [4, 5, 3, 2].find((n) => frames % n === 0 && major * pps >= n * minMinorGapPx) ?? 1;
+  const step = major / divisions;
+  const first = Math.max(0, Math.ceil((fromSeconds - TIME_EPSILON) / step));
   const ticks: RulerTick[] = [];
-  const first = Math.ceil((fromSeconds - TIME_EPSILON) / step) * step;
-  for (let index = 0; index < maxTicks; index += 1) {
-    const time = roundTime(first + index * step);
+  for (let index = first; index < first + maxTicks; index += 1) {
+    const time = roundTime(index * step);
     if (time > toSeconds + TIME_EPSILON) break;
-    const isMajor = Math.abs(time / major - Math.round(time / major)) < 1e-6;
+    const isMajor = index % divisions === 0;
     ticks.push({
       time,
       px: time * pps,
       major: isMajor,
-      ...(isMajor ? { label: formatTimecode(time) } : {}),
+      ...(isMajor ? { label: major < 1 ? formatMillisecondTimecode(time) : formatTimecode(time) } : {}),
     });
   }
   return ticks;

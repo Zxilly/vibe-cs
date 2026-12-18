@@ -1,3 +1,5 @@
+import { useTimelineEvents } from '../../../data/match';
+import { timelineCombatMarkers } from './combatMarkers';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type {
@@ -6,7 +8,6 @@ import type {
   NestedSequenceMedia,
   ProjectChangeGroup,
   TimelineClip,
-  TimelineClipMaterializationState,
 } from '../../../shared/desktop/dto';
 import { hasTimelineDelta, projectStoryTimelineChanges } from '../timelineChangeProjection';
 import { timelineGaps } from '../timelineGaps';
@@ -26,10 +27,8 @@ import type { TimelineEditTool } from '../TimelineToolStrip';
 import { readTimelineClipboard, writeTimelineClipboard } from '../timelineWorkspaceSession';
 import {
   buildRenderedTracks,
-  defaultTrackHeight,
   rollingEditPoints,
   slideEditTriples,
-  timelineClipMaterialState,
 } from './helpers';
 import {
   MAX_TRACK_HEIGHT,
@@ -48,7 +47,6 @@ export function useProjectTimelineState({
   projectId,
   document,
   readOnly,
-  deliveryStateByClipId,
   nestedSequenceMediaByClipId,
   nestedSequencePending,
   reviewGroup,
@@ -66,7 +64,6 @@ export function useProjectTimelineState({
   readonly projectId: string;
   readonly document: EditingDocument;
   readonly readOnly: boolean;
-  readonly deliveryStateByClipId: ReadonlyMap<string, TimelineClipMaterializationState>;
   readonly nestedSequenceMediaByClipId: ReadonlyMap<string, NestedSequenceMedia>;
   readonly nestedSequencePending: boolean;
   readonly reviewGroup: ProjectChangeGroup | null;
@@ -83,7 +80,7 @@ export function useProjectTimelineState({
 }) {
   const [displaySettings, setDisplaySettings] = useState<TimelineDisplaySettings>({
     names: true,
-    thumbnailMode: 'head',
+    thumbnailMode: 'frames',
     waveforms: true,
     keyframes: true,
     repeatedFrames: true,
@@ -229,21 +226,33 @@ export function useProjectTimelineState({
     onSeek(time);
   };
 
+  const capturedClips = useMemo(() => document.tracks.flatMap((track) =>
+    track.hidden || track.kind === 'audio' ? [] : track.clips.filter((clip) => clip.capture_intent && clip.placement.enabled)
+  ), [document.tracks]);
+  const demoIds = useMemo(() => [...new Set(capturedClips.flatMap((clip) =>
+    clip.capture_intent ? [clip.capture_intent.demo_id] : []
+  ))], [capturedClips]);
+  const { data: events, pending: eventsPending } = useTimelineEvents(demoIds);
+  const combatMarkers = useMemo(() => timelineCombatMarkers(capturedClips, events), [capturedClips, events]);
+  // Automatic fire can supply a point every few pixels. Only snap to decisive events.
+  const combatSnaps = useMemo(() => combatMarkers.filter((marker) => marker.kind !== 'shots'), [combatMarkers]);
   const snapPoints = useMemo(() => [
     ...document.tracks.flatMap((track) => track.clips.flatMap((clip) => [
       { time: clip.placement.start, clipId: clip.id },
       { time: clip.placement.start + clip.placement.duration, clipId: clip.id },
     ])),
+    ...combatSnaps,
     ...document.markers.map((marker) => ({ time: marker.time, clipId: null })),
     { time: playheadSeconds, clipId: null },
-  ], [document.markers, document.tracks, playheadSeconds]);
+  ], [combatSnaps, document.markers, document.tracks, playheadSeconds]);
   const playheadSnapTimes = useMemo(() => [
     ...document.tracks.flatMap((track) => track.clips.flatMap((clip) => [
       clip.placement.start,
       clip.placement.start + clip.placement.duration,
     ])),
+    ...combatSnaps.map((marker) => marker.time),
     ...document.markers.map((marker) => marker.time),
-  ], [document.markers, document.tracks]);
+  ], [combatSnaps, document.markers, document.tracks]);
   const activeSnapPoints = useMemo(() => snapEnabled ? snapPoints : [], [snapEnabled, snapPoints]);
   const renderedTracks = useMemo(() => buildRenderedTracks(document), [document]);
   const nonStoryTrackIds = useMemo(() => [...document.tracks]
@@ -251,10 +260,6 @@ export function useProjectTimelineState({
     .toSorted((left, right) => left.order - right.order)
     .map((track) => track.id), [document.story_track_id, document.tracks]);
 
-  const recordedCount = clips.filter((clip) => (
-    timelineClipMaterialState(clip, deliveryStateByClipId.get(clip.id)) === 'recorded'
-  )).length;
-  const plannedCount = clips.length - recordedCount;
   const changeProjection = useMemo(
     () => projectStoryTimelineChanges(clips, document.story_track_id, reviewGroup),
     [clips, document.story_track_id, reviewGroup],
@@ -278,13 +283,8 @@ export function useProjectTimelineState({
   const rippleChange = changeProjection.changes.find((change) => change.rippleOnly) ?? null;
   const reviewChangeCount = Math.max(changeProjection.operationCount, directChanges.length);
 
-  const rowTemplate = [
-    ...renderedTracks.map((track) => `${collapsedTrackRows.has(track.id)
-      ? MIN_TRACK_HEIGHT
-      : trackHeights[track.id] ?? defaultTrackHeight(track)}px`),
-    '32px',
-    '32px',
-  ].join(' ');
+  // A file-only sequence has no demo events beyond the clips already shown.
+  const eventClips = clips.every((clip) => clip.material.kind === 'asset' && clip.capture_intent === null) ? NO_CLIPS : clips;
   const updateTrackHeight = (rowId: string, height: number) => {
     setCollapsedTrackRows((current) => {
       if (!current.has(rowId)) return current;
@@ -364,7 +364,7 @@ export function useProjectTimelineState({
     selectedGap, setSelectedGap,
     pasteAttributesOpen, setPasteAttributesOpen,
     pasteAttributeSelection, setPasteAttributeSelection,
-    clips, selectedClip, selectedTrack,
+    clips, combatMarkers, eventsPending, eventClips, selectedClip, selectedTrack,
     selectedTransitionTrack, selectedCutTransition, selectedGapTrack,
     targetTrackIdSet, syncLockedTrackIdSet, targetedTracks,
     selectionState, allTimelineClips, outOfSyncFramesByClipId,
@@ -372,9 +372,8 @@ export function useProjectTimelineState({
     playheadSeconds, editPlayheadSeconds, seekIntoClip,
     snapPoints, playheadSnapTimes, activeSnapPoints,
     renderedTracks, nonStoryTrackIds,
-    recordedCount, plannedCount,
     changeProjection, selectedChange, displayedChanges, changeByClipId, ghostChanges, rippleChange, reviewChangeCount,
-    rowTemplate, updateTrackHeight, toggleTrackCollapse, toggleDisplaySetting,
+    updateTrackHeight, toggleTrackCollapse, toggleDisplaySetting,
     clearAllToolPreviews, selectAdjacentChange,
     canRazorTool, canRippleTool, canSlipTool, canRollTool, canRateTool, canSlideTool,
   };

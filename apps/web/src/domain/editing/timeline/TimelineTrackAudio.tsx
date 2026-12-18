@@ -1,13 +1,13 @@
 import { t } from '@lingui/core/macro';
 import { Diamond } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
 import { useAssetWaveform, useRecordedClipWaveform } from '../../../data/mediaAssets';
 import { Tooltip } from '../../../design/feedback';
 import { Button, cn } from '../../../design/primitives';
 import { formatMillisecondTimecode, pxToTime, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
-import { Waveform } from '../../media';
+import { timelineWaveformBars } from '../timelineWaveform';
 import type { TimelineClip, TimelineTrack } from '../../../shared/desktop/dto';
 import type { TimelineClipChange } from '../timelineChangeProjection';
 import {
@@ -30,23 +30,31 @@ import {
 } from '../trackAudioEditing';
 import { formatGainDb, formatPan } from './helpers';
 
-export function TimelineClipWaveform({ clip, change }: { readonly clip: TimelineClip; readonly change: TimelineClipChange | null }) {
+// Match the media service cache resolution. Zooming only changes the local grouping.
+const WAVEFORM_BUCKETS = 2_000;
+
+export function TimelineClipWaveform({ clip, change, widthPx }: {
+  readonly clip: TimelineClip;
+  readonly change: TimelineClipChange | null;
+  readonly widthPx: number;
+}) {
   const locator = resolveTimelineMaterial(clip.material).waveform;
-  const asset = useAssetWaveform(locator?.kind === 'asset' ? locator.id : null, 120);
-  const take = useRecordedClipWaveform(locator?.kind === 'take' ? locator.id : null, 120);
-  if (locator === null) return <div className="size-full bg-neutral-100" />;
-  const query = locator.kind === 'asset' ? asset : take;
+  const asset = useAssetWaveform(locator?.kind === 'asset' ? locator.id : null, WAVEFORM_BUCKETS);
+  const take = useRecordedClipWaveform(locator?.kind === 'take' ? locator.id : null, WAVEFORM_BUCKETS);
+  const peaks = (locator?.kind === 'asset' ? asset : take).data?.waveform;
+  const bars = useMemo(() => timelineWaveformBars(clip, peaks ?? [], widthPx), [clip, peaks, widthPx]);
+  if (locator === null) return null;
   return (
-    <Waveform
-      peaks={query.data?.waveform ?? []}
-      durationSeconds={clip.placement.duration}
-      loading={query.isPending}
-      symmetric
-      className={cn(
-        'pointer-events-none !h-full !min-h-0 !rounded-none !border-0 bg-accent-100 [&_.blueprint]:border-0 [&_svg_path:first-child]:fill-accent-400 [&_svg_path:nth-child(2)]:stroke-accent-600',
-        change?.kind === 'added' && 'bg-ok-surface [&_svg_path:first-child]:fill-ok-border [&_svg_path:nth-child(2)]:stroke-ok',
-      )}
-    />
+    <svg
+      role="img"
+      aria-label={t`音频波形`}
+      className={cn('pointer-events-none absolute inset-x-0 bottom-0.5 h-[calc(100%-6px)] w-full fill-on-accent/95', change?.kind === 'added' && 'fill-ok')}
+      viewBox={`0 0 ${Math.max(1, bars.length)} 100`}
+      preserveAspectRatio="none"
+    >
+      <path d={bars.map((peak, x) => `M${x} 100v-${Math.round(100 * peak)}h0.85V100Z`).join('')} />
+      <path d={`M0 99.5H${Math.max(1, bars.length)}`} className="fill-none stroke-on-accent/60" strokeWidth={1} vectorEffect="non-scaling-stroke" />
+    </svg>
   );
 }
 
@@ -72,7 +80,7 @@ export function TimelineTrackAudioControls({ track, timelineTimeSeconds, fps, pr
     globalThis.crypto.randomUUID(),
   ));
   return (
-    <span className="absolute bottom-1 left-10 right-2 flex h-5 items-center gap-1 font-normal text-neutral-500">
+    <span className="absolute bottom-1 left-2 right-2 flex h-5 items-center gap-1 font-normal text-neutral-500">
       <Tooltip content={property === 'volume' ? t`显示 Pan 轨道自动化` : t`显示 Volume 轨道自动化`} side="top">
         <Button
           variant="secondary"
@@ -129,6 +137,7 @@ export function TimelineTrackAutomation({ track, property, scale, contentWidth, 
     .filter((keyframe) => keyframe.property === property)
     .map((keyframe) => keyframe.id === draft?.id ? { ...keyframe, time: draft.time, value: draft.value } : keyframe)
     .toSorted((left, right) => left.time - right.time);
+  if (keyframes.length === 0) return null;
   const yForValue = (value: number) => (property === 'volume'
     ? gainToTrackPercent(value)
     : (1 - Math.min(1, Math.max(-1, value))) * 50) / 100 * Math.max(1, height - 8) + 4;

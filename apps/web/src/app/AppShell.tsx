@@ -17,7 +17,7 @@ import { stripVerbatimPaths } from '../shared/desktop/pathDisplay';
 import { GameIconsProvider } from '../domain/hud/GameIcon';
 import { ActivityDrawer } from '../domain/task/ActivityDrawer';
 import { toast, Toaster, TooltipProvider } from '../design/feedback';
-import { useShellCollapsed } from '../design/layout';
+import { TitleBarSlotContext, useShellCollapsed } from '../design/layout';
 import {
   RouteBoundary,
 } from './boundary';
@@ -71,6 +71,7 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
   const acknowledgedFailedIds = useShellStore((state) => state.acknowledgedFailedIds);
   const acknowledgeFailedActivities = useShellStore((state) => state.acknowledgeFailedActivities);
   const [activityOpen, setActivityOpen] = useState(false);
+  const [studioSlot, setStudioSlot] = useState<HTMLDivElement | null>(null);
   const [activityUnread, setActivityUnread] = useState(0);
   const [paletteQuery, setPaletteQuery] = useState('');
   const mainRef = useRef<HTMLElement>(null);
@@ -255,6 +256,7 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
             activityUnreadCount={activityUnread}
             activityActiveCount={activityActiveCount}
             activityFailedCount={unacknowledgedFailedCount}
+            studioSlot={focusedProject ? setStudioSlot : undefined}
           />
 
           <div data-shell-row className="flex min-h-0 flex-1">
@@ -281,7 +283,9 @@ export function AppShell({ collapsed, adapter, badges }: AppShellProps) {
                   data-route-path={location.pathname}
                   className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
                 >
-                  <Outlet />
+                  <TitleBarSlotContext.Provider value={focusedProject ? studioSlot : null}>
+                    <Outlet />
+                  </TitleBarSlotContext.Provider>
                 </div>
               </RouteBoundary>
             </main>

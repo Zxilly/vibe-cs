@@ -138,15 +138,45 @@ function openMenu(name: string): void {
 afterEach(() => vi.restoreAllMocks());
 
 describe('Project Timeline command hierarchy', () => {
+  it('seeks to the exact Demo event and can step past a burst even in a read-only project', async () => {
+    const props = timelineProps(true);
+    const track = props.project.document.tracks[0]!;
+    const clip = { ...CLIP, capture_intent: {
+      demo_id: 'match', player_id: 'pov', start_tick: 100, end_tick: 2100,
+      pre_roll_seconds: 0, post_roll_seconds: 0, highlight_id: null, victim_pov: false,
+      camera_keys: [], camera_style: 'pov' as const, presentation: null,
+    } };
+    const project = { ...props.project, document: { ...props.project.document, tracks: [{ ...track, clips: [clip] }] } };
+    const getTimelineEvents = vi.fn().mockResolvedValue({
+      tick_rate: 100, players: { pov: { shots: [1450, 1500, 1525], kills: [1500], deaths: [] } },
+    });
+    renderPage({ element: <ProjectTimeline {...props} project={project} />, client: { getTimelineEvents } });
+    const kill = await screen.findByRole('button', { name: /击杀 .*Tick 1500/u });
+    fireEvent.pointerMove(kill, { clientX: 0, clientY: 0 });
+    const cursor = document.querySelector<HTMLElement>('[data-timeline-cursor]');
+    expect(cursor?.textContent).toContain('Tick 1500');
+    expect(props.transport.onSeek).not.toHaveBeenCalled();
+    fireEvent.pointerLeave(screen.getByRole('region', { name: '时间轴' }));
+    expect(cursor?.hidden).toBe(true);
+    fireEvent.click(kill);
+    expect(props.transport.onSeek).toHaveBeenLastCalledWith(2);
+    fireEvent.click(screen.getByRole('button', { name: '开火 · 下一个标记' }));
+    expect(props.transport.onSeek).toHaveBeenLastCalledWith(2.25);
+    fireEvent.click(screen.getByRole('button', { name: '开火 · 上一个标记' }));
+    expect(props.transport.onSeek).toHaveBeenLastCalledWith(1.5);
+    expect(getTimelineEvents).toHaveBeenCalledTimes(1);
+  });
+
   it('runs common controls and their keyboard equivalents through the same editing and transport interfaces', () => {
     const props = timelineProps();
     renderPage({ element: <ProjectTimeline {...props} />, client: {} });
     const timeline = screen.getByRole('region', { name: '时间轴' });
 
     expect(screen.queryByRole('button', { name: '剪辑操作' })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '播放序列' }));
+    // Playback lives on the program monitor's centered play button; the timeline keeps Space.
+    expect(screen.queryByRole('button', { name: '播放序列' })).toBeNull();
     fireEvent.keyDown(timeline, { key: ' ' });
-    expect(props.transport.onTogglePlayback).toHaveBeenCalledTimes(2);
+    expect(props.transport.onTogglePlayback).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('button', { name: '在播放头分割 (Ctrl/Cmd+K)' }));
     expect(props.editing.onReplaceTrackClipGroups).toHaveBeenCalledWith([
@@ -232,7 +262,7 @@ describe('Project Timeline command hierarchy', () => {
     openMenu('添加到时间轴');
     expect(screen.getByRole('menuitem', { name: '添加音频轨道' }).getAttribute('aria-disabled')).toBe('true');
     fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' });
-    fireEvent.click(screen.getByRole('button', { name: '播放序列' }));
+    fireEvent.keyDown(screen.getByRole('region', { name: '时间轴' }), { key: ' ' });
     expect(props.transport.onTogglePlayback).toHaveBeenCalledTimes(1);
     fireEvent.click(screen.getByRole('button', { name: `查看片段详情 ${CLIP.name}` }));
     expect(props.selection.onInspectClip).toHaveBeenCalledWith(CLIP.id);
@@ -267,9 +297,10 @@ describe('Project Timeline command hierarchy', () => {
 
   it('draws the selected clip with a solid accent outline', () => {
     renderPage({ element: <ProjectTimeline {...twoClipProps()} />, client: {} });
+    expect(clipButton(CLIP).getAttribute('aria-pressed')).toBe('true');
     expect(clipButton(CLIP).className).toContain('after:border-accent');
     expect(clipButton(CLIP).className).not.toContain('border-dashed');
-    expect(clipButton(LATER_CLIP).className).not.toContain('after:border-accent');
+    expect(clipButton(LATER_CLIP).getAttribute('aria-pressed')).toBe('false');
   });
 
   it('explains an unavailable split or delete instead of ignoring the shortcut', async () => {

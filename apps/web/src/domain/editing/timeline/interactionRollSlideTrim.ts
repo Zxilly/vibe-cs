@@ -450,7 +450,8 @@ export function trimTimelineClip(
     };
   }
 
-  const requestedDuration = Math.max(minimumDuration, timelineSeconds - placement.start);
+  // Snap once before projecting the edge into source time. A media limit may fall between frames.
+  const requestedDuration = Math.max(minimumDuration, snapTimeToFrame(timelineSeconds - placement.start, fps));
   if (placement.reverse) {
     const nextSourceIn = Math.max(0, placement.source_out - requestedDuration * placement.speed);
     const nextDuration = Math.max(minimumDuration, (placement.source_out - nextSourceIn) / placement.speed);
@@ -458,7 +459,7 @@ export function trimTimelineClip(
       ...clip,
       placement: {
         ...placement,
-        duration: snapTimeToFrame(nextDuration, fps),
+        duration: nextDuration,
         source_in: nextSourceIn,
       },
     };
@@ -473,7 +474,7 @@ export function trimTimelineClip(
     ...clip,
     placement: {
       ...placement,
-      duration: snapTimeToFrame(nextDuration, fps),
+      duration: nextDuration,
       source_out: nextSourceOut,
     },
   };

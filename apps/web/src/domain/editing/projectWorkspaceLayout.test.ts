@@ -18,14 +18,14 @@ function storage() {
 }
 
 describe('Project workspace layout storage', () => {
-  it('starts with a balanced 3-column upper row above a full-width Timeline', () => {
+  it('starts with a studio 3-column upper row above a full-width Timeline', () => {
     const model = createProjectWorkspaceLayout();
     expect(model.global?.rootOrientationVertical).toBe(true);
     expect(model.layout.children?.map((node) => node.id)).toEqual(['workspace-upper', 'timeline-group']);
-    expect(model.layout.children?.map((node) => node.weight)).toEqual([60, 40]);
+    expect(model.layout.children?.map((node) => node.weight)).toEqual([66, 34]);
     const upper = model.layout.children?.[0] as IJsonRowNode;
     expect(upper.children?.map((node) => node.id)).toEqual(['project-group', 'program-group', 'support-group']);
-    expect(upper.children?.map((node) => node.weight)).toEqual([24, 52, 24]);
+    expect(upper.children?.map((node) => node.weight)).toEqual([21, 57, 22]);
   });
 
   it('loads a legal saved panel geometry without requiring every optional panel to have been opened', () => {

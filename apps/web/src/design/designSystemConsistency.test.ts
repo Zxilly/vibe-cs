@@ -19,7 +19,7 @@ interface RawControlMatch {
 /**
  * Semantic native `<input>` elements outside `design/` that do not have a
  * direct 1:1 replacement in `design/primitives` (2 color pickers, 1 sr-only
- * radio inside a `Surface` option card, and 4 specialized range inputs).
+ * radio inside a `Surface` option card, and 5 specialized range inputs).
  *
  * Every text, search, number, or checkbox input must use `Input` or `Checkbox`.
  */
@@ -27,15 +27,16 @@ const ALLOWED_RAW_INPUTS: Readonly<Record<string, number>> = {
   'domain/editing/AudioTrackMixer.tsx': 1,
   'domain/editing/CommitInput.tsx': 1,
   'domain/editing/MarkerEditorFields.tsx': 1,
-  'domain/editing/ProjectMediaWorkspace.tsx': 1,
-  'domain/editing/ProjectTimeline.tsx': 1,
-  'pages/editing/editor/ProjectWorkspacePage.tsx': 2,
+  'domain/editing/mediaWorkspace/SourceMonitor.tsx': 1,
+  'domain/editing/programMonitor/ProgramTransportBar.tsx': 1,
+  'domain/editing/timeline/TimelineZoomNavigator.tsx': 1,
+  'pages/editing/editor/workspace/ProjectWorkspaceDialogs.tsx': 2,
 };
 
 /**
  * Semantic non-button geometric hit-targets, data-visualization cells, and
  * Radix `Slot` (`Badge asChild`) children outside `design/`:
- * - 6 NLE canvas hit-targets in `ProjectTimeline.tsx` (playhead scrubber,
+ * - 6 NLE canvas hit-targets in `domain/editing/timeline` (playhead scrubber,
  *   track gap, clip drag cell, automation keyframe diamond, marker, event)
  * - 10 semantic hit-targets / Radix-Slot children across analysis, match,
  *   media, and library card surfaces.
@@ -43,14 +44,18 @@ const ALLOWED_RAW_INPUTS: Readonly<Record<string, number>> = {
  * Every standard UI action button must use `Button`, `NavItem`, or `MenuItem`.
  */
 const ALLOWED_RAW_BUTTONS: Readonly<Record<string, number>> = {
-  'domain/editing/ProjectTimeline.tsx': 6,
+  'domain/editing/timeline/TimelineClipCell.tsx': 1,
+  'domain/editing/timeline/TimelineMarkerAndEventRows.tsx': 2,
+  'domain/editing/timeline/TimelineRulerAndOverlay.tsx': 1,
+  'domain/editing/timeline/TimelineTrackAudio.tsx': 1,
+  'domain/editing/timeline/TimelineTrackLaneOverlays.tsx': 1,
   'domain/match/EvidenceRow.tsx': 1,
   'domain/match/HighlightRow.tsx': 1,
   'domain/match/MatchContextBar.tsx': 2,
   'domain/match/RoundTimeline.tsx': 1,
   'domain/media/ClipStrip.tsx': 1,
   'domain/media/FilmStrip.tsx': 1,
-  'pages/analysis/match/views/DuelsView.tsx': 1,
+  'pages/analysis/match/views/duelsTables.tsx': 1,
   'pages/analysis/match/views/EquipmentChart.tsx': 1,
   'pages/shared/library/LibraryCards.tsx': 1,
 };

@@ -2,7 +2,6 @@ import type { TimelineClip } from '../../shared/desktop/dto';
 import { clipSourceTimeAtLocalTime } from './timelineInteraction';
 
 const MIN_FILMSTRIP_TRACK_HEIGHT = 48;
-const CLIP_LABEL_HEIGHT = 18;
 const MIN_TILE_WIDTH = 56;
 const MAX_TILE_WIDTH = 128;
 const TILE_ASPECT_RATIO = 16 / 9;
@@ -21,6 +20,7 @@ interface TimelineFilmstripInput {
   readonly clipLeftPx: number;
   readonly clipWidthPx: number;
   readonly trackHeightPx: number;
+  readonly bodyTop: number;
   readonly viewportStartPx: number;
   readonly viewportEndPx: number;
   readonly fps: number;
@@ -37,6 +37,7 @@ export function timelineFilmstripTiles({
   clipLeftPx,
   clipWidthPx,
   trackHeightPx,
+  bodyTop,
   viewportStartPx,
   viewportEndPx,
   fps,
@@ -44,7 +45,7 @@ export function timelineFilmstripTiles({
 }: TimelineFilmstripInput): TimelineFilmstripTile[] {
   if (mode === 'none' || trackHeightPx < MIN_FILMSTRIP_TRACK_HEIGHT || clipWidthPx <= 0) return [];
 
-  const imageHeight = Math.max(1, trackHeightPx - CLIP_LABEL_HEIGHT - 4);
+  const imageHeight = Math.max(1, trackHeightPx - bodyTop - 4);
   const tileWidth = Math.min(MAX_TILE_WIDTH, Math.max(MIN_TILE_WIDTH, imageHeight * TILE_ASPECT_RATIO));
   const tileCount = mode === 'frames' ? Math.max(1, Math.ceil(clipWidthPx / tileWidth)) : 1;
   const visibleStart = Math.max(0, viewportStartPx - clipLeftPx);

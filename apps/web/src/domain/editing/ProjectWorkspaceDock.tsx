@@ -11,7 +11,6 @@ import {
   PopupMenu,
   type PopupMenuEntry,
 } from 'flexlayout-react';
-import 'flexlayout-react/style/light.css';
 import { useCallback, useEffect, useImperativeHandle, useState, type ReactNode, type Ref } from 'react';
 
 import {

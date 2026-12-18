@@ -17,28 +17,7 @@ const ALL_TOOLS = [
   '滚动编辑工具 (N)',
   '比率伸缩工具 (R)',
   '滑动工具 (U)',
-];
-
-/*
- * jsdom lays nothing out, so the rail's own box is stubbed: `clientHeight`
- * on the rail and the three style values the slot count reads from it.
- */
-function layOutRail(height: number): void {
-  const original = window.getComputedStyle.bind(window);
-  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(function (this: HTMLElement) {
-    return this.getAttribute('aria-label') === '时间轴工具' ? height : 0;
-  });
-  vi.spyOn(window, 'getComputedStyle').mockImplementation((element, pseudo) => {
-    const style = original(element, pseudo);
-    if (!(element instanceof HTMLElement) || element.getAttribute('aria-label') !== '时间轴工具') return style;
-    return {
-      rowGap: '4px',
-      paddingTop: '4px',
-      paddingBottom: '0px',
-      getPropertyValue: (name: string) => (name === '--h-ctl-sm' ? '32px' : ''),
-    } as unknown as CSSStyleDeclaration;
-  });
-}
+] as const;
 
 function renderStrip(editTool: Parameters<typeof TimelineToolStrip>[0]['editTool'] = 'selection') {
   const onChangeTool = vi.fn();
@@ -82,17 +61,17 @@ describe('TimelineToolStrip', () => {
     expect(queryByRole('button', { name: '剃刀工具 (C)' })).toBeNull();
   });
 
-  it('preserves the active tool in a short rail and explains unavailable advanced tools', () => {
-    layOutRail(120);
-    const { getByRole, queryByRole, onChangeTool } = renderStrip('rate');
+  it('keeps the active advanced tool inline in the horizontal toolbar and explains unavailable tools', () => {
+    const { getByRole, onChangeTool } = renderStrip('rate');
 
     getByRole('button', { name: '选择工具 (V)' });
     expect(getByRole('button', { name: '比率伸缩工具 (R)' }).getAttribute('aria-pressed')).toBe('true');
-    expect(queryByRole('button', { name: '手形工具 (H)' })).toBeNull();
+    getByRole('button', { name: ALL_TOOLS[1] });
+    getByRole('button', { name: ALL_TOOLS[2] });
 
     fireEvent.pointerDown(getByRole('button', { name: '高级工具' }), { button: 0, ctrlKey: false });
     const items = within(getByRole('menu')).getAllByRole('menuitem');
-    expect(items).toHaveLength(9);
+    expect(items).toHaveLength(7);
     const rolling = getByRole('menuitem', { name: /滚动编辑工具 \(N\)/u });
     expect(rolling.getAttribute('aria-disabled')).toBe('true');
     expect(rolling.textContent).toContain('没有可滚动编辑的未锁定相邻片段');

@@ -9,10 +9,11 @@ import { handleTimelineKeyDown } from './timeline/handleTimelineKeyDown';
 import { TimelineDialogsAndMenus } from './timeline/TimelineDialogsAndMenus';
 import { TimelineReviewLane } from './timeline/TimelineReviewOverlays';
 import {
-  TimelineFooter,
+  TimelineViewControls,
   TimelinePlayheadOverlay,
   TimelineRulerBar,
 } from './timeline/TimelineRulerAndOverlay';
+import { TimelineStatusReadout } from './timeline/TimelineStatusReadout';
 import { TimelineToolbar } from './timeline/TimelineToolbar';
 import { TimelineTrackGrid } from './timeline/TimelineTrackGrid';
 import {
@@ -77,7 +78,7 @@ export function ProjectTimeline({
   history: { canRevertReview, onRevertReview, canUndo, onUndo, canRedo, onRedo },
 }: ProjectTimelineProps) {
   const state = useProjectTimelineState({
-    projectId, document, readOnly, deliveryStateByClipId, nestedSequenceMediaByClipId, nestedSequencePending,
+    projectId, document, readOnly, nestedSequenceMediaByClipId, nestedSequencePending,
     reviewGroup, selectedClipId, selectedClipIds, targetTrackIds, syncLockedTrackIds, timelineTimeSeconds,
     onSelectClip, onSeek, onPreviewClips, onPreviewRollingEdit, onPreviewSlideEdit,
   });
@@ -214,7 +215,7 @@ export function ProjectTimeline({
       >
         <TimelineToolbar
           docked={docked} projectId={projectId} document={document} readOnly={readOnly}
-          transportPlaying={transportPlaying} playheadSeconds={state.playheadSeconds}
+          playheadSeconds={state.playheadSeconds}
           editPlayheadSeconds={state.editPlayheadSeconds} rangeInSeconds={rangeInSeconds}
           rangeOutSeconds={rangeOutSeconds} rangeStart={editCommands.rangeStart} rangeEnd={editCommands.rangeEnd}
           loopPlaybackEnabled={loopPlaybackEnabled} linkedSelectionEnabled={linkedSelectionEnabled}
@@ -242,7 +243,6 @@ export function ProjectTimeline({
           hasDefaultVideoTransition={editCommands.defaultTransitionUpdates('video', 'at_playhead').length > 0}
           hasDefaultAudioTransition={editCommands.defaultTransitionUpdates('audio', 'at_playhead').length > 0}
           reviewChangeCount={state.reviewChangeCount} changeFilter={state.changeFilter} selectedChange={state.selectedChange}
-          onTogglePlayback={onTogglePlayback}
           onToggleSnap={() => { state.setSnapEnabled((enabled) => !enabled); state.setSnapGuideTime(null); }}
           onToggleAdvancedOperations={() => state.setAdvancedOperationsOpen((open) => !open)}
           onExitTrimMode={trackAndMarkerCommands.exitTrimMode}
@@ -275,25 +275,45 @@ export function ProjectTimeline({
           onToggleDisplaySetting={state.toggleDisplaySetting}
           onToggleSmoothScroll={() => state.setSmoothScrollEnabled((enabled) => !enabled)}
           onRenderPreview={onRenderPreview} onRequestPendingDestructive={state.setPendingDestructive}
+          tools={(
+            <TimelineToolStrip
+              editTool={state.editTool}
+              canRazorTool={state.canRazorTool} canRippleTool={state.canRippleTool} canSlipTool={state.canSlipTool}
+              canRollTool={state.canRollTool} canRateTool={state.canRateTool} canSlideTool={state.canSlideTool}
+              onChangeTool={(tool) => {
+                if (state.trimModeEdit !== null) trackAndMarkerCommands.exitTrimMode();
+                if (tool === 'slip' || tool === 'rolling' || tool === 'rate' || tool === 'slide') onShuttle(0);
+                state.setEditTool(tool);
+                state.clearAllToolPreviews();
+              }}
+            />
+          )}
+          viewControls={(
+            <>
+            <TimelineStatusReadout
+              selectedClip={state.selectedClip} selectedClips={selectionState.selectedClips}
+              displayedDuration={viewport.displayedDuration} ratePreviewDuration={state.ratePreviewDuration}
+              selectedChange={state.selectedChange} previousDuration={state.changeProjection.previousDuration}
+              currentDuration={state.changeProjection.currentDuration} onInspectClip={onInspectClip}
+              onZoomToSelection={viewport.zoomToSelection}
+            />
+            <TimelineViewControls
+              effectiveZoomMultiplier={viewport.effectiveZoomMultiplier} maximumZoomMultiplier={viewport.maximumZoomMultiplier}
+              pixelsPerSecond={viewport.scale.pixelsPerSecond} fps={document.fps} viewportWidth={viewport.viewportWidth}
+              contentWidth={viewport.contentWidth} scrollLeft={viewport.scrollLeft}
+              onZoom={viewport.changeZoomMultiplier}
+              onScroll={viewport.setTimelineScroll}
+            />
+            </>
+          )}
         />
 
-        <TimelineToolStrip
-          editTool={state.editTool}
-          canRazorTool={state.canRazorTool} canRippleTool={state.canRippleTool} canSlipTool={state.canSlipTool}
-          canRollTool={state.canRollTool} canRateTool={state.canRateTool} canSlideTool={state.canSlideTool}
-          onChangeTool={(tool) => {
-            if (state.trimModeEdit !== null) trackAndMarkerCommands.exitTrimMode();
-            if (tool === 'slip' || tool === 'rolling' || tool === 'rate' || tool === 'slide') onShuttle(0);
-            state.setEditTool(tool);
-            state.clearAllToolPreviews();
-          }}
-        />
 
         <TimelineRulerBar
           seconds={visiblePlayheadSeconds} durationSeconds={document.duration_seconds} fps={document.fps}
           timeDisplayMode={timeDisplayMode} onTimeDisplayModeChange={onTimeDisplayModeChange} onSeek={onSeek}
           contentWidth={viewport.contentWidth} scrollLeft={viewport.scrollLeft} ticks={viewport.ticks}
-          renderPreviewSegments={renderPreviewSegments} scale={viewport.scale} onSeekFromPointer={viewport.seekFromPointer}
+          renderPreviewSegments={renderPreviewSegments} scale={viewport.scale} scrubHandlers={viewport.scrubHandlers}
         />
 
         {state.reviewChangeCount === 0 ? null : (
@@ -314,8 +334,8 @@ export function ProjectTimeline({
           timelineScrollLeftRef={viewport.timelineScrollLeftRef} setScrollLeft={viewport.setScrollLeft}
           viewportWidth={viewport.viewportWidth} contentWidth={viewport.contentWidth}
           thumbnailWindowStartPx={viewport.thumbnailWindowStartPx} thumbnailWindowEndPx={viewport.thumbnailWindowEndPx}
-          scale={viewport.scale} ticks={viewport.ticks} rowTemplate={state.rowTemplate} editTool={state.editTool}
-          renderedTracks={state.renderedTracks} clips={state.clips} selectedClipId={selectedClipId}
+          scale={viewport.scale} compactRows={viewport.compactRows} editTool={state.editTool}
+          renderedTracks={state.renderedTracks} eventsPending={state.eventsPending} combatMarkers={state.combatMarkers} eventClips={state.eventClips} selectedClipId={selectedClipId}
           selectedClipIdSet={selectionState.selectedClipIdSet} selectedTransition={state.selectedTransition}
           selectedGap={state.selectedGap} displaySettings={state.displaySettings} selectedEditPoint={state.selectedEditPoint}
           deliveryStateByClipId={deliveryStateByClipId} sourceMarkersByAssetId={sourceMarkersByAssetId}
@@ -353,26 +373,14 @@ export function ProjectTimeline({
           onReplaceMarkers={onReplaceMarkers}
         />
 
-        <TimelineFooter
-          selectedClip={state.selectedClip} selectedClips={selectionState.selectedClips}
-          displayedDuration={viewport.displayedDuration} recordedCount={state.recordedCount}
-          plannedCount={state.plannedCount} ratePreviewDuration={state.ratePreviewDuration}
-          selectedChange={state.selectedChange} previousDuration={state.changeProjection.previousDuration}
-          currentDuration={state.changeProjection.currentDuration}
-          effectiveZoomMultiplier={viewport.effectiveZoomMultiplier} maximumZoomMultiplier={viewport.maximumZoomMultiplier}
-          pixelsPerSecond={viewport.scale.pixelsPerSecond} fps={document.fps} viewportWidth={viewport.viewportWidth}
-          contentWidth={viewport.contentWidth} scrollLeft={viewport.scrollLeft} onInspectClip={onInspectClip}
-          onZoomToSelection={viewport.zoomToSelection} onZoom={viewport.changeZoomMultiplier}
-          onScroll={viewport.setTimelineScroll}
-        />
 
         <TimelinePlayheadOverlay
+          timeDisplayMode={timeDisplayMode}
           durationSeconds={document.duration_seconds} fps={document.fps} playheadSeconds={state.playheadSeconds}
           visiblePlayheadSeconds={visiblePlayheadSeconds} playheadViewportPx={playheadViewportPx}
           snapGuideTime={state.snapGuideTime} rangeStart={editCommands.rangeStart} rangeEnd={editCommands.rangeEnd}
           scale={viewport.scale} scrollLeft={viewport.scrollLeft} onSeek={onSeek}
-          onSeekFromPointer={viewport.seekFromPointer} onQueueSeekFromPointer={viewport.queueSeekFromPointer}
-          onCancelQueuedSeek={viewport.cancelQueuedSeek} onNavigateEditPoint={trackAndMarkerCommands.navigateEditPoint}
+          scrubHandlers={viewport.scrubHandlers} onNavigateEditPoint={trackAndMarkerCommands.navigateEditPoint}
         />
 
         <TimelineDialogsAndMenus

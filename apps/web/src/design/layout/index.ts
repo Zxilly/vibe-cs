@@ -30,6 +30,7 @@ export {
   type OverflowMenuProps,
 } from './OverflowMenu';
 export { Page, type PageProps } from './Page';
+export { TitleBarPortal, TitleBarSlotContext } from './TitleBarSlot';
 export { SelectionBar, type SelectionBarProps } from './SelectionBar';
 export {
   SubNav,

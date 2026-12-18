@@ -4,6 +4,8 @@ import type { PointerEvent as ReactPointerEvent } from 'react';
 import { cn } from '../../../design/primitives';
 import { formatMillisecondTimecode, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
 import type { EditorMarker, TimelineClip } from '../../../shared/desktop/dto';
+import type { TimelineClipCompactLabel } from '../timelineClipLabel';
+import { resolveTimelineMaterial } from '../timelineMaterial';
 import type { TimelineEditTool } from '../TimelineToolStrip';
 import { formatSignedTimelineDelta } from './helpers';
 import { TimelineClipChangeOverlay } from './TimelineReviewOverlays';
@@ -21,6 +23,7 @@ import type { ClipDragMode } from './useClipCellGesture';
 
 export function TimelineDerivedAudioClipCell({
   clip,
+  compactLabel,
   scale,
   change,
   displaySettings,
@@ -41,6 +44,8 @@ export function TimelineDerivedAudioClipCell({
   onReplace,
 }: {
   readonly clip: TimelineClip;
+  /** Short story-clip label (R1a, 3…) for the chip, so the audio half names its picture without repeating the full name. */
+  readonly compactLabel: TimelineClipCompactLabel;
   readonly scale: TimeScale;
   readonly change: TimelineClipChange | null;
   readonly displaySettings: TimelineDisplaySettings;
@@ -60,18 +65,33 @@ export function TimelineDerivedAudioClipCell({
   readonly onDragAutoScroll: (clientX: number | null, onScroll?: (scrollLeft: number) => void) => void;
   readonly onReplace: (clip: TimelineClip, mode: TimelineClipReplaceMode) => boolean;
 }) {
+  const widthPx = Math.max(2, timeToPx(scale, clip.placement.duration));
+  const hasWaveform = resolveTimelineMaterial(clip.material).waveform !== null;
   return (
     <div
       className={cn(
-        'group/timeline-clip absolute inset-y-0 border-r border-divider bg-surface',
+        'group/timeline-clip absolute inset-y-0.5 overflow-hidden rounded-md border transition-colors',
+        hasWaveform ? 'bg-accent-600/80' : 'bg-neutral-100',
+        selected
+          ? "z-20 border-accent ring-1 ring-accent/30 after:pointer-events-none after:absolute after:inset-0 after:z-50 after:rounded-md after:border-2 after:border-accent after:content-['']"
+          : hasWaveform ? 'border-accent-600 hover:border-accent-800' : 'border-neutral-300 hover:border-neutral-500',
         change?.kind === 'modified' && 'bg-accent-100/40',
       )}
       style={{
         left: timeToPx(scale, clip.placement.start),
-        width: Math.max(2, timeToPx(scale, clip.placement.duration)),
+        width: widthPx,
       }}
     >
-      {displaySettings.waveforms ? <TimelineClipWaveform clip={clip} change={change} /> : null}
+      {displaySettings.waveforms ? <TimelineClipWaveform widthPx={widthPx} clip={clip} change={change} /> : null}
+      {displaySettings.names && widthPx >= 60 ? (
+        <span
+          className={cn(
+            'pointer-events-none absolute left-1 top-1 z-10 h-4 max-w-[calc(100%-8px)] truncate rounded-sm px-1.5 text-xs font-medium leading-4',
+            hasWaveform ? 'bg-media/70 text-on-media' : selected ? 'bg-accent text-on-accent' : 'bg-neutral-200 text-neutral-700',
+          )}
+          aria-hidden="true"
+        >{compactLabel.text}</span>
+      ) : null}
       <TimelineGainControl
         clip={clip}
         trackHeight={trackHeight}
@@ -167,7 +187,7 @@ export function TimelineClipStatusBadges({
         </span>
       )}
       {kind === 'video' && enabledEffectCount > 0 ? (
-        <span className="pointer-events-none absolute bottom-4 right-1 z-30 rounded-sm border border-accent-500 bg-bg/90 px-1 font-mono text-xs text-accent-700" aria-label={t`已启用 ${enabledEffectCount} 个效果`}>fx{enabledEffectCount}</span>
+        <span className="pointer-events-none absolute bottom-1 right-1 z-30 rounded-sm border border-accent-500 bg-bg/90 px-1 font-mono text-xs text-accent-700" aria-label={t`已启用 ${enabledEffectCount} 个效果`}>fx{enabledEffectCount}</span>
       ) : null}
       {Math.abs(slipDelta) <= 1e-9 ? null : (
         <span className="pointer-events-none absolute inset-x-1 top-1 z-50 grid grid-cols-[1fr_auto_1fr] items-center gap-1 rounded-sm bg-media/90 px-1.5 py-1 font-mono text-xs text-on-media" aria-label={t`滑移 ${formatSignedTimelineDelta(slipDelta)}`}>
@@ -191,7 +211,7 @@ export function TimelineClipStatusBadges({
           key={`keyframe:${timeSeconds}`}
           role="button"
           tabIndex={0}
-          className="absolute bottom-4 z-40 size-2 -translate-x-1/2 rotate-45 border border-accent-700 bg-accent-100 outline-none focus-visible:ring-1 focus-visible:ring-accent-500"
+          className="absolute bottom-1 z-40 size-2 -translate-x-1/2 rotate-45 border border-accent-700 bg-accent-100 outline-none focus-visible:ring-1 focus-visible:ring-accent-500"
           style={{ left: timeToPx(scale, timeSeconds) }}
           aria-label={t`关键帧 ${formatMillisecondTimecode(timeSeconds)} ${propertyCount} 个属性`}
           onPointerDown={(event) => {
@@ -253,6 +273,7 @@ export function TimelineClipStatusBadges({
 
 export function TimelineClipTrimHandles({
   clip,
+  widthPx,
   primary,
   readOnly,
   editTool,
@@ -269,6 +290,7 @@ export function TimelineClipTrimHandles({
   onReplace,
 }: {
   readonly clip: TimelineClip;
+  readonly widthPx: number;
   readonly primary: boolean;
   readonly readOnly: boolean;
   readonly editTool: TimelineEditTool;
@@ -286,35 +308,28 @@ export function TimelineClipTrimHandles({
 }) {
   return (
     <>
-      {primary && !readOnly && editTool === 'selection' ? (
-        <>
+      {!readOnly && editTool === 'selection' && (primary || widthPx >= 32) ? (
+        (['start', 'end'] as const).map((edge) => (
           <span
+            key={edge}
             role="separator"
-            tabIndex={0}
-            aria-label={t`裁切片段起点`}
+            tabIndex={primary ? 0 : undefined}
+            aria-hidden={!primary}
+            aria-label={edge === 'start' ? t`裁切片段起点` : t`裁切片段终点`}
             className={cn(
-              'absolute inset-y-0 left-0 z-10 w-2 cursor-ew-resize border-l-2 border-accent-500 bg-accent-100/20 outline-none focus-visible:ring-2 focus-visible:ring-accent-600',
-              selectedEditPoint === 'start' && 'bg-accent-200/70 ring-2 ring-inset ring-accent-600',
+              'absolute inset-y-0 z-10 w-2 cursor-ew-resize outline-none focus-visible:ring-2 focus-visible:ring-accent-600',
+              edge === 'start' ? 'left-0' : 'right-0',
+              !primary && 'opacity-0 group-hover/timeline-clip:opacity-100',
+              primary && selectedEditPoint === edge && 'bg-accent-200/70 ring-2 ring-inset ring-accent-600',
             )}
-            onFocus={() => onSelectEditPoint('start')}
-            onPointerDown={(event) => beginGesture(event, 'start')}
+            onFocus={() => onSelectEditPoint(edge)}
+            onPointerDown={(event) => beginGesture(event, edge)}
             onPointerMove={updateGesture}
             onPointerUp={finishGesture}
-          />
-          <span
-            role="separator"
-            tabIndex={0}
-            aria-label={t`裁切片段终点`}
-            className={cn(
-              'absolute inset-y-0 right-0 z-10 w-2 cursor-ew-resize border-r-2 border-accent-500 bg-accent-100/20 outline-none focus-visible:ring-2 focus-visible:ring-accent-600',
-              selectedEditPoint === 'end' && 'bg-accent-200/70 ring-2 ring-inset ring-accent-600',
-            )}
-            onFocus={() => onSelectEditPoint('end')}
-            onPointerDown={(event) => beginGesture(event, 'end')}
-            onPointerMove={updateGesture}
-            onPointerUp={finishGesture}
-          />
-        </>
+          >
+            <span className="pointer-events-none absolute inset-y-2 left-0.5 w-0.5 rounded-full bg-accent-600 ring-1 ring-bg/80" aria-hidden="true" />
+          </span>
+        ))
       ) : null}
       {editTool === 'rate' && !readOnly && canRateStretch ? (
         <>

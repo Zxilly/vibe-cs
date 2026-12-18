@@ -12,6 +12,7 @@ interface TimelineFilmstripProps {
   readonly clipLeftPx: number;
   readonly clipWidthPx: number;
   readonly trackHeightPx: number;
+  readonly bodyTop: number;
   readonly viewportStartPx: number;
   readonly viewportEndPx: number;
   readonly fps: number;
@@ -27,6 +28,7 @@ export const TimelineFilmstrip = memo(function TimelineFilmstrip({
   clipLeftPx,
   clipWidthPx,
   trackHeightPx,
+  bodyTop,
   viewportStartPx,
   viewportEndPx,
   fps,
@@ -38,16 +40,18 @@ export const TimelineFilmstrip = memo(function TimelineFilmstrip({
     clipLeftPx,
     clipWidthPx,
     trackHeightPx,
+    bodyTop,
     viewportStartPx,
     viewportEndPx,
     fps,
     mode,
-  }), [clip, clipLeftPx, clipWidthPx, fps, mode, trackHeightPx, viewportEndPx, viewportStartPx]);
+  }), [bodyTop, clip, clipLeftPx, clipWidthPx, fps, mode, trackHeightPx, viewportEndPx, viewportStartPx]);
 
   if (tiles.length === 0) return null;
   return (
     <span
-      className="pointer-events-none absolute inset-x-0 bottom-[18px] top-0 overflow-hidden bg-accent-100"
+      className="pointer-events-none absolute inset-x-0 bottom-0 overflow-hidden bg-accent-100"
+      style={{ top: bodyTop }}
       data-timeline-filmstrip
     >
       {tiles.map((tile) => {
@@ -56,7 +60,7 @@ export const TimelineFilmstrip = memo(function TimelineFilmstrip({
         return (
           <img
             key={`${tile.index}:${tile.sourceTime}`}
-            className="absolute inset-y-0 h-full border-r border-accent-300 object-cover"
+            className="absolute inset-y-0 h-full object-cover"
             style={{ left: tile.leftPx, width: tile.widthPx }}
             src={source}
             alt=""

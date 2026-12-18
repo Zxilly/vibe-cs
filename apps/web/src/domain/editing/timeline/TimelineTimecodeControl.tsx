@@ -40,12 +40,12 @@ export function TimelineTimecodeControl({ seconds, durationSeconds, fps, mode, o
     else onSeek(Math.min(durationSeconds, Math.max(0, parsed)));
   };
   return (
-    <span className="flex h-[var(--h-ctl-sm)] items-center overflow-hidden rounded-sm border border-divider bg-bg">
+    <span className="flex h-6 items-center overflow-hidden rounded-md bg-surface-chrome">
       <Tooltip content={mode === 'timecode' ? t`切换为总帧计数` : t`切换为 HH:MM:SS:FF 时间码`} side="top">
         <Button
           variant="ghost"
           size="xs"
-          className="h-full rounded-none border-0 border-r border-divider px-1.5 font-mono text-text"
+          className="h-full rounded-none border-0 px-1 font-mono text-neutral-500"
           aria-label={t`切换时间显示模式`}
           onClick={() => onModeChange(mode === 'timecode' ? 'frames' : 'timecode')}
         >{mode === 'timecode' ? 'TC' : 'F'}</Button>
@@ -54,7 +54,7 @@ export function TimelineTimecodeControl({ seconds, durationSeconds, fps, mode, o
         variant="plain"
         size="xs"
         mono
-        className="h-full flex-1 px-1.5 text-center text-text outline-none focus:bg-accent-100"
+        className="h-full min-w-0 flex-1 px-0 text-center font-semibold text-accent-700 outline-none focus:bg-accent-100"
         aria-label={mode === 'timecode' ? t`播放头时间码` : t`播放头帧计数`}
         inputMode="numeric"
         value={draft}
@@ -83,7 +83,7 @@ export function TimelineTimecodeControl({ seconds, durationSeconds, fps, mode, o
           size="xs"
           icon
           role="slider"
-          className="h-full w-7 touch-none rounded-none border-0 border-l border-divider text-text"
+          className="h-full w-6 touch-none rounded-none border-0 text-neutral-500"
           aria-label={t`拖动播放头时间码`}
           aria-valuemin={0}
           aria-valuemax={durationSeconds}

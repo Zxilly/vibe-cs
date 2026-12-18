@@ -115,7 +115,7 @@ describe('approved Figma theme contract', () => {
     expect(themeTokens.get('--h-panel-head')).toBe('36px');
     expect(themeTokens.get('--panel-inset')).toBe('12px');
     expect(themeTokens.get('--scrollbar-size')).toBe('10px');
-    expect(themeTokens.get('--w-track-head')).toBe('190px');
+    expect(themeTokens.get('--w-track-head')).toBe('160px');
   });
 
   it('resets every stock visual scale it replaces', () => {

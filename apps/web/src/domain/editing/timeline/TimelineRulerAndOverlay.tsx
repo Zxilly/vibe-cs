@@ -1,21 +1,25 @@
 import { t } from '@lingui/core/macro';
-import { Trans } from '@lingui/react/macro';
-import { ZoomIn } from 'lucide-react';
-import type { PointerEvent as ReactPointerEvent } from 'react';
+import { useEffect, useRef, type PointerEventHandler } from 'react';
 
-import { Button, cn } from '../../../design/primitives';
+import { cn } from '../../../design/primitives';
 import {
   formatMillisecondTimecode,
+  pxToTime,
   timeToPx,
   type rulerTicks,
   type TimeScale,
 } from '../../../design/timeline/timeScale';
-import type { TimelineTimeDisplayMode } from '../../../design/timeline/timelineTimecode';
-import type { TimelineClip } from '../../../shared/desktop/dto';
+import { formatTimelinePosition, type TimelineTimeDisplayMode } from '../../../design/timeline/timelineTimecode';
 import type { ProjectRenderPreviewSegment } from '../renderPreview';
-import { hasTimelineDelta, type TimelineClipChange } from '../timelineChangeProjection';
 import { TimelineTimecodeControl } from './TimelineTimecodeControl';
 import { TimelineZoomNavigator } from './TimelineZoomNavigator';
+
+interface TimelineScrubHandlers {
+  readonly onPointerDown: PointerEventHandler<HTMLElement>;
+  readonly onPointerMove: PointerEventHandler<HTMLElement>;
+  readonly onPointerUp: PointerEventHandler<HTMLElement>;
+  readonly onPointerCancel: PointerEventHandler<HTMLElement>;
+}
 
 export function TimelineRulerBar({
   seconds,
@@ -29,7 +33,7 @@ export function TimelineRulerBar({
   ticks,
   renderPreviewSegments,
   scale,
-  onSeekFromPointer,
+  scrubHandlers,
 }: {
   readonly seconds: number;
   readonly durationSeconds: number;
@@ -42,11 +46,11 @@ export function TimelineRulerBar({
   readonly ticks: ReturnType<typeof rulerTicks>;
   readonly renderPreviewSegments: readonly ProjectRenderPreviewSegment[];
   readonly scale: TimeScale;
-  readonly onSeekFromPointer: (event: ReactPointerEvent<HTMLElement>) => void;
+  readonly scrubHandlers: TimelineScrubHandlers;
 }) {
   return (
-    <div className="grid h-8 flex-none grid-cols-[var(--w-track-head)_minmax(0,1fr)] border-b border-divider font-mono text-xs text-neutral-500">
-      <div className="min-w-0 pl-10">
+    <div className="grid h-7 flex-none items-center grid-cols-[var(--w-track-head)_minmax(0,1fr)] border-b border-divider font-mono text-xs text-neutral-500">
+      <div className="min-w-0 px-1">
         <TimelineTimecodeControl
           seconds={seconds}
           durationSeconds={durationSeconds}
@@ -59,22 +63,22 @@ export function TimelineRulerBar({
       <div
         role="group"
         aria-label={t`时间轴标尺`}
-        className="relative min-w-0 cursor-col-resize overflow-hidden"
-        onPointerDown={(event) => {
-          if (event.button === 0 && !(event.target instanceof Element && event.target.closest('button'))) {
-            event.preventDefault();
-            onSeekFromPointer(event);
-          }
-        }}
+        className="relative h-full min-w-0 touch-none select-none cursor-col-resize overflow-hidden"
+        {...scrubHandlers}
       >
         <div className="relative h-full" style={{ width: contentWidth, transform: `translateX(${-scrollLeft}px)` }}>
-          {ticks.filter((tick) => tick.major).map((tick) => (
-            <span key={tick.time} className="absolute inset-y-0" style={{ left: tick.px }}>
-              <span className="absolute inset-y-0 border-l border-divider" aria-hidden="true" />
-              <span
-                className="absolute bottom-0 left-0 whitespace-nowrap px-1 pb-0.5"
-                style={{ transform: `translateX(clamp(${-tick.px}px, -50%, calc(${contentWidth - tick.px}px - 100%)))` }}
-              >{tick.label}</span>
+          {ticks.map((tick) => (
+            <span
+              key={tick.time}
+              className={cn('pointer-events-none absolute bottom-0 border-l', tick.major ? 'h-3 border-neutral-400' : 'h-1.5 border-divider')}
+              style={{ left: tick.px }}
+            >
+              {tick.major && tick.px >= scrollLeft && (
+                <span
+                  className="absolute left-0 bottom-2 whitespace-nowrap px-1 leading-4 tabular-nums"
+                  style={{ transform: `translateX(min(0px, calc(${contentWidth - tick.px}px - 100%)))` }}
+                >{timeDisplayMode === 'frames' ? formatTimelinePosition(tick.time, fps, timeDisplayMode) : tick.label}</span>
+              )}
             </span>
           ))}
           {renderPreviewSegments.map((segment) => (
@@ -100,16 +104,7 @@ export function TimelineRulerBar({
   );
 }
 
-export function TimelineFooter({
-  selectedClip,
-  selectedClips,
-  displayedDuration,
-  recordedCount,
-  plannedCount,
-  ratePreviewDuration,
-  selectedChange,
-  previousDuration,
-  currentDuration,
+export function TimelineViewControls({
   effectiveZoomMultiplier,
   maximumZoomMultiplier,
   pixelsPerSecond,
@@ -117,20 +112,9 @@ export function TimelineFooter({
   viewportWidth,
   contentWidth,
   scrollLeft,
-  onInspectClip,
-  onZoomToSelection,
   onZoom,
   onScroll,
 }: {
-  readonly selectedClip: TimelineClip | null;
-  readonly selectedClips: readonly TimelineClip[];
-  readonly displayedDuration: number;
-  readonly recordedCount: number;
-  readonly plannedCount: number;
-  readonly ratePreviewDuration: number | null;
-  readonly selectedChange: TimelineClipChange | null;
-  readonly previousDuration: number | null;
-  readonly currentDuration: number;
   readonly effectiveZoomMultiplier: number;
   readonly maximumZoomMultiplier: number;
   readonly pixelsPerSecond: number;
@@ -138,42 +122,13 @@ export function TimelineFooter({
   readonly viewportWidth: number;
   readonly contentWidth: number;
   readonly scrollLeft: number;
-  readonly onInspectClip: (clipId: string) => void;
-  readonly onZoomToSelection: () => void;
   readonly onZoom: (multiplier: number, anchorPx?: number) => void;
   readonly onScroll: (scrollLeft: number) => void;
 }) {
+  /* Zoom and visible-range navigation live at the right end of the one timeline
+     toolbar; the compact status readout sits just before them, so there is no footer. */
   return (
-    <footer className="flex h-10 flex-none items-center gap-2 overflow-x-auto whitespace-nowrap border-t border-divider bg-surface-chrome px-2 text-xs text-neutral-600">
-      {selectedClip === null ? (
-        <>
-          <span><Trans>序列时长：</Trans><strong className="font-mono font-medium text-text">{formatMillisecondTimecode(displayedDuration)}</strong></span>
-          <span className="flex items-center gap-1.5"><span className="size-2 bg-accent-400" /><Trans>已录制 {recordedCount}</Trans></span>
-          {plannedCount === 0 ? null : <span className="flex items-center gap-1.5"><span className="size-2 bg-neutral-200" /><Trans>未录制 {plannedCount}</Trans></span>}
-        </>
-      ) : (
-        <div className="flex min-w-0 flex-1 items-center gap-2" role="status" aria-label={t`所选片段信息`}>
-          <div className="flex min-w-0 flex-1 items-center gap-2">
-            <strong className="truncate font-medium text-text" title={selectedClip.name}>{selectedClip.name}</strong>
-            {selectedClips.length > 1 ? <span className="flex-none"><Trans>已选 {selectedClips.length} 个</Trans></span> : null}
-            {ratePreviewDuration === null ? null : <span className="flex-none"><Trans>序列时长：</Trans><span className="font-mono">{formatMillisecondTimecode(displayedDuration)}</span></span>}
-            {selectedChange !== null && previousDuration !== null && previousDuration > 0 && hasTimelineDelta(currentDuration - previousDuration) ? (
-              <span className="flex-none text-neutral-500"><span className="font-mono">{formatMillisecondTimecode(displayedDuration)}</span> · <Trans>原序列</Trans> <span className="font-mono">{formatMillisecondTimecode(previousDuration)}</span></span>
-            ) : null}
-          </div>
-          <Button variant="ghost" size="sm" className="flex-none rounded-sm px-2 text-xs text-neutral-600" aria-label={t`查看片段详情 ${selectedClip.name}`} onClick={() => onInspectClip(selectedClip.id)}><Trans>片段详情</Trans></Button>
-          <Button
-            variant="secondary"
-            size="sm"
-            className="flex-none gap-1 rounded-sm border-divider px-2 text-xs"
-            aria-label={t`缩放至所选片段`}
-            onClick={onZoomToSelection}
-          >
-            <ZoomIn className="size-3.5" aria-hidden="true" />
-            <Trans>缩放所选</Trans>
-          </Button>
-        </div>
-      )}
+    <span data-timeline-view-controls className="flex flex-none items-center gap-1 pl-2">
       <TimelineZoomNavigator
         multiplier={effectiveZoomMultiplier}
         maximumMultiplier={maximumZoomMultiplier}
@@ -182,11 +137,11 @@ export function TimelineFooter({
         viewportWidth={viewportWidth}
         contentWidth={contentWidth}
         scrollLeft={scrollLeft}
-        compact={selectedClip !== null}
+        compact
         onZoom={onZoom}
         onScroll={onScroll}
       />
-    </footer>
+    </span>
   );
 }
 
@@ -195,6 +150,7 @@ export function TimelinePlayheadOverlay({
   fps,
   playheadSeconds,
   visiblePlayheadSeconds,
+  timeDisplayMode,
   playheadViewportPx,
   snapGuideTime,
   rangeStart,
@@ -202,15 +158,14 @@ export function TimelinePlayheadOverlay({
   scale,
   scrollLeft,
   onSeek,
-  onSeekFromPointer,
-  onQueueSeekFromPointer,
-  onCancelQueuedSeek,
+  scrubHandlers,
   onNavigateEditPoint,
 }: {
   readonly durationSeconds: number;
   readonly fps: number;
   readonly playheadSeconds: number;
   readonly visiblePlayheadSeconds: number;
+  readonly timeDisplayMode: TimelineTimeDisplayMode;
   readonly playheadViewportPx: number;
   readonly snapGuideTime: number | null;
   readonly rangeStart: number | null;
@@ -218,21 +173,60 @@ export function TimelinePlayheadOverlay({
   readonly scale: TimeScale;
   readonly scrollLeft: number;
   readonly onSeek: (seconds: number) => void;
-  readonly onSeekFromPointer: (event: ReactPointerEvent<HTMLElement>) => void;
-  readonly onQueueSeekFromPointer: (event: ReactPointerEvent<HTMLElement>) => void;
-  readonly onCancelQueuedSeek: () => void;
+  readonly scrubHandlers: TimelineScrubHandlers;
   readonly onNavigateEditPoint: (direction: -1 | 1, allTracks: boolean) => void;
 }) {
+  const guide = useRef<HTMLDivElement>(null);
+  // A cursor probe must not seek the transport or render the media pool on every move.
+  useEffect(() => {
+    const line = guide.current;
+    const overlay = line?.parentElement;
+    const panel = overlay?.parentElement;
+    if (!line || !overlay || !panel) return;
+    function hide() {
+      if (line) line.hidden = true;
+    }
+    const move = (event: PointerEvent) => {
+      if (event.buttons || event.pointerType === 'touch') return hide();
+      const rect = overlay.getBoundingClientRect();
+      if (event.clientY < rect.top || event.clientX < rect.left || event.clientX > rect.right) return hide();
+      const marker = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-combat-event]') : null;
+      const seconds = marker
+        ? Number(marker.dataset.eventTime)
+        : Math.round(pxToTime(scale, event.clientX - rect.left + scrollLeft) * fps) / fps;
+      if (seconds < 0 || seconds > durationSeconds) return hide();
+      const x = timeToPx(scale, seconds) - scrollLeft;
+      line.hidden = false;
+      line.style.transform = `translateX(${x}px)`;
+      const badge = line.firstElementChild as HTMLElement;
+      badge.style.transform = x > rect.width / 2 ? 'translateX(-100%)' : '';
+      badge.textContent = marker ? `${formatMillisecondTimecode(seconds)} · Tick ${marker.dataset.eventTick}`
+        : formatTimelinePosition(seconds, fps, timeDisplayMode);
+    };
+    panel.addEventListener('pointermove', move);
+    panel.addEventListener('pointerdown', hide);
+    panel.addEventListener('pointerleave', hide);
+    return () => {
+      hide();
+      panel.removeEventListener('pointermove', move);
+      panel.removeEventListener('pointerdown', hide);
+      panel.removeEventListener('pointerleave', hide);
+    };
+  }, [durationSeconds, fps, scale, scrollLeft, timeDisplayMode]);
   return (
     /* Everything drawn across the track content — playhead, snap guide, In/Out range —
         lives in one clipped overlay so a position scrolled past the left edge is cut
         off at the track head instead of being painted over it. */
-    <div className="pointer-events-none absolute bottom-10 left-[var(--w-track-head)] right-0 top-[var(--h-timeline-toolbar)] z-20 overflow-hidden">
+    <div className="pointer-events-none absolute bottom-0 left-[var(--w-track-head)] right-0 top-[var(--h-timeline-toolbar)] z-20 overflow-hidden">
+      <div ref={guide} hidden aria-hidden="true" data-timeline-cursor className="absolute inset-y-0 z-30 border-l border-dashed border-accent-600/65">
+        <span className="absolute top-0.5 whitespace-nowrap rounded-sm bg-media px-1.5 py-0.5 font-mono text-xs text-on-media" />
+      </div>
       <div
-        className="pointer-events-auto absolute inset-y-0 z-20 w-px bg-accent-600"
+        data-timeline-playhead
+        className="absolute inset-y-0 z-20 w-px bg-accent-600"
         style={{ left: playheadViewportPx }}
       >
-        <span className="absolute -left-1 top-0 h-2 w-2 rounded-b-sm bg-accent-600" aria-hidden="true" />
+        <span className="absolute -left-1 top-0.5 size-2 rotate-45 rounded-sm border border-accent-700 bg-bg shadow-sm" aria-hidden="true" />
         <button
           type="button"
           role="slider"
@@ -241,25 +235,8 @@ export function TimelinePlayheadOverlay({
           aria-valuemax={durationSeconds}
           aria-valuenow={visiblePlayheadSeconds}
           aria-valuetext={formatMillisecondTimecode(visiblePlayheadSeconds)}
-          className="absolute -left-2 top-0 h-full w-4 touch-none select-none cursor-col-resize bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
-          onPointerDown={(event) => {
-            if (event.button !== 0) return;
-            event.preventDefault();
-            event.currentTarget.setPointerCapture?.(event.pointerId);
-            onSeekFromPointer(event);
-          }}
-          onPointerMove={(event) => {
-            if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
-              event.preventDefault();
-              onQueueSeekFromPointer(event);
-            }
-          }}
-          onPointerUp={(event) => {
-            event.preventDefault();
-            onCancelQueuedSeek();
-            onSeekFromPointer(event);
-            event.currentTarget.releasePointerCapture?.(event.pointerId);
-          }}
+          className="pointer-events-auto absolute -left-2 top-0 h-7 w-4 touch-none select-none cursor-col-resize bg-transparent outline-none focus-visible:ring-2 focus-visible:ring-accent-500"
+          {...scrubHandlers}
           onKeyDown={(event) => {
             if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
               event.preventDefault();

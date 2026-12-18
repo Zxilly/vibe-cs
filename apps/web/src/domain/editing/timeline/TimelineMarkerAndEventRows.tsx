@@ -7,21 +7,19 @@ import {
   formatMillisecondTimecode,
   pxToTime,
   timeToPx,
-  type rulerTicks,
   type TimeScale,
 } from '../../../design/timeline/timeScale';
 import type { EditorMarker, TimelineClip } from '../../../shared/desktop/dto';
 import { resolveTimelineSnap, snapTimeToFrame } from '../timelineInteraction';
-import { markerKindLabel, TimelineGrid } from './helpers';
+import { markerKindLabel } from './helpers';
 import { TimelineTrackHead } from './TimelineTrackHead';
 import type { TimelineSnapPoint } from './types';
 
-export const TimelineMarkerRow = memo(function TimelineMarkerRow({ markers, selectedMarkerId, scale, contentWidth, ticks, durationSeconds, fps, readOnly, snapPoints, snapThresholdSeconds, onSnapChange, onSeek, onSelectMarker, onEditMarker, onMoveMarker }: {
+export const TimelineMarkerRow = memo(function TimelineMarkerRow({ markers, selectedMarkerId, scale, contentWidth, durationSeconds, fps, readOnly, snapPoints, snapThresholdSeconds, onSnapChange, onSeek, onSelectMarker, onEditMarker, onMoveMarker }: {
   readonly markers: readonly EditorMarker[];
   readonly selectedMarkerId: string | null;
   readonly scale: TimeScale;
   readonly contentWidth: number;
-  readonly ticks: ReturnType<typeof rulerTicks>;
   readonly durationSeconds: number;
   readonly fps: number;
   readonly readOnly: boolean;
@@ -41,7 +39,6 @@ export const TimelineMarkerRow = memo(function TimelineMarkerRow({ markers, sele
     <div className="grid min-h-0 grid-cols-[var(--w-track-head)_minmax(0,1fr)] border-b border-divider" role="group" aria-label={t`标记`}>
       <TimelineTrackHead icon={<Bookmark className="size-4" />} label={t`标记`} controls="none" />
       <div className="relative isolate min-h-0 overflow-hidden" style={{ width: contentWidth }}>
-        <TimelineGrid ticks={ticks} />
         {ordered.map((marker, index) => (
           <TimelineMarkerItem
             key={marker.id}
@@ -235,19 +232,18 @@ function TimelineMarkerItem({ marker, selected, nextMarkerTime, scale, contentWi
   );
 }
 
-export const TimelineEventRow = memo(function TimelineEventRow({ clips, scale, contentWidth, ticks, onSelectClip, onSeek }: {
+export const TimelineEventRow = memo(function TimelineEventRow({ pending, clips, scale, contentWidth, onSelectClip, onSeek }: {
+  readonly pending: boolean;
   readonly clips: readonly TimelineClip[];
   readonly scale: TimeScale;
   readonly contentWidth: number;
-  readonly ticks: ReturnType<typeof rulerTicks>;
   readonly onSelectClip: (clipId: string) => void;
   readonly onSeek: (seconds: number) => void;
 }) {
   return (
     <div className="grid min-h-0 grid-cols-[var(--w-track-head)_minmax(0,1fr)] border-b border-divider" role="group" aria-label={t`事件`}>
-      <TimelineTrackHead icon={<Star className="size-4" />} label={t`事件`} controls="none" />
+      <TimelineTrackHead icon={<Star className="size-4" />} label={pending ? t`正在加载事件` : t`事件`} controls="none" />
       <div className="relative isolate min-h-0 overflow-hidden" style={{ width: contentWidth }}>
-        <TimelineGrid ticks={ticks} />
         {clips.map((clip) => (
           <button
             key={`event:${clip.id}`}
@@ -271,7 +267,7 @@ export const TimelineEventRow = memo(function TimelineEventRow({ clips, scale, c
       </div>
     </div>
   );
-}, (previous, next) => previous.clips === next.clips
+}, (previous, next) => previous.pending === next.pending && previous.clips === next.clips
   && previous.scale.pixelsPerSecond === next.scale.pixelsPerSecond
   && previous.contentWidth === next.contentWidth
   && previous.onSelectClip === next.onSelectClip

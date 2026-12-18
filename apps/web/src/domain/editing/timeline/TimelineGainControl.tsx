@@ -57,7 +57,7 @@ export function TimelineGainControl({ clip, trackHeight, readOnly, selected, loc
       aria-valuetext={formatGainDb(db)}
       className={cn(
         'absolute inset-x-0 z-30 h-3 -translate-y-1/2 touch-none cursor-ns-resize outline-none focus-visible:ring-1 focus-visible:ring-accent-500',
-        !selected && !active && 'opacity-0 group-hover/timeline-clip:opacity-60 focus-visible:opacity-100',
+        !active && 'opacity-0 group-hover/timeline-clip:opacity-80 focus-visible:opacity-100',
         readOnly && 'pointer-events-none',
       )}
       style={{ top: `${gainToTrackPercent(visualVolume)}%` }}

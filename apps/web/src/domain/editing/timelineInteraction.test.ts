@@ -34,6 +34,8 @@ import {
   trimTimelineClip,
   timelineEdgeScrollStep,
 } from './timelineInteraction';
+import { timelineCombatMarkers } from './timeline/combatMarkers';
+import { timelineWaveformBars } from './timelineWaveform';
 
 const CLIP: TimelineClip = {
   id: 'clip',
@@ -56,6 +58,31 @@ describe('timeline direct manipulation', () => {
   it('snaps playhead and clip positions to the Editing Document frame grid', () => {
     expect(snapTimeToFrame(1.019, 60)).toBeCloseTo(1.016_666_667);
     expect(moveTimelineClip(CLIP, 14.019, 60).placement.start).toBeCloseTo(14.016_666_667);
+  });
+
+  it.each([false, true])('snaps both source and timeline edges for a fractional pointer trim (reverse=%s)', (reverse) => {
+    const clip = { ...CLIP, placement: { ...CLIP.placement, reverse, speed: 2, duration: 4 } };
+    const { placement } = trimTimelineClip(clip, 'end', 13.022, 60, 12);
+    expect(placement.duration).toBeCloseTo(181 / 60);
+    expect(placement.source_out - placement.source_in).toBeCloseTo(placement.duration * placement.speed);
+  });
+
+  it('preserves source duration when the media ends between frames', () => {
+    const { placement } = trimTimelineClip(CLIP, 'end', 21, 60, 11.994);
+    expect(placement.source_out).toBe(11.994);
+    expect(placement.duration).toBeCloseTo(9.994);
+  });
+
+  it('maps only the placed audio interval into bars, including reverse playback and speed changes', () => {
+    const peaks = [1, 1, 0.2, 0.3, 0, 0, 0, 0, 0.5, 0.1, 1, 1];
+    expect(timelineWaveformBars(CLIP, peaks, 8)).toEqual([0.3, 0, 0, 0.5]);
+    const reverse = { ...CLIP, placement: { ...CLIP.placement, reverse: true } };
+    expect(timelineWaveformBars(reverse, peaks, 8)).toEqual([0.5, 0, 0, 0.3]);
+    const fast = { ...CLIP, speed_segments: [
+      { id: 'a', start: 0, end: 4, speed: 1.5 },
+      { id: 'b', start: 4, end: 8, speed: 0.5 },
+    ] };
+    expect(timelineWaveformBars(fast, peaks, 8)).toEqual([0.3, 0, 0.5, 0.1]);
   });
 
   it('trims the start while preserving the source/timeline relationship', () => {
@@ -358,7 +385,7 @@ describe('timeline direct manipulation', () => {
         pre_roll_seconds: 2,
         post_roll_seconds: 2,
         victim_pov: false,
-        camera_style: 'pov',
+        camera_keys: [], camera_style: 'pov',
         presentation: null,
       },
     };
@@ -474,5 +501,47 @@ describe('timeline direct manipulation', () => {
       8,
       60,
     )).toBeNull();
+  });
+});
+
+describe('Demo combat markers', () => {
+  const recorded: TimelineClip = {
+    ...CLIP,
+    capture_intent: {
+      demo_id: 'demo', player_id: 'pov', start_tick: 500, end_tick: 1500, highlight_id: null,
+      pre_roll_seconds: 1, post_roll_seconds: 0, camera_keys: [], camera_style: 'pov', victim_pov: false, presentation: null,
+    },
+  };
+  const events = {
+    demo: { tick_rate: 100, players: {
+      pov: { kills: [600, 900, 1400], shots: [599, 899], deaths: [1300] },
+      other: { kills: [750], shots: [770], deaths: [] },
+    } },
+  };
+
+  it('matches only the captured player and includes preroll, source trim and timeline placement', () => {
+    expect(timelineCombatMarkers([recorded], events).map(({ kind, time }) => [kind, time])).toEqual([
+      ['kills', 10], ['shots', 12.99], ['kills', 13], ['deaths', 17],
+    ]);
+    expect(timelineCombatMarkers([CLIP], events)).toEqual([]);
+    expect(timelineCombatMarkers([recorded], {})).toEqual([]);
+  });
+
+  it('moves the marker to the new source edge on reverse and accounts for changing speed', () => {
+    const reverse = { ...recorded, placement: { ...CLIP.placement, start: 6, reverse: true, speed: 2, duration: 4 } };
+    expect(timelineCombatMarkers([reverse], events).map(({ tick }) => tick)).toEqual([1400, 1300, 900, 899]);
+    expect(timelineCombatMarkers([reverse], events)[2]?.time).toBe(8.5);
+    const remapped = { ...recorded, speed_segments: [
+      { id: 'a', start: 0, end: 4, speed: 1.5 },
+      { id: 'b', start: 4, end: 8, speed: 0.5 },
+    ] };
+    expect(timelineCombatMarkers([remapped], events).at(-1)?.time).toBe(16);
+  });
+
+  it('assigns a boundary tick to exactly one half after a split and excludes held frames', () => {
+    const left = { ...recorded, placement: { ...CLIP.placement, source_out: 5, duration: 3 } };
+    const right = { ...recorded, id: 'right', placement: { ...CLIP.placement, start: 13, source_in: 5, duration: 5 } };
+    expect(timelineCombatMarkers([left, right], events).filter((marker) => marker.tick === 900).map((marker) => marker.clipId)).toEqual(['right']);
+    expect(timelineCombatMarkers([{ ...left, placement: { ...left.placement, frame_hold_source_time: 2 } }], events)).toEqual([]);
   });
 });

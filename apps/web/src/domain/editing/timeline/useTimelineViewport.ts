@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
 import {
@@ -43,6 +43,7 @@ export function useTimelineViewport({
   const viewportRef = useRef<HTMLDivElement>(null);
   const timelinePanelRef = useRef<HTMLDivElement>(null);
   const timelineWheelHandlerRef = useRef<(event: WheelEvent) => void>(() => undefined);
+  const [compactRows, setCompactRows] = useState(false);
   const [viewportWidth, setViewportWidth] = useState(1_000);
   const [zoomMultiplier, setZoomMultiplier] = useState(1);
   const [scrollLeft, setScrollLeft] = useState(0);
@@ -62,6 +63,7 @@ export function useTimelineViewport({
     if (element === null || typeof ResizeObserver === 'undefined') return undefined;
     const update = () => {
       const trackHead = Number.parseFloat(getComputedStyle(element).getPropertyValue('--w-track-head')) || 0;
+      setCompactRows(element.clientHeight > 0 && element.clientHeight < 160);
       setViewportWidth(Math.max(1, element.clientWidth - trackHead));
     };
     update();
@@ -74,15 +76,19 @@ export function useTimelineViewport({
   const fitZoom = fitScale.zoom;
   const maximumZoomMultiplier = Math.max(1, MAX_ZOOM / fitZoom);
   const effectiveZoomMultiplier = Math.min(maximumZoomMultiplier, Math.max(1, zoomMultiplier));
-  const scale = createFittedTimeScale(viewportWidth, document.duration_seconds, effectiveZoomMultiplier);
+  const scale = useMemo(
+    () => createFittedTimeScale(viewportWidth, document.duration_seconds, effectiveZoomMultiplier),
+    [viewportWidth, document.duration_seconds, effectiveZoomMultiplier],
+  );
   const displayedDuration = ratePreviewDuration ?? document.duration_seconds;
   const contentWidth = Math.max(viewportWidth, timeToPx(scale, displayedDuration));
   const thumbnailWindowStartPx = Math.max(0, Math.floor(scrollLeft / 160) * 160 - 160);
   const thumbnailWindowEndPx = thumbnailWindowStartPx + viewportWidth + 320;
   const ticks = rulerTicks(scale, {
-    toSeconds: displayedDuration,
-    minMajorGapPx: 110,
-    minMinorGapPx: 28,
+    fromSeconds: pxToTime(scale, Math.max(0, scrollLeft - 100)),
+    toSeconds: Math.min(displayedDuration, pxToTime(scale, scrollLeft + viewportWidth + 100)),
+    minMajorGapPx: 88,
+    fps: document.fps,
   });
 
   useLayoutEffect(() => {
@@ -170,7 +176,7 @@ export function useTimelineViewport({
       changeZoomMultiplier(effectiveZoomMultiplier * (2 ** (-primaryDelta / 480)));
       return;
     }
-    if (event.altKey) {
+    if (event.altKey || event.ctrlKey || event.metaKey) {
       event.preventDefault();
       const bounds = viewport.getBoundingClientRect();
       const trackHead = Number.parseFloat(getComputedStyle(viewport).getPropertyValue('--w-track-head')) || 0;
@@ -179,7 +185,7 @@ export function useTimelineViewport({
       return;
     }
     event.preventDefault();
-    if (event.ctrlKey || event.metaKey) {
+    if (!event.shiftKey && Math.abs(deltaY) > Math.abs(deltaX) && viewport.scrollHeight > viewport.clientHeight) {
       setTimelineScroll(viewport.scrollLeft, viewport.scrollTop + primaryDelta);
       return;
     }
@@ -314,7 +320,7 @@ export function useTimelineViewport({
   return {
     viewportRef,
     timelinePanelRef,
-    viewportWidth,
+    viewportWidth, compactRows,
     scrollLeft,
     setScrollLeft,
     timelineScrollLeftRef,
@@ -332,8 +338,24 @@ export function useTimelineViewport({
     scrollTimelinePage,
     timeAtClientX,
     seekFromPointer,
-    queueSeekFromPointer,
-    cancelQueuedSeek,
+    scrubHandlers: {
+      onPointerDown(event: ReactPointerEvent<HTMLElement>) {
+        if (event.button !== 0) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        seekFromPointer(event);
+      },
+      onPointerMove(event: ReactPointerEvent<HTMLElement>) {
+        if (event.currentTarget.hasPointerCapture?.(event.pointerId)) queueSeekFromPointer(event);
+      },
+      onPointerUp(event: ReactPointerEvent<HTMLElement>) {
+        if (!event.currentTarget.hasPointerCapture?.(event.pointerId)) return;
+        cancelQueuedSeek();
+        seekFromPointer(event);
+        event.currentTarget.releasePointerCapture(event.pointerId);
+      },
+      onPointerCancel: cancelQueuedSeek,
+    },
     updateDragAutoScroll,
   };
 }

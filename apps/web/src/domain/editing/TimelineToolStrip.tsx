@@ -3,7 +3,7 @@ import {
   ArrowRightFromLine,
   BetweenHorizontalEnd,
   BetweenHorizontalStart,
-  Ellipsis,
+  ChevronDown,
   Gauge,
   Hand,
   MousePointer2,
@@ -13,8 +13,6 @@ import {
   Scissors,
   ZoomIn,
 } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
-
 import { Tooltip } from '../../design/feedback';
 import { OverflowMenu } from '../../design/layout';
 import { Button, cn } from '../../design/primitives';
@@ -32,31 +30,9 @@ export type TimelineEditTool =
   | 'hand'
   | 'zoom';
 
-/* Selection and canvas navigation stay at hand. Specialized editing tools are
- * disclosed on demand; once chosen, the active tool stays visible. The Dock
- * may shrink the rail, so its measured slots still govern the final fold. */
-function useToolSlots(rail: RefObject<HTMLElement | null>): number | null {
-  const [slots, setSlots] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const element = rail.current;
-    if (element === null) return undefined;
-    const update = () => {
-      if (element.clientHeight === 0) return;
-      const style = getComputedStyle(element);
-      const control = Number.parseFloat(style.getPropertyValue('--h-ctl-sm'));
-      const gap = Number.parseFloat(style.rowGap);
-      const padding = Number.parseFloat(style.paddingTop) + Number.parseFloat(style.paddingBottom);
-      setSlots(Math.max(1, Math.floor((element.clientHeight - padding + gap) / (control + gap))));
-    };
-    update();
-    const observer = new ResizeObserver(update);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [rail]);
-  return slots;
-}
-
-const TOOL_PRESSED_CLASS = 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100';
+/* Modal tools sit in one segmented well so they read as a single "current tool" choice,
+   distinct from the one-shot edit actions beside them. */
+const TOOL_PRESSED_CLASS = 'bg-bg text-accent-700 shadow-sm ring-1 ring-divider hover:not-disabled:bg-bg hover:not-disabled:text-accent-700';
 
 export function TimelineToolStrip({
   editTool,
@@ -178,18 +154,17 @@ export function TimelineToolStrip({
       action: () => onChangeTool('slide'),
     },
   ] as const;
-  const railRef = useRef<HTMLElement>(null);
-  const slots = useToolSlots(railRef);
   const activeAdvanced = tools.slice(3).find((tool) => tool.pressed);
   const preferred = activeAdvanced === undefined
     ? tools.slice(0, 3)
     : [tools[0], activeAdvanced, ...tools.slice(1, 3)];
-  const shown = slots === null ? preferred : preferred.slice(0, Math.max(0, slots - 1));
+  const shown = preferred;
   const folded = tools.filter((tool) => !shown.includes(tool));
   return (
-    <aside
-      ref={railRef}
-      className="absolute bottom-10 left-0 top-[var(--h-timeline-toolbar)] z-50 flex min-h-0 w-10 flex-col items-center gap-1 border-r border-divider bg-bg pt-1"
+    <div
+      role="group"
+      data-timeline-tools
+      className="flex flex-none items-center gap-0.5"
       aria-label={t`时间轴工具`}
     >
       {shown.map((tool) => {
@@ -198,7 +173,7 @@ export function TimelineToolStrip({
           <Tooltip
             key={tool.label}
             content={`${tool.label} — ${explanation}`}
-            side="right"
+            side="bottom"
             wrap
             wrapFocusable={!tool.enabled}
             wrapClassName="flex-none"
@@ -208,7 +183,7 @@ export function TimelineToolStrip({
               size="sm"
               icon
               className={cn(
-                'rounded-sm text-neutral-600 hover:not-disabled:text-text',
+                'size-7 rounded-md text-neutral-600 hover:not-disabled:bg-neutral-200 hover:not-disabled:text-text',
                 tool.pressed && TOOL_PRESSED_CLASS,
               )}
               aria-label={tool.label}
@@ -224,12 +199,12 @@ export function TimelineToolStrip({
       {folded.length === 0 ? null : (
         <OverflowMenu
           label={t`高级工具`}
-          triggerLabel={<Ellipsis className="size-4" aria-hidden="true" />}
+          triggerLabel={<ChevronDown className="size-3.5" aria-hidden="true" />}
           iconOnly
-          side="right"
-          align="end"
+          side="bottom"
+          align="start"
           triggerClassName={cn(
-            'rounded-sm hover:bg-neutral-100',
+            'w-6 rounded-sm px-0 text-neutral-600 hover:bg-bg hover:text-text',
             folded.some((tool) => tool.pressed) && TOOL_PRESSED_CLASS,
           )}
           items={folded.map((tool) => ({
@@ -247,6 +222,6 @@ export function TimelineToolStrip({
           }))}
         />
       )}
-    </aside>
+    </div>
   );
 }

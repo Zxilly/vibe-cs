@@ -1,3 +1,5 @@
+// Establish Tailwind's cascade order before routes load component styles.
+import './design/theme.css';
 import { i18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
 import { QueryClientProvider } from '@tanstack/react-query';
@@ -9,14 +11,6 @@ import { activateBootPreferences, missingRootError } from './app/boot';
 import { queryClient } from './data/queryClient';
 import { createAppRouter } from './routes';
 import { commands } from './shared/desktop/client';
-// The design layer's entry point. `theme.css` opens with
-// `@import 'tailwindcss'; @import './fonts.css'; @import './base.css';`, so the
-// four sheets land in the one order that works — @font-face and the tokens
-// before the element rules that read them — and importing them separately here
-// would only duplicate the cascade. Every one of them declares its own cascade
-// layer (`theme` / `base` / `components`), which is what keeps a Tailwind
-// utility able to override the element reset underneath it.
-import './design/theme.css';
 
 // Activate the source locale as the boot fallback. Once the desktop bridge is
 // ready, the persisted locale is loaded below before React produces its first

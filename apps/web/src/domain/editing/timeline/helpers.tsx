@@ -2,7 +2,7 @@ import { t } from '@lingui/core/macro';
 import { Camera, Captions, Type, Volume2 } from 'lucide-react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
-import { formatMillisecondTimecode, type rulerTicks } from '../../../design/timeline/timeScale';
+import { formatMillisecondTimecode } from '../../../design/timeline/timeScale';
 import type {
   EditingDocument,
   EditorMarker,
@@ -16,10 +16,9 @@ import { timelineTrackLayout } from '../timelineTrackLayout';
 import { canRollTimelineEdit, canSlideTimelineClip, MIN_CLIP_GAIN_DB } from '../timelineInteraction';
 import type { RenderedTrack, RollingEditPoint, SlideEditTriple } from './types';
 
-export function defaultTrackHeight(track: RenderedTrack): number {
-  if (track.kind === 'video') return 84;
-  if (track.kind === 'audio') return 64;
-  return 52;
+export function defaultTrackHeight(track: RenderedTrack, compact: boolean): number {
+  if (compact) return track.kind === 'video' ? 48 : 38;
+  return track.kind === 'video' ? 60 : track.kind === 'audio' ? 48 : 40;
 }
 
 export function timelineClipMaterialState(
@@ -134,9 +133,6 @@ export function markerKindLabel(kind: EditorMarker['kind']): string {
   return t`评论`;
 }
 
-export function TimelineGrid({ ticks }: { readonly ticks: ReturnType<typeof rulerTicks> }) {
-  return <>{ticks.filter((tick) => tick.major).map((tick) => <span key={`grid:${tick.time}`} className="pointer-events-none absolute inset-y-0 border-l border-divider" style={{ left: tick.px }} aria-hidden="true" />)}</>;
-}
 
 /** Where a press landed along the pressed clip, 0–1; 0 when it has no width. */
 export function pressFraction(event: ReactPointerEvent<HTMLElement>): number {

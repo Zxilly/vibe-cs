@@ -27,7 +27,7 @@ export const PANEL_WIDTH_PX = {
   '--w-inspector': 380,
   '--w-inspector-wide': 440,
   '--w-split': 520,
-  '--w-track-head': 190,
+  '--w-track-head': 160,
   '--w-overlay': 600,
   '--w-output-preview': 144,
 };

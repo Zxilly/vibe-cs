@@ -1,5 +1,5 @@
 import { Trans } from '@lingui/react/macro';
-import { Clapperboard, Link2 } from 'lucide-react';
+import { Link2 } from 'lucide-react';
 import type { RefObject } from 'react';
 
 import { useNativeShell } from '../../../data/nativeShell';
@@ -18,12 +18,34 @@ import type {
   TimelineDisplaySettings,
 } from './types';
 
+/**
+ * Body of a clip with no media yet: an honest status and the placed duration, bottom-left, sized to the clip.
+ * Never a waveform or picture stand-in, so planned clips read differently from recorded ones without fake content.
+ */
+function TimelinePlannedClipBody({ widthPx, durationSeconds, statusLabel }: {
+  readonly widthPx: number;
+  readonly durationSeconds: number;
+  readonly statusLabel: string;
+}) {
+  if (widthPx < 48) return null;
+  const duration = `${Number(durationSeconds.toFixed(1))}s`;
+  const detail = widthPx >= 96 ? `${statusLabel} · ${duration}` : duration;
+  return (
+    <span
+      className="pointer-events-none absolute inset-x-0 bottom-0 truncate px-1.5 pb-0.5 font-mono text-xs leading-4 text-accent-700"
+      data-unrecorded-placeholder
+    >{detail}</span>
+  );
+}
+
 export function TimelineClipCellMedia({
   clip,
   visualClip,
   visualLeft,
   visualWidth,
   kind,
+  bodyTop,
+  statusLabel,
   streamAssetId,
   displaySettings,
   change,
@@ -51,6 +73,10 @@ export function TimelineClipCellMedia({
   readonly visualLeft: number;
   readonly visualWidth: number;
   readonly kind: RenderedTrack['kind'];
+  /** Top of the clip body, below the name band when it is shown. */
+  readonly bodyTop: number;
+  /** Camera style for live Demo clips, availability for other media. */
+  readonly statusLabel: string;
   readonly streamAssetId: string | null;
   readonly displaySettings: TimelineDisplaySettings;
   readonly change: TimelineClipChange | null;
@@ -78,7 +104,7 @@ export function TimelineClipCellMedia({
   if (kind === 'audio') {
     return (
       <>
-        {displaySettings.waveforms ? <TimelineClipWaveform clip={clip} change={change} /> : null}
+        {displaySettings.waveforms ? <TimelineClipWaveform widthPx={visualWidth} clip={visualClip} change={change} /> : null}
         <TimelineGainControl
           clip={clip}
           trackHeight={trackHeight}
@@ -111,22 +137,25 @@ export function TimelineClipCellMedia({
   }
   if (kind === 'text' || kind === 'caption') {
     return (
-      <span className={cn(
-        'grid size-full place-items-center truncate px-2 text-xs',
-        kind === 'caption' && 'border-y-2 border-accent-400 bg-accent-100 font-medium text-accent-700',
-      )}>{clip.name}</span>
+      <span
+        className={cn(
+          'pointer-events-none absolute inset-x-0 bottom-0 flex items-center truncate px-2 text-xs',
+          kind === 'caption' && 'border-y-2 border-accent-400 bg-accent-100 font-medium text-accent-700',
+        )}
+        style={{ top: bodyTop }}
+      >{bodyTop > 0 ? null : clip.name}</span>
     );
   }
   if (clip.material.kind === 'sequence') {
     return (
-      <span className="grid size-full place-items-center bg-accent-100 px-2 text-xs font-medium text-accent-700"><Trans>嵌套序列</Trans> · {clip.name}</span>
+      <span className="pointer-events-none absolute inset-x-0 bottom-0 flex items-center truncate bg-accent-100 px-2 text-xs font-medium text-accent-700" style={{ top: bodyTop }}>
+        <Trans>嵌套序列</Trans>{bodyTop > 0 ? null : <> · {clip.name}</>}
+      </span>
     );
   }
   if (streamAssetId === null) {
     return (
-      <span className="flex size-full items-center justify-center overflow-hidden whitespace-nowrap bg-neutral-200/60 text-xs text-neutral-500" data-unrecorded-placeholder>
-        {visualWidth >= 76 ? <Trans>未录制</Trans> : visualWidth >= 22 ? <Clapperboard className="size-3 shrink-0 opacity-50" aria-hidden="true" /> : null}
-      </span>
+      <TimelinePlannedClipBody widthPx={visualWidth} durationSeconds={visualClip.placement.duration} statusLabel={statusLabel} />
     );
   }
   return (
@@ -137,14 +166,14 @@ export function TimelineClipCellMedia({
         clipLeftPx={visualLeft}
         clipWidthPx={visualWidth}
         trackHeightPx={trackHeight}
+        bodyTop={bodyTop}
         viewportStartPx={thumbnailWindowStartPx}
         viewportEndPx={thumbnailWindowEndPx}
         fps={fps}
         mediaSrc={shell.mediaSrc}
         mode={displaySettings.thumbnailMode}
       />}
-      {selected && visualWidth >= 64 ? <Clapperboard className="absolute left-1 top-1 size-3 rounded-sm border border-media-divider bg-media/75 p-px text-on-media" aria-hidden="true" /> : null}
-      {clip.link_group_id === null ? null : <Link2 className="absolute right-1 top-1 size-3 rounded-sm border border-media-divider bg-media/75 p-px text-on-media" aria-hidden="true" />}
+      {clip.link_group_id === null || visualWidth < 40 ? null : <Link2 className="pointer-events-none absolute bottom-1 left-1 z-10 size-3 rounded-sm border border-media-divider bg-media/75 p-px text-on-media" aria-hidden="true" />}
     </>
   );
 }

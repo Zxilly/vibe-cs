@@ -68,6 +68,10 @@ export function clipPlaybackSpeedAtLocalTime(clip: TimelineClip, requestedLocalT
   ))?.speed ?? clip.placement.speed;
 }
 
+export function captureStartTick(intent: NonNullable<TimelineClip['capture_intent']>, tickRate: number): number {
+  return intent.start_tick - intent.pre_roll_seconds * tickRate;
+}
+
 /** Maps the shared Timeline Transport to the Demo tick captured by one Take. */
 export function clipDemoTickAtTimelineTime(
   clip: TimelineClip,
@@ -76,13 +80,10 @@ export function clipDemoTickAtTimelineTime(
 ): number | null {
   const intent = clip.capture_intent;
   if (intent === null) return null;
-  const localTime = Math.min(
-    clip.placement.duration,
-    Math.max(0, timelineTime - clip.placement.start),
-  );
+  const localTime = timelineTime - clip.placement.start;
   const sourceTime = clipSourceTimeAtLocalTime(clip, localTime);
   return Math.round(
-    intent.start_tick - intent.pre_roll_seconds * tickRate + sourceTime * tickRate,
+    captureStartTick(intent, tickRate) + sourceTime * tickRate,
   );
 }
 

@@ -85,7 +85,7 @@ export function TimelineZoomNavigator({
   };
 
   return (
-    <span className={cn('ml-auto flex items-center text-neutral-500', compact ? 'w-52 flex-none gap-1' : 'min-w-56 max-w-[720px] flex-1 gap-1.5')}>
+    <span className={cn('flex items-center text-neutral-600', compact ? 'w-56 flex-none gap-1' : 'min-w-56 max-w-[720px] flex-1 gap-1.5')}>
       <Button
         variant="ghost"
         size="sm"
@@ -129,7 +129,7 @@ export function TimelineZoomNavigator({
         aria-valuemin={0}
         aria-valuemax={maximumScroll}
         aria-valuenow={Math.min(maximumScroll, scrollLeft)}
-        className={cn('relative h-3 flex-1 rounded-sm border border-divider bg-neutral-100 outline-none focus-visible:ring-2 focus-visible:ring-accent-500', compact ? 'min-w-10' : 'min-w-28')}
+        className={cn('relative h-2.5 flex-1 rounded-full border border-divider bg-neutral-100 outline-none focus-visible:ring-2 focus-visible:ring-accent-500', compact ? 'min-w-10' : 'min-w-28')}
         onPointerDown={(event) => {
           if (event.target !== event.currentTarget || event.button !== 0) return;
           const bounds = event.currentTarget.getBoundingClientRect();
@@ -157,7 +157,7 @@ export function TimelineZoomNavigator({
         }}
       >
         <span
-          className="absolute inset-y-0 min-w-2.5 cursor-grab rounded-sm border border-accent-500 bg-accent-200 active:cursor-grabbing"
+          className="absolute inset-y-0 min-w-2.5 cursor-grab rounded-full border border-accent-500 bg-accent-200 active:cursor-grabbing"
           style={{
             left: `min(${leftPercent}%, calc(100% - 10px))`,
             width: `max(${widthPercent}%, 10px)`,
@@ -178,7 +178,7 @@ export function TimelineZoomNavigator({
           />
         </span>
       </div>
-      <Button variant="secondary" size="sm" className="rounded-sm border-divider px-2 text-xs text-neutral-500" onClick={() => onZoom(1)}><Trans>适应</Trans></Button>
+      <Button variant="ghost" size="sm" className="flex-none rounded-sm px-2 text-xs text-neutral-600 hover:not-disabled:bg-neutral-100 hover:not-disabled:text-text" onClick={() => onZoom(1)}><Trans>适应</Trans></Button>
     </span>
   );
 }

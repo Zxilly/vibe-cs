@@ -44,8 +44,8 @@ export function createProjectWorkspaceLayout(preset: ProjectWorkspacePreset = 'e
     {
       type: 'tabset',
       id: 'project-group',
-      weight: preset === 'editing' ? 24 : 22,
-      children: [panelTab('project')],
+      weight: preset === 'editing' ? 21 : 22,
+      children: preset === 'agent' ? [panelTab('project')] : [panelTab('project'), panelTab('agent')],
     },
     ...(preset === 'compare'
       ? [{ type: 'tabset' as const, id: 'source-group', weight: 34, children: [panelTab('source')] }]
@@ -53,7 +53,7 @@ export function createProjectWorkspaceLayout(preset: ProjectWorkspacePreset = 'e
     {
       type: 'tabset',
       id: 'program-group',
-      weight: preset === 'compare' ? 44 : preset === 'agent' ? 50 : 52,
+      weight: preset === 'compare' ? 44 : preset === 'agent' ? 50 : 57,
       children: preset === 'compare'
         ? [panelTab('program'), panelTab('tactical')]
         : [panelTab('program'), panelTab('source'), panelTab('tactical')],
@@ -63,16 +63,15 @@ export function createProjectWorkspaceLayout(preset: ProjectWorkspacePreset = 'e
       : [{
           type: 'tabset' as const,
           id: 'support-group',
-          weight: preset === 'agent' ? 28 : 24,
+          weight: preset === 'agent' ? 28 : preset === 'editing' ? 22 : 24,
           children: preset === 'agent'
             ? [panelTab('agent'), panelTab('inspector')]
-            : [panelTab('inspector')],
+            : [panelTab('inspector'), panelTab('mixer')],
         }]),
   ];
   const parked: IJsonTabNode[] = [
     ...(preset === 'compare' ? [panelTab('inspector')] : []),
-    panelTab('mixer'),
-    ...(preset === 'agent' ? [] : [panelTab('agent')]),
+    ...(preset === 'editing' ? [] : [panelTab('mixer')]),
   ];
   return {
     global: {
@@ -88,8 +87,8 @@ export function createProjectWorkspaceLayout(preset: ProjectWorkspacePreset = 'e
     borders: [parkingBorder('bottom', parked)],
     layout: {
       type: 'row', id: 'workspace-root', children: [
-        { type: 'row', id: 'workspace-upper', weight: 60, children: monitors },
-        { type: 'tabset', id: 'timeline-group', weight: 40, children: [panelTab('timeline')] },
+        { type: 'row', id: 'workspace-upper', weight: preset === 'editing' ? 66 : 63, children: monitors },
+        { type: 'tabset', id: 'timeline-group', weight: preset === 'editing' ? 34 : 37, children: [panelTab('timeline')] },
       ],
     },
   };
@@ -300,7 +299,7 @@ export function saveProjectWorkspaceLayout(projectId: string, storage: Workspace
 }
 
 export function projectWorkspaceLayoutKey(projectId: string): string {
-  return `vibe-cs:project-workspace-layout:${projectId}`;
+  return `vibe-cs:project-studio-layout:${projectId}`;
 }
 
 export function loadSavedProjectWorkspaceLayouts(storage: WorkspaceLayoutStorage | null): SavedProjectWorkspaceLayout[] {

@@ -16,6 +16,7 @@ import type { WorkspaceMode } from './navigation';
 export interface WorkspaceModeMenuProps {
   mode: WorkspaceMode;
   collapsed: boolean;
+  showBrand?: boolean;
   onModeChange?: ((mode: WorkspaceMode) => void) | undefined;
 }
 
@@ -28,8 +29,9 @@ const CONTENT_CLASS = cn(
   'z-30 w-max min-w-[var(--w-nav)] max-w-[var(--w-panel)] p-1.5',
 );
 
-export function WorkspaceModeMenu({ mode, collapsed, onModeChange }: WorkspaceModeMenuProps) {
+export function WorkspaceModeMenu({ mode, collapsed, showBrand = true, onModeChange }: WorkspaceModeMenuProps) {
   const currentModeLabel = mode === 'edit' ? t`剪辑模式` : t`分析模式`;
+  const ModeIcon = mode === 'edit' ? Clapperboard : ChartNoAxesCombined;
 
   return (
     <DropdownMenuPrimitive.Root modal={false}>
@@ -43,7 +45,9 @@ export function WorkspaceModeMenu({ mode, collapsed, onModeChange }: WorkspaceMo
           collapsed ? 'justify-center gap-1 px-1.5' : 'gap-3 px-6',
         )}
       >
-        <img src="/favicon.svg" alt="" aria-hidden="true" className="size-6 flex-none" />
+        {showBrand
+          ? <img src="/favicon.svg" alt="" aria-hidden="true" className="size-6 flex-none" />
+          : <ModeIcon className="size-4 flex-none" aria-hidden="true" />}
         {collapsed ? null : (
           <span className="min-w-0 flex-1 truncate text-left text-base font-medium">
             {currentModeLabel}

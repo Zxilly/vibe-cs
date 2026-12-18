@@ -1,5 +1,5 @@
 import { t } from '@lingui/core/macro';
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Link2, LockKeyhole, Volume2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Ellipsis, Eye, EyeOff, Link2, LockKeyhole, LockKeyholeOpen, Volume2, VolumeX } from 'lucide-react';
 import { useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
@@ -10,6 +10,15 @@ import type { TimelineTrack } from '../../../shared/desktop/dto';
 import type { TrackAudioProperty } from '../trackAudioEditing';
 import { TimelineTrackAudioControls } from './TimelineTrackAudio';
 import type { RenderedTrack } from './types';
+
+/* Quiet-until-active track switches, after the Hyperframes plain track header: every
+   control stays mounted and keyboard reachable; inactive ones sit faint and only an
+   engaged state (muted, hidden, solo, locked, sync-locked) takes colour. */
+const TRACK_SWITCH_CLASS = 'size-5 flex-none rounded-sm text-neutral-500 hover:not-disabled:bg-neutral-100 hover:not-disabled:text-text disabled:pointer-events-none';
+/* Secondary switches (sync lock, solo, lock, track menu) stay mounted and in tab order, but only paint
+   on row hover or keyboard focus unless engaged; the output switch (eye / speaker) is always shown. */
+const TRACK_SWITCH_IDLE_CLASS = 'opacity-0 transition-opacity group-hover/track-head:opacity-100 group-focus-within/track-head:opacity-100 focus-visible:opacity-100 disabled:opacity-0 group-hover/track-head:disabled:opacity-45 group-focus-within/track-head:disabled:opacity-45';
+const TRACK_SWITCH_ENGAGED_CLASS = 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100 hover:not-disabled:text-accent-700';
 
 export function TimelineTrackHead({ icon, targetLabel = '', label, controls, track, readOnly = true, removable = false, renamable = false, canMoveUp = false, canMoveDown = false, targeted = false, syncLocked = false, syncLockVisible = true, collapsed = false, showAutomationControls = false, timelineTimeSeconds = 0, fps = 60, automationProperty = 'volume', onReplaceTrack, onRemoveTrack, onMoveTrack, onTargetTrack, onToggleSyncLock, onToggleCollapse, onAutomationPropertyChange }: {
   readonly icon: ReactNode;
@@ -52,32 +61,32 @@ export function TimelineTrackHead({ icon, targetLabel = '', label, controls, tra
   };
   return (
     <div className={cn(
-      'sticky left-0 z-30 min-w-0 gap-1 border-r border-divider bg-bg pl-10 pr-2 text-xs font-medium',
-      track !== undefined && !collapsed ? 'grid grid-cols-[20px_28px_minmax(0,1fr)] content-center' : 'flex',
-      controls === 'audio' && !collapsed && showAutomationControls ? 'items-start pb-7 pt-1' : 'items-center py-1',
+      'group/track-head sticky left-0 z-30 flex min-w-0 items-center gap-1 border-r border-divider bg-surface-chrome px-1 text-xs font-medium',
+      targeted && 'shadow-[inset_2px_0_0_var(--color-accent-500)]',
+      controls === 'audio' && !collapsed && showAutomationControls && 'pb-7',
     )}>
-      {track === undefined ? null : (
+      {track === undefined ? <span className="size-4 flex-none" aria-hidden="true" /> : (
         <Button
           variant="ghost"
           size="xs"
           icon
-          className="size-5 rounded-sm text-neutral-500"
+          className="size-4 flex-none rounded-sm text-neutral-400 hover:not-disabled:text-text"
           aria-label={collapsed ? t`展开轨道 ${label}` : t`折叠轨道 ${label}`}
           aria-expanded={!collapsed}
           onClick={onToggleCollapse}
         >
-          {collapsed ? <ChevronRight className="size-3" aria-hidden="true" /> : <ChevronDown className="size-3" aria-hidden="true" />}
+          {collapsed ? <ChevronRight className="size-3.5" aria-hidden="true" /> : <ChevronDown className="size-3.5" aria-hidden="true" />}
         </Button>
       )}
       {controls === 'none' ? (
-        <span className="flex-none text-neutral-600">{icon}</span>
+        <span className="flex h-5 min-w-6 flex-none items-center justify-center text-neutral-500">{icon}</span>
       ) : (
         <Button
           variant={targeted ? 'primary' : 'secondary'}
-          size="sm"
+          size="xs"
           className={cn(
-            'w-7 flex-none rounded-sm px-0 font-mono text-xs font-semibold',
-            targeted ? 'border-accent-600 bg-accent-600 text-bg hover:not-disabled:bg-accent-600' : 'border-divider bg-bg text-neutral-500',
+            'h-5 min-w-6 flex-none rounded-sm px-1 font-mono text-xs font-semibold leading-none',
+            targeted ? 'border-accent-600 bg-accent-600 text-bg hover:not-disabled:bg-accent-600' : 'border-divider bg-surface-chrome text-neutral-500 hover:not-disabled:border-accent-300 hover:not-disabled:text-accent-700',
           )}
           aria-label={t`设为目标轨道 ${label}`}
           aria-pressed={targeted}
@@ -130,9 +139,9 @@ export function TimelineTrackHead({ icon, targetLabel = '', label, controls, tra
             }}
           >{label}</Button>
         </Tooltip>
-      ) : <span className="min-w-0 flex-1 truncate">{label}</span>}
+      ) : <span className="min-w-0 flex-1 truncate text-text" title={label}>{track?.name ?? label}</span>}
       {track === undefined ? null : (
-        <span className={cn('col-span-2 col-start-2 flex-none items-center text-neutral-500', collapsed ? 'hidden' : 'flex')}>
+        <span className={cn('ml-auto flex-none items-center gap-0', collapsed ? 'hidden' : 'flex')}>
           {controls === 'none' || !syncLockVisible ? null : (
             <Tooltip
               content={t`同步锁定：Story 插入、波纹删除、提取和波纹裁切时一起移动；Shift 点击切换同类轨道`}
@@ -142,23 +151,24 @@ export function TimelineTrackHead({ icon, targetLabel = '', label, controls, tra
                 variant="ghost"
                 size="xs"
                 icon
-                className={cn('size-5 rounded-sm text-neutral-500', syncLocked && 'text-accent-700')}
+                className={cn(TRACK_SWITCH_CLASS, syncLocked ? 'text-accent-700 hover:not-disabled:text-accent-700' : TRACK_SWITCH_IDLE_CLASS)}
                 aria-label={t`切换同步锁定 ${label}`}
                 aria-pressed={syncLocked}
                 onClick={(event) => onToggleSyncLock?.(track.id, track.kind, event.shiftKey)}
               >
-                <Link2 className="size-3" aria-hidden="true" />
+                <Link2 className="size-3.5" aria-hidden="true" />
               </Button>
             </Tooltip>
           )}
           {controls === 'none' ? null : (
+            <Tooltip content={controls === 'audio' ? t`切换轨道静音` : t`切换视频轨道显示`} side="top" wrap wrapFocusable={readOnly}>
             <Button
               variant="ghost"
               size="xs"
               icon
               className={cn(
-                'size-5 rounded-sm text-neutral-500',
-                (controls === 'audio' ? track.muted : track.hidden) && 'text-fail-text',
+                TRACK_SWITCH_CLASS,
+                (controls === 'audio' ? track.muted : track.hidden) && 'bg-fail-surface text-fail-text hover:not-disabled:bg-fail-surface hover:not-disabled:text-fail-text',
               )}
               aria-label={controls === 'audio' ? t`切换轨道静音` : t`切换视频轨道显示`}
               aria-pressed={controls === 'audio' ? track.muted : !track.hidden}
@@ -167,8 +177,11 @@ export function TimelineTrackHead({ icon, targetLabel = '', label, controls, tra
                 ? { ...track, muted: !track.muted }
                 : { ...track, hidden: !track.hidden })}
             >
-              {controls === 'audio' ? <Volume2 className="size-3" aria-hidden="true" /> : <Eye className="size-3" aria-hidden="true" />}
+              {controls === 'audio'
+                ? track.muted ? <VolumeX className="size-3.5" aria-hidden="true" /> : <Volume2 className="size-3.5" aria-hidden="true" />
+                : track.hidden ? <EyeOff className="size-3.5" aria-hidden="true" /> : <Eye className="size-3.5" aria-hidden="true" />}
             </Button>
+            </Tooltip>
           )}
           {controls !== 'audio' ? null : (
             <Tooltip content={track.solo ? t`关闭 Solo` : t`Solo：只监听所有已 Solo 的音频轨`} side="top" wrap wrapFocusable={readOnly}>
@@ -176,7 +189,7 @@ export function TimelineTrackHead({ icon, targetLabel = '', label, controls, tra
                 variant="ghost"
                 size="xs"
                 icon
-                className={cn('size-5 rounded-sm font-mono text-xs text-neutral-500 disabled:pointer-events-none', track.solo && 'bg-accent-100 text-accent-700 hover:not-disabled:bg-accent-100')}
+                className={cn(TRACK_SWITCH_CLASS, 'font-mono text-xs font-semibold', track.solo ? TRACK_SWITCH_ENGAGED_CLASS : TRACK_SWITCH_IDLE_CLASS)}
                 aria-label={t`切换 Solo ${track.name}`}
                 aria-pressed={track.solo}
                 disabled={readOnly}
@@ -184,24 +197,27 @@ export function TimelineTrackHead({ icon, targetLabel = '', label, controls, tra
               >S</Button>
             </Tooltip>
           )}
+          <Tooltip content={t`切换轨道锁定`} side="top" wrap wrapFocusable={readOnly}>
           <Button
             variant="ghost"
             size="xs"
             icon
-            className={cn('size-5 rounded-sm text-neutral-500', track.locked && 'text-accent-700')}
+            className={cn(TRACK_SWITCH_CLASS, track.locked ? TRACK_SWITCH_ENGAGED_CLASS : TRACK_SWITCH_IDLE_CLASS)}
             aria-label={t`切换轨道锁定`}
             aria-pressed={track.locked}
             disabled={readOnly}
             onClick={() => onReplaceTrack?.({ ...track, locked: !track.locked })}
           >
-            <LockKeyhole className="size-3" aria-hidden="true" />
+            {track.locked ? <LockKeyhole className="size-3.5" aria-hidden="true" /> : <LockKeyholeOpen className="size-3.5" aria-hidden="true" />}
           </Button>
+          </Tooltip>
           {removable ? (
             <OverflowMenu
               label={t`轨道操作 ${track.name}`}
-              triggerLabel={<Ellipsis className="size-3" aria-hidden="true" />}
+              triggerLabel={<Ellipsis className="size-3.5" aria-hidden="true" />}
               align="start"
-              triggerClassName="h-5 gap-0.5 rounded-sm px-1 text-neutral-500 hover:bg-neutral-100"
+              iconOnly
+              triggerClassName="size-5 rounded-sm px-0 text-neutral-400 opacity-0 transition-opacity hover:bg-neutral-100 hover:text-text focus-visible:opacity-100 group-hover/track-head:opacity-100 group-focus-within/track-head:opacity-100 aria-expanded:opacity-100 data-[state=open]:opacity-100"
               items={[
                 { id: 'move-up', label: t`上移轨道`, disabled: readOnly || track.locked || !canMoveUp, onSelect: () => onMoveTrack?.(track.id, -1) },
                 { id: 'move-down', label: t`下移轨道`, disabled: readOnly || track.locked || !canMoveDown, onSelect: () => onMoveTrack?.(track.id, 1) },

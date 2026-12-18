@@ -1,3 +1,4 @@
+import { useCameraEditor } from '../CameraEditor';
 import { t } from '@lingui/core/macro';
 import { memo, useMemo } from 'react';
 import type { RefObject } from 'react';
@@ -5,6 +6,7 @@ import type { RefObject } from 'react';
 import { cn } from '../../../design/primitives';
 import { formatMillisecondTimecode, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
 import type { EditorMarker, TimelineClip, TimelineClipMaterializationState } from '../../../shared/desktop/dto';
+import { cameraStyleLabel } from '../cameraStyleLabel';
 import type { TimelineClipChange } from '../timelineChangeProjection';
 import { timelineClipStripLabel, type TimelineClipCompactLabel } from '../timelineClipLabel';
 import {
@@ -32,6 +34,9 @@ import type {
   TimelineSnapPoint,
 } from './types';
 import { useClipCellGesture } from './useClipCellGesture';
+import { TimelineClipDragReadout } from './TimelineClipDragReadout';
+
+const CLIP_LABEL_BAND_PX = 18;
 
 export interface TimelineClipCellProps {
   readonly clip: TimelineClip;
@@ -50,6 +55,8 @@ export interface TimelineClipCellProps {
   readonly outOfSyncFrames: number;
   readonly editTool: TimelineEditTool;
   readonly storyTrack: boolean;
+  readonly storyClips: readonly TimelineClip[] | null;
+  readonly selectedClipIds: ReadonlySet<string>;
   readonly canSlide: boolean;
   readonly scale: TimeScale;
   readonly fps: number;
@@ -105,6 +112,8 @@ export const TimelineClipCell = memo(function TimelineClipCell({
   outOfSyncFrames,
   editTool,
   storyTrack,
+  storyClips,
+  selectedClipIds,
   canSlide,
   scale,
   fps,
@@ -176,6 +185,7 @@ export const TimelineClipCell = memo(function TimelineClipCell({
     cancelGesture,
     handleClipPointerDown,
     handleClipKeyDown,
+    dragFeedback,
   } = useClipCellGesture({
     clip,
     selected,
@@ -213,6 +223,7 @@ export const TimelineClipCell = memo(function TimelineClipCell({
     return (
       <TimelineDerivedAudioClipCell
         clip={clip}
+        compactLabel={compactLabel}
         scale={scale}
         change={change}
         displaySettings={displaySettings}
@@ -237,34 +248,36 @@ export const TimelineClipCell = memo(function TimelineClipCell({
 
   const visualLeft = timeToPx(scale, visualClip.placement.start);
   const visualWidth = Math.max(2, timeToPx(scale, visualClip.placement.duration));
-  const stripLabel = timelineClipStripLabel(clip, compactLabel, visualWidth);
+  const stripLabel = kind === 'caption' || kind === 'text'
+    ? clip.name
+    : timelineClipStripLabel(clip, compactLabel, kind === 'audio' ? visualWidth - 8 : visualWidth);
+  const labelBand = displaySettings.names && stripLabel !== null;
+  const solidVisual = clip.capture_intent !== null || material.streamAssetId !== null || kind !== 'video' || clip.material.kind === 'sequence';
+  const filmstrip = kind === 'video' && material.streamAssetId !== null && displaySettings.thumbnailMode === 'frames' && trackHeight >= 48;
+  const compactPlanned = !filmstrip && kind === 'video' && visualWidth < 48;
 
   return (
+    <>
+    {dragFeedback && <TimelineClipDragReadout feedback={dragFeedback} clip={clip} storyClips={storyClips}
+      selectedClipIds={selectedClipIds} scale={scale} left={visualLeft} width={visualWidth} />}
     <button
       type="button"
       className={cn(
-        'group/timeline-clip absolute inset-y-0.5 touch-none select-none overflow-hidden rounded-sm border text-left transition-colors outline-none',
-        selected
-          ? material.state === 'stale'
-            ? 'z-20 border-accent bg-warn-surface/75'
-            : kind === 'audio' && material.streamAssetId !== null
-              ? 'z-20 border-accent bg-ok-surface/70'
-              : material.streamAssetId !== null
-                ? 'z-20 border-accent bg-accent-100'
-                : 'z-20 border-accent bg-neutral-100'
-          : material.state === 'stale'
-            ? 'border-warn-border bg-warn-surface/75'
-            : kind === 'audio'
-              ? material.streamAssetId !== null
-                ? 'border-ok-border bg-ok-surface/70'
-                : 'border-dashed border-neutral-400 bg-surface'
-              : kind === 'video' && material.streamAssetId !== null
-                ? 'border-accent-400 bg-accent-100'
-                : 'border-dashed border-neutral-400 bg-neutral-100',
+        'group/timeline-clip absolute inset-y-0.5 touch-none select-none overflow-hidden rounded-md border text-left transition-colors outline-none',
+        selected && 'z-20 border-accent ring-1 ring-accent/30',
+        material.state === 'stale' && clip.capture_intent === null
+          ? cn('bg-warn-surface/75', !selected && 'border-warn-border hover:border-warn')
+          : kind === 'audio'
+            ? material.streamAssetId !== null
+              ? cn('bg-accent-600/80', !selected && 'border-accent-600 hover:border-accent-800')
+              : cn('bg-neutral-100', !selected && 'border-neutral-300 hover:border-neutral-500')
+            : solidVisual
+              ? cn('bg-accent-100', !selected && 'border-accent-400 hover:border-accent-600')
+              : cn('bg-accent-100/50', !selected && 'border-accent-300 hover:border-accent-500'),
         !clip.placement.enabled && 'opacity-55',
         change?.kind === 'added' && 'border-t-2 border-t-ok',
         change?.kind === 'modified' && 'border-t-2 border-t-accent-500',
-        selected && "after:pointer-events-none after:absolute after:inset-0 after:z-50 after:rounded-sm after:border-2 after:border-accent after:content-['']",
+        selected && "after:pointer-events-none after:absolute after:inset-0 after:z-50 after:rounded-md after:border-2 after:border-accent after:content-['']",
         editTool === 'track_forward' && 'cursor-e-resize',
         editTool === 'track_backward' && 'cursor-w-resize',
         editTool === 'razor' && razorEnabled && 'cursor-crosshair',
@@ -298,6 +311,7 @@ export const TimelineClipCell = memo(function TimelineClipCell({
       onPointerCancel={cancelGesture}
       onKeyDown={handleClipKeyDown}
       aria-label={`${clip.name} ${clip.placement.duration.toFixed(1)}s · ${clip.text !== null ? t`已生成` : material.state === 'recorded' ? t`已录制` : material.state === 'stale' ? t`需要重录` : t`未录制`}`}
+      aria-pressed={selected}
       data-timeline-clip-id={clip.id}
       data-clip-material-state={material.state}
       data-source-in={visualClip.placement.source_in}
@@ -311,6 +325,8 @@ export const TimelineClipCell = memo(function TimelineClipCell({
         visualLeft={visualLeft}
         visualWidth={visualWidth}
         kind={kind}
+        bodyTop={labelBand && !filmstrip && kind !== 'audio' ? CLIP_LABEL_BAND_PX : 0}
+        statusLabel={clip.capture_intent ? cameraStyleLabel(clip.capture_intent.camera_style) : material.state === 'stale' ? t`需要重录` : t`未录制`}
         streamAssetId={material.streamAssetId}
         displaySettings={displaySettings}
         change={change}
@@ -333,6 +349,8 @@ export const TimelineClipCell = memo(function TimelineClipCell({
         onDragAutoScroll={onDragAutoScroll}
         onReplace={onReplace}
       />
+      {selected && clip.capture_intent?.camera_style === 'free' &&
+        <CameraMarkers id={clip.id} scale={scale} />}
       {change === null ? null : <TimelineClipChangeOverlay change={change} clip={visualClip} scale={scale} />}
       {kind === 'video' ? (
         <TimelineTransitionControls
@@ -379,22 +397,34 @@ export const TimelineClipCell = memo(function TimelineClipCell({
         interactive={selected && primary && !readOnly}
         onCommit={(replacement) => onReplace(replacement, 'speed_remap')}
       />
-      {displaySettings.names && stripLabel !== null ? <span className={cn(
-        'absolute inset-x-0 bottom-0 h-[18px] truncate px-1 py-px text-xs transition-colors',
-        selected
-          ? 'bg-accent font-medium text-on-accent'
-          : material.state === 'stale'
-            ? 'bg-warn-surface text-warn-text'
-            : kind === 'video'
-              ? material.streamAssetId !== null
-                ? 'bg-accent-200/95 font-medium text-accent-900'
-                : 'bg-neutral-200/95 text-neutral-700'
-              : material.streamAssetId !== null
-                ? 'bg-ok-surface/95 text-ok-text'
-                : 'bg-neutral-100/95 text-neutral-700',
-      )}>{stripLabel}</span> : null}
+      {labelBand ? <span
+        className={cn(
+          'pointer-events-none absolute z-10 truncate text-xs transition-colors',
+          filmstrip
+            ? 'inset-x-0 top-0 border-b px-1.5 font-medium leading-[17px]'
+            : kind === 'audio'
+              ? 'left-1 top-1 max-w-[calc(100%-8px)] rounded-sm border px-1.5 font-medium leading-4'
+              : compactPlanned
+              ? 'inset-0 grid place-items-center px-0.5'
+              : 'inset-x-0 top-0 border-b px-1 leading-[17px]',
+          selected
+            ? 'border-accent bg-accent font-medium text-on-accent'
+            : material.state === 'stale' && clip.capture_intent === null
+              ? 'border-warn-border bg-warn-surface text-warn-text'
+              : filmstrip
+                ? 'border-media-divider bg-media/95 text-on-media'
+                : kind === 'audio'
+                  ? material.streamAssetId !== null ? 'border-ok-border bg-ok-surface/95 text-ok-text' : 'border-neutral-300 bg-neutral-200 text-neutral-700'
+                  : solidVisual
+                    ? 'border-accent-300 bg-accent-200 font-medium text-accent-900'
+                    : 'border-accent-200 bg-accent-200/60 text-accent-800',
+        )}
+        style={kind === 'audio' || compactPlanned ? undefined : { height: CLIP_LABEL_BAND_PX }}
+        data-timeline-clip-label
+      >{stripLabel}</span> : null}
       <TimelineClipTrimHandles
         clip={clip}
+        widthPx={visualWidth}
         primary={primary}
         readOnly={readOnly}
         editTool={editTool}
@@ -411,6 +441,7 @@ export const TimelineClipCell = memo(function TimelineClipCell({
         onReplace={onReplace}
       />
     </button>
+    </>
   );
 }, (previous, next) => previous.clip === next.clip
   && previous.kind === next.kind
@@ -426,6 +457,8 @@ export const TimelineClipCell = memo(function TimelineClipCell({
   && previous.outOfSyncFrames === next.outOfSyncFrames
   && previous.editTool === next.editTool
   && previous.storyTrack === next.storyTrack
+  && previous.storyClips === next.storyClips
+  && previous.selectedClipIds === next.selectedClipIds
   && previous.canSlide === next.canSlide
   && previous.scale.pixelsPerSecond === next.scale.pixelsPerSecond
   && previous.fps === next.fps
@@ -438,3 +471,12 @@ export const TimelineClipCell = memo(function TimelineClipCell({
   && previous.change === next.change
   && previous.snapPoints === next.snapPoints
   && previous.snapThresholdSeconds === next.snapThresholdSeconds);
+
+function CameraMarkers({ id, scale }: { id: string; scale: TimeScale }) {
+  const editor = useCameraEditor(id);
+  return editor?.visible.map(key => (
+    <span key={key.tick} aria-hidden="true" data-camera-key={key.tick}
+      className="pointer-events-none absolute bottom-1 z-10 size-2 -translate-x-1/2 rotate-45 border border-current bg-surface"
+      style={{ left: Math.max(5, timeToPx(scale, editor.local(key.tick))) }} />
+  ));
+}

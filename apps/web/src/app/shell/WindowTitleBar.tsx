@@ -145,6 +145,11 @@ export interface WindowTitleBarProps {
    */
   adapter?: DesktopWindowAdapter | null | undefined;
   className?: string | undefined;
+  /**
+   * Focused routes replace the mode menu, breadcrumb and search with their own
+   * single studio row. The callback receives the slot element they portal into.
+   */
+  studioSlot?: ((element: HTMLDivElement | null) => void) | undefined;
 }
 
 /* Windows caption controls use a system-width backplate rather than the
@@ -175,6 +180,7 @@ export function WindowTitleBar({
   navCollapsed,
   adapter,
   className,
+  studioSlot,
 }: WindowTitleBarProps) {
   const storedMode = useShellStore((state) => state.mode);
   const storedNavCollapsed = useShellStore((state) => state.navCollapsed);
@@ -270,12 +276,16 @@ export function WindowTitleBar({
       onPointerDown={onPointerDown}
       onDoubleClick={onDoubleClick}
       className={cn(
-        'grid flex-none grid-cols-[minmax(0,1fr)_minmax(0,var(--w-inspector))_minmax(max-content,1fr)] items-stretch',
+        studioSlot === undefined
+          ? 'grid flex-none grid-cols-[minmax(0,1fr)_minmax(0,var(--w-inspector))_minmax(max-content,1fr)] items-stretch'
+          : 'flex flex-none items-stretch',
         'border-b border-divider bg-surface-chrome',
         'h-[var(--h-titlebar)]',
         className,
       )}
     >
+      {studioSlot === undefined ? (
+        <>
       <div className="flex min-w-0 items-stretch">
         <div
           data-titlebar-mode={currentMode}
@@ -314,6 +324,31 @@ export function WindowTitleBar({
         </span>
         <Kbd className="hidden tracking-wide md:inline-flex">CTRL K</Kbd>
       </Button>
+        </>
+      ) : (
+        <>
+          <div ref={studioSlot} data-studio-titlebar-slot className="flex min-w-0 flex-1 items-stretch" />
+          {/* The studio keeps global commands and mode switching as compact right controls. */}
+          <div className="flex flex-none items-center pr-1">
+            <Button
+              variant="ghost"
+              size="sm"
+              icon
+              data-window-no-drag
+              data-titlebar-command
+              aria-label={t`跳转、搜索比赛或作品`}
+              title={t`跳转、搜索比赛或作品`}
+              onClick={onOpenCommandPalette}
+              className="text-neutral-600 hover:not-disabled:text-text"
+            >
+              <Search size={15} strokeWidth={1.5} aria-hidden="true" />
+            </Button>
+          </div>
+          <div data-titlebar-mode={currentMode} className="flex w-[var(--w-nav-collapsed)] flex-none items-stretch border-x border-divider">
+            <WorkspaceModeMenu mode={currentMode} collapsed showBrand={false} onModeChange={onModeChange} />
+          </div>
+        </>
+      )}
 
       <div className="flex min-w-0 items-stretch justify-end">
         {onOpenActivity === undefined ? null : (() => {

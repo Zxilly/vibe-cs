@@ -121,7 +121,7 @@ function TimelineTransitionItem({ clip, channel, edge, scale, fps, readOnly, sel
   const visible = persistedTransition !== null || active || (selected && !readOnly);
   if (!visible) return null;
   const width = persistedTransition === null && !active
-    ? 7
+    ? 10
     : Math.max(7, timeToPx(scale, visualDuration));
   const label = channel === 'video'
     ? edge === 'in' ? t`视频入场转场` : t`视频出场转场`
@@ -142,9 +142,9 @@ function TimelineTransitionItem({ clip, channel, edge, scale, fps, readOnly, sel
       data-transition-duration={visualDuration}
       className={cn(
         'absolute top-0 z-40 touch-none overflow-hidden border border-accent-500 bg-accent-100/85 text-xs text-accent-700 outline-none focus-visible:ring-2 focus-visible:ring-accent-600',
-        channel === 'video' ? 'h-6' : 'h-4',
+        kind === null && !active ? 'h-2.5 opacity-0 group-hover/timeline-clip:opacity-100 focus-visible:opacity-100' : channel === 'video' ? 'h-6' : 'h-4',
         edge === 'in' ? 'left-0 rounded-r-sm' : 'right-0 rounded-l-sm',
-        kind === null && 'border-dashed bg-transparent',
+        kind === null && 'rounded-sm bg-accent-200',
         !selected && !active && 'opacity-75',
         transitionSelected && 'ring-2 ring-inset ring-accent-700',
         readOnly ? 'pointer-events-none' : 'cursor-ew-resize',

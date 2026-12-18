@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use vibe_cs_domain::{
     CaptureIntent, HlaeCameraStyle, ProjectEditOperation, ProjectPatch, ProjectPatchScope,
-    RecordingPresentation, RecordingVoicePolicy, TimelineClip, TimelineClipMaterial,
-    TimelineClipTransitions, TimelinePlacement, Transform,
+    RecordingDefaults, RecordingPresentation, RecordingVoicePolicy, TimelineClip,
+    TimelineClipMaterial, TimelineClipTransitions, TimelinePlacement, Transform,
 };
 
 use super::cinematic::canonical_highlight_id;
@@ -240,12 +240,13 @@ pub(super) fn story_take_candidates(
 pub(super) fn reuse_compatible_story_take(
     mut clip: TimelineClip,
     candidates: &mut HashMap<String, Vec<TimelineClip>>,
+    recording_defaults: &RecordingDefaults,
 ) -> Result<TimelineClip, String> {
     let fingerprint = clip
         .capture_intent
         .as_ref()
         .ok_or_else(|| "Story clip is missing its Capture Intent".to_owned())?
-        .fingerprint()
+        .fingerprint(recording_defaults)
         .map_err(|error| format!("unable to fingerprint Story clip: {error}"))?;
     let Some(available) = candidates.get_mut(&fingerprint) else {
         return Ok(clip);
@@ -255,7 +256,7 @@ pub(super) fn reuse_compatible_story_take(
         let mut proposed = clip.clone();
         proposed.material = existing.material.clone();
         if proposed
-            .materialization_state()
+            .materialization_state(recording_defaults)
             .map_err(|error| format!("unable to check Story Take coverage: {error}"))?
             == vibe_cs_domain::TimelineClipMaterializationState::Recorded
         {
@@ -296,8 +297,13 @@ pub(super) fn reuse_compatible_story_take(
             }
         }
     }
-    clip.with_recorded_take(take_id, asset_id, media_duration_seconds)
-        .map_err(|error| format!("unable to reuse compatible Story Take: {error}"))
+    clip.with_recorded_take(
+        take_id,
+        asset_id,
+        media_duration_seconds,
+        recording_defaults,
+    )
+    .map_err(|error| format!("unable to reuse compatible Story Take: {error}"))
 }
 
 pub(super) async fn apply_agent_patch(

@@ -2,7 +2,9 @@ use std::collections::HashMap;
 
 use serde_json::json;
 use uuid::Uuid;
-use vibe_cs_domain::{HlaeCameraStyle, RecordingVoicePolicy, TimelineClipMaterial};
+use vibe_cs_domain::{
+    HlaeCameraStyle, RecordingDefaults, RecordingVoicePolicy, TimelineClipMaterial,
+};
 
 use super::story_input;
 use crate::agent::{
@@ -189,9 +191,10 @@ fn agent_story_clip_rejects_a_camera_style_that_does_not_match_its_intent() {
 
 #[test]
 fn whole_story_replan_reuses_a_covering_take_once_without_changing_target_timing() {
+    let defaults = RecordingDefaults::default();
     let mut recorded = story_input()
         .into_timeline_clip(0.0)
-        .with_recorded_take(Uuid::from_u128(20), Uuid::from_u128(21), 20.0)
+        .with_recorded_take(Uuid::from_u128(20), Uuid::from_u128(21), 20.0, &defaults)
         .expect("recorded Story Take");
     recorded.id = Uuid::from_u128(22);
     recorded.placement.volume = 0.5;
@@ -200,13 +203,16 @@ fn whole_story_replan_reuses_a_covering_take_once_without_changing_target_timing
         .capture_intent
         .as_ref()
         .expect("Capture Intent")
-        .fingerprint()
+        .fingerprint(&defaults)
         .expect("fingerprint");
     let mut candidates = HashMap::from([(fingerprint, vec![recorded.clone()])]);
 
-    let reused =
-        reuse_compatible_story_take(story_input().into_timeline_clip(30.0), &mut candidates)
-            .expect("compatible Take");
+    let reused = reuse_compatible_story_take(
+        story_input().into_timeline_clip(30.0),
+        &mut candidates,
+        &defaults,
+    )
+    .expect("compatible Take");
 
     assert_eq!(reused.id, recorded.id);
     assert!((reused.placement.start - 30.0).abs() < f64::EPSILON);
@@ -215,55 +221,148 @@ fn whole_story_replan_reuses_a_covering_take_once_without_changing_target_timing
     assert!((reused.placement.volume - 0.5).abs() < f64::EPSILON);
     assert_eq!(reused.metadata["review"], "keep");
     assert_eq!(
-        reused.materialization_state().expect("material state"),
+        reused
+            .materialization_state(&defaults)
+            .expect("material state"),
         vibe_cs_domain::TimelineClipMaterializationState::Recorded
     );
 
-    let duplicate =
-        reuse_compatible_story_take(story_input().into_timeline_clip(42.0), &mut candidates)
-            .expect("duplicate Story clip");
+    let duplicate = reuse_compatible_story_take(
+        story_input().into_timeline_clip(42.0),
+        &mut candidates,
+        &defaults,
+    )
+    .expect("duplicate Story clip");
     assert!(matches!(duplicate.material, TimelineClipMaterial::Planned));
     assert_ne!(duplicate.id, recorded.id);
 }
 
 #[test]
 fn story_take_reuse_skips_short_candidates_and_preserves_them_for_shorter_placements() {
+    let defaults = RecordingDefaults::default();
     let target = story_input().into_timeline_clip(30.0);
     let short = story_input()
         .into_timeline_clip(0.0)
-        .with_recorded_take(Uuid::from_u128(30), Uuid::from_u128(31), 6.0)
+        .with_recorded_take(Uuid::from_u128(30), Uuid::from_u128(31), 6.0, &defaults)
         .unwrap();
     let long = story_input()
         .into_timeline_clip(0.0)
-        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 20.0)
+        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 20.0, &defaults)
         .unwrap();
     let fingerprint = target
         .capture_intent
         .as_ref()
         .unwrap()
-        .fingerprint()
+        .fingerprint(&defaults)
         .unwrap();
     let mut candidates = HashMap::from([(fingerprint.clone(), vec![short.clone()])]);
-    let planned = reuse_compatible_story_take(target.clone(), &mut candidates).unwrap();
+    let planned = reuse_compatible_story_take(target.clone(), &mut candidates, &defaults).unwrap();
     assert_eq!(planned, target);
     candidates
         .get_mut(&fingerprint)
         .unwrap()
         .insert(0, long.clone());
-    let reused = reuse_compatible_story_take(target.clone(), &mut candidates).unwrap();
+    let reused = reuse_compatible_story_take(target.clone(), &mut candidates, &defaults).unwrap();
     assert_eq!(reused.id, long.id);
     assert_eq!(reused.placement, target.placement);
     assert_eq!(
-        reused.materialization_state().unwrap(),
+        reused.materialization_state(&defaults).unwrap(),
         vibe_cs_domain::TimelineClipMaterializationState::Recorded
     );
     let mut shorter = story_input();
     shorter.duration_seconds = 4.0;
     let reused_short =
-        reuse_compatible_story_take(shorter.into_timeline_clip(42.0), &mut candidates).unwrap();
+        reuse_compatible_story_take(shorter.into_timeline_clip(42.0), &mut candidates, &defaults)
+            .unwrap();
     assert_eq!(reused_short.id, short.id);
     assert_eq!(
-        reused_short.materialization_state().unwrap(),
+        reused_short.materialization_state(&defaults).unwrap(),
+        vibe_cs_domain::TimelineClipMaterializationState::Recorded
+    );
+}
+
+#[test]
+fn story_take_reuse_respects_global_recording_defaults() {
+    let base = RecordingDefaults::default();
+    let recorded = story_input()
+        .into_timeline_clip(0.0)
+        .with_recorded_take(Uuid::from_u128(50), Uuid::from_u128(51), 20.0, &base)
+        .expect("recorded Story Take");
+    let fingerprint = recorded
+        .capture_intent
+        .as_ref()
+        .expect("Capture Intent")
+        .fingerprint(&base)
+        .expect("fingerprint");
+    let mut candidates = HashMap::from([(fingerprint, vec![recorded.clone()])]);
+
+    let mut changed_fps = base.clone();
+    changed_fps.fps = base.fps.saturating_add(60);
+    let invalidated = reuse_compatible_story_take(
+        story_input().into_timeline_clip(10.0),
+        &mut candidates,
+        &changed_fps,
+    )
+    .expect("fps change invalidates reuse");
+    assert!(matches!(
+        invalidated.material,
+        TimelineClipMaterial::Planned
+    ));
+    assert_ne!(invalidated.id, recorded.id);
+
+    let mut changed_hud = base.clone();
+    changed_hud.show_hud = !base.show_hud;
+    let hud_invalidated = reuse_compatible_story_take(
+        story_input().into_timeline_clip(10.0),
+        &mut candidates,
+        &changed_hud,
+    )
+    .expect("global hud change invalidates inherited presentation reuse");
+    assert!(matches!(
+        hud_invalidated.material,
+        TimelineClipMaterial::Planned
+    ));
+
+    let mut explicit_input = story_input();
+    explicit_input.presentation = Some(StoryPresentationInput {
+        camera_fov: 90.0,
+        viewmodel_fov: 68.0,
+        flash_alpha: 128,
+        show_hud: false,
+        show_radar: false,
+        voice: RecordingVoicePolicy::Muted,
+    });
+    let explicit_recorded = explicit_input
+        .into_timeline_clip(0.0)
+        .with_recorded_take(Uuid::from_u128(60), Uuid::from_u128(61), 20.0, &base)
+        .expect("explicit recorded Story Take");
+    let explicit_fp = explicit_recorded
+        .capture_intent
+        .as_ref()
+        .expect("Capture Intent")
+        .fingerprint(&base)
+        .expect("explicit fingerprint");
+    let mut explicit_candidates = HashMap::from([(explicit_fp, vec![explicit_recorded.clone()])]);
+    let mut explicit_replan = story_input();
+    explicit_replan.presentation = Some(StoryPresentationInput {
+        camera_fov: 90.0,
+        viewmodel_fov: 68.0,
+        flash_alpha: 128,
+        show_hud: false,
+        show_radar: false,
+        voice: RecordingVoicePolicy::Muted,
+    });
+    let explicit_reused = reuse_compatible_story_take(
+        explicit_replan.into_timeline_clip(10.0),
+        &mut explicit_candidates,
+        &changed_hud,
+    )
+    .expect("explicit presentation overrides global hud change");
+    assert_eq!(explicit_reused.id, explicit_recorded.id);
+    assert_eq!(
+        explicit_reused
+            .materialization_state(&changed_hud)
+            .expect("material state"),
         vibe_cs_domain::TimelineClipMaterializationState::Recorded
     );
 }

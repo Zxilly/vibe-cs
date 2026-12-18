@@ -1,7 +1,7 @@
 use chrono::Utc;
 use serde_json::{Value, json};
 use uuid::Uuid;
-use vibe_cs_domain::{ProjectEditOperation, TimelineClipMaterial};
+use vibe_cs_domain::{ProjectEditOperation, RecordingDefaults, TimelineClipMaterial};
 
 use super::project;
 use crate::agent_context::{
@@ -161,7 +161,13 @@ fn transition_reference_deserializes_and_applies_to_a_recorded_clip() {
         .apply_patch(patch, Uuid::new_v4(), Utc::now())
         .expect("valid transition patch");
     assert_eq!(project.document.tracks[0].clips[0], clip);
-    assert_eq!(project.unresolved_delivery_clips().unwrap().len(), 0);
+    assert_eq!(
+        project
+            .unresolved_delivery_clips(&RecordingDefaults::default())
+            .unwrap()
+            .len(),
+        0
+    );
 }
 
 #[test]
@@ -214,7 +220,7 @@ fn generated_text_references_apply_as_real_patches_without_changing_existing_tra
         assert!(inserted.clips[0].text.is_some());
         assert_eq!(
             project
-                .unresolved_delivery_clips()
+                .unresolved_delivery_clips(&RecordingDefaults::default())
                 .expect("delivery gate")
                 .len(),
             0

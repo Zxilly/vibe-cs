@@ -228,6 +228,14 @@ impl AgentToolHost for DesktopAgentToolHost {
                 input.base_revision, project.revision
             ));
         }
+        let recording_defaults = self
+            .bridge
+            .storage
+            .get_config()
+            .await
+            .map_err(|error| format!("unable to read Recording Defaults: {error}"))?
+            .unwrap_or_default()
+            .recording;
         let mut compatible_takes = story_take_candidates(&project);
         let mut timeline_start = 0.0;
         let mut clips = Vec::with_capacity(input.clips.len());
@@ -237,6 +245,7 @@ impl AgentToolHost for DesktopAgentToolHost {
             let timeline_clip = reuse_compatible_story_take(
                 clip.into_timeline_clip(timeline_start),
                 &mut compatible_takes,
+                &recording_defaults,
             )?;
             if let Some(preview) = camera_preview {
                 camera_diagnostics.push(json!({

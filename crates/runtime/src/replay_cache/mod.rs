@@ -90,6 +90,34 @@ impl ReplayCache {
             .await?
             .frames)
     }
+
+    pub(crate) async fn try_read_cached_frames(
+        &self,
+        demo: &DemoRecord,
+        analysis: &MatchAnalysis,
+        start: u64,
+        end: u64,
+    ) -> Result<Option<Vec<vibe_cs_domain::ReplayFrame>>, DomainError> {
+        if end < start {
+            return Err(DomainError::InvalidInput(
+                "invalid replay interval".to_owned(),
+            ));
+        }
+        let Some(identity) = CacheIdentity::for_demo(demo, analysis)? else {
+            return Ok(None);
+        };
+        let lookup = self
+            .lock_disk()
+            .await
+            .run("read", move |dir| {
+                read_cached(dir, identity, Some((start, end)))
+            })
+            .await?;
+        match lookup {
+            Lookup::Hit(payload) => Ok(Some(payload.frames)),
+            Lookup::Miss { .. } => Ok(None),
+        }
+    }
 }
 
 impl LockedDisk {

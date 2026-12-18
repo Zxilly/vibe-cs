@@ -7860,6 +7860,7 @@ dependencies = [
  "lz4_flex",
  "notify",
  "parry3d",
+ "png",
  "rmp-serde",
  "rusqlite",
  "same-file",

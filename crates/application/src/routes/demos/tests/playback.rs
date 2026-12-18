@@ -466,3 +466,118 @@ async fn cancelled_stop_after_runtime_completion_reconciles_to_idle() {
     .await
     .expect("an idempotent runtime stop must complete API reconciliation");
 }
+
+#[derive(Debug)]
+struct StubThumbnailPreview {
+    png: Vec<u8>,
+    etag: String,
+}
+
+#[async_trait]
+impl crate::CameraPreviewPort for StubThumbnailPreview {
+    async fn preview(
+        &self,
+        _request: vibe_cs_domain::RecordingRequest,
+    ) -> Result<crate::CameraPreview, vibe_cs_domain::DomainError> {
+        Err(vibe_cs_domain::DomainError::DependencyUnavailable(
+            "stub".to_owned(),
+        ))
+    }
+
+    async fn preview_thumbnail(
+        &self,
+        _request: crate::DemoPreviewThumbnailRequest,
+    ) -> Result<crate::DemoPreviewThumbnail, vibe_cs_domain::DomainError> {
+        Ok(crate::DemoPreviewThumbnail {
+            png: self.png.clone(),
+            etag: self.etag.clone(),
+            cached: false,
+        })
+    }
+}
+
+#[tokio::test]
+async fn preview_thumbnail_route_serves_png_honors_etag_and_validates_query() {
+    use axum::{
+        body::{Body, to_bytes},
+        http::{Request, header},
+    };
+    use tower::ServiceExt;
+
+    let directory = tempfile::tempdir().expect("temporary directory");
+    let storage = vibe_cs_storage::Storage::open_in_memory()
+        .await
+        .expect("storage");
+    let png = b"\x89PNG\r\n\x1a\nfixture-frame".to_vec();
+    let state = AppState::new(storage, directory.path().join("data")).with_camera_preview(
+        Arc::new(StubThumbnailPreview {
+            png: png.clone(),
+            etag: "\"demo-thumb-1\"".to_owned(),
+        }),
+    );
+    let app = super::super::router().with_state(state);
+    let demo_id = Uuid::new_v4();
+
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/demos/{demo_id}/preview-thumbnail?tick=1024&player_id=p1&camera_style=free&camera_fingerprint=k1&width=192&height=108"
+                ))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("thumbnail response");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "image/png");
+    assert_eq!(response.headers()[header::ETAG], "\"demo-thumb-1\"");
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    assert_eq!(
+        to_bytes(response.into_body(), 1024).await.expect("body"),
+        png
+    );
+
+    let not_modified = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/demos/{demo_id}/preview-thumbnail?tick=1024&width=192&height=108"
+                ))
+                .header(header::IF_NONE_MATCH, "\"demo-thumb-1\"")
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("304 response");
+    assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+
+    let bad_bounds = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/demos/{demo_id}/preview-thumbnail?tick=1024&width=16&height=108"
+                ))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("bad bounds response");
+    assert_eq!(bad_bounds.status(), StatusCode::BAD_REQUEST);
+
+    let bad_style = app
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/demos/{demo_id}/preview-thumbnail?tick=1024&camera_style=../bad"
+                ))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await
+        .expect("bad style response");
+    assert_eq!(bad_style.status(), StatusCode::BAD_REQUEST);
+}

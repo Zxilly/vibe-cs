@@ -140,7 +140,7 @@ describe('unified project workspace — multicam, assets and fit to fill', () =>
     expect(screen.getAllByRole('img', { name: 'Through Edit 00:05.000' })).toHaveLength(2);
     expect(screen.getAllByRole('img', { name: '重复帧 B' })).toHaveLength(1);
     expect(screen.getAllByRole('img', { name: '重复帧 C' })).toHaveLength(1);
-    expect(clipA.querySelector('img')).toBeTruthy();
+    expect(clipA.querySelector('canvas[data-filmstrip-canvas]')).toBeTruthy();
     expect(screen.getByRole('button', { name: '关键帧 00:01.000 1 个属性' })).toBeTruthy();
 
     const toggle = (name: string) => {
@@ -152,7 +152,7 @@ describe('unified project workspace — multicam, assets and fit to fill', () =>
     toggle('关键帧');
     toggle('重复帧标记');
     toggle('Through Edit 标记');
-    expect(clipA.querySelector('img')).toBeNull();
+    expect(clipA.querySelector('canvas[data-filmstrip-canvas]')).toBeNull();
     expect(clipA.querySelector('.bottom-0')).toBeNull();
     expect(screen.queryByRole('button', { name: '关键帧 00:01.000 1 个属性' })).toBeNull();
     expect(screen.queryByRole('img', { name: '重复帧 B' })).toBeNull();

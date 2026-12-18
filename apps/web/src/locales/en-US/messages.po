@@ -351,7 +351,7 @@ msgstr "{0} trend, {1} matches, from {2} to {3}, average {4}"
 
 #. placeholder {0}: property === 'volume' ? 'Volume' : 'Pan'
 #. placeholder {1}: formatMillisecondTimecode(keyframe.time)
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:217
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:241
 msgid "{0} 轨道关键帧 {1}"
 msgstr "{0} Track Keyframe {1}"
 
@@ -842,6 +842,10 @@ msgstr "D"
 #: src/pages/shared/library/AddWatchDirectoryDialog.tsx:119
 msgid "D:\\CS2\\demos\\"
 msgstr "D:\\CS2\\demos\\"
+
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:106
+msgid "Demo 事件预览波形"
+msgstr "Demo event preview waveform"
 
 #: src/pages/shared/library/LibraryInspector.tsx:229
 msgid "Demo 文件缺失，无法分析"
@@ -2633,7 +2637,7 @@ msgid "切换行/列队伍"
 msgstr "Swap row/column teams"
 
 #. placeholder {0}: property === 'volume' ? 'Volume' : 'Pan'
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:120
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:144
 msgid "切换轨道自动化属性，当前 {0}"
 msgstr "Toggle track automation property, currently {0}"
 
@@ -2768,7 +2772,7 @@ msgstr "Delete Selected Clips and Close Gap"
 msgid "删除播放头的 {label} 关键帧"
 msgstr "Delete {label} keyframe at playhead"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:131
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:155
 msgid "删除播放头的轨道关键帧"
 msgstr "Delete track keyframes at playhead"
 
@@ -2819,7 +2823,7 @@ msgstr "Delete track"
 msgid "删除轨道「{0}」？"
 msgstr "Delete track “{0}”?"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:137
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:161
 msgid "删除轨道关键帧"
 msgstr "Delete Track Keyframes"
 
@@ -3418,7 +3422,7 @@ msgstr "Move following clips {0}"
 msgid "向前选择轨道工具 (A)"
 msgstr "Track Select Forward Tool (A)"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:128
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:152
 msgid "向右调整声像"
 msgstr "Pan Right"
 
@@ -3426,7 +3430,7 @@ msgstr "Pan Right"
 msgid "向后选择轨道工具 (Shift+A)"
 msgstr "Track Select Backward Tool (Shift+A)"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:124
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:148
 msgid "向左调整声像"
 msgstr "Pan Left"
 
@@ -3766,7 +3770,7 @@ msgstr "Add text at playhead"
 msgid "在播放头添加标记"
 msgstr "Add marker at playhead"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:131
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:155
 msgid "在播放头添加轨道关键帧"
 msgstr "Add track keyframe at playhead"
 
@@ -4466,7 +4470,7 @@ msgstr "Peak {0} {1}%"
 msgid "嵌入源时间码"
 msgstr "Embed Source Timecode"
 
-#: src/domain/editing/timeline/TimelineClipCellMedia.tsx:152
+#: src/domain/editing/timeline/TimelineClipCellMedia.tsx:163
 msgid "嵌套序列"
 msgstr "Nested Sequence"
 
@@ -4657,8 +4661,8 @@ msgstr "Rendering In-to-Out preview"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:552
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:64
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
-#: src/domain/editing/timeline/TimelineClipCell.tsx:328
-#: src/domain/editing/timeline/TimelineClipCell.tsx:335
+#: src/domain/editing/timeline/TimelineClipCell.tsx:331
+#: src/domain/editing/timeline/TimelineClipCell.tsx:338
 msgid "已录制"
 msgstr "Recorded"
 
@@ -4752,7 +4756,7 @@ msgstr "Timeline Preview Rendered"
 msgid "已渲染预览"
 msgstr "Rendered preview"
 
-#: src/domain/editing/timeline/TimelineClipCell.tsx:328
+#: src/domain/editing/timeline/TimelineClipCell.tsx:331
 msgid "已生成"
 msgstr "Generated"
 
@@ -5159,7 +5163,7 @@ msgstr "Focused: {0}"
 msgid "当前轨道或项目为只读"
 msgstr "Current track or project is read-only"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:127
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:151
 msgid "当前轨道自动化值 {label}"
 msgstr "Current track automation value {label}"
 
@@ -5974,7 +5978,7 @@ msgstr "Extract In/Out Range"
 msgid "提示"
 msgstr "Info"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:128
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:152
 msgid "提高轨道音量"
 msgstr "Increase Track Volume"
 
@@ -6748,11 +6752,11 @@ msgstr "Show {0}"
 msgid "显示 Agent 读取了哪些证据"
 msgstr "Show which evidence the Agent read"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:114
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:138
 msgid "显示 Pan 轨道自动化"
 msgstr "Show Pan track automation"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:114
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:138
 msgid "显示 Volume 轨道自动化"
 msgstr "Show Volume track automation"
 
@@ -6970,9 +6974,9 @@ msgstr "No team"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:551
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:307
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
-#: src/domain/editing/timeline/TimelineClipCell.tsx:328
-#: src/domain/editing/timeline/TimelineClipCell.tsx:335
-#: src/domain/editing/timeline/TimelineClipCell.tsx:344
+#: src/domain/editing/timeline/TimelineClipCell.tsx:331
+#: src/domain/editing/timeline/TimelineClipCell.tsx:338
+#: src/domain/editing/timeline/TimelineClipCell.tsx:347
 msgid "未录制"
 msgstr "Unrecorded"
 
@@ -7082,7 +7086,7 @@ msgid "本页没有可选项目"
 msgstr "No selectable items on this page"
 
 #. placeholder {0}: marker.tick
-#: src/domain/editing/timeline/TimelineClipCell.tsx:562
+#: src/domain/editing/timeline/TimelineClipCell.tsx:565
 msgid "机位关键帧 Tick {0}"
 msgstr "Camera keyframe Tick {0}"
 
@@ -8457,7 +8461,7 @@ msgstr "Add folder"
 msgid "添加视频轨道"
 msgstr "Add Video Track"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:137
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:161
 msgid "添加轨道关键帧"
 msgstr "Add Track Keyframe"
 
@@ -10602,7 +10606,7 @@ msgid "跳转到出点"
 msgstr "Go to Out"
 
 #. placeholder {0}: marker.tick
-#: src/domain/editing/timeline/TimelineClipCell.tsx:563
+#: src/domain/editing/timeline/TimelineClipCell.tsx:566
 msgid "跳转到机位关键帧 Tick {0}"
 msgstr "Jump to camera keyframe Tick {0}"
 
@@ -11864,7 +11868,7 @@ msgstr "Stage {index}/{count} {label}"
 msgid "阶段日志"
 msgstr "Stage log"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:124
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:148
 msgid "降低轨道音量"
 msgstr "Lower track volume"
 
@@ -11942,9 +11946,9 @@ msgstr "Setup required"
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:61
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:306
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:309
-#: src/domain/editing/timeline/TimelineClipCell.tsx:328
-#: src/domain/editing/timeline/TimelineClipCell.tsx:335
-#: src/domain/editing/timeline/TimelineClipCell.tsx:344
+#: src/domain/editing/timeline/TimelineClipCell.tsx:331
+#: src/domain/editing/timeline/TimelineClipCell.tsx:338
+#: src/domain/editing/timeline/TimelineClipCell.tsx:347
 msgid "需要重录"
 msgstr "Re-record needed"
 
@@ -12019,7 +12023,7 @@ msgstr "Audio Fade Out"
 #: src/domain/editing/timeline/TimelineAdvancedMenus.tsx:380
 #: src/domain/editing/timeline/TimelineToolbar.tsx:276
 #: src/domain/editing/timeline/TimelineToolbar.tsx:277
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:83
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:106
 msgid "音频波形"
 msgstr "Audio Waveform"
 

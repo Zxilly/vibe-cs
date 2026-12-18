@@ -1,8 +1,12 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use async_trait::async_trait;
 use vibe_cs_application::{
     AnalysisPort, CameraPlan, CameraPreview, CameraPreviewPort, CameraReplaySource,
+    DemoPreviewThumbnail, DemoPreviewThumbnailRequest,
 };
 use vibe_cs_domain::{DomainError, HlaeCameraStyle, RecordingRequest};
 use vibe_cs_storage::Storage;
@@ -10,6 +14,7 @@ use vibe_cs_storage::Storage;
 use crate::{
     RuntimeSourceAssetPort,
     camera_planning::{CameraScene, plan_camera_scene},
+    preview_thumbnails::DemoPreviewThumbnailService,
 };
 
 #[derive(Debug)]
@@ -17,6 +22,7 @@ pub struct RuntimeCameraPreviewPort {
     storage: Storage,
     analysis: Arc<dyn AnalysisPort>,
     source_assets: Arc<RuntimeSourceAssetPort>,
+    thumbnails: DemoPreviewThumbnailService,
 }
 
 impl RuntimeCameraPreviewPort {
@@ -25,11 +31,29 @@ impl RuntimeCameraPreviewPort {
         analysis: Arc<dyn AnalysisPort>,
         source_assets: Arc<RuntimeSourceAssetPort>,
     ) -> Self {
+        let thumbnails = DemoPreviewThumbnailService::new(
+            storage.clone(),
+            Arc::clone(&analysis),
+            source_assets.clone(),
+            None,
+        );
         Self {
             storage,
             analysis,
             source_assets,
+            thumbnails,
         }
+    }
+
+    #[must_use]
+    pub fn with_thumbnail_cache_dir(mut self, cache_dir: PathBuf) -> Self {
+        self.thumbnails = DemoPreviewThumbnailService::new(
+            self.storage.clone(),
+            Arc::clone(&self.analysis),
+            self.source_assets.clone(),
+            Some(cache_dir),
+        );
+        self
     }
 }
 
@@ -141,5 +165,12 @@ impl CameraPreviewPort for RuntimeCameraPreviewPort {
         };
         preview.plan = Some(plan_with_local_geometry(scene, Some(&self.source_assets)).await?);
         Ok(preview)
+    }
+
+    async fn preview_thumbnail(
+        &self,
+        request: DemoPreviewThumbnailRequest,
+    ) -> Result<DemoPreviewThumbnail, DomainError> {
+        self.thumbnails.render_thumbnail(request).await
     }
 }

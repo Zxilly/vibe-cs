@@ -3,11 +3,16 @@ import { Diamond } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
+import { useTimelineEvents } from '../../../data/match';
 import { useAssetWaveform, useRecordedClipWaveform } from '../../../data/mediaAssets';
 import { Tooltip } from '../../../design/feedback';
 import { Button, cn } from '../../../design/primitives';
 import { formatMillisecondTimecode, pxToTime, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
-import { drawTimelineWaveformCanvas, timelineWaveformSamples } from '../timelineWaveform';
+import {
+  demoEventWaveformSamples,
+  drawTimelineWaveformCanvas,
+  timelineWaveformSamples,
+} from '../timelineWaveform';
 import type { TimelineClip, TimelineTrack } from '../../../shared/desktop/dto';
 import type { TimelineClipChange } from '../timelineChangeProjection';
 import {
@@ -40,18 +45,35 @@ export function TimelineClipWaveform({ clip, change, widthPx }: {
 }) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const locator = resolveTimelineMaterial(clip.material).waveform;
+  const syntheticDemoId = locator === null ? clip.capture_intent?.demo_id ?? null : null;
+  const syntheticDemoIds = useMemo(
+    () => (syntheticDemoId === null ? [] : [syntheticDemoId]),
+    [syntheticDemoId],
+  );
   const asset = useAssetWaveform(locator?.kind === 'asset' ? locator.id : null, WAVEFORM_BUCKETS);
   const take = useRecordedClipWaveform(locator?.kind === 'take' ? locator.id : null, WAVEFORM_BUCKETS);
+  const { data: demoEventsById } = useTimelineEvents(syntheticDemoIds);
   const peaks = (locator?.kind === 'asset' ? asset : take).data?.waveform;
-  const samples = useMemo(() => timelineWaveformSamples(clip, peaks ?? [], widthPx), [clip, peaks, widthPx]);
+  const demoEvents = syntheticDemoId === null ? undefined : demoEventsById[syntheticDemoId];
+  const samples = useMemo(
+    () => (locator !== null
+      ? timelineWaveformSamples(clip, peaks ?? [], widthPx)
+      : demoEventWaveformSamples(clip, demoEvents, widthPx)),
+    [clip, demoEvents, locator, peaks, widthPx],
+  );
   const hasClippedPeak = useMemo(() => samples.some((sample) => sample.clipped), [samples]);
   const added = change?.kind === 'added';
+  const synthetic = locator === null && syntheticDemoId !== null;
 
   const paint = useCallback(() => {
     const canvas = canvasRef.current;
     if (canvas === null) return;
-    drawTimelineWaveformCanvas(canvas, samples, { widthPx, added });
-  }, [added, samples, widthPx]);
+    drawTimelineWaveformCanvas(canvas, samples, {
+      widthPx,
+      added,
+      variant: synthetic ? 'synthetic' : 'recorded',
+    });
+  }, [added, samples, synthetic, widthPx]);
 
   useEffect(() => {
     paint();
@@ -75,13 +97,15 @@ export function TimelineClipWaveform({ clip, change, widthPx }: {
     return () => observer.disconnect();
   }, [paint]);
 
-  if (locator === null) return null;
+  if (locator === null && !synthetic) return null;
+  if (synthetic && samples.length === 0) return null;
   return (
     <canvas
       ref={canvasRef}
       role="img"
-      aria-label={t`音频波形`}
+      aria-label={synthetic ? t`Demo 事件预览波形` : t`音频波形`}
       data-waveform-canvas=""
+      data-waveform-synthetic={synthetic ? 'true' : undefined}
       data-waveform-clipped={hasClippedPeak ? 'true' : undefined}
       className="pointer-events-none absolute inset-x-0 bottom-0.5 h-[calc(100%-6px)] w-full"
     />

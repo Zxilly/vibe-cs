@@ -406,6 +406,30 @@ export const analysisCommands = {
     }),
   getTimelineEvents: (id: string, signal?: AbortSignal) =>
     request<DemoTimelineEvents>(`/demos/${encodeURIComponent(id)}/timeline-events`, { signal }),
+  getDemoPreviewThumbnail: (
+    id: string,
+    params: {
+      tick: number;
+      player_id?: string | undefined;
+      camera_style?: string | undefined;
+      camera_fingerprint?: string | undefined;
+      width?: number | undefined;
+      height?: number | undefined;
+    },
+    signal?: AbortSignal,
+  ) =>
+    requestBinary(
+      `/demos/${encodeURIComponent(id)}/preview-thumbnail${queryString({
+        tick: Math.max(0, Math.round(params.tick)),
+        player_id: params.player_id,
+        camera_style: params.camera_style,
+        camera_fingerprint: params.camera_fingerprint,
+        width: params.width,
+        height: params.height,
+      })}`,
+      signal,
+      { timeoutMs: 15_000, maximumMebibytes: 4 },
+    ),
   getReplayBinary: (id: string, signal?: AbortSignal) =>
     requestBinary(`/demos/${encodeURIComponent(id)}/replay.bin`, signal, { timeoutMs: REPLAY_PREPARATION_TIMEOUT_MS }),
   mapGeometryCache: (signal?: AbortSignal) => request<MapGeometryCacheSummary>('/source-assets/map-geometry', { signal, timeoutMs: null }),

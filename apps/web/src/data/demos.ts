@@ -20,6 +20,7 @@
  * each mutation below says which of the two it picked and why.
  */
 
+import { useCallback } from 'react';
 import {
   skipToken,
   useMutation,
@@ -425,6 +426,45 @@ export function useExportDemoMetadata() {
     mutationFn: ({ format, query }: { format: DemoExportFormat; query: DemoQuery }) =>
       client.exportDemos(format, query),
   });
+}
+
+export interface DemoPreviewThumbnailRequestParams {
+  readonly demoId: string;
+  readonly tick: number;
+  readonly playerId?: string | undefined;
+  readonly cameraStyle?: string | undefined;
+  readonly cameraFingerprint?: string | undefined;
+  readonly width?: number | undefined;
+  readonly height?: number | undefined;
+}
+
+export type DemoPreviewThumbnailFetcher = (
+  params: DemoPreviewThumbnailRequestParams,
+  signal?: AbortSignal,
+) => Promise<ArrayBuffer>;
+
+/**
+ * Lazy, cancellable PNG fetcher for unrecorded Demo timeline filmstrip tiles.
+ * Returns `null` when the client stub does not implement preview thumbnails.
+ */
+export function useDemoPreviewThumbnailFetcher(): DemoPreviewThumbnailFetcher | null {
+  const client = useDesktopClient();
+  const fetcher = useCallback<DemoPreviewThumbnailFetcher>(
+    (params, signal) => client.getDemoPreviewThumbnail(
+      params.demoId,
+      {
+        tick: params.tick,
+        player_id: params.playerId,
+        camera_style: params.cameraStyle,
+        camera_fingerprint: params.cameraFingerprint,
+        width: params.width,
+        height: params.height,
+      },
+      signal,
+    ),
+    [client],
+  );
+  return typeof client.getDemoPreviewThumbnail === 'function' ? fetcher : null;
 }
 
 /* ── invalidation ────────────────────────────────────────────────────────── */

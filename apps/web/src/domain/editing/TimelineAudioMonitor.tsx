@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useRef } from 'react';
 
+import { useTimelineEvents } from '../../data/match';
 import { mediaAssetStreamPath } from '../../data/mediaAssets';
 import { useNativeShell } from '../../data/nativeShell';
-import type { Project, TimelineClip, TimelineTrack } from '../../shared/desktop/dto';
+import type { DemoTimelineEvents, Project, TimelineClip, TimelineTrack } from '../../shared/desktop/dto';
+import type { DemoAudioCue, DemoEventAudioEngine } from './demoEventAudio';
 import { evaluateClipKeyframeProperty } from './keyframeEditing';
 import {
   clipAudioFadeFactor,
@@ -59,9 +61,27 @@ export function TimelineAudioMonitor({
     const src = shell.mediaSrc(mediaAssetStreamPath(assetId));
     return src === null ? [] : [{ ...candidate, src }];
   });
+  const unrecordedDemoIds = useMemo(() => timelineUnrecordedDemoIds(project), [project]);
+  const { data: demoEvents } = useTimelineEvents(unrecordedDemoIds);
+
+  useDemoEventPreviewAudio({
+    project,
+    demoEvents,
+    enabled: unrecordedDemoIds.length > 0,
+    timelineTimeSeconds: timelineTime,
+    playing,
+    playbackRate,
+    masterGain,
+    masterMuted,
+  });
 
   return (
-    <div className="hidden" aria-hidden="true" data-audio-pool-size={media.length}>
+    <div
+      className="hidden"
+      aria-hidden="true"
+      data-audio-pool-size={media.length}
+      data-demo-event-audio-demos={unrecordedDemoIds.length}
+    >
       {media.map(({ track, clip, active, src }) => (
         <PooledTimelineAudio
           key={`${track.id}:${clip.id}`}
@@ -221,4 +241,131 @@ export function evaluateTimelineAudio(clip: TimelineClip, localTime: number) {
   const canonicalVolume = evaluateClipKeyframeProperty(clip, 'volume', localTime, clip.placement.volume);
   const fadeFactor = clipAudioFadeFactor(clip, localTime);
   return { canonicalVolume, fadeFactor, outputVolume: canonicalVolume * fadeFactor };
+}
+
+/** Unique Demo IDs belonging to enabled, unrecorded Demo clips on visible tracks. */
+export function timelineUnrecordedDemoIds(project: Project): string[] {
+  const ids = new Set<string>();
+  for (const track of project.document.tracks) {
+    if (track.hidden || track.kind === 'audio') continue;
+    for (const clip of track.clips) {
+      if (
+        clip.capture_intent !== null
+        && clip.placement.enabled
+        && clip.placement.frame_hold_source_time === null
+        && resolveTimelineMaterial(clip.material, clip.placement).streamAssetId === null
+      ) {
+        ids.add(clip.capture_intent.demo_id);
+      }
+    }
+  }
+  return [...ids];
+}
+
+interface LoadedDemoAudioModule {
+  readonly engine: DemoEventAudioEngine;
+  readonly collectCues: (
+    project: Project,
+    eventsByDemoId: Readonly<Record<string, DemoTimelineEvents | undefined>>,
+  ) => DemoAudioCue[];
+}
+
+function useDemoEventPreviewAudio({
+  project,
+  demoEvents,
+  enabled,
+  timelineTimeSeconds,
+  playing,
+  playbackRate,
+  masterGain,
+  masterMuted,
+}: {
+  readonly project: Project;
+  readonly demoEvents: Readonly<Record<string, DemoTimelineEvents | undefined>>;
+  readonly enabled: boolean;
+  readonly timelineTimeSeconds: number;
+  readonly playing: boolean;
+  readonly playbackRate: number;
+  readonly masterGain: number;
+  readonly masterMuted: boolean;
+}) {
+  const loadedRef = useRef<LoadedDemoAudioModule | null>(null);
+  const loadingRef = useRef(false);
+  const cuesRef = useRef<{
+    project: Project;
+    demoEvents: Readonly<Record<string, DemoTimelineEvents | undefined>>;
+    cues: DemoAudioCue[];
+  } | null>(null);
+  const latestStateRef = useRef({
+    project,
+    demoEvents,
+    timelineTimeSeconds,
+    playing,
+    playbackRate,
+    masterGain,
+    masterMuted,
+  });
+  // oxlint-disable-next-line react/refs -- latest-value ref for async module hydration; render does not read it
+  latestStateRef.current = {
+    project,
+    demoEvents,
+    timelineTimeSeconds,
+    playing,
+    playbackRate,
+    masterGain,
+    masterMuted,
+  };
+
+  useEffect(() => {
+    if (!enabled) {
+      loadedRef.current?.engine.stopAll();
+      return;
+    }
+
+    const syncLoaded = (loaded: LoadedDemoAudioModule) => {
+      const current = latestStateRef.current;
+      let cached = cuesRef.current;
+      if (cached === null || cached.project !== current.project || cached.demoEvents !== current.demoEvents) {
+        cached = {
+          project: current.project,
+          demoEvents: current.demoEvents,
+          cues: loaded.collectCues(current.project, current.demoEvents),
+        };
+        cuesRef.current = cached;
+      }
+      loaded.engine.sync({
+        timelineTimeSeconds: current.timelineTimeSeconds,
+        playing: current.playing,
+        playbackRate: current.playbackRate,
+        masterGain: current.masterGain,
+        masterMuted: current.masterMuted,
+        cues: cached.cues,
+      });
+    };
+
+    if (loadedRef.current !== null) {
+      syncLoaded(loadedRef.current);
+      return;
+    }
+    if (!playing || loadingRef.current) return;
+
+    loadingRef.current = true;
+    void import('./demoEventAudio').then((module) => {
+      loadingRef.current = false;
+      const loaded: LoadedDemoAudioModule = {
+        engine: new module.DemoEventAudioEngine(),
+        collectCues: module.collectUnrecordedDemoAudioCues,
+      };
+      loadedRef.current = loaded;
+      syncLoaded(loaded);
+    }).catch(() => {
+      loadingRef.current = false;
+    });
+  }, [demoEvents, enabled, masterGain, masterMuted, playbackRate, playing, project, timelineTimeSeconds]);
+
+  useEffect(() => () => {
+    loadedRef.current?.engine.dispose();
+    loadedRef.current = null;
+    cuesRef.current = null;
+  }, []);
 }

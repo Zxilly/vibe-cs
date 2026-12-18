@@ -1,10 +1,13 @@
-import type { TimelineClip } from '../../shared/desktop/dto';
+import type { CaptureIntent, TimelineClip } from '../../shared/desktop/dto';
+import { captureStartTick } from './timeline/interactionSpeed';
 import { clipSourceTimeAtLocalTime } from './timelineInteraction';
 
 const MIN_FILMSTRIP_TRACK_HEIGHT = 48;
 const MIN_TILE_WIDTH = 56;
 const MAX_TILE_WIDTH = 128;
 const TILE_ASPECT_RATIO = 16 / 9;
+const FALLBACK_DEMO_TICK_RATE = 64;
+const DEMO_THUMBNAIL_TICK_BUCKET = 16;
 
 export interface TimelineFilmstripTile {
   readonly index: number;
@@ -14,6 +17,66 @@ export interface TimelineFilmstripTile {
 }
 
 export type TimelineThumbnailMode = 'none' | 'head' | 'head_tail' | 'frames';
+
+export interface TimelineFilmstripViewportSpan {
+  readonly leftPx: number;
+  readonly widthPx: number;
+}
+
+/** Quantized Demo tick corresponding to a clip source-time offset. */
+export function demoFilmstripTickForSourceTime(
+  intent: CaptureIntent,
+  sourceTimeSeconds: number,
+  tickRate: number = FALLBACK_DEMO_TICK_RATE,
+): number {
+  const rate = Number.isFinite(tickRate) && tickRate > 0 ? tickRate : FALLBACK_DEMO_TICK_RATE;
+  const rawTick = Math.max(0, Math.round(captureStartTick(intent, rate) + sourceTimeSeconds * rate));
+  return Math.floor(rawTick / DEMO_THUMBNAIL_TICK_BUCKET) * DEMO_THUMBNAIL_TICK_BUCKET;
+}
+
+/** Compact deterministic fingerprint for Demo clip camera settings/keys. */
+export function demoFilmstripCameraFingerprint(intent: CaptureIntent): string {
+  const parts = [
+    intent.camera_style,
+    intent.player_id,
+    String(intent.start_tick),
+    String(Math.round(intent.pre_roll_seconds * 10)),
+  ];
+  for (const key of intent.camera_keys) {
+    parts.push(
+      `${key.tick}:${Math.round(key.x)}:${Math.round(key.y)}:${Math.round(key.z)}:${Math.round(key.yaw)}:${Math.round(key.pitch)}:${Math.round(key.fov)}`,
+    );
+  }
+  let hash = 2166136261;
+  const serialized = parts.join('|');
+  for (let index = 0; index < serialized.length; index += 1) {
+    hash ^= serialized.charCodeAt(index);
+    hash = Math.imul(hash, 16777619);
+  }
+  return `cam_${(hash >>> 0).toString(16)}`;
+}
+
+/**
+ * Visible horizontal span of a clip within the viewport so a zoomed-in long
+ * clip only allocates a viewport-sized Canvas 2D backing store.
+ */
+export function timelineFilmstripViewportSpan(
+  tiles: readonly TimelineFilmstripTile[],
+  clipWidthPx: number,
+): TimelineFilmstripViewportSpan | null {
+  if (tiles.length === 0 || clipWidthPx <= 0) return null;
+  let minLeft = Number.POSITIVE_INFINITY;
+  let maxRight = 0;
+  for (const tile of tiles) {
+    if (tile.leftPx < minLeft) minLeft = tile.leftPx;
+    const right = tile.leftPx + tile.widthPx;
+    if (right > maxRight) maxRight = right;
+  }
+  const leftPx = Math.max(0, Math.floor(minLeft));
+  const rightPx = Math.min(Math.ceil(clipWidthPx), Math.ceil(maxRight));
+  const widthPx = Math.max(0, rightPx - leftPx);
+  return widthPx > 0 ? { leftPx, widthPx } : null;
+}
 
 interface TimelineFilmstripInput {
   readonly clip: TimelineClip;

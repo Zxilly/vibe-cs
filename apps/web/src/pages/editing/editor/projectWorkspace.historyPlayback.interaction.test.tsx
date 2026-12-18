@@ -237,10 +237,11 @@ describe('unified project workspace — targeting, history and playback clock', 
 
     const timeline = await screen.findByRole('region', { name: '时间轴内容' });
     expect(timeline.querySelectorAll('[data-timeline-clip-id] video')).toHaveLength(0);
-    const thumbnails = timeline.querySelectorAll<HTMLImageElement>('[data-timeline-clip-id] img');
-    expect(thumbnails).toHaveLength(2);
-    expect(thumbnails[0]?.getAttribute('src')).toContain('/media/assets/asset-a/thumbnail?time=0');
-    expect(thumbnails[1]?.getAttribute('src')).toContain('/media/assets/asset-b/thumbnail?time=1');
+    expect(timeline.querySelectorAll('[data-timeline-clip-id] img')).toHaveLength(0);
+    const filmstrips = timeline.querySelectorAll<HTMLCanvasElement>('[data-timeline-clip-id] canvas[data-filmstrip-canvas]');
+    expect(filmstrips).toHaveLength(2);
+    expect(filmstrips[0]?.getAttribute('data-filmstrip-first-src')).toContain('/media/assets/asset-a/thumbnail?time=0');
+    expect(filmstrips[1]?.getAttribute('data-filmstrip-first-src')).toContain('/media/assets/asset-b/thumbnail?time=1');
   });
 
   it('uses a warm timeline-driven preview without native media transport', async () => {

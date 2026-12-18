@@ -350,7 +350,7 @@ msgstr "{0} 趋势，共 {1} 场，从 {2} 到 {3}，均值 {4}"
 
 #. placeholder {0}: property === 'volume' ? 'Volume' : 'Pan'
 #. placeholder {1}: formatMillisecondTimecode(keyframe.time)
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:217
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:241
 msgid "{0} 轨道关键帧 {1}"
 msgstr "{0} 轨道关键帧 {1}"
 
@@ -841,6 +841,10 @@ msgstr "D"
 #: src/pages/shared/library/AddWatchDirectoryDialog.tsx:119
 msgid "D:\\CS2\\demos\\"
 msgstr "D:\\CS2\\demos\\"
+
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:106
+msgid "Demo 事件预览波形"
+msgstr "Demo 事件预览波形"
 
 #: src/pages/shared/library/LibraryInspector.tsx:229
 msgid "Demo 文件缺失，无法分析"
@@ -2632,7 +2636,7 @@ msgid "切换行/列队伍"
 msgstr "切换行/列队伍"
 
 #. placeholder {0}: property === 'volume' ? 'Volume' : 'Pan'
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:120
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:144
 msgid "切换轨道自动化属性，当前 {0}"
 msgstr "切换轨道自动化属性，当前 {0}"
 
@@ -2767,7 +2771,7 @@ msgstr "删除所选片段并闭合间隙"
 msgid "删除播放头的 {label} 关键帧"
 msgstr "删除播放头的 {label} 关键帧"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:131
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:155
 msgid "删除播放头的轨道关键帧"
 msgstr "删除播放头的轨道关键帧"
 
@@ -2818,7 +2822,7 @@ msgstr "删除轨道"
 msgid "删除轨道「{0}」？"
 msgstr "删除轨道「{0}」？"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:137
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:161
 msgid "删除轨道关键帧"
 msgstr "删除轨道关键帧"
 
@@ -3417,7 +3421,7 @@ msgstr "后续片段移动 {0}"
 msgid "向前选择轨道工具 (A)"
 msgstr "向前选择轨道工具 (A)"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:128
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:152
 msgid "向右调整声像"
 msgstr "向右调整声像"
 
@@ -3425,7 +3429,7 @@ msgstr "向右调整声像"
 msgid "向后选择轨道工具 (Shift+A)"
 msgstr "向后选择轨道工具 (Shift+A)"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:124
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:148
 msgid "向左调整声像"
 msgstr "向左调整声像"
 
@@ -3765,7 +3769,7 @@ msgstr "在播放头添加文字"
 msgid "在播放头添加标记"
 msgstr "在播放头添加标记"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:131
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:155
 msgid "在播放头添加轨道关键帧"
 msgstr "在播放头添加轨道关键帧"
 
@@ -4465,7 +4469,7 @@ msgstr "峰值 {0} {1}%"
 msgid "嵌入源时间码"
 msgstr "嵌入源时间码"
 
-#: src/domain/editing/timeline/TimelineClipCellMedia.tsx:152
+#: src/domain/editing/timeline/TimelineClipCellMedia.tsx:163
 msgid "嵌套序列"
 msgstr "嵌套序列"
 
@@ -4656,8 +4660,8 @@ msgstr "已开始渲染入点到出点预览"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:552
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:64
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
-#: src/domain/editing/timeline/TimelineClipCell.tsx:328
-#: src/domain/editing/timeline/TimelineClipCell.tsx:335
+#: src/domain/editing/timeline/TimelineClipCell.tsx:331
+#: src/domain/editing/timeline/TimelineClipCell.tsx:338
 msgid "已录制"
 msgstr "已录制"
 
@@ -4751,7 +4755,7 @@ msgstr "已渲染时间轴预览"
 msgid "已渲染预览"
 msgstr "已渲染预览"
 
-#: src/domain/editing/timeline/TimelineClipCell.tsx:328
+#: src/domain/editing/timeline/TimelineClipCell.tsx:331
 msgid "已生成"
 msgstr "已生成"
 
@@ -5158,7 +5162,7 @@ msgstr "当前聚焦：{0}"
 msgid "当前轨道或项目为只读"
 msgstr "当前轨道或项目为只读"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:127
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:151
 msgid "当前轨道自动化值 {label}"
 msgstr "当前轨道自动化值 {label}"
 
@@ -5973,7 +5977,7 @@ msgstr "提取入出点范围"
 msgid "提示"
 msgstr "提示"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:128
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:152
 msgid "提高轨道音量"
 msgstr "提高轨道音量"
 
@@ -6747,11 +6751,11 @@ msgstr "显示 {0}"
 msgid "显示 Agent 读取了哪些证据"
 msgstr "显示 Agent 读取了哪些证据"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:114
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:138
 msgid "显示 Pan 轨道自动化"
 msgstr "显示 Pan 轨道自动化"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:114
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:138
 msgid "显示 Volume 轨道自动化"
 msgstr "显示 Volume 轨道自动化"
 
@@ -6969,9 +6973,9 @@ msgstr "未归队"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:551
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:307
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
-#: src/domain/editing/timeline/TimelineClipCell.tsx:328
-#: src/domain/editing/timeline/TimelineClipCell.tsx:335
-#: src/domain/editing/timeline/TimelineClipCell.tsx:344
+#: src/domain/editing/timeline/TimelineClipCell.tsx:331
+#: src/domain/editing/timeline/TimelineClipCell.tsx:338
+#: src/domain/editing/timeline/TimelineClipCell.tsx:347
 msgid "未录制"
 msgstr "未录制"
 
@@ -7081,7 +7085,7 @@ msgid "本页没有可选项目"
 msgstr "本页没有可选项目"
 
 #. placeholder {0}: marker.tick
-#: src/domain/editing/timeline/TimelineClipCell.tsx:562
+#: src/domain/editing/timeline/TimelineClipCell.tsx:565
 msgid "机位关键帧 Tick {0}"
 msgstr "机位关键帧 Tick {0}"
 
@@ -8456,7 +8460,7 @@ msgstr "添加目录"
 msgid "添加视频轨道"
 msgstr "添加视频轨道"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:137
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:161
 msgid "添加轨道关键帧"
 msgstr "添加轨道关键帧"
 
@@ -10601,7 +10605,7 @@ msgid "跳转到出点"
 msgstr "跳转到出点"
 
 #. placeholder {0}: marker.tick
-#: src/domain/editing/timeline/TimelineClipCell.tsx:563
+#: src/domain/editing/timeline/TimelineClipCell.tsx:566
 msgid "跳转到机位关键帧 Tick {0}"
 msgstr "跳转到机位关键帧 Tick {0}"
 
@@ -11863,7 +11867,7 @@ msgstr "阶段 {index}/{count} {label}"
 msgid "阶段日志"
 msgstr "阶段日志"
 
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:124
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:148
 msgid "降低轨道音量"
 msgstr "降低轨道音量"
 
@@ -11941,9 +11945,9 @@ msgstr "需要配置"
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:61
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:306
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:309
-#: src/domain/editing/timeline/TimelineClipCell.tsx:328
-#: src/domain/editing/timeline/TimelineClipCell.tsx:335
-#: src/domain/editing/timeline/TimelineClipCell.tsx:344
+#: src/domain/editing/timeline/TimelineClipCell.tsx:331
+#: src/domain/editing/timeline/TimelineClipCell.tsx:338
+#: src/domain/editing/timeline/TimelineClipCell.tsx:347
 msgid "需要重录"
 msgstr "需要重录"
 
@@ -12018,7 +12022,7 @@ msgstr "音频出场转场"
 #: src/domain/editing/timeline/TimelineAdvancedMenus.tsx:380
 #: src/domain/editing/timeline/TimelineToolbar.tsx:276
 #: src/domain/editing/timeline/TimelineToolbar.tsx:277
-#: src/domain/editing/timeline/TimelineTrackAudio.tsx:83
+#: src/domain/editing/timeline/TimelineTrackAudio.tsx:106
 msgid "音频波形"
 msgstr "音频波形"
 

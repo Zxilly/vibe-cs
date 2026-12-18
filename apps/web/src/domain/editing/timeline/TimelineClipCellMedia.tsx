@@ -1,13 +1,14 @@
 import { Trans } from '@lingui/react/macro';
 import { Link2 } from 'lucide-react';
-import type { RefObject } from 'react';
+import { useMemo, type RefObject } from 'react';
 
+import { useDemoPreviewThumbnailFetcher } from '../../../data/demos';
 import { useNativeShell } from '../../../data/nativeShell';
 import { cn } from '../../../design/primitives';
 import type { TimeScale } from '../../../design/timeline/timeScale';
 import type { TimelineClip } from '../../../shared/desktop/dto';
 import type { TimelineClipChange } from '../timelineChangeProjection';
-import { TimelineFilmstrip } from '../TimelineFilmstrip';
+import { TimelineFilmstrip, type DemoFilmstripSource } from '../TimelineFilmstrip';
 import { TimelineGainControl } from './TimelineGainControl';
 import { TimelineClipWaveform } from './TimelineTrackAudio';
 import { TimelineTransitionControls } from './TimelineTransitionControls';
@@ -100,6 +101,16 @@ export function TimelineClipCellMedia({
   readonly onReplace: (clip: TimelineClip, mode: TimelineClipReplaceMode) => boolean;
 }) {
   const shell = useNativeShell();
+  const fetchDemoThumbnail = useDemoPreviewThumbnailFetcher();
+  const demoPreview = useMemo<DemoFilmstripSource | null>(() => {
+    if (streamAssetId !== null || visualClip.capture_intent === null || fetchDemoThumbnail === null) {
+      return null;
+    }
+    return {
+      captureIntent: visualClip.capture_intent,
+      fetchThumbnail: fetchDemoThumbnail,
+    };
+  }, [fetchDemoThumbnail, streamAssetId, visualClip.capture_intent]);
 
   if (kind === 'audio') {
     return (
@@ -154,8 +165,37 @@ export function TimelineClipCellMedia({
     );
   }
   if (streamAssetId === null) {
+    const showDemoFilmstrip = demoPreview !== null
+      && displaySettings.thumbnailMode !== 'none'
+      && trackHeight >= 48;
     return (
-      <TimelinePlannedClipBody widthPx={visualWidth} durationSeconds={visualClip.placement.duration} statusLabel={statusLabel} />
+      <>
+        {showDemoFilmstrip ? (
+          <TimelineFilmstrip
+            clip={visualClip}
+            demoPreview={demoPreview}
+            clipLeftPx={visualLeft}
+            clipWidthPx={visualWidth}
+            trackHeightPx={trackHeight}
+            bodyTop={bodyTop}
+            viewportStartPx={thumbnailWindowStartPx}
+            viewportEndPx={thumbnailWindowEndPx}
+            fps={fps}
+            mediaSrc={shell.mediaSrc}
+            mode={displaySettings.thumbnailMode}
+          />
+        ) : null}
+        {showDemoFilmstrip ? (
+          visualWidth >= 72 ? (
+            <span
+              className="pointer-events-none absolute bottom-1 left-1 z-10 max-w-[calc(100%-8px)] truncate rounded-sm border border-media-divider bg-media/80 px-1.5 font-mono text-xs leading-4 text-on-media"
+              data-unrecorded-placeholder
+            >{`${statusLabel} · ${Number(visualClip.placement.duration.toFixed(1))}s`}</span>
+          ) : null
+        ) : (
+          <TimelinePlannedClipBody widthPx={visualWidth} durationSeconds={visualClip.placement.duration} statusLabel={statusLabel} />
+        )}
+      </>
     );
   }
   return (

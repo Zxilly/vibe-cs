@@ -174,9 +174,38 @@ pub fn camera_issue_intervals(samples: &[CameraPoseDiagnostic]) -> Vec<CameraIss
     result
 }
 
+/// Parameters identifying one cached preview filmstrip tile for an unrecorded Demo clip.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DemoPreviewThumbnailRequest {
+    pub demo_id: uuid::Uuid,
+    pub tick: u64,
+    pub player_id: Option<String>,
+    pub camera_style: String,
+    pub camera_fingerprint: Option<String>,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Encoded PNG frame and cache metadata returned for a Demo preview filmstrip tile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DemoPreviewThumbnail {
+    pub png: Vec<u8>,
+    pub etag: String,
+    pub cached: bool,
+}
+
 #[async_trait]
 pub trait CameraPreviewPort: Send + Sync + std::fmt::Debug {
     async fn preview(&self, request: RecordingRequest) -> Result<CameraPreview, DomainError>;
+
+    async fn preview_thumbnail(
+        &self,
+        _request: DemoPreviewThumbnailRequest,
+    ) -> Result<DemoPreviewThumbnail, DomainError> {
+        Err(DomainError::DependencyUnavailable(
+            "demo preview thumbnail adapter".to_owned(),
+        ))
+    }
 }
 
 #[derive(Debug, Default)]

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import type { Project, TimelineClip, TimelineTrack } from '../../shared/desktop/dto';
-import { evaluateTimelineAudio, timelineAudioPool } from './TimelineAudioMonitor';
+import { evaluateTimelineAudio, timelineAudioPool, timelineUnrecordedDemoIds } from './TimelineAudioMonitor';
 import { evaluateTimelineAudioMix, timelineTrackAudible } from './timelineAudioMix';
 import { advanceTimelineTransport, transportReachedBoundary } from './TimelineProgramMonitor';
 
@@ -158,5 +158,40 @@ describe('Timeline audio monitor', () => {
       trackPan: 0.25,
       outputVolume: 2,
     });
+  });
+
+  it('tracks unique demo IDs for enabled unrecorded Demo clips only', () => {
+    const unrecorded: TimelineClip = {
+      ...clip('demo-a', 0, 4),
+      material: { kind: 'planned' },
+      capture_intent: {
+        demo_id: 'demo-unrecorded-1',
+        highlight_id: null,
+        player_id: 'p1',
+        start_tick: 1000,
+        end_tick: 1256,
+        pre_roll_seconds: 1,
+        post_roll_seconds: 1,
+        victim_pov: false,
+        camera_style: 'pov',
+        camera_keys: [],
+        presentation: null,
+      },
+    };
+    const recorded: TimelineClip = {
+      ...unrecorded,
+      id: 'demo-b',
+      material: {
+        kind: 'take',
+        take_id: 't1',
+        asset_id: 'a1',
+        capture_fingerprint: 'fp-1',
+        media_duration_seconds: 4,
+      },
+      capture_intent: { ...unrecorded.capture_intent!, demo_id: 'demo-recorded-2' },
+    };
+    const current = project([]);
+    current.document.tracks[0]!.clips.push(unrecorded, recorded);
+    expect(timelineUnrecordedDemoIds(current)).toEqual(['demo-unrecorded-1']);
   });
 });

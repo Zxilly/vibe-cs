@@ -18,6 +18,7 @@ mod llm_review;
 mod log_retention;
 mod media;
 mod player;
+mod preview_thumbnails;
 mod recording;
 mod recording_progress;
 mod replay_cache;
@@ -142,11 +143,10 @@ pub async fn build_app_state_with_bundled_runtime(
         storage.clone(),
         data_dir.join("map-geometry"),
     ));
-    let camera_preview = Arc::new(RuntimeCameraPreviewPort::new(
-        storage.clone(),
-        analysis.clone(),
-        source_assets.clone(),
-    ));
+    let camera_preview = Arc::new(
+        RuntimeCameraPreviewPort::new(storage.clone(), analysis.clone(), source_assets.clone())
+            .with_thumbnail_cache_dir(data_dir.join("demo-preview-thumbnails")),
+    );
     let gsi_state = Arc::new(RwLock::new(GsiState::default()));
     let integrations = Arc::new(RuntimeIntegrationPort::new_with_state(
         storage.clone(),

@@ -264,7 +264,10 @@ export const TimelineClipCell = memo(function TimelineClipCell({
     : timelineClipStripLabel(clip, compactLabel, kind === 'audio' ? visualWidth - 8 : visualWidth);
   const labelBand = displaySettings.names && stripLabel !== null;
   const solidVisual = clip.capture_intent !== null || material.streamAssetId !== null || kind !== 'video' || clip.material.kind === 'sequence';
-  const filmstrip = kind === 'video' && material.streamAssetId !== null && displaySettings.thumbnailMode === 'frames' && trackHeight >= 48;
+  const filmstrip = kind === 'video'
+    && (material.streamAssetId !== null || clip.capture_intent !== null)
+    && displaySettings.thumbnailMode === 'frames'
+    && trackHeight >= 48;
   const compactPlanned = !filmstrip && kind === 'video' && visualWidth < 48;
 
   return (

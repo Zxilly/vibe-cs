@@ -330,6 +330,32 @@ impl AnalysisPort for RuntimeAnalysisPort {
         ))
     }
 
+    async fn cached_replay_frames_from_run(
+        &self,
+        run_id: Uuid,
+        start_tick: u64,
+        end_tick: u64,
+    ) -> Result<Option<Vec<vibe_cs_domain::ReplayFrame>>, DomainError> {
+        let Some(source) = self
+            .storage
+            .get_analysis_replay_source(run_id)
+            .await
+            .map_err(storage_error)?
+        else {
+            return Ok(None);
+        };
+        let Some(frames) = self
+            .replay_cache
+            .try_read_cached_frames(&source.demo, &source.analysis, start_tick, end_tick)
+            .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some(crate::recording::capture_replay_frames(
+            &frames, start_tick, end_tick,
+        )))
+    }
+
     async fn replay_round(
         &self,
         run_id: Uuid,

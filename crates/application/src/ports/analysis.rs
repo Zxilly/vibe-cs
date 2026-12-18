@@ -108,6 +108,18 @@ pub trait AnalysisPort: Send + Sync + std::fmt::Debug {
             "indexed replay frames".to_owned(),
         ))
     }
+    /// Non-blocking cache-only lookup for indexed replay frames.
+    ///
+    /// Returns `Ok(None)` when the replay artifact is not yet cached on disk,
+    /// avoiding a cold demo parse for lightweight surfaces such as filmstrips.
+    async fn cached_replay_frames_from_run(
+        &self,
+        _run_id: uuid::Uuid,
+        _start_tick: u64,
+        _end_tick: u64,
+    ) -> Result<Option<Vec<vibe_cs_domain::ReplayFrame>>, DomainError> {
+        Ok(None)
+    }
     /// Returns the selected round's full Agent evidence, including replay-timed map props.
     async fn replay_round(
         &self,

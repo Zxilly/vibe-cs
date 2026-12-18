@@ -1,6 +1,11 @@
-import type { TimelineClip } from '../../shared/desktop/dto';
+import type { DemoTimelineEvents, TimelineClip } from '../../shared/desktop/dto';
 import { evaluateClipKeyframeProperty } from './keyframeEditing';
-import { clipAudioFadeFactor, clipSourceTimeAtLocalTime } from './timelineInteraction';
+import { captureStartTick } from './timeline/interactionSpeed';
+import {
+  clipAudioFadeFactor,
+  clipLocalTimeAtSourceTime,
+  clipSourceTimeAtLocalTime,
+} from './timelineInteraction';
 
 /** Quietest bar opacity that remains legible against the timeline audio clip surface. */
 const LOUDNESS_OPACITY_FLOOR = 0.64;
@@ -83,6 +88,66 @@ export function timelineWaveformSamples(
   });
 }
 
+/**
+ * Generates subtle synthetic event-pulse preview waveform bars for an
+ * unrecorded Demo clip from its persisted `timeline_events`, respecting clip
+ * speed, trim, reverse, and audio fade envelopes.
+ */
+export function demoEventWaveformSamples(
+  clip: TimelineClip,
+  demo: DemoTimelineEvents | undefined,
+  widthPx: number,
+): TimelineWaveformSample[] {
+  const intent = clip.capture_intent;
+  if (
+    intent === null
+    || demo === undefined
+    || demo.tick_rate <= 0
+    || clip.placement.duration <= 0
+    || clip.placement.frame_hold_source_time !== null
+  ) {
+    return [];
+  }
+  const player = demo.players[intent.player_id];
+  if (player === undefined) return [];
+
+  const count = Math.max(1, Math.min(2_000, Math.ceil(Math.max(1, widthPx) / BAR_STEP_PX)));
+  const amplitudes = new Float32Array(count);
+  amplitudes.fill(0.05);
+
+  const origin = captureStartTick(intent, demo.tick_rate);
+  const { placement } = clip;
+
+  const stampPulse = (tick: number, peak: number, decayBars: number) => {
+    const sourceTime = (tick - origin) / demo.tick_rate;
+    const outOfRange = placement.reverse
+      ? sourceTime <= placement.source_in || sourceTime > placement.source_out
+      : sourceTime < placement.source_in || sourceTime >= placement.source_out;
+    if (outOfRange) return;
+    const localTime = clipLocalTimeAtSourceTime(clip, sourceTime);
+    const barIndex = Math.min(count - 1, Math.max(0, Math.floor((localTime / placement.duration) * count)));
+    for (let offset = 0; offset <= decayBars; offset += 1) {
+      const targetIndex = barIndex + offset;
+      if (targetIndex >= count) break;
+      const value = peak * Math.pow(0.45, offset);
+      if (value > amplitudes[targetIndex]!) amplitudes[targetIndex] = value;
+    }
+  };
+
+  for (const tick of player.shots) stampPulse(tick, 0.42, 1);
+  for (const tick of player.deaths) stampPulse(tick, 0.68, 2);
+  for (const tick of player.kills) stampPulse(tick, 0.88, 2);
+
+  return Array.from({ length: count }, (_, index) => {
+    const localTime = placement.duration * ((index + 0.5) / count);
+    return {
+      amplitude: amplitudes[index] ?? 0.05,
+      fadeGain: clipAudioFadeFactor(clip, localTime),
+      clipped: false,
+    };
+  });
+}
+
 function resolveCssColor(style: CSSStyleDeclaration, token: string, fallback: string): string {
   const value = style.getPropertyValue(token).trim();
   return value === '' ? fallback : value;
@@ -99,6 +164,7 @@ export function drawTimelineWaveformCanvas(
     readonly widthPx: number;
     readonly heightPx?: number;
     readonly added?: boolean;
+    readonly variant?: 'recorded' | 'synthetic' | undefined;
   },
 ): void {
   const width = Math.max(1, Math.round(canvas.clientWidth || options.widthPx));
@@ -117,14 +183,17 @@ export function drawTimelineWaveformCanvas(
 
   const style = globalThis.getComputedStyle(canvas);
   const fallbackColor = style.color || 'currentColor';
+  const synthetic = options.variant === 'synthetic';
   const barColor = options.added
     ? resolveCssColor(style, '--color-ok', fallbackColor)
-    : resolveCssColor(style, '--color-on-accent', fallbackColor);
+    : synthetic
+      ? resolveCssColor(style, '--color-accent-600', fallbackColor)
+      : resolveCssColor(style, '--color-on-accent', fallbackColor);
   const clipColor = resolveCssColor(style, '--color-fail', fallbackColor);
 
   // Baseline along the bottom edge.
   context.save();
-  context.globalAlpha = 0.5;
+  context.globalAlpha = synthetic ? 0.35 : 0.5;
   context.fillStyle = barColor;
   context.fillRect(0, height - 1, width, 1);
   context.restore();
@@ -133,13 +202,14 @@ export function drawTimelineWaveformCanvas(
   const usableHeight = Math.max(2, height - 2);
   const slotWidth = width / samples.length;
   const barWidth = Math.max(1, slotWidth * 0.82);
+  const opacityScale = synthetic ? 0.72 : 1;
 
   for (let index = 0; index < samples.length; index += 1) {
     const sample = samples[index]!;
     const x = index * slotWidth;
     const fullHeight = Math.max(1.5, sample.amplitude * usableHeight);
     const fadedHeight = fullHeight * sample.fadeGain;
-    const opacity = loudnessToOpacity(sample.amplitude);
+    const opacity = loudnessToOpacity(sample.amplitude) * opacityScale;
 
     // Fade-envelope ghost shows the unattenuated source contour above the faded waveform.
     if (fadedHeight < fullHeight - 0.25) {

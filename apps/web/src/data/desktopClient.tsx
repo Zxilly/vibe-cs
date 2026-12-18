@@ -123,6 +123,7 @@ export type DesktopClient = Pick<
   | 'getRadarOverview'
   | 'getHudIcons'
   | 'getTimelineEvents'
+  | 'getDemoPreviewThumbnail'
   | 'getReplayBinary'
   | 'getRoundReviewMetadata'
   | 'updateRoundReviewMetadata'

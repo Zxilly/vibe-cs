@@ -1,7 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { ChevronLeft, ChevronRight, Diamond } from 'lucide-react';
-import { useState } from 'react';
+import { lazy, Suspense, useState } from 'react';
 
 import { formatMillisecondTimecode } from '../../../design/timeline/timeScale';
 import { Button, NativeSelect, cn } from '../../../design/primitives';
@@ -23,7 +23,10 @@ import {
   upsertClipKeyframe,
 } from '../keyframeEditing';
 import { keyframePropertyLabel } from './clipInspectorHelpers';
-import { KeyframeCurveEditor } from './KeyframeCurveEditor';
+
+const KeyframeCurveEditor = lazy(() =>
+  import('./KeyframeCurveEditor').then(({ KeyframeCurveEditor }) => ({ default: KeyframeCurveEditor })),
+);
 
 export function ClipKeyframesAndTransformSection({
   clip,
@@ -160,7 +163,9 @@ export function ClipKeyframesAndTransformSection({
                 {point === end && <ChevronRight className="size-3" />}
               </Button>
             ))}
-            <KeyframeCurveEditor clip={clip} keyframe={keyframe} localTime={localTime} readOnly={readOnly} commit={commit} />
+            <Suspense fallback={null}>
+              <KeyframeCurveEditor clip={clip} keyframe={keyframe} localTime={localTime} readOnly={readOnly} commit={commit} />
+            </Suspense>
             {keyframe.interpolation === 'bezier' && end && ([
               [keyframe, 'out_tangent', t`出切线`],
               [end, 'in_tangent', t`入切线`],

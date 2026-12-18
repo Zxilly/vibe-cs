@@ -250,7 +250,7 @@ describe('ClipInspector direct edits', () => {
     }));
   });
 
-  it('edits one active segment between keys and assigns the incoming tangent to its right key', () => {
+  it('edits one active segment between keys and assigns the incoming tangent to its right key', async () => {
     const points = [
       { id: 'x-0', time: 0, property: 'x', value: 0 },
       { id: 'y-0', time: 0, property: 'y', value: 20 },
@@ -260,7 +260,7 @@ describe('ClipInspector direct edits', () => {
     const { onReplace } = renderInspector({ time: CLIP.placement.start + 0.5, initial: {
       ...CLIP, keyframes: points.map((point) => ({ ...point, interpolation: 'bezier', in_tangent: 0, out_tangent: 0 })),
     } });
-    expect(screen.getAllByTestId('keyframe-curve-svg')).toHaveLength(1);
+    expect(await screen.findAllByTestId('keyframe-curve-svg')).toHaveLength(1);
     fireEvent.change(screen.getByRole('combobox', { name: '曲线属性' }), { target: { value: 'y' } });
     const input = screen.getByRole('spinbutton', { name: '位置 Y 入切线' });
     fireEvent.change(input, { target: { value: '3' } });

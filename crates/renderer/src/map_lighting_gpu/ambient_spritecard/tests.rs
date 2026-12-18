@@ -311,7 +311,15 @@ fn check_targets(
     for (pixel, expected) in bytes.as_chunks::<8>().0.iter().zip(expected) {
         let red = u16::from_le_bytes(pixel[..2].try_into().unwrap());
         assert!(
-            red.abs_diff(expected) <= 1,
+            // WARP quantizes the interpolated atlas sample to an 8-bit weight.
+            red.abs_diff(expected)
+                <= if gpu.backend == wgpu::Backend::Dx12
+                    && gpu.adapter.get_info().device_type == wgpu::DeviceType::Cpu
+                {
+                    8
+                } else {
+                    1
+                },
             "half-float red {red:#x}, expected {expected:#x}"
         );
         assert_eq!(pixel[2..6], [0; 4], "green and blue remain zero");

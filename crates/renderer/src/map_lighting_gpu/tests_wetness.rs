@@ -117,9 +117,12 @@ fn new_blending_wetness_params_pack_into_the_uniform_tail() {
         border < lane,
         "wet_blend must trail border_flags like the Rust struct"
     );
-    let features = include_str!("material_features.rs");
+    let features = include_str!("material_features.rs")
+        .split_whitespace()
+        .collect::<String>()
+        .replace(",]", "]");
     assert!(features.contains(
-        "state.u.wet_blend = [wet.puddle_height, wet.edge_softness, wet.horizontal_tolerance, wet.underlying_height_influence];"
+        "state.u.wet_blend=[wet.puddle_height,wet.edge_softness,wet.horizontal_tolerance,wet.underlying_height_influence];"
     ));
     let mut u: MapMaterialUniforms = bytemuck::Zeroable::zeroed();
     u.wet_blend = [0.5, 0.2001, 32.0, 1.0];

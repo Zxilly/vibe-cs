@@ -271,6 +271,10 @@ impl Targets {
 #[test]
 fn verify_fsr3_and_dlss_jitter_and_mv_signs_on_vulkan() {
     let gpu = GpuContext::new(None).expect("gpu");
+    if gpu.backend != wgpu::Backend::Vulkan {
+        eprintln!("Skipping Vulkan motion vector test on {:?}", gpu.backend);
+        return;
+    }
     let t = Targets::new(&gpu);
     let (cv, dv, mv, rv, ov) = [&t.color, &t.depth, &t.motion, &t.reactive, &t.output]
         .map(|x| x.create_view(&wgpu::TextureViewDescriptor::default()))

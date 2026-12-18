@@ -270,8 +270,12 @@ mod gpu {
     }
 
     impl Rig {
-        fn new() -> Self {
+        fn new() -> Option<Self> {
             let gpu = GpuContext::new(None).expect("gpu context");
+            if gpu.backend != wgpu::Backend::Vulkan {
+                eprintln!("Skipping Vulkan FFX test on {:?}", gpu.backend);
+                return None;
+            }
             let u = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
             let hdr = tex(&gpu, RW, RH, HDR_FORMAT, u);
             let fire = tex(&gpu, RW / 4, RH / 4, HDR_FORMAT, u);
@@ -310,13 +314,13 @@ mod gpu {
             }));
             gpu.queue.submit([enc.finish()]);
             upload_hdr(&gpu, &fire, RW / 4, RH / 4, |_, _| 100.0);
-            Self {
+            Some(Self {
                 gpu,
                 hdr,
                 depth,
                 fire,
                 out,
-            }
+            })
         }
 
         /// Runs one FSR 3 frame and returns the display-res history (luma per pixel).
@@ -425,7 +429,7 @@ mod gpu {
 
     #[test]
     fn fsr3_multi_frame_halton_accumulation_converges_on_vulkan() {
-        let rig = Rig::new();
+        let Some(rig) = Rig::new() else { return };
         let mut stack = PostProcessStack::new(&rig.gpu);
         upload_hdr(&rig.gpu, &rig.hdr, RW, RH, checker(false));
         let mut prev: Vec<f32> = Vec::new();
@@ -462,7 +466,7 @@ mod gpu {
 
     #[test]
     fn official_ffx_jitter_and_provider_match_engine_convention_on_vulkan() {
-        let rig = Rig::new();
+        let Some(rig) = Rig::new() else { return };
         let mut ffx = crate::upscaler_vk::FfxUpscaler::new(
             &rig.gpu.device,
             (1280, 720),

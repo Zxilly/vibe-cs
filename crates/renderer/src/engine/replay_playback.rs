@@ -325,13 +325,15 @@ mod tests {
         };
         host.set_replay_control(id.clone(), control.clone())
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             thread::sleep(Duration::from_millis(16));
-            let tick = host
+            // A slow software adapter can still be compiling the first frame
+            // when the bounded worker query times out.
+            if host
                 .replay_tick(id.clone())
-                .expect("read worker replay tick");
-            if tick > control.tick + 0.25 {
+                .is_some_and(|tick| tick > control.tick + 0.25)
+            {
                 break;
             }
             assert!(
@@ -345,7 +347,7 @@ mod tests {
         control.seek_revision += 1;
         host.set_replay_control(id.clone(), control.clone())
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while host.replay_tick(id.clone()) != Some(control.tick) {
             assert!(
                 Instant::now() < deadline,

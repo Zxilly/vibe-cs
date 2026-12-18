@@ -402,6 +402,7 @@ impl NativeSceneEngine {
                 map.water_in_view =
                     map.has_water && map.water_intersects_frustum(cam_unjit.view_proj);
                 map.last_cull_key = Some(cull_key);
+                map.cull_epoch = map.cull_epoch.wrapping_add(1);
             }
         }
 

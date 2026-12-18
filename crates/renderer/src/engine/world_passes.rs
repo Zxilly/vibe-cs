@@ -220,7 +220,7 @@ fn pack(@builtin(global_invocation_id) id: vec3u, @builtin(num_workgroups) group
 }
 ";
 
-type ClusterCacheKey = (u64, usize, [u32; 3], [[u32; 4]; 4], [u32; 4]);
+type ClusterCacheKey = (u64, u64, usize, [u32; 3], [[u32; 4]; 4], [u32; 4]);
 
 pub(super) struct ClusterBuffers {
     gather: wgpu::ComputePipeline,
@@ -467,6 +467,7 @@ fn cluster_cache_key(map: &GpuMapScene, eye: Vec3) -> ClusterCacheKey {
     let u = &map.lighting.uniforms;
     (
         map.generation,
+        map.cull_epoch,
         map.lighting.active_local_light_count,
         [eye.x.to_bits(), eye.y.to_bits(), eye.z.to_bits()],
         u.cluster_view_proj.map(|col| col.map(f32::to_bits)),
@@ -705,4 +706,44 @@ fn engine_world_publishes_ranked_clusters_and_resolved_targets() {
             assert_eq!(actual, expected);
         }
     }
+
+    // Multi-viewport regression: switching Viewport A -> Viewport B -> Viewport A must invalidate
+    // Viewport A's per-viewport cluster cache via `map.cull_epoch` so shared `light_clusters_buf`
+    // is never left stale after Viewport B rendered from another camera.
+    let id_b = "world_b";
+    engine.ensure_viewport(id_b).camera.eye_override = Some(crate::camera::EyeOverride {
+        eye: Vec3::new(0.0, 0.0, 256.0),
+        target: Vec3::new(0.0, 0.0, 255.0),
+        up: Vec3::Y,
+        fov_y_deg: 90.0,
+    });
+    engine.session_mut(id_b).quality.msaa_samples = 1;
+    let epoch_before_b = engine.map.as_ref().unwrap().cull_epoch;
+    let (enc_b, ..) = engine.encode_full_frame_for(id_b, 64, 64, 0.0);
+    engine.gpu.queue.submit([enc_b.finish()]);
+    let epoch_after_b = engine.map.as_ref().unwrap().cull_epoch;
+    assert!(epoch_after_b > epoch_before_b);
+    let world_a = &engine.sessions[id].targets.as_ref().unwrap().world_passes;
+    assert!(
+        !world_a
+            .clusters
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .is_up_to_date(engine.map.as_ref().unwrap(), Vec3::ZERO),
+        "Viewport A cluster cache must invalidate when Viewport B bumps map.cull_epoch"
+    );
+    let (enc_a2, ..) = engine.encode_full_frame_for(id, 64, 64, 0.0);
+    engine.gpu.queue.submit([enc_a2.finish()]);
+    let world_a = &engine.sessions[id].targets.as_ref().unwrap().world_passes;
+    assert!(
+        world_a
+            .clusters
+            .get()
+            .unwrap()
+            .lock()
+            .unwrap()
+            .is_up_to_date(engine.map.as_ref().unwrap(), Vec3::ZERO)
+    );
 }

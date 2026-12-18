@@ -786,6 +786,7 @@ impl GpuMapScene {
             water_bounds,
             water_in_view: has_water,
             last_cull_key: None,
+            cull_epoch: 0,
             upload_ms,
         }
     }

@@ -167,6 +167,8 @@ pub struct GpuMapScene {
     pub water_in_view: bool,
     /// Cached `(eye_bits, view_proj_bits, clip_plane_bits)` of the last local-light + visibility cull.
     pub last_cull_key: Option<MapCullKey>,
+    /// Monotonic counter incremented every time shared map local-light / visibility state updates.
+    pub cull_epoch: u64,
     pub upload_ms: f64,
 }
 

@@ -50,7 +50,8 @@ fn compiles_a_bounded_player_pov_program_without_fake_camera_artifacts() {
     assert_eq!(compiled.player_id(), "76561197960690195");
     assert_eq!(compiled.spectator_slot(), 7);
     assert_eq!(compiled.seek_tick(), 160_858);
-    assert_eq!(compiled.setup_tick(), 160_859);
+    assert_eq!(compiled.setup_tick(), 160_866);
+    assert_eq!(compiled.record_trigger_tick(), 160_985);
     assert_eq!(compiled.first_tick(), 160_986);
     assert_eq!(compiled.last_tick(), 161_310);
     assert_eq!(compiled.capture(), &plan.capture);
@@ -86,7 +87,8 @@ fn compiles_a_bounded_player_pov_program_without_fake_camera_artifacts() {
     );
 
     let xml = &compiled.command_system().contents;
-    assert!(xml.contains("<c tick=\"160859\"><body>"));
+    assert!(xml.contains("<c tick=\"160866\"><body>"));
+    assert!(xml.contains("<c tick=\"160985\"><body>demo_ui_mode"));
     assert!(xml.contains("spec_mode 2; spec_player 7"));
     assert_eq!(xml.matches("spec_mode 2").count(), 1);
     assert_eq!(xml.matches("spec_player 7").count(), 1);
@@ -102,6 +104,26 @@ fn compiles_a_bounded_player_pov_program_without_fake_camera_artifacts() {
     assert!(xml.contains("<c tick=\"161310\"><body>mirv_streams record end"));
     assert!(!xml.contains("mirv_campath load"));
     assert!(!xml.contains("<campath"));
+}
+
+#[test]
+fn persistent_commands_share_the_timebase_and_lens_but_not_absolute_ticks() {
+    let (root, mut plan) = fixture();
+    let dir = root.path().join("job");
+    fs::create_dir(&dir).unwrap();
+    let first = compile_hlae_player_pov_capture(&plan, &dir).unwrap();
+    plan.start_tick += 640;
+    plan.end_tick += 640;
+    let next = compile_hlae_player_pov_capture(&plan, &dir).unwrap();
+    assert_eq!(
+        next.record_trigger_tick(),
+        first.record_trigger_tick() + 640
+    );
+    assert_eq!(next.setup_tick(), first.setup_tick() + 640);
+    assert_eq!(first.persistent_commands(), next.persistent_commands());
+    plan.presentation.camera_fov = 105.0;
+    let changed = compile_hlae_player_pov_capture(&plan, &dir).unwrap();
+    assert_ne!(first.persistent_commands(), changed.persistent_commands());
 }
 
 #[test]

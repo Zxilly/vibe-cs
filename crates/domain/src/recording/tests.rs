@@ -78,6 +78,7 @@ fn failed_recording_retry_uses_only_the_proven_unpublished_suffix() {
         post_roll_seconds: 2.0,
         victim_pov: false,
         camera_style: crate::HlaeCameraStyle::default(),
+        camera_keys: Vec::new(),
         presentation: None,
     };
     let job = RecordingJob {
@@ -128,6 +129,7 @@ fn recording_retry_fails_closed_for_unproven_prefixes_and_invalid_cursors() {
         post_roll_seconds: 0.0,
         victim_pov: false,
         camera_style: crate::HlaeCameraStyle::default(),
+        camera_keys: Vec::new(),
         presentation: None,
     };
     let valid = RecordingJob {
@@ -197,6 +199,7 @@ fn recording_request_accepts_only_the_complete_current_document() {
         post_roll_seconds: 2.0,
         victim_pov: false,
         camera_style: crate::HlaeCameraStyle::default(),
+        camera_keys: Vec::new(),
         presentation: None,
     };
 
@@ -222,7 +225,12 @@ fn recording_request_accepts_only_the_complete_current_document() {
         .as_object()
         .expect("recording request object")
         .keys()
-        .filter(|field| !matches!(field.as_str(), "camera_style" | "presentation"))
+        .filter(|field| {
+            !matches!(
+                field.as_str(),
+                "camera_style" | "camera_keys" | "presentation"
+            )
+        })
     {
         let mut missing = wire.clone();
         missing

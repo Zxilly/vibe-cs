@@ -3,13 +3,16 @@
 //! Readiness and execution use the same source selection. The render Adapter never
 //! reopens the Project Head after human confirmation.
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+};
 
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 use vibe_cs_domain::{
-    JobStatus, MediaAsset, MediaMetadataStatus, Project, TimelineClipMaterial,
+    JobStatus, MediaAsset, MediaMetadataStatus, Project, RecordingRequest, TimelineClipMaterial,
     TimelineClipMaterializationState,
 };
 use vibe_cs_storage::Storage;
@@ -122,9 +125,76 @@ impl ProjectDelivery {
         })
     }
 
+    /// Selects exactly the Capture Intents whose footage this delivery cannot
+    /// reuse: unrecorded clips, Takes whose capture fingerprint no longer
+    /// matches (camera, presentation or source edits), and Takes whose media
+    /// file is gone. Post-only edits keep a matching Take and select nothing.
+    /// The delivery gate and the Project recording plan share this selection,
+    /// so every blocker the gate reports is a request the recorder receives.
+    ///
+    /// # Errors
+    /// Returns an invalid-input error when an explicitly selected blocker has
+    /// no Capture Intent and therefore cannot be recorded.
+    pub fn recording_requests(&self, selected: &HashSet<Uuid>) -> ApiResult<Vec<RecordingRequest>> {
+        let mut requests = Vec::new();
+        for clip in self
+            .project
+            .document
+            .tracks
+            .iter()
+            .flat_map(|track| &track.clips)
+        {
+            if !selected.is_empty() && !selected.contains(&clip.id) {
+                continue;
+            }
+            let recordable_blocker = self.blockers.iter().any(|(id, state)| {
+                *id == clip.id
+                    && matches!(
+                        state,
+                        TimelineClipMaterializationState::Unrecorded
+                            | TimelineClipMaterializationState::Stale
+                    )
+            });
+            if !recordable_blocker {
+                continue;
+            }
+            let Some(intent) = clip.capture_intent.clone() else {
+                if selected.contains(&clip.id) {
+                    return Err(ApiError::invalid(format!(
+                        "clip {} has no Capture Intent",
+                        clip.id
+                    )));
+                }
+                continue;
+            };
+            requests.push(intent.into_recording_request(clip.id, &clip.name));
+        }
+        Ok(requests)
+    }
+
     pub fn is_ready(&self) -> bool {
         // The Editing Document derives duration from enabled clips, including text.
         self.project.document.duration_seconds > 0.0 && self.blockers.is_empty()
+    }
+
+    /// Match the renderer's half-open clip intersections for In/Out exports.
+    pub(crate) fn for_range(mut self, start: Option<f64>, end: Option<f64>) -> Self {
+        if let (Some(start), Some(end)) = (start, end) {
+            let visible: HashSet<_> = self
+                .project
+                .document
+                .tracks
+                .iter()
+                .flat_map(|track| &track.clips)
+                .filter(|clip| {
+                    clip.placement.start < end
+                        && clip.placement.start + clip.placement.duration > start
+                })
+                .map(|clip| clip.id)
+                .collect();
+            self.blockers.retain(|(id, _)| visible.contains(id));
+        }
+        self
     }
 
     /// Consumes complete delivery evidence as an immutable render input.
@@ -295,3 +365,6 @@ pub(crate) async fn project_media_availability(mut asset: MediaAsset) -> MediaAs
     }
     asset
 }
+
+#[cfg(test)]
+mod tests;

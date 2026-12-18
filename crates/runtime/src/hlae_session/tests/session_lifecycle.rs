@@ -56,7 +56,8 @@ async fn authenticated_capture_finalizes_a_stable_take_and_publishes_once() {
     assert_eq!(evidence.loader_process_id, 41);
     assert_eq!(evidence.game_process_id, std::process::id());
     assert_eq!(evidence.mp4_summary.output_path, output);
-    assert_eq!(evidence.observed_capture_span.start_tick(), 10);
+    // The bridge observes the command after view 9, arming the first image at 10.
+    assert_eq!(evidence.observed_capture_span.start_tick(), 9);
     assert_eq!(evidence.observed_capture_span.end_tick(), 13);
     assert_eq!(evidence.frame_count_bounds.minimum, 1);
     assert_eq!(evidence.frame_count_bounds.maximum, 4);

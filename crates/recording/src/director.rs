@@ -193,6 +193,7 @@ mod tests {
             post_roll_seconds: 0.0,
             victim_pov: true,
             camera_style: HlaeCameraStyle::default(),
+            camera_keys: Vec::new(),
             presentation: None,
         }
     }
@@ -204,6 +205,7 @@ mod tests {
             tick_rate: 64.0,
             duration_seconds: 30.0,
             verified_total_ticks: None,
+            timeline_events: std::collections::BTreeMap::new(),
             teams: Vec::new(),
             players: Vec::new(),
             rounds: Vec::new(),

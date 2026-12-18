@@ -15,12 +15,15 @@ use windows::{
             MF_MT_AUDIO_BLOCK_ALIGNMENT, MF_MT_AUDIO_NUM_CHANNELS, MF_MT_AUDIO_SAMPLES_PER_SECOND,
             MF_MT_AVG_BITRATE, MF_MT_DEFAULT_STRIDE, MF_MT_FIXED_SIZE_SAMPLES, MF_MT_FRAME_RATE,
             MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE,
-            MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
-            MF_SINK_WRITER_DISABLE_THROTTLING, MF_VERSION, MFAudioFormat_AAC, MFAudioFormat_PCM,
-            MFCreateAttributes, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
-            MFCreateSinkWriterFromURL, MFMediaType_Audio, MFMediaType_Video, MFSTARTUP_FULL,
+            MF_MT_PIXEL_ASPECT_RATIO, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+            MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+            MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SINK_WRITER_DISABLE_THROTTLING, MF_VERSION,
+            MFAudioFormat_AAC, MFAudioFormat_PCM, MFCreateAttributes, MFCreateMediaType,
+            MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL, MFMediaType_Audio,
+            MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235, MFSTARTUP_FULL,
             MFShutdown, MFStartup, MFVideoFormat_H264, MFVideoFormat_RGB32,
-            MFVideoInterlace_Progressive, eAVEncH264VProfile_Main,
+            MFVideoInterlace_Progressive, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+            MFVideoTransferMatrix_BT709, eAVEncH264VProfile_Main,
         },
         Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW},
         System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
@@ -400,11 +403,34 @@ fn create_video_media_type(
                 MFVideoInterlace_Progressive.0.cast_unsigned(),
             )?;
             media_type.SetUINT64(&MF_MT_PIXEL_ASPECT_RATIO, pixel_aspect)?;
+            // Frame captures are full-range RGB. Carry the matrix and range into
+            // the recording so the editor decodes YUV with the same coefficients.
+            media_type.SetUINT32(
+                &MF_MT_VIDEO_PRIMARIES,
+                MFVideoPrimaries_BT709.0.cast_unsigned(),
+            )?;
+            media_type.SetUINT32(
+                &MF_MT_TRANSFER_FUNCTION,
+                MFVideoTransFunc_709.0.cast_unsigned(),
+            )?;
             if let Some(target_bitrate_bps) = target_bitrate_bps {
+                media_type.SetUINT32(
+                    &MF_MT_YUV_MATRIX,
+                    MFVideoTransferMatrix_BT709.0.cast_unsigned(),
+                )?;
+                media_type.SetUINT32(
+                    &MF_MT_VIDEO_NOMINAL_RANGE,
+                    MFNominalRange_16_235.0.cast_unsigned(),
+                )?;
                 media_type.SetUINT32(&MF_MT_AVG_BITRATE, target_bitrate_bps)?;
                 media_type.SetUINT32(
                     &MF_MT_MPEG2_PROFILE,
                     eAVEncH264VProfile_Main.0.cast_unsigned(),
+                )?;
+            } else {
+                media_type.SetUINT32(
+                    &MF_MT_VIDEO_NOMINAL_RANGE,
+                    MFNominalRange_0_255.0.cast_unsigned(),
                 )?;
             }
         }

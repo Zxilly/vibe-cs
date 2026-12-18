@@ -30,6 +30,7 @@ pub(super) struct HlaeRecordingClipContext {
     pub(super) plan: RuntimeHlaeCaptureProgram,
     pub(super) verified_total_ticks: u32,
     pub(super) maximum_end_overshoot: u32,
+    pub(super) capture_stop: u64,
 }
 
 #[derive(Debug)]
@@ -125,7 +126,7 @@ impl HlaeRecordingBackend {
     /// three-valued enum, so the illegal combination this used to reject
     /// cannot be written down. That is the point of the collapse — the guard
     /// moved from every read to the type.
-    pub(super) fn presentation(config: &AppConfig) -> HlaePlayerPovPresentation {
+    pub(crate) fn presentation(config: &AppConfig) -> HlaePlayerPovPresentation {
         HlaePlayerPovPresentation {
             radar: if config.recording.show_radar {
                 HlaeRadarVisibility::Visible
@@ -219,7 +220,7 @@ impl HlaeRecordingBackend {
             // different soundtracks, so this cannot be hoisted out of the loop.
             let presentation = take_presentation(fallback_presentation, &item.request);
             let mut camera_inspection = None;
-            let plan = if item.request.camera_style == HlaeCameraStyle::Pov {
+            let mut plan = if item.request.camera_style == HlaeCameraStyle::Pov {
                 RuntimeHlaeCaptureProgram::PlayerPov(build_player_pov_plan(
                     item,
                     &job_root,
@@ -254,9 +255,28 @@ impl HlaeRecordingBackend {
                 .recordable_end_tick
                 .unwrap_or(u64::from(verified_total_ticks))
                 .min(u64::from(verified_total_ticks));
+            // CS2 can report the exact stop tick while the encoded take ends
+            // several frames early. Keep the edit and original camera keys fixed.
+            let capture_stop = item
+                .segment
+                .end_tick
+                .saturating_add(u64::from(CAPTURE_SCHEDULER_OVERSHOOT_TICKS))
+                .min(capture_end_limit);
+            if capture_stop > item.segment.end_tick {
+                match &mut plan {
+                    RuntimeHlaeCaptureProgram::PlayerPov(pov) => pov.end_tick = capture_stop,
+                    RuntimeHlaeCaptureProgram::Camera(camera) => {
+                        let shot = camera.shots.last_mut().expect("validated camera shot");
+                        let mut hold = shot.keyframes.last().expect("validated end key").clone();
+                        hold.tick = capture_stop;
+                        shot.keyframes.push(hold);
+                        shot.end_tick = capture_stop;
+                    }
+                }
+            }
             let maximum_end_overshoot = u32::try_from(
                 capture_end_limit
-                    .saturating_sub(item.segment.end_tick)
+                    .saturating_sub(capture_stop)
                     .min(u64::from(CAPTURE_SCHEDULER_OVERSHOOT_TICKS)),
             )
             .expect("scheduler tolerance is bounded to eight ticks");
@@ -268,6 +288,7 @@ impl HlaeRecordingBackend {
                 plan,
                 verified_total_ticks,
                 maximum_end_overshoot,
+                capture_stop,
             });
         }
         Ok(HlaeRecordingJobContext {

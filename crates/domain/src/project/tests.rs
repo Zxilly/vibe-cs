@@ -18,6 +18,7 @@ pub(super) fn capture() -> CaptureIntent {
         post_roll_seconds: 1.0,
         victim_pov: false,
         camera_style: HlaeCameraStyle::Pov,
+        camera_keys: Vec::new(),
         presentation: Some(RecordingPresentation {
             camera_fov: 90.0,
             viewmodel_fov: 68.0,
@@ -27,6 +28,31 @@ pub(super) fn capture() -> CaptureIntent {
             voice: RecordingVoicePolicy::AllPlayers,
         }),
     }
+}
+
+#[test]
+fn free_camera_keys_validate_and_invalidate_the_capture() {
+    let mut intent = capture();
+    intent.camera_style = HlaeCameraStyle::Free;
+    intent.presentation = None;
+    assert!(intent.validate().is_err());
+    intent.camera_keys.push(crate::FreeCameraKey {
+        tick: 125,
+        x: 1.,
+        y: 2.,
+        z: 3.,
+        pitch: 0.,
+        yaw: 0.,
+        roll: 0.,
+        fov: 90.,
+    });
+    intent.validate().unwrap();
+    let before = intent.fingerprint().unwrap();
+    intent.camera_keys[0].roll = 10.;
+    assert_ne!(before, intent.fingerprint().unwrap());
+    let duplicate = intent.camera_keys[0];
+    intent.camera_keys.push(duplicate);
+    assert!(intent.validate().is_err());
 }
 
 pub(super) fn clip(id: u128) -> TimelineClip {

@@ -195,6 +195,9 @@ impl RuntimeHlaeSessionOrchestrator {
             &program.output_directory,
         )?;
         let mut bridge_contract = MirvScriptBridgeContract::new(ticks);
+        if let super::types::RuntimeHlaeCaptureProgram::Camera(plan) = &request.capture_program {
+            bridge_contract = bridge_contract.with_camera_clock(plan);
+        }
         if let Some(observer) = program.observer {
             bridge_contract = bridge_contract.with_observer(observer);
         }

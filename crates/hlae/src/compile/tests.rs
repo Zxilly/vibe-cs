@@ -194,6 +194,35 @@ fn capture_arms_the_camera_before_start_and_stops_before_teardown() {
 }
 
 #[test]
+fn capture_compensates_the_post_view_command_phase_without_moving_camera_keys() {
+    let root = tempfile::tempdir().unwrap();
+    let mut authored = plan(HlaePlanMode::Capture, root.path().join("capture"));
+    for (rate, advance) in [(64., "0.015625000"), (128., "0.007812500")] {
+        authored.tick_rate = rate;
+        let compiled = compile_hlae_plan(&authored, root.path()).unwrap();
+        assert_eq!(compiled.first_tick, 1000);
+        let xml = &compiled.command_system.contents;
+        assert_eq!(xml.matches(r#"<c tick="999">"#).count(), 2);
+        assert!(xml.contains(&format!("edit start delta+{advance};")));
+        assert!(compiled.bootstrap_config.contents.contains(&format!(
+            "host_framerate {rate}; mirv_cmd edit startTick 879.75\ndemo_gototick 872"
+        )));
+        assert!(xml.contains(r#"<c tick="880">"#));
+        assert_eq!(xml.matches("mirv_campath hold 1").count(), 2);
+        assert_eq!(xml.matches("mirv_streams record start</body>").count(), 1);
+        assert!(xml.contains("mirv_campath hold 0"));
+        assert!(xml.contains("demo_pause; host_framerate 0"));
+    }
+    authored.pre_roll_ticks = 0;
+    let xml = compile_hlae_plan(&authored, root.path())
+        .unwrap()
+        .command_system
+        .contents;
+    assert!(!xml.contains("edit start delta+"));
+    assert!(xml.contains(r#"<c tick="1000">"#));
+}
+
+#[test]
 fn camera_xml_uses_relative_sixty_four_tick_time_and_hlae_axes() {
     let root = tempfile::tempdir().unwrap();
     let compiled = compile_hlae_plan(
@@ -204,6 +233,21 @@ fn camera_xml_uses_relative_sixty_four_tick_time_and_hlae_axes() {
     let xml = &compiled.camera_paths[0].contents;
     assert!(xml.contains("t=\"1.562500\""));
     assert!(xml.contains("rx=\"6.000000\" ry=\"4.000000\" rz=\"5.000000\""));
+}
+
+#[test]
+fn free_camera_capture_uses_linear_position_rotation_and_fov() {
+    let root = tempfile::tempdir().unwrap();
+    let mut plan = plan(HlaePlanMode::Capture, root.path().join("capture"));
+    let shot = &mut plan.shots[0];
+    shot.position_interpolation = PositionInterpolation::LinearWithFov;
+    shot.rotation_interpolation = RotationInterpolation::SphericalLinear;
+    shot.keyframes.drain(1..3);
+    shot.keyframes[1].fov = 60.;
+    let compiled = compile_hlae_plan(&plan, root.path()).unwrap();
+    let xml = &compiled.camera_paths[0].contents;
+    assert!(xml.contains(r#"positionInterp="linear" rotationInterp="sLinear" fovInterp="linear""#));
+    assert!(xml.contains(r#"fov="60.000000""#));
 }
 
 #[test]

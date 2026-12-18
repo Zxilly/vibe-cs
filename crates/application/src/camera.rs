@@ -107,7 +107,19 @@ pub struct CameraPreview {
     pub end_tick: u64,
     pub tick_rate: f64,
     pub aspect_ratio: f64,
+    pub capture_fps: u32,
+    pub pov: Option<PovCapturePreview>,
     pub plan: Option<CameraPlan>,
+}
+
+/// Resolved HLAE controls for an in-eye shot, including recording defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+#[ts(export)]
+pub struct PovCapturePreview {
+    pub camera_fov: f64,
+    pub viewmodel_fov: f64,
+    pub flash_alpha: u8,
 }
 
 /// Compact Agent/tool projection; rendering consumes the original per-pose data.

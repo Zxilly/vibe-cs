@@ -99,6 +99,7 @@ pub struct CompiledHlaePlayerPovCapture {
     spectator_slot: u8,
     seek_tick: u32,
     setup_tick: u32,
+    record_tick: u32,
     first_tick: u32,
     last_tick: u32,
     tick_rate: f64,
@@ -111,8 +112,9 @@ pub struct CompiledHlaePlayerPovCapture {
 /// Trusted fixed commands compiled beside one player-POV capture. The managed
 /// bridge may reuse these commands for later typed takes in the same process;
 /// callers cannot construct or mutate them.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct HlaePersistentPovCommands {
+    pub(crate) tick_rate: f64,
     observer_setup: String,
     capture_start: String,
     capture_stop: String,
@@ -162,15 +164,19 @@ impl CompiledHlaePlayerPovCapture {
     }
 
     /// Returns the tick used to establish first-person spectator state before
-    /// capture. It is deliberately the first tick after seek, distinct from
-    /// both the seek and record ticks: CS2 can ignore `spec_player` when it
-    /// shares a seek tick, and one tick immediately before recording does not
-    /// leave enough deterministic time for observer identity to settle.
+    /// capture. Leave the client time to resume after the seek and keep the
+    /// observer setup strictly before the command that arms the recorder.
     #[must_use]
     pub const fn setup_tick(&self) -> u32 {
         self.setup_tick
     }
 
+    #[must_use]
+    pub const fn record_trigger_tick(&self) -> u32 {
+        self.record_tick
+    }
+
+    /// First requested video frame, distinct from the recorder trigger.
     #[must_use]
     pub const fn first_tick(&self) -> u32 {
         self.first_tick
@@ -235,16 +241,28 @@ pub fn compile_hlae_player_pov_capture(
     let pre_roll_ticks = u32::try_from(plan.pre_roll_ticks)
         .map_err(|_| invalid_error("capture pre-roll is unsupported"))?;
     let seek_tick = first_tick.saturating_sub(pre_roll_ticks);
-    let setup_tick = seek_tick + 1;
-    let resource_estimate =
-        estimate_hlae_capture_span_resources(first_tick, last_tick, plan.tick_rate, &plan.capture)?;
+    // mirv_cmd runs after view composition. A minimal two-tick pre-roll
+    // still needs one distinct tick for observer verification.
+    let record_tick = if first_tick - seek_tick >= 3 {
+        first_tick - 1
+    } else {
+        first_tick
+    };
+    let setup_tick = crate::compile::observer_setup_tick(seek_tick, record_tick);
+    let resource_estimate = estimate_hlae_capture_span_resources(
+        record_tick,
+        last_tick,
+        plan.tick_rate,
+        &plan.capture,
+    )?;
     if resource_estimate.total_bytes > HLAE_TAKE_MAX_ESTIMATED_BYTES {
         return Err(invalid_error(format!(
             "capture exceeds the {HLAE_TAKE_MAX_ESTIMATED_BYTES} byte staging budget"
         )));
     }
 
-    let (contents, persistent_commands) = compile_player_pov_command_system(plan, setup_tick)?;
+    let (contents, persistent_commands) =
+        compile_player_pov_command_system(plan, setup_tick, record_tick)?;
     if contents.len() > MAXIMUM_COMMAND_SYSTEM_BYTES {
         return Err(invalid_error(
             "player POV command system exceeds its 64 KiB limit",
@@ -257,6 +275,7 @@ pub fn compile_hlae_player_pov_capture(
         spectator_slot: plan.spectator_slot,
         seek_tick,
         setup_tick,
+        record_tick,
         first_tick,
         last_tick,
         tick_rate: plan.tick_rate,
@@ -361,6 +380,7 @@ fn validate_regular_path(
 fn compile_player_pov_command_system(
     plan: &HlaePlayerPovCapturePlan,
     setup_tick: u32,
+    record_tick: u32,
 ) -> Result<(String, HlaePersistentPovCommands), HlaeError> {
     let presentation = compile_presentation_setup(plan)?;
     let observer_setup =
@@ -382,7 +402,7 @@ fn compile_player_pov_command_system(
         String::from("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<commandSystem>\n<commands>\n");
     for (tick, command) in [
         (u64::from(setup_tick), spectator.as_str()),
-        (plan.start_tick, capture_start.as_str()),
+        (u64::from(record_tick), capture_start.as_str()),
         (plan.end_tick, capture_stop.as_str()),
     ] {
         writeln!(
@@ -396,6 +416,7 @@ fn compile_player_pov_command_system(
     Ok((
         xml,
         HlaePersistentPovCommands {
+            tick_rate: plan.tick_rate,
             observer_setup,
             capture_start,
             capture_stop,

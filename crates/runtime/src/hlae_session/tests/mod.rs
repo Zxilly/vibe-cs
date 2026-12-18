@@ -210,6 +210,32 @@ async fn rejects_a_managed_launch_without_user_config_before_creating_the_job() 
 }
 
 #[test]
+fn native_capture_disables_fsr_only_in_the_isolated_video_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let source = directory.path().join("user");
+    let destination = directory.path().join("capture");
+    std::fs::create_dir(&source).unwrap();
+    std::fs::create_dir(&destination).unwrap();
+    let video = concat!(
+        "\"video.cfg\"\r\n{\r\n",
+        "\t\"setting.videocfg_fsr_detail\"\t\t\"4\"\r\n",
+        "\t\"setting.msaa_samples\"\t\t\"4\"\r\n",
+        "// \"setting.videocfg_fsr_detail\" \"4\"\r\n}\r\n",
+    );
+    let convars = "cs2_user_convars_0_slot0.vcfg";
+    std::fs::write(source.join("cs2_video.txt"), video).unwrap();
+    std::fs::write(source.join(convars), video).unwrap();
+    super::user_config::snapshot_cs2_user_config(&source, &destination).unwrap();
+    let read = |dir: &std::path::Path, name: &str| std::fs::read_to_string(dir.join(name)).unwrap();
+    assert_eq!(read(&source, "cs2_video.txt"), video);
+    assert_eq!(read(&destination, convars), video);
+    assert_eq!(
+        read(&destination, "cs2_video.txt"),
+        video.replacen("\"4\"", "\"0\"", 1)
+    );
+}
+
+#[test]
 fn inherits_only_engine_owned_cs2_setting_files() {
     for inherited in [
         "cs2_user_convars_0_slot0.vcfg",

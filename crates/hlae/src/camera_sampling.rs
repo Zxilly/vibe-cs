@@ -67,7 +67,60 @@ pub fn sample_camera_shot(
             f64::from(u32::try_from(shot.start_tick).unwrap_or(u32::MAX)) + time * tick_rate,
         ));
     }
+    // Preserve exact corners between presentation frames. A native viewer
+    // interpolates adjacent poses and would otherwise round off the corner.
+    if shot.position_interpolation == PositionInterpolation::LinearWithFov {
+        for (key, time) in shot.keyframes.iter().zip(&path.times) {
+            result.push(path.at(
+                *time,
+                f64::from(u32::try_from(key.tick).unwrap_or(u32::MAX)),
+            ));
+        }
+        result.sort_by(|a, b| a.tick.total_cmp(&b.tick));
+        result.dedup_by(|a, b| a.tick.total_cmp(&b.tick).is_eq());
+    }
     Ok(result)
+}
+
+/// Evaluate a cut through a linear campath, holding beyond either end.
+/// Uses Source Z-Y-X rotations and the same shortest arc as the XML sampler.
+pub fn linear_key_at(keys: &[crate::CameraKeyframe], tick: u64) -> Option<crate::CameraKeyframe> {
+    let right = keys.partition_point(|k| k.tick < tick);
+    let mut key = keys.get(right).or_else(|| keys.last())?.clone();
+    if right > 0 && right < keys.len() && key.tick != tick {
+        let previous = &keys[right - 1];
+        let fraction = f64::from(u32::try_from(tick - previous.tick).ok()?)
+            / f64::from(u32::try_from(key.tick - previous.tick).ok()?);
+        let blend = |x: f64, y: f64| x + (y - x) * fraction;
+        key.position = CameraPosition {
+            x: blend(previous.position.x, key.position.x),
+            y: blend(previous.position.y, key.position.y),
+            z: blend(previous.position.z, key.position.z),
+        };
+        key.fov = blend(previous.fov, key.fov);
+        let start = from_angles(previous.rotation);
+        let mut end = from_angles(key.rotation);
+        if quaternion::dot4(start, end) < 0.0 {
+            end = end.map(|v| -v);
+        }
+        let [x, y, z, w] = slerp(start, end, fraction);
+        let sin_pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+        let (yaw, roll) = if sin_pitch.abs() >= 1.0 - 1e-12 {
+            (2.0 * z.atan2(w), 0.0)
+        } else {
+            (
+                (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
+                (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
+            )
+        };
+        key.rotation = CameraRotation {
+            pitch: sin_pitch.asin().to_degrees(),
+            yaw: yaw.to_degrees(),
+            roll: roll.to_degrees(),
+        };
+    }
+    key.tick = tick;
+    Some(key)
 }
 
 /// The XML writer uses six decimal places. Share that quantization with the
@@ -81,9 +134,8 @@ struct SamplePath {
     values: Vec<[f64; 4]>,
     slopes: Vec<[f64; 4]>,
     rotations: Vec<[f64; 4]>,
-    spline: QuaternionSpline,
+    spline: Option<QuaternionSpline>,
     position_mode: PositionInterpolation,
-    rotation_mode: RotationInterpolation,
 }
 
 impl SamplePath {
@@ -122,7 +174,8 @@ impl SamplePath {
             rotations.push(quaternion);
         }
         let slopes = clamped_slopes(&times, &values);
-        let spline = QuaternionSpline::new(&times, &rotations);
+        let spline = (shot.rotation_interpolation == RotationInterpolation::SphericalCubic)
+            .then(|| QuaternionSpline::new(&times, &rotations));
         Self {
             times,
             values,
@@ -130,7 +183,6 @@ impl SamplePath {
             rotations,
             spline,
             position_mode: shot.position_interpolation,
-            rotation_mode: shot.rotation_interpolation,
         }
     }
 
@@ -146,7 +198,9 @@ impl SamplePath {
         let amount = (time - self.times[left]) / interval;
         let mut values = [0.0; 4];
         for (axis, value) in values.iter_mut().enumerate() {
-            *value = if axis < 3 && self.position_mode == PositionInterpolation::Linear {
+            *value = if self.position_mode == PositionInterpolation::LinearWithFov
+                || (axis < 3 && self.position_mode == PositionInterpolation::Linear)
+            {
                 self.values[left][axis] * (1.0 - amount) + self.values[left + 1][axis] * amount
             } else {
                 hermite(
@@ -158,13 +212,9 @@ impl SamplePath {
                 )
             };
         }
-        let quaternion = match self.rotation_mode {
-            RotationInterpolation::SphericalLinear => {
-                slerp(self.rotations[left], self.rotations[left + 1], amount)
-            }
-            RotationInterpolation::SphericalCubic => {
-                self.spline.at(left, amount, self.rotations[left])
-            }
+        let quaternion = match &self.spline {
+            None => slerp(self.rotations[left], self.rotations[left + 1], amount),
+            Some(spline) => spline.at(left, amount, self.rotations[left]),
         };
         CameraSample {
             time_seconds: time,

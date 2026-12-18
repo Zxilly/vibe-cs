@@ -79,7 +79,7 @@ pub(super) fn build_player_pov_plan(
 /// The mutual exclusion the fallback has to police - "mute everyone" together
 /// with "isolate the target" - cannot be spelled by an override at all, because
 /// [`RecordingVoicePolicy`] is one closed choice instead of two bools.
-pub(super) fn take_presentation(
+pub(crate) fn take_presentation(
     fallback: HlaePlayerPovPresentation,
     request: &RecordingRequest,
 ) -> HlaePlayerPovPresentation {
@@ -153,6 +153,7 @@ pub(super) fn camera_scene(
         end_tick: item.segment.end_tick,
         tick_rate: item.segment.tick_rate,
         style: item.request.camera_style,
+        camera_keys: item.request.camera_keys.clone(),
         aspect_ratio: f64::from(capture.width) / f64::from(capture.height),
     }
 }
@@ -183,7 +184,9 @@ pub(super) fn build_camera_plan(
         tick_rate: item.segment.tick_rate,
         demo_path: item.segment.demo_path.clone(),
         output_directory: managed_job_root.join("capture"),
-        pre_roll_ticks: item.segment.start_tick.saturating_sub(1).min(128),
+        // Allow the two-tick client interpolation reset and camera exposure
+        // adaptation to complete before the first image is recorded.
+        pre_roll_ticks: item.segment.start_tick.saturating_sub(1).min(256),
         capture,
         presentation: scene_presentation(item, presentation)?,
         shots: vec![shot],
@@ -223,10 +226,12 @@ pub(super) fn parse_resolution(value: &str) -> Result<(u32, u32), DomainError> {
 
 pub(super) fn native_target_bitrate(config: &AppConfig) -> Result<u32, DomainError> {
     let (width, height) = parse_resolution(&config.recording.resolution)?;
+    // These are editing sources. Budget half a bit per pixel per frame
+    // before the final transcode so motion does not erase texture detail.
     let bitrate = u64::from(width)
         .checked_mul(u64::from(height))
         .and_then(|value| value.checked_mul(u64::from(config.recording.fps)))
-        .map(|value| value / 8)
+        .map(|value| value / 2)
         .ok_or_else(|| DomainError::InvalidInput("recording bitrate overflowed".to_owned()))?
         .clamp(MINIMUM_NATIVE_BITRATE_BPS, MAXIMUM_NATIVE_BITRATE_BPS);
     u32::try_from(bitrate)

@@ -142,6 +142,7 @@ pub fn run() {
             ))?;
             {
                 let renderer = app.state::<renderer::NativeRendererState>();
+                renderer.set_cache_dir(shader_cache_dir);
                 renderer.set_source_assets(application.source_assets);
                 renderer.set_replay_source(application.replay_source);
             }
@@ -157,8 +158,13 @@ pub fn run() {
                 }
             });
             create_main_window(app)?;
-            app.state::<renderer::NativeRendererState>()
-                .start_background_init(shader_cache_dir);
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let renderer = handle.state::<renderer::NativeRendererState>();
+                if let Err(error) = renderer.ensure_scene_host().await {
+                    tracing::error!(%error, "native wgpu renderer failed to initialize");
+                }
+            });
             Ok(())
         })
         .run(tauri::generate_context!())
@@ -174,7 +180,12 @@ fn create_main_window(app: &mut tauri::App) -> tauri::Result<()> {
         .find(|window| window.label == "main")
         .cloned()
         .ok_or_else(|| tauri::Error::WindowNotFound)?;
-    let builder = tauri::WebviewWindowBuilder::from_config(app, &config)?;
+    let builder =
+        tauri::WebviewWindowBuilder::from_config(app, &config)?.on_page_load(|window, load| {
+            if load.event() == tauri::webview::PageLoadEvent::Started {
+                renderer::release_page_viewports(window);
+            }
+        });
     #[cfg(target_os = "windows")]
     let builder = builder.additional_browser_args(&browser_args(
         cfg!(debug_assertions),
@@ -213,7 +224,11 @@ struct ReplayBytesSource {
 }
 
 impl ReplayBytesSource {
-    async fn fetch(&self, source: renderer::ReplaySourceRef) -> Result<axum::body::Bytes, String> {
+    async fn fetch(
+        &self,
+        source: renderer::ReplaySourceRef,
+        supplements: &mut vibe_cs_renderer::ReplaySupplements,
+    ) -> Result<axum::body::Bytes, String> {
         use renderer::ReplaySourceRef;
         use vibe_cs_application::AnalysisPort;
 
@@ -227,7 +242,25 @@ impl ReplayBytesSource {
                     .ok_or_else(|| "replay demo not found".to_owned())?;
                 self.analysis.replay_binary(demo).await
             }
-            ReplaySourceRef::Run { run_id } => self.analysis.replay_binary_from_run(run_id).await,
+            ReplaySourceRef::Run { run_id } => {
+                let (bytes, rounds) = self
+                    .analysis
+                    .viewport_replay(run_id)
+                    .await
+                    .map_err(|e| e.to_string())?;
+                #[allow(clippy::cast_precision_loss, reason = "demo ticks fit in 32 bits")]
+                let tick = |value: u64| value as f64;
+                supplements.rounds = Some(
+                    rounds
+                        .into_iter()
+                        .map(|(start, end)| vibe_cs_renderer::ReplayRound {
+                            start_tick: tick(start),
+                            end_tick: tick(end),
+                        })
+                        .collect(),
+                );
+                return Ok(bytes);
+            }
         }
         .map_err(|e| e.to_string())
     }

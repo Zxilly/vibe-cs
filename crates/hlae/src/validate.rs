@@ -131,9 +131,16 @@ pub(crate) fn validate_shot(
     if shot.start_tick >= shot.end_tick || shot.end_tick > MAXIMUM_TICK {
         return invalid(format!("shot {} has an invalid tick range", shot.id));
     }
-    if !(4..=4_096).contains(&shot.keyframes.len()) {
+    let minimum = if shot.position_interpolation == crate::PositionInterpolation::LinearWithFov
+        && shot.rotation_interpolation == crate::RotationInterpolation::SphericalLinear
+    {
+        2
+    } else {
+        4
+    };
+    if !(minimum..=4_096).contains(&shot.keyframes.len()) {
         return invalid(format!(
-            "shot {} must contain between 4 and 4096 camera keyframes",
+            "shot {} must contain between {minimum} and 4096 camera keyframes",
             shot.id
         ));
     }

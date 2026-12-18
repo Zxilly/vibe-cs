@@ -95,6 +95,7 @@ fn compiles_the_authenticated_loopback_only_bridge_without_dynamic_execution() {
         "__FIXED_SPEC_PLAYER_COMMAND_JSON__",
         "__EXPECTED_OBSERVER_MODE_IN_EYE__",
         "__SEEK_TARGET_TICK__",
+        "__CAMERA_CLOCK_INIT__",
         "__FIXED_SEEK_COMMAND_JSON__",
         "__PERSISTENT_OBSERVER_SETUP_COMMAND_JSON__",
         "__PERSISTENT_CAPTURE_START_COMMAND_JSON__",
@@ -220,6 +221,19 @@ fn null_demo_path_and_unavailable_or_negative_tick_retry_until_wall_clock_deadli
     assert!(source.contains("nowMs >= demoEvidenceDeadlineMs"));
     assert!(!source.contains("TIMEOUT_FRAMES"));
     assert!(!source.contains("INTERVAL_FRAMES"));
+}
+
+#[test]
+fn waits_for_live_demo_playback_before_the_first_seek() {
+    let bridge = compile_mirv_script_bridge(ENDPOINT, &token(), contract()).unwrap();
+    let source = bridge.source();
+    let gate = source
+        .find("if (mirv.isDemoPaused() || evidence.tick < Math.min(2, SEEK_TARGET_TICK)) return;")
+        .unwrap();
+    let report = source.find(r#"kind: "demo_loaded""#).unwrap();
+    let seek = source[report..].find("executeFixedSeek(nowMs);");
+    assert!(gate < report && seek.is_some());
+    assert!(source[..gate].contains("nowMs >= demoEvidenceDeadlineMs"));
 }
 
 #[test]

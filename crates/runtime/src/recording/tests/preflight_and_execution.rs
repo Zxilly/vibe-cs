@@ -39,6 +39,7 @@ fn published_clip_requires_the_exact_recording_request_identity() {
         post_roll_seconds: 0.0,
         victim_pov: false,
         camera_style: vibe_cs_domain::HlaeCameraStyle::default(),
+        camera_keys: Vec::new(),
         presentation: None,
     };
     let clip = |metadata| RecordedClip {
@@ -87,6 +88,7 @@ async fn preflight_uses_current_config_and_authoritative_analysis_without_persis
             tick_rate: 128.0,
             duration_seconds: 12.0,
             verified_total_ticks: Some(1_536),
+            timeline_events: std::collections::BTreeMap::new(),
             teams: Vec::new(),
             players: vec![vibe_cs_domain::PlayerStats {
                 steam_id: "player".to_owned(),
@@ -165,6 +167,7 @@ async fn preflight_preserves_missing_or_ambiguous_observer_evidence_for_backend_
             tick_rate: 64.0,
             duration_seconds: 12.0,
             verified_total_ticks: None,
+            timeline_events: std::collections::BTreeMap::new(),
             teams: Vec::new(),
             players: vec![player, conflicting_player],
             rounds: Vec::new(),

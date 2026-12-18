@@ -2,6 +2,66 @@ use vibe_cs_domain::ReplayPlayer;
 
 use super::*;
 
+#[test]
+fn free_camera_preserves_cuts_holds_and_capture_tail_without_replay() {
+    let mut scene = simple_scene();
+    scene.frames.clear();
+    scene.style = HlaeCameraStyle::Free;
+    let key = vibe_cs_domain::FreeCameraKey {
+        tick: 110,
+        x: 10.,
+        y: 2.,
+        z: 3.,
+        pitch: 0.,
+        yaw: 170.,
+        roll: 0.,
+        fov: 90.,
+    };
+    scene.camera_keys = vec![key];
+    let fixed = plan_camera_scene(&scene, Err(String::new())).unwrap();
+    assert!(!fixed.adjusted);
+    assert_eq!(fixed.shot.keyframes.len(), 2);
+    assert!(
+        fixed
+            .samples
+            .iter()
+            .all(|sample| (sample.position.x - 10.).abs() < 1e-6)
+    );
+    scene.camera_keys.push(vibe_cs_domain::FreeCameraKey {
+        tick: 130,
+        x: 30.,
+        yaw: -170.,
+        fov: 70.,
+        ..key
+    });
+    let plan = plan_camera_scene(&scene, Err(String::new())).unwrap();
+    assert_eq!(
+        plan.shot
+            .keyframes
+            .iter()
+            .map(|k| k.tick)
+            .collect::<Vec<_>>(),
+        [100, 110, 130, 148]
+    );
+    let mut extended = plan.shot.clone();
+    extended.end_tick += 8;
+    let mut hold = extended.keyframes.last().unwrap().clone();
+    hold.tick = extended.end_tick;
+    extended.keyframes.push(hold);
+    let poses = sample_camera_shot(&extended, 64., 64).unwrap();
+    assert!((poses[20].fov - 80.).abs() < 1e-6);
+    assert!((poses[20].position.x - 20.).abs() < 1e-6);
+    assert!(poses[20].quaternion[3].abs() < 1e-6);
+    assert_eq!(
+        poses[..49],
+        sample_camera_shot(&plan.shot, 64., 64).unwrap()
+    );
+    scene.start_tick = 120;
+    let cut = plan_camera_scene(&scene, Err(String::new())).unwrap();
+    assert!((cut.shot.keyframes[0].rotation.yaw.abs() - 180.).abs() < 1e-6);
+    assert!((cut.shot.keyframes[0].fov - 80.).abs() < 1e-6);
+}
+
 fn simple_scene() -> CameraScene {
     CameraScene {
         id: "test".to_owned(),
@@ -11,6 +71,7 @@ fn simple_scene() -> CameraScene {
         end_tick: 148,
         tick_rate: 64.0,
         style: HlaeCameraStyle::Flyby,
+        camera_keys: Vec::new(),
         aspect_ratio: 16.0 / 9.0,
         frames: [100, 116, 132, 148]
             .into_iter()
@@ -33,6 +94,8 @@ fn simple_scene() -> CameraScene {
                     duck: 0.0,
                     weapon_item: None,
                     weapon_paint: None,
+                    pose: None,
+                    view: None,
                     motion: None,
                     inventory: None,
                 }],
@@ -130,6 +193,8 @@ fn correction_is_deterministic_and_preview_samples_belong_to_the_selected_record
             end_tick: scene.end_tick,
             tick_rate: scene.tick_rate,
             aspect_ratio: scene.aspect_ratio,
+            capture_fps: 60,
+            pov: None,
             plan: Some(planned.clone()),
         };
         let fixture = serde_json::to_string_pretty(&serde_json::json!({
@@ -203,6 +268,7 @@ fn real_major_camera_planning_repairs_flyby_and_crane() {
             end_tick: 161_310,
             tick_rate: replay.fidelity.tick_rate,
             style,
+            camera_keys: Vec::new(),
             aspect_ratio: 16.0 / 9.0,
         };
         let planned = plan_camera_scene(&scene, Ok(&map)).unwrap();

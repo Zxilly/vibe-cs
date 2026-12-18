@@ -34,29 +34,12 @@ pub(super) async fn create_project_recording_plan(
         .clip_ids
         .into_iter()
         .collect::<std::collections::HashSet<_>>();
-    let mut items = Vec::new();
-    for clip in project
-        .document
-        .tracks
-        .iter()
-        .flat_map(|track| &track.clips)
-    {
-        if !clip.placement.enabled || (!selected.is_empty() && !selected.contains(&clip.id)) {
-            continue;
-        }
-        if !matches!(
-            clip.materialization_state()?,
-            vibe_cs_domain::TimelineClipMaterializationState::Unrecorded
-                | vibe_cs_domain::TimelineClipMaterializationState::Stale
-        ) {
-            continue;
-        }
-        let intent = clip
-            .capture_intent
-            .clone()
-            .ok_or_else(|| ApiError::invalid(format!("clip {} has no Capture Intent", clip.id)))?;
-        items.push(intent.into_recording_request(clip.id, &clip.name));
-    }
+    // The gate and the plan read one delivery resolution, so a Take that is
+    // fingerprint-current but lost its media file is re-recorded, and every
+    // reusable Take is left alone.
+    let items = ProjectDelivery::resolve(&state.storage, project)
+        .await?
+        .recording_requests(&selected)?;
     crate::routes::recording::create_recording_plan(
         &state,
         items,
@@ -87,6 +70,7 @@ pub(super) async fn export_project(
     validate_project_export_request(&request, project.document.duration_seconds)?;
     let input = ProjectDelivery::resolve(&state.storage, project)
         .await?
+        .for_range(request.range_start_seconds, request.range_end_seconds)
         .into_render("project_delivery_gate_failed")?;
     let job = state
         .exports

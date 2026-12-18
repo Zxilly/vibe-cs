@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use vibe_cs_application::{
@@ -39,6 +39,9 @@ pub(crate) async fn plan_with_local_geometry(
     scene: CameraScene,
     assets: Option<&RuntimeSourceAssetPort>,
 ) -> Result<CameraPlan, DomainError> {
+    if scene.style == HlaeCameraStyle::Free {
+        return plan_camera_scene(&scene, Err(String::new()));
+    }
     let geometry = if let Some(assets) = assets {
         assets
             .camera_geometry(&scene.map_name)
@@ -88,13 +91,7 @@ impl CameraPreviewPort for RuntimeCameraPreviewPort {
             tick_rate,
             uuid::Uuid::nil(),
         )?;
-        let (producer_run_id, replay) = crate::recording::camera_replay_source(
-            &self.storage,
-            self.analysis.as_ref(),
-            &demo,
-            &mut HashMap::new(),
-        )
-        .await?;
+        let producer_run_id = crate::recording::camera_run_id(&self.storage, &demo).await?;
         let mut preview = CameraPreview {
             replay: CameraReplaySource {
                 demo_id: demo.id,
@@ -106,24 +103,40 @@ impl CameraPreviewPort for RuntimeCameraPreviewPort {
             end_tick: segment.end_tick,
             tick_rate,
             aspect_ratio,
+            capture_fps: capture.fps,
+            pov: (request.camera_style == HlaeCameraStyle::Pov).then(|| {
+                let take = crate::hlae_recording::take_presentation(
+                    crate::HlaeRecordingBackend::presentation(&config),
+                    &request,
+                );
+                vibe_cs_application::PovCapturePreview {
+                    camera_fov: take.camera_fov,
+                    viewmodel_fov: take.viewmodel_fov,
+                    flash_alpha: take.flash_alpha,
+                }
+            }),
             plan: None,
         };
         if request.camera_style == HlaeCameraStyle::Pov {
             return Ok(preview);
         }
+        let frames = if request.camera_style == HlaeCameraStyle::Free {
+            Vec::new()
+        } else {
+            self.analysis
+                .replay_frames_from_run(producer_run_id, segment.start_tick, segment.end_tick)
+                .await?
+        };
         let scene = CameraScene {
             id: "preview".to_owned(),
             map_name: preview.map_name.clone(),
-            frames: crate::recording::capture_replay_frames(
-                &replay,
-                segment.start_tick,
-                segment.end_tick,
-            ),
+            frames,
             player_id: preview.player_id.clone(),
             start_tick: segment.start_tick,
             end_tick: segment.end_tick,
             tick_rate,
             style: request.camera_style,
+            camera_keys: request.camera_keys,
             aspect_ratio,
         };
         preview.plan = Some(plan_with_local_geometry(scene, Some(&self.source_assets)).await?);

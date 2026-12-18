@@ -3,4 +3,4 @@
 /**
  * How camera positions are interpolated between two keyframes.
  */
-export type PositionInterpolation = "linear" | "cubic";
+export type PositionInterpolation = "linear" | "linearWithFov" | "cubic";

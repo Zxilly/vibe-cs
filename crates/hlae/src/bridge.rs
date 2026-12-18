@@ -18,9 +18,10 @@ pub const HLAE_MIRV_BRIDGE_MAX_ARTIFACT_BYTES: usize = 64 * 1_024;
 const BRIDGE_TEMPLATE: &str = include_str!("bridge_template.js");
 
 /// Host-verified facts needed to map HLAE observations onto session events.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct MirvScriptBridgeContract {
     capture_ticks: CaptureTickContract,
+    camera_clock: Option<crate::compile::CameraClock>,
     observer: Option<CaptureObserverContract>,
     persistent_pov: Option<HlaePersistentPovCommands>,
 }
@@ -31,6 +32,7 @@ impl MirvScriptBridgeContract {
     pub const fn new(capture_ticks: CaptureTickContract) -> Self {
         Self {
             capture_ticks,
+            camera_clock: None,
             observer: None,
             persistent_pov: None,
         }
@@ -39,6 +41,16 @@ impl MirvScriptBridgeContract {
     #[must_use]
     pub const fn capture_ticks(&self) -> CaptureTickContract {
         self.capture_ticks
+    }
+
+    /// Lock the camera pre-roll to the validated Demo clock. The recorder
+    /// takes over at the requested output FPS when the first view is ready.
+    #[must_use]
+    pub fn with_camera_clock(mut self, plan: &crate::HlaePlan) -> Self {
+        if let Some(shot) = plan.shots.first() {
+            self.camera_clock = Some(crate::compile::CameraClock::new(plan, shot.start_tick));
+        }
+        self
     }
 
     /// Requires the generated bridge to prove the active observed Steam
@@ -54,6 +66,11 @@ impl MirvScriptBridgeContract {
     /// compiler. No caller-provided command text enters this contract.
     #[must_use]
     pub fn with_persistent_pov(mut self, commands: &HlaePersistentPovCommands) -> Self {
+        self.camera_clock = Some(crate::compile::CameraClock::for_observer(
+            commands.tick_rate,
+            self.capture_ticks.seek_target_tick(),
+            self.capture_ticks.capture_start_tick(),
+        ));
         self.persistent_pov = Some(commands.clone());
         self
     }
@@ -134,6 +151,7 @@ pub fn compile_mirv_script_bridge(
 ) -> Result<MirvScriptBridgeArtifact, HlaeError> {
     let MirvScriptBridgeContract {
         capture_ticks,
+        camera_clock,
         observer,
         persistent_pov,
     } = contract;
@@ -197,8 +215,12 @@ pub fn compile_mirv_script_bridge(
             HlaeError::InvalidPlan(format!("unable to encode spectator lock: {error}"))
         })?
         .unwrap_or_else(|| "null".to_owned());
+    let init = camera_clock.map_or_else(String::new, |clock| {
+        format!(r#"mirv.exec("host_framerate {}");"#, clock.tick_rate)
+    });
+    let clock = camera_clock.map_or_else(String::new, |clock| format!("{}; ", clock.seek_setup()));
     let fixed_seek_command = serde_json::to_string(&format!(
-        "demo_gototick {}; demo_resume",
+        "{clock}demo_gototick {}; demo_resume",
         capture_ticks.seek_target_tick()
     ))
     .map_err(|error| {
@@ -260,6 +282,7 @@ pub fn compile_mirv_script_bridge(
             &(capture_ticks.seek_target_tick() + capture_ticks.max_start_overshoot_ticks())
                 .to_string(),
         )
+        .replace("__CAMERA_CLOCK_INIT__", &init)
         .replace("__FIXED_SEEK_COMMAND_JSON__", &fixed_seek_command)
         .replace(
             "__PERSISTENT_OBSERVER_SETUP_COMMAND_JSON__",

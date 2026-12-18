@@ -18,6 +18,7 @@ pub use backend::HlaeRecordingBackend;
 pub(crate) use clip_paths::{
     remove_managed_hlae_unpublished_clip, validate_managed_hlae_clip_path,
 };
+pub(crate) use planning::take_presentation;
 
 const MANAGED_HLAE_JOB_DIRECTORY: &str = "hlae-jobs";
 const MANAGED_HLAE_LEASE_DIRECTORY: &str = "hlae-leases";

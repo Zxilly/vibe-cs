@@ -138,7 +138,8 @@ impl NativeJob {
                     index += 2;
                 }
                 "-crf" | "-global_quality" | "-qp_i" | "-qp_p" | "-quality" | "-rate_control"
-                | "-cq:v" | "-qmin" | "-qmax" => {
+                | "-cq:v" | "-qmin" | "-qmax" | "-colorspace" | "-color_primaries"
+                | "-color_trc" | "-color_range" => {
                     let key = token
                         .trim_start_matches('-')
                         .trim_end_matches(":v")

@@ -36,6 +36,94 @@ pub(super) fn inherited_cs2_config_kind(name: &std::ffi::OsStr) -> Option<Inheri
     (name == "cs2_video.txt").then_some(InheritedCs2ConfigKind::Video)
 }
 
+/// The preview only needs the display exponent used by the managed game.
+/// Leave configuration optional and never forward or persist the VCFG.
+pub(crate) fn read_display_gamma(source: &Path) -> Option<f32> {
+    use std::io::Read;
+    let dir = fs::symlink_metadata(source).ok()?;
+    if !dir.is_dir() || metadata_is_reparse_point(&dir) {
+        return None;
+    }
+    let path = source.join("cs2_machine_convars.vcfg");
+    let meta = fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file()
+        || metadata_is_reparse_point(&meta)
+        || meta.len() > MAXIMUM_USER_CONFIG_FILE_BYTES
+    {
+        return None;
+    }
+    let mut config = Vec::new();
+    fs::File::open(path)
+        .ok()?
+        .take(MAXIMUM_USER_CONFIG_FILE_BYTES + 1)
+        .read_to_end(&mut config)
+        .ok()?;
+    if config.len() as u64 > MAXIMUM_USER_CONFIG_FILE_BYTES {
+        return None;
+    }
+    config.split(|b| *b == b'\n').find_map(|line| {
+        let mut fields = line.split(|b| *b == b'"');
+        if !fields.next()?.trim_ascii().is_empty()
+            || !fields.next()?.eq_ignore_ascii_case(b"r_fullscreen_gamma")
+            || !fields.next()?.trim_ascii().is_empty()
+        {
+            return None;
+        }
+        let gamma = std::str::from_utf8(fields.next()?)
+            .ok()?
+            .parse::<f32>()
+            .ok()?;
+        fields.next()?;
+        (0.1..=8.0).contains(&gamma).then_some(gamma)
+    })
+}
+
+#[test]
+fn preview_uses_only_valid_active_machine_display_gamma() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("cs2_machine_convars.vcfg");
+    let valid = b"\t\"r_fullscreen_gamma\"\t\"2.05\"\r\n";
+    fs::write(dir.path().join("cs2_machine_convars_origin.vcfg"), valid).unwrap();
+    assert_eq!(read_display_gamma(dir.path()), None);
+    for invalid in ["NaN", "0", "-1", "1e9", "inf", ""] {
+        fs::write(
+            &file,
+            format!("// \"r_fullscreen_gamma\" \"2.1\"\n\"r_fullscreen_gamma\" \"{invalid}\"\n"),
+        )
+        .unwrap();
+        assert_eq!(read_display_gamma(dir.path()), None);
+    }
+    fs::write(&file, valid).unwrap();
+    assert_eq!(read_display_gamma(dir.path()), Some(2.05));
+    assert_eq!(fs::read(&file).unwrap(), valid);
+}
+
+/// Capture at the requested pixel dimensions. A game preference for FSR
+/// otherwise lowers the internal resolution even when the window is 1080p.
+/// Only the in-memory copy of the engine-written video settings is changed.
+fn use_native_resolution(video: &mut [u8]) {
+    for line in video.split_mut(|b| *b == b'\n') {
+        let mut fields = line.split_mut(|b| *b == b'"');
+        if !fields
+            .next()
+            .is_some_and(|field| field.trim_ascii().is_empty())
+            || !fields
+                .next()
+                .is_some_and(|key| key.eq_ignore_ascii_case(b"setting.videocfg_fsr_detail"))
+            || !fields
+                .next()
+                .is_some_and(|field| field.trim_ascii().is_empty())
+        {
+            continue;
+        }
+        if let Some(value) = fields.next()
+            && value.iter().all(u8::is_ascii_digit)
+        {
+            value.fill(b'0');
+        }
+    }
+}
+
 pub(super) fn snapshot_cs2_user_config(
     source: &Path,
     destination: &Path,
@@ -152,11 +240,12 @@ pub(super) fn snapshot_cs2_user_config(
             ))
             .into());
         }
-        let bytes = fs::read(&source_path).map_err(|source_error| RuntimeHlaeSessionError::Io {
-            operation: "reading Steam user config snapshot file at",
-            path: source_path.clone(),
-            source: source_error,
-        })?;
+        let mut bytes =
+            fs::read(&source_path).map_err(|source_error| RuntimeHlaeSessionError::Io {
+                operation: "reading Steam user config snapshot file at",
+                path: source_path.clone(),
+                source: source_error,
+            })?;
         let after = fs::symlink_metadata(&source_path).map_err(|source_error| {
             RuntimeHlaeSessionError::Io {
                 operation: "revalidating Steam user config snapshot file at",
@@ -176,6 +265,9 @@ pub(super) fn snapshot_cs2_user_config(
                     .to_owned(),
             )
             .into());
+        }
+        if kind == InheritedCs2ConfigKind::Video {
+            use_native_resolution(&mut bytes);
         }
         atomic_write_new(&destination_path, &bytes)?;
         found_user_convars |= kind == InheritedCs2ConfigKind::UserConvars;

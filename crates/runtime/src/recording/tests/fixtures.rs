@@ -269,6 +269,7 @@ pub(super) async fn fixture(
             tick_rate: 64.0,
             duration_seconds: 4.0,
             verified_total_ticks: Some(256),
+            timeline_events: std::collections::BTreeMap::new(),
             teams: Vec::new(),
             players: vec![vibe_cs_domain::PlayerStats {
                 steam_id: "player".to_owned(),
@@ -306,6 +307,7 @@ pub(super) async fn fixture(
             post_roll_seconds: 0.0,
             victim_pov: false,
             camera_style: vibe_cs_domain::HlaeCameraStyle::default(),
+            camera_keys: Vec::new(),
             presentation: None,
         }],
         current_index: 0,

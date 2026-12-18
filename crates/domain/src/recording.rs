@@ -66,6 +66,8 @@ pub struct RecordingRequest {
     pub victim_pov: bool,
     #[serde(default)]
     pub camera_style: crate::HlaeCameraStyle,
+    #[serde(default)]
+    pub camera_keys: Vec<crate::FreeCameraKey>,
     /// Per-shot capture presentation. `None` means "use the global
     /// [`crate::RecordingDefaults`]" and is the shape of every document written
     /// before this field existed, which is why it is `#[serde(default)]`
@@ -145,6 +147,28 @@ impl RecordingRequest {
                 "pre-roll and post-roll must be finite values from 0 to 60 seconds".to_owned(),
             ));
         }
+        if self.camera_style == crate::HlaeCameraStyle::Free
+            && (!(1..=4093).contains(&self.camera_keys.len())
+                || self
+                    .camera_keys
+                    .windows(2)
+                    .any(|pair| pair[0].tick >= pair[1].tick)
+                || self.camera_keys.iter().any(|key| {
+                    key.tick > i32::MAX as u64
+                        || [key.x, key.y, key.z]
+                            .iter()
+                            .any(|value| value.abs() > 1_000_000.0)
+                        || !(10.0..=170.0).contains(&key.fov)
+                        || ![key.x, key.y, key.z, key.pitch, key.yaw, key.roll]
+                            .into_iter()
+                            .all(f64::is_finite)
+                }))
+        {
+            return Err(crate::DomainError::InvalidInput(
+                "free camera requires 1..4093 finite keys in increasing tick order with FOV 10..170"
+                    .to_owned(),
+            ));
+        }
         if self.victim_pov && self.camera_style != crate::HlaeCameraStyle::Pov {
             return Err(crate::DomainError::InvalidInput(
                 "victim POV cannot be combined with cinematic camera movement".to_owned(),
@@ -165,7 +189,13 @@ impl RecordingRequest {
     /// Returns an internal error only when the closed specification document
     /// cannot be serialized.
     pub fn spec_fingerprint(&self) -> Result<String, crate::DomainError> {
-        let document = serde_json::json!({
+        // Untagged, low-bitrate sources lose detail before the first edit.
+        // Only reuse recordings produced with the current intermediate format.
+        let mut document = serde_json::json!({
+            "recording_format": "native_resolution_h264_bt709_half_bpp",
+            "diagnostic_overlays": false,
+            "camera_clock": "live_demo_tick_clock",
+            "timing": "frame_index_with_pcm_tail_alignment",
             "demo_id": self.demo_id,
             "highlight_id": self.highlight_id,
             "player_id": self.player_id,
@@ -177,6 +207,9 @@ impl RecordingRequest {
             "camera_style": self.camera_style,
             "presentation": self.presentation,
         });
+        if self.camera_style == crate::HlaeCameraStyle::Free {
+            document["camera_keys"] = serde_json::json!(self.camera_keys);
+        }
         let bytes = serde_json::to_vec(&document).map_err(|error| {
             crate::DomainError::Internal(format!(
                 "recording specification could not be serialized: {error}"

@@ -7857,6 +7857,7 @@ dependencies = [
  "dunce",
  "futures-util",
  "hex",
+ "lz4_flex",
  "notify",
  "parry3d",
  "rmp-serde",

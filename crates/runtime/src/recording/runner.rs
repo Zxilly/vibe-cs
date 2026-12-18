@@ -73,7 +73,10 @@ impl RuntimeRecordingPort {
                 tick_rate,
                 Uuid::new_v4(),
             )?;
-            let replay_frames = if request.camera_style == vibe_cs_domain::HlaeCameraStyle::Pov {
+            let replay_frames = if matches!(
+                request.camera_style,
+                vibe_cs_domain::HlaeCameraStyle::Pov | vibe_cs_domain::HlaeCameraStyle::Free
+            ) {
                 Vec::new()
             } else {
                 let (_, replay) = camera_replay_source(
@@ -87,7 +90,7 @@ impl RuntimeRecordingPort {
                     &mut replays,
                 )
                 .await?;
-                capture_replay_frames(&replay, segment.start_tick, segment.end_tick)
+                capture_replay_frames(&replay.frames, segment.start_tick, segment.end_tick)
             };
             prepared.push(PreparedRecording {
                 job_id: job.id,

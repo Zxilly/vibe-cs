@@ -6,8 +6,24 @@ use vibe_cs_hlae::{
 use vibe_cs_platform_windows::HlaeSequenceEncoderCapabilityReport;
 
 use super::super::backend::HlaeRecordingBackend;
-use super::super::planning::{build_player_pov_plan, build_test_camera_plan, take_presentation};
+use super::super::planning::{
+    build_player_pov_plan, build_test_camera_plan, native_target_bitrate, take_presentation,
+};
 use super::support::{capture, cinematic_fixture, fixture};
+
+#[test]
+fn recording_sources_preserve_motion_detail_within_the_encoder_budget() {
+    let mut config = AppConfig::default();
+    for (resolution, fps, bitrate) in [
+        ("1280x720", 30, 13_824_000),
+        ("1920x1080", 60, 62_208_000),
+        ("3840x2160", 60, 80_000_000),
+    ] {
+        config.recording.resolution = resolution.to_owned();
+        config.recording.fps = fps;
+        assert_eq!(native_target_bitrate(&config).unwrap(), bitrate);
+    }
+}
 
 #[test]
 fn queue_item_becomes_a_closed_parser_backed_player_pov_plan() {
@@ -39,6 +55,7 @@ fn cinematic_queue_item_becomes_an_evidence_backed_camera_plan() {
     assert_eq!(plan.mode, HlaePlanMode::Capture);
     assert_eq!(plan.output_directory, job.join("capture"));
     assert_eq!(plan.shots.len(), 1);
+    assert_eq!(plan.pre_roll_ticks, 256);
     assert_eq!(plan.shots[0].keyframes.len(), 4);
     assert_eq!(plan.shots[0].start_tick, item.segment.start_tick);
     assert_eq!(plan.shots[0].end_tick, item.segment.end_tick);

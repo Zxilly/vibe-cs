@@ -27,6 +27,7 @@ impl CaptureIntent {
             post_roll_seconds: self.post_roll_seconds,
             victim_pov: self.victim_pov,
             camera_style: self.camera_style,
+            camera_keys: self.camera_keys.clone(),
             presentation: self.presentation,
         }
     }

@@ -60,6 +60,12 @@ pub fn compile_hlae_plan(
         contents: compile_command_system(plan, &camera_paths)?,
     };
     let seek_tick = first_tick.saturating_sub(plan.pre_roll_ticks);
+    let pre_roll = if plan.mode == HlaePlanMode::Capture {
+        let clock = CameraClock::new(plan, first_tick);
+        format!("{}\n", clock.seek_setup())
+    } else {
+        String::new()
+    };
     let bootstrap_config = GeneratedArtifact {
         path: bootstrap_path,
         media_type: "text/plain".to_owned(),
@@ -69,7 +75,7 @@ pub fn compile_hlae_plan(
              mirv_cmd clear\n\
              mirv_cmd load \"{}\"\n\
              mirv_cmd enabled 1\n\
-             demo_gototick {seek_tick}\n\
+             {pre_roll}demo_gototick {seek_tick}\n\
              demo_resume\n",
             console_path(&command_path)
         ),
@@ -100,8 +106,13 @@ pub fn compile_hlae_plan(
 
 fn compile_camera_path(shot: &CameraShot, tick_rate: f64) -> String {
     let position = match shot.position_interpolation {
-        PositionInterpolation::Linear => "linear",
+        PositionInterpolation::Linear | PositionInterpolation::LinearWithFov => "linear",
         PositionInterpolation::Cubic => "cubic",
+    };
+    let fov = if shot.position_interpolation == PositionInterpolation::LinearWithFov {
+        "linear"
+    } else {
+        "cubic"
     };
     let rotation = match shot.rotation_interpolation {
         RotationInterpolation::SphericalLinear => "sLinear",
@@ -109,7 +120,7 @@ fn compile_camera_path(shot: &CameraShot, tick_rate: f64) -> String {
     };
     let mut xml = format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
-         <campath positionInterp=\"{position}\" rotationInterp=\"{rotation}\" fovInterp=\"cubic\">\n\
+         <campath positionInterp=\"{position}\" rotationInterp=\"{rotation}\" fovInterp=\"{fov}\">\n\
          <points>\n"
     );
     for keyframe in &shot.keyframes {
@@ -133,22 +144,117 @@ fn compile_camera_path(shot: &CameraShot, tick_rate: f64) -> String {
     xml
 }
 
+/// HLAE dispatches `mirv_cmd` after the current view is composed. On a
+/// tick-locked pre-roll the first recorded view is the following tick.
+/// Keep at least one tick after the seek for the bridge to verify playback.
+#[must_use]
+pub fn camera_record_trigger_tick(start: u64, pre_roll: u64) -> u64 {
+    if pre_roll.min(start) >= 2 {
+        start - 1
+    } else {
+        start
+    }
+}
+
+/// The first command in the initial POV XML must match the bridge seek
+/// anchor. Subsequent takes use their own control envelope and no XML.
+pub(crate) fn observer_setup_tick(seek_tick: u32, record_tick: u32) -> u32 {
+    seek_tick
+        .saturating_add(8)
+        .min(record_tick.saturating_sub(1))
+}
+
+/// Recording commands run after a view. Lock the client clock before playdemo,
+/// give exposure and the demo clock time to settle at the first camera pose,
+/// then re-anchor the path on the verified frame immediately before capture.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CameraClock {
+    pub(crate) tick_rate: f64,
+    first_command: u64,
+    record_tick: u64,
+}
+
+impl CameraClock {
+    pub(crate) fn new(plan: &HlaePlan, first: u64) -> Self {
+        let record_tick = camera_record_trigger_tick(first, plan.pre_roll_ticks);
+        // Leave eight ticks after a seek for the offline client to resume.
+        let first_command = first
+            .saturating_sub(plan.pre_roll_ticks)
+            .saturating_add(8)
+            .min(record_tick);
+        Self {
+            tick_rate: plan.tick_rate,
+            first_command,
+            record_tick,
+        }
+    }
+
+    pub(crate) fn for_observer(tick_rate: f64, seek_tick: u32, record_tick: u32) -> Self {
+        Self {
+            tick_rate,
+            first_command: u64::from(observer_setup_tick(seek_tick, record_tick)),
+            record_tick: u64::from(record_tick),
+        }
+    }
+
+    pub(crate) fn seek_setup(self) -> String {
+        let mut command = format!("host_framerate {}", self.tick_rate);
+        // mirv_cmd dispatches *after* the specified time. With the client
+        // exactly on whole ticks, a boundary on the tick itself fires one
+        // frame late. Put it inside the preceding tick instead.
+        if let Some(previous) = self.first_command.checked_sub(1) {
+            write!(command, "; mirv_cmd edit startTick {previous}.75")
+                .expect("writing to String cannot fail");
+        }
+        command
+    }
+}
+
 fn compile_command_system(
     plan: &HlaePlan,
     camera_paths: &[GeneratedArtifact],
 ) -> Result<String, HlaeError> {
     let first_tick = plan.shots.first().map_or(0, |shot| shot.start_tick);
     let last_tick = plan.shots.last().map_or(0, |shot| shot.end_tick);
+    let clock = (plan.mode == HlaePlanMode::Capture).then(|| CameraClock::new(plan, first_tick));
+    let record_tick = clock.map_or(first_tick, |clock| clock.record_tick);
     let mut commands = Vec::new();
     for (index, (shot, camera)) in plan.shots.iter().zip(camera_paths).enumerate() {
-        let mut start = format!(
-            "mirv_campath clear; mirv_campath load \"{}\"; mirv_campath edit start; mirv_fov default; mirv_campath enabled 1",
-            console_path(&camera.path)
-        );
-        if plan.mode == HlaePlanMode::Preview {
-            start.push_str("; mirv_campath draw enabled 1");
+        let arm_tick = if index == 0 {
+            record_tick
+        } else {
+            shot.start_tick
+        };
+        let camera_start = |tick: u64| {
+            let advance = if tick < shot.start_tick {
+                let ticks = u32::try_from(shot.start_tick - tick).expect("validated tick range");
+                format!(
+                    " mirv_campath edit start delta+{:.9};",
+                    f64::from(ticks) / plan.tick_rate
+                )
+            } else {
+                String::new()
+            };
+            let mut start = format!(
+                "mirv_campath clear; mirv_campath load \"{}\"; mirv_campath edit start;{advance} mirv_fov default;",
+                console_path(&camera.path)
+            );
+            if plan.mode == HlaePlanMode::Capture {
+                start.push_str(" mirv_campath hold 1;");
+            }
+            start.push_str(" mirv_campath enabled 1");
+            if plan.mode == HlaePlanMode::Preview {
+                start.push_str("; mirv_campath draw enabled 1");
+            }
+            start
+        };
+        if index == 0
+            && let Some(clock) = clock
+            && clock.first_command < arm_tick
+        {
+            commands.push((clock.first_command, 0_u8, camera_start(clock.first_command)));
         }
-        commands.push((shot.start_tick, 0_u8, start));
+        commands.push((arm_tick, 0_u8, camera_start(arm_tick)));
         let has_contiguous_next = plan
             .shots
             .get(index + 1)
@@ -162,7 +268,7 @@ fn compile_command_system(
         }
     }
     if plan.mode == HlaePlanMode::Capture {
-        commands.push((first_tick, 1_u8, capture_start_command(plan)?));
+        commands.push((record_tick, 1_u8, capture_start_command(plan)?));
         commands.push((last_tick, 1_u8, capture_stop_command(plan)));
     }
     commands.sort_by_key(|(tick, phase, _)| (*tick, *phase));
@@ -233,6 +339,8 @@ fn capture_stop_command(plan: &HlaePlan) -> String {
     let mut commands = vec![
         "mirv_streams record end".to_owned(),
         "demo_pause".to_owned(),
+        "host_framerate 0".to_owned(),
+        "mirv_campath hold 0".to_owned(),
         "mirv_campath enabled 0".to_owned(),
         "mirv_campath draw enabled 0".to_owned(),
         "mirv_streams record screen enabled 0".to_owned(),

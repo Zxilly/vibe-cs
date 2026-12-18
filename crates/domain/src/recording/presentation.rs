@@ -13,6 +13,22 @@ pub enum HlaeCameraStyle {
     Tracking,
     Crane,
     Flyby,
+    Free,
+}
+
+/// Absolute demo tick, Source world coordinates and angles in degrees.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct FreeCameraKey {
+    pub tick: u64,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub roll: f64,
+    pub fov: f64,
 }
 
 /// Lowest camera field of view the managed capture grammar accepts.
@@ -365,6 +381,7 @@ mod tests {
             post_roll_seconds: 1.0,
             victim_pov: false,
             camera_style: crate::HlaeCameraStyle::Tracking,
+            camera_keys: Vec::new(),
             presentation: None,
         };
         request

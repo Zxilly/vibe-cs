@@ -25,7 +25,7 @@ use vibe_cs_storage::Storage;
 use crate::recording_progress::RecordingProgressSink;
 
 pub(crate) use demo_guard::verify_recording_demo_content;
-pub(crate) use replay::{camera_replay_source, capture_replay_frames};
+pub(crate) use replay::{camera_run_id, capture_replay_frames};
 pub(crate) use segment_plan::{authoritative_tick_rate, build_segment_plan};
 
 use demo_guard::VerifiedRecordingDemo;

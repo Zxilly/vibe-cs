@@ -10,7 +10,7 @@ import type { RecordingVoicePolicy } from "./RecordingVoicePolicy";
  * what lets one plan mix, say, a HUD-less establishing shot with a HUD-on POV
  * shot.
  *
- * A [`RecordingRequest`] holds this as `Option<RecordingPresentation>`, and
+ * A [`crate::RecordingRequest`] holds this as `Option<RecordingPresentation>`, and
  * `None` means "use the global [`crate::RecordingDefaults`]". The defaults are
  * deliberately **not** expanded at this layer: once expanded, "the user never
  * touched these controls" and "the user set them to exactly today's global

@@ -165,6 +165,8 @@ pub struct CaptureIntent {
     pub post_roll_seconds: f64,
     pub victim_pov: bool,
     pub camera_style: HlaeCameraStyle,
+    #[serde(default)]
+    pub camera_keys: Vec<crate::FreeCameraKey>,
     #[serde(deserialize_with = "deserialize_required_nullable")]
     pub presentation: Option<RecordingPresentation>,
 }

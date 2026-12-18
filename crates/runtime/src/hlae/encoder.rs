@@ -288,7 +288,12 @@ impl RuntimeHlaeSequenceEncoder {
                 PlatformError::InvalidInput("validated HLAE take has no audio.wav".to_owned())
             })?;
             let info = inspect_native_pcm_wav(wav)?;
-            audio_matched_frame_rate(frame_count, info.sample_rate_hz, info.sample_frame_count)?
+            take_frame_rate(
+                request.fps,
+                frame_count,
+                info.sample_rate_hz,
+                info.sample_frame_count,
+            )?
         } else {
             RationalFrameRate {
                 numerator: request.fps,
@@ -362,7 +367,8 @@ impl RuntimeHlaeSequenceEncoder {
     }
 }
 
-pub(super) fn audio_matched_frame_rate(
+pub(super) fn take_frame_rate(
+    fps: u32,
     frame_count: u64,
     sample_rate_hz: u32,
     sample_frame_count: u64,
@@ -372,6 +378,19 @@ pub(super) fn audio_matched_frame_rate(
             "HLAE audio-matched frame rate is empty".to_owned(),
         ));
     }
+    // The last WAV buffer need not end exactly on a video boundary. Retiming
+    // every frame to this fractional tail causes the timeline to drop or repeat
+    // a frame. The writer already trims or pads only the end of the PCM track.
+    let video = u128::from(sample_rate_hz) * u128::from(frame_count);
+    let audio = u128::from(sample_frame_count) * u128::from(fps);
+    if video.abs_diff(audio) <= u128::from(sample_rate_hz) {
+        return Ok(RationalFrameRate {
+            numerator: fps,
+            denominator: 1,
+        });
+    }
+    // A larger discrepancy can represent dropped source images. Preserve
+    // the full recorded audio duration in that case.
     let milli_fps = u64::from(sample_rate_hz)
         .checked_mul(frame_count)
         .and_then(|value| value.checked_mul(1_000))

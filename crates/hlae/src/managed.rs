@@ -16,12 +16,12 @@ use crate::{HlaeError, HlaeInstallation};
 
 use self::archive::{extract_archive, verify_release_directory};
 
-pub const HLAE_MANAGED_RELEASE_VERSION: &str = "v2.192.8";
+pub const HLAE_MANAGED_RELEASE_VERSION: &str = "v2.193.2";
 pub const HLAE_MANAGED_ARCHIVE_URL: &str =
-    "https://github.com/advancedfx/advancedfx/releases/download/v2.192.8/hlae_2_192_8.zip";
-pub const HLAE_MANAGED_ARCHIVE_SIZE: u64 = 9_000_995;
+    "https://github.com/advancedfx/advancedfx/releases/download/v2.193.2/hlae_2_193_2.zip";
+pub const HLAE_MANAGED_ARCHIVE_SIZE: u64 = 9_137_061;
 pub const HLAE_MANAGED_ARCHIVE_SHA256: &str =
-    "f28a2d7cbd4accb236e114975044bedbe3d3b6d44d4eecfc099bf2dd7e9f69b1";
+    "44eec643c4abbe2965b17a0b5e0a9afce5cb77f437b1907a5dd359c021e0dd86";
 /// Full fingerprint of the release signing key independently reviewed for this release.
 pub const HLAE_MANAGED_SIGNING_FINGERPRINT: &str = "7707F41879766E341A2499D360C1592755AE313F";
 

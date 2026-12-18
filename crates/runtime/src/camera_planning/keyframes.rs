@@ -186,6 +186,7 @@ pub(crate) fn camera_keyframe_for_scene(
             ];
             (camera_position(camera), look_at(camera, interaction), 74.0)
         }
+        HlaeCameraStyle::Free => unreachable!("free cameras use authored keys"),
         HlaeCameraStyle::Flyby => {
             let travel = (distance * 0.72).clamp(240.0, 440.0);
             let longitudinal = -travel * 0.5 + travel * progress;

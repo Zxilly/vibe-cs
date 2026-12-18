@@ -153,6 +153,12 @@ mod tests {
                 end_tick: 200,
                 tick_rate: 64.0,
                 aspect_ratio: 16.0 / 9.0,
+                capture_fps: 60,
+                pov: (style == HlaeCameraStyle::Pov).then_some(crate::PovCapturePreview {
+                    camera_fov: 90.,
+                    viewmodel_fov: 68.,
+                    flash_alpha: 255,
+                }),
                 plan: (style != HlaeCameraStyle::Pov).then_some(crate::CameraPlan {
                     requested_style: HlaeCameraStyle::Flyby,
                     effective_style: HlaeCameraStyle::Flyby,

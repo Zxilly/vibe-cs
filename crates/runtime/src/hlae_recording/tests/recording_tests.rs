@@ -87,6 +87,7 @@ async fn planned_pov_death_boundary_reaches_the_actual_session_stop_window() {
         tick_rate: 64.0,
         duration_seconds: 64.0,
         verified_total_ticks: Some(4_096),
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::new(),
         players: vec![PlayerStats {
             steam_id: item.request.player_id.clone(),
@@ -218,8 +219,13 @@ async fn session_stop_tolerance_cannot_cross_the_round_playback_boundary() {
             )
             .await
             .expect("record with a bounded stop window");
-        assert_eq!(runner.observed.lock().unwrap()[0].3, remaining_ticks.min(8));
-        assert_eq!(clip.metadata["scheduled_end_tick"], 1_320);
+        let handle = remaining_ticks.min(8);
+        assert_eq!(
+            runner.observed.lock().unwrap()[0].3,
+            (remaining_ticks - handle).min(8)
+        );
+        assert_eq!(clip.metadata["scheduled_end_tick"], 1_320 + handle);
+        assert_eq!(clip.metadata["edit_end_tick"], 1_320);
         assert_eq!(item.segment.end_tick, 1_320);
     }
 }

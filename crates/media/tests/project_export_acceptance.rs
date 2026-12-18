@@ -233,6 +233,20 @@ async fn exports_two_source_ranges_with_overlay_mixed_audio_and_fades() {
         .find(|stream| stream.kind == "audio")
         .expect("audio stream");
     assert_eq!(video.codec, "h264");
+    {
+        use ffmpeg_next::{codec, color, format, media};
+        let input = format::input(&output).expect("read encoded stream parameters");
+        let stream = input.streams().best(media::Type::Video).unwrap();
+        let context = codec::context::Context::from_parameters(stream.parameters()).unwrap();
+        let decoded = context.decoder().video().unwrap();
+        assert_eq!(decoded.color_space(), color::Space::BT709);
+        assert_eq!(decoded.color_range(), color::Range::MPEG);
+        assert_eq!(decoded.color_primaries(), color::Primaries::BT709);
+        assert_eq!(
+            decoded.color_transfer_characteristic(),
+            color::TransferCharacteristic::BT709
+        );
+    }
     assert_eq!((video.width, video.height), (Some(320), Some(180)));
     assert_eq!(video.frame_rate.as_deref(), Some("30"));
     assert_eq!(audio.codec, "aac");

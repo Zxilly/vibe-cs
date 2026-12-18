@@ -29,6 +29,7 @@ async fn segment_mapping_uses_analysis_rate_rolls_and_unique_safe_outputs() {
         tick_rate: 128.0,
         duration_seconds: 30.0,
         verified_total_ticks: Some(3_840),
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::new(),
         players: vec![vibe_cs_domain::PlayerStats {
             steam_id: "player".to_owned(),
@@ -241,6 +242,7 @@ async fn capture_plan_rejects_unsafe_ranges_instead_of_shortening_them() {
         tick_rate: 64.0,
         duration_seconds: 30.0,
         verified_total_ticks: Some(1_920),
+        timeline_events: std::collections::BTreeMap::new(),
         teams: Vec::new(),
         players: vec![vibe_cs_domain::PlayerStats {
             steam_id: "player".to_owned(),

@@ -12,13 +12,23 @@ use vibe_cs_platform_windows::{PlatformError, ProcessCancellation};
 
 use super::super::{
     HlaeTakeMp4EncodeError, RuntimeHlaePort, RuntimeManagedHlaeProcess,
-    encoder::{audio_matched_frame_rate, decode_hlae_frames_ordered},
+    encoder::{decode_hlae_frames_ordered, take_frame_rate},
     process::managed_hlae_process_tree_spec,
 };
 
 #[test]
+fn subframe_wav_rounding_keeps_the_capture_clock() {
+    // 188 frames and 149908 samples were previously interpreted as 60.197 fps,
+    // skipping image 153 of a 180-frame edit.
+    for samples in [149_908, 150_400, 150_908] {
+        let rate = take_frame_rate(60, 188, 48_000, samples).unwrap();
+        assert_eq!((rate.numerator, rate.denominator), (60, 1));
+    }
+}
+
+#[test]
 fn audio_matched_rate_preserves_the_complete_wav_duration_after_frame_drops() {
-    let rate = audio_matched_frame_rate(690, 44_100, 617_400).unwrap();
+    let rate = take_frame_rate(60, 690, 44_100, 617_400).unwrap();
     let video_seconds = 690.0 * f64::from(rate.denominator) / f64::from(rate.numerator);
     let audio_seconds = 617_400.0 / 44_100.0;
     assert!((video_seconds - audio_seconds).abs() < 0.001);

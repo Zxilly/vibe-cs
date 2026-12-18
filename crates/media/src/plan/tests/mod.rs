@@ -114,6 +114,22 @@ fn canonical_project_is_the_only_export_document() {
 
     assert!((plan.duration_seconds - 5.0).abs() < f64::EPSILON);
     assert!(plan.command.args.contains(&source.into_os_string()));
+    let graph = filter_graph(&plan.command).unwrap();
+    assert!(graph.contains("shortest=0:format=rgb:"));
+    assert!(graph.contains("scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709[outv]"));
+    for (key, value) in [
+        ("-colorspace", "bt709"),
+        ("-color_primaries", "bt709"),
+        ("-color_trc", "bt709"),
+        ("-color_range", "tv"),
+    ] {
+        assert!(
+            plan.command
+                .args
+                .windows(2)
+                .any(|pair| pair[0] == key && pair[1] == value)
+        );
+    }
 }
 
 #[test]

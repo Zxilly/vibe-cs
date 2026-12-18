@@ -7,4 +7,5 @@ export type HlaeCameraStyle =
   | "static"
   | "tracking"
   | "crane"
-  | "flyby";
+  | "flyby"
+  | "free";

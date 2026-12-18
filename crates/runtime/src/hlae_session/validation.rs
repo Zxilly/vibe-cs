@@ -155,6 +155,11 @@ pub(super) fn capture_program_view(
             let allowed_last_tick = last_tick
                 .checked_add(request.max_end_overshoot_ticks)
                 .ok_or(HlaeSessionProtocolError::InvalidTickContract)?;
+            let first_tick = u32::try_from(vibe_cs_hlae::camera_record_trigger_tick(
+                u64::from(first_tick),
+                plan.pre_roll_ticks,
+            ))
+            .expect("camera trigger is bounded by the validated start tick");
             let estimate = estimate_hlae_capture_span_resources(
                 first_tick,
                 allowed_last_tick,
@@ -190,7 +195,7 @@ pub(super) fn capture_program_view(
     let program = compile_hlae_player_pov_capture(plan, &request.managed_job_root)?;
     let observer = CaptureObserverContract::try_new(program.player_id(), program.spectator_slot())?;
     let estimate = estimate_hlae_capture_span_resources(
-        program.first_tick(),
+        program.record_trigger_tick(),
         allowed_last_tick,
         program.tick_rate(),
         program.capture(),
@@ -200,7 +205,7 @@ pub(super) fn capture_program_view(
         demo_path: program.demo_path().to_path_buf(),
         output_directory: program.output_directory().to_path_buf(),
         seek_tick: program.seek_tick(),
-        first_tick: program.first_tick(),
+        first_tick: program.record_trigger_tick(),
         last_tick: program.last_tick(),
         tick_rate: program.tick_rate(),
         capture: program.capture().clone(),

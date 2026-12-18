@@ -324,7 +324,7 @@ fn build_editor_command<S: BuildHasher>(
                     item.clip.transform.y,
                 );
                 filters.push(format!(
-                    "[{previous_video}][{visual_label}]overlay=x='(W-w)/2+({x})':y='(H-h)/2+({y})':eval=frame:eof_action=pass:shortest=0:enable='between(t,{:.6},{:.6})'[{layer_label}]",
+                    "[{previous_video}][{visual_label}]overlay=x='(W-w)/2+({x})':y='(H-h)/2+({y})':eval=frame:eof_action=pass:shortest=0:format=rgb:enable='between(t,{:.6},{:.6})'[{layer_label}]",
                     item.timeline_start,
                     item.timeline_start + item.duration
                 ));
@@ -355,7 +355,14 @@ fn build_editor_command<S: BuildHasher>(
             previous_video = text_label;
         }
     }
-    filters.push(format!("[{previous_video}]format=yuv420p[outv]"));
+    // Composite in RGB. Overlay's default 4:2:0 output would subsample the
+    // colors on each layer before we choose the final matrix and range.
+    // The native encoder takes primaries and transfer from the filtered frames.
+    // Mixing in RGB drops that metadata even when the inputs are tagged.
+    filters.push(format!(
+        "[{previous_video}]scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,\
+         setparams=range=limited:colorspace=bt709:color_primaries=bt709:color_trc=bt709[outv]"
+    ));
     match audio_labels.as_slice() {
         [] => filters.push(format!("anullsrc=r=48000:cl=stereo:d={duration:.6}[outa]")),
         [only] => filters.push(format!(
@@ -381,6 +388,14 @@ fn build_editor_command<S: BuildHasher>(
         OsString::from("[outa]"),
         OsString::from("-c:v"),
         OsString::from(encoder),
+        OsString::from("-colorspace"),
+        OsString::from("bt709"),
+        OsString::from("-color_primaries"),
+        OsString::from("bt709"),
+        OsString::from("-color_trc"),
+        OsString::from("bt709"),
+        OsString::from("-color_range"),
+        OsString::from("tv"),
     ]);
     command = command.args(encoder_quality_args(encoder, options.quality));
     command = command.args([

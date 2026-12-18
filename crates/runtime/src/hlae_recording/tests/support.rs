@@ -44,6 +44,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, PreparedRecording) {
         post_roll_seconds: 0.0,
         victim_pov: false,
         camera_style: HlaeCameraStyle::default(),
+        camera_keys: Vec::new(),
         presentation: None,
     };
     let segment = SegmentPlan {
@@ -126,6 +127,8 @@ pub(super) fn cinematic_fixture() -> (tempfile::TempDir, PreparedRecording) {
                 duck: 0.0,
                 weapon_item: None,
                 weapon_paint: None,
+                pose: None,
+                view: None,
                 motion: None,
                 inventory: None,
             }],

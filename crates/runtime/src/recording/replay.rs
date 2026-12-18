@@ -6,12 +6,10 @@ use vibe_cs_storage::Storage;
 
 use super::storage_error;
 
-pub(crate) async fn camera_replay_source(
+pub(crate) async fn camera_run_id(
     storage: &Storage,
-    analysis_port: &dyn vibe_cs_application::AnalysisPort,
     demo: &DemoRecord,
-    cache: &mut HashMap<Uuid, Arc<vibe_cs_application::ReplayPayload>>,
-) -> Result<(Uuid, Arc<vibe_cs_application::ReplayPayload>), DomainError> {
+) -> Result<Uuid, DomainError> {
     let run = storage
         .list_analysis_runs(demo.id)
         .await
@@ -24,32 +22,37 @@ pub(crate) async fn camera_replay_source(
                 "camera movement requires a completed analysis run".to_owned(),
             )
         })?;
-    let replay = if let Some(replay) = cache.get(&run.id) {
+    Ok(run.id)
+}
+
+pub(crate) async fn camera_replay_source(
+    storage: &Storage,
+    analysis_port: &dyn vibe_cs_application::AnalysisPort,
+    demo: &DemoRecord,
+    cache: &mut HashMap<Uuid, Arc<vibe_cs_application::ReplayPayload>>,
+) -> Result<(Uuid, Arc<vibe_cs_application::ReplayPayload>), DomainError> {
+    let run_id = camera_run_id(storage, demo).await?;
+    let replay = if let Some(replay) = cache.get(&run_id) {
         Arc::clone(replay)
     } else {
-        let replay = Arc::new(analysis_port.replay_from_run(run.id).await?);
-        cache.insert(run.id, Arc::clone(&replay));
+        let replay = analysis_port.replay_from_run(run_id).await?;
+        cache.insert(run_id, Arc::clone(&replay));
         replay
     };
-    Ok((run.id, replay))
+    Ok((run_id, replay))
 }
 
 /// Retain the capture's observed frames and one bracket on each side. Planning
 /// and diagnostics see the same dense poses as the frontend without cloning a
 /// whole match into every prepared recording item.
 pub(crate) fn capture_replay_frames(
-    replay: &vibe_cs_application::ReplayPayload,
+    frames: &[ReplayFrame],
     start_tick: u64,
     end_tick: u64,
 ) -> Vec<ReplayFrame> {
-    let start = replay
-        .frames
+    let start = frames
         .partition_point(|frame| frame.tick < start_tick)
         .saturating_sub(1);
-    let end = (replay
-        .frames
-        .partition_point(|frame| frame.tick <= end_tick)
-        + 1)
-    .min(replay.frames.len());
-    replay.frames[start..end].to_vec()
+    let end = (frames.partition_point(|frame| frame.tick <= end_tick) + 1).min(frames.len());
+    frames[start..end].to_vec()
 }

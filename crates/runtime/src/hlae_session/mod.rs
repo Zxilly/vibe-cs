@@ -19,6 +19,7 @@ pub use types::{
     RuntimeHlaeCaptureProgram, RuntimeHlaeSessionError, RuntimeHlaeSessionEvidence,
     RuntimeHlaeSessionRequest, RuntimeHlaeSessionTimeouts,
 };
+pub(crate) use user_config::read_display_gamma;
 
 pub(super) const RUNTIME_HLAE_SESSION_MANIFEST_FILE: &str = "vibe_cs_session_manifest.json";
 pub(super) const HLAE_ENCODED_OUTPUT_FILE: &str = "encoded-output.mp4";

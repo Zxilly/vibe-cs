@@ -204,11 +204,20 @@ async fn ensure_system_steam_client_ready(
 
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         let backend = SystemDesktopBackend;
-        if !backend.discover_processes("cs2.exe")?.is_empty() {
-            return Err(PlatformError::InvalidInput(
-                "Counter-Strike 2 is already running; close it before rendering so global game settings stay isolated"
-                    .to_owned(),
-            ));
+        // TerminateJobObject returns before Windows removes the previous take's
+        // process. Never launch alongside an existing game or terminate one here.
+        let exit_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !backend.discover_processes("cs2.exe")?.is_empty() {
+            if cancellation.is_cancelled() {
+                return Err(PlatformError::Cancelled { process_id: None });
+            }
+            if tokio::time::Instant::now() >= exit_deadline {
+                return Err(PlatformError::InvalidInput(
+                    "Counter-Strike 2 is already running; close it before rendering so global game settings stay isolated"
+                        .to_owned(),
+                ));
+            }
+            tokio::time::sleep(STEAM_CLIENT_POLL_INTERVAL).await;
         }
         let steam_running = !backend.discover_processes("steam.exe")?.is_empty();
         let helper_running = !backend.discover_processes("steamwebhelper.exe")?.is_empty();

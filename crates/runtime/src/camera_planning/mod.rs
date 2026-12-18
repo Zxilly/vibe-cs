@@ -24,7 +24,51 @@ pub(crate) struct CameraScene {
     pub end_tick: u64,
     pub tick_rate: f64,
     pub style: HlaeCameraStyle,
+    pub camera_keys: Vec<vibe_cs_domain::FreeCameraKey>,
     pub aspect_ratio: f64,
+}
+
+fn free_shot(scene: &CameraScene) -> Result<CameraShot, DomainError> {
+    use vibe_cs_hlae::{CameraPosition, CameraRotation, linear_key_at};
+    let keys = scene
+        .camera_keys
+        .iter()
+        .map(|key| CameraKeyframe {
+            tick: key.tick,
+            position: CameraPosition {
+                x: key.x,
+                y: key.y,
+                z: key.z,
+            },
+            rotation: CameraRotation {
+                pitch: key.pitch,
+                yaw: key.yaw,
+                roll: key.roll,
+            },
+            fov: key.fov,
+        })
+        .collect::<Vec<_>>();
+    let boundary = |tick| {
+        linear_key_at(&keys, tick)
+            .ok_or_else(|| DomainError::InvalidInput("invalid free camera path".to_owned()))
+    };
+    let mut keyframes = vec![boundary(scene.start_tick)?];
+    if keys.len() > 1 {
+        keyframes.extend(
+            keys.iter()
+                .filter(|key| key.tick > scene.start_tick && key.tick < scene.end_tick)
+                .cloned(),
+        );
+    }
+    keyframes.push(boundary(scene.end_tick)?);
+    Ok(CameraShot {
+        id: scene.id.clone(),
+        start_tick: scene.start_tick,
+        end_tick: scene.end_tick,
+        position_interpolation: PositionInterpolation::LinearWithFov,
+        rotation_interpolation: RotationInterpolation::SphericalLinear,
+        keyframes,
+    })
 }
 
 /// One planning authority for preview and recording. Geometry is advisory:
@@ -33,7 +77,11 @@ pub(crate) fn plan_camera_scene(
     scene: &CameraScene,
     geometry: Result<&crate::CameraGeometry, String>,
 ) -> Result<CameraPlan, DomainError> {
-    let shot = build_shot(scene, scene.style, 1.0, false)?;
+    let shot = if scene.style == HlaeCameraStyle::Free {
+        free_shot(scene)?
+    } else {
+        build_shot(scene, scene.style, 1.0, false)?
+    };
     let samples = sample_camera_shot(&shot, scene.tick_rate, CAMERA_PREVIEW_FPS)
         .map_err(|error| DomainError::InvalidInput(error.to_string()))?;
     let mut result = CameraPlan {
@@ -46,6 +94,9 @@ pub(crate) fn plan_camera_scene(
         diagnostics: Vec::new(),
         geometry_unavailable: None,
     };
+    if scene.style == HlaeCameraStyle::Free {
+        return Ok(result);
+    }
     let geometry = match geometry {
         Ok(geometry) => geometry,
         Err(reason) => {

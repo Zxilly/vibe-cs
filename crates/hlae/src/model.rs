@@ -59,6 +59,7 @@ pub enum HlaePlanMode {
 #[ts(export)]
 pub enum PositionInterpolation {
     Linear,
+    LinearWithFov,
     Cubic,
 }
 

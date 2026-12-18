@@ -89,3 +89,14 @@ if (!('matchMedia' in globalThis)) {
       }),
   });
 }
+
+/* jsdom's default `HTMLCanvasElement.prototype.getContext` returns null while
+   printing a noisy "Not implemented" stderr message; return null quietly so
+   Canvas 2D components degrade cleanly unless a test supplies a mock context. */
+if (typeof HTMLCanvasElement !== 'undefined') {
+  Object.defineProperty(HTMLCanvasElement.prototype, 'getContext', {
+    configurable: true,
+    writable: true,
+    value: () => null,
+  });
+}

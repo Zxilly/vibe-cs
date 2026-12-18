@@ -84,4 +84,25 @@ describe('KeyframeCurveEditor', () => {
     fireEvent.keyDown(screen.getByRole('slider', { name: '出点控制柄' }), { key: 'ArrowUp' });
     expect(commit).not.toHaveBeenCalled();
   });
+
+  it('supports full 2D cubic-bezier handle editing via keyboard X/Y, pointer drag, and numeric input', () => {
+    const commit = setup();
+    const p1 = screen.getByRole('slider', { name: '出点控制柄' });
+    fireEvent.keyDown(p1, { key: 'ArrowRight', shiftKey: true });
+    fireEvent.keyDown(p1, { key: 'ArrowUp', shiftKey: true });
+    expect(Number(p1.getAttribute('data-bezier-x'))).toBeCloseTo(1 / 3 + 0.2, 2);
+    expect(Number(p1.getAttribute('data-bezier-y'))).toBeCloseTo(0.2, 2);
+    fireEvent.keyDown(p1, { key: 'Enter' });
+    expect(commit).toHaveBeenCalledTimes(1);
+    const committedClip = (commit.mock.calls[0] as unknown as [TimelineClip])[0];
+    expect(committedClip.keyframes[0]!.interpolation).toBe('bezier');
+    expect((committedClip.metadata as Record<string, Record<string, number[]>>).keyframe_curves?.a?.[0]).toBeCloseTo(1 / 3 + 0.2, 2);
+
+    const input = screen.getByRole<HTMLInputElement>('textbox', { name: '贝塞尔控制点' });
+    fireEvent.change(input, { target: { value: '0.16, 1, 0.3, 1' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(commit).toHaveBeenCalledTimes(2);
+    const typedClip = (commit.mock.calls[1] as unknown as [TimelineClip])[0];
+    expect((typedClip.metadata as Record<string, Record<string, number[]>>).keyframe_curves?.a).toEqual([0.16, 1, 0.3, 1]);
+  });
 });

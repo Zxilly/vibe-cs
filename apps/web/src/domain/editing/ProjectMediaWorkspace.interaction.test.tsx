@@ -319,6 +319,46 @@ it('hover-scrubs real video thumbnails in the icon view and clears the scrub on 
   expect(option.querySelector('img')!.getAttribute('src')).toBe(restingSrc);
 });
 
+it('keeps superseded managed recording takes out of Imported Media while preserving user imports', () => {
+  const activeTake: MediaAsset = {
+    ...ASSET,
+    id: 'take-current',
+    name: 'NiKo · R9',
+    path: 'C:/Users/demo/AppData/Roaming/app.vibecs.desktop/recordings/take-current.mp4',
+  };
+  const oldTake: MediaAsset = {
+    ...ASSET,
+    id: 'take-old-1',
+    name: 'NiKo · R9',
+    path: 'C:/Users/demo/AppData/Roaming/app.vibecs.desktop/recordings/take-old-1.mp4',
+  };
+  const userImport: MediaAsset = {
+    ...ASSET,
+    id: 'user-broll',
+    name: 'Crowd b-roll',
+    path: 'C:/Users/demo/Videos/crowd.mp4',
+  };
+  const demoClip: TimelineClip = {
+    ...timelineClipFromMediaAsset(activeTake, 'demo-r9', { sourceIn: 0, sourceOut: 3 }),
+    name: 'NiKo · R9',
+    capture_intent: {
+      demo_id: 'demo-a', highlight_id: null, player_id: 'player-a',
+      start_tick: 10_000, end_tick: 10_192, pre_roll_seconds: 0, post_roll_seconds: 0,
+      victim_pov: false, camera_keys: [], camera_style: 'pov', presentation: null,
+    },
+  };
+  renderInteractive(
+    <WorkspaceHarness {...panelProps({ assets: [activeTake, oldTake, userImport], timelineTracks: [storyTrack([demoClip])] })} />,
+  );
+  const demoGroup = screen.getByRole('group', { name: 'Demo 片段' });
+  expect(within(demoGroup).getAllByRole('option')).toHaveLength(1);
+  const importedGroup = screen.getByRole('group', { name: '导入素材' });
+  expect(within(importedGroup).getAllByRole('option').map((el) => el.getAttribute('aria-label'))).toEqual(['选择素材 Crowd b-roll']);
+  // Filter bar keeps the sort/group toggle visible alongside all 4 type pills.
+  expect(screen.getByRole('button', { name: '分组与排序' })).toBeTruthy();
+  expect(within(screen.getByRole('group', { name: '按类型筛选素材' })).getAllByRole('button')).toHaveLength(4);
+});
+
 function storyTrack(clips: TimelineClip[]): TimelineTrack {
   return {
     id: 'story', name: 'Story', kind: 'video', order: 0,

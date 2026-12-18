@@ -15,70 +15,164 @@ interface Props {
   clip: TimelineClip | null;
   activeId: string | undefined;
   disabled: boolean;
+  playing?: boolean;
   time: number;
   replace: (clip: TimelineClip) => void;
   seek: (time: number) => void;
+  onPause?: () => void;
   children: ReactNode;
 }
 
-function useEditor({ projectId, revision, clip, activeId, disabled, time, replace, seek }: Props) {
+function useEditor({ projectId, revision, clip, activeId, disabled, playing = false, time, replace, seek, onPause }: Props) {
   const [draft, setDraft] = useState<{ id: string; key: FreeCameraKey } | null>(null);
   const intent = clip?.capture_intent;
-  const active = clip?.id === activeId && intent != null;
-  const preview = useProjectCameraPreview(projectId, clip?.id ?? '', revision, { enabled: active }).data?.preview;
+  const hasIntent = clip !== null && intent != null;
+  const playheadInsideClip = clip !== null && clip.id === activeId && intent != null;
+  const preview = useProjectCameraPreview(projectId, clip?.id ?? '', revision, { enabled: hasIntent }).data?.preview;
   const [observer, setObserver] = useState<{ id: string; revision: number; pose: FreeCameraKey } | null>(null);
   const clipId = clip?.id;
   const onObserverPose = useCallback((pose: FreeCameraKey | null) => {
     setObserver(clipId && pose ? { id: clipId, revision, pose } : null);
   }, [clipId, revision]);
-  if (!clip || !intent || !active || !preview) return null;
-  const { startTick, endTick, tickRate, plan } = preview;
-  const tick = Math.max(startTick, Math.min(endTick, Math.round(startTick +
-    clipSourceTimeAtLocalTime(clip, time - clip.placement.start) * tickRate)));
+  if (!clip || !intent) return null;
+
   const keys = intent.camera_keys;
-  const exact = keys.find(k => k.tick === tick);
-  function currentPose() {
-    if (intent?.camera_style === 'free' && exact) return exact;
-    const sample = sampleCameraAtTick(plan?.samples ?? null, null, tick);
+  const structuralDisabled = disabled && !playing;
+  const seekToClip = () => {
+    onPause?.();
+    seek(clip.placement.start);
+  };
+
+  if (!preview) {
+    const canActivateWithoutPreview = !structuralDisabled && keys.length > 0;
+    const freeDisabledReason = structuralDisabled
+      ? t`当前轨道或项目为只读`
+      : keys.length === 0
+        ? t`正在加载镜头预演，请稍候…`
+        : undefined;
+    return {
+      id: clip.id,
+      hasPreview: false,
+      pose: null,
+      visible: keys,
+      exact: undefined,
+      disabled,
+      playing,
+      playheadInsideClip,
+      canActivate: canActivateWithoutPreview,
+      freeDisabledReason,
+      control: undefined,
+      go: () => seekToClip(),
+      seekToClip,
+      local: () => 0,
+      keys,
+      onObserverPose,
+      activate: () => {
+        if (!canActivateWithoutPreview) return;
+        onPause?.();
+        if (!playheadInsideClip) seek(clip.placement.start);
+        replace(updateCaptureIntent(clip, { camera_style: 'free', camera_keys: keys.toSorted((a, b) => a.tick - b.tick) }));
+      },
+      remove: () => {},
+      move: () => false,
+    };
+  }
+
+  const { startTick, endTick, tickRate, plan } = preview;
+  const clampedSourceTime = playheadInsideClip
+    ? clipSourceTimeAtLocalTime(clip, time - clip.placement.start)
+    : clip.placement.source_in;
+  const tick = Math.max(startTick, Math.min(endTick, Math.round(startTick + clampedSourceTime * tickRate)));
+  const exact = playheadInsideClip ? keys.find((k) => k.tick === tick) : undefined;
+
+  function poseAtTick(targetTick: number): FreeCameraKey | null {
+    const matchingKey = keys.find((k) => k.tick === targetTick);
+    if (intent?.camera_style === 'free' && matchingKey) return matchingKey;
+    const sample = sampleCameraAtTick(plan?.samples ?? null, null, targetTick);
     if (sample?.quaternion) {
       const [x, y, z] = sample.position;
-      return poseFromSample({ tick, position: { x, y, z }, timeSeconds: (tick - startTick) / tickRate,
-        quaternion: [...sample.quaternion], fov: sample.fov });
+      return poseFromSample({
+        tick: targetTick,
+        position: { x, y, z },
+        timeSeconds: (targetTick - startTick) / tickRate,
+        quaternion: [...sample.quaternion],
+        fov: sample.fov,
+      });
     }
-    if (plan !== null || observer?.id !== clipId || observer?.revision !== revision ||
-        Math.round(observer.pose.tick) !== tick) return null;
-    return { ...observer.pose, tick };
+    if (plan !== null || observer?.id !== clipId || observer?.revision !== revision
+      || Math.round(observer.pose.tick) !== targetTick) return null;
+    return { ...observer.pose, tick: targetTick };
   }
-  const live = draft?.id === clip.id && draft.key.tick === tick ? draft.key : null;
-  const pose = live ?? currentPose();
+
+  const seedPose = poseAtTick(tick) ?? keys[0] ?? null;
+  const live = playheadInsideClip && draft?.id === clip.id && draft.key.tick === tick ? draft.key : null;
+  const pose = playheadInsideClip ? (live ?? poseAtTick(tick)) : null;
   const local = (at: number) => clipLocalTimeAtSourceTime(clip, (at - startTick) / tickRate);
-  const visible = keys.filter(k => {
+  const visible = keys.filter((k) => {
     const seconds = (k.tick - startTick) / tickRate;
-    return seconds >= clip.placement.source_in && seconds < clip.placement.source_out;
+    return seconds >= clip.placement.source_in - 1e-6 && seconds <= clip.placement.source_out + 1e-6;
   });
-  const go = (at: number) => seek(clip.placement.start + local(at));
-  const save = (next: FreeCameraKey[]) => {
-    if (!disabled && next.length > 0 && next.length <= 4093) {
-      replace(updateCaptureIntent(clip, { camera_style: 'free', camera_keys: next.toSorted((a,b) => a.tick - b.tick) }));
+  const go = (at: number) => {
+    onPause?.();
+    seek(clip.placement.start + local(at));
+  };
+  const save = (next: FreeCameraKey[], allowWhilePlaying = false) => {
+    const blocked = allowWhilePlaying ? structuralDisabled : disabled;
+    if (!blocked && next.length > 0 && next.length <= 4093) {
+      replace(updateCaptureIntent(clip, { camera_style: 'free', camera_keys: next.toSorted((a, b) => a.tick - b.tick) }));
     }
   };
   const commit = (key: FreeCameraKey) => {
-    if (key.tick === tick) save([...keys.filter(k => k.tick !== tick), key]);
+    const targetTick = Math.round(key.tick);
+    if (targetTick >= startTick && targetTick <= endTick) {
+      save([...keys.filter((k) => k.tick !== targetTick), { ...key, tick: targetTick }]);
+    }
   };
-  const control: FreeCameraControl | undefined = pose && intent.camera_style === 'free' && !disabled
-    ? { pose, previewing: live !== null, onPreview: key => setDraft(key ? { id: clip.id, key } : null), onCommit: commit } : undefined;
-  return { id: clip.id, pose, visible, exact, disabled, control, go, local, keys, onObserverPose,
-    activate: () => { if (pose) save(keys.length ? keys : [pose]); },
-    remove: () => save(keys.filter(k => k.tick !== tick)),
+  const canActivate = !structuralDisabled && (keys.length > 0 || seedPose !== null);
+  const freeDisabledReason = structuralDisabled
+    ? t`当前轨道或项目为只读`
+    : !canActivate
+      ? t`请先将播放头移到此片段内以获取初始机位`
+      : undefined;
+  const control: FreeCameraControl | undefined = pose && playheadInsideClip && intent.camera_style === 'free' && !disabled
+    ? { pose, previewing: live !== null, onPreview: (key) => setDraft(key ? { id: clip.id, key } : null), onCommit: commit }
+    : undefined;
+
+  return {
+    id: clip.id,
+    hasPreview: true,
+    pose,
+    visible,
+    exact,
+    disabled,
+    playing,
+    playheadInsideClip,
+    canActivate,
+    freeDisabledReason,
+    control,
+    go,
+    seekToClip,
+    local,
+    keys,
+    onObserverPose,
+    activate: () => {
+      if (!canActivate) return;
+      onPause?.();
+      if (!playheadInsideClip) seek(clip.placement.start);
+      const nextKeys = keys.length > 0 ? keys : (seedPose !== null ? [seedPose] : []);
+      if (nextKeys.length > 0) save(nextKeys, true);
+    },
+    remove: () => save(keys.filter((k) => k.tick !== tick)),
     move: (at: number) => {
       const seconds = (at - startTick) / tickRate;
-      if (!exact || !Number.isInteger(at) || at < startTick || at > endTick ||
-          seconds < clip.placement.source_in || seconds >= clip.placement.source_out ||
-          keys.some(k => k !== exact && k.tick === at)) return false;
-      save(keys.map(k => k === exact ? { ...k, tick: at } : k));
+      if (!exact || !Number.isInteger(at) || at < startTick || at > endTick
+        || seconds < clip.placement.source_in || seconds > clip.placement.source_out
+        || keys.some((k) => k !== exact && k.tick === at)) return false;
+      save(keys.map((k) => k === exact ? { ...k, tick: at } : k));
       go(at);
       return true;
-    } };
+    },
+  };
 }
 
 type Editor = ReturnType<typeof useEditor>;
@@ -93,8 +187,35 @@ export function useCameraEditor(id: string) {
 }
 
 export function CameraFields({ editor }: { editor: Editor }) {
-  if (!editor?.pose) return <p className="mt-2 text-xs">{t`将播放头移到此片段，暂停后调整机位`}</p>;
-  const { pose, control, exact, keys, visible, go } = editor;
+  if (!editor) return <p className="mt-2 text-xs text-neutral-500">{t`将播放头移到此片段，暂停后调整机位`}</p>;
+  const { pose, control, exact, keys, visible, go, playheadInsideClip, playing, seekToClip } = editor;
+  if (!pose) {
+    return (
+      <div className="mt-2 flex flex-col gap-2 text-xs">
+        {visible.length > 0 && (
+          <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-auto">
+            {visible.map((k) => (
+              <Button key={k.tick} size="sm" variant="secondary" onClick={() => go(k.tick)}>
+                {k.tick}
+              </Button>
+            ))}
+          </div>
+        )}
+        <p className="text-neutral-500">
+          {!playheadInsideClip
+            ? t`播放头当前不在此片段内，定位后可调整机位`
+            : playing
+              ? t`暂停播放后可调整机位关键帧`
+              : t`正在等待当前帧机位信息…`}
+        </p>
+        {!playheadInsideClip && (
+          <Button size="sm" variant="secondary" onClick={seekToClip}>
+            {t`定位到此片段`}
+          </Button>
+        )}
+      </div>
+    );
+  }
   return <div className="mt-2 flex flex-col gap-2 text-xs">
     <div className="flex max-h-24 flex-wrap items-center gap-1 overflow-auto">
       {visible.map(k => <Button key={k.tick} size="sm" variant={exact === k ? 'primary' : 'secondary'}

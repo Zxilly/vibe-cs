@@ -44,7 +44,7 @@ describe('unified project workspace — slip, roll, trim mode and ripple tools',
     expect(clipB.style.left).toBe('500px');
     expect(clipB.style.width).toBe('500px');
     expect(applyProjectPatch).not.toHaveBeenCalled();
-    expect(screen.getByRole('region', { name: '视频预览' }).querySelectorAll('video')).toHaveLength(4);
+    expect(screen.getByRole('region', { name: '视频预览' }).querySelectorAll('video')).toHaveLength(2);
 
     fireEvent.pointerUp(clipB, { pointerId: 111, clientX: 500 });
     await waitFor(() => expect(applyProjectPatch).toHaveBeenCalledWith(expect.objectContaining({
@@ -160,7 +160,7 @@ describe('unified project workspace — slip, roll, trim mode and ripple tools',
     await waitFor(() => expect(targetVideos.map((video) => video.dataset.previewSide ?? '').toSorted()).toEqual(['left', 'right']));
     expect(targetVideos.map((video) => video.closest<HTMLElement>('[data-preview-slot]')?.dataset.previewSlot ?? '').toSorted()).toEqual(['left', 'right']);
     expect(targetVideos.every((video) => video.closest('[data-preview-slot]')?.className.includes('overflow-hidden'))).toBe(true);
-    expect(monitor.querySelectorAll('video')).toHaveLength(4);
+    expect(monitor.querySelectorAll('video')).toHaveLength(2);
 
     fireEvent.pointerUp(handle, { pointerId: 113, clientX: 450 });
     await waitFor(() => expect(applyProjectPatch).toHaveBeenCalledWith(expect.objectContaining({
@@ -271,7 +271,7 @@ describe('unified project workspace — slip, roll, trim mode and ripple tools',
     expect(Number(screen.getByLabelText<HTMLVideoElement>('A 视频预览').dataset.previewClipSpeed)).toBeCloseTo(1.25);
     const monitor = screen.getByRole('region', { name: '视频预览' });
     expect(Number(monitor.dataset.monitorDuration)).toBe(9);
-    expect(monitor.querySelectorAll('video')).toHaveLength(4);
+    expect(monitor.querySelectorAll('video')).toHaveLength(2);
     expect(applyProjectPatch).not.toHaveBeenCalled();
 
     fireEvent.pointerUp(handle, { pointerId: 114, clientX: 400 });

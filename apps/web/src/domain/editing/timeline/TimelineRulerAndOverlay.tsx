@@ -21,6 +21,47 @@ interface TimelineScrubHandlers {
   readonly onPointerCancel: PointerEventHandler<HTMLElement>;
 }
 
+export interface VisibleRulerLabel {
+  readonly text: string;
+  readonly alignRight: boolean;
+}
+
+/**
+ * Resolves which major tick labels fit cleanly without colliding with a
+ * preceding label (notably when a right-edge tick label would shift left onto
+ * the previous major tick such as `00:05.500` vs `00:06.000`).
+ */
+export function visibleRulerMajorLabels(
+  ticks: ReturnType<typeof rulerTicks>,
+  contentWidth: number,
+  scrollLeft: number,
+  timeDisplayMode: TimelineTimeDisplayMode,
+  fps: number,
+): ReadonlyMap<number, VisibleRulerLabel> {
+  const labels = new Map<number, VisibleRulerLabel>();
+  let lastRightEdge = -Infinity;
+  for (const tick of ticks) {
+    if (!tick.major || tick.px < scrollLeft) continue;
+    const text = timeDisplayMode === 'frames'
+      ? formatTimelinePosition(tick.time, fps, timeDisplayMode)
+      : (tick.label ?? '');
+    if (text === '') continue;
+    // 12px mono (~7.5px/char) + 8px horizontal padding + 4px minimum gutter.
+    const estimatedWidth = Math.ceil(text.length * 7.5) + 12;
+    if (tick.px + estimatedWidth <= contentWidth) {
+      if (tick.px < lastRightEdge) continue;
+      labels.set(tick.time, { text, alignRight: false });
+      lastRightEdge = tick.px + estimatedWidth;
+      continue;
+    }
+    const shiftedLeft = Math.max(scrollLeft, contentWidth - estimatedWidth);
+    if (shiftedLeft < lastRightEdge) continue;
+    labels.set(tick.time, { text, alignRight: true });
+    lastRightEdge = contentWidth;
+  }
+  return labels;
+}
+
 export function TimelineRulerBar({
   seconds,
   durationSeconds,
@@ -48,6 +89,7 @@ export function TimelineRulerBar({
   readonly scale: TimeScale;
   readonly scrubHandlers: TimelineScrubHandlers;
 }) {
+  const majorLabels = visibleRulerMajorLabels(ticks, contentWidth, scrollLeft, timeDisplayMode, fps);
   return (
     <div className="grid h-7 flex-none items-center grid-cols-[var(--w-track-head)_minmax(0,1fr)] border-b border-divider font-mono text-xs text-neutral-500">
       <div className="min-w-0 px-1">
@@ -67,20 +109,25 @@ export function TimelineRulerBar({
         {...scrubHandlers}
       >
         <div className="relative h-full" style={{ width: contentWidth, transform: `translateX(${-scrollLeft}px)` }}>
-          {ticks.map((tick) => (
-            <span
-              key={tick.time}
-              className={cn('pointer-events-none absolute bottom-0 border-l', tick.major ? 'h-3 border-neutral-400' : 'h-1.5 border-divider')}
-              style={{ left: tick.px }}
-            >
-              {tick.major && tick.px >= scrollLeft && (
-                <span
-                  className="absolute left-0 bottom-2 whitespace-nowrap px-1 leading-4 tabular-nums"
-                  style={{ transform: `translateX(min(0px, calc(${contentWidth - tick.px}px - 100%)))` }}
-                >{timeDisplayMode === 'frames' ? formatTimelinePosition(tick.time, fps, timeDisplayMode) : tick.label}</span>
-              )}
-            </span>
-          ))}
+          {ticks.map((tick) => {
+            const label = majorLabels.get(tick.time);
+            return (
+              <span
+                key={tick.time}
+                className={cn('pointer-events-none absolute bottom-0 border-l', tick.major ? 'h-3 border-neutral-400' : 'h-1.5 border-divider')}
+                style={{ left: tick.px }}
+              >
+                {label !== undefined && (
+                  <span
+                    className="absolute left-0 bottom-2 whitespace-nowrap px-1 leading-4 tabular-nums"
+                    style={label.alignRight
+                      ? { transform: `translateX(min(0px, calc(${contentWidth - tick.px}px - 100%)))` }
+                      : undefined}
+                  >{label.text}</span>
+                )}
+              </span>
+            );
+          })}
           {renderPreviewSegments.map((segment) => (
             <span
               key={segment.id}

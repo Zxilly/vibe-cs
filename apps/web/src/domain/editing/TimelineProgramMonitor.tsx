@@ -1,6 +1,7 @@
 import { t } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { LoaderCircle } from 'lucide-react';
+import { useState } from 'react';
 
 import { PooledCameraPreview } from './PooledCameraPreview';
 import { evaluateTimelineAudioMix, timelineTrackAudible } from './timelineAudioMix';
@@ -20,7 +21,7 @@ import {
   timelineClipActiveAt,
   transportReachedBoundary,
 } from './programMonitor/programMonitorHelpers';
-import { materialLabel, ProgramTransportBar } from './programMonitor/ProgramTransportBar';
+import { materialLabel, ProgramTransportBar, type ProgramCanvasZoom } from './programMonitor/ProgramTransportBar';
 import {
   EMPTY_DELIVERY_STATES,
   EMPTY_MEDIA_ASSETS,
@@ -60,10 +61,13 @@ export function TimelineProgramMonitor({
   readOnly,
   playing,
   playbackRate,
+  loopEnabled = false,
   rollingPreview,
   slidePreview,
   playbackRange,
   onTogglePlayback,
+  onToggleLoop,
+  onPlaybackRateChange,
   onShuttle,
   onStepFrame,
   onTimelineTimeChange,
@@ -132,10 +136,19 @@ export function TimelineProgramMonitor({
     hasProgramStage,
     readTimelineTime,
   } = pools;
-  // The recorded take can keep driving audio under a live camera. Its 2D
-  // transform handles must not intercept navigation on the 3D viewport.
-  const editingCamera = presentedCamera?.key === activeCameraKey
-    && selected?.capture_intent?.camera_style === 'free';
+  const [monitorVolume, setMonitorVolume] = useState(1);
+  const [monitorMuted, setMonitorMuted] = useState(false);
+  const [canvasZoom, setCanvasZoom] = useState<ProgramCanvasZoom>('fit');
+  const monitorGain = monitorMuted ? 0 : monitorVolume;
+  const handleVolumeChange = (nextVolume: number) => {
+    const clamped = Math.min(1, Math.max(0, nextVolume));
+    setMonitorVolume(clamped);
+    if (clamped > 0 && monitorMuted) setMonitorMuted(false);
+  };
+  // A recorded take can stay mounted underneath a live 3D demo camera preview
+  // for audio/clocking. Hide 2D transform handles whenever any 3D camera preview
+  // (free, pov, orbit, etc.) is active on top.
+  const showingCameraPreview = activeCameraKey !== null && presentedCamera?.key === activeCameraKey;
 
   return (
     <section
@@ -162,6 +175,8 @@ export function TimelineProgramMonitor({
         timelineTimeSeconds={targetTimelineTime}
         playing={playing}
         playbackRate={playbackRate}
+        masterGain={monitorGain}
+        masterMuted={monitorMuted}
       />
       {showHeader ? <header className="flex h-[var(--h-ctl-md)] flex-none items-center border-b border-divider bg-bg px-4 text-xs font-semibold text-text">
         {slide !== null ? <Trans>滑动编辑预览</Trans> : rolling !== null ? <Trans>滚动编辑预览</Trans> : <Trans>视频预览</Trans>}
@@ -182,7 +197,16 @@ export function TimelineProgramMonitor({
             fps={project.document.fps}
             timeDisplayMode={timeDisplayMode}
             timeSeconds={targetTimelineTime}
+            loopEnabled={loopEnabled}
+            volume={monitorVolume}
+            muted={monitorMuted}
+            canvasZoom={canvasZoom}
             onTogglePlayback={onTogglePlayback}
+            onToggleLoop={onToggleLoop}
+            onPlaybackRateChange={onPlaybackRateChange}
+            onVolumeChange={handleVolumeChange}
+            onToggleMute={() => setMonitorMuted((value) => !value)}
+            onCanvasZoomChange={setCanvasZoom}
             onShuttle={onShuttle}
             onStepFrame={onStepFrame}
             durationSeconds={project.document.duration_seconds}
@@ -199,10 +223,12 @@ export function TimelineProgramMonitor({
                 aspectRatio: `${project.document.width} / ${project.document.height}`,
                 width: `min(100cqw, ${project.document.width / project.document.height * 100}cqh)`,
                 height: `min(100cqh, ${project.document.height / project.document.width * 100}cqw)`,
+                ...(canvasZoom === 'fit' ? {} : { transform: `scale(${canvasZoom})`, transformOrigin: 'center' }),
               }}
               aria-label={t`节目画布`}
               role="group"
               data-program-stage
+              data-program-canvas-zoom={String(canvasZoom)}
             >
               {pooledMedia.map(({ clip, src, mediaKey, desired, role }) => {
                 const rollingSide: PreviewSlot | null = rolling === null || role !== 'program'
@@ -268,15 +294,15 @@ export function TimelineProgramMonitor({
                     presented={isPresented}
                     previewSlot={(slide !== null ? slide.ready : rolling !== null ? rolling.ready : false) ? previewSlot : null}
                     playing={slide === null && rolling === null && playing && isTarget && isPresented}
-                    editable={!editingCamera && slide === null && rolling === null && role === 'program' && !playing && !readOnly && isTarget && isPresented && selectedClipId === clip.id}
+                    editable={!showingCameraPreview && slide === null && rolling === null && role === 'program' && !playing && !readOnly && isTarget && isPresented && selectedClipId === clip.id}
                     transportRate={playbackRate}
                     readinessKey={slideSlot !== null
                       ? `slide:${slidePreviewKey}:${poolKey}`
                       : rollingSide !== null
                         ? `rolling:${rollingPreviewKey}:${poolKey}`
                         : `program:${targetId ?? ''}:${poolKey}`}
-                    forceMuted={story === null || !timelineTrackAudible(project, story)}
-                    audioGain={audioMix.outputVolume}
+                    forceMuted={monitorMuted || story === null || !timelineTrackAudible(project, story)}
+                    audioGain={audioMix.outputVolume * monitorGain}
                     clipPan={audioMix.clipPan}
                     trackPan={audioMix.trackPan}
                     onTimelineTimeChange={(sourceSeconds) => {
@@ -360,8 +386,8 @@ export function TimelineProgramMonitor({
                     transportRate={playbackRate}
                     readinessKey={`overlay:${poolKey}`}
                     drivesTimeline={false}
-                    forceMuted={!timelineTrackAudible(project, track)}
-                    audioGain={audioMix.outputVolume}
+                    forceMuted={monitorMuted || !timelineTrackAudible(project, track)}
+                    audioGain={audioMix.outputVolume * monitorGain}
                     clipPan={audioMix.clipPan}
                     trackPan={audioMix.trackPan}
                     layer={1 + track.order}
@@ -479,7 +505,16 @@ export function TimelineProgramMonitor({
             timeSeconds={playbackRange !== null && playing
               ? targetTimelineTime
               : slidePreview?.startTime ?? rollingPreview?.editTime ?? targetTimelineTime}
+            loopEnabled={loopEnabled}
+            volume={monitorVolume}
+            muted={monitorMuted}
+            canvasZoom={canvasZoom}
             onTogglePlayback={onTogglePlayback}
+            onToggleLoop={onToggleLoop}
+            onPlaybackRateChange={onPlaybackRateChange}
+            onVolumeChange={handleVolumeChange}
+            onToggleMute={() => setMonitorMuted((value) => !value)}
+            onCanvasZoomChange={setCanvasZoom}
             onShuttle={onShuttle}
             onStepFrame={onStepFrame}
             durationSeconds={project.document.duration_seconds}

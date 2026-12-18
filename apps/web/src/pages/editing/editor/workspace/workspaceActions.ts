@@ -6,7 +6,9 @@ import type { NativeShell } from '../../../../data/nativeShell';
 import { toast } from '../../../../design/feedback';
 import { planHumanTrackEdit } from '../../../../domain/editing/humanTrackEdit';
 import { closeSequenceTab, openSequenceTab, writeSequenceTabs } from '../../../../domain/editing/sequenceTabs';
+import { planTimelineAddEdit } from '../../../../domain/editing/timelineAddEdit';
 import { deleteRippleClips, sameTimelineClip } from '../../../../domain/editing/timelineEditing';
+import { snapTimeToFrame } from '../../../../domain/editing/timelineInteraction';
 import { writeTimelineWorkspaceSession } from '../../../../domain/editing/timelineWorkspaceSession';
 import type {
   AgentToolDecisionKind,
@@ -327,6 +329,43 @@ export function createWorkspaceActions({
     const nextClip = queries.allClips.find((clip) => clip.id !== clipId);
     session.setSelectedClipIds(nextClip === undefined ? [] : [nextClip.id]);
   };
+  const selectedClipIdSet = new Set(session.selectedClipIds);
+  const editableSelectedTrackGroups = current.document.tracks
+    .filter((track) => !track.locked)
+    .map((track) => ({ track, clips: track.clips.filter((clip) => selectedClipIdSet.has(clip.id)) }))
+    .filter((group) => group.clips.length > 0);
+  const canDeleteSelectedClips = !readOnly && editableSelectedTrackGroups.length > 0;
+  const deleteSelectedClips = () => {
+    if (!canDeleteSelectedClips) return;
+    const updates = editableSelectedTrackGroups.map(({ track, clips: selectedClips }) => {
+      const ids = new Set(selectedClips.map((clip) => clip.id));
+      return {
+        trackId: track.id,
+        clips: track.id === current.document.story_track_id
+          ? deleteRippleClips(track.clips, ids)
+          : track.clips.filter((clip) => !ids.has(clip.id)),
+      };
+    });
+    const remaining = current.document.tracks.flatMap((track) => track.clips.filter((clip) => !selectedClipIdSet.has(clip.id)));
+    const nextSelection = remaining[0] ?? null;
+    mutateTrackClipUpdates(updates);
+    if (nextSelection !== null) selectTimelineClip(nextSelection.id, false);
+  };
+  const splitAtPlayhead = () => {
+    if (readOnly) return;
+    const plan = planTimelineAddEdit({
+      tracks: current.document.tracks,
+      targetTrackIds: session.targetTrackIds,
+      timelineTime: snapTimeToFrame(transportTimeSeconds, current.document.fps),
+      fps: current.document.fps,
+      allTracks: false,
+      followLinkedClips: true,
+      createId: () => globalThis.crypto.randomUUID(),
+    });
+    if (plan === null) return;
+    mutateTrackClipUpdates(plan.updates);
+    selectTimelineClips(plan.rightClipIds);
+  };
   const openRenameProject = () => {
     if (readOnly) return;
     queries.apply.reset();
@@ -393,6 +432,9 @@ export function createWorkspaceActions({
     isRetryExecutionDisabled,
     startNewAgentSession,
     deleteClipById,
+    canDeleteSelectedClips,
+    deleteSelectedClips,
+    splitAtPlayhead,
     openRenameProject,
     renameProjectDisabledReason,
     confirmRenameProject,

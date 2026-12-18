@@ -1,13 +1,13 @@
 import { t } from '@lingui/core/macro';
 import { Diamond } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 
 import { useAssetWaveform, useRecordedClipWaveform } from '../../../data/mediaAssets';
 import { Tooltip } from '../../../design/feedback';
 import { Button, cn } from '../../../design/primitives';
 import { formatMillisecondTimecode, pxToTime, timeToPx, type TimeScale } from '../../../design/timeline/timeScale';
-import { timelineWaveformBars } from '../timelineWaveform';
+import { drawTimelineWaveformCanvas, timelineWaveformSamples } from '../timelineWaveform';
 import type { TimelineClip, TimelineTrack } from '../../../shared/desktop/dto';
 import type { TimelineClipChange } from '../timelineChangeProjection';
 import {
@@ -38,23 +38,53 @@ export function TimelineClipWaveform({ clip, change, widthPx }: {
   readonly change: TimelineClipChange | null;
   readonly widthPx: number;
 }) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
   const locator = resolveTimelineMaterial(clip.material).waveform;
   const asset = useAssetWaveform(locator?.kind === 'asset' ? locator.id : null, WAVEFORM_BUCKETS);
   const take = useRecordedClipWaveform(locator?.kind === 'take' ? locator.id : null, WAVEFORM_BUCKETS);
   const peaks = (locator?.kind === 'asset' ? asset : take).data?.waveform;
-  const bars = useMemo(() => timelineWaveformBars(clip, peaks ?? [], widthPx), [clip, peaks, widthPx]);
+  const samples = useMemo(() => timelineWaveformSamples(clip, peaks ?? [], widthPx), [clip, peaks, widthPx]);
+  const hasClippedPeak = useMemo(() => samples.some((sample) => sample.clipped), [samples]);
+  const added = change?.kind === 'added';
+
+  const paint = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (canvas === null) return;
+    drawTimelineWaveformCanvas(canvas, samples, { widthPx, added });
+  }, [added, samples, widthPx]);
+
+  useEffect(() => {
+    paint();
+  }, [paint]);
+
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (canvas === null || typeof ResizeObserver === 'undefined') return undefined;
+    const observer = new ResizeObserver(() => paint());
+    observer.observe(canvas);
+    return () => observer.disconnect();
+  }, [paint]);
+
+  useEffect(() => {
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return undefined;
+    const observer = new MutationObserver(() => paint());
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['data-theme', 'class', 'style'],
+    });
+    return () => observer.disconnect();
+  }, [paint]);
+
   if (locator === null) return null;
   return (
-    <svg
+    <canvas
+      ref={canvasRef}
       role="img"
       aria-label={t`音频波形`}
-      className={cn('pointer-events-none absolute inset-x-0 bottom-0.5 h-[calc(100%-6px)] w-full fill-on-accent/95', change?.kind === 'added' && 'fill-ok')}
-      viewBox={`0 0 ${Math.max(1, bars.length)} 100`}
-      preserveAspectRatio="none"
-    >
-      <path d={bars.map((peak, x) => `M${x} 100v-${Math.round(100 * peak)}h0.85V100Z`).join('')} />
-      <path d={`M0 99.5H${Math.max(1, bars.length)}`} className="fill-none stroke-on-accent/60" strokeWidth={1} vectorEffect="non-scaling-stroke" />
-    </svg>
+      data-waveform-canvas=""
+      data-waveform-clipped={hasClippedPeak ? 'true' : undefined}
+      className="pointer-events-none absolute inset-x-0 bottom-0.5 h-[calc(100%-6px)] w-full"
+    />
   );
 }
 

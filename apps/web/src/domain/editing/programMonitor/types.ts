@@ -67,14 +67,15 @@ export interface TimelineProgramMonitorProps {
   readonly timeDisplayMode: TimelineTimeDisplayMode;
   readonly selectedClipId: string | null;
   readonly readOnly: boolean;
-  /** Unused: Demo clips preview live without a manual gate. Delete once callers stop passing it. */
-  readonly requestCameraPreview?: null;
   readonly playing: boolean;
   readonly playbackRate: number;
+  readonly loopEnabled?: boolean;
   readonly rollingPreview: TimelineRollingPreview | null;
   readonly slidePreview: TimelineSlidePreview | null;
   readonly playbackRange: { readonly start: number; readonly end: number } | null;
   readonly onTogglePlayback: () => void;
+  readonly onToggleLoop?: (() => void) | undefined;
+  readonly onPlaybackRateChange?: ((rate: number) => void) | undefined;
   readonly onShuttle: (direction: -1 | 0 | 1) => void;
   readonly onStepFrame: (direction: -1 | 1) => void;
   readonly onTimelineTimeChange: (seconds: number, source?: 'playback') => void;

@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { MediaAsset, MulticamSyncMethod, TimelineClip } from '../../shared/desktop/dto';
 import { mediaAssetEditDuration, projectMediaAssetKind } from './mediaDrag';
 import {
+  isManagedRecordingTakeAsset,
   isTextEditingTarget,
   mediaSourceDetail,
   projectMediaItems,
@@ -139,7 +140,8 @@ export function ProjectMediaWorkspace({
   const selectedSourceDetail = selected === null ? null
     : selected.timelineClip?.capture_intent != null ? mediaSourceDetail(selected)
       : selectedSourceAsset?.path ?? selected.name;
-  const automateAssets = assets.filter((asset) => projectMediaAssetKind(asset) === 'video'
+  const automateAssets = assets.filter((asset) => !isManagedRecordingTakeAsset(asset)
+    && projectMediaAssetKind(asset) === 'video'
     && asset.metadata_status.status === 'ready'
     && mediaAssetEditDuration(asset) !== null);
   const selectedDuration = selected?.durationSeconds ?? 0;

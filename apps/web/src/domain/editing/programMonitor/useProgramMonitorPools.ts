@@ -118,8 +118,29 @@ export function useProgramMonitorPools({
     && [slidePrevious, slideClip, slideNext].every((clip) => resolveTimelineMaterial(clip.material).streamAssetId !== null);
 
   const desiredMedia = useMemo(() => {
+    const candidates: TimelineClip[] = [];
+    const seen = new Set<string>();
+    const addCandidate = (clip: TimelineClip | null | undefined) => {
+      if (clip === null || clip === undefined || seen.has(clip.id)) return;
+      seen.add(clip.id);
+      candidates.push(clip);
+    };
+    if (storyOutputEnabled) {
+      for (const index of [selectedIndex - 1, selectedIndex, selectedIndex + 1]) {
+        addCandidate(clips[index]);
+      }
+      if (rollingActive) {
+        addCandidate(rollingLeft);
+        addCandidate(rollingRight);
+      }
+      if (slideActive) {
+        addCandidate(slidePrevious);
+        addCandidate(slideClip);
+        addCandidate(slideNext);
+      }
+    }
     const result: PreviewMedia[] = [];
-    for (const clip of clips) {
+    for (const clip of candidates) {
       if (isStillImageTimelineClip(clip)) continue;
       if (clip.material.kind === 'sequence') {
         const nested = nestedSequenceMediaByClipId.get(clip.id);
@@ -134,7 +155,22 @@ export function useProgramMonitorPools({
       if (src !== null) result.push({ clip, src });
     }
     return result;
-  }, [clips, mediaAssetsById, nestedSequenceMediaByClipId, shell, useMediaProxies]);
+  }, [
+    clips,
+    mediaAssetsById,
+    nestedSequenceMediaByClipId,
+    rollingActive,
+    rollingLeft,
+    rollingRight,
+    selectedIndex,
+    shell,
+    slideActive,
+    slideClip,
+    slideNext,
+    slidePrevious,
+    storyOutputEnabled,
+    useMediaProxies,
+  ]);
 
   const [retainedVideo, setRetainedVideo] = useState<StoryPreviewMedia | null>(null);
   const [mountedStorySources, setMountedStorySources] = useState<ReadonlyMap<string, readonly string[]>>(new Map());
@@ -166,7 +202,12 @@ export function useProgramMonitorPools({
     if (storyOutputEnabled) for (const index of [selectedIndex - 1, selectedIndex, selectedIndex + 1]) {
       const clip = clips[index];
       if (clip !== undefined && isLiveCameraClip(clip)) {
-        result.push({ key: JSON.stringify([project.id, clip.capture_intent?.camera_style === 'free' ? clip.capture_intent.demo_id : project.revision, clip.id]), projectId: project.id, clip, revision: project.revision });
+        result.push({
+          key: JSON.stringify([project.id, clip.capture_intent?.demo_id ?? '', clip.id]),
+          projectId: project.id,
+          clip,
+          revision: project.revision,
+        });
       }
     }
     if (presentedCamera !== null && !result.some((entry) => entry.key === presentedCamera.key)) result.push(presentedCamera);
@@ -176,7 +217,8 @@ export function useProgramMonitorPools({
   // Demo clips always present the live scene, even when a recorded take exists:
   // the take stays mounted underneath as the audio and transport clock.
   const targetCameraKey = storyOutputEnabled && selected !== null && isLiveCameraClip(selected)
-    ? JSON.stringify([project.id, selected.capture_intent?.camera_style === 'free' ? selected.capture_intent.demo_id : project.revision, selected.id]) : null;
+    ? JSON.stringify([project.id, selected.capture_intent?.demo_id ?? '', selected.id])
+    : null;
   const activeCameraKey = renderPreviewPresented || rollingActive || slideActive ? null : targetCameraKey;
   const targetCameraKeyRef = useRef(activeCameraKey);
   useLayoutEffect(() => {
@@ -231,10 +273,12 @@ export function useProgramMonitorPools({
   // oxlint-disable-next-line react/refs -- latest-callback ref read by the playback frame loop, which must not restart when the parent callback changes
   onPlaybackEndRef.current = onPlaybackEnd;
 
-  const pooledMedia = useMemo(() => media.flatMap((item) => [
-    { ...item, role: 'program' as const },
-    { ...item, role: 'trim' as const },
-  ]), [media]);
+  const pooledMedia = useMemo(() => media.flatMap((item) => {
+    const needsTrimSlot = slideActive && slideClip !== null && item.clip.id === slideClip.id && item.desired;
+    return needsTrimSlot
+      ? [{ ...item, role: 'program' as const }, { ...item, role: 'trim' as const }]
+      : [{ ...item, role: 'program' as const }];
+  }), [media, slideActive, slideClip]);
 
   const overlayMedia = useMemo(() => {
     const result: OverlayPreviewMedia[] = [];

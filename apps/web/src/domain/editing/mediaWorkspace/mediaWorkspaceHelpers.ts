@@ -84,7 +84,7 @@ export function projectMediaItems(
       };
     }));
   const importedItems = assets
-    .filter((asset) => !referencedAssetIds.has(asset.id))
+    .filter((asset) => !referencedAssetIds.has(asset.id) && !isManagedRecordingTakeAsset(asset))
     .map((asset): ProjectMediaItem => ({
       key: `asset:${asset.id}`,
       name: asset.name,
@@ -97,6 +97,16 @@ export function projectMediaItems(
       sourceAsset: asset,
     }));
   return [...timelineItems, ...importedItems];
+}
+
+/**
+ * Managed recording takes live in Vibe CS's `recordings/` cache directory and belong to a project's
+ * capture cache rather than user-imported source media.
+ */
+export function isManagedRecordingTakeAsset(asset: MediaAsset): boolean {
+  if (asset.project_id === null || !asset.kind.toLowerCase().startsWith('video')) return false;
+  const segments = asset.path.split(/[\\/]/u).filter(Boolean);
+  return segments.length >= 2 && segments[segments.length - 2]?.toLowerCase() === 'recordings';
 }
 
 /** A Demo clip is a timeline clip planned from a Demo capture intent, whether still unrecorded or already cached as a take. */

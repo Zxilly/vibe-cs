@@ -22,6 +22,8 @@ export interface TimelineAudioMonitorProps {
   readonly timelineTimeSeconds: number;
   readonly playing: boolean;
   readonly playbackRate: number;
+  readonly masterGain?: number;
+  readonly masterMuted?: boolean;
 }
 
 interface AudioPoolCandidate {
@@ -42,6 +44,8 @@ export function TimelineAudioMonitor({
   timelineTimeSeconds,
   playing,
   playbackRate,
+  masterGain = 1,
+  masterMuted = false,
 }: TimelineAudioMonitorProps) {
   const shell = useNativeShell();
   const timelineTime = Math.min(project.document.duration_seconds, Math.max(0, timelineTimeSeconds));
@@ -69,6 +73,8 @@ export function TimelineAudioMonitor({
           audible={timelineTrackAudible(project, track)}
           playing={playing}
           transportRate={playbackRate}
+          masterGain={masterGain}
+          masterMuted={masterMuted}
           fps={project.document.fps}
         />
       ))}
@@ -112,6 +118,8 @@ function PooledTimelineAudio({
   audible,
   playing,
   transportRate,
+  masterGain,
+  masterMuted,
   fps,
 }: {
   readonly track: TimelineTrack;
@@ -122,6 +130,8 @@ function PooledTimelineAudio({
   readonly audible: boolean;
   readonly playing: boolean;
   readonly transportRate: number;
+  readonly masterGain: number;
+  readonly masterMuted: boolean;
   readonly fps: number;
 }) {
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -139,8 +149,8 @@ function PooledTimelineAudio({
     && audible
     && !clip.placement.reverse
     && clip.placement.frame_hold_source_time === null;
-  const muted = !canPlay;
-  useMediaAudioOutput(audioRef, output.outputVolume, output.clipPan, output.trackPan, muted);
+  const muted = !canPlay || masterMuted || masterGain <= 0;
+  useMediaAudioOutput(audioRef, output.outputVolume * masterGain, output.clipPan, output.trackPan, muted);
 
   const seekLatest = () => {
     const audio = audioRef.current;
@@ -161,7 +171,7 @@ function PooledTimelineAudio({
     if (audio === null) return;
     audio.playbackRate = Math.min(
       MAX_TIMELINE_CLIP_SPEED,
-      Math.max(MIN_TIMELINE_CLIP_SPEED, playbackSpeed * Math.max(1, transportRate)),
+      Math.max(MIN_TIMELINE_CLIP_SPEED, playbackSpeed * (transportRate > 0 ? transportRate : 1)),
     );
     if (!canPlay || !playing || transportRate <= 0) {
       if (!audio.paused) audio.pause();

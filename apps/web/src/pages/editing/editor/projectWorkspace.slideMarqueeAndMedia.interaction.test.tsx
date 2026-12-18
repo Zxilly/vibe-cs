@@ -51,7 +51,7 @@ describe('unified project workspace — slide, marquee and project media', () =>
     expect(applyProjectPatch).not.toHaveBeenCalled();
 
     expect(monitor.dataset.monitorMode).toBe('slide');
-    expect(Number(monitor.dataset.monitorPoolSize)).toBe(6);
+    expect(Number(monitor.dataset.monitorPoolSize)).toBe(4);
     const targets = [...monitor.querySelectorAll<HTMLVideoElement>('video[data-preview-target="true"]')];
     expect(targets).toHaveLength(4);
     targets.forEach((video) => {
@@ -66,7 +66,7 @@ describe('unified project workspace — slide, marquee and project media', () =>
       'slide-out',
       'slide-previous',
     ]));
-    expect(monitor.querySelectorAll('video')).toHaveLength(6);
+    expect(monitor.querySelectorAll('video')).toHaveLength(4);
     expect(targets.map((video) => video.getAttribute('src'))).toEqual(expect.arrayContaining([
       'vibe-cs-media://localhost/media/assets/asset-a/stream',
       'vibe-cs-media://localhost/media/assets/asset-b/stream',

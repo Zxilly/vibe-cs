@@ -255,7 +255,7 @@ describe('unified project workspace — targeting, history and playback clock', 
 
     const monitor = await screen.findByRole('region', { name: '视频预览' });
     const videos = monitor.querySelectorAll('video');
-    expect(videos).toHaveLength(4);
+    expect(videos).toHaveLength(2);
     expect([...videos].every((video) => !video.controls)).toBe(true);
     expect([...videos].every((video) => video.classList.contains('object-contain') && !video.classList.contains('object-cover'))).toBe(true);
     const first = screen.getByLabelText<HTMLVideoElement>('A 视频预览');

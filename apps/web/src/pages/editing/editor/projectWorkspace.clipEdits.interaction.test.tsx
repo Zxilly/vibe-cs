@@ -419,4 +419,41 @@ describe('unified project workspace — clip edits and shortcuts', () => {
     })));
   });
 
+  it('wires global S (split) outside timeline focus while ignoring editable controls', async () => {
+    const splitPatch = vi.fn();
+    renderWorkspace({ applyProjectPatch: splitPatch });
+    await screen.findByRole('region', { name: '时间轴' });
+    fireEvent.change(screen.getByRole('slider', { name: '节目进度' }), { target: { value: '2' } });
+    const search = screen.getByRole('searchbox', { name: '搜索项目素材' });
+    fireEvent.keyDown(search, { key: 's' });
+    fireEvent.keyDown(search, { key: 'Delete' });
+    expect(splitPatch).not.toHaveBeenCalled();
+
+    fireEvent.keyDown(window, { key: 's' });
+    await waitFor(() => expect(splitPatch).toHaveBeenCalledWith(expect.objectContaining({
+      operations: [expect.objectContaining({
+        op: 'replace_track_clips',
+        track_id: STORY_ID,
+        clips: expect.arrayContaining([
+          expect.objectContaining({ id: CLIP_A, placement: expect.objectContaining({ duration: 2 }) }),
+          expect.objectContaining({ placement: expect.objectContaining({ start: 2, duration: 3 }) }),
+        ]),
+      })],
+    })));
+  });
+
+  it('wires global Delete outside timeline focus through the same ripple-delete path', async () => {
+    const deletePatch = vi.fn();
+    renderWorkspace({ applyProjectPatch: deletePatch });
+    await screen.findByRole('region', { name: '时间轴' });
+    fireEvent.keyDown(window, { key: 'Delete' });
+    await waitFor(() => expect(deletePatch).toHaveBeenCalledWith(expect.objectContaining({
+      operations: [expect.objectContaining({
+        op: 'replace_track_clips',
+        track_id: STORY_ID,
+        clips: [expect.objectContaining({ id: CLIP_B, placement: expect.objectContaining({ start: 0 }) })],
+      })],
+    })));
+  });
+
 });

@@ -349,8 +349,14 @@ export const TimelineClipCell = memo(function TimelineClipCell({
         onDragAutoScroll={onDragAutoScroll}
         onReplace={onReplace}
       />
-      {selected && clip.capture_intent?.camera_style === 'free' &&
-        <CameraMarkers id={clip.id} scale={scale} />}
+      {clip.capture_intent?.camera_style === 'free' && clip.capture_intent.camera_keys.length > 0 && (
+        <CameraMarkers
+          clip={visualClip}
+          scale={scale}
+          onSelect={() => onSelect(false, false)}
+          onSeek={onSeek}
+        />
+      )}
       {change === null ? null : <TimelineClipChangeOverlay change={change} clip={visualClip} scale={scale} />}
       {kind === 'video' ? (
         <TimelineTransitionControls
@@ -472,11 +478,83 @@ export const TimelineClipCell = memo(function TimelineClipCell({
   && previous.snapPoints === next.snapPoints
   && previous.snapThresholdSeconds === next.snapThresholdSeconds);
 
-function CameraMarkers({ id, scale }: { id: string; scale: TimeScale }) {
-  const editor = useCameraEditor(id);
-  return editor?.visible.map(key => (
-    <span key={key.tick} aria-hidden="true" data-camera-key={key.tick}
-      className="pointer-events-none absolute bottom-1 z-10 size-2 -translate-x-1/2 rotate-45 border border-current bg-surface"
-      style={{ left: Math.max(5, timeToPx(scale, editor.local(key.tick))) }} />
+const FALLBACK_DEMO_TICK_RATE = 64;
+
+function CameraMarkers({
+  clip,
+  scale,
+  onSelect,
+  onSeek,
+}: {
+  readonly clip: TimelineClip;
+  readonly scale: TimeScale;
+  readonly onSelect: () => void;
+  readonly onSeek: (seconds: number) => void;
+}) {
+  const editor = useCameraEditor(clip.id);
+  const intent = clip.capture_intent;
+  if (intent === null) return null;
+
+  const fallbackStartTick = Math.max(0, Math.round(intent.start_tick - intent.pre_roll_seconds * FALLBACK_DEMO_TICK_RATE));
+  const markers = editor !== null && editor.hasPreview
+    ? editor.visible.map((key) => ({
+        tick: key.tick,
+        localSeconds: editor.local(key.tick),
+        active: editor.exact?.tick === key.tick,
+        jump: () => {
+          onSelect();
+          editor.go(key.tick);
+        },
+      }))
+    : intent.camera_keys
+        .filter((key) => {
+          const seconds = (key.tick - fallbackStartTick) / FALLBACK_DEMO_TICK_RATE;
+          return seconds >= clip.placement.source_in - 1e-6 && seconds <= clip.placement.source_out + 1e-6;
+        })
+        .map((key) => {
+          const localSeconds = clipLocalTimeAtSourceTime(clip, (key.tick - fallbackStartTick) / FALLBACK_DEMO_TICK_RATE);
+          return {
+            tick: key.tick,
+            localSeconds,
+            active: false,
+            jump: () => {
+              onSelect();
+              onSeek(clip.placement.start + localSeconds);
+            },
+          };
+        });
+
+  return markers.map((marker) => (
+    <span
+      key={marker.tick}
+      role="button"
+      tabIndex={0}
+      data-camera-key={marker.tick}
+      data-camera-key-active={marker.active ? 'true' : undefined}
+      aria-label={t`机位关键帧 Tick ${marker.tick}`}
+      title={t`跳转到机位关键帧 Tick ${marker.tick}`}
+      className={cn(
+        'absolute bottom-1 z-40 size-2.5 -translate-x-1/2 rotate-45 cursor-pointer border outline-none transition-transform hover:scale-125 focus-visible:ring-1 focus-visible:ring-accent-500',
+        marker.active
+          ? 'border-accent-700 bg-accent text-on-accent'
+          : 'border-accent-700 bg-surface hover:bg-accent-100',
+      )}
+      style={{ left: Math.max(5, timeToPx(scale, marker.localSeconds)) }}
+      onPointerDown={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+      }}
+      onClick={(event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        marker.jump();
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' && event.key !== ' ') return;
+        event.preventDefault();
+        event.stopPropagation();
+        marker.jump();
+      }}
+    />
   ));
 }

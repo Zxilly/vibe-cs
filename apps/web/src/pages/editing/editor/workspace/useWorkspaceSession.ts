@@ -32,7 +32,10 @@ export interface WorkspaceShortcutState {
   readonly readOnly: boolean;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
+  readonly canDelete: boolean;
   readonly togglePlayback: () => void;
+  readonly splitAtPlayhead: () => void;
+  readonly deleteSelected: () => void;
   readonly undo: () => void;
   readonly redo: () => void;
 }
@@ -359,6 +362,16 @@ export function useWorkspaceSession({
         if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLAnchorElement) return;
         event.preventDefault();
         state.togglePlayback();
+        return;
+      }
+      if (event.key.toLowerCase() === 's' && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && !state.readOnly) {
+        event.preventDefault();
+        state.splitAtPlayhead();
+        return;
+      }
+      if ((event.key === 'Delete' || event.key === 'Backspace') && !event.ctrlKey && !event.metaKey && !event.altKey && !state.readOnly && state.canDelete) {
+        event.preventDefault();
+        state.deleteSelected();
         return;
       }
       if (event.key.toLowerCase() === 'z' && (event.ctrlKey || event.metaKey) && !event.altKey && !state.readOnly) {

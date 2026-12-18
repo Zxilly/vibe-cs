@@ -121,7 +121,7 @@ export function evaluateClipKeyframeProperty(
   localTime: number,
   fallback: number,
 ): number {
-  return evaluateEditorKeyframes(clip.keyframes, property, localTime, fallback);
+  return evaluateEditorKeyframes(clip.keyframes, property, localTime, fallback, clip);
 }
 
 export function evaluateEditorKeyframes(
@@ -129,6 +129,7 @@ export function evaluateEditorKeyframes(
   property: EditorKeyframeProperty,
   time: number,
   fallback: number,
+  clip?: Pick<TimelineClip, 'metadata'>,
 ): number {
   const points = keyframes
     .filter((keyframe) => keyframe.property === property)
@@ -147,6 +148,13 @@ export function evaluateEditorKeyframes(
     const progress = (time - left.time) / duration;
     if (left.interpolation === 'hold') return left.value;
     if (left.interpolation === 'linear') return left.value + (right.value - left.value) * progress;
+    if (left.interpolation === 'bezier' && clip !== undefined) {
+      const stored = readStoredBezierHandles(clip, left.id);
+      if (stored !== null) {
+        const y = evaluateCubicBezier2D(progress, stored.x1, stored.y1, stored.x2, stored.y2);
+        return left.value + (right.value - left.value) * y;
+      }
+    }
     const { out: outTangent, in: inTangent } = effectiveSegmentTangents({ left, right });
     const p2 = progress * progress;
     const p3 = p2 * progress;
@@ -162,6 +170,107 @@ export function evaluateEditorKeyframes(
 export interface KeyframeSegmentHandles {
   readonly p1y: number;
   readonly p2y: number;
+}
+
+/** Full 2D normalized cubic-bezier control handles (x1, y1, x2, y2) with x in [0, 1]. */
+export interface CubicBezierHandles {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+}
+
+export const DEFAULT_BEZIER_X1 = 1 / 3;
+export const DEFAULT_BEZIER_X2 = 2 / 3;
+const BEZIER_METADATA_KEY = 'keyframe_curves';
+
+function cubicAxis(u: number, c1: number, c2: number): number {
+  const inv = 1 - u;
+  return 3 * inv * inv * u * c1 + 3 * inv * u * u * c2 + u * u * u;
+}
+
+function cubicAxisDerivative(u: number, c1: number, c2: number): number {
+  const inv = 1 - u;
+  return 3 * inv * inv * c1 + 6 * inv * u * (c2 - c1) + 3 * u * u * (1 - c2);
+}
+
+/** Evaluates y(t) for a monotonic 2D cubic Bezier from (0,0) to (1,1) with x1, x2 in [0, 1]. */
+export function evaluateCubicBezier2D(t: number, x1: number, y1: number, x2: number, y2: number): number {
+  if (t <= 0) return 0;
+  if (t >= 1) return 1;
+  const cx1 = Math.min(1, Math.max(0, x1));
+  const cx2 = Math.min(1, Math.max(0, x2));
+  if (Math.abs(cx1 - DEFAULT_BEZIER_X1) < 1e-6 && Math.abs(cx2 - DEFAULT_BEZIER_X2) < 1e-6) {
+    return cubicAxis(t, y1, y2);
+  }
+  let lo = 0;
+  let hi = 1;
+  let u = t;
+  for (let iteration = 0; iteration < 8; iteration += 1) {
+    const x = cubicAxis(u, cx1, cx2) - t;
+    if (Math.abs(x) < 1e-7) break;
+    if (x < 0) lo = u;
+    else hi = u;
+    const dx = cubicAxisDerivative(u, cx1, cx2);
+    if (Math.abs(dx) > 1e-6) {
+      const next = u - x / dx;
+      if (next > lo && next < hi) {
+        u = next;
+        continue;
+      }
+    }
+    u = 0.5 * (lo + hi);
+  }
+  return cubicAxis(u, y1, y2);
+}
+
+function metadataObject(metadata: TimelineClip['metadata']): Record<string, unknown> {
+  return typeof metadata === 'object' && metadata !== null && !Array.isArray(metadata)
+    ? metadata
+    : {};
+}
+
+function readStoredBezierHandles(
+  clip: Pick<TimelineClip, 'metadata'>,
+  keyframeId: string,
+): CubicBezierHandles | null {
+  const root = metadataObject(clip.metadata);
+  const curves = root[BEZIER_METADATA_KEY];
+  if (typeof curves !== 'object' || curves === null || Array.isArray(curves)) return null;
+  const entry = (curves as Record<string, unknown>)[keyframeId];
+  if (!Array.isArray(entry) || entry.length !== 4) return null;
+  const [x1, y1, x2, y2] = entry;
+  if (typeof x1 !== 'number' || typeof y1 !== 'number' || typeof x2 !== 'number' || typeof y2 !== 'number') return null;
+  if (!Number.isFinite(x1) || !Number.isFinite(y1) || !Number.isFinite(x2) || !Number.isFinite(y2)) return null;
+  return {
+    x1: Math.min(1, Math.max(0, x1)),
+    y1,
+    x2: Math.min(1, Math.max(0, x2)),
+    y2,
+  };
+}
+
+function writeStoredBezierHandles(
+  metadata: TimelineClip['metadata'],
+  keyframeId: string,
+  handles: CubicBezierHandles | null,
+): TimelineClip['metadata'] {
+  const root = { ...metadataObject(metadata) };
+  const existing = root[BEZIER_METADATA_KEY];
+  const nextCurves: Record<string, unknown> = typeof existing === 'object' && existing !== null && !Array.isArray(existing)
+    ? { ...(existing as Record<string, unknown>) }
+    : {};
+  if (handles === null) {
+    delete nextCurves[keyframeId];
+  } else {
+    nextCurves[keyframeId] = [handles.x1, handles.y1, handles.x2, handles.y2];
+  }
+  if (Object.keys(nextCurves).length === 0) {
+    delete root[BEZIER_METADATA_KEY];
+  } else {
+    root[BEZIER_METADATA_KEY] = nextCurves;
+  }
+  return root as TimelineClip['metadata'];
 }
 
 export interface KeyframeSegment {
@@ -226,15 +335,92 @@ export function segmentTangentsFromHandles(
   };
 }
 
-/** One canonical edit: the left keyframe becomes `bezier` and owns the segment's tangents. */
-export function applySegmentHandles(
+/** Full 2D cubic Bezier handles for a segment, restoring stored custom X when present. */
+export function segmentCubicBezier(
+  segment: KeyframeSegment,
+  clip?: Pick<TimelineClip, 'metadata'>,
+): CubicBezierHandles {
+  if (segment.left.interpolation === 'bezier' && clip !== undefined) {
+    const stored = readStoredBezierHandles(clip, segment.left.id);
+    if (stored !== null) return stored;
+  }
+  const hermite = segmentHandles(segment);
+  return {
+    x1: DEFAULT_BEZIER_X1,
+    y1: hermite.p1y,
+    x2: DEFAULT_BEZIER_X2,
+    y2: hermite.p2y,
+  };
+}
+
+/**
+ * Projects full 2D cubic Bezier handles `(x1, y1, x2, y2)` into canonical
+ * backend Hermite tangents (`out_tangent`, `in_tangent`).
+ * When `x1 === 1/3` and `x2 === 2/3` this is exact; otherwise it solves the
+ * optimal least-squares Hermite cubic over `[0, 1]`.
+ */
+export function segmentTangentsFromBezier(
+  segment: KeyframeSegment,
+  bezier: CubicBezierHandles,
+): { readonly out_tangent: number; readonly in_tangent: number } {
+  const cx1 = Math.min(1, Math.max(0, bezier.x1));
+  const cx2 = Math.min(1, Math.max(0, bezier.x2));
+  if (Math.abs(cx1 - DEFAULT_BEZIER_X1) < 1e-6 && Math.abs(cx2 - DEFAULT_BEZIER_X2) < 1e-6) {
+    return segmentTangentsFromHandles(segment, { p1y: bezier.y1, p2y: bezier.y2 });
+  }
+  const duration = Math.max(1e-9, segment.right.time - segment.left.time);
+  const delta = segment.right.value - segment.left.value;
+  const scale = segmentValueScale(segment);
+  const flat = Math.abs(delta) <= 1e-9;
+
+  // Least-squares fit of H(t) = (flat ? 0 : 3t^2 - 2t^3) + a(t)*m0 + b(t)*m1 to y(t).
+  let aa = 0;
+  let ab = 0;
+  let bb = 0;
+  let ar = 0;
+  let br = 0;
+  const steps = 16;
+  for (let index = 1; index < steps; index += 1) {
+    const t = index / steps;
+    const t2 = t * t;
+    const t3 = t2 * t;
+    const a = t3 - 2 * t2 + t;
+    const b = t3 - t2;
+    const y = evaluateCubicBezier2D(t, cx1, bezier.y1, cx2, bezier.y2);
+    const r = y - (flat ? 0 : 3 * t2 - 2 * t3);
+    aa += a * a;
+    ab += a * b;
+    bb += b * b;
+    ar += a * r;
+    br += b * r;
+  }
+  const det = aa * bb - ab * ab;
+  const m0 = det > 1e-12 ? (bb * ar - ab * br) / det : 3 * bezier.y1;
+  const m1 = det > 1e-12 ? (aa * br - ab * ar) / det : 3 * (1 - bezier.y2);
+  return {
+    out_tangent: (m0 * scale) / duration,
+    in_tangent: (m1 * scale) / duration,
+  };
+}
+
+/** One canonical edit: sets `bezier` tangents and persists 2D control points in clip metadata when X differs from 1/3, 2/3. */
+export function applySegmentBezier(
   clip: TimelineClip,
   segment: KeyframeSegment,
-  handles: KeyframeSegmentHandles,
+  bezier: CubicBezierHandles,
 ): TimelineClip {
-  const tangents = segmentTangentsFromHandles(segment, handles);
+  const normalized: CubicBezierHandles = {
+    x1: Math.min(1, Math.max(0, bezier.x1)),
+    y1: bezier.y1,
+    x2: Math.min(1, Math.max(0, bezier.x2)),
+    y2: bezier.y2,
+  };
+  const tangents = segmentTangentsFromBezier(segment, normalized);
+  const isCustomX = Math.abs(normalized.x1 - DEFAULT_BEZIER_X1) >= 1e-4
+    || Math.abs(normalized.x2 - DEFAULT_BEZIER_X2) >= 1e-4;
   return {
     ...clip,
+    metadata: writeStoredBezierHandles(clip.metadata, segment.left.id, isCustomX ? normalized : null),
     keyframes: clip.keyframes.map((keyframe) => {
       if (keyframe.id === segment.left.id) {
         return { ...keyframe, interpolation: 'bezier' as const, out_tangent: tangents.out_tangent };
@@ -245,6 +431,20 @@ export function applySegmentHandles(
   };
 }
 
+/** One canonical edit: the left keyframe becomes `bezier` and owns the segment's tangents. */
+export function applySegmentHandles(
+  clip: TimelineClip,
+  segment: KeyframeSegment,
+  handles: KeyframeSegmentHandles,
+): TimelineClip {
+  return applySegmentBezier(clip, segment, {
+    x1: DEFAULT_BEZIER_X1,
+    y1: handles.p1y,
+    x2: DEFAULT_BEZIER_X2,
+    y2: handles.p2y,
+  });
+}
+
 export function applySegmentInterpolation(
   clip: TimelineClip,
   keyframeId: string,
@@ -252,6 +452,7 @@ export function applySegmentInterpolation(
 ): TimelineClip {
   return {
     ...clip,
+    metadata: writeStoredBezierHandles(clip.metadata, keyframeId, null),
     keyframes: clip.keyframes.map((keyframe) => keyframe.id === keyframeId ? { ...keyframe, interpolation } : keyframe),
   };
 }

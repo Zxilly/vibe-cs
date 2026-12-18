@@ -160,7 +160,6 @@ export function WorkspaceDockContent({
 
   const programPanel = (
     <TimelineProgramMonitor
-      requestCameraPreview={null}
       showHeader={false}
       project={previewProject}
       deliveryStateByClipId={queries.deliveryStateByClipId}
@@ -175,10 +174,13 @@ export function WorkspaceDockContent({
       readOnly={readOnly || queries.apply.isPending || selected?.track.locked === true}
       playing={session.playing}
       playbackRate={session.playbackRate}
+      loopEnabled={session.loopPlaybackEnabled}
       rollingPreview={session.timelineRollingPreview}
       slidePreview={session.timelineSlidePreview}
       playbackRange={activePlaybackRange}
       onTogglePlayback={actions.togglePlayback}
+      onToggleLoop={() => session.setLoopPlaybackEnabled((enabled) => !enabled)}
+      onPlaybackRateChange={session.setPlaybackRate}
       onShuttle={actions.shuttlePlayback}
       onStepFrame={actions.stepTimelineFrame}
       onTimelineTimeChange={actions.seekTimeline}
@@ -405,7 +407,10 @@ export function WorkspaceDockContent({
   return renderMediaWorkspace((mediaPanels) => (
     <CameraEditorProvider projectId={current.id} revision={current.revision}
       clip={selected?.clip ?? null} activeId={transportClip?.id}
-      time={transportTimeSeconds} disabled={readOnly || session.playing || queries.apply.isPending || selected?.track.locked === true}
+      time={transportTimeSeconds}
+      playing={session.playing}
+      onPause={() => session.setPlaying(false)}
+      disabled={readOnly || session.playing || queries.apply.isPending || selected?.track.locked === true}
       replace={replaceClip} seek={actions.seekTimeline}>
     <ProjectWorkspaceDock
       ref={workspaceDock}

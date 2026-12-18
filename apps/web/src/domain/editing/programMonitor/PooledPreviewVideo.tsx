@@ -126,7 +126,7 @@ export const PooledPreviewVideo = memo(function PooledPreviewVideo({
     if (video === null) return;
     video.playbackRate = Math.min(
       MAX_TIMELINE_CLIP_SPEED,
-      Math.max(MIN_TIMELINE_CLIP_SPEED, playbackSpeed * Math.max(1, transportRate)),
+      Math.max(MIN_TIMELINE_CLIP_SPEED, playbackSpeed * (transportRate > 0 ? transportRate : 1)),
     );
     if (!videoPlaysForward) {
       if (!video.paused) video.pause();

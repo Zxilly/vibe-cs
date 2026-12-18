@@ -91,7 +91,7 @@ describe('unified project workspace — program monitor compositing', () => {
 
     stepTimelineSeconds(screen.getByRole('slider', { name: '时间轴播放头' }), 1);
     await waitFor(() => expect(screen.getByLabelText<HTMLVideoElement>('A 视频预览').dataset.previewTransformX).toBe('192'));
-    expect(screen.getByRole('region', { name: '视频预览' }).querySelectorAll('video')).toHaveLength(4);
+    expect(screen.getByRole('region', { name: '视频预览' }).querySelectorAll('video')).toHaveLength(2);
   });
 
   it('previews canonical text tracks and omits unsupported text transitions', async () => {
@@ -349,7 +349,7 @@ describe('unified project workspace — program monitor compositing', () => {
     expect(preview.dataset.previewEffects).toBe('color_adjust,grayscale,blur');
     expect(preview.style.filter).toContain('brightness(1.2) contrast(1.5) saturate(0.8) grayscale(1) blur(');
     expect(screen.getByLabelText('已启用 3 个效果')).toBeTruthy();
-    expect(screen.getByRole('region', { name: '视频预览' }).querySelectorAll('video')).toHaveLength(4);
+    expect(screen.getByRole('region', { name: '视频预览' }).querySelectorAll('video')).toHaveLength(2);
   });
 
   it('previews renderer-backed visual transition progress in Program', async () => {

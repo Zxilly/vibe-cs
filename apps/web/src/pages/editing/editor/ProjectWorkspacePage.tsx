@@ -14,6 +14,7 @@ import type { ProjectWorkspaceDockHandle } from '../../../domain/editing/Project
 import type { ProjectWorkspacePanel } from '../../../domain/editing/projectWorkspaceLayout';
 import { ProjectWorkspaceLayoutProvider } from '../../../domain/editing/ProjectWorkspaceManager';
 import { resolveSourceMediaFit } from '../../../domain/editing/sourceMediaEditing';
+import { clipIndexAtTimelineTime } from '../../../domain/editing/programMonitor/programMonitorHelpers';
 import { readTimelineWorkspaceSession } from '../../../domain/editing/timelineWorkspaceSession';
 import type { ActivityItem } from '../../../shared/desktop/viewModels';
 import { ProjectSequenceTabs } from './workspace/ProjectSequenceTabs';
@@ -58,7 +59,10 @@ export function ProjectWorkspacePage() {
     readOnly: true,
     canUndo: false,
     canRedo: false,
+    canDelete: false,
     togglePlayback: () => undefined,
+    splitAtPlayhead: () => undefined,
+    deleteSelected: () => undefined,
     undo: () => undefined,
     redo: () => undefined,
   });
@@ -178,10 +182,15 @@ export function ProjectWorkspacePage() {
       ? { start: exportRangeStart, end: exportRangeEnd }
       : { start: 0, end: current.document.duration_seconds };
   const activePlaybackRange = session.trimPlaybackRange ?? loopPlaybackRange;
-  const transportClip = previewProject.document.tracks
-    .find((track) => track.id === previewProject.document.story_track_id)
-    ?.clips.find((clip) => transportTimeSeconds >= clip.placement.start
-      && transportTimeSeconds < clip.placement.start + clip.placement.duration) ?? null;
+  const storyClips = previewProject.document.tracks
+    .find((track) => track.id === previewProject.document.story_track_id)?.clips ?? [];
+  const transportClipIndex = clipIndexAtTimelineTime(
+    storyClips,
+    transportTimeSeconds,
+    previewProject.document.duration_seconds,
+    previewProject.document.fps,
+  );
+  const transportClip = transportClipIndex < 0 ? null : storyClips[transportClipIndex] ?? null;
   const latestAgentChangeGroup = (queries.groups.data ?? []).find((group) => group.author.kind === 'agent') ?? null;
   const pendingAgentReviewGroup = pendingDeliveryGroup(queries.groups.data ?? [], queries.agentSession.data ?? null);
   const historyCommands = projectHistoryCommands(queries.groups.data ?? []);
@@ -253,7 +262,10 @@ export function ProjectWorkspacePage() {
     readOnly: readOnly || queries.apply.isPending || queries.revertChange.isPending,
     canUndo: historyCommands.undo !== null,
     canRedo: historyCommands.redo !== null,
+    canDelete: actions.canDeleteSelectedClips,
     togglePlayback: actions.togglePlayback,
+    splitAtPlayhead: actions.splitAtPlayhead,
+    deleteSelected: actions.deleteSelectedClips,
     undo: actions.undoEdit,
     redo: actions.redoEdit,
   };

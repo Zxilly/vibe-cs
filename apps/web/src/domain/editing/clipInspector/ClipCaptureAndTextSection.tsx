@@ -82,7 +82,7 @@ export function ClipCaptureAndTextSection({
                 camera_style: event.currentTarget.value as NonNullable<TimelineClip['capture_intent']>['camera_style'],
               }))}
             >
-              <option value="free" disabled={!editor?.pose || editor.disabled}><Trans>自由摄像机</Trans></option>
+              <option value="free" disabled={!(editor?.canActivate ?? false)}><Trans>自由摄像机</Trans></option>
               <option value="pov"><Trans>第一人称</Trans></option>
               <option value="static"><Trans>固定机位</Trans></option>
               <option value="tracking"><Trans>跟随</Trans></option>
@@ -92,6 +92,16 @@ export function ClipCaptureAndTextSection({
               <option value="flyby"><Trans>掠过</Trans></option>
             </NativeSelect>
           </label>
+          {clip.capture_intent.camera_style !== 'free' && editor?.freeDisabledReason !== undefined && (
+            <div className="mt-1 flex items-center justify-between gap-2 text-xs text-neutral-500" data-free-camera-hint="">
+              <span>{editor.freeDisabledReason}</span>
+              {!editor.playheadInsideClip && (
+                <Button size="xs" variant="secondary" onClick={editor.seekToClip}>
+                  <Trans>定位到片段</Trans>
+                </Button>
+              )}
+            </div>
+          )}
           {clip.capture_intent.camera_style === 'free' && <CameraFields editor={editor} />}
           <ClipCaptureCameraFields clip={clip} intent={clip.capture_intent} readOnly={readOnly} commit={commit} />
           <div className="mt-2 grid grid-cols-2 gap-2">

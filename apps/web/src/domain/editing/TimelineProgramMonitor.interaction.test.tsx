@@ -268,21 +268,32 @@ it('discards stale camera callbacks after a same-tick seek and after target reac
   expect(presented(value, 0)).toBe(true);
 });
 
-it('retains the old Head frame while the new Head is loading and rejects its late readiness', async () => {
+it('keeps the mounted 3D viewport across unrelated project revisions while holding the previous Head frame', async () => {
   const value = planned();
   const view = renderInteractive(tree(value, 3));
   const first = await screen.findByTestId(key(value, 0));
+  const slotBefore = document.querySelector('[data-camera-clip-id]')!;
   frame(value, 0, 3);
   const next = { ...value, revision: value.revision + 1 };
+  let resolveNext!: (response: Awaited<ReturnType<DesktopClient['getProjectCameraPreview']>>) => void;
+  sceneSeam.preview.mockImplementationOnce(() => new Promise((resolve) => { resolveNext = resolve; }));
   view.rerender(tree(next, 4));
+  // Unrelated revision bump must not remount the 3D slot; old frame stays visible until the new revision resolves.
+  expect(document.querySelector('[data-camera-clip-id]')).toBe(slotBefore);
   expect(first.isConnected).toBe(true);
   expect(presented(value, 0)).toBe(true);
+  await act(async () => {
+    resolveNext({
+      ...cameraFixture,
+      projectId: next.id,
+      clipId: next.document.tracks[0]!.clips[0]!.id,
+      revision: next.revision,
+      preview: { ...cameraFixture.preview, mapName: key(next, 0), playerId: next.document.tracks[0]!.clips[0]!.id, startTick: next.revision * 1000, endTick: next.revision * 1000 + 384, plan: null },
+    });
+  });
   await screen.findByTestId(key(next, 0));
-  frame(value, 0, 4);
-  expect(presented(next, 0)).toBe(false);
-  frame(next, 0, 4);
+  expect(document.querySelector('[data-camera-clip-id]')).toBe(slotBefore);
   expect(presented(next, 0)).toBe(true);
-  expect(first.isConnected).toBe(false);
 });
 
 it('retains a video after its clip becomes planned until the 3D replacement is ready', async () => {
@@ -399,4 +410,87 @@ it('suppresses the competing frame-seeking pill while a planned 3D preview is bo
   expect(view.container.querySelector('[data-program-transport] [data-program-seek]')).toBeTruthy();
   expect(screen.getByText('正在加载预演…')).toBeTruthy();
   expect(screen.queryByText('正在定位帧')).toBeNull();
+});
+
+it('hides 2D transform handles over non-free 3D demo camera previews (e.g. pov / orbit)', async () => {
+  const value = recordedDemo();
+  const clip = value.document.tracks[0]!.clips[0]!;
+  clip.capture_intent = { ...clip.capture_intent!, camera_style: 'orbit' };
+  renderInteractive(tree(value, 3, [], 0, clip.id));
+  await screen.findByTestId(key(value, 0));
+  const video = document.querySelector<HTMLVideoElement>('video[data-preview-target="true"]')!;
+  decode(video);
+  frame(value, 0, 3);
+  expect(presented(value, 0)).toBe(true);
+  expect(document.querySelector('[aria-label^="在节目画布中移动"]')).toBeNull();
+});
+
+it('bounds the story video pool to prev/current/next rather than mounting 2*N video elements', () => {
+  const value = structuredClone(PREVIEW_PROJECT);
+  value.document.tracks[0]!.clips = value.document.tracks[0]!.clips.slice(0, 6).map((clip, index) => ({
+    ...clip,
+    capture_intent: null,
+    material: { kind: 'asset' as const, asset_id: `asset-${index}`, media_duration_seconds: 6 },
+  }));
+  value.document.duration_seconds = 36;
+  const view = renderInteractive(tree(value, 1));
+  const monitor = screen.getByRole('region', { name: '视频预览' });
+  // Clip 0: current (0) + next (1) = 2 video slots, no unused trim slots.
+  expect(monitor.getAttribute('data-monitor-pool-size')).toBe('2');
+  expect(monitor.querySelectorAll('video[data-preview-pool-role="trim"]')).toHaveLength(0);
+
+  // Move to clip 3 (time 19s): prev (2) + current (3) + next (4) = 3 slots.
+  view.rerender(tree(value, 19));
+  expect(monitor.getAttribute('data-monitor-pool-size')).toBe('3');
+});
+
+it('supports loop toggle, playback speed selection, mute/volume, and canvas zoom in ProgramTransportBar', () => {
+  const value = project();
+  const onToggleLoop = vi.fn();
+  const onPlaybackRateChange = vi.fn();
+  renderInteractive(
+    <DesktopClientProvider client={{ getProjectCameraPreview: sceneSeam.preview } as unknown as DesktopClient}>
+      <TimelineProgramMonitor
+        project={value}
+        timelineTimeSeconds={1}
+        selectedClipId={null}
+        timeDisplayMode="timecode"
+        readOnly={false}
+        playing={false}
+        playbackRate={1}
+        loopEnabled={false}
+        rollingPreview={null}
+        slidePreview={null}
+        playbackRange={null}
+        onTogglePlayback={() => {}}
+        onToggleLoop={onToggleLoop}
+        onPlaybackRateChange={onPlaybackRateChange}
+        onShuttle={() => {}}
+        onStepFrame={() => {}}
+        onTimelineTimeChange={() => {}}
+        onPlaybackEnd={() => {}}
+        onReplaceClip={() => {}}
+      />
+    </DesktopClientProvider>,
+  );
+
+  fireEvent.click(screen.getByRole('button', { name: '循环播放' }));
+  expect(onToggleLoop).toHaveBeenCalledOnce();
+
+  fireEvent.change(screen.getByRole('combobox', { name: '播放速度' }), { target: { value: '2' } });
+  expect(onPlaybackRateChange).toHaveBeenCalledWith(2);
+
+  const stage = document.querySelector<HTMLElement>('[data-program-stage]')!;
+  expect(stage.getAttribute('data-program-canvas-zoom')).toBe('fit');
+  fireEvent.change(screen.getByRole('combobox', { name: '画布缩放' }), { target: { value: '1.5' } });
+  expect(stage.getAttribute('data-program-canvas-zoom')).toBe('1.5');
+  expect(stage.style.transform).toContain('scale(1.5)');
+
+  const video = document.querySelector<HTMLVideoElement>('video[data-preview-pool-role="program"]')!;
+  const volumeSlider = screen.getByRole('slider', { name: '预览音量' });
+  fireEvent.keyDown(volumeSlider, { key: 'ArrowLeft' });
+  expect(Number(video.getAttribute('data-preview-audio-gain'))).toBeCloseTo(0.95, 4);
+  fireEvent.click(screen.getByRole('button', { name: '静音预览' }));
+  expect(Number(video.getAttribute('data-preview-audio-gain'))).toBe(0);
+  expect(screen.getByRole('button', { name: '取消静音' }).getAttribute('aria-pressed')).toBe('true');
 });

@@ -6,16 +6,20 @@ import {
   clipKeyframeAtTime,
   clipLocalTimeAtTimeline,
   evaluateClipKeyframeProperty,
+  evaluateCubicBezier2D,
   removeClipKeyframe,
   setClipPanAtTime,
   setClipTransformAtTime,
   setClipVolumeAtTime,
   upsertClipKeyframe,
+  applySegmentBezier,
   applySegmentHandles,
   applySegmentInterpolation,
   evaluateEditorKeyframes,
   keyframeSegmentStartingAt,
+  segmentCubicBezier,
   segmentHandles,
+  segmentTangentsFromBezier,
   segmentTangentsFromHandles,
 } from './keyframeEditing';
 
@@ -209,5 +213,25 @@ describe('keyframe segment bezier curve', () => {
       const y = 3 * (1 - u) ** 2 * u * p1y + 3 * (1 - u) * u ** 2 * p2y + u ** 3;
       expect(evaluateEditorKeyframes([segment.left, segment.right], 'x', 1 + 2 * u, 0)).toBeCloseTo(4 - 6 * y, 9);
     }
+  });
+
+  it('evaluates and persists full 2D cubic-bezier (x1, y1, x2, y2) handles while projecting finite backend tangents', () => {
+    const left = kf('a', 0, 0, 'linear');
+    const right = kf('b', 2, 10);
+    const segment = { left, right };
+    const bezier = { x1: 0.16, y1: 1, x2: 0.3, y2: 1 };
+    const next = applySegmentBezier(clipWith([left, right]), segment, bezier);
+
+    expect(segmentCubicBezier({ left: next.keyframes[0]!, right: next.keyframes[1]! }, next)).toEqual(bezier);
+    const tangents = segmentTangentsFromBezier(segment, bezier);
+    expect(Number.isFinite(tangents.out_tangent)).toBe(true);
+    expect(Number.isFinite(tangents.in_tangent)).toBe(true);
+    // Fast ease-out should be well past 50% at midpoint t=0.5 (x=1.0s).
+    const midpoint = evaluateClipKeyframeProperty(next, 'x', 1, 0);
+    expect(midpoint).toBeCloseTo(evaluateCubicBezier2D(0.5, 0.16, 1, 0.3, 1) * 10, 6);
+    expect(midpoint).toBeGreaterThan(8.5);
+    // Resetting back to a named interpolation clears stored custom X metadata.
+    const reset = applySegmentInterpolation(next, 'a', 'ease_in');
+    expect((reset.metadata as Record<string, unknown>).keyframe_curves).toBeUndefined();
   });
 });

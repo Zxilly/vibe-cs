@@ -409,20 +409,20 @@ export function ProjectMediaBrowser({
               aria-pressed={kindFilter === kind}
               data-media-kind-filter={kind}
               className={cn(
-                'min-w-0 flex-1 gap-1 rounded-md border-0 px-0.5 text-xs font-medium',
+                'min-w-0 flex-1 gap-0.5 whitespace-nowrap rounded-md border-0 px-1 text-xs font-medium',
                 kindFilter === kind
                   ? 'bg-accent-100 text-accent-900 hover:not-disabled:bg-accent-100'
                   : 'border-divider text-neutral-600 hover:not-disabled:text-text',
               )}
               onClick={() => setKindFilter(kind)}
             >
-              <span>{mediaKindLabel(kind)}</span>
-              <span className="hidden font-mono text-xs tabular-nums opacity-70 @min-[268px]:inline">{kindCounts[kind]}</span>
+              <span className="truncate">{mediaKindLabel(kind)}</span>
+              <span className="hidden shrink-0 font-mono text-xs tabular-nums opacity-70 @min-[316px]:inline">{kindCounts[kind]}</span>
             </Button>
           ))}
         </div>
         <Button variant="ghost" size="xs" icon aria-expanded={optionsOpen} aria-label={t`分组与排序`} title={t`分组与排序`}
-          className={cn('size-6 flex-none rounded-sm', (optionsOpen || sortKey !== 'project' || groupBy !== 'state') && 'bg-accent-100 text-accent-700')}
+          className={cn('size-6 shrink-0 rounded-sm', (optionsOpen || sortKey !== 'project' || groupBy !== 'state') && 'bg-accent-100 text-accent-700')}
           onClick={() => setOptionsOpen((open) => !open)}>
           <SlidersHorizontal className="size-3.5" aria-hidden="true" />
         </Button>

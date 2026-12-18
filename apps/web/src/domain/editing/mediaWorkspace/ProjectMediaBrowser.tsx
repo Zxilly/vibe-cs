@@ -104,10 +104,10 @@ function pointInsideElement(element: HTMLElement | null, position: { readonly x:
   if (element === null) return false;
   const rect = element.getBoundingClientRect();
   if (rect.width <= 0 || rect.height <= 0) return false;
-  const contains = (x: number, y: number) => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
-  if (contains(position.x, position.y)) return true;
   const dpr = window.devicePixelRatio || 1;
-  return dpr !== 1 && contains(position.x / dpr, position.y / dpr);
+  const x = position.x / dpr;
+  const y = position.y / dpr;
+  return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
 }
 
 export function ProjectMediaBrowser({

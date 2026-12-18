@@ -162,10 +162,17 @@ export const TimelineClipCell = memo(function TimelineClipCell({
   const [selectedKeyframeTime, setSelectedKeyframeTime] = useState<number | null>(null);
   const [keyframeDrag, setKeyframeDrag] = useState<TimelineKeyframeDragState | null>(null);
   const keyframeGroups = useMemo(() => {
-    const groups = new Map<number, number>();
-    for (const keyframe of clip.keyframes) groups.set(keyframe.time, (groups.get(keyframe.time) ?? 0) + 1);
+    const groups = new Map<number, { readonly keyId: string; count: number }>();
+    for (const keyframe of clip.keyframes) {
+      const existing = groups.get(keyframe.time);
+      if (existing === undefined) {
+        groups.set(keyframe.time, { keyId: keyframe.id, count: 1 });
+      } else {
+        existing.count += 1;
+      }
+    }
     return [...groups.entries()]
-      .map(([timeSeconds, propertyCount]) => ({ timeSeconds, propertyCount }))
+      .map(([timeSeconds, group]) => ({ keyId: group.keyId, timeSeconds, propertyCount: group.count }))
       .toSorted((left, right) => left.timeSeconds - right.timeSeconds);
   }, [clip.keyframes]);
   const clipMarkers = sourceMarkers.flatMap((marker) => {
@@ -310,7 +317,10 @@ export const TimelineClipCell = memo(function TimelineClipCell({
         }
         onInspect();
       }}
-      onPointerDown={handleClipPointerDown}
+      onPointerDown={(event) => {
+        setSelectedKeyframeTime(null);
+        handleClipPointerDown(event);
+      }}
       onPointerMove={updateGesture}
       onPointerUp={finishGesture}
       onPointerCancel={cancelGesture}

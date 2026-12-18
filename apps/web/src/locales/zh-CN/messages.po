@@ -1491,12 +1491,12 @@ msgid "从时间轴选择一个片段"
 msgstr "从时间轴选择一个片段"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:660
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:682
 msgid "从终点比率伸缩 {0}"
 msgstr "从终点比率伸缩 {0}"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:642
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:664
 msgid "从起点比率伸缩 {0}"
 msgstr "从起点比率伸缩 {0}"
 
@@ -2176,17 +2176,17 @@ msgid "关键帧"
 msgstr "关键帧"
 
 #. placeholder {0}: formatMillisecondTimecode(displayedTime)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:459
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:480
 msgid "关键帧 {0} · {propertyCount} 个属性"
 msgstr "关键帧 {0} · {propertyCount} 个属性"
 
 #. placeholder {0}: formatMillisecondTimecode(displayedTime)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:460
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:481
 msgid "关键帧 {0} · {propertyCount} 个属性 · 拖动调整时间，Delete 删除"
 msgstr "关键帧 {0} · {propertyCount} 个属性 · 拖动调整时间，Delete 删除"
 
 #. placeholder {0}: formatMillisecondTimecode(displayedTime)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:457
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:478
 msgid "关键帧 {0} {propertyCount} 个属性"
 msgstr "关键帧 {0} {propertyCount} 个属性"
 
@@ -4579,7 +4579,7 @@ msgstr "已取消"
 msgid "已取消自动导出"
 msgstr "已取消自动导出"
 
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:414
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:431
 msgid "已启用 {enabledEffectCount} 个效果"
 msgstr "已启用 {enabledEffectCount} 个效果"
 
@@ -4656,8 +4656,8 @@ msgstr "已开始渲染入点到出点预览"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:552
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:64
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
-#: src/domain/editing/timeline/TimelineClipCell.tsx:318
-#: src/domain/editing/timeline/TimelineClipCell.tsx:325
+#: src/domain/editing/timeline/TimelineClipCell.tsx:328
+#: src/domain/editing/timeline/TimelineClipCell.tsx:335
 msgid "已录制"
 msgstr "已录制"
 
@@ -4751,7 +4751,7 @@ msgstr "已渲染时间轴预览"
 msgid "已渲染预览"
 msgstr "已渲染预览"
 
-#: src/domain/editing/timeline/TimelineClipCell.tsx:318
+#: src/domain/editing/timeline/TimelineClipCell.tsx:328
 msgid "已生成"
 msgstr "已生成"
 
@@ -5381,7 +5381,7 @@ msgstr "恢复中心"
 
 #. placeholder {0}: clip.name
 #. placeholder {1}: outOfSyncFrames > 0 ? '+' : ''
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:393
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:410
 msgid "恢复同步 {0} {1}{outOfSyncFrames} 帧"
 msgstr "恢复同步 {0} {1}{outOfSyncFrames} 帧"
 
@@ -5833,7 +5833,7 @@ msgstr "持平"
 #. placeholder {0}: formatMillisecondTimecode(marker.duration)
 #. placeholder {0}: formatSourceTime(marker.duration)
 #: src/domain/editing/mediaWorkspace/SourceMonitor.tsx:344
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:551
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:573
 #: src/domain/editing/timeline/TimelineMarkerAndEventRows.tsx:142
 msgid "持续 {0}"
 msgstr "持续 {0}"
@@ -6969,9 +6969,9 @@ msgstr "未归队"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:551
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:307
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
-#: src/domain/editing/timeline/TimelineClipCell.tsx:318
-#: src/domain/editing/timeline/TimelineClipCell.tsx:325
-#: src/domain/editing/timeline/TimelineClipCell.tsx:334
+#: src/domain/editing/timeline/TimelineClipCell.tsx:328
+#: src/domain/editing/timeline/TimelineClipCell.tsx:335
+#: src/domain/editing/timeline/TimelineClipCell.tsx:344
 msgid "未录制"
 msgstr "未录制"
 
@@ -7081,7 +7081,7 @@ msgid "本页没有可选项目"
 msgstr "本页没有可选项目"
 
 #. placeholder {0}: marker.tick
-#: src/domain/editing/timeline/TimelineClipCell.tsx:552
+#: src/domain/editing/timeline/TimelineClipCell.tsx:562
 msgid "机位关键帧 Tick {0}"
 msgstr "机位关键帧 Tick {0}"
 
@@ -7967,7 +7967,7 @@ msgid "比分 {score}"
 msgstr "比分 {score}"
 
 #. placeholder {0}: (visualClip.placement.speed * 100).toFixed(1)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:424
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:441
 msgid "比率伸缩 {0}%"
 msgstr "比率伸缩 {0}%"
 
@@ -8689,7 +8689,7 @@ msgid "滑动"
 msgstr "滑动"
 
 #. placeholder {0}: formatSignedTimelineDelta(slideDelta)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:429
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:446
 msgid "滑动 {0}"
 msgstr "滑动 {0}"
 
@@ -8702,7 +8702,7 @@ msgid "滑动编辑预览"
 msgstr "滑动编辑预览"
 
 #. placeholder {0}: formatSignedTimelineDelta(slipDelta)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:417
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:434
 msgid "滑移 {0}"
 msgstr "滑移 {0}"
 
@@ -8887,7 +8887,7 @@ msgstr "片段标记 {0}"
 #. placeholder {1}: formatMillisecondTimecode(marker.time)
 #. placeholder {1}: formatSourceTime(marker.time)
 #: src/domain/editing/mediaWorkspace/SourceMonitor.tsx:340
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:547
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:569
 msgid "片段标记 {0} {1}"
 msgstr "片段标记 {0} {1}"
 
@@ -9915,11 +9915,11 @@ msgstr "裁切片段头部（左侧）"
 msgid "裁切片段尾部（右侧）"
 msgstr "裁切片段尾部（右侧）"
 
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:620
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:642
 msgid "裁切片段终点"
 msgstr "裁切片段终点"
 
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:620
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:642
 msgid "裁切片段起点"
 msgstr "裁切片段起点"
 
@@ -10601,7 +10601,7 @@ msgid "跳转到出点"
 msgstr "跳转到出点"
 
 #. placeholder {0}: marker.tick
-#: src/domain/editing/timeline/TimelineClipCell.tsx:553
+#: src/domain/editing/timeline/TimelineClipCell.tsx:563
 msgid "跳转到机位关键帧 Tick {0}"
 msgstr "跳转到机位关键帧 Tick {0}"
 
@@ -11523,7 +11523,7 @@ msgid "重命名面板分组"
 msgstr "重命名面板分组"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:571
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:593
 msgid "重复帧 {0}"
 msgstr "重复帧 {0}"
 
@@ -11941,9 +11941,9 @@ msgstr "需要配置"
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:61
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:306
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:309
-#: src/domain/editing/timeline/TimelineClipCell.tsx:318
-#: src/domain/editing/timeline/TimelineClipCell.tsx:325
-#: src/domain/editing/timeline/TimelineClipCell.tsx:334
+#: src/domain/editing/timeline/TimelineClipCell.tsx:328
+#: src/domain/editing/timeline/TimelineClipCell.tsx:335
+#: src/domain/editing/timeline/TimelineClipCell.tsx:344
 msgid "需要重录"
 msgstr "需要重录"
 

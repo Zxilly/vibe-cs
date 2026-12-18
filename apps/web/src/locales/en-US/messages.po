@@ -1492,12 +1492,12 @@ msgid "从时间轴选择一个片段"
 msgstr "Select a clip from the timeline"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:660
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:682
 msgid "从终点比率伸缩 {0}"
 msgstr "Rate Stretch from End {0}"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:642
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:664
 msgid "从起点比率伸缩 {0}"
 msgstr "Rate Stretch from Start {0}"
 
@@ -2177,17 +2177,17 @@ msgid "关键帧"
 msgstr "Keyframes"
 
 #. placeholder {0}: formatMillisecondTimecode(displayedTime)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:459
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:480
 msgid "关键帧 {0} · {propertyCount} 个属性"
 msgstr "Keyframe {0} · {propertyCount} properties"
 
 #. placeholder {0}: formatMillisecondTimecode(displayedTime)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:460
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:481
 msgid "关键帧 {0} · {propertyCount} 个属性 · 拖动调整时间，Delete 删除"
 msgstr "Keyframe {0} · {propertyCount} properties · Drag to move, Delete to remove"
 
 #. placeholder {0}: formatMillisecondTimecode(displayedTime)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:457
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:478
 msgid "关键帧 {0} {propertyCount} 个属性"
 msgstr "Keyframe {0}, {propertyCount} properties"
 
@@ -4580,7 +4580,7 @@ msgstr "Cancelled"
 msgid "已取消自动导出"
 msgstr "Auto-export cancelled"
 
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:414
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:431
 msgid "已启用 {enabledEffectCount} 个效果"
 msgstr "{enabledEffectCount} effects enabled"
 
@@ -4657,8 +4657,8 @@ msgstr "Rendering In-to-Out preview"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:552
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:64
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
-#: src/domain/editing/timeline/TimelineClipCell.tsx:318
-#: src/domain/editing/timeline/TimelineClipCell.tsx:325
+#: src/domain/editing/timeline/TimelineClipCell.tsx:328
+#: src/domain/editing/timeline/TimelineClipCell.tsx:335
 msgid "已录制"
 msgstr "Recorded"
 
@@ -4752,7 +4752,7 @@ msgstr "Timeline Preview Rendered"
 msgid "已渲染预览"
 msgstr "Rendered preview"
 
-#: src/domain/editing/timeline/TimelineClipCell.tsx:318
+#: src/domain/editing/timeline/TimelineClipCell.tsx:328
 msgid "已生成"
 msgstr "Generated"
 
@@ -5382,7 +5382,7 @@ msgstr "Recovery center"
 
 #. placeholder {0}: clip.name
 #. placeholder {1}: outOfSyncFrames > 0 ? '+' : ''
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:393
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:410
 msgid "恢复同步 {0} {1}{outOfSyncFrames} 帧"
 msgstr "Resync {0} {1}{outOfSyncFrames} frames"
 
@@ -5834,7 +5834,7 @@ msgstr "Equal"
 #. placeholder {0}: formatMillisecondTimecode(marker.duration)
 #. placeholder {0}: formatSourceTime(marker.duration)
 #: src/domain/editing/mediaWorkspace/SourceMonitor.tsx:344
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:551
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:573
 #: src/domain/editing/timeline/TimelineMarkerAndEventRows.tsx:142
 msgid "持续 {0}"
 msgstr "Lasts {0}"
@@ -6970,9 +6970,9 @@ msgstr "No team"
 #: src/domain/editing/mediaWorkspace/ProjectMediaBrowser.tsx:551
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:307
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:310
-#: src/domain/editing/timeline/TimelineClipCell.tsx:318
-#: src/domain/editing/timeline/TimelineClipCell.tsx:325
-#: src/domain/editing/timeline/TimelineClipCell.tsx:334
+#: src/domain/editing/timeline/TimelineClipCell.tsx:328
+#: src/domain/editing/timeline/TimelineClipCell.tsx:335
+#: src/domain/editing/timeline/TimelineClipCell.tsx:344
 msgid "未录制"
 msgstr "Unrecorded"
 
@@ -7082,7 +7082,7 @@ msgid "本页没有可选项目"
 msgstr "No selectable items on this page"
 
 #. placeholder {0}: marker.tick
-#: src/domain/editing/timeline/TimelineClipCell.tsx:552
+#: src/domain/editing/timeline/TimelineClipCell.tsx:562
 msgid "机位关键帧 Tick {0}"
 msgstr "Camera keyframe Tick {0}"
 
@@ -7968,7 +7968,7 @@ msgid "比分 {score}"
 msgstr "Score {score}"
 
 #. placeholder {0}: (visualClip.placement.speed * 100).toFixed(1)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:424
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:441
 msgid "比率伸缩 {0}%"
 msgstr "Rate stretch {0}%"
 
@@ -8690,7 +8690,7 @@ msgid "滑动"
 msgstr "Slide"
 
 #. placeholder {0}: formatSignedTimelineDelta(slideDelta)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:429
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:446
 msgid "滑动 {0}"
 msgstr "Slide {0}"
 
@@ -8703,7 +8703,7 @@ msgid "滑动编辑预览"
 msgstr "Slide edit preview"
 
 #. placeholder {0}: formatSignedTimelineDelta(slipDelta)
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:417
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:434
 msgid "滑移 {0}"
 msgstr "Slip {0}"
 
@@ -8888,7 +8888,7 @@ msgstr "Clip marker {0}"
 #. placeholder {1}: formatMillisecondTimecode(marker.time)
 #. placeholder {1}: formatSourceTime(marker.time)
 #: src/domain/editing/mediaWorkspace/SourceMonitor.tsx:340
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:547
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:569
 msgid "片段标记 {0} {1}"
 msgstr "Clip marker {0} {1}"
 
@@ -9916,11 +9916,11 @@ msgstr "Trim clip head (left)"
 msgid "裁切片段尾部（右侧）"
 msgstr "Trim clip tail (right)"
 
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:620
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:642
 msgid "裁切片段终点"
 msgstr "Trim clip end"
 
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:620
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:642
 msgid "裁切片段起点"
 msgstr "Trim clip start"
 
@@ -10602,7 +10602,7 @@ msgid "跳转到出点"
 msgstr "Go to Out"
 
 #. placeholder {0}: marker.tick
-#: src/domain/editing/timeline/TimelineClipCell.tsx:553
+#: src/domain/editing/timeline/TimelineClipCell.tsx:563
 msgid "跳转到机位关键帧 Tick {0}"
 msgstr "Jump to camera keyframe Tick {0}"
 
@@ -11524,7 +11524,7 @@ msgid "重命名面板分组"
 msgstr "Rename panel group"
 
 #. placeholder {0}: clip.name
-#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:571
+#: src/domain/editing/timeline/TimelineClipCellOverlays.tsx:593
 msgid "重复帧 {0}"
 msgstr "Duplicate frame {0}"
 
@@ -11942,9 +11942,9 @@ msgstr "Setup required"
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:61
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:306
 #: src/domain/editing/programMonitor/ProgramTransportBar.tsx:309
-#: src/domain/editing/timeline/TimelineClipCell.tsx:318
-#: src/domain/editing/timeline/TimelineClipCell.tsx:325
-#: src/domain/editing/timeline/TimelineClipCell.tsx:334
+#: src/domain/editing/timeline/TimelineClipCell.tsx:328
+#: src/domain/editing/timeline/TimelineClipCell.tsx:335
+#: src/domain/editing/timeline/TimelineClipCell.tsx:344
 msgid "需要重录"
 msgstr "Re-record needed"
 

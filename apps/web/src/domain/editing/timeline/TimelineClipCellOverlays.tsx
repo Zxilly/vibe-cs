@@ -1,5 +1,5 @@
 import { t } from '@lingui/core/macro';
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import type { PointerEvent as ReactPointerEvent, RefObject } from 'react';
 
 import { cn } from '../../../design/primitives';
@@ -212,7 +212,11 @@ export function TimelineClipStatusBadges({
   readonly rateStretching: boolean;
   readonly slideDelta: number;
   readonly displayKeyframes: boolean;
-  readonly keyframeGroups: readonly { readonly timeSeconds: number; readonly propertyCount: number }[];
+  readonly keyframeGroups: readonly {
+    readonly keyId: string;
+    readonly timeSeconds: number;
+    readonly propertyCount: number;
+  }[];
   readonly selectedKeyframeTime: number | null;
   readonly keyframeDrag: TimelineKeyframeDragState | null;
   readonly snapPoints: readonly TimelineSnapPoint[];
@@ -243,6 +247,8 @@ export function TimelineClipStatusBadges({
   } | null>(null);
   const handledPointerClickRef = useRef(false);
   const cleanupListenersRef = useRef<(() => void) | null>(null);
+  const keyframeElementsRef = useRef<Map<string, HTMLElement>>(new Map());
+  const pendingFocusTimeRef = useRef<number | null>(null);
 
   const detachDragListeners = () => {
     const cleanup = cleanupListenersRef.current;
@@ -253,6 +259,17 @@ export function TimelineClipStatusBadges({
   useEffect(() => () => {
     detachDragListeners();
   }, []);
+
+  const frameTolerance = 0.5 / Math.max(1, fps);
+
+  useLayoutEffect(() => {
+    const targetTime = pendingFocusTimeRef.current;
+    if (targetTime === null) return;
+    pendingFocusTimeRef.current = null;
+    const match = keyframeGroups.find((group) => Math.abs(group.timeSeconds - targetTime) <= frameTolerance);
+    if (match === undefined) return;
+    keyframeElementsRef.current.get(match.keyId)?.focus({ preventScroll: true });
+  }, [frameTolerance, keyframeGroups]);
 
   const computeDraggedKeyframeTime = (
     active: NonNullable<typeof dragRef.current>,
@@ -270,7 +287,7 @@ export function TimelineClipStatusBadges({
       ...snapPoints.map((point) => point.time),
       ...otherKeyframeTimes,
     ];
-    const snap = shiftKey
+    const snap = shiftKey || snapPoints.length === 0
       ? { anchorTime: rawTimelineTime, snapTime: null }
       : resolveTimelineSnap(rawTimelineTime, [0], candidateSnapTimes, snapThresholdSeconds);
     const localTarget = snapTimeToFrame(
@@ -317,6 +334,7 @@ export function TimelineClipStatusBadges({
     }
     const nextClip = moveClipKeyframeGroup(clip, active.originTime, active.previewTime, fps);
     if (nextClip !== clip) {
+      pendingFocusTimeRef.current = active.previewTime;
       onReplace(nextClip, 'keyframes');
     }
     onSelect(false, false);
@@ -332,6 +350,7 @@ export function TimelineClipStatusBadges({
     if (event.button !== 0) return;
     event.preventDefault();
     event.stopPropagation();
+    event.currentTarget.focus({ preventScroll: true });
     if (readOnly) {
       handledPointerClickRef.current = true;
       onSelect(false, false);
@@ -381,8 +400,6 @@ export function TimelineClipStatusBadges({
     };
   };
 
-  const frameTolerance = 0.5 / Math.max(1, fps);
-
   return (
     <>
       {outOfSyncFrames === 0 ? null : (
@@ -430,7 +447,7 @@ export function TimelineClipStatusBadges({
           {formatSignedTimelineDelta(slideDelta)} · {formatMillisecondTimecode(visualClip.placement.start)}
         </span>
       )}
-      {displayKeyframes ? keyframeGroups.map(({ timeSeconds, propertyCount }) => {
+      {displayKeyframes ? keyframeGroups.map(({ keyId, timeSeconds, propertyCount }) => {
         const draggingThis = keyframeDrag !== null && Math.abs(keyframeDrag.originTime - timeSeconds) <= 1e-6;
         const displayedTime = draggingThis ? keyframeDrag.previewTime : timeSeconds;
         const isSelected = draggingThis
@@ -438,7 +455,11 @@ export function TimelineClipStatusBadges({
         const atPlayhead = Math.abs(localTime - displayedTime) <= frameTolerance;
         return (
           <span
-            key={`keyframe:${timeSeconds}`}
+            key={`keyframe:${keyId}`}
+            ref={(element) => {
+              if (element === null) keyframeElementsRef.current.delete(keyId);
+              else keyframeElementsRef.current.set(keyId, element);
+            }}
             role="button"
             tabIndex={0}
             data-clip-keyframe-time={displayedTime}
@@ -524,6 +545,7 @@ export function TimelineClipStatusBadges({
                 );
                 const nextClip = moveClipKeyframeGroup(clip, timeSeconds, target, fps);
                 if (nextClip !== clip) {
+                  pendingFocusTimeRef.current = target;
                   onSelectKeyframeTime(target);
                   onReplace(nextClip, 'keyframes');
                   onSeek(clip.placement.start + target);

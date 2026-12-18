@@ -3,6 +3,7 @@ import { useCallback, useState } from 'react';
 import { expect, it, vi } from 'vitest';
 import { renderInteractive } from '../../test/render';
 import { NativeShellProvider, unavailableNativeShell, type NativeShell } from '../../data/nativeShell';
+import * as dialogModule from '../../shared/desktop/dialog';
 import { ProjectMediaWorkspace, type ProjectMediaWorkspaceProps } from './ProjectMediaWorkspace';
 import { timelineClipFromMediaAsset } from './timelineEditing';
 import type { MediaAsset, TimelineClip, TimelineTrack } from '../../shared/desktop/dto';
@@ -400,6 +401,47 @@ it('highlights ProjectMediaBrowser on OS file drag and invokes onImportPaths on 
   fireEvent.drop(browser, { dataTransfer: externalTransfer });
   expect(browser.getAttribute('data-os-file-drop-active')).toBeNull();
   expect(onImportPaths).toHaveBeenCalledExactlyOnceWith(['C:/Clips/highlight.mp4', 'C:/Clips/music.wav']);
+});
+
+it('uses DPR-scaled physical coordinates for Tauri OS file drop hit-testing without false positives on HiDPI displays', async () => {
+  let emitDragDrop: ((event: dialogModule.LocalFileDragDropEvent) => void) | null = null;
+  const subscribeSpy = vi.spyOn(dialogModule, 'subscribeLocalFileDragDrop').mockImplementation(async (listener) => {
+    emitDragDrop = listener;
+    return () => { emitDragDrop = null; };
+  });
+  const originalDpr = window.devicePixelRatio;
+  Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: 2 });
+  const onImportPaths = vi.fn();
+  try {
+    renderInteractive(<WorkspaceHarness {...panelProps({ assets: [ASSET], onImportPaths })} />);
+    const browser = screen.getByRole('region', { name: '项目素材' });
+    vi.spyOn(browser, 'getBoundingClientRect').mockReturnValue({
+      left: 200, right: 400, top: 100, bottom: 500, width: 200, height: 400, x: 200, y: 100, toJSON: () => ({}),
+    });
+    await act(async () => { await Promise.resolve(); });
+    expect(emitDragDrop).not.toBeNull();
+
+    // Physical (250, 200) at 2x DPR = CSS (125, 100), which is in an adjacent panel to the left of [200..400].
+    act(() => {
+      emitDragDrop!({ type: 'over', position: { x: 250, y: 200 } });
+    });
+    expect(browser.getAttribute('data-os-file-drop-active')).toBeNull();
+
+    // Physical (500, 400) at 2x DPR = CSS (250, 200), inside [200..400] x [100..500].
+    act(() => {
+      emitDragDrop!({ type: 'enter', paths: ['D:/footage/clutch.mp4'], position: { x: 500, y: 400 } });
+    });
+    expect(browser.getAttribute('data-os-file-drop-active')).toBe('true');
+
+    act(() => {
+      emitDragDrop!({ type: 'drop', paths: ['D:/footage/clutch.mp4'], position: { x: 500, y: 400 } });
+    });
+    expect(browser.getAttribute('data-os-file-drop-active')).toBeNull();
+    expect(onImportPaths).toHaveBeenCalledExactlyOnceWith(['D:/footage/clutch.mp4']);
+  } finally {
+    Object.defineProperty(window, 'devicePixelRatio', { configurable: true, value: originalDpr });
+    subscribeSpy.mockRestore();
+  }
 });
 
 function storyTrack(clips: TimelineClip[]): TimelineTrack {

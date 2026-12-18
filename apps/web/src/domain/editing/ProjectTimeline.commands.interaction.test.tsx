@@ -428,6 +428,85 @@ describe('Project Timeline command hierarchy', () => {
     expect(props.editing.onReplaceTrackClipGroups).not.toHaveBeenCalled();
   });
 
+  it('keeps real DOM focus on a dragged or arrow-nudged keyframe diamond, clears selection on clip body click, and obeys global snapEnabled=false', () => {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(600);
+    const baseProps = timelineProps();
+    const initialClip: TimelineClip = {
+      ...CLIP,
+      keyframes: [
+        { id: 'kf-a', time: 1, property: 'x', value: 10, interpolation: 'linear', in_tangent: 0, out_tangent: 0 },
+        { id: 'kf-b', time: 2, property: 'y', value: 20, interpolation: 'linear', in_tangent: 0, out_tangent: 0 },
+      ],
+    };
+    const onReplaceClipSpy = vi.fn();
+    const onReplaceTrackClipGroupsSpy = vi.fn();
+    function StatefulTimeline() {
+      const [clip, setClip] = useState<TimelineClip>(initialClip);
+      const [story] = baseProps.project.document.tracks;
+      return (
+        <ProjectTimeline
+          {...baseProps}
+          project={{
+            ...baseProps.project,
+            document: { ...baseProps.project.document, duration_seconds: 10, tracks: [{ ...story!, clips: [clip] }] },
+          }}
+          transport={{ ...baseProps.transport, snapEnabled: false }}
+          editing={{
+            ...baseProps.editing,
+            onReplaceClip: (next) => {
+              onReplaceClipSpy(next);
+              setClip(next);
+            },
+            onReplaceTrackClipGroups: onReplaceTrackClipGroupsSpy,
+          }}
+        />
+      );
+    }
+    renderPage({ element: <StatefulTimeline />, client: {} });
+
+    const diamond = document.querySelector<HTMLElement>('[data-clip-keyframe-time="1"]')!;
+    fireEvent.pointerDown(diamond, { pointerId: 2, button: 0, clientX: 50 });
+    expect(document.activeElement).toBe(diamond);
+    // 600px / 10s = 60 px/s -> +55px lands at ~1.917s (5px from kf-b at 2.0s, inside 10px snap threshold).
+    // With snapEnabled=false and no Shift, it must NOT snap to 2.0s.
+    fireEvent.pointerMove(diamond, { pointerId: 2, clientX: 105 });
+    expect(document.querySelector('[data-timeline-keyframe-drag-readout]')?.textContent).not.toContain('吸附');
+    fireEvent.pointerUp(diamond, { pointerId: 2, clientX: 105 });
+    expect(onReplaceClipSpy).toHaveBeenCalledTimes(1);
+    const afterDragTime = (onReplaceClipSpy.mock.calls[0]![0] as TimelineClip).keyframes.find((k) => k.id === 'kf-a')!.time;
+    expect(afterDragTime).toBeGreaterThan(1.9);
+    expect(afterDragTime).toBeLessThan(2);
+    expect(document.activeElement).toBe(document.querySelector(`[data-clip-keyframe-time="${afterDragTime}"]`));
+
+    // Repeated ArrowRight nudges on document.activeElement keep focus on the moved diamond.
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    expect(onReplaceClipSpy).toHaveBeenCalledTimes(2);
+    const afterFirstNudge = (onReplaceClipSpy.mock.calls[1]![0] as TimelineClip).keyframes.find((k) => k.id === 'kf-a')!.time;
+    expect(afterFirstNudge).toBeCloseTo(afterDragTime + 1 / 60, 4);
+    expect(document.activeElement).toBe(document.querySelector(`[data-clip-keyframe-time="${afterFirstNudge}"]`));
+
+    fireEvent.keyDown(document.activeElement!, { key: 'ArrowRight' });
+    expect(onReplaceClipSpy).toHaveBeenCalledTimes(3);
+    const afterSecondNudge = (onReplaceClipSpy.mock.calls[2]![0] as TimelineClip).keyframes.find((k) => k.id === 'kf-a')!.time;
+    expect(afterSecondNudge).toBeCloseTo(afterDragTime + 2 / 60, 4);
+    expect(document.activeElement).toBe(document.querySelector(`[data-clip-keyframe-time="${afterSecondNudge}"]`));
+
+    // Pressing Delete on document.activeElement deletes ONLY kf-a, NOT the clip!
+    fireEvent.keyDown(document.activeElement!, { key: 'Delete' });
+    expect(onReplaceClipSpy).toHaveBeenCalledTimes(4);
+    expect((onReplaceClipSpy.mock.calls[3]![0] as TimelineClip).keyframes.map((k) => k.id)).toEqual(['kf-b']);
+    expect(onReplaceTrackClipGroupsSpy).not.toHaveBeenCalled();
+
+    // Clicking the clip body clears keyframe selection.
+    const remainingDiamond = document.querySelector<HTMLElement>('[data-clip-keyframe-time="2"]')!;
+    fireEvent.pointerDown(remainingDiamond, { pointerId: 3, button: 0, clientX: 80 });
+    fireEvent.pointerUp(remainingDiamond, { pointerId: 3, clientX: 80 });
+    expect(remainingDiamond.getAttribute('data-clip-keyframe-selected')).toBe('true');
+    fireEvent.pointerDown(clipButton(CLIP), { pointerId: 4, button: 0, clientX: 20 });
+    fireEvent.pointerUp(clipButton(CLIP), { pointerId: 4, clientX: 20 });
+    expect(remainingDiamond.getAttribute('data-clip-keyframe-selected')).toBeNull();
+  });
+
   it('auto-creates a matching track when media is dropped onto empty timeline space below existing tracks', () => {
     const props = timelineProps();
     renderPage({ element: <ProjectTimeline {...props} />, client: {} });

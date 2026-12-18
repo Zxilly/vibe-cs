@@ -3,7 +3,10 @@
 use super::*;
 use chrono::Utc;
 use serde_json::json;
-use vibe_cs_domain::{HlaeCameraStyle, MediaProxyStatus, RecordingPresentation, TimelineClip};
+use vibe_cs_domain::{
+    AppConfig, HlaeCameraStyle, MediaProxyStatus, RecordedClip, RecordingDefaults,
+    RecordingPresentation, TimelineClip,
+};
 
 fn clip_json(id: Uuid, start: f64, start_tick: u64) -> serde_json::Value {
     json!({"id":id,"name":format!("Shot {start_tick}"),"capture_intent":{
@@ -56,7 +59,9 @@ async fn recorded_project(storage: &Storage, directory: &std::path::Path) -> Pro
             })
             .await
             .unwrap();
-        *clip = clip.with_recorded_take(take_id, take_id, 6.0).unwrap();
+        *clip = clip
+            .with_recorded_take(take_id, take_id, 6.0, &RecordingDefaults::default())
+            .unwrap();
     }
     project
 }
@@ -232,4 +237,147 @@ async fn range_ending_at_next_clip_skips_its_missing_take() {
     let delivery = ProjectDelivery::resolve(&storage, project).await.unwrap();
     assert!(!delivery.is_ready());
     assert!(delivery.for_range(Some(0.0), Some(6.0)).is_ready());
+}
+
+#[tokio::test]
+async fn global_recording_spec_change_invalidates_stale_takes_in_delivery() {
+    let (_directory, storage, project) = fixture().await;
+    let first = project.document.tracks[0].clips[0].id;
+    let second = project.document.tracks[0].clips[1].id;
+
+    // Changing global resolution invalidates every recorded take.
+    let mut config = AppConfig::default();
+    config.recording.resolution = "1280x720".to_owned();
+    storage.put_config(config.clone()).await.unwrap();
+    assert_eq!(
+        requested_clips(&storage, project.clone(), &[]).await,
+        vec![first, second]
+    );
+
+    // Changing back restores readiness; changing FPS or HUD invalidates again.
+    config.recording.resolution = "1920x1080".to_owned();
+    storage.put_config(config.clone()).await.unwrap();
+    assert!(
+        ProjectDelivery::resolve(&storage, project.clone())
+            .await
+            .unwrap()
+            .is_ready()
+    );
+
+    config.recording.fps = 30;
+    storage.put_config(config.clone()).await.unwrap();
+    assert_eq!(
+        requested_clips(&storage, project.clone(), &[]).await,
+        vec![first, second]
+    );
+
+    config.recording.fps = 60;
+    config.recording.show_hud = false;
+    storage.put_config(config).await.unwrap();
+    assert_eq!(
+        requested_clips(&storage, project, &[]).await,
+        vec![first, second]
+    );
+}
+
+#[tokio::test]
+async fn storage_wide_take_cache_reuses_matching_takes_for_duplicated_and_reverted_clips() {
+    let (directory, storage, mut project) = fixture().await;
+    let defaults = RecordingDefaults::default();
+    let original_clip = project.document.tracks[0].clips[0].clone();
+    let original_intent = original_clip.capture_intent.clone().unwrap();
+    let original_fp = original_intent.fingerprint(&defaults).unwrap();
+
+    // Seed the referenced demo row so `recorded_clips.demo_id` FK holds.
+    let now = Utc::now();
+    storage
+        .put_demo(vibe_cs_domain::DemoRecord {
+            id: original_intent.demo_id,
+            path: directory
+                .path()
+                .join("match.dem")
+                .to_string_lossy()
+                .into_owned(),
+            file_name: "match.dem".to_owned(),
+            display_name: "Match".to_owned(),
+            source: "manual".to_owned(),
+            status: vibe_cs_domain::DemoStatus::Ready,
+            map_name: Some("de_inferno".to_owned()),
+            match_date: None,
+            team_a_name: None,
+            team_b_name: None,
+            team_a_score: None,
+            team_b_score: None,
+            duration_seconds: Some(60.0),
+            total_rounds: Some(1),
+            file_size: 128,
+            content_sha256: Some("b".repeat(64)),
+            player_names: Vec::new(),
+            remark: String::new(),
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    // Persist a verified on-disk RecordedClip matching original_intent.
+    let cached_id = Uuid::new_v4();
+    let cached_path = directory.path().join("cached-take.mp4");
+    std::fs::write(&cached_path, b"verified cached take bytes").unwrap();
+    storage
+        .put_recorded_clip(RecordedClip {
+            id: cached_id,
+            path: cached_path.to_string_lossy().into_owned(),
+            title: original_clip.name.clone(),
+            duration_seconds: 6.0,
+            demo_id: Some(original_intent.demo_id),
+            player_name: Some("NiKo".to_owned()),
+            category: "pov".to_owned(),
+            tags: Vec::new(),
+            metadata: json!({
+                "spec_fingerprint": original_fp,
+            }),
+            created_at: Utc::now(),
+        })
+        .await
+        .unwrap();
+
+    // Scenario 1: Duplicated / re-created planned clip with identical CaptureIntent.
+    let mut duplicated = original_clip.clone();
+    duplicated.id = Uuid::new_v4();
+    duplicated.material = TimelineClipMaterial::Planned;
+    duplicated.placement.start = 12.0;
+    project.document.tracks[0].clips.push(duplicated.clone());
+    project.document.duration_seconds = 18.0;
+
+    // Scenario 2: Reverted camera clip whose attached Take has a stale fingerprint
+    // from an intermediate Orbit edit, while its CaptureIntent is back to POV.
+    let mut orbit_intent = original_intent.clone();
+    orbit_intent.camera_style = HlaeCameraStyle::Orbit;
+    let orbit_fp = orbit_intent.fingerprint(&defaults).unwrap();
+    clip_mut(&mut project, 0).material = TimelineClipMaterial::Take {
+        take_id: Uuid::new_v4(),
+        asset_id: Uuid::new_v4(),
+        capture_fingerprint: orbit_fp,
+        media_duration_seconds: 6.0,
+    };
+
+    let delivery = ProjectDelivery::resolve(&storage, project.clone())
+        .await
+        .unwrap();
+    assert!(
+        delivery.is_ready(),
+        "duplicated and reverted clips must reuse storage-wide cached take"
+    );
+    assert_eq!(delivery.blockers.len(), 0);
+    assert_eq!(
+        requested_clips(&storage, project.clone(), &[]).await.len(),
+        0
+    );
+
+    // Removing the cached file on disk invalidates the cache reuse immediately.
+    std::fs::remove_file(&cached_path).unwrap();
+    let after_delete = ProjectDelivery::resolve(&storage, project).await.unwrap();
+    assert!(!after_delete.is_ready());
+    assert_eq!(after_delete.blockers.len(), 2);
 }

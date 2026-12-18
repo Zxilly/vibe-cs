@@ -84,6 +84,7 @@ pub fn sample_camera_shot(
 
 /// Evaluate a cut through a linear campath, holding beyond either end.
 /// Uses Source Z-Y-X rotations and the same shortest arc as the XML sampler.
+#[must_use]
 pub fn linear_key_at(keys: &[crate::CameraKeyframe], tick: u64) -> Option<crate::CameraKeyframe> {
     let right = keys.partition_point(|k| k.tick < tick);
     let mut key = keys.get(right).or_else(|| keys.last())?.clone();
@@ -103,24 +104,148 @@ pub fn linear_key_at(keys: &[crate::CameraKeyframe], tick: u64) -> Option<crate:
         if quaternion::dot4(start, end) < 0.0 {
             end = end.map(|v| -v);
         }
-        let [x, y, z, w] = slerp(start, end, fraction);
-        let sin_pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
-        let (yaw, roll) = if sin_pitch.abs() >= 1.0 - 1e-12 {
-            (2.0 * z.atan2(w), 0.0)
-        } else {
-            (
-                (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
-                (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
-            )
-        };
-        key.rotation = CameraRotation {
-            pitch: sin_pitch.asin().to_degrees(),
-            yaw: yaw.to_degrees(),
-            roll: roll.to_degrees(),
-        };
+        key.rotation = quaternion_to_angles(slerp(start, end, fraction));
     }
     key.tick = tick;
     Some(key)
+}
+
+/// Evaluate a cut through a clamped C2 cubic campath, holding beyond either end.
+/// Matches HLAE's zero-endpoint-velocity cubic position/FOV spline and spherical
+/// cubic quaternion spline (`qspline`) for 3+ keys, and smoothstep (`3t^2 - 2t^3`)
+/// zero-endpoint-velocity interpolation for 2 keys.
+#[must_use]
+pub fn cubic_key_at(
+    keys: &[crate::CameraKeyframe],
+    tick: u64,
+    tick_rate: f64,
+) -> Option<crate::CameraKeyframe> {
+    if !tick_rate.is_finite() || !(1.0..=256.0).contains(&tick_rate) {
+        return None;
+    }
+    let first = keys.first()?;
+    let last = keys.last()?;
+    if tick <= first.tick {
+        let mut held = first.clone();
+        held.tick = tick;
+        return Some(held);
+    }
+    if tick >= last.tick {
+        let mut held = last.clone();
+        held.tick = tick;
+        return Some(held);
+    }
+    let right = keys.partition_point(|k| k.tick < tick);
+    if let Some(exact) = keys.get(right)
+        && exact.tick == tick
+    {
+        return Some(exact.clone());
+    }
+    if keys.len() < 3 {
+        let previous = &keys[right - 1];
+        let next = &keys[right];
+        let fraction = f64::from(u32::try_from(tick - previous.tick).ok()?)
+            / f64::from(u32::try_from(next.tick - previous.tick).ok()?);
+        let smooth = fraction * fraction * (3.0 - 2.0 * fraction);
+        let blend = |a: f64, b: f64| a + (b - a) * smooth;
+        let start = from_angles(previous.rotation);
+        let mut end = from_angles(next.rotation);
+        if quaternion::dot4(start, end) < 0.0 {
+            end = end.map(|v| -v);
+        }
+        return Some(crate::CameraKeyframe {
+            tick,
+            position: CameraPosition {
+                x: blend(previous.position.x, next.position.x),
+                y: blend(previous.position.y, next.position.y),
+                z: blend(previous.position.z, next.position.z),
+            },
+            rotation: quaternion_to_angles(slerp(start, end, smooth)),
+            fov: blend(previous.fov, next.fov),
+        });
+    }
+
+    let base_tick = first.tick;
+    let times = keys
+        .iter()
+        .map(|key| {
+            let delta = u32::try_from(key.tick.checked_sub(base_tick)?).ok()?;
+            Some(serialized_camera_value(f64::from(delta) / tick_rate))
+        })
+        .collect::<Option<Vec<_>>>()?;
+    if times.windows(2).any(|pair| pair[1] <= pair[0]) {
+        return None;
+    }
+    let values = keys
+        .iter()
+        .map(|key| {
+            [key.position.x, key.position.y, key.position.z, key.fov].map(serialized_camera_value)
+        })
+        .collect::<Vec<_>>();
+    let mut rotations = Vec::with_capacity(keys.len());
+    for key in keys {
+        let mut quaternion = from_angles(CameraRotation {
+            pitch: serialized_camera_value(key.rotation.pitch),
+            yaw: serialized_camera_value(key.rotation.yaw),
+            roll: serialized_camera_value(key.rotation.roll),
+        });
+        if rotations
+            .last()
+            .is_some_and(|previous| quaternion::dot4(*previous, quaternion) < 0.0)
+        {
+            quaternion = quaternion.map(|value| -value);
+        }
+        rotations.push(quaternion);
+    }
+    let slopes = clamped_slopes(&times, &values);
+    let spline = QuaternionSpline::new(&times, &rotations);
+    let target_time = serialized_camera_value(
+        f64::from(u32::try_from(tick.checked_sub(base_tick)?).ok()?) / tick_rate,
+    )
+    .clamp(times[0], *times.last()?);
+    let left = times
+        .partition_point(|value| *value <= target_time)
+        .saturating_sub(1)
+        .min(times.len() - 2);
+    let interval = times[left + 1] - times[left];
+    let amount = (target_time - times[left]) / interval;
+    let sampled_values: [f64; 4] = std::array::from_fn(|axis| {
+        hermite(
+            values[left][axis],
+            values[left + 1][axis],
+            slopes[left][axis] * interval,
+            slopes[left + 1][axis] * interval,
+            amount,
+        )
+    });
+    let quaternion = spline.at(left, amount, rotations[left]);
+    Some(crate::CameraKeyframe {
+        tick,
+        position: CameraPosition {
+            x: sampled_values[0],
+            y: sampled_values[1],
+            z: sampled_values[2],
+        },
+        rotation: quaternion_to_angles(quaternion),
+        fov: sampled_values[3].clamp(1.0, 179.0),
+    })
+}
+
+fn quaternion_to_angles([x, y, z, w]: [f64; 4]) -> CameraRotation {
+    let sin_pitch = (2.0 * (w * y - z * x)).clamp(-1.0, 1.0);
+    let (yaw, roll) = if sin_pitch.abs() >= 1.0 - 1e-12 {
+        (2.0 * z.atan2(w), 0.0)
+    } else {
+        (
+            (2.0 * (w * z + x * y)).atan2(1.0 - 2.0 * (y * y + z * z)),
+            (2.0 * (w * x + y * z)).atan2(1.0 - 2.0 * (x * x + y * y)),
+        )
+    };
+    CameraRotation {
+        pitch: sin_pitch.asin().to_degrees(),
+        yaw: yaw.to_degrees(),
+        roll: roll.to_degrees(),
+    }
 }
 
 /// The XML writer uses six decimal places. Share that quantization with the
@@ -266,4 +391,74 @@ fn hermite(start: f64, end: f64, start_slope: f64, end_slope: f64, amount: f64) 
         + (cube - 2.0 * square + amount) * start_slope
         + (-2.0 * cube + 3.0 * square) * end
         + (cube - square) * end_slope
+}
+
+#[cfg(test)]
+mod cubic_key_tests {
+    use super::*;
+    use crate::CameraKeyframe;
+
+    fn key(tick: u64, x: f64, y: f64, yaw: f64, fov: f64) -> CameraKeyframe {
+        CameraKeyframe {
+            tick,
+            position: CameraPosition { x, y, z: 0.0 },
+            rotation: CameraRotation {
+                pitch: 0.0,
+                yaw,
+                roll: 0.0,
+            },
+            fov,
+        }
+    }
+
+    #[test]
+    fn cubic_key_at_matches_clamped_cubic_spline_sampler() {
+        let keys = vec![
+            key(100, 0.0, 0.0, 0.0, 90.0),
+            key(132, 40.0, 30.0, 35.0, 82.0),
+            key(164, 80.0, 10.0, 70.0, 76.0),
+            key(196, 120.0, 40.0, 90.0, 70.0),
+        ];
+        let shot = CameraShot {
+            id: "cubic_probe".to_owned(),
+            start_tick: 100,
+            end_tick: 196,
+            position_interpolation: PositionInterpolation::Cubic,
+            rotation_interpolation: RotationInterpolation::SphericalCubic,
+            keyframes: keys.clone(),
+        };
+        let samples = sample_camera_shot(&shot, 64.0, 64).expect("sample cubic shot");
+        // Check interior tick 148 (sample index 48).
+        let expected = &samples[48];
+        let evaluated = cubic_key_at(&keys, 148, 64.0).expect("cubic key at 148");
+        assert!((evaluated.position.x - expected.position.x).abs() < 1e-4);
+        assert!((evaluated.position.y - expected.position.y).abs() < 1e-4);
+        assert!((evaluated.fov - expected.fov).abs() < 1e-4);
+        let q_eval = from_angles(evaluated.rotation);
+        assert!(quaternion::dot4(q_eval, expected.quaternion).abs() > 1.0 - 1e-5);
+
+        // Endpoints hold beyond either end.
+        assert_eq!(cubic_key_at(&keys, 50, 64.0).unwrap().position.x, 0.0);
+        assert_eq!(cubic_key_at(&keys, 250, 64.0).unwrap().position.x, 120.0);
+    }
+
+    #[test]
+    fn cubic_key_at_supports_two_key_smoothstep_and_three_key_spline() {
+        let two = vec![
+            key(100, 0.0, 0.0, 0.0, 90.0),
+            key(164, 100.0, 0.0, 90.0, 70.0),
+        ];
+        let quarter = cubic_key_at(&two, 116, 64.0).unwrap();
+        assert!((quarter.position.x - 15.625).abs() < 1e-6);
+        assert!((quarter.fov - (90.0 - 20.0 * 0.15625)).abs() < 1e-6);
+
+        let three = vec![
+            key(100, 0.0, 0.0, 0.0, 90.0),
+            key(132, 50.0, 40.0, 45.0, 80.0),
+            key(164, 100.0, 0.0, 90.0, 70.0),
+        ];
+        let mid = cubic_key_at(&three, 116, 64.0).unwrap();
+        assert!(mid.position.x.is_finite() && mid.position.y.is_finite());
+        assert!(mid.position.y > 0.0 && mid.position.y < 40.0);
+    }
 }

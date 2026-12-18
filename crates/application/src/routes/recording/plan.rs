@@ -102,7 +102,10 @@ pub(in crate::routes) async fn create_recording_plan(
             "the director plan did not produce an executable recording shot",
         ));
     }
-    let estimated_seconds = estimated_recording_seconds(&executable_items, &analyses);
+    let config = state.storage.get_config().await?.unwrap_or_default();
+    let cached_indices = cached_item_indices(state, &executable_items, &config.recording).await?;
+    let estimated_seconds =
+        estimated_recording_seconds(&executable_items, &analyses, &cached_indices);
     if estimated_seconds.is_none() {
         warnings.push(
             "duration unavailable until every Demo has a persisted, valid analyzed tick rate"
@@ -281,28 +284,63 @@ pub(super) async fn recording_plan_binding(
     Ok(hex::encode(Sha256::digest(bytes)))
 }
 
+async fn cached_item_indices(
+    state: &AppState,
+    items: &[RecordingRequest],
+    defaults: &vibe_cs_domain::RecordingDefaults,
+) -> ApiResult<std::collections::HashSet<usize>> {
+    let mut cached = std::collections::HashSet::new();
+    for (index, item) in items.iter().enumerate() {
+        let fingerprint = item.spec_fingerprint(defaults)?;
+        let candidates = state
+            .storage
+            .find_recorded_clips_by_spec_fingerprint(fingerprint)
+            .await?;
+        for candidate in candidates {
+            if candidate.demo_id == Some(item.demo_id)
+                && candidate.duration_seconds.is_finite()
+                && candidate.duration_seconds > 0.0
+                && tokio::fs::metadata(&candidate.path)
+                    .await
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+            {
+                cached.insert(index);
+                break;
+            }
+        }
+    }
+    Ok(cached)
+}
+
 fn estimated_recording_seconds(
     items: &[RecordingRequest],
     analyses: &[MatchAnalysis],
+    cached_indices: &std::collections::HashSet<usize>,
 ) -> Option<f64> {
     let tick_rates = analyses
         .iter()
         .map(|analysis| (analysis.demo_id, analysis.tick_rate))
         .collect::<std::collections::HashMap<_, _>>();
-    items.iter().try_fold(0.0, |total, item| {
-        let tick_rate = tick_rates.get(&item.demo_id).copied()?;
-        if !tick_rate.is_finite() || !(1.0..=256.0).contains(&tick_rate) {
-            return None;
-        }
-        let tick_span = item.end_tick.saturating_sub(item.start_tick);
-        let tick_span = u32::try_from(tick_span).ok()?;
-        Some(
-            total
-                + f64::from(tick_span) / tick_rate
-                + item.pre_roll_seconds
-                + item.post_roll_seconds,
-        )
-    })
+    items
+        .iter()
+        .enumerate()
+        .try_fold(0.0, |total, (index, item)| {
+            if cached_indices.contains(&index) {
+                return Some(total);
+            }
+            let tick_rate = tick_rates.get(&item.demo_id).copied()?;
+            if !tick_rate.is_finite() || !(1.0..=256.0).contains(&tick_rate) {
+                return None;
+            }
+            let tick_span = item.end_tick.saturating_sub(item.start_tick);
+            let tick_span = u32::try_from(tick_span).ok()?;
+            Some(
+                total
+                    + f64::from(tick_span) / tick_rate
+                    + item.pre_roll_seconds
+                    + item.post_roll_seconds,
+            )
+        })
 }
 
 async fn load_analyses(

@@ -32,6 +32,7 @@ pub(super) fn capture() -> CaptureIntent {
 
 #[test]
 fn free_camera_keys_validate_and_invalidate_the_capture() {
+    let defaults = crate::RecordingDefaults::default();
     let mut intent = capture();
     intent.camera_style = HlaeCameraStyle::Free;
     intent.presentation = None;
@@ -45,14 +46,133 @@ fn free_camera_keys_validate_and_invalidate_the_capture() {
         yaw: 0.,
         roll: 0.,
         fov: 90.,
+        interpolation: None,
     });
     intent.validate().unwrap();
-    let before = intent.fingerprint().unwrap();
+    let before = intent.fingerprint(&defaults).unwrap();
+    // Explicit Linear matches omitted interpolation.
+    intent.camera_keys[0].interpolation = Some(crate::FreeCameraInterpolation::Linear);
+    assert_eq!(before, intent.fingerprint(&defaults).unwrap());
+    // Switching to Cubic invalidates the take fingerprint.
+    intent.camera_keys[0].interpolation = Some(crate::FreeCameraInterpolation::Cubic);
+    assert_ne!(before, intent.fingerprint(&defaults).unwrap());
+    intent.camera_keys[0].interpolation = None;
     intent.camera_keys[0].roll = 10.;
-    assert_ne!(before, intent.fingerprint().unwrap());
+    assert_ne!(before, intent.fingerprint(&defaults).unwrap());
     let duplicate = intent.camera_keys[0];
     intent.camera_keys.push(duplicate);
     assert!(intent.validate().is_err());
+}
+
+#[test]
+fn global_recording_spec_changes_deterministically_invalidate_takes() {
+    let base = crate::RecordingDefaults::default();
+    let mut inheriting_pov = clip(100);
+    inheriting_pov.capture_intent.as_mut().unwrap().presentation = None;
+    let recorded_pov = inheriting_pov
+        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 8.0, &base)
+        .expect("attach POV take");
+    assert_eq!(
+        recorded_pov.materialization_state(&base).unwrap(),
+        TimelineClipMaterializationState::Recorded
+    );
+
+    // Resolution and FPS changes invalidate every clip (both inheriting and explicit).
+    let mut lower_res = base.clone();
+    lower_res.resolution = "1280x720".to_owned();
+    assert_eq!(
+        recorded_pov.materialization_state(&lower_res).unwrap(),
+        TimelineClipMaterializationState::Stale
+    );
+
+    let mut lower_fps = base.clone();
+    lower_fps.fps = 30;
+    assert_eq!(
+        recorded_pov.materialization_state(&lower_fps).unwrap(),
+        TimelineClipMaterializationState::Stale
+    );
+
+    // Changing global presentation flags invalidates clips inheriting defaults.
+    for mutated in [
+        {
+            let mut cfg = base.clone();
+            cfg.show_hud = false;
+            cfg
+        },
+        {
+            let mut cfg = base.clone();
+            cfg.show_radar = false;
+            cfg
+        },
+        {
+            let mut cfg = base.clone();
+            cfg.flash_alpha = 128;
+            cfg
+        },
+        {
+            let mut cfg = base.clone();
+            cfg.voice = RecordingVoicePolicy::Muted;
+            cfg
+        },
+        {
+            let mut cfg = base.clone();
+            cfg.camera_fov = 105.0;
+            cfg
+        },
+        {
+            let mut cfg = base.clone();
+            cfg.viewmodel_fov = 60.0;
+            cfg
+        },
+    ] {
+        assert_eq!(
+            recorded_pov.materialization_state(&mutated).unwrap(),
+            TimelineClipMaterializationState::Stale
+        );
+    }
+
+    // A clip with explicit presentation override ignores global presentation changes
+    // but is still invalidated by global resolution / fps changes.
+    let explicit_pov = clip(101)
+        .with_recorded_take(Uuid::from_u128(42), Uuid::from_u128(43), 8.0, &base)
+        .expect("attach explicit POV take");
+    let mut hud_off = base.clone();
+    hud_off.show_hud = false;
+    assert_eq!(
+        explicit_pov.materialization_state(&hud_off).unwrap(),
+        TimelineClipMaterializationState::Recorded
+    );
+    assert_eq!(
+        explicit_pov.materialization_state(&lower_res).unwrap(),
+        TimelineClipMaterializationState::Stale
+    );
+    assert_eq!(
+        explicit_pov.materialization_state(&lower_fps).unwrap(),
+        TimelineClipMaterializationState::Stale
+    );
+
+    // Non-POV shots inheriting defaults ignore POV-only FOV tweaks,
+    // while still invalidating on scene-level flags (HUD/radar/flash/voice/res/fps).
+    let mut observer = clip(102);
+    let observer_intent = observer.capture_intent.as_mut().unwrap();
+    observer_intent.camera_style = HlaeCameraStyle::Orbit;
+    observer_intent.presentation = None;
+    let recorded_observer = observer
+        .with_recorded_take(Uuid::from_u128(44), Uuid::from_u128(45), 8.0, &base)
+        .expect("attach observer take");
+    let mut pov_fov_changed = base.clone();
+    pov_fov_changed.camera_fov = 110.0;
+    pov_fov_changed.viewmodel_fov = 58.0;
+    assert_eq!(
+        recorded_observer
+            .materialization_state(&pov_fov_changed)
+            .unwrap(),
+        TimelineClipMaterializationState::Recorded
+    );
+    assert_eq!(
+        recorded_observer.materialization_state(&hud_off).unwrap(),
+        TimelineClipMaterializationState::Stale
+    );
 }
 
 pub(super) fn clip(id: u128) -> TimelineClip {
@@ -136,12 +256,13 @@ pub(super) fn patch(project: &Project, operations: Vec<ProjectEditOperation>) ->
 
 #[test]
 fn placement_edits_keep_a_take_compatible_but_capture_edits_make_it_stale() {
+    let defaults = crate::RecordingDefaults::default();
     let mut timeline_clip = clip(100);
     let fingerprint = timeline_clip
         .capture_intent
         .as_ref()
         .expect("capture")
-        .fingerprint()
+        .fingerprint(&defaults)
         .expect("fingerprint");
     timeline_clip.material = TimelineClipMaterial::Take {
         take_id: Uuid::from_u128(40),
@@ -153,7 +274,9 @@ fn placement_edits_keep_a_take_compatible_but_capture_edits_make_it_stale() {
     timeline_clip.placement.source_in = 1.0;
     timeline_clip.placement.source_out = 4.0;
     assert_eq!(
-        timeline_clip.materialization_state().expect("state"),
+        timeline_clip
+            .materialization_state(&defaults)
+            .expect("state"),
         TimelineClipMaterializationState::Recorded
     );
 
@@ -163,52 +286,62 @@ fn placement_edits_keep_a_take_compatible_but_capture_edits_make_it_stale() {
         .expect("capture")
         .start_tick += 1;
     assert_eq!(
-        timeline_clip.materialization_state().expect("state"),
+        timeline_clip
+            .materialization_state(&defaults)
+            .expect("state"),
         TimelineClipMaterializationState::Stale
     );
 }
 
 #[test]
 fn a_few_missing_frames_never_retime_the_authored_clip() {
+    let defaults = crate::RecordingDefaults::default();
     let current = clip(100);
     let recorded = current
-        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 4.98)
+        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 4.98, &defaults)
         .expect("attach Take");
 
     assert_eq!(recorded.placement, current.placement);
     assert_eq!(
-        recorded.materialization_state().expect("state"),
+        recorded.materialization_state(&defaults).expect("state"),
         TimelineClipMaterializationState::Stale
     );
 }
 
 #[test]
 fn materially_short_take_preserves_the_authored_placement_and_stays_stale() {
+    let defaults = crate::RecordingDefaults::default();
     let mut current = clip(100);
     current.placement.duration = 14.0;
     current.placement.source_out = 14.0;
     let recorded = current
-        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 9.740_746_3)
+        .with_recorded_take(
+            Uuid::from_u128(40),
+            Uuid::from_u128(41),
+            9.740_746_3,
+            &defaults,
+        )
         .expect("attach short Take");
 
     assert_eq!(recorded.placement, current.placement);
     assert_eq!(
-        recorded.materialization_state().expect("state"),
+        recorded.materialization_state(&defaults).expect("state"),
         TimelineClipMaterializationState::Stale
     );
 }
 
 #[test]
 fn short_recorded_take_preserves_uncovered_and_segmented_source_ranges() {
+    let defaults = crate::RecordingDefaults::default();
     let mut current = clip(100);
     current.placement.source_in = 2.0;
     current.placement.source_out = 7.0;
     let recorded = current
-        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 2.0)
+        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 2.0, &defaults)
         .expect("keep insufficient media evidence");
     assert_eq!(recorded.placement, current.placement);
     assert_eq!(
-        recorded.materialization_state().unwrap(),
+        recorded.materialization_state(&defaults).unwrap(),
         TimelineClipMaterializationState::Stale
     );
 
@@ -219,12 +352,12 @@ fn short_recorded_take_preserves_uncovered_and_segmented_source_ranges() {
         speed: 1.0,
     });
     let recorded = current
-        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 6.0)
+        .with_recorded_take(Uuid::from_u128(40), Uuid::from_u128(41), 6.0, &defaults)
         .expect("keep segmented placement");
     assert_eq!(recorded.placement, current.placement);
     assert_eq!(recorded.speed_segments, current.speed_segments);
     assert_eq!(
-        recorded.materialization_state().unwrap(),
+        recorded.materialization_state(&defaults).unwrap(),
         TimelineClipMaterializationState::Stale
     );
 }

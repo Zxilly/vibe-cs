@@ -186,9 +186,12 @@ impl Project {
     /// # Errors
     ///
     /// Returns [`DomainError::Internal`] only when a capture fingerprint cannot be produced.
-    pub fn unresolved_delivery_clips(&self) -> Result<Vec<Uuid>, DomainError> {
+    pub fn unresolved_delivery_clips(
+        &self,
+        defaults: &crate::RecordingDefaults,
+    ) -> Result<Vec<Uuid>, DomainError> {
         Ok(self
-            .delivery_blockers()?
+            .delivery_blockers(defaults)?
             .into_iter()
             .map(|(clip_id, _state)| clip_id)
             .collect())
@@ -201,13 +204,14 @@ impl Project {
     /// Returns [`DomainError::Internal`] when a clip's capture fingerprint cannot be produced.
     pub fn delivery_blockers(
         &self,
+        defaults: &crate::RecordingDefaults,
     ) -> Result<Vec<(Uuid, TimelineClipMaterializationState)>, DomainError> {
         let mut blockers = Vec::new();
         for clip in self.document.tracks.iter().flat_map(|track| &track.clips) {
             if !clip.placement.enabled || clip.text.is_some() {
                 continue;
             }
-            let state = clip.materialization_state()?;
+            let state = clip.materialization_state(defaults)?;
             if state != TimelineClipMaterializationState::Recorded {
                 blockers.push((clip.id, state));
             }

@@ -180,7 +180,8 @@ impl RecordingRequest {
         Ok(())
     }
 
-    /// Fingerprints the footage-producing specification of this request.
+    /// Fingerprints the footage-producing specification of this request combined
+    /// with the effective global recording configuration (`defaults`).
     /// Request identity and display title are intentionally excluded: changing
     /// either does not make already captured frames incompatible with a shot.
     ///
@@ -188,11 +189,42 @@ impl RecordingRequest {
     ///
     /// Returns an internal error only when the closed specification document
     /// cannot be serialized.
-    pub fn spec_fingerprint(&self) -> Result<String, crate::DomainError> {
+    pub fn spec_fingerprint(
+        &self,
+        defaults: &crate::RecordingDefaults,
+    ) -> Result<String, crate::DomainError> {
+        // Resolve the effective presentation that HLAE will apply for this shot.
+        // Shots with `presentation: None` inherit the global recording defaults,
+        // so changing those global presentation flags invalidates their takes;
+        // shots with an explicit presentation override are unaffected by global
+        // presentation changes, while non-POV shots ignore POV-only FOV fields.
+        let mut effective_presentation = self.presentation.unwrap_or(RecordingPresentation {
+            camera_fov: defaults.camera_fov,
+            viewmodel_fov: defaults.viewmodel_fov,
+            flash_alpha: defaults.flash_alpha,
+            show_hud: defaults.show_hud,
+            show_radar: defaults.show_radar,
+            voice: defaults.voice,
+        });
+        if self.camera_style != crate::HlaeCameraStyle::Pov {
+            effective_presentation.camera_fov = RECORDING_NEUTRAL_CAMERA_FOV;
+            effective_presentation.viewmodel_fov = RECORDING_NEUTRAL_VIEWMODEL_FOV;
+        }
+        let normalized_resolution = defaults.resolution.trim().to_ascii_lowercase();
         // Untagged, low-bitrate sources lose detail before the first edit.
-        // Only reuse recordings produced with the current intermediate format.
+        // Only reuse recordings produced with the current intermediate format
+        // and effective global capture settings.
         let mut document = serde_json::json!({
             "recording_format": "native_resolution_h264_bt709_half_bpp",
+            "capture_backend": "managed_hlae_windows_mf",
+            "audio_capture": true,
+            "capture_layers": {
+                "screen": true,
+                "world": false,
+                "depth": false,
+            },
+            "resolution": normalized_resolution,
+            "fps": defaults.fps,
             "diagnostic_overlays": false,
             "camera_clock": "live_demo_tick_clock",
             "timing": "frame_index_with_pcm_tail_alignment",
@@ -205,10 +237,27 @@ impl RecordingRequest {
             "post_roll_seconds": self.post_roll_seconds,
             "victim_pov": self.victim_pov,
             "camera_style": self.camera_style,
-            "presentation": self.presentation,
+            "presentation": effective_presentation,
         });
         if self.camera_style == crate::HlaeCameraStyle::Free {
-            document["camera_keys"] = serde_json::json!(self.camera_keys);
+            let normalized_keys = self
+                .camera_keys
+                .iter()
+                .map(|key| {
+                    serde_json::json!({
+                        "tick": key.tick,
+                        "x": key.x,
+                        "y": key.y,
+                        "z": key.z,
+                        "yaw": key.yaw,
+                        "pitch": key.pitch,
+                        "roll": key.roll,
+                        "fov": key.fov,
+                        "interpolation": key.interpolation.unwrap_or_default(),
+                    })
+                })
+                .collect::<Vec<_>>();
+            document["camera_keys"] = serde_json::Value::Array(normalized_keys);
         }
         let bytes = serde_json::to_vec(&document).map_err(|error| {
             crate::DomainError::Internal(format!(
@@ -302,4 +351,61 @@ pub struct RecordedClip {
     pub tags: Vec<String>,
     pub metadata: serde_json::Value,
     pub created_at: DateTime<Utc>,
+}
+
+/// Lifecycle state of a persisted record → export chain.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum PendingExportChainStatus {
+    WaitingForRecording,
+    ExportStarted,
+    Cancelled,
+    Failed,
+}
+
+impl PendingExportChainStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WaitingForRecording => "waiting_for_recording",
+            Self::ExportStarted => "export_started",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+
+    #[must_use]
+    pub const fn is_terminal(self) -> bool {
+        !matches!(self, Self::WaitingForRecording)
+    }
+}
+
+/// Persisted auto-export metadata bound to a Project recording job so a
+/// desktop restart mid-recording can complete or recover the chained export.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export)]
+pub struct PendingExportChain {
+    pub recording_job_id: Uuid,
+    pub project_id: Uuid,
+    /// Project Head revision confirmed by the human before recording started.
+    pub base_revision: u64,
+    pub encoder: String,
+    pub quality: u8,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub range_start_seconds: Option<f64>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub range_end_seconds: Option<f64>,
+    pub status: PendingExportChainStatus,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub export_job_id: Option<Uuid>,
+    #[serde(default)]
+    #[ts(optional = nullable)]
+    pub error: Option<String>,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
 }

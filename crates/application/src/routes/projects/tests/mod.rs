@@ -415,3 +415,67 @@ fn export_settings_are_validated_before_a_job_is_created() {
         .is_err()
     );
 }
+
+#[tokio::test]
+async fn project_export_chains_can_be_listed_and_cancelled() {
+    let storage = Storage::open_in_memory().await.expect("storage");
+    let (router, _directory) = dispatcher(storage.clone());
+    let (_, created) = call(
+        &router,
+        Method::POST,
+        "/api/projects",
+        Some(json!({"name":"Chained","width":1920,"height":1080,"fps":60,"source_demo_ids":[]})),
+    )
+    .await;
+    let project_id = Uuid::parse_str(created["id"].as_str().unwrap()).unwrap();
+    let recording_job_id = Uuid::new_v4();
+    let now = Utc::now();
+    storage
+        .put_pending_export_chain(vibe_cs_domain::PendingExportChain {
+            recording_job_id,
+            project_id,
+            base_revision: 1,
+            encoder: "auto".to_owned(),
+            quality: 80,
+            range_start_seconds: None,
+            range_end_seconds: None,
+            status: vibe_cs_domain::PendingExportChainStatus::WaitingForRecording,
+            export_job_id: None,
+            error: None,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .expect("store chain");
+
+    let (status, listed) = call(
+        &router,
+        Method::GET,
+        &format!("/api/projects/{project_id}/export-chains"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["status"], "waiting_for_recording");
+
+    let (status, cancelled) = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/projects/{project_id}/export-chains/{recording_job_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 200);
+    assert_eq!(cancelled["status"], "cancelled");
+
+    // Cancelling an already-terminal chain returns 409 conflict.
+    let (status, _) = call(
+        &router,
+        Method::DELETE,
+        &format!("/api/projects/{project_id}/export-chains/{recording_job_id}"),
+        None,
+    )
+    .await;
+    assert_eq!(status, 409);
+}

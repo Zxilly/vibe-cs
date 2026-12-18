@@ -51,9 +51,36 @@ pub struct PreparedRecording {
     pub replay_frames: Vec<ReplayFrame>,
 }
 
+enum PreparedRecordingItem {
+    Cached {
+        request: Box<RecordingRequest>,
+        clip: Box<RecordedClip>,
+        spec_fingerprint: String,
+    },
+    Record(Box<PreparedRecording>),
+}
+
 struct PreparedRecordingJob {
-    items: Vec<PreparedRecording>,
+    items: Vec<PreparedRecordingItem>,
     _demo_guards: Vec<Arc<VerifiedRecordingDemo>>,
+}
+
+impl PreparedRecordingJob {
+    fn backend_items(&self) -> Vec<PreparedRecording> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                PreparedRecordingItem::Cached { .. } => None,
+                PreparedRecordingItem::Record(prepared) => Some((**prepared).clone()),
+            })
+            .collect()
+    }
+
+    fn has_backend_work(&self) -> bool {
+        self.items
+            .iter()
+            .any(|item| matches!(item, PreparedRecordingItem::Record(_)))
+    }
 }
 
 #[derive(Debug, Clone)]

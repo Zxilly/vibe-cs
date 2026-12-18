@@ -327,14 +327,15 @@ impl Storage {
                             json_extract(document_json, '$.timeline_events')
                      FROM analyses WHERE demo_id = ?1",
                     [demo_id.to_string()],
-                    |row| Ok((row.get::<_, f64>(0)?, row.get::<_, String>(1)?)),
+                    |row| Ok((row.get::<_, f64>(0)?, row.get::<_, Option<String>>(1)?)),
                 )
                 .optional()?;
             row.map(|(tick_rate, json)| {
-                Ok(vibe_cs_domain::DemoTimelineEvents {
-                    tick_rate,
-                    players: decode(&json)?,
-                })
+                let players = match json {
+                    Some(json) => decode(&json)?,
+                    None => std::collections::BTreeMap::new(),
+                };
+                Ok(vibe_cs_domain::DemoTimelineEvents { tick_rate, players })
             })
             .transpose()
         })
@@ -426,5 +427,119 @@ const fn demo_order_sql(sort: DemoSort) -> &'static str {
         DemoSort::RoundsDesc => {
             "CASE WHEN coalesce(json_extract(document_json, '$.total_rounds'), 0) <= 0 THEN 1 ELSE 0 END ASC, json_extract(document_json, '$.total_rounds') DESC, id ASC"
         }
+    }
+}
+
+#[cfg(test)]
+mod timeline_events_tests {
+    use chrono::Utc;
+    use uuid::Uuid;
+    use vibe_cs_domain::{
+        AnalysisRun, AnalysisRunStage, AnalysisRunStatus, DemoRecord, DemoStatus,
+    };
+
+    use crate::Storage;
+
+    #[tokio::test]
+    async fn get_timeline_events_handles_sql_null_safely() {
+        let storage = Storage::open_in_memory().await.expect("in-memory storage");
+        let demo_id = Uuid::new_v4();
+        let run_id = Uuid::new_v4();
+        let now = Utc::now();
+        let demo = DemoRecord {
+            id: demo_id,
+            path: "C:/demos/null-events.dem".to_owned(),
+            file_name: "null-events.dem".to_owned(),
+            display_name: "Null Events".to_owned(),
+            source: "manual".to_owned(),
+            status: DemoStatus::Ready,
+            map_name: Some("de_inferno".to_owned()),
+            match_date: None,
+            team_a_name: None,
+            team_b_name: None,
+            team_a_score: None,
+            team_b_score: None,
+            duration_seconds: Some(30.0),
+            total_rounds: Some(1),
+            file_size: 128,
+            content_sha256: Some("a".repeat(64)),
+            player_names: Vec::new(),
+            remark: String::new(),
+            created_at: now,
+            updated_at: now,
+        };
+        storage.put_demo(demo).await.expect("store demo");
+        let run = AnalysisRun {
+            id: run_id,
+            demo_id,
+            input_sha256: Some("a".repeat(64)),
+            input_size: Some(128),
+            status: AnalysisRunStatus::Completed,
+            stage: AnalysisRunStage::Completed,
+            error: None,
+            error_code: None,
+            created_at: now,
+            updated_at: now,
+        };
+        // Insert a completed analysis_run and an analyses row whose JSON omits `$.timeline_events`
+        // (causing SQLite json_extract(..., '$.timeline_events') to return SQL NULL).
+        storage
+            .run(move |connection| {
+                connection.execute(
+                    "INSERT INTO analysis_runs(id, demo_id, input_sha256, input_size, status, stage, error, created_at, updated_at, document_json) \
+                     VALUES (?1, ?2, ?3, ?4, 'completed', 'completed', NULL, ?5, ?5, ?6)",
+                    rusqlite::params![
+                        run_id.to_string(),
+                        demo_id.to_string(),
+                        "a".repeat(64),
+                        128_i64,
+                        now.to_rfc3339(),
+                        serde_json::to_string(&run).expect("run json")
+                    ],
+                )?;
+                connection.execute(
+                    "INSERT INTO analyses(demo_id, producer_run_id, producer_status, document_json, updated_at) \
+                     VALUES (?1, ?2, 'completed', ?3, ?4)",
+                    rusqlite::params![
+                        demo_id.to_string(),
+                        run_id.to_string(),
+                        r#"{"tick_rate":64.0}"#,
+                        now.to_rfc3339()
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("seed null timeline_events analysis");
+
+        let events = storage
+            .get_timeline_events(demo_id)
+            .await
+            .expect("NULL timeline_events must not fail")
+            .expect("analysis row exists");
+        assert!((events.tick_rate - 64.0).abs() < f64::EPSILON);
+        assert_eq!(events.players.len(), 0);
+
+        // Explicit JSON null also produces an empty player event map without error.
+        storage
+            .run(move |connection| {
+                connection.execute(
+                    "UPDATE analyses SET document_json = ?2 WHERE demo_id = ?1",
+                    rusqlite::params![
+                        demo_id.to_string(),
+                        r#"{"tick_rate":128.0,"timeline_events":null}"#
+                    ],
+                )?;
+                Ok(())
+            })
+            .await
+            .expect("update to explicit json null");
+        let events = storage
+            .get_timeline_events(demo_id)
+            .await
+            .expect("explicit JSON null timeline_events must not fail")
+            .expect("analysis row exists");
+        assert!((events.tick_rate - 128.0).abs() < f64::EPSILON);
+        assert_eq!(events.players.len(), 0);
     }
 }

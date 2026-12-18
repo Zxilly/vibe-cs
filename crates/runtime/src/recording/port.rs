@@ -10,8 +10,8 @@ use vibe_cs_domain::{DomainError, JobFailureCode, JobStatus, RecordingJob, Recor
 use vibe_cs_storage::Storage;
 
 use super::{
-    ActiveRecording, ActiveRecordings, RecordingBackend, RecordingCancellation, RecordingRun,
-    RuntimeRecordingPort, storage_error, truncate_message,
+    ActiveRecording, ActiveRecordings, PreparedRecordingItem, RecordingBackend,
+    RecordingCancellation, RecordingRun, RuntimeRecordingPort, storage_error, truncate_message,
 };
 
 struct RecordingStartupGuard {
@@ -121,14 +121,18 @@ impl RecordingPort for RuntimeRecordingPort {
             created_at: now,
             updated_at: now,
         };
-        let prepared = self.prepare(&transient_job).await?;
         let config = self
             .storage
             .get_config()
             .await
             .map_err(|error| storage_error(&error))?
             .unwrap_or_default();
-        self.backend.preflight(&config, &prepared.items).await
+        let prepared = self.prepare(&transient_job, &config).await?;
+        let backend_items = prepared.backend_items();
+        if backend_items.is_empty() {
+            return Ok(());
+        }
+        self.backend.preflight(&config, &backend_items).await
     }
 
     async fn execute(&self, mut job: RecordingJob) -> Result<RecordingJob, DomainError> {
@@ -137,14 +141,17 @@ impl RecordingPort for RuntimeRecordingPort {
                 "another recording job is already active".to_owned(),
             ));
         }
-        let mut prepared = self.prepare(&job).await?;
         let config = self
             .storage
             .get_config()
             .await
             .map_err(|error| storage_error(&error))?
             .unwrap_or_default();
+        let mut prepared = self.prepare(&job, &config).await?;
         for item in &mut prepared.items {
+            let PreparedRecordingItem::Record(item) = item else {
+                continue;
+            };
             let voice_participants = item
                 .segment
                 .metadata
@@ -162,6 +169,8 @@ impl RecordingPort for RuntimeRecordingPort {
                 "voice_participants": voice_participants,
             });
         }
+        let backend_items = prepared.backend_items();
+        let has_backend_work = !backend_items.is_empty();
         let cancellation = RecordingCancellation::default();
         let persistence = Arc::new(Mutex::new(()));
         {
@@ -194,7 +203,9 @@ impl RecordingPort for RuntimeRecordingPort {
             startup.disarm();
             return Err(storage_error(&error));
         }
-        if let Err(error) = self.backend.begin_job(&config, &prepared.items).await {
+        if has_backend_work
+            && let Err(error) = self.backend.begin_job(&config, &backend_items).await
+        {
             let cleanup = self.backend.finish_job(job.id).await;
             if job.retry_of.is_some() {
                 job.status = JobStatus::Failed;
@@ -224,7 +235,11 @@ impl RecordingPort for RuntimeRecordingPort {
             };
         }
         if cancellation.is_cancelled() {
-            let cleanup = self.backend.finish_job(job.id).await;
+            let cleanup = if has_backend_work {
+                self.backend.finish_job(job.id).await
+            } else {
+                Ok(())
+            };
             if job.retry_of.is_some() {
                 let terminal = {
                     let _persistence_guard = persistence.lock().await;
@@ -281,7 +296,11 @@ impl RecordingPort for RuntimeRecordingPort {
         "Running".clone_into(&mut job.message);
         job.updated_at = Utc::now();
         if let Err(error) = self.storage.put_recording_job(job.clone()).await {
-            let cleanup = self.backend.finish_job(job.id).await;
+            let cleanup = if has_backend_work {
+                self.backend.finish_job(job.id).await
+            } else {
+                Ok(())
+            };
             let primary = storage_error(&error);
             if job.retry_of.is_some() {
                 job.status = JobStatus::Failed;

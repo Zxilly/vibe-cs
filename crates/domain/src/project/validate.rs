@@ -42,14 +42,14 @@ impl CaptureIntent {
             .validate()
     }
 
-    /// Returns the stable footage-producing fingerprint.
+    /// Returns the stable footage-producing fingerprint under the given global recording defaults.
     ///
     /// # Errors
     ///
     /// Returns [`DomainError::Internal`] only when the closed capture document cannot be serialized.
-    pub fn fingerprint(&self) -> Result<String, DomainError> {
+    pub fn fingerprint(&self, defaults: &crate::RecordingDefaults) -> Result<String, DomainError> {
         self.recording_request(Uuid::nil(), "capture intent")
-            .spec_fingerprint()
+            .spec_fingerprint(defaults)
     }
 
     #[must_use]
@@ -59,12 +59,16 @@ impl CaptureIntent {
 }
 
 impl TimelineClip {
-    /// Computes materialization from capture identity and real media coverage.
+    /// Computes materialization from capture identity, effective global recording
+    /// defaults, and real media coverage.
     ///
     /// # Errors
     ///
     /// Returns [`DomainError::Internal`] only when a capture fingerprint cannot be produced.
-    pub fn materialization_state(&self) -> Result<TimelineClipMaterializationState, DomainError> {
+    pub fn materialization_state(
+        &self,
+        defaults: &crate::RecordingDefaults,
+    ) -> Result<TimelineClipMaterializationState, DomainError> {
         match &self.material {
             TimelineClipMaterial::Planned => Ok(if self.capture_intent.is_some() {
                 TimelineClipMaterializationState::Unrecorded
@@ -80,7 +84,7 @@ impl TimelineClip {
                     return Ok(TimelineClipMaterializationState::Stale);
                 };
                 Ok(
-                    if intent.fingerprint()? == *capture_fingerprint
+                    if intent.fingerprint(defaults)? == *capture_fingerprint
                         && placement_fits_media(&self.placement, *media_duration_seconds)
                     {
                         TimelineClipMaterializationState::Recorded
@@ -106,6 +110,13 @@ impl TimelineClip {
         }
     }
 
+    /// Returns whether this clip's authored source range fits inside a candidate
+    /// media file of `media_duration_seconds`.
+    #[must_use]
+    pub fn placement_fits_media(&self, media_duration_seconds: f64) -> bool {
+        placement_fits_media(&self.placement, media_duration_seconds)
+    }
+
     /// Attaches the recorded media truth without changing the authored placement.
     /// A short Take remains stale until the user changes the edit or records sufficient
     /// media. Recording completion never implies permission to trim or retime a clip.
@@ -119,6 +130,7 @@ impl TimelineClip {
         take_id: Uuid,
         asset_id: Uuid,
         media_duration_seconds: f64,
+        defaults: &crate::RecordingDefaults,
     ) -> Result<Self, DomainError> {
         validate_media_duration(media_duration_seconds)?;
         let intent = self
@@ -129,7 +141,7 @@ impl TimelineClip {
         recorded.material = TimelineClipMaterial::Take {
             take_id,
             asset_id,
-            capture_fingerprint: intent.fingerprint()?,
+            capture_fingerprint: intent.fingerprint(defaults)?,
             media_duration_seconds,
         };
         validate_clip(&recorded)?;

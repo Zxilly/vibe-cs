@@ -1,15 +1,19 @@
 //! Owns published Take attachment through completion, contention and restart.
 //! Recording and Activity reads do not repair the Project Head.
 
-use crate::AppState;
+use crate::{
+    AppState,
+    project_delivery::{ProjectDelivery, ProjectRenderOptions},
+};
 use chrono::Utc;
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use tokio::time::Duration;
 use uuid::Uuid;
 use vibe_cs_domain::{
-    DomainError, MediaAsset, MediaMetadataStatus, MediaProxyStatus, ProjectChangeAuthor,
-    ProjectEditOperation, ProjectPatch, ProjectPatchScope, TimelineClipMaterial,
+    DomainError, JobStatus, MediaAsset, MediaMetadataStatus, MediaProxyStatus,
+    PendingExportChainStatus, ProjectChangeAuthor, ProjectEditOperation, ProjectPatch,
+    ProjectPatchScope, RecordingJob, TimelineClipMaterial,
 };
 use vibe_cs_storage::StorageError;
 
@@ -18,12 +22,20 @@ const MAXIMUM_RETRY_DELAY: Duration = Duration::from_secs(5);
 const MISSING_POLL_LIMIT: u32 = 15;
 
 /// Restores ownership after runtime job recovery, including already-published
-/// terminal output that had not reached the Project Head when the host stopped.
+/// terminal output that had not reached the Project Head and any persisted
+/// record → export chains waiting to trigger when the host stopped.
 pub(crate) async fn recover(state: &AppState) -> vibe_cs_storage::Result<()> {
+    let mut job_ids = HashSet::new();
     for job in state.storage.list_recording_jobs().await? {
         if !job.outputs.is_empty() || !job.status.is_terminal() {
-            observe_recording(state.clone(), job.id).await;
+            job_ids.insert(job.id);
         }
+    }
+    for chain in state.storage.list_active_pending_export_chains().await? {
+        job_ids.insert(chain.recording_job_id);
+    }
+    for job_id in job_ids {
+        observe_recording(state.clone(), job_id).await;
     }
     Ok(())
 }
@@ -94,7 +106,13 @@ impl MaterializationOwner {
         match reconcile_project_recording(state, self.id).await {
             Ok(()) => {
                 self.retry_delay = POLL_INTERVAL;
-                job.status.is_terminal()
+                if !job.status.is_terminal() {
+                    return false;
+                }
+                match settle_pending_export_chain(state, &job).await {
+                    Ok(()) => true,
+                    Err(error) => self.failed(&error),
+                }
             }
             Err(error) => self.failed(&error) && job.status.is_terminal(),
         }
@@ -130,6 +148,12 @@ async fn reconcile_project_recording(
         .get_project(project_id)
         .await?
         .ok_or_else(|| DomainError::NotFound("project".to_owned()))?;
+    let recording_defaults = state
+        .storage
+        .get_config()
+        .await?
+        .unwrap_or_default()
+        .recording;
     // Read receipts after the Head: any concurrent attachment after this read
     // is rejected by the revision check and retried by the owning task.
     let reconciled_clips = state
@@ -168,9 +192,18 @@ async fn reconcile_project_recording(
         let Some(intent) = &clip.capture_intent else {
             continue;
         };
-        // The recorder executed the job's immutable request, not the current
-        // Capture Intent. An intervening capture edit cannot bless old footage.
-        if request.spec_fingerprint()? != intent.fingerprint()? {
+        // The recorder executed the job's immutable request under the global
+        // recording spec active at capture time. An intervening capture or
+        // global-spec edit cannot bless stale footage.
+        let produced_fingerprint = match output
+            .metadata
+            .get("spec_fingerprint")
+            .and_then(Value::as_str)
+        {
+            Some(fingerprint) => fingerprint.to_owned(),
+            None => request.spec_fingerprint(&recording_defaults)?,
+        };
+        if produced_fingerprint != intent.fingerprint(&recording_defaults)? {
             continue;
         }
         let metadata = tokio::fs::metadata(&output.path).await.map_err(|error| {
@@ -201,7 +234,12 @@ async fn reconcile_project_recording(
                 created_at: output.created_at,
             })
             .await?;
-        let recorded = clip.with_recorded_take(output.id, asset_id, output.duration_seconds)?;
+        let recorded = clip.with_recorded_take(
+            output.id,
+            asset_id,
+            output.duration_seconds,
+            &recording_defaults,
+        )?;
         replacements.insert(clip_id, recorded);
     }
     if replacements.is_empty() {
@@ -242,6 +280,198 @@ async fn reconcile_project_recording(
         .await?;
     state.events.publish("project", "edited", Some(project_id));
     Ok(())
+}
+
+async fn settle_pending_export_chain(
+    state: &AppState,
+    job: &RecordingJob,
+) -> vibe_cs_storage::Result<()> {
+    let Some(mut chain) = state.storage.get_pending_export_chain(job.id).await? else {
+        return Ok(());
+    };
+    if chain.status.is_terminal() {
+        return Ok(());
+    }
+    match job.status {
+        JobStatus::Cancelled => {
+            chain.status = PendingExportChainStatus::Cancelled;
+            chain.error =
+                Some("Recording was cancelled before chained export could start".to_owned());
+            chain.updated_at = Utc::now();
+            state.storage.put_pending_export_chain(chain).await?;
+            state
+                .events
+                .publish("export_chain", "cancelled", Some(job.id));
+            return Ok(());
+        }
+        JobStatus::Failed => {
+            chain.status = PendingExportChainStatus::Failed;
+            chain.error = Some(format!(
+                "Recording failed before chained export could start: {}",
+                job.message
+            ));
+            chain.updated_at = Utc::now();
+            state.storage.put_pending_export_chain(chain).await?;
+            state.events.publish("export_chain", "failed", Some(job.id));
+            return Ok(());
+        }
+        JobStatus::Completed => {}
+        JobStatus::Queued | JobStatus::Preparing | JobStatus::Running | JobStatus::Cancelling => {
+            return Ok(());
+        }
+    }
+
+    let Some(project) = state.storage.get_project(chain.project_id).await? else {
+        chain.status = PendingExportChainStatus::Failed;
+        chain.error = Some("Target Project no longer exists".to_owned());
+        chain.updated_at = Utc::now();
+        state.storage.put_pending_export_chain(chain).await?;
+        state.events.publish("export_chain", "failed", Some(job.id));
+        return Ok(());
+    };
+
+    if state
+        .storage
+        .get_project_edit_lease(chain.project_id)
+        .await?
+        .is_some()
+    {
+        return Err(StorageError::Domain(DomainError::Conflict(
+            "Project has an active Agent edit lease while settling chained export".to_owned(),
+        )));
+    }
+
+    let allowed_recording_ids = recording_lineage_ids(state, job).await?;
+    let groups = state
+        .storage
+        .list_project_change_groups(chain.project_id, 200)
+        .await?;
+    if !only_recording_lineage_attached_since(
+        chain.base_revision,
+        project.revision,
+        &groups,
+        &allowed_recording_ids,
+    ) {
+        chain.status = PendingExportChainStatus::Failed;
+        chain.error = Some(
+            "Project was modified by another edit during recording; automatic export was aborted"
+                .to_owned(),
+        );
+        chain.updated_at = Utc::now();
+        state.storage.put_pending_export_chain(chain).await?;
+        state.events.publish("export_chain", "failed", Some(job.id));
+        return Ok(());
+    }
+
+    let delivery = match ProjectDelivery::resolve(&state.storage, project).await {
+        Ok(delivery) => delivery.for_range(chain.range_start_seconds, chain.range_end_seconds),
+        Err(error) => {
+            chain.status = PendingExportChainStatus::Failed;
+            chain.error = Some(error.to_string());
+            chain.updated_at = Utc::now();
+            state.storage.put_pending_export_chain(chain).await?;
+            state.events.publish("export_chain", "failed", Some(job.id));
+            return Ok(());
+        }
+    };
+    let input = match delivery.into_render("project_delivery_gate_failed") {
+        Ok(input) => input,
+        Err(error) => {
+            chain.status = PendingExportChainStatus::Failed;
+            chain.error = Some(error.to_string());
+            chain.updated_at = Utc::now();
+            state.storage.put_pending_export_chain(chain).await?;
+            state.events.publish("export_chain", "failed", Some(job.id));
+            return Ok(());
+        }
+    };
+
+    match state
+        .exports
+        .start(
+            "project",
+            input,
+            ProjectRenderOptions {
+                encoder: chain.encoder.clone(),
+                quality: chain.quality,
+                range_start_seconds: chain.range_start_seconds,
+                range_end_seconds: chain.range_end_seconds,
+            },
+        )
+        .await
+    {
+        Ok(export_job) => {
+            chain.status = PendingExportChainStatus::ExportStarted;
+            chain.export_job_id = Some(export_job.id);
+            chain.error = None;
+            chain.updated_at = Utc::now();
+            state.storage.put_pending_export_chain(chain).await?;
+            state
+                .events
+                .publish("export_job", "created", Some(export_job.id));
+            state
+                .events
+                .publish("export_chain", "started", Some(job.id));
+        }
+        Err(error) => {
+            chain.status = PendingExportChainStatus::Failed;
+            chain.error = Some(error.to_string());
+            chain.updated_at = Utc::now();
+            state.storage.put_pending_export_chain(chain).await?;
+            state.events.publish("export_chain", "failed", Some(job.id));
+        }
+    }
+    Ok(())
+}
+
+async fn recording_lineage_ids(
+    state: &AppState,
+    job: &RecordingJob,
+) -> vibe_cs_storage::Result<HashSet<Uuid>> {
+    let mut ids = HashSet::new();
+    ids.insert(job.id);
+    let mut current = job.retry_of;
+    while let Some(parent_id) = current {
+        if !ids.insert(parent_id) {
+            break;
+        }
+        current = state
+            .storage
+            .get_recording_job(parent_id)
+            .await?
+            .and_then(|parent| parent.retry_of);
+    }
+    Ok(ids)
+}
+
+fn only_recording_lineage_attached_since(
+    base_revision: u64,
+    head_revision: u64,
+    groups: &[vibe_cs_domain::ProjectChangeGroup],
+    allowed_recording_ids: &HashSet<Uuid>,
+) -> bool {
+    if head_revision < base_revision {
+        return false;
+    }
+    let mut since = groups
+        .iter()
+        .filter(|group| group.to_revision > base_revision && group.to_revision <= head_revision)
+        .collect::<Vec<_>>();
+    since.sort_by_key(|group| group.to_revision);
+    let mut revision = base_revision;
+    for group in since {
+        if group.from_revision != revision {
+            return false;
+        }
+        let ProjectChangeAuthor::System { operation_id } = group.author else {
+            return false;
+        };
+        if !allowed_recording_ids.contains(&operation_id) {
+            return false;
+        }
+        revision = group.to_revision;
+    }
+    revision == head_revision
 }
 
 #[cfg(test)]

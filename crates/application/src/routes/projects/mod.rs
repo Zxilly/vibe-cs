@@ -21,11 +21,13 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub(in crate::routes) use self::delivery::validate_project_export_request;
 use self::delivery::{
-    clear_render_previews, create_project_recording_plan, export_project, list_render_previews,
-    render_project_preview,
+    cancel_export_chain, clear_render_previews, create_project_recording_plan, export_project,
+    list_export_chains, list_render_previews, render_project_preview,
 };
 use self::nested::{create_nested_sequence, list_nested_sequence_media, refresh_nested_sequence};
+pub(in crate::routes) use self::types::ProjectExportRequest;
 use self::types::{
     CreateProjectRequest, ProjectDeliveryBlocker, ProjectDeliveryGate, ProjectPatchResult,
     RevertProjectChangeGroupRequest,
@@ -49,6 +51,11 @@ pub(crate) fn router() -> Router<AppState> {
         .route(
             "/api/projects/{id}/export",
             axum::routing::post(export_project),
+        )
+        .route("/api/projects/{id}/export-chains", get(list_export_chains))
+        .route(
+            "/api/projects/{id}/export-chains/{recording_job_id}",
+            axum::routing::delete(cancel_export_chain),
         )
         .route(
             "/api/projects/{id}/render-previews",
@@ -229,7 +236,11 @@ async fn get_edit_lease(
     Ok(Json(state.storage.get_project_edit_lease(id).await?))
 }
 
-fn require_project_revision(project: &Project, expected: u64, operation: &str) -> ApiResult<()> {
+pub(in crate::routes) fn require_project_revision(
+    project: &Project,
+    expected: u64,
+    operation: &str,
+) -> ApiResult<()> {
     if project.revision == expected {
         return Ok(());
     }

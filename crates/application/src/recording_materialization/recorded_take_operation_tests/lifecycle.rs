@@ -198,10 +198,14 @@ async fn short_take_reconciliation_keeps_the_twenty_second_edit_and_blocks_deliv
             .collect::<Vec<_>>(),
         original_placements
     );
-    assert_eq!(updated.unresolved_delivery_clips().unwrap().len(), 2);
+    let defaults = vibe_cs_domain::RecordingDefaults::default();
+    assert_eq!(
+        updated.unresolved_delivery_clips(&defaults).unwrap().len(),
+        2
+    );
     for (clip, output) in updated.document.tracks[0].clips.iter().zip(&outputs) {
         assert_eq!(
-            clip.materialization_state().unwrap(),
+            clip.materialization_state(&defaults).unwrap(),
             TimelineClipMaterializationState::Stale
         );
         assert!(

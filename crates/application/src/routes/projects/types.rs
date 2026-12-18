@@ -57,15 +57,15 @@ pub(super) struct ProjectRecordingPlanRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct ProjectExportRequest {
-    pub(super) expected_revision: u64,
-    pub(super) confirm: bool,
-    pub(super) encoder: String,
-    pub(super) quality: u8,
+pub(in crate::routes) struct ProjectExportRequest {
+    pub(in crate::routes) expected_revision: u64,
+    pub(in crate::routes) confirm: bool,
+    pub(in crate::routes) encoder: String,
+    pub(in crate::routes) quality: u8,
     #[serde(default)]
-    pub(super) range_start_seconds: Option<f64>,
+    pub(in crate::routes) range_start_seconds: Option<f64>,
     #[serde(default)]
-    pub(super) range_end_seconds: Option<f64>,
+    pub(in crate::routes) range_end_seconds: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]

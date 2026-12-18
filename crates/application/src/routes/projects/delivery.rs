@@ -3,7 +3,9 @@ use axum::{
     extract::{Path, State},
     http::StatusCode,
 };
+use chrono::Utc;
 use uuid::Uuid;
+use vibe_cs_domain::{PendingExportChain, PendingExportChainStatus};
 use vibe_cs_storage::ExportJobRecord;
 
 use crate::project_delivery::{ProjectDelivery, ProjectRenderOptions};
@@ -204,7 +206,52 @@ async fn remove_managed_preview_file(root: &std::path::Path, path: &str) -> ApiR
     Ok(())
 }
 
-pub(super) fn validate_project_export_request(
+pub(super) async fn list_export_chains(
+    State(state): State<AppState>,
+    Path(id): Path<Uuid>,
+) -> ApiResult<Json<Vec<PendingExportChain>>> {
+    let _ = state
+        .storage
+        .get_project(id)
+        .await?
+        .ok_or_else(|| ApiError::not_found("project"))?;
+    Ok(Json(
+        state.storage.list_pending_export_chains(Some(id)).await?,
+    ))
+}
+
+pub(super) async fn cancel_export_chain(
+    State(state): State<AppState>,
+    Path((project_id, recording_job_id)): Path<(Uuid, Uuid)>,
+) -> ApiResult<Json<PendingExportChain>> {
+    let Some(mut chain) = state
+        .storage
+        .get_pending_export_chain(recording_job_id)
+        .await?
+    else {
+        return Err(ApiError::not_found("pending export chain"));
+    };
+    if chain.project_id != project_id {
+        return Err(ApiError::not_found("pending export chain"));
+    }
+    if chain.status.is_terminal() {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "export_chain_not_cancellable",
+            "Pending export chain is already terminal",
+        ));
+    }
+    chain.status = PendingExportChainStatus::Cancelled;
+    chain.error = Some("Chained export was cancelled by user".to_owned());
+    chain.updated_at = Utc::now();
+    let updated = state.storage.put_pending_export_chain(chain).await?;
+    state
+        .events
+        .publish("export_chain", "cancelled", Some(recording_job_id));
+    Ok(Json(updated))
+}
+
+pub(in crate::routes) fn validate_project_export_request(
     request: &ProjectExportRequest,
     duration_seconds: f64,
 ) -> ApiResult<()> {

@@ -281,6 +281,7 @@ impl RecordingBackend for HlaeRecordingBackend {
             .await;
             return Err(cleanup_lease_after_attempt(roots, &lease, primary));
         }
+        let spec_fingerprint = item.request.spec_fingerprint(&config.recording)?;
         let clip = RecordedClip {
             id: Uuid::new_v4(),
             path: validated_output.to_string_lossy().into_owned(),
@@ -292,6 +293,7 @@ impl RecordingBackend for HlaeRecordingBackend {
             tags: item.segment.tags.clone(),
             metadata: json!({
                 "request_id": item.request.id,
+                "spec_fingerprint": spec_fingerprint,
                 "capture_backend": MANAGED_CAPTURE_BACKEND,
                 "managed_recordings_root": roots.recordings.to_string_lossy(),
                 "managed_output_identity": validated_output.to_string_lossy(),

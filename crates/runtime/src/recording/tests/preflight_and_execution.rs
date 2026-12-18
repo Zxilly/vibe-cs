@@ -354,3 +354,151 @@ async fn encoding_stage_never_marks_an_unpublished_clip_complete() {
         .expect("retained progress sink")
         .take();
 }
+
+#[derive(Debug, Default)]
+struct CountingBackend {
+    begins: std::sync::atomic::AtomicUsize,
+    records: std::sync::atomic::AtomicUsize,
+    finishes: std::sync::atomic::AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl crate::RecordingBackend for CountingBackend {
+    async fn preflight(
+        &self,
+        _config: &AppConfig,
+        _items: &[crate::PreparedRecording],
+    ) -> Result<(), vibe_cs_domain::DomainError> {
+        Ok(())
+    }
+
+    async fn begin_job(
+        &self,
+        _config: &AppConfig,
+        _items: &[crate::PreparedRecording],
+    ) -> Result<(), vibe_cs_domain::DomainError> {
+        self.begins
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+
+    async fn record(
+        &self,
+        _config: &AppConfig,
+        item: &crate::PreparedRecording,
+        _cancellation: &crate::RecordingCancellation,
+        _progress: &crate::RecordingProgressSink,
+    ) -> Result<RecordedClip, vibe_cs_domain::DomainError> {
+        self.records
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let path = item
+            .segment
+            .demo_path
+            .parent()
+            .unwrap()
+            .join(format!("fresh-{}.mp4", Uuid::new_v4()));
+        std::fs::write(&path, b"freshly recorded clip").expect("write fresh clip");
+        Ok(RecordedClip {
+            id: Uuid::new_v4(),
+            path: path.to_string_lossy().into_owned(),
+            title: item.segment.title.clone(),
+            duration_seconds: 5.0,
+            demo_id: Some(item.demo.id),
+            player_name: item.segment.player_name.clone(),
+            category: item.segment.category.clone(),
+            tags: item.segment.tags.clone(),
+            metadata: serde_json::json!({
+                "request_id": item.request.id,
+            }),
+            created_at: Utc::now(),
+        })
+    }
+
+    async fn finish_job(&self, _job_id: Uuid) -> Result<(), vibe_cs_domain::DomainError> {
+        self.finishes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn runner_reuses_matching_storage_take_without_launching_backend() {
+    let (root, storage, _default_port, first_job) = fixture(false).await;
+    let backend = Arc::new(CountingBackend::default());
+    let port = RuntimeRecordingPort::new(storage.clone(), backend.clone());
+
+    // First run records the clip and stamps its spec_fingerprint into storage.
+    let first_started = port
+        .execute(first_job.clone())
+        .await
+        .expect("start initial recording");
+    let first_done = wait_for_terminal(&storage, first_started.id).await;
+    assert_eq!(first_done.status, JobStatus::Completed);
+    assert_eq!(first_done.outputs.len(), 1);
+    assert_eq!(backend.begins.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(backend.records.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let recorded_clip_id = first_done.outputs[0].id;
+    let recorded_clip_path = first_done.outputs[0].path.clone();
+
+    // Second job duplicates the same CaptureIntent under a new request_id.
+    // Must reuse the verified on-disk take with ZERO backend begin/record/finish calls.
+    let mut second_job = first_job.clone();
+    second_job.id = Uuid::new_v4();
+    let second_request_id = Uuid::new_v4();
+    second_job.items[0].id = Some(second_request_id);
+    second_job.items[0].title = "Duplicated clip".to_owned();
+    port.preflight(&second_job.items)
+        .await
+        .expect("preflight cached item");
+    let second_started = port
+        .execute(second_job)
+        .await
+        .expect("start cached recording");
+    let second_done = wait_for_terminal(&storage, second_started.id).await;
+    assert_eq!(second_done.status, JobStatus::Completed);
+    assert_eq!(second_done.outputs.len(), 1);
+    assert_eq!(second_done.outputs[0].id, recorded_clip_id);
+    assert_eq!(second_done.outputs[0].path, recorded_clip_path);
+    assert_eq!(
+        second_done.outputs[0]
+            .metadata
+            .get("request_id")
+            .and_then(serde_json::Value::as_str),
+        Some(second_request_id.to_string().as_str())
+    );
+    assert_eq!(
+        backend.begins.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "cached take must not launch backend"
+    );
+    assert_eq!(
+        backend.records.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "cached take must not invoke backend.record"
+    );
+    assert_eq!(
+        backend.finishes.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "cached take must not invoke backend.finish_job"
+    );
+
+    // Changing global recording resolution invalidates the cache and records fresh.
+    let mut updated_config = AppConfig::default();
+    updated_config.recording.resolution = "1280x720".to_owned();
+    storage
+        .put_config(updated_config)
+        .await
+        .expect("update config");
+    let mut third_job = first_job;
+    third_job.id = Uuid::new_v4();
+    third_job.items[0].id = Some(Uuid::new_v4());
+    let third_started = port
+        .execute(third_job)
+        .await
+        .expect("start invalidated recording");
+    let third_done = wait_for_terminal(&storage, third_started.id).await;
+    assert_eq!(third_done.status, JobStatus::Completed);
+    assert_ne!(third_done.outputs[0].id, recorded_clip_id);
+    assert_eq!(backend.records.load(std::sync::atomic::Ordering::SeqCst), 2);
+    drop(root);
+}

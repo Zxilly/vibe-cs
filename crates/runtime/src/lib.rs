@@ -172,16 +172,8 @@ pub async fn build_app_state_with_bundled_runtime(
         .with_analysis(analysis.clone()),
     );
     recording.recover_orphaned_jobs().await;
-    let state =
-        vibe_cs_application::AppState::new(storage.clone(), data_dir).with_hlae_root(hlae_root);
-    state.recover_recording_materializations().await?;
-    // §10.1 gap 2 / §10.5: retention is enforced by the runtime on a clock, not
-    // by the renderer at startup. See `session_retention`.
-    session_retention::start(storage.clone(), state.event_hub());
-    let demo_watch = Arc::new(
-        RuntimeDemoWatchPort::start(storage, state.event_hub(), config.demo_watch_paths).await,
-    );
-    Ok(state
+    let state = vibe_cs_application::AppState::new(storage.clone(), data_dir)
+        .with_hlae_root(hlae_root)
         .with_analysis(analysis)
         .with_review(review)
         .with_cosmetics(cosmetics)
@@ -191,8 +183,15 @@ pub async fn build_app_state_with_bundled_runtime(
         .with_source_assets(source_assets)
         .with_camera_preview(camera_preview)
         .with_integrations(integrations)
-        .with_recording(recording)
-        .with_demo_watch(demo_watch))
+        .with_recording(recording);
+    state.recover_recording_materializations().await?;
+    // §10.1 gap 2 / §10.5: retention is enforced by the runtime on a clock, not
+    // by the renderer at startup. See `session_retention`.
+    session_retention::start(storage.clone(), state.event_hub());
+    let demo_watch = Arc::new(
+        RuntimeDemoWatchPort::start(storage, state.event_hub(), config.demo_watch_paths).await,
+    );
+    Ok(state.with_demo_watch(demo_watch))
 }
 
 #[cfg(test)]

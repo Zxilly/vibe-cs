@@ -168,7 +168,8 @@ async fn cancellation_with_failed_managed_clip_cleanup_is_failed_not_cancelled()
 #[tokio::test]
 async fn job_resources_are_finished_after_a_recording_failure() {
     let (_root, storage, port, mut job) = fixture(false).await;
-    let prepared = port.prepare(&job).await.expect("prepared job");
+    let config = AppConfig::default();
+    let prepared = port.prepare(&job, &config).await.expect("prepared job");
     let backend = Arc::new(FailingLifecycleBackend {
         begins: AtomicUsize::new(0),
         finishes: AtomicUsize::new(0),
@@ -183,7 +184,7 @@ async fn job_resources_are_finished_after_a_recording_failure() {
         },
     )])));
     backend
-        .begin_job(&AppConfig::default(), &prepared.items)
+        .begin_job(&config, &prepared.backend_items())
         .await
         .expect("begin recording lifecycle");
     job.status = JobStatus::Running;

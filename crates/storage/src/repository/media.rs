@@ -44,22 +44,48 @@ impl Storage {
 
     pub async fn put_recorded_clip(&self, clip: RecordedClip) -> Result<RecordedClip> {
         self.run(move |connection| {
+            let spec_fingerprint = clip
+                .metadata
+                .get("spec_fingerprint")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned);
             connection.execute(
-                "INSERT INTO recorded_clips(id, demo_id, title, category, path, created_at, document_json) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7) \
+                "INSERT INTO recorded_clips(id, demo_id, title, category, path, spec_fingerprint, created_at, document_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8) \
                  ON CONFLICT(id) DO UPDATE SET demo_id = excluded.demo_id, title = excluded.title, \
-                 category = excluded.category, path = excluded.path, document_json = excluded.document_json",
+                 category = excluded.category, path = excluded.path, spec_fingerprint = excluded.spec_fingerprint, \
+                 document_json = excluded.document_json",
                 params![
                     clip.id.to_string(),
                     clip.demo_id.map(|id| id.to_string()),
                     clip.title,
                     clip.category,
                     clip.path,
+                    spec_fingerprint,
                     clip.created_at.to_rfc3339(),
                     encode(&clip)?
                 ],
             )?;
             Ok(clip)
+        })
+        .await
+    }
+
+    /// Returns persisted recorded clips matching an exact recording specification fingerprint,
+    /// ordered from newest to oldest.
+    pub async fn find_recorded_clips_by_spec_fingerprint(
+        &self,
+        spec_fingerprint: String,
+    ) -> Result<Vec<RecordedClip>> {
+        self.run(move |connection| {
+            let mut statement = connection.prepare(
+                "SELECT document_json FROM recorded_clips \
+                 WHERE spec_fingerprint = ?1 \
+                    OR (spec_fingerprint IS NULL AND json_extract(document_json, '$.metadata.spec_fingerprint') = ?1) \
+                 ORDER BY created_at DESC",
+            )?;
+            let mut rows = statement.query([spec_fingerprint])?;
+            collect_documents(&mut rows)
         })
         .await
     }

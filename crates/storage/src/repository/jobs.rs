@@ -2,7 +2,7 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
-use vibe_cs_domain::{ExportJob, RecordingJob};
+use vibe_cs_domain::{ExportJob, PendingExportChain, RecordingJob};
 
 use super::{Storage, collect_documents, decode, encode, get_document, job_status_text};
 use crate::{Result, StorageError};
@@ -160,6 +160,83 @@ impl Storage {
                 return Err(StorageError::RecordingRetryLineageImmutable(job.id));
             }
             Ok(job)
+        })
+        .await
+    }
+
+    pub async fn put_pending_export_chain(
+        &self,
+        chain: PendingExportChain,
+    ) -> Result<PendingExportChain> {
+        self.run(move |connection| {
+            connection.execute(
+                "INSERT INTO pending_project_exports(recording_job_id, project_id, status, updated_at, document_json) \
+                 VALUES (?1, ?2, ?3, ?4, ?5) \
+                 ON CONFLICT(recording_job_id) DO UPDATE SET status = excluded.status, \
+                 updated_at = excluded.updated_at, document_json = excluded.document_json",
+                params![
+                    chain.recording_job_id.to_string(),
+                    chain.project_id.to_string(),
+                    chain.status.as_str(),
+                    chain.updated_at.to_rfc3339(),
+                    encode(&chain)?
+                ],
+            )?;
+            Ok(chain)
+        })
+        .await
+    }
+
+    pub async fn get_pending_export_chain(
+        &self,
+        recording_job_id: Uuid,
+    ) -> Result<Option<PendingExportChain>> {
+        self.run(move |connection| {
+            let document = connection
+                .query_row(
+                    "SELECT document_json FROM pending_project_exports WHERE recording_job_id = ?1",
+                    [recording_job_id.to_string()],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?;
+            document.map(|json| decode(&json)).transpose()
+        })
+        .await
+    }
+
+    pub async fn list_pending_export_chains(
+        &self,
+        project_id: Option<Uuid>,
+    ) -> Result<Vec<PendingExportChain>> {
+        self.run(move |connection| {
+            let mut statement = connection.prepare(
+                "SELECT document_json FROM pending_project_exports \
+                 WHERE (?1 IS NULL OR project_id = ?1) ORDER BY updated_at DESC",
+            )?;
+            let mut rows = statement.query([project_id.map(|id| id.to_string())])?;
+            collect_documents(&mut rows)
+        })
+        .await
+    }
+
+    pub async fn list_active_pending_export_chains(&self) -> Result<Vec<PendingExportChain>> {
+        self.run(move |connection| {
+            let mut statement = connection.prepare(
+                "SELECT document_json FROM pending_project_exports \
+                 WHERE status = 'waiting_for_recording' ORDER BY updated_at ASC",
+            )?;
+            let mut rows = statement.query([])?;
+            collect_documents(&mut rows)
+        })
+        .await
+    }
+
+    pub async fn delete_pending_export_chain(&self, recording_job_id: Uuid) -> Result<bool> {
+        self.run(move |connection| {
+            Ok(connection.execute(
+                "DELETE FROM pending_project_exports WHERE recording_job_id = ?1",
+                [recording_job_id.to_string()],
+            )? > 0)
         })
         .await
     }

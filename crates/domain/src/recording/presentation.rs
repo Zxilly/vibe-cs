@@ -16,6 +16,18 @@ pub enum HlaeCameraStyle {
     Free,
 }
 
+/// Interpolation mode for user-authored free-camera paths.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq, TS)]
+#[serde(rename_all = "snake_case")]
+#[ts(export)]
+pub enum FreeCameraInterpolation {
+    /// Piecewise linear position/FOV with spherical linear rotation.
+    #[default]
+    Linear,
+    /// Smooth clamped C2 cubic spline for position/FOV and spherical cubic quaternion spline for rotation.
+    Cubic,
+}
+
 /// Absolute demo tick, Source world coordinates and angles in degrees.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +41,10 @@ pub struct FreeCameraKey {
     pub pitch: f64,
     pub roll: f64,
     pub fov: f64,
+    /// Optional interpolation override for the free-camera path. Defaults to linear when omitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub interpolation: Option<FreeCameraInterpolation>,
 }
 
 /// Lowest camera field of view the managed capture grammar accepts.

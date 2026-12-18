@@ -73,10 +73,11 @@ fn invalid_staged_result_never_changes_the_project_head() {
 
 #[test]
 fn delivery_gate_names_only_enabled_unresolved_clips() {
+    let defaults = crate::RecordingDefaults::default();
     let mut current = project();
     current.document.tracks[0].clips[1].placement.enabled = false;
     assert_eq!(
-        current.unresolved_delivery_clips().expect("gate"),
+        current.unresolved_delivery_clips(&defaults).expect("gate"),
         vec![Uuid::from_u128(100)]
     );
 
@@ -91,7 +92,7 @@ fn delivery_gate_names_only_enabled_unresolved_clips() {
     });
     assert_eq!(
         current
-            .unresolved_delivery_clips()
+            .unresolved_delivery_clips(&defaults)
             .expect("text delivery gate")
             .len(),
         0

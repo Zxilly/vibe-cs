@@ -63,19 +63,51 @@ pub struct ProjectDelivery {
 impl ProjectDelivery {
     /// Resolves current media evidence for this exact, already-read Project Head.
     ///
+    /// Uses the current global [`vibe_cs_domain::RecordingDefaults`] to validate
+    /// Take fingerprints, and reuses any matching, verified on-disk `RecordedClip`
+    /// in storage for unrecorded or stale capture clips without requiring a fresh
+    /// CS2/HLAE capture.
+    ///
     /// # Errors
     /// Returns storage errors or invalid capture-fingerprint errors.
-    pub async fn resolve(storage: &Storage, project: Project) -> ApiResult<Self> {
-        let mut blockers = project.delivery_blockers()?;
+    pub async fn resolve(storage: &Storage, mut project: Project) -> ApiResult<Self> {
+        let recording_defaults = storage.get_config().await?.unwrap_or_default().recording;
+        let mut blockers = project.delivery_blockers(&recording_defaults)?;
         let mut sources: HashMap<Uuid, ProjectRenderSource> = HashMap::new();
+        let mut resolved_from_cache: HashSet<Uuid> = HashSet::new();
+
         for clip in project
             .document
             .tracks
-            .iter()
-            .flat_map(|track| &track.clips)
+            .iter_mut()
+            .flat_map(|track| &mut track.clips)
             .filter(|clip| clip.placement.enabled)
         {
-            if blockers.iter().any(|(id, _)| *id == clip.id) {
+            if let Some((_, blocker_state)) = blockers.iter().find(|(id, _)| *id == clip.id) {
+                if matches!(
+                    blocker_state,
+                    TimelineClipMaterializationState::Unrecorded
+                        | TimelineClipMaterializationState::Stale
+                ) && let Some(intent) = &clip.capture_intent
+                    && let Some((cached_clip, fingerprint)) =
+                        resolve_cached_take(storage, clip, intent, &recording_defaults).await?
+                {
+                    let asset_id = cached_clip.id;
+                    sources.insert(
+                        asset_id,
+                        ProjectRenderSource {
+                            path: cached_clip.path.into(),
+                            kind: "video".to_owned(),
+                        },
+                    );
+                    clip.material = TimelineClipMaterial::Take {
+                        take_id: asset_id,
+                        asset_id,
+                        capture_fingerprint: fingerprint,
+                        media_duration_seconds: cached_clip.duration_seconds,
+                    };
+                    resolved_from_cache.insert(clip.id);
+                }
                 continue;
             }
             let dependency = if let Some(text) = &clip.text {
@@ -114,9 +146,30 @@ impl ProjectDelivery {
             };
             if let Some(source) = source {
                 sources.insert(source_id, source);
+            } else if let Some(intent) = &clip.capture_intent
+                && let Some((cached_clip, fingerprint)) =
+                    resolve_cached_take(storage, clip, intent, &recording_defaults).await?
+            {
+                let asset_id = cached_clip.id;
+                sources.insert(
+                    asset_id,
+                    ProjectRenderSource {
+                        path: cached_clip.path.into(),
+                        kind: "video".to_owned(),
+                    },
+                );
+                clip.material = TimelineClipMaterial::Take {
+                    take_id: asset_id,
+                    asset_id,
+                    capture_fingerprint: fingerprint,
+                    media_duration_seconds: cached_clip.duration_seconds,
+                };
             } else {
                 blockers.push((clip.id, TimelineClipMaterializationState::Stale));
             }
+        }
+        if !resolved_from_cache.is_empty() {
+            blockers.retain(|(id, _)| !resolved_from_cache.contains(id));
         }
         Ok(Self {
             project,
@@ -342,10 +395,43 @@ pub(crate) async fn resolve_sequence_media(
     ))
 }
 
+async fn resolve_cached_take(
+    storage: &Storage,
+    clip: &vibe_cs_domain::TimelineClip,
+    intent: &vibe_cs_domain::CaptureIntent,
+    recording_defaults: &vibe_cs_domain::RecordingDefaults,
+) -> ApiResult<Option<(vibe_cs_domain::RecordedClip, String)>> {
+    let fingerprint = intent.fingerprint(recording_defaults)?;
+    let candidates = storage
+        .find_recorded_clips_by_spec_fingerprint(fingerprint.clone())
+        .await?;
+    for candidate in candidates {
+        if candidate.demo_id != Some(intent.demo_id) {
+            continue;
+        }
+        if !candidate.duration_seconds.is_finite()
+            || candidate.duration_seconds <= 0.0
+            || !clip.placement_fits_media(candidate.duration_seconds)
+        {
+            continue;
+        }
+        if source_file_exists_non_empty(&candidate.path).await {
+            return Ok(Some((candidate, fingerprint)));
+        }
+    }
+    Ok(None)
+}
+
 async fn source_file_exists(path: &str) -> bool {
     tokio::fs::metadata(path)
         .await
         .is_ok_and(|metadata| metadata.is_file())
+}
+
+async fn source_file_exists_non_empty(path: &str) -> bool {
+    tokio::fs::metadata(path)
+        .await
+        .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
 }
 
 /// Overlays current source-file availability without changing the stored asset.

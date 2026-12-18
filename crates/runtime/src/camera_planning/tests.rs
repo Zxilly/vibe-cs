@@ -16,6 +16,7 @@ fn free_camera_preserves_cuts_holds_and_capture_tail_without_replay() {
         yaw: 170.,
         roll: 0.,
         fov: 90.,
+        interpolation: None,
     };
     scene.camera_keys = vec![key];
     let fixed = plan_camera_scene(&scene, Err(String::new())).unwrap();
@@ -60,6 +61,141 @@ fn free_camera_preserves_cuts_holds_and_capture_tail_without_replay() {
     let cut = plan_camera_scene(&scene, Err(String::new())).unwrap();
     assert!((cut.shot.keyframes[0].rotation.yaw.abs() - 180.).abs() < 1e-6);
     assert!((cut.shot.keyframes[0].fov - 80.).abs() < 1e-6);
+}
+
+#[test]
+fn cubic_free_camera_produces_smooth_hlae_splines_for_two_and_four_keys() {
+    use vibe_cs_domain::FreeCameraInterpolation;
+
+    let mut scene = simple_scene();
+    scene.frames.clear();
+    scene.style = HlaeCameraStyle::Free;
+    scene.start_tick = 100;
+    scene.end_tick = 164;
+
+    // Two authored cubic keys spanning 64 ticks densify to 4 knots so HLAE
+    // compiles a valid C2 cubic/sCubic campath with zero endpoint velocity.
+    let base = vibe_cs_domain::FreeCameraKey {
+        tick: 100,
+        x: 0.0,
+        y: 0.0,
+        z: 10.0,
+        pitch: 0.0,
+        yaw: 0.0,
+        roll: 0.0,
+        fov: 90.0,
+        interpolation: Some(FreeCameraInterpolation::Cubic),
+    };
+    scene.camera_keys = vec![
+        base,
+        vibe_cs_domain::FreeCameraKey {
+            tick: 164,
+            x: 100.0,
+            y: 40.0,
+            z: 20.0,
+            yaw: 90.0,
+            fov: 70.0,
+            ..base
+        },
+    ];
+    let two_key_plan = plan_camera_scene(&scene, Err(String::new())).unwrap();
+    assert_eq!(
+        two_key_plan.shot.position_interpolation,
+        PositionInterpolation::Cubic
+    );
+    assert_eq!(
+        two_key_plan.shot.rotation_interpolation,
+        RotationInterpolation::SphericalCubic
+    );
+    assert!(two_key_plan.shot.keyframes.len() >= 4);
+    let two_key_samples = sample_camera_shot(&two_key_plan.shot, 64.0, 64).unwrap();
+    // At t = 0.25 (tick 116), smoothstep is 3*(0.25)^2 - 2*(0.25)^3 = 0.15625,
+    // which is strictly slower (eased in) than linear 0.25 (x = 25.0).
+    let quarter = &two_key_samples[16];
+    assert!(
+        (quarter.position.x - 15.625).abs() < 0.2,
+        "expected cubic ease-in near 15.625, got {}",
+        quarter.position.x
+    );
+    // Midpoint t = 0.5 matches x = 50.0.
+    let mid = &two_key_samples[32];
+    assert!((mid.position.x - 50.0).abs() < 0.2);
+
+    // Four authored cubic keys with a bend produce a C2 cubic curve distinct from linear.
+    scene.camera_keys = vec![
+        base,
+        vibe_cs_domain::FreeCameraKey {
+            tick: 120,
+            x: 30.0,
+            y: 50.0,
+            z: 15.0,
+            yaw: 30.0,
+            fov: 85.0,
+            ..base
+        },
+        vibe_cs_domain::FreeCameraKey {
+            tick: 144,
+            x: 75.0,
+            y: 10.0,
+            z: 25.0,
+            yaw: 65.0,
+            fov: 75.0,
+            ..base
+        },
+        vibe_cs_domain::FreeCameraKey {
+            tick: 164,
+            x: 100.0,
+            y: 40.0,
+            z: 20.0,
+            yaw: 90.0,
+            fov: 70.0,
+            ..base
+        },
+    ];
+    let four_key_plan = plan_camera_scene(&scene, Err(String::new())).unwrap();
+    assert_eq!(
+        four_key_plan.shot.position_interpolation,
+        PositionInterpolation::Cubic
+    );
+    assert_eq!(
+        four_key_plan.shot.rotation_interpolation,
+        RotationInterpolation::SphericalCubic
+    );
+    assert_eq!(four_key_plan.shot.keyframes.len(), 4);
+
+    // Verify the compiled HLAE XML emits cubic / sCubic attributes cleanly.
+    let compiled = vibe_cs_hlae::compile_hlae_plan(
+        &vibe_cs_hlae::HlaePlan {
+            mode: vibe_cs_hlae::HlaePlanMode::Preview,
+            tick_rate: 64.0,
+            demo_path: std::path::PathBuf::from("match.dem"),
+            output_directory: std::env::temp_dir().join("vibe-cs-cubic-free-cam"),
+            pre_roll_ticks: 32,
+            capture: vibe_cs_hlae::CaptureSettings::default(),
+            presentation: vibe_cs_hlae::HlaeScenePresentation::default(),
+            shots: vec![four_key_plan.shot.clone()],
+        },
+        &std::env::temp_dir().join("vibe-cs-cubic-free-cam-artifacts"),
+    )
+    .expect("compile cubic free-camera HLAE plan");
+    assert!(
+        compiled.camera_paths[0]
+            .contents
+            .contains("positionInterp=\"cubic\" rotationInterp=\"sCubic\" fovInterp=\"cubic\"")
+    );
+
+    // Trimming into the middle of a cubic free-camera path evaluates the cubic
+    // spline at the cut boundaries cleanly.
+    scene.start_tick = 110;
+    scene.end_tick = 154;
+    let trimmed = plan_camera_scene(&scene, Err(String::new())).unwrap();
+    assert_eq!(
+        trimmed.shot.position_interpolation,
+        PositionInterpolation::Cubic
+    );
+    assert_eq!(trimmed.shot.keyframes.first().unwrap().tick, 110);
+    assert_eq!(trimmed.shot.keyframes.last().unwrap().tick, 154);
+    assert_eq!(trimmed.shot.keyframes.len(), 4);
 }
 
 fn simple_scene() -> CameraScene {

@@ -230,6 +230,7 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         title TEXT NOT NULL,
         category TEXT NOT NULL,
         path TEXT NOT NULL UNIQUE,
+        spec_fingerprint TEXT,
         created_at TEXT NOT NULL,
         document_json TEXT NOT NULL,
         FOREIGN KEY (demo_id) REFERENCES demos(id) ON DELETE SET NULL
@@ -382,6 +383,15 @@ pub(super) const CURRENT_SCHEMA: &str = r"
         FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE pending_project_exports (
+        recording_job_id TEXT PRIMARY KEY NOT NULL,
+        project_id TEXT NOT NULL,
+        status TEXT NOT NULL CHECK(status IN ('waiting_for_recording', 'export_started', 'cancelled', 'failed')),
+        updated_at TEXT NOT NULL,
+        document_json TEXT NOT NULL,
+        FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS dismissed_activities (
         kind TEXT NOT NULL,
         id TEXT NOT NULL,
@@ -400,6 +410,12 @@ pub(super) const CURRENT_SCHEMA: &str = r"
     CREATE UNIQUE INDEX analysis_runs_one_active_demo_idx ON analysis_runs(demo_id)
         WHERE status IN ('queued', 'running');
     CREATE INDEX recorded_clips_created_idx ON recorded_clips(created_at DESC);
+    CREATE INDEX recorded_clips_spec_fingerprint_idx
+        ON recorded_clips(spec_fingerprint, created_at DESC);
+    CREATE INDEX pending_project_exports_project_idx
+        ON pending_project_exports(project_id, updated_at DESC);
+    CREATE INDEX pending_project_exports_status_idx
+        ON pending_project_exports(status, updated_at DESC);
     CREATE INDEX media_assets_project_idx ON media_assets(project_id);
     CREATE INDEX export_jobs_project_idx ON export_jobs(project_id, updated_at DESC);
     CREATE INDEX export_jobs_activity_idx ON export_jobs(updated_at DESC, id);

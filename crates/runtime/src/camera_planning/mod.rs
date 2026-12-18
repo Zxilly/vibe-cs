@@ -29,7 +29,13 @@ pub(crate) struct CameraScene {
 }
 
 fn free_shot(scene: &CameraScene) -> Result<CameraShot, DomainError> {
-    use vibe_cs_hlae::{CameraPosition, CameraRotation, linear_key_at};
+    use vibe_cs_domain::FreeCameraInterpolation;
+    use vibe_cs_hlae::{CameraPosition, CameraRotation, cubic_key_at, linear_key_at};
+
+    let use_cubic = scene
+        .camera_keys
+        .iter()
+        .any(|key| key.interpolation == Some(FreeCameraInterpolation::Cubic));
     let keys = scene
         .camera_keys
         .iter()
@@ -49,8 +55,12 @@ fn free_shot(scene: &CameraScene) -> Result<CameraShot, DomainError> {
         })
         .collect::<Vec<_>>();
     let boundary = |tick| {
-        linear_key_at(&keys, tick)
-            .ok_or_else(|| DomainError::InvalidInput("invalid free camera path".to_owned()))
+        if use_cubic {
+            cubic_key_at(&keys, tick, scene.tick_rate)
+        } else {
+            linear_key_at(&keys, tick)
+        }
+        .ok_or_else(|| DomainError::InvalidInput("invalid free camera path".to_owned()))
     };
     let mut keyframes = vec![boundary(scene.start_tick)?];
     if keys.len() > 1 {
@@ -61,12 +71,57 @@ fn free_shot(scene: &CameraScene) -> Result<CameraShot, DomainError> {
         );
     }
     keyframes.push(boundary(scene.end_tick)?);
+
+    // HLAE cubic / sCubic campaths require at least 4 strictly increasing
+    // keyframes. When a smooth free-camera path has 2 or 3 keyframes spanning
+    // at least 3 ticks, insert exact clamped-cubic knots on the longest
+    // intervals so HLAE reproduces the same C2 smooth curve.
+    if use_cubic && keyframes.len() < 4 && scene.end_tick.saturating_sub(scene.start_tick) >= 3 {
+        let authored = keyframes.clone();
+        let mut insert_ticks = Vec::new();
+        while keyframes.len() + insert_ticks.len() < 4 {
+            let mut combined = keyframes
+                .iter()
+                .map(|key| key.tick)
+                .chain(insert_ticks.iter().copied())
+                .collect::<Vec<_>>();
+            combined.sort_unstable();
+            let Some((left_tick, right_tick)) = combined
+                .windows(2)
+                .map(|pair| (pair[0], pair[1]))
+                .filter(|(left, right)| right.saturating_sub(*left) >= 2)
+                .max_by_key(|(left, right)| right.saturating_sub(*left))
+            else {
+                break;
+            };
+            let mid_tick = left_tick + (right_tick - left_tick) / 2;
+            insert_ticks.push(mid_tick);
+        }
+        for tick in insert_ticks {
+            let sampled = cubic_key_at(&authored, tick, scene.tick_rate)
+                .ok_or_else(|| DomainError::InvalidInput("invalid free camera path".to_owned()))?;
+            keyframes.push(sampled);
+        }
+        keyframes.sort_by_key(|key| key.tick);
+    }
+
+    let (position_interpolation, rotation_interpolation) = if use_cubic && keyframes.len() >= 4 {
+        (
+            PositionInterpolation::Cubic,
+            RotationInterpolation::SphericalCubic,
+        )
+    } else {
+        (
+            PositionInterpolation::LinearWithFov,
+            RotationInterpolation::SphericalLinear,
+        )
+    };
     Ok(CameraShot {
         id: scene.id.clone(),
         start_tick: scene.start_tick,
         end_tick: scene.end_tick,
-        position_interpolation: PositionInterpolation::LinearWithFov,
-        rotation_interpolation: RotationInterpolation::SphericalLinear,
+        position_interpolation,
+        rotation_interpolation,
         keyframes,
     })
 }

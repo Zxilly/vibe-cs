@@ -7,10 +7,16 @@ use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
-use vibe_cs_domain::{JobStatus, RecordingJob, RecordingRequest};
+use vibe_cs_domain::{
+    JobStatus, PendingExportChain, PendingExportChainStatus, RecordingJob, RecordingRequest,
+};
 
 use crate::{
-    ApiError, ApiJson, ApiResult, AppState, recording_materialization::observe_recording,
+    ApiError, ApiJson, ApiResult, AppState,
+    recording_materialization::observe_recording,
+    routes::projects::{
+        ProjectExportRequest, require_project_revision, validate_project_export_request,
+    },
     state::RecordingPlanLeaseState,
 };
 
@@ -32,6 +38,8 @@ pub(super) struct RecordingExecutionResponse {
 #[serde(deny_unknown_fields)]
 pub(super) struct ExecuteRecordingPlanRequest {
     offline_insecure_acknowledged: bool,
+    #[serde(default)]
+    auto_export: Option<ProjectExportRequest>,
 }
 
 pub(super) async fn execute_plan(
@@ -139,6 +147,7 @@ pub(super) async fn execute_plan(
             lease.items,
             lease.retry_of,
             lease.project_source,
+            request.auto_export.clone(),
         )
         .await;
         let response = match execution {
@@ -162,8 +171,12 @@ async fn start_recording_job(
     items: Vec<RecordingRequest>,
     retry_of: Option<Uuid>,
     project_source: Option<ProjectRecordingSource>,
+    auto_export: Option<ProjectExportRequest>,
 ) -> ApiResult<Json<RecordingExecutionResponse>> {
     let now = Utc::now();
+    let pending_chain =
+        build_pending_export_chain(state, job_id, retry_of, project_source, auto_export, now)
+            .await?;
     let job = RecordingJob {
         id: job_id,
         retry_of,
@@ -185,11 +198,20 @@ async fn start_recording_job(
             .bind_project_recording_run(job.id, source.project_id)
             .await?;
     }
+    if let Some(chain) = &pending_chain {
+        state
+            .storage
+            .put_pending_export_chain(chain.clone())
+            .await?;
+    }
 
     let job_id = job.id;
     let job = match state.recording.execute(job).await {
         Ok(job) => job,
         Err(error) => {
+            if pending_chain.is_some() {
+                let _ = state.storage.delete_pending_export_chain(job_id).await;
+            }
             clear_active_job(state, job_id).await;
             reservation.disarm();
             return Err(error.into());
@@ -201,10 +223,94 @@ async fn start_recording_job(
     state
         .events
         .publish("recording_job", "changed", Some(job.id));
+    if pending_chain.is_some() {
+        state
+            .events
+            .publish("export_chain", "created", Some(job.id));
+    }
     Ok(Json(RecordingExecutionResponse {
         job_id: job.id,
         status,
     }))
+}
+
+async fn build_pending_export_chain(
+    state: &AppState,
+    job_id: Uuid,
+    retry_of: Option<Uuid>,
+    project_source: Option<ProjectRecordingSource>,
+    auto_export: Option<ProjectExportRequest>,
+    now: chrono::DateTime<Utc>,
+) -> ApiResult<Option<PendingExportChain>> {
+    let Some(source) = project_source else {
+        if auto_export.is_some() {
+            return Err(ApiError::invalid(
+                "chained export requires a project-bound recording plan",
+            ));
+        }
+        return Ok(None);
+    };
+    if let Some(export_request) = auto_export {
+        if !export_request.confirm {
+            return Err(ApiError::new(
+                StatusCode::PRECONDITION_REQUIRED,
+                "project_export_confirmation_required",
+                "Chained final export requires explicit human confirmation",
+            ));
+        }
+        let project = state
+            .storage
+            .get_project(source.project_id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("project"))?;
+        require_project_revision(
+            &project,
+            export_request.expected_revision,
+            "chained export confirmation",
+        )?;
+        validate_project_export_request(&export_request, project.document.duration_seconds)?;
+        return Ok(Some(PendingExportChain {
+            recording_job_id: job_id,
+            project_id: source.project_id,
+            base_revision: project.revision,
+            encoder: export_request.encoder,
+            quality: export_request.quality,
+            range_start_seconds: export_request.range_start_seconds,
+            range_end_seconds: export_request.range_end_seconds,
+            status: PendingExportChainStatus::WaitingForRecording,
+            export_job_id: None,
+            error: None,
+            created_at: now,
+            updated_at: now,
+        }));
+    }
+    // If retrying a recording job whose persisted export chain failed only
+    // because the parent recording was interrupted, inherit the pending chain.
+    if let Some(parent_id) = retry_of
+        && let Some(parent_chain) = state.storage.get_pending_export_chain(parent_id).await?
+        && parent_chain.project_id == source.project_id
+        && parent_chain.export_job_id.is_none()
+        && matches!(
+            parent_chain.status,
+            PendingExportChainStatus::WaitingForRecording | PendingExportChainStatus::Failed
+        )
+    {
+        return Ok(Some(PendingExportChain {
+            recording_job_id: job_id,
+            project_id: parent_chain.project_id,
+            base_revision: parent_chain.base_revision,
+            encoder: parent_chain.encoder,
+            quality: parent_chain.quality,
+            range_start_seconds: parent_chain.range_start_seconds,
+            range_end_seconds: parent_chain.range_end_seconds,
+            status: PendingExportChainStatus::WaitingForRecording,
+            export_job_id: None,
+            error: None,
+            created_at: now,
+            updated_at: now,
+        }));
+    }
+    Ok(None)
 }
 
 async fn existing_recording_execution(

@@ -32,9 +32,10 @@ fn vrf_sun_specular(
 #[test]
 fn parallax_mask_is_not_bound_as_base_albedo() {
     // Binding the mask into tex_base shaded windows with raw mask channels (neon red).
-    assert!(!MAP_LIGHTING.contains("get_tex(px.mask, false) { state.tex_base = v; }"));
-    assert!(!MAP_LIGHTING.contains("get_tex(px.mask, false) { tex_base = v; }"));
-    assert!(MAP_LIGHTING.contains("get_tex(px.mask, false) { state.tex_height2 = v; }"));
+    let lighting = MAP_LIGHTING.split_whitespace().collect::<String>();
+    assert!(!lighting.contains("get_tex(px.mask,false){state.tex_base=v;}"));
+    assert!(!lighting.contains("get_tex(px.mask,false){tex_base=v;}"));
+    assert!(lighting.contains("get_tex(px.mask,false){state.tex_height2=v;}"));
     assert!(MAP_FULL.contains(
         "let mask = textureSampleBias(tex_height2, samp_repeat, uv, frame.wind_dir_extra.z).r;"
     ));

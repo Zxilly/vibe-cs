@@ -32,10 +32,8 @@ fn free_shot(scene: &CameraScene) -> Result<CameraShot, DomainError> {
     use vibe_cs_domain::FreeCameraInterpolation;
     use vibe_cs_hlae::{CameraPosition, CameraRotation, cubic_key_at, linear_key_at};
 
-    let use_cubic = scene
-        .camera_keys
-        .iter()
-        .any(|key| key.interpolation == Some(FreeCameraInterpolation::Cubic));
+    let use_cubic = FreeCameraInterpolation::effective_for_keys(&scene.camera_keys)
+        == FreeCameraInterpolation::Cubic;
     let keys = scene
         .camera_keys
         .iter()

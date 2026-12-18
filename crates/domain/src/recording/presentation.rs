@@ -28,6 +28,23 @@ pub enum FreeCameraInterpolation {
     Cubic,
 }
 
+impl FreeCameraInterpolation {
+    /// Resolves the effective shot-wide interpolation mode for a free-camera path.
+    /// HLAE `<campath>` interpolation applies to the entire shot, so requesting
+    /// cubic on any key enables cubic/sCubic interpolation for the whole path.
+    #[must_use]
+    pub fn effective_for_keys(keys: &[FreeCameraKey]) -> Self {
+        if keys
+            .iter()
+            .any(|key| key.interpolation == Some(Self::Cubic))
+        {
+            Self::Cubic
+        } else {
+            Self::Linear
+        }
+    }
+}
+
 /// Absolute demo tick, Source world coordinates and angles in degrees.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, TS)]
 #[serde(deny_unknown_fields)]

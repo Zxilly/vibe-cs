@@ -240,6 +240,8 @@ impl RecordingRequest {
             "presentation": effective_presentation,
         });
         if self.camera_style == crate::HlaeCameraStyle::Free {
+            let effective_interpolation =
+                crate::FreeCameraInterpolation::effective_for_keys(&self.camera_keys);
             let normalized_keys = self
                 .camera_keys
                 .iter()
@@ -253,10 +255,10 @@ impl RecordingRequest {
                         "pitch": key.pitch,
                         "roll": key.roll,
                         "fov": key.fov,
-                        "interpolation": key.interpolation.unwrap_or_default(),
                     })
                 })
                 .collect::<Vec<_>>();
+            document["camera_interpolation"] = serde_json::json!(effective_interpolation);
             document["camera_keys"] = serde_json::Value::Array(normalized_keys);
         }
         let bytes = serde_json::to_vec(&document).map_err(|error| {

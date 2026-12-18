@@ -55,7 +55,19 @@ fn free_camera_keys_validate_and_invalidate_the_capture() {
     assert_eq!(before, intent.fingerprint(&defaults).unwrap());
     // Switching to Cubic invalidates the take fingerprint.
     intent.camera_keys[0].interpolation = Some(crate::FreeCameraInterpolation::Cubic);
-    assert_ne!(before, intent.fingerprint(&defaults).unwrap());
+    let cubic_single = intent.fingerprint(&defaults).unwrap();
+    assert_ne!(before, cubic_single);
+    // Effective shot-wide interpolation: `[Cubic, Linear]` matches `[Cubic, Cubic]`.
+    let mut second_key = intent.camera_keys[0];
+    second_key.tick = 175;
+    second_key.x = 5.0;
+    second_key.interpolation = Some(crate::FreeCameraInterpolation::Linear);
+    intent.camera_keys.push(second_key);
+    let mixed_cubic = intent.fingerprint(&defaults).unwrap();
+    intent.camera_keys[1].interpolation = Some(crate::FreeCameraInterpolation::Cubic);
+    let all_cubic = intent.fingerprint(&defaults).unwrap();
+    assert_eq!(mixed_cubic, all_cubic);
+    intent.camera_keys.pop();
     intent.camera_keys[0].interpolation = None;
     intent.camera_keys[0].roll = 10.;
     assert_ne!(before, intent.fingerprint(&defaults).unwrap());

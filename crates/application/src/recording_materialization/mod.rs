@@ -212,28 +212,13 @@ async fn reconcile_project_recording(
                 output.path
             ))
         })?;
-        let asset_id = output.id;
-        state
-            .storage
-            .put_asset(MediaAsset {
-                id: asset_id,
-                project_id: Some(project.id),
-                path: output.path.clone(),
-                name: output.title.clone(),
-                kind: "video".to_owned(),
-                duration_seconds: Some(output.duration_seconds),
-                width: None,
-                height: None,
-                file_size: metadata.len(),
-                has_audio: true,
-                proxy_path: None,
-                proxy_status: MediaProxyStatus::NotRequested,
-                waveform: None,
-                metadata_status: MediaMetadataStatus::Ready,
-                markers: Vec::new(),
-                created_at: output.created_at,
-            })
-            .await?;
+        let asset_id = resolve_or_create_project_take_asset(
+            &state.storage,
+            project.id,
+            output,
+            metadata.len(),
+        )
+        .await?;
         let recorded = clip.with_recorded_take(
             output.id,
             asset_id,
@@ -280,6 +265,66 @@ async fn reconcile_project_recording(
         .await?;
     state.events.publish("project", "edited", Some(project_id));
     Ok(())
+}
+
+/// Ensures `project_id` has its own `MediaAsset` row pointing to `output` without
+/// overwriting another project's asset row (which would break cross-project
+/// cached take reuse or cascade-delete the asset when the other project is
+/// removed) and without wiping existing proxy/waveform/marker metadata on
+/// same-project reuse.
+async fn resolve_or_create_project_take_asset(
+    storage: &vibe_cs_storage::Storage,
+    project_id: Uuid,
+    output: &vibe_cs_domain::RecordedClip,
+    file_size: u64,
+) -> vibe_cs_storage::Result<Uuid> {
+    let preferred = storage.get_asset(output.id).await?;
+    let asset_id = match preferred {
+        Some(existing) if existing.project_id == Some(project_id) => {
+            if existing.path != output.path || existing.file_size != file_size {
+                let mut updated = existing;
+                updated.path.clone_from(&output.path);
+                updated.duration_seconds = Some(output.duration_seconds);
+                updated.file_size = file_size;
+                updated.metadata_status = MediaMetadataStatus::Ready;
+                storage.put_asset(updated).await?;
+            }
+            return Ok(output.id);
+        }
+        None => output.id,
+        Some(_) => {
+            if let Some(local) = storage
+                .list_assets(Some(project_id))
+                .await?
+                .into_iter()
+                .find(|asset| asset.path == output.path)
+            {
+                return Ok(local.id);
+            }
+            Uuid::new_v4()
+        }
+    };
+    storage
+        .put_asset(MediaAsset {
+            id: asset_id,
+            project_id: Some(project_id),
+            path: output.path.clone(),
+            name: output.title.clone(),
+            kind: "video".to_owned(),
+            duration_seconds: Some(output.duration_seconds),
+            width: None,
+            height: None,
+            file_size,
+            has_audio: true,
+            proxy_path: None,
+            proxy_status: MediaProxyStatus::NotRequested,
+            waveform: None,
+            metadata_status: MediaMetadataStatus::Ready,
+            markers: Vec::new(),
+            created_at: output.created_at,
+        })
+        .await?;
+    Ok(asset_id)
 }
 
 async fn settle_pending_export_chain(
